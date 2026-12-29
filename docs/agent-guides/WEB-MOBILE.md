@@ -129,6 +129,15 @@ remote input/capture lease without destroying the page; actual owner-window
 destruction ends its workload. Live bootstrap includes incognito tabs without
 persisting their browsing state to disk.
 
+`RemoteBrowserTabView` draws the page as frames and sends input back through one
+serial queue per lease, which frames, input and scripts share. A script that does
+not answer stops the picture, so Design Mode does not run the Space watch over the
+relay and does not probe while the main document loads (`frame.page.loading`).
+`frame.page` also carries the frame pixels per page CSS pixel, which crops and
+finger scrolling need, and the count of finished loads. A host that does not send
+it gets no Design Mode. The Design Mode layer sits beside the input surface, not
+inside it, or its keys would reach the page.
+
 The bridge has explicit remote method/event inventories in
 `src/main/web-server/handlers/bridgeDenyList.ts`; registering an IPC handler does
 not expose it remotely. Host administration, credentials, and trusted native
@@ -839,6 +848,10 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Jumping to the next unread / draft tab from anywhere in the tree:** `requestNextUnreadTab()` in `src/renderer/services/unreadNavigation.ts`
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)
+- **A finger on a surface the browser cannot scroll (tap or pan):** `createTouchPan()` in `src/renderer/utils/touchPan.ts`
+- **Whether a browser tab is in Design Mode (toggle, arming, hand-off of a pick):** `useBrowserDesignMode()` in `src/renderer/hooks/ui/useBrowserDesignMode.ts`
+- **Placing a streamed frame in a tab of another shape:** `computeStreamedFrameBox()` in `src/renderer/utils/browserViewport.ts`
+- **Scroll steps over a slow link (added up while one is in flight):** `createScrollBatcher()` in `src/renderer/utils/scrollBatcher.ts`
 - **Editing an agent's env vars from a browser:** `listAgentEnvVars()`, `diffAgentEnvVarDraft()`, `applyAgentEnvVarChanges()` in `src/shared/agentEnvVarEdit.ts`
 - **A bottom sheet on a phone:** `<PhoneBottomSheet>` in `src/renderer/components/ui/PhoneBottomSheet.tsx`
 - **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetSwitchRow`, `PhoneSheetButtonRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`

@@ -138,6 +138,11 @@ image paste. When Lite attaches to a mounted tab, it captures that same page
 without reloading it or changing the host viewport. Tabs first opened remotely
 without a mounted native guest use a shared offscreen page.
 
+On a touch screen, drag to scroll a streamed page and tap to click. The keyboard
+opens on a tap, not on a drag. A page shown in a differently shaped desktop tab
+keeps its shape, with empty space around it. You can also
+[pick elements from a streamed page](/browser-design-mode#in-the-web-interface).
+
 Native tabs follow the desktop browser keep-alive setting. If the host unloads
 one (including when switching agents), a connected remote view reopens its saved
 URL offscreen; unsaved forms, page history and other in-page state do not survive

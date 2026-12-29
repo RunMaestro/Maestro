@@ -73,6 +73,18 @@ To use the page without leaving Design Mode, hold `Space`. The outline goes away
 - **Where Space is an ordinary key.** In the pick card's note, in the address bar, and on a focused button, `Space` does what it always does.
 - **If picking does not come back** after you release `Space`, for example because you released it while another app was in front, move the pointer off the page and back.
 
+### In the web interface
+
+Design Mode also works on a browser tab you open in the web interface or in Maestro Lite, where the page is streamed from your desktop. Picks go to the same agent, with the same card, and with a screenshot cut from the streamed page.
+
+On a phone or a tablet:
+
+- **Tap** an element to pick it. The page does not get the tap.
+- **Drag** to scroll the page. To pick a region, use a mouse or a trackpad.
+- To use the page, turn Design Mode off with the pointer button or the close button on the banner. Holding `Space` needs a keyboard.
+
+If the pointer button stays disabled, update Maestro on the desktop that the page is streamed from.
+
 ### Keys
 
 | Key                                | What it does                                             |
@@ -296,4 +308,4 @@ A set prints the new preset and the one it replaced (`Was:`), so a script can pu
 - Design Mode only reads the element or the region you pick. It adds nothing to your message box until you press **Add to Message**, and nothing reaches the agent until you send the message yourself or press **Queue**, which sends that one pick as its own message.
 - The page cannot start a pick or put text into your message. Picks come only from your own clicks and key presses on Maestro's overlay, or from `maestro-cli browser-pick` run on your machine, never from anything the page does. While you hold `Space`, your clicks go to the page, as in any browser tab, and none of them picks an element.
 - A page in a browser tab is denied every web permission (camera, microphone, location, notifications and the like) except copying to the clipboard and going full screen.
-- Design Mode is not available in the web interface, where browser tabs open in your own browser.
+- In the web interface, the page still runs on your desktop, never on the phone or computer you view it from. Anyone who can sign in to the web interface can view and use your browser tabs, with or without Design Mode.
