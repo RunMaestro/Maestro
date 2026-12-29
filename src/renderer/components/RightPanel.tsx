@@ -521,7 +521,7 @@ export const RightPanel = memo(
 				tabIndex={0}
 				data-panel="right"
 				data-open={rightPanelOpen ? 'true' : 'false'}
-				className={`chrome-sheen border-l flex flex-col ${rightPanelTransitionClass} outline-none relative ${rightPanelOpen ? '' : 'w-0 overflow-hidden opacity-0'} maestro-side-panel maestro-side-panel--right`}
+				className={`flex flex-col ${rightPanelTransitionClass} outline-none relative ${rightPanelOpen ? '' : 'w-0 overflow-hidden opacity-0'} maestro-side-panel maestro-side-panel--right`}
 				style={
 					{
 						width: rightPanelOpen ? `${rightPanelWidth}px` : '0',
@@ -558,6 +558,16 @@ export const RightPanel = memo(
 					});
 				}}
 			>
+				{/* Vertical left divider that fades cleanly to transparent at the top */}
+				{rightPanelOpen && (
+					<div
+						className="pointer-events-none absolute top-0 bottom-0 left-0 w-px z-30"
+						style={{
+							background: `linear-gradient(180deg, transparent 0px, ${theme.colors.border} 64px, ${theme.colors.border} 100%)`,
+						}}
+					/>
+				)}
+
 				{/* Resize Handle */}
 				{rightPanelOpen && (
 					<div

@@ -1514,7 +1514,7 @@ function SessionListInner(props: SessionListProps) {
 			data-panel="left"
 			data-collapsed={leftSidebarOpen ? 'false' : 'true'}
 			data-hidden={leftSidebarHidden ? 'true' : 'false'}
-			className={`border-r flex flex-col shrink-0 ${sidebarTransitionClass} outline-none relative z-20 maestro-side-panel maestro-side-panel--left`}
+			className={`flex flex-col shrink-0 ${sidebarTransitionClass} outline-none relative z-20 maestro-side-panel maestro-side-panel--left`}
 			style={
 				{
 					width: leftSidebarOpen ? `${leftSidebarWidthState}px` : '64px',
@@ -1557,6 +1557,14 @@ function SessionListInner(props: SessionListProps) {
 				}
 			}}
 		>
+			{/* Vertical right divider that fades cleanly to transparent at the top */}
+			<div
+				className="pointer-events-none absolute top-0 bottom-0 right-0 w-px z-30"
+				style={{
+					background: `linear-gradient(180deg, transparent 0px, ${theme.colors.border} 64px, ${theme.colors.border} 100%)`,
+				}}
+			/>
+
 			{/* Resize Handle */}
 			{leftSidebarOpen && (
 				<div
