@@ -541,6 +541,7 @@ describe('cot-export/config-store', () => {
 			store.checkStateAnchor();
 
 			expect(store.getStateProblem()).toMatchObject({ kind: 'replaced', at: START });
+			expect(store.getTrustedSince()).toBeNull();
 			// The older copy is what there is. Dropping it would turn everything off.
 			expect(store.getAgentConfig(AGENT)).toMatchObject({ enabled: false, folder: logs });
 			expect(store.isEnabled(AGENT)).toBe(false);
@@ -557,10 +558,12 @@ describe('cot-export/config-store', () => {
 			fs.writeFileSync(storeFile(), older);
 			const store = anchored();
 			store.checkStateAnchor();
+			clock = START + 5000;
 
 			store.setAgentConfig(AGENT, { enabled: true, folder: logs });
 
 			expect(store.getStateProblem()).toBeNull();
+			expect(store.getTrustedSince()).toBe(START + 5000);
 			expect((await store.getStatus(AGENT)).lastError).toBeUndefined();
 			// Past the anchor's count, not past the older file's.
 			expect(anchor.value?.epoch).toBe(3);
@@ -999,7 +1002,7 @@ describe('cot-export/config-store', () => {
 	});
 
 	describe('the age limit', () => {
-		const MARK = { chainSeq: 4, hash: HASH_A };
+		const MARK = { chainSeq: 4, hash: HASH_A, beforeDay: '2026-10-01' };
 
 		it('is saved, and stays through a change of folder and of the switch', () => {
 			const store = makeStore();
@@ -1025,7 +1028,12 @@ describe('cot-export/config-store', () => {
 			store.setChainHead(AGENT, { folder: logs, head: HASH_B, chainSeq: 9 });
 			expect(store.getPrunedTo(AGENT, logs)).toEqual(MARK);
 			// Never back: the files before the mark are gone.
-			store.markPruned(AGENT, logs, { chainSeq: 2, hash: HASH_B }, START - 1);
+			store.markPruned(
+				AGENT,
+				logs,
+				{ chainSeq: 2, hash: HASH_B, beforeDay: '2026-10-01' },
+				START - 1
+			);
 			expect(store.getPrunedTo(AGENT, logs)).toEqual(MARK);
 		});
 
@@ -1048,7 +1056,12 @@ describe('cot-export/config-store', () => {
 
 			store.markPruned(AGENT, logs, MARK, START + 500);
 			expect(store.getLedgerSince(AGENT)).toBe(START + 500);
-			store.markPruned(AGENT, logs, { chainSeq: 6, hash: HASH_B }, START + 100);
+			store.markPruned(
+				AGENT,
+				logs,
+				{ chainSeq: 6, hash: HASH_B, beforeDay: '2026-10-01' },
+				START + 100
+			);
 			expect(store.getLedgerSince(AGENT)).toBe(START + 500);
 		});
 

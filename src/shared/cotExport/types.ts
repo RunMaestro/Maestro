@@ -435,10 +435,15 @@ export interface CotAgentChoice {
 	retentionDays?: number | null;
 }
 
-/** One record of a chain, by its place and its hash. */
+/** The last record the age limit removed from a chain. The log starts after it. */
 export interface CotChainMark {
 	chainSeq: number;
 	hash: string;
+	/**
+	 * The first local day (`YYYY-MM-DD`) that was kept. A record from before the
+	 * mark is only a leftover of the deletion in a file filed before this day.
+	 */
+	beforeDay: string;
 }
 
 /**

@@ -331,6 +331,13 @@ export interface CotConfigStore {
 	 * last two are known only after `checkStateAnchor`.
 	 */
 	getStateProblem(): CotStateProblem | null;
+	/**
+	 * Since when the state is known to be the one the person last left: 0 when
+	 * nothing was ever wrong with it, the time of the change that put an older
+	 * copy right, or null while there is a problem. It runs `checkStateAnchor`.
+	 * Nothing may be deleted on the word of a state that is not trusted.
+	 */
+	getTrustedSince(): number | null;
 	/** The agents whose turns are recorded right now. */
 	listEnabledAgents(): string[];
 	/**
@@ -357,10 +364,12 @@ export function readRetentionDays(raw: unknown): number | undefined {
 }
 
 function readMark(raw: unknown): CotChainMark | undefined {
-	if (!isRecord(raw) || typeof raw.chainSeq !== 'number' || typeof raw.hash !== 'string') {
+	if (!isRecord(raw)) return undefined;
+	const { chainSeq, hash, beforeDay } = raw;
+	if (typeof chainSeq !== 'number' || typeof hash !== 'string' || typeof beforeDay !== 'string') {
 		return undefined;
 	}
-	return { chainSeq: raw.chainSeq, hash: raw.hash };
+	return { chainSeq, hash, beforeDay };
 }
 
 function readChain(raw: unknown): (CotChainState & PrunedChain) | null {
@@ -497,6 +506,8 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 	 * agent that has no failure of its own, until the person makes a change.
 	 */
 	let replacedProblem: CotStateProblem | null = null;
+	/** When the person put an older copy right. 0 when there was none to put right. */
+	let trustedSince = 0;
 	/** How many changes the person has made, as the file on disk has it. */
 	let epoch = 0;
 	/** What binds the file to its anchor. Null until the first change is saved. */
@@ -858,6 +869,7 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			({ epoch, installSecret } = freshness);
 			nothingOnDisk = false;
 			// The person has seen the state and changed it: it is theirs again.
+			if (replacedProblem !== null) trustedSince = at;
 			replacedProblem = null;
 			if (anchored && installSecret !== null) {
 				try {
@@ -997,6 +1009,11 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 		getStateProblem() {
 			const problem = loadProblem ?? replacedProblem;
 			return problem ? { ...problem } : null;
+		},
+
+		getTrustedSince() {
+			checkStateAnchor();
+			return loadProblem !== null || replacedProblem !== null ? null : trustedSince;
 		},
 
 		listEnabledAgents() {

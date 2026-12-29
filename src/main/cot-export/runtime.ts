@@ -159,6 +159,7 @@ function getRetention(): CotRetention {
 		_retention = createCotRetention({
 			listEnabledAgents: () => store.listEnabledAgents(),
 			getAgentConfig: (agentId) => store.getAgentConfig(agentId),
+			getTrustedSince: () => store.getTrustedSince(),
 			getPrunedTo: (agentId, folder) => store.getPrunedTo(agentId, folder),
 			markPruned: (agentId, folder, mark, keptSince) =>
 				store.markPruned(agentId, folder, mark, keptSince),

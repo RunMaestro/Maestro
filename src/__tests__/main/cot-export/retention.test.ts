@@ -10,7 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { listTurnFiles, turnFilePath } from '../../../main/cot-export/layout';
+import { listTurnFiles, turnFileDay, turnFilePath } from '../../../main/cot-export/layout';
 import { RETENTION_GRACE_MS, createCotRetention } from '../../../main/cot-export/retention';
 import { verifyAgentChain } from '../../../main/cot-export/verify';
 import { createCotWriter } from '../../../main/cot-export/writer';
@@ -29,6 +29,7 @@ describe('cot-export/retention', () => {
 	let prunedTo: CotChainMark | null;
 	let keptSince: number | null;
 	let saveFails: boolean;
+	let trustedSince: number | null;
 	let errors: string[];
 	let writer: CotWriter;
 
@@ -39,6 +40,7 @@ describe('cot-export/retention', () => {
 		prunedTo = null;
 		keptSince = null;
 		saveFails = false;
+		trustedSince = 0;
 		errors = [];
 		writer = createCotWriter({
 			getChainState: () => head,
@@ -57,10 +59,11 @@ describe('cot-export/retention', () => {
 	const fileOn = (day: number, turnId: string): string =>
 		turnFilePath(folder, new Date(2026, 9, day, 9, 0, 0), 'tab-1', turnId);
 
+	/** Appends one record, timed at nine on the day its file is filed under. */
 	const write = async (file: string, text: string): Promise<void> => {
 		const record = await writer.append(AGENT, file, {
 			turnId: path.basename(file),
-			ts: '2026-10-10T09:00:00.000Z',
+			ts: new Date(`${turnFileDay(file)}T09:00:00`).toISOString(),
 			kind: 'text',
 			text,
 		});
@@ -81,6 +84,7 @@ describe('cot-export/retention', () => {
 		createCotRetention({
 			listEnabledAgents: () => [AGENT],
 			getAgentConfig: () => config,
+			getTrustedSince: () => trustedSince,
 			getPrunedTo: () => prunedTo,
 			markPruned: (_agentId, _folder, mark, since) => {
 				if (saveFails) throw new Error('The mark could not be saved.');
@@ -186,6 +190,46 @@ describe('cot-export/retention', () => {
 
 		expect(await filesLeft()).toEqual([files[1]]);
 		expect(errors).toEqual([]);
+	});
+
+	it('keeps a new file that somebody moved into an old folder', async () => {
+		const files = await writeDays([1, 19, 20]);
+		const moved = fileOn(2, 'moved');
+		fs.mkdirSync(path.dirname(moved), { recursive: true });
+		fs.renameSync(files[1], moved);
+
+		await sweep();
+
+		expect(await filesLeft()).toEqual([moved, files[2]]);
+		expect(prunedTo?.chainSeq).toBe(1);
+	});
+
+	it('reports a deleted record that turns up among the kept files', async () => {
+		const files = await writeDays([1, 14, 20]);
+		const [line] = fs.readFileSync(files[0], 'utf8').split('\n');
+		await sweep();
+		expect((await verify()).ok).toBe(true);
+
+		const copy = fileOn(15, 'copy');
+		fs.mkdirSync(path.dirname(copy), { recursive: true });
+		fs.writeFileSync(copy, `${line}\n`);
+		expect((await verify()).firstBreak).toMatchObject({ file: copy, chainSeq: 0 });
+
+		fs.rmSync(copy);
+		fs.writeFileSync(files[1], `${line}\n${fs.readFileSync(files[1], 'utf8')}`);
+		expect((await verify()).firstBreak).toMatchObject({ file: files[1], chainSeq: 0 });
+	});
+
+	it.each([
+		['are not the ones the person left', null],
+		['were put right less than an hour ago', NOW - 1],
+	])('deletes nothing when the saved settings %s', async (_label, since) => {
+		const files = await writeDays([1, 20]);
+		trustedSince = since;
+
+		await sweep();
+
+		expect(await filesLeft()).toEqual(files);
 	});
 
 	it('leaves a file that holds no record alone', async () => {

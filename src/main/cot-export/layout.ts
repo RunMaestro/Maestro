@@ -92,6 +92,11 @@ export function turnFileFolder(filePath: string): string {
 	return path.resolve(filePath, '..', '..', '..', '..', '..');
 }
 
+/** The local day a turn file is filed under, as `YYYY-MM-DD`, read from its path. */
+export function turnFileDay(filePath: string): string {
+	return path.resolve(filePath).split(path.sep).slice(-5, -2).join('-');
+}
+
 const YEAR_FOLDER = /^\d{4}$/;
 const TWO_DIGIT_FOLDER = /^\d{2}$/;
 /** A turn file: `.jsonl`, and not a dotfile such as the write probe. */

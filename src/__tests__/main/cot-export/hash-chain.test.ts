@@ -307,6 +307,7 @@ describe('readChainLink', () => {
 			chainSeq: 1,
 			prevHash: first.hash,
 			hash: second.hash,
+			at: Date.parse(THINKING.ts),
 			intact: true,
 		});
 	});
@@ -324,8 +325,14 @@ describe('readChainLink', () => {
 			chainSeq: 0,
 			prevHash: COT_GENESIS_HASH,
 			hash: sealed.hash,
+			at: Date.parse(TURN_START.ts),
 			intact: false,
 		});
+	});
+
+	it('gives no time for a record that holds none it can read', () => {
+		const sealed = sealRecord({ ...TURN_START, ts: 'yesterday' }, COT_GENESIS_HASH);
+		expect(readChainLink(JSON.stringify(sealed))?.at).toBeNaN();
 	});
 
 	it('marks a record whose hash was replaced', () => {

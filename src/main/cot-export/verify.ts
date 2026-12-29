@@ -18,8 +18,10 @@
  * WHAT IT DOES NOT TREAT AS TAMPERING
  * A log with an age limit loses its oldest files to Maestro itself
  * (`retention.ts`). The last record that went is kept outside the folder, and
- * the walk starts after it (`prunedTo`). A file from before that mark that is
- * still there was about to be deleted, and its records are not looked at.
+ * the walk starts after it (`prunedTo`). A file from before that mark can still
+ * be there when a deletion was cut short, and it is passed over. That holds
+ * only for a file filed before the kept days with nothing newer in it: a record
+ * from before the mark anywhere else was put there, and is a break.
  *
  * The writer only appends, and a write that fails part of the way through can
  * leave the cut start of a line behind, or a blank line. Such a line is not a
@@ -42,13 +44,15 @@ import * as fs from 'fs';
 import { COT_GENESIS_CHAIN_SEQ, COT_GENESIS_HASH } from '../../shared/cotExport/types';
 import type { CotChainMark, CotVerifyResult } from '../../shared/cotExport/types';
 import { readChainLink } from './hash-chain';
-import { listTurnFiles } from './layout';
+import { listTurnFiles, turnFileDay } from './layout';
 
 /** The few fields of one record the walk keeps, so memory stays bounded. */
 export interface RecordTuple {
 	chainSeq: number;
 	prevHash: string;
 	hash: string;
+	/** The record's own time, in epoch milliseconds. NaN when it holds none. */
+	at: number;
 	/** Whether the stored hash is the hash the contents give. */
 	intact: boolean;
 	/** Index into the list of files, not the path, so a large log stays small. */
@@ -137,6 +141,7 @@ export async function readTurnFile(
 			chainSeq: link.chainSeq,
 			prevHash: link.prevHash,
 			hash: link.hash,
+			at: link.at,
 			intact: link.intact,
 			fileIndex,
 		});
@@ -254,6 +259,39 @@ export function findFirstBreak(
 }
 
 /**
+ * Takes the records the age limit already dealt with out of `found`. `records`
+ * is the chain that is left, in order. `strays` names each record from before
+ * the mark that a cut-short deletion cannot have left where it is.
+ */
+export function splitAtMark(
+	found: RecordTuple[],
+	files: string[],
+	prunedTo: CotChainMark | null
+): { records: RecordTuple[]; strays: FirstBreak[] } {
+	const start = prunedTo?.chainSeq ?? COT_GENESIS_CHAIN_SEQ;
+	// A position below zero is no leftover. It stays in, so the walk reports it.
+	const records = found
+		.filter((record) => record.chainSeq > start || record.chainSeq < 0)
+		.sort((a, b) => a.chainSeq - b.chainSeq);
+	if (prunedTo === null) return { records, strays: [] };
+	const liveFiles = new Set(records.map((record) => record.fileIndex));
+	const strays = found
+		.filter(
+			(record) =>
+				record.chainSeq >= 0 &&
+				record.chainSeq <= start &&
+				(liveFiles.has(record.fileIndex) ||
+					turnFileDay(files[record.fileIndex]) >= prunedTo.beforeDay)
+		)
+		.map((record) => ({
+			file: files[record.fileIndex],
+			chainSeq: record.chainSeq,
+			reason: `Record ${record.chainSeq} was already deleted by the age limit, so a file was copied in or changed.`,
+		}));
+	return { records, strays };
+}
+
+/**
  * Checks every turn file under `folder` as one chain.
  *
  * `expectedHead` is the hash of the newest record Maestro sealed, as stored
@@ -287,17 +325,13 @@ export async function verifyAgentChain(
 
 	// Concurrent turns of one agent write to different files, so file order is
 	// not chain order. The position inside each record is the order.
-	const start = prunedTo?.chainSeq ?? COT_GENESIS_CHAIN_SEQ;
-	// A position below zero is no leftover of the age limit. It stays in, so
-	// that the walk reports it.
-	const records = found
-		.filter((record) => record.chainSeq > start || record.chainSeq < 0)
-		.sort((a, b) => a.chainSeq - b.chainSeq);
+	const { records, strays } = splitAtMark(found, files, prunedTo);
 
 	// The earliest problem, whichever kind it is.
 	const firstBreak = [
 		findFirstBreak(records, files, suspects, prunedTo),
-		...misplaced.filter((moved) => prunedTo === null || moved.chainSeq > start),
+		...strays,
+		...misplaced.filter((moved) => prunedTo === null || moved.chainSeq > prunedTo.chainSeq),
 	]
 		.filter((problem): problem is FirstBreak => problem !== undefined)
 		.sort((a, b) => a.chainSeq - b.chainSeq)[0];

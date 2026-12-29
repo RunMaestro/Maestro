@@ -24,6 +24,11 @@
  * - Anything from a log that does not add up. An edited, reordered or missing
  *   record is what the log exists to show, so every file is then kept and the
  *   person is told.
+ * - A file that holds a record from the kept days. The folder a file is in is
+ *   only a name, and anyone can move a file into an older one. The time in the
+ *   record is under its hash, so that is what decides.
+ * - Anything while the saved settings are not the ones the person last left
+ *   (`getTrustedSince`). An older copy could bring back a limit they removed.
  * - A file with no record in it. Maestro cannot show that it wrote that file.
  *
  * WHEN IT RUNS
@@ -43,7 +48,7 @@ import type { CotAgentConfig, CotChainMark } from '../../shared/cotExport/types'
 import { DURATION_MS } from '../../shared/duration';
 import { addLocalDays, parseLocalYmd, toLocalYmd } from '../../shared/localDay';
 import { listTurnFiles } from './layout';
-import { findFirstBreak, readTurnFile } from './verify';
+import { findFirstBreak, readTurnFile, splitAtMark } from './verify';
 import type { FirstBreak, RecordTuple, Suspect } from './verify';
 import type { CotWriter } from './writer';
 
@@ -92,9 +97,15 @@ async function isHeldByNewerFile(
  */
 export async function planRetention(
 	folder: string,
-	options: { beforeDay: string; prunedTo: CotChainMark | null; headSeq: number }
+	options: {
+		beforeDay: string;
+		/** When the kept days begin, in epoch milliseconds. */
+		keptSince: number;
+		prunedTo: CotChainMark | null;
+		headSeq: number;
+	}
 ): Promise<CotRetentionPlan> {
-	const { beforeDay, prunedTo, headSeq } = options;
+	const { beforeDay, keptSince, prunedTo, headSeq } = options;
 	const start = prunedTo?.chainSeq ?? COT_GENESIS_CHAIN_SEQ;
 	const files = await listTurnFiles(folder, { beforeDay });
 	const records: RecordTuple[] = [];
@@ -108,19 +119,21 @@ export async function planRetention(
 		if (records.length === from) continue;
 		let min = Infinity;
 		let max = -Infinity;
+		let isOld = true;
 		for (let i = from; i < records.length; i++) {
 			min = Math.min(min, records[i].chainSeq);
 			max = Math.max(max, records[i].chainSeq);
+			// A record with no readable time is not known to be old.
+			if (!(records[i].at < keptSince)) isOld = false;
 		}
-		// What the unread rest of a file holds is not known, so the file stays.
-		spans.push({ file: files[index], min, max: complete ? max : Infinity });
+		// A file with a record from the kept days stays. So does one that could not
+		// be read to the end, since what the rest of it holds is not known.
+		spans.push({ file: files[index], min, max: complete && isOld ? max : Infinity });
 	}
 
 	const refuse = (problem: string): CotRetentionPlan => ({ files: [], mark: null, problem });
-	const live = records
-		.filter((record) => record.chainSeq > start || record.chainSeq < 0)
-		.sort((a, b) => a.chainSeq - b.chainSeq);
-	const moved = misplaced.find((found) => found.chainSeq > start);
+	const { records: live, strays } = splitAtMark(records, files, prunedTo);
+	const moved = [...strays, ...misplaced.filter((found) => found.chainSeq > start)][0];
 	if (moved) return refuse(moved.reason);
 
 	/** The last position up to which the old files hold every record. */
@@ -147,13 +160,26 @@ export async function planRetention(
 		else doomed.push(span.file);
 	}
 	const last = live.find((record) => record.chainSeq === end - 1);
-	return { files: doomed, mark: last ? { chainSeq: last.chainSeq, hash: last.hash } : null };
+	if (!last) return { files: doomed, mark: null };
+	// Never an earlier day than the last pass used, which a longer limit gives:
+	// what that pass left behind is still a leftover.
+	const markDay = prunedTo && prunedTo.beforeDay > beforeDay ? prunedTo.beforeDay : beforeDay;
+	return {
+		files: doomed,
+		mark: { chainSeq: last.chainSeq, hash: last.hash, beforeDay: markDay },
+	};
 }
 
 /** Everything the sweep needs from outside. */
 export interface CotRetentionDeps {
 	listEnabledAgents: () => string[];
 	getAgentConfig: (agentId: string) => CotAgentConfig;
+	/**
+	 * Since when the saved settings are known to be the ones the person last
+	 * left, in epoch milliseconds, or null while they are not. The rest after a
+	 * change (`RETENTION_GRACE_MS`) counts from here too.
+	 */
+	getTrustedSince: () => number | null;
 	/** The last record an earlier pass removed from the chain in `folder`. */
 	getPrunedTo: (agentId: string, folder: string) => CotChainMark | null;
 	/**
@@ -196,7 +222,9 @@ export function createCotRetention(deps: CotRetentionDeps): CotRetention {
 	function firstKeptDay(config: CotAgentConfig): string | null {
 		if (!config.enabled || config.folder === null || config.retentionDays === undefined)
 			return null;
-		if (deps.now() - config.updatedAt < RETENTION_GRACE_MS) return null;
+		const trustedSince = deps.getTrustedSince();
+		if (trustedSince === null) return null;
+		if (deps.now() - Math.max(config.updatedAt, trustedSince) < RETENTION_GRACE_MS) return null;
 		return addLocalDays(toLocalYmd(deps.now()), -config.retentionDays);
 	}
 
@@ -216,6 +244,7 @@ export function createCotRetention(deps: CotRetentionDeps): CotRetention {
 
 			const plan = await planRetention(folder, {
 				beforeDay,
+				keptSince: keptSince.getTime(),
 				prunedTo: deps.getPrunedTo(agentId, folder),
 				headSeq: state.chainSeq,
 			});
