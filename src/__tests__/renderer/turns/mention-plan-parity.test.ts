@@ -6,13 +6,24 @@
  * the same roster and message they must agree on the targets, the routing, and whether the source
  * agent is sent to. This feeds both the same cases.
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { planCrossAgentMentions } from '../../../renderer/services/crossAgentMentions';
+import {
+	dispatchCrossAgentMentionsForMessage,
+	planCrossAgentMentions,
+} from '../../../renderer/services/crossAgentMentions';
+import * as peerMirror from '../../../renderer/services/peerMirror';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { resolveAgentMention } from '../../../renderer/utils/mentionChipResolve';
 import type { Group, Session } from '../../../renderer/types';
-import { planMentions } from '../../../shared/maestro-lib/mentions/roster';
-import { createMockSession } from '../../helpers/mockSession';
+import {
+	buildAgentMentionSuggestions,
+	planMentions,
+} from '../../../shared/maestro-lib/mentions/roster';
+import { spliceMentionLiteral } from '../../../shared/maestro-lib/mentions/trigger';
+import { createMockSession, createMockSessionWithTab } from '../../helpers/mockSession';
+import { mockTheme } from '../../helpers/mockTheme';
 
 const SESSIONS: Session[] = [
 	createMockSession({ id: 'src', name: 'Frontend' }),
@@ -67,6 +78,39 @@ describe('mention planning parity', () => {
 			);
 		});
 	}
+
+	it('routes the selected Codex row when a Claude Code agent shares its name', async () => {
+		const source = createMockSessionWithTab({ id: 'src', name: 'Frontend' });
+		const sessions = [
+			source,
+			...SESSIONS.slice(1),
+			createMockSession({ id: 'local-maestro', name: 'Maestro', toolType: 'claude-code' }),
+			createMockSession({
+				id: 'hosted-maestro',
+				name: 'Maestro',
+				toolType: 'codex',
+				liftedTo: { peer: 'box', agentId: 'host-codex', at: 1 },
+			}),
+		];
+		useSessionStore.setState({ sessions });
+		const codex = buildAgentMentionSuggestions(sessions, GROUPS, 'src').find(
+			(row) => row.targetSessionId === 'hosted-maestro'
+		)!;
+		const { value } = spliceMentionLiteral('@Maes', 0, 'Maes', codex.value);
+		const message = value + 'welcher Branch?';
+		const expected = { targetSessionIds: ['hosted-maestro'], routing: 'only', suppressLocal: true };
+		expect(planCrossAgentMentions(message, 'src')).toMatchObject(expected);
+		expect(resolveAgentMention(codex.value.slice(1).trimEnd(), mockTheme)).toMatchObject({
+			label: 'Maestro',
+			sessionId: 'hosted-maestro',
+		});
+		useSessionStore.setState({ sessions: [...sessions].reverse() });
+		expect(planCrossAgentMentions(message, 'src')).toMatchObject(expected);
+		useSessionStore.setState({
+			sessions: sessions.filter((agent) => agent.id !== 'local-maestro'),
+		});
+		expect(planCrossAgentMentions(message, 'src')).toMatchObject(expected);
+	});
 
 	it('covers every routing', () => {
 		const routings = new Set(

@@ -23,11 +23,7 @@
  * Pure: no IO, no clock, no globals beyond one memo cache.
  */
 
-import {
-	formatGroupMentionExpansion,
-	getMentionNameForContext,
-	normalizeMentionName,
-} from '../../group-chat-types';
+import { getMentionNameForContext, normalizeMentionName } from '../../group-chat-types';
 import {
 	inferMentionTiming,
 	messageStartsWithAgentMention,
@@ -94,6 +90,34 @@ export interface AgentMentionSuggestion<T extends string = string> {
 /** Cap results so a picker never grows an unbounded row list. */
 export const MAX_SUGGESTION_RESULTS = 15;
 
+function agentMentionTokens<T extends string>(agents: readonly MentionableAgent<T>[]) {
+	// Assign aliases before excluding the source, so chips and sends use the
+	// same tokens regardless of which agent is composing the message.
+	const mentionable = agents.filter((agent) => agent.toolType !== 'terminal');
+	const peerNames = mentionable.map((agent) => agent.name);
+	const candidates = mentionable.map((agent) => getMentionNameForContext(agent.name, peerNames));
+	const tokenCounts = new Map<string, number>();
+	for (const candidate of candidates) {
+		const token = candidate.toLowerCase();
+		tokenCounts.set(token, (tokenCounts.get(token) ?? 0) + 1);
+	}
+
+	const reservedTokens = new Set(tokenCounts.keys());
+	return mentionable.map((agent, index) => {
+		const candidate = candidates[index];
+		// Keep the qualified token resolvable even if a same-named agent drops
+		// out while the picked mention is in a draft or queued message.
+		let qualified = `${normalizeMentionName(agent.name)}-${agent.id}`;
+		while (reservedTokens.has(qualified.toLowerCase())) qualified += '-';
+		reservedTokens.add(qualified.toLowerCase());
+		return {
+			agent,
+			shortToken: tokenCounts.get(candidate.toLowerCase()) === 1 ? candidate : undefined,
+			qualified,
+		};
+	});
+}
+
 /**
  * Every mentionable agent/group row for the `@` picker. Terminal-only agents are
  * excluded, groups with no members are skipped, and `currentSessionId` (the
@@ -104,56 +128,44 @@ export function buildAgentMentionSuggestions<T extends string>(
 	groups: readonly MentionableGroup[] | undefined,
 	currentSessionId: string | null | undefined
 ): AgentMentionSuggestion<T>[] {
-	const mentionable = agents.filter((s) => s.toolType !== 'terminal' && s.id !== currentSessionId);
-	const peerNames = mentionable.map((s) => s.name);
+	const agentRows: AgentMentionSuggestion<T>[] = [];
+	for (const { agent, shortToken, qualified } of agentMentionTokens(agents)) {
+		if (agent.id === currentSessionId) continue;
+		agentRows.push({
+			value: `@${shortToken ?? qualified} `,
+			displayText: agent.name,
+			kind: 'agent',
+			targetSessionId: agent.id,
+			toolType: agent.toolType,
+			isSshRemote: Boolean(agent.sessionSshRemoteConfig?.enabled),
+			sshRemoteId: agent.sessionSshRemoteConfig?.remoteId ?? null,
+			score: 0,
+		});
+	}
 
 	const result: AgentMentionSuggestion<T>[] = [];
-
 	// Groups first so that, on a score tie, groups sort above agents.
 	if (groups) {
+		const rowsById = new Map(agentRows.map((row) => [row.targetSessionId, row]));
 		for (const group of groups) {
-			const members = mentionable.filter((s) => s.groupId === group.id);
+			const members = agents.filter(
+				(agent) => agent.groupId === group.id && rowsById.has(agent.id)
+			);
 			if (members.length === 0) continue;
 			result.push({
 				value: `@${normalizeMentionName(group.name)} `,
 				displayText: group.name,
 				kind: 'group',
 				groupId: group.id,
-				memberSessionIds: members.map((m) => m.id),
-				// Built from the same peer roster the agent rows below use, so an
-				// expanded member token is byte-identical to picking that agent.
-				memberMentionValue: formatGroupMentionExpansion(
-					members.map((m) => m.name),
-					peerNames
-				),
+				memberSessionIds: members.map((member) => member.id),
+				memberMentionValue: members.map((member) => rowsById.get(member.id)!.value).join(''),
 				score: 0,
 			});
 		}
 	}
-
-	for (const s of mentionable) {
-		result.push({
-			value: `@${getMentionNameForContext(s.name, peerNames)} `,
-			displayText: s.name,
-			kind: 'agent',
-			targetSessionId: s.id,
-			toolType: s.toolType,
-			isSshRemote: Boolean(s.sessionSshRemoteConfig?.enabled),
-			sshRemoteId: s.sessionSshRemoteConfig?.remoteId ?? null,
-			score: 0,
-		});
-	}
+	result.push(...agentRows);
 
 	return result;
-}
-
-/**
- * The normalized token (`@name ` -> `name`, lowercased) a suggestion inserts.
- * Matches how `parseAgentMentions` reports `mentionName`, folded to lower case
- * so `@Review-Bot` resolves the same as `@review-bot`.
- */
-function suggestionToken(suggestion: AgentMentionSuggestion): string {
-	return suggestion.value.replace(/^@/, '').trimEnd().toLowerCase();
 }
 
 /**
@@ -205,41 +217,45 @@ export function filterAgentMentionSuggestions<T extends string>(
  */
 export function buildKnownMentionNameSet(
 	agents: readonly MentionableAgent[],
-	groups: readonly MentionableGroup[] | undefined,
+	_groups: readonly MentionableGroup[] | undefined,
 	currentSessionId: string | null | undefined
 ): ReadonlySet<string> {
-	const signature = mentionRosterSignature(agents, groups);
-	if (signature !== knownMentionCacheSignature) {
-		knownMentionCacheSignature = signature;
-		knownMentionCache.clear();
-	}
-
-	const key = currentSessionId ?? '';
-	const cached = knownMentionCache.get(key);
-	if (cached) return cached;
-
-	const built: ReadonlySet<string> = new Set(
-		buildAgentMentionSuggestions(agents, groups, currentSessionId)
-			.filter((item) => item.kind === 'agent')
-			.map(suggestionToken)
-	);
-	knownMentionCache.set(key, built);
-	return built;
+	return mentionLookup(agents, currentSessionId).names;
 }
 
-/**
- * Cache for {@link buildKnownMentionNameSet}, keyed by the mentioning agent and
- * invalidated whenever {@link mentionRosterSignature} changes.
- *
- * The set costs O(agents^2) Unicode normalizations to build, and the rendered
- * transcript asks for it at the top of every markdown transform while an agent
- * streams, so it is paid once per roster change rather than once per call. Keyed
- * by `currentSessionId` because callers disagree about it and run in the same
- * frame (the transcript excludes nobody, a composer excludes its own agent); a
- * single entry would thrash. Bounded by the roster, since a change clears it.
- */
-const knownMentionCache = new Map<string, ReadonlySet<string>>();
-let knownMentionCacheSignature: string | null = null;
+interface MentionLookup {
+	names: ReadonlySet<string>;
+	idsByToken: ReadonlyMap<string, string>;
+}
+
+// Streaming replaces the sessions array. Rebuild only when the agent roster
+// changes, so transcript chips can reuse the same aliases as the send path.
+const mentionLookups = new Map<string, MentionLookup>();
+let lookupSignature: string | null = null;
+
+function mentionLookup(
+	agents: readonly MentionableAgent[],
+	currentSessionId: string | null | undefined
+): MentionLookup {
+	const signature = mentionRosterSignature(agents);
+	if (signature !== lookupSignature) {
+		lookupSignature = signature;
+		mentionLookups.clear();
+	}
+	const key = currentSessionId ?? '';
+	const cached = mentionLookups.get(key);
+	if (cached) return cached;
+
+	const idsByToken = new Map<string, string>();
+	for (const { agent, shortToken, qualified } of agentMentionTokens(agents)) {
+		if (agent.id === currentSessionId) continue;
+		idsByToken.set(qualified.toLowerCase(), agent.id);
+		if (shortToken) idsByToken.set(shortToken.toLowerCase(), agent.id);
+	}
+	const lookup = { names: new Set(idsByToken.keys()), idsByToken };
+	mentionLookups.set(key, lookup);
+	return lookup;
+}
 
 /**
  * An O(agents) fingerprint of everything the mention roster derives from.
@@ -247,20 +263,13 @@ let knownMentionCacheSignature: string | null = null;
  * every streaming flush. What the tokens depend on is each mentionable agent's
  * id and name (`toolType` decides who is mentionable at all).
  */
-function mentionRosterSignature(
-	agents: readonly MentionableAgent[],
-	groups: readonly MentionableGroup[] | undefined
-): string {
+function mentionRosterSignature(agents: readonly MentionableAgent[]): string {
 	// NUL and SOH separate the fields. A name is user-supplied and can contain any
 	// printable character, so a printable delimiter could let two rosters collide.
 	const parts: string[] = [];
 	for (const s of agents) {
 		if (s.toolType === 'terminal') continue;
 		parts.push(s.id, '\u0000', s.name, '\u0001');
-	}
-	parts.push('\u0002');
-	if (groups) {
-		for (const g of groups) parts.push(g.id, '\u0000', g.name, '\u0001');
 	}
 	return parts.join('');
 }
@@ -279,28 +288,20 @@ function mentionRosterSignature(
 export function resolveMentionedTargetSessionIds(
 	message: string,
 	agents: readonly MentionableAgent[],
-	groups: readonly MentionableGroup[] | undefined,
+	_groups: readonly MentionableGroup[] | undefined,
 	currentSessionId: string | null | undefined
 ): string[] {
 	// Fast path: no `@` at all -> nothing to resolve, skip building the roster.
 	if (!message.includes('@')) return [];
 
-	const byToken = new Map<string, AgentMentionSuggestion>();
-	for (const item of buildAgentMentionSuggestions(agents, groups, currentSessionId)) {
-		if (item.kind !== 'agent') continue; // Groups are not targets - see above.
-		const token = suggestionToken(item);
-		if (!byToken.has(token)) byToken.set(token, item);
-	}
-
-	// Pass the roster so a file-shaped agent name like `@RunMaestro.ai` parses as
-	// an agent mention instead of being dropped as a file.
-	const mentions = parseAgentMentions(message, new Set(byToken.keys()));
+	const { names, idsByToken } = mentionLookup(agents, currentSessionId);
+	const mentions = parseAgentMentions(message, names);
 	if (mentions.length === 0) return [];
 
 	const targetIds: string[] = [];
 	const seen = new Set<string>();
 	for (const mention of mentions) {
-		const id = byToken.get(mention.mentionName.toLowerCase())?.targetSessionId;
+		const id = idsByToken.get(mention.mentionName.toLowerCase());
 		if (id && !seen.has(id)) {
 			seen.add(id);
 			targetIds.push(id);

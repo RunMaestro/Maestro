@@ -278,7 +278,7 @@ describe('buildKnownMentionNameSet', () => {
 			expect(second).not.toBe(first);
 		});
 
-		it('rebuilds when only a group is renamed', () => {
+		it('reuses the agent name set when only a group is renamed', () => {
 			const roster = [agent('a', 'Alpha', { groupId: 'g1' })];
 			const before = buildKnownMentionNameSet(
 				roster,
@@ -290,7 +290,7 @@ describe('buildKnownMentionNameSet', () => {
 				[{ id: 'g1', name: 'Crew', emoji: '', collapsed: false }],
 				'current'
 			);
-			expect(after).not.toBe(before);
+			expect(after).toBe(before);
 		});
 	});
 });
