@@ -19,7 +19,9 @@ import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { useSessionStore } from '../../stores/sessionStore';
+import { notifyToast } from '../../stores/notificationStore';
 import { useUIStore, type PianolaPage } from '../../stores/uiStore';
+import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import type { Theme } from '../../types';
 import { Dot, FailureNotice, PnlButton } from './controls';
 import { DamagedFiles, useDamagedFiles } from './DamagedFiles';
@@ -29,7 +31,8 @@ import { MemoryPage } from './MemoryPage';
 import { Instructions, useInstructions } from './Instructions';
 import { NeedsYou } from './NeedsYou';
 import { StartPage } from './StartPage';
-import { Away, Finished, Moving, OutcomeBox } from './Work';
+import type { PianolaPrStatus } from '../../../main/pianola/pianola-pr-watch';
+import { Away, Finished, Goals, Moving, OpenPullRequests, OutcomeBox } from './Work';
 import { Reader, ReaderProblem } from './Reader';
 import { ProgramsPage } from './ProgramsPage';
 import { RuleEditor } from './RuleEditor';
@@ -122,7 +125,52 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	const [toolsOpen, setToolsOpen] = useState(false);
 	const [sweeping, setSweeping] = useState(false);
 	const [sweepMessage, setSweepMessage] = useState<string | null>(null);
+	const [openPrs, setOpenPrs] = useState<PianolaPrStatus[]>([]);
+	const [fixingPrs, setFixingPrs] = useState(false);
 	const tabsRef = useRef<HTMLDivElement>(null);
+
+	const mountedRef = useRef(true);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+
+	const refreshPrStatus = useCallback(async (fix = false): Promise<void> => {
+		if (!window.maestro.pianola.getPrStatus) return;
+		if (fix) setFixingPrs(true);
+		try {
+			const res = await window.maestro.pianola.getPrStatus(fix ? { fix: true } : undefined);
+			if (!mountedRef.current) return;
+			setOpenPrs(res.prs);
+			if (fix && res.dispatchedFixes.length > 0) {
+				setSweepMessage(
+					`Dispatched CI fix prompts for ${res.dispatchedFixes.map((f) => `PR #${f.prNumber}`).join(', ')}.`
+				);
+			}
+		} catch (err) {
+			if (fix && mountedRef.current) {
+				notifyToast({
+					color: 'red',
+					title: 'Could not dispatch CI fix',
+					message: ipcErrorMessage(err),
+				});
+			}
+		} finally {
+			if (fix && mountedRef.current) setFixingPrs(false);
+		}
+	}, []);
+
+	useEffect(() => {
+		if (!driving) {
+			setOpenPrs([]);
+			return;
+		}
+		void refreshPrStatus(false);
+		const timer = setInterval(() => void refreshPrStatus(false), 60_000);
+		return () => clearInterval(timer);
+	}, [driving, refreshPrStatus]);
 
 	const runSweep = useCallback(async (): Promise<void> => {
 		if (!supervisor.sweepWaiting || sweeping) return;
@@ -467,6 +515,13 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							) : (
 								nothing && <p className="pnl-calm">{nothing}</p>
 							)}
+							<Goals goals={portfolio.goals} sessions={sessions} onOpen={onJumpToAgent} />
+							<OpenPullRequests
+								prs={openPrs}
+								fixing={fixingPrs}
+								onFixFailing={() => void refreshPrStatus(true)}
+								onOpen={onJumpToAgent}
+							/>
 							<Moving chats={chats} onOpen={onJumpToAgent} />
 							<Finished chats={chats} onOpen={onJumpToAgent} />
 							<details className="pnl-who">

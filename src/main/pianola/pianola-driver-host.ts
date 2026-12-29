@@ -51,6 +51,7 @@ import { readInstructions, writeReading } from './pianola-instructions-store';
 import { getPianolaMemory } from './memory-host';
 import type { MemoryPacket } from '../../shared/pianola/memory';
 import { describeFinished, FinishedNotices } from './pianola-notices';
+import { maybePollDrivenPullRequests } from './pianola-pr-watch';
 import * as store from './pianola-store-main';
 import {
 	askReader,
@@ -617,4 +618,5 @@ export function resumeHandedTurns(native: Callbacks): void {
 		.catch((error: unknown) =>
 			logger.warn('Handed turns not taken up', '[PianolaDriver]', { reason: String(error) })
 		);
+	maybePollDrivenPullRequests(native);
 }

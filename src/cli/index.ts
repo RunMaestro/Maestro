@@ -3912,6 +3912,14 @@ registerSubcommands(pianola, {
 		{ '--json': 'Output as JSON' },
 		(options) => pianolaManageCmd.pianolaSweep(options),
 	],
+	'pr-status': [
+		'Inspect open pull requests and CI checks across active driven branches, optionally dispatching fixes',
+		{
+			'--fix': 'Dispatch failing CI check logs back into idle owning agent tabs',
+			'--json': 'Output as JSON',
+		},
+		(options) => pianolaManageCmd.pianolaPrStatus(options),
+	],
 	presets: [
 		'List built-in plain-English instruction presets for Pianola',
 		{ '--json': 'Output as JSON' },

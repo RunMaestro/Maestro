@@ -4261,6 +4261,15 @@ Immediately sweep pre-existing idle waiting chats across active driving scopes
 | -------- | -------------- | ------- |
 | `--json` | Output as JSON | -       |
 
+## `maestro-cli pianola pr-status`
+
+Inspect open pull requests and CI checks across active driven branches, optionally dispatching fixes
+
+| Option   | Description                                                     | Default |
+| -------- | --------------------------------------------------------------- | ------- |
+| `--fix`  | Dispatch failing CI check logs back into idle owning agent tabs | -       |
+| `--json` | Output as JSON                                                  | -       |
+
 ## `maestro-cli pianola presets`
 
 List built-in plain-English instruction presets for Pianola

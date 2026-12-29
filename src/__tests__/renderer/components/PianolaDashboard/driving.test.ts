@@ -62,13 +62,23 @@ describe('what the page says about driven work', () => {
 	});
 
 	it('lists a choice it made with what the agent then did, and says when nothing was checked', () => {
-		const done = decided('two', 21, { outcome: 'done' });
+		const done = decided('two', 21, {
+			outcome: 'done',
+			diffSummary: '3 files changed, 42 insertions(+)',
+			prUrl: 'https://github.com/RunMaestro/Maestro/pull/2504',
+			prNumber: 2504,
+			prChecks: 'pass',
+		});
 		const { moving, finished } = deriveDriving([session('idle', chat)], [pick, done], NOW);
 		expect(moving).toEqual([]);
 		expect(finished).toMatchObject([
 			{
 				goal: 'Finish the hero.',
 				unchecked: true,
+				diffSummary: '3 files changed, 42 insertions(+)',
+				prUrl: 'https://github.com/RunMaestro/Maestro/pull/2504',
+				prNumber: 2504,
+				prChecks: 'pass',
 				decided: [
 					{ id: 'one', question: 'Red or green?', took: 'I took green, like the buttons.' },
 				],

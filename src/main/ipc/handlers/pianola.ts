@@ -58,6 +58,10 @@ import {
 	type PianolaSweepResult,
 } from '../../pianola/pianola-driver-host';
 import {
+	stewardDrivenPullRequests,
+	type PianolaPrWatchResult,
+} from '../../pianola/pianola-pr-watch';
+import {
 	hasInvalidLocalEndpoint,
 	PIANOLA_READER_SETTING,
 	readReaderSetting,
@@ -1425,6 +1429,22 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		}
 		return sweepWaitingChats(nativeCallbacks);
 	});
+
+	/** Inspect open PRs and CI status across driven local agents, optionally dispatching CI fixes. */
+	ipcMain.handle(
+		'pianola:pr-status',
+		async (event, rawOptions?: unknown): Promise<PianolaPrWatchResult> => {
+			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+			const mods = await loadPianolaModules();
+			if (!isOwnerCaller(event, mods) && !isActiveCli(event)) {
+				throw new Error('Only the owner or the local CLI can inspect driven PR status.');
+			}
+			const nativeCallbacks = deps.getWebServer?.()?.getPianolaDriverCallbacks();
+			if (!nativeCallbacks) return { prs: [], dispatchedFixes: [] };
+			const dispatchFixes = isRecord(rawOptions) && rawOptions.fix === true;
+			return stewardDrivenPullRequests(nativeCallbacks, { dispatchFixes });
+		}
+	);
 
 	/** Which model gets to read chats is the owner's to say. */
 	ipcMain.handle(

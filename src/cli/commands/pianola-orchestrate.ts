@@ -1265,12 +1265,56 @@ export async function pianolaOrchestrate(
 				toolType = choice.toolType;
 			}
 
-			const result = await client.sendCommand<CreateSessionResult>(
+			const targetCwd = task.cwd || process.cwd();
+			const normalizedTarget = path.resolve(targetCwd).toLowerCase();
+			const siblingUsesSameCwd = state.plan.tasks.some(
+				(other) =>
+					other.id !== task.id &&
+					(other.status === 'running' || other.status === 'fixing' || !!other.agentId) &&
+					path.resolve(other.cwd || process.cwd()).toLowerCase() === normalizedTarget
+			);
+			const parentOwner = siblingUsesSameCwd
+				? (sessionsCache?.owners ?? []).find(
+						(owner) =>
+							!owner.isPianola &&
+							owner.remote === false &&
+							owner.cwd &&
+							path.resolve(owner.cwd).toLowerCase() === normalizedTarget
+					)
+				: undefined;
+
+			let result: CreateSessionResult | undefined;
+			if (parentOwner && fs.existsSync(path.join(targetCwd, '.git'))) {
+				const safeTaskSlug = task.id.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 20) || 'task';
+				const suffix = generateUUID().slice(0, 6);
+				const branchName = `pianola/${plan.id.slice(0, 8)}-${safeTaskSlug}-${suffix}`;
+				try {
+					const worktreeResult = await client.sendCommand<CreateSessionResult>(
+						{
+							type: 'create_worktree_session',
+							parentSessionId: parentOwner.id,
+							branchName,
+							background: true,
+						},
+						'create_worktree_session_result'
+					);
+					if (worktreeResult.success && worktreeResult.sessionId) {
+						console.log(
+							`[orchestrator] isolated parallel task "${task.title}" in worktree branch ${branchName}`
+						);
+						result = worktreeResult;
+					}
+				} catch {
+					// Non-git repo or worktree unsupported on this host: fall back to standard session.
+				}
+			}
+
+			result ??= await client.sendCommand<CreateSessionResult>(
 				{
 					type: 'create_session',
 					name: task.title,
 					toolType,
-					cwd: task.cwd || process.cwd(),
+					cwd: targetCwd,
 				},
 				'create_session_result'
 			);

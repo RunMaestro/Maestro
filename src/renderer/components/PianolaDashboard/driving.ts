@@ -14,6 +14,8 @@ interface ChatSubject {
 	agentId: string;
 	tabId: string;
 	agentName: string;
+	/** Active branch or worktree branch when known. */
+	branch?: string;
 	/** What the person asked for, on one line. */
 	goal: string;
 }
@@ -23,6 +25,8 @@ export interface MovingChat extends ChatSubject {
 	told?: string;
 	/** Pianola is deciding its last turn right now. */
 	reading: boolean;
+	/** Live operator phase for the fleet strip. */
+	phase: 'reading' | 'steering' | 'working';
 	/** How many times Pianola moved it on since the person last wrote. */
 	steps: number;
 	since: number;
@@ -44,6 +48,12 @@ export interface FinishedChat extends ChatSubject {
 	reason: string;
 	/** What shows it, such as a check that passed. */
 	proof?: string;
+	/** Compact git diff summary captured when this turn settled. */
+	diffSummary?: string;
+	/** Open pull request link and CI status when detected on the branch. */
+	prUrl?: string;
+	prNumber?: number;
+	prChecks?: 'pass' | 'fail' | 'pending';
 	/** Damage that was put right on the way. */
 	repaired?: string;
 	/** Code changed and no check on record says that it works. */
@@ -133,19 +143,23 @@ export function deriveDriving(
 			if (!goal) continue;
 			const own = records.filter((record) => Date.parse(record.timestamp) >= goal.at);
 			const sent = own.filter((record) => record.drive?.outcome === 'send' && record.dispatched);
+			const branch = session.worktreeBranch || session.gitBranches?.[0] || undefined;
 			const subject: ChatSubject = {
 				agentId: session.id,
 				tabId: tab.id,
 				agentName: session.name,
+				...(branch ? { branch } : {}),
 				goal: goal.text,
 			};
 			if (tab.state === 'busy' || reading) {
 				const told = sent.at(-1)?.decision;
+				const hasTold = told?.action === 'auto_answer';
 				moving.push({
 					...subject,
 					reading,
+					phase: reading ? 'reading' : hasTold ? 'steering' : 'working',
 					steps: sent.length,
-					...(told?.action === 'auto_answer' ? { told: told.answer } : {}),
+					...(hasTold ? { told: told.answer } : {}),
 					since: goal.at,
 				});
 				continue;
@@ -161,6 +175,10 @@ export function deriveDriving(
 				id: closed.id,
 				reason: closed.drive.reason,
 				...(closed.drive.proof ? { proof: shortProof(closed.drive.proof) } : {}),
+				...(closed.drive.diffSummary ? { diffSummary: closed.drive.diffSummary } : {}),
+				...(closed.drive.prUrl ? { prUrl: closed.drive.prUrl } : {}),
+				...(closed.drive.prNumber !== undefined ? { prNumber: closed.drive.prNumber } : {}),
+				...(closed.drive.prChecks ? { prChecks: closed.drive.prChecks } : {}),
 				...(closed.drive.harm ? { repaired: closed.drive.harm } : {}),
 				unchecked: !closed.drive.proof && own.some((record) => record.drive?.edited),
 				steps: sent.length,
