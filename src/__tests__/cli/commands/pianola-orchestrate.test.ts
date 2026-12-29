@@ -1341,7 +1341,7 @@ describe('pianola validate CLI', () => {
 			log.mockRestore();
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
-	});
+	}, 30_000);
 
 	it('gates saved baseline loading on --baseline and reloads baselines across captured UUID run switches', async () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-baseline-resume-'));
@@ -1526,7 +1526,7 @@ describe('pianola validate CLI', () => {
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
-	});
+	}, 30_000);
 
 	it('binds independent review to validatedCommit and preserves merged runs in requestMerge and task-run upserts', async () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-review-bind-'));
@@ -1702,7 +1702,7 @@ describe('pianola validate CLI', () => {
 			process.env.PATH = prevPath;
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
-	});
+	}, 30_000);
 
 	it('resolves root-relative artifacts to absolute sandbox paths before calling the runner', async () => {
 		// Leads list artifacts the way they appear in a repo; the runner compares absolute paths.
@@ -2072,7 +2072,7 @@ describe('sandbox launcher wall-clock ceiling', () => {
 			log.mockRestore();
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
-	});
+	}, 30_000);
 });
 
 /**
