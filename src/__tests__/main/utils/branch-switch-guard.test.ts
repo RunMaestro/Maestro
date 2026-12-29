@@ -143,6 +143,39 @@ describe('branchSwitchBlocker', () => {
 		expect(vi.mocked(execGit).mock.calls[0][4]).toEqual({ timeout: READ_ONLY_GIT_TIMEOUT_MS });
 	});
 
+	it.each([
+		['ran out of time', 'ETIMEDOUT'],
+		['lost the connection', 255],
+	])('counts all work on an SSH host that %s on the first question', async (_how, exitCode) => {
+		const ssh = { id: 'box' } as SshRemoteConfig;
+		const lost = () =>
+			vi.mocked(execGit).mockResolvedValueOnce({ exitCode, stdout: '', stderr: '' });
+		const blocker = (processes: WorkTreeProcess[]) => {
+			lost();
+			return branchSwitchBlocker(deps(processes), '/not/here', ssh, '/repo');
+		};
+		const turn = proc(`${AGENT}-ai-tab1`, '/worktrees/feature', { sshRemoteId: 'box' });
+
+		vi.mocked(execGit).mockClear();
+		expect(await blocker([turn])).toMatch(/^Maestro has a turn running/);
+		expect(execGit).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(execGit).mock.calls[0][4]).toEqual({ timeout: READ_ONLY_GIT_TIMEOUT_MS });
+		expect(await blocker([{ ...turn, sshRemoteId: 'box-2' }, proc(OTHER, '/repo')])).toBeNull();
+
+		await beginRemoteSync('pull', '/not/here', { ...ssh, id: 'box-2' }, '/repo');
+		await beginRemoteSync('pull', '/repo');
+		const release = await beginRemoteSync('push', '/not/here', ssh, '/worktrees/feature');
+		expect(await blocker([])).toMatch(/^A git push is running/);
+		release();
+		expect(await blocker([])).toBeNull();
+	});
+
+	it('sees a turn in a directory whose name starts with two dots', async () => {
+		const turn = (dir: string) => deps([proc(`${AGENT}-ai-tab1`, dir)]);
+		expect(await branchSwitchBlocker(turn('/repo/..cache/app'), '/repo')).toMatch(/^Maestro/);
+		expect(await branchSwitchBlocker(turn('/repo/../elsewhere'), '/repo')).toBeNull();
+	});
+
 	it('prefers projectPath over cwd (SSH spawns run locally from home)', async () => {
 		const result = await branchSwitchBlocker(
 			deps([proc(`${AGENT}-ai-tab1`, '/Users/me', { projectPath: '/repo' })]),

@@ -945,6 +945,9 @@ describe('files whose changes git was told to overlook', () => {
 			const undo = await restoreCheckpoint({ cwd: repo }, result.safetyCheckpoint!.id);
 			expect(undo).toMatchObject({ success: true });
 			expect(git('show', ':out/file.txt')).toBe('local edit\n');
+			// As after any git checkout, a path outside the selection is in the index only.
+			expect(exists('out/file.txt')).toBe(false);
+			expect(status()).toEqual(['M  out/file.txt']);
 		});
 
 		it('takes the checkpoint when its content is unchanged', async () => {

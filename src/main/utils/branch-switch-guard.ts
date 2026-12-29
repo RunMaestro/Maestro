@@ -67,6 +67,11 @@ function askWorkTreeRoot(dir: string, sshRemote?: SshRemoteConfig | null, timeou
 	);
 }
 
+/** False when the SSH host could not be asked, which says nothing about the directory. */
+function hostAnswered(result: ExecResult): boolean {
+	return !isGitTimeout(result) && result.exitCode !== SSH_CONNECTION_FAILED;
+}
+
 /** The directory in git's answer, or null when `dir` is in no work tree. */
 function workTreeRootFrom(result: ExecResult): string | null {
 	if (result.exitCode !== 0) return null;
@@ -112,7 +117,8 @@ export async function beginRemoteSync(
 
 function isWithin(child: string, parent: string, pathMod: typeof path.posix): boolean {
 	const rel = pathMod.relative(parent, child);
-	return rel === '' || (!rel.startsWith('..') && !pathMod.isAbsolute(rel));
+	// Compare the whole first segment: a directory may be named `..cache`.
+	return rel.split(pathMod.sep)[0] !== '..' && !pathMod.isAbsolute(rel);
 }
 
 async function realpathOrSelf(p: string): Promise<string> {
@@ -131,14 +137,24 @@ export interface GuardedWorkTree {
 	holds(dir: string, sshRemoteId: string | undefined): Promise<boolean>;
 }
 
-/** The work tree that holds the directory, or null when it is not in a repo. */
+/**
+ * The work tree that holds the directory, or null when it is not in a repo.
+ *
+ * When the SSH host does not answer, its work trees cannot be told apart, so
+ * everything Maestro runs on that host counts as being in this one.
+ */
 export async function openGuardedWorkTree(
 	cwd: string,
 	sshRemote?: SshRemoteConfig | null,
 	remoteCwd?: string
 ): Promise<GuardedWorkTree | null> {
-	const root = await resolveWorkTreeRoot(sshRemote ? remoteCwd || cwd : cwd, sshRemote);
-	if (!root) return null;
+	const answer = await askWorkTreeRoot(
+		sshRemote ? remoteCwd || cwd : cwd,
+		sshRemote,
+		sshRemote ? READ_ONLY_GIT_TIMEOUT_MS : undefined
+	);
+	const root = workTreeRootFrom(answer);
+	if (!root) return sshRemote && !hostAnswered(answer) ? unansweredWorkTree(sshRemote.id) : null;
 	const localRoot = sshRemote ? root : await realpathOrSelf(root);
 	let hostAnswers = true;
 	return {
@@ -151,10 +167,10 @@ export async function openGuardedWorkTree(
 				// the caller has to wait. Asking about the next one would stall as well.
 				if (!hostAnswers) return true;
 				// Git resolves the symlinks on the host, which a path comparison here cannot.
-				const answer = await askWorkTreeRoot(candidate, sshRemote, READ_ONLY_GIT_TIMEOUT_MS);
-				hostAnswers = !isGitTimeout(answer) && answer.exitCode !== SSH_CONNECTION_FAILED;
+				const found = await askWorkTreeRoot(candidate, sshRemote, READ_ONLY_GIT_TIMEOUT_MS);
+				hostAnswers = hostAnswered(found);
 				if (!hostAnswers) return true;
-				const candidateRoot = workTreeRootFrom(answer);
+				const candidateRoot = workTreeRootFrom(found);
 				return candidateRoot ? candidateRoot === root : isWithin(candidate, root, path.posix);
 			}
 			const dir = await realpathOrSelf(candidate);
@@ -164,6 +180,15 @@ export async function openGuardedWorkTree(
 			const ownRoot = await resolveWorkTreeRoot(dir);
 			return !ownRoot || (await realpathOrSelf(ownRoot)) === localRoot;
 		},
+	};
+}
+
+/** Stands for every work tree on a host that did not answer. */
+function unansweredWorkTree(hostId: string): GuardedWorkTree {
+	const onHost = workTreeKey(hostId, '');
+	return {
+		remoteSync: [...remoteSyncsInFlight].find(([key]) => key.startsWith(onHost))?.[1].operation,
+		holds: async (_dir, sshRemoteId) => sshRemoteId === hostId,
 	};
 }
 
