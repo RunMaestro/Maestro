@@ -202,7 +202,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Focus an AI tab:** `aiTabFocusFields(tabId?)` in `src/renderer/utils/tabHelpers`.
 - **Focus a file tab:** `fileTabFocusFields(tabId)` in `src/renderer/utils/tabHelpers`.
 - **Closing a tab while the unread filter is on:** `closeTab()`'s third argument is an OVERRIDE, not a value you must supply - omit it and `src/renderer/utils/tabHelpers` reads `uiStore.showUnreadOnly` itself.
-- **Naming a tab from the user's message:** `requestTabAutoName()`, `collectNamingPrompt()`, `requestWizardTabAutoName()` in `src/renderer/services/tabAutoNaming.ts`
+- **Naming a tab from the user's message:** `requestTabAutoName()`, `collectNamingPrompt()`, `requestWizardTabAutoName()`, `requestConsultTabAutoName()` in `src/renderer/services/tabAutoNaming.ts`
 - **Which provider account an agent runs as:** `resolveAgentProfile()` / `resolveAgentAccountKey()` / `effectiveAgentCustomEnvVars()` / `resolveAgentBillingCredential()` over `PROVIDER_PROFILE_CONFIGS` in `src/shared/providerProfiles.ts`, indexed for the renderer by `useProviderProfiles(sessions)` in `src/renderer/hooks/stats/useProviderProfiles.ts`.
 - **Per-agent git actions:** `useGitAgentActions(session)` in `src/renderer/hooks/git/useGitAgentActions.ts`.
 - **What an unnamed tab is called:** `getTabDisplayName(tab)` in `src/renderer/utils/tabHelpers`, over `formatSessionId(agentSessionId)` for the id label itself (`8535E0E3`, `SES_4BCD`, `THR_ABC1`).
