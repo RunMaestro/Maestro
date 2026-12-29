@@ -613,24 +613,24 @@ export const LogItem = memo(
 				{/* Special rendering for thinking/streaming content (AI reasoning in real-time) */}
 				{log.source === 'thinking' && (
 					<div
-						className="px-3.5 py-2 text-sm font-mono border-l-2"
+						className="pl-3.5 py-1.5 text-sm border-l-2"
 						style={{
 							color: theme.colors.textMain,
-							borderColor: theme.colors.accent,
+							borderColor: `${theme.colors.accent}80`,
 						}}
 					>
 						<div className="flex items-center gap-2 mb-1">
 							<span
 								className="text-2xs px-1.5 py-0.5 rounded"
 								style={{
-									backgroundColor: `${theme.colors.accent}30`,
+									backgroundColor: `${theme.colors.accent}24`,
 									color: theme.colors.accent,
 								}}
 							>
 								thinking
 							</span>
 						</div>
-						<div className="whitespace-pre-wrap text-sm break-words">
+						<div className="whitespace-pre-wrap text-sm break-words leading-relaxed">
 							{isAIMode && !markdownEditMode ? (
 								<MarkdownRenderer
 									content={log.text}
@@ -1191,6 +1191,23 @@ export const LogItem = memo(
 							</div>
 							<div className="flex items-center gap-0.5">{actionControls}</div>
 						</div>
+					</div>
+				);
+			}
+
+			// Compact activity rows for live tool calls & progress entries so multi-step
+			// tool streams read cleanly without bulky footer bars on every step.
+			if (!crossAgent && (log.source === 'tool' || isHiddenProgressEntry(log))) {
+				return (
+					<div
+						ref={logItemRef}
+						onMouseEnter={handleRowMouseEnter}
+						className="flex flex-col group px-4 sm:px-8 py-1"
+						data-log-index={index}
+						data-log-id={log.id}
+						style={OFFSCREEN_ROW_36}
+					>
+						<div className="w-full min-w-0 relative">{messageBody}</div>
 					</div>
 				);
 			}

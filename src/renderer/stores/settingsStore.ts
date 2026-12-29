@@ -778,7 +778,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		defaultSaveToHistory: true,
 		synopsisDebounceSeconds: 0,
 		defaultShowThinking: 'on',
-		showToolCalls: false,
+		showToolCalls: true,
 		leftSidebarWidth: 256,
 		rightPanelWidth: 384,
 		modalSizes: {},
