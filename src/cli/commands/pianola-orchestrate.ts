@@ -87,6 +87,7 @@ import { generateUUID } from '../../shared/uuid';
 import {
 	checkFromVerdict,
 	evaluateValidationWithBaseline,
+	narrowValidationBaselineOnRecapture,
 	parsePersistedValidationBaseline,
 	summarizeValidationBaseline,
 	translatePianolaSandboxPath,
@@ -714,10 +715,11 @@ async function captureReviewedCommit(cwd: string | undefined): Promise<{
 }
 
 function resolveTaskCheckoutCwd(task: Pick<PianolaTask, 'cwd' | 'validation'>): string | undefined {
-	const explicitCwd = task.cwd?.trim();
-	if (explicitCwd) return explicitCwd;
-	const validationTarget = task.validation?.target?.trim();
-	if (validationTarget && fs.existsSync(validationTarget)) return validationTarget;
+	if (task.cwd && task.cwd.trim()) return task.cwd;
+	const validationTarget = task.validation?.target;
+	if (validationTarget && validationTarget.trim() && fs.existsSync(validationTarget)) {
+		return validationTarget;
+	}
 	return undefined;
 }
 
@@ -1136,7 +1138,13 @@ async function reviewTaskIndependently(
 		return { verdict: 'unavailable', reason };
 	}
 
-	const cwd = resolveTaskCheckoutCwd(task) ?? process.cwd();
+	const cwd = resolveTaskCheckoutCwd(task);
+	if (!cwd) {
+		const reason =
+			'Task checkout must be a clean git repository with a committed HEAD before independent review.';
+		markReviewState('unavailable', { lastReviewError: reason, lastReviewAt: Date.now() });
+		return { verdict: 'unavailable', reason };
+	}
 	const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
 	const beforeInfo = await captureReviewedCommit(cwd);
 	if (!beforeInfo.reviewedCommit) {
@@ -2049,13 +2057,14 @@ export async function pianolaOrchestrate(
 
 	const readPersistedBaselineForTask = (
 		task: PianolaTask,
-		expectedKey: string | null
+		expectedKey: string | null,
+		opts?: { allowNeedsRecapture?: boolean }
 	): PianolaValidationBaseline | undefined => {
 		const fromTask = parsePersistedValidationBaseline(task.validationBaseline);
-		if (fromTask && (!expectedKey || !fromTask.key || fromTask.key === expectedKey)) {
-			return fromTask;
-		}
-		return undefined;
+		if (!fromTask) return undefined;
+		if (expectedKey && fromTask.key && fromTask.key !== expectedKey) return undefined;
+		if (fromTask.needsRecapture && !opts?.allowNeedsRecapture) return undefined;
+		return fromTask;
 	};
 
 	const captureBaselineIfEnabled = async (
@@ -2064,8 +2073,8 @@ export async function pianolaOrchestrate(
 		if (!options.baseline || !task.validation || programPausedNow()) return undefined;
 		const key = baselineKeyFor(task);
 		if (!key) return undefined;
-		const existing = readPersistedBaselineForTask(task, key);
-		if (existing) return existing;
+		const existing = readPersistedBaselineForTask(task, key, { allowNeedsRecapture: true });
+		if (existing && !existing.needsRecapture) return existing;
 		try {
 			const owners =
 				sessionsCache?.owners &&
@@ -2088,7 +2097,10 @@ export async function pianolaOrchestrate(
 			});
 			if (preflight.verdict === 'failed') return undefined;
 			const obs = await runSandbox(task, trustedRoot);
-			return summarizeValidationBaseline(task.validation, obs, key);
+			const fresh = summarizeValidationBaseline(task.validation, obs, key);
+			return existing?.needsRecapture
+				? narrowValidationBaselineOnRecapture(existing, fresh)
+				: fresh;
 		} catch (error) {
 			console.error(
 				`[orchestrator] baseline capture skipped: ${error instanceof Error ? error.message : String(error)}`
@@ -2164,11 +2176,17 @@ export async function pianolaOrchestrate(
 				} catch {
 					// Retain the binding on transient discovery failure; dispatch requires a known tab.
 				}
-				claimedCwds.set(checkoutKey(task.cwd || process.cwd()), task.id);
+				const existingOwner = currentOwners().find((owner) => owner.id === task.agentId);
+				const existingLive = readLiveSessions().find((entry) => entry.id === task.agentId);
+				const resolvedExistingCwd = !task.cwd
+					? existingOwner?.cwd || existingLive?.cwd || resolveTaskCheckoutCwd(task)
+					: undefined;
+				claimedCwds.set(checkoutKey(task.cwd || resolvedExistingCwd || process.cwd()), task.id);
 				return {
 					agentId: task.agentId,
 					...(agentType ? { agentType } : {}),
 					...(tabId ? { tabId } : {}),
+					...(resolvedExistingCwd ? { cwd: resolvedExistingCwd } : {}),
 				};
 			}
 			// Capability/load-aware selection (choosePianolaToolType): a task that
@@ -2185,7 +2203,8 @@ export async function pianolaOrchestrate(
 				toolType = choice.toolType;
 			}
 
-			const targetCwd = task.cwd || process.cwd();
+			const resolvedTaskCheckout = resolveTaskCheckoutCwd(task);
+			const targetCwd = resolvedTaskCheckout || process.cwd();
 			const siblingUsesSameCwd = siblingUsesCheckout(
 				latestPlan.tasks,
 				claimedCwds,
@@ -2278,6 +2297,8 @@ export async function pianolaOrchestrate(
 					? createdOwner?.cwd || createdLive?.cwd || undefined
 					: undefined;
 				const resolvedCwd = worktreeCwd || targetCwd;
+				const persistedCwd =
+					worktreeCwd ?? (!task.cwd && resolvedTaskCheckout ? resolvedTaskCheckout : undefined);
 				const rebasedValidation = worktreeCwd
 					? rebaseTaskValidationForWorktree(task.validation, targetCwd, worktreeCwd)
 					: undefined;
@@ -2286,7 +2307,7 @@ export async function pianolaOrchestrate(
 					agentId: result.sessionId,
 					agentType: actualToolType,
 					tabId: target?.tabId,
-					...(worktreeCwd ? { cwd: worktreeCwd } : {}),
+					...(persistedCwd ? { cwd: persistedCwd } : {}),
 					...(rebasedValidation ? { validation: rebasedValidation } : {}),
 				};
 			} catch {
@@ -2294,6 +2315,8 @@ export async function pianolaOrchestrate(
 				const actualToolType = createdLive?.toolType ?? toolType;
 				const worktreeCwd = createdInWorktree ? createdLive?.cwd || undefined : undefined;
 				const resolvedCwd = worktreeCwd || targetCwd;
+				const persistedCwd =
+					worktreeCwd ?? (!task.cwd && resolvedTaskCheckout ? resolvedTaskCheckout : undefined);
 				const rebasedValidation = worktreeCwd
 					? rebaseTaskValidationForWorktree(task.validation, targetCwd, worktreeCwd)
 					: undefined;
@@ -2302,7 +2325,7 @@ export async function pianolaOrchestrate(
 				return {
 					agentId: result.sessionId,
 					agentType: actualToolType,
-					...(worktreeCwd ? { cwd: worktreeCwd } : {}),
+					...(persistedCwd ? { cwd: persistedCwd } : {}),
 					...(rebasedValidation ? { validation: rebasedValidation } : {}),
 				};
 			}

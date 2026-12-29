@@ -39,6 +39,8 @@ export interface PianolaTaskValidationBaseline {
 	failureLines: string[];
 	key?: string;
 	capturedAt?: number;
+	/** Set by revisePlanTask so the next dispatch recaptures and intersects against the prior baseline. */
+	needsRecapture?: boolean;
 }
 
 /** One unit of work in a plan, with its dependency edges and runtime binding. */
@@ -247,7 +249,8 @@ function validatePianolaTask(raw: unknown, index: number, errors: string[]): Pia
 			!isStringArray(b.failureLines) ||
 			(b.key !== undefined && typeof b.key !== 'string') ||
 			(b.capturedAt !== undefined &&
-				(typeof b.capturedAt !== 'number' || !Number.isFinite(b.capturedAt)))
+				(typeof b.capturedAt !== 'number' || !Number.isFinite(b.capturedAt))) ||
+			(b.needsRecapture !== undefined && typeof b.needsRecapture !== 'boolean')
 		) {
 			errors.push('Task ' + label + ' has invalid validationBaseline.');
 			ok = false;
@@ -321,6 +324,7 @@ function validatePianolaTask(raw: unknown, index: number, errors: string[]): Pia
 			failureLines: [...(b.failureLines as string[])],
 			...(typeof b.key === 'string' ? { key: b.key } : {}),
 			...(typeof b.capturedAt === 'number' ? { capturedAt: b.capturedAt } : {}),
+			...(b.needsRecapture === true ? { needsRecapture: true } : {}),
 		};
 	}
 	if (raw.validationUnknownAttempts !== undefined)
@@ -507,7 +511,14 @@ export function revisePlanTask(
 	if (attemptId === undefined) delete revised.runId;
 	delete revised.error;
 	delete revised.fixAttempts;
-	delete revised.validationBaseline;
+	if (task.validationBaseline) {
+		revised.validationBaseline = {
+			...task.validationBaseline,
+			needsRecapture: true,
+		};
+	} else {
+		delete revised.validationBaseline;
+	}
 	delete revised.validationUnknownAttempts;
 	delete revised.dispatchedMessageCount;
 	delete revised.dispatchedMessageId;

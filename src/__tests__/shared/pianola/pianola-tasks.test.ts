@@ -439,6 +439,27 @@ describe('revisePlanTask', () => {
 		expect(revised.tasks[0]).toMatchObject({ status: 'pending', runId: 'new-run' });
 		expect(revised.tasks[0].runId).not.toBe(original.tasks[0].runId);
 	});
+	it('marks an existing validationBaseline as needsRecapture on revision and round-trips through validatePlan', () => {
+		const baseline = {
+			verdict: 'failed' as const,
+			failureLines: ['FAIL src/legacy.test.ts ()'],
+			key: 'reviewed::/product::npm\0test',
+			capturedAt: 1000,
+		};
+		const original = plan([
+			task({ id: 'reviewed', status: 'needs_review', validationBaseline: baseline }),
+		]);
+		const revised = revisePlanTask(original, 'reviewed', 'Fix the regression.', 'new-run');
+		expect(revised.tasks[0].validationBaseline).toEqual({
+			...baseline,
+			needsRecapture: true,
+		});
+		const roundTripped = validatePlan(revised);
+		expect(roundTripped.plan?.tasks[0].validationBaseline).toEqual({
+			...baseline,
+			needsRecapture: true,
+		});
+	});
 	it('reopens only descendants whose remaining prerequisites are no longer blocked', () => {
 		const original = plan([
 			task({ id: 'tail', status: 'blocked', dependsOn: ['child'], error: 'upstream failed' }),

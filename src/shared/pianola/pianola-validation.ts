@@ -22,6 +22,8 @@ export interface PianolaValidationBaseline {
 	failureLines: string[];
 	key?: string;
 	capturedAt?: number;
+	/** Set when a task is revised so the next dispatch narrows the baseline monotonically. */
+	needsRecapture?: boolean;
 }
 
 const FAILURE_LINE_RE =
@@ -103,7 +105,7 @@ export function summarizeValidationBaseline(
 	};
 }
 
-/** Validate a persisted baseline summary loaded from AgentRun metadata. */
+/** Validate a persisted baseline summary loaded from a plan task. */
 export function parsePersistedValidationBaseline(raw: unknown): PianolaValidationBaseline | null {
 	if (!isRecord(raw)) return null;
 	if (raw.verdict !== 'verified' && raw.verdict !== 'failed' && raw.verdict !== 'unknown') {
@@ -120,6 +122,29 @@ export function parsePersistedValidationBaseline(raw: unknown): PianolaValidatio
 		failureLines: raw.failureLines.slice(0, MAX_PERSISTED_BASELINE_LINES),
 		...(key ? { key } : {}),
 		...(capturedAt !== undefined ? { capturedAt } : {}),
+		...(raw.needsRecapture === true ? { needsRecapture: true } : {}),
+	};
+}
+
+/**
+ * Narrow a pre-revision baseline against a fresh capture from the revised checkout:
+ * - Failures fixed by the earlier attempt are removed (so reintroducing them fails).
+ * - New failures introduced by the rejected attempt are never added to the baseline.
+ */
+export function narrowValidationBaselineOnRecapture(
+	prior: PianolaValidationBaseline,
+	current: PianolaValidationBaseline
+): PianolaValidationBaseline {
+	const priorLines = prior.verdict === 'failed' ? new Set(prior.failureLines) : null;
+	const sharedFailures =
+		priorLines && current.verdict === 'failed'
+			? current.failureLines.filter((line) => priorLines.has(line))
+			: [];
+	return {
+		verdict: sharedFailures.length > 0 ? 'failed' : 'verified',
+		failureLines: sharedFailures,
+		...(current.key ? { key: current.key } : {}),
+		...(current.capturedAt !== undefined ? { capturedAt: current.capturedAt } : {}),
 	};
 }
 

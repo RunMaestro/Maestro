@@ -20,10 +20,11 @@ import type {
 	OrchestratorDeps,
 	OrchestratorState,
 } from '../../../shared/pianola/pianola-orchestrator';
-import type {
-	PianolaPlan,
-	PianolaPlanProgress,
-	PianolaTask,
+import {
+	revisePlanTask,
+	type PianolaPlan,
+	type PianolaPlanProgress,
+	type PianolaTask,
 } from '../../../shared/pianola/pianola-tasks';
 
 const {
@@ -1434,8 +1435,11 @@ describe('pianola validate CLI', () => {
 			let capturedVerdictWithFlag: string | undefined;
 			let secondTaskVerdictWithFlag: string | undefined;
 			let capturedThirdBaseline: PianolaTask['validationBaseline'];
-			let revisedTaskVerdictAfterStaleRunMetadata: string | undefined;
-			let revisedCapturedBaseline: PianolaTask['validationBaseline'];
+			let revisedTaskVerdictBeforeRecapture: string | undefined;
+			let revisedBaselineWithRejectedEdits: PianolaTask['validationBaseline'];
+			let revisedVerdictWithRejectedEdits: string | undefined;
+			let revisedBaselineAfterFixingLegacy: PianolaTask['validationBaseline'];
+			let revisedVerdictReintroducingLegacy: string | undefined;
 			runIterationMock.mockImplementationOnce(
 				async (state: OrchestratorState, deps: OrchestratorDeps) => {
 					const res = await deps.validate!(taskWithUuid);
@@ -1455,38 +1459,51 @@ describe('pianola validate CLI', () => {
 					upsertAgentRunMock.mockClear();
 					capturedThirdBaseline = await deps.captureBaseline!(thirdTask);
 
-					// Revising task-1 clears task.validationBaseline. Even in the same orchestrator
-					// process and even if an AgentRun still carries stale metadata.validationBaseline,
-					// validate and captureBaseline must NOT reuse the pre-revision baseline.
-					runsById.set('captured-uuid-99', {
-						...(runsById.get('captured-uuid-99') ?? {
-							id: 'captured-uuid-99',
-							createdAt: 1000,
-							updatedAt: 1000,
-							provider: 'claude-code',
-							status: 'completed',
-							artifacts: [],
-							touchedFiles: [],
-							checks: [],
-							reviews: [],
-						}),
-						metadata: {
-							...(runsById.get('captured-uuid-99')?.metadata ?? {}),
-							validationBaseline: taskWithUuid.validationBaseline,
-						},
-					});
-					const revisedTask: PianolaTask = {
-						...taskWithUuid,
-						validationBaseline: undefined,
+					// Revising a needs_review task marks validationBaseline.needsRecapture=true and assigns a new runId.
+					// Case A: Attempt 1 left rejected edits adding FAIL src/rejected.test.ts alongside pre-existing FAIL src/legacy.test.ts.
+					// Recapture intersects against the prior baseline so rejected edits are NEVER blessed as pre-existing.
+					const needsReviewPlan: PianolaPlan = {
+						...testPlan,
+						tasks: [{ ...taskWithUuid, status: 'needs_review' }],
 					};
-					const revisedVal = await deps.validate!(revisedTask);
-					revisedTaskVerdictAfterStaleRunMetadata = revisedVal.verdict;
-					// Change runner output to pass so fresh capture after revision proves a new baseline is captured
+					const revisedPlan = revisePlanTask(
+						needsReviewPlan,
+						'task-1',
+						'Fix the rejected regression',
+						'revised-uuid-100'
+					);
+					const revisedTask = revisedPlan.tasks[0];
+					revisedTaskVerdictBeforeRecapture = (await deps.validate!(revisedTask)).verdict;
+
+					fs.writeFileSync(
+						runner,
+						'console.log(JSON.stringify({observed:true,returncode:1,stdout:"FAIL src/legacy.test.ts (10ms)\\nFAIL src/rejected.test.ts (5ms)",stderr:"",timedOut:false,error:null}))'
+					);
+					revisedBaselineWithRejectedEdits = await deps.captureBaseline!(revisedTask);
+					revisedVerdictWithRejectedEdits = (
+						await deps.validate!({
+							...revisedTask,
+							validationBaseline: revisedBaselineWithRejectedEdits,
+						})
+					).verdict;
+
+					// Case B: Attempt 1 fixed FAIL src/legacy.test.ts (checkout is green at revision recapture).
+					// Recapture narrows the baseline to verified/[] so reintroducing legacy.test.ts FAILS.
 					fs.writeFileSync(
 						runner,
 						'console.log(JSON.stringify({observed:true,returncode:0,stdout:"all green",stderr:"",timedOut:false,error:null}))'
 					);
-					revisedCapturedBaseline = await deps.captureBaseline!(revisedTask);
+					revisedBaselineAfterFixingLegacy = await deps.captureBaseline!(revisedTask);
+					fs.writeFileSync(
+						runner,
+						'console.log(JSON.stringify({observed:true,returncode:1,stdout:"FAIL src/legacy.test.ts (10ms)",stderr:"",timedOut:false,error:null}))'
+					);
+					revisedVerdictReintroducingLegacy = (
+						await deps.validate!({
+							...revisedTask,
+							validationBaseline: revisedBaselineAfterFixingLegacy,
+						})
+					).verdict;
 					return {
 						state,
 						done: true,
@@ -1516,13 +1533,22 @@ describe('pianola validate CLI', () => {
 			});
 			expect(runsById.has('pianola:plan-1:task-3')).toBe(false);
 			// validateTask no longer duplicates validationBaseline into AgentRun metadata
-			expect(runsById.get('captured-uuid-99')?.checks).toBeDefined();
-			// Revised task must not reuse pre-revision baseline from memory or AgentRun metadata
-			expect(revisedTaskVerdictAfterStaleRunMetadata).toBe('failed');
-			expect(revisedCapturedBaseline).toMatchObject({
+			expect(runsById.get('captured-uuid-99')?.metadata?.validationBaseline).toBeUndefined();
+			// Un-recaptured revised baseline must not excuse failures
+			expect(revisedTaskVerdictBeforeRecapture).toBe('failed');
+			// Case A: rejected edits introduced in attempt 1 are NOT added to the baseline
+			expect(revisedBaselineWithRejectedEdits).toMatchObject({
+				verdict: 'failed',
+				failureLines: ['FAIL src/legacy.test.ts ()'],
+			});
+			expect(revisedBaselineWithRejectedEdits?.needsRecapture).toBeUndefined();
+			expect(revisedVerdictWithRejectedEdits).toBe('failed');
+			// Case B: failures fixed in attempt 1 are dropped from the baseline so reintroducing them fails
+			expect(revisedBaselineAfterFixingLegacy).toMatchObject({
 				verdict: 'verified',
 				failureLines: [],
 			});
+			expect(revisedVerdictReintroducingLegacy).toBe('failed');
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
@@ -1602,12 +1628,27 @@ describe('pianola validate CLI', () => {
 			let reviewReasonAfterDrift: string | undefined;
 			let reviewVerdictNoCheckout: string | undefined;
 			let reviewReasonNoCheckout: string | undefined;
+			let ensuredAgentForNoCwd: Awaited<ReturnType<OrchestratorDeps['ensureAgent']>> | undefined;
+			let createSessionCmdForNoCwd: unknown;
 			let mergeRes: { merged: boolean; error?: string } | undefined;
 			let mergeUpdateCalls: AgentRun[] = [];
+			sendCommandMock.mockImplementation(async (cmd: { type?: string }) => {
+				if (cmd.type === 'create_session') {
+					createSessionCmdForNoCwd = cmd;
+					return { success: true, sessionId: 'worker-for-program-task' };
+				}
+				if (cmd.type === 'list_desktop_sessions') {
+					return { sessions: [], agents: [] };
+				}
+				return { success: true };
+			});
 			runIterationMock.mockImplementationOnce(
 				async (state: OrchestratorState, deps: OrchestratorDeps) => {
-					// Step 1: validate runs on sha1 for a program task that omits task.cwd (falls back to validation.target)
+					// Step 0: ensureAgent for a program task omitting task.cwd creates the worker in validation.target and persists cwd
 					const programTaskNoCwd: PianolaTask = { ...taskWithValidation, cwd: undefined };
+					ensuredAgentForNoCwd = await deps.ensureAgent(programTaskNoCwd);
+
+					// Step 1: validate runs on sha1 for a program task that omits task.cwd (falls back to validation.target)
 					valRes = await deps.validate!(programTaskNoCwd);
 					afterValidate = runsById.get('pianola:plan-1:task-1');
 
@@ -1673,6 +1714,14 @@ describe('pianola validate CLI', () => {
 			} finally {
 				riskSpy.mockRestore();
 			}
+			expect(createSessionCmdForNoCwd).toMatchObject({
+				type: 'create_session',
+				cwd: repoDir,
+			});
+			expect(ensuredAgentForNoCwd).toMatchObject({
+				agentId: 'worker-for-program-task',
+				cwd: repoDir,
+			});
 			expect(valRes?.verdict).toBe('verified');
 			expect(afterValidate?.metadata?.validatedCommit).toBe(sha1);
 			expect(afterValidate?.metadata?.reviewedCommit).toBeUndefined();
