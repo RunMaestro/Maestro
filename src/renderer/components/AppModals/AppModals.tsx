@@ -128,7 +128,8 @@ export interface AppModalsProps {
 		codexAutoResetOnExhaustion?: boolean,
 		cyberAccessProgram?: import('../../../shared/codexCyberAccess').CodexCyberAccessProgram,
 		initialPrompt?: string,
-		quickWorkspaceAutoName?: import('../../services/quickAgentAutoNaming').QuickWorkspaceAutoNameOptions
+		quickWorkspaceAutoName?: import('../../services/quickAgentAutoNaming').QuickWorkspaceAutoNameOptions,
+		initialImages?: string[]
 	) => void;
 	duplicatingSessionId?: string | null; // Session ID to duplicate from
 	newInstancePresetGroupId?: string | null; // Group to place the new agent in

@@ -57,7 +57,7 @@ export interface UseSessionCrudDeps {
 	processInputRef?: React.MutableRefObject<
 		| ((
 				overrideInputValue?: string,
-				options?: { sessionId?: string; tabId?: string }
+				options?: { sessionId?: string; tabId?: string; images?: string[] }
 		  ) => void | Promise<void>)
 		| null
 	>;
@@ -103,7 +103,9 @@ export interface UseSessionCrudReturn {
 		/** Optional initial prompt dispatched immediately after the agent is created. */
 		initialPrompt?: string,
 		/** Optional background AI workspace naming/folder-rename instructions for quick start. */
-		quickWorkspaceAutoName?: QuickWorkspaceAutoNameOptions
+		quickWorkspaceAutoName?: QuickWorkspaceAutoNameOptions,
+		/** Optional initial images (data URLs) attached to the initial prompt. */
+		initialImages?: string[]
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -205,7 +207,9 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			/** Optional initial prompt dispatched immediately after the agent is created. */
 			initialPrompt?: string,
 			/** Optional background AI workspace naming/folder-rename instructions for quick start. */
-			quickWorkspaceAutoName?: QuickWorkspaceAutoNameOptions
+			quickWorkspaceAutoName?: QuickWorkspaceAutoNameOptions,
+			/** Optional initial images (data URLs) attached to the initial prompt. */
+			initialImages?: string[]
 		) => {
 			try {
 				// Get agent definition to get correct command
@@ -384,12 +388,15 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 				});
 
 				setActiveFocus('main');
-				const trimmedInitialPrompt = initialPrompt?.trim();
-				if (trimmedInitialPrompt && processInputRef) {
+				const trimmedInitialPrompt = initialPrompt?.trim() ?? '';
+				const validInitialImages =
+					Array.isArray(initialImages) && initialImages.length > 0 ? initialImages : undefined;
+				if ((trimmedInitialPrompt || validInitialImages) && processInputRef) {
 					setTimeout(() => {
 						void processInputRef.current?.(trimmedInitialPrompt, {
 							sessionId: newId,
 							tabId: initialTabId,
+							...(validInitialImages ? { images: validInitialImages } : {}),
 						});
 					}, 60);
 				} else {

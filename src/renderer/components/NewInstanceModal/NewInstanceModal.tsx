@@ -5,8 +5,10 @@ import {
 	ChevronDown,
 	ChevronRight,
 	Download,
+	ImagePlus,
 	SlidersHorizontal,
 	Wand2,
+	X,
 } from 'lucide-react';
 import type { AdditionalDirectory, AgentConfig, Session, ToolType } from '../../types';
 import type { SshRemoteConfig, AgentSshRemoteConfig } from '../../../shared/types';
@@ -65,6 +67,10 @@ export function NewInstanceModal({
 	const setLastUsedAgentModel = useSettingsStore((s) => s.setLastUsedAgentModel);
 
 	const [initialPrompt, setInitialPrompt] = useState('');
+	const [stagedImages, setStagedImages] = useState<string[]>([]);
+	const [isDraggingImage, setIsDraggingImage] = useState(false);
+	const dragDepthRef = useRef(0);
+	const imageFileInputRef = useRef<HTMLInputElement>(null);
 	const [showAdvanced, setShowAdvanced] = useState<boolean>(
 		Boolean(sourceSession || defaultShowAdvanced)
 	);
@@ -174,6 +180,133 @@ export function NewInstanceModal({
 		setDirectoryWarningAcknowledged(false);
 	}, []);
 
+	const readImageFiles = React.useCallback((files: Iterable<File>) => {
+		const imageExtRegex = /\.(png|jpe?g|gif|webp|bmp|svg|heic|heif|avif)$/i;
+		for (const file of files) {
+			const isImage =
+				(file.type && file.type.startsWith('image/')) ||
+				(!file.type && imageExtRegex.test(file.name));
+			if (!isImage) continue;
+			const reader = new FileReader();
+			reader.onload = (event) => {
+				const dataUrl = event.target?.result;
+				if (typeof dataUrl !== 'string' || !dataUrl) return;
+				setStagedImages((prev) => (prev.includes(dataUrl) ? prev : [...prev, dataUrl]));
+			};
+			reader.readAsDataURL(file);
+		}
+	}, []);
+
+	const handlePromptPaste = React.useCallback(
+		(e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+			const items = e.clipboardData?.items;
+			const imageFiles: File[] = [];
+			if (items) {
+				for (let i = 0; i < items.length; i++) {
+					if (items[i].type.startsWith('image/')) {
+						const file = items[i].getAsFile();
+						if (file) imageFiles.push(file);
+					}
+				}
+			}
+			if (imageFiles.length === 0 && e.clipboardData?.files) {
+				for (let i = 0; i < e.clipboardData.files.length; i++) {
+					const file = e.clipboardData.files[i];
+					if (file.type.startsWith('image/')) {
+						imageFiles.push(file);
+					}
+				}
+			}
+			if (imageFiles.length > 0) {
+				e.preventDefault();
+				readImageFiles(imageFiles);
+			}
+		},
+		[readImageFiles]
+	);
+
+	const hasDraggedFiles = (dataTransfer: DataTransfer | null): boolean => {
+		if (!dataTransfer) return false;
+		if (dataTransfer.files && dataTransfer.files.length > 0) return true;
+		if (dataTransfer.types && Array.from(dataTransfer.types).includes('Files')) return true;
+		if (dataTransfer.items) {
+			for (let i = 0; i < dataTransfer.items.length; i++) {
+				if (dataTransfer.items[i].kind === 'file') return true;
+			}
+		}
+		return false;
+	};
+
+	const handlePromptDragEnter = React.useCallback((e: React.DragEvent) => {
+		if (!hasDraggedFiles(e.dataTransfer)) return;
+		e.preventDefault();
+		e.stopPropagation();
+		dragDepthRef.current += 1;
+		setIsDraggingImage(true);
+	}, []);
+
+	const handlePromptDragOver = React.useCallback((e: React.DragEvent) => {
+		if (!hasDraggedFiles(e.dataTransfer)) return;
+		e.preventDefault();
+		e.stopPropagation();
+		if (e.dataTransfer) {
+			e.dataTransfer.dropEffect = 'copy';
+		}
+	}, []);
+
+	const handlePromptDragLeave = React.useCallback((e: React.DragEvent) => {
+		if (!hasDraggedFiles(e.dataTransfer)) return;
+		e.preventDefault();
+		e.stopPropagation();
+		dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+		if (dragDepthRef.current === 0) {
+			setIsDraggingImage(false);
+		}
+	}, []);
+
+	const handlePromptDrop = React.useCallback(
+		(e: React.DragEvent) => {
+			if (!hasDraggedFiles(e.dataTransfer)) return;
+			e.preventDefault();
+			e.stopPropagation();
+			dragDepthRef.current = 0;
+			setIsDraggingImage(false);
+
+			const droppedFiles: File[] = [];
+			if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+				for (let i = 0; i < e.dataTransfer.files.length; i++) {
+					droppedFiles.push(e.dataTransfer.files[i]);
+				}
+			} else if (e.dataTransfer.items) {
+				for (let i = 0; i < e.dataTransfer.items.length; i++) {
+					const item = e.dataTransfer.items[i];
+					if (item.kind === 'file') {
+						const file = item.getAsFile();
+						if (file) droppedFiles.push(file);
+					}
+				}
+			}
+			if (droppedFiles.length > 0) {
+				readImageFiles(droppedFiles);
+			}
+		},
+		[readImageFiles]
+	);
+
+	const handleImageFileInputChange = React.useCallback(
+		(e: React.ChangeEvent<HTMLInputElement>) => {
+			if (e.target.files && e.target.files.length > 0) {
+				readImageFiles(Array.from(e.target.files));
+			}
+			e.target.value = '';
+		},
+		[readImageFiles]
+	);
+
+	const handleRemoveStagedImage = React.useCallback((indexToRemove: number) => {
+		setStagedImages((prev) => prev.filter((_, idx) => idx !== indexToRemove));
+	}, []);
+
 	// Auto-derived agent name and working directory for quick-start creation.
 	const quickDefaults = useMemo(
 		() =>
@@ -186,9 +319,10 @@ export function NewInstanceModal({
 		[initialPrompt, defaultWorkingFolder, existingSessions, homeDir]
 	);
 
-	// In Simple mode (or whenever a prompt is entered), automatically fill name
+	// In Simple mode (or whenever a prompt/image is entered), automatically fill name
 	// and working directory if the user has not explicitly typed custom values.
-	const useQuickAutoDefaults = !showAdvanced || initialPrompt.trim().length > 0;
+	const hasInitialContent = initialPrompt.trim().length > 0 || stagedImages.length > 0;
+	const useQuickAutoDefaults = !showAdvanced || hasInitialContent;
 	const effectiveInstanceName =
 		instanceName.trim() || (useQuickAutoDefaults ? quickDefaults.name : '');
 	const effectiveRawWorkingDir =
@@ -776,33 +910,63 @@ export function NewInstanceModal({
 					}
 				: undefined;
 
-		if (trimmedInitialPrompt) {
-			onCreate(
-				selectedAgent,
-				effectiveWorkingDir,
-				name,
-				nudgeMessage.trim() || undefined,
-				newSessionMessage.trim() || undefined,
-				agentCustomPath,
-				agentCustomArgs,
-				agentCustomEnvVars,
-				agentCustomModel,
-				agentCustomContextWindow,
-				agentCustomProviderPath,
-				sessionSshRemoteConfig,
-				agentCustomEffort,
-				targetGroupId ?? undefined,
-				agentEnableMaestroP,
-				agentMaestroPPath,
-				agentMaestroPMode,
-				retryAvailabilityByAgent[selectedAgent] ?? true,
-				retryTokenByAgent[selectedAgent] ?? true,
-				normalizeAdditionalDirectories(additionalDirectories, homeDir),
-				codexAutoResetByAgent[selectedAgent] ?? false,
-				cyberAccessProgramByAgent[selectedAgent] || undefined,
-				trimmedInitialPrompt,
-				quickAutoNameOpts
-			);
+		if (trimmedInitialPrompt || stagedImages.length > 0) {
+			if (stagedImages.length > 0) {
+				onCreate(
+					selectedAgent,
+					effectiveWorkingDir,
+					name,
+					nudgeMessage.trim() || undefined,
+					newSessionMessage.trim() || undefined,
+					agentCustomPath,
+					agentCustomArgs,
+					agentCustomEnvVars,
+					agentCustomModel,
+					agentCustomContextWindow,
+					agentCustomProviderPath,
+					sessionSshRemoteConfig,
+					agentCustomEffort,
+					targetGroupId ?? undefined,
+					agentEnableMaestroP,
+					agentMaestroPPath,
+					agentMaestroPMode,
+					retryAvailabilityByAgent[selectedAgent] ?? true,
+					retryTokenByAgent[selectedAgent] ?? true,
+					normalizeAdditionalDirectories(additionalDirectories, homeDir),
+					codexAutoResetByAgent[selectedAgent] ?? false,
+					cyberAccessProgramByAgent[selectedAgent] || undefined,
+					trimmedInitialPrompt || undefined,
+					quickAutoNameOpts,
+					stagedImages
+				);
+			} else {
+				onCreate(
+					selectedAgent,
+					effectiveWorkingDir,
+					name,
+					nudgeMessage.trim() || undefined,
+					newSessionMessage.trim() || undefined,
+					agentCustomPath,
+					agentCustomArgs,
+					agentCustomEnvVars,
+					agentCustomModel,
+					agentCustomContextWindow,
+					agentCustomProviderPath,
+					sessionSshRemoteConfig,
+					agentCustomEffort,
+					targetGroupId ?? undefined,
+					agentEnableMaestroP,
+					agentMaestroPPath,
+					agentMaestroPMode,
+					retryAvailabilityByAgent[selectedAgent] ?? true,
+					retryTokenByAgent[selectedAgent] ?? true,
+					normalizeAdditionalDirectories(additionalDirectories, homeDir),
+					codexAutoResetByAgent[selectedAgent] ?? false,
+					cyberAccessProgramByAgent[selectedAgent] || undefined,
+					trimmedInitialPrompt,
+					quickAutoNameOpts
+				);
+			}
 		} else {
 			onCreate(
 				selectedAgent,
@@ -833,6 +997,9 @@ export function NewInstanceModal({
 
 		// Reset
 		setInitialPrompt('');
+		setStagedImages([]);
+		setIsDraggingImage(false);
+		dragDepthRef.current = 0;
 		setShowAdvanced(Boolean(defaultShowAdvanced));
 		setInstanceName('');
 		handleWorkingDirChange('');
@@ -886,6 +1053,7 @@ export function NewInstanceModal({
 		sourceSession,
 		defaultWorkingFolder,
 		initialPrompt,
+		stagedImages,
 		defaultShowAdvanced,
 		selectedAgent,
 		additionalDirectories,
@@ -1017,6 +1185,9 @@ export function NewInstanceModal({
 				useModalStore.getState()
 			)?.presetInitialPrompt;
 			setInitialPrompt(presetPrompt ?? '');
+			setStagedImages([]);
+			setIsDraggingImage(false);
+			dragDepthRef.current = 0;
 			setShowAdvanced(Boolean(sourceSession || defaultShowAdvanced));
 			// Pass sourceSession to loadAgents to handle pre-fill AFTER agents are loaded
 			// This prevents the race condition where loadAgents would overwrite pre-filled values
@@ -1217,7 +1388,7 @@ export function NewInstanceModal({
 				<FuturisticWarpBackdrop
 					accentColor={theme.colors.accent}
 					variant="modal"
-					activeEnergy={initialPrompt.trim().length > 0}
+					activeEnergy={hasInitialContent}
 				/>
 			}
 			footer={
@@ -1225,12 +1396,18 @@ export function NewInstanceModal({
 					theme={theme}
 					onCancel={onClose}
 					onConfirm={handleCreate}
-					confirmLabel={initialPrompt.trim() ? 'Start Agent' : 'Create Agent'}
+					confirmLabel={hasInitialContent ? 'Start Agent' : 'Create Agent'}
 					confirmDisabled={!isFormValid}
 				/>
 			}
 		>
-			<div className="space-y-4">
+			<div
+				className="space-y-4"
+				onDragEnter={!sourceSession ? handlePromptDragEnter : undefined}
+				onDragOver={!sourceSession ? handlePromptDragOver : undefined}
+				onDragLeave={!sourceSession ? handlePromptDragLeave : undefined}
+				onDrop={!sourceSession ? handlePromptDrop : undefined}
+			>
 				{/* Streamlined Quick Start (default view for creating a new agent) */}
 				{!sourceSession && (
 					<div className="space-y-3">
@@ -1243,24 +1420,110 @@ export function NewInstanceModal({
 								>
 									Prompt
 								</label>
-								<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-									{formatShortcutKeys(['Meta', 'Enter'])} to start
-								</span>
+								<div className="flex items-center gap-2.5">
+									<input
+										ref={imageFileInputRef}
+										type="file"
+										accept="image/*"
+										multiple
+										className="hidden"
+										data-testid="quick-agent-image-input"
+										onChange={handleImageFileInputChange}
+									/>
+									<button
+										type="button"
+										onClick={() => imageFileInputRef.current?.click()}
+										className="flex items-center gap-1 text-2xs hover:opacity-100 opacity-75 transition-opacity"
+										style={{ color: theme.colors.textDim }}
+										title="Attach images (or paste / drag & drop)"
+										data-testid="quick-agent-attach-image-btn"
+									>
+										<ImagePlus className="w-3.5 h-3.5" />
+										<span>Image</span>
+									</button>
+									<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+										{formatShortcutKeys(['Meta', 'Enter'])} to start
+									</span>
+								</div>
 							</div>
-							<textarea
-								ref={promptInputRef}
-								id="quick-agent-prompt"
-								value={initialPrompt}
-								onChange={(e) => setInitialPrompt(e.target.value)}
-								rows={4}
-								placeholder="What would you like this agent to work on? (Leave blank to start an empty session)"
-								className="w-full p-3 rounded-lg border bg-transparent outline-none text-sm resize-y"
+							<div
+								data-testid="quick-agent-prompt-dropzone"
+								className="relative rounded-lg border transition-colors"
 								style={{
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
+									borderColor: isDraggingImage ? theme.colors.accent : theme.colors.border,
 									backgroundColor: theme.colors.bgMain,
+									boxShadow: isDraggingImage
+										? `0 0 0 1px ${theme.colors.accent}, 0 0 18px ${theme.colors.accent}35`
+										: undefined,
 								}}
-							/>
+							>
+								<textarea
+									ref={promptInputRef}
+									id="quick-agent-prompt"
+									value={initialPrompt}
+									onChange={(e) => setInitialPrompt(e.target.value)}
+									onPaste={handlePromptPaste}
+									rows={4}
+									placeholder="What would you like this agent to work on? Paste or drop images anytime..."
+									className="w-full p-3 rounded-lg bg-transparent outline-none text-sm resize-y block"
+									style={{
+										color: theme.colors.textMain,
+									}}
+								/>
+								{stagedImages.length > 0 && (
+									<div
+										data-testid="quick-agent-staged-images"
+										className="flex flex-wrap items-center gap-2 px-3 pb-2.5 pt-1 border-t"
+										style={{ borderColor: `${theme.colors.border}80` }}
+									>
+										{stagedImages.map((img, idx) => (
+											<div key={`${idx}-${img.slice(0, 32)}`} className="relative group">
+												<img
+													src={img}
+													alt={`Attached image ${idx + 1}`}
+													className="h-14 w-14 object-cover rounded-md border"
+													style={{ borderColor: theme.colors.border }}
+												/>
+												<button
+													type="button"
+													onClick={() => handleRemoveStagedImage(idx)}
+													aria-label={`Remove attached image ${idx + 1}`}
+													className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full flex items-center justify-center opacity-85 hover:opacity-100 transition-opacity"
+													style={{
+														backgroundColor: theme.colors.bgSidebar,
+														color: theme.colors.textMain,
+														border: `1px solid ${theme.colors.border}`,
+													}}
+												>
+													<X className="w-2.5 h-2.5" />
+												</button>
+											</div>
+										))}
+										{stagedImages.length > 1 && (
+											<button
+												type="button"
+												onClick={() => setStagedImages([])}
+												className="ml-auto text-2xs hover:underline"
+												style={{ color: theme.colors.textDim }}
+											>
+												Clear all
+											</button>
+										)}
+									</div>
+								)}
+								{isDraggingImage && (
+									<div
+										className="pointer-events-none absolute inset-0 rounded-lg flex items-center justify-center gap-2 text-xs font-medium backdrop-blur-[1px]"
+										style={{
+											backgroundColor: `color-mix(in srgb, ${theme.colors.accent} 16%, ${theme.colors.bgMain})`,
+											color: theme.colors.textMain,
+										}}
+									>
+										<ImagePlus className="w-4 h-4" style={{ color: theme.colors.accent }} />
+										<span>Drop images to attach</span>
+									</div>
+								)}
+							</div>
 						</div>
 
 						{/* Provider + Model row (hidden when Advanced is open since AgentPickerGrid shows them) */}

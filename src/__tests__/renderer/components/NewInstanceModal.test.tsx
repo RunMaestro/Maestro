@@ -3831,4 +3831,87 @@ describe('NewInstanceModal', () => {
 			expect(screen.getByLabelText('Agent Name')).toHaveValue('Source (Copy)');
 		});
 	});
+
+	describe('Prompt image paste and drop', () => {
+		it('attaches pasted images and passes them as initialImages to onCreate', async () => {
+			vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+				createAgentConfig({ id: 'claude-code', name: 'Claude Code', available: true }),
+			]);
+
+			render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+				/>
+			);
+
+			const promptBox = await screen.findByLabelText('Prompt');
+			await waitFor(() => expect(screen.getByText('Create Agent')).toBeInTheDocument());
+
+			const imageFile = new File(['fake-png-bytes'], 'diagram.png', { type: 'image/png' });
+			fireEvent.paste(promptBox, {
+				clipboardData: {
+					items: [
+						{
+							kind: 'file',
+							type: 'image/png',
+							getAsFile: () => imageFile,
+						},
+					],
+					files: [imageFile],
+				},
+			});
+
+			await waitFor(() => {
+				expect(screen.getByTestId('quick-agent-staged-images')).toBeInTheDocument();
+			});
+			expect(screen.getByText('Start Agent')).toBeInTheDocument();
+
+			fireEvent.change(promptBox, { target: { value: 'Analyze this log' } });
+			fireEvent.click(screen.getByText('Start Agent'));
+
+			await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+			const callArgs = onCreate.mock.calls[0];
+			expect(callArgs[22]).toBe('Analyze this log');
+			expect(Array.isArray(callArgs[24])).toBe(true);
+			expect(callArgs[24][0]).toMatch(/^data:image\/png;base64,/);
+		});
+
+		it('attaches dropped images and allows removing them', async () => {
+			vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+				createAgentConfig({ id: 'claude-code', name: 'Claude Code', available: true }),
+			]);
+
+			render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+				/>
+			);
+
+			const dropzone = await screen.findByTestId('quick-agent-prompt-dropzone');
+			const imageFile = new File(['fake-jpg-bytes'], 'well-log.jpg', { type: 'image/jpeg' });
+
+			fireEvent.drop(dropzone, {
+				dataTransfer: {
+					files: [imageFile],
+					types: ['Files'],
+					items: [{ kind: 'file', type: 'image/jpeg', getAsFile: () => imageFile }],
+				},
+			});
+
+			await waitFor(() => {
+				expect(screen.getByAltText('Attached image 1')).toBeInTheDocument();
+			});
+
+			fireEvent.click(screen.getByLabelText('Remove attached image 1'));
+			expect(screen.queryByTestId('quick-agent-staged-images')).not.toBeInTheDocument();
+		});
+	});
 });

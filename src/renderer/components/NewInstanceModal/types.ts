@@ -67,7 +67,9 @@ export interface NewInstanceModalProps {
 		/** Optional initial prompt dispatched immediately after the agent is created. */
 		initialPrompt?: string,
 		/** Optional background AI workspace naming/folder-rename instructions for quick start. */
-		quickWorkspaceAutoName?: import('../../services/quickAgentAutoNaming').QuickWorkspaceAutoNameOptions
+		quickWorkspaceAutoName?: import('../../services/quickAgentAutoNaming').QuickWorkspaceAutoNameOptions,
+		/** Optional initial images (data URLs) attached to the initial prompt. */
+		initialImages?: string[]
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
