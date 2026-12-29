@@ -2297,8 +2297,7 @@ export async function pianolaOrchestrate(
 					? createdOwner?.cwd || createdLive?.cwd || undefined
 					: undefined;
 				const resolvedCwd = worktreeCwd || targetCwd;
-				const persistedCwd =
-					worktreeCwd ?? (!task.cwd && resolvedTaskCheckout ? resolvedTaskCheckout : undefined);
+				const persistedCwd = worktreeCwd ?? (!task.cwd ? resolvedCwd : undefined);
 				const rebasedValidation = worktreeCwd
 					? rebaseTaskValidationForWorktree(task.validation, targetCwd, worktreeCwd)
 					: undefined;
@@ -2315,8 +2314,7 @@ export async function pianolaOrchestrate(
 				const actualToolType = createdLive?.toolType ?? toolType;
 				const worktreeCwd = createdInWorktree ? createdLive?.cwd || undefined : undefined;
 				const resolvedCwd = worktreeCwd || targetCwd;
-				const persistedCwd =
-					worktreeCwd ?? (!task.cwd && resolvedTaskCheckout ? resolvedTaskCheckout : undefined);
+				const persistedCwd = worktreeCwd ?? (!task.cwd ? resolvedCwd : undefined);
 				const rebasedValidation = worktreeCwd
 					? rebaseTaskValidationForWorktree(task.validation, targetCwd, worktreeCwd)
 					: undefined;

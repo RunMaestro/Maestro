@@ -1629,12 +1629,15 @@ describe('pianola validate CLI', () => {
 			let reviewVerdictNoCheckout: string | undefined;
 			let reviewReasonNoCheckout: string | undefined;
 			let ensuredAgentForNoCwd: Awaited<ReturnType<OrchestratorDeps['ensureAgent']>> | undefined;
+			let ensuredAgentForDefaultDir:
+				| Awaited<ReturnType<OrchestratorDeps['ensureAgent']>>
+				| undefined;
 			let createSessionCmdForNoCwd: unknown;
 			let mergeRes: { merged: boolean; error?: string } | undefined;
 			let mergeUpdateCalls: AgentRun[] = [];
 			sendCommandMock.mockImplementation(async (cmd: { type?: string }) => {
 				if (cmd.type === 'create_session') {
-					createSessionCmdForNoCwd = cmd;
+					createSessionCmdForNoCwd ??= cmd;
 					return { success: true, sessionId: 'worker-for-program-task' };
 				}
 				if (cmd.type === 'list_desktop_sessions') {
@@ -1647,6 +1650,16 @@ describe('pianola validate CLI', () => {
 					// Step 0: ensureAgent for a program task omitting task.cwd creates the worker in validation.target and persists cwd
 					const programTaskNoCwd: PianolaTask = { ...taskWithValidation, cwd: undefined };
 					ensuredAgentForNoCwd = await deps.ensureAgent(programTaskNoCwd);
+
+					// Step 0b: ensureAgent for a default-directory task (neither cwd nor validation) persists process.cwd() so --review can locate it
+					ensuredAgentForDefaultDir = await deps.ensureAgent({
+						id: 'task-default-dir',
+						title: 'Default dir task',
+						prompt: 'Do work in default dir',
+						dependsOn: [],
+						status: 'pending',
+						agentType: 'claude-code',
+					});
 
 					// Step 1: validate runs on sha1 for a program task that omits task.cwd (falls back to validation.target)
 					valRes = await deps.validate!(programTaskNoCwd);
@@ -1721,6 +1734,10 @@ describe('pianola validate CLI', () => {
 			expect(ensuredAgentForNoCwd).toMatchObject({
 				agentId: 'worker-for-program-task',
 				cwd: repoDir,
+			});
+			expect(ensuredAgentForDefaultDir).toMatchObject({
+				agentId: 'worker-for-program-task',
+				cwd: process.cwd(),
 			});
 			expect(valRes?.verdict).toBe('verified');
 			expect(afterValidate?.metadata?.validatedCommit).toBe(sha1);
@@ -2302,6 +2319,7 @@ describe('pianolaOrchestrate with Grok tasks', () => {
 		await expect(deps.ensureAgent(task)).resolves.toEqual({
 			agentId: 'grok-new',
 			agentType: 'grok',
+			cwd: process.cwd(),
 		});
 		expect(sentOfType('create_session')[0][0]).toMatchObject({ toolType: 'grok' });
 		expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('creating a fresh grok session'));
