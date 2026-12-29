@@ -4,6 +4,7 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentRun } from '../../../shared/agent-run/types';
+import { execFileNoThrow } from '../../../shared/maestro-lib/launch/exec-file';
 import {
 	mergeReviewedRun,
 	resolveMergeRepoLockKey,
@@ -59,7 +60,7 @@ function makeEligibleRun(
 
 afterEach(() => {
 	while (tempDirs.length > 0) {
-		fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+		fs.rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 });
 
@@ -246,6 +247,51 @@ describe('pianola-merge-reviewed', () => {
 			encoding: 'utf8',
 		}).trim();
 		expect(afterHead).toBe(res.mergeCommit);
+		expect(fs.existsSync(path.join(dir, 'feature.txt'))).toBe(true);
+	});
+
+	it('restores the prior branch if a post-checkout hook fails after switching to baseBranch', async () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		execFileSync('git', ['checkout', 'feat/work'], { cwd: dir, stdio: 'ignore' });
+		// Hook fails when switching onto main, succeeds when restoring feat/work
+		const hookPath = path.join(dir, '.git', 'hooks', 'post-checkout');
+		fs.writeFileSync(
+			hookPath,
+			'#!/bin/sh\nbranch=$(git symbolic-ref --short HEAD 2>/dev/null || true)\nif [ "$branch" = "main" ]; then exit 1; fi\nexit 0\n',
+			{ mode: 0o755 }
+		);
+
+		const res = await mergeReviewedRun(makeEligibleRun(dir, reviewedCommit));
+		expect(res.ok).toBe(false);
+		expect(res.status).toBe('failed');
+		const activeBranch = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], {
+			cwd: dir,
+			encoding: 'utf8',
+		}).trim();
+		expect(activeBranch).toBe('feat/work');
+	});
+
+	it('reconciles a completed merge commit when a post-merge hook fails or times out after git committed', async () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		const res = await mergeReviewedRun(makeEligibleRun(dir, reviewedCommit), {
+			gitRunner: async (cwd, args, timeoutMs) => {
+				const real = await execFileNoThrow('git', args, cwd, {
+					timeout: timeoutMs,
+					env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+				});
+				if (args[0] === 'merge') {
+					return { ...real, exitCode: 1, stderr: 'post-merge hook timed out after commit' };
+				}
+				return real;
+			},
+		});
+		expect(res.ok).toBe(true);
+		expect(res.status).toBe('merged');
+		const headSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+			cwd: dir,
+			encoding: 'utf8',
+		}).trim();
+		expect(res.mergeCommit).toBe(headSha);
 		expect(fs.existsSync(path.join(dir, 'feature.txt'))).toBe(true);
 	});
 });

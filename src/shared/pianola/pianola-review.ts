@@ -49,6 +49,22 @@ export interface ReviewCheckedItem {
 	exitCode?: number;
 }
 
+export interface ParsedReviewCliOutput {
+	content: string;
+	/** True when this provider's JSON stream emits tool-call events we can verify. */
+	tracksToolCalls: boolean;
+	/** Count of tool calls observed in the provider's JSON stream. */
+	toolCallCount: number;
+}
+
+const TOOL_STREAM_REVIEW_PROVIDERS = new Set<ReviewCliProvider>([
+	'codex',
+	'opencode',
+	'pi',
+	'antigravity',
+	'omp',
+]);
+
 export interface ReviewVerdict {
 	verdict: 'accept' | 'fix';
 	reason: string;
@@ -183,7 +199,8 @@ export function chooseCrossFamilyReviewers<T extends ReviewProviderCandidate>(
  * - `fix` MUST include at least one `blocking: true` finding.
  */
 export function parseReviewVerdict(
-	raw: string
+	raw: string,
+	options?: { requireObservedToolCall?: boolean; observedToolCalls?: number }
 ): { ok: true; verdict: ReviewVerdict } | { ok: false; error: string } {
 	const start = raw.indexOf('{');
 	const end = raw.lastIndexOf('}');
@@ -295,6 +312,16 @@ export function parseReviewVerdict(
 	}
 	if (verdict === 'accept' && checked.length === 0) {
 		return { ok: false, error: 'Reviewer approved without reporting what it verified' };
+	}
+	if (
+		verdict === 'accept' &&
+		options?.requireObservedToolCall &&
+		(options.observedToolCalls ?? 0) === 0
+	) {
+		return {
+			ok: false,
+			error: 'Reviewer approved without executing any tool calls in its session stream',
+		};
 	}
 	if (verdict === 'fix' && blocking.length === 0) {
 		return {
@@ -437,10 +464,13 @@ export function buildReviewCliInvocation(
 }
 
 /**
- * Extract the reviewer's final text payload from provider CLI stdout.
- * Throws on malformed provider envelopes or explicit provider error responses.
+ * Extract the reviewer's final text payload and observed tool-call telemetry from
+ * provider CLI stdout. Throws on malformed provider envelopes or explicit errors.
  */
-export function parseReviewCliStdout(provider: ReviewCliProvider, stdout: string): string {
+export function parseReviewCliOutput(
+	provider: ReviewCliProvider,
+	stdout: string
+): ParsedReviewCliOutput {
 	const trimmed = stdout.trim();
 	if (!trimmed) throw new Error(`${provider} CLI produced empty output`);
 
@@ -450,10 +480,14 @@ export function parseReviewCliStdout(provider: ReviewCliProvider, stdout: string
 			throw new Error('Claude Code CLI review failed');
 		}
 		if (envelope.structured_output !== undefined) {
-			return JSON.stringify(envelope.structured_output);
+			return {
+				content: JSON.stringify(envelope.structured_output),
+				tracksToolCalls: false,
+				toolCallCount: 0,
+			};
 		}
 		if (typeof envelope.result === 'string' && envelope.result.trim()) {
-			return envelope.result;
+			return { content: envelope.result, tracksToolCalls: false, toolCallCount: 0 };
 		}
 		throw new Error('Claude Code CLI returned no review output');
 	}
@@ -463,51 +497,73 @@ export function parseReviewCliStdout(provider: ReviewCliProvider, stdout: string
 			const envelope: unknown = JSON.parse(trimmed);
 			if (isRecord(envelope)) {
 				if (typeof envelope.response === 'string' && envelope.response.trim()) {
-					return envelope.response;
+					return { content: envelope.response, tracksToolCalls: false, toolCallCount: 0 };
 				}
 				if (typeof envelope.result === 'string' && envelope.result.trim()) {
-					return envelope.result;
+					return { content: envelope.result, tracksToolCalls: false, toolCallCount: 0 };
 				}
 			}
 		} catch {
 			// Fall through to raw stdout parsing if Gemini returned plain JSON or text.
 		}
-		return trimmed;
+		return { content: trimmed, tracksToolCalls: false, toolCallCount: 0 };
 	}
 
 	if (provider === 'omp') {
 		let content: string | undefined;
+		let toolCallCount = 0;
 		for (const line of trimmed.split(/\r?\n/)) {
 			if (!line.trim()) continue;
 			const event: unknown = JSON.parse(line);
-			if (!isRecord(event) || event.type !== 'message_end' || !isRecord(event.message)) continue;
+			if (!isRecord(event)) continue;
+			if (event.type === 'tool_execution_start') {
+				toolCallCount += 1;
+				continue;
+			}
+			if (event.type !== 'message_end' || !isRecord(event.message)) continue;
 			const message = event.message;
 			if (message.role !== 'assistant' || !Array.isArray(message.content)) continue;
+			for (const part of message.content) {
+				if (isRecord(part) && (part.type === 'toolCall' || part.type === 'tool_use')) {
+					toolCallCount += 1;
+				}
+			}
 			const text = message.content
 				.map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
 				.join('');
 			if (text.trim()) content = text;
 		}
 		if (!content) throw new Error('Oh My Pi CLI returned no review output');
-		return content;
+		return { content, tracksToolCalls: true, toolCallCount };
 	}
 
 	const parser = createOutputParser(provider);
+	const tracksToolCalls = TOOL_STREAM_REVIEW_PROVIDERS.has(provider);
 	if (parser) {
 		let content: string | undefined;
 		let streamed = '';
+		let toolCallCount = 0;
 		for (const line of trimmed.split(/\r?\n/)) {
 			if (!line.trim()) continue;
 			const event = parser.parseJsonLine(line);
 			if (!event) continue;
 			if (event.type === 'error') throw new Error(`${provider} CLI review failed`);
+			if (event.type === 'tool_use') toolCallCount += 1;
 			if (event.type === 'text' && !event.isReasoning) streamed += event.text ?? '';
 			if (event.type === 'result' && event.text?.trim()) content = event.text;
 		}
-		if (content) return content;
-		if (streamed.trim()) return streamed;
+		if (content) return { content, tracksToolCalls, toolCallCount };
+		if (streamed.trim()) return { content: streamed, tracksToolCalls, toolCallCount };
 	}
-	return trimmed;
+	return { content: trimmed, tracksToolCalls, toolCallCount: 0 };
+}
+
+/**
+ * Extract the reviewer's final text payload from provider CLI stdout.
+ * Throws on malformed provider envelopes or explicit provider error responses.
+ */
+export function parseReviewCliStdout(provider: ReviewCliProvider, stdout: string): string {
+	return parseReviewCliOutput(provider, stdout).content;
 }
 
 /** Build the execution-focused independent review prompt for a disposable scratch copy. */

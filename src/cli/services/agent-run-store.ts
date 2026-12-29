@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
 	boundAgentRunEntry,
+	hasUntrustedReviewedCommit,
 	isPianolaManagedRun,
 	PIANOLA_PLANS_FILE,
 	pianolaPlansToCampaigns,
@@ -610,7 +611,9 @@ export function upsertAgentRun(
 			if (
 				isPianolaManagedRun(validated) ||
 				isPianolaManagedRun(existingLive) ||
-				isPianolaManagedRun(existingArchived)
+				hasUntrustedReviewedCommit(existingLive) ||
+				isPianolaManagedRun(existingArchived) ||
+				hasUntrustedReviewedCommit(existingArchived)
 			) {
 				throw new Error(
 					'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot record or overwrite acceptance verdicts.'
@@ -726,7 +729,9 @@ export function appendAgentRunEvent(
 			if (
 				isPianolaManagedRun({ id: validated.runId }) ||
 				isPianolaManagedRun(existingRun) ||
-				isPianolaManagedRun(existingArchived)
+				hasUntrustedReviewedCommit(existingRun) ||
+				isPianolaManagedRun(existingArchived) ||
+				hasUntrustedReviewedCommit(existingArchived)
 			) {
 				throw new Error(
 					'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot append events or change acceptance status.'

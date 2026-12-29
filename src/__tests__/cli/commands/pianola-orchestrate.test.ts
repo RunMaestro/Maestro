@@ -12,6 +12,7 @@ import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
 import type { AgentRun } from '../../../shared/agent-run';
 import { tabProcessId } from '../../../shared/maestro-lib/runtime/server-frames';
 import type {
@@ -1222,6 +1223,255 @@ describe('pianola validate CLI', () => {
 			}
 		} finally {
 			process.exitCode = oldExitCode;
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('preserves accepted review on unchanged commit and rejects mid-validation commit changes', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-validate-git-'));
+		const runner = path.join(dir, 'runner.cjs');
+		const repoDir = path.join(dir, 'repo');
+		fs.mkdirSync(repoDir);
+		execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+		execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+			cwd: repoDir,
+			stdio: 'ignore',
+		});
+		execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir, stdio: 'ignore' });
+		fs.writeFileSync(path.join(repoDir, 'a.txt'), 'v1\n');
+		execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+		execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+		const sha1 = execFileSync('git', ['rev-parse', 'HEAD'], {
+			cwd: repoDir,
+			encoding: 'utf8',
+		}).trim();
+
+		let run: AgentRun | undefined = {
+			id: 'pianola:plan-1:task-1',
+			createdAt: 1000,
+			updatedAt: 1000,
+			provider: 'claude-code',
+			status: 'completed',
+			artifacts: [],
+			touchedFiles: [],
+			checks: [],
+			reviews: [],
+			metadata: {
+				reviewRequired: true,
+				reviewStatus: 'accepted',
+				reviewedCommit: sha1,
+			},
+		};
+		const oldExitCode = process.exitCode;
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			vi.mocked(readSettingValue).mockImplementation((key) =>
+				key === 'encoreFeatures' ? { pianola: true } : [process.execPath, runner]
+			);
+			vi.mocked(getPianolaPlan).mockReturnValue({
+				...PLAN,
+				tasks: [
+					{
+						id: 'task-1',
+						title: 'T',
+						prompt: 'p',
+						dependsOn: [],
+						status: 'done',
+						cwd: repoDir,
+						validation: { command: ['true'], target: repoDir, artifacts: [] },
+					},
+				],
+			});
+			getAgentRunMock.mockImplementation(() => run);
+			upsertAgentRunMock.mockImplementation((next: AgentRun) => {
+				run = next;
+				return next;
+			});
+
+			// 1. Rechecking unchanged accepted commit keeps reviewStatus=accepted, reviewedCommit=sha1, and stamps metadata.pianola
+			fs.writeFileSync(
+				runner,
+				'console.log(JSON.stringify({observed:true,returncode:0,stdout:"ok",stderr:"",timedOut:false,error:null}))'
+			);
+			await pianolaValidate('plan-1', 'task-1', { json: true });
+			expect(JSON.parse(log.mock.lastCall![0] as string).verdict).toBe('verified');
+			expect(run?.metadata?.reviewStatus).toBe('accepted');
+			expect(run?.metadata?.reviewedCommit).toBe(sha1);
+			expect(run?.metadata?.pianola).toMatchObject({ planId: 'plan-1', taskId: 'task-1' });
+
+			// 2. Concurrent merge saved while validation runs is preserved (not overwritten by stale snapshot)
+			let readCount = 0;
+			getAgentRunMock.mockImplementation(() => {
+				readCount += 1;
+				if (readCount >= 2 && run) {
+					return {
+						...run,
+						status: 'merged',
+						merge: { status: 'merged', commit: 'c'.repeat(40) },
+					};
+				}
+				return run;
+			});
+			await pianolaValidate('plan-1', 'task-1', { json: true });
+			expect(run?.status).toBe('merged');
+			expect(run?.merge?.status).toBe('merged');
+			getAgentRunMock.mockImplementation(() => run);
+
+			// 3. If another commit lands while validation runs, refuse to stamp the later commit
+			fs.writeFileSync(
+				runner,
+				`const fs = require('fs'); const cp = require('child_process'); ` +
+					`fs.writeFileSync(${JSON.stringify(path.join(repoDir, 'b.txt'))}, 'v2\\n'); ` +
+					`cp.execFileSync('git', ['add', '.'], { cwd: ${JSON.stringify(repoDir)} }); ` +
+					`cp.execFileSync('git', ['commit', '-m', 'mid-run'], { cwd: ${JSON.stringify(repoDir)} }); ` +
+					`console.log(JSON.stringify({observed:true,returncode:0,stdout:"ok",stderr:"",timedOut:false,error:null}));`
+			);
+			await pianolaValidate('plan-1', 'task-1', { json: true });
+			const midRunResult = JSON.parse(log.mock.lastCall![0] as string);
+			expect(midRunResult.verdict).toBe('unknown');
+			expect(midRunResult.reason).toMatch(/changed during validation/i);
+			expect(run?.metadata?.reviewedCommit).toBeUndefined();
+			expect(run?.metadata?.reviewStatus).toBe('pending');
+		} finally {
+			process.exitCode = oldExitCode;
+			log.mockRestore();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('gates saved baseline loading on --baseline and reloads baselines across captured UUID run switches', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-baseline-resume-'));
+		const runner = path.join(dir, 'runner.cjs');
+		fs.writeFileSync(
+			runner,
+			'console.log(JSON.stringify({observed:true,returncode:1,stdout:"FAIL src/legacy.test.ts (10ms)",stderr:"",timedOut:false,error:null}))'
+		);
+		const runsById = new Map<string, AgentRun>();
+		const targetKey = `task-1::${checkoutKey(dir)}::npm\0test`;
+		// Baseline was saved during dispatch onto the synthetic pianola run ID before a captured UUID run existed
+		runsById.set('pianola:plan-1:task-1', {
+			id: 'pianola:plan-1:task-1',
+			createdAt: 1000,
+			updatedAt: 1000,
+			provider: 'claude-code',
+			status: 'running',
+			artifacts: [],
+			touchedFiles: [],
+			checks: [],
+			reviews: [],
+			metadata: {
+				validationBaseline: {
+					verdict: 'failed',
+					failureLines: ['FAIL src/legacy.test.ts ()'],
+					key: targetKey,
+					capturedAt: 1000,
+				},
+			},
+		});
+		// After dispatch, task now points to a captured UUID run without validationBaseline yet
+		runsById.set('captured-uuid-99', {
+			id: 'captured-uuid-99',
+			createdAt: 1005,
+			updatedAt: 1005,
+			provider: 'claude-code',
+			status: 'completed',
+			artifacts: [],
+			touchedFiles: [],
+			checks: [],
+			reviews: [],
+		});
+		const taskWithUuid: PianolaTask = {
+			id: 'task-1',
+			title: 'Task 1',
+			prompt: 'Do work',
+			dependsOn: [],
+			status: 'running',
+			runId: 'captured-uuid-99',
+			cwd: dir,
+			validation: { command: ['npm', 'test'], target: dir },
+		};
+		const secondTaskSameCheckout: PianolaTask = {
+			id: 'task-2',
+			title: 'Task 2',
+			prompt: 'Do more work',
+			dependsOn: ['task-1'],
+			status: 'running',
+			cwd: dir,
+			validation: { command: ['npm', 'test'], target: dir },
+		};
+		const testPlan: PianolaPlan = { ...PLAN, tasks: [taskWithUuid, secondTaskSameCheckout] };
+		try {
+			vi.mocked(readSettingValue).mockImplementation((key) =>
+				key === 'encoreFeatures' ? { pianola: true } : [process.execPath, runner]
+			);
+			vi.mocked(getPianolaPlan).mockReturnValue(testPlan);
+			getAgentRunMock.mockImplementation((id: string) => runsById.get(id));
+			upsertAgentRunMock.mockImplementation((next: AgentRun) => {
+				runsById.set(next.id, next);
+				return next;
+			});
+			connectMock.mockResolvedValue(undefined);
+			disconnectMock.mockReturnValue(undefined);
+
+			let capturedVerdictWithoutFlag: string | undefined;
+			runIterationMock.mockImplementationOnce(
+				async (state: OrchestratorState, deps: OrchestratorDeps) => {
+					const res = await deps.validate!(taskWithUuid);
+					capturedVerdictWithoutFlag = res.verdict;
+					return {
+						state,
+						done: true,
+						dispatchedTaskIds: [],
+						completedTaskIds: [],
+						failedTaskIds: [],
+						blockedTaskIds: [],
+						progress: {
+							total: 1,
+							pending: 0,
+							running: 1,
+							done: 0,
+							failed: 0,
+							blocked: 0,
+							skipped: 0,
+						},
+					};
+				}
+			);
+			await pianolaOrchestrate('plan-1', { once: true });
+			expect(capturedVerdictWithoutFlag).toBe('failed');
+
+			let capturedVerdictWithFlag: string | undefined;
+			let secondTaskVerdictWithFlag: string | undefined;
+			runIterationMock.mockImplementationOnce(
+				async (state: OrchestratorState, deps: OrchestratorDeps) => {
+					const res = await deps.validate!(taskWithUuid);
+					capturedVerdictWithFlag = res.verdict;
+					const secondRes = await deps.validate!(secondTaskSameCheckout);
+					secondTaskVerdictWithFlag = secondRes.verdict;
+					return {
+						state,
+						done: true,
+						dispatchedTaskIds: [],
+						completedTaskIds: [],
+						failedTaskIds: [],
+						blockedTaskIds: [],
+						progress: {
+							total: 2,
+							pending: 0,
+							running: 2,
+							done: 0,
+							failed: 0,
+							blocked: 0,
+							skipped: 0,
+						},
+					};
+				}
+			);
+			await pianolaOrchestrate('plan-1', { once: true, baseline: true });
+			expect(capturedVerdictWithFlag).toBe('verified');
+			// A second task on the same checkout must NOT reuse task-1's baseline
+			expect(secondTaskVerdictWithFlag).toBe('failed');
+		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});

@@ -155,7 +155,11 @@ export function agentRunRecord(options: AgentRunRecordOptions): void {
 			const parsed = validateAgentRunStrict(value);
 			if (!parsed) return null;
 			const existing = getAgentRun(parsed.id);
-			if (isPianolaManagedRun(parsed) || isPianolaManagedRun(existing)) {
+			if (
+				isPianolaManagedRun(parsed) ||
+				isPianolaManagedRun(existing) ||
+				hasUntrustedReviewedCommit(existing)
+			) {
 				throw new Error(
 					'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot record or overwrite acceptance verdicts.'
 				);
@@ -181,7 +185,11 @@ export function agentRunAppendEvent(runId: string, options: AgentRunAppendEventO
 			throw new Error('Missing required --type option');
 		}
 		const existing = getAgentRun(runId);
-		if (isPianolaManagedRun({ id: runId }) || isPianolaManagedRun(existing)) {
+		if (
+			isPianolaManagedRun({ id: runId }) ||
+			isPianolaManagedRun(existing) ||
+			hasUntrustedReviewedCommit(existing)
+		) {
 			throw new Error(
 				'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot append events or change acceptance status.'
 			);

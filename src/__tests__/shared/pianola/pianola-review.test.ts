@@ -6,6 +6,7 @@ import {
 	buildReviewCliInvocation,
 	chooseCrossFamilyReviewers,
 	modelFamilyOfProvider,
+	parseReviewCliOutput,
 	parseReviewCliStdout,
 	parseReviewVerdict,
 } from '../../../shared/pianola/pianola-review';
@@ -370,5 +371,69 @@ describe('pianola-review', () => {
 			})
 		);
 		expect(parseReviewVerdict(parsedGemini).ok).toBe(true);
+
+		// Tool-streaming providers (Codex, OpenCode, Pi, Antigravity, OMP) reject accept verdicts with zero tool calls
+		const fakeAcceptJson = JSON.stringify({
+			verdict: 'accept',
+			reason: 'Looks good.',
+			checked: [{ command: 'git diff', observed: 'read the diff' }],
+			findings: [],
+		});
+		const codexNoTools = parseReviewCliOutput(
+			'codex',
+			JSON.stringify({
+				type: 'item.completed',
+				item: { type: 'agent_message', text: fakeAcceptJson },
+			})
+		);
+		expect(codexNoTools.tracksToolCalls).toBe(true);
+		expect(codexNoTools.toolCallCount).toBe(0);
+		expect(
+			parseReviewVerdict(codexNoTools.content, {
+				requireObservedToolCall: codexNoTools.tracksToolCalls,
+				observedToolCalls: codexNoTools.toolCallCount,
+			})
+		).toMatchObject({
+			ok: false,
+			error: expect.stringMatching(/without executing any tool calls/i),
+		});
+
+		const codexWithTools = parseReviewCliOutput(
+			'codex',
+			[
+				JSON.stringify({
+					type: 'item.completed',
+					item: { type: 'command_execution', command: 'npm test', exit_code: 0 },
+				}),
+				JSON.stringify({
+					type: 'item.completed',
+					item: { type: 'agent_message', text: fakeAcceptJson },
+				}),
+			].join('\n')
+		);
+		expect(codexWithTools.tracksToolCalls).toBe(true);
+		expect(codexWithTools.toolCallCount).toBeGreaterThan(0);
+		expect(
+			parseReviewVerdict(codexWithTools.content, {
+				requireObservedToolCall: codexWithTools.tracksToolCalls,
+				observedToolCalls: codexWithTools.toolCallCount,
+			}).ok
+		).toBe(true);
+
+		const ompNoTools = parseReviewCliOutput(
+			'omp',
+			JSON.stringify({
+				type: 'message_end',
+				message: { role: 'assistant', content: [{ type: 'text', text: fakeAcceptJson }] },
+			})
+		);
+		expect(ompNoTools.tracksToolCalls).toBe(true);
+		expect(ompNoTools.toolCallCount).toBe(0);
+		expect(
+			parseReviewVerdict(ompNoTools.content, {
+				requireObservedToolCall: ompNoTools.tracksToolCalls,
+				observedToolCalls: ompNoTools.toolCallCount,
+			}).ok
+		).toBe(false);
 	});
 });

@@ -941,5 +941,25 @@ describe('agent-run-store', () => {
 			})
 		).toThrow(/Pianola acceptance runs/i);
 		expect(getAgentRun('captured-uuid-1')?.status).toBe('running');
+
+		// A run with a stamped reviewedCommit is also protected even if it lacks metadata.pianola
+		upsertAgentRun(
+			run({
+				id: 'stamped-uuid-2',
+				status: 'completed',
+				metadata: { reviewedCommit: 'b'.repeat(40) },
+			})
+		);
+		expect(() =>
+			upsertAgentRun(run({ id: 'stamped-uuid-2', status: 'failed' }), {
+				rejectPianolaManaged: true,
+			})
+		).toThrow(/Pianola acceptance runs/i);
+		expect(() =>
+			appendAgentRunEvent(event({ runId: 'stamped-uuid-2', status: 'failed' }), {
+				rejectPianolaManaged: true,
+			})
+		).toThrow(/Pianola acceptance runs/i);
+		expect(getAgentRun('stamped-uuid-2')?.status).toBe('completed');
 	});
 });

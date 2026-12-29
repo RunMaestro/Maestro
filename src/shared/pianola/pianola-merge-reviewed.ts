@@ -129,12 +129,14 @@ export function validateReviewedMergeEligibility(
 	};
 }
 
-async function gitLocal(cwd: string, args: string[]) {
+async function gitLocal(cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS) {
 	return execFileNoThrow('git', args, cwd, {
-		timeout: GIT_TIMEOUT_MS,
+		timeout: timeoutMs,
 		env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
 	});
 }
+
+export type MergeGitRunner = typeof gitLocal;
 
 interface GitWorktreeEntry {
 	path: string;
@@ -220,8 +222,10 @@ export async function resolveMergeRepoLockKey(
  */
 export async function mergeReviewedRun(
 	run: AgentRun,
-	options?: { repoDirOverride?: string }
+	options?: { repoDirOverride?: string; gitTimeoutMs?: number; gitRunner?: MergeGitRunner }
 ): Promise<MergeReviewedResult> {
+	const gitTimeoutMs = options?.gitTimeoutMs ?? GIT_TIMEOUT_MS;
+	const runGit: MergeGitRunner = options?.gitRunner ?? gitLocal;
 	const check = validateReviewedMergeEligibility(run);
 	if (!check.eligible) {
 		return { ok: false, status: 'failed', error: check.error };
@@ -353,14 +357,18 @@ export async function mergeReviewedRun(
 
 	// Merge the exact reviewed commit SHA with explicit `--commit` (overriding any
 	// `branch.<name>.mergeOptions=--no-commit`), never a moving branch ref.
-	const mergeRes = await gitLocal(mergeDir, [
-		'merge',
-		'--no-ff',
-		'--commit',
-		'-m',
-		`Merge reviewed ${branch} (${reviewedCommit!.slice(0, 12)}) into ${baseBranch}`,
-		reviewedCommit!,
-	]);
+	const mergeRes = await runGit(
+		mergeDir,
+		[
+			'merge',
+			'--no-ff',
+			'--commit',
+			'-m',
+			`Merge reviewed ${branch} (${reviewedCommit!.slice(0, 12)}) into ${baseBranch}`,
+			reviewedCommit!,
+		],
+		gitTimeoutMs
+	);
 	if (mergeRes.exitCode !== 0) {
 		// A post-merge hook can fail or time out after Git has already committed the
 		// merge on baseBranch; reconcile before aborting or reporting failure.

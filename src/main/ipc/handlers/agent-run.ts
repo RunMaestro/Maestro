@@ -75,7 +75,11 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 	ipcMain.handle('agentRun:record', async (_event, run: AgentRun) => {
 		try {
 			const existing = run?.id ? getAgentRun(run.id) : undefined;
-			if (isPianolaManagedRun(run) || isPianolaManagedRun(existing)) {
+			if (
+				isPianolaManagedRun(run) ||
+				isPianolaManagedRun(existing) ||
+				hasUntrustedReviewedCommit(existing)
+			) {
 				return {
 					success: false,
 					error:
@@ -123,7 +127,11 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 	ipcMain.handle('agentRun:event', async (_event, event: AgentRunEvent) => {
 		try {
 			const existing = event?.runId ? getAgentRun(event.runId) : undefined;
-			if (isPianolaManagedRun({ id: event?.runId }) || isPianolaManagedRun(existing)) {
+			if (
+				isPianolaManagedRun({ id: event?.runId }) ||
+				isPianolaManagedRun(existing) ||
+				hasUntrustedReviewedCommit(existing)
+			) {
 				return {
 					success: false,
 					error:
