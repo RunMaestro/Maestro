@@ -22,6 +22,7 @@ import type {
 	PianolaReaderSetting,
 	PianolaReaderTestResult,
 } from '../../../main/pianola/pianola-turn-reader';
+import type { PianolaSweepResult } from '../../../main/pianola/pianola-driver-host';
 import type { PianolaJudgeState } from '../../../shared/pianola/judge-answers';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
@@ -112,6 +113,8 @@ export interface PianolaSupervisorState {
 	setReader: (setting: PianolaReaderSetting) => Promise<void>;
 	/** Run a tool-less health probe against the currently saved turn reader. */
 	testReader?: () => Promise<PianolaReaderTestResult>;
+	/** Immediately sweep pre-existing idle waiting chats across active driving scopes. */
+	sweepWaiting?: () => Promise<PianolaSweepResult>;
 	/** Resolves to null when saved. */
 	saveScope: (target: Partial<PianolaSupervisedTarget>) => Promise<SaveRefusal | null>;
 	watched: WatchedAgentRow[];
@@ -330,6 +333,21 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 			};
 		}
 	}, [load, readerName]);
+	const sweepWaiting = useCallback(async (): Promise<PianolaSweepResult> => {
+		try {
+			const result = await window.maestro.pianola.sweepWaiting();
+			void load();
+			return result;
+		} catch (err) {
+			const message = ipcErrorMessage(err);
+			notifyToast({
+				color: 'red',
+				title: 'Could not sweep waiting chats',
+				message,
+			});
+			return { queued: 0, skipped: 0, tabs: [], reason: message };
+		}
+	}, [load]);
 	const leaveOut = useCallback(
 		async (subject: { agentId: string } | { groupId: string }, out: boolean) => {
 			await mutate(
@@ -367,6 +385,7 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		reader,
 		setReader,
 		testReader,
+		sweepWaiting,
 		setJudgeAnswers,
 		saveScope,
 		watched,

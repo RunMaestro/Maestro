@@ -26,15 +26,81 @@ export async function gitAliases(cwd: string): Promise<Record<string, string>> {
 	);
 }
 
+const REPO_CACHE_TTL_MS = 15_000;
+const REPO_CACHE_MAX = 64;
+
+interface RepoCacheEntry {
+	value: Repository | null;
+	gitDir: string | null;
+	headMtimeMs: number | null;
+	configMtimeMs: number | null;
+	expiresAt: number;
+}
+
+const repoCache = new Map<string, RepoCacheEntry>();
+
+/** Clear the repository metadata cache (intended for tests). */
+export function clearGitRepositoryCache(): void {
+	repoCache.clear();
+}
+
+async function resolveGitDirFast(cwd: string): Promise<string | null> {
+	const dotGit = path.join(cwd, '.git');
+	const stat = await fs.promises.stat(dotGit).catch(() => null);
+	if (!stat) return null;
+	if (stat.isDirectory()) return dotGit;
+	if (!stat.isFile()) return null;
+	const raw = await fs.promises.readFile(dotGit, 'utf8').catch(() => '');
+	const match = /^gitdir:\s*(.+)$/im.exec(raw);
+	return match ? path.resolve(cwd, match[1].trim()) : null;
+}
+
+async function statMtime(filePath: string): Promise<number | null> {
+	const stat = await fs.promises.stat(filePath).catch(() => null);
+	return stat ? stat.mtimeMs : null;
+}
+
 /** The repository around a folder, or null when there is none. */
 export async function repositoryOf(cwd: string): Promise<Repository | null> {
-	const [branch, head, remotes] = await Promise.all([
+	const now = Date.now();
+	const cached = repoCache.get(cwd);
+	if (cached && cached.expiresAt > now && cached.gitDir) {
+		const [headMtimeMs, configMtimeMs] = await Promise.all([
+			statMtime(path.join(cached.gitDir, 'HEAD')),
+			statMtime(path.join(cached.gitDir, 'config')),
+		]);
+		if (headMtimeMs === cached.headMtimeMs && configMtimeMs === cached.configMtimeMs) {
+			return cached.value;
+		}
+	}
+	const [branch, head, remotes, gitDir] = await Promise.all([
 		gitIn(cwd, 'symbolic-ref', '--short', 'HEAD'),
 		gitIn(cwd, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'),
 		gitIn(cwd, 'remote'),
+		resolveGitDirFast(cwd),
 	]);
-	if (remotes === null) return null;
-	return { branch: branch ?? '', main: head?.replace(/^origin\//, '') ?? null, remote: !!remotes };
+	const value: Repository | null =
+		remotes === null
+			? null
+			: { branch: branch ?? '', main: head?.replace(/^origin\//, '') ?? null, remote: !!remotes };
+	if (gitDir) {
+		const [headMtimeMs, configMtimeMs] = await Promise.all([
+			statMtime(path.join(gitDir, 'HEAD')),
+			statMtime(path.join(gitDir, 'config')),
+		]);
+		if (repoCache.size >= REPO_CACHE_MAX && !repoCache.has(cwd)) {
+			const oldest = repoCache.keys().next().value;
+			if (oldest !== undefined) repoCache.delete(oldest);
+		}
+		repoCache.set(cwd, {
+			value,
+			gitDir,
+			headMtimeMs,
+			configMtimeMs,
+			expiresAt: now + REPO_CACHE_TTL_MS,
+		});
+	}
+	return value;
 }
 
 interface Hook {

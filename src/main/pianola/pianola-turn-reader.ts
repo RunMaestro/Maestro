@@ -25,6 +25,7 @@ import {
 	READER_PROBE_TIMEOUT_MS,
 	readReaderSetting,
 	resolveReaderChoice,
+	shouldEscalateTieredReading,
 	type PianolaReaderChoice,
 	type PianolaReaderSetting,
 	type PianolaReaderState,
@@ -36,6 +37,7 @@ import {
 	TURN_READING_SCHEMA,
 	type TurnReader,
 } from '../../shared/pianola/turn/decide-turn';
+import { onlyProse } from '../../shared/pianola/turn/turn-evidence';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { estimateTokenCount } from '../../shared/formatters';
 import { getPrompt } from '../prompt-manager';
@@ -74,6 +76,23 @@ class SilentReader extends Error {}
 const isSilence = (error: unknown): boolean =>
 	error instanceof SilentReader || (error instanceof Error && error.name === 'TimeoutError');
 
+const DISCOVER_CACHE_TTL_MS = 60_000;
+const discoverCache = new WeakMap<
+	TurnReaderDeps['discover'],
+	{ providers: MemoryCliProviderInfo[]; expiresAt: number }
+>();
+
+async function discoverCached(
+	discover: TurnReaderDeps['discover']
+): Promise<MemoryCliProviderInfo[]> {
+	const now = Date.now();
+	const cached = discoverCache.get(discover);
+	if (cached && cached.expiresAt > now) return cached.providers;
+	const providers = await discover();
+	discoverCache.set(discover, { providers, expiresAt: now + DISCOVER_CACHE_TTL_MS });
+	return providers;
+}
+
 async function askCli(
 	choice: Extract<PianolaReaderChoice, { mode: 'cli' }>,
 	input: MemoryCliInput,
@@ -82,7 +101,7 @@ async function askCli(
 ): Promise<{ content: string; cost?: number }> {
 	const found = choice.path
 		? { path: choice.path, model: '' }
-		: (await deps.discover()).find((entry) => entry.id === choice.provider);
+		: (await discoverCached(deps.discover)).find((entry) => entry.id === choice.provider);
 	if (!found) throw new Error(`${getAgentDisplayName(choice.provider)} is not installed`);
 	const invocation = memoryCliInvocation(
 		{
@@ -144,9 +163,13 @@ export async function askReader(
 	system: string,
 	user: string,
 	schema: Record<string, unknown>,
-	options?: { timeoutMs?: number; retryOnSilence?: boolean }
+	options?: {
+		timeoutMs?: number;
+		retryOnSilence?: boolean;
+		choiceOverride?: PianolaReaderChoice;
+	}
 ): Promise<{ content: string; cost?: number } | null> {
-	const choice = deps.choice();
+	const choice = options?.choiceOverride ?? deps.choice();
 	if (!choice) return null;
 	const timeoutMs = options?.timeoutMs ?? READ_TIMEOUT_MS;
 	const retryOnSilence = options?.retryOnSilence ?? true;
@@ -186,18 +209,52 @@ export async function askReader(
 
 export function createTurnReader(deps: TurnReaderDeps): TurnReader {
 	return async (turn, brief) => {
-		const answer = await askReader(
-			deps,
-			getPrompt('pianola-turn'),
-			describeTurn(turn, brief),
-			TURN_READING_SCHEMA
-		);
+		const system = getPrompt('pianola-turn');
+		const user = describeTurn(turn, brief);
+		const choice = deps.choice();
+		let totalCost: number | undefined;
+		const canTryFast =
+			choice?.mode === 'cli' &&
+			!!choice.fastModel &&
+			!turn.observedHigh &&
+			!turn.stopped &&
+			!brief.proposed &&
+			(turn.looked?.unclear.length ?? 0) === 0 &&
+			(turn.looked?.shown.length ?? 0) === 0;
+		if (canTryFast) {
+			const fastChoice: Extract<PianolaReaderChoice, { mode: 'cli' }> = {
+				...choice,
+				model: choice.fastModel!,
+				fallback: choice.model || choice.fallback,
+			};
+			const fastAnswer = await askReader(deps, system, user, TURN_READING_SCHEMA, {
+				choiceOverride: fastChoice,
+			});
+			if (fastAnswer) {
+				if (fastAnswer.cost !== undefined) totalCost = (totalCost ?? 0) + fastAnswer.cost;
+				const fastReading = parseTurnReading(fastAnswer.content);
+				const editedCode = brief.evidence.files.length > 0 && !onlyProse(brief.evidence.files);
+				if (
+					!shouldEscalateTieredReading(fastReading, { proven: brief.evidence.proven, editedCode })
+				) {
+					logger.info('Turn read (fast tier)', LOG_CONTEXT, {
+						outcome: fastReading!.outcome,
+					});
+					return totalCost !== undefined ? { ...fastReading!, cost: totalCost } : fastReading!;
+				}
+				logger.info('Escalating tiered turn read to strong model', LOG_CONTEXT, {
+					fastOutcome: fastReading?.outcome ?? 'unparsed',
+				});
+			}
+		}
+		const answer = await askReader(deps, system, user, TURN_READING_SCHEMA);
 		if (!answer) return null;
+		if (answer.cost !== undefined) totalCost = (totalCost ?? 0) + answer.cost;
 		const reading = parseTurnReading(answer.content);
 		logger.info(reading ? 'Turn read' : 'Turn read, no clear decision', LOG_CONTEXT, {
 			outcome: reading?.outcome,
 		});
-		return reading && answer.cost !== undefined ? { ...reading, cost: answer.cost } : reading;
+		return reading && totalCost !== undefined ? { ...reading, cost: totalCost } : reading;
 	};
 }
 

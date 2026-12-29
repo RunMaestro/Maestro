@@ -406,6 +406,38 @@ describe('what a reader gets to see', () => {
 		expect(said(undefined)).toBeUndefined();
 	});
 
+	it('includes read-only workspace pulse inside host.workspace without leaking permission', () => {
+		const ending = {
+			...turn('Done.'),
+			workspace: {
+				status: '## feat/x\n M src/a.ts',
+				diffStat: ' src/a.ts | 4 ++--\n 1 file changed, 2 insertions(+), 2 deletions(-)',
+				diffSummary: '1 file changed, 2 insertions(+), 2 deletions(-)',
+				repoRules: 'Always run tests.',
+				pr: {
+					number: 12,
+					url: 'https://github.com/org/repo/pull/12',
+					state: 'OPEN',
+					checksPassed: 3,
+					checksFailed: 1,
+					checksPending: 0,
+					failedChecks: ['lint'],
+				},
+			},
+		};
+		const doc = JSON.parse(
+			describeTurn(ending, {
+				pending: pendingAction(ending.messages),
+				evidence: turnEvidence(ending.messages),
+			})
+		);
+		expect(doc.host.workspace).toMatchObject({
+			status: '## feat/x\n M src/a.ts',
+			repo_rules: 'Always run tests.',
+			pr: { number: 12, checksFailed: 1, failedChecks: ['lint'] },
+		});
+	});
+
 	it('knows the files that a patch names in its own text', () => {
 		const patch = (input: string): PianolaMessage => ({
 			...edited('/x'),

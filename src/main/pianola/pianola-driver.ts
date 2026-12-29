@@ -24,6 +24,7 @@ import {
 	type TurnReader,
 } from '../../shared/pianola/turn/decide-turn';
 import { onlyProse, turnEvidence } from '../../shared/pianola/turn/turn-evidence';
+import { readWorkspacePulse } from '../../shared/pianola/turn/workspace-pulse';
 
 const LOG_CONTEXT = '[PianolaDriver]';
 /** The log is written by several processes. A busy one is free again in a moment. */
@@ -261,6 +262,12 @@ export class PianolaDriver {
 		this.next();
 	}
 
+	/** Take one stored waiting turn (swept from chat history without a live native turn). */
+	takeOrphan(decisionId: string): void {
+		if (!this.orphans.has(decisionId)) this.orphans.set(decisionId, 0);
+		this.take(decisionId);
+	}
+
 	/**
 	 * Take up turns that were handed over and that nobody holds: Maestro was restarted, or
 	 * driving was paused meanwhile. The caller asks again and again, see `lost`.
@@ -355,8 +362,8 @@ export class PianolaDriver {
 		);
 		const { cwd } = context;
 		const recallQuery = (chat.goal || messages.at(-1)?.content || '').slice(0, 1200);
-		const [repository, looked, hooked, recalledMemories] = await Promise.all([
-			cwd ? repositoryOf(cwd) : undefined,
+		const repository = cwd ? await repositoryOf(cwd) : undefined;
+		const [looked, hooked, recalledMemories, workspace] = await Promise.all([
 			lookUpTurn(cwd, messages.at(-1)?.content ?? '', chat.earlier),
 			cwd ? finalInHooks('git commit', cwd, {}) : null,
 			context.memories !== undefined
@@ -364,6 +371,7 @@ export class PianolaDriver {
 				: actions.recall && recallQuery && record.projectPath
 					? actions.recall(recallQuery, record.projectPath).catch(() => undefined)
 					: Promise.resolve(undefined),
+			cwd ? readWorkspacePulse(cwd, repository).catch(() => null) : Promise.resolve(null),
 		]);
 		// "Commit it" says nothing about a hook that then publishes.
 		if (hooked)
@@ -388,6 +396,7 @@ export class PianolaDriver {
 			looked,
 			...(context.stopped ? { stopped: context.stopped } : {}),
 			repository,
+			...(workspace ? { workspace } : {}),
 		};
 		let cost: number | undefined;
 		const verdict = await decideTurn(
@@ -426,6 +435,15 @@ export class PianolaDriver {
 		);
 		// Said once more with the finished work, which is where the person looks.
 		const repaired = since.flatMap(({ drive }) => drive?.harm ?? []).join(' ');
+		const prChecks: PianolaDriveRecord['prChecks'] = workspace?.pr
+			? workspace.pr.checksFailed > 0
+				? 'fail'
+				: workspace.pr.checksPending > 0
+					? 'pending'
+					: workspace.pr.checksPassed > 0
+						? 'pass'
+						: undefined
+			: undefined;
 		const drive: PianolaDriveRecord = {
 			version: 1,
 			outcome: verdict.outcome,
@@ -439,6 +457,16 @@ export class PianolaDriver {
 			...(verdict.outcome === 'send' && verdict.harm ? { harm: verdict.harm } : {}),
 			...(verdict.outcome === 'done' && verdict.proof ? { proof: verdict.proof } : {}),
 			...(verdict.outcome === 'done' && repaired ? { harm: repaired } : {}),
+			...(verdict.outcome === 'done' && workspace?.diffSummary
+				? { diffSummary: workspace.diffSummary }
+				: {}),
+			...(verdict.outcome === 'done' && workspace?.pr
+				? {
+						prUrl: workspace.pr.url,
+						prNumber: workspace.pr.number,
+						...(prChecks ? { prChecks } : {}),
+					}
+				: {}),
 			...(verdict.outcome === 'person' && verdict.stop ? { stop: verdict.stop } : {}),
 			...(verdict.outcome === 'person' && verdict.stuck ? { stuck: true as const } : {}),
 		};

@@ -96,7 +96,7 @@ const METHODS: Record<string, string> = {
 	parquet: 'close export open query',
 	permission: 'respond',
 	pianola:
-		'apply-suggestion approve-plan-task check-instructions dismiss-ask get-asks get-attention get-brief get-briefing get-damaged-files get-decisions get-instructions get-profiles get-programs get-reader get-rules get-suggestions hold-saved-work keep-agent leave-out memory note-attention resolve-ask resolve-decision review-suggestion revise-plan-task save-rules saved-instructions set-aside-file set-drive set-instructions set-judge-answers set-program-status set-reader skip-plan-task supervise-program supervisor-add supervisor-list supervisor-remove supervisor-set-enabled test-reader',
+		'apply-suggestion approve-plan-task check-instructions dismiss-ask get-asks get-attention get-brief get-briefing get-damaged-files get-decisions get-instructions get-profiles get-programs get-reader get-rules get-suggestions hold-saved-work keep-agent leave-out memory note-attention resolve-ask resolve-decision review-suggestion revise-plan-task save-rules saved-instructions set-aside-file set-drive set-instructions set-judge-answers set-program-status set-reader skip-plan-task supervise-program supervisor-add supervisor-list supervisor-remove supervisor-set-enabled sweep-waiting test-reader',
 	playbooks: 'create delete deleteAll export import list update',
 	plugins: 'contributions get-activity get-grants get-groupings invoke-command invoke-tool list',
 	process:

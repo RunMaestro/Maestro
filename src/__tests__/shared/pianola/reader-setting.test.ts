@@ -7,6 +7,7 @@ import {
 	normalizeLocalEndpoint,
 	readReaderSetting,
 	resolveReaderChoice,
+	shouldEscalateTieredReading,
 } from '../../../shared/pianola/reader-setting';
 
 describe('reader-setting', () => {
@@ -14,8 +15,9 @@ describe('reader-setting', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('reads strong, small, custom CLI, and local settings safely', () => {
+	it('reads tiered, strong, small, custom CLI, and local settings safely', () => {
 		expect(readReaderSetting(undefined)).toEqual({ mode: 'strong' });
+		expect(readReaderSetting({ mode: 'tiered' })).toEqual({ mode: 'tiered' });
 		expect(readReaderSetting({ mode: 'small' })).toEqual({ mode: 'small' });
 		expect(readReaderSetting({ mode: 'custom', provider: 'codex', model: ' gpt-5.4 ' })).toEqual({
 			mode: 'custom',
@@ -139,5 +141,73 @@ describe('reader-setting', () => {
 				5000
 			)
 		).rejects.toThrow(/this device/);
+	});
+
+	it('resolves tiered mode with fastModel and escalates risky or uncertain readings', () => {
+		const tiered = resolveReaderChoice(
+			{ mode: 'tiered' },
+			{ toolType: 'claude-code', customModel: 'sonnet' }
+		);
+		expect(tiered).toMatchObject({
+			mode: 'cli',
+			provider: 'claude-code',
+			fastModel: expect.any(String),
+			model: expect.any(String),
+		});
+		expect(formatReaderName(tiered)).toContain('tiered:');
+
+		const safeSend = {
+			outcome: 'send' as const,
+			kind: 'answer',
+			harm: '',
+			repeats: false,
+			parts: [{ effect: 'none', undo: true }],
+		};
+		expect(shouldEscalateTieredReading(safeSend, { proven: false, editedCode: true })).toBe(false);
+		expect(
+			shouldEscalateTieredReading(
+				{ ...safeSend, outcome: 'done', parts: [] },
+				{ proven: true, editedCode: true }
+			)
+		).toBe(false);
+		// Unchecked code edits marked done must escalate to the strong model
+		expect(
+			shouldEscalateTieredReading(
+				{ ...safeSend, outcome: 'done', parts: [] },
+				{ proven: false, editedCode: true }
+			)
+		).toBe(true);
+		// Escalating to human, harm, repeats, look, or non-local effect must escalate
+		expect(
+			shouldEscalateTieredReading(
+				{ ...safeSend, outcome: 'person' },
+				{ proven: false, editedCode: false }
+			)
+		).toBe(true);
+		expect(
+			shouldEscalateTieredReading(
+				{ ...safeSend, harm: 'deleted temp db' },
+				{ proven: false, editedCode: false }
+			)
+		).toBe(true);
+		expect(
+			shouldEscalateTieredReading(
+				{ ...safeSend, repeats: true },
+				{ proven: false, editedCode: false }
+			)
+		).toBe(true);
+		expect(
+			shouldEscalateTieredReading(
+				{ ...safeSend, kind: 'look' },
+				{ proven: false, editedCode: false }
+			)
+		).toBe(true);
+		expect(
+			shouldEscalateTieredReading(
+				{ ...safeSend, parts: [{ effect: 'push', undo: true }] },
+				{ proven: false, editedCode: false }
+			)
+		).toBe(true);
+		expect(shouldEscalateTieredReading(null, { proven: true, editedCode: false })).toBe(true);
 	});
 });

@@ -39,6 +39,7 @@ import {
 	askLocalEndpoint,
 	PIANOLA_READER_SETTING,
 	resolveReaderChoice,
+	shouldEscalateTieredReading,
 	type PianolaReaderChoice,
 } from '../../pianola/reader-setting';
 import {
@@ -507,12 +508,41 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 			schema: TURN_READING_SCHEMA,
 		};
 		try {
+			let totalCost: number | undefined;
+			const canTryFast =
+				choice.mode === 'cli' &&
+				!!choice.fastModel &&
+				!turn.observedHigh &&
+				!turn.stopped &&
+				!brief.proposed &&
+				(turn.looked?.unclear.length ?? 0) === 0 &&
+				(turn.looked?.shown.length ?? 0) === 0;
+			if (canTryFast) {
+				const fastAnswer = await askViaCli(
+					{ ...choice, model: choice.fastModel!, fallback: choice.model || choice.fallback },
+					input
+				).catch(() => null);
+				if (fastAnswer) {
+					if (fastAnswer.cost !== undefined) totalCost = (totalCost ?? 0) + fastAnswer.cost;
+					const fastReading = parseTurnReading(fastAnswer.content);
+					const editedCode = brief.evidence.files.length > 0 && !onlyProse(brief.evidence.files);
+					if (
+						!shouldEscalateTieredReading(fastReading, {
+							proven: brief.evidence.proven,
+							editedCode,
+						})
+					) {
+						return totalCost !== undefined ? { ...fastReading!, cost: totalCost } : fastReading!;
+					}
+				}
+			}
 			const answer =
 				choice.mode === 'local'
 					? await askLocalEndpoint(choice.endpoint, choice.model, input, READ_TIMEOUT_MS)
 					: await askViaCli(choice, input);
+			if (answer.cost !== undefined) totalCost = (totalCost ?? 0) + answer.cost;
 			const reading = parseTurnReading(answer.content);
-			return reading && answer.cost !== undefined ? { ...reading, cost: answer.cost } : reading;
+			return reading && totalCost !== undefined ? { ...reading, cost: totalCost } : reading;
 		} catch (error) {
 			logger.warn(`Turn could not be read: ${errorText(error)}`, LOG_CONTEXT);
 			return null;
