@@ -191,6 +191,8 @@ import { readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
 import type { WakaTimeManager } from './wakatime-manager';
 import type { MaestroCliManager } from './maestro-cli-manager';
 import type { InteractiveReplayController } from './agents/claude-interactive-replay';
+import { writeClaudeInteractiveState } from './ipc/handlers/process/persist-claude-interactive-mode';
+import { spawnTurn } from './ipc/handlers/process/spawn-turn';
 import type { UsageRefreshScheduler } from './agents/usage-refresh-scheduler';
 import type { ClaudeTuiCanary } from './agents/claude-tui-canary';
 import type { CodexKeepAlive } from './agents/codex-keep-alive';
@@ -1325,6 +1327,12 @@ app
 		// before synchronous core-service and IPC handler module loads run.
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
+		// Before any window, Cue run or CLI turn reads an agent: agents an older
+		// build pointed at a copied memory folder go back to the real one.
+		const { migrateProviderKnowledgeBindings } =
+			require('./stores/migrations/provider-knowledge-binding') as typeof import('./stores/migrations/provider-knowledge-binding');
+		await migrateProviderKnowledgeBindings();
+
 		// ================================================================
 		// Phase 2: Quit handler, core services, and boot-critical IPC
 		// ================================================================
@@ -1694,31 +1702,13 @@ app
 					rememberQuotaAccounts('claude-code', [snapshot.configDirKey]);
 				}
 			},
-			updateSessionInteractive: (sessionId, update) => {
-				const sessions = sessionsStore.get('sessions', []) as Array<Record<string, unknown>>;
-				let mutated = false;
-				const next = sessions.map((s) => {
-					if (s?.id !== sessionId) return s;
-					mutated = true;
-					return {
-						...s,
-						claudeInteractive: {
-							mode: update.mode,
-							modeReason: update.modeReason,
-							lastUsageSnapshotKey: update.lastUsageSnapshotKey,
-						},
-					};
-				});
-				if (mutated) {
-					sessionsStore.set('sessions', next);
-				}
-			},
+			updateSessionInteractive: (sessionId, update) =>
+				writeClaudeInteractiveState(sessionsStore, sessionId, update),
 			emitModeResolved: (sessionId, resolution) => {
 				safeSend('process:claude-mode-resolved', sessionId, resolution);
 			},
-			spawnReplay: (_sessionId, replayConfig) => {
-				processManager?.spawn(replayConfig);
-			},
+			spawnReplay: (_sessionId, replayConfig) =>
+				processManager ? spawnTurn(processManager, replayConfig) : { success: false },
 			logger: {
 				debug: (message, ...args) =>
 					logger.debug(message, 'ClaudeInteractiveReplay', ...(args as [])),
@@ -2084,6 +2074,8 @@ app
 				require('./local-models/cue-gate') as typeof import('./local-models/cue-gate');
 			const { scoreCueInjectionText } =
 				require('./local-models/cue-injection-screen') as typeof import('./local-models/cue-injection-screen');
+			const { askCueSecondOpinion } =
+				require('./local-models/cue-second-opinion') as typeof import('./local-models/cue-second-opinion');
 			const { lookupGhLogin } =
 				require('./cue/cue-gh-account') as typeof import('./cue/cue-gh-account');
 			const { hostVisibleProjectRoot } =
@@ -2189,6 +2181,22 @@ app
 				// presence.return / presence.leave triggers. Stays inert until a
 				// presence subscription exists.
 				installCuePresenceProvider(createPowerMonitorPresenceProvider(powerMonitor));
+
+				// What an agent is doing or has waiting, for the agent.idle trigger. The
+				// monitor samples it only while an agent.idle subscription exists.
+				const { installCueIdleMonitor } =
+					require('./cue/cue-idle-monitor') as typeof import('./cue/cue-idle-monitor');
+				const { collectAgentWork } =
+					require('./cue/cue-agent-work') as typeof import('./cue/cue-agent-work');
+				installCueIdleMonitor((agentId) =>
+					collectAgentWork(agentId, {
+						processes: processManager?.getAll() ?? [],
+						queuedMessages:
+							sessionsStore.get('sessions', []).find((s) => s.id === agentId)?.executionQueue ?? [],
+						isAutoRunning: getAutoRunStateTracker().isRunning(agentId),
+						cueWork: cueEngine?.getSessionWork(agentId) ?? [],
+					})
+				);
 
 				configureCueTelemetry({
 					getInstallationId: () => store.get('installationId') as string | null,
@@ -2452,6 +2460,9 @@ app
 				scoreInjection: scoreCueInjectionText,
 				// What the user wrote on GitHub is not outside text, so it is not scored.
 				lookupGitHubLogin: lookupGhLogin,
+				// A local hit is reviewed by System One before it stops a run, when the
+				// user turned that on (`cueInjectionSecondOpinion`).
+				secondOpinion: askCueSecondOpinion,
 				// An SSH agent, or one hosted by another Maestro, works on that computer.
 				isAgentElsewhere: (id) => {
 					const agent = getLiveSessions().find((session) => session.id === id);

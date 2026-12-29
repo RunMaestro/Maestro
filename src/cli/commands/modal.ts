@@ -63,6 +63,15 @@ export interface ModalOpenOptions extends ModalContentOptions, WaitOptions {
 	focus?: boolean;
 }
 
+export interface ModalReopenOptions extends JsonOption {
+	background?: boolean;
+	focus?: boolean;
+}
+
+export interface ModalListOptions extends JsonOption {
+	recent?: boolean;
+}
+
 export type ModalUpdateOptions = ModalContentOptions;
 export type ModalResultOptions = WaitOptions;
 
@@ -257,12 +266,28 @@ export async function modalClose(id: string, options: JsonOption): Promise<void>
 	report(modal, options.json, `Closed "${modal.title}" (${id})`);
 }
 
+/** `maestro-cli modal reopen <id>` */
+export async function modalReopen(id: string, options: ModalReopenOptions): Promise<void> {
+	const background = resolveBackgroundFlag(options, 'modal-open');
+	const modal = requireModal(
+		await send({ action: 'reopen', id, background }, options),
+		options.json
+	);
+	report(modal, options.json, `Reopened "${modal.title}" (${id})`);
+}
+
 /** `maestro-cli modal list` */
-export async function modalList(options: JsonOption): Promise<void> {
-	const { modals = [] } = await send({ action: 'list' }, options);
-	if (options.json) console.log(JSON.stringify({ success: true, modals }, null, 2));
-	else if (modals.length === 0) console.log('No agent modals are open');
-	else for (const modal of modals) console.log(describeAgentModal(modal));
+export async function modalList(options: ModalListOptions): Promise<void> {
+	const { modals = [], recent } = await send(
+		{ action: 'list', recent: options.recent === true },
+		options
+	);
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, modals, recent }, null, 2));
+		return;
+	}
+	if (modals.length === 0) console.log('No agent modals are open');
+	for (const modal of [...modals, ...(recent ?? [])]) console.log(describeAgentModal(modal));
 }
 
 /** `maestro-cli modal result <id>` */

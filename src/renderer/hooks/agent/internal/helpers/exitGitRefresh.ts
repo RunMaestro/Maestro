@@ -12,6 +12,7 @@
 
 import { gitService } from '../../../../services/git';
 import type { Session } from '../../../../types';
+import { getSessionSshRemoteId } from '../../../../utils/sessionHelpers';
 
 const GIT_REF_COMMANDS = [
 	'git branch',
@@ -48,7 +49,7 @@ export async function refreshGitRefsAfterTerminalExit(
 
 	if (!isGitRefMutatingCommand(lastCommand)) return null;
 
-	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	const sshRemoteId = getSessionSshRemoteId(session);
 
 	const [gitBranches, gitTags] = await Promise.all([
 		gitService.getBranches(session.cwd, sshRemoteId),

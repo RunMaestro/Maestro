@@ -8,13 +8,16 @@ import type { LocalModelEndpoint } from '../../../shared/local-models/endpoints'
 import {
 	MODEL_USAGE_SOURCE_KIND_LABELS,
 	MODEL_USAGE_SOURCE_KINDS,
+	describeModelUsageLocationSplit,
 	describeModelUsageRequestSplit,
 	describeModelUsageSource,
 	isModelUsageEmpty,
 	modelUsageEndpointSource,
+	modelUsageLocation,
 	modelUsageOnDeviceShare,
 	modelUsageProviderSource,
 	modelUsageRunSource,
+	modelUsageRunsHere,
 	modelUsageSourceLatency,
 	type ModelUsage,
 	type ModelUsageTotals,
@@ -105,37 +108,24 @@ describe('model usage sources', () => {
 describe('describeModelUsageSource', () => {
 	const names = { endpoints: [LAN, LOOPBACK] };
 
-	it('names the sources that are always on this machine', () => {
+	it('names the built-in sources and the saved endpoints', () => {
 		expect(describeModelUsageSource(modelUsageRunSource('local', null))).toEqual({
 			label: 'In-process (this machine)',
-			onDevice: true,
 			endpointKind: null,
 		});
 		expect(describeModelUsageSource(modelUsageRunSource('server', null))).toEqual({
 			label: 'Maestro model server',
-			onDevice: true,
 			endpointKind: null,
 		});
-	});
-
-	it('calls an endpoint on this machine only when its URL is a loopback address', () => {
-		expect(describeModelUsageSource(modelUsageEndpointSource('ep-local'), names)).toEqual({
-			label: 'Ollama',
-			onDevice: true,
-			endpointKind: 'ollama',
-		});
-		// A server on the LAN is the user's own, and the work still left this computer.
 		expect(describeModelUsageSource(modelUsageEndpointSource('ep-lan'), names)).toEqual({
 			label: 'LM Studio on the workstation',
-			onDevice: false,
 			endpointKind: 'lmstudio',
 		});
 	});
 
-	it('does not guess where an endpoint that is no longer saved was', () => {
+	it('names an endpoint that is no longer saved by its id', () => {
 		expect(describeModelUsageSource(modelUsageEndpointSource('ep-gone'), names)).toEqual({
 			label: 'Removed endpoint (ep-gone)',
-			onDevice: null,
 			endpointKind: null,
 		});
 		expect(describeModelUsageSource(modelUsageEndpointSource(null), names).label).toBe(
@@ -143,40 +133,79 @@ describe('describeModelUsageSource', () => {
 		);
 	});
 
-	it('names the System One engines, and places OpenJev by its URL', () => {
-		const jev = modelUsageRunSource('system-one', 'jev-cloud');
-		const openJev = modelUsageRunSource('system-one', 'openjev');
-
-		expect(describeModelUsageSource(jev)).toMatchObject({
-			label: 'Jev (TypeSafe cloud)',
-			onDevice: false,
-		});
-		expect(describeModelUsageSource(openJev)).toMatchObject({ label: 'OpenJev', onDevice: null });
-		expect(
-			describeModelUsageSource(openJev, { openJevUrl: 'http://localhost:8080' })
-		).toMatchObject({ label: 'OpenJev at localhost:8080', onDevice: true });
-		expect(
-			describeModelUsageSource(openJev, { openJevUrl: 'https://jev.example.com' })
-		).toMatchObject({ label: 'OpenJev at jev.example.com', onDevice: false });
+	it('names the System One engines, OpenJev with its host', () => {
+		const label = (id: string | null, openJevUrl?: string) =>
+			describeModelUsageSource(modelUsageRunSource('system-one', id), { openJevUrl }).label;
+		expect(label('jev-cloud', 'http://localhost:8080')).toBe('Jev (TypeSafe cloud)');
+		expect(label('openjev')).toBe('OpenJev');
+		expect(label('openjev', 'http://localhost:8080')).toBe('OpenJev at localhost:8080');
 		// An engine a later build added reads as its id, never as another engine.
-		expect(describeModelUsageSource(modelUsageRunSource('system-one', 'jev-next'))).toMatchObject({
-			label: 'jev-next',
-			onDevice: null,
-		});
-		expect(describeModelUsageSource(modelUsageRunSource('system-one', null)).label).toBe(
-			'System One'
-		);
+		expect(label('jev-next')).toBe('jev-next');
+		expect(label(null)).toBe('System One');
 	});
 
 	it('names a provider by its display name, and an unknown one by its id', () => {
 		expect(describeModelUsageSource(modelUsageProviderSource('claude-code'))).toEqual({
 			label: 'Claude Code',
-			onDevice: false,
 			endpointKind: null,
 		});
 		expect(describeModelUsageSource(modelUsageProviderSource('some-new-cli')).label).toBe(
 			'some-new-cli'
 		);
+	});
+});
+
+describe('modelUsageRunsHere', () => {
+	const PROXY: LocalModelEndpoint = {
+		id: 'ep-proxy',
+		name: 'Proxy',
+		kind: 'openai-compatible',
+		baseUrl: 'http://127.0.0.1:9000',
+		forwardsToCloud: true,
+		enabled: true,
+	};
+	const names = { endpoints: [LAN, LOOPBACK, PROXY] };
+
+	it.each([
+		['a model a loopback server runs', 'ep-local', 'gemma4:31b', true],
+		['a cloud model behind the same server', 'ep-local', 'glm-5.3:cloud', false],
+		['a loopback proxy marked as forwarding to a cloud', 'ep-proxy', 'vendor/model', false],
+		// The user's own server, and the work still left this computer.
+		['a server on the LAN', 'ep-lan', 'qwen3', false],
+		['an endpoint that is no longer saved', 'ep-gone', 'qwen3', null],
+	])('%s', (_name, id, model, here) => {
+		expect(modelUsageRunsHere(modelUsageEndpointSource(id), model, names)).toBe(here);
+	});
+
+	it('answers for the sources whose model does not decide it', () => {
+		const engine = (id: string, openJevUrl?: string) =>
+			modelUsageRunsHere(modelUsageRunSource('system-one', id), null, { openJevUrl });
+		expect(modelUsageRunsHere(modelUsageRunSource('local', null), 'm')).toBe(true);
+		expect(modelUsageRunsHere(modelUsageRunSource('server', null), 'm')).toBe(true);
+		expect(modelUsageRunsHere(modelUsageProviderSource('claude-code'), null)).toBe(false);
+		expect(engine('jev-cloud', 'http://localhost:8080')).toBe(false);
+		expect(engine('openjev', 'http://localhost:8080')).toBe(true);
+		expect(engine('openjev', 'https://jev.example.com')).toBe(false);
+		expect(engine('openjev')).toBeNull();
+		expect(engine('jev-next', 'http://localhost:8080')).toBeNull();
+	});
+});
+
+describe('modelUsageLocation', () => {
+	it('claims one place only when every model agrees', () => {
+		expect(modelUsageLocation([true, true])).toBe('local');
+		expect(modelUsageLocation([false, false])).toBe('remote');
+		expect(modelUsageLocation([true, false])).toBe('mixed');
+		expect(modelUsageLocation([null])).toBe('unknown');
+		expect(modelUsageLocation([])).toBe('unknown');
+	});
+
+	it('states the split of a mixed source only', () => {
+		const counts = { requests: 312, onDeviceRequests: 11 };
+		expect(describeModelUsageLocationSplit({ location: 'mixed', ...counts })).toBe(
+			'11 here, 301 remote'
+		);
+		expect(describeModelUsageLocationSplit({ location: 'local', ...counts })).toBe('');
 	});
 });
 

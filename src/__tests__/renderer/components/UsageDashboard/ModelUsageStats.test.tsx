@@ -46,6 +46,7 @@ import { COLORBLIND_LINE_COLORS } from '../../../../renderer/constants/colorblin
 import {
 	BUSY_MODEL_USAGE,
 	EMPTY_MODEL_USAGE,
+	MIXED_MODEL_SOURCE,
 	PROXY_LOADED_AT,
 	PROXY_RANGE_SINCE,
 	currentProxyModelUsage,
@@ -139,6 +140,15 @@ describe('ModelUsageStats', () => {
 			const decisions = screen.getByTestId('model-usage-card-decisions');
 			expect(decisions).toHaveAttribute('aria-label', expect.stringContaining(': 90,'));
 			expect(decisions).toHaveTextContent('86 answered · $0.001900');
+		});
+
+		it('shows a source that ran in two places as mixed, with the counts', async () => {
+			await renderLoaded({ ...BUSY_MODEL_USAGE, sources: [MIXED_MODEL_SOURCE] });
+
+			const row = screen.getByTestId('model-usage-source');
+			expect(row).toHaveTextContent('Mixed');
+			expect(row).toHaveTextContent('11 here, 301 remote');
+			expect(row).not.toHaveTextContent('This machine');
 		});
 
 		it('lists every source with its kind, where it ran, its split and its latency', async () => {

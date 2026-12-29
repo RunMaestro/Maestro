@@ -72,6 +72,9 @@ export interface WebHandlerDependencies {
 	machineLocalStore?: MachineLocalStore;
 }
 
+/** Answer to a browser's tab edit when no web server is running to pass it on. */
+const WEB_SERVER_UNAVAILABLE = { success: false, error: 'The web server is not running' };
+
 export interface EnsureCliServerDependencies extends WebHandlerDependencies {
 	/** Optional shutdown predicate so fast-quit aborts in-flight CLI server boot. */
 	isShuttingDown?: () => boolean;
@@ -450,11 +453,37 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			return false;
 		return getWebServer()?.requestCloseTab(sessionId, tabId) ?? false;
 	});
+	ipcMain.handle(
+		'web:requestRenameTab',
+		async (_, sessionId: string, tabId: string, newName: string) =>
+			getWebServer()?.requestRenameTab(sessionId, tabId, newName) ?? WEB_SERVER_UNAVAILABLE
+	);
+	ipcMain.handle(
+		'web:requestStarTab',
+		async (_, sessionId: string, tabId: string, starred: boolean) =>
+			getWebServer()?.requestStarTab(sessionId, tabId, starred) ?? WEB_SERVER_UNAVAILABLE
+	);
+	ipcMain.handle(
+		'web:requestMarkTabUnread',
+		async (_, sessionId: string, tabId: string, unread: boolean) =>
+			getWebServer()?.requestMarkTabUnread(sessionId, tabId, unread) ?? WEB_SERVER_UNAVAILABLE
+	);
 
 	ipcMain.handle('web:requestReopenTab', async (_, sessionId: string, tabId: string) => {
 		if (typeof sessionId !== 'string' || !sessionId || typeof tabId !== 'string' || !tabId)
 			return null;
 		return getWebServer()?.requestReopenTab(sessionId, tabId) ?? null;
+	});
+
+	ipcMain.handle('web:requestSteerQueueItem', async (_, sessionId: string, itemId: string) => {
+		if (typeof sessionId !== 'string' || !sessionId || typeof itemId !== 'string' || !itemId)
+			return { success: false, error: 'A steer needs an agent id and a queued message id' };
+		return (
+			getWebServer()?.requestSteerQueueItem(sessionId, itemId) ?? {
+				success: false,
+				error: 'Desktop unavailable',
+			}
+		);
 	});
 
 	ipcMain.handle(

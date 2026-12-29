@@ -649,7 +649,7 @@ export function mainPanelChromeEquality(a: Session | null, b: Session | null): b
 		a.providerOverrides !== b.providerOverrides ||
 		a.customContextWindow !== b.customContextWindow ||
 		a.contextWindowSource !== b.contextWindowSource ||
-		a.providerTranslationKnowledgeDirectory !== b.providerTranslationKnowledgeDirectory ||
+		a.projectKnowledge !== b.projectKnowledge ||
 		a.enableMaestroP !== b.enableMaestroP ||
 		a.maestroPMode !== b.maestroPMode ||
 		a.codexTransport !== b.codexTransport ||

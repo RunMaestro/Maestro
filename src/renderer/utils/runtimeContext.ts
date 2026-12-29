@@ -31,7 +31,7 @@ export function isWebDesktop(): boolean {
 	// Primary signal: the server injects __MAESTRO_CONFIG__ into the page so
 	// the bridge knows where to connect. Its presence is a load-bearing
 	// indicator that we are NOT inside Electron. (Read via cast - the same
-	// global is declared with a stricter shape elsewhere in src/web, and
+	// global is declared with a stricter shape in src/shared/webClientConfig.ts, and
 	// re-augmenting it from the renderer would collide.)
 	const cfg = (window as { __MAESTRO_CONFIG__?: unknown }).__MAESTRO_CONFIG__;
 	if (cfg) {

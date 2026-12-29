@@ -2459,7 +2459,7 @@ Any long scrollable surface that wants a jump list uses the shared TOC. Do NOT r
 | ------------------- | ----------------------------------- | ----------------------------------------------------------------------------------- |
 | `<TocOverlay>`      | `components/Toc/TocOverlay.tsx`     | The button + panel, entry rendering, Arrow/Home/End navigation, focus-first-on-open |
 | `useTocOverlay()`   | `hooks/ui/useTocOverlay.ts`         | Open state, toggle hotkey, Escape, click-outside, focus restore on close            |
-| `computeTocWidth()` | `components/Toc/tocWidth.ts`        | Panel width from the longest entry (clamped 200-500px)                              |
+| `computeTocWidth()` | `components/Toc/tocWidth.ts`        | Panel width from the longest entry (clamped 240-500px)                              |
 | `tocDepth.ts`       | `components/Toc/tocDepth.ts`        | The header's depth control: which levels are listed, remembered in localStorage     |
 | `extractHeadings()` | `components/Toc/extractHeadings.ts` | Markdown headings -> `TocEntry[]`, code-fence aware, `github-slugger` slugs         |
 
@@ -2472,44 +2472,37 @@ Two things a host must get right:
 
 Escape ordering is the host's call. On a layer-stack modal, delegate to `closeIfOpen()` first and only close the modal when it returns false, so Escape dismisses the panel before the modal.
 
+## Left Bar Status Strip
+
+Achievements, the web interface switch, and agent modals sit in a strip under the Left Bar header (`data-testid="left-bar-status-strip"` in `SessionList.tsx`), in the same order whether the Left Bar is open or a 64px rail. Each is one icon in an equal cell (`STATUS_CELL_CLASS`): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and keeps the three in its header.
+
 ## Left Bar Header Width Gates
 
-The Left Bar header is a single row that neither wraps nor scrolls, and the user can drag the sidebar down to 256px. Every control added to it (the badge pill, the now-playing pill, the LIVE toggle) takes room from a fixed budget, so the row needs a declared yield order rather than whatever CSS happens to shrink first.
+The Left Bar header is a single row that neither wraps nor scrolls, and the user can drag the sidebar down to 256px. Every control added to it (the now-playing pill, the docked gauge, the bell) takes room from a fixed budget, so the row needs a declared yield order rather than whatever CSS happens to shrink first.
 
 **The row is three zones: identity, indicators, menu.** The wand and the wordmark sit in a `shrink-0` zone on the left, the hamburger in a `shrink-0` zone on the right, and every status control goes in the `flex-1 justify-center min-w-0` band between them (`data-testid="sidebar-header-indicators"`). `flex-1` is what centers the band: it takes whatever the two fixed zones leave and centers its contents in that, so the indicators read as their own group rather than as a tail on the wordmark. A new status control belongs in the band, not beside the wordmark.
 
 Voice has no header control. A Cappella lives at the foot of the Left Bar: in the expanded Left Bar, `VoiceDockButton` is the on/off microphone in the footer beside New Agent (shaped like the unread bell), and `VoiceDock` is a small voice panel above the footer only while a session runs (a centred microphone in a `VoiceLevelHalo` that also shuts and reopens the floor, the state and scope, the Tab / Agent / Conductor switch, and two corner controls: voice settings and expand to the full HUD); on the collapsed rail, `VoiceDock collapsed` is the glyph toggle above the expand button.
 
-**The MAESTRO wordmark is drawn in full or not at all.** It used to carry `truncate`, which rendered the brand as "MAE..." on a narrow sidebar. A clipped brand reads as a rendering bug, not as a deliberate space saving, so `SessionList` gates it on a width instead:
+**The yield order is fixed, and MAESTRO is the last label to go.** `useSidebarHeaderForm()` (`src/renderer/components/SessionList/useSidebarHeaderForm.ts`) lists the forms the row steps through:
 
-```ts
-const showWordmark =
-	leftSidebarWidthState >=
-	WORDMARK_MIN_WIDTH + livePillReserve + headerBadgeWidth + nowPlayingReserve;
-```
+1. Every label shown.
+2. The now-playing filename drops.
+3. The LIVE / OFFLINE text drops. The radio icon and its color still tell the state. Only Studio has this label in the header; elsewhere the switch is an icon in the strip above.
+4. The wordmark drops. The LIVE text returns when the space it left is enough.
+5. Icons only.
 
-The wand button stays at every width, so the header never loses its identity or its switch-agent affordance.
+A label is drawn whole or not at all. "MAE..." reads as a rendering bug, not as a space saving. The wand button stays at every width, so the header never loses its identity or its switch-agent affordance.
 
-**The now-playing pill is the row's shrink target of last resort.** Something has to yield, and the filename inside that pill is the only thing in the row that can be clipped without looking broken. The filename is the ONLY thing that yields, and the pill must never shrink past its own transport. So the pill is NOT `min-w-0` and NOT `overflow-hidden` (that pair let a squeezed band shrink it below its buttons and clip the restore button in half); it keeps its automatic minimum, and that minimum is exactly the transport, because the toggle is a grid whose label track is `minmax(0, max-content)`. The label takes its natural width when there is room and contributes nothing to the pill's min-content. The toggle itself stays free of `min-w-0` too, or the glyph spills over the divider. Without the pill's clip, the hover backgrounds carry their own corner radius so they do not square off its rounded ends.
-
-**Reserves built from rem units scale with the root.** The trophy badge and the now-playing pill are padding and icon boxes with no label to measure, so `useHeaderTextDelta().remScale` (root size over the 14px baseline, floored at 1) multiplies `HEADER_BADGE_WIDTH` and both now-playing reserves. Without it a larger root drew both wider than the header had reserved.
-
-**The wordmark yields ahead of the indicators, so it stops charging them once it is gone.** The LIVE toggle's label threshold adds the badge's reserve only while `showWordmark` is true:
-
-```ts
-const showLiveLabel =
-	leftSidebarWidthState >= LIVE_LABEL_MIN_WIDTH + (showWordmark ? headerBadgeWidth : 0);
-```
-
-Charging for the badge either way is what left a 256px sidebar showing a bare radio dot while the ~110px the wordmark had just vacated sat empty. Above the wordmark threshold the sidebar is already wide enough for both, so the term is only ever a no-op there.
+**The fit is measured, never predicted.** The hook runs `useFittingStep()` on the element that holds the identity and indicator zones. The header used to add up pixel reserves for each control and correct them for the font. Those reserves held room for the widest label in every state, so the wordmark vanished from a header that still had space for it.
 
 Three rules for adding a control here:
 
-- **Reserve for the form the control is actually in, not its widest form.** The now-playing pill sheds its filename below `NOW_PLAYING_LABEL_MIN_WIDTH`, so `NOW_PLAYING_COMPACT_RESERVE` and `NOW_PLAYING_LABEL_RESERVE` are separate numbers. Reserving the wide figure at every width hides the wordmark to make room for a pill that is no longer that wide.
-- **Ask the store whether the control is on screen, once.** `selectNowPlayingVisible` in `mediaPlaybackStore` answers that for the pill, and both the pill and the header's reserve read it. Two copies of "is it visible" is how a width reserve ends up describing a header nobody is looking at.
-- **Charge a reserve only against what is still drawn.** A control that competes with the wordmark stops competing the moment the wordmark drops out; keeping its cost in a downstream threshold spends room nothing is occupying.
+- **Nothing in the row shrinks.** The band has no `min-w-0` and each control keeps its full width. Too much content must overflow the measured element, because that overflow is the signal.
+- **Add what changes its width to the content key** in `SessionList` (shown or hidden, its count, its text). The remembered widths are stale without it.
+- **Keep an `absolute` dropdown out of the measured element.** It counts as overflow and drops every label while it is open. The hamburger sits outside for this reason; the LIVE panel is `fixed`, and the notification list is portalled.
 
-Testing this drives `leftSidebarWidth` in `useSettingsStore` directly, the same way the LIVE-pill tests do; jsdom measures nothing, so a real-layout test is not available. Assert the wordmark's ABSENCE at narrow widths, not that `truncate` is gone - the latter passes on a wordmark that still renders clipped.
+jsdom has no layout, so the test (`useSidebarHeaderForm.test.tsx`) supplies the row's widths and asserts the order.
 
 ---
 
@@ -2873,7 +2866,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Screenshotting a surface exactly as it is painted:** `window.maestro.shell.capturePage(rect?)` (preload `src/main/preload/system.ts`, handler in `src/main/ipc/handlers/system.ts`)
 - **Loading an image for canvas compositing:** `loadImageElement(src)` in `src/renderer/utils/loadImage.ts`
 - **Wrapping or fitting text on a canvas:** `wrapCanvasText()`, `fitCanvasText()` in `src/renderer/utils/canvasText.ts`; SVG `<text>`: `fitTextToWidth()` in `src/renderer/utils/measureTextWidth.ts`
-- **Pan and zoom a diagram or image:** `usePanZoom()` in `src/renderer/hooks/ui/usePanZoom.ts`; full-window viewer via `openZoomViewer(element)` in `src/renderer/components/ZoomViewer/zoomViewerStore.ts`
+- **Pan and zoom a diagram or image:** `usePanZoom()` in `src/renderer/hooks/ui/usePanZoom.ts`; viewer `openZoomViewer()` in `src/renderer/components/ZoomViewer/zoomViewerStore.ts`; a lightbox's `<LightboxImage>` in `src/renderer/components/ui/LightboxImage.tsx`
 - **Diagram content clipped at the SVG edge:** `expandSvgViewBoxToContent(svg, padding?)` in `src/renderer/utils/svgViewBox.ts`
 - **Rendering agent-written mermaid (grammar repair):** `prepareMermaidSource()`, `normalizeMermaidSource()` in `src/shared/mermaidSource.ts`; per-diagram repairs in `src/shared/mermaidDiagramRepairs.ts`
 - **Overlapping x-axis labels on a mermaid xychart:** `xyChartLabelRotation()`, `withXyChartLabelRotation()`, `anchorRotatedXyChartLabels()` in `src/renderer/utils/xyChartAxisLabels.ts`
@@ -2947,7 +2940,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A button label that must never wrap (swap to a short label):** `<FittingLabel>` in `src/renderer/components/ui/FittingLabel.tsx`
 - **A line of text that scrolls sideways when it does not fit:** `<ScrollingText>` in `src/renderer/components/ui/ScrollingText.tsx`
 - **A Settings section the search can show inline:** `GENERAL_SECTIONS`, `DISPLAY_SECTIONS`, `ENCORE_SECTIONS` in each tab's `sections.tsx`, `findSettingsSection(settingId)` in `src/renderer/components/Settings/settingsSections.ts`
-- **Adding a control to the Left Bar header:** three zones (identity, indicators, menu); a status control goes in the CENTER band and the wordmark never truncates (`showWordmark` in `SessionList.tsx`)
+- **Adding a control to the Left Bar header:** fixed icons go in the status strip under it (`STATUS_CELL_CLASS` in `SessionList.tsx`), others in the CENTER band and the wordmark is the last label to drop (`useSidebarHeaderForm()` in `src/renderer/components/SessionList/useSidebarHeaderForm.ts`)
 - **Diagram labels on fills the AUTHOR chose:** `repairDiagramLabelContrast(svg)` in `src/renderer/utils/diagramLabelContrast.ts`, over `cssColorToHex()` in `src/shared/colorContrast.ts`
 - **Whether a string is a CSS color (lenient, or safe to write raw into CSS text):** `isValidCssColor()`, `isStrictCssColor()`, `strictCssColors()` in `src/shared/cssColor.ts`
 - **Naming the OS file manager in copy:** `getFileManagerName()`, `fileManagerName()`, `getRevealLabel()`, `getOpenInLabel()` in `src/renderer/utils/platformUtils.ts`
@@ -3038,7 +3031,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A menu that opens on mouse hover AND on click:** `useHoverPopover({ triggerRef, contentRef, hoverEnabled? })` in `src/renderer/hooks/ui/useHoverPopover.ts`
 - **A pane width the user sets by dragging:** `useResizablePanel()` in `src/renderer/hooks/ui/useResizablePanel.ts`; a pane inside another surface pairs it with `usePersistedPanelWidth()`, `livePanelMaxWidth()`; the edge handle is `<PanelResizeHandle>` in `src/renderer/components/ui/PanelResizeHandle.tsx`
 - **A dropdown the user resizes by its bottom edge (never off screen):** `useResizableDropdownHeight()`, `fitDropdownHeight` in `src/renderer/hooks/ui/useResizableDropdownHeight.ts`
-- **Sizing a surface to its longest label:** `widestLabelWidth(labels, opts)`, `estimateLabelWidth()` in `src/renderer/utils/labelWidth.ts`
+- **Sizing a surface to its longest label:** `widestLabelWidth(labels, opts)`, `estimateLabelWidth()`, `rootFontSizePx()` in `src/renderer/utils/labelWidth.ts`
 - **Remembered textarea height:** `useResizableTextarea()` in `src/renderer/hooks/ui/useResizableTextarea.ts`
 - **Auto-growing composer textarea:** `useAutosizeTextarea()` in `src/renderer/hooks/ui/useAutosizeTextarea.ts`
 - **A view preference a user sets by clicking:** `usePersistedToggle(storageKey, defaultValue)` in `src/renderer/hooks/ui/usePersistedToggle.ts`; `usePersistedChoice()` in `src/renderer/hooks/ui/usePersistedChoice.ts` for one of several words

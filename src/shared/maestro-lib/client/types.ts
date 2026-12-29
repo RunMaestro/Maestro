@@ -132,7 +132,6 @@ export type ClientMethod =
 	| 'turns.queue.sendNow'
 	| 'history.list'
 	| 'history.remove'
-	| 'history.update'
 	| 'usage.projectTokens'
 	| 'crewMirror.getSnapshot'
 	| 'inference.offer'
@@ -1330,17 +1329,6 @@ export interface HistoryApi {
 	 * not this host's to delete.
 	 */
 	remove(agentId: string, entryId: string): Promise<ClientResult<{ removed: boolean }>>;
-	/** Change one entry of the agent's own History (the History panel's Validate). */
-	update(
-		agentId: string,
-		entryId: string,
-		updates: HistoryEntryUpdates
-	): Promise<ClientResult<{ updated: boolean }>>;
-}
-
-/** What `history.update` may change on an entry. */
-export interface HistoryEntryUpdates {
-	validated?: boolean;
 }
 
 export interface SettingsApi {

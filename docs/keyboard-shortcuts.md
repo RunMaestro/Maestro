@@ -82,7 +82,7 @@ Rebind either one in **Settings -> Shortcuts**, or under **Hotkeys** in **Settin
 | System Process Monitor        | `Opt+Cmd+P`             | `Alt+Ctrl+P`              |
 | Usage Dashboard               | `Opt+Cmd+U`             | `Alt+Ctrl+U`              |
 | View Execution Queue          | `Cmd+Shift+X`           | `Ctrl+Shift+X`            |
-| Send All Draft Messages       | `Opt+Cmd+Shift+D`       | `Alt+Ctrl+Shift+D`        |
+| Review All Draft Messages     | `Opt+Cmd+Shift+D`       | `Alt+Ctrl+Shift+D`        |
 | Jump to Nearest Terminal      | `Opt+Cmd+J`             | `Alt+Ctrl+J`              |
 | Jump to Bottom                | `Cmd+Shift+J`           | `Ctrl+Shift+J`            |
 | Toggle Bookmark               | `Cmd+Shift+B`           | `Ctrl+Shift+B`            |
@@ -108,11 +108,11 @@ Rebind either one in **Settings -> Shortcuts**, or under **Hotkeys** in **Settin
 | Cycle Focus Areas             | `Tab`                   | `Tab`                     |
 | Cycle Focus Backwards         | `Shift+Tab`             | `Shift+Tab`               |
 | Curtains                      | unassigned by default   | unassigned by default     |
-| Open Waiting Agent Modal      | unassigned by default   | unassigned by default     |
+| Agent Modals                  | unassigned by default   | unassigned by default     |
 
 **Curtains** brings a theatre curtain across every Maestro window, with "Intermission" and a count of agents still working. Agents, Auto Run, and Cue keep running behind it. While it is closed it takes every key, so nothing you type reaches the app; press `Enter`, `Escape`, or the Curtains shortcut, or click or tap the curtain, to raise it. It is a screen, not a lock: anyone at the keyboard can raise it. Bind a chord in **Settings** -> **Shortcuts**, or run it from Quick Actions (`Cmd+K`, then "Curtains").
 
-**Open Waiting Agent Modal** brings up the oldest [agent modal](./agent-modals) that is waiting or that you set aside.
+**Agent Modals** lists the [agent modals](./agent-modals) that are waiting or set aside, and the ones that ended in the last day, so you can open one again.
 
 The full-window surfaces in that table (Settings, Usage Dashboard, Director's
 Notes, Symphony, Cue, Process Monitor, System Logs, Agent Sessions, Memory, and
@@ -727,6 +727,22 @@ The zoom keys are bare, like the ones in [File Preview](#file-preview), so the
 app-wide `Cmd+=` / `Cmd+-` in [Font Zoom](#font-zoom) keeps working while the
 organizer is open. They stop firing while the lightbox or the annotator is open
 on top of it.
+
+## Image Lightbox
+
+Opened by clicking an image thumbnail in a chat, the message box, or an Auto Run
+document.
+
+| Action                | macOS        | Windows/Linux |
+| --------------------- | ------------ | ------------- |
+| Zoom in               | `+` or `=`   | `+` or `=`    |
+| Zoom out              | `-` or `_`   | `-` or `_`    |
+| Fit to window         | `0`          | `0`           |
+| Previous / next image | `Left/Right` | `Left/Right`  |
+| Close                 | `Esc`        | `Esc`         |
+
+Pinch or scroll zooms toward the pointer, and dragging pans once the image is
+zoomed. The buttons under the image do the same.
 
 ## Usage Dashboard
 

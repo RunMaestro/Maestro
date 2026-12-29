@@ -78,6 +78,7 @@ import {
 	FILE_TREE_SINGLE_MIME,
 	FILE_TREE_MULTI_MIME,
 } from '../../components/FileExplorerPanel/types';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 function isImagePath(path: string): boolean {
 	const ext = path.toLowerCase().split('.').pop();
@@ -1143,10 +1144,7 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 				// reads against fullPath first to match the explorer's own absolute-path
 				// construction.
 				const treeRoot = activeSession?.fullPath ?? activeSession?.projectRoot;
-				const sshRemoteId =
-					activeSession?.sshRemoteId ??
-					activeSession?.sessionSshRemoteConfig?.remoteId ??
-					undefined;
+				const sshRemoteId = getSessionSshRemoteId(activeSession);
 
 				const mentionPaths: string[] = [];
 				for (const p of internalPaths) {

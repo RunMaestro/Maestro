@@ -310,7 +310,7 @@ async function scoreOnClassifier(
 		...(localModelId ? { localModelId } : {}),
 	});
 	return verdict.status === 'ok'
-		? { status: 'scored', score: verdict.score }
+		? { status: 'scored', score: verdict.score, local: true }
 		: scoreFromNoVerdict(verdict, request);
 }
 
@@ -343,6 +343,7 @@ export async function scoreOnLocalClassifiers(
 	return {
 		status: 'scored',
 		score: result.highest.score,
+		local: true,
 		models: result.members.map(({ modelId, verdict }) => ({
 			modelId,
 			label: getLocalModel(modelId)?.displayName ?? modelId,

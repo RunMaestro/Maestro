@@ -211,36 +211,38 @@ throws on a mismatch, drops the old table, renames the new one into place and re
 inside the runner's one transaction. `CREATE_LOCAL_MODEL_RUNS_SQL` is the current shape, so a fresh database
 has nothing to rebuild.
 
-#### `proxy_requests` (Migration v18; `routed_to` v19, provider counts v23, telemetry v24)
+#### `proxy_requests` (Migration v18; `routed_to` v19, provider counts v23, telemetry v24, holdout test v29)
 
 One row per model request the Maestro token proxy carried that held a message list. Written by
 `recordProxyRequest()` (`src/main/stats/proxy-requests.ts`) from `proxyRequestFromLog()`:
 
-| Column                                                                      | Type             | Description                                                                                      |
-| --------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------ |
-| `id`                                                                        | TEXT PK          | UUID                                                                                             |
-| `agent_id`                                                                  | TEXT             | Agent the base URL named, NULL for a launch outside the app                                      |
-| `route`, `kind`                                                             | TEXT NOT NULL    | Route prefix (`anthropic`, `openai`, `chatgpt`) and the API the request spoke                    |
-| `mode`                                                                      | TEXT NOT NULL    | `'passthrough'` or `'compress'` (CHECK). Both compress modes are stored as `compress`            |
-| `started_at`, `duration_ms`                                                 | INTEGER NOT NULL | Unix timestamp (ms) and end-to-end duration                                                      |
-| `status`                                                                    | INTEGER NOT NULL | HTTP status sent to the client, 0 when none was                                                  |
-| `outcome`                                                                   | TEXT NOT NULL    | `completed`, `client-aborted` or `upstream-failed`                                               |
-| `request_bytes`, `sent_bytes`, `response_bytes`                             | INTEGER NOT NULL | Body bytes received, sent on, and returned                                                       |
-| `original_tokens`, `sent_tokens`                                            | INTEGER          | Estimates (characters / 4). NULL unless the proxy read the body                                  |
-| `added_latency_ms`                                                          | INTEGER          | Time the request was held. NULL is unknown, left out of means and percentiles                    |
-| `blocks_compressed`, `cache_hits`                                           | INTEGER NOT NULL | Blocks sent shortened; verdicts reused from Maestro's cache (not provider prompt-cache use)      |
-| `compressor_counts`, `new_blocks`                                           | TEXT (JSON)      | Per-compressor counts; blocks shortened for the first time in this request                       |
-| `skip_reason`                                                               | TEXT             | Why a compress mode body went out unread. Open text; `TOKEN_PROXY_SKIP_REASONS` for this build   |
-| `routed_to`                                                                 | TEXT             | Local Models target a background request was sent to (v19)                                       |
-| `provider_input_tokens`, `provider_cache_read_tokens`                       | INTEGER          | What the provider counted (v23). NULL when the answer named none                                 |
-| `provider_cache_write_tokens`, `provider_output_tokens`                     | INTEGER          | A class the answer did not name is stored as 0; reportedness says which were given               |
-| `effective_mode`                                                            | TEXT             | The mode in force: `passthrough`, `compress` or `compress-early` (v24)                           |
-| `blocks_protected`                                                          | INTEGER          | Left out because the result is recent or carries the cache breakpoint (v24)                      |
-| `blocks_vetoed_failed`, `blocks_vetoed_recovery`, `blocks_vetoed_retrieval` | INTEGER          | Left out because the result failed, was a recovery command's output, or was retrieved text (v24) |
-| `blocks_candidates`, `blocks_below_threshold`                               | INTEGER          | Blocks eligible for a verdict; those under the size threshold (v24)                              |
-| `blocks_kept`, `blocks_store_failed`, `blocks_model_failed`                 | INTEGER          | Kept whole; left alone because the cache failed; model summary failed (v24)                      |
-| `provider_input_reportedness`, `provider_cache_read_reportedness`           | TEXT             | `reported`, `derived`, `not-applicable` or `unreported` for each provider count (v24)            |
-| `provider_cache_write_reportedness`, `provider_output_reportedness`         | TEXT             | The same, for cache writes and output (v24)                                                      |
+| Column                                                                      | Type             | Description                                                                                           |
+| --------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------- |
+| `id`                                                                        | TEXT PK          | UUID                                                                                                  |
+| `agent_id`                                                                  | TEXT             | Agent the base URL named, NULL for a launch outside the app                                           |
+| `route`, `kind`                                                             | TEXT NOT NULL    | Route prefix (`anthropic`, `openai`, `chatgpt`) and the API the request spoke                         |
+| `mode`                                                                      | TEXT NOT NULL    | `'passthrough'` or `'compress'` (CHECK). Both compress modes are stored as `compress`                 |
+| `started_at`, `duration_ms`                                                 | INTEGER NOT NULL | Unix timestamp (ms) and end-to-end duration                                                           |
+| `status`                                                                    | INTEGER NOT NULL | HTTP status sent to the client, 0 when none was                                                       |
+| `outcome`                                                                   | TEXT NOT NULL    | `completed`, `client-aborted` or `upstream-failed`                                                    |
+| `request_bytes`, `sent_bytes`, `response_bytes`                             | INTEGER NOT NULL | Body bytes received, sent on, and returned                                                            |
+| `original_tokens`, `sent_tokens`                                            | INTEGER          | Estimates (characters / 4). NULL unless the proxy read the body                                       |
+| `added_latency_ms`                                                          | INTEGER          | Time the request was held. NULL is unknown, left out of means and percentiles                         |
+| `blocks_compressed`, `cache_hits`                                           | INTEGER NOT NULL | Blocks sent shortened; verdicts reused from Maestro's cache (not provider prompt-cache use)           |
+| `compressor_counts`, `new_blocks`                                           | TEXT (JSON)      | Per-compressor counts; blocks shortened for the first time in this request                            |
+| `skip_reason`                                                               | TEXT             | Why a compress mode body went out as it arrived. Open text; `TOKEN_PROXY_SKIP_REASONS` for this build |
+| `routed_to`                                                                 | TEXT             | Local Models target a background request was sent to (v19)                                            |
+| `provider_input_tokens`, `provider_cache_read_tokens`                       | INTEGER          | What the provider counted (v23). NULL when the answer named none                                      |
+| `provider_cache_write_tokens`, `provider_output_tokens`                     | INTEGER          | A class the answer did not name is stored as 0; reportedness says which were given                    |
+| `effective_mode`                                                            | TEXT             | The mode in force: `passthrough`, `compress` or `compress-early` (v24)                                |
+| `blocks_protected`                                                          | INTEGER          | Left out because the result is recent or carries the cache breakpoint (v24)                           |
+| `blocks_vetoed_failed`, `blocks_vetoed_recovery`, `blocks_vetoed_retrieval` | INTEGER          | Left out because the result failed, was a recovery command's output, or was retrieved text (v24)      |
+| `blocks_candidates`, `blocks_below_threshold`                               | INTEGER          | Blocks eligible for a verdict; those under the size threshold (v24)                                   |
+| `blocks_kept`, `blocks_store_failed`, `blocks_model_failed`                 | INTEGER          | Kept whole; left alone because the cache failed; model summary failed (v24)                           |
+| `provider_input_reportedness`, `provider_cache_read_reportedness`           | TEXT             | `reported`, `derived`, `not-applicable` or `unreported` for each provider count (v24)                 |
+| `provider_cache_write_reportedness`, `provider_output_reportedness`         | TEXT             | The same, for cache writes and output (v24)                                                           |
+| `conversation_key`                                                          | TEXT             | A hash of the client's conversation id (v29)                                                          |
+| `holdout_arm`, `holdout_touched`                                            | TEXT, INTEGER    | The holdout test: `compressed` or `held-out`, and 1 when the request held something to shorten (v29)  |
 
 **Indexes**: `started_at`, compound `(agent_id, started_at)`
 
@@ -409,6 +411,8 @@ Defined in `src/main/stats/migrations.ts`. Migrations are sequential and recorde
 | v25     | Add `activity_counters` table                                                                                              |
 | v26     | Add `auto_drive_events` table                                                                                              |
 | v27     | Add `refusal_events` table, and stamp `_meta.refusals_since`                                                               |
+| v28     | Add `pianola_events` table                                                                                                 |
+| v29     | Add the conversation and holdout test columns to `proxy_requests`                                                          |
 
 To add a new migration:
 
@@ -707,9 +711,12 @@ Rules a new reader of the record needs:
 - **A provider's own cloud is a source kind** (`provider:<agent type>`) from `query_events` rows with no model source
   source. `errors` is always 0 there, because `query_events` records no outcome, and cache tokens are
   `cachedTokensIn`, never folded into `tokensIn`.
-- **`onDevice` is three-valued.** The in-process engine and the model server are `true`. An endpoint is
-  `true` only when its URL is loopback. An endpoint that was removed, or OpenJev with no URL, is `null`
-  (shown as Unknown, never as remote) and `totals.onDeviceRequests` does not count it.
+- **Where work ran is decided per model, never per source.** `modelUsageRunsHere(ref, model, names)` is
+  three-valued, and an endpoint's models answer through `endpointModelRunsHere()`: one Ollama runs its own
+  models and its cloud's, and a loopback proxy can be marked `forwardsToCloud`. A source carries the sum as
+  `onDeviceRequests` and `onDeviceTokens`, which the totals add up, and `location`: `mixed` when its models
+  disagree. An endpoint that was removed, or OpenJev with no URL, is `unknown` (never remote) and counts as 0.
+  Location is derived at read time from the endpoints as saved now, so no row stores it.
 - **The System One block reads the 30-day ledger.** `coversRange` is false for quarter, year and all, and the
   tab says so. `routedTiers` comes from `query_events` and covers the whole range.
 - **There is no cost per source.** `systemOne.costUsd` is the only cost. There is no per-day block: a trend

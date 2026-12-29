@@ -16,6 +16,7 @@ import {
 	withMaestroClient,
 	UnsupportedCommandError,
 	CommandTimeoutError,
+	CommandRefusedError,
 } from '../services/maestro-client';
 import { shellEscape } from '../../shared/maestro-lib/launch/shell-escape';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
@@ -238,6 +239,9 @@ async function runVisibleGoalRun(
 		}
 		if (error instanceof CommandTimeoutError) {
 			failJsonl(error.message, 'LAUNCH_TIMEOUT', useJson);
+		}
+		if (error instanceof CommandRefusedError) {
+			failJsonl(error.message, 'VISIBLE_LAUNCH_REJECTED', useJson);
 		}
 		const message = error instanceof Error ? error.message : String(error);
 		failJsonl(

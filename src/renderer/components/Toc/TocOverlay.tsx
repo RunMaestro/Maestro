@@ -30,6 +30,7 @@ import { List, ChevronUp, ChevronDown } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { TocEntry } from './types';
 import {
+	deepestListedLevel,
 	describeTocDepth,
 	filterTocByDepth,
 	loadTocDepth,
@@ -94,6 +95,9 @@ interface TocOverlayProps {
 	 * a keycap beside the heading count. Opt-in because the palette belongs to
 	 * the SURFACE, not to this overlay: File Preview binds `#`, and advertising
 	 * it from a surface that binds nothing sends the user to press a dead key.
+	 *
+	 * The keycap repeats the key to the deepest level listed, so `#` reads as
+	 * that level's markdown marker: `####` while the list reaches H4.
 	 */
 	searchShortcutKey?: string;
 	/** Where the button and panel sit in the host. Default `bottom-right`. */
@@ -381,11 +385,12 @@ export const TocOverlay = React.memo(function TocOverlay({
 							)}
 							{searchShortcutKey && (
 								<kbd
-									className="px-1 rounded font-mono"
+									data-testid="toc-search-keycap"
+									className="px-1 rounded font-mono whitespace-nowrap"
 									style={{ backgroundColor: theme.colors.bgMain, color: theme.colors.accent }}
 									title={`Press ${searchShortcutKey} to search these headings`}
 								>
-									{searchShortcutKey}
+									{searchShortcutKey.repeat(deepestListedLevel(levels, depth))}
 								</kbd>
 							)}
 						</span>

@@ -704,6 +704,7 @@ describe('PROVIDER_OVERRIDE_KEYS', () => {
 				'harnessControlMode',
 				'maestroPMode',
 				'maestroPPath',
+				'projectKnowledge',
 			].sort()
 		);
 	});

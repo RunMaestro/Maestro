@@ -92,6 +92,7 @@ import {
 	type OmpWorkbenchSettings,
 } from '../../shared/ompWorkbench';
 import { DEFAULT_CUE_SAVE_BATTERY } from '../../shared/cue/battery-hold';
+import { DEFAULT_CUE_INJECTION_SECOND_OPINION } from '../../shared/cue/injection-second-opinion';
 import {
 	DEFAULT_CUE_HISTORY_RETENTION_DAYS,
 	resolveCueHistoryRetentionDays,
@@ -709,6 +710,8 @@ const corePersistedSettings = createPersistedSettings({
 	userMessageAlignment: persistedSetting<'left' | 'right'>('right'),
 	/** Ask the Refusal model when a chat model refuses (`shared/refusalSideStep.ts`). */
 	refusalSideStepEnabled: false,
+	/** The token proxy's holdout test (`shared/local-models/token-proxy-holdout.ts`). */
+	tokenProxyHoldout: false,
 	/** How much of the conversation goes with it (`shared/refusalSideStep.ts`). */
 	refusalSideStepContext: persistedSetting<RefusalContextMode>(DEFAULT_REFUSAL_CONTEXT_MODE, {
 		sanitize: asRefusalContextMode,
@@ -752,6 +755,9 @@ const corePersistedSettings = createPersistedSettings({
 	cueSaveBattery: persistedSetting(DEFAULT_CUE_SAVE_BATTERY, { hydrate: asBoolean }),
 	groupCueEntries: true,
 	useNativeTitleBar: isWindowsPlatform(),
+	cueInjectionSecondOpinion: persistedSetting(DEFAULT_CUE_INJECTION_SECOND_OPINION, {
+		hydrate: asBoolean,
+	}),
 	autoHideMenuBar: false,
 	showAgentTaskListBar: false,
 	autoExpandAgentTaskListBar: false,

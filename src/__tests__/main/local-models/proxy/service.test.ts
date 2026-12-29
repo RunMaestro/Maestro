@@ -37,11 +37,18 @@ vi.mock('../../../../main/utils/logger', () => ({ logger }));
 const requestStats = vi.hoisted(() => ({
 	recordTokenProxyRequest: vi.fn(),
 	readTokenProxyUsage: vi.fn(() => ({ usage: null, recentCompressions: [] as unknown[] })),
+	readRecordedConversation: vi.fn(() => ({ seen: false, arm: null })),
 }));
 vi.mock('../../../../main/local-models/proxy/request-stats', () => requestStats);
 
+const settings = vi.hoisted(() => ({ values: {} as Record<string, unknown> }));
+vi.mock('../../../../main/stores/getters', () => ({
+	getSettingsStore: () => ({ get: (key: string) => settings.values[key] }),
+}));
+
 const compressor = vi.hoisted(() => ({
 	compressRequestBody: vi.fn(),
+	opensConversation: vi.fn(() => true),
 }));
 vi.mock('../../../../main/local-models/proxy/compress', () => compressor);
 
@@ -149,6 +156,7 @@ beforeEach(async () => {
 	vi.stubEnv('MAESTRO_USER_DATA', undefined as unknown as string);
 	tempRoot.dir = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-token-proxy-'));
 	agents = [];
+	settings.values = {};
 });
 
 afterEach(async () => {
@@ -683,6 +691,27 @@ describe("an agent's mode", () => {
 		expect(taskNotices.reportLocalTaskUnavailable).toHaveBeenCalledWith(
 			expect.objectContaining({ taskId: 'token-proxy', verdict })
 		);
+	});
+
+	it('places a new conversation in the holdout test only while it is on, and by its hashed id', async () => {
+		const { options } = await startWithCapturedOptions();
+		const ask = (id: string) =>
+			options.holdoutFor?.({
+				route: 'anthropic',
+				kind: 'anthropic-messages',
+				headers: { 'x-claude-code-session-id': id },
+				body: '{}',
+			});
+
+		expect(ask('before')).toMatchObject({ arm: null });
+		settings.values = { tokenProxyHoldout: true };
+		// It was already under way when the test was turned on.
+		expect(ask('before')).toMatchObject({ arm: null });
+		const joined = ask('after');
+		expect(joined?.arm).not.toBeNull();
+		expect(joined?.conversationKey).toMatch(/^[0-9a-f]{32}$/);
+		settings.values = {};
+		expect(ask('after')).toEqual(joined);
 	});
 
 	it('hands every finished request to the stats recorder', async () => {
@@ -1295,6 +1324,14 @@ describe('getTokenProxyReport', () => {
 		expect(report.recentCompressions).toBe(recentCompressions);
 	});
 
+	it('says whether the holdout test is on, and whether anything can join it', async () => {
+		configure();
+		expect((await getTokenProxyReport()).holdout).toEqual({ on: false, recording: true });
+
+		settings.values = { tokenProxyHoldout: true, statsCollectionEnabled: false };
+		expect((await getTokenProxyReport()).holdout).toEqual({ on: true, recording: false });
+	});
+
 	it('names the setting that sends an agent past the proxy', async () => {
 		configure();
 		const port = await ensureTokenProxyPort();
@@ -1406,6 +1443,7 @@ describe('read opportunities', () => {
 			'recentCompressions',
 			'readOpportunities',
 			'recovery',
+			'holdout',
 			'conflicts',
 		]);
 		expect(JSON.stringify(report.usage)).not.toContain('opportunities');

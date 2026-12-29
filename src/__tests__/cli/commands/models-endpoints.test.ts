@@ -153,6 +153,20 @@ describe('models endpoints command', () => {
 			expect(lastJson(logSpy)).toMatchObject({ success: true, apiKeyResolved: false });
 		});
 
+		it('adds a local proxy marked as forwarding to a cloud', () => {
+			modelsEndpointsAdd({
+				kind: 'openai-compatible',
+				url: 'http://127.0.0.1:9000',
+				name: 'Proxy',
+				forwardsToCloud: true,
+				json: true,
+			});
+			expect(lastJson(logSpy)).toMatchObject({
+				success: true,
+				endpoint: { name: 'Proxy', forwardsToCloud: true },
+			});
+		});
+
 		it('refuses an unknown kind as invalid usage', () => {
 			expect(() => modelsEndpointsAdd({ kind: 'vllm', json: true })).toThrow('__exit__');
 			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
@@ -219,6 +233,20 @@ describe('models endpoints command', () => {
 			const { apiKeyEnvVar: _dropped, ...keyless } = gateway;
 			expect(writeLocalModelEndpoints).toHaveBeenLastCalledWith([keyless]);
 			expect(lastJson(logSpy)).toEqual({ success: true, endpoint: keyless });
+		});
+
+		it('marks an endpoint as forwarding to a cloud, keeps the mark, and clears it', () => {
+			const marked = { ...ollama, forwardsToCloud: true };
+			modelsEndpointsUpdate('ollama', { forwardsToCloud: true, json: true });
+			expect(writeLocalModelEndpoints).toHaveBeenLastCalledWith([marked]);
+			expect(lastJson(logSpy)).toEqual({ success: true, endpoint: marked });
+
+			vi.mocked(readLocalModelEndpoints).mockReturnValue([marked]);
+			modelsEndpointsUpdate('ollama', { name: 'Desk', json: true });
+			expect(writeLocalModelEndpoints).toHaveBeenLastCalledWith([{ ...marked, name: 'Desk' }]);
+
+			modelsEndpointsUpdate('ollama', { forwardsToCloud: false, json: true });
+			expect(writeLocalModelEndpoints).toHaveBeenLastCalledWith([ollama]);
 		});
 
 		it('normalizes a new URL and refuses one another endpoint already holds', () => {

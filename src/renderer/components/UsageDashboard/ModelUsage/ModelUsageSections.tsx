@@ -43,10 +43,12 @@ import {
 } from '../../../../shared/formatters';
 import {
 	MODEL_USAGE_SOURCE_KIND_LABELS,
+	describeModelUsageLocationSplit,
 	describeModelUsageRequestSplit,
 	modelUsageSourceLatency,
 	type ModelUsage,
 	type ModelUsageAgent,
+	type ModelUsageLocation,
 	type ModelUsageProxy,
 	type ModelUsageSource,
 	type ModelUsageSystemOne,
@@ -116,9 +118,9 @@ import {
 	sortModelSources,
 	sortModelTasks,
 	sourceLocation,
+	sourceModelsTitle,
 	summarizeModelUsage,
 	systemOneOutcomeSlices,
-	type SourceLocationTone,
 	type SourceSortKey,
 	type TaskSortKey,
 } from './modelUsageView';
@@ -301,9 +303,10 @@ const SOURCE_COLUMNS: Array<{ key: SourceSortKey; label: string; title: string }
 	{ key: 'p95', label: 'p95', title: '95th percentile latency of answered work' },
 ];
 
-function locationColor(theme: Theme, tone: SourceLocationTone): string {
-	if (tone === 'local') return theme.colors.success;
-	if (tone === 'remote') return theme.colors.accent;
+function locationColor(theme: Theme, location: ModelUsageLocation): string {
+	if (location === 'local') return theme.colors.success;
+	if (location === 'remote') return theme.colors.accent;
+	if (location === 'mixed') return theme.colors.warning;
 	return theme.colors.textDim;
 }
 
@@ -405,6 +408,7 @@ function SourceRow({
 	index: number;
 }) {
 	const location = sourceLocation(source);
+	const locationSplit = describeModelUsageLocationSplit(source);
 	const read = modelUsageSourceLatency(source);
 	const unitSuffix = read?.unit === 'turn' ? ' turn' : '';
 	return (
@@ -424,7 +428,7 @@ function SourceRow({
 					<div
 						className="text-xs truncate"
 						style={{ color: theme.colors.textDim, maxWidth: 360 }}
-						title={source.models.map((entry) => `${entry.model} (${entry.requests})`).join(', ')}
+						title={sourceModelsTitle(source)}
 					>
 						{source.models.map((entry) => entry.model).join(', ')}
 					</div>
@@ -434,10 +438,19 @@ function SourceRow({
 				<MiniBadge
 					label={location.label}
 					theme={theme}
-					color={locationColor(theme, location.tone)}
+					color={locationColor(theme, source.location)}
 					title={location.title}
 					className="whitespace-nowrap"
 				/>
+				{locationSplit && (
+					<div
+						className="text-xs mt-0.5 whitespace-nowrap"
+						style={{ color: theme.colors.textDim }}
+						title={location.title}
+					>
+						{locationSplit}
+					</div>
+				)}
 			</td>
 			<td className={TD_NUMBER_CLASS} style={{ color: theme.colors.textMain }}>
 				{formatCount(source.requests)}

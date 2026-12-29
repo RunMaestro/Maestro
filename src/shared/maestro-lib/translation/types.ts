@@ -78,6 +78,24 @@ export interface TranslationArtifact {
 	metadata?: Record<string, unknown>;
 }
 
+/**
+ * What an agent's provider must be told about because it does not load it by
+ * itself: Claude's project memory and resources in another provider's format.
+ * Stored on the agent record as `projectKnowledge`, and parked per provider under
+ * `providerOverrides`. Every path is the live file or folder on the machine the
+ * provider runs on, never a copy.
+ */
+export interface ProjectKnowledge {
+	/**
+	 * The SSH host the paths are on: the hash of its remote config. Unset for this
+	 * machine. A launch anywhere else does not use them.
+	 */
+	remoteHost?: string;
+	/** Claude's project memory folder, the one store both providers read and write. */
+	memoryDirectory?: string;
+	resources?: Array<{ kind: TranslationArtifact['kind']; path: string }>;
+}
+
 export interface TranslationLimitation {
 	code: string;
 	message: string;
@@ -108,8 +126,6 @@ export interface TranslationScope {
 export interface TranslationCheckpoint {
 	/** Last committed journal; prevents a stale tab plan from replacing newer lineage. */
 	operationId?: string;
-	/** Agent-wide resource import, reused by successive tabs with the same payload. */
-	resourceImport?: { key: string; operationId: string };
 	/** Every observed native record, including display projections and opaque rows. */
 	observed: Record<string, string>;
 	/** Written native IDs -> original lineage; repeated text is not an identity. */

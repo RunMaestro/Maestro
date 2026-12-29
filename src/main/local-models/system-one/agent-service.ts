@@ -288,6 +288,26 @@ function spentBudget(budget: SystemOneAgentBudget): 'budget-day' | 'budget-agent
 	return null;
 }
 
+/**
+ * Why an app check may not spend from the daily budget now, or null while there
+ * is room. For a check that sends requests nobody asked for one by one (Cue's
+ * second opinion on a prompt-injection hit), so it stops where agents do.
+ */
+export async function systemOneBudgetRefusal(agentId?: string): Promise<string | null> {
+	const setup = await resolveSystemOneForAgents();
+	const budget = budgetSnapshot(setup.agents, readCaller(agentId ? { agentId } : undefined));
+	const spent = spentBudget(budget);
+	return spent ? gateMessage(spent, setup, budget) : null;
+}
+
+/**
+ * Count what an app check spent against the daily budget. Kept in this process
+ * only: after a restart the day's count starts again from what agents spent.
+ */
+export function chargeSystemOneBudget(costUsd: number, agentId?: string): void {
+	addSpend(readCaller(agentId ? { agentId } : undefined), costUsd);
+}
+
 // ---------------------------------------------------------------------------
 // The switches
 // ---------------------------------------------------------------------------

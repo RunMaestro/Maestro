@@ -94,6 +94,17 @@ describe('triggerGroupKey', () => {
 		);
 	});
 
+	it('separates wake and idle triggers with different thresholds', () => {
+		const key = (overrides: Partial<CueSubscription>) =>
+			triggerGroupKey(sub({ repo: undefined, ...overrides }));
+		expect(key({ event: 'system.wake', min_sleep_minutes: 5 })).not.toBe(
+			key({ event: 'system.wake', min_sleep_minutes: 60 })
+		);
+		expect(key({ event: 'agent.idle', idle_minutes: 5 })).not.toBe(
+			key({ event: 'agent.idle', idle_minutes: 10 })
+		);
+	});
+
 	it('separates presence triggers with different away or settle times', () => {
 		const presence = (overrides: Partial<CueSubscription>) =>
 			sub({ event: 'presence.return', repo: undefined, ...overrides });

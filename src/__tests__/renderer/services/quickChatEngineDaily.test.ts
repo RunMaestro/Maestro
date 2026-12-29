@@ -129,7 +129,7 @@ afterEach(() => {
 });
 
 describe('the day tab', () => {
-	it("creates today's tab, kept and named, even when new chats are ephemeral", async () => {
+	it("creates today's tab hidden and named, and never deletes it", async () => {
 		expect(buildQuickChatSnapshot().next).toEqual({
 			kind: 'daily',
 			name: 'Quick Chat 2026-12-09',
@@ -138,7 +138,8 @@ describe('the day tab', () => {
 		const [daily] = tabNamed('Quick Chat 2026-12-09');
 		expect(route.tabId).toBe(daily.id);
 		expect(route.origin).toBe('new');
-		expect(daily.hidden).toBeFalsy();
+		// No chip in the tab strip: the user did not ask for one.
+		expect(daily.hidden).toBe(true);
 		expect(daily.quickChat).toBe(true);
 		expect(daily.saveToHistory).toBe(true);
 		// Its name is the day: never handed to the namer.
@@ -148,6 +149,40 @@ describe('the day tab', () => {
 		// Starting the next chat does not delete it: the chat does not own it.
 		await runQuickChatCommand({ type: 'new' });
 		expect(tabNamed('Quick Chat 2026-12-09')).toHaveLength(1);
+		// And the next chat finds it, hidden as it is.
+		await runQuickChatCommand({ type: 'setTab', choice: { kind: 'daily' } });
+		expect((await send('again')).route.tabId).toBe(daily.id);
+		expect(tabNamed('Quick Chat 2026-12-09')).toHaveLength(1);
+	});
+
+	it("shows the day's tab only when asked: keep shows it, un-keep hides it", async () => {
+		const { route } = await send('hello');
+		const daily = () => session().aiTabs.find((t) => t.id === route.tabId)!;
+		expect(buildQuickChatSnapshot().persistent).toBe(false);
+		const kept = await runQuickChatCommand({ type: 'setPersistent', persistent: true });
+		expect(kept.snapshot.persistent).toBe(true);
+		expect(daily()).toMatchObject({ hidden: false, saveToHistory: true });
+		const hidden = await runQuickChatCommand({ type: 'setPersistent', persistent: false });
+		expect(hidden.snapshot.persistent).toBe(false);
+		expect(daily()).toMatchObject({ hidden: true, saveToHistory: true });
+	});
+
+	it("shows the day's tab when the user opens it, and leaves it shown for the next chat", async () => {
+		const { route } = await send('hello');
+		await runQuickChatCommand({ type: 'reveal' });
+		expect(tabNamed('Quick Chat 2026-12-09')[0].hidden).toBe(false);
+		await runQuickChatCommand({ type: 'new' });
+		await runQuickChatCommand({ type: 'setTab', choice: { kind: 'daily' } });
+		expect((await send('again')).route.tabId).toBe(route.tabId);
+		expect(tabNamed('Quick Chat 2026-12-09')[0].hidden).toBe(false);
+	});
+
+	it('creates a visible tab when new chats are kept as tabs', async () => {
+		useSettingsStore.setState({
+			quickChatSettings: { ...DEFAULT_QUICK_CHAT_SETTINGS, defaultTab: 'daily', persistent: true },
+		});
+		await send('hello');
+		expect(tabNamed('Quick Chat 2026-12-09')[0].hidden).toBe(false);
 	});
 
 	it("sends a new chat to today's open tab instead of making a second one", async () => {
@@ -172,6 +207,8 @@ describe('the day tab', () => {
 		expect(session().unifiedClosedTabHistory).toHaveLength(0);
 		// Reopened in the background: the agent's view stays where it was.
 		expect(session().activeTabId).toBe('a-main');
+		// And without its chip, which the user closed.
+		expect(open[0]).toMatchObject({ hidden: true, quickChat: true });
 	});
 
 	it('lets a tab the user picks win over the day', async () => {

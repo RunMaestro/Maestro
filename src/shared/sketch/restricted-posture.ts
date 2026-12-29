@@ -18,10 +18,13 @@
 
 import type { AgentId } from '../agentIds';
 
-/** Why each verified provider cannot run restricted turns. */
+/** Why a provider that has a read-only mode still cannot run restricted turns. */
 export const SKETCH_RESTRICTED_POSTURE_BLOCKERS: Readonly<Partial<Record<AgentId, string>>> = {
 	opencode:
 		"OpenCode's read-only mode (the plan agent) still runs shell commands, so guest requests cannot run restricted.",
+	// Its `readOnlyArgs` turn the shell off, but no live turn has proved it with the sketch server attached.
+	'factory-droid':
+		"Factory Droid's read-only mode has not been checked with the sketch tools, so guest requests cannot run restricted.",
 };
 
 /** The reason for a provider with no read-only mode at all. */

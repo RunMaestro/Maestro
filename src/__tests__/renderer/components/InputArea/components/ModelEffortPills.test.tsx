@@ -5,7 +5,7 @@
  * Its filter picks source models from the keyboard like the provider's own.
  */
 import { createRef } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelEffortPills } from '../../../../../renderer/components/InputArea/components/ModelEffortPills';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
@@ -114,7 +114,34 @@ describe('ModelEffortPills model menu resize', () => {
 		const menu = renderModelMenu('start', 'below');
 		expect(screen.queryByTestId('model-menu-resize-n')).toBeNull();
 		expect(screen.queryByTestId('model-menu-resize-e')).toBeNull();
-		expect(menu.className).toContain('w-[min(340px,calc(100vw-24px))]');
+		expect(menu.style.width).toBe('340px');
+		expect(menu.style.maxWidth).toBe('calc(100vw - 24px)');
+	});
+
+	it.each(['above', 'below'] as const)('%s: widens for a long model name, up to 15%%', (side) => {
+		const menu = renderModelMenu('start', side, 'showcase/a-model-with-a-somewhat-long-name');
+		const width = parseFloat(menu.style.width);
+		expect(width).toBeGreaterThan(340);
+		expect(width).toBeLessThan(391);
+
+		// The filter hides the long name; the menu keeps its width.
+		fireEvent.change(screen.getByRole('textbox'), { target: { value: 'sonnet' } });
+		expect(menu.style.width).toBe(`${width}px`);
+
+		cleanup();
+		const capped = renderModelMenu('start', side, `showcase/${'very-'.repeat(20)}long-name`);
+		expect(capped.style.width).toBe('391px');
+	});
+
+	it('keeps its width for short names, and the size the user dragged for long ones', () => {
+		expect(renderModelMenu('start').style.width).toBe('340px');
+
+		cleanup();
+		act(() =>
+			useSettingsStore.setState({ modalSizes: { [RESIZE_KEY]: { width: 300, height: 250 } } })
+		);
+		const long = `showcase/${'very-'.repeat(20)}long-name`;
+		expect(renderModelMenu('start', 'above', long).style.width).toBe('300px');
 	});
 
 	it('menuAlign start: grows up and right from the pill, bottom and left fixed', () => {

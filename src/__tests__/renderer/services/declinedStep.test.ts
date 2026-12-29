@@ -153,6 +153,24 @@ describe('asking for the step', () => {
 		expect(queue()).toEqual([]);
 	});
 
+	it('says the text leaves this machine for a local proxy marked as forwarding to a cloud', async () => {
+		const { id } = await offer();
+		const [ollama] = useSettingsStore.getState().localModelEndpoints;
+		const runsHere = (forwardsToCloud: boolean) => {
+			useSettingsStore.setState({
+				modelMap: {
+					...DEFAULT_MODEL_MAP,
+					refusal: { type: 'endpoint', endpointId: ollama.id, model: 'vendor/model' },
+				},
+				localModelEndpoints: [{ ...ollama, forwardsToCloud }],
+			});
+			const request = prepareDeclinedStep(S, T, id);
+			return request.ok ? request.preview.runsHere : null;
+		};
+		expect(runsHere(false)).toBe(true);
+		expect(runsHere(true)).toBe(false);
+	});
+
 	it('sends exactly the preview, once, detached and as read-only as the turn was', async () => {
 		const { id } = await offer();
 		const request = prepareDeclinedStep(S, T, id);

@@ -133,6 +133,12 @@ function snapshotFromIssue(issue: Json): GitHubItemSnapshot {
 	};
 }
 
+/** The account id and type of a delivery's user. The delivery's signature vouches for them. */
+function verifiedAuthor(user: unknown): Pick<GitHubComment, 'authorId' | 'authorType'> {
+	if (!isRecord(user) || typeof user.id !== 'number' || typeof user.type !== 'string') return {};
+	return { authorId: user.id, authorType: user.type };
+}
+
 /** The comment a delivery adds, for a re-fire's `new_comments`. */
 function commentFromDelivery(body: Json): GitHubComment[] {
 	const comment = isRecord(body.comment)
@@ -149,6 +155,7 @@ function commentFromDelivery(body: Json): GitHubComment[] {
 			body: text.slice(0, GITHUB_ITEM_BODY_LIMIT),
 			createdAt: str(comment.created_at) || str(comment.submitted_at),
 			url: str(comment.html_url),
+			...verifiedAuthor(comment.user),
 		},
 	];
 }

@@ -516,6 +516,21 @@ function isModelItem(body: string, item: JsonSpan): boolean {
 }
 
 /**
+ * Whether a request is the first of its conversation: nothing in its history came
+ * from the model. A last assistant item is a prefilled answer, not history.
+ */
+export function opensConversation(kind: TokenProxyRequestKind, body: string): boolean {
+	const root = parseJsonSpans(body);
+	if (!root) return false;
+	const items = memberOf(root, kind === 'openai-responses' ? 'input' : 'messages');
+	return (
+		items?.kind === 'array' &&
+		items.items.length > 0 &&
+		!items.items.slice(0, -1).some((item) => isModelItem(body, item))
+	);
+}
+
+/**
  * Responses shell results can carry their exit code inside a JSON output string,
  * without `is_error` on the result item. Only the known output/metadata envelope
  * and an unambiguous integer code supply failure evidence. This only vetoes;

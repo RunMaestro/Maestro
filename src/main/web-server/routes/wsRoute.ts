@@ -638,7 +638,7 @@ export class WsRoute {
 			// Defer just these independent reads so tab intents do not wait behind
 			// every policy read and handler start in that burst. Authorization stays
 			// live: it is checked immediately before each dispatch, never cached.
-			const invalidMessage = () => {
+			const invalidMessage = (requestId?: unknown) => {
 				try {
 					if (!client.isAuthorized?.()) return;
 				} catch (error) {
@@ -646,7 +646,10 @@ export class WsRoute {
 					socket.close(1011, 'Authorization failed');
 					return;
 				}
-				sendBounded(socket, JSON.stringify({ type: 'error', message: 'Invalid message format' }));
+				sendBounded(
+					socket,
+					JSON.stringify({ type: 'error', message: 'Invalid message format', requestId })
+				);
 			};
 			const dispatch = (data: WebClientMessage) => {
 				if (socket.readyState !== WebSocket.OPEN || !client.isAuthorized?.()) return;
@@ -657,14 +660,16 @@ export class WsRoute {
 					}
 					this.callbacks.handleMessage?.(clientId, data);
 				} catch {
-					invalidMessage();
+					invalidMessage(data?.requestId);
 				}
 			};
 			socket.on('message', (message) => {
 				// Any incoming message proves the socket is alive.
 				missedPongs = 0;
+				let requestId: unknown;
 				try {
 					const data = JSON.parse(message.toString()) as WebClientMessage;
+					requestId = data?.requestId;
 					const invoke = data as { type?: string; channel?: string };
 					if (
 						invoke.type === 'bridge.invoke' &&
@@ -683,7 +688,7 @@ export class WsRoute {
 						dispatch(data);
 					}
 				} catch {
-					invalidMessage();
+					invalidMessage(requestId);
 				}
 			});
 

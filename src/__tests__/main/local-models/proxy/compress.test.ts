@@ -46,6 +46,7 @@ import {
 	MODEL_CHUNK_MAX_TOKENS,
 	MODEL_MAX_INPUT_TOKENS,
 	MODEL_TIMEOUT_MS,
+	opensConversation,
 	parseCompressionMarker,
 	requestProfile,
 	summarizeToolResult,
@@ -3269,5 +3270,29 @@ describe('summarizeToolResult', () => {
 		const huge = 'y'.repeat((MODEL_MAX_INPUT_TOKENS + 1) * 4);
 		expect(await summarizeToolResult(huge)).toEqual({ status: 'skipped' });
 		expect(mockedRun).not.toHaveBeenCalled();
+	});
+});
+
+describe('opensConversation', () => {
+	const user = { role: 'user', content: 'hello' };
+	const assistant = { role: 'assistant', content: 'hi' };
+
+	it.each([
+		['anthropic-messages', { messages: [user] }, true],
+		['anthropic-messages', { messages: [user, assistant] }, true],
+		['anthropic-messages', { messages: [user, assistant, user] }, false],
+		['anthropic-messages', { messages: [] }, false],
+		['openai-chat-completions', { messages: [{ role: 'system', content: 's' }, user] }, true],
+		['openai-chat-completions', { messages: [user, assistant, user] }, false],
+		['openai-responses', { input: [user] }, true],
+		['openai-responses', { input: [user, { type: 'reasoning' }, user] }, false],
+		['openai-responses', { input: [user, { type: 'function_call' }, user] }, false],
+		['openai-responses', { input: 'hello' }, false],
+	] as const)('%s %j: %s', (kind, body, expected) => {
+		expect(opensConversation(kind, JSON.stringify(body))).toBe(expected);
+	});
+
+	it('answers false for a body that is not JSON', () => {
+		expect(opensConversation('anthropic-messages', '{')).toBe(false);
 	});
 });

@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -799,39 +799,20 @@ describe('buildAgentLaunchPlan', () => {
 			expect(JSON.stringify(result.plan.runOn)).not.toContain('sk-workstation');
 		});
 
-		it('keeps the Run on model when translation adds Claude memory settings', () => {
-			const knowledgeRoot = mkdtempSync(join(tmpdir(), 'run-on-knowledge-'));
-			const knowledge = join(knowledgeRoot, 'a'.repeat(64), '11111111-1111-4111-8111-111111111111');
-			mkdirSync(knowledge, { recursive: true });
-			writeFileSync(join(knowledge, 'knowledge-index.md'), '');
-			try {
-				const result = buildAgentLaunchPlan(
-					claudeInput({
-						prompt: undefined,
-						translationKnowledgeRoot: knowledgeRoot,
-						maestroEnvVars: {
-							MAESTRO_TRANSLATION_KNOWLEDGE: knowledge,
-						},
-					})
-				);
-				if (!result.ok) throw new Error(result.error);
-				expect(result.plan.launchArgs).toEqual([
-					'--print',
-					'--model',
-					'qwen3:latest',
-					'--effort',
-					'high',
-					'--add-dir',
-					knowledge,
-					'--settings',
-					JSON.stringify({
-						autoMemoryDirectory: join(knowledge, 'memory'),
-					}),
-				]);
-				expect(result.plan.envVars?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:11434');
-			} finally {
-				rmSync(knowledgeRoot, { recursive: true, force: true });
-			}
+		it('keeps the Run on model when the launch names shared project memory', () => {
+			// A stored folder has its links resolved, and macOS reaches the temp folder through one.
+			const memoryDirectory = join(realpathSync(tmpdir()), 'shared-project-memory');
+			const result = buildAgentLaunchPlan(claudeInput({ projectKnowledge: { memoryDirectory } }));
+			if (!result.ok) throw new Error(result.error);
+			expect(result.plan.launchArgs).toEqual([
+				'--print',
+				'--model',
+				'qwen3:latest',
+				'--effort',
+				'high',
+			]);
+			expect(result.plan.deliveredPrompt).toContain(memoryDirectory);
+			expect(result.plan.envVars?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:11434');
 		});
 
 		it('takes the place of the gateway, and says which gateway was passed over', () => {

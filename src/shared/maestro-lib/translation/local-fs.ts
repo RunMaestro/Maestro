@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
-import * as syncFs from 'node:fs';
+import * as path from 'node:path';
 import { isWindows } from '../../platformDetection';
+import { realpathThroughAncestorStrict } from '../../pathUtils';
 import { atomicWriteFile } from '../storage/atomic-json-store';
 import type { TranslationFs } from './fs-port';
 
@@ -85,8 +86,33 @@ export const localTranslationFs: TranslationFs = {
 	},
 };
 
-/** The existing synchronous local launch binding cannot use an asynchronous transport. */
-export const localTranslationFsSync = {
-	lstat: (file: string) => syncFs.lstatSync(file),
-	readFile: (file: string) => syncFs.readFileSync(file, 'utf8'),
-};
+/**
+ * `realpathThroughAncestorStrict()` on the host `nativeFs` reaches: the path with
+ * every link resolved, through the nearest existing parent for a file that does
+ * not exist yet. Null when a link on the way leads nowhere.
+ */
+export async function realpathThroughAncestorOn(
+	nativeFs: TranslationFs,
+	file: string
+): Promise<string | null> {
+	if (nativeFs === localTranslationFs) return realpathThroughAncestorStrict(file);
+	const paths = nativeFs.paths ?? path;
+	const orMissing = async <T>(operation: Promise<T>): Promise<T | undefined> => {
+		try {
+			return await operation;
+		} catch (error) {
+			const { code } = error as NodeJS.ErrnoException;
+			if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+			throw error;
+		}
+	};
+	const missing: string[] = [];
+	for (let current = paths.resolve(file); ; current = paths.dirname(current)) {
+		const resolved = await orMissing(nativeFs.realpath(current));
+		if (resolved !== undefined) return paths.join(resolved, ...missing);
+		// The entry is there and does not resolve, so it is a dangling link.
+		if (await orMissing(nativeFs.lstat(current))) return null;
+		if (paths.dirname(current) === current) return null;
+		missing.unshift(paths.basename(current));
+	}
+}

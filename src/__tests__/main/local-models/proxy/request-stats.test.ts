@@ -28,11 +28,13 @@ const statsDb = vi.hoisted(() => ({
 	recordProxyRequest: vi.fn(() => 'row-id'),
 	getProxyRequestUsage: vi.fn(),
 	getRecentProxyCompressions: vi.fn(),
+	findRecordedProxyConversation: vi.fn(),
 }));
 vi.mock('../../../../main/stats/singleton', () => ({ getStatsDB: () => statsDb }));
 
 import {
 	proxyRequestFromLog,
+	readRecordedConversation,
 	readTokenProxyUsage,
 	recordTokenProxyRequest,
 	TOKEN_PROXY_RECENT_COMPRESSIONS,
@@ -898,6 +900,59 @@ describe('recordTokenProxyRequest', () => {
 		const written = (statsDb.recordProxyRequest.mock.calls as unknown[][])[0][0];
 		expect(written).toMatchObject({ effectiveMode: 'compress', originalTokens: 1_000 });
 		expect(written).not.toHaveProperty('blockCounts');
+	});
+});
+
+describe('the holdout test on a row', () => {
+	const conversationKey = 'c'.repeat(32);
+
+	it('states the conversation, the arm and whether there was something to shorten', () => {
+		const row = proxyRequestFromLog({
+			...entryWith('compress', {}, { skipped: 'held-out', changed: false }),
+			holdout: { conversationKey, arm: 'held-out', touched: true },
+		});
+
+		expect(row).toMatchObject({
+			conversationKey,
+			holdoutArm: 'held-out',
+			holdoutTouched: true,
+			skipReason: 'held-out',
+			blocksCompressed: 0,
+		});
+	});
+
+	it('keeps the conversation of a request outside the test, and claims no arm', () => {
+		const row = proxyRequestFromLog({
+			...compressedEntry(),
+			holdout: { conversationKey, arm: null, touched: true },
+		});
+
+		expect(row).toMatchObject({ conversationKey });
+		expect(row).not.toHaveProperty('holdoutArm');
+		expect(row).not.toHaveProperty('holdoutTouched');
+	});
+});
+
+describe('readRecordedConversation', () => {
+	it('answers from the rows', () => {
+		const recorded = { seen: true, arm: 'compressed' };
+		statsDb.findRecordedProxyConversation.mockReturnValue(recorded);
+
+		expect(readRecordedConversation('key')).toBe(recorded);
+	});
+
+	it('answers null while nothing is recorded, so nothing joins the test', () => {
+		settings.values = { statsCollectionEnabled: false };
+		expect(readRecordedConversation('key')).toBeNull();
+		settings.values = {};
+
+		statsDb.isReady.mockReturnValueOnce(false);
+		expect(readRecordedConversation('key')).toBeNull();
+
+		statsDb.findRecordedProxyConversation.mockImplementationOnce(() => {
+			throw new Error('locked');
+		});
+		expect(readRecordedConversation('key')).toBeNull();
 	});
 });
 

@@ -12,7 +12,10 @@ import type {
 } from '../../types';
 import { isWindows } from '../../platformDetection';
 import { codexCyberAccessArgs } from '../../codexCyberAccess';
-import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../opencodePermissions';
+import {
+	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	OPENCODE_READ_ONLY_CONFIG_CONTENT,
+} from '../../opencodePermissions';
 import { dirsWithAnyAccess, dirsWithWriteAccess, repeatDirFlag } from '../../additionalDirectories';
 export type { AgentCapabilities } from '../../types';
 
@@ -212,6 +215,13 @@ export interface AgentConfig extends BaseAgentConfig {
 	keepPromptOffArgv?: boolean;
 	noPromptSeparator?: boolean; // If true, don't add '--' before the prompt in batch mode (OpenCode doesn't support it)
 	defaultEnvVars?: Record<string, string>; // Default environment variables for this agent (merged with user customEnvVars)
+	/**
+	 * Args passed only while an env var is on for the turn, for a feature the
+	 * variable alone no longer switches off. `applyAgentConfigOverrides()` emits
+	 * them, so every spawn path gets the same flag, and a user who sets the
+	 * variable to `0` gets neither the variable's effect nor the args.
+	 */
+	envGatedArgs?: { envVar: string; args: string[] };
 	readOnlyEnvOverrides?: Record<string, string>; // Env var overrides applied in read-only mode (replaces keys from defaultEnvVars)
 	batchModeEnvVars?: Record<string, string>; // Env vars applied ONLY to CLI batch spawns (maestro-cli send). Not applied to desktop UI or --live path. Use for settings that only make sense in short-lived non-interactive sessions (e.g., disabling background tasks).
 
@@ -347,7 +357,7 @@ const OPENCODE_DEFINITION: AgentDefinition = {
 	jsonOutputArgs: ['--format', 'json', '--thinking'],
 	resumeArgs: (sessionId: string) => ['--session', sessionId], // Resume with session ID
 	readOnlyArgs: ['--agent', 'plan'], // Read-only/plan mode
-	readOnlyCliEnforced: true, // CLI enforces read-only via --agent plan
+	readOnlyCliEnforced: true, // CLI enforces read-only via --agent plan and its deny rules in OPENCODE_CONFIG_CONTENT
 	modelArgs: (modelId: string) => ['--model', modelId], // Model selection (e.g., 'ollama/qwen3:8b')
 	imageArgs: (imagePath: string) => ['-f', imagePath], // Image/file attachment: opencode run -f /path/to/image.png -- "prompt"
 	// Use '--' separator before prompt to prevent yargs from misinterpreting
@@ -364,10 +374,11 @@ const OPENCODE_DEFINITION: AgentDefinition = {
 		OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 	},
 	// In read-only mode, keep blanket permission grants to prevent stdin prompts that hang batch mode.
-	// Read-only enforcement comes from --agent plan (readOnlyArgs), not env config.
+	// Read-only enforcement is --agent plan (readOnlyArgs) plus the rules this config sets on
+	// the plan agent; the blanket allow would otherwise replace plan's own rules.
 	// Keep question tool disabled to prevent stdin hangs in batch mode.
 	readOnlyEnvOverrides: {
-		OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+		OPENCODE_CONFIG_CONTENT: OPENCODE_READ_ONLY_CONFIG_CONTENT,
 	},
 	// Agent-specific configuration options shown in UI
 	configOptions: [
@@ -426,8 +437,17 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// never writes, so side questions always run `claude --print`.
 		ephemeralForkArgs: ['--fork-session', '--no-session-persistence'],
 		noPersistenceArgs: ['--no-session-persistence'],
-		readOnlyArgs: ['--permission-mode', 'plan'], // Read-only/plan mode
-		readOnlyCliEnforced: true, // CLI enforces read-only via --permission-mode plan
+		// Read-only/plan mode. Plan mode governs the file tools; the shell tools are denied by name, because a deny rule
+		// outranks every other permission source and also covers subagents. With Bash off, claude offers Glob and Grep
+		// instead, so searching still works. One flag per tool: PowerShell would split a comma list.
+		readOnlyArgs: [
+			'--permission-mode',
+			'plan',
+			'--disallowedTools=Bash',
+			'--disallowedTools=PowerShell',
+			'--disallowedTools=Monitor',
+		],
+		readOnlyCliEnforced: true, // CLI enforces read-only via the args above
 		// `--add-dir` allows tool access to a dir (read AND write), so it maps to
 		// every grant the user made. It cannot express "write but never read" -
 		// the {{ADDITIONAL_DIRECTORIES}} prompt block carries that rule.
@@ -439,9 +459,18 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// `Bash run_in_background` + `Monitor` poll wrapper deadlocks on a self-matching `pgrep -f` when the watched
 		// regex appears in the wrapper's own argv - observed multiple times in long-running desktop tabs, where the
 		// claude process sits forever waiting on a zsh `until` loop that can never satisfy its exit predicate.
-		// Users who need background tasks can override via Shell Configuration or per-agent customEnvVars.
+		// Users who need background tasks can override with `0` in their shell, Shell Configuration or per-agent
+		// customEnvVars.
 		defaultEnvVars: {
 			CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+		},
+		// The variable alone no longer covers `Monitor`: claude 2.1.358 still offers it with the variable set. On the
+		// TUI path maestro-p quits claude when the turn ends, which kills the Monitor, so the agent has promised to
+		// watch something that nothing is watching. Deny the tool by name while the variable is on. Keep the `=` form:
+		// `--disallowedTools Monitor` is variadic and swallows a positional prompt that follows it.
+		envGatedArgs: {
+			envVar: 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS',
+			args: ['--disallowedTools=Monitor'],
 		},
 		configOptions: [
 			textModelOption(
@@ -706,12 +735,19 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		skipBatchModeArgsInStandardMode: true,
 		jsonOutputArgs: ['--output-format', 'stream-json'],
 		resumeArgs: (sessionId: string) => ['--resume', sessionId],
-		// Qwen Code (qwen-code v0.19.x) ships a first-class `--approval-mode plan` that denies
-		// write/shell/edit tools in non-interactive mode (read-only analysis). It does not need
-		// `-y` to avoid hangs (non-interactive plan/default denies tools rather than prompting),
-		// and `-y` (YOLO) would auto-approve writes, defeating read-only intent.
-		readOnlyArgs: ['--approval-mode', 'plan'],
-		readOnlyCliEnforced: true, // CLI enforces read-only via --approval-mode plan
+		// `--approval-mode plan` blocks shell commands that change state, but its file tools
+		// still run when the user's settings pre-approve them, so those are excluded by name
+		// (checked with qwen-code 0.33.1). Plan mode does not need `-y` to avoid hangs
+		// (non-interactive runs decline a tool rather than prompt), and `-y` (YOLO) would
+		// auto-approve writes. `--exclude-tools` takes a list, so keep a flag after the last one.
+		readOnlyArgs: [
+			'--exclude-tools=write_file',
+			'--exclude-tools=edit',
+			'--exclude-tools=notebook_edit',
+			'--approval-mode',
+			'plan',
+		],
+		readOnlyCliEnforced: true, // CLI enforces read-only via plan mode plus the excluded file tools
 		yoloModeArgs: ['-y'],
 		workingDirArgs: (dir: string) => ['--include-directories', dir],
 		imageArgs: undefined,
@@ -831,7 +867,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 			KILO_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 		},
 		readOnlyEnvOverrides: {
-			KILO_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+			KILO_CONFIG_CONTENT: OPENCODE_READ_ONLY_CONFIG_CONTENT,
 		},
 		configOptions: OPENCODE_DEFINITION.configOptions?.map((opt) => ({ ...opt })),
 	},
@@ -856,9 +892,12 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// Session resume: -s <id> (requires a prompt)
 		resumeArgs: (sessionId: string) => ['-s', sessionId],
 
-		// Read-only mode is DEFAULT in droid exec (no flag needed)
-		readOnlyArgs: [],
-		readOnlyCliEnforced: true, // exec is read-only by default (no flag needed)
+		// droid exec offers no file-writing tools by default. Its shell tool stays on and relies
+		// on a risk label and the user's commandAllowlist, so it is disabled here. droid 1.42
+		// lists this flag as --remove-tools and still accepts --disabled-tools; 0.170 accepts only
+		// --disabled-tools. The `=` form keeps a user's own --disabled-tools, which adds to it.
+		readOnlyArgs: ['--disabled-tools=Execute'],
+		readOnlyCliEnforced: true, // exec default plus the disabled shell tool
 
 		// YOLO mode (same as batchModeArgs, kept for explicit yoloMode requests)
 		yoloModeArgs: ['--skip-permissions-unsafe'],

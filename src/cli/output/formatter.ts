@@ -31,7 +31,9 @@ import {
 	type PoolReport,
 } from '../../shared/local-models/pool';
 import {
+	MODEL_USAGE_LOCATION_LABELS,
 	MODEL_USAGE_SOURCE_KIND_LABELS,
+	describeModelUsageLocationSplit,
 	describeModelUsageRequestSplit,
 	isModelUsageEmpty,
 	modelUsageOnDeviceShare,
@@ -105,6 +107,14 @@ import {
 	TOKEN_PROXY_TREND_NOTE,
 	type ProxyReportLine,
 } from '../../shared/local-models/token-proxy-report';
+import {
+	describeHoldoutResult,
+	TOKEN_PROXY_HOLDOUT_NEEDS_STATS,
+	TOKEN_PROXY_HOLDOUT_NOTE,
+	TOKEN_PROXY_HOLDOUT_SETTING_KEY,
+	TOKEN_PROXY_HOLDOUT_TITLE,
+	TOKEN_PROXY_HOLDOUT_WAITING,
+} from '../../shared/local-models/token-proxy-holdout';
 import type { DurationPercentiles } from '../../shared/percentiles';
 import { peerAccessLabel, type PeerConfigurationReport } from '../../shared/peerAgents';
 import type { AgentFederationReport } from '../services/federation-fields';
@@ -1327,6 +1337,7 @@ export interface LocalModelEndpointDisplay {
 	kindLabel: string;
 	baseUrl: string;
 	enabled: boolean;
+	forwardsToCloud?: boolean;
 	apiKeyEnvVar?: string;
 	/** False when `apiKeyEnvVar` names a variable Settings -> Environment does not set. */
 	apiKeyResolved?: boolean;
@@ -1345,6 +1356,7 @@ export function formatLocalModelEndpoints(endpoints: LocalModelEndpointDisplay[]
 		const status = endpoint.enabled ? c('green', 'enabled') : c('red', 'disabled');
 		lines.push(`  ${c('white', endpoint.name)} ${status} ${c('blue', `[${endpoint.kindLabel}]`)}`);
 		lines.push(`      ${dim(endpoint.baseUrl)}`);
+		if (endpoint.forwardsToCloud) lines.push(`      ${dim('forwards to a cloud')}`);
 		if (endpoint.apiKeyEnvVar) {
 			const key =
 				endpoint.apiKeyResolved === false
@@ -1498,6 +1510,36 @@ export function formatSemanticIndexPage(modelId: string, page: SemanticIndexPage
 	}
 	if (last < page.total) lines.push('', dim(`  -> Next page: --offset ${last}`));
 	return lines.join('\n');
+}
+
+/**
+ * The holdout test (`models proxy status`): whether it is on, and one result per
+ * provider route and compress mode. An older desktop does not know the test and
+ * prints nothing here.
+ */
+function proxyHoldoutLines({ holdout, usage }: TokenProxyReport): string[] {
+	if (!holdout) return [];
+	const results = usage?.holdout ?? [];
+	const lines = ['', bold(TOKEN_PROXY_HOLDOUT_TITLE)];
+	if (!holdout.on) {
+		lines.push(
+			dim(
+				`  Off. Turn it on with \`maestro-cli settings set ${TOKEN_PROXY_HOLDOUT_SETTING_KEY} true\`.`
+			)
+		);
+	} else if (!holdout.recording) {
+		lines.push(c('yellow', `  ${TOKEN_PROXY_HOLDOUT_NEEDS_STATS}`));
+	} else if (results.length === 0) {
+		lines.push(dim(`  ${TOKEN_PROXY_HOLDOUT_WAITING}`));
+	}
+	for (const result of results) {
+		lines.push(
+			`  ${describeProxyRoute(result.route)}, ${describeProxyMode(result.mode)}`,
+			...proxyReportRows(describeHoldoutResult(result), '    ')
+		);
+	}
+	if (results.length > 0) lines.push(dim(`  ${TOKEN_PROXY_HOLDOUT_NOTE}`));
+	return lines;
 }
 
 /** `Label  text` rows from the shared report lines, the labels padded to one column. */
@@ -1662,6 +1704,8 @@ export function formatTokenProxyReport(report: TokenProxyReport): string {
 		);
 	}
 
+	lines.push(...proxyHoldoutLines(report));
+
 	if (report.recentCompressions.length > 0) {
 		lines.push('', bold('Recent compressions'));
 		for (const entry of report.recentCompressions) {
@@ -1760,6 +1804,7 @@ export function formatModelUsage(usage: ModelUsage): string {
 	const labelWidth = Math.max(...usage.sources.map((source) => source.label.length), 0);
 	for (const source of usage.sources) {
 		const errors = source.errors > 0 ? c('red', plural(source.errors, 'error')) : '';
+		const locationSplit = describeModelUsageLocationSplit(source);
 		const read = modelUsageSourceLatency(source);
 		const latency = read
 			? `${latencyCells(read.distribution)}${read.unit === 'turn' ? ' (turns)' : ''}`
@@ -1768,6 +1813,7 @@ export function formatModelUsage(usage: ModelUsage): string {
 			[
 				`  ${c('white', source.label.padEnd(labelWidth))}`,
 				dim(MODEL_USAGE_SOURCE_KIND_LABELS[source.kind]),
+				`${MODEL_USAGE_LOCATION_LABELS[source.location]}${locationSplit ? ` ${dim(`(${locationSplit})`)}` : ''}`,
 				`${plural(source.requests, 'request')} ${dim(`(${describeModelUsageRequestSplit(source)})`)}`,
 				`${formatTokens(source.tokensIn)} in, ${formatTokens(source.tokensOut)} out`,
 				errors,

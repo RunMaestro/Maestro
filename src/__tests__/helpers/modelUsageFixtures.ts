@@ -7,7 +7,11 @@
  * Treat them as read-only. A test that needs a variation spreads one.
  */
 
-import type { ModelUsage, ModelUsageProxy } from '../../shared/local-models/model-usage';
+import type {
+	ModelUsage,
+	ModelUsageProxy,
+	ModelUsageSource,
+} from '../../shared/local-models/model-usage';
 import { emptyPercentiles, type DurationPercentiles } from '../../shared/percentiles';
 import { busyProxyEffectiveness } from './proxyTelemetryFixtures';
 
@@ -68,6 +72,33 @@ export const EMPTY_MODEL_USAGE: ModelUsage = {
 	},
 };
 
+/** One Ollama that ran its own model and a cloud one: no single location is true of it. */
+export const MIXED_MODEL_SOURCE: ModelUsageSource = {
+	key: 'endpoint:ep-ollama',
+	kind: 'endpoint',
+	id: 'ep-ollama',
+	label: 'Ollama',
+	location: 'mixed',
+	endpointKind: 'ollama',
+	requests: 312,
+	onDeviceRequests: 11,
+	onDeviceTokens: 5500,
+	runs: 11,
+	turns: 301,
+	routed: 0,
+	errors: 0,
+	cancelled: 0,
+	tokensIn: 900_000,
+	tokensOut: 60_000,
+	cachedTokensIn: 0,
+	latency: modelUsageLatency(800, 2400, 11),
+	turnDuration: modelUsageLatency(60_000, 240_000, 301),
+	models: [
+		{ model: 'glm-5.3:cloud', requests: 301, onDevice: false },
+		{ model: 'gemma4:31b', requests: 11, onDevice: true },
+	],
+};
+
 /**
  * A range with every block filled: the model server (runs, model source turns and a
  * routed request), a provider's own cloud, Jev, two tasks, one Run on agent and
@@ -92,9 +123,11 @@ export const BUSY_MODEL_USAGE: ModelUsage = {
 			kind: 'server',
 			id: null,
 			label: 'Maestro model server',
-			onDevice: true,
+			location: 'local',
 			endpointKind: null,
 			requests: 41,
+			onDeviceRequests: 41,
+			onDeviceTokens: 48_200,
 			runs: 36,
 			turns: 4,
 			routed: 1,
@@ -106,8 +139,8 @@ export const BUSY_MODEL_USAGE: ModelUsage = {
 			latency: modelUsageLatency(240, 1200),
 			turnDuration: modelUsageLatency(60_000, 240_000, 4),
 			models: [
-				{ model: 'qwen3-coder', requests: 30 },
-				{ model: 'qwen3.5-4b', requests: 11 },
+				{ model: 'qwen3-coder', requests: 30, onDevice: true },
+				{ model: 'qwen3.5-4b', requests: 11, onDevice: true },
 			],
 		},
 		{
@@ -115,9 +148,11 @@ export const BUSY_MODEL_USAGE: ModelUsage = {
 			kind: 'provider',
 			id: 'claude-code',
 			label: 'Claude Code',
-			onDevice: false,
+			location: 'remote',
 			endpointKind: null,
 			requests: 40,
+			onDeviceRequests: 0,
+			onDeviceTokens: 0,
 			runs: 0,
 			turns: 40,
 			routed: 0,
@@ -135,9 +170,11 @@ export const BUSY_MODEL_USAGE: ModelUsage = {
 			kind: 'system-one',
 			id: 'jev-cloud',
 			label: 'Jev (TypeSafe cloud)',
-			onDevice: false,
+			location: 'remote',
 			endpointKind: null,
 			requests: 83,
+			onDeviceRequests: 0,
+			onDeviceTokens: 0,
 			runs: 83,
 			turns: 0,
 			routed: 0,
@@ -148,7 +185,7 @@ export const BUSY_MODEL_USAGE: ModelUsage = {
 			cachedTokensIn: 0,
 			latency: modelUsageLatency(123, 410, 81),
 			turnDuration: emptyPercentiles(),
-			models: [{ model: 'jev-1.13.0', requests: 81 }],
+			models: [{ model: 'jev-1.13.0', requests: 81, onDevice: false }],
 		},
 	],
 	byTask: [

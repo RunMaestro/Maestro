@@ -40,7 +40,6 @@ function claudeContext(overrides: Partial<ClaudeSpawnContext> = {}): ClaudeSpawn
 		isClaudeCode: true,
 		isSshEnabled: true,
 		baseSessionId: 's1',
-		tokenSourceSessionId: 's1',
 		claudeResolvedMode: 'interactive',
 		claudeResolvedReason: 'auto',
 		resolvedMaestroPBinPath: null,

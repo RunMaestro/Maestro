@@ -540,6 +540,16 @@ describe('StaticRoutes', () => {
 			expect(html).not.toContain('</script><img src=x>');
 			expect(html).toContain('\\u003c/script>');
 		});
+
+		it("does not expand String.prototype.replace $' patterns from displayName", async () => {
+			webLogin.required = true;
+			webLogin.user = { id: 'u1', username: 'ada', displayName: "Ada $' $` $& $$" };
+
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
+
+			expect(html).toContain('"displayName":"Ada $\' $` $& $$"');
+			expect(html.match(/<\/body>/g)).toHaveLength(1);
+		});
 	});
 
 	describe('BREACH-safe compression and ETag on PWA static assets only', () => {

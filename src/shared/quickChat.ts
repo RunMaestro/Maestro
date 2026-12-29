@@ -23,18 +23,20 @@
  * {@link QuickChatRoute} saying where it went. See src/shared/quickChatRouting.ts
  * for how the first message's tab is chosen.
  *
- * Two modes, switchable per chat. They apply to the tabs the chat CREATES; a tab
- * the agent already had, or one reopened for a message, is the user's own and is
- * never hidden or deleted:
- * - Ephemeral: a created tab is hidden (no chip in the tab strip). Starting a
- *   new chat deletes it once its reply in progress, if any, has finished.
- *   Whether its turns reach History is a setting.
- * - Persistent: a created tab is visible on the agent and stays when a new chat
- *   starts, like any other tab.
+ * A chat never adds a chip to the tab strip on its own. Two modes, switchable per
+ * chat, for the tabs it puts on the agent (created, or reopened for a message). A
+ * tab the agent already had open is the user's own, never hidden or deleted:
+ * - Ephemeral: the tab is hidden (no chip in the tab strip). Starting a new chat
+ *   deletes it once its reply in progress, if any, has finished. Whether its
+ *   turns reach History is a setting.
+ * - Persistent: the tab is visible on the agent and stays when a new chat starts,
+ *   like any other tab. Only the user picks this: the setting, Keep, or opening
+ *   the tab from the window.
+ * A day's tab is hidden or shown by the same modes, and is never deleted.
  */
 
 import { asThinkingMode, type ThinkingMode } from './types';
-import { quickChatYesterday } from './quickChatDaily';
+import { parseQuickChatDailyTabDay, quickChatYesterday } from './quickChatDaily';
 import {
 	parseNativeSessionBinding,
 	type NativeSessionBinding,
@@ -52,7 +54,7 @@ export const QUICK_CHAT_SETTINGS_KEY = 'quickChatSettings' as const;
  * - `auto` ("Choose tab"): Maestro finds the tab (see src/shared/quickChatRouting.ts).
  * - `new`: always a new tab; nothing is searched.
  * - `daily` ("Daily tab"): the day's tab, named `Quick Chat YYYY-MM-DD`, made or
- *   reopened as needed and always kept. See src/shared/quickChatDaily.ts for when
+ *   reopened as needed, hidden until kept, and never deleted. See src/shared/quickChatDaily.ts for when
  *   a chat moves on to the next day's tab.
  * The user can still pick a tab, a new tab, or `auto` for any one message.
  */
@@ -236,6 +238,13 @@ export type QuickChatNextTarget =
 	| { kind: 'daily'; name: string }
 	/** `chosen`: the user picked it; otherwise it is the tab the chat is in. */
 	| { kind: 'tab'; tabId: string; name: string; chosen: boolean };
+
+/** Whether the next message goes to a day's tab, which is hidden or shown but never deleted. */
+export function isQuickChatDailyTarget(next: QuickChatNextTarget): boolean {
+	return (
+		next.kind === 'daily' || (next.kind === 'tab' && parseQuickChatDailyTabDay(next.name) !== null)
+	);
+}
 
 /**
  * `new`, `auto`, `daily` (or `today`), `yesterday`, or a tab id, as `maestro-cli quick-chat tab`

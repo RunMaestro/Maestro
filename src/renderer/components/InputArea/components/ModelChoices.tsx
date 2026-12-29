@@ -14,6 +14,11 @@ import { isAutoModel } from '../../../../shared/autoModel';
 import { modelChoiceLabel } from '../../../../shared/autoTurn';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 import { isImeComposing } from '../../../utils/ime';
+import {
+	MONOSPACE_CHAR_WIDTH_RATIO,
+	rootFontSizePx,
+	widestLabelWidth,
+} from '../../../utils/labelWidth';
 import { studioModelName } from '../../../utils/modelFamily';
 import {
 	buildModelWheelEntries,
@@ -32,6 +37,12 @@ import { StartTruncatedText } from '../../ui/StartTruncatedText';
 import { turnPillStyles } from '../../ui/TurnSettingPills';
 
 const MODEL_ROW_CAP = 60;
+/** A row beside its name: padding, check mark and gap. */
+const ROW_CHROME_REM = 2.875;
+/** The longest Daybreak mark after a name ("turns Daybreak off"), with its gap. */
+const DAYBREAK_MARK_REM = 7;
+/** The menu's borders and the list's thin scrollbar. */
+const LIST_CHROME_PX = 12;
 
 interface ModelChoicesProps {
 	theme: Theme;
@@ -57,6 +68,12 @@ interface ModelChoicesProps {
 	onPicked?: () => void;
 	/** How many rows the filter leaves, for a menu that has to place itself by its height. */
 	onListedChange?: (count: number) => void;
+	/**
+	 * How wide the menu has to be to show every model name in full, for a menu
+	 * that widens for long names. Read from the unfiltered list, so typing in the
+	 * filter never changes it.
+	 */
+	onFullNameWidthChange?: (px: number) => void;
 	/** Enter chose a model, or Escape chose none. */
 	onKeyboardClose: () => void;
 }
@@ -108,6 +125,7 @@ function ModelList({
 	onPick,
 	onPicked,
 	onListedChange,
+	onFullNameWidthChange,
 	onKeyboardClose,
 	typedModel,
 	onType,
@@ -159,6 +177,26 @@ function ModelList({
 	}, []);
 
 	useLayoutEffect(() => onListedChange?.(entries.length), [entries.length, onListedChange]);
+
+	// A source still listing its models would report a width without them, and the
+	// menu would shrink and grow again each time it opens.
+	const unfiltered = !typedModel.trim() && !sourceMenu?.loading;
+	useLayoutEffect(() => {
+		if (!onFullNameWidthChange || !unfiltered) return;
+		const rem = rootFontSizePx();
+		const names = [
+			...filteredModels.map(labelOf),
+			...groups.flatMap((group) => group.options.map((option) => option.label)),
+		];
+		onFullNameWidthChange(
+			widestLabelWidth(names, {
+				// Studio draws names in its own proportional font (`--studio-name`).
+				fontSizePx: studio ? Math.max(14, 0.95 * rem) : 0.75 * rem,
+				charWidthRatio: studio ? undefined : MONOSPACE_CHAR_WIDTH_RATIO,
+				chromePx: (ROW_CHROME_REM + (daybreak ? DAYBREAK_MARK_REM : 0)) * rem + LIST_CHROME_PX,
+			})
+		);
+	});
 
 	useEffect(() => setHighlightedId(null), [typedModel]);
 

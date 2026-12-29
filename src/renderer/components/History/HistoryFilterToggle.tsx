@@ -4,6 +4,7 @@ import { getPillColor, getEntryIcon } from './historyConstants';
 import { resolvePillDensity } from './historyPillDensity';
 import { ALL_HISTORY_ENTRY_TYPES } from '../../../shared/history';
 import { useElementWidth, useFreeWidthInFlexRow } from '../../hooks/ui/useElementWidth';
+import { rootFontSizePx } from '../../utils/labelWidth';
 import {
 	RIGHT_PANEL_PILL_FONT_SIZE,
 	RIGHT_PANEL_PILL_LINE_HEIGHT,
@@ -95,8 +96,7 @@ export const HistoryFilterToggle = memo(function HistoryFilterToggle({
 	// re-reading.
 	const [remPx, setRemPx] = useState(16);
 	useLayoutEffect(() => {
-		const px = parseFloat(getComputedStyle(document.documentElement).fontSize);
-		if (Number.isFinite(px) && px > 0) setRemPx(px);
+		setRemPx(rootFontSizePx());
 	}, [labelsWidth]);
 
 	const density = useMemo(

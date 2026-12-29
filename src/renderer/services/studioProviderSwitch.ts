@@ -42,7 +42,7 @@ import { captureException } from '../utils/sentry';
 import { gitService } from './git';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
-import { isSessionRemote } from '../utils/sessionHelpers';
+import { getSessionSshRemoteId, isSessionRemote } from '../utils/sessionHelpers';
 import { getTerminalSessionId } from '../utils/terminalTabHelpers';
 import { permissionModeFields } from '../utils/tabHelpers/focusFields';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
@@ -1182,7 +1182,7 @@ export async function moveConversationToWorktree(
 	};
 	if (!branch) return fail(`"${branchInput}" cannot be a branch name.`);
 	const checkout = session.cwd;
-	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	const sshRemoteId = getSessionSshRemoteId(session);
 	const requestedPath = `${checkout.replace(/[\\/][^\\/]+[\\/]?$/, '')}/worktrees/${branch}`;
 	// The worktree watcher must not adopt this folder as a new agent.
 	markWorktreePathAsRecentlyCreated(requestedPath, 60_000);

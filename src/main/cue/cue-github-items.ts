@@ -24,6 +24,13 @@ export interface GitHubComment {
 	body: string;
 	createdAt: string;
 	url: string;
+	/**
+	 * Who GitHub says wrote it: the account id and type (`User`, `Bot`). Set only
+	 * from the REST API or a signed delivery, never from the login. See
+	 * `src/shared/cue/review-bots.ts`.
+	 */
+	authorId?: number;
+	authorType?: string;
 }
 
 /**

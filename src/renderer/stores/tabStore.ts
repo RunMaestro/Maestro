@@ -32,6 +32,7 @@ import {
 	createTab as createTabHelper,
 	closeTab as closeTabHelper,
 	closeFileTab as closeFileTabHelper,
+	closeTerminalTab as closeTerminalTabHelper,
 	setActiveTab as setActiveTabHelper,
 	navigateToNextUnifiedTab as navigateToNextHelper,
 	navigateToPrevUnifiedTab as navigateToPrevHelper,
@@ -50,7 +51,6 @@ import {
 import {
 	createTerminalTab as createTerminalTabHelper,
 	addTerminalTab as addTerminalTabHelper,
-	closeTerminalTab as closeTerminalTabHelper,
 	selectTerminalTab as selectTerminalTabHelper,
 	restartTerminalTab as restartTerminalTabHelper,
 	renameTerminalTab as renameTerminalTabHelper,

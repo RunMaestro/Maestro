@@ -38,6 +38,10 @@ import {
 	reopenClosedTab,
 	closeBrowserTab,
 	closeFileTab,
+	closeSketchTab,
+	closeTerminalTab,
+	focusFieldsForTabRef,
+	resolveSingleViewTabRef,
 	addAiTabToUnifiedHistory,
 	reopenUnifiedClosedTab,
 	reopenClosedAiTabById,
@@ -287,6 +291,90 @@ describe('tabHelpers', () => {
 
 				expect(selection.activeSketchTabId).toBe('sketch-1');
 				expect(selection.activeFileTabId ?? null).toBeNull();
+			});
+		});
+
+		// One rule for every tab kind and every client: closing the tab in front moves
+		// focus to the tab on its left, and closing any other tab moves nothing.
+		describe('closing any kind of tab', () => {
+			const strip: Session['unifiedTabOrder'] = [
+				{ type: 'ai', id: 'ai-1' },
+				{ type: 'file', id: 'file-1' },
+				{ type: 'ai', id: 'ai-2' },
+				{ type: 'browser', id: 'web-1' },
+				{ type: 'ai', id: 'ai-3' },
+				{ type: 'sketch', id: 'sketch-1' },
+				{ type: 'ai', id: 'ai-4' },
+				{ type: 'terminal', id: 'term-1' },
+			];
+			const inFrontOf = (ref: Session['unifiedTabOrder'][number], remembered = 'ai-1') =>
+				createMockSession({
+					...tabs(),
+					aiTabs: makeAiTabs('ai-1', 'ai-2', 'ai-3', 'ai-4'),
+					sketchTabs: [{ id: 'sketch-1' }] as Session['sketchTabs'],
+					unifiedTabOrder: strip,
+					activeTabId: remembered,
+					...focusFieldsForTabRef(ref),
+				});
+			const closeHere = (session: Session, { type, id }: Session['unifiedTabOrder'][number]) => {
+				if (type === 'ai') return closeTab(session, id)!.session;
+				if (type === 'file') return closeFileTab(session, id)!.session;
+				if (type === 'browser') return closeBrowserTab(session, id)!.session;
+				if (type === 'sketch') return closeSketchTab(session, id)!.session;
+				return closeTerminalTab(session, id);
+			};
+			const closeByPeer = (session: Session, { id }: Session['unifiedTabOrder'][number]) => {
+				const open = <T extends { id: string }>(list: T[] | undefined) =>
+					(list ?? []).filter((tab) => tab.id !== id);
+				const next: Session = {
+					...session,
+					aiTabs: open(session.aiTabs),
+					filePreviewTabs: open(session.filePreviewTabs),
+					browserTabs: open(session.browserTabs),
+					sketchTabs: open(session.sketchTabs),
+					terminalTabs: open(session.terminalTabs),
+					unifiedTabOrder: open(session.unifiedTabOrder),
+				};
+				return { ...next, ...getValidTabSelection(next, session) };
+			};
+
+			afterEach(() => {
+				useUIStore.setState({ showUnreadOnly: false });
+			});
+
+			it.each(strip.map((ref, index) => ({ ref, left: strip[index - 1] ?? strip[1] })))(
+				'moves from $ref.id to $left.id, closed here or by a peer',
+				({ ref, left }) => {
+					const session = inFrontOf(ref);
+
+					expect(resolveSingleViewTabRef(closeHere(session, ref))).toEqual(left);
+					expect(resolveSingleViewTabRef(closeByPeer(session, ref))).toEqual(left);
+				}
+			);
+
+			it.each(strip.filter((ref) => ref.type !== 'ai'))(
+				'keeps $id in front when the remembered AI tab behind it closes',
+				(ref) => {
+					const session = { ...inFrontOf(ref), activeTabId: 'ai-3' };
+					const remembered = { type: 'ai' as const, id: 'ai-3' };
+
+					for (const next of [closeHere(session, remembered), closeByPeer(session, remembered)]) {
+						expect(resolveSingleViewTabRef(next)).toEqual(ref);
+						expect(next.activeTabId).toBe('ai-2');
+					}
+				}
+			);
+
+			it('never lands a non-AI close on a tab the unread filter hides', () => {
+				useUIStore.setState({ showUnreadOnly: true });
+				const front = { type: 'terminal' as const, id: 'term-1' };
+				const session = inFrontOf(front);
+				session.aiTabs = makeAiTabs('ai-1', { id: 'ai-2', hasUnread: true }, 'ai-3', 'ai-4');
+
+				expect(resolveSingleViewTabRef(closeHere(session, front))).toEqual({
+					type: 'ai',
+					id: 'ai-2',
+				});
 			});
 		});
 
@@ -1363,6 +1451,31 @@ describe('tabHelpers', () => {
 				expect(result!.session.executionQueue[0].tabId).toBe('tab-1');
 				expect(result!.session.orphanedThinkingTabs ?? []).toHaveLength(0);
 			});
+		});
+
+		it('lands on the tiled group to the left of the closed tab', () => {
+			const session = createMockSession({
+				aiTabs: [createMockTab({ id: 'tiled' }), createMockTab({ id: 'closing' })],
+				activeTabId: 'closing',
+				tabGroups: [
+					{
+						id: 'g1',
+						name: 'Group',
+						createdAt: 0,
+						focusedPaneId: 'leaf-1',
+						layout: { kind: 'leaf', id: 'leaf-1', tab: { type: 'ai', id: 'tiled' } },
+					},
+				],
+				unifiedTabOrder: [
+					{ type: 'group', id: 'g1' },
+					{ type: 'ai', id: 'closing' },
+				],
+			});
+
+			const result = closeTab(session, 'closing', false);
+
+			expect(result!.session.activeGroupId).toBe('g1');
+			expect(result!.session.activeTabId).toBe('tiled');
 		});
 	});
 
@@ -6725,6 +6838,15 @@ describe('syncAgentStateToTabs', () => {
 		expect(syncAgentStateToTabs(error)).toBe(error);
 		expect(syncAgentStateToTabs(shell)).toBe(shell);
 		expect(syncAgentStateToTabs(playbook)).toBe(playbook);
+	});
+
+	it('keeps an agent that waits for an answer waiting while its tab is busy', () => {
+		const asking = createMockSession({
+			state: 'waiting_input',
+			aiTabs: [createMockTab({ id: 't1', state: 'busy' })],
+		});
+
+		expect(syncAgentStateToTabs(asking)).toBe(asking);
 	});
 });
 

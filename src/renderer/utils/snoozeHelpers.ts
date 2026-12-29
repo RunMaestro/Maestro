@@ -30,6 +30,7 @@ import type { SnoozedTabSummary } from '../../shared/snoozeCommands';
 import { generateId } from './ids';
 import {
 	closeTab,
+	closeTerminalTab,
 	focusAiTabInSession,
 	closeFileTab,
 	closeBrowserTab,
@@ -42,7 +43,6 @@ import {
 	sketchTabFocusFields,
 	terminalTabFocusFields,
 } from './tabHelpers';
-import { closeTerminalTab } from './terminalTabHelpers';
 import {
 	collectLeafTabRefs,
 	countLeaves,

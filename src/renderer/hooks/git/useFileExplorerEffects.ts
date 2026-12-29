@@ -34,6 +34,7 @@ import {
 	resolveOpenSource,
 } from '../../services/fileActions';
 import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 // ============================================================================
 // Dependencies interface
@@ -160,8 +161,7 @@ export function useFileExplorerEffects(
 			const filename = getBasename(fullPath);
 
 			// Get SSH remote ID
-			const sshRemoteId =
-				currentSession.sshRemoteId || currentSession.sessionSshRemoteConfig?.remoteId || undefined;
+			const sshRemoteId = getSessionSshRemoteId(currentSession);
 
 			// A file Maestro cannot preview (PDF, etc.) opens in this machine's
 			// default app in every mode; a remote one is fetched first.

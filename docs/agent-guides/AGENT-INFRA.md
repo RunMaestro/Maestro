@@ -224,7 +224,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 
 - No `batchModePrefix` - `--print` is part of base `args`
 - resumeArgs: `(id) => ['--resume', id]`
-- readOnlyArgs: `['--permission-mode', 'plan']`
+- readOnlyArgs: `['--permission-mode', 'plan']` plus one `--disallowedTools=` each for `Bash`, `PowerShell` and `Monitor`
 - modelArgs: `(id) => ['--model', id]`
 
 **Codex** args: `[]` (interactive mode has no base args)
@@ -244,7 +244,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 - batchModePrefix: `['run']`
 - jsonOutputArgs: `['--format', 'json']`
 - resumeArgs: `(id) => ['--session', id]`
-- readOnlyArgs: `['--agent', 'plan']`
+- readOnlyArgs: `['--agent', 'plan']`, with `readOnlyEnvOverrides` denying that agent the shell, edits and subagents
 - modelArgs: `(id) => ['--model', id]`
 - imageArgs: `(path) => ['-f', path]`
 - Note: No `promptArgs` - prompt is positional. `noPromptSeparator` is NOT set on OpenCode (it uses the default `--` separator; see comment in definitions.ts)
@@ -255,7 +255,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 - batchModeArgs: `['--skip-permissions-unsafe']`
 - jsonOutputArgs: `['-o', 'stream-json']`
 - resumeArgs: `(id) => ['-s', id]`
-- readOnlyArgs: `[]` (exec is read-only by default)
+- readOnlyArgs: `['--disabled-tools=Execute']` (exec has no file-writing tools by default; this turns the shell off)
 - modelArgs: `(id) => ['-m', id]`
 - imageArgs: `(path) => ['-f', path]`
 - workingDirArgs: `(dir) => ['--cwd', dir]`
@@ -906,11 +906,11 @@ For SSH agents, reuse `resolveSshTranslationHost()` in `src/main/provider-transl
 
 The remote needs supported provider binaries, POSIX `sh`, `base64 -d`, `realpath` or working `readlink -f`, Git and GNU/BSD filesystem utilities; see [the full prerequisite contract](../../PROVIDER-SUPPORT.md#ssh-translation-boundaries-and-prerequisites). `openCodexTranslationConnection()` reuses the existing RPC client over an SSH child with destination `CODEX_HOME` pinned. Readback uses the same port. Normal SSH turns retain the `codex exec` gate. Reuse `writeFileAtomicRemote`, `createExclusiveRemote`, `lstatRemote`, `realpathRemote`, `readlinkRemote`, `symlinkRemote` and `readDirNamesRemote` from the existing transport; a lost write acknowledgement requires journal inspection, not automatic retry or deletion.
 
-SSH knowledge binding validates the saved config fingerprint, remote home and symlink boundaries via `MAESTRO_TRANSLATION_KNOWLEDGE_REMOTE`; standalone library hosts must register the SSH port factory through `setMaestroLibSshTranslationFs()`. **2026-10-17: SSH live check skipped.** Fake-remote and RPC cases were added and statically checked but not run. Both SSH directions remain unverified and native certification is deferred; [[Plans/provider-translation-layer]] holds the acceptance record.
+`bindRemoteProjectKnowledge()` checks an SSH agent's shared knowledge on its host: the SSH config hash, then that the memory folder and its index lead nowhere else. Standalone library hosts must register the SSH port factory through `setMaestroLibSshTranslationFs()`. **2026-10-17: SSH live check skipped.** Fake-remote and RPC cases were added and statically checked but not run. Both SSH directions remain unverified and native certification is deferred; [[Plans/provider-translation-layer]] holds the acceptance record.
 
-Managed knowledge stays outside the project at `<userData>/provider-knowledge/<agent-hash>/<operation-id>/` for local agents, or `<remote HOME>/.maestro/provider-knowledge/<agent-hash>/<operation-id>/` for SSH agents. The desktop passes this root as `TranslationTransactionHost.knowledgeRoot`; library hosts supply their own root without Electron. Shared launch binding validates the operation directory against the trusted root before embedding `knowledge-index.md` through `MAESTRO_TRANSLATION_KNOWLEDGE`. Claude receives `--add-dir` plus per-launch memory settings. Access evidence in [[Plans/provider-translation-native-formats]] does not certify native recall.
+Project memory is never copied. `resolveProjectMemory()` finds Claude's folder and the commit stores it on the agent record as `projectKnowledge`, a per-provider setting; each launch names the live files in the prompt. `translationKnowledgeRoot()` and `TranslationTransactionHost.knowledgeRoot` remain only so that recovery and rollback can finish an operation from a build that copied. Access evidence in [[Plans/provider-translation-native-formats]] does not certify native recall.
 
-Reuse `planResourceProjections` with `TranslationScope.projectResourcesIntoRepo` defaulting to false. Off means no native project writes and one `resource-not-projected` info note listing omitted paths; source bytes stay in managed knowledge. Edit Agent's unchecked "Also install skills and subagents into the project (git-excluded)" checkbox and CLI `update-agent <id> --provider <type> --project-resources` pass the same per-switch request, including deferred switches. On means native instruction aliases, skills and supported subagents are staged with a journaled Maestro-marked block in `<git common dir>/info/exclude`. Paths are anchored relative to the repository top; rollback removes its own entries while preserving later user entries and refuses changed ownership or markers. The exclude file is repository-local on the provider host and does not untrack existing files. Non-Git projects install with a `resource-git-exclude-unavailable` info note and no exclude edit.
+Reuse `planResourceProjections` with `TranslationScope.projectResourcesIntoRepo` defaulting to false. Off means no native project writes and one `resource-not-projected` info note listing omitted paths; the launch still names their live paths. Edit Agent's unchecked "Also install skills and subagents into the project (git-excluded)" checkbox and CLI `update-agent <id> --provider <type> --project-resources` pass the same per-switch request, including deferred switches. On means native instruction aliases, skills and supported subagents are staged with a journaled Maestro-marked block in `<git common dir>/info/exclude`. Paths are anchored relative to the repository top; rollback removes its own entries while preserving later user entries and refuses changed ownership or markers. The exclude file is repository-local on the provider host and does not untrack existing files. Non-Git projects install with a `resource-git-exclude-unavailable` info note and no exclude edit.
 
 Native writes/injection reuse `assertTranslationTarget` to reject parent symlink escapes. Resource collection archives links to unselected bodies without importing them. The journal's staged `destinationObserved` hashes survive commit recovery; later native edits/turns must not become the imported baseline. The host requires recovery/rollback of unfinished operations before a new plan/apply and resolves status from the persisted operation ID.
 
@@ -1018,11 +1018,18 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A turn in a session of its own, in a tab that keeps its session:** `QueuedItem.detachedSession`; `handBackDetachedTurn()` in `src/renderer/services/detachedTurn.ts`; `readFinishedTurn()` in `src/renderer/services/finishedTurn.ts`
 - **The Refusal model's real context window:** `refusalModelWindow()`, `followRefusalModelWindow()` in `src/renderer/services/refusalModelWindow.ts`
 
+#### Spawning and stopping agents (process, SSH, env, prompts)
+
+- **Project memory a switched agent's provider must be told about:** `buildProjectKnowledge()`, `bindProjectKnowledge()`, `bindRemoteProjectKnowledge()`, `projectKnowledgePrompt()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `resolveProjectMemory()` in `src/shared/maestro-lib/translation/resources.ts`
+- **Args an env var switches on or off (Claude's `Monitor` denial), and the env a spawn inherits:** `envGatedArgs` on the agent definition, `applyAgentConfigOverrides()`, `gatedDefaultEnvVars()`, `inheritedSpawnEnv()` in `src/shared/maestro-lib/launch/agent-args.ts`
+- **Spawning an agent turn that keeps the computer awake until it exits:** `spawnTurn()`, `holdAwakeForTurn()` in `src/main/ipc/handlers/process/spawn-turn.ts`
+- **Saving an agent's resolved Claude mode (`claudeInteractive`) from a process id:** `writeClaudeInteractiveState()` in `src/main/ipc/handlers/process/persist-claude-interactive-mode.ts`; `agentIdFromProcessSessionId()` in `src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`
+
 #### Providers, accounts, and auth
 
 - **Provider logins on SSH hosts (Sign in Everywhere):** `buildSignInCheckScript()`, `readSignInCheck()`, `buildHostLoginCommand()`, `isProviderSignInUrl()` in `src/shared/hostSignIn.ts`; `checkHostSignIns()` in `src/main/host-sign-in/index.ts`; `signInQueueReducer()` in `src/renderer/utils/signInQueue.ts`
 - **A Claude token the user keeps on an SSH host:** `buildClaudeTokenLine()`, `buildClaudeTokenCheck()`, `CLAUDE_TOKEN_FILE` in `src/shared/claudeTokenFile.ts`
-- **Provider translation filesystems:** `TranslationFs` in `src/shared/maestro-lib/translation/fs-port.ts`; `localTranslationFs`, `localTranslationFsSync` in `translation/local-fs.ts`; `setMaestroLibSshTranslationFs()`, `resolveSshTranslationFs()` in `src/shared/maestro-lib/host.ts`
+- **Provider translation filesystems:** `TranslationFs` in `src/shared/maestro-lib/translation/fs-port.ts`; `localTranslationFs`, `realpathThroughAncestorOn()` in `translation/local-fs.ts`; `setMaestroLibSshTranslationFs()`, `resolveSshTranslationFs()` in `src/shared/maestro-lib/host.ts`
 - **SSH provider translation:** `createSshTranslationFs()` in `src/main/provider-translation-fs.ts`; `resolveSshTranslationHost()` in `src/main/provider-translation-ssh.ts`
 - **Codex translation import connection:** `openCodexTranslationConnection()` in `src/shared/maestro-lib/codex/connection.ts`
 - **Single-tab provider translation:** `planTabTranslation()` in `src/shared/maestro-lib/translation/registry.ts`, `applyTabTranslation()` in `src/shared/maestro-lib/translation/transaction.ts`, `commitTranslationSession()` and `translationSessionTabs()` in `src/shared/maestro-lib/translation/session.ts`
@@ -1037,7 +1044,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **What a session loaded before any work, and what went unused (start context):** `createStartContextFold()`, `summarizeStartContext()` in `src/shared/startContext.ts`; `collectStartContext()` in `src/main/start-context.ts`
 - **Provider translation version compatibility:** `translationVersionLimitation()` in `src/shared/maestro-lib/translation/support.ts`
 - **Provider translation acceptance:** `limitationsNeedingAcceptance()`, `translationWarningsAccepted()`, `summarizeLimitations()`, `boundTranslationHoldReason()` in `src/shared/maestro-lib/translation/limitations.ts`
-- **Provider translation knowledge scope:** `translationKnowledgeRoot()`, `resolveTranslationKnowledgeBinding()`, `assertTranslationKnowledgeDirectory()`, `bindTranslationKnowledge()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `translationWriteRoot()` in the sibling `transaction.ts`
+- **Provider translation knowledge scope (operations from older builds only):** `translationKnowledgeRoot()`, `assertTranslationKnowledgeDirectory()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `translationWriteRoot()` in the sibling `transaction.ts`
 - **Provider translation context window:** `activeContextRecords()`, `formatTranslationRecordCounts()` in `src/shared/maestro-lib/translation/context-window.ts`
 - **Recognizing a tool across providers by its name:** `normalizeToolName()`, `describeToolCommand()`, `describeToolTaskList()`, `describesFileEdit()`, `describeToolKind()` in `src/shared/toolActivityLabel.ts` (`read_file`, `readFile` and `ReadFile` collapse to one key)
 - **Claude Code's model list on any host:** `CLAUDE_MODEL_ALIASES`, `claudeCatalogModelIds()`, `isClaudeCatalogFileName()` in `src/main/agents/claude-model-catalog.ts`

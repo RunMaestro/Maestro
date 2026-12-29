@@ -17,7 +17,6 @@ function context(overrides: Partial<ClaudeSpawnContext>): ClaudeSpawnContext {
 		isClaudeCode: true,
 		isSshEnabled: true,
 		baseSessionId: 's1',
-		tokenSourceSessionId: 's1',
 		claudeResolvedMode: 'interactive',
 		claudeResolvedReason: 'auto',
 		resolvedMaestroPBinPath: null,

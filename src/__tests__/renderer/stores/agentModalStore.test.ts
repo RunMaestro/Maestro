@@ -10,7 +10,9 @@ import type { AgentModalRecord } from '../../../shared/agentModal';
 const modal = (id: string, background = false) => ({ id, background }) as AgentModalRecord;
 const store = () => useAgentModalStore.getState();
 
-beforeEach(() => useAgentModalStore.setState({ modals: [], activeId: null, shownIds: [] }));
+beforeEach(() =>
+	useAgentModalStore.setState({ modals: [], activeId: null, shownIds: [], noticeDismissedIds: [] })
+);
 
 describe('agentModalStore', () => {
 	it('brings up the oldest one, never a background one, and one at a time', () => {
@@ -37,6 +39,16 @@ describe('agentModalStore', () => {
 		expect(store()).toMatchObject({ activeId: null, shownIds: [] });
 		store().setModals([modal('a')]);
 		expect(selectNextAgentModal(store())?.id).toBe('a');
+	});
+
+	it('shows a reopened modal before the new list arrives, and only once after', () => {
+		store().setModals([modal('a')]);
+		store().reveal(modal('b', true));
+		expect(store().activeId).toBe('b');
+		store().setModals([modal('a'), modal('b', true)]);
+		expect(store()).toMatchObject({ activeId: 'b', shownIds: ['b'] });
+		store().reveal(modal('a'));
+		expect(store().modals).toHaveLength(2);
 	});
 
 	it('ignores an id that is not open', () => {

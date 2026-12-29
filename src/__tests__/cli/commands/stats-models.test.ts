@@ -20,6 +20,7 @@ import { ExitCode } from '../../../cli/exit-codes';
 import {
 	BUSY_MODEL_USAGE as BUSY,
 	EMPTY_MODEL_USAGE as EMPTY,
+	MIXED_MODEL_SOURCE,
 } from '../../helpers/modelUsageFixtures';
 import { busyProxyEffectiveness } from '../../helpers/proxyTelemetryFixtures';
 import { TOKEN_PROXY_UNKNOWN_LABELS } from '../../../shared/local-models/token-proxy';
@@ -71,7 +72,7 @@ describe('stats models command', () => {
 
 		// Sources: the split says which unit each count is in.
 		expect(output).toMatch(
-			/Maestro model server\s+.*Model server.*41 requests .*\(36 runs, 4 turns, 1 routed\).*45\.0K in, 3\.2K out.*1 error.*p50 240ms {2}p95 1\.2s/
+			/Maestro model server\s+.*Model server.*This machine.*41 requests .*\(36 runs, 4 turns, 1 routed\).*45\.0K in, 3\.2K out.*1 error.*p50 240ms {2}p95 1\.2s/
 		);
 		expect(output).toContain('qwen3-coder, qwen3.5-4b');
 		// A provider has no single-request latency: its turns are what was timed.
@@ -113,6 +114,19 @@ describe('stats models command', () => {
 		// No dollar or quality result exists for it, and the record says so.
 		expect(output).toContain(TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE);
 		expect(exitSpy).not.toHaveBeenCalled();
+	});
+
+	it('prints the split of a source that ran in two places', async () => {
+		mockSend({
+			type: 'model_usage',
+			success: true,
+			data: { ...BUSY, sources: [MIXED_MODEL_SOURCE] },
+		});
+
+		await statsModels({});
+
+		const output = logSpy.mock.calls[0][0] as string;
+		expect(output).toMatch(/Ollama\s+.*Endpoint.*Mixed .*\(11 here, 301 remote\).*312 requests/);
 	});
 
 	it('reads the week when no range is named', async () => {

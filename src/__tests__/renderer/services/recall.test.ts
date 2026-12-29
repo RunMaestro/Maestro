@@ -89,6 +89,21 @@ describe('recall service', () => {
 		expect(runRemoteClosedTabCommand).not.toHaveBeenCalled();
 	});
 
+	it('gives a hidden tab its chip when the user opens it', async () => {
+		seed();
+		useSessionStore.setState((state) => ({
+			sessions: state.sessions.map((s) => ({
+				...s,
+				aiTabs: s.aiTabs.map((t) => ({ ...t, hidden: true })),
+			})),
+		}));
+		expect(await openRecallTab({ agentId: 'other-agent', tab: 'open-tab' })).toMatchObject({
+			ok: true,
+			tabId: 'open-tab',
+		});
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].hidden).toBe(false);
+	});
+
 	it('reopens a closed tab in the background before jumping', async () => {
 		seed();
 		vi.mocked(runRemoteClosedTabCommand).mockResolvedValue({ success: true, tabId: 'gone-tab' });

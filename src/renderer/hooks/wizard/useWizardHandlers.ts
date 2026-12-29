@@ -71,6 +71,7 @@ import {
 	settleHostedWizardTab,
 	startHostedConversation,
 } from '../../services/hostedTurns';
+import { renameTabThroughDesktop } from '../../services/desktopTabEdit';
 import { generateId } from '../../utils/ids';
 import { getSlashCommandDescription } from '../../constants/app';
 import { validateNewSession } from '../../utils/sessionValidation';
@@ -1483,6 +1484,13 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			const tabName = subfolderName || activeTabLocal.name || WIZARD_TAB_PLACEHOLDER_NAME;
 			const activeTabId = activeTabLocal.id;
 
+			// Before the update below, so a refusal restores the name the tab had.
+			if (isWebDesktop() && subfolderName) {
+				void renameTabThroughDesktop(currentSession.id, activeTabId, subfolderName, {
+					automatic: true,
+				});
+			}
+
 			updateSessionWith(currentSession.id, (s) => ({
 				...withAutoRunPointer(s),
 				aiTabs: mapSessionTab(s.aiTabs, activeTabId, (tab) => ({
@@ -1748,7 +1756,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				throw new Error(`Agent not found: ${selectedAgent}`);
 			}
 
-			const wizardSshRemoteId = sessionSshRemoteConfig?.remoteId || undefined;
+			const wizardSshRemoteId = getSessionSshRemoteId({ sessionSshRemoteConfig });
 			const isGitRepo = await gitService.isRepo(directoryPath, wizardSshRemoteId);
 			let gitBranches: string[] | undefined;
 			let gitTags: string[] | undefined;

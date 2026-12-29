@@ -80,6 +80,13 @@ export interface LocalModelEndpoint {
 	 * and a key the user removes stops being sent on the next request.
 	 */
 	apiKeyEnvVar?: string;
+	/**
+	 * The server passes every request on to a cloud, so none of its models runs
+	 * where the URL points. Only the user can know this: a local proxy answers on
+	 * loopback the way a local model server does. Read through
+	 * {@link endpointModelRunsHere}. Stored only when true.
+	 */
+	forwardsToCloud?: boolean;
 	/** A disabled endpoint stays configured but is never called. */
 	enabled: boolean;
 }
@@ -90,6 +97,7 @@ export type LocalModelEndpointField =
 	| 'kind'
 	| 'baseUrl'
 	| 'apiKeyEnvVar'
+	| 'forwardsToCloud'
 	| 'enabled';
 
 export interface LocalModelEndpointIssue {
@@ -193,6 +201,18 @@ export function validateLocalModelEndpoint(value: unknown): LocalModelEndpointVa
 		}
 	}
 
+	const { forwardsToCloud } = record;
+	if (
+		forwardsToCloud !== undefined &&
+		forwardsToCloud !== null &&
+		typeof forwardsToCloud !== 'boolean'
+	) {
+		issues.push({
+			field: 'forwardsToCloud',
+			message: 'Forwards to a cloud must be true or false.',
+		});
+	}
+
 	if (typeof record.enabled !== 'boolean') {
 		issues.push({ field: 'enabled', message: 'Enabled must be true or false.' });
 	}
@@ -206,6 +226,7 @@ export function validateLocalModelEndpoint(value: unknown): LocalModelEndpointVa
 			kind: record.kind as LocalModelEndpointKind,
 			baseUrl: normalizeEndpointBaseUrl(rawUrl),
 			...(apiKeyEnvVar ? { apiKeyEnvVar } : {}),
+			...(forwardsToCloud === true ? { forwardsToCloud } : {}),
 			enabled: record.enabled as boolean,
 		},
 	};
@@ -287,14 +308,19 @@ const CLOUD_MODEL_TAG = /[:-]cloud$/i;
 
 /**
  * Whether text sent to this model stays on this machine: the server is on
- * loopback, and the model is not one a local Ollama passes on to its cloud. A
- * local proxy that forwards elsewhere cannot be told apart.
+ * loopback, the user did not mark it as a proxy that forwards to a cloud
+ * (`forwardsToCloud`), and the model is not one a local Ollama passes on to its
+ * cloud. The one rule for where an endpoint's model runs.
  */
 export function endpointModelRunsHere(
-	endpoint: Pick<LocalModelEndpoint, 'baseUrl'>,
+	endpoint: Pick<LocalModelEndpoint, 'baseUrl' | 'forwardsToCloud'>,
 	model: string
 ): boolean {
-	return isLoopbackEndpointUrl(endpoint.baseUrl) && !CLOUD_MODEL_TAG.test(model.trim());
+	return (
+		isLoopbackEndpointUrl(endpoint.baseUrl) &&
+		!endpoint.forwardsToCloud &&
+		!CLOUD_MODEL_TAG.test(model.trim())
+	);
 }
 
 /**

@@ -70,6 +70,7 @@ import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { snoozeTabWithMirror } from '../../services/snoozeActions';
 import { canReceiveReview } from '../../services/reviewDelivery';
 import { pathPickerRemoteId } from '../../services/pathPicker';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 // Lazy-loaded heavy/on-demand utility modals (never open at cold start)
 const LightboxModal = createRetryableLazy(async () => ({
@@ -1070,13 +1071,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onClose={onCloseGitLog}
 						onOpenFile={onOpenGitFile}
 						sshRemoteId={
-							gitLogTarget
-								? gitLogTarget.sshRemoteId
-								: activeSession?.sshRemoteId ||
-									(activeSession?.sessionSshRemoteConfig?.enabled
-										? activeSession.sessionSshRemoteConfig.remoteId
-										: undefined) ||
-									undefined
+							gitLogTarget ? gitLogTarget.sshRemoteId : getSessionSshRemoteId(activeSession)
 						}
 					/>
 				)}

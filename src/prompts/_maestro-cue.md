@@ -36,6 +36,8 @@ Each subscription has a unique `name`, an `event` type, an `enabled` flag, a `pr
 | `presence.leave`      | The user has been away from the machine for `away_minutes` (locked, idle, or switched out)    | `away_minutes` (default 10)                                                                                    |
 | `power.battery`       | This computer switched to battery and stayed on it for 2 minutes                              | -                                                                                                              |
 | `power.ac`            | This computer is back on mains power and stayed on it for 2 minutes                           | -                                                                                                              |
+| `system.wake`         | The computer running Maestro wakes from sleep                                                 | `min_sleep_minutes` (shortest sleep that fires, default 1)                                                     |
+| `agent.idle`          | The owning agent has no turn, Auto Run, queued message or Cue run for `idle_minutes`          | `idle_minutes` (default 1)                                                                                     |
 
 ### Scheduled Tasks (one-shot and repeating)
 
@@ -401,6 +403,10 @@ Presence is measured on the machine running Maestro, never on an SSH remote. Rea
 **`power.battery` / `power.ac`:** `{{CUE_POWER_SOURCE}}` (`battery` or `ac`), `{{CUE_POWER_CHANGED_AT}}` (ISO timestamp of the change; for one made during sleep, when the computer woke)
 
 Reach for these when the user says "when I unplug" or "when I plug back in". They fire once per change, never for the state Maestro starts in. To make existing work wait for power, use `on_battery` or Save battery (below), not a `power.ac` trigger: held work starts by itself and nothing is missed. The standalone engine (`maestro-cli cue engine`) cannot read the power source, so there they never fire.
+
+**`system.wake`:** `{{CUE_SLEEP_MINUTES}}`, `{{CUE_SLEPT_AT}}` (ISO timestamp). It is about the machine; use `presence.return` when the user means "when I get back". Missed timers are already replayed on wake without it.
+
+**`agent.idle`:** `{{CUE_IDLE_MINUTES}}`, `{{CUE_IDLE_SINCE}}` (ISO timestamp). Fires once each time the agent goes from working to idle. Work it starts, and the chain after it, does not re-arm it, so it gives one step per piece of outside work and is not a way to loop. For a loop, use `time.heartbeat` or an Auto Run.
 
 ### Gate (`gate`)
 

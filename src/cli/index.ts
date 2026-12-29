@@ -1328,9 +1328,23 @@ registerGroup(
 			modalCmd.modalUpdate,
 		],
 		'close <id>': ['Take a modal down without an answer', modalCmd.modalClose],
-		list: ['List the open modals', modalCmd.modalList],
+		'reopen <id>': [
+			'Bring back a modal that was dismissed, answered, or closed in the last day',
+			{
+				...focusOpts(
+					'Announce it and let the user open it when ready, instead of coming up',
+					"Bring it up by itself, once nothing else has the user's attention (default)"
+				),
+			},
+			modalCmd.modalReopen,
+		],
+		list: [
+			'List the open modals',
+			{ '--recent': 'Also list the ones that ended in the last day, newest first' },
+			modalCmd.modalList,
+		],
 		'result <id>': [
-			'Read how a modal ended, or that it is still open (kept for an hour)',
+			'Read how a modal ended, or that it is still open (kept for a day)',
 			{
 				'--wait': 'Wait for the answer first',
 				'--timeout <seconds>': 'With --wait: how long to wait (default: no limit)',
@@ -2641,6 +2655,8 @@ registerGroup(
 				'--susfactor-max-chars <n>': 'Max characters scored and injected for external bodies',
 				'--save-battery <boolean>':
 					'On battery, heartbeat, scheduled and GitHub agent work, and agent work another Cue run triggers, waits until power returns. Agents on another computer keep running. Saved for this computer, not in cue.yaml; pass it alone',
+				'--injection-second-opinion <boolean>':
+					'Ask System One about a text the local prompt-injection screen flagged before the run is stopped. A cloud engine is sent only text of a public GitHub repository. Saved for this computer, not in cue.yaml',
 			},
 			cueSettingsSet,
 			{ wrap: addInlinePolicyOptions },
@@ -6084,6 +6100,10 @@ modelEndpoints
 		'--api-key-env <name>',
 		'NAME of the Settings -> Environment variable holding the API key (the key itself is never stored)'
 	)
+	.option(
+		'--forwards-to-cloud',
+		'The server passes every request on to a cloud, so its models never count as running on this machine'
+	)
 	.option('--disabled', 'Add it switched off')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsEndpointsAdd);
@@ -6099,6 +6119,11 @@ modelEndpoints
 		'NAME of the Settings -> Environment variable holding the API key (the key itself is never stored)'
 	)
 	.option('--clear-api-key-env', 'Stop sending an API key')
+	.option(
+		'--forwards-to-cloud',
+		'The server passes every request on to a cloud, so its models never count as running on this machine'
+	)
+	.option('--no-forwards-to-cloud', 'Its models run where its URL points (the default)')
 	.option('--enable', 'Switch the endpoint on')
 	.option('--disable', 'Switch the endpoint off; tasks assigned to it become unavailable')
 	.option('--json', 'Output as JSON (for scripting)')

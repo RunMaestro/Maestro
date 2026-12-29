@@ -1482,23 +1482,14 @@ describe('createWsMaestroClient', () => {
 					expect(result).toMatchObject({ ok: false, error: { method: 'history.list' } });
 				});
 
-				it('deletes and validates through history:delete and history:update, agent id last', async () => {
+				it('deletes through history:delete, agent id last', async () => {
 					bridge.invokes.set('history:delete', () => true);
-					bridge.invokes.set('history:update', () => false);
 					expect(await client.history.remove(A1, 'h1')).toEqual({
 						ok: true,
 						value: { removed: true },
 					});
-					expect(await client.history.update(A1, 'h1', { validated: true })).toEqual({
-						ok: true,
-						value: { updated: false },
-					});
 					expect(bridge.invoked('history:delete').map((m) => m.args)).toEqual([['h1', A1]]);
-					expect(bridge.invoked('history:update').map((m) => m.args)).toEqual([
-						['h1', { validated: true }, A1],
-					]);
 					expect(bridge.sent('delete_history_entry')).toEqual([]);
-					expect(bridge.sent('update_history_entry')).toEqual([]);
 				});
 			});
 
@@ -1622,7 +1613,7 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
-		describe('history.remove and history.update on a headless host', () => {
+		describe('history.remove on a headless host', () => {
 			beforeEach(reconnectHeadless);
 
 			it('deletes with delete_history_entry and reads back whether one was removed', async () => {
@@ -1638,20 +1629,6 @@ describe('createWsMaestroClient', () => {
 					sessionId: A1,
 					entryId: 'h1',
 				});
-			});
-
-			it('validates with update_history_entry, sending only validated', async () => {
-				bridge.typed.set(
-					'update_history_entry',
-					reply('update_history_entry_result', { updated: true })
-				);
-				expect(await client.history.update(A1, 'h1', { validated: false })).toEqual({
-					ok: true,
-					value: { updated: true },
-				});
-				expect(bridge.sent('update_history_entry')[0]).toEqual(
-					expect.objectContaining({ sessionId: A1, entryId: 'h1', validated: false })
-				);
 			});
 
 			it('reports a refused edit as a failure of its method', async () => {

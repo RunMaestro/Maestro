@@ -23,6 +23,11 @@ describe('sketchRestrictedPostureBlocker', () => {
 		expect(blockerFor('opencode')).toContain('shell');
 	});
 
+	it('blocks Factory Droid, whose read-only mode no live turn has checked', () => {
+		expect(getAgentDefinition('factory-droid')?.readOnlyArgs?.length).toBeGreaterThan(0);
+		expect(blockerFor('factory-droid')).toBe(SKETCH_RESTRICTED_POSTURE_BLOCKERS['factory-droid']);
+	});
+
 	it('allows a verified provider whose read-only mode runs the sketch tools', () => {
 		expect(blockerFor('codex')).toBeNull();
 	});
@@ -34,7 +39,6 @@ describe('sketchRestrictedPostureBlocker', () => {
 	});
 
 	it('refuses a provider with no read-only mode', () => {
-		expect(blockerFor('factory-droid')).toBe(SKETCH_NO_READ_ONLY_MODE_REASON);
 		expect(sketchRestrictedPostureBlocker('codex', [])).toBe(SKETCH_NO_READ_ONLY_MODE_REASON);
 		expect(sketchRestrictedPostureBlocker('codex', undefined)).toBe(
 			SKETCH_NO_READ_ONLY_MODE_REASON

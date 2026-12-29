@@ -66,8 +66,18 @@ const CLOUD: LocalModelEndpoint = {
 	enabled: true,
 };
 
+/** A local proxy in front of a cloud: only the mark on its record says so. */
+const PROXY: LocalModelEndpoint = {
+	id: 'ep-proxy',
+	name: 'Proxy',
+	kind: 'openai-compatible',
+	baseUrl: 'http://127.0.0.1:9000',
+	forwardsToCloud: true,
+	enabled: true,
+};
+
 const NAMES: ModelUsageNames = {
-	endpoints: [OLLAMA, CLOUD],
+	endpoints: [OLLAMA, CLOUD, PROXY],
 	openJevUrl: 'http://jev.lan:8080',
 	agentName: (id) => ({ 'agent-a': 'Alpha', 'agent-b': 'Beta' })[id],
 };
@@ -255,8 +265,10 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 				kind: 'local',
 				id: null,
 				label: 'In-process (this machine)',
-				onDevice: true,
+				location: 'local',
 				requests: 3,
+				onDeviceRequests: 3,
+				onDeviceTokens: 330,
 				runs: 3,
 				turns: 0,
 				routed: 0,
@@ -264,14 +276,14 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 				tokensIn: 300,
 				tokensOut: 30,
 				models: [
-					{ model: 'qwen3.5-4b', requests: 2 },
-					{ model: 'qwen3-1.7b', requests: 1 },
+					{ model: 'qwen3.5-4b', requests: 2, onDevice: true },
+					{ model: 'qwen3-1.7b', requests: 1, onDevice: true },
 				],
 			});
 			expect(source(usage, 'server')).toMatchObject({
 				kind: 'server',
 				label: 'Maestro model server',
-				onDevice: true,
+				location: 'local',
 				runs: 1,
 			});
 			expect(source(usage, 'endpoint:ep-ollama')).toMatchObject({
@@ -279,7 +291,7 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 				id: 'ep-ollama',
 				label: 'Ollama on this Mac',
 				endpointKind: 'ollama',
-				onDevice: true,
+				location: 'local',
 				runs: 3,
 				errors: 1,
 				cancelled: 1,
@@ -340,14 +352,14 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 
 			expect(source(usage, 'system-one:jev-cloud')).toMatchObject({
 				label: 'Jev (TypeSafe cloud)',
-				onDevice: false,
+				location: 'remote',
 				runs: 2,
 				errors: 1,
-				models: [{ model: 'jev-1.13.0', requests: 1 }],
+				models: [{ model: 'jev-1.13.0', requests: 1, onDevice: false }],
 			});
 			expect(source(usage, 'system-one:openjev')).toMatchObject({
 				label: 'OpenJev at jev.lan:8080',
-				onDevice: false,
+				location: 'remote',
 			});
 			expect(usage.byTask.map((task) => [task.taskId, task.label])).toEqual([
 				['cue-gate', 'Cue gate'],
@@ -380,7 +392,7 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 				kind: 'provider',
 				id: 'claude-code',
 				label: 'Claude Code',
-				onDevice: false,
+				location: 'remote',
 				requests: 2,
 				turns: 2,
 				runs: 0,
@@ -402,7 +414,7 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 				requests: 1,
 				tokensIn: 4000,
 				tokensOut: 600,
-				models: [{ model: 'qwen3-coder:30b', requests: 1 }],
+				models: [{ model: 'qwen3-coder:30b', requests: 1, onDevice: true }],
 			});
 			expect(source(usage, 'server')).toMatchObject({ turns: 1, tokensIn: 1000 });
 		});
@@ -420,7 +432,7 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 				requests: 2,
 				errors: 1,
 				// A model name may hold a colon: the source id ends at the first one.
-				models: [{ model: 'qwen3:latest', requests: 2 }],
+				models: [{ model: 'qwen3:latest', requests: 2, onDevice: true }],
 			});
 			expect(source(usage, 'server')).toMatchObject({ routed: 1 });
 			expect(usage.proxy.routedRequests).toBe(3);
@@ -438,10 +450,14 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 				'endpoint:ep-cloud',
 				'endpoint:ep-gone',
 			]);
-			expect(source(usage, 'endpoint:ep-cloud')).toMatchObject({ label: 'Groq', onDevice: false });
+			expect(source(usage, 'endpoint:ep-cloud')).toMatchObject({
+				label: 'Groq',
+				location: 'remote',
+			});
 			expect(source(usage, 'endpoint:ep-gone')).toMatchObject({
 				label: 'Removed endpoint (ep-gone)',
-				onDevice: null,
+				location: 'unknown',
+				onDeviceRequests: 0,
 				endpointKind: null,
 			});
 		});
@@ -455,13 +471,14 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 			expect(source(usage, 'endpoint:ep-ollama')).toMatchObject({
 				requests: 2,
 				label: 'Removed endpoint (ep-ollama)',
-				onDevice: null,
+				location: 'unknown',
+				onDeviceRequests: 0,
 			});
 			expect(usage.byAgent[0]).toMatchObject({ agentId: 'agent-a', name: null });
 		});
 	});
 
-	it('sums the totals, and counts on-device work only on sources known to be on this machine', () => {
+	it('sums the totals, and counts on-device work only for models known to run on this machine', () => {
 		run({ tokensIn: 100, tokensOut: 10 });
 		run({ sourceType: 'server', tokensIn: 200, tokensOut: 20 });
 		run({ sourceType: 'endpoint', endpointId: 'ep-ollama', tokensIn: 300, tokensOut: 30 });
@@ -488,6 +505,68 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 			tokensOut: 450,
 			onDeviceTokens: 660,
 		});
+	});
+
+	it('splits a source whose models run in two places, and counts only the local part', () => {
+		run({
+			sourceType: 'endpoint',
+			endpointId: 'ep-ollama',
+			modelId: 'gemma4:31b',
+			tokensIn: 100,
+			tokensOut: 10,
+		});
+		for (let i = 0; i < 3; i += 1) {
+			turn({
+				runOnEndpoint: 'ep-ollama',
+				runOnModel: 'glm-5.3:cloud',
+				inputTokens: 1000,
+				outputTokens: 100,
+			});
+		}
+		proxied({ routedTo: 'ep-ollama:qwen3:latest' });
+
+		const usage = getModelUsage(db, 'week', NAMES);
+
+		expect(source(usage, 'endpoint:ep-ollama')).toMatchObject({
+			location: 'mixed',
+			requests: 5,
+			onDeviceRequests: 2,
+			onDeviceTokens: 110,
+			tokensIn: 3100,
+			tokensOut: 310,
+			models: [
+				{ model: 'glm-5.3:cloud', requests: 3, onDevice: false },
+				{ model: 'gemma4:31b', requests: 1, onDevice: true },
+				{ model: 'qwen3:latest', requests: 1, onDevice: true },
+			],
+		});
+		expect(usage.totals).toMatchObject({
+			requests: 5,
+			onDeviceRequests: 2,
+			onDeviceTokens: 110,
+		});
+	});
+
+	it('counts the local part over every model, not only the ones it lists', () => {
+		for (let i = 0; i < 10; i += 1) {
+			run({ sourceType: 'endpoint', endpointId: 'ep-ollama', modelId: `model-${i}` });
+		}
+
+		const ollama = source(getModelUsage(db, 'week', NAMES), 'endpoint:ep-ollama');
+
+		expect(ollama.models).toHaveLength(8);
+		expect(ollama).toMatchObject({ location: 'local', onDeviceRequests: 10 });
+	});
+
+	it('places past work by the endpoint as it is saved now', () => {
+		turn({ runOnEndpoint: 'ep-proxy', runOnModel: 'vendor/model', inputTokens: 50 });
+		const { forwardsToCloud: _mark, ...unmarked } = PROXY;
+		const read = (endpoint: LocalModelEndpoint) =>
+			getModelUsage(db, 'week', { endpoints: [endpoint] });
+
+		expect(source(read(unmarked), 'endpoint:ep-proxy').location).toBe('local');
+		expect(source(read(PROXY), 'endpoint:ep-proxy').location).toBe('remote');
+		expect(read(PROXY).totals).toMatchObject({ onDeviceRequests: 0, onDeviceTokens: 0 });
 	});
 
 	it('breaks the runs down by task, with where each task ran', () => {

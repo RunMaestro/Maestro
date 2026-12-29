@@ -274,6 +274,7 @@ describe('scoreInjectionText with allowSource', () => {
 		await expect(scoreInjectionText({ ...REQUEST, allowSource: () => true })).resolves.toEqual({
 			status: 'scored',
 			score: 0.97,
+			local: true,
 		});
 	});
 

@@ -1595,17 +1595,28 @@ Take a modal down without an answer
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli modal reopen <id>`
+
+Bring back a modal that was dismissed, answered, or closed in the last day
+
+| Option         | Description                                                                 | Default |
+| -------------- | --------------------------------------------------------------------------- | ------- |
+| `--background` | Announce it and let the user open it when ready, instead of coming up       | -       |
+| `--focus`      | Bring it up by itself, once nothing else has the user's attention (default) | -       |
+| `--json`       | Output as JSON (for scripting)                                              | -       |
+
 ## `maestro-cli modal list`
 
 List the open modals
 
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
+| Option     | Description                                                 | Default |
+| ---------- | ----------------------------------------------------------- | ------- |
+| `--recent` | Also list the ones that ended in the last day, newest first | -       |
+| `--json`   | Output as JSON (for scripting)                              | -       |
 
 ## `maestro-cli modal result <id>`
 
-Read how a modal ended, or that it is still open (kept for an hour)
+Read how a modal ended, or that it is still open (kept for a day)
 
 | Option                | Description                                       | Default |
 | --------------------- | ------------------------------------------------- | ------- |
@@ -3591,6 +3602,7 @@ Update global Cue settings (policy-gated via CuePolicyService)
 | `--susfactor-fail-mode <mode>`           | SusFactor fail mode: open, closed, or escalate                                                                                                                                                                               | -       |
 | `--susfactor-max-chars <n>`              | Max characters scored and injected for external bodies                                                                                                                                                                       | -       |
 | `--save-battery <boolean>`               | On battery, heartbeat, scheduled and GitHub agent work, and agent work another Cue run triggers, waits until power returns. Agents on another computer keep running. Saved for this computer, not in cue.yaml; pass it alone | -       |
+| `--injection-second-opinion <boolean>`   | Ask System One about a text the local prompt-injection screen flagged before the run is stopped. A cloud engine is sent only text of a public GitHub repository. Saved for this computer, not in cue.yaml                    | -       |
 | `--data-dir <path>`                      | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                                                                                                                                              | -       |
 | `--json`                                 | Output as JSON (for scripting)                                                                                                                                                                                               | -       |
 | `--override <policy-id=value>`           | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                                                                                                                                   | `[]`    |
@@ -3604,6 +3616,7 @@ Update global Cue settings (policy-gated via CuePolicyService)
 ```bash
 maestro-cli cue settings set --max-concurrent 2 --timeout-minutes 15
 maestro-cli cue settings set --save-battery true
+maestro-cli cue settings set --injection-second-opinion true
 ```
 
 ## `maestro-cli cue run`
@@ -8443,14 +8456,15 @@ maestro-cli models endpoints list --json
 
 Add an endpoint. Ollama and LM Studio default to their standard local port
 
-| Option                 | Description                                                                                       | Default |
-| ---------------------- | ------------------------------------------------------------------------------------------------- | ------- |
-| `--kind <kind>`        | ollama \| lmstudio \| openai-compatible                                                           | -       |
-| `--url <url>`          | Base URL (http/https, no credentials); required for openai-compatible                             | -       |
-| `--name <name>`        | Display name (default: the kind, e.g. "Ollama")                                                   | -       |
-| `--api-key-env <name>` | NAME of the Settings -> Environment variable holding the API key (the key itself is never stored) | -       |
-| `--disabled`           | Add it switched off                                                                               | -       |
-| `--json`               | Output as JSON (for scripting)                                                                    | -       |
+| Option                 | Description                                                                                         | Default |
+| ---------------------- | --------------------------------------------------------------------------------------------------- | ------- |
+| `--kind <kind>`        | ollama \| lmstudio \| openai-compatible                                                             | -       |
+| `--url <url>`          | Base URL (http/https, no credentials); required for openai-compatible                               | -       |
+| `--name <name>`        | Display name (default: the kind, e.g. "Ollama")                                                     | -       |
+| `--api-key-env <name>` | NAME of the Settings -> Environment variable holding the API key (the key itself is never stored)   | -       |
+| `--forwards-to-cloud`  | The server passes every request on to a cloud, so its models never count as running on this machine | -       |
+| `--disabled`           | Add it switched off                                                                                 | -       |
+| `--json`               | Output as JSON (for scripting)                                                                      | -       |
 
 ```bash
 maestro-cli models endpoints add --kind ollama
@@ -8461,19 +8475,22 @@ maestro-cli models endpoints add --kind openai-compatible --url https://llm.exam
 
 Edit an endpoint, named by id, id prefix, or name; only the fields you pass change
 
-| Option                 | Description                                                                                       | Default |
-| ---------------------- | ------------------------------------------------------------------------------------------------- | ------- |
-| `--name <name>`        | Display name                                                                                      | -       |
-| `--url <url>`          | Base URL (http/https, no credentials)                                                             | -       |
-| `--kind <kind>`        | ollama \| lmstudio \| openai-compatible                                                           | -       |
-| `--api-key-env <name>` | NAME of the Settings -> Environment variable holding the API key (the key itself is never stored) | -       |
-| `--clear-api-key-env`  | Stop sending an API key                                                                           | -       |
-| `--enable`             | Switch the endpoint on                                                                            | -       |
-| `--disable`            | Switch the endpoint off; tasks assigned to it become unavailable                                  | -       |
-| `--json`               | Output as JSON (for scripting)                                                                    | -       |
+| Option                   | Description                                                                                         | Default |
+| ------------------------ | --------------------------------------------------------------------------------------------------- | ------- |
+| `--name <name>`          | Display name                                                                                        | -       |
+| `--url <url>`            | Base URL (http/https, no credentials)                                                               | -       |
+| `--kind <kind>`          | ollama \| lmstudio \| openai-compatible                                                             | -       |
+| `--api-key-env <name>`   | NAME of the Settings -> Environment variable holding the API key (the key itself is never stored)   | -       |
+| `--clear-api-key-env`    | Stop sending an API key                                                                             | -       |
+| `--forwards-to-cloud`    | The server passes every request on to a cloud, so its models never count as running on this machine | -       |
+| `--no-forwards-to-cloud` | Its models run where its URL points (the default)                                                   | -       |
+| `--enable`               | Switch the endpoint on                                                                              | -       |
+| `--disable`              | Switch the endpoint off; tasks assigned to it become unavailable                                    | -       |
+| `--json`                 | Output as JSON (for scripting)                                                                      | -       |
 
 ```bash
 maestro-cli models endpoints update <endpoint> --name "Studio Ollama" --disable
+maestro-cli models endpoints update <endpoint> --forwards-to-cloud
 ```
 
 ## `maestro-cli models endpoints remove <endpoint>`

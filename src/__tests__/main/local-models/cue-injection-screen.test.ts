@@ -107,6 +107,7 @@ describe('scoreCueInjectionText', () => {
 		await expect(scoreCueInjectionText(REQUEST)).resolves.toEqual({
 			status: 'scored',
 			score: 0.03,
+			local: true,
 		});
 	});
 

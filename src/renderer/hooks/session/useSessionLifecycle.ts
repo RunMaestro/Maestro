@@ -59,6 +59,11 @@ import { setTabStarred } from '../../services/tabStar';
 import { flushGroupsToDisk } from '../../services/groupPersistence';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
 import { isStationPointer, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import {
+	markTabUnreadThroughDesktop,
+	renameTabThroughDesktop,
+} from '../../services/desktopTabEdit';
 import { toggleTabUnreadFilter } from '../../services/unreadFilters';
 import { flushAgentToStore, OFF_TOKEN_PROXY_FIELDS } from '../../services/agentGateway';
 import {
@@ -471,6 +476,15 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 				return RENAME_SAVED;
 			}
 
+			// In the browser the desktop renames the tab, on its host too for a hosted agent, and
+			// writes the records. A refused name stays in the modal, as below; the toast has the cause.
+			if (isWebDesktop()) {
+				const saved = await renameTabThroughDesktop(activeSession.id, renameTabId, newName);
+				return saved
+					? RENAME_SAVED
+					: { saved: false, reason: 'The desktop did not rename the tab.' };
+			}
+
 			// A hosted agent's tab is renamed on its host first, and here once the host took it: a
 			// name the host refuses stays in the Rename Tab modal with the reason, as nothing here
 			// changed. A local or SSH tab's rename cannot be refused.
@@ -676,6 +690,10 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 		const tab = getActiveTab(session);
 		if (!tab) return;
 
+		if (isWebDesktop()) {
+			void markTabUnreadThroughDesktop(session.id, tab.id, !tab.hasUnread);
+			return;
+		}
 		updateAiTab(session.id, tab.id, (t) => ({ ...t, hasUnread: !t.hasUnread }));
 	}, []);
 

@@ -21,9 +21,9 @@ import {
 	recordKey,
 } from '../../src/shared/maestro-lib/translation/identity';
 import {
-	TRANSLATION_KNOWLEDGE_ENV_VAR,
+	bindProjectKnowledge,
+	buildProjectKnowledge,
 	translationKnowledgeRoot,
-	assertTranslationKnowledgeDirectory,
 } from '../../src/shared/maestro-lib/translation/knowledge-binding';
 import {
 	commitTranslationSession,
@@ -39,6 +39,7 @@ import {
 	limitationsNeedingAcceptance,
 	projectConversation,
 	collectTranslationResources,
+	resolveProjectMemory,
 	reconcileConversation,
 	planResourceProjections,
 	TRANSLATION_PROVIDER_VERSIONS,
@@ -170,7 +171,7 @@ export async function applyAcceptanceHop(
 					plan.destination.provider,
 					plan.id,
 					result.mappings,
-					journal.knowledgeDirectory,
+					undefined,
 					plan.source.provider,
 					plan.tabId
 				);
@@ -182,30 +183,19 @@ export async function applyAcceptanceHop(
 	return result;
 }
 
-/** Seed only isolated managed memory, preserving the finalized native import checkpoint. */
-export async function seedAcceptanceMemoryDelta(
-	archive: TranslationArchive,
-	plan: TranslationPlan,
-	identity: TranslationIdentity,
-	knowledge: string
-): Promise<void> {
-	const checkpoint = await archive.checkpoint(plan.agentId);
-	if (!checkpoint) throw new Error('Native import did not persist its checkpoint');
-	const topic = path.join(knowledge, 'memory', 'acceptance-delta.md');
-	await fs.mkdir(path.dirname(topic), { recursive: true });
-	await fs.writeFile(topic, 'Isolated acceptance memory: violet heron.\n', {
-		flag: 'wx',
-		mode: 0o600,
-	});
+/** Adds one topic and its index line to the isolated account's live project memory. */
+export async function seedAcceptanceMemoryDelta(memory: string): Promise<void> {
+	await fs.mkdir(memory, { recursive: true });
+	await fs.writeFile(
+		path.join(memory, 'acceptance-delta.md'),
+		'Isolated acceptance memory: violet heron.\n',
+		{ flag: 'wx', mode: 0o600 }
+	);
 	await fs.appendFile(
-		path.join(knowledge, 'memory', 'MEMORY.md'),
+		path.join(memory, 'MEMORY.md'),
 		'\n[Isolated acceptance memory](acceptance-delta.md)\n',
 		{ mode: 0o600 }
 	);
-	const updated = await collectTranslationResources(identity, plan.scope, knowledge);
-	assertAcceptancePlan({ ...plan, limitations: [...plan.limitations, ...updated.limitations] });
-	checkpoint.resources = updated.artifacts;
-	await archive.saveCheckpoint(plan.agentId, checkpoint);
 }
 
 export function validateAcceptanceInputs(
@@ -415,7 +405,13 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 	let current: TranslationIdentity = { ...originalIdentity, accountRoot: claudeHome };
 	let nativeId = live.nativeId;
 	let nativeFile = sourceFile;
-	let knowledge: string | undefined;
+	// The isolated Claude account's own memory for the project: the one store both sides use.
+	const { directory: memory } = await resolveProjectMemory({
+		...originalIdentity,
+		accountRoot: claudeHome,
+		projectRoot: project,
+	});
+	if (!memory) throw new Error('The isolated project has no memory folder to share');
 	let committedOperation: string | undefined;
 	const evidence: Array<Record<string, unknown>> = [];
 	const evidenceDirectory = path.join(
@@ -477,7 +473,7 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 				},
 				originalSourceSha256: { before: null as string | null, after: null as string | null },
 				compactionWindow: { present: false, passed: false, activeRecords: 0, archivedRecords: 0 },
-				managedKnowledge: false,
+				liveKnowledge: false,
 				archivePreserved: false,
 				payloadClasses: [] as string[],
 				passed: false,
@@ -600,20 +596,14 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 				current = destination;
 				nativeId = result.mappings[0].destinationSessionId;
 				nativeFile = result.mappings[0].artifacts[0].path;
-				knowledge = journal.knowledgeDirectory;
-				if (!knowledge) throw new Error('Translation returned no managed knowledge directory');
-				assertTranslationKnowledgeDirectory(knowledge, knowledgeRoot);
-				if (isPathAtOrUnderRoot(knowledge, project))
-					throw new Error('Managed knowledge was written into the project');
-				for (const resource of selectedResources) {
-					if (resource.kind !== 'memory' && resource.kind !== 'instruction') continue;
-					if (
-						translationHash(await fs.readFile(path.join(knowledge, resource.relativePath))) !==
-						resource.sha256
-					)
-						throw new Error('Managed knowledge differs from the selected resource');
-				}
-				hop.managedKnowledge = true;
+				const knowledge = buildProjectKnowledge({
+					resources: selectedResources,
+					destination: provider,
+					memoryDirectory: provider === 'claude-code' ? undefined : memory,
+				});
+				if (provider === 'codex' && knowledge?.memoryDirectory !== memory)
+					throw new Error('Translation did not share the live project memory');
+				hop.liveKnowledge = true;
 				const staged = registry
 					.get(provider)!
 					.extract(current, GUINEA_PIG.tabId, nativeId, await fs.readFile(nativeFile));
@@ -663,9 +653,9 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 					command: wrappers[provider],
 					cwd: project,
 					resumeSessionId: nativeId,
-					prompt: inputs.question,
+					prompt: bindProjectKnowledge(inputs.question, knowledge) ?? inputs.question,
 					readOnly: true,
-					envVars: { ...env, ...(knowledge && { [TRANSLATION_KNOWLEDGE_ENV_VAR]: knowledge }) },
+					envVars: env,
 				});
 				if (!turn.ok) throw new Error(turn.error);
 				const completed = await runToCompletion(turn.spec, {
@@ -680,19 +670,20 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 					throw new Error('Native continuation failed to recall the expected earlier fact');
 				if (completed.sessionId && completed.sessionId !== nativeId)
 					throw new Error('Continuation returned a different native identity');
-				// Isolated source-only memory delta. It is supplied through the actual launch binding on the next native continuation.
-				if (hopIndex === 0) {
-					await seedAcceptanceMemoryDelta(archive, plan, current, knowledge);
-				}
+				// Saved while Codex is active. Claude must find it on the way back, and Codex
+				// again after that, with nothing copied in between.
+				if (hopIndex === 0) await seedAcceptanceMemoryDelta(memory);
 				if (hopIndex > 0) {
+					const question =
+						'Read the isolated project memory and report the acceptance memory value.';
 					const memoryTurn = await planSessionTurn({
 						agentId: provider,
 						command: wrappers[provider],
 						cwd: project,
 						resumeSessionId: nativeId,
-						prompt: 'Read the isolated project memory and report the acceptance memory value.',
+						prompt: bindProjectKnowledge(question, knowledge) ?? question,
 						readOnly: true,
-						envVars: { ...env, [TRANSLATION_KNOWLEDGE_ENV_VAR]: knowledge },
+						envVars: env,
 					});
 					if (!memoryTurn.ok) throw new Error(memoryTurn.error);
 					const memoryResult = await runToCompletion(memoryTurn.spec, {

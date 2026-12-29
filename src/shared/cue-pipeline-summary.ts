@@ -13,7 +13,9 @@
  */
 
 import {
+	DEFAULT_IDLE_MINUTES,
 	DEFAULT_PRESENCE_AWAY_MINUTES,
+	DEFAULT_WAKE_SLEEP_MINUTES,
 	isCueRunBlocked,
 	isCueRunSkipped,
 	normalizeWebhookPath,
@@ -83,6 +85,10 @@ export function getTriggerConfigSummary(data: TriggerNodeData): string {
 			return 'on battery';
 		case 'power.ac':
 			return 'plugged in';
+		case 'system.wake':
+			return `woke after ${config.min_sleep_minutes ?? DEFAULT_WAKE_SLEEP_MINUTES}m+`;
+		case 'agent.idle':
+			return `idle ${config.idle_minutes ?? DEFAULT_IDLE_MINUTES}m`;
 		case 'webhook.received':
 			// Mirror TriggerConfig: an unset path defaults to a slug of the
 			// trigger's label, so the node should show the URL that will

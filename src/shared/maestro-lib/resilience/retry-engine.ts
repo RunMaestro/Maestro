@@ -52,7 +52,6 @@ import {
 	type OutageRecord,
 	type OutageStatus,
 	type RetryEntry,
-	type RetryMode,
 	type RetryRecords,
 } from './outage';
 
@@ -204,8 +203,6 @@ export interface RetryHost<Item extends RetryItem, Deps> {
 		/** Count what came of a recorded refusal. Best-effort. */
 		recordOutcome(eventId: string, outcome: RefusalOutcome): void;
 	};
-	/** Resumes an Auto Run parked on an error, when one can be. */
-	batchResumer(): ((sessionId: string) => void) | null;
 	/** Show an error this engine had masked, as though the turn had just reported it. */
 	raiseError(sessionId: string, tabId: string, error: AgentError): void;
 	notify(notice: RetryNotice): void;
@@ -444,7 +441,6 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		tabId: string,
 		error: AgentError,
 		opts?: {
-			batch?: boolean;
 			/**
 			 * Replaces the tab's existing retry: ends the prior outage as recovered with this patch
 			 * and starts a fresh outage at attempt 0 in a single write of the retry map.
@@ -452,11 +448,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 			freshOutage?: Partial<OutageRecord>;
 		}
 	): boolean {
-		if (
-			!opts?.batch &&
-			scheduleContextCompaction(sessionId, tabId, error, opts?.freshOutage ?? null)
-		)
-			return true;
+		if (scheduleContextCompaction(sessionId, tabId, error, opts?.freshOutage ?? null)) return true;
 
 		const strategy = resolveStrategy(sessionId, error);
 		if (!strategy) return false;
@@ -472,19 +464,15 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		tabId: string,
 		error: AgentError,
 		strategy: RetryStrategy,
-		opts?: { batch?: boolean; freshOutage?: Partial<OutageRecord>; delayMs?: number }
+		opts?: { freshOutage?: Partial<OutageRecord>; delayMs?: number }
 	): boolean {
-		const mode: RetryMode = opts?.batch ? 'batch-resume' : 'resend';
 		const key = keyFor(sessionId, tabId);
+		const heldSnapshot = snapshots.get(key);
 
-		if (mode === 'resend' && !snapshots.has(key)) {
+		if (!heldSnapshot) {
 			host.log.warn('[retry] No prompt snapshot to resend; falling back to modal', undefined, {
 				key,
 			});
-			return false;
-		}
-		if (mode === 'batch-resume' && !host.batchResumer()) {
-			host.log.warn('[retry] No batch resumer registered; falling back', undefined, { key });
 			return false;
 		}
 
@@ -506,8 +494,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 				: computeNextRetryAt(strategy, error, attempt, now);
 
 		clearTimer(key);
-		const heldSnapshot = mode === 'resend' ? snapshots.get(key) : undefined;
-		const provider = host.agents.provider(sessionId, tabId, heldSnapshot?.item);
+		const provider = host.agents.provider(sessionId, tabId, heldSnapshot.item);
 		const entry: Entry = {
 			provider,
 			sessionId,
@@ -515,18 +502,17 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 			key,
 			outageId,
 			strategy,
-			mode,
 			status: 'scheduled',
 			attempt,
 			startedAt,
 			nextRetryAt,
 			lastMessage: error.message,
-			heldItemId: heldSnapshot?.item.id,
+			heldItemId: heldSnapshot.item.id,
 			...(continueAfterSleep && { continueAfterSleep: true }),
 		};
 		setRetry(key, entry);
 
-		if (heldSnapshot) holdFailedItemInQueue(sessionId, tabId, heldSnapshot.item);
+		holdFailedItemInQueue(sessionId, tabId, heldSnapshot.item);
 		startProviderWatch(key, sessionId, tabId);
 
 		patchOutageRecord(outageId, {
@@ -563,19 +549,14 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 	 * Retry a Claude TUI startup-dialog failure immediately after a newer harness rules pack lands.
 	 * Fires an existing `'scheduled'` retry early; ignores an `'in-flight'` resend.
 	 */
-	function scheduleHarnessRulesRetry(
-		sessionId: string,
-		tabId: string,
-		error: AgentError,
-		opts?: { batch?: boolean }
-	): boolean {
+	function scheduleHarnessRulesRetry(sessionId: string, tabId: string, error: AgentError): boolean {
 		const existing = getRetry(keyFor(sessionId, tabId));
 		if (existing) {
 			if (existing.status !== 'scheduled') return false;
 			retryNow(sessionId, tabId);
 			return true;
 		}
-		return armRetry(sessionId, tabId, error, 'availability', { batch: opts?.batch, delayMs: 0 });
+		return armRetry(sessionId, tabId, error, 'availability', { delayMs: 0 });
 	}
 
 	/**
@@ -739,18 +720,11 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 
 		host.log.info('[retry] Re-running failed work', undefined, {
 			key,
-			mode: entry.mode,
 			strategy: entry.strategy,
 			attempt: entry.attempt,
 		});
 
 		try {
-			if (entry.mode === 'batch-resume') {
-				const resumer = host.batchResumer();
-				if (resumer) resumer(entry.sessionId);
-				else removeEntry(key);
-				return;
-			}
 			if (needsRepair(entry)) {
 				const repaired = entry.refusal
 					? await removeRefusalBeforeReask(key, entry, entry.refusal.step)
@@ -938,7 +912,6 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 			key,
 			outageId: host.newId(),
 			strategy: 'refusal-side-step',
-			mode: 'resend',
 			status: 'scheduled',
 			attempt: 0,
 			startedAt: now,
@@ -1091,7 +1064,6 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 			key,
 			outageId: host.newId(),
 			strategy: 'context-compaction',
-			mode: 'resend',
 			status: 'scheduled',
 			attempt: 0,
 			startedAt: now,

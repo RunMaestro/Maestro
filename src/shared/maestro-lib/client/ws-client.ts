@@ -158,7 +158,6 @@ import type {
 	ConsultAskInput,
 	EventFilter,
 	GroupCreateInput,
-	HistoryEntryUpdates,
 	HistoryListOptions,
 	HostInfo,
 	MaestroClient,
@@ -710,8 +709,6 @@ class WsMaestroClient implements MaestroClient {
 	readonly history = {
 		list: (agentId: string, options?: HistoryListOptions) => this.historyList(agentId, options),
 		remove: (agentId: string, entryId: string) => this.historyRemove(agentId, entryId),
-		update: (agentId: string, entryId: string, updates: HistoryEntryUpdates) =>
-			this.historyUpdate(agentId, entryId, updates),
 	};
 
 	readonly usage = {
@@ -2861,33 +2858,6 @@ class WsMaestroClient implements MaestroClient {
 			{ type: 'delete_history_entry', sessionId: agentId, entryId },
 			'delete_history_entry_result',
 			(reply) => ok({ removed: reply.removed === true })
-		);
-	}
-
-	private async historyUpdate(
-		agentId: string,
-		entryId: string,
-		updates: HistoryEntryUpdates
-	): Promise<ClientResult<{ updated: boolean }>> {
-		if (this.desktopHost()) {
-			const fields = updates.validated !== undefined ? { validated: updates.validated } : {};
-			const updated = await this.invoke<unknown>('history.update', 'history:update', [
-				entryId,
-				fields,
-				agentId,
-			]);
-			return updated.ok ? ok({ updated: updated.value === true }) : updated;
-		}
-		return this.sendChecked(
-			'history.update',
-			{
-				type: 'update_history_entry',
-				sessionId: agentId,
-				entryId,
-				...(updates.validated !== undefined ? { validated: updates.validated } : {}),
-			},
-			'update_history_entry_result',
-			(reply) => ok({ updated: reply.updated === true })
 		);
 	}
 

@@ -35,6 +35,8 @@ export const DEFAULT_TRIGGER_LABELS: Record<CueEventType, string> = {
 	'presence.leave': 'User Leaves',
 	'power.battery': 'On Battery',
 	'power.ac': 'Plugged In',
+	'system.wake': 'Computer Wakes',
+	'agent.idle': 'Agent Idle',
 	'webhook.received': 'Webhook',
 	'plugin.event': 'Plugin Event',
 };
@@ -115,6 +117,20 @@ function validateTriggerConfig(
 				errors.push(`"${pipelineName}": ${label} trigger has a negative settle time`);
 			}
 			break;
+		case 'system.wake':
+		case 'agent.idle': {
+			const isWake = data.eventType === 'system.wake';
+			const minutes = isWake ? cfg.min_sleep_minutes : cfg.idle_minutes;
+			if (
+				minutes !== undefined &&
+				(typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 1)
+			) {
+				errors.push(
+					`"${pipelineName}": ${label} trigger needs ${isWake ? 'a sleep' : 'an idle'} time of at least 1 minute`
+				);
+			}
+			break;
+		}
 		case 'autorun.completed': {
 			// Mirrors the YAML validator: with no source the loader rejects the file.
 			const sources = [cfg.source_session, cfg.source_session_ids].flat();

@@ -450,6 +450,9 @@ Since `0.3.0` the entry also exports what lets Maestro run with no desktop. This
 - **Turn routing (since `0.9.0`):** `createTurnRouter` decides how much model and effort a turn needs, on routers your host supplies (`TurnRouterHost`), inside a hard timeout.
 - **Client and discovery:** the `MaestroClient` interface with its WebSocket implementation, and the discovery file (`cli-server.json`) a client finds a running host by. See `Plans/maestro-tui-client-api.md`.
 
+Since `0.8.0` there is no `client.history.update()` and `HistoryWriter` has no `update`: the only field they
+could change, a history entry's `validated` mark, is gone.
+
 Since `0.7.0`, `client.tabs.closed(agentId)` includes the observed native-session
 binding for retained AI tabs when available. `client.tabs.reopen(agentId, target)`
 accepts `{ tabId, expectedNativeSessionBinding }` for a scoped reopen. Supply the

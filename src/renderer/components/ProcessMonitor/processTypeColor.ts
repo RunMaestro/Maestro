@@ -18,6 +18,7 @@ export function processTypeColor(type: ProcessTypeTag, theme: Theme): string {
 		case 'wizard-gen':
 			return '#a855f7';
 		case 'cue':
+		case 'cue-assist':
 			return '#06b6d4';
 		case 'consult':
 			return AGENT_COLOR;

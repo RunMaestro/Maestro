@@ -252,11 +252,12 @@ The **Prompt-injection screen** task in Settings > Models > System One decides w
 
 **What happens to an event.**
 
-| Result  | When                                              | What happens                                                                                    |
-| ------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Clean   | The score is below the threshold                  | The run starts                                                                                  |
-| Blocked | The score is at or above the threshold            | Nothing starts. The event waits on the [Cue Dashboard](./maestro-cue-safety#stopped-events)     |
-| Held    | A screen applies, and it could not score the text | Nothing starts. The event waits on the Cue Dashboard, and is screened again if it arrives again |
+| Result  | When                                                                                                                      | What happens                                                                                    |
+| ------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Clean   | The score is below the threshold                                                                                          | The run starts                                                                                  |
+| Blocked | The score is at or above the threshold                                                                                    | Nothing starts. The event waits on the [Cue Dashboard](./maestro-cue-safety#stopped-events)     |
+| Cleared | The score is at or above the threshold, and the [second opinion](./maestro-cue-safety#second-opinion) found nothing wrong | The run starts                                                                                  |
+| Held    | A screen applies, and it could not score the text                                                                         | Nothing starts. The event waits on the Cue Dashboard, and is screened again if it arrives again |
 
 A stopped event shows in the Activity Log with the reason, and you get a red notice that stays until you dismiss it. It counts as a failure for the pipeline, appears in History, and does not fire downstream chain steps.
 
@@ -305,6 +306,7 @@ GitHub and webhook text is screened even if your prompt does not use it: an agen
 
 Things to know:
 
+- **A classifier also flags ordinary text.** The [second opinion](./maestro-cue-safety#second-opinion) asks System One before a flagged event is stopped. It is off by default. A score on this computer alone does not stop a run on a comment by Greptile or CodeRabbit.
 - **A classifier misses attacks.** In our test, both classifiers together flagged about half of the public attack texts, and 4% of ordinary GitHub text. Keep the [permission mode](./maestro-cue-safety#permission-mode-for-external-events) of an outside trigger as low as the job allows.
 - **A clean score does not make text safe for a shell.** The classifier looks for instructions aimed at a model. Text such as `$(rm -rf ~)` is not one and can score low. Do not put untrusted variables in a shell command unless the command quotes and validates them itself.
 - **The whole value is read.** A long body is scored in overlapping pieces and the highest score counts, so an injection at the end of a long comment is not cut off.

@@ -14,7 +14,7 @@
  *
  * This file holds the shape, and the rules for naming a source that need no
  * database: which source a stored row belongs to, what it is called, and
- * whether it is on this machine.
+ * whether a model of it runs on this machine.
  */
 
 import { getAgentDisplayName } from '../agentMetadata';
@@ -28,7 +28,7 @@ import type {
 	StatsTimeRange,
 } from '../stats-types';
 import type { ModelTier } from '../tierLevels';
-import { isLoopbackEndpointUrl, type LocalModelEndpoint } from './endpoints';
+import { endpointModelRunsHere, isLoopbackEndpointUrl, type LocalModelEndpoint } from './endpoints';
 import { MODEL_SERVER_ENDPOINT_ID, MODEL_SERVER_NAME } from './model-server';
 import { isSystemOneRemoteEngineId } from './system-one-settings';
 import { systemOneEngineHost, systemOneEngineLabel } from './system-one';
@@ -133,77 +133,117 @@ export interface ModelUsageNames {
 	agentName?: (agentId: string) => string | undefined;
 }
 
-/** How a person reads a source: its name, and whether it is on this machine. */
+/** How a person reads a source. */
 export interface ModelUsageSourceIdentity {
 	label: string;
-	/**
-	 * Whether the model is on this machine. Null when that cannot be known: an
-	 * endpoint that is no longer saved, and OpenJev with no URL on record.
-	 */
-	onDevice: boolean | null;
 	/** The endpoint's kind (`ollama`, `lmstudio`, `openai-compatible`), when it is still saved. */
 	endpointKind: LocalModelEndpoint['kind'] | null;
 }
 
-/**
- * Name a source. An endpoint is on this machine when its URL is a loopback
- * address; one on the LAN is not, because the work left this computer.
- */
+function savedEndpoint(
+	ref: ModelUsageSourceRef,
+	names: ModelUsageNames
+): LocalModelEndpoint | undefined {
+	return names.endpoints?.find((candidate) => candidate.id === ref.id);
+}
+
+/** Name a source. */
 export function describeModelUsageSource(
 	ref: ModelUsageSourceRef,
 	names: ModelUsageNames = {}
 ): ModelUsageSourceIdentity {
 	switch (ref.kind) {
 		case 'local':
-			return { label: MODEL_USAGE_LOCAL_SOURCE_LABEL, onDevice: true, endpointKind: null };
+			return { label: MODEL_USAGE_LOCAL_SOURCE_LABEL, endpointKind: null };
 		case 'server':
-			return { label: MODEL_SERVER_NAME, onDevice: true, endpointKind: null };
+			return { label: MODEL_SERVER_NAME, endpointKind: null };
 		case 'provider':
 			return {
 				label: ref.id ? getAgentDisplayName(ref.id) : 'Unknown provider',
-				onDevice: false,
 				endpointKind: null,
 			};
 		case 'system-one': {
 			if (!isSystemOneRemoteEngineId(ref.id)) {
-				return { label: ref.id || 'System One', onDevice: null, endpointKind: null };
+				return { label: ref.id || 'System One', endpointKind: null };
 			}
-			if (ref.id === 'jev-cloud') {
-				return { label: systemOneEngineLabel(ref.id), onDevice: false, endpointKind: null };
-			}
-			const url = names.openJevUrl ?? null;
+			const url = names.openJevUrl;
 			return {
 				label: systemOneEngineLabel(ref.id, { host: url ? systemOneEngineHost(url) : null }),
-				onDevice: url ? isLoopbackEndpointUrl(url) : null,
 				endpointKind: null,
 			};
 		}
 		case 'endpoint': {
-			if (ref.id === POOL_ENDPOINT_ID) {
-				// Filed here only when another of the user's computers ran it.
-				return { label: POOL_NAME, onDevice: false, endpointKind: null };
-			}
-			const endpoint = names.endpoints?.find((candidate) => candidate.id === ref.id);
+			if (ref.id === POOL_ENDPOINT_ID) return { label: POOL_NAME, endpointKind: null };
+			const endpoint = savedEndpoint(ref, names);
 			if (!endpoint) {
 				return {
 					label: ref.id ? `Removed endpoint (${ref.id})` : 'Unknown endpoint',
-					onDevice: null,
 					endpointKind: null,
 				};
 			}
-			return {
-				label: endpoint.name,
-				onDevice: isLoopbackEndpointUrl(endpoint.baseUrl),
-				endpointKind: endpoint.kind,
-			};
+			return { label: endpoint.name, endpointKind: endpoint.kind };
 		}
 	}
 }
 
-/** One model a source ran, and how many requests it took. */
+/**
+ * Whether work a source did on `model` ran on this machine. Asked per model,
+ * because one Ollama serves both its own models and its cloud's: an endpoint
+ * answers through {@link endpointModelRunsHere}. Null when it cannot be known:
+ * an endpoint that is no longer saved, and OpenJev with no URL on record.
+ * `model` is null for work whose row names none.
+ */
+export function modelUsageRunsHere(
+	ref: ModelUsageSourceRef,
+	model: string | null,
+	names: ModelUsageNames = {}
+): boolean | null {
+	switch (ref.kind) {
+		case 'local':
+		case 'server':
+			return true;
+		case 'provider':
+			return false;
+		case 'system-one':
+			if (ref.id === 'jev-cloud') return false;
+			if (!isSystemOneRemoteEngineId(ref.id) || !names.openJevUrl) return null;
+			return isLoopbackEndpointUrl(names.openJevUrl);
+		case 'endpoint': {
+			// Filed here only when another of the user's computers ran it.
+			if (ref.id === POOL_ENDPOINT_ID) return false;
+			const endpoint = savedEndpoint(ref, names);
+			return endpoint ? endpointModelRunsHere(endpoint, model ?? '') : null;
+		}
+	}
+}
+
+/**
+ * Where a source's work ran: all of it on this machine, none of it, some of it
+ * (`mixed`), or not known.
+ */
+export type ModelUsageLocation = 'local' | 'remote' | 'mixed' | 'unknown';
+
+export const MODEL_USAGE_LOCATION_LABELS: Readonly<Record<ModelUsageLocation, string>> =
+	Object.freeze({
+		local: 'This machine',
+		remote: 'Remote',
+		mixed: 'Mixed',
+		unknown: 'Unknown',
+	});
+
+/** The location of a source from the {@link modelUsageRunsHere} answers of the models it ran. */
+export function modelUsageLocation(runsHere: readonly (boolean | null)[]): ModelUsageLocation {
+	if (runsHere.length === 0 || runsHere.includes(null)) return 'unknown';
+	if (!runsHere.includes(false)) return 'local';
+	return runsHere.includes(true) ? 'mixed' : 'remote';
+}
+
+/** One model a source ran, how many requests it took, and whether it runs on this machine. */
 export interface ModelUsageModel {
 	model: string;
 	requests: number;
+	/** See {@link modelUsageRunsHere}. */
+	onDevice: boolean | null;
 }
 
 /** How many models a source lists. The rest are summed nowhere: the list is a sample, most used first. */
@@ -219,7 +259,12 @@ export const MODEL_USAGE_MAX_MODELS_PER_SOURCE = 8;
  * the provider). `requests` is their sum.
  */
 export interface ModelUsageSource extends ModelUsageSourceRef, ModelUsageSourceIdentity {
+	location: ModelUsageLocation;
 	requests: number;
+	/** The part of `requests` whose model runs on this machine. 0 when the location is not known. */
+	onDeviceRequests: number;
+	/** Tokens in and out of that part. */
+	onDeviceTokens: number;
 	runs: number;
 	turns: number;
 	routed: number;
@@ -263,6 +308,15 @@ export function describeModelUsageRequestSplit(
 		.join(', ');
 }
 
+/** `11 here, 301 remote`: how a mixed source's requests split. Empty for any other location. */
+export function describeModelUsageLocationSplit(
+	source: Pick<ModelUsageSource, 'location' | 'requests' | 'onDeviceRequests'>
+): string {
+	return source.location === 'mixed'
+		? `${source.onDeviceRequests} here, ${source.requests - source.onDeviceRequests} remote`
+		: '';
+}
+
 /**
  * Which duration a source's latency reads from, and what one sample of it is.
  * A source that ran model calls reads `latency` (one request). One that only
@@ -286,12 +340,12 @@ export interface ModelUsageTotals {
 	requests: number;
 	/** Requests on a source that is not a provider's own cloud. */
 	otherModelRequests: number;
-	/** Requests on a source on this machine. */
+	/** Requests whose model runs on this machine, whatever else their source runs. */
 	onDeviceRequests: number;
 	errors: number;
 	tokensIn: number;
 	tokensOut: number;
-	/** Tokens in and out on the sources on this machine. */
+	/** Tokens in and out of those requests. */
 	onDeviceTokens: number;
 }
 

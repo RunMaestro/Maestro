@@ -51,7 +51,7 @@ function buildHarness(overrides: Partial<InteractiveReplayDeps<FakeSpawnConfig>>
 	const sampleUsage = vi.fn().mockResolvedValue(undefined);
 	const updateSessionInteractive = vi.fn();
 	const emitModeResolved = vi.fn();
-	const spawnReplay = vi.fn();
+	const spawnReplay = vi.fn(() => ({ success: true }));
 	const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
 	const controller = createInteractiveReplayController<FakeSpawnConfig>({
 		emitter,
@@ -172,6 +172,7 @@ describe('createInteractiveReplayController', () => {
 				}),
 				spawnReplay: vi.fn(() => {
 					callOrder.push('spawn');
+					return { success: true };
 				}),
 			});
 			h.controller.registerInteractiveReplay('s1', buildContext());
@@ -453,6 +454,47 @@ describe('createInteractiveReplayController', () => {
 				expect.stringContaining('buildApiSpawnConfig threw'),
 				expect.objectContaining({ sessionId: 's1' })
 			);
+		});
+	});
+
+	describe('spawnReplay outcome logging', () => {
+		const SPAWNED = expect.stringContaining('Replay spawned under API mode');
+
+		async function replayWith(spawnReplay: () => { success: boolean }) {
+			const h = buildHarness({ spawnReplay });
+			h.controller.registerInteractiveReplay('s1', buildContext());
+			h.emitter.emit('exit', 's1', LIMIT_EXIT_CODE);
+			await flushMicrotasks();
+			return h;
+		}
+
+		it('reports the replay as spawned when the spawn succeeds', async () => {
+			const h = await replayWith(() => ({ success: true }));
+			expect(h.logger.info).toHaveBeenCalledWith(
+				SPAWNED,
+				expect.objectContaining({ sessionId: 's1' })
+			);
+			expect(h.logger.warn).not.toHaveBeenCalled();
+		});
+
+		it('warns instead when the spawn is refused without throwing', async () => {
+			const h = await replayWith(() => ({ success: false }));
+			expect(h.logger.warn).toHaveBeenCalledWith(
+				expect.stringContaining('Replay spawn was refused'),
+				expect.objectContaining({ sessionId: 's1' })
+			);
+			expect(h.logger.info).not.toHaveBeenCalledWith(SPAWNED, expect.anything());
+		});
+
+		it('warns when the spawn throws', async () => {
+			const h = await replayWith(() => {
+				throw new Error('already running');
+			});
+			expect(h.logger.warn).toHaveBeenCalledWith(
+				expect.stringContaining('spawnReplay threw'),
+				expect.objectContaining({ error: 'already running' })
+			);
+			expect(h.logger.info).not.toHaveBeenCalledWith(SPAWNED, expect.anything());
 		});
 	});
 

@@ -24,6 +24,14 @@ vi.mock('../../../main/local-models/endpoint-service', () => ({
 			baseUrl: 'http://127.0.0.1:11434',
 			enabled: true,
 		},
+		{
+			id: 'proxy',
+			name: 'Proxy',
+			kind: 'openai-compatible',
+			baseUrl: 'http://127.0.0.1:9000',
+			forwardsToCloud: true,
+			enabled: true,
+		},
 		{ id: 'lan', name: 'Box', kind: 'ollama', baseUrl: 'http://192.168.1.5:11434', enabled: true },
 	],
 }));
@@ -95,6 +103,7 @@ describe('checkReplyForRefusal', () => {
 	it.each([
 		['a server on another machine', 'lan', 'qwen3', false],
 		['a cloud model behind the local Ollama', 'here', 'deepseek-v4.1-flash:cloud', false],
+		['a local proxy that forwards to a cloud', 'proxy', 'vendor/model', false],
 		['a model the local Ollama runs', 'here', 'qwen3', true],
 	])('%s', async (_name, endpointId, model, asked) => {
 		source.current = { type: 'endpoint', endpointId, model };

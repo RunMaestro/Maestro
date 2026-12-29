@@ -21,7 +21,7 @@ import {
 	type RecallWireRecentTab,
 	type RecallWireTabHit,
 } from '../../shared/recallCommands';
-import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
+import { selectActiveSession, updateSessionWith, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
@@ -31,7 +31,7 @@ import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { clearRecentSearches, readRecentSearches } from '../utils/recentSearches';
 import { captureException } from '../utils/sentry';
-import { visibleAiTabs } from '../utils/unifiedTabOrderUtils';
+import { revealAiTab } from '../utils/tabHelpers';
 import {
 	RECALL_LOCAL_HOST,
 	RECALL_SPEAKER_LABELS,
@@ -39,6 +39,7 @@ import {
 	recentRecallTabs,
 	resolveRecallWireFilters,
 	searchRecall,
+	searchableAiTabs,
 	type RecallCorpusAgent,
 	type RecallHit,
 	type RecallHostInfo,
@@ -113,7 +114,7 @@ export async function loadDeferredRecallSessions(options?: {
 		const deferredTabIds = session.deferredContent?.tabIds;
 		if (!deferredTabIds?.length) continue;
 		const deferredSet = new Set(deferredTabIds);
-		for (const tab of visibleAiTabs(session.aiTabs)) {
+		for (const tab of searchableAiTabs(session.aiTabs)) {
 			if (deferredSet.has(tab.id)) {
 				targets.push({ sessionId: session.id, tabId: tab.id });
 			}
@@ -243,6 +244,12 @@ export type RecallJumpOutcome =
 	| { ok: true; tabId: string; reopened: boolean }
 	| { ok: false; error: string };
 
+/** Show a tab in its agent. A hidden one (a Quick Chat daily tab) gets its chip: the user opened it. */
+function showTab(agentId: string, tabId: string): boolean {
+	updateSessionWith(agentId, (s) => revealAiTab(s, tabId));
+	return jumpToAgent(agentId, { tabId });
+}
+
 /**
  * Take the user to one message: reopen its tab if it is closed, switch to the
  * agent and the tab, seed the tab's Find bar with the query, and leave a jump
@@ -273,7 +280,7 @@ export async function jumpToRecallHit(target: RecallJumpTarget): Promise<RecallJ
 		reopened = true;
 	}
 
-	if (!jumpToAgent(target.agentId, { tabId })) {
+	if (!showTab(target.agentId, tabId)) {
 		return { ok: false, error: `Agent not found: ${target.agentId}` };
 	}
 	if (!isWebDesktop()) noteDesktopAiTabSelection(target.agentId, tabId);
@@ -311,8 +318,7 @@ export async function openRecallTab(target: {
 	if (!session) return { ok: false, error: `Agent not found: ${agentId}` };
 
 	const goTo = (tabId: string, via: RecallOpenTabOutcome['via']): RecallOpenTabResult => {
-		if (!jumpToAgent(agentId, { tabId }))
-			return { ok: false, error: `Agent not found: ${agentId}` };
+		if (!showTab(agentId, tabId)) return { ok: false, error: `Agent not found: ${agentId}` };
 		if (!isWebDesktop()) noteDesktopAiTabSelection(agentId, tabId);
 		useUIStore.getState().setActiveFocus('main');
 		return { ok: true, agentId, tabId, via };

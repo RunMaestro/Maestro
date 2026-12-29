@@ -1,20 +1,11 @@
 import { pendingTranslationSource } from './send';
-import {
-	analyzeMemoryLinks,
-	discoverClaudeMemoryRoot,
-	resolveMemoryRepositoryRoot,
-} from './memory';
+import { discoverClaudeMemoryRoot, resolveMemoryRepositoryRoot } from './memory';
 import {
 	planResourceProjections,
 	nativeResourceVariant,
 	assertTranslationTarget,
 } from './resource-projections';
-import {
-	assertTranslationKnowledgeDirectory,
-	translationKnowledgeRoot,
-	TRANSLATION_KNOWLEDGE_ENV_VAR,
-	TRANSLATION_KNOWLEDGE_REMOTE_ENV_VAR,
-} from './knowledge-binding';
+import { buildProjectKnowledge, translationKnowledgeRoot } from './knowledge-binding';
 import { estimateTokenCount } from '../../formatters';
 import { getModelContextWindowOverride } from '../../agentConstants';
 import { getContextWindowValue } from '../launch/agent-args';
@@ -44,7 +35,7 @@ import { TranslationArchive, type TranslationJournal } from './archive';
 import { planTranslation } from './registry';
 import { limitationsNeedingAcceptance } from './limitations';
 import { reconcileConversation, reconcileResource } from './reconcile';
-import { collectTranslationResources } from './resources';
+import { collectTranslationResources, resolveProjectMemory } from './resources';
 import { translationHash, nativeRecordKey, nativeTranscriptRoot } from './identity';
 import {
 	commitTranslationSession,
@@ -460,7 +451,6 @@ export class NativeTranslationService {
 		const sourceProvider = pendingSource ?? resolveTabProvider(tabs[0], session);
 		const source = await this.identity(session, sourceProvider, true, checkpoint);
 		const destination = await this.identity(session, request.destination, false, checkpoint);
-		const knowledgeRoot = translationKnowledgeRoot(this.deps.userDataDir, source);
 		const scope = {
 			projectKnowledge: true as const,
 			selectedUserResources: request.selectedUserResources ?? [],
@@ -601,12 +591,7 @@ export class NativeTranslationService {
 				message:
 					'Generated Codex account memory is excluded from project migration. Select specific user-level resources; no native scoped project-memory export is declared for this version.',
 			});
-		const nativeResources = await collectTranslationResources(
-			source,
-			scope,
-			undefined,
-			this.nativeFs
-		);
+		const nativeResources = await collectTranslationResources(source, scope, this.nativeFs);
 		limitations.push(...nativeResources.limitations);
 		const resources = new Map(
 			nativeResources.artifacts
@@ -627,52 +612,11 @@ export class NativeTranslationService {
 				});
 		}
 
-		if (checkpoint && session.providerTranslationKnowledgeDirectory) {
-			await assertTranslationKnowledgeDirectory(
-				session.providerTranslationKnowledgeDirectory,
-				knowledgeRoot,
-				this.nativeFs
-			);
-			const managedResources = await collectTranslationResources(
-				source,
-				{ projectKnowledge: true, selectedUserResources: [] },
-				session.providerTranslationKnowledgeDirectory,
-				this.nativeFs
-			);
-			limitations.push(...managedResources.limitations);
-			const previousPaths = new Set(checkpoint.resources.map((a) => a.relativePath));
-			for (const artifact of managedResources.artifacts)
-				if (!previousPaths.has(artifact.relativePath)) {
-					resources.set(artifact.relativePath, artifact);
-					delete nextCheckpoint.resourceTombstones[artifact.relativePath];
-				}
+		if (checkpoint) {
 			for (const base of checkpoint.resources) {
-				let managed: TranslationArtifact | null = null;
-				const managedPath = this.paths.join(
-					session.providerTranslationKnowledgeDirectory,
-					base.relativePath
-				);
-				try {
-					await assertTranslationTarget(
-						managedPath,
-						session.providerTranslationKnowledgeDirectory,
-						this.nativeFs
-					);
-					const bytes = await this.nativeFs.readFile(managedPath);
-					managed = {
-						...base,
-						sourcePath: managedPath,
-						bytesBase64: bytes.toString('base64'),
-						sha256: translationHash(bytes),
-						...(base.metadata?.directoryLink
-							? {
-									metadata: { ...base.metadata, directoryLink: false, originalDirectoryLink: true },
-								}
-							: {}),
-					};
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-				}
+				// Project memory is one live store both providers use, so there is nothing to
+				// reconcile. A checkpoint from a build that copied it still lists it.
+				if (base.kind === 'memory' && base.scope === 'project') continue;
 				let original: TranslationArtifact | null = resources.get(base.relativePath) ?? null;
 				if (!original) {
 					const file = base.originPath ?? base.sourcePath;
@@ -686,12 +630,16 @@ export class NativeTranslationService {
 							sourcePath: file,
 							bytesBase64: bytes.toString('base64'),
 							sha256: translationHash(bytes),
+							...(base.metadata?.originalDirectoryLink
+								? { metadata: { ...base.metadata, directoryLink: true } }
+								: {}),
 						};
 					} catch (error) {
 						if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 					}
 				}
-				let activeVariant = managed;
+				// Unchanged until a file this agent's own switch created says otherwise.
+				let activeVariant: TranslationArtifact | null = base;
 				for (const [file, owned] of Object.entries(checkpoint.ownedResources ?? {})) {
 					if (owned.resourceKey !== base.relativePath) continue;
 					let bytes: Buffer | undefined;
@@ -711,7 +659,7 @@ export class NativeTranslationService {
 							code: 'resource-conflict',
 							severity: 'block',
 							artifactId: base.id,
-							message: `Native and managed versions both changed: ${base.relativePath}. Both variants are retained.`,
+							message: `Two destination copies both changed: ${base.relativePath}. Both variants are retained.`,
 						});
 						if (variant)
 							resources.set(`conflicts/${translationHash(file)}/${base.relativePath}`, {
@@ -730,7 +678,7 @@ export class NativeTranslationService {
 						code: 'resource-conflict',
 						severity: 'block',
 						artifactId: base.id,
-						message: `Both versions changed: ${base.relativePath}. Native and managed variants are retained.`,
+						message: `Both providers changed ${base.relativePath}. Both versions are retained.`,
 					});
 					if (activeVariant)
 						resources.set(`conflicts/${base.id}/${base.relativePath}`, {
@@ -751,12 +699,11 @@ export class NativeTranslationService {
 							severity: 'block',
 							artifactId: base.id,
 							message:
-								'A managed instruction deletion cannot disable a user-owned native instruction file. Resolve its canonical discovery binding first.',
+								'An instruction deletion cannot disable a user-owned native instruction file. Resolve its canonical discovery binding first.',
 						});
 				} else {
-					const selected = (
-						delta.state === 'destination' ? original : (activeVariant ?? original)
-					)!;
+					// The user's own file is the source of truth while it holds the winning bytes.
+					const selected = (original?.sha256 === delta.value ? original : activeVariant)!;
 					resources.set(base.relativePath, {
 						...selected,
 						...(original && original.sha256 === delta.value
@@ -766,19 +713,6 @@ export class NativeTranslationService {
 				}
 			}
 		}
-		const memoryLinks = analyzeMemoryLinks(
-			new Map(
-				[...resources.values()]
-					.filter((a) => a.kind === 'memory')
-					.map((a) => [a.relativePath, Buffer.from(a.bytesBase64, 'base64').toString('utf8')])
-			)
-		);
-		for (const link of memoryLinks.brokenLinks)
-			limitations.push({
-				code: 'broken-memory-link',
-				severity: 'block',
-				message: `Memory ${link.source} links to missing topic ${link.target}.`,
-			});
 		const resourceProjections = await planResourceProjections(
 			[...resources.values()],
 			destination,
@@ -932,7 +866,27 @@ export class NativeTranslationService {
 			.find((model): model is string => typeof model === 'string' && model.trim().length > 0)
 			?.trim();
 	}
-	private host(journal: TranslationJournal, recovering = false): TranslationTransactionHost {
+	/** What the destination must be told about. Claude loads its own memory, so it is never told of it. */
+	private async projectKnowledge(journal: TranslationJournal) {
+		const { source, destination } = journal.plan;
+		const claude =
+			source.provider === 'claude-code' ? source : journal.checkpoint?.providerRoots['claude-code'];
+		// A checkpoint can name an account on another host; its folders are not on this one.
+		const memory =
+			claude &&
+			destination.provider !== 'claude-code' &&
+			claude.remoteHost === destination.remoteHost
+				? await resolveProjectMemory(claude, this.nativeFs)
+				: undefined;
+		return buildProjectKnowledge({
+			resources: journal.resources,
+			destination: destination.provider,
+			memoryDirectory: memory?.directory,
+			subagentMemoryDirectories: memory?.subagentDirectories,
+			remoteHost: destination.remoteHost,
+		});
+	}
+	private host(journal: TranslationJournal): TranslationTransactionHost {
 		const session = this.session(journal.plan.agentId);
 		if (
 			Boolean(session.sessionSshRemoteConfig?.enabled || session.sshRemoteId) !==
@@ -992,34 +946,8 @@ export class NativeTranslationService {
 				);
 				if (canonicalJson(destination) !== canonicalJson(operation.plan.destination))
 					throw new Error('Destination account, project root or provider version changed');
-				if (session.providerTranslationKnowledgeDirectory) {
-					const directory = session.providerTranslationKnowledgeDirectory;
-					const legacyRoot = this.paths.join(actual.projectRoot, '.maestro/provider-knowledge');
-					const legacy =
-						recovering &&
-						isPathAtOrUnderRoot(
-							this.paths.resolve(directory).split(this.paths.sep).join('/'),
-							this.paths.resolve(legacyRoot).split(this.paths.sep).join('/')
-						);
-					await assertTranslationKnowledgeDirectory(
-						directory,
-						legacy ? legacyRoot : translationKnowledgeRoot(this.deps.userDataDir, actual),
-						this.nativeFs
-					);
-					if (legacy) await assertTranslationTarget(directory, actual.projectRoot, this.nativeFs);
-				}
 				for (const artifact of operation.resources)
 					if (this.paths.isAbsolute(artifact.sourcePath)) {
-						const managedDirectory = session.providerTranslationKnowledgeDirectory;
-						if (
-							managedDirectory &&
-							isPathAtOrUnderRoot(
-								this.paths.resolve(artifact.sourcePath).split(this.paths.sep).join('/'),
-								this.paths.resolve(managedDirectory).split(this.paths.sep).join('/')
-							) &&
-							!artifact.metadata?.directoryLink
-						)
-							await assertTranslationTarget(artifact.sourcePath, managedDirectory, this.nativeFs);
 						const bytes = artifact.metadata?.directoryLink
 							? Buffer.from(await this.nativeFs.readlink(artifact.sourcePath))
 							: await this.nativeFs.readFile(artifact.sourcePath);
@@ -1118,24 +1046,14 @@ export class NativeTranslationService {
 				(journal.plan.tabId !== undefined ||
 					this.session(journal.plan.agentId).toolType === journal.plan.destination.provider),
 			commit: async (operation) => {
-				const knowledgeEnv = operation.knowledgeDirectory
-					? {
-							[TRANSLATION_KNOWLEDGE_ENV_VAR]: operation.knowledgeDirectory,
-							[TRANSLATION_KNOWLEDGE_REMOTE_ENV_VAR]: operation.plan.destination.remoteHost
-								? canonicalJson({
-										remoteHost: operation.plan.destination.remoteHost,
-										remoteHome: operation.plan.destination.remoteHome,
-									})
-								: '',
-						}
-					: {};
+				const projectKnowledge = await this.projectKnowledge(operation);
 				await this.persist(operation.plan.agentId, (session) => {
 					const result = commitTranslationSession(
 						session,
 						operation.plan.destination.provider,
 						operation.plan.id,
 						operation.mappings,
-						operation.knowledgeDirectory,
+						projectKnowledge,
 						operation.plan.source.provider,
 						operation.plan.tabId,
 						operation.plan.deferredTabs
@@ -1152,27 +1070,21 @@ export class NativeTranslationService {
 							| undefined) ?? {}),
 					};
 					if (operation.plan.destination.provider === 'grok') delete inheritedEnv.GROK_AUTH;
-					// An all-tabs commit restored the env vars the agent last ran the
-					// destination with. A knowledge binding among them is from an earlier move.
-					const restoredEnv: Record<string, string> = { ...result.customEnvVars };
-					delete restoredEnv[TRANSLATION_KNOWLEDGE_ENV_VAR];
-					delete restoredEnv[TRANSLATION_KNOWLEDGE_REMOTE_ENV_VAR];
 					return {
 						...result,
 						// A captured turn can target a provider that is still parked.
-						// Bind its resume token to the account and knowledge just written.
+						// Bind its resume token to the account just written.
 						...(operation.plan.tabId !== undefined &&
 							session.toolType !== operation.plan.destination.provider && {
 								providerOverrides: {
-									...session.providerOverrides,
+									...result.providerOverrides,
 									[operation.plan.destination.provider]: {
-										...session.providerOverrides?.[operation.plan.destination.provider],
+										...result.providerOverrides?.[operation.plan.destination.provider],
 										customEnvVars: {
 											...inheritedEnv,
 											...session.providerOverrides?.[operation.plan.destination.provider]
 												?.customEnvVars,
 											[envKey]: operation.plan.destination.accountRoot,
-											...knowledgeEnv,
 										},
 									},
 								},
@@ -1187,14 +1099,13 @@ export class NativeTranslationService {
 								? session.customEnvVars
 								: {
 										...inheritedEnv,
-										...restoredEnv,
+										...result.customEnvVars,
 										[envKey]: operation.plan.destination.accountRoot,
 									}),
 							...(operation.plan.tabId !== undefined &&
 								session.toolType === operation.plan.destination.provider && {
 									[envKey]: operation.plan.destination.accountRoot,
 								}),
-							...knowledgeEnv,
 						},
 					};
 				});
@@ -1273,7 +1184,7 @@ export class NativeTranslationService {
 					const result = await recoverTranslation(
 						this.archive,
 						journal,
-						this.host(journal, true),
+						this.host(journal),
 						request.action === 'rollback'
 					);
 					return { success: result.success, plan: journal.plan, result };

@@ -160,6 +160,27 @@ describe('agent-definitions', () => {
 			expect(config.tools.question).toBe(false);
 		});
 
+		it('denies the shell, edits and subagents to the OpenCode agent read-only turns use', () => {
+			const opencode = getAgentDefinition('opencode')!;
+			const agentName = opencode.readOnlyArgs![opencode.readOnlyArgs!.indexOf('--agent') + 1];
+			const readOnly = JSON.parse(opencode.readOnlyEnvOverrides!.OPENCODE_CONFIG_CONTENT);
+			expect(readOnly.agent[agentName].permission).toEqual({
+				edit: 'deny',
+				bash: 'deny',
+				task: 'deny',
+			});
+			// An ordinary turn may be pinned to the same agent and keeps every tool.
+			const ordinary = JSON.parse(opencode.defaultEnvVars!.OPENCODE_CONFIG_CONTENT);
+			expect(ordinary.agent).toBeUndefined();
+		});
+
+		it('disables the shell tool in Factory Droid read-only turns only', () => {
+			const droid = getAgentDefinition('factory-droid');
+			expect(droid?.readOnlyArgs).toEqual(['--disabled-tools=Execute']);
+			expect(droid?.batchModeArgs).toEqual(['--skip-permissions-unsafe']);
+			expect(droid?.yoloModeArgs).toEqual(['--skip-permissions-unsafe']);
+		});
+
 		it('should have claude-code with defaultEnvVars disabling background tasks', () => {
 			// Background tasks are disabled across every spawn path (desktop UI, CLI batch, --live, SSH).
 			// Two motivations: short-lived batch sessions exit before background tasks finish (#861), and
@@ -168,6 +189,16 @@ describe('agent-definitions', () => {
 			const claudeCode = AGENT_DEFINITIONS.find((def) => def.id === 'claude-code');
 			expect(claudeCode?.defaultEnvVars).toBeDefined();
 			expect(claudeCode?.defaultEnvVars?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
+		});
+
+		it('should deny Monitor to claude-code under the same variable', () => {
+			// The variable alone no longer covers Monitor (claude 2.1.358 still offers it). The `=`
+			// form matters: the space form is variadic and swallows a positional prompt.
+			const claudeCode = AGENT_DEFINITIONS.find((def) => def.id === 'claude-code');
+			expect(claudeCode?.envGatedArgs).toEqual({
+				envVar: 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS',
+				args: ['--disallowedTools=Monitor'],
+			});
 		});
 	});
 
@@ -584,7 +615,15 @@ describe('agent-definitions', () => {
 
 		it('should use --approval-mode plan for CLI-enforced read-only (never -y)', () => {
 			const qwen = getAgentDefinition('qwen3-coder');
-			expect(qwen?.readOnlyArgs).toEqual(['--approval-mode', 'plan']);
+			// The plan flag stays last: --exclude-tools takes a list and would
+			// otherwise read the next plain argument as a tool name.
+			expect(qwen?.readOnlyArgs).toEqual([
+				'--exclude-tools=write_file',
+				'--exclude-tools=edit',
+				'--exclude-tools=notebook_edit',
+				'--approval-mode',
+				'plan',
+			]);
 			expect(qwen?.readOnlyCliEnforced).toBe(true);
 			expect(qwen?.readOnlyArgs).not.toContain('-y');
 		});

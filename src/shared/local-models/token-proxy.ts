@@ -637,6 +637,12 @@ export interface TokenProxyReport {
 	 * it or subtracted from a saving there. Absent from an older desktop.
 	 */
 	recovery?: TokenProxyRecoveryObservations;
+	/**
+	 * The holdout test's switch, and whether statistics are being recorded: without
+	 * them nothing can join it. Its results are `usage.holdout`. Absent from an older
+	 * desktop.
+	 */
+	holdout?: { on: boolean; recording: boolean };
 	/** Settings that send an agent's traffic past the proxy. Absent from an older desktop. */
 	conflicts?: ProxyConflict[];
 }
@@ -930,12 +936,18 @@ export function describeOpportunityReasons(reasons: Record<string, number>): str
 // ---------------------------------------------------------------------------
 
 /**
- * Why compress mode forwarded a request's body without reading it: the values
+ * Why compress mode forwarded a request's body as it arrived: the values
  * `ProxyRequest.skipReason` holds. The server's log names them as
  * `TokenProxyCompressionSkip`, so a new reason reaches the row, the labels
  * below and the report together.
  */
-export const TOKEN_PROXY_SKIP_REASONS = ['encoding', 'not-text', 'too-large', 'failed'] as const;
+export const TOKEN_PROXY_SKIP_REASONS = [
+	'encoding',
+	'not-text',
+	'too-large',
+	'failed',
+	'held-out',
+] as const;
 export type TokenProxySkipReason = (typeof TOKEN_PROXY_SKIP_REASONS)[number];
 
 export const TOKEN_PROXY_SKIP_LABELS: Record<TokenProxySkipReason, string> = {
@@ -943,6 +955,7 @@ export const TOKEN_PROXY_SKIP_LABELS: Record<TokenProxySkipReason, string> = {
 	'not-text': 'a body that is not UTF-8 text',
 	'too-large': 'a body past the read limit',
 	failed: 'decoding or compressing failed, and the original was forwarded',
+	'held-out': 'held out by the holdout test',
 };
 
 /** The skip reason a stored string names, or null for a value this build does not know. */

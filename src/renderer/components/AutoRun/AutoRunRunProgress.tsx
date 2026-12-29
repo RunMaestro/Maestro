@@ -126,15 +126,20 @@ interface AutoFollowToggleProps {
 	theme: Theme;
 	checked: boolean;
 	onChange: (checked: boolean) => void;
+	/** Label it "Follow", for a row with no room for the full words. */
+	short?: boolean;
 }
 
 /** The "Follow active task" checkbox: keeps the view on the task being worked. */
-export function AutoFollowToggle({ theme, checked, onChange }: AutoFollowToggleProps) {
+export function AutoFollowToggle({ theme, checked, onChange, short }: AutoFollowToggleProps) {
 	return (
-		<label className="flex items-center gap-1.5 cursor-pointer shrink-0">
+		<label
+			className="flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+			title={short ? 'Follow active task' : undefined}
+		>
 			<Checkbox theme={theme} checked={checked} onChange={onChange} size="sm" />
 			<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-				Follow active task
+				{short ? 'Follow' : 'Follow active task'}
 			</span>
 		</label>
 	);

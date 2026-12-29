@@ -1659,7 +1659,7 @@ describe('history IPC handlers', () => {
 		it('should update entry in specific session', async () => {
 			vi.mocked(mockHistoryManager.updateEntry).mockReturnValue(true);
 
-			const updates = { validated: true };
+			const updates = { fullResponse: 'Updated response' };
 			const handler = handlers.get('history:update');
 			const result = await handler!({} as any, 'entry-123', updates, 'session-1');
 
@@ -1675,7 +1675,12 @@ describe('history IPC handlers', () => {
 			vi.mocked(mockHistoryManager.updateEntry).mockReturnValue(false);
 
 			const handler = handlers.get('history:update');
-			const result = await handler!({} as any, 'non-existent', { validated: true }, 'session-1');
+			const result = await handler!(
+				{} as any,
+				'non-existent',
+				{ fullResponse: 'Updated response' },
+				'session-1'
+			);
 
 			expect(result).toBe(false);
 		});
@@ -1711,7 +1716,9 @@ describe('history IPC handlers', () => {
 			vi.mocked(mockHistoryManager.updateEntry).mockReturnValue(false);
 
 			const handler = handlers.get('history:update');
-			const result = await handler!({} as any, 'non-existent', { validated: true });
+			const result = await handler!({} as any, 'non-existent', {
+				fullResponse: 'Updated response',
+			});
 
 			expect(result).toBe(false);
 		});

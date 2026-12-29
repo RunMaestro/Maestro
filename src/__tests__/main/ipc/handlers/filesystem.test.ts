@@ -2924,8 +2924,9 @@ describe('filesystem handlers', () => {
 				const mockArrayBuffer = new ArrayBuffer(8);
 				const mockResponse = {
 					ok: true,
+					status: 200,
 					arrayBuffer: () => Promise.resolve(mockArrayBuffer),
-					headers: { get: () => 'image/png' },
+					headers: { get: () => 'image/png; charset=utf-8' },
 				};
 				global.fetch = vi.fn().mockResolvedValue(mockResponse);
 
@@ -2934,9 +2935,188 @@ describe('filesystem handlers', () => {
 
 				expect(global.fetch).toHaveBeenCalledWith(
 					'https://cdn.example.com/image.png',
-					expect.objectContaining({ signal: expect.any(AbortSignal) })
+					expect.objectContaining({ redirect: 'manual', signal: expect.any(AbortSignal) })
 				);
 				expect(result).toMatch(/^data:image\/png;base64,/);
+			});
+
+			it('should block IPv6-mapped IPv4, IPv6 ULA/link-local, CGNAT, and trailing-dot localhost', async () => {
+				global.fetch = vi.fn();
+				const handler = registeredHandlers.get('fs:fetchImageAsBase64');
+
+				for (const blocked of [
+					'http://localhost./secret',
+					'http://[::]/secret',
+					'http://[::ffff:127.0.0.1]/secret',
+					'http://[::ffff:169.254.169.254]/latest/meta-data/',
+					'http://[fc00::1]/internal',
+					'http://[fe80::1]/internal',
+					'http://100.64.0.1/internal',
+				]) {
+					expect(await handler!({}, blocked)).toBeNull();
+				}
+				expect(global.fetch).not.toHaveBeenCalled();
+			});
+
+			it('should block redirects to private/internal targets and cancel the redirect body', async () => {
+				const cancel = vi.fn().mockResolvedValue(undefined);
+				global.fetch = vi.fn().mockResolvedValueOnce({
+					ok: false,
+					status: 302,
+					body: { cancel },
+					headers: {
+						get: (name: string) =>
+							name.toLowerCase() === 'location' ? 'http://127.0.0.1:9222/json' : null,
+					},
+				});
+
+				const handler = registeredHandlers.get('fs:fetchImageAsBase64');
+				const result = await handler!({}, 'https://cdn.example.com/redirect.png');
+
+				expect(result).toBeNull();
+				expect(cancel).toHaveBeenCalledTimes(1);
+				expect(global.fetch).toHaveBeenCalledTimes(1);
+			});
+
+			it('should cancel each redirect response body when following a valid redirect chain', async () => {
+				const cancel1 = vi.fn().mockResolvedValue(undefined);
+				const cancel2 = vi.fn().mockResolvedValue(undefined);
+				global.fetch = vi
+					.fn()
+					.mockResolvedValueOnce({
+						ok: false,
+						status: 302,
+						body: { cancel: cancel1 },
+						headers: {
+							get: (name: string) =>
+								name.toLowerCase() === 'location' ? 'https://cdn.example.com/hop2.png' : null,
+						},
+					})
+					.mockResolvedValueOnce({
+						ok: false,
+						status: 301,
+						body: { cancel: cancel2 },
+						headers: {
+							get: (name: string) => (name.toLowerCase() === 'location' ? '/final.png' : null),
+						},
+					})
+					.mockResolvedValueOnce({
+						ok: true,
+						status: 200,
+						arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer),
+						headers: {
+							get: (name: string) => (name.toLowerCase() === 'content-type' ? 'image/png' : null),
+						},
+					});
+
+				const handler = registeredHandlers.get('fs:fetchImageAsBase64');
+				const result = await handler!({}, 'https://cdn.example.com/start.png');
+
+				expect(result).toMatch(/^data:image\/png;base64,/);
+				expect(cancel1).toHaveBeenCalledTimes(1);
+				expect(cancel2).toHaveBeenCalledTimes(1);
+				expect(global.fetch).toHaveBeenCalledTimes(3);
+			});
+
+			it('should cancel redirect response body when redirect limit is exceeded', async () => {
+				const cancels: Array<ReturnType<typeof vi.fn>> = [];
+				global.fetch = vi.fn().mockImplementation(() => {
+					const cancel = vi.fn().mockResolvedValue(undefined);
+					cancels.push(cancel);
+					return Promise.resolve({
+						ok: false,
+						status: 302,
+						body: { cancel },
+						headers: {
+							get: (name: string) =>
+								name.toLowerCase() === 'location'
+									? `https://cdn.example.com/hop-${cancels.length}.png`
+									: null,
+						},
+					});
+				});
+
+				const handler = registeredHandlers.get('fs:fetchImageAsBase64');
+				const result = await handler!({}, 'https://cdn.example.com/start.png');
+
+				expect(result).toBeNull();
+				expect(cancels).toHaveLength(6);
+				for (const cancel of cancels) {
+					expect(cancel).toHaveBeenCalledTimes(1);
+				}
+			});
+
+			it('should share a single 15s deadline across redirect hops', async () => {
+				vi.useFakeTimers();
+				try {
+					const cancel = vi.fn().mockResolvedValue(undefined);
+					let callCount = 0;
+					global.fetch = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+						callCount += 1;
+						const signal = init?.signal;
+						if (callCount === 1) {
+							// First hop takes 10s before returning a redirect.
+							return new Promise((resolve, reject) => {
+								const timer = setTimeout(() => {
+									resolve({
+										ok: false,
+										status: 302,
+										body: { cancel },
+										headers: {
+											get: (name: string) =>
+												name.toLowerCase() === 'location'
+													? 'https://cdn.example.com/final.png'
+													: null,
+										},
+									});
+								}, 10_000);
+								signal?.addEventListener(
+									'abort',
+									() => {
+										clearTimeout(timer);
+										reject(signal.reason);
+									},
+									{ once: true }
+								);
+							});
+						}
+						// Second hop takes 6s, which exceeds the 5s remaining in the 15s chain budget.
+						return new Promise((resolve, reject) => {
+							const timer = setTimeout(() => {
+								resolve({
+									ok: true,
+									status: 200,
+									arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer),
+									headers: {
+										get: (name: string) =>
+											name.toLowerCase() === 'content-type' ? 'image/png' : null,
+									},
+								});
+							}, 6_000);
+							signal?.addEventListener(
+								'abort',
+								() => {
+									clearTimeout(timer);
+									reject(signal.reason);
+								},
+								{ once: true }
+							);
+						});
+					});
+
+					const handler = registeredHandlers.get('fs:fetchImageAsBase64');
+					const resultPromise = handler!({}, 'https://cdn.example.com/slow-redirect.png');
+
+					await vi.advanceTimersByTimeAsync(10_000);
+					expect(global.fetch).toHaveBeenCalledTimes(2);
+					expect(cancel).toHaveBeenCalledTimes(1);
+
+					// Advancing 5s hits the shared 15s deadline and aborts hop 2 before its 6s reply.
+					await vi.advanceTimersByTimeAsync(5_000);
+					expect(await resultPromise).toBeNull();
+				} finally {
+					vi.useRealTimers();
+				}
 			});
 
 			it('rejects images exceeding the 25 MB size cap via Content-Length or stream', async () => {

@@ -113,7 +113,8 @@ describe('createCueInjectionQuarantine', () => {
 		quarantine.add(REF, event, blocked);
 		await expect(quarantine.decide(REF)).resolves.toMatchObject({
 			verdict: 'stopped',
-			record: { outcome: 'blocked', score: 0.93 },
+			// The words of the first decision, which hold any second opinion.
+			record: { outcome: 'blocked', score: 0.93, reason: expect.stringContaining('Scored high.') },
 		});
 		dismissSusFactorBlock(SUB_ID, REF.contentHash);
 		await expect(quarantine.decide(REF)).resolves.toMatchObject({

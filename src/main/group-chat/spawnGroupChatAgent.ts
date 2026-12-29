@@ -66,6 +66,8 @@ export interface SpawnGroupChatAgentConfig extends Pick<
 	prompt?: string;
 	/** Resolved custom env vars to inject */
 	customEnvVars?: Record<string, string>;
+	/** See `GroupChatSpawn.projectKnowledge`. */
+	projectKnowledge?: GroupChatSpawn['projectKnowledge'];
 	/**
 	 * The Left Bar agent this process runs AS, when there is one (a participant,
 	 * a cross-agent consult target). Its model source, or failing that its Local
@@ -297,6 +299,7 @@ export async function spawnGroupChatAgent(
 			hasImages: config.hasImages,
 			promptFileDestination: config.promptFileDestination,
 			customEnvVars,
+			projectKnowledge: config.projectKnowledge,
 			agentConfigValues: config.agentConfigValues,
 			sshRemoteConfig: config.sshRemoteConfig,
 			tokenMode: runOnHarnessMode(

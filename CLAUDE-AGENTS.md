@@ -146,7 +146,7 @@ moderator dropdown does not filter on it, and offers any installed provider.
 - **JSON Output:** `--format json --thinking` (`--thinking` is what makes `run` emit `reasoning` events; it rides `jsonOutputArgs` so read-only runs keep it)
 - **Batch Mode:** `run` subcommand
 - **Resume:** `--session <session-id>`
-- **Read-only:** `--agent plan` (CLI-enforced)
+- **Read-only:** `--agent plan` (CLI-enforced), plus deny rules for that agent's shell, edits and subagents in `OPENCODE_CONFIG_CONTENT`
 - **YOLO Mode:** No flag; `OPENCODE_CONFIG_CONTENT` env var (`"permission":{"*":"allow",...}`, question tool disabled) is set on every spawn, read-only included, so batch mode never blocks on a stdin prompt
 - **Session Storage:** SQLite `opencode.db` (v1.2+) with a fallback to the older `storage/` JSON folder, under `$XDG_DATA_HOME/opencode`, `~/.local/share/opencode`, or `%APPDATA%\opencode`
 - **Server transport:** opt-in `opencode serve` SDK path (`OpencodeServerSpawner`) behind the `encoreFeatures.opencodeServer` Encore gate, off by default, local + interactive + text prompts only; everything else stays on the CLI path
@@ -189,7 +189,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **JSON Output:** `-o stream-json`
 - **Batch Mode:** `exec` subcommand with `--skip-permissions-unsafe`
 - **Resume:** `-s <session-id>` (requires a prompt)
-- **Read-only:** Default for `exec`, no flag needed (CLI-enforced)
+- **Read-only:** `--disabled-tools=Execute` on top of the `exec` default (CLI-enforced)
 - **YOLO Mode:** `--skip-permissions-unsafe` (same as batch mode)
 - **Session Storage:** `~/.factory/sessions/<encoded-project-path>/<uuid>.jsonl` (plus `<uuid>.settings.json` metadata)
 - **Model Discovery:** the `Available Models:` and `Custom Models:` sections of `droid exec --help`, minus `[Deprecated]` rows and Droid's `auto` (Maestro's word). Local and SSH (`src/main/agents/cli-model-catalogs.ts`)
@@ -217,7 +217,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **JSON Output:** `--output-format stream-json`
 - **Batch Mode:** `-y` (no subcommand)
 - **Resume:** `--resume <session-id>`
-- **Read-only:** `--approval-mode plan` (`readOnlyCliEnforced: true` in definitions)
+- **Read-only:** `--approval-mode plan` plus `--exclude-tools=` for the file-writing tools (`readOnlyCliEnforced: true` in definitions)
 - **YOLO Mode:** `-y`
 - **Working Directory:** `--include-directories <dir>`
 - **Model Discovery:** no listing command (`qwen models` would run as a prompt). Reads `$QWEN_HOME/settings.json` (default `~/.qwen`): `model.name`, the main-picker `modelProviders` entries, and `coder-model` under Qwen OAuth. Local and SSH (`src/main/agents/cli-model-catalogs.ts`)
@@ -286,11 +286,11 @@ Keep picker hints and native registration on the renderer-safe declarations in `
 
 SSH translation selects `resolveSshTranslationHost()` and `createSshTranslationFs()` before native access. The native host resolves remote identity and discovery; its shared `TranslationFs` port handles native reads/writes, readback and rollback; archives, checkpoints, journals and process locks stay local. An unresolved remote fails without local fallback. Remote prerequisites include supported provider binaries, POSIX `sh`, `base64 -d`, `realpath` or working `readlink -f`, Git and GNU/BSD filesystem tools. Only the Codex import channel uses remote `codex app-server` with a pinned destination `CODEX_HOME`; ordinary SSH turns stay on `codex exec`. See [SSH boundaries and prerequisites](PROVIDER-SUPPORT.md#ssh-translation-boundaries-and-prerequisites).
 
-Remote knowledge launch bindings require the saved SSH config fingerprint and home through `MAESTRO_TRANSLATION_KNOWLEDGE_REMOTE`; local or mismatched hosts cannot use them. **2026-10-17: SSH live check skipped** under the explicit acceptance input. Both SSH directions remain unverified and native certification is deferred. Fake-remote regression cases were authored and statically checked, not executed; the evidence ledger is [[Plans/provider-translation-layer]].
+An SSH agent's shared knowledge paths are the remote's. `projectKnowledge.remoteHost` ties them to the SSH config they were read through; `wrapSpawnWithSsh()` checks the host and the folder before it names them, and local or mismatched hosts ignore them. **2026-10-17: SSH live check skipped** under the explicit acceptance input. Both SSH directions remain unverified and native certification is deferred. Fake-remote regression cases were authored and statically checked, not executed; the evidence ledger is [[Plans/provider-translation-layer]].
 
-Managed knowledge stays outside the project: `<userData>/provider-knowledge/<agent-hash>/<operation-id>/` for local agents, or `<remote HOME>/.maestro/provider-knowledge/<agent-hash>/<operation-id>/` for SSH agents. The host supplies `TranslationTransactionHost.knowledgeRoot`; shared launches validate the operation directory against their trusted root and bind `knowledge-index.md` through `MAESTRO_TRANSLATION_KNOWLEDGE`. Claude also receives `--add-dir` and per-launch memory settings. Reuse the existing Memory Viewer. File access does not certify recall.
+Claude's project memory folder is the one store, and a switch never copies it. The agent record names it (`projectKnowledge`, one of the per-provider settings), and every launch tells the provider where the live files are. Pass `projectKnowledge` from any new launch surface. The Memory Viewer shows the shared folder. File access does not certify recall. Contract: [Memory and resource discovery](PROVIDER-SUPPORT.md#memory-and-resource-discovery).
 
-`TranslationScope.projectResourcesIntoRepo` defaults to false for each switch. Without opt-in, `resource-not-projected` lists omitted instruction aliases, skills and subagents as info while their bytes remain in managed knowledge. Edit Agent's unchecked "Also install skills and subagents into the project (git-excluded)" checkbox and CLI `update-agent <id> --provider <type> --project-resources` call the same migration service. Opt-in writes native resources and journals a Maestro-marked block of repository-relative paths in `<git common dir>/info/exclude`; rollback removes its own entries while preserving later user entries. This repository-local ignore file lives on the provider host and does not untrack existing files. Non-Git projects install with a `resource-git-exclude-unavailable` info note and no exclude edit.
+`TranslationScope.projectResourcesIntoRepo` defaults to false for each switch. Without opt-in, `resource-not-projected` lists omitted instruction aliases, skills and subagents as info, and the launch still names their live paths. Edit Agent's unchecked "Also install skills and subagents into the project (git-excluded)" checkbox and CLI `update-agent <id> --provider <type> --project-resources` call the same migration service. Opt-in writes native resources and journals a Maestro-marked block of repository-relative paths in `<git common dir>/info/exclude`; rollback removes its own entries while preserving later user entries. This repository-local ignore file lives on the provider host and does not untrack existing files. Non-Git projects install with a `resource-git-exclude-unavailable` info note and no exclude edit.
 
 Native extraction checks project ownership at the session origin: the first Claude row with `cwd` or Codex `session_meta.payload.cwd`. Reuse `isPathAtOrUnderRoot()` on paths resolved through the selected native filesystem; origins equal to or inside `identity.projectRoot` are allowed, and outside origins block with `native-project-root-mismatch`. Later cwd changes produce one `native-cwd-drift` info entry per conversation, including moves outside the project; original directories remain source evidence.
 

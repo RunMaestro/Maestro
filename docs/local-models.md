@@ -227,6 +227,7 @@ An endpoint serves text generation and embeddings, and on some servers speech-to
 
 - **Detect local servers** looks for Ollama, LM Studio and [Colibri](https://github.com/JustVugg/colibri) at their default addresses on this machine, skipping any you already added, and offers each one it finds with its model count and an **Add** button. It runs only when you click it, and adds nothing on its own. When it finds none: "No new Ollama, LM Studio or Colibri server is running on this machine." (`maestro-cli models endpoints detect`)
 - **Add endpoint** and **Edit** open a small form: the kind (Ollama, LM Studio, or OpenAI-compatible), **Name**, **Base URL**, and **API key variable (optional)**. Choosing a kind fills in its default name and address unless you typed your own. **Test** sends a one-token request to the first model the server lists and shows which model answered and how many milliseconds it took, or the error, before you save. **Add endpoint** or **Save** stores it, and **Cancel** discards it. (`maestro-cli models endpoints add --kind <ollama|lmstudio|openai-compatible> [--url <url>] [--name <name>] [--api-key-env <VAR>] [--disabled]`, and `models endpoints update <endpoint>` with the same fields)
+- **Forwards to a cloud** marks a local proxy that passes every request to a cloud service. The form shows it when the address is on this machine, because Maestro cannot see past a local address. Its models then never count as running here: the Usage Dashboard shows them as **Remote**, a reply is not checked for a declined step on them, and background work on them does not wait for power. Ollama's own cloud models (`glm-5.3:cloud`) are recognized without it. (`maestro-cli models endpoints update <endpoint> --forwards-to-cloud` or `--no-forwards-to-cloud`)
 - Each endpoint has an **enabled** switch, the list of models it serves, and **Test**, **Refresh models**, **Edit**, and **Remove**. A disabled endpoint stays configured and is never called; a task assigned to it is unavailable until you enable it again. (`maestro-cli models endpoints update <endpoint> --enable` or `--disable`, `models endpoints models <endpoint>`, `models endpoints test <endpoint> [--model <model>]`)
 - **Remove** warns first when a task is assigned to the endpoint. It names the task, which stays unavailable until you add the endpoint again or assign another source. Choose **Remove anyway** or **Keep it**. `maestro-cli models endpoints remove <endpoint>` removes it at once, without that warning.
 
@@ -1078,12 +1079,12 @@ The card is on **Models -> Sources**, below the model server. Sharing is off unt
 1. On the computer that does the work, turn on **Share this computer's models**. (`maestro-cli models pool set --share on`)
 2. On the computer that asks, add the first one as an SSH host, then turn it on under **Computers this one may ask**. (`maestro-cli models pool add <ssh-host>`)
 
-There is no third step. From then on, everything that uses a local model can run there.
+There is no third step. From then on, any task on a local model can run there.
 
 The same version of Maestro must be running on both computers. Setting this up works in one direction; do it again from the other side to share both ways. Each computer keeps its own choices, even when your Maestros share a Storage Location. Set them on the desktop app, or with the CLI while the app runs: a browser shows these switches but cannot change them.
 
 - **What uses it.** Every task assigned to a local model, whether you assign it or a [Model Map](#model-map) slot does: text tasks, screens and gates, the local judge, semantic search, model routing, the voice Brain, and dictation of a finished recording. Plugins that call a local model use it too. A task on Ollama, another endpoint or a cloud provider is not a local model, so it never does.
-- **What stays on this computer.** Live voice listening, the wake phrase and spoken replies, since they cannot wait for a network. Agents and Auto Run on the [model server](#model-server) also stay here.
+- **What stays on this computer.** Live voice listening, the wake phrase and spoken replies, since they cannot wait for a network. Agents and Auto Run on the [model server](#model-server) also stay here. So do Pianola memory, Crew, and the transcription tool a plugin can use: they run their own models, outside this page.
 - **The same model, always.** You choose a model from the Library, and only a computer with the same files runs it. If no computer can, the task fails with the reason. Maestro never tries another model or a cloud service instead.
 - **Which computer runs it.** This one, while it is plugged in and has the model. Otherwise a plugged-in computer in the pool, one with the model already loaded first. If none can, this computer runs it, on battery or not. Digests and semantic indexing wait for power instead (see below).
 - **A model you have not downloaded.** A model that only another computer has is in the **Maestro Pool** group of each picker. Assign it like any local model.
@@ -1583,6 +1584,16 @@ Under the table, the **Maestro token proxy** card (with **Refresh**) shows what 
 
 The card reads the usage statistics database: with usage statistics off it says "Usage statistics are not available.", and the proxy records nothing.
 
+**The holdout test: does shortening pay?** "Tokens saved" counts text the proxy removed. It cannot see a prompt cache your provider had to write again, or the extra requests of an agent that went back for what was cut. The **Holdout test** switch in the Gateway section measures that. It is off by default, and it applies to agents on Compress or Compress early.
+
+- **Half of new conversations are held out.** They go to the provider whole; the other half is shortened as usual. Maestro then compares what the provider itself counted for each half: input, cache reads, cache writes and output, weighted by list-price ratios.
+- **A conversation keeps its half until it ends**, also after you turn the test off. Only a conversation that starts while the test is on joins. One you resume from before does not.
+- **Only conversations with something to shorten are compared**, from the first request where that was so. In both halves Maestro does the shortening work, so a request waits equally long.
+- **There is no verdict before 200 compared conversations in each half**, which can take weeks. Then the card shows the difference in cost for each conversation with a 99% range: shortening pays, costs more than it saves, or shows no clear difference. Each provider route and each mode has its own result.
+- **What it does not measure:** the quality of the answers, and the small cost of the retrieval tool, which both halves have.
+
+It needs usage statistics, and only Claude Code and Codex conversations can join: Maestro knows a conversation by the id those two send, and stores only a hash of it.
+
 The proxy reaches the providers in the first table above: Claude Code, Codex, and OpenCode (for an `anthropic/...` or `openai/...` model; any other model is refused when you pick a mode). It cannot be used by an agent on an SSH remote (the remote host cannot reach this machine's `127.0.0.1`) or by a provider in the second table. The control is disabled for those and says why. A turn started with `maestro-cli send` goes through the proxy unchanged and is counted without an agent name, because only the app tells the proxy which agent a request belongs to.
 
 ```bash
@@ -1590,6 +1601,7 @@ maestro-cli update-agent <agent-id> --proxy-mode compress   # off | passthrough 
 maestro-cli update-agent <agent-id> --proxy-retrieval off    # on (default) | off; only while compressing
 maestro-cli show agent <agent-id> --json                    # tokenProxyMode, tokenProxyRetrieval
 maestro-cli models proxy status                             # the listener, agents, totals by agent, mode and route, what it did, provider usage, recent compressions, recovery, read opportunities
+maestro-cli settings set tokenProxyHoldout true              # the holdout test; its result is in `models proxy status`
 maestro-cli models proxy block <hash>                       # a diff of one shortened block
 maestro-cli models proxy block <hash> --original --lines 10:30
 maestro-cli models proxy cache                              # entries, size, least recent use
@@ -1712,8 +1724,8 @@ maestro-cli models runtimes install <onnx|llama> # install or update one engine 
 
 maestro-cli models endpoints list
 maestro-cli models endpoints detect              # probe for Ollama, LM Studio, Colibri; adds nothing
-maestro-cli models endpoints add --kind ollama [--url <url>] [--name <name>] [--api-key-env <VAR>] [--disabled]
-maestro-cli models endpoints update <endpoint> [--name <name>] [--url <url>] [--kind <kind>] [--api-key-env <VAR> | --clear-api-key-env] [--enable | --disable]
+maestro-cli models endpoints add --kind ollama [--url <url>] [--name <name>] [--api-key-env <VAR>] [--forwards-to-cloud] [--disabled]
+maestro-cli models endpoints update <endpoint> [--name <name>] [--url <url>] [--kind <kind>] [--api-key-env <VAR> | --clear-api-key-env] [--forwards-to-cloud | --no-forwards-to-cloud] [--enable | --disable]
 maestro-cli models endpoints models <endpoint>   # the models the server lists now, for `assign endpoint:...`
 maestro-cli models endpoints test <endpoint> [--model <model>]
 maestro-cli models endpoints remove <endpoint>

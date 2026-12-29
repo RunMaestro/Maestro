@@ -21,9 +21,9 @@
  * Never throws: a failure is a result, because history is the memory of a turn that already
  * happened and must not fail it.
  *
- * `remove` and `update` are the History panel's Delete and Validate on a host, the same edits
- * `HistoryManager.deleteEntry` / `updateEntry` make on a desktop. They rewrite the whole file
- * (atomically) on the same per-agent queue as the appends, so an edit never races a turn's entry.
+ * `remove` is the History panel's Delete on a host, the same edit `HistoryManager.deleteEntry`
+ * makes on a desktop. It rewrites the whole file (atomically) on the same per-agent queue as the
+ * appends, so an edit never races a turn's entry.
  * A line that does not parse is kept as it is: an edit must not drop what it cannot read.
  */
 
@@ -41,7 +41,6 @@ import {
 import { stripJsonBom } from '../../jsonUtils';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
 import type { HistoryEntry } from '../../types';
-import type { HistoryEntryUpdates } from '../client/types';
 import { atomicWriteFile } from '../store/atomic-write';
 import { logger } from '../host';
 import type { DataDirVerdict } from '../runtime/data-dir-lock';
@@ -82,12 +81,6 @@ export interface HistoryWriter {
 	append(agentId: string, entry: HistoryEntry): Promise<HistoryAppendResult>;
 	/** Delete the entry `entryId` from `agentId`'s own History. */
 	remove(agentId: string, entryId: string): Promise<HistoryEditResult>;
-	/** Change the entry `entryId` in `agentId`'s own History. */
-	update(
-		agentId: string,
-		entryId: string,
-		updates: HistoryEntryUpdates
-	): Promise<HistoryEditResult>;
 	/**
 	 * Resolves once every append and edit accepted so far has finished. Shutdown awaits it before
 	 * releasing the data-dir lock, so a rewrite still in flight cannot rename over a file the next
@@ -152,14 +145,10 @@ export function createHistoryWriter(
 	}
 
 	/**
-	 * Rewrite `agentId`'s file with every entry whose id is `entryId` passed through `edit`
-	 * (`null` drops it). Every other line is written back byte for byte.
+	 * Rewrite `agentId`'s file without the entries whose id is `entryId`. Every other line is
+	 * written back byte for byte.
 	 */
-	async function rewriteNow(
-		agentId: string,
-		entryId: string,
-		edit: (entry: HistoryEntry) => HistoryEntry | null
-	): Promise<HistoryEditResult> {
+	async function removeNow(agentId: string, entryId: string): Promise<HistoryEditResult> {
 		const verdict = options.fence?.();
 		if (verdict && !verdict.ok) return { ok: false, reason: 'fenced', message: verdict.reason };
 
@@ -196,8 +185,6 @@ export function createHistoryWriter(
 					continue;
 				}
 				changed = true;
-				const next = edit(parsed);
-				if (next) lines.push(serializeHistoryEntryLine(next).trimEnd());
 			}
 			if (!changed) return { ok: true, changed: false };
 			await atomicWriteFile(file, lines.map((line) => `${line}\n`).join(''));
@@ -262,15 +249,7 @@ export function createHistoryWriter(
 					return missingHistoryEntries(parseHistoryJsonl(stripJsonBom(raw)).entries, entries);
 				})
 			),
-		remove: (agentId, entryId) =>
-			queue.enqueue(agentId, () => rewriteNow(agentId, entryId, () => null)),
-		update: (agentId, entryId, updates) =>
-			queue.enqueue(agentId, () =>
-				rewriteNow(agentId, entryId, (entry) => ({
-					...entry,
-					...(updates.validated !== undefined ? { validated: updates.validated } : {}),
-				}))
-			),
+		remove: (agentId, entryId) => queue.enqueue(agentId, () => removeNow(agentId, entryId)),
 		drain: () => queue.idle(),
 	};
 }

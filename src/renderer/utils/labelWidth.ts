@@ -25,6 +25,15 @@ const AVERAGE_CHAR_WIDTH_RATIO = 0.55;
  */
 export const MONOSPACE_CHAR_WIDTH_RATIO = 0.6;
 
+/**
+ * The root font size in px, which the interface font and Cmd+= zoom change. A
+ * surface sized in px around `rem` text scales its font size and chrome by it.
+ */
+export function rootFontSizePx(): number {
+	const px = parseFloat(getComputedStyle(document.documentElement).fontSize);
+	return Number.isFinite(px) && px > 0 ? px : 16;
+}
+
 export interface LabelWidthOptions {
 	/** Size the labels render at, in px: `text-xs` is 12, `text-sm` is 14. */
 	fontSizePx: number;

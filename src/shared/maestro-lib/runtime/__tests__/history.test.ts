@@ -278,19 +278,15 @@ describe('createRuntimeHistory', () => {
 		});
 	});
 
-	describe('remove and update', () => {
-		it('deletes and validates an entry of the agent own History', async () => {
+	describe('remove', () => {
+		it('deletes an entry of the agent own History', async () => {
 			addAgent('a1');
 			writeOwn('a1', [entry('e1', 1), entry('e2', 2)]);
 			const history = make();
 
-			expect(await history.api.update('a1', 'e1', { validated: true })).toEqual({
-				ok: true,
-				value: { updated: true },
-			});
 			expect(await history.api.remove('a1', 'e2')).toEqual({ ok: true, value: { removed: true } });
 			const listed = await history.api.list('a1');
-			expect(listed.ok && listed.value).toEqual([entry('e1', 1, { validated: true })]);
+			expect(listed.ok && listed.value).toEqual([entry('e1', 1)]);
 		});
 
 		it('leaves an entry another Maestro shared alone: it is not this host to edit', async () => {
@@ -305,20 +301,16 @@ describe('createRuntimeHistory', () => {
 			expect(readShared('laptop').map((e) => e.id)).toEqual(['theirs']);
 		});
 
-		it('answers not-found for an unknown agent and invalid for a missing id or change', async () => {
+		it('answers not-found for an unknown agent and invalid for a missing id', async () => {
 			addAgent('a1');
 			const history = make();
 			expect(await history.api.remove('ghost', 'e1')).toMatchObject({
 				ok: false,
 				error: { code: 'not-found', method: 'history.remove' },
 			});
-			expect(await history.api.update('a1', '', { validated: true })).toMatchObject({
+			expect(await history.api.remove('a1', '')).toMatchObject({
 				ok: false,
-				error: { code: 'invalid', method: 'history.update' },
-			});
-			expect(await history.api.update('a1', 'e1', {})).toMatchObject({
-				ok: false,
-				error: { code: 'invalid', method: 'history.update' },
+				error: { code: 'invalid', method: 'history.remove' },
 			});
 		});
 
@@ -344,18 +336,14 @@ describe('createRuntimeHistory', () => {
 	// L31: a synopsis is written after its turn's end, so a client that read the History at the
 	// end holds a list without it until the runtime says the History changed.
 	describe('onChanged', () => {
-		it('says each write that changed the agent History: an append, a remove, an update', async () => {
+		it('says each write that changed the agent History: an append and a remove', async () => {
 			addAgent('a1');
 			const changed: string[] = [];
 			const history = make({ onChanged: (agentId) => changed.push(agentId) });
 			await history.writer.append('a1', entry('e1', 1));
 			expect(changed).toEqual(['a1']);
-			expect(await history.api.update('a1', 'e1', { validated: true })).toEqual({
-				ok: true,
-				value: { updated: true },
-			});
 			expect(await history.api.remove('a1', 'e1')).toEqual({ ok: true, value: { removed: true } });
-			expect(changed).toEqual(['a1', 'a1', 'a1']);
+			expect(changed).toEqual(['a1', 'a1']);
 		});
 
 		it('says nothing for an edit that changed nothing or was refused', async () => {

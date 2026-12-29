@@ -2,11 +2,10 @@
  * Tests for retryStore - the Agent Resilience auto-retry engine.
  *
  * Covers scheduling/classification gating, the scheduled → in-flight state
- * machine, backoff continuation, resend vs batch-resume modes, dispatch
- * supersession, and the manual retry-now / cancel / settle transitions.
+ * machine, backoff continuation, dispatch supersession, and the manual retry-now / cancel / settle transitions.
  *
  * Uses fake timers so the scheduled setTimeout is deterministic. `fireRetry`
- * invokes `processQueuedItem` (or the batch resumer) synchronously before its
+ * invokes `processQueuedItem` synchronously before its
  * first await, so assertions can run immediately after a timer flush or
  * retryNow without additional microtask flushing.
  */
@@ -25,7 +24,6 @@ import {
 	hasPendingRetry,
 	getOutage,
 	sessionHasActiveOutage,
-	registerBatchResumer,
 	registerDispatchDepsProvider,
 	noteDirectDispatch,
 	replayAfterAuth,
@@ -121,7 +119,7 @@ function setupTabs(id: string, tabIds: string[], overrides = {}) {
 	useSessionStore.setState({ sessions: [session] } as any);
 }
 
-/** Record a dispatch snapshot so a `resend` retry has something to replay. */
+/** Record a dispatch snapshot so a retry has something to replay. */
 function seedSnapshot(id: string, tabId: string) {
 	noteDispatch(id, { id: 'item-1', timestamp: 1, tabId, type: 'message', text: 'hi' }, deps);
 }
@@ -135,13 +133,11 @@ beforeEach(() => {
 	// opposite, and `fireRetry` reads that as a prompt that was never sent.
 	processQueuedItem = vi.fn().mockResolvedValue(true);
 	useAgentStore.setState({ processQueuedItem } as any);
-	registerBatchResumer(null);
 });
 
 afterEach(() => {
 	vi.clearAllTimers();
 	vi.useRealTimers();
-	registerBatchResumer(null);
 	registerDispatchDepsProvider(null);
 });
 
@@ -178,7 +174,6 @@ describe('scheduleRetryForError - classification gating', () => {
 
 		const entry = getRetryEntry('s1', 't1');
 		expect(entry?.strategy).toBe('availability');
-		expect(entry?.mode).toBe('resend');
 		expect(entry?.status).toBe('scheduled');
 		expect(entry?.attempt).toBe(0);
 		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(0));
@@ -1448,27 +1443,6 @@ describe('hasPendingRetry', () => {
 	});
 });
 
-describe('batch-resume mode', () => {
-	it('schedules without a snapshot and resumes the batch instead of resending', () => {
-		const resumer = vi.fn();
-		registerBatchResumer(resumer);
-		setupSession('s15', 't1');
-		// No snapshot - batch resume does not need one.
-
-		expect(scheduleRetryForError('s15', 't1', overload(), { batch: true })).toBe(true);
-		expect(getRetryEntry('s15', 't1')?.mode).toBe('batch-resume');
-
-		vi.advanceTimersByTime(availabilityDelayMs(0));
-		expect(resumer).toHaveBeenCalledWith('s15');
-		expect(processQueuedItem).not.toHaveBeenCalled();
-	});
-
-	it('returns false when batch mode is requested but no resumer is registered', () => {
-		setupSession('s16', 't1');
-		expect(scheduleRetryForError('s16', 't1', overload(), { batch: true })).toBe(false);
-	});
-});
-
 describe('outage records (transcript status card)', () => {
 	it('scheduling creates an active outage keyed to the retry entry', () => {
 		setupSession('o1', 't1');
@@ -2658,13 +2632,13 @@ describe('Grok context-limit recovery is a visible blocker', () => {
 	}
 
 	/** The user's Grok turn goes out and is refused on the context limit. */
-	function failGrokOnContextLimit(id: string, tabId: string, options?: { batch?: boolean }) {
+	function failGrokOnContextLimit(id: string, tabId: string) {
 		noteDispatch(
 			id,
 			{ id: `turn-${id}`, timestamp: 1, tabId, type: 'message', text: ORIGINAL_PROMPT },
 			deps
 		);
-		return scheduleRetryForError(id, tabId, grokContextLimit(), options);
+		return scheduleRetryForError(id, tabId, grokContextLimit());
 	}
 
 	function grokTab(id: string, tabId: string) {
@@ -2789,15 +2763,6 @@ describe('Grok context-limit recovery is a visible blocker', () => {
 		await vi.advanceTimersByTimeAsync(0);
 
 		expectNothingTakenOver('g5', 't1');
-	});
-
-	it('leaves an Auto Run task to the batch, unchanged', () => {
-		setupGrok('g6', 't1');
-		expect(failGrokOnContextLimit('g6', 't1', { batch: true })).toBe(false);
-		// The batch owns the turn: the recovery is never consulted, so not even the
-		// blocker decline runs for an Auto Run task.
-		expect(blockerWarns()).toHaveLength(0);
-		expectNothingTakenOver('g6', 't1');
 	});
 
 	it('scopes the blocker to compaction: a Grok availability refusal still retries', () => {
@@ -3096,7 +3061,6 @@ describe('scheduleHarnessRulesRetry', () => {
 		expect(entry).toMatchObject({
 			status: 'scheduled',
 			strategy: 'availability',
-			mode: 'resend',
 			attempt: 0,
 			nextRetryAt: NOW,
 			heldItemId: 'item-1',
@@ -3150,19 +3114,6 @@ describe('scheduleHarnessRulesRetry', () => {
 
 		expect(scheduleHarnessRulesRetry('hr4', 't1', tuiExited())).toBe(false);
 		expect(getRetryEntry('hr4', 't1')).toBeUndefined();
-	});
-
-	it('resumes a batch at once in batch mode', () => {
-		const resumer = vi.fn();
-		registerBatchResumer(resumer);
-		setupSession('hr5', 't1');
-
-		expect(scheduleHarnessRulesRetry('hr5', 't1', tuiExited(), { batch: true })).toBe(true);
-		expect(getRetryEntry('hr5', 't1')).toMatchObject({ mode: 'batch-resume', nextRetryAt: NOW });
-
-		vi.advanceTimersByTime(0);
-		expect(resumer).toHaveBeenCalledWith('hr5');
-		expect(processQueuedItem).not.toHaveBeenCalled();
 	});
 });
 

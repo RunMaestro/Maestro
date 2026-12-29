@@ -569,6 +569,17 @@ describe('BaseSessionStorage', () => {
 			expect(results).toHaveLength(0);
 		});
 
+		it('skips loading transcript messages when searchMode is title', async () => {
+			const storage = new TestSessionStorage();
+			storage.sessions = [makeSession('s-1')];
+			// If getSearchableMessages were called, this session would throw and be skipped.
+			storage.failingSessions.add('s-1');
+
+			const results = await storage.searchSessions('/test', 'Session s-1', 'title');
+			expect(results).toHaveLength(1);
+			expect(results[0].matchType).toBe('title');
+		});
+
 		it('continues searching when getSearchableMessages fails for a session', async () => {
 			const storage = new TestSessionStorage();
 			storage.sessions = [makeSession('s-1'), makeSession('s-2')];

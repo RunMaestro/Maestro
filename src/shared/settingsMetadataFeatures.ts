@@ -9,6 +9,7 @@
 import type { SettingMetadata } from './settingsMetadata';
 import { ENCORE_FEATURE_DEFAULTS } from './encoreFeatureDefaults';
 import { DEFAULT_CUE_SAVE_BATTERY } from './cue/battery-hold';
+import { DEFAULT_CUE_INJECTION_SECOND_OPINION } from './cue/injection-second-opinion';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from './cue/retention';
 import { DEFAULT_DOWNLOAD_BASE } from './local-models/download-base';
 import { DEFAULT_QUICK_CHAT_SETTINGS } from './quickChat';
@@ -110,7 +111,7 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	localModelEndpoints: {
 		description:
-			'Local Models endpoints: model servers you run (Ollama, LM Studio, any OpenAI-compatible URL). Each entry is { id, name, kind, baseUrl, apiKeyEnvVar?, enabled }. API keys are never stored here: apiKeyEnvVar names a variable in Settings -> Environment.',
+			'Local Models endpoints: model servers you run (Ollama, LM Studio, any OpenAI-compatible URL). Each entry is { id, name, kind, baseUrl, apiKeyEnvVar?, forwardsToCloud?, enabled }. API keys are never stored here: apiKeyEnvVar names a variable in Settings -> Environment. forwardsToCloud marks a local proxy whose models run in a cloud.',
 		type: 'array',
 		default: [],
 		category: 'integrations',
@@ -120,6 +121,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Maestro proxy default for every local agent with gateway support: off, passthrough, compress, or compress-early. An agent follows it while its routing is what the default gives it; an agent set otherwise (its own mode, its own gateway, a group setting) is an override and keeps its setting. Changing it moves every following agent, from Settings > Models > Gateway or from here; a change made while Maestro is closed is applied when it next starts. New agents start on it. SSH remote agents, agents on a model source and providers without gateway support stay direct.',
 		type: 'string',
 		default: 'off',
+		category: 'integrations',
+	},
+	tokenProxyHoldout: {
+		description:
+			'Holdout test for the Maestro token proxy: half of new conversations on a compress mode go to the provider unshortened, and `maestro-cli models proxy status` compares what the provider counted for each half. A conversation keeps its half until it ends, also after this is turned off. Needs usage statistics.',
+		type: 'boolean',
+		default: false,
 		category: 'integrations',
 	},
 	tokenProxyDefaultApplied: {
@@ -230,6 +238,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Collapse repeated Maestro Cue runs in the History panel into one row per trigger, showing the run count, the most recent run time, and a failure count. Expand a row to reach the individual runs. Turn this off to list every Cue run separately.',
 		type: 'boolean',
 		default: true,
+		category: 'advanced',
+	},
+	cueInjectionSecondOpinion: {
+		description:
+			"Before Maestro Cue's prompt-injection screen stops a run on a local classifier's score, ask the System One engine about the same text. Only a definite answer that nothing is wrong clears it. Off by default, because the flagged text then goes to that engine. A cloud engine is sent only text of a public GitHub repository, never webhook or workspace text.",
+		type: 'boolean',
+		default: DEFAULT_CUE_INJECTION_SECOND_OPINION,
 		category: 'advanced',
 	},
 	coworkingBrowserInteraction: {

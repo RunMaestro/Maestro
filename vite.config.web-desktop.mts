@@ -124,7 +124,6 @@ export default defineConfig(({ mode }) => ({
 		alias: {
 			// Aliases for the renderer's own imports.
 			'@renderer': path.join(__dirname, 'src/renderer'),
-			'@web': path.join(__dirname, 'src/web'),
 			'@shared': path.join(__dirname, 'src/shared'),
 			// Critical: redirect Electron + Sentry imports to web shims.
 			electron: path.join(__dirname, 'src/web-desktop/electron-shim.ts'),

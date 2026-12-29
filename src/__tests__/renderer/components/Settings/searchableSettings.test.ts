@@ -616,6 +616,7 @@ describe('searchableSettings', () => {
 			['local models', 'local-models-models'],
 			['future agents', 'local-models-gateway'],
 			['default proxy', 'local-models-gateway'],
+			['holdout test', 'local-models-proxy-holdout'],
 			['getting started', 'local-models-start-here'],
 			['ask an agent', 'local-models-start-here'],
 			['models overview', 'local-models-overview'],
@@ -725,6 +726,7 @@ describe('searchableSettings', () => {
 				'local-models-refusal-side-step': 'system-two',
 				'local-models-model-map': 'system-two',
 				'models-tier-defaults': 'system-two',
+				'local-models-proxy-holdout': 'gateway',
 				'local-models-gateway': 'gateway',
 			});
 		});

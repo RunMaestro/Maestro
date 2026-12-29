@@ -83,6 +83,7 @@ import { GhostIconButton } from '../../../ui/GhostIconButton';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { CardDisclosure, CardRowTitle, CardWarning } from './CardParts';
 import { LocalModelsProxyUsage } from './LocalModelsProxyUsage';
+import { TokenProxyHoldoutSetting } from './TokenProxyHoldoutSetting';
 import { SegmentedControl } from '../../../ui/SegmentedControl';
 
 export interface LocalModelsGatewaySectionProps {
@@ -244,6 +245,7 @@ export function LocalModelsGatewaySection({ theme }: LocalModelsGatewaySectionPr
 						</p>
 					)}
 				</div>
+				<TokenProxyHoldoutSetting theme={theme} report={proxy.report} />
 				{agents.length === 0 ? (
 					<p className="text-xs opacity-70" data-testid="local-models-gateway-empty">
 						No agents yet.

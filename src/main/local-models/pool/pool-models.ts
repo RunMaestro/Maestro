@@ -7,7 +7,7 @@
 import { createHash } from 'crypto';
 
 import { allLocalModels, getLocalModel } from '../../../shared/local-models/model-catalog';
-import { POOL_MODEL_KINDS } from '../../../shared/local-models/pool';
+import { poolRunsKind } from '../../../shared/local-models/pool';
 import type { LocalModelEntry, LocalModelKind } from '../../../shared/local-models/types';
 import { isInstalled } from '../model-store';
 
@@ -27,7 +27,7 @@ function modelDigest(entry: LocalModelEntry): string {
 /** A catalog model as the pool names it, installed or not. Null for a model the pool does not run. */
 export function poolModel(modelId: string): PoolModel | null {
 	const entry = getLocalModel(modelId);
-	if (!entry || !POOL_MODEL_KINDS.includes(entry.kind)) return null;
+	if (!entry || !poolRunsKind(entry.kind)) return null;
 	return { id: entry.id, name: entry.displayName, kind: entry.kind, digest: modelDigest(entry) };
 }
 

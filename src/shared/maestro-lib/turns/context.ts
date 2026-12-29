@@ -345,6 +345,7 @@ export async function loadTurnContext(
 			command,
 			providerConfig,
 			globalEnvVars: stringRecord(settingsData.shellEnvVars),
+			processEnv: process.env,
 			...system,
 			prompts: {
 				...system.prompts,

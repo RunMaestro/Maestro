@@ -64,6 +64,7 @@ interface AddOptions extends JsonOption {
 	url?: string;
 	name?: string;
 	apiKeyEnv?: string;
+	forwardsToCloud?: boolean;
 	disabled?: boolean;
 }
 
@@ -73,6 +74,8 @@ interface UpdateOptions extends JsonOption {
 	name?: string;
 	apiKeyEnv?: string;
 	clearApiKeyEnv?: boolean;
+	/** False from `--no-forwards-to-cloud`; undefined when neither flag is passed. */
+	forwardsToCloud?: boolean;
 	enable?: boolean;
 	disable?: boolean;
 }
@@ -146,6 +149,7 @@ export function modelsEndpointsAdd(options: AddOptions): void {
 		kind,
 		baseUrl,
 		apiKeyEnvVar: options.apiKeyEnv,
+		forwardsToCloud: options.forwardsToCloud,
 		enabled: !options.disabled,
 	});
 	if (!change.ok) failCommand(change.message, options.json, ExitCode.InvalidUsage);
@@ -168,6 +172,7 @@ export function modelsEndpointsAdd(options: AddOptions): void {
 	console.log(`  ID:   ${endpoint.id}`);
 	console.log(`  Kind: ${LOCAL_MODEL_ENDPOINT_KIND_LABELS[endpoint.kind]}`);
 	console.log(`  URL:  ${endpoint.baseUrl}`);
+	if (endpoint.forwardsToCloud) console.log('  Forwards to a cloud');
 	if (!endpoint.enabled) console.log('  Disabled');
 	if (resolved === false) {
 		// Saved anyway: the user may be about to add the variable. Say so now
@@ -204,11 +209,12 @@ export function modelsEndpointsUpdate(ref: string, options: UpdateOptions): void
 		options.name !== undefined ||
 		options.apiKeyEnv !== undefined ||
 		options.clearApiKeyEnv ||
+		options.forwardsToCloud !== undefined ||
 		options.enable ||
 		options.disable;
 	if (!changesSomething) {
 		usage(
-			'Nothing to change. Pass --name, --url, --kind, --api-key-env, --clear-api-key-env, --enable, or --disable.'
+			'Nothing to change. Pass --name, --url, --kind, --api-key-env, --clear-api-key-env, --forwards-to-cloud, --no-forwards-to-cloud, --enable, or --disable.'
 		);
 	}
 
@@ -225,6 +231,7 @@ export function modelsEndpointsUpdate(ref: string, options: UpdateOptions): void
 		kind: kind ?? current.kind,
 		baseUrl: options.url ?? current.baseUrl,
 		...(apiKeyEnvVar !== undefined ? { apiKeyEnvVar } : {}),
+		forwardsToCloud: options.forwardsToCloud ?? current.forwardsToCloud,
 		enabled: options.enable ? true : options.disable ? false : current.enabled,
 	});
 	if (!change.ok) usage(change.message);
@@ -246,6 +253,7 @@ export function modelsEndpointsUpdate(ref: string, options: UpdateOptions): void
 	console.log(formatSuccess(`Updated endpoint "${endpoint.name}" (${endpoint.id})`));
 	console.log(`  Kind: ${LOCAL_MODEL_ENDPOINT_KIND_LABELS[endpoint.kind]}`);
 	console.log(`  URL:  ${endpoint.baseUrl}`);
+	if (endpoint.forwardsToCloud) console.log('  Forwards to a cloud');
 	console.log(`  ${endpoint.enabled ? 'Enabled' : 'Disabled'}`);
 	if (resolved === false) {
 		console.log(

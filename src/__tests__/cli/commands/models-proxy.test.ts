@@ -26,6 +26,7 @@ import type {
 	TokenProxyReport,
 } from '../../../shared/local-models/token-proxy';
 import { TOKEN_PROXY_OPPORTUNITY_NOTE } from '../../../shared/local-models/token-proxy';
+import { compareProxyHoldout } from '../../../shared/local-models/token-proxy-holdout';
 import {
 	TOKEN_PROXY_EVIDENCE_SEPARATION_NOTE,
 	TOKEN_PROXY_UNKNOWN_LABELS,
@@ -197,6 +198,40 @@ describe('models proxy status command', () => {
 		expect(output).toContain('Token counts are estimates at 4 characters per token.');
 		expect(output).toContain(`${HASH}  2400 -> 300 tokens`);
 		expect(exitSpy).not.toHaveBeenCalled();
+	});
+
+	it('says how to turn the holdout test on, and prints a result for each route and mode', async () => {
+		mockSend({ success: true, report: { ...RUNNING, holdout: { on: false, recording: true } } });
+		await modelsProxyStatus({});
+		expect(logSpy.mock.calls[0][0]).toContain('maestro-cli settings set tokenProxyHoldout true');
+
+		const holdout = [
+			compareProxyHoldout({
+				route: 'anthropic',
+				mode: 'compress-early',
+				enrolled: { compressed: 4, 'held-out': 5 },
+				conversations: [],
+			}),
+		];
+		mockSend({
+			success: true,
+			report: {
+				...RUNNING,
+				holdout: { on: true, recording: true },
+				usage: { ...RUNNING.usage, holdout },
+			},
+		});
+		await modelsProxyStatus({});
+		const output = logSpy.mock.calls[1][0] as string;
+		expect(output).toMatch(/Holdout test\n\s+.*compress early/i);
+		expect(output).toContain('Collecting: 0 shortened and 0 held-out conversations so far');
+		expect(output).toMatch(/Held out\s+0 of 5 conversations compared/);
+	});
+
+	it('prints nothing about the holdout test for a desktop that predates it', async () => {
+		mockSend({ success: true, report: RUNNING });
+		await modelsProxyStatus({});
+		expect(logSpy.mock.calls[0][0]).not.toContain('Holdout test');
 	});
 
 	it('says which setting sends an agent past the proxy', async () => {

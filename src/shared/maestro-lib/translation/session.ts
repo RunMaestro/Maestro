@@ -7,6 +7,7 @@ import { resolveTabProvider, type ProviderSwitchTab } from '../agents/providerSw
 import type { NativeSessionBinding } from '../agents/providerSwap';
 import { swapProviderOverrides, type ProviderOverridesHolder } from '../agents/providerOverrides';
 import type {
+	ProjectKnowledge,
 	ProviderMigrationState,
 	TranslationTabMapping,
 	HistoryTranslationMapping,
@@ -97,6 +98,7 @@ export interface TranslatableSession {
 	snoozedTabs?: Array<{ type: string; tab?: any; members?: any[] }>;
 	providerMigration?: ProviderMigrationState;
 	providerTranslationHistoryMappings?: HistoryTranslationMapping[];
+	projectKnowledge?: ProjectKnowledge;
 	[key: string]: any;
 }
 
@@ -252,7 +254,7 @@ export function commitTranslationSession<T extends TranslatableSession>(
 	destination: ToolType,
 	operationId: string,
 	mappings: TranslationTabMapping[],
-	knowledgeDirectory?: string,
+	projectKnowledge?: ProjectKnowledge,
 	sourceProvider: ToolType = session.toolType,
 	tabId?: string,
 	deferredTabs: TranslationTab[] = []
@@ -404,7 +406,6 @@ export function commitTranslationSession<T extends TranslatableSession>(
 			state: 'committed',
 			verification: 'unverified',
 		},
-		providerTranslationKnowledgeDirectory: knowledgeDirectory,
 		providerTranslationHistoryMappings:
 			tabId !== undefined && destination !== session.toolType
 				? session.providerTranslationHistoryMappings
@@ -435,6 +436,16 @@ export function commitTranslationSession<T extends TranslatableSession>(
 				...swapProviderOverrides(session as ProviderOverridesHolder, destination),
 				codexTransport: undefined,
 			}),
+		// The knowledge belongs to the provider it was written for. A one-tab migration to
+		// another provider parks it with that provider's settings, where its turns read it.
+		...(tabId === undefined || destination === session.toolType
+			? { projectKnowledge }
+			: {
+					providerOverrides: {
+						...session.providerOverrides,
+						[destination]: { ...session.providerOverrides?.[destination], projectKnowledge },
+					},
+				}),
 	};
 }
 

@@ -23,7 +23,6 @@ import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
 import { openLastAutoRunProgramme } from '../../services/autoRunProgramme';
 import { toggleAllUnreadFilters } from '../../services/unreadFilters';
 import { toggleInAppToasts } from '../../services/inAppToasts';
-import { openWaitingAgentModal } from '../../services/agentModals';
 import { toggleCurtains } from '../../services/curtains';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { getGitShortcutActions } from '../../services/gitShortcutActions';
@@ -893,7 +892,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				trackShortcut('curtains');
 			} else if (ctx.isShortcut(e, 'agentModals')) {
 				e.preventDefault();
-				openWaitingAgentModal();
+				useModalStore.getState().openModal('agentModals');
 				trackShortcut('agentModals');
 			} else if (ctx.isShortcut(e, 'didYouKnow')) {
 				e.preventDefault();

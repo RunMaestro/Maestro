@@ -86,12 +86,15 @@ import { fingerprintGrokSpawnSelection } from '../../../../shared/grokSpawnSelec
 import { sha256Hex } from '../../../../shared/maestro-lib/grok/host-seams';
 import type { SpawnProcessConfig } from '../../../../main/ipc/handlers/process/spawn-types';
 import type { SshRemoteConfig } from '../../../../shared/types';
+import { setMaestroLibSshTranslationFs } from '../../../../shared/maestro-lib/host';
+import { projectKnowledgeHost } from '../../../../shared/maestro-lib/translation/knowledge-binding';
+import type { TranslationFs } from '../../../../shared/maestro-lib/translation/fs-port';
 import { MCP_CONFIG_BY_AGENT } from '../../../../shared/plugins/mcp-agent-config';
 import type { ProviderSwitchTab } from '../../../../shared/maestro-lib/agents/providerSwap';
 import type { SpawnResult } from '../../../../main/process-manager/types';
 import * as path from 'path';
 import { resolveSshPath } from '../../../../main/utils/cliDetection';
-import { describe, it, expect, assert, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, assert, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { ipcMain } from 'electron';
 import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
@@ -99,6 +102,7 @@ import {
 	ProcessHandlerDependencies,
 } from '../../../../main/ipc/handlers/process';
 import { getDefaultShell } from '../../../../main/stores/defaults';
+import { isOpencodeReadOnlyConfig } from '../../../../shared/opencodePermissions';
 import { stripThinkingFromTranscript } from '../../../../main/agents/claude-transcript-sanitizer';
 import { checkCustomPath } from '../../../../shared/maestro-lib/launch/path-prober';
 import { getChildProcesses } from '../../../../main/process-manager/utils/childProcessInfo';
@@ -136,6 +140,11 @@ import {
 	resolveTurnActor,
 	resetTurnActors,
 } from '../../../../main/web-server/auth/turn-attribution';
+import { isolateAgentEnv } from '../../../helpers/agentEnvIsolation';
+import { setActivePluginManager } from '../../../../main/plugins/plugin-manager-singleton';
+import { spawnTurn } from '../../../../main/ipc/handlers/process/spawn-turn';
+import { powerManager } from '../../../../main/power-manager';
+import { setupExitListener } from '../../../../main/process-listeners/exit-listener';
 
 // Mock electron's ipcMain
 vi.mock('electron', async () =>
@@ -3536,6 +3545,550 @@ describe('process IPC handlers', () => {
 				expect(spawnCall.customEnvVars?.NODE_PATH).toBeUndefined();
 			});
 
+			// claude 2.1.358 still offers Monitor with the background-task variable
+			// set, and maestro-p quits claude at the end of the turn, so a Monitor
+			// started on the TUI path dies with nobody told.
+			describe('denied tools', () => {
+				isolateAgentEnv();
+
+				/** Run the real arg helpers for the next assembly of a turn's args. */
+				async function useRealOverridesOnce(): Promise<void> {
+					const { applyAgentConfigOverrides, buildAgentArgs } =
+						await import('../../../../shared/maestro-lib/launch/agent-args');
+					const actual = await vi.importActual<
+						typeof import('../../../../shared/maestro-lib/launch/agent-args')
+					>('../../../../shared/maestro-lib/launch/agent-args');
+					vi.mocked(buildAgentArgs).mockImplementationOnce(actual.buildAgentArgs);
+					vi.mocked(applyAgentConfigOverrides).mockImplementationOnce(
+						actual.applyAgentConfigOverrides
+					);
+				}
+
+				async function spawnClaude(options: {
+					tui: boolean;
+					readOnly?: boolean;
+					globalValue?: string;
+				}): Promise<{ args: string[]; customEnvVars?: Record<string, string> }> {
+					await useRealOverridesOnce();
+					const { getAgentDefinition } = await import('../../../../main/agents/definitions');
+					mockAgentDetector.getAgent.mockResolvedValue({
+						...getAgentDefinition('claude-code'),
+						path: '/opt/homebrew/bin/claude',
+					});
+					mockProcessManager.spawn.mockReturnValue({ pid: 4248, success: true });
+					mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+						key === 'shellEnvVars' && options.globalValue !== undefined
+							? { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: options.globalValue }
+							: defaultValue
+					);
+					if (options.tui) {
+						mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+							key === 'sessions'
+								? [
+										{
+											id: 'session-monitor',
+											enableMaestroP: true,
+											maestroPMode: 'interactive',
+											maestroPPath: MAESTRO_P_PATH,
+										},
+									]
+								: defaultValue
+						);
+					}
+					await handlers.get('process:spawn')!({} as any, {
+						sessionId: 'session-monitor-ai-tab-1',
+						toolType: 'claude-code',
+						cwd: '/test',
+						command: '/usr/local/bin/claude',
+						args: claudeCodeAgent.args,
+						prompt: 'hi',
+						...(options.readOnly && { permissionMode: 'readonly', readOnlyMode: true }),
+					});
+					return mockProcessManager.spawn.mock.calls[0][0];
+				}
+
+				it.each([
+					['read-only', true, 'plan'],
+					['ordinary', undefined, 'build'],
+				])('runs a %s OpenCode turn on the right agent', async (_label, readOnly, agentName) => {
+					await useRealOverridesOnce();
+					const { getAgentDefinition } = await import('../../../../main/agents/definitions');
+					mockAgentDetector.getAgent.mockResolvedValue(getAgentDefinition('opencode'));
+					mockProcessManager.spawn.mockReturnValue({ pid: 4249, success: true });
+
+					await handlers.get('process:spawn')!({} as any, {
+						sessionId: 'session-opencode-ai-tab-1',
+						toolType: 'opencode',
+						cwd: '/test',
+						command: 'opencode',
+						args: [],
+						prompt: 'hi',
+						sessionCustomArgs: '--agent build',
+						...(readOnly && { permissionMode: 'readonly', readOnlyMode: true }),
+					});
+
+					const { args, customEnvVars } = mockProcessManager.spawn.mock.calls[0][0];
+					expect(args.filter((_arg: string, i: number) => args[i - 1] === '--agent')).toEqual([
+						agentName,
+					]);
+					expect(isOpencodeReadOnlyConfig(customEnvVars.OPENCODE_CONFIG_CONTENT)).toBe(!!readOnly);
+				});
+
+				it.each([
+					['print', false],
+					['TUI', true],
+				])('turns the shell tools off for a read-only turn on the %s path', async (_label, tui) => {
+					const registerInteractiveReplay = vi.fn();
+					reRegisterWith({ interactiveReplayController: { registerInteractiveReplay } as any });
+
+					const spawnCall = await spawnClaude({ tui, readOnly: true });
+					expect(spawnCall.args[0] === MAESTRO_P_PATH).toBe(tui);
+					expect(spawnCall.args).toEqual(expect.arrayContaining(['--permission-mode', 'plan']));
+					expect(spawnCall.args).toContain('--disallowedTools=Bash');
+					expect(spawnCall.args).toContain('--disallowedTools=PowerShell');
+
+					if (!tui) return;
+					const { buildApiSpawnConfig } = registerInteractiveReplay.mock.calls[0][1];
+					await useRealOverridesOnce();
+					const replay = await buildApiSpawnConfig({ prompt: 'hi' });
+					expect(replay.args).toContain('--print');
+					expect(replay.args).toContain('--disallowedTools=Bash');
+				});
+
+				it.each([
+					['print', false],
+					['TUI', true],
+				])('denies Monitor on the %s path', async (_label, tui) => {
+					const spawnCall = await spawnClaude({ tui });
+					expect(spawnCall.args[0] === MAESTRO_P_PATH).toBe(tui);
+					expect(spawnCall.args).toContain('--disallowedTools=Monitor');
+					expect(spawnCall.customEnvVars?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
+				});
+
+				it.each([
+					['print', false],
+					['TUI', true],
+				])('honors a global 0 on the %s path', async (_label, tui) => {
+					const spawnCall = await spawnClaude({ tui, globalValue: '0' });
+					expect(spawnCall.args).not.toContain('--disallowedTools=Monitor');
+					// The agent default must not beat the user's global value in the child.
+					expect(spawnCall.customEnvVars?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('0');
+				});
+
+				it('keeps the denial when a TUI turn replays on the print path', async () => {
+					const registerInteractiveReplay = vi.fn();
+					reRegisterWith({ interactiveReplayController: { registerInteractiveReplay } as any });
+
+					await spawnClaude({ tui: true });
+
+					expect(registerInteractiveReplay).toHaveBeenCalledTimes(1);
+					const { buildApiSpawnConfig } = registerInteractiveReplay.mock.calls[0][1];
+					// The replay assembles its args again rather than reusing the first list.
+					await useRealOverridesOnce();
+					const replay = await buildApiSpawnConfig({ prompt: 'hi' });
+					expect(replay.args).toContain('--print');
+					expect(replay.args).toContain('--disallowedTools=Monitor');
+				});
+			});
+
+			// maestro-p exits 2 when the plan quota runs out mid-turn, and the replay
+			// controller reruns the prompt under `claude --print`. The user must get the
+			// turn they sent, with only the token source changed.
+			describe('quota replay', () => {
+				isolateAgentEnv();
+
+				const spawnId = 'session-quota-ai-tab-1';
+				let emitter: EventEmitter;
+				let sessions: Array<Record<string, unknown>>;
+				let shellEnvVars: Record<string, string>;
+				let agentConfigs: Record<string, Record<string, unknown>>;
+
+				beforeEach(async () => {
+					const agentArgs = await import('../../../../shared/maestro-lib/launch/agent-args');
+					const actual = await vi.importActual<
+						typeof import('../../../../shared/maestro-lib/launch/agent-args')
+					>('../../../../shared/maestro-lib/launch/agent-args');
+					vi.mocked(agentArgs.buildAgentArgs).mockImplementation(actual.buildAgentArgs);
+					vi.mocked(agentArgs.applyAgentConfigOverrides).mockImplementation(
+						actual.applyAgentConfigOverrides
+					);
+					const { getAgentDefinition } = await import('../../../../main/agents/definitions');
+					const { getAgentCapabilities } = await import('../../../../main/agents/capabilities');
+					mockAgentDetector.getAgent.mockResolvedValue({
+						...getAgentDefinition('claude-code'),
+						capabilities: getAgentCapabilities('claude-code'),
+						path: '/opt/homebrew/bin/claude',
+					});
+					mockProcessManager.spawn.mockReturnValue({ pid: 4250, success: true });
+
+					sessions = [
+						{
+							id: 'session-quota',
+							enableMaestroP: true,
+							maestroPMode: 'interactive',
+							maestroPPath: MAESTRO_P_PATH,
+							aiTabs: [{ id: 'tab-1', agentSessionId: 'sent-with' }],
+						},
+					];
+					shellEnvVars = { FROM_SHELL_SETTINGS: 'at-send' };
+					agentConfigs = { 'claude-code': { effort: 'low', customArgs: '--from-agent-config' } };
+					mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+						key === 'sessions' ? sessions : defaultValue
+					);
+					mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+						key === 'shellEnvVars' ? shellEnvVars : defaultValue
+					);
+					mockAgentConfigsStore.get.mockImplementation(() => agentConfigs);
+
+					let relaySpawn = 0;
+					vi.mocked(preparePermissionRelayArgs).mockImplementation(async () => [
+						'--permission-prompt-tool',
+						'relay',
+						'--mcp-config',
+						`/user-data/relay-${++relaySpawn}.json`,
+					]);
+
+					emitter = new EventEmitter();
+					const interactiveReplayController = createInteractiveReplayController<any>({
+						emitter,
+						sampleUsage: vi.fn().mockResolvedValue(undefined),
+						updateSessionInteractive: vi.fn(),
+						emitModeResolved: vi.fn(),
+						spawnReplay: (_sessionId, config) => spawnTurn(mockProcessManager as any, config),
+					});
+					reRegisterWith({ interactiveReplayController });
+				});
+
+				afterEach(async () => {
+					setActivePluginManager(null);
+					vi.mocked(preparePermissionRelayArgs).mockReset();
+					vi.mocked(preparePermissionRelayArgs).mockResolvedValue([]);
+					const { isWindows } = await import('../../../../shared/platformDetection');
+					vi.mocked(isWindows).mockImplementation(() => process.platform === 'win32');
+					const { buildAgentArgs, applyAgentConfigOverrides } =
+						await import('../../../../shared/maestro-lib/launch/agent-args');
+					vi.mocked(buildAgentArgs).mockImplementation((_agent, opts) => opts.baseArgs || []);
+					vi.mocked(applyAgentConfigOverrides).mockImplementation((_agent, args) => ({
+						args,
+						modelSource: 'default',
+						customArgsSource: 'none',
+						customEnvSource: 'none',
+						effectiveCustomEnvVars: undefined,
+					}));
+				});
+
+				/** Send a TUI turn, without ending it. */
+				const sendTurn = (overrides: Record<string, unknown> = {}) =>
+					handlers.get('process:spawn')!({} as any, {
+						sessionId: spawnId,
+						tabId: 'tab-1',
+						toolType: 'claude-code',
+						cwd: '/test',
+						command: '/usr/local/bin/claude',
+						args: claudeCodeAgent.args,
+						prompt: 'do the work',
+						agentSessionId: 'sent-with',
+						permissionMode: 'full',
+						querySource: 'user',
+						...overrides,
+					});
+
+				/** Send a TUI turn, run `beforeExit`, exit 2, and return both spawns. */
+				async function runTurnIntoQuota(
+					overrides: Record<string, unknown> = {},
+					beforeExit: () => void = () => {}
+				) {
+					await sendTurn(overrides);
+					expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
+					beforeExit();
+					emitter.emit('exit', spawnId, 2);
+					await vi.waitFor(() => expect(mockProcessManager.spawn).toHaveBeenCalledTimes(2));
+					const [[turn], [replay]] = mockProcessManager.spawn.mock.calls;
+					expect(turn.args[0]).toBe(MAESTRO_P_PATH);
+					return { turn, replay };
+				}
+
+				const valuesOf = (args: string[], flag: string) =>
+					args.flatMap((arg, i) => (arg === flag ? [args[i + 1]] : []));
+
+				it.each([
+					['POSIX', false],
+					['Windows', true],
+				])(
+					'reruns the turn the user sent, changing only the token source (%s)',
+					async (_label, windows) => {
+						const { isWindows } = await import('../../../../shared/platformDetection');
+						vi.mocked(isWindows).mockReturnValue(windows);
+						// A Windows spawn copies this process's env, and a test run started from
+						// inside Maestro inherits Electron's Node switch.
+						vi.stubEnv('ELECTRON_RUN_AS_NODE', undefined);
+						// The two spawns never share a millisecond, as on a slow machine.
+						let clock = 1_000;
+						const now = vi.spyOn(Date, 'now').mockImplementation(() => (clock += 5));
+						onTestFinished(() => {
+							now.mockRestore();
+							vi.unstubAllEnvs();
+						});
+						const { turn, replay } = await runTurnIntoQuota({
+							args: [...claudeCodeAgent.args, '--allowedTools', 'Read'],
+							sessionCustomModel: 'opus',
+							sessionCustomEffort: 'high',
+							sessionCustomArgs: '--from-session "two words"',
+							sessionCustomEnvVars: {
+								API_TOKEN: 'mine',
+								MAESTRO_CLAUDE_BIN: '/old/claude',
+							},
+							sessionAdditionalDirectories: [{ path: os.tmpdir(), read: true, write: true }],
+							appendSystemPrompt: 'You run inside Maestro',
+							images: ['data:image/png;base64,AAAA'],
+						});
+
+						// maestro-p gets the headless args behind its own script path and strips
+						// what the TUI cannot take, so the rerun is that same list without it.
+						// A prompt file is named after the time it was written, so the file's text
+						// stands in for its path; every other argument must match exactly.
+						// A local turn takes its system prompt from a file on every platform.
+						const promptFlag = '--append-system-prompt-file';
+						const fsp = await import('fs/promises');
+						const promptFiles = new Map(
+							vi.mocked(fsp.writeFile).mock.calls.map(([file, text]) => [file, text] as const)
+						);
+						const withPromptText = (args: string[]) =>
+							args.map((arg, i) =>
+								args[i - 1] === '--append-system-prompt-file' ? promptFiles.get(arg) : arg
+							);
+						expect(withPromptText(replay.args)).toEqual(withPromptText(turn.args.slice(1)));
+						expect(valuesOf(replay.args, '--model')).toEqual(['opus']);
+						expect(valuesOf(replay.args, '--effort')).toEqual(['high']);
+						expect(valuesOf(replay.args, '--allowedTools')).toEqual(['Read']);
+						expect(valuesOf(replay.args, '--add-dir')).toEqual([os.tmpdir()]);
+						expect(valuesOf(withPromptText(replay.args) as string[], promptFlag)).toEqual([
+							'You run inside Maestro',
+						]);
+						expect(replay.args).toEqual(
+							expect.arrayContaining([
+								'--print',
+								'--from-session',
+								'two words',
+								'--dangerously-skip-permissions',
+								'--disallowedTools=Monitor',
+							])
+						);
+
+						// Every field not named here is the original spawn's, whatever is added later.
+						const {
+							command: _turnCommand,
+							args: _turnArgs,
+							customEnvVars: turnEnv,
+							...sent
+						} = turn;
+						const { command, args: _args, customEnvVars, ...rerun } = replay;
+						expect(rerun).toEqual(sent);
+						expect(rerun.images).toEqual(['data:image/png;base64,AAAA']);
+						expect(command).toBe('/usr/local/bin/claude');
+
+						expect(turnEnv.MAESTRO_CLAUDE_BIN).toBe('/usr/local/bin/claude');
+						expect(customEnvVars.API_TOKEN).toBe('mine');
+						expect(customEnvVars).not.toHaveProperty('MAESTRO_CLAUDE_BIN');
+						expect(customEnvVars).not.toHaveProperty('ELECTRON_RUN_AS_NODE');
+					}
+				);
+
+				describe('sleep protection', () => {
+					const held = () => powerManager.getStatus().reasons.includes(`session:${spawnId}`);
+
+					beforeEach(() => {
+						// The app attaches its exit listener at startup, ahead of any turn's
+						// replay handler, and both run on the same exit.
+						setupExitListener(
+							emitter as any,
+							{ powerManager, safeSend: vi.fn(), getWebServer: () => null, patterns: {} } as any
+						);
+					});
+
+					afterEach(() => powerManager.clearAllReasons());
+
+					it('holds the block while the rerun works and releases it on its exit', async () => {
+						await runTurnIntoQuota({}, () => expect(held()).toBe(true));
+						expect(held()).toBe(true);
+
+						emitter.emit('exit', spawnId, 0);
+						expect(held()).toBe(false);
+					});
+
+					it.each([
+						['is refused', () => ({ pid: -1, success: false })],
+						[
+							'throws',
+							() => {
+								throw new Error('spawn failed');
+							},
+						],
+					])('leaves no block when the rerun %s', async (_label, spawnReplay) => {
+						await runTurnIntoQuota({}, () =>
+							mockProcessManager.spawn.mockImplementation(spawnReplay)
+						);
+						expect(held()).toBe(false);
+					});
+
+					it('leaves no block when the rerun cannot be built', async () => {
+						await expect(
+							runTurnIntoQuota({ permissionMode: 'standard' }, () =>
+								vi.mocked(preparePermissionRelayArgs).mockRejectedValue(new Error('no bridge'))
+							)
+						).rejects.toThrow();
+						expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
+						expect(held()).toBe(false);
+					});
+
+					it('leaves no block when the first spawn is refused', async () => {
+						mockProcessManager.spawn.mockReturnValue({ pid: -1, success: false });
+						await expect(sendTurn()).rejects.toThrow('did not start');
+						// A refused spawn emits no exit, so nothing else would release it.
+						expect(held()).toBe(false);
+					});
+
+					it('keeps the block of a live turn when a second spawn for it is refused', () => {
+						const config = { sessionId: spawnId, toolType: 'claude-code' } as any;
+						spawnTurn(mockProcessManager as any, config);
+						mockProcessManager.spawn.mockReturnValue({ pid: -1, success: false });
+						spawnTurn(mockProcessManager as any, config);
+						expect(held()).toBe(true);
+					});
+
+					it('does not hold a block for a terminal', () => {
+						spawnTurn(
+							mockProcessManager as any,
+							{ sessionId: spawnId, toolType: 'terminal' } as any
+						);
+						expect(held()).toBe(false);
+					});
+				});
+
+				// A refused spawn emits no exit, so a replay armed for it would wait for
+				// some later turn's exit and rerun a prompt that never ran.
+				it('does not arm the replay when the first spawn is refused', async () => {
+					mockProcessManager.spawn.mockReturnValue({ pid: -1, success: false });
+					await expect(sendTurn()).rejects.toThrow('did not start');
+					expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
+					expect(deps.interactiveReplayController!.hasInteractiveReplay(spawnId)).toBe(false);
+				});
+
+				it('keeps the live turn replayable when a second send is refused', async () => {
+					await sendTurn({ prompt: 'the live turn' });
+					mockProcessManager.spawn.mockReturnValueOnce({ pid: -1, success: false });
+					await expect(sendTurn({ prompt: 'the refused turn' })).rejects.toThrow('did not start');
+
+					emitter.emit('exit', spawnId, 2);
+					await vi.waitFor(() => expect(mockProcessManager.spawn).toHaveBeenCalledTimes(3));
+					expect(mockProcessManager.spawn.mock.calls[2][0].prompt).toBe('the live turn');
+				});
+
+				it('resumes the session id the turn ended on, once', async () => {
+					const { turn, replay } = await runTurnIntoQuota({}, () => {
+						sessions = [
+							{ ...sessions[0], aiTabs: [{ id: 'tab-1', agentSessionId: 'found-mid-turn' }] },
+						];
+					});
+					expect(valuesOf(turn.args, '--resume')).toEqual(['sent-with']);
+					expect(valuesOf(replay.args, '--resume')).toEqual(['found-mid-turn']);
+					expect(replay.agentSessionId).toBe('found-mid-turn');
+				});
+
+				it('uses the settings the turn was sent with', async () => {
+					const { replay } = await runTurnIntoQuota({}, () => {
+						agentConfigs = { 'claude-code': { effort: 'max', customArgs: '--changed-later' } };
+						shellEnvVars = {
+							FROM_SHELL_SETTINGS: 'changed',
+							CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0',
+						};
+					});
+					expect(valuesOf(replay.args, '--effort')).toEqual(['low']);
+					expect(replay.args).toContain('--from-agent-config');
+					expect(replay.args).not.toContain('--changed-later');
+					expect(replay.args).toContain('--disallowedTools=Monitor');
+					expect(replay.shellEnvVars).toEqual({ FROM_SHELL_SETTINGS: 'at-send' });
+				});
+
+				// A relay token is bound to one spawn and is torn down on its exit, so the
+				// rerun cannot reuse the one the TUI turn was given.
+				it('routes Standard mode approvals through a relay made for the rerun', async () => {
+					const { turn, replay } = await runTurnIntoQuota({ permissionMode: 'standard' }, () =>
+						expect(preparePermissionRelayArgs).toHaveBeenCalledTimes(1)
+					);
+					expect(valuesOf(turn.args, '--mcp-config')).toEqual(['/user-data/relay-1.json']);
+					expect(valuesOf(replay.args, '--permission-prompt-tool')).toEqual(['relay']);
+					expect(valuesOf(replay.args, '--mcp-config')).toEqual(['/user-data/relay-2.json']);
+					expect(replay.args).not.toContain('--dangerously-skip-permissions');
+				});
+
+				it('does not rerun a Standard mode turn when the relay cannot start', async () => {
+					const send = mainWindowSend();
+					await expect(
+						runTurnIntoQuota({ permissionMode: 'standard' }, () => {
+							vi.mocked(preparePermissionRelayArgs).mockRejectedValue(new Error('no bridge'));
+							send.mockClear();
+						})
+					).rejects.toThrow();
+					expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
+					expect(send).toHaveBeenCalledWith(
+						'process:stderr',
+						spawnId,
+						expect.stringContaining('Could not start the permission relay')
+					);
+				});
+
+				// The plugin tool bridge authenticates with the turn's run proof, which is
+				// revoked on exit. The rerun is unmanaged, so it gets neither.
+				it('gives the rerun no plugin tools and no run authority', async () => {
+					setActivePluginManager(
+						{
+							getContributions: () => ({ tools: [{ id: 'plugin-tool' }] }),
+							stopToolAuthority: vi.fn(),
+						} as any,
+						() => true
+					);
+					const { turn, replay } = await runTurnIntoQuota();
+					expect(turn.args).toContain('--mcp-config');
+					expect(replay.args).not.toContain('--mcp-config');
+					expect(replay.customEnvVars).not.toHaveProperty(CALLER_RUN_PROOF_FILE_ENV_VAR);
+				});
+
+				it('writes a new system prompt file and keeps stdin delivery on Windows', async () => {
+					const { isWindows } = await import('../../../../shared/platformDetection');
+					vi.mocked(isWindows).mockReturnValue(true);
+					// A Windows spawn copies this process's env, and a test run started from
+					// inside Maestro inherits Electron's Node switch.
+					vi.stubEnv('ELECTRON_RUN_AS_NODE', undefined);
+					const fsp = await import('fs/promises');
+					const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+					try {
+						const { turn, replay } = await runTurnIntoQuota(
+							{ appendSystemPrompt: 'You run inside Maestro' },
+							// Past the 30s timer that deletes the first turn's file.
+							() => now.mockReturnValue(601_000)
+						);
+						const [sentFile] = valuesOf(turn.args, '--append-system-prompt-file');
+						const [replayFile] = valuesOf(replay.args, '--append-system-prompt-file');
+						expect(replayFile).not.toBe(sentFile);
+						expect(fsp.writeFile).toHaveBeenLastCalledWith(replayFile, 'You run inside Maestro', {
+							encoding: 'utf-8',
+							mode: 0o600,
+						});
+						expect(replay.sendPromptViaStdinRaw).toBe(true);
+						expect(replay.runInShell).toBe(turn.runInShell);
+						expect(replay.shell).toBe(turn.shell);
+						expect(replay.extraPathDirs).toEqual(turn.extraPathDirs);
+						expect(replay.customEnvVars.PATH).toBe(turn.customEnvVars.PATH);
+						expect(replay.customEnvVars).not.toHaveProperty('MAESTRO_CLAUDE_BIN');
+						expect(replay.customEnvVars).not.toHaveProperty('ELECTRON_RUN_AS_NODE');
+					} finally {
+						vi.unstubAllEnvs();
+						now.mockRestore();
+					}
+				});
+			});
+
 			// The TUI ignores `--permission-prompt-tool`, so maestro-p calls the relay
 			// itself; without the flag it bypasses permissions, and a Standard-mode
 			// turn would run every tool unasked.
@@ -5778,6 +6331,73 @@ describe('process IPC handlers', () => {
 			expect(spawnCall.sshStdinScript).toContain('--append-system-prompt');
 			expect(spawnCall.sshStdinScript).toContain('Maestro SSH system prompt');
 			expect(spawnCall.sshStdinScript).toContain('Hello via SSH');
+		});
+
+		it('names the shared project memory in every local turn of a switched agent', async () => {
+			const memoryDirectory = path.resolve('/account/projects/-project/memory');
+			const withAgent = (toolType: string) =>
+				setSessions([{ id: 'session-1', toolType, projectKnowledge: { memoryDirectory } }]);
+			const turn = {
+				toolType: 'codex',
+				cwd: '/home/user/project',
+				command: 'codex',
+				prompt: 'Follow-up question',
+			};
+			withAgent('codex');
+			const resumed = await spawnAndCapture(codexNoSysPromptAgent, {
+				...turn,
+				agentSessionId: 'prior-session-uuid',
+			});
+			expect(resumed.prompt).toContain(memoryDirectory);
+			expect(resumed.prompt).toContain('Follow-up question');
+			// A turn on another provider is a utility turn, not the agent's own.
+			withAgent('claude-code');
+			mockProcessManager.spawn.mockClear();
+			const utility = await spawnAndCapture(codexNoSysPromptAgent, turn);
+			expect(utility.prompt).toBe('Follow-up question');
+		});
+
+		it('names the shared project memory in an SSH turn once the host confirms the folder', async () => {
+			setSettings({ sshRemotes: [mockSshRemote] });
+			const memoryDirectory = '/home/devuser/.claude/projects/-project/memory';
+			setSessions([
+				{
+					id: 'session-1',
+					toolType: 'codex',
+					projectKnowledge: {
+						remoteHost: projectKnowledgeHost(mockSshRemote as SshRemoteConfig),
+						memoryDirectory,
+					},
+				},
+			]);
+			const realpath = vi.fn(async (file: string) => file);
+			setMaestroLibSshTranslationFs(
+				() => ({ paths: path.posix, realpath }) as unknown as TranslationFs
+			);
+			const turn = {
+				toolType: 'codex',
+				cwd: '/home/devuser/project',
+				command: 'codex',
+				prompt: 'Follow-up question',
+				agentSessionId: 'prior-session-uuid',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			};
+			try {
+				const named = await spawnAndCapture(codexNoSysPromptAgent, turn);
+				expect(named.sshStdinScript).toContain(memoryDirectory);
+				expect(named.sshStdinScript).toContain('Follow-up question');
+				expect(named.args.join(' ')).not.toContain(memoryDirectory);
+				// The folder was replaced by a link on the host, so the turn runs without it.
+				realpath.mockImplementation(async (file) =>
+					file.replace(memoryDirectory, '/home/devuser/elsewhere')
+				);
+				mockProcessManager.spawn.mockClear();
+				const redirected = await spawnAndCapture(codexNoSysPromptAgent, turn);
+				expect(redirected.sshStdinScript).not.toContain(memoryDirectory);
+				expect(redirected.sshStdinScript).toContain('Follow-up question');
+			} finally {
+				setMaestroLibSshTranslationFs(undefined);
+			}
 		});
 
 		it('should embed system prompt in SSH stdin for unsupported agents', async () => {

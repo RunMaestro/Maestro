@@ -1235,22 +1235,8 @@ export const HistoryPanel = React.memo(
 								? () => handleOpenHistoryEntry(detailModalEntry)
 								: undefined
 						}
-						// A source without a handler draws no delete or validate control.
+						// A source without a handler draws no delete control.
 						onDelete={historySource.remove ? handleDeleteEntry : undefined}
-						onUpdate={
-							historySource.update
-								? async (entryId, updates) => {
-										const success = (await historySource.update?.(entryId, updates)) === true;
-										if (success) {
-											mutateEntries((prev) =>
-												prev.map((e) => (e.id === entryId ? { ...e, ...updates } : e))
-											);
-											setDetailModalEntry((prev) => (prev ? { ...prev, ...updates } : null));
-										}
-										return success;
-									}
-								: undefined
-						}
 						// Navigation props - use allFilteredEntries (respects filters)
 						filteredEntries={allFilteredEntries}
 						currentIndex={selectedIndex}

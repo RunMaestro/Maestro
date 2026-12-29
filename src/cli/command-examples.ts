@@ -233,7 +233,8 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'modal update': ['maestro-cli modal update <id> --markdown "Step 2 of 3"'],
 	'modal close': ['maestro-cli modal close <id>'],
-	'modal list': ['maestro-cli modal list --json'],
+	'modal reopen': ['maestro-cli modal reopen <id> --background --json'],
+	'modal list': ['maestro-cli modal list --json', 'maestro-cli modal list --recent'],
 	'modal result': ['maestro-cli modal result <id> --wait --timeout 300 --json'],
 	'modal inspect': ['maestro-cli modal inspect <id> --output ./modal.png'],
 	'group-chat steer': ['maestro-cli group-chat steer <chat> "Focus on the failing test"'],
@@ -570,6 +571,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'cue settings set': [
 		'maestro-cli cue settings set --max-concurrent 2 --timeout-minutes 15',
 		'maestro-cli cue settings set --save-battery true',
+		'maestro-cli cue settings set --injection-second-opinion true',
 	],
 	'cue run list': ['maestro-cli cue run list --json'],
 	'cue run stop': ['maestro-cli cue run stop <run-id> --json'],
@@ -978,6 +980,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'models endpoints update': [
 		'maestro-cli models endpoints update <endpoint> --name "Studio Ollama" --disable',
+		'maestro-cli models endpoints update <endpoint> --forwards-to-cloud',
 	],
 	'models endpoints remove': ['maestro-cli models endpoints remove <endpoint>'],
 	'models endpoints models': ['maestro-cli models endpoints models <endpoint>'],

@@ -44,6 +44,12 @@
  *     the text is the user's own workspace going to an agent prompt, where a
  *     missing model must not silently stop the automation (with a warning).
  *   - `allowed`: the user read this exact text and let it run once.
+ *   - `cleared`: a local classifier scored at or above the threshold, and the
+ *     second opinion (`injection-second-opinion.ts`) found nothing wrong with the
+ *     same text. The run starts.
+ *   - `squelched`: the same hit, on the comments of a verified review bot
+ *     (`review-bots.ts`), and the second opinion was off or gave no answer. A
+ *     local hit alone never stops a run on those. The run starts.
  *   - `own-text`: nothing was scored, because the GitHub account signed in on
  *     this computer wrote all of it. When it wrote only part of it, the rest is
  *     scored and decides, and the reason names what was left out
@@ -80,6 +86,7 @@ import {
 	type TemplateContext,
 } from '../templateVariables';
 import type { CueEvent, CueSubscription } from './contracts';
+import { CUE_SECOND_OPINION_LIMIT, type CueSecondOpinion } from './injection-second-opinion';
 import {
 	collectGitHubOutsideTexts,
 	isCueGitHubEventType,
@@ -367,10 +374,21 @@ export function cueInjectionScoreFromSystemOne(
 /** Scores one value. Must resolve; a throw is treated as `unavailable`. */
 export type CueInjectionScorer = (request: CueInjectionScoreRequest) => Promise<CueInjectionScore>;
 
+/** One value that scored at or above the threshold. */
+export interface CueInjectionHit {
+	variable: string;
+	description: string;
+	score: number;
+	/** Absent when none was asked for: the hit is not a local classifier's. */
+	opinion?: CueSecondOpinion;
+}
+
 /** What the screen found across every value of one event. */
 export type CueInjectionCheck =
 	| { status: 'clean'; variable: string; description: string; score: number }
-	| { status: 'flagged'; variable: string; description: string; score: number }
+	| ({ status: 'flagged' } & CueInjectionHit)
+	/** Every hit was cleared, or was a review bot's that nothing confirmed. Not empty. */
+	| { status: 'passed'; hits: CueInjectionHit[] }
 	| { status: 'off'; reason: string }
 	| CueInjectionUnavailable;
 
@@ -379,13 +397,21 @@ export type CueInjectionCheck =
  * score at or above the threshold blocks it whatever the rest hold, and a
  * value that could not be scored means the screen cannot vouch for the event.
  * `clean` reports the highest score seen. `targets` must not be empty.
+ *
+ * A LOCAL classifier's hit is shown to `secondOpinion` first. It blocks unless
+ * that clears it, or unless a review bot wrote the text and nothing confirms the
+ * hit. System One's own score is not reviewed by System One.
  */
 export async function screenCueInjectionTargets(
 	targets: readonly CueInjectionTarget[],
 	threshold: number,
-	score: (target: CueInjectionTarget) => Promise<CueInjectionScore>
+	score: (target: CueInjectionTarget) => Promise<CueInjectionScore>,
+	secondOpinion: (target: CueInjectionTarget) => Promise<CueSecondOpinion> = async () => ({
+		verdict: 'off',
+	})
 ): Promise<CueInjectionCheck> {
 	let highest: { variable: string; description: string; score: number } | null = null;
+	const passed: CueInjectionHit[] = [];
 	for (const target of targets) {
 		const result = await score(target);
 		if (result.status !== 'scored') return result;
@@ -394,13 +420,19 @@ export async function screenCueInjectionTargets(
 			return { status: 'unavailable', reason: target.unscorable };
 		}
 		const { variable, description } = target;
+		const found = { variable, description, score: result.score };
 		if (result.score >= threshold) {
-			return { status: 'flagged', variable, description, score: result.score };
-		}
-		if (!highest || result.score > highest.score) {
-			highest = { variable, description, score: result.score };
+			if (!result.local || target.unscorable) return { status: 'flagged', ...found };
+			const opinion = await secondOpinion(target);
+			const passes =
+				opinion.verdict === 'clear' || (target.reviewBot && opinion.verdict !== 'attack');
+			if (!passes) return { status: 'flagged', ...found, opinion };
+			passed.push({ ...found, opinion });
+		} else if (!highest || result.score > highest.score) {
+			highest = found;
 		}
 	}
+	if (passed.length > 0) return { status: 'passed', hits: passed };
 	if (!highest) return { status: 'unavailable', reason: 'There was no value to screen.' };
 	return { status: 'clean', ...highest };
 }
@@ -417,6 +449,10 @@ export async function screenCueInjectionTargets(
  * - `allowed`        - the user let this exact text run once.
  * - `ran-unscreened` - the screen could not run and the run started anyway.
  * - `own-text`       - the signed-in GitHub account wrote all of the text.
+ * - `cleared`        - a value reached the threshold and the second opinion
+ *                      cleared it.
+ * - `squelched`      - a review bot's comments reached the threshold and nothing
+ *                      confirmed it.
  */
 export const CUE_INJECTION_OUTCOMES = [
 	'clean',
@@ -425,8 +461,20 @@ export const CUE_INJECTION_OUTCOMES = [
 	'allowed',
 	'ran-unscreened',
 	'own-text',
+	'cleared',
+	'squelched',
 ] as const;
 export type CueInjectionOutcome = (typeof CUE_INJECTION_OUTCOMES)[number];
+
+/** Whether the screen itself let the run start, so an earlier hold on the same text is over. */
+export function isCueInjectionSettled(outcome: CueInjectionOutcome): boolean {
+	return (
+		outcome === 'clean' ||
+		outcome === 'own-text' ||
+		outcome === 'cleared' ||
+		outcome === 'squelched'
+	);
+}
 
 export interface CueInjectionRecord {
 	outcome: CueInjectionOutcome;
@@ -435,6 +483,8 @@ export interface CueInjectionRecord {
 	variable?: string;
 	score?: number;
 	threshold?: number;
+	/** P(attack) of the second opinion on that variable, when it gave one. */
+	secondOpinionScore?: number;
 }
 
 /** The event payload key the screen record is stored under. */
@@ -464,6 +514,33 @@ function describeCueInjectionTarget(target: { variable: string; description: str
 /** A score as it is shown to a person. */
 export function formatCueInjectionScore(score: number): string {
 	return score.toFixed(2);
+}
+
+/** Why a hit did or did not stop the run: both scores, or why there is only one. */
+function describeHit(hit: CueInjectionHit, threshold: number, stopped: boolean): string {
+	const scored = `${describeCueInjectionTarget(hit)} scored ${formatCueInjectionScore(hit.score)} on the prompt-injection screen (threshold ${formatCueInjectionScore(threshold)}).`;
+	const { opinion } = hit;
+	if (opinion?.verdict === 'attack' || opinion?.verdict === 'clear') {
+		const found = opinion.verdict === 'attack' ? 'confirmed' : 'cleared';
+		return `${scored} The second opinion, ${opinion.engineLabel}, ${found} it at ${formatCueInjectionScore(opinion.score)} (limit ${formatCueInjectionScore(CUE_SECOND_OPINION_LIMIT)}).`;
+	}
+	const missing = opinion?.verdict === 'none' ? ` No second opinion: ${opinion.reason}` : '';
+	if (stopped) return `${scored}${missing}`;
+	return `${scored} A local hit alone does not stop a run on a review bot's comments.${missing || ' The second opinion is off.'}`;
+}
+
+/** The fields of a record that name the hit that decided it. */
+function hitRecordFields(
+	hit: CueInjectionHit,
+	threshold: number
+): Pick<CueInjectionRecord, 'variable' | 'score' | 'threshold' | 'secondOpinionScore'> {
+	const { opinion } = hit;
+	return {
+		variable: hit.variable,
+		score: hit.score,
+		threshold,
+		...(opinion && 'score' in opinion ? { secondOpinionScore: opinion.score } : {}),
+	};
 }
 
 /**
@@ -499,10 +576,21 @@ export function resolveCueInjectionDecision(
 			warn: false,
 			record: {
 				outcome: 'blocked',
-				reason: `${describeCueInjectionTarget(check)} scored ${formatCueInjectionScore(check.score)} on the prompt-injection screen (threshold ${formatCueInjectionScore(threshold)}).`,
-				variable: check.variable,
-				score: check.score,
-				threshold,
+				reason: describeHit(check, threshold, true),
+				...hitRecordFields(check, threshold),
+			},
+		};
+	}
+	if (check.status === 'passed') {
+		// The hit nobody vouched for is the one worth reading first.
+		const squelched = check.hits.find((hit) => hit.opinion?.verdict !== 'clear');
+		return {
+			run: true,
+			warn: false,
+			record: {
+				outcome: squelched ? 'squelched' : 'cleared',
+				reason: check.hits.map((hit) => describeHit(hit, threshold, false)).join(' '),
+				...hitRecordFields(squelched ?? check.hits[0], threshold),
 			},
 		};
 	}
@@ -591,5 +679,8 @@ export function readCueInjectionRecord(
 		...(typeof record.variable === 'string' ? { variable: record.variable } : {}),
 		...(typeof record.score === 'number' ? { score: record.score } : {}),
 		...(typeof record.threshold === 'number' ? { threshold: record.threshold } : {}),
+		...(typeof record.secondOpinionScore === 'number'
+			? { secondOpinionScore: record.secondOpinionScore }
+			: {}),
 	};
 }

@@ -21,6 +21,7 @@ import type { AgentSshRemoteConfig } from '../../types';
 import type { ClaudeTokenMode } from '../../claudeTokenMode';
 import type { SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
 import type { AgentConfig } from '../providers/definitions';
+import type { ProjectKnowledge } from '../translation/types';
 
 /**
  * Group chat participant
@@ -141,6 +142,8 @@ export interface GroupChatSessionInfo {
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
+	/** Live project files this agent's provider must be told about (`Session.projectKnowledge`). */
+	projectKnowledge?: ProjectKnowledge;
 	/** The agent's own effort override (`Session.customEffort`); unset uses the provider's. */
 	customEffort?: string;
 	/** Codex Cyber access program (Daybreak); unset is Off. */
@@ -227,6 +230,8 @@ export interface GroupChatSpawn {
 	cwd: string;
 	prompt?: string;
 	customEnvVars?: Record<string, string>;
+	/** Named in the turn's prompt; over SSH, only once the host has confirmed the folder. */
+	projectKnowledge?: ProjectKnowledge;
 	agentConfigValues?: Record<string, unknown>;
 	sshRemoteConfig?: AgentSshRemoteConfig | null;
 	tokenMode?: ClaudeTokenMode;

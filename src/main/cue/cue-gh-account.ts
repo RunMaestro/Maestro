@@ -8,36 +8,26 @@
  * says nothing about a token from a secret file (`buildGhEnv`).
  */
 
-import { getExpandedEnv, resolveGhPath } from '../utils/cliDetection';
-import { execFileNoThrow } from '../utils/execFile';
 import { logger } from '../utils/logger';
 import { createTtlPromiseCache } from '../utils/ttl-promise-cache';
-import { buildGhEnv, redactGhTokens } from './cue-gh-token';
+import { readGhApi } from './cue-gh-api';
 
 /** How long a login is kept. After `gh auth switch`, the new account counts within this time. */
 const LOGIN_TTL_MS = 10 * 60_000;
 /** How long a failed lookup is kept, so a burst of events asks once. */
 const LOGIN_FAILURE_TTL_MS = 60_000;
-const LOOKUP_TIMEOUT_MS = 10_000;
 
 const logins = createTtlPromiseCache<string | null>(LOGIN_TTL_MS, (login) => login !== null, {
 	failureTtlMs: LOGIN_FAILURE_TTL_MS,
 });
 
 async function askGhLogin(host: string): Promise<string | null> {
-	const { env, tokens } = buildGhEnv(getExpandedEnv());
-	const result = await execFileNoThrow(
-		await resolveGhPath(),
-		['api', 'user', '--hostname', host, '--jq', '.login'],
-		undefined,
-		{ env, timeout: LOOKUP_TIMEOUT_MS }
-	);
-	const login = result.stdout.trim();
-	if (result.exitCode === 0 && login) return login;
+	const result = await readGhApi(host, 'user', '.login');
+	if (result.ok) return result.output;
 	logger.warn(
 		`Could not tell which account gh uses on ${host}, so Cue screens all GitHub text`,
 		'[CUE]',
-		{ stderr: redactGhTokens(result.stderr, tokens) }
+		{ stderr: result.error }
 	);
 	return null;
 }

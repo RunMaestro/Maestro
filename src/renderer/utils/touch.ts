@@ -3,9 +3,8 @@
  *
  * Hoisted from `src/web/mobile/constants.ts` so the desktop renderer can share
  * one canonical source of haptic feedback, gesture thresholds, and touch-target
- * sizing instead of re-deriving them. The legacy mobile app under `src/web/`
- * still imports its own copy; retirement of the duplicate is tracked for a later
- * phase. Prefer these helpers over hand-rolling `navigator.vibrate` calls or
+ * sizing instead of re-deriving them. The legacy app is gone, so this is the only
+ * copy. Prefer these helpers over hand-rolling `navigator.vibrate` calls or
  * pointer-media queries.
  */
 

@@ -30,7 +30,10 @@ import {
 	getTargetVersion,
 	runMigrations,
 } from '../../../main/stats/migrations';
-import { ADD_PROXY_REQUEST_TELEMETRY_COLUMNS } from '../../../main/stats/schema';
+import {
+	ADD_PROXY_REQUEST_HOLDOUT_COLUMNS,
+	ADD_PROXY_REQUEST_TELEMETRY_COLUMNS,
+} from '../../../main/stats/schema';
 import {
 	clearProxyRequestsCache,
 	getProxyRequestUsage,
@@ -144,6 +147,9 @@ const V21_COLUMNS = [
 ] as const satisfies readonly (keyof OldRow)[];
 
 const TELEMETRY_NAMES: string[] = ADD_PROXY_REQUEST_TELEMETRY_COLUMNS.map(({ name }) => name);
+
+/** What later migrations append: v29's holdout columns. */
+const LATER_NAMES: string[] = ADD_PROXY_REQUEST_HOLDOUT_COLUMNS.map(({ name }) => name);
 
 function oldRow(overrides: Partial<OldRow> & Pick<OldRow, 'id'>): OldRow {
 	return {
@@ -393,8 +399,8 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 	});
 
 	it('is the target version', () => {
-		expect(getTargetVersion()).toBe(28);
-		expect(STATS_DB_VERSION).toBe(28);
+		expect(getTargetVersion()).toBe(29);
+		expect(STATS_DB_VERSION).toBe(29);
 	});
 
 	describe('the seeded fixture', () => {
@@ -416,7 +422,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 
 			runMigrations(db);
 
-			expect(getCurrentVersion(db)).toBe(28);
+			expect(getCurrentVersion(db)).toBe(29);
 			expect(getMigrationHistory(db).find((m) => m.version === 24)).toMatchObject({
 				status: 'success',
 			});
@@ -430,7 +436,11 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			runMigrations(db);
 
 			expect(TELEMETRY_NAMES).toHaveLength(14);
-			expect(columnNames(db, 'proxy_requests')).toEqual([...V21_COLUMNS, ...TELEMETRY_NAMES]);
+			expect(columnNames(db, 'proxy_requests')).toEqual([
+				...V21_COLUMNS,
+				...TELEMETRY_NAMES,
+				...LATER_NAMES,
+			]);
 		});
 
 		it('carries every old row over with every old value unchanged', () => {
@@ -480,7 +490,10 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			for (const column of added) {
 				expect(column).toMatchObject({ notnull: 0, dflt_value: null, pk: 0 });
 			}
-			expect(indexNames(db, 'proxy_requests')).toEqual(indexesBefore);
+			// The one index beyond those is v29's.
+			expect(indexNames(db, 'proxy_requests')).toEqual(
+				[...indexesBefore, 'idx_proxy_requests_conversation'].sort()
+			);
 			expect(indexesBefore).toEqual(['idx_proxy_requests_agent', 'idx_proxy_requests_started']);
 			// The one CHECK in the table is still the one on `mode`.
 			expect(tableSql(db, 'proxy_requests').match(/CHECK/g)).toHaveLength(1);
@@ -546,8 +559,12 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 
 			runMigrations(db);
 
-			expect(getCurrentVersion(db)).toBe(28);
-			expect(columnNames(db, 'proxy_requests')).toEqual([...V21_COLUMNS, ...TELEMETRY_NAMES]);
+			expect(getCurrentVersion(db)).toBe(29);
+			expect(columnNames(db, 'proxy_requests')).toEqual([
+				...V21_COLUMNS,
+				...TELEMETRY_NAMES,
+				...LATER_NAMES,
+			]);
 			expect(logger.warn).not.toHaveBeenCalled();
 		});
 
@@ -597,7 +614,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			expect(telemetryRows(db)).toEqual(rows);
 			expect(oldRows(db)).toEqual(oldOnce);
 			expect(tableSql(db, 'proxy_requests')).toBe(sqlOnce);
-			expect(getCurrentVersion(db)).toBe(28);
+			expect(getCurrentVersion(db)).toBe(29);
 			expect(getMigrationHistory(db)).toEqual(history);
 			expect(logger.warn).not.toHaveBeenCalled();
 		});
@@ -616,7 +633,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 
 			expect(telemetryRows(db)).toEqual(rows);
 			expect(tableSql(db, 'proxy_requests')).toBe(sqlOnce);
-			expect(getCurrentVersion(db)).toBe(28);
+			expect(getCurrentVersion(db)).toBe(29);
 			expect(getMigrationHistory(db).find((m) => m.version === 24)).toMatchObject({
 				status: 'success',
 			});
@@ -634,7 +651,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			runMigrations(db);
 
 			expect([...columnNames(db, 'proxy_requests')].sort()).toEqual(
-				[...V21_COLUMNS, ...TELEMETRY_NAMES].sort()
+				[...V21_COLUMNS, ...TELEMETRY_NAMES, ...LATER_NAMES].sort()
 			);
 			const row = telemetryRows(db).find((r) => r.id === 'old-compress');
 			expect(row).toMatchObject({ effective_mode: 'compress', blocks_kept: 7 });
@@ -653,12 +670,16 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 
 			runMigrations(db);
 
-			expect(columnNames(db, 'proxy_requests')).toEqual([...V21_COLUMNS, ...TELEMETRY_NAMES]);
+			expect(columnNames(db, 'proxy_requests')).toEqual([
+				...V21_COLUMNS,
+				...TELEMETRY_NAMES,
+				...LATER_NAMES,
+			]);
 			expect(oldRows(db)).toEqual(before);
 			expect(
 				telemetryRows(db).every((row) => TELEMETRY_NAMES.every((name) => row[name] === null))
 			).toBe(true);
-			expect(getCurrentVersion(db)).toBe(28);
+			expect(getCurrentVersion(db)).toBe(29);
 			expect(logger.warn).toHaveBeenCalledTimes(1);
 			expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v24');
 		});
@@ -674,7 +695,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			runMigrations(db);
 
 			expect([...columnNames(db, 'proxy_requests')].sort()).toEqual(
-				[...V21_COLUMNS, ...TELEMETRY_NAMES].sort()
+				[...V21_COLUMNS, ...TELEMETRY_NAMES, ...LATER_NAMES].sort()
 			);
 			// The columns it still had keep what the row stored; the ones it lost read unknown.
 			expect(telemetryRows(db)[0]).toMatchObject({
@@ -697,27 +718,33 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			runMigrations(db);
 
 			expect(telemetryRows(db)).toEqual(rows);
-			expect(getCurrentVersion(db)).toBe(28);
+			expect(getCurrentVersion(db)).toBe(29);
 			expect(logger.warn).not.toHaveBeenCalled();
 		});
 
 		it('repairs v23 and v24 together, v23 first, for a database stamped 24 without either', () => {
 			const db = openDb();
 			runMigrations(db);
-			for (const column of [
+			const providerColumns = [
 				'provider_input_tokens',
 				'provider_cache_read_tokens',
 				'provider_cache_write_tokens',
 				'provider_output_tokens',
-				...TELEMETRY_NAMES,
-			]) {
+			];
+			for (const column of [...providerColumns, ...TELEMETRY_NAMES]) {
 				db.prepare(`ALTER TABLE proxy_requests DROP COLUMN ${column}`).run();
 			}
 			vi.mocked(logger.warn).mockClear();
 
 			runMigrations(db);
 
-			expect(columnNames(db, 'proxy_requests')).toEqual([...V21_COLUMNS, ...TELEMETRY_NAMES]);
+			// Repaired columns are appended, so they follow the ones v29 had already added.
+			expect(columnNames(db, 'proxy_requests')).toEqual([
+				...V21_COLUMNS.filter((name) => !providerColumns.includes(name)),
+				...LATER_NAMES,
+				...providerColumns,
+				...TELEMETRY_NAMES,
+			]);
 			expect(vi.mocked(logger.warn).mock.calls.map(([message]) => String(message))).toEqual([
 				expect.stringContaining('v23'),
 				expect.stringContaining('v24'),
@@ -735,7 +762,11 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			// v18 creates the table with every column it has today, so v19, v23 and v24
 			// find nothing to add.
 			expect(hasTable(db, 'proxy_requests')).toBe(true);
-			expect(columnNames(db, 'proxy_requests')).toEqual([...V21_COLUMNS, ...TELEMETRY_NAMES]);
+			expect(columnNames(db, 'proxy_requests')).toEqual([
+				...V21_COLUMNS,
+				...TELEMETRY_NAMES,
+				...LATER_NAMES,
+			]);
 			expect(logger.warn).toHaveBeenCalledTimes(1);
 			expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v18');
 		});
@@ -775,8 +806,12 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			runMigrations(db);
 
 			expect(oldRows(db)).toEqual(before);
-			expect(columnNames(db, 'proxy_requests')).toEqual([...V21_COLUMNS, ...TELEMETRY_NAMES]);
-			expect(getCurrentVersion(db)).toBe(28);
+			expect(columnNames(db, 'proxy_requests')).toEqual([
+				...V21_COLUMNS,
+				...TELEMETRY_NAMES,
+				...LATER_NAMES,
+			]);
+			expect(getCurrentVersion(db)).toBe(29);
 			expect(getMigrationHistory(db).find((m) => m.version === 24)).toMatchObject({
 				status: 'success',
 			});

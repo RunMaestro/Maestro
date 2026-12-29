@@ -38,6 +38,7 @@ import {
 	safeUpdateCueEventStatus,
 	type CueEventCompletionInfo,
 } from './cue-db';
+import type { AgentWorkItem } from './cue-idle-monitor';
 import type {
 	CueDispatchPolicyContext,
 	CueQueuePersistence,
@@ -150,6 +151,9 @@ export type RunPhase = 'running' | 'stopping' | 'finished';
  * runs are counted in their own `command` lane.
  */
 export type RunLane = 'prompt' | 'command';
+
+/** How many `agent.idle` chain roots are remembered. A chain is long over by then. */
+const MAX_IDLE_CHAIN_ROOTS = 500;
 
 /** Active run tracking */
 export interface ActiveRun {
@@ -549,6 +553,9 @@ export interface CueRunManager {
 	getActiveRunCount(sessionId: string): number;
 	getActiveRunMap(): Map<string, ActiveRun>;
 	getQueueStatus(): Map<string, number>;
+	/** A session's active and queued runs, each with whether its chain began at
+	 *  an `agent.idle` event. Feeds the idle monitor's loop guard. */
+	getSessionWork(sessionId: string): AgentWorkItem[];
 	/**
 	 * Drop a session's queued events. `preserveStartup` keeps `app.startup`
 	 * entries.
@@ -583,6 +590,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	// `max_concurrent_commands`; without it every run counts in activeRunCount.
 	const activeCommandRunCount = new Map<string, number>();
 	const eventQueue = new Map<string, QueuedEvent[]>();
+	/** Chain roots that were `agent.idle` runs, oldest first. A chained run's own
+	 *  event is `agent.completed`, so its root is the only trace of its origin. */
+	const idleChainRoots = new Set<string>();
 
 	// Self-overlap guard. Holds the rootKey of every root trigger (chainDepth 0)
 	// that is currently running. A root subscription must never run concurrently
@@ -703,6 +713,19 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	function releaseLaneSlot(sessionId: string, lane: RunLane): void {
 		const counter = laneCounter(lane);
 		counter.set(sessionId, Math.max(0, (counter.get(sessionId) ?? 0) - 1));
+	}
+
+	function noteIdleChainRoot(chainRootId: string): void {
+		idleChainRoots.add(chainRootId);
+		if (idleChainRoots.size > MAX_IDLE_CHAIN_ROOTS) {
+			idleChainRoots.delete(idleChainRoots.values().next().value!);
+		}
+	}
+
+	function isFromIdleTrigger(event: CueEvent, chainRootId: string | undefined): boolean {
+		return (
+			event.type === 'agent.idle' || (chainRootId !== undefined && idleChainRoots.has(chainRootId))
+		);
 	}
 
 	function getSessionName(sessionId: string): string {
@@ -1595,6 +1618,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			chainRootId: effectiveChainRootId,
 			rootKey: myRootKey ?? undefined,
 		});
+		if (event.type === 'agent.idle') noteIdleChainRoot(effectiveChainRootId);
 		deps.onPreventSleep?.(`cue:run:${runId}`);
 		const timeoutMs = (settings?.timeout_minutes ?? 30) * 60 * 1000;
 		const parentLineage = buildLineageColumns({
@@ -2682,6 +2706,24 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				}
 			}
 			return result;
+		},
+
+		getSessionWork(sessionId: string): AgentWorkItem[] {
+			const work: AgentWorkItem[] = [];
+			for (const [runId, run] of activeRuns) {
+				if (run.result.sessionId !== sessionId) continue;
+				work.push({
+					key: `cue-run:${runId}`,
+					fromIdleTrigger: isFromIdleTrigger(run.result.event, run.chainRootId),
+				});
+			}
+			for (const entry of eventQueue.get(sessionId) ?? []) {
+				work.push({
+					key: `cue-queued:${entry.event.id}:${entry.subscriptionName}`,
+					fromIdleTrigger: isFromIdleTrigger(entry.event, entry.chainRootId),
+				});
+			}
+			return work;
 		},
 
 		clearQueue(sessionId: string, preserveStartup = false): void {

@@ -611,7 +611,7 @@ export interface SystemOneTaskOptions {
 	allowEngine?: (
 		engine: Exclude<ResolvedSystemOneEngine, { id: 'off' }>,
 		engineLabel: string
-	) => string | null;
+	) => string | null | Promise<string | null>;
 }
 
 /**
@@ -697,12 +697,28 @@ export async function runSystemOneTaskQuestion(
 	return askSystemOneForTask(taskId, request, options);
 }
 
+/**
+ * Ask a question that goes WITH a task whatever the task is assigned to: the
+ * same engine, no-answer path and decision ledger as {@link runSystemOneTask}.
+ *
+ * For a second look at what the task's own model said (Cue's second opinion on a
+ * local prompt-injection hit). The caller holds the user's consent to ask, since
+ * no assignment gives it.
+ */
+export async function askSystemOneBesideTask(
+	taskId: SystemOneTaskId,
+	request: SystemOneTaskRequest,
+	options: SystemOneTaskOptions = {}
+): Promise<Exclude<SystemOneTaskResult, { status: 'not-assigned' }>> {
+	return askSystemOneForTask(taskId, request, options);
+}
+
 /** The engine half of a System One task: the assignment is already checked. */
 async function askSystemOneForTask(
 	taskId: SystemOneTaskId,
 	request: SystemOneTaskRequest,
 	options: SystemOneTaskOptions
-): Promise<SystemOneTaskResult> {
+): Promise<Exclude<SystemOneTaskResult, { status: 'not-assigned' }>> {
 	const startedAt = Date.now();
 	const span = beginSleepAwareSpan();
 	const {
@@ -730,7 +746,7 @@ async function askSystemOneForTask(
 			},
 			keepInputs ? request : null
 		);
-	const noAnswer = (code: SystemOneErrorCode | 'off', reason: string): SystemOneTaskResult => {
+	const noAnswer = (code: SystemOneErrorCode | 'off', reason: string) => {
 		const status =
 			failPolicy === 'open'
 				? 'failed-open'
@@ -738,11 +754,11 @@ async function askSystemOneForTask(
 					? 'failed-closed'
 					: 'unavailable';
 		decision({ outcome: status, code, latencyMs: sleepAwareElapsedMs(span) });
-		return { status, engine: resolved.id, engineLabel, code, reason };
+		return { status, engine: resolved.id, engineLabel, code, reason } as const;
 	};
 
 	if (resolved.id === 'off') return noAnswer('off', systemOneOffReason(taskId));
-	const refused = options.allowEngine?.(resolved, engineLabel) ?? null;
+	const refused = (await options.allowEngine?.(resolved, engineLabel)) ?? null;
 	if (refused !== null) return noAnswer('unavailable', refused);
 	try {
 		const result = await askResolvedSystemOne(resolved, request.state, request.questions, {

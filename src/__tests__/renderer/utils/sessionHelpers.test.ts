@@ -596,9 +596,35 @@ describe('sessionHelpers', () => {
 			};
 			expect(getSessionSshRemoteId(session)).toBe('fallback-id');
 		});
+
+		it('returns undefined when SSH is off but the config still names a remote', () => {
+			expect(
+				getSessionSshRemoteId({
+					sessionSshRemoteConfig: { enabled: false, remoteId: 'saved-remote' },
+				})
+			).toBeUndefined();
+		});
+
+		it('ignores a sshRemoteId left by the last spawn once SSH is switched off', () => {
+			expect(
+				getSessionSshRemoteId({
+					sshRemoteId: 'last-spawn-remote',
+					sessionSshRemoteConfig: { enabled: false, remoteId: 'saved-remote' },
+				})
+			).toBeUndefined();
+		});
 	});
 
 	describe('isSessionRemote', () => {
+		it('returns false when SSH is off, even with a sshRemoteId left by the last spawn', () => {
+			expect(
+				isSessionRemote({
+					sshRemoteId: 'last-spawn-remote',
+					sessionSshRemoteConfig: { enabled: false, remoteId: 'saved-remote' },
+				})
+			).toBe(false);
+		});
+
 		it('returns false for null session', () => {
 			expect(isSessionRemote(null)).toBe(false);
 		});

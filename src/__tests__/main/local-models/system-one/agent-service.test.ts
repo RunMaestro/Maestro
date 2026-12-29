@@ -78,12 +78,14 @@ vi.mock('../../../../main/local-models/speech-to-text', () => ({ transcribeSpeec
 
 import {
 	SYSTEM_ONE_AGENT_REQUEST_SPACING_MS,
+	chargeSystemOneBudget,
 	configureAgentSystemOne,
 	getSystemOneAgentAccess,
 	getSystemOneAgentAccessRequest,
 	readSystemOneAgentUsage,
 	resetAgentSystemOneForTests,
 	runAgentSystemOneRequest,
+	systemOneBudgetRefusal,
 } from '../../../../main/local-models/system-one/agent-service';
 import { coreSystemPromptSectionsFor } from '../../../../shared/maestroSystemPrompt';
 import {
@@ -1295,6 +1297,17 @@ describe.skipIf(!canLoadNodeSqlite())('runAgentSystemOneRequest', () => {
 			const result = answered<SystemOneAgentAskResult>(await ask());
 
 			expect(result.budget.spentTodayUsd).toBeCloseTo(result.costUsd, 12);
+		});
+
+		it('is shared with an app check that spends from it', async () => {
+			await jevReady();
+			await updateSystemOneSettingsRequest({ agents: { dailyBudgetUsd: 0.01 } });
+			await expect(systemOneBudgetRefusal('agent-1')).resolves.toBeNull();
+
+			chargeSystemOneBudget(0.02, 'agent-1');
+
+			await expect(systemOneBudgetRefusal('agent-1')).resolves.toContain('is spent');
+			await expect(systemOneBudgetRefusal()).resolves.toContain('is spent');
 		});
 
 		it('stops a long job when the money runs out, and says how far it got', async () => {

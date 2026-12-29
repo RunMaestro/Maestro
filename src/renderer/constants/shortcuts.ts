@@ -181,7 +181,7 @@ export const DEFAULT_SHORTCUTS = {
 	// Opt+Cmd+D is the macOS Dock toggle, which never reaches the app.
 	sendAllDrafts: {
 		id: 'sendAllDrafts',
-		label: 'Send All Draft Messages',
+		label: 'Review All Draft Messages',
 		keys: ['Alt', 'Meta', 'Shift', 'd'],
 	},
 	editLastQueuedMessage: {
@@ -590,7 +590,7 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	// Brings back a report or form an agent opened that is waiting or set aside.
-	agentModals: { id: 'agentModals', label: 'Open Waiting Agent Modal', keys: [] },
+	agentModals: { id: 'agentModals', label: 'Agent Modals', keys: [] },
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
 	autoRunProgramme: {
 		id: 'autoRunProgramme',

@@ -1234,7 +1234,8 @@ flowchart TD
 	targets -- some --> score["scoreCueInjectionText()<br/>one call per value"]
 	score --> decide{"resolveCueInjectionDecision()"}
 	decide -- "all below threshold" --> run
-	decide -- "one at or above" --> block["blocked-injection event<br/>red toast"]
+	decide -- "one at or above, not cleared" --> block["blocked-injection event<br/>red toast"]
+	decide -- "every hit cleared or squelched" --> run
 	decide -- "cannot score, command asked" --> block
 	decide -- "cannot score, otherwise" --> warn["run, stamped ran-unscreened"]
 	warn --> run
@@ -1245,6 +1246,8 @@ flowchart TD
 | `src/shared/templateVariables.ts`               | `CUE_UNTRUSTED_TEMPLATE_VARIABLES`: the one list of variables that carry outside text, each with the `TemplateContext.cue` key it is substituted from        |
 | `src/shared/cue/injection-screen.ts`            | Pure contract: the default, what is scored, the scoring loop, the failure policy, the stored shape, the record on the event payload                          |
 | `src/main/local-models/cue-injection-screen.ts` | `scoreCueInjectionText()`: one value through `runClassifierTask('injection-screen')` with a 60 second timeout, reported as `scored`, `off`, or `unavailable` |
+| `src/shared/cue/injection-second-opinion.ts`    | The second opinion on a local hit: the two questions, the 0.35 limit, how an answer is read                                                                  |
+| `src/main/local-models/cue-second-opinion.ts`   | `askCueSecondOpinion()`: the setting, which text may go to a cloud engine, the budget, and the request through `askSystemOneBesideTask()`                    |
 | `src/main/cue/cue-dispatch-service.ts`          | The one place the screen is applied (`planInjectionScreen`, `applyInjectionScreen`), after the gate, on the same per-subscription chain                      |
 
 **What is scored.** Only the untrusted variables the subscription's templates reference
@@ -3223,25 +3226,40 @@ Stats migration v18 adds one table. `proxyRequestFromLog()` in
 `recordTokenProxyRequest()` writes it on the same contract as `local_model_runs`: it honors
 `statsCollectionEnabled`, and a failed write is reported and swallowed.
 
-| Column                                                  | Holds                                                           |
-| ------------------------------------------------------- | --------------------------------------------------------------- |
-| `agent_id`                                              | The agent the base URL named. NULL for a launch outside the app |
-| `route`, `kind`, `mode`, `status`, `outcome`            | What the request was and how it ended                           |
-| `started_at`, `duration_ms`                             | When it arrived and how long it took end to end                 |
-| `request_bytes`, `sent_bytes`, `response_bytes`         | Body bytes received, sent upstream, and returned                |
-| `original_tokens`, `sent_tokens`                        | The body as it arrived and as it was sent, characters / 4       |
-| `added_latency_ms`                                      | How long the request was held to be read and shortened          |
-| `blocks_compressed`, `cache_hits`, `compressor_counts`  | Blocks sent shortened, verdicts from the cache, per compressor  |
-| `new_blocks`                                            | JSON: the blocks shortened for the FIRST time in this request   |
-| `skip_reason`                                           | Why a compress mode request went out unread                     |
-| `provider_input_tokens`, `provider_cache_read_tokens`   | What the provider counted (v23): uncached input, cache reads    |
-| `provider_cache_write_tokens`, `provider_output_tokens` | Cache writes and output, from the `usage` in its answer         |
-| `effective_mode`                                        | The mode in force, `compress-early` included (v24)              |
-| `blocks_protected`, `blocks_vetoed_*`                   | Blocks left out of compression, and why (v24)                   |
-| `blocks_candidates`, `blocks_below_threshold`           | Blocks eligible, and those under the size threshold (v24)       |
-| `blocks_kept`, `blocks_store_failed`                    | Eligible blocks kept whole; cache could not be used (v24)       |
-| `blocks_model_failed`                                   | Blocks whose model summary failed (v24)                         |
-| `provider_*_reportedness`                               | How each provider count got its number (v24)                    |
+| Column                                                  | Holds                                                                                               |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `agent_id`                                              | The agent the base URL named. NULL for a launch outside the app                                     |
+| `route`, `kind`, `mode`, `status`, `outcome`            | What the request was and how it ended                                                               |
+| `started_at`, `duration_ms`                             | When it arrived and how long it took end to end                                                     |
+| `request_bytes`, `sent_bytes`, `response_bytes`         | Body bytes received, sent upstream, and returned                                                    |
+| `original_tokens`, `sent_tokens`                        | The body as it arrived and as it was sent, characters / 4                                           |
+| `added_latency_ms`                                      | How long the request was held to be read and shortened                                              |
+| `blocks_compressed`, `cache_hits`, `compressor_counts`  | Blocks sent shortened, verdicts from the cache, per compressor                                      |
+| `new_blocks`                                            | JSON: the blocks shortened for the FIRST time in this request                                       |
+| `skip_reason`                                           | Why a compress mode request went out as it arrived                                                  |
+| `provider_input_tokens`, `provider_cache_read_tokens`   | What the provider counted (v23): uncached input, cache reads                                        |
+| `provider_cache_write_tokens`, `provider_output_tokens` | Cache writes and output, from the `usage` in its answer                                             |
+| `effective_mode`                                        | The mode in force, `compress-early` included (v24)                                                  |
+| `blocks_protected`, `blocks_vetoed_*`                   | Blocks left out of compression, and why (v24)                                                       |
+| `blocks_candidates`, `blocks_below_threshold`           | Blocks eligible, and those under the size threshold (v24)                                           |
+| `blocks_kept`, `blocks_store_failed`                    | Eligible blocks kept whole; cache could not be used (v24)                                           |
+| `blocks_model_failed`                                   | Blocks whose model summary failed (v24)                                                             |
+| `provider_*_reportedness`                               | How each provider count got its number (v24)                                                        |
+| `conversation_key`                                      | A hash of the client's conversation id (v29)                                                        |
+| `holdout_arm`, `holdout_touched`                        | The conversation's arm in the holdout test, and whether the request held something to shorten (v29) |
+
+**The holdout test** (`tokenProxyHoldout`, off by default) measures whether compression lowers what
+the provider counts. `proxy/holdout.ts` gives a conversation its arm once, from a hash of the id in
+`X-Claude-Code-Session-Id` or `session-id`, and only when its first request holds no model turn. The
+arm is read back from the rows, so it survives a restart and the switch being turned off: moving a
+conversation would rewrite its prompt cache. The server compresses in both arms and discards the
+result in the held-out one (`skip_reason` is `held-out`), so both wait equally long and
+`holdout_touched` says what would have been shortened. `src/main/stats/proxy-holdout.ts` sums each
+conversation from its first touched request, and `compareProxyHoldout()` in
+`src/shared/local-models/token-proxy-holdout.ts` turns the sums into a ratio of mean costs with a 99%
+interval, per route and mode. The unit is the conversation and not the request, because the known
+way for compression to lose is more requests. The arms carry no cost of the retrieve tool's own
+definition: both have it.
 
 1. **Only requests that hold a message list are recorded.** Token counting and model lists are
    forwarded and logged, not recorded: they have no tokens to save and would dilute the averages.
@@ -4528,7 +4546,8 @@ Rules the code keeps:
 - **The same model means the same file.** An offer carries one SHA-256 over every file of the
   model. A job carries it too, and the lender checks it again.
 - **A new consumer calls a service, never an engine.** A direct call to `getLocalTextEngine()` or
-  another engine pool skips the pool. The `*Here` functions (`generateTextHere()` and its siblings)
+  another engine pool skips the pool, and ESLint refuses it
+  (`local-inference/no-local-inference-bypass`). The `*Here` functions (`generateTextHere()` and its siblings)
   skip it on purpose: they are what a lender runs, so a lent job is never lent on.
 - **A person does not wait for a sleeping computer.** A call that can run here gives members one
   second to answer. A member that fails a job loses its cached offer.

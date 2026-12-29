@@ -176,7 +176,6 @@ describe('useAgentDataListener', () => {
 					key: 'sess-1:tab-1',
 					outageId: 'o1',
 					strategy: 'context-compaction',
-					mode: 'resend',
 					status: 'scheduled',
 					attempt: 0,
 					startedAt: 0,

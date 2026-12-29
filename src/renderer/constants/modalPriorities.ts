@@ -367,7 +367,7 @@ export const MODAL_PRIORITIES = {
 	/** Execution queue browser modal */
 	EXECUTION_QUEUE_BROWSER: 670,
 
-	/** Draft Messages review (Cmd+K -> Send All Draft Messages). Its Send/Delete confirm is CONFIRM. */
+	/** Draft Messages review (Cmd+K -> Review All Draft Messages). Its Send/Delete confirm is CONFIRM. */
 	DRAFT_MESSAGES: 669,
 
 	/** Sign in Everywhere: provider accounts against SSH hosts, with the logins run in it. */
@@ -379,6 +379,9 @@ export const MODAL_PRIORITIES = {
 	/** Startup discovery notice: below group chat at 630, above registration at 620,
 	 * so it yields to deliberately opened higher-priority surfaces. */
 	DID_YOU_KNOW: 625,
+
+	/** The list of open and recent agent modals. Over AGENT_MODAL, to switch from one to another. */
+	AGENT_MODAL_LIST: 619,
 
 	/** A report or form an agent opened (`maestro-cli modal`). It comes up only over a clear screen. */
 	AGENT_MODAL: 617,

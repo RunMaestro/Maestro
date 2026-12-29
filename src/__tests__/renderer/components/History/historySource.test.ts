@@ -75,7 +75,6 @@ describe('historySource', () => {
 			historyGraph: vi.fn(async () => GRAPH),
 			historyOffset: vi.fn(async () => 2),
 			historyDelete: vi.fn(async () => true),
-			historyUpdate: vi.fn(async () => true),
 		};
 		const unsubscribe = vi.fn();
 		onHistoryEntryAdded = vi.fn((listener) => {
@@ -167,12 +166,10 @@ describe('historySource', () => {
 			expect(onHistoryEntryAdded.mock.results[0].value).toHaveBeenCalledTimes(1);
 		});
 
-		it('deletes and updates with the agent id', async () => {
+		it('deletes with the agent id', async () => {
 			const source = localHistorySource(local);
 			expect(await source.remove?.('h1')).toBe(true);
 			expect(history.delete).toHaveBeenCalledWith('h1', 'agent-1');
-			expect(await source.update?.('h1', { validated: true })).toBe(true);
-			expect(history.update).toHaveBeenCalledWith('h1', { validated: true }, 'agent-1');
 		});
 	});
 
@@ -496,20 +493,10 @@ describe('historySource', () => {
 			expect(federation.historyOffset).toHaveBeenCalledWith('buildbox', 'a1', 900, 48, ['AUTO']);
 		});
 
-		it('deletes and validates on the host, as a local source does in the desktop', async () => {
+		it('deletes on the host, as a local source does in the desktop', async () => {
 			const source = mirrorHistorySource('buildbox', 'a1');
 			expect(await source.remove?.('h1')).toBe(true);
 			expect(federation.historyDelete).toHaveBeenCalledWith('buildbox', 'a1', 'h1');
-			expect(await source.update?.('h1', { validated: false })).toBe(true);
-			expect(federation.historyUpdate).toHaveBeenCalledWith('buildbox', 'a1', 'h1', {
-				validated: false,
-			});
-		});
-
-		it('sends no update that changes nothing', async () => {
-			const source = mirrorHistorySource('buildbox', 'a1');
-			expect(await source.update?.('h1', {})).toBe(false);
-			expect(federation.historyUpdate).not.toHaveBeenCalled();
 		});
 
 		it('uses the stored SSH identity for station History mutations', async () => {

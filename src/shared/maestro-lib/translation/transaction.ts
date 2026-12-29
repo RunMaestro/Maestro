@@ -1,5 +1,4 @@
 import { assertTranslationTarget } from './resource-projections';
-import { translationKnowledgePrompt, resourceBindingHash } from './resources';
 import type { TranslationFs } from './fs-port';
 import { localTranslationFs } from './local-fs';
 import * as path from 'node:path';
@@ -34,7 +33,7 @@ import { isPathAtOrUnderRoot } from '../../worktreePaths';
 export interface TranslationTransactionHost {
 	/** Native provider files; the archive owns a separate, fixed local filesystem. */
 	nativeFs?: TranslationFs;
-	/** Host-owned directory: local app data or the SSH user's .maestro, never the project. */
+	/** Where an older build's operation staged its copied knowledge; only its recovery reads this. */
 	knowledgeRoot: string;
 	/** Resolve git metadata without coupling the library to the desktop host. */
 	resolveProjectGit?(
@@ -370,82 +369,6 @@ export async function applyTranslation(
 					nativeFs
 				);
 			}
-			journal.resources.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-			const resourceKey = translationHash(
-				canonicalJson({
-					source: plan.source,
-					destination: plan.destination,
-					scope: plan.scope,
-					binding: resourceBindingHash(journal.resources),
-					// A reused import is verified against a freshly rendered index, so a
-					// changed index template must start a new import, never reuse the old one.
-					index: translationKnowledgePrompt(
-						'',
-						journal.resources,
-						plan.destination.projectRoot,
-						paths
-					),
-					resources: journal.resources.map((resource) => ({
-						path: resource.relativePath,
-						kind: resource.kind,
-						mode: resource.mode,
-						symlinkTarget: resource.symlinkTarget,
-					})),
-				})
-			);
-			const previousImport = currentCheckpoint?.resourceImport;
-			journal.resourceImport =
-				previousImport?.key === resourceKey
-					? previousImport
-					: { key: resourceKey, operationId: plan.id };
-			if (journal.resourceImport.operationId !== plan.id) {
-				journal.knowledgeDirectory = paths.resolve(
-					host.knowledgeRoot,
-					translationHash(plan.agentId),
-					journal.resourceImport.operationId
-				);
-			} else if (journal.plan.scope.projectKnowledge) {
-				const directory = paths.resolve(host.knowledgeRoot, translationHash(plan.agentId), plan.id);
-				journal.knowledgeDirectory = directory;
-				await assertTranslationKnowledgeDirectory(directory, host.knowledgeRoot, nativeFs);
-				await nativeFs.mkdir(host.knowledgeRoot, { recursive: true, mode: 0o700 });
-				for (const artifact of journal.resources) {
-					const relative = paths.normalize(artifact.relativePath);
-					if (
-						paths.isAbsolute(relative) ||
-						relative === '..' ||
-						relative.startsWith('..' + paths.sep)
-					)
-						throw new Error('Unsafe resource projection path');
-					const file = paths.join(directory, relative);
-					const bytes = Buffer.from(artifact.bytesBase64, 'base64');
-					await stageResourceWrite(
-						archive,
-						journal,
-						{ path: file, sha256: artifact.sha256, created: true, mode: artifact.mode },
-						bytes,
-						host.knowledgeRoot,
-						host.resolveProjectGit,
-						nativeFs
-					);
-				}
-				const indexPath = paths.join(directory, 'knowledge-index.md');
-				const index = translationKnowledgePrompt(
-					directory,
-					journal.resources,
-					plan.destination.projectRoot,
-					paths
-				);
-				await stageResourceWrite(
-					archive,
-					journal,
-					{ path: indexPath, sha256: translationHash(index), created: true },
-					Buffer.from(index),
-					host.knowledgeRoot,
-					host.resolveProjectGit,
-					nativeFs
-				);
-			}
 			await verifyTranslationWrites(
 				journal,
 				host.knowledgeRoot,
@@ -568,38 +491,9 @@ export async function verifyTranslationWrites(
 	resolveProjectGit?: TranslationTransactionHost['resolveProjectGit'],
 	nativeFs: TranslationFs = localTranslationFs
 ): Promise<void> {
-	const paths = nativeFs?.paths ?? path;
 	assertTabScope(journal);
 	if (journal.mappings.length !== journal.conversations.length)
 		throw new Error('Incomplete all-tabs mapping');
-	if (journal.resourceImport && journal.resourceImport.operationId !== journal.plan.id) {
-		const directory = paths.resolve(
-			knowledgeRoot,
-			translationHash(journal.plan.agentId),
-			journal.resourceImport.operationId
-		);
-		if (journal.knowledgeDirectory !== directory)
-			throw new Error('Invalid reused knowledge directory');
-		await assertTranslationKnowledgeDirectory(directory, knowledgeRoot, nativeFs);
-		for (const resource of journal.resources) {
-			const file = paths.join(directory, resource.relativePath);
-			await assertTranslationTarget(file, directory, nativeFs);
-			if (translationHash(await nativeFs.readFile(file)) !== resource.sha256)
-				throw new Error('Previously imported resource changed since preflight');
-		}
-		const index = paths.join(directory, 'knowledge-index.md');
-		await assertTranslationTarget(index, directory, nativeFs);
-		if (
-			(await nativeFs.readFile(index)).toString('utf8') !==
-			translationKnowledgePrompt(
-				directory,
-				journal.resources,
-				journal.plan.destination.projectRoot,
-				paths
-			)
-		)
-			throw new Error('Previously imported knowledge index changed since preflight');
-	}
 	const destinationObserved: Record<string, string> = {};
 	for (const write of [
 		...journal.resourceWrites,
@@ -687,7 +581,6 @@ async function finalizeTranslation(
 				providerRoots: {},
 			};
 	checkpoint.operationId = journal.plan.id;
-	checkpoint.resourceImport = journal.resourceImport;
 	checkpoint.conversations = [
 		...checkpoint.conversations.filter(
 			(conversation) =>

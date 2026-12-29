@@ -8,6 +8,7 @@ import globals from 'globals';
 import maestroPlugin from './eslint-rules/no-em-dash-in-comments.mjs';
 import fontSizesPlugin from './eslint-rules/no-arbitrary-font-sizes.mjs';
 import oneLinePlugin from './eslint-rules/no-wrapping-controls.mjs';
+import localInferencePlugin from './eslint-rules/no-local-inference-bypass.mjs';
 import sharedBoundaryPlugin from './eslint-rules/no-shared-to-main-imports.mjs';
 
 export default tseslint.config(
@@ -147,6 +148,16 @@ export default tseslint.config(
 		plugins: { 'shared-boundary': sharedBoundaryPlugin },
 		rules: {
 			'shared-boundary/no-main-to-renderer-imports': 'error',
+		},
+	},
+
+	// Local inference guard: runLocalInference() is the one place that decides which
+	// computer runs a local model. The exceptions, with reasons, are in the rule.
+	{
+		files: ['src/**/*.ts', 'src/**/*.tsx'],
+		plugins: { 'local-inference': localInferencePlugin },
+		rules: {
+			'local-inference/no-local-inference-bypass': 'error',
 		},
 	},
 

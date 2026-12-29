@@ -49,6 +49,7 @@ vi.mock('../../../cli/services/maestro-client', async () => {
 		withMaestroClient: vi.fn(),
 		UnsupportedCommandError: actual.UnsupportedCommandError,
 		CommandTimeoutError: actual.CommandTimeoutError,
+		CommandRefusedError: actual.CommandRefusedError,
 	};
 });
 
@@ -60,6 +61,7 @@ import {
 	withMaestroClient,
 	UnsupportedCommandError,
 	CommandTimeoutError,
+	CommandRefusedError,
 } from '../../../cli/services/maestro-client';
 
 /** Stands in for a real `process.exit`, which never returns to its caller. */
@@ -304,6 +306,17 @@ describe('goal-run --visible', () => {
 
 		expect(jsonLines(consoleSpy).find((e) => e.type === 'error')).toMatchObject({
 			code: 'LAUNCH_TIMEOUT',
+		});
+	});
+
+	it('reports a refused launch as rejected, not as an unreachable app', async () => {
+		mockDesktopFailure(new CommandRefusedError('Missing goal'));
+
+		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true }));
+
+		expect(jsonLines(consoleSpy).find((e) => e.type === 'error')).toMatchObject({
+			code: 'VISIBLE_LAUNCH_REJECTED',
+			message: 'Missing goal',
 		});
 	});
 

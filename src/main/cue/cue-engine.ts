@@ -93,6 +93,7 @@ import {
 	type CueEscalationApprovedQueueInfo,
 	type CueEscalationGate,
 } from './policy/cue-escalation-gate';
+import type { AgentWorkItem } from './cue-idle-monitor';
 import { createCueRunManager } from './cue-run-manager';
 import type {
 	CueCliRouteSupportRequest,
@@ -102,7 +103,7 @@ import type {
 } from './cue-run-manager';
 import { createCueDispatchService } from './cue-dispatch-service';
 import { createCueInjectionQuarantine } from './cue-injection-quarantine';
-import type { CueDispatchService } from './cue-dispatch-service';
+import type { CueDispatchService, CueDispatchServiceDeps } from './cue-dispatch-service';
 import {
 	createCueBatteryHold,
 	type CueBatteryHold,
@@ -341,6 +342,12 @@ export interface CueEngineDeps {
 	 * `resolveCueInjectionDecision`).
 	 */
 	scoreInjection?: CueInjectionScorer;
+	/**
+	 * Reviews a local classifier's hit before it stops a run (the user's
+	 * `cueInjectionSecondOpinion` setting). The desktop passes
+	 * `askCueSecondOpinion`. Omitted means every hit stands.
+	 */
+	secondOpinion?: CueDispatchServiceDeps['secondOpinion'];
 	/**
 	 * The login `gh` is signed in as on a GitHub host, so the injection screen
 	 * does not score what the user wrote. The desktop passes `lookupGhLogin`.
@@ -1032,6 +1039,7 @@ export class CueEngine {
 				this.maybeSelfDestructOnce(gated.ownerSessionId, result, gated.subscription.name);
 			},
 			scoreInjection: deps.scoreInjection,
+			secondOpinion: deps.secondOpinion,
 			lookupGitHubLogin: deps.lookupGitHubLogin,
 			injectionQuarantine: createCueInjectionQuarantine(),
 			onInjectionBlocked: (blocked) => {
@@ -2938,6 +2946,11 @@ export class CueEngine {
 		this.forEachTriggerSource('cue.handleTimeZoneChange', 'onTimeZoneChange() threw', (source) => {
 			if (typeof source.onTimeZoneChange === 'function') source.onTimeZoneChange();
 		});
+	}
+
+	/** An agent's active and queued Cue runs, for the idle monitor. */
+	getSessionWork(sessionId: string): AgentWorkItem[] {
+		return this.runManager.getSessionWork(sessionId);
 	}
 
 	/** Returns queue depth per session (for the Cue Modal) */

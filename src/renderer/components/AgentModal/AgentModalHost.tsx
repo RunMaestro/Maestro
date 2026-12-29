@@ -3,21 +3,30 @@
  *
  * A modal comes up by itself, but never over another modal and never while the
  * user is typing or dictating. One that has to wait (or that was opened with
- * `--background`, or set aside) is announced with a notice that stays until it
- * is opened. Mounted once per window in AppShell.
+ * `--background`) is announced with a notice, until the user opens it or
+ * dismisses the notice. After that, and for a modal set aside, the count in the
+ * Left Bar (`AgentModalButton`) is what holds it. Also draws the list of open and recent ones. Mounted once per
+ * window in AppShell.
  */
 
 import { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { Theme } from '../../types';
 import { agentModalNoticeText, type AgentModalRecord } from '../../../shared/agentModal';
 import { useHasOpenModal } from '../../contexts/LayerStackContext';
-import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { snapshotAgentModal } from '../../services/agentModals';
-import { selectNextAgentModal, useAgentModalStore } from '../../stores/agentModalStore';
+import {
+	selectNextAgentModal,
+	selectUnseenAgentModals,
+	useAgentModalStore,
+} from '../../stores/agentModalStore';
+import { selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { notifyToast, useNotificationStore } from '../../stores/notificationStore';
 import { logger } from '../../utils/logger';
 import { userInputHold } from '../../utils/userInputActivity';
+import { AgentModalList } from './AgentModalList';
 import { AgentModalView } from './AgentModalView';
+import { useOwnsAgentModal } from './useOwnsAgentModal';
 
 /** How long a modal may wait to come up before a notice says it is there. */
 const NOTICE_DELAY_MS = 600;
@@ -25,7 +34,7 @@ const NOTICE_DELAY_MS = 600;
 /** Keep this window's list in step with the main process. */
 function useAgentModalSync(): void {
 	const [all, setAll] = useState<AgentModalRecord[]>([]);
-	const windowContext = useWindowContextOptional();
+	const owns = useOwnsAgentModal();
 	const setModals = useAgentModalStore((s) => s.setModals);
 
 	useEffect(() => {
@@ -51,14 +60,8 @@ function useAgentModalSync(): void {
 	}, []);
 
 	useEffect(() => {
-		setModals(
-			all.filter(({ agentId }) =>
-				agentId
-					? (windowContext?.ownsSession(agentId) ?? true)
-					: (windowContext?.isMainWindow ?? true)
-			)
-		);
-	}, [all, windowContext, setModals]);
+		setModals(all.filter(owns));
+	}, [all, owns, setModals]);
 }
 
 /** Bring up the next modal when nothing else has the user's attention. */
@@ -79,10 +82,11 @@ function useAutoShow(): void {
 	}, [next, otherModalOpen, recheck, show]);
 }
 
-/** A notice that lives as long as this modal waits. Clicking it opens the modal. */
+/** The notice for a modal the user has not seen. Clicking it opens the modal. */
 function WaitingNotice({ modal }: { modal: AgentModalRecord }) {
 	const { id, title, agentName } = modal;
 	const show = useAgentModalStore((s) => s.show);
+	const dismissNotice = useAgentModalStore((s) => s.dismissNotice);
 	useEffect(() => {
 		let toastId: string | undefined;
 		const timer = setTimeout(() => {
@@ -99,9 +103,13 @@ function WaitingNotice({ modal }: { modal: AgentModalRecord }) {
 		}, NOTICE_DELAY_MS);
 		return () => {
 			clearTimeout(timer);
-			if (toastId) useNotificationStore.getState().removeToast(toastId);
+			if (!toastId) return;
+			const { toasts, removeToast } = useNotificationStore.getState();
+			// Already gone means the user dismissed it, so it must not come back.
+			if (toasts.some((toast) => toast.id === toastId)) removeToast(toastId);
+			else dismissNotice(id);
 		};
-	}, [id, title, agentName, show]);
+	}, [id, title, agentName, show, dismissNotice]);
 	return null;
 }
 
@@ -109,12 +117,14 @@ export function AgentModalHost({ theme }: { theme: Theme }) {
 	useAgentModalSync();
 	useAutoShow();
 	const modals = useAgentModalStore((s) => s.modals);
+	const unseen = useAgentModalStore(useShallow(selectUnseenAgentModals));
 	const activeId = useAgentModalStore((s) => s.activeId);
 	const shownIds = useAgentModalStore((s) => s.shownIds);
+	const listOpen = useModalStore(selectModalOpen('agentModals'));
 	return (
 		<>
 			{/* Not over an open modal: the notice would cover its buttons. */}
-			{activeId === null && modals.map((modal) => <WaitingNotice key={modal.id} modal={modal} />)}
+			{activeId === null && unseen.map((modal) => <WaitingNotice key={modal.id} modal={modal} />)}
 			{modals
 				.filter((modal) => shownIds.includes(modal.id))
 				.map((modal) => (
@@ -125,6 +135,12 @@ export function AgentModalHost({ theme }: { theme: Theme }) {
 						hidden={modal.id !== activeId}
 					/>
 				))}
+			{listOpen && (
+				<AgentModalList
+					theme={theme}
+					onClose={() => useModalStore.getState().closeModal('agentModals')}
+				/>
+			)}
 		</>
 	);
 }

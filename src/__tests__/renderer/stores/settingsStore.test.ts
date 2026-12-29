@@ -450,6 +450,7 @@ describe('settingsStore', () => {
 			['setDocumentGraphLayoutType', 'documentGraphLayoutType', 'radial'],
 			['setCueHistoryRetentionDays', 'cueHistoryRetentionDays', 30],
 			['setCueSaveBattery', 'cueSaveBattery', true],
+			['setCueInjectionSecondOpinion', 'cueInjectionSecondOpinion', true],
 			['setGroupCueEntries', 'groupCueEntries', false],
 			['setStatsCollectionEnabled', 'statsCollectionEnabled', false],
 			['setDefaultStatsTimeRange', 'defaultStatsTimeRange', 'month'],

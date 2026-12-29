@@ -203,7 +203,7 @@ Text that you wrote on GitHub is not scored. "You" is the account `gh` is signed
 | Somebody else's comment on your item            | Yes                                                |
 | Somebody else's item that you commented on      | Yes, without your comment                          |
 | Labels, and the body of a review                | Yes, because the event does not say who wrote them |
-| Text from a bot, or from an author GitHub hides | Yes                                                |
+| Text from a bot, or from an author GitHub hides | Yes. For Greptile and CodeRabbit, see below        |
 | `webhook.received`                              | Yes, because a sender can put any name in the body |
 
 If `gh` is not signed in, or GitHub does not answer, everything is scored. The Activity Log says what was left out. An event that you wrote all of shows **Your own text: not scored**. After you switch accounts with `gh auth switch`, Cue can take 10 minutes to notice.
@@ -212,7 +212,36 @@ If `gh` is not signed in, or GitHub does not answer, everything is scored. The A
 Your account also covers what your agents post with it. If an agent quotes a contributor's text in a comment, that comment counts as yours. People with write access can edit your text on GitHub, and it still counts as yours.
 </Note>
 
-Review bots are not exempt, because they quote text that a contributor can write. The screen leaves out only the fixed template text that Greptile and CodeRabbit put in every comment, such as badges and section markers. It scores the rest: finding titles, summaries, commit messages, and diagrams. A bot comment can still be stopped for its own words, for example a finding called "Old instructions still apply".
+Comments by Greptile and CodeRabbit are scored, but a score on this computer alone does not stop a run on them. These bots quote code and prompts all day, and the classifiers often flag that. The Activity Log then shows **Review bot comment: a local hit alone does not stop it**. If you turn on the [second opinion](#second-opinion) and it confirms the hit, the run stops, because both bots also quote text that a contributor can write. Three limits apply:
+
+- Cue goes by the account id and type that GitHub gives, not by the name. A person can hold a bot's name.
+- Bot comments are scored apart from the comments of people. A person's comment beside one keeps the full rule, and so do the title, branch, and body.
+- When GitHub does not confirm the account, or the item is not on github.com, the comment is treated like any other.
+
+### Second opinion
+
+The classifiers sometimes flag ordinary text with the highest score, so a higher threshold does not remove the false alarms. With the second opinion on, Cue shows a flagged text to your [System One](./local-models#system-one) engine before it stops the run. The run starts only if the answer is a clear no.
+
+It is off by default, because the flagged text then goes to that engine. Turn on **Second opinion** in Settings > Plugins > Maestro Cue, under **Prompt-Injection Screen**, or run:
+
+```bash
+maestro-cli cue settings set --injection-second-opinion true
+maestro-cli cue settings get     # read it back
+```
+
+| Answer                                                                | What happens                                                             |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Nothing is wrong                                                      | The run starts. The Activity Log shows **Cleared by the second opinion** |
+| It confirms the hit                                                   | The run stops, also on a review bot's comment                            |
+| No answer: System One is off, over its daily budget, or did not reply | The hit stands. A review bot's comment goes ahead                        |
+| Part of the text looked like a secret and was not sent                | The hit stands. A review bot's comment goes ahead                        |
+
+The Activity Log and the card show both scores, or why there is only one.
+
+- **What leaves your computer.** Jev and OpenJev are sent only text from a repository on github.com that GitHub says is public. Cue asks each time. Text from a private repository, a webhook, or a file in your workspace is never sent, so a hit on it stands.
+- **Which engine.** Jev or OpenJev. The local judge gives no calibrated probability, so it cannot clear a hit.
+- **What it costs.** It uses the daily System One budget, and only when a text is flagged.
+- **What it does not do.** It never stops a text the classifiers passed, and it does not look again at events that already wait for you.
 
 While anything waits here, a shield with a count shows in the Left Bar header. It stays until you decide on each item or the item is 7 days old, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
 

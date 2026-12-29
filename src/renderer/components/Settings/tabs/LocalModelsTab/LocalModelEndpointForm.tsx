@@ -19,6 +19,7 @@ import {
 	DEFAULT_ENDPOINT_BASE_URLS,
 	LOCAL_MODEL_ENDPOINT_KINDS,
 	LOCAL_MODEL_ENDPOINT_KIND_LABELS,
+	isLoopbackEndpointUrl,
 	validateLocalModelEndpoint,
 	type LocalModelEndpoint,
 	type LocalModelEndpointField,
@@ -31,7 +32,7 @@ import type { Theme } from '../../../../types';
 import { generateId } from '../../../../utils/ids';
 import { EnvVarKeyInput } from '../../../shared/EnvVarKeyInput';
 import { SegmentedControl } from '../../../ui/SegmentedControl';
-import { FieldSettingRow } from '../../primitives';
+import { FieldSettingRow, ToggleSettingRow } from '../../primitives';
 import { CardButton } from './CardButton';
 import { CardRowTitle } from './CardParts';
 import { EndpointTestVerdictLine } from './EndpointTestVerdictLine';
@@ -67,6 +68,7 @@ export function LocalModelEndpointForm({
 		initial?.baseUrl ?? DEFAULT_ENDPOINT_BASE_URLS.ollama ?? ''
 	);
 	const [apiKeyEnvVar, setApiKeyEnvVar] = useState(initial?.apiKeyEnvVar ?? '');
+	const [forwardsToCloud, setForwardsToCloud] = useState(initial?.forwardsToCloud ?? false);
 	const [issues, setIssues] = useState<Partial<Record<LocalModelEndpointField, string>>>({});
 	const [saveError, setSaveError] = useState<string | null>(null);
 	const [testState, setTestState] = useState<EndpointTestState | null>(null);
@@ -79,6 +81,7 @@ export function LocalModelEndpointForm({
 		kind,
 		baseUrl,
 		...(apiKeyEnvVar.trim() ? { apiKeyEnvVar } : {}),
+		...(forwardsToCloud ? { forwardsToCloud } : {}),
 		enabled: initial?.enabled ?? true,
 	});
 
@@ -182,6 +185,18 @@ export function LocalModelEndpointForm({
 					</p>
 				)}
 			</div>
+
+			{/* Any other address is already off this machine, so there is nothing to mark. */}
+			{(forwardsToCloud || isLoopbackEndpointUrl(baseUrl.trim())) && (
+				<ToggleSettingRow
+					theme={theme}
+					title="Forwards to a cloud"
+					description="Turn on for a local proxy that passes every request to a cloud service, so its models do not count as running on this machine. Ollama's cloud models are recognized without it."
+					checked={forwardsToCloud}
+					onChange={setForwardsToCloud}
+					ariaLabel="Forwards to a cloud"
+				/>
+			)}
 
 			{testState && <EndpointTestVerdictLine theme={theme} state={testState} />}
 			{saveError && (

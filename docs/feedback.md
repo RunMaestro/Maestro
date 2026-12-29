@@ -61,7 +61,7 @@ While it thinks, it may check your Maestro version, read the tail of the debug l
 
 Two guarantees:
 
-- **It is read-only.** The agent is launched in the provider's CLI-enforced read-only sandbox (`--permission-mode plan` for Claude Code, `--sandbox read-only` for Codex, `--agent plan` for OpenCode). It cannot write files, install anything, or change a setting. Commands that mutate Maestro are off limits.
+- **It is read-only.** The agent is launched in the provider's CLI-enforced read-only sandbox (`--permission-mode plan` with shell tools off for Claude Code, `--sandbox read-only` for Codex, `--agent plan` for OpenCode). It cannot write files, install anything, or change a setting. Commands that mutate Maestro are off limits.
 - **Nothing is hidden.** Every command it runs is listed under the thinking indicator while the turn is in flight, so you can see exactly what was inspected.
 
 The agent is told to stay inside Maestro's own logs and configuration. Your source files, git history, and personal documents are out of scope.

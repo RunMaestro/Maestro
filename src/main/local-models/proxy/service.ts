@@ -87,6 +87,9 @@ import {
 	type TokenProxyRouteId,
 	type TokenProxyStatus,
 } from '../../../shared/local-models/token-proxy';
+import { TOKEN_PROXY_HOLDOUT_SETTING_KEY } from '../../../shared/local-models/token-proxy-holdout';
+import { isStatsCollectionEnabled } from '../../stats/utils';
+import { getSettingsStore } from '../../stores/getters';
 import { atomicWriteJson, createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { logger } from '../../utils/logger';
 import type { SafeSendFn } from '../../utils/safe-send';
@@ -95,7 +98,7 @@ import { isTcpPort, pickFreePort } from '../../utils/tcp-port';
 import { localModelsDataDir } from '../paths';
 import { resolveSourceCallTarget, type SourceCallTarget } from '../run-on';
 import { reportLocalTaskUnavailable } from '../task-notices';
-import { compressRequestBody, type LaunchCapability } from './compress';
+import { compressRequestBody, opensConversation, type LaunchCapability } from './compress';
 import {
 	getCompressionCache,
 	isContentHash,
@@ -104,8 +107,13 @@ import {
 	type CompressionCacheUsage,
 } from './compression-cache';
 import { findProxyConflicts } from './conflicts';
+import { conversationKey, createHoldoutEnrollment } from './holdout';
 import { createOpportunityObserver } from './opportunity-observer';
-import { readTokenProxyUsage, recordTokenProxyRequest } from './request-stats';
+import {
+	readRecordedConversation,
+	readTokenProxyUsage,
+	recordTokenProxyRequest,
+} from './request-stats';
 import {
 	createTokenProxyServer,
 	type TokenProxyBackgroundRoute,
@@ -243,6 +251,17 @@ const opportunityObserver = createOpportunityObserver({
 			operation: 'tokenProxy:observeReadOpportunities',
 		});
 	},
+});
+
+function isHoldoutOn(): boolean {
+	return getSettingsStore().get(TOKEN_PROXY_HOLDOUT_SETTING_KEY) === true;
+}
+
+// Which conversations the holdout test keeps whole (`holdout.ts`). The setting is
+// read per new conversation, so the switch needs no restart.
+const holdoutEnrollment = createHoldoutEnrollment({
+	isOn: isHoldoutOn,
+	recorded: readRecordedConversation,
 });
 
 // Every start, stop and port choice runs on one chain: a stop requested while
@@ -529,6 +548,12 @@ async function start(port: number): Promise<void> {
 					return undefined;
 				}
 				return { ...launch.recovery };
+			},
+			holdoutFor: ({ route, kind, headers, body }) => {
+				const key = conversationKey(route, headers);
+				if (key === null) return null;
+				const arm = holdoutEnrollment.armOf(key, () => opensConversation(kind, body));
+				return { conversationKey: key, arm };
 			},
 			compress: (kind, body, { early, recovery }) =>
 				compressRequestBody(kind, body, {
@@ -937,6 +962,7 @@ export async function getTokenProxyReport(): Promise<TokenProxyReport> {
 		...readTokenProxyUsage(),
 		readOpportunities: opportunityObserver.snapshot(),
 		recovery: getTokenProxyRecoveryObservations(),
+		holdout: { on: isHoldoutOn(), recording: isStatsCollectionEnabled(getSettingsStore()) },
 		conflicts: status.port === null ? [] : await findProxyConflicts(records, status.port),
 	};
 }
@@ -1013,6 +1039,7 @@ export async function resetTokenProxyForTests(): Promise<void> {
 	knownPort = undefined;
 	lastError = null;
 	for (const tally of allRecoveryTallies) Object.assign(tally, emptyRecoveryReadCounts());
+	holdoutEnrollment.reset();
 	await opportunityObserver.idle();
 	opportunityObserver.reset();
 }

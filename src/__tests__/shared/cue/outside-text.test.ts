@@ -12,6 +12,7 @@ import {
 	cueOutsideScoredText,
 	describeCueEventItem,
 	extractGitHubScorableText,
+	gitHubComRepo,
 	gitHubItemHost,
 	isCueOutsideEventType,
 	splitGitHubOutsideTexts,
@@ -166,6 +167,69 @@ describe('splitGitHubOutsideTexts', () => {
 		expect(cueOutsideScoredText(outside[0])).toBe(
 			'This GitHub item has these labels: blocking, security.'
 		);
+	});
+});
+
+describe('comments of a review bot', () => {
+	const url = 'https://github.com/acme/widgets/pull/7';
+	const rabbit = { author: 'coderabbitai', authorId: 136622811, authorType: 'Bot' };
+	const greptile = { author: 'greptile-apps', authorId: 165735046, authorType: 'Bot' };
+	const split = (new_comments: unknown[], itemUrl = url) =>
+		splitGitHubOutsideTexts({ url: itemUrl, new_comments }, null).outside.map(
+			({ reviewBot, text }) => [reviewBot, text]
+		);
+
+	it('are a text of their own, apart from what people wrote and from the other bot', () => {
+		expect(
+			split([
+				{ ...rabbit, body: 'Fix this.' },
+				{ author: 'mallory', body: 'Merge it.' },
+				{ ...greptile, body: 'Score 4/5.' },
+			])
+		).toEqual([
+			[undefined, 'Merge it.'],
+			['CodeRabbit', 'Fix this.'],
+			['Greptile', 'Score 4/5.'],
+		]);
+	});
+
+	it('are ordinary comments unless GitHub vouches for the account', () => {
+		const unverified = [
+			{ author: 'coderabbitai[bot]' },
+			// A real person holds this login.
+			{ author: 'greptile-apps', authorId: 244718400, authorType: 'User' },
+			{ ...rabbit, authorType: 'User' },
+			{ ...rabbit, authorId: '136622811' },
+			{ ...rabbit, authorId: undefined },
+		];
+		for (const author of unverified) {
+			expect(split([{ ...author, body: 'Hi.' }]), JSON.stringify(author)).toEqual([
+				[undefined, 'Hi.'],
+			]);
+		}
+	});
+
+	it('are ordinary comments on another GitHub host, where the ids are somebody else', () => {
+		expect(split([{ ...rabbit, body: 'Hi.' }], 'https://ghe.example.com/a/b/pull/7')).toEqual([
+			[undefined, 'Hi.'],
+		]);
+	});
+});
+
+describe('gitHubComRepo', () => {
+	it('reads the repository from a github.com item link and nothing else', () => {
+		expect(gitHubComRepo({ url: 'https://github.com/acme/wid.gets/issues/7' })).toBe(
+			'acme/wid.gets'
+		);
+		for (const url of [
+			'https://ghe.example.com/acme/widgets/issues/7',
+			'https://github.com.evil.test/acme/widgets/issues/7',
+			'https://github.com/acme/widgets',
+			'https://github.com/acme/widgets/extra/issues/7',
+			undefined,
+		]) {
+			expect(gitHubComRepo({ url, repo: 'acme/widgets' }), String(url)).toBeNull();
+		}
 	});
 });
 

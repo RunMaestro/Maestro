@@ -26,12 +26,16 @@
  *   - What the signed-in GitHub account wrote is not outside text, so
  *     {@link splitGitHubOutsideTexts} leaves it out, piece by piece: the item by
  *     the item's author, each comment by its own.
+ *   - The new comments of a verified review bot (`review-bots.ts`) are a text of
+ *     their own, marked {@link CueOutsideText.reviewBot}, so the rule for a bot
+ *     never covers a person's comment beside it.
  */
 
 import { formatCountNoun } from '../formatters';
 import { CUE_GITHUB_EVENTS } from '../templateVariables';
 import type { CueEvent } from './contracts';
 import { unwrapLayoutMarkup } from './layout-markup';
+import { verifiedReviewBot } from './review-bots';
 
 /** Event types whose payload holds text from outside. */
 const CUE_GITHUB_EVENT_TYPES: ReadonlySet<string> = new Set(CUE_GITHUB_EVENTS);
@@ -212,6 +216,8 @@ export interface CueOutsideText {
 	scoredText?: string;
 	/** Set when the piece must not be given a score: why nothing can vouch for it. */
 	unscorable?: string;
+	/** The name of the review bot that wrote all of it, verified by GitHub. */
+	reviewBot?: string;
 }
 
 /** What a scorer is given for one piece. */
@@ -305,6 +311,30 @@ function gitHubItemTexts(payload: Payload, own: boolean): CueOutsideText[] {
 	];
 }
 
+/**
+ * New comments as pieces: what people wrote is one, and what each verified review
+ * bot wrote is another. Only on github.com, whose account ids the bots have.
+ */
+function gitHubCommentTexts(
+	payload: Payload,
+	comments: ReadonlyArray<Payload | null>
+): CueOutsideText[] {
+	const onGitHubCom = gitHubItemHost(payload) === GITHUB_COM;
+	const byBot = new Map<string | null, unknown[]>([[null, []]]);
+	for (const comment of comments) {
+		const bot = onGitHubCom && comment ? (verifiedReviewBot(comment)?.name ?? null) : null;
+		const bodies = byBot.get(bot) ?? [];
+		bodies.push(comment?.body);
+		byBot.set(bot, bodies);
+	}
+	return [...byBot].map(([bot, bodies]) => ({
+		variable: 'CUE_NEW_COMMENTS',
+		description: bot ? `new ${bot} comments` : 'new comments',
+		...markupPieceText(bodies),
+		...(bot ? { reviewBot: bot } : {}),
+	}));
+}
+
 /** A GitHub event's text, split by who wrote it. */
 export interface CueGitHubTextSplit {
 	/** What somebody else wrote, or may have written: the pieces to score. */
@@ -346,11 +376,7 @@ export function splitGitHubOutsideTexts(
 			description: 'hidden comment in the body',
 			text,
 		})),
-		{
-			variable: 'CUE_NEW_COMMENTS',
-			description: 'new comments',
-			...markupPieceText(outsideComments.map((comment) => comment?.body)),
-		},
+		...gitHubCommentTexts(payload, outsideComments),
 		{
 			variable: 'CUE_GH_HIDDEN_COMMENT',
 			description: 'other hidden comments in the body',
@@ -377,6 +403,8 @@ export function collectGitHubOutsideTexts(payload: Payload): CueOutsideText[] {
 	return splitGitHubOutsideTexts(payload, null).outside;
 }
 
+const GITHUB_COM = 'github.com';
+
 /** The GitHub host an item lives on, from its link. A login means nothing without one. */
 export function gitHubItemHost(payload: Payload): string | null {
 	const url = nonBlankString(payload.url);
@@ -387,4 +415,16 @@ export function gitHubItemHost(payload: Payload): string | null {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * The `owner/repo` an item on github.com lives in, from its link. Null on any
+ * other host: "public" there means public inside somebody's company.
+ */
+export function gitHubComRepo(payload: Payload): string | null {
+	if (gitHubItemHost(payload) !== GITHUB_COM) return null;
+	const match = /^\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/\d+/.exec(
+		new URL(String(payload.url)).pathname
+	);
+	return match ? match[1] : null;
 }

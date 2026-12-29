@@ -1,23 +1,14 @@
 // @vitest-environment node
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { generateUUID } from '../../../shared/uuid';
-import {
-	translationArtifact,
-	translationHash,
-} from '../../../shared/maestro-lib/translation/identity';
+import { translationArtifact } from '../../../shared/maestro-lib/translation/identity';
 import {
 	planResourceProjections,
 	assertTranslationTarget,
 } from '../../../shared/maestro-lib/translation/resource-projections';
-import {
-	bindTranslationKnowledge,
-	TRANSLATION_KNOWLEDGE_ENV_VAR,
-} from '../../../shared/maestro-lib/translation/knowledge-binding';
 import { buildAgentLaunchPlan } from '../../../shared/maestro-lib/launch/launch-plan';
-import { translationKnowledgePrompt } from '../../../shared/maestro-lib/translation/resources';
 import { canCreateFileSymlink } from '../../helpers/symlink';
 
 describe('native project discovery and shared launch binding', () => {
@@ -397,84 +388,44 @@ describe('native project discovery and shared launch binding', () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
-	it.each(['claude-code', 'codex'])(
-		'delivers the selected knowledge on %s resume through the shared launch path',
-		async (provider) => {
-			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-launch-'));
-			try {
-				vi.stubEnv('MAESTRO_USER_DATA', root);
-				const directory = path.join(
-					root,
-					'provider-knowledge',
-					translationHash('agent'),
-					generateUUID()
-				);
-				await fs.mkdir(directory, { recursive: true });
-				await fs.writeFile(
-					path.join(directory, 'knowledge-index.md'),
-					translationKnowledgePrompt(
-						directory,
-						[
-							translationArtifact(
-								'instruction',
-								path.join(root, 'CLAUDE.md'),
-								'CLAUDE.md',
-								Buffer.from('Claude rules.')
-							),
-							translationArtifact(
-								'instruction',
-								path.join(root, 'AGENTS.md'),
-								'AGENTS.md',
-								Buffer.from('Codex rules.')
-							),
-							translationArtifact(
-								'memory',
-								'/source/MEMORY.md',
-								'memory/MEMORY.md',
-								Buffer.from('Fact.')
-							),
+	it('names the shared memory on a native resume, and hands it to the SSH wrapper unnamed', () => {
+		const memoryDirectory = path.resolve('/account/projects/-project/memory');
+		const plan = (ssh: boolean) => {
+			const result = buildAgentLaunchPlan({
+				surface: 'cli',
+				agent: { id: 'codex' },
+				command: 'codex',
+				args: ['exec', 'resume', 'native'],
+				cwd: os.tmpdir(),
+				prompt: 'Recall the earlier fact.',
+				projectKnowledge: { memoryDirectory },
+				...(ssh && {
+					sshRemoteConfig: { enabled: true, remoteId: 'host' },
+					sshStore: {
+						getSshRemotes: () => [
+							{
+								id: 'host',
+								name: 'host',
+								host: 'host.invalid',
+								port: 22,
+								username: 'me',
+								privateKeyPath: '',
+								enabled: true,
+							},
 						],
-						root
-					)
-				);
-				const result = buildAgentLaunchPlan({
-					surface: 'cli',
-					agent: { id: provider },
-					command: provider,
-					args: ['--resume', 'native'],
-					cwd: root,
-					prompt: 'Recall the earlier fact.',
-					sessionCustomEnvVars: { [TRANSLATION_KNOWLEDGE_ENV_VAR]: directory },
-					// Acceptance and desktop inherit the host data directory; library callers may supply it.
-					...(provider === 'claude-code' && {
-						translationKnowledgeRoot: path.join(root, 'provider-knowledge'),
-					}),
-				});
-				expect(result.ok).toBe(true);
-				if (!result.ok) throw new Error(result.error);
-				if (provider === 'claude-code') {
-					expect(result.plan.args).toContain('--settings');
-					expect(result.plan.args).toContain('--add-dir');
-					expect(result.plan.args).toContain(directory);
-					expect(result.plan.args).toContain(
-						JSON.stringify({ autoMemoryDirectory: path.join(directory, 'memory') })
-					);
-				} else expect(result.plan.args).not.toContain('--add-dir');
-				expect(result.plan.args.join(' ')).toContain('# User Request');
-				expect(result.plan.args.join(' ')).toContain(path.join(directory, 'memory/MEMORY.md'));
-				expect(result.plan.args.join(' ')).toContain(
-					`instruction: ${path.join(root, 'AGENTS.md')}`
-				);
-				expect(result.plan.args.join(' ')).toContain(
-					`instruction: ${path.join(root, 'CLAUDE.md')}`
-				);
-				expect(() =>
-					bindTranslationKnowledge('prompt', '/unmanaged', path.join(root, 'provider-knowledge'))
-				).toThrow('Unsafe');
-			} finally {
-				vi.unstubAllEnvs();
-				await fs.rm(root, { recursive: true, force: true });
-			}
-		}
-	);
+					},
+				}),
+			});
+			if (!result.ok) throw new Error(result.error);
+			return result.plan;
+		};
+		const local = plan(false);
+		expect(local.args.join('\n')).toContain(memoryDirectory);
+		expect(local.args.join('\n')).toContain('# User Request');
+		expect(local.projectKnowledge).toBeUndefined();
+		// Only the wrapper can check that the folder exists on the host.
+		const { projectKnowledge, ...remote } = plan(true);
+		expect(projectKnowledge).toEqual({ memoryDirectory });
+		expect(JSON.stringify(remote)).not.toContain(JSON.stringify(memoryDirectory).slice(1, -1));
+	});
 });

@@ -16,6 +16,8 @@ import type { ToolType, ProcessConfig } from '../types';
 import type { InlineWizardMessage } from '../hooks/batch/inlineWizard/types';
 import type { ExistingDocument as BaseExistingDocument } from '../utils/existingDocsDetector';
 import { logger } from '../utils/logger';
+import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../utils/claudeWizard';
+import { wizardInterviewSpawnFields } from '../utils/wizardInterview';
 import { readGrokWizardOutput, GROK_WIZARD_DISCOVERY_ARGS } from '../utils/grokWizard';
 import {
 	parseStructuredOutput,
@@ -598,13 +600,14 @@ function buildArgsForAgent(agent: any): string[] {
 			if (!args.includes('--include-partial-messages')) {
 				args.push('--include-partial-messages');
 			}
-			// Restrict to read-only tools during wizard conversation
-			// The agent can read files to understand the project, but cannot write/edit
-			// This ensures the wizard conversation phase doesn't make code changes
+			// The interview reads the project and must not change it.
+			// --allowedTools only pre-approves the read tools; the interview args
+			// are what block the shell and file-writing tools.
 			if (!args.includes('--allowedTools')) {
 				// Split tools into separate arguments for better cross-platform compatibility (especially Windows)
 				args.push('--allowedTools', 'Read', 'Glob', 'Grep', 'LS');
 			}
+			args.push(...CLAUDE_WIZARD_INTERVIEW_ARGS);
 			return args;
 		}
 
@@ -614,29 +617,6 @@ function buildArgsForAgent(agent: any): string[] {
 			// automatically when a prompt is present. Adding them here would
 			// duplicate flags and cause "unexpected argument" exit code 2.
 			return [...(agent.args || [])];
-		}
-
-		case 'opencode':
-		case 'kilo': {
-			// Return base args plus read-only restriction for wizard conversations.
-			// The IPC handler's buildAgentArgs() adds batchModePrefix, jsonOutputArgs,
-			// and workingDirArgs automatically when a prompt is present.
-			const args = [...(agent.args || [])];
-
-			// Add read-only mode: '--agent plan'
-			if (agent.readOnlyArgs) {
-				args.push(...agent.readOnlyArgs);
-			}
-
-			return args;
-		}
-
-		case 'copilot-cli': {
-			const args = [...(agent.args || [])];
-			if (agent.readOnlyArgs) {
-				args.push(...agent.readOnlyArgs);
-			}
-			return args;
 		}
 
 		case 'grok': {
@@ -1012,6 +992,7 @@ export async function sendWizardMessage(
 					command: commandToUse,
 					args: argsForSpawn,
 					prompt: fullPrompt,
+					...wizardInterviewSpawnFields(agent),
 					...(session.agentType === 'grok'
 						? { permissionMode: 'readonly', readOnlyMode: true }
 						: {}),

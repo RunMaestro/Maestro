@@ -8,6 +8,7 @@ import {
 	Lock,
 	RotateCcw,
 	Shield,
+	ShieldAlert,
 	SlidersHorizontal,
 } from 'lucide-react';
 import {
@@ -70,6 +71,8 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 	const cueState = useCueSettingsState({ isOpen, maestroCueEnabled });
 	const saveBattery = useSettingsStore((s) => s.cueSaveBattery);
 	const setSaveBattery = useSettingsStore((s) => s.setCueSaveBattery);
+	const secondOpinion = useSettingsStore((s) => s.cueInjectionSecondOpinion);
+	const setSecondOpinion = useSettingsStore((s) => s.setCueInjectionSecondOpinion);
 	const webDesktop = isWebDesktop();
 	const effectivePreset: CueBoundaryPreset = cueState.presetState?.preset ?? 'balanced';
 	const presetConfig =
@@ -647,7 +650,33 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 				</SectionCard>
 			</div>
 
-			{/* Section 3: Power. This computer's setting, never written to cue.yaml. */}
+			{/* Section 3: Injection screen. This computer's setting, never written to cue.yaml. */}
+			<div data-setting-id="encore-cue-second-opinion">
+				<SettingsSectionHeading
+					icon={ShieldAlert}
+					description="What happens when the local prompt-injection screen flags outside text."
+				>
+					Prompt-Injection Screen
+				</SettingsSectionHeading>
+
+				<SectionCard theme={theme}>
+					<ToggleSettingRow
+						theme={theme}
+						title="Second opinion"
+						description="Before a flagged text stops a run, ask System One about it. The run starts only if the answer is a clear no. With no answer, the run stays stopped."
+						checked={secondOpinion}
+						onChange={setSecondOpinion}
+						ariaLabel="Second opinion"
+						clickableRow
+					/>
+					<p className="text-xs opacity-70">
+						The flagged text goes to your System One engine. Jev runs in the cloud and is sent only
+						text of a public GitHub repository, never webhook or workspace text.
+					</p>
+				</SectionCard>
+			</div>
+
+			{/* Section 4: Power. This computer's setting, never written to cue.yaml. */}
 			<div data-setting-id="encore-cue-save-battery">
 				<SettingsSectionHeading
 					icon={BatteryCharging}

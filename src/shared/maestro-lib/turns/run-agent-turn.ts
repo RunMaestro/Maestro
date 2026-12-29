@@ -695,6 +695,7 @@ export async function runAgentTurn(
 	let spec: TurnProcessSpec;
 	let steeringSocket: string | undefined;
 	let remote: RemoteAgentTarget | undefined;
+	let remotePrompt: string | undefined;
 	if (plan.target.kind === 'remote' && sshConfig) {
 		const plannedRemote = structuredClone(plan.target.remote);
 		// A remote TUI turn runs maestro-p on the remote host instead of `claude`.
@@ -723,6 +724,7 @@ export async function runAgentTurn(
 					promptArgs: provider.promptArgs,
 					noPromptSeparator: provider.noPromptSeparator,
 					querySource: launch.querySource,
+					projectKnowledge: plan.projectKnowledge,
 				},
 				sshConfig,
 				providerId === 'grok'
@@ -739,6 +741,7 @@ export async function runAgentTurn(
 			)
 				return abandon('grok-native-session-refused', 'The Grok SSH target changed during launch.');
 			// The script records the remote agent's pid, so Stop reaches it and not only the ssh client.
+			remotePrompt = wrapped.deliveredPrompt;
 			const recorded = recordRemoteAgent({
 				command: wrapped.command,
 				args: wrapped.args,
@@ -979,7 +982,7 @@ export async function runAgentTurn(
 		})
 	) {
 		const codexPrompt =
-			plan.target.kind === 'local' ? (plan.deliveredPrompt ?? launch.prompt) : launch.prompt;
+			(plan.target.kind === 'local' ? plan.deliveredPrompt : remotePrompt) ?? launch.prompt;
 		if (codexPrompt) {
 			const parsed = parseCodexExecArgs(nativeArgs, plan.cwd);
 			if (parsed.ok) {

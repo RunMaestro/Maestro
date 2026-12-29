@@ -227,7 +227,10 @@ can replace them with one token per account, good for a year on every host:
    .claude-work=sk-ant-oat01-...
    ```
 
-3. Make the file private with `chmod 600 ~/.maestro/claude-tokens`.
+3. Make the file private with `chmod 600 ~/.maestro/claude-tokens`. It is in your
+   home folder, not in a project's `.maestro` folder, so a project's repository
+   never holds it. If your home folder is itself a git repository (dotfiles), add
+   `.maestro/claude-tokens` to its `.gitignore`.
 4. Copy it to each host yourself, and again whenever it changes:
 
    ```bash

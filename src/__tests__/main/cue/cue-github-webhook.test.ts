@@ -366,7 +366,7 @@ describe('handleGitHubWebhookDelivery', () => {
 				repository: { full_name: REPO },
 				pull_request: webhookPr({ updated_at: '2026-10-06T12:05:00Z' }),
 				comment: {
-					user: { login: 'reviewer' },
+					user: { login: 'coderabbitai[bot]', id: 136622811, type: 'Bot' },
 					body: 'Please add a test',
 					created_at: '2026-10-06T12:05:00Z',
 					html_url: 'https://github.com/acme/widgets/pull/42#discussion_r1',
@@ -380,10 +380,13 @@ describe('handleGitHubWebhookDelivery', () => {
 			retrigger_count: 1,
 			new_comments: [
 				{
-					author: 'reviewer',
+					author: 'coderabbitai[bot]',
 					body: 'Please add a test',
 					createdAt: '2026-10-06T12:05:00Z',
 					url: 'https://github.com/acme/widgets/pull/42#discussion_r1',
+					// The signature covers these, so they say who really wrote it.
+					authorId: 136622811,
+					authorType: 'Bot',
 				},
 			],
 		});

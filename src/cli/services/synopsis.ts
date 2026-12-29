@@ -93,6 +93,7 @@ export async function requestCliSynopsis(
 					// a conversation held on a source to the provider's cloud.
 					runOn: request.runOn ?? session.runOn,
 					requiredSecrets: session.requiredSecrets,
+					projectKnowledge: session.projectKnowledge,
 					sshRemoteConfig: session.sessionSshRemoteConfig,
 					harnessControlMode: session.harnessControlMode,
 					nativeSessionId: session.id,

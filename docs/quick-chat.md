@@ -55,7 +55,7 @@ The tab name beside the agent at the top of the window shows where your next mes
 
 ### Daily tab
 
-With **Default Tab** set to **Daily tab**, Quick Chat keeps one tab per day on the chat's agent, named `Quick Chat YYYY-MM-DD` with the local date. A chat with no tab to follow goes to today's tab. If that tab is open, the message goes there. If you closed it, Maestro reopens it instead of making a second one. Otherwise Maestro creates it. A day's tab is always kept, whatever **Keep new chats as tabs** says, and it keeps its date name.
+With **Default Tab** set to **Daily tab**, Quick Chat keeps one tab per day on the chat's agent, named `Quick Chat YYYY-MM-DD` with the local date. A chat with no tab to follow goes to today's tab. If that tab is open, the message goes there. If you closed it, Maestro reopens it instead of making a second one. Otherwise Maestro creates it. The day's tab is hidden, with no chip in the agent's tab bar, until you ask for it: press the bookmark (`Cmd+S` / `Ctrl+S`), open it from the window or from [Search](./search), or turn on **Keep new chats as tabs**. Hidden or not, starting a new chat never deletes it, and it keeps its date name.
 
 Maestro checks the date only when you send a message (or when the window opens), never on a timer. When the chat is in an older day's tab:
 
@@ -72,11 +72,11 @@ In this mode, new chat (`Cmd+N` / `Ctrl+N`, or the pencil) alternates between to
 
 While a tab is being chosen, the message shows **Searching tabs**. Then a pill under it names the tab it went to:
 
-| Pill                  | What happened                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| An open tab's name    | The message continued a conversation one of the agent's open tabs already holds                                        |
-| A reopened tab's name | The message continued a conversation you closed in the last two weeks. Maestro reopened it as a tab, in the background |
-| A new tab's name      | Nothing fit, so the message started a new tab. The tab is named from the message                                       |
+| Pill                  | What happened                                                                                                              |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| An open tab's name    | The message continued a conversation one of the agent's open tabs already holds                                            |
+| A reopened tab's name | The message continued a conversation you closed in the last two weeks. Maestro reopened it, hidden unless the chat is kept |
+| A new tab's name      | Nothing fit, so the message started a new tab. The tab is named from the message                                           |
 
 Click a pill to open that tab in the main Maestro window.
 
@@ -102,9 +102,9 @@ Two replies running at once on one agent share its working directory. If both ed
 
 ### Tabs Quick Chat creates
 
-A chat has one of two modes, and you can flip between them at any time with the bookmark in the window or `Cmd+S` / `Ctrl+S`. The mode applies only to the tabs the chat **creates**. A tab the agent already had, and a tab reopened for a message, are yours: Quick Chat never hides or deletes them.
+A chat has one of two modes, and you can flip between them at any time with the bookmark in the window or `Cmd+S` / `Ctrl+S`. Quick Chat never adds a tab to the tab bar unless you ask. The mode applies to the tabs the chat **creates**, and to a closed conversation it **reopens** for a message. A tab the agent already had open is yours: Quick Chat never hides or deletes it. The day's tab (see [Daily tab](#daily-tab)) is hidden or shown the same way, and is never deleted.
 
-| Mode                | What happens to a tab the chat creates                                                                                                                                                              |
+| Mode                | What happens to a tab the chat creates or reopens                                                                                                                                                   |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Ephemeral (default) | The tab is hidden: no chip in the tab bar. When you start a new chat, the tab is deleted once any reply in progress has finished. Whether its turns write [History](/history) entries is a setting. |
 | Kept (bookmark on)  | The tab is visible on the agent like any other and stays there after you start the next chat.                                                                                                       |
@@ -118,7 +118,7 @@ An ephemeral chat that wrote History entries is still a conversation from the la
 Maestro remembers your last 30 chats on this computer. Click the History button (or press `Cmd+Y` / `Ctrl+Y`) to list them, newest first, with each chat's agent, its number of messages, and when it was last active. Type to filter: the agent's name, the tab's name, and every message you sent in a chat all match. Pick a chat to bring it back:
 
 - The window switches to the chat's agent, and that agent becomes Quick Chat's agent, as switching agents does.
-- The chat continues in its tab. When that tab is closed (an ephemeral chat's tab is deleted when you start the next chat), Maestro reopens the conversation. A tab the chat created comes back hidden again unless the chat was kept.
+- The chat continues in its tab. When that tab is closed (an ephemeral chat's tab is deleted when you start the next chat), Maestro reopens the conversation. It comes back hidden unless the chat was kept.
 - The messages come back with their replies. A reply shows what its tab holds now, or what it held when you last saw it if the tab is gone. Images are not kept in the list; they are in the tab with their message.
 
 The chat in the window is saved to the list before the other one comes back, so nothing is lost by switching. If a chat's conversation cannot be reopened (its transcript is gone), the chat still comes back and your next message finds a tab the usual way. From the command line, `maestro-cli quick-chat history` lists the chats and `maestro-cli quick-chat recall <n>` brings one back.
@@ -155,7 +155,7 @@ Open **Settings -> Plugins**, select **Quick Chat**, and open its **Settings** t
 - **Hotkey.** Click the button and press a new combo. Leave it blank to turn the hotkey off. If another app or Maestro hotkey already holds the combo, Maestro shows a warning and the hotkey stays off until you pick another one.
 - **Agent.** The agent every new chat talks to. "The agent active in the main window" follows whatever agent you last selected. You can also switch agents from the window itself: click the agent name at the top left (or press `Cmd+O` / `Ctrl+O`), type a few letters of the agent's name, group, or provider, and press `Enter`. Switching starts a new chat on that agent and saves the choice; picking the agent you are already on keeps the chat. A chat in progress stays on its agent even if you change this setting.
 - **Default Tab.** Where a new chat's first message goes, and the next message after you close the chat's tab. **Choose tab** (the default) lets Maestro find the tab: an open tab already on the subject, a conversation you closed in the last two weeks, or a new tab when nothing fits. **New tab** always starts a new tab and skips the search, so the first message sends at once. **Daily tab** keeps one tab per day, named `Quick Chat YYYY-MM-DD` (see [Daily tab](#daily-tab)). Whichever you choose, later messages stay in the chat's tab, and you can still pick a tab, **New tab**, or **Any tab** for any one message from the window.
-- **Keep new chats as tabs.** The default mode for a new chat. In Daily tab mode the day's tab is always kept; this setting applies to a new tab you pick in the window.
+- **Keep new chats as tabs.** The default mode for a new chat. Off by default, so no Quick Chat tab shows in the tab bar until you ask for it. The day's tab follows this setting too, and is never deleted.
 - **Record ephemeral chats in History.** On by default, so an ephemeral chat still leaves a History entry after its tab is gone. Kept chats follow your normal history setting.
 
 ![The Default Tab setting with Daily tab selected](./screenshots/quick-chat-daily-setting.png)

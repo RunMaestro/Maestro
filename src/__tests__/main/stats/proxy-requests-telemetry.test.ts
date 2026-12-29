@@ -153,11 +153,17 @@ describe.skipIf(!canLoadNodeSqlite())('the proxy request writer on the real v23 
 
 		const id = recordProxyRequest(
 			db,
-			currentProxyRow({ skipReason: 'failed', routedTo: 'maestro-server:qwen3.5-4b' })
+			currentProxyRow({
+				skipReason: 'failed',
+				routedTo: 'maestro-server:qwen3.5-4b',
+				conversationKey: 'c'.repeat(32),
+				holdoutArm: 'held-out',
+				holdoutTouched: true,
+			})
 		);
 
 		const row = stored(db, id);
-		expect(columns).toHaveLength(39);
+		expect(columns).toHaveLength(42);
 		// A column the INSERT does not name would be NULL here.
 		expect(columns.filter((column) => row[column] === null)).toEqual([]);
 	});

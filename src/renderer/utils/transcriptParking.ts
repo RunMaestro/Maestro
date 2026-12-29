@@ -6,6 +6,7 @@
 
 import type { AITab, LogEntry, Session } from '../types';
 import { isTranscriptParked, tabLastLogAt } from '../../shared/parkedTranscript';
+import { isPastQuickChatDailyTab } from '../../shared/quickChatDaily';
 import { collectLeafTabRefs } from './panelLayout';
 import { isAiTabHidden } from './unifiedTabOrderUtils';
 
@@ -27,9 +28,13 @@ export function agentKeepsTranscripts(session: Session): boolean {
  * asker reuses, a Quick Chat tab its window draws, a document chat its document's panel draws. Such a
  * tab always keeps its rows in memory. A new
  * feature that works with a hidden tab this way adds its marker here, and nowhere else.
+ *
+ * Quick Chat keeps one hidden tab per day for good, so a day that is over lets go of its rows.
  */
-export function isTranscriptReadInPlace(tab: AITab): boolean {
-	return Boolean(tab.consultOrigin || tab.quickChat || tab.documentOrigin);
+export function isTranscriptReadInPlace(tab: AITab, now: number = Date.now()): boolean {
+	return Boolean(
+		tab.consultOrigin || tab.documentOrigin || (tab.quickChat && !isPastQuickChatDailyTab(tab, now))
+	);
 }
 
 /** A row something may still write to, or that is only a copy of a host's row. */
@@ -48,9 +53,13 @@ function isOpenRow(row: LogEntry): boolean {
  * Why this tab needs its rows in memory, or null when nothing does. It also decides when a parked
  * tab loads: any reason that appears brings the rows back.
  */
-export function transcriptHold(session: Session, tab: AITab): string | null {
+export function transcriptHold(
+	session: Session,
+	tab: AITab,
+	now: number = Date.now()
+): string | null {
 	if (!isAiTabHidden(tab)) return 'visible';
-	if (isTranscriptReadInPlace(tab)) return 'read in place';
+	if (isTranscriptReadInPlace(tab, now)) return 'read in place';
 	if (tab.id === session.activeTabId) return 'active';
 	if (
 		session.tabGroups?.some((group) =>
@@ -82,5 +91,5 @@ export function canParkTranscript(session: Session, tab: AITab, now: number): bo
 	// Rows are found again by id. One without an id could not be merged back.
 	if (tab.logs.some((row) => typeof row.id !== 'string' || !row.id)) return false;
 	if (now - (tabLastLogAt(tab) ?? now) < PARK_AFTER_IDLE_MS) return false;
-	return transcriptHold(session, tab) === null;
+	return transcriptHold(session, tab, now) === null;
 }
