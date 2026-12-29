@@ -309,22 +309,25 @@ export function requestTabAutoNameForMessage(
 }
 
 export interface RequestConsultTabAutoNameOptions {
-	/** The consulted agent, which owns the tab and runs the namer. */
+	/** The consulted (or dispatched-to) agent, which owns the tab and runs the namer. */
 	sessionId: string;
-	/** The consult tab that was just created. */
+	/** The tab that was just created. */
 	tabId: string;
 	/** Kept in front of the generated description, e.g. `↩ Pedsidian `. */
 	prefix: string;
 	/** The name the tab was created with. Any other name means someone renamed it. */
 	createdName: string;
-	/** The question the tab was created for. */
+	/** The question or dispatched prompt the tab was created for. */
 	question: string;
+	/** Distinguishes this trigger in the TabNaming logs. Defaults to `consult`. */
+	label?: string;
 }
 
 /**
  * Replace the description part of a new consult tab's name with a generated one,
  * as `↩ <Agent> <name>`. The tab is created with a subject cut from the question,
- * which is often half a sentence.
+ * which is often half a sentence. Tabs that `maestro-cli dispatch --new-tab` opens
+ * for another agent are named the same way, through this function.
  *
  * Call it only for a tab that was just created. The tab is reused by every later
  * consult from the same source tab, and its first description must stay. A name
@@ -333,8 +336,7 @@ export interface RequestConsultTabAutoNameOptions {
  * not cost the caller its consult.
  */
 export function requestConsultTabAutoName(options: RequestConsultTabAutoNameOptions): void {
-	const { sessionId, tabId, prefix, createdName, question } = options;
-	const label = 'consult';
+	const { sessionId, tabId, prefix, createdName, question, label = 'consult' } = options;
 	nameWithoutThrowing(sessionId, tabId, label, () => {
 		const session = selectSessionById(sessionId)(useSessionStore.getState());
 		if (!session) return;

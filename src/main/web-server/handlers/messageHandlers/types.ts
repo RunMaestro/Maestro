@@ -235,7 +235,8 @@ export interface MessageHandlerCallbacks {
 	newAITabWithPrompt: (
 		sessionId: string,
 		prompt: string,
-		background?: boolean
+		background?: boolean,
+		fromSessionId?: string
 	) => Promise<{ success: boolean; tabId?: string; queued?: boolean; error?: string }>;
 	/** Consult another agent and return its answer (`maestro-cli ask`). */
 	consultAgent: (params: ConsultAgentParams) => Promise<ConsultAgentResult>;

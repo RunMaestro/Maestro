@@ -486,7 +486,7 @@ export function registerBrowserTabCallbacks(
 	// One implementation, shared with a fired Prompt Link: see
 	// utils/new-ai-tab-request.ts.
 	server.setNewAITabWithPromptCallback(
-		async (sessionId: string, prompt: string, background?: boolean) =>
-			requestNewAITabWithPrompt(getMainWindow, sessionId, prompt, background)
+		async (sessionId: string, prompt: string, background?: boolean, fromSessionId?: string) =>
+			requestNewAITabWithPrompt(getMainWindow, sessionId, prompt, background, fromSessionId)
 	);
 }

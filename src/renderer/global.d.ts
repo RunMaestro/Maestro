@@ -834,7 +834,8 @@ interface MaestroAPI {
 				sessionId: string,
 				prompt: string,
 				responseChannel: string,
-				background?: boolean
+				background?: boolean,
+				fromSessionId?: string
 			) => void
 		) => () => void;
 		sendRemoteNewAITabWithPromptResponse: (

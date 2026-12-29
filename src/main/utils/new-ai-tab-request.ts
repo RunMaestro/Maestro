@@ -29,11 +29,16 @@ export const NEW_AI_TAB_TIMEOUT_ERROR = 'Maestro desktop did not answer in time'
 /** The reason text when there is no window to ask. Nothing was delivered. */
 export const NEW_AI_TAB_NO_WINDOW_ERROR = 'Maestro desktop window is not available';
 
+/**
+ * `fromSessionId` is the agent that dispatched the prompt, when one did. The
+ * renderer names the tab after it.
+ */
 export function requestNewAITabWithPrompt(
 	getMainWindow: () => BrowserWindow | null,
 	sessionId: string,
 	prompt: string,
-	background?: boolean
+	background?: boolean,
+	fromSessionId?: string
 ): Promise<NewAITabWithPromptResult> {
 	const mainWindow = getMainWindow();
 	if (!mainWindow) {
@@ -83,7 +88,8 @@ export function requestNewAITabWithPrompt(
 			sessionId,
 			prompt,
 			responseChannel,
-			background
+			background,
+			fromSessionId
 		);
 
 		const timeoutId = setTimeout(() => {
