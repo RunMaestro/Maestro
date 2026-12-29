@@ -96,4 +96,5 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Main process: stores, persistence, platform
 
 - **Reading a tab's transcript when its rows may be on disk:** `tabHasTranscript()`, `isTranscriptParked()`, `tabLastLogAt()` in `src/shared/parkedTranscript.ts`; `ensureTabTranscript()`, `withTabTranscript()` in `src/renderer/services/parkedTranscripts.ts`
+- **Rows only Maestro has, kept for a reopened conversation (delegation pills, @mention answers):** `mergeHandoffRows()` in `src/shared/handoffRows.ts`; `persistHandoffRows()`, `forgetHandoffRows()`, `readHandoffRows()` in `src/renderer/services/handoffRows.ts`
 - **Merging browser-deferred conversations:** `projectWebSession()`, `readDeferredContent()`, `mergeDeferredSessionContent()`, `keepHostTabLogs()` in `src/main/stores/deferred-session-content.ts`, over `mergeDeferredItems()`, `mergeDeferredLogs()`, `trimPersistedLogs()` in `src/shared/deferredSessionContent.ts`

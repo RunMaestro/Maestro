@@ -13,6 +13,7 @@ import {
 import { clearLiveDraft } from '../../../utils/liveDraftStore';
 import { logger } from '../../../utils/logger';
 import { canStarTab, snapshotClosedTabTranscript } from '../../../utils/starredSessions';
+import { persistHandoffRows } from '../../../services/handoffRows';
 import { persistTabPins } from '../../../services/messagePins';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { requestDesktopTabClose, requestDesktopTabCloses } from '../../../services/desktopTabClose';
@@ -110,6 +111,7 @@ export function useAITabHandlers(
 				snapshotClosedTabTranscript(sessionBeforeClose, tabBeforeClose);
 				if (tabBeforeClose.pinnedMessages?.length)
 					persistTabPins(sessionBeforeClose, tabBeforeClose);
+				persistHandoffRows(tabBeforeClose);
 			}
 
 			clearLiveDraft(tabId);
@@ -180,7 +182,10 @@ export function useAITabHandlers(
 			);
 			return;
 		}
-		visibleAiTabs(activeSession?.aiTabs).forEach((t) => clearLiveDraft(t.id));
+		visibleAiTabs(activeSession?.aiTabs).forEach((t) => {
+			clearLiveDraft(t.id);
+			persistHandoffRows(t);
+		});
 
 		const wizardTabIds = visibleAiTabs(activeSession?.aiTabs)
 			.filter((t) => hasActiveWizard(t))

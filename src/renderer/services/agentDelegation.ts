@@ -11,13 +11,19 @@
  * output that arrives after it starts a new entry instead of being appended to
  * the pill. It raises no unread and moves no focus: it records what the agent
  * did, it does not ask for attention.
+ *
+ * No provider transcript holds the pill, so it is also stored under the
+ * conversation's provider session (`handoffRows`). That copy is what a tab
+ * reopened from History or Search shows.
  */
 
-import { updateAiTab, useSessionStore } from '../stores/sessionStore';
+import { getSessionById, updateSessionWith, useSessionStore } from '../stores/sessionStore';
 import { generateId } from '../utils/ids';
+import { findChatTab, updateChatTabs } from '../utils/tabHelpers';
 import { truncateText } from '../../shared/formatters';
 import type { AgentDelegationNotice } from '../../shared/agentDelegation';
 import type { AITab, LogEntry, Session } from '../types';
+import { persistHandoffRows } from './handoffRows';
 
 type DelegationRecord = NonNullable<LogEntry['delegation']>;
 
@@ -42,8 +48,9 @@ const DELEGATION_SUBJECT_MAX_CHARS = 120;
 /**
  * The tab whose turn ran the command, or nothing when that is not known.
  *
- * Only the tab the spawn stamped counts. If it has since closed, the
- * conversation that delegated is gone and the pill has nowhere true to go.
+ * Only the tab the spawn stamped counts. One closed mid-turn still counts while
+ * its turn runs, because a reopen shows what the turn wrote (`findChatTab`).
+ * After that the pill has nowhere true to go.
  * Without a stamp (a Cue run, which has no tab, or an explicit `ask --from`
  * typed outside any turn) the caller's tab is unknowable, and guessing is worse
  * than no pill: a Cue run's consult once landed in whatever tab the user had
@@ -62,7 +69,7 @@ export function resolveDelegationSourceTab(
 	fromTabId?: string
 ): AITab | undefined {
 	if (!fromTabId) return undefined;
-	const tab = session.aiTabs.find((candidate) => candidate.id === fromTabId);
+	const tab = findChatTab(session, fromTabId);
 	return tab?.state === 'busy' ? tab : undefined;
 }
 
@@ -115,26 +122,33 @@ export function recordAgentDelegation(
 	if (!tab) return null;
 
 	const entry = buildDelegationLogEntry(notice, target, options.pending ? 'pending' : undefined);
-	updateAiTab(caller.id, tab.id, (t) => ({ ...t, logs: [...t.logs, entry] }));
+	updateSessionWith(caller.id, (s) =>
+		updateChatTabs(s, new Set([tab.id]), (t) => ({ ...t, logs: [...t.logs, entry] }))
+	);
+	persistHandoffRows(tab, [entry]);
 	return { sessionId: caller.id, tabId: tab.id, entryId: entry.id };
 }
 
 /** Settle a pending `ask` pill once its consult ends. No-op if the tab or entry is gone. */
 export function settleAgentDelegation(ref: DelegationEntryRef, outcome: DelegationOutcome): void {
-	updateAiTab(ref.sessionId, ref.tabId, (tab) => {
-		const index = tab.logs.findIndex((log) => log.id === ref.entryId);
-		const entry = index === -1 ? undefined : tab.logs[index];
-		if (!entry?.delegation) return tab;
-		const logs = tab.logs.slice();
-		logs[index] = {
-			...entry,
-			delegation: {
-				...entry.delegation,
-				status: outcome.status,
-				...(outcome.error ? { error: outcome.error } : {}),
-				...(outcome.toTabId ? { toTabId: outcome.toTabId } : {}),
-			},
-		};
-		return { ...tab, logs };
-	});
+	const session = getSessionById(ref.sessionId);
+	const tab = session && findChatTab(session, ref.tabId);
+	const entry = tab?.logs.find((log) => log.id === ref.entryId);
+	if (!tab || !entry?.delegation) return;
+	const settled: LogEntry = {
+		...entry,
+		delegation: {
+			...entry.delegation,
+			status: outcome.status,
+			...(outcome.error ? { error: outcome.error } : {}),
+			...(outcome.toTabId ? { toTabId: outcome.toTabId } : {}),
+		},
+	};
+	updateSessionWith(ref.sessionId, (s) =>
+		updateChatTabs(s, new Set([ref.tabId]), (t) => ({
+			...t,
+			logs: t.logs.map((log) => (log.id === ref.entryId ? settled : log)),
+		}))
+	);
+	persistHandoffRows(tab, [settled]);
 }

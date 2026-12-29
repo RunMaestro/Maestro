@@ -11,6 +11,7 @@ import { reopenClosedTabWithTiling } from '../utils/panelLayout';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { snapshotClosedTabTranscript } from '../utils/starredSessions';
 import { isMirroredWizard } from '../utils/wizardMirror';
+import { persistHandoffRows } from './handoffRows';
 import { persistTabPins } from './messagePins';
 import { controlMirroredWizard } from './wizardControl';
 import { reopenHostedTabIfNeeded } from './closedTabCommands';
@@ -74,6 +75,7 @@ export function requestDesktopTabCloses(
 			clearLiveDraft(tabId);
 			snapshotClosedTabTranscript(session, tab);
 			if (tab.pinnedMessages?.length) persistTabPins(session, tab);
+			persistHandoffRows(tab);
 			if (isMirroredWizard(tab)) {
 				// The desktop closed the tab; its wizard and agent process end there too.
 				await controlMirroredWizard(sessionId, tabId, { action: 'exit' });

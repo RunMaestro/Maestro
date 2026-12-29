@@ -38,6 +38,11 @@ import {
 import { isInitialized } from '../../stores/instances';
 import type { AgentSessionOriginsData, ClaudeSessionOriginsData } from '../../stores/types';
 import { setClaudeSessionOrigin } from '../../storage/claude-session-origins';
+import {
+	readHandoffRows,
+	removeHandoffRows,
+	saveHandoffRows,
+} from '../../storage/handoff-row-store';
 import { normalizeMessagePins } from '../../../shared/messagePins';
 import { sessionOriginStoreFor } from '../../../shared/sessionOriginStore';
 import {
@@ -1239,6 +1244,24 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				);
 			}
 		)
+	);
+
+	// ============ Hand-off rows (any provider) ============
+	// Delegation pills and @mention answers, which no provider transcript holds.
+
+	ipcMain.handle(
+		'agentSessions:saveHandoffRows',
+		withIpcErrorLogging(handlerOpts('saveHandoffRows'), saveHandoffRows)
+	);
+
+	ipcMain.handle(
+		'agentSessions:removeHandoffRows',
+		withIpcErrorLogging(handlerOpts('removeHandoffRows'), removeHandoffRows)
+	);
+
+	ipcMain.handle(
+		'agentSessions:readHandoffRows',
+		withIpcErrorLogging(handlerOpts('readHandoffRows'), readHandoffRows)
 	);
 
 	// ============ Snapshot Transcript (mirror on tab close / snooze) ============

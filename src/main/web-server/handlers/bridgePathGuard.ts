@@ -52,6 +52,7 @@ import { fileURLToPath } from 'url';
 import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
 import { COMPUTER_HISTORY_DIR_NAME } from '../../../shared/computer-history/paths';
 import { cliServerInfoPath } from '../../../shared/cli-server-discovery';
+import { HANDOFF_ROWS_DIR } from '../../../shared/handoffRows';
 import { PARKED_TRANSCRIPTS_DIR } from '../../../shared/syncPath';
 import { foldPathCase, isPathWithin } from '../../utils/real-path-containment';
 
@@ -103,6 +104,7 @@ const PROTECTED_STORE_DIRS = [
 	COMPUTER_HISTORY_DIR_NAME,
 	// Whole conversations. A tab whose file changed or went away cannot be opened.
 	PARKED_TRANSCRIPTS_DIR,
+	HANDOFF_ROWS_DIR,
 	'plugin-tool-run-proofs',
 	'policy-receipts',
 	'Partitions',
