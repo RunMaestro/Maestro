@@ -1294,9 +1294,11 @@ export function markTabRunningTurn(tab: AITab, item: QueuedItem, session: Sessio
  * it (see `cancelRetry` - a cancelled auto-retry whose resend never spawned).
  *
  * Keep a closed tab as an idle queue target while it still has queued work.
- * Once its queue is empty, settling the turn retires the orphan.
+ * Once its queue is empty, settling the turn retires the orphan, whose messages
+ * its closed-tab history entry keeps (`settleClosedTabCopy`).
  */
-export function settleTabThinkingState(session: Session, tabId: string): Session {
+export function settleTabThinkingState(current: Session, tabId: string): Session {
+	const session = settleClosedTabCopy(current, tabId);
 	const settle = (tab: AITab): AITab =>
 		tab.id === tabId ? { ...tab, state: 'idle', thinkingStartTime: undefined } : tab;
 	const aiTabs = session.aiTabs.map(settle);
@@ -1925,6 +1927,9 @@ export interface RestoreOrphanedTabResult {
  * while its agent was still running - restoring brings it back into the tab bar
  * so streaming output resumes routing to the visible tab. The tab keeps its
  * original ID, so the still-running process re-attaches automatically.
+ *
+ * Its closed-tab entries go: the tab is open again, and the copy from the close would
+ * later reopen as a second tab without the reply.
  */
 export function restoreOrphanedTab(
 	session: Session,
@@ -1946,6 +1951,10 @@ export function restoreOrphanedTab(
 			inputMode: 'ai',
 			unifiedTabOrder: ensureInUnifiedTabOrder(session.unifiedTabOrder || [], 'ai', orphan.id),
 			orphanedThinkingTabs: remainingOrphans.length > 0 ? remainingOrphans : undefined,
+			closedTabHistory: session.closedTabHistory?.filter((entry) => entry.tab.id !== tabId),
+			unifiedClosedTabHistory: session.unifiedClosedTabHistory?.filter(
+				(entry) => entry.type !== 'ai' || entry.tab.id !== tabId
+			),
 		},
 	};
 }
@@ -1957,6 +1966,77 @@ export function restoreOrphanedTab(
  */
 function restoreTabAs(tab: AITab, id: string): AITab {
 	return id === tab.id ? tab : { ...tab, id, state: 'idle', thinkingStartTime: undefined };
+}
+
+/**
+ * The tab a turn writes to: an open one, or one closed mid-turn and still parked in
+ * `orphanedThinkingTabs`. Pairs with {@link updateChatTabs}.
+ */
+export function findChatTab(session: Session, tabId: string): AITab | undefined {
+	const isTab = (tab: AITab) => tab.id === tabId;
+	return session.aiTabs.find(isTab) ?? session.orphanedThinkingTabs?.find(isTab);
+}
+
+/**
+ * Apply `update` to the tabs in `tabIds`, open or closed mid-turn. A tab closed mid-turn is parked
+ * in `orphanedThinkingTabs` until its turn ends, and whatever the turn writes (text, thinking, tool
+ * results) must land there: that is the only copy a reopen can show (see `settleClosedTabCopy`).
+ */
+export function updateChatTabs(
+	session: Session,
+	tabIds: { has: (tabId: string) => boolean },
+	update: (tab: AITab) => AITab
+): Session {
+	const apply = (tab: AITab) => (tabIds.has(tab.id) ? update(tab) : tab);
+	return {
+		...session,
+		aiTabs: session.aiTabs.map(apply),
+		...(session.orphanedThinkingTabs?.some((tab) => tabIds.has(tab.id)) && {
+			orphanedThinkingTabs: session.orphanedThinkingTabs.map(apply),
+		}),
+	};
+}
+
+/**
+ * Bring the closed-tab history up to date when a turn on a closed tab ends.
+ *
+ * The history entry is a copy made at the close, so it is still busy and lacks everything the
+ * turn wrote after it. The parked tab in `orphanedThinkingTabs` kept receiving the output (see
+ * {@link updateChatTabs}), so the entry takes its messages over: the ones it had, local rows
+ * the provider never saw (`!` output, system notes) included, plus the reply. Nothing is read
+ * back from the provider, so nothing can fail or come twice. Call it BEFORE the parked tab is
+ * retired. `endLogs` is the caller's turn-end cleanup, applied to the parked tab as well.
+ *
+ * Returns the session itself when no parked tab has this id.
+ */
+export function settleClosedTabCopy(
+	session: Session,
+	tabId: string,
+	endLogs: (tab: AITab) => LogEntry[] = (tab) => tab.logs
+): Session {
+	const parked = session.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
+	if (!parked) return session;
+	const logs = endLogs(parked);
+	const settle = (tab: AITab): AITab => ({
+		...tab,
+		logs,
+		// The provider can name the conversation after the close.
+		agentSessionId: tab.agentSessionId ?? parked.agentSessionId,
+		state: 'idle',
+		thinkingStartTime: undefined,
+	});
+	return {
+		...session,
+		orphanedThinkingTabs: session.orphanedThinkingTabs?.map((tab) =>
+			tab.id === tabId ? { ...tab, logs } : tab
+		),
+		closedTabHistory: session.closedTabHistory?.map((entry) =>
+			entry.tab.id === tabId ? { ...entry, tab: settle(entry.tab) } : entry
+		),
+		unifiedClosedTabHistory: session.unifiedClosedTabHistory?.map((entry) =>
+			entry.type === 'ai' && entry.tab.id === tabId ? { ...entry, tab: settle(entry.tab) } : entry
+		),
+	};
 }
 
 /**

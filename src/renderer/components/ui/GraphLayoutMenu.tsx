@@ -18,6 +18,8 @@ interface GraphLayoutMenuProps<T extends string> {
 	onOpenChange: (open: boolean) => void;
 	priority: number;
 	testId?: string;
+	/** On a phone, open full width against the nearest positioned header, so nothing hangs off screen. */
+	phoneFullWidth?: boolean;
 }
 
 /** Shared layout picker, including Escape layering and keyboard navigation. */
@@ -31,6 +33,7 @@ export function GraphLayoutMenu<T extends string>({
 	onOpenChange,
 	priority,
 	testId,
+	phoneFullWidth = false,
 }: GraphLayoutMenuProps<T>) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
@@ -62,7 +65,7 @@ export function GraphLayoutMenu<T extends string>({
 	return (
 		<div
 			ref={containerRef}
-			className="relative shrink-0"
+			className={`relative shrink-0 ${phoneFullWidth ? 'phone:static' : ''}`}
 			onKeyDown={(event) => {
 				if (open) {
 					handleKeyDown(event);
@@ -96,7 +99,9 @@ export function GraphLayoutMenu<T extends string>({
 				<div
 					role="menu"
 					aria-label="Layout"
-					className="absolute top-full right-0 mt-2 py-1 rounded-lg z-50 max-w-[calc(90vw-3rem)] overflow-auto"
+					className={`absolute top-full right-0 mt-2 py-1 rounded-lg z-50 max-w-[calc(90vw-3rem)] overflow-auto ${
+						phoneFullWidth ? 'phone:left-3 phone:right-3 phone:max-w-none' : ''
+					}`}
 					style={{ ...elevatedSurfaceStyle(theme), minWidth: 200 }}
 				>
 					{options.map((option, index) => (

@@ -28,6 +28,7 @@ import {
 	type HaltMarker,
 } from '../../../../shared/autorunMarkers';
 import { resolveAutoResumePolicy } from '../../../../shared/autorunAutoResume';
+import { carriedTaskBaseline } from '../../../../shared/autorunRestartResume';
 import { historySummaryLine } from '../../../../shared/history';
 import { clearAutoResume } from '../../../stores/autoRunResumeStore';
 import { DEFAULT_BATCH_STATE, type BatchAction } from '../batchReducer';
@@ -478,6 +479,7 @@ export function useBatchRunner({
 				// Initialize batch run state using START_BATCH action directly
 				// (not updateBatchStateAndBroadcast which only supports UPDATE_PROGRESS)
 				const lockedDocuments = documents.map((d) => d.filename);
+				const taskBaseline = carriedTaskBaseline(config.carryOver, initialCheckedTasks);
 				dispatch({
 					type: 'START_BATCH',
 					sessionId,
@@ -486,6 +488,7 @@ export function useBatchRunner({
 						lockedDocuments,
 						totalTasksAcrossAllDocs: initialTotalTasks,
 						completedTasksAcrossAllDocs: initialCheckedTasks,
+						initialCompletedTasks: taskBaseline,
 						loopEnabled,
 						maxLoops,
 						loopIteration: resumeFrom?.loopIteration,
@@ -525,7 +528,7 @@ export function useBatchRunner({
 					currentDocTasksCompleted: 0,
 					totalTasksAcrossAllDocs: initialTotalTasks,
 					completedTasksAcrossAllDocs: initialCheckedTasks,
-					initialCompletedTasks: initialCheckedTasks,
+					initialCompletedTasks: taskBaseline ?? undefined,
 					loopEnabled,
 					loopIteration: resumeFrom?.loopIteration ?? 0,
 					maxLoops,

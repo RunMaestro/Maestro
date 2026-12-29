@@ -1,6 +1,6 @@
 /** Everything waiting on the user, answerable in place. */
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
 	AlertTriangle,
 	HelpCircle,
@@ -265,22 +265,36 @@ function QuestionCard({
 				<>
 					{choices.length > 0 && (
 						<div className="pnl-options" role="group" aria-label="Quick replies">
-							{choices.map((choice) => (
-								<PnlButton
-									key={choice.text}
-									kind={choice.risky && 'danger'}
-									aria-pressed={answer === choice.text}
-									title={choice.text}
-									onClick={() => {
-										setAnswer(choice.text);
-										// A high-risk reply leaves by its own button, never by an Enter
-										// that happens to land in the field.
-										if (!highRisk) fieldRef.current?.focus();
-									}}
-								>
-									<span className="pnl-truncate">{choice.text}</span>
-								</PnlButton>
-							))}
+							{choices.map((choice, idx) => {
+								const instantSafe = !highRisk && !choice.risky;
+								return (
+									<PnlButton
+										key={choice.text}
+										kind={
+											choice.risky ? 'danger' : instantSafe && idx === 0 ? 'primary' : undefined
+										}
+										disabled={busy}
+										aria-pressed={answer === choice.text}
+										title={
+											instantSafe
+												? `Send immediately: ${choice.text}`
+												: `Select to confirm before sending: ${choice.text}`
+										}
+										onClick={() => {
+											if (instantSafe) {
+												send(choice.text);
+												return;
+											}
+											setAnswer(choice.text);
+											// A high-risk reply leaves by its own button, never by an Enter
+											// that happens to land in the field.
+											if (!highRisk) fieldRef.current?.focus();
+										}}
+									>
+										<span className="pnl-truncate">{choice.text}</span>
+									</PnlButton>
+								);
+							})}
 						</div>
 					)}
 					<form
@@ -389,7 +403,7 @@ const nameList = (names: readonly string[]): string =>
 
 /** One thing that stops one or more agents: a sign-in they share, or a failed turn. */
 function StoppedCard({
-	stoppage: { chats },
+	stoppage: { key, chats },
 	onOpen,
 }: {
 	stoppage: Stoppage;
@@ -444,6 +458,16 @@ function StoppedCard({
 						{chats.length > 1 ? `Open ${chat.agentName}` : 'Open chat'}
 					</PnlButton>
 				))}
+				<PnlButton
+					kind="quiet"
+					onClick={() =>
+						void changePianolaAttention({
+							dismiss: `stopped:${key}:${first.since}`,
+						})
+					}
+				>
+					Dismiss
+				</PnlButton>
 			</div>
 		</article>
 	);
@@ -524,6 +548,12 @@ function PromptCard({
 				<PnlButton kind="primary" onClick={() => onOpen(prompt.agentId, prompt.tabId)}>
 					Open chat
 				</PnlButton>
+				<PnlButton
+					kind="quiet"
+					onClick={() => void changePianolaAttention({ dismiss: prompt.key })}
+				>
+					Dismiss
+				</PnlButton>
 			</div>
 		</article>
 	);
@@ -557,6 +587,41 @@ export function NeedsYou({
 	const [chosen, setChosen] = useState<string>();
 	const wanted = chosen ?? focusId;
 	const open = entries.some((entry) => entry.key === wanted) ? wanted : entries[0]?.key;
+	const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+	const pendingFocusKeyRef = useRef<string | null>(null);
+	const selectEntry = (key: string): void => {
+		pendingFocusKeyRef.current = key;
+		setChosen(key);
+	};
+	useEffect(() => {
+		if (!open || pendingFocusKeyRef.current !== open) return;
+		pendingFocusKeyRef.current = null;
+		itemRefs.current.get(open)?.focus();
+	}, [open]);
+	const onInboxKeyDown = (event: KeyboardEvent<HTMLUListElement>): void => {
+		const tag = (event.target as HTMLElement | null)?.tagName;
+		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+		if (event.metaKey || event.ctrlKey || event.altKey) return;
+		const idx = Math.max(
+			0,
+			entries.findIndex((entry) => entry.key === open)
+		);
+		if (event.key === 'j' || event.key === 'ArrowDown') {
+			event.preventDefault();
+			const next = entries[(idx + 1) % entries.length];
+			if (next) selectEntry(next.key);
+		} else if (event.key === 'k' || event.key === 'ArrowUp') {
+			event.preventDefault();
+			const prev = entries[(idx - 1 + entries.length) % entries.length];
+			if (prev) selectEntry(prev.key);
+		} else if (event.key === 'o') {
+			const active = entries[idx];
+			if (active?.agentId) {
+				event.preventDefault();
+				onOpen(active.agentId, active.tabId);
+			}
+		}
+	};
 	const card = (entry: BriefingEntry): ReactNode => {
 		switch (entry.type) {
 			case 'question': {
@@ -592,15 +657,47 @@ export function NeedsYou({
 		}
 	};
 	if (entries.length === 0) return null;
+	const earlierIds = entries
+		.filter(
+			(entry): entry is Extract<BriefingEntry, { type: 'question' }> =>
+				entry.type === 'question' && !!entry.question.unrecorded
+		)
+		.map((entry) => entry.question.id);
 	return (
-		<Section title="Only you">
-			<ul className="pnl-only">
+		<Section
+			title="Only you"
+			action={
+				<div className="pnl-actions">
+					{entries.length > 1 && (
+						<span className="pnl-meta pnl-kbd-hint" aria-hidden="true">
+							j/k navigate · o open
+						</span>
+					)}
+					{earlierIds.length >= 2 && (
+						<PnlButton
+							kind="quiet"
+							onClick={() => void changePianolaAttention({ dismissMany: earlierIds })}
+						>
+							Dismiss {earlierIds.length} pre-existing
+						</PnlButton>
+					)}
+				</div>
+			}
+		>
+			<ul className="pnl-only" onKeyDown={onInboxKeyDown}>
 				{entries.map((entry) => (
-					<li key={entry.key}>
+					<li
+						key={entry.key}
+						tabIndex={-1}
+						ref={(el) => {
+							if (el) itemRefs.current.set(entry.key, el);
+							else itemRefs.current.delete(entry.key);
+						}}
+					>
 						{entry.key === open ? (
 							card(entry)
 						) : (
-							<button type="button" className="pnl-line" onClick={() => setChosen(entry.key)}>
+							<button type="button" className="pnl-line" onClick={() => selectEntry(entry.key)}>
 								<strong>{entry.name}</strong>
 								<span>{entry.line}</span>
 								{entry.since > 0 && (

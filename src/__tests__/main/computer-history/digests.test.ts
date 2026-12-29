@@ -450,6 +450,40 @@ describe('DigestScheduler', () => {
 		expect(written).toContain('paid two invoices');
 	});
 
+	it('asks again without the previous digest when only the prompt came back', async () => {
+		config.digests = { enabled: true, agentId: 'agent-1' };
+		const earlier = path.join(dir, 'digests', '2026-10-03', '1400Z.md');
+		fs.mkdirSync(path.dirname(earlier), { recursive: true });
+		fs.writeFileSync(earlier, '- earlier work');
+		const echo = `${digestFormatInstructions('15m')}\n\n14:16:00 Slack: on screen: Home DMs`;
+		const consult = vi
+			.fn()
+			.mockResolvedValueOnce({ success: true, answer: echo })
+			.mockResolvedValueOnce({
+				success: true,
+				answer: `${digestFormatInstructions('15m')}\n\n**Invoices**\n\nThe person paid invoices.`,
+			});
+		const s = scheduler(consult);
+		s.onSegmentClosed(entry, T0);
+		await digestWritten(s);
+		expect(consult).toHaveBeenCalledTimes(2);
+		const retry = (consult.mock.calls[1][0] as { question: string }).question;
+		expect(retry).not.toContain('The previous digest is at:');
+		const written = fs.readFileSync(path.join(dir, 'digests', '2026-10-03', '1415Z.md'), 'utf-8');
+		expect(written).toContain('**Invoices**');
+		expect(written).not.toContain('<thread name>');
+	});
+
+	it('writes nothing when the prompt comes back twice', async () => {
+		config.digests = { enabled: true, agentId: 'agent-1' };
+		const consult = vi.fn(async () => ({ success: true, answer: digestFormatInstructions('15m') }));
+		const s = scheduler(consult);
+		s.onSegmentClosed(entry, T0);
+		await vi.waitFor(() => expect(s.status().lastError).toContain('repeated its instructions'));
+		expect(consult).toHaveBeenCalledTimes(2);
+		expect(fs.existsSync(path.join(dir, 'digests'))).toBe(false);
+	});
+
 	it('holds a digest to the bullet limit', async () => {
 		config.digests = { enabled: true, source: 'agent', agentId: 'agent-1' };
 		const threads = Array.from({ length: 14 }, (_, i) => `- **Thread ${i + 1}:** work.`);

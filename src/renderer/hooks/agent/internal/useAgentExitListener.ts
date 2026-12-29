@@ -45,6 +45,7 @@ import {
 	getActiveTab,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
+	settleClosedTabCopy,
 } from '../../../utils/tabHelpers';
 import { summarizeAnswer } from '../../../../shared/maestro-lib/turns/summary';
 import { historyEntryTabName } from '../../../../shared/maestro-lib/store/tab-display';
@@ -515,7 +516,14 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				const turnSucceeded = code === 0 && !turnRaisedError(exitingTab);
 
 				// Update state (pure function - no side effects)
-				updateSessionWith(actualSessionId, (s) => {
+				updateSessionWith(actualSessionId, (current) => {
+					// A tab closed mid-turn: its history entry takes over what the turn wrote.
+					const s =
+						isFromAi && tabIdFromSession
+							? settleClosedTabCopy(current, tabIdFromSession, (tab) =>
+									cleanupExitedTabLogs(endedLogs(tab.logs), tab.id, tab)
+								)
+							: current;
 					// If this exit belongs to a tab the user already closed while it was
 					// still thinking, the tab is no longer in s.aiTabs - it lives in
 					// s.orphanedThinkingTabs purely so the thinking pill can keep
@@ -555,8 +563,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 									thinkingStartTime: Date.now(),
 								};
 								// Record the queued user message on the orphan's own log so a
-								// later restore shows the background conversation. (The streamed
-								// response only routes back to the UI once the tab is restored.)
+								// later restore shows the background conversation. The streamed
+								// response follows it there (see updateChatTabs).
 								if (nextItem.type === 'message' && nextItem.text) {
 									const logEntry: LogEntry = {
 										id: generateId(),
@@ -1028,13 +1036,17 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						const completedSession = getSessions().find((s) => s.id === actualSessionId);
 						const completedAiTab = completedSession?.aiTabs?.find((t) => t.id === tabIdFromSession);
 						const isQuickChatReply = isQuickChatTab(completedAiTab);
+						// Pianola driven turns and internal judge handoffs are managed by Pianola's
+						// own completion notices; skipping Notification Center entries avoids unread
+						// spam on every intermediate turn.
+						const isPianolaManagedTurn =
+							!!toastData!.prompt?.startsWith(JUDGE_HANDOFF_OPENING) ||
+							isDrivenByPianola(actualSessionId);
+						if (isPianolaManagedTurn) return;
 						// A hidden tab main opened for unwatched work (a dispatch callback with
 						// no caller tab) finishes quietly: the entry still goes to the
 						// Notification Center, but nothing pops and no cue plays.
-						const isQuietReply =
-							isQuietCompletionTab(completedAiTab) ||
-							!!toastData!.prompt?.startsWith(JUDGE_HANDOFF_OPENING) ||
-							isDrivenByPianola(actualSessionId);
+						const isQuietReply = isQuietCompletionTab(completedAiTab);
 						const isViewingCompletedTab =
 							isQuickChatReply ||
 							(currentActiveSession?.id === actualSessionId &&

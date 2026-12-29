@@ -110,7 +110,7 @@ export function InlineFindBar({
 			onKeyDown={handleKeyDown}
 			onFocus={onFocus}
 			placeholder={placeholder}
-			className={`${onClose ? 'w-full pl-3 pr-14' : 'flex-1 px-3'} py-2 rounded border bg-transparent outline-none text-sm`}
+			className={`${onClose ? 'w-full pl-3 pr-14' : 'flex-1 min-w-0 px-3'} py-2 rounded border bg-transparent outline-none text-sm`}
 			style={{
 				borderColor: borderColor ?? theme.colors.accent,
 				color: theme.colors.textMain,
@@ -127,10 +127,10 @@ export function InlineFindBar({
 	return (
 		<div ref={containerRef} className={containerClassName} style={containerStyle}>
 			<div className="relative">
-				<div className="flex items-center gap-2" data-inline-find>
+				<div className="flex phone:flex-wrap items-center gap-2" data-inline-find>
 					{leadingControls}
 					{onClose ? (
-						<div className="relative flex-1">
+						<div className="relative flex-1 min-w-0 phone:basis-full">
 							{inputEl}
 							<EscCloseButton
 								theme={theme}

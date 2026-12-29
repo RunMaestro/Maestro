@@ -769,11 +769,11 @@ export function PromptComposerModal({
 
 			{/* Footer */}
 			<div
-				className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-4 py-3 border-t"
+				className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 phone:gap-2 px-4 py-3 border-t whitespace-nowrap"
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 			>
 				{/* Left side: stats and image button */}
-				<div className="flex items-center gap-3">
+				<div className="flex items-center gap-3 phone:flex-1">
 					{/* Image attachment button */}
 					{setStagedImages && (
 						<>
@@ -805,14 +805,15 @@ export function PromptComposerModal({
 					</div>
 				</div>
 
-				{/* Wrap between controls at the minimum width, keeping each label intact. */}
-				<div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+				{/* Wrap between controls at the minimum width, keeping each label intact. On a phone
+				    this group dissolves: Send joins the stats row and the toggles drop to their own. */}
+				<div className="ml-auto flex flex-wrap items-center justify-end gap-2 phone:contents">
 					{/* Save to History toggle */}
 					{onToggleTabSaveToHistory && (
 						<button
 							onClick={onToggleTabSaveToHistory}
 							aria-pressed={tabSaveToHistory}
-							className={`${composerToggleClass} px-2 py-1`}
+							className={`${composerToggleClass} px-2 py-1 phone:order-last`}
 							style={composerToggleStyle(theme.colors, tabSaveToHistory ? 'on' : 'off')}
 							title={`Save to History (${formatShortcutKeys(['Meta', 's'])}) - Synopsis added after each completion`}
 						>
@@ -826,7 +827,7 @@ export function PromptComposerModal({
 						<button
 							onClick={onToggleTabReadOnlyMode}
 							aria-pressed={tabReadOnlyMode}
-							className={`${composerToggleClass} px-2 py-1`}
+							className={`${composerToggleClass} px-2 py-1 phone:order-last`}
 							style={composerToggleStyle(theme.colors, tabReadOnlyMode ? 'readonly' : 'standard')}
 							title={
 								agentId
@@ -844,7 +845,7 @@ export function PromptComposerModal({
 						<button
 							onClick={onToggleTabShowThinking}
 							aria-pressed={tabShowThinking !== 'off'}
-							className={`${composerToggleClass} px-2 py-1`}
+							className={`${composerToggleClass} px-2 py-1 phone:order-last`}
 							style={composerToggleStyle(theme.colors, tabShowThinking)}
 							title={
 								tabShowThinking === 'off'
@@ -880,6 +881,7 @@ export function PromptComposerModal({
 							className="flex items-center gap-1 text-2xs whitespace-nowrap px-2 py-1 rounded focus-ring-inset hover:shadow-[inset_0_0_0_1px_currentColor]"
 							style={{ color: theme.colors.textDim }}
 							title={formatEnterToSendTooltip(enterToSend)}
+							data-shortcut-hint
 						>
 							<Keyboard className="w-3 h-3" />
 							<span>{formatEnterToSend(enterToSend)}</span>

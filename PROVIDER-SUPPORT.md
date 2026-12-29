@@ -791,16 +791,19 @@ Limitations have three severity tiers. `info` entries need no acceptance and app
 
 CLI migration uses the dedicated WebSocket request/result `provider_translation` / `provider_translation_result`, forwarded to the existing migration callback. Older desktops reject that verb; there is no fallback to a legacy destructive `toolType` settings patch. `--migration-plan <id>` carries a reviewed operation ID through apply, status, recovery or rollback, preserving preflight fingerprint checks. Cue invokes the command through an existing shell Command node, with JSON output and nonzero refusal/failure status; see [Starting Translation from Cue](docs/provider-notes.md#starting-translation-from-cue). This switches the active provider and does not claim independent two-agent or non-switching replica synchronization.
 
-Status (2026-10-17): the registered directions **Claude Code 2.1.296 -> Codex 0.162.1** and **Codex 0.162.1 -> Claude Code 2.1.296** are both **unverified**. Isolated live QA on Claude Code 2.1.302 and Codex 0.163.0 verified conversation recall in both directions and access to carried project resource definitions. Execution continuity and repeated incremental synchronization remain uncertified; both directions remain unverified. Version support comes from `TRANSLATION_PROVIDER_VERSIONS` in `translation/support.ts`:
+The registered directions join Claude Code, Codex, Grok and OpenCode in every pair, and Antigravity as a source only, all **unverified**. Version support comes from `TRANSLATION_PROVIDER_VERSIONS` in `translation/support.ts`:
 
-| Provider    | Minimum version (`minVersion`) | Tested versions (`testedVersions`) |
-| ----------- | ------------------------------ | ---------------------------------- |
-| Claude Code | `2.1.296`                      | `2.1.296`, `2.1.302`, `2.1.351`    |
-| Codex       | `0.162.1`                      | `0.162.1`, `0.163.0`, `0.178.0`    |
+| Provider    | Minimum version (`minVersion`) | Tested versions (`testedVersions`)         |
+| ----------- | ------------------------------ | ------------------------------------------ |
+| Claude Code | `2.1.296`                      | `2.1.296`, `2.1.302`, `2.1.351`, `2.1.358` |
+| Codex       | `0.162.1`                      | `0.162.1`, `0.163.0`, `0.178.0`, `0.180.0` |
+| Grok        | `1.0.70`, exact versions only  | `1.0.70`                                   |
+| OpenCode    | `2.5.1`                        | `2.5.1`                                    |
+| Antigravity | `1.6.0`, source only           | `1.6.5`                                    |
 
-Unparseable versions and versions below the minimum block with `unknown-version`; providers without an adapter also block. Valid semver versions at or above the minimum are eligible for preflight. Any version absent from `testedVersions` adds an `untested-version` warning naming the installed and tested versions, and keeps the plan unverified even if the direction is certified for its tested versions. Native record/schema checks still block malformed or unsupported content.
+Unparseable versions and versions below the minimum block with `unknown-version`; providers without an adapter also block. Valid semver versions at or above the minimum are eligible for preflight. Any version absent from `testedVersions` adds an `untested-version` warning naming the installed and tested versions, and keeps the plan unverified even if the direction is certified for its tested versions. Native record/schema checks still block malformed or unsupported content. A provider with `exactVersionsOnly` (Grok, whose schema is pinned to one source revision) blocks every version outside `testedVersions` instead of warning.
 
-Neither `supportsResume` nor `supportsSessionStorage` certifies translation. Tested versions identify schema coverage, not native certification. Registry certification requires native-resume, repeated-round-trip, resource-discovery evidence and covered payload classes; selected unsupported classes keep warnings even for a certified pair. The [evidence ledger](Plans/provider-translation-layer.md) records the earlier acceptance skip and subsequent isolated live QA.
+Neither `supportsResume` nor `supportsSessionStorage` certifies translation. Tested versions identify schema coverage, not native certification. Registry certification requires native-resume, repeated-round-trip, resource-discovery evidence and covered payload classes; selected unsupported classes keep warnings even for a certified pair. Isolated live QA on 2.1.302/0.163.0 and on 2.1.358/0.180.0 verified conversation recall in both providers and access to carried project knowledge; execution continuity and repeated incremental synchronization remain uncertified. See the [evidence ledger](Plans/provider-translation-layer.md).
 
 The renderer-safe declarations in `src/shared/maestro-lib/translation/support.ts` are shared by native registration and the Edit Agent provider picker. Destinations with a declared direction from the agent's current provider show `→ Memory + history (preview)` while unverified. This is an adapter discovery hint; preflight still checks the installed versions and actual contents before allowing a switch. Adding a provider requires updating these declarations and registering its native adapter, rather than maintaining a separate UI support list.
 

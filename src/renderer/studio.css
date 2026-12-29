@@ -1485,6 +1485,13 @@ html[data-studio] [data-log-role='agent'] > [data-log-bubble] {
 	background-color: transparent !important;
 }
 
+/* Studio removes the bubble inset that the full-bleed consult header offsets. */
+html[data-studio] [data-log-consult-header] {
+	margin-inline: 0;
+	margin-top: 0;
+	border-radius: var(--studio-radius);
+}
+
 html[data-studio] [data-log-role='agent'] > [data-log-bubble] > .absolute.bottom-2 {
 	right: 0;
 	bottom: 0;

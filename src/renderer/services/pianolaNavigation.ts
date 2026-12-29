@@ -64,10 +64,13 @@ export async function ensurePianolaAgent(like?: Session): Promise<void> {
 	if (existing) return showOwnFolder(existing);
 	const cwd = await ownFolder();
 	const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
-	const own =
-		like && (MEMORY_CLI_PROVIDER_IDS as readonly string[]).includes(like.toolType)
-			? like
-			: undefined;
+	const supported = (session: Session | undefined): session is Session =>
+		!!session && (MEMORY_CLI_PROVIDER_IDS as readonly string[]).includes(session.toolType);
+	const own = supported(like)
+		? like
+		: useSessionStore
+				.getState()
+				.sessions.find((session) => !session.isPianola && supported(session));
 	const toolType = own?.toolType ?? 'claude-code';
 	const pianola: Session = {
 		...buildNewAgentRecord(

@@ -163,7 +163,7 @@ function ContextMenuSurface({
 			)}
 			<div
 				ref={menuRef}
-				className={`fixed ${className}`}
+				className={`fixed max-w-[calc(100vw-16px)] ${className}`}
 				style={{
 					left,
 					top,
@@ -383,7 +383,7 @@ export function ContextMenuFlyout({
 		<div
 			ref={flyoutRef}
 			data-testid={testId}
-			className="fixed py-1 rounded-md whitespace-nowrap"
+			className="fixed max-w-[calc(100vw-16px)] py-1 rounded-md whitespace-nowrap"
 			style={{
 				left,
 				top,

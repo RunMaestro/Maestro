@@ -28,11 +28,13 @@
  * reaches the start of the file.
  */
 
+import { mergeHandoffRows } from '../../../shared/handoffRows';
 import { isTranscriptParked } from '../../../shared/parkedTranscript';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AITab, Session } from '../../types';
 import { selectSessionById, updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { projectTabProvider, resolveTabNativeProvider } from '../../utils/providerTabSessions';
+import { readHandoffRows } from '../../services/handoffRows';
 import { logger } from '../../utils/logger';
 import {
 	TRANSCRIPT_RESUME_READ_LIMIT,
@@ -166,6 +168,11 @@ export function useTranscriptBackfill(
 				// Its own rows are still on their way from disk: a page put before them would repeat them.
 				if (tab && isTranscriptParked(tab)) return;
 				const visible = tab?.logs ?? [];
+				const shown = new Set(visible.map((entry) => entry.id));
+				const handoffRows = (await readHandoffRows(agentSessionId)).filter(
+					(row) => !shown.has(row.id)
+				);
+				if (isStale()) return;
 
 				for (let step = 0; step < MAX_WIDEN_STEPS_PER_LOAD; step++) {
 					// Seed the first window from the depth the resume path actually read,
@@ -192,7 +199,11 @@ export function useTranscriptBackfill(
 					const loaded = transcriptMessagesToLogEntries(
 						stripSynopsisTurns((result.messages ?? []) as TranscriptMessage[])
 					).map((entry) => ({ ...entry, turnProvider: toolType }));
-					const older = selectOlderEntries(loaded, visible);
+					// The page brings the hand-off rows of its own stretch of time with it.
+					const older = mergeHandoffRows(selectOlderEntries(loaded, visible), handoffRows, {
+						since: result.hasMore ? (loaded[0]?.timestamp ?? Infinity) : undefined,
+						before: visible[0]?.timestamp,
+					});
 
 					if (older.length > 0) {
 						// Prepend onto the tab's CURRENT logs, not the snapshot above: the

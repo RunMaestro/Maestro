@@ -4,8 +4,8 @@
  * The walk lives in App's hook tree (it clears the current agent's unreads,
  * stops on an unfinished inline wizard, and activates through App's own
  * `setActiveSessionId`). The keyboard shortcut and the command palette call it
- * there; the voice Operator ("next unread") reaches it through here, so all
- * three walk the Left Bar the same way. Same arrangement as `batchResumer.ts`:
+ * there; the voice Operator ("next unread") and the phone composer sheet reach
+ * it through here, so all of them walk the Left Bar the same way. Same arrangement as `batchResumer.ts`:
  * one registry, registered once by App.
  */
 

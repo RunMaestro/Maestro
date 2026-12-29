@@ -35,6 +35,7 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { COT_EXPORT_CHANNELS } from '../../../shared/cotExport/channels';
 import type { CotExportChannelName } from '../../../shared/cotExport/channels';
 import type {
+	CotAgentChoice,
 	CotAgentConfig,
 	CotAgentStatus,
 	CotChainVerifyResult,
@@ -44,6 +45,7 @@ import type {
 import { DURATION_MS } from '../../../shared/duration';
 import {
 	getCotConfigStore,
+	readRetentionDays,
 	setCotFailureListener,
 	setCotStateAnchor,
 } from '../../cot-export/config-store';
@@ -233,10 +235,11 @@ function requireAgentId(value: unknown): string {
  * What the person chose, as the dialog sends it. A change is made only from a
  * well-formed choice: a value of the wrong type must not read as "off".
  */
-function requireChoice(value: unknown): { enabled: boolean; folder: string | null } {
+function requireChoice(value: unknown): CotAgentChoice {
 	const choice = (typeof value === 'object' && value !== null ? value : {}) as {
 		enabled?: unknown;
 		folder?: unknown;
+		retentionDays?: unknown;
 	};
 	if (
 		typeof choice.enabled !== 'boolean' ||
@@ -244,7 +247,14 @@ function requireChoice(value: unknown): { enabled: boolean; folder: string | nul
 	) {
 		throw new TypeError('A change needs `enabled` (a boolean) and `folder` (a path or null).');
 	}
-	return { enabled: choice.enabled, folder: choice.folder };
+	const { enabled, folder, retentionDays } = choice;
+	if (retentionDays === undefined) return { enabled, folder };
+	if (retentionDays === null) return { enabled, folder, retentionDays };
+	const days = readRetentionDays(retentionDays);
+	if (days === undefined) {
+		throw new TypeError('`retentionDays` must be a whole number of days, or null.');
+	}
+	return { enabled, folder, retentionDays: days };
 }
 
 /**
@@ -263,7 +273,11 @@ function requireChoice(value: unknown): { enabled: boolean; folder: string | nul
 async function verifyChain(agentId: string, folder: string): Promise<CotChainVerifyResult> {
 	try {
 		const result = await getCotWriter().whileQuiet(agentId, folder, (state) =>
-			verifyAgentChain(folder, state?.head ?? null)
+			verifyAgentChain(
+				folder,
+				state?.head ?? null,
+				getCotConfigStore().getPrunedTo(agentId, folder)
+			)
 		);
 		return { folder, ...result };
 	} catch (error) {

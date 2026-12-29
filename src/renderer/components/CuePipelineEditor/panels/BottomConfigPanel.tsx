@@ -31,6 +31,7 @@ export function BottomConfigPanel({
 }: BottomConfigPanelProps) {
 	return (
 		<div
+			className="phone:!left-0 phone:!right-0"
 			style={{
 				position: 'absolute',
 				bottom: 0,
@@ -68,7 +69,9 @@ export function BottomConfigPanel({
 					flexShrink: 0,
 				}}
 			>
-				<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{headerLeft}</div>
+				<div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 8 }}>
+					{headerLeft}
+				</div>
 				<div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>{headerActions}</div>
 			</div>
 

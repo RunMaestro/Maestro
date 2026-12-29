@@ -397,6 +397,7 @@ The Tab Switcher provides fuzzy search across all open tabs with quick navigatio
 - **Quick select** - Press `1-9` to jump directly to a numbered tab
 - **Navigate** - Use `Up/Down Arrow` to move through results
 - **Select** - Press `Enter` to switch to the highlighted tab
+- **Close** - Press `Cmd+W` (`Ctrl+W` on Windows/Linux) to close the highlighted tab, or click the X on any row. The switcher stays open, so you can close several in a row
 - **Status dot** - Yellow for a tab that is working, red for unread messages, green for the active tab
 - **Context info** - Each tab shows token count, cost, and context usage
 

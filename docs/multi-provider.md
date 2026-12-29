@@ -519,8 +519,9 @@ OpenCode conversations are read and written with OpenCode's own
 converted yet: such a tab asks how it continues.
 
 Every direction is **unverified**. Each plan carries an
-`unverified-native-resume` warning: native resume and repeated round-trip
-continuity have not been verified. Tested versions describe schema coverage, not
+`unverified-native-resume` warning. Live checks between Claude Code 2.1.358 and
+Codex 0.180.0 verified native conversation recall and carried project memory;
+execution continuity and repeated incremental synchronization are not certified. Tested versions describe schema coverage, not
 native certification. Blocking history or resource limitations prevent
 conversion on any version.
 

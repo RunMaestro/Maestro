@@ -1,16 +1,28 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, type ReactNode } from 'react';
-import { Star, FileText, Terminal, Globe, MessageSquare } from 'lucide-react';
-import type { AITab, FilePreviewTab, TerminalTab, Theme, Shortcut, ToolType } from '../types';
+import { Star, FileText, Terminal, Globe, MessageSquare, X } from 'lucide-react';
+import type {
+	AITab,
+	FilePreviewTab,
+	TerminalTab,
+	Theme,
+	Shortcut,
+	ToolType,
+	UnifiedTabRef,
+} from '../types';
 import { isTranscriptParked, tabLastLogAt } from '../../shared/parkedTranscript';
 import type { BrowserTab } from '../../shared/browserPage';
 import { fuzzyMatchWithScore } from '../utils/search';
 import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
+import { useEventListener } from '../hooks/utils/useEventListener';
+import { useIsTopLayer } from '../hooks/ui/useIsTopLayer';
 import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getContextColor } from '../utils/theme';
-import { formatMetaKey } from '../utils/shortcutFormatter';
+import { formatMetaKey, formatShortcutKeys } from '../utils/shortcutFormatter';
+import { eventMatchesShortcutKeys } from '../utils/shortcutMatch';
 import { KeycapLegend } from './ui/Keycap';
+import { shortcutSuffix } from './ui/ShortcutHint';
 import { formatTokensCompact, formatRelativeTime, formatCost } from '../utils/formatters';
 import { calculateDisplayInputTokens, readTabContextUsage } from '../utils/contextUsage';
 import { getExtensionColor } from '../utils/extensionColors';
@@ -82,6 +94,14 @@ interface TabSwitcherModalProps {
 		starred?: boolean,
 		provider?: ToolType
 	) => void;
+	/**
+	 * Close an open tab without leaving the switcher. The owner runs its usual
+	 * confirmations (unsent draft, unsaved edits, busy terminal). Omit to hide the
+	 * close controls.
+	 */
+	onCloseTab?: (ref: UnifiedTabRef) => void;
+	/** The Close Tab binding. Here it closes the highlighted row, not the active tab. */
+	closeTabShortcut?: Shortcut;
 	onClose: () => void;
 	/** Whether colorblind-friendly colors should be used for extension badges */
 	colorBlindMode?: boolean;
@@ -185,6 +205,52 @@ function ContextGauge({
 	);
 }
 
+/** The open tab a row stands for, or null for a closed session, which has no tab to close. */
+function openTabRef(item: ListItem): UnifiedTabRef | null {
+	if (item.type === 'named') return null;
+	return { type: item.type === 'open' ? 'ai' : item.type, id: item.tab.id };
+}
+
+interface RowCloseButtonProps {
+	/** The row's tab name, so a screen reader can tell the buttons apart. */
+	tabName: string;
+	color: string;
+	onClose: () => void;
+	closeTabKeys?: string[];
+	className: string;
+	iconClassName: string;
+}
+
+/**
+ * The X on a row. Always drawn, not revealed on hover: a tablet has no hover, and
+ * this list is where the user comes to clean up. It is a sibling of the row's
+ * select button because a button cannot hold another button.
+ */
+function RowCloseButton({
+	tabName,
+	color,
+	onClose,
+	closeTabKeys,
+	className,
+	iconClassName,
+}: RowCloseButtonProps) {
+	return (
+		<button
+			type="button"
+			// Keep focus in the search field: this button unmounts with its row, and the
+			// arrow keys must still work for the next one.
+			onMouseDown={(e) => e.preventDefault()}
+			onClick={onClose}
+			aria-label={`Close tab ${tabName}`}
+			title={`Close tab${shortcutSuffix(closeTabKeys)}`}
+			className={`shrink-0 flex items-center justify-center opacity-60 hover:opacity-100 focus-visible:opacity-100 transition-opacity ${className}`}
+			style={{ color }}
+		>
+			<X className={iconClassName} />
+		</button>
+	);
+}
+
 interface PhoneTabRowProps {
 	theme: Theme;
 	/** Kind glyph (chat bubble, file, terminal, globe). Replaced by a pulsing dot while busy, dotted when unread. */
@@ -195,48 +261,71 @@ interface PhoneTabRowProps {
 	status: ReturnType<typeof aiTabRowStatus>;
 	starred: boolean;
 	onSelect: () => void;
+	onCloseTab?: () => void;
 }
 
 /**
  * One row of the PHONE tab switcher: kind glyph (or a busy dot, or an unread pip
- * on the glyph), the name, a star. Nothing else. The desktop rows carry a
+ * on the glyph), the name, a star, a close button. Nothing else. The desktop rows carry a
  * session-id pill, token and cost totals, a context gauge, and a hotkey number;
  * at 390px those crowded out the one thing the row exists to show, and a phone
  * has no keyboard for the hotkey the number advertises. The active tab is marked
  * with an accent rail rather than the keyboard-selection highlight, which only
  * means something with arrow keys to move it.
  */
-function PhoneTabRow({ theme, icon, name, isActive, status, starred, onSelect }: PhoneTabRowProps) {
+function PhoneTabRow({
+	theme,
+	icon,
+	name,
+	isActive,
+	status,
+	starred,
+	onSelect,
+	onCloseTab,
+}: PhoneTabRowProps) {
 	return (
-		<button
-			type="button"
-			onClick={onSelect}
-			aria-current={isActive ? 'true' : undefined}
-			className="w-full text-left px-4 py-3 min-h-[52px] flex items-center gap-3 row-hover border-l-2"
+		<div
+			className="flex items-stretch row-hover border-l-2"
 			style={{
 				color: theme.colors.textMain,
 				borderColor: isActive ? theme.colors.accent : 'transparent',
 				backgroundColor: isActive ? `${theme.colors.accent}1a` : 'transparent',
 			}}
 		>
-			<span className="relative shrink-0 w-5 h-5 flex items-center justify-center">
-				{status === 'busy' ? (
-					<span
-						className="w-2.5 h-2.5 rounded-full animate-pulse"
-						style={{ backgroundColor: theme.colors.warning }}
-					/>
-				) : (
-					icon
+			<button
+				type="button"
+				onClick={onSelect}
+				aria-current={isActive ? 'true' : undefined}
+				className={`flex-1 min-w-0 text-left pl-4 py-3 min-h-[52px] flex items-center gap-3 ${onCloseTab ? '' : 'pr-4'}`}
+			>
+				<span className="relative shrink-0 w-5 h-5 flex items-center justify-center">
+					{status === 'busy' ? (
+						<span
+							className="w-2.5 h-2.5 rounded-full animate-pulse"
+							style={{ backgroundColor: theme.colors.warning }}
+						/>
+					) : (
+						icon
+					)}
+					{status === 'unread' && (
+						<CornerDot color={theme.colors.error} size="md" title="New messages" />
+					)}
+				</span>
+				<span className="flex-1 min-w-0 truncate text-base font-medium">{name}</span>
+				{starred && (
+					<Star className="w-4 h-4 fill-current shrink-0" style={{ color: theme.colors.warning }} />
 				)}
-				{status === 'unread' && (
-					<CornerDot color={theme.colors.error} size="md" title="New messages" />
-				)}
-			</span>
-			<span className="flex-1 min-w-0 truncate text-base font-medium">{name}</span>
-			{starred && (
-				<Star className="w-4 h-4 fill-current shrink-0" style={{ color: theme.colors.warning }} />
+			</button>
+			{onCloseTab && (
+				<RowCloseButton
+					tabName={name}
+					color={theme.colors.textDim}
+					onClose={onCloseTab}
+					className="w-12"
+					iconClassName="w-5 h-5"
+				/>
 			)}
-		</button>
+		</div>
 	);
 }
 
@@ -250,7 +339,7 @@ function phoneRowFor(
 		activeTerminalTabId?: string | null;
 		activeBrowserTabId?: string | null;
 	}
-): Omit<PhoneTabRowProps, 'theme' | 'onSelect'> & { key: string } {
+): Omit<PhoneTabRowProps, 'theme' | 'onSelect' | 'onCloseTab'> & { key: string } {
 	const { theme } = ctx;
 	const iconClass = 'w-4 h-4';
 	switch (item.type) {
@@ -338,6 +427,8 @@ export function TabSwitcherModal({
 	onTerminalTabSelect,
 	onBrowserTabSelect,
 	onNamedSessionSelect,
+	onCloseTab,
+	closeTabShortcut,
 	onClose,
 	colorBlindMode,
 }: TabSwitcherModalProps) {
@@ -694,6 +785,37 @@ export function TabSwitcherModal({
 		firstVisibleIndex,
 	});
 
+	// Highlight the row being closed, so the row that moves into its place is the
+	// next one: repeating the shortcut walks down the list.
+	const closeByIndex = useCallback(
+		(index: number) => {
+			const item = filteredItems[index];
+			const ref = item && openTabRef(item);
+			if (!ref || !onCloseTab) return;
+			setSelectedIndex(index);
+			onCloseTab(ref);
+		},
+		[filteredItems, onCloseTab, setSelectedIndex]
+	);
+	const closeHandlerFor = (item: ListItem, index: number) =>
+		onCloseTab && openTabRef(item) ? () => closeByIndex(index) : undefined;
+
+	// Closing the active tab activates its neighbor behind this modal, and some
+	// views (a terminal, a web page) take focus when they become active. Take it
+	// back, or the next keystroke goes to that shell. A dialog on top keeps its own.
+	const isTopLayer = useIsTopLayer(MODAL_PRIORITIES.TAB_SWITCHER);
+	useEventListener(
+		'focusin',
+		(e) => {
+			const target = e.target;
+			if (!(target instanceof HTMLElement) || target.closest('[role="dialog"]')) return;
+			// On a phone, focusing the field would raise the keyboard over the list.
+			if (phone) target.blur();
+			else inputRef.current?.focus();
+		},
+		{ target: document, enabled: isTopLayer }
+	);
+
 	// Scroll selected item into view
 	useEffect(() => {
 		selectedItemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -726,13 +848,19 @@ export function TabSwitcherModal({
 				toggleViewMode(e.shiftKey);
 				return;
 			}
+			if (onCloseTab && eventMatchesShortcutKeys(e, closeTabShortcut?.keys)) {
+				e.preventDefault();
+				// One press, one tab: a held chord must not empty the list.
+				if (!e.repeat) closeByIndex(selectedIndex);
+				return;
+			}
 			// Stop propagation on Enter to prevent parent handlers
 			if (e.key === 'Enter') {
 				e.stopPropagation();
 			}
 			listKeyDown(e);
 		},
-		[listKeyDown, toggleViewMode]
+		[listKeyDown, toggleViewMode, onCloseTab, closeTabShortcut, closeByIndex, selectedIndex]
 	);
 	return (
 		<SearchPaletteModal
@@ -831,19 +959,23 @@ export function TabSwitcherModal({
 			paletteFooter={
 				!phone && (
 					<div
-						className="px-4 py-2 border-t text-xs flex items-center justify-between shrink-0"
+						className="px-4 py-2 border-t text-xs flex items-center justify-between gap-3 shrink-0"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 					>
-						<span>
+						<span className="shrink-0">
 							{filteredItems.length}{' '}
 							{viewMode === 'open' ? 'tabs' : viewMode === 'starred' ? 'starred' : 'sessions'}
 						</span>
 						<KeycapLegend
 							theme={theme}
+							className="min-w-0 overflow-hidden whitespace-nowrap"
 							items={[
 								{ keys: ['↑', '↓'], label: 'navigate' },
 								{ keys: ['↩'], label: 'select' },
 								{ keys: [formatMetaKey(), '1-9'], label: 'quick select' },
+								...(onCloseTab && closeTabShortcut?.keys.length
+									? [{ keys: [formatShortcutKeys(closeTabShortcut.keys)], label: 'close tab' }]
+									: []),
 							]}
 						/>
 					</div>
@@ -875,6 +1007,7 @@ export function TabSwitcherModal({
 								status={row.status}
 								starred={row.starred}
 								onSelect={() => handleSelectByIndex(i)}
+								onCloseTab={closeHandlerFor(item, i)}
 							/>
 						);
 					})}
@@ -912,6 +1045,8 @@ export function TabSwitcherModal({
 									isSelected={isSelected}
 									numberBadge={numberBadge}
 									onSelect={() => handleSelectByIndex(i)}
+									onCloseTab={closeHandlerFor(item, i)}
+									closeTabKeys={closeTabShortcut?.keys}
 									indicator={
 										<div className="flex-shrink-0 w-2 h-2">
 											{status === 'busy' ? (
@@ -1000,6 +1135,8 @@ export function TabSwitcherModal({
 									isSelected={isSelected}
 									numberBadge={numberBadge}
 									onSelect={() => handleSelectByIndex(i)}
+									onCloseTab={closeHandlerFor(item, i)}
+									closeTabKeys={closeTabShortcut?.keys}
 									indicator={
 										<div className="flex-shrink-0 w-4 h-4 flex items-center justify-center">
 											{isActive ? (
@@ -1052,6 +1189,8 @@ export function TabSwitcherModal({
 									isSelected={isSelected}
 									numberBadge={numberBadge}
 									onSelect={() => handleSelectByIndex(i)}
+									onCloseTab={closeHandlerFor(item, i)}
+									closeTabKeys={closeTabShortcut?.keys}
 									indicator={
 										<div className="flex-shrink-0 w-4 h-4 flex items-center justify-center">
 											{isActive ? (
@@ -1091,6 +1230,8 @@ export function TabSwitcherModal({
 									isSelected={isSelected}
 									numberBadge={numberBadge}
 									onSelect={() => handleSelectByIndex(i)}
+									onCloseTab={closeHandlerFor(item, i)}
+									closeTabKeys={closeTabShortcut?.keys}
 									indicator={
 										<div className="flex-shrink-0 w-4 h-4 flex items-center justify-center">
 											{isActive ? (
@@ -1169,6 +1310,8 @@ interface TabSwitcherRowProps {
 	isSelected: boolean;
 	numberBadge: number | null;
 	onSelect: () => void;
+	onCloseTab?: () => void;
+	closeTabKeys?: string[];
 	indicator: ReactNode;
 	title: string;
 	titleBadges?: ReactNode;
@@ -1183,6 +1326,8 @@ function TabSwitcherRow({
 	isSelected,
 	numberBadge,
 	onSelect,
+	onCloseTab,
+	closeTabKeys,
 	indicator,
 	title,
 	titleBadges,
@@ -1191,51 +1336,66 @@ function TabSwitcherRow({
 	trailingBadge,
 }: TabSwitcherRowProps) {
 	return (
-		<button
-			ref={buttonRef}
-			onClick={onSelect}
-			className="w-full text-left px-4 py-3 flex items-center gap-3 row-hover"
+		<div
+			className="flex items-stretch row-hover"
 			style={{
 				backgroundColor: isSelected ? theme.colors.accent : 'transparent',
 				color: isSelected ? theme.colors.accentForeground : theme.colors.textMain,
 			}}
 		>
-			{numberBadge !== null ? (
-				<div
-					className="flex-shrink-0 w-5 h-5 rounded flex items-center justify-center text-xs font-bold"
-					style={{
-						backgroundColor: theme.colors.bgMain,
-						color: theme.colors.textDim,
-					}}
-				>
-					{numberBadge}
-				</div>
-			) : (
-				<div className="flex-shrink-0 w-5 h-5" />
-			)}
-
-			{indicator}
-
-			<div className="flex flex-col flex-1 min-w-0">
-				<div className="flex items-center gap-2">
-					<span className="font-medium truncate">{title}</span>
-					{titleBadges}
-				</div>
-				<div className="flex items-center gap-3 text-2xs opacity-60 truncate">{subtitle}</div>
-			</div>
-
-			{trailing ??
-				(trailingBadge && (
+			<button
+				ref={buttonRef}
+				type="button"
+				onClick={onSelect}
+				className={`flex-1 min-w-0 text-left pl-4 py-3 flex items-center gap-3 ${onCloseTab ? '' : 'pr-4'}`}
+			>
+				{numberBadge !== null ? (
 					<div
-						className="flex-shrink-0 text-2xs px-2 py-1 rounded"
+						className="flex-shrink-0 w-5 h-5 rounded flex items-center justify-center text-xs font-bold"
 						style={{
-							backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : theme.colors.bgMain,
-							color: isSelected ? theme.colors.accentForeground : theme.colors.textDim,
+							backgroundColor: theme.colors.bgMain,
+							color: theme.colors.textDim,
 						}}
 					>
-						{trailingBadge}
+						{numberBadge}
 					</div>
-				))}
-		</button>
+				) : (
+					<div className="flex-shrink-0 w-5 h-5" />
+				)}
+
+				{indicator}
+
+				<div className="flex flex-col flex-1 min-w-0">
+					<div className="flex items-center gap-2">
+						<span className="font-medium truncate">{title}</span>
+						{titleBadges}
+					</div>
+					<div className="flex items-center gap-3 text-2xs opacity-60 truncate">{subtitle}</div>
+				</div>
+
+				{trailing ??
+					(trailingBadge && (
+						<div
+							className="flex-shrink-0 text-2xs px-2 py-1 rounded"
+							style={{
+								backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : theme.colors.bgMain,
+								color: isSelected ? theme.colors.accentForeground : theme.colors.textDim,
+							}}
+						>
+							{trailingBadge}
+						</div>
+					))}
+			</button>
+			{onCloseTab && (
+				<RowCloseButton
+					tabName={title}
+					color={isSelected ? theme.colors.accentForeground : theme.colors.textDim}
+					onClose={onCloseTab}
+					closeTabKeys={closeTabKeys}
+					className="w-11"
+					iconClassName="w-4 h-4"
+				/>
+			)}
+		</div>
 	);
 }

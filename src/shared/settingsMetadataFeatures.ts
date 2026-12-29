@@ -193,7 +193,7 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	quickChatSettings: {
 		description:
-			'Quick Chat settings: system-wide hotkey (key array, empty disables it), agent id (empty = the active agent), whether new chats are kept as visible tabs, whether ephemeral chats write History entries, and whether the window shows the agent thinking (off, on, sticky).',
+			"Quick Chat settings: system-wide hotkey (key array, empty disables it), agent id (empty = the active agent), whether new chats are kept as visible tabs, whether ephemeral chats write History entries, whether the window shows the agent thinking (off, on, sticky), and the model and effort it answers at (`models` and `efforts`, keyed by provider id: `fast`, `agent` for the agent's own, or a value the provider offers; a provider with no entry runs fast).",
 		type: 'object',
 		default: { ...DEFAULT_QUICK_CHAT_SETTINGS, hotkey: [...DEFAULT_QUICK_CHAT_SETTINGS.hotkey] },
 		category: 'advanced',

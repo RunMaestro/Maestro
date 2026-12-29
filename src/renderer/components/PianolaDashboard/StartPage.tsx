@@ -29,18 +29,20 @@ export function StartPage({
 	supervisor,
 	instructions,
 	onOpen,
+	onCancel,
 }: {
 	theme: Theme;
 	status: PianolaStatus;
 	supervisor: PianolaSupervisorState;
 	instructions: InstructionsState;
 	onOpen: (agentId: string, tabId?: string) => void;
+	onCancel?: () => void;
 }) {
 	const { coverage, entries } = status;
 	const pianola = useSessionStore((state) => state.sessions.find((session) => session.isPianola));
 	const [words, setWords] = useState(instructions.saved?.everywhere ?? STARTER_INSTRUCTIONS);
 	const [picking, setPicking] = useState(false);
-	const { start, busy, refusal, blocking } = useKeepMoving(supervisor, instructions);
+	const { start, busy, refusal, blocking } = useKeepMoving(supervisor, instructions, onCancel);
 	const agents = coverage.seen.size;
 	const [first] = entries;
 
@@ -52,7 +54,10 @@ export function StartPage({
 					theme={theme}
 					supervisor={supervisor}
 					drive
-					onSaved={() => setPicking(false)}
+					onSaved={() => {
+						setPicking(false);
+						onCancel?.();
+					}}
 					onCancel={() => setPicking(false)}
 				/>
 			</div>
@@ -125,6 +130,11 @@ export function StartPage({
 						<PnlButton kind="quiet" disabled={busy} onClick={() => void start({ drive: false })}>
 							Only watch
 						</PnlButton>
+						{onCancel && (
+							<PnlButton kind="quiet" disabled={busy} onClick={onCancel}>
+								Cancel
+							</PnlButton>
+						)}
 					</div>
 					<p className="pnl-meta mt-2">
 						All agents, chats, worktrees and groups, now and later. You can leave any of them out.

@@ -1146,9 +1146,9 @@ const LogItemInner = memo(
 								borderColor: theme.colors.accent,
 							}}
 						>
-							<div className="flex items-start gap-2">
+							<div className="flex phone:flex-wrap items-start gap-2">
 								<span
-									className="px-1.5 py-0.5 rounded shrink-0"
+									className="px-1.5 py-0.5 rounded shrink-0 max-w-full truncate"
 									data-log-tag
 									style={{
 										backgroundColor: `${theme.colors.accent}30`,
@@ -1177,7 +1177,7 @@ const LogItemInner = memo(
 									</span>
 								)}
 								<span
-									className="break-words whitespace-pre-wrap opacity-80"
+									className="min-w-0 break-words whitespace-pre-wrap opacity-80"
 									style={{ color: theme.colors.textMain }}
 								>
 									{log.text}

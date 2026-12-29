@@ -50,6 +50,11 @@ export interface HeaderActionButtonProps {
 	size?: 'default' | 'compact';
 	/** For a toggle: whether it is on. Sets `aria-pressed` and the accent tint. */
 	pressed?: boolean;
+	/**
+	 * Draw only the icon on a phone, where the label would push the title out of
+	 * the header. The label stays the button's accessible name. Needs an `icon`.
+	 */
+	iconOnlyOnPhone?: boolean;
 	title?: string;
 	ariaLabel?: string;
 	disabled?: boolean;
@@ -65,6 +70,7 @@ export function HeaderActionButton({
 	variant = 'primary',
 	size = 'default',
 	pressed,
+	iconOnlyOnPhone = false,
 	title,
 	ariaLabel,
 	disabled,
@@ -82,7 +88,7 @@ export function HeaderActionButton({
 			aria-label={ariaLabel}
 			aria-pressed={pressed}
 			data-testid={testId}
-			className={`flex items-center font-medium transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+			className={`flex items-center font-medium whitespace-nowrap transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
 				compact
 					? 'gap-1 px-1.5 py-0.5 rounded text-xs-plus'
 					: 'gap-1.5 px-2.5 py-1 rounded-lg text-xs'
@@ -104,7 +110,7 @@ export function HeaderActionButton({
 					{icon}
 				</span>
 			)}
-			{children}
+			{iconOnlyOnPhone && icon ? <span className="phone:sr-only">{children}</span> : children}
 		</button>
 	);
 }

@@ -176,7 +176,7 @@ export const ToolCallCard = memo(function ToolCallCard({
 					</span>
 					<StatusIcon status={status} theme={theme} />
 					<button
-						className="text-xs hover:underline ml-auto"
+						className="text-xs hover:underline ml-auto shrink-0 whitespace-nowrap"
 						style={{ color: theme.colors.accent }}
 					>
 						Show more
@@ -221,7 +221,10 @@ export const ToolCallCard = memo(function ToolCallCard({
 					Tool: {toolName}
 				</span>
 				<StatusIcon status={status} theme={theme} />
-				<button className="text-xs hover:underline ml-auto" style={{ color: theme.colors.accent }}>
+				<button
+					className="text-xs hover:underline ml-auto shrink-0 whitespace-nowrap"
+					style={{ color: theme.colors.accent }}
+				>
 					Collapse
 				</button>
 			</div>

@@ -67,6 +67,7 @@
 		"cue_policy_waive",
 		"cue_policy_waivers_list",
 		"cue_run_list",
+		"cue_run_show",
 		"cue_run_stop",
 		"cue_run_stop_all",
 		"cue_screen_status",

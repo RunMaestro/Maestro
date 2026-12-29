@@ -305,7 +305,6 @@ export async function handleProcessSpawn(
 		config.pianolaQueueItemId,
 		config.transcriptBoundaryId
 	);
-	config = prepareDrivenTurn(config);
 	const proofCleanup: { release?: () => void; privatePrompt?: boolean; notStarted: boolean } = {
 		notStarted: true,
 	};
@@ -892,6 +891,9 @@ async function handleProcessSpawnImpl(
 	if (agent?.id === 'antigravity' && isReadOnly) {
 		harnessControlMode = 'current';
 	}
+	config = prepareDrivenTurn(config, { native: harnessControlMode === 'native' });
+	const drivenEffectivePermissionMode =
+		config.permissionMode ?? (config.readOnlyMode === true ? 'readonly' : undefined);
 	const ompWorkbenchWarmRpc =
 		isLocalWorkbenchNative &&
 		ompWorkbenchSettings?.warmRpc === true &&
@@ -945,11 +947,11 @@ async function handleProcessSpawnImpl(
 		!isSshEnabled;
 	const nativeAcpBaseArgs = useAntigravityAcp
 		? buildAntigravityAcpArgs(
-				effectivePermissionMode,
+				drivenEffectivePermissionMode,
 				config.sessionAdditionalDirectories?.map((dir) => dir.path)
 			)
 		: harnessControlMode === 'native' && agent
-			? buildNativeAcpBaseArgs(agent, effectivePermissionMode)
+			? buildNativeAcpBaseArgs(agent, drivenEffectivePermissionMode)
 			: null;
 	// Antigravity ACP negotiates model & effort over ACP protocol methods, not CLI flags.
 	const nativeAcpArgs = nativeAcpBaseArgs
@@ -960,8 +962,10 @@ async function handleProcessSpawnImpl(
 	const nativeRpcProtocolId =
 		(harnessControlMode === 'native' && agent ? nativeRpcProtocol(agent.id) : null) ?? undefined;
 	const nativeRpcBaseArgs =
-		nativeRpcProtocolId && agent ? buildNativeRpcBaseArgs(agent, effectivePermissionMode) : null;
-	const nativeRpcArgs = nativeRpcBaseArgs
+		nativeRpcProtocolId && agent
+			? buildNativeRpcBaseArgs(agent, drivenEffectivePermissionMode)
+			: null;
+	let nativeRpcArgs = nativeRpcBaseArgs
 		? applyAgentConfigOverrides(agent, nativeRpcBaseArgs, overrideInput).args
 		: undefined;
 
@@ -1643,14 +1647,15 @@ async function handleProcessSpawnImpl(
 	// A turn of Pianola's on Oh My Pi asks Maestro before each call, or it does not start.
 	if (config.toolType === 'omp' && isGuardedTurn(config.sessionId)) {
 		try {
-			finalArgs = [
-				...finalArgs,
-				...(await prepareToolGuardArgs({
-					sessionId: config.sessionId,
-					tabId: config.tabId,
-					userDataDir: app.getPath('userData'),
-				})),
-			];
+			const guardArgs = await prepareToolGuardArgs({
+				sessionId: config.sessionId,
+				tabId: config.tabId,
+				userDataDir: app.getPath('userData'),
+			});
+			finalArgs = [...finalArgs, ...guardArgs];
+			if (nativeRpcArgs) {
+				nativeRpcArgs = [...nativeRpcArgs, ...guardArgs];
+			}
 		} catch (e) {
 			return refuseSpawn('Pianola could not guard this turn, so it was not started.', {
 				cleanup: true,

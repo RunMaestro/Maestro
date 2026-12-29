@@ -303,7 +303,13 @@ export function GroupChatRightPanel({
 					: `relative border-l flex flex-col ${transitionClass}`
 			}
 			style={{
-				...(isPhone ? {} : { width: `${width}px` }),
+				...(isPhone
+					? {
+							// Full screen, so it has to clear the status bar and home bar itself.
+							paddingTop: 'var(--maestro-top-inset, 0px)',
+							paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+						}
+					: { width: `${width}px` }),
 				backgroundColor: theme.colors.bgSidebar,
 				borderColor: theme.colors.border,
 			}}

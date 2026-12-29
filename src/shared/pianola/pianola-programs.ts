@@ -113,6 +113,32 @@ export interface PianolaBriefProgram {
 	verifiedLast7d: number;
 	loop: { supervised: boolean; lastWakeReason?: string; lastWakeAt?: string };
 }
+export interface PianolaBriefGoalTask {
+	id: string;
+	title: string;
+	status:
+		| 'pending'
+		| 'running'
+		| 'fixing'
+		| 'needs_review'
+		| 'done'
+		| 'failed'
+		| 'skipped'
+		| 'blocked';
+	agentId?: string;
+	tabId?: string;
+}
+export interface PianolaBriefGoal {
+	id: string;
+	title: string;
+	programId?: string;
+	createdAt: number;
+	completedAt?: number;
+	complete: boolean;
+	done: number;
+	total: number;
+	tasks: PianolaBriefGoalTask[];
+}
 export interface PianolaBrief {
 	generatedAt: string;
 	needsMe: PianolaBriefItem[];
@@ -120,6 +146,7 @@ export interface PianolaBrief {
 	waiting: PianolaBriefWaiting[];
 	verified: PianolaBriefVerified[];
 	programs: PianolaBriefProgram[];
+	goals?: PianolaBriefGoal[];
 }
 
 const optionalString = (value: Record<string, unknown>, key: string): boolean =>
@@ -369,12 +396,56 @@ export function derivePianolaBrief(
 				since: decision.timestamp,
 			});
 	}
+	const goalsCutoff = now - 86_400_000;
+	const goals: PianolaBriefGoal[] = plans
+		.map((plan) => {
+			const progress = planProgress(plan);
+			let completedAt = plan.completedAt;
+			if (progress.complete && completedAt === undefined) {
+				let latestRunCompletedAt = -Infinity;
+				for (const task of plan.tasks) {
+					const runCompletedAt = runs[`${plan.id}:${task.id}`]?.completedAt;
+					const parsed = runCompletedAt ? Date.parse(runCompletedAt) : Number.NaN;
+					if (Number.isFinite(parsed) && parsed > latestRunCompletedAt) {
+						latestRunCompletedAt = parsed;
+					}
+				}
+				if (Number.isFinite(latestRunCompletedAt)) {
+					completedAt = latestRunCompletedAt;
+				}
+			}
+			return {
+				id: plan.id,
+				title: plan.title,
+				...(plan.programId ? { programId: plan.programId } : {}),
+				createdAt: plan.createdAt,
+				...(completedAt !== undefined ? { completedAt } : {}),
+				complete: progress.complete,
+				done: progress.done,
+				total: progress.total,
+				tasks: plan.tasks.map((task) => ({
+					id: task.id,
+					title: task.title,
+					status: task.status,
+					...(task.agentId ? { agentId: task.agentId } : {}),
+					...(task.tabId ? { tabId: task.tabId } : {}),
+				})),
+			};
+		})
+		.filter((goal) => !goal.complete || (goal.completedAt ?? goal.createdAt) >= goalsCutoff)
+		.sort(
+			(a, b) =>
+				Number(a.complete) - Number(b.complete) ||
+				(b.completedAt ?? b.createdAt) - (a.completedAt ?? a.createdAt)
+		);
+
 	return {
 		generatedAt,
 		needsMe,
 		inFlight,
 		waiting,
 		verified,
+		goals,
 		programs: programs.map((program) => {
 			const active = plans.find(
 				(plan) => plan.programId === program.id && !planProgress(plan).complete

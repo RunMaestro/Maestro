@@ -1455,6 +1455,24 @@ describe('Settings that let something answer for the owner, over the bridge', ()
 		expect(handler).toHaveBeenCalledOnce();
 		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 23, ok: true });
 	});
+
+	it('refuses CLI dismissal of Pianola attention items', async () => {
+		const handler = vi.fn(async () => ({}));
+		invokeHandlers.set('pianola:note-attention', handler);
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			{ ...makeClient(), cli: true },
+			{
+				type: 'bridge.invoke',
+				requestId: 24,
+				channel: 'pianola:note-attention',
+				args: [{ dismissMany: ['chat:t1:m1'] }],
+			},
+			send
+		);
+		expect(handler).not.toHaveBeenCalled();
+		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 24, ok: false });
+	});
 });
 
 describe('Pianola memory over the bridge', () => {

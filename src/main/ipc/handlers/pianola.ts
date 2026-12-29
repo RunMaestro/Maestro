@@ -50,10 +50,17 @@ import {
 } from '../../../shared/pianola/pianola-attention';
 import type { PianolaBriefingReport } from '../../../shared/pianola/pianola-briefing';
 import {
+	clearDriverReaderProblem,
 	driverReaderState,
 	readInstructionTexts,
+	sweepWaitingChats,
 	testDriverReader,
+	type PianolaSweepResult,
 } from '../../pianola/pianola-driver-host';
+import {
+	stewardDrivenPullRequests,
+	type PianolaPrWatchResult,
+} from '../../pianola/pianola-pr-watch';
 import {
 	hasInvalidLocalEndpoint,
 	PIANOLA_READER_SETTING,
@@ -1404,6 +1411,41 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		return testDriverReader();
 	});
 
+	/** Sweep pre-existing idle waiting chats across active driving scopes right now. */
+	ipcMain.handle('pianola:sweep-waiting', async (event): Promise<PianolaSweepResult> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		const mods = await loadPianolaModules();
+		if (!isOwnerCaller(event, mods) && !isActiveCli(event)) {
+			throw new Error('Only the owner or the local CLI can sweep waiting chats.');
+		}
+		const nativeCallbacks = deps.getWebServer?.()?.getPianolaDriverCallbacks();
+		if (!nativeCallbacks) {
+			return {
+				queued: 0,
+				skipped: 0,
+				tabs: [],
+				reason: 'Maestro session bridge is not ready yet.',
+			};
+		}
+		return sweepWaitingChats(nativeCallbacks);
+	});
+
+	/** Inspect open PRs and CI status across driven local agents, optionally dispatching CI fixes. */
+	ipcMain.handle(
+		'pianola:pr-status',
+		async (event, rawOptions?: unknown): Promise<PianolaPrWatchResult> => {
+			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+			const mods = await loadPianolaModules();
+			if (!isOwnerCaller(event, mods) && !isActiveCli(event)) {
+				throw new Error('Only the owner or the local CLI can inspect driven PR status.');
+			}
+			const nativeCallbacks = deps.getWebServer?.()?.getPianolaDriverCallbacks();
+			if (!nativeCallbacks) return { prs: [], dispatchedFixes: [] };
+			const dispatchFixes = isRecord(rawOptions) && rawOptions.fix === true;
+			return stewardDrivenPullRequests(nativeCallbacks, { dispatchFixes });
+		}
+	);
+
 	/** Which model gets to read chats is the owner's to say. */
 	ipcMain.handle(
 		'pianola:set-reader',
@@ -1422,6 +1464,8 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			const next = readReaderSetting(setting);
 			const mods = await loadPianolaModules();
 			const describeChoice = (): string => {
+				if (next.mode === 'tiered')
+					return "fast-first tiered models of Pianola's provider (escalating to strong when risky)";
 				if (next.mode === 'strong') return "the strongest model of Pianola's provider";
 				if (next.mode === 'small') return "the small model of Pianola's provider";
 				if (next.mode === 'custom')
@@ -1439,6 +1483,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 				approve: 'Use this model',
 			});
 			settingsStore.set(PIANOLA_READER_SETTING, next);
+			clearDriverReaderProblem();
 			return forCaller(event, wrappedSupervisorList(event));
 		}
 	);
@@ -1655,10 +1700,12 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 							throw new Error('This task is not waiting for a review any more.');
 						if (task.holdReason === 'acceptance')
 							throw new Error('This task still has to pass its checks.');
-						approved = tasks.markTaskStatus(plan, taskId, 'done', {
-							error: undefined,
-							holdReason: undefined,
-						});
+						approved = tasks.syncPlanCompletedAt(
+							tasks.markTaskStatus(plan, taskId, 'done', {
+								error: undefined,
+								holdReason: undefined,
+							})
+						);
 						return plans.map((entry) => (entry.id === planId ? approved! : entry));
 					});
 				},
@@ -1685,7 +1732,9 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 						const task = plan.tasks.find((entry) => entry.id === taskId);
 						if (!task) throw new Error(`No task with id "${taskId}" in plan "${planId}".`);
 						if (task.status !== 'failed') throw new Error('Only failed tasks can be skipped.');
-						skipped = tasks.propagateBlocked(tasks.markTaskStatus(plan, taskId, 'skipped'));
+						skipped = tasks.syncPlanCompletedAt(
+							tasks.propagateBlocked(tasks.markTaskStatus(plan, taskId, 'skipped'))
+						);
 						return plans.map((entry) => (entry.id === planId ? skipped! : entry));
 					});
 				},

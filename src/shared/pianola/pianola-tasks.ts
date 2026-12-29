@@ -84,6 +84,8 @@ export interface PianolaPlan {
 	programId?: string;
 	/** Epoch ms the plan was created. */
 	createdAt: number;
+	/** Epoch ms the plan reached completion (all tasks terminal or blocked). */
+	completedAt?: number;
 	tasks: PianolaTask[];
 }
 
@@ -323,6 +325,12 @@ export function validatePlan(raw: unknown): { plan: PianolaPlan | null; errors: 
 	if (typeof raw.createdAt !== 'number' || !Number.isFinite(raw.createdAt)) {
 		errors.push('Plan createdAt must be a finite number.');
 	}
+	if (
+		raw.completedAt !== undefined &&
+		(typeof raw.completedAt !== 'number' || !Number.isFinite(raw.completedAt))
+	) {
+		errors.push('Plan completedAt must be a finite number when provided.');
+	}
 	if (raw.programId !== undefined && (typeof raw.programId !== 'string' || !raw.programId)) {
 		errors.push('Plan programId must be a non-empty string when provided.');
 	}
@@ -367,6 +375,7 @@ export function validatePlan(raw: unknown): { plan: PianolaPlan | null; errors: 
 		title: raw.title as string,
 		...(raw.programId !== undefined ? { programId: raw.programId as string } : {}),
 		createdAt: raw.createdAt as number,
+		...(raw.completedAt !== undefined ? { completedAt: raw.completedAt as number } : {}),
 		tasks,
 	};
 	return { plan, errors: [] };
@@ -401,13 +410,14 @@ export function markTaskStatus(
 			| 'tabId'
 			| 'agentId'
 			| 'agentType'
+			| 'cwd'
+			| 'validation'
 			| 'error'
 			| 'runId'
 			| 'executionRunId'
 			| 'fixAttempts'
 			| 'completionCursor'
 			| 'holdReason'
-			| 'fixAttempts'
 			| 'dispatchedMessageCount'
 			| 'dispatchedMessageId'
 			| 'validationUnknownAttempts'
@@ -421,6 +431,8 @@ export function markTaskStatus(
 			if ('tabId' in patch) next.tabId = patch.tabId;
 			if (patch.agentId !== undefined) next.agentId = patch.agentId;
 			if (patch.agentType !== undefined) next.agentType = patch.agentType;
+			if (patch.cwd !== undefined) next.cwd = patch.cwd;
+			if (patch.validation !== undefined) next.validation = patch.validation;
 			if ('error' in patch) next.error = patch.error;
 			if ('holdReason' in patch) next.holdReason = patch.holdReason;
 			if ('runId' in patch) next.runId = patch.runId;
@@ -487,7 +499,21 @@ export function revisePlanTask(
 			changed = true;
 		}
 	}
-	return { ...plan, tasks: plan.tasks.map((entry) => byId.get(entry.id)!) };
+	const { completedAt: _cleared, ...planWithoutCompletedAt } = plan;
+	return { ...planWithoutCompletedAt, tasks: plan.tasks.map((entry) => byId.get(entry.id)!) };
+}
+
+/**
+ * Record `completedAt` when every task in the plan is terminal or blocked, and
+ * clear it if the plan is reopened. Preserves an existing `completedAt` timestamp.
+ */
+export function syncPlanCompletedAt(plan: PianolaPlan, now = Date.now()): PianolaPlan {
+	if (planProgress(plan).complete) {
+		return plan.completedAt !== undefined ? plan : { ...plan, completedAt: now };
+	}
+	if (plan.completedAt === undefined) return plan;
+	const { completedAt: _cleared, ...rest } = plan;
+	return rest;
 }
 
 /**

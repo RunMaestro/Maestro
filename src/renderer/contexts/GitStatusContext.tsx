@@ -227,6 +227,11 @@ export function useGitBranch(): GitBranchContextValue {
 	return context;
 }
 
+/** Optional variant of useGitBranch that returns null outside GitStatusProvider. */
+export function useOptionalGitBranch(): GitBranchContextValue | null {
+	return useContext(GitBranchContext);
+}
+
 /**
  * useGitFileStatus - Hook for file count and change detection.
  * Use when you need to show file counts or check if there are uncommitted changes.

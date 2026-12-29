@@ -446,7 +446,7 @@ export function DualPaneFileEditor({
 				{!isExpanded && !showHelp && (
 					<div
 						ref={listRef}
-						className="dual-pane-list"
+						className="dual-pane-list phone:!w-full phone:!max-w-none"
 						onKeyDown={handleListKeyDown}
 						style={{
 							borderColor: theme.colors.border,

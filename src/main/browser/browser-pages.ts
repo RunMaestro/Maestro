@@ -11,6 +11,7 @@ import type {
 	BrowserRelayTarget,
 	BrowserRelayViewport,
 	BrowserRelayFrame,
+	BrowserRelayPageFacts,
 	BrowserRelayInput,
 } from '../../shared/browserRelay';
 import type {
@@ -41,6 +42,7 @@ interface Page {
 	viewport: BrowserRelayViewport;
 	nativeSize: BrowserRelayViewport | null;
 	ready: boolean;
+	loads: number;
 	favicon: string | null;
 	nativeViews: Map<string, boolean>;
 	remoteActive: boolean;
@@ -144,6 +146,19 @@ export class HostBrowserPages {
 			favicon: page.favicon,
 		};
 	}
+	/** The state a remote frame carries: the page's, plus what a client needs to script it. */
+	private frameState(page: Page): BrowserPageState & { page: BrowserRelayPageFacts } {
+		return {
+			...this.state(page),
+			page: {
+				scale: page.nativeSize
+					? page.viewport.width / page.nativeSize.width
+					: page.guest.getZoomFactor(),
+				loading: page.guest.isLoadingMainFrame(),
+				loads: page.loads,
+			},
+		};
+	}
 	private publish(page: Page, type: string, details?: Record<string, unknown>): void {
 		if (page.guest.isDestroyed()) return;
 		const currentOwner = this.deps.getOwner(page.target.sessionId);
@@ -244,6 +259,7 @@ export class HostBrowserPages {
 				viewport: { ...size },
 				nativeSize: null,
 				ready: !!nativeGuest && !nativeGuest.isLoading(),
+				loads: 0,
 				favicon: null,
 				nativeViews: new Map(),
 				remoteActive: false,
@@ -304,7 +320,10 @@ export class HostBrowserPages {
 			);
 			guest.on('did-start-loading', () => this.publish(page, 'did-start-loading'));
 			guest.on('did-stop-loading', () => this.publish(page, 'did-stop-loading'));
-			guest.on('did-finish-load', () => this.publish(page, 'did-finish-load'));
+			guest.on('did-finish-load', () => {
+				page.loads += 1;
+				this.publish(page, 'did-finish-load');
+			});
 			guest.once('destroyed', () => {
 				if (this.pages.get(id) === page) this.pages.delete(id);
 				for (const waiter of page.waiters) {
@@ -397,7 +416,7 @@ export class HostBrowserPages {
 			lastFrameRevision === page.frameRevision
 		) {
 			return {
-				...this.state(page),
+				...this.frameState(page),
 				dataUrl: '',
 				frameRevision: page.frameRevision,
 				unchanged: true,
@@ -437,7 +456,7 @@ export class HostBrowserPages {
 				lastFrameRevision === page.frameRevision
 			) {
 				return {
-					...this.state(page),
+					...this.frameState(page),
 					dataUrl: '',
 					frameRevision: page.frameRevision,
 					unchanged: true,
@@ -445,14 +464,14 @@ export class HostBrowserPages {
 			}
 			page.encodedJPEG ??= 'data:image/jpeg;base64,' + jpeg.toString('base64');
 			return {
-				...this.state(page),
+				...this.frameState(page),
 				dataUrl: page.encodedJPEG,
 				frameRevision: page.frameRevision,
 			};
 		}
 		page.encodedJPEG ??= 'data:image/jpeg;base64,' + image.toJPEG(75).toString('base64');
 		return {
-			...this.state(page),
+			...this.frameState(page),
 			dataUrl: page.encodedJPEG,
 			frameRevision: page.frameRevision,
 		};

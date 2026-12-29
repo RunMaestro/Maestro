@@ -4,7 +4,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { computeBrowserViewportBox } from '../../../renderer/utils/browserViewport';
+import {
+	computeBrowserViewportBox,
+	computeStreamedFrameBox,
+} from '../../../renderer/utils/browserViewport';
 
 describe('computeBrowserViewportBox', () => {
 	it('has no box for fit: the page fills the tab', () => {
@@ -101,5 +104,26 @@ describe('computeBrowserViewportBox', () => {
 			expect(box?.scale).toBeCloseTo(300 / 390, 10);
 			expect(box?.frame).toEqual({ left: 0, width: 300 });
 		});
+	});
+});
+
+describe('computeStreamedFrameBox', () => {
+	it('keeps the shape of a desktop page watched from a phone, centered', () => {
+		expect(
+			computeStreamedFrameBox({ width: 2400, height: 1600 }, { width: 390, height: 700 })
+		).toEqual({ left: 0, top: 220, width: 390, height: 260 });
+	});
+
+	it('fills the tab when the page has its shape, give or take a rounded pixel', () => {
+		expect(
+			computeStreamedFrameBox({ width: 391, height: 700 }, { width: 390.5, height: 700.2 })
+		).toBeNull();
+	});
+
+	it('has no box before a frame or a measurement', () => {
+		expect(computeStreamedFrameBox(null, { width: 390, height: 700 })).toBeNull();
+		expect(
+			computeStreamedFrameBox({ width: 390, height: 700 }, { width: 0, height: 0 })
+		).toBeNull();
 	});
 });

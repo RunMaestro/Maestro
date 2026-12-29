@@ -39,8 +39,8 @@ import { turnPillStyles } from '../../ui/TurnSettingPills';
 const MODEL_ROW_CAP = 60;
 /** A row beside its name: padding, check mark and gap. */
 const ROW_CHROME_REM = 2.875;
-/** The longest Daybreak mark after a name ("turns Daybreak off"), with its gap. */
-const DAYBREAK_MARK_REM = 7;
+/** The Daybreak mark after a name, with its gap. */
+const DAYBREAK_MARK_REM = 4.5;
 /** The menu's borders and the list's thin scrollbar. */
 const LIST_CHROME_PX = 12;
 
@@ -60,8 +60,8 @@ interface ModelChoicesProps {
 	 * provider model while a source is in force runs the tab on its provider again.
 	 */
 	modelSources?: ModelSourceMenuBinding;
-	/** The list fills a menu that sets its own height, instead of capping its own. */
-	fill?: boolean;
+	/** How the list is bounded. A menu with its own height passes `min-h-0` to fill it. */
+	listClassName?: string;
 	/** Run on a provider model. A source model goes to `modelSources` instead. */
 	onPick: (model: string) => void;
 	/** Any row was picked, for a menu that closes on a choice. */
@@ -121,7 +121,7 @@ function ModelList({
 	autoModelTitle,
 	daybreak,
 	modelSources,
-	fill = false,
+	listClassName = 'max-h-60',
 	onPick,
 	onPicked,
 	onListedChange,
@@ -336,7 +336,7 @@ function ModelList({
 			</div>
 			<div
 				ref={listRef}
-				className={`${fill ? 'flex-1 min-h-0' : 'max-h-60'} overflow-y-auto scrollbar-thin flex flex-col`}
+				className={`${listClassName} overflow-y-auto scrollbar-thin flex flex-col`}
 			>
 				{sourceMenu &&
 					groups.length > 0 &&

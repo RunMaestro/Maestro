@@ -351,11 +351,16 @@ export function WhenItRunsPanel({
 						{futureBars.map(renderBar)}
 					</div>
 				</div>
-				<div className="flex text-2xs -mt-[14px]" style={{ color: theme.colors.textDim }}>
-					<div style={{ flex: `${pastBars.length} 1 0` }} />
+				{/* Under the future bars, level with the hour labels. A phone's bars are too
+				    narrow for the caption, so there it takes a line of its own. */}
+				<div
+					className="flex text-2xs -mt-[14px] phone:mt-0 phone:justify-end"
+					style={{ color: theme.colors.textDim }}
+				>
+					<div className="phone:hidden" style={{ flex: `${pastBars.length} 1 0` }} />
 					{/* min-w-0: a caption wider than its column would push left over the hour labels. */}
 					<div
-						className="text-center truncate min-w-0"
+						className="text-center truncate min-w-0 phone:!flex-none"
 						style={{ flex: `${futureBars.length} 1 0`, paddingLeft: 8 }}
 						title={futureCaption}
 					>

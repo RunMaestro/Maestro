@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { AgentRun } from '../../../shared/agent-run';
+import { tabProcessId } from '../../../shared/maestro-lib/runtime/server-frames';
 import type {
 	OrchestratorDeps,
 	OrchestratorState,
@@ -47,7 +48,10 @@ const {
 	readAgentRunsMock: vi.fn(),
 }));
 
-vi.mock('../../../cli/services/storage', () => ({ readSettingValue: vi.fn() }));
+vi.mock('../../../cli/services/storage', () => ({
+	readSettingValue: vi.fn(),
+	readLiveSessions: vi.fn(() => []),
+}));
 vi.mock('../../../cli/services/pianola-store', () => ({
 	readPianolaSupervisorTargets: () => [],
 	readPianolaDecisions: () => [],
@@ -84,6 +88,7 @@ vi.mock('../../../cli/services/agent-run-store', () => ({
 }));
 
 import {
+	checkoutKey,
 	choosePianolaToolType,
 	PIANOLA_COLD_START_TOOL_TYPE,
 	pianolaOrchestrate,
@@ -91,7 +96,11 @@ import {
 	pianolaPlanRevise,
 	pianolaPlanSkip,
 	pianolaValidate,
+	rebaseTaskValidationForWorktree,
+	resolveValidationTrustedRoot,
+	resolveWorktreeParentOwner,
 	sandboxLaunchOptions,
+	siblingUsesCheckout,
 	resolveExistingPianolaAgentType,
 	resolvePianolaSandboxRunner,
 	type DesktopSessionEntry,
@@ -210,6 +219,75 @@ describe('pianolaOrchestrate - iteration error resilience', () => {
 		});
 		expect(persisted?.tasks[0]).toEqual(completed);
 		expect(persisted?.tasks[1]).toMatchObject({ prompt: 'Founder correction', status: 'running' });
+	});
+
+	it('includes upstream completed task answerTail even when historyCache is empty', async () => {
+		const { runOrchestratorIteration: actualIteration } = await vi.importActual<
+			typeof import('../../../shared/pianola/pianola-orchestrator')
+		>('../../../shared/pianola/pianola-orchestrator');
+		const upstream = {
+			id: 'dep-1',
+			title: 'Build schema',
+			prompt: 'Create schema',
+			status: 'done' as const,
+			dependsOn: [],
+			agentId: 'architect',
+			tabId: 'dep-tab',
+			executionRunId: 'run-dep-1',
+		};
+		const dependent = {
+			id: 'task-2',
+			title: 'Wire API',
+			prompt: 'Implement endpoints',
+			status: 'pending' as const,
+			dependsOn: ['dep-1'],
+			agentId: 'engineer',
+		};
+		vi.mocked(getPianolaPlan).mockReturnValue({
+			...PLAN,
+			tasks: [upstream, dependent],
+		});
+		getAgentRunMock.mockImplementation((id: string) =>
+			id === 'run-dep-1'
+				? ({
+						id: 'run-dep-1',
+						sessionId: tabProcessId('architect', 'dep-tab'),
+						tabId: 'dep-tab',
+						status: 'completed',
+						createdAt: 100,
+						reviews: [],
+						checks: [],
+						metadata: {
+							completedAt: 200,
+							answerTail: 'Created users and orders tables in schema.sql.',
+						},
+					} as unknown as AgentRun)
+				: undefined
+		);
+		sendCommandMock.mockImplementation(async (command) =>
+			command.type === 'list_desktop_sessions'
+				? {
+						sessions: [
+							{
+								agentId: 'engineer',
+								sessionId: 'tab-2',
+								tabId: 'tab-2',
+								toolType: 'codex',
+								state: 'idle',
+								active: true,
+							},
+						],
+					}
+				: { success: true, messages: [] }
+		);
+		vi.mocked(runDispatch).mockResolvedValue({ success: true, sessionId: 'tab-2' });
+		runIterationMock.mockImplementation(actualIteration);
+		await pianolaOrchestrate(PLAN.id, { once: true });
+		expect(runDispatch).toHaveBeenCalledWith(
+			'engineer',
+			'Implement endpoints\n\nUpstream completed tasks:\n- Build schema (dep-1): Created users and orders tables in schema.sql.',
+			{ newTab: true, background: true, skipConsultBudget: true }
+		);
 	});
 
 	it('does not start direct orchestration for a paused program', async () => {
@@ -1959,5 +2037,129 @@ describe('choosePianolaToolType with Grok in the pool', () => {
 		expect(choice.toolType).toBe(PIANOLA_COLD_START_TOOL_TYPE);
 		expect(choice.note).toContain('no candidate agents');
 		expect(choice.note).toContain(`defaulting to ${PIANOLA_COLD_START_TOOL_TYPE}`);
+	});
+});
+
+describe('worktree isolation, provider compatibility, and validation rebasing', () => {
+	it('detects same-iteration checkout claims for parallel pending tasks', () => {
+		const tasks: PianolaTask[] = [
+			{ id: 't1', title: 'T1', prompt: 'p1', dependsOn: [], status: 'pending', cwd: '/repo/app' },
+			{ id: 't2', title: 'T2', prompt: 'p2', dependsOn: [], status: 'pending', cwd: '/repo/app' },
+		];
+		const claimed = new Map<string, string>();
+		expect(siblingUsesCheckout(tasks, claimed, 't1', '/repo/app')).toBe(false);
+
+		// Once t1 claims /repo/app in the same iteration, t2 sees the collision immediately.
+		claimed.set(checkoutKey('/repo/app'), 't1');
+		expect(siblingUsesCheckout(tasks, claimed, 't2', '/repo/app')).toBe(true);
+		expect(siblingUsesCheckout(tasks, claimed, 't1', '/repo/app')).toBe(false);
+	});
+
+	it('only selects a worktree parent whose root provider matches the task toolType', () => {
+		const owners = [
+			{
+				id: 'claude-root',
+				cwd: '/repo/app',
+				parentSessionId: null,
+				isPianola: false,
+				remote: false,
+			},
+			{
+				id: 'codex-root',
+				cwd: '/repo/app',
+				parentSessionId: null,
+				isPianola: false,
+				remote: false,
+			},
+		];
+		const desktopSessions = [
+			{ agentId: 'claude-root', toolType: 'claude-code' },
+			{ agentId: 'codex-root', toolType: 'codex' },
+		];
+
+		expect(resolveWorktreeParentOwner(owners, desktopSessions, [], '/repo/app', 'codex')?.id).toBe(
+			'codex-root'
+		);
+		expect(
+			resolveWorktreeParentOwner(owners, desktopSessions, [], '/repo/app', 'grok')
+		).toBeUndefined();
+
+		// When a child session is passed, provider matching checks its root parent.
+		const nestedOwners = [
+			{
+				id: 'claude-root',
+				cwd: '/repo/other',
+				parentSessionId: null,
+				isPianola: false,
+				remote: false,
+			},
+			{
+				id: 'child-wt',
+				cwd: '/repo/app',
+				parentSessionId: 'claude-root',
+				isPianola: false,
+				remote: false,
+			},
+		];
+		expect(
+			resolveWorktreeParentOwner(
+				nestedOwners,
+				[
+					{ agentId: 'claude-root', toolType: 'claude-code' },
+					{ agentId: 'child-wt', toolType: 'codex' },
+				],
+				[],
+				'/repo/app',
+				'codex'
+			)
+		).toBeUndefined();
+	});
+
+	it('rebases validation target and absolute artifacts from original checkout into worktree', () => {
+		const original = path.resolve('/repo/app');
+		const worktree = path.resolve('/repo/worktrees/pianola-t2');
+		const rebased = rebaseTaskValidationForWorktree(
+			{
+				command: ['npm', 'test'],
+				target: path.join(original, 'packages', 'api'),
+				artifacts: [path.join(original, 'packages', 'api', 'report.json'), 'relative.log'],
+			},
+			original,
+			worktree
+		);
+		expect(rebased).toEqual({
+			command: ['npm', 'test'],
+			target: path.join(worktree, 'packages', 'api'),
+			artifacts: [path.join(worktree, 'packages', 'api', 'report.json'), 'relative.log'],
+		});
+	});
+
+	it('trusts a verified worktree child checkout for program validation while blocking forged cwds', () => {
+		const programRoot = path.resolve('/repo/app');
+		const worktreePath = path.resolve('/repo/worktrees/pianola-t2');
+		const programs = [{ id: 'prog-1', root: programRoot }];
+		const owners = [
+			{ id: 'parent-1', cwd: programRoot, parentSessionId: null },
+			{ id: 'wt-1', cwd: worktreePath, parentSessionId: 'parent-1' },
+		];
+
+		expect(
+			resolveValidationTrustedRoot(
+				{ programId: 'prog-1' },
+				{ agentId: 'wt-1', cwd: worktreePath },
+				programs,
+				owners
+			)
+		).toBe(worktreePath);
+
+		// A task claiming an arbitrary cwd without a verified parent in programRoot stays pinned to programRoot.
+		expect(
+			resolveValidationTrustedRoot(
+				{ programId: 'prog-1' },
+				{ agentId: 'rogue', cwd: path.resolve('/etc') },
+				programs,
+				owners
+			)
+		).toBe(programRoot);
 	});
 });

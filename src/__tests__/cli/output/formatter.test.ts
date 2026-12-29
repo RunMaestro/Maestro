@@ -2113,6 +2113,18 @@ describe('formatter', () => {
 	});
 
 	describe('formatTextTable', () => {
+		it('never passes a terminal escape sequence from a cell to the terminal', () => {
+			const table = formatTextTable(
+				['A', 'B'],
+				[['\x1b]52;c;cGF5bG9hZA==\x07copy', '\x1b[2J\x1b[Hclear\x9b31m \x08back']]
+			);
+
+			expect(table).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+			expect(table).not.toContain('cGF5bG9hZA');
+			expect(table).toContain('copy');
+			expect(table).toContain('clear');
+		});
+
 		const headers = ['NAME', 'ROLE', 'NOTE'];
 		const rows = [
 			['Rami Example', 'Engineer', 'first'],

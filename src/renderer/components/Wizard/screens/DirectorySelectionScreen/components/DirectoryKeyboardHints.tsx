@@ -3,7 +3,7 @@ import { Keycap } from '../../../../ui/Keycap';
 
 export function DirectoryKeyboardHints({ theme }: { theme: Theme }): JSX.Element {
 	return (
-		<div className="flex justify-center gap-6">
+		<div data-shortcut-hint="" className="flex justify-center gap-6">
 			<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
 				<Keycap theme={theme} size="sm">
 					Tab

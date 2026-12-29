@@ -44,7 +44,10 @@ export function CollapsedCommandsNotice({
 			<span>
 				{count} {sectionName} command{count === 1 ? '' : 's'} hidden
 			</span>
-			<span className="ml-auto font-medium" style={{ color: theme.colors.accent }}>
+			<span
+				className="ml-auto font-medium whitespace-nowrap"
+				style={{ color: theme.colors.accent }}
+			>
 				{expanded ? 'Collapse' : 'Show anyway'}
 			</span>
 		</button>

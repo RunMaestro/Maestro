@@ -74,6 +74,58 @@ describe('reopened native transcript ownership', () => {
 	});
 });
 
+describe('hand-off rows of a reopened conversation', () => {
+	const pill = (id: string, timestamp: number) => ({
+		id,
+		timestamp,
+		source: 'system',
+		text: `Delegated to ${id}`,
+		delegation: { kind: 'dispatch' },
+	});
+	const at = (ms: number) => new Date(ms).toISOString();
+	const reopen = async (hasMore: boolean) => {
+		vi.mocked(window.maestro.agentSessions.read).mockResolvedValueOnce({
+			messages: [
+				{ type: 'user', content: 'dispatch this', timestamp: at(1000), uuid: 'ask' },
+				{ type: 'assistant', content: 'All sent', timestamp: at(3000), uuid: 'reply' },
+			],
+			total: 2,
+			hasMore,
+		} as SessionMessagesResult);
+		vi.mocked(window.maestro.agentSessions.readHandoffRows).mockResolvedValueOnce([
+			pill('earlier', 500),
+			pill('pill', 2000),
+		]);
+		const resumed = await loadResumableSession({
+			toolType: 'claude-code',
+			projectRoot: '/project',
+			agentSessionId: 'provider-session',
+		});
+		return resumed?.messages.map((entry) => entry.id);
+	};
+
+	it('puts them back where they happened', async () => {
+		expect(await reopen(false)).toEqual(['earlier', 'ask', 'pill', 'reply']);
+	});
+
+	it('leaves the ones older than a partial read for the backfill', async () => {
+		expect(await reopen(true)).toEqual(['ask', 'pill', 'reply']);
+	});
+
+	it('still opens the conversation when they cannot be read', async () => {
+		vi.mocked(window.maestro.agentSessions.readHandoffRows).mockRejectedValueOnce(
+			new Error('EACCES')
+		);
+		const resumed = await loadResumableSession({
+			toolType: 'claude-code',
+			projectRoot: '/project',
+			agentSessionId: 'provider-session',
+			providedMessages: [{ id: 'log', timestamp: 1, source: 'user', text: 'hello' }],
+		});
+		expect(resumed?.messages.map((entry) => entry.id)).toEqual(['log']);
+	});
+});
+
 describe('Grok native resume receipts', () => {
 	const binding = {
 		version: 1,

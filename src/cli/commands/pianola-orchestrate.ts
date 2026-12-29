@@ -20,7 +20,7 @@ import * as path from 'path';
 import { planMarks } from '../../shared/pianola/plan-marks';
 import { spawn } from 'child_process';
 import { killProcessTreeNow } from '../../main/utils/processTree';
-import { readSettingValue } from '../services/storage';
+import { readLiveSessions, readSettingValue } from '../services/storage';
 import { isEncoreEnabled, requireEncore } from '../utils/encore-gate';
 import { failBare } from '../services/session-command';
 import {
@@ -58,8 +58,12 @@ import {
 	planProgress,
 	type PianolaPlan,
 	type PianolaTask,
+	type PianolaTaskValidation,
 } from '../../shared/pianola/pianola-tasks';
-import { assertOneActivePlanPerProgram } from '../../shared/pianola/pianola-programs';
+import {
+	assertOneActivePlanPerProgram,
+	type PianolaProgram,
+} from '../../shared/pianola/pianola-programs';
 import { drivenTaskState } from '../../shared/pianola/driven-task';
 import type { DesktopAgentEntry } from '../../shared/desktopTabs';
 import { generateUUID } from '../../shared/uuid';
@@ -79,6 +83,8 @@ import { AgentRunSignals } from '../../main/agent-run/signals';
 import { pianolaTaskAgentRunId, type AgentRun, type AgentRunStatus } from '../../shared/agent-run';
 import { ExitCode, exitWith } from '../exit-codes';
 import { tabProcessId } from '../../shared/maestro-lib/runtime/server-frames';
+import { AGENT_CREATION_CLI_TIMEOUT_MS } from '../../shared/agentConstants';
+import { isPathAtOrUnderRoot, normalizeWorktreePath } from '../../shared/worktreePaths';
 import { exitIfMaestroNotRunning } from '../services/session-command';
 
 const DEFAULT_INTERVAL_SECONDS = 5;
@@ -414,13 +420,177 @@ async function runSandbox(
 	});
 }
 
-async function validateTask(planId: string, task: PianolaTask) {
+export function checkoutKey(p: string): string {
+	const normalized = normalizeWorktreePath(path.resolve(p));
+	return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function sameCheckoutPath(a: string, b: string): boolean {
+	return checkoutKey(a) === checkoutKey(b);
+}
+
+function isSameOrInsideCheckout(root: string, candidate: string): boolean {
+	return isPathAtOrUnderRoot(checkoutKey(candidate), checkoutKey(root));
+}
+
+function isAbsoluteOrDrivePath(p: string): boolean {
+	return path.isAbsolute(p) || /^[a-zA-Z]:[\\/]/.test(p);
+}
+
+/**
+ * Rebase a task's validation workspace target and any absolute artifacts inside
+ * `originalCwd` so independent validation inspects the isolated worktree checkout.
+ */
+export function rebaseTaskValidationForWorktree(
+	validation: PianolaTaskValidation | undefined,
+	originalCwd: string,
+	worktreeCwd: string
+): PianolaTaskValidation | undefined {
+	if (!validation || sameCheckoutPath(originalCwd, worktreeCwd)) return validation;
+	const rebasePath = (target: string): string => {
+		if (!isAbsoluteOrDrivePath(target)) {
+			return path.resolve(worktreeCwd, target);
+		}
+		if (!isSameOrInsideCheckout(originalCwd, target)) return target;
+		const rel = path.relative(path.resolve(originalCwd), path.resolve(target));
+		return rel ? path.join(worktreeCwd, rel) : worktreeCwd;
+	};
+	const nextTarget = rebasePath(validation.target);
+	const nextArtifacts = validation.artifacts?.map((artifact) =>
+		isAbsoluteOrDrivePath(artifact) && isSameOrInsideCheckout(originalCwd, artifact)
+			? rebasePath(artifact)
+			: artifact
+	);
+	return {
+		...validation,
+		target: nextTarget,
+		...(nextArtifacts !== undefined ? { artifacts: nextArtifacts } : {}),
+	};
+}
+
+/**
+ * Whether another task in the current plan or same-iteration checkout claims is
+ * already bound to `targetCwd`.
+ */
+export function siblingUsesCheckout(
+	tasks: readonly Pick<PianolaTask, 'id' | 'status' | 'agentId' | 'cwd'>[],
+	claimedCwds: ReadonlyMap<string, string>,
+	taskId: string,
+	targetCwd: string,
+	fallbackCwd = process.cwd()
+): boolean {
+	const key = checkoutKey(targetCwd);
+	const claimedBy = claimedCwds.get(key);
+	if (claimedBy && claimedBy !== taskId) return true;
+	return tasks.some(
+		(other) =>
+			other.id !== taskId &&
+			(other.status === 'running' || other.status === 'fixing' || !!other.agentId) &&
+			sameCheckoutPath(other.cwd || fallbackCwd, targetCwd)
+	);
+}
+
+/**
+ * Choose a local non-Pianola parent agent at `targetCwd` whose effective root
+ * parent uses `requestedToolType`, because `create_worktree_session` inherits
+ * the root parent's provider.
+ */
+export function resolveWorktreeParentOwner(
+	owners: readonly Pick<
+		DesktopAgentEntry,
+		'id' | 'cwd' | 'parentSessionId' | 'isPianola' | 'remote'
+	>[],
+	desktopSessions: readonly Pick<DesktopSessionEntry, 'agentId' | 'toolType'>[],
+	liveSessions: readonly { id: string; toolType?: string; parentSessionId?: string }[],
+	targetCwd: string,
+	requestedToolType: string
+): Pick<DesktopAgentEntry, 'id' | 'cwd' | 'parentSessionId' | 'isPianola' | 'remote'> | undefined {
+	const ownerById = new Map(owners.map((owner) => [owner.id, owner]));
+	const toolTypeByAgentId = new Map<string, string>();
+	for (const session of liveSessions) {
+		if (session.toolType) toolTypeByAgentId.set(session.id, session.toolType);
+	}
+	for (const entry of desktopSessions) {
+		if (entry.toolType) toolTypeByAgentId.set(entry.agentId, entry.toolType);
+	}
+
+	const rootParentIdOf = (startId: string): string => {
+		let currentId = startId;
+		const seen = new Set<string>([currentId]);
+		for (;;) {
+			const ownerParent = ownerById.get(currentId)?.parentSessionId;
+			const liveParent = liveSessions.find((s) => s.id === currentId)?.parentSessionId;
+			const nextParent = ownerParent || liveParent;
+			if (!nextParent || seen.has(nextParent)) return currentId;
+			seen.add(nextParent);
+			currentId = nextParent;
+		}
+	};
+
+	return owners.find((owner) => {
+		if (owner.isPianola || owner.remote !== false || !owner.cwd) return false;
+		if (!sameCheckoutPath(owner.cwd, targetCwd)) return false;
+		const rootId = rootParentIdOf(owner.id);
+		return toolTypeByAgentId.get(rootId) === requestedToolType;
+	});
+}
+
+/**
+ * Resolve the sandbox `--trusted-root` for a task. Program tasks stay anchored
+ * to `program.root`, except when the task is bound to a verified Maestro worktree
+ * child session whose ancestor resides inside `program.root`.
+ */
+export function resolveValidationTrustedRoot(
+	plan: Pick<PianolaPlan, 'programId'> | undefined,
+	task: Pick<PianolaTask, 'agentId' | 'cwd'>,
+	programs: readonly Pick<PianolaProgram, 'id' | 'root'>[],
+	owners: readonly Pick<DesktopAgentEntry, 'id' | 'cwd' | 'parentSessionId'>[]
+): string | undefined {
+	if (!plan?.programId) return task.cwd;
+	const programRoot = programs.find((program) => program.id === plan.programId)?.root;
+	if (!programRoot) return undefined;
+	if (task.agentId && task.cwd) {
+		const ownerById = new Map(owners.map((owner) => [owner.id, owner]));
+		const agent = ownerById.get(task.agentId);
+		if (agent?.parentSessionId && agent.cwd && sameCheckoutPath(agent.cwd, task.cwd)) {
+			const seen = new Set<string>([agent.id]);
+			let parentId: string | null | undefined = agent.parentSessionId;
+			while (parentId && !seen.has(parentId)) {
+				seen.add(parentId);
+				const parent = ownerById.get(parentId);
+				if (!parent) break;
+				if (parent.cwd && isSameOrInsideCheckout(programRoot, parent.cwd)) {
+					return agent.cwd;
+				}
+				parentId = parent.parentSessionId;
+			}
+		}
+	}
+	return programRoot;
+}
+
+async function validateTask(
+	planId: string,
+	task: PianolaTask,
+	owners?: readonly Pick<DesktopAgentEntry, 'id' | 'cwd' | 'parentSessionId'>[]
+) {
 	const spec = task.validation!;
 	const runId = resolvePianolaRunId(planId, task);
 	const plan = getPianolaPlan(planId);
-	const trustedRoot = plan?.programId
-		? readPianolaPrograms().find((program) => program.id === plan.programId)?.root
-		: task.cwd;
+	const effectiveOwners =
+		owners && (!task.agentId || owners.some((owner) => owner.id === task.agentId))
+			? owners
+			: readLiveSessions().map((session) => ({
+					id: session.id,
+					cwd: session.cwd,
+					parentSessionId: session.parentSessionId ?? null,
+				}));
+	const trustedRoot = resolveValidationTrustedRoot(
+		plan ?? undefined,
+		task,
+		readPianolaPrograms(),
+		effectiveOwners
+	);
 	const startedAt = Date.now();
 	const preflight = validatePianolaVerdict(spec, {
 		observed: false,
@@ -1123,6 +1293,7 @@ export async function pianolaOrchestrate(
 		sessionsCache = { at: now, entries, owners: result.owners };
 		return entries;
 	};
+	const currentOwners = (): DesktopAgentEntry[] => sessionsCache?.owners ?? [];
 
 	// Short-lived per-tab transcript cache so getRunState (awaiting-input check)
 	// and getRecentMessages share one get_session_history round-trip per tick.
@@ -1181,6 +1352,10 @@ export async function pianolaOrchestrate(
 		// I/O errors invisibly (the class already guards; this makes it loud).
 		log: (level, message) => console.error(`[orchestrator] agent-run signal ${level}: ${message}`),
 	});
+
+	// Tracks checkouts claimed by tasks started within the current iteration so
+	// independent pending tasks dispatched in parallel do not share one checkout.
+	const claimedCwds = new Map<string, string>();
 
 	const deps: OrchestratorDeps = {
 		getRunState: async (task) => {
@@ -1249,6 +1424,7 @@ export async function pianolaOrchestrate(
 				} catch {
 					// Retain the binding on transient discovery failure; dispatch requires a known tab.
 				}
+				claimedCwds.set(checkoutKey(task.cwd || process.cwd()), task.id);
 				return {
 					agentId: task.agentId,
 					...(agentType ? { agentType } : {}),
@@ -1259,19 +1435,91 @@ export async function pianolaOrchestrate(
 			// names a provider keeps it; otherwise a ready, least-loaded tool type
 			// from the live pool. Selection creates a FRESH session of the chosen
 			// type (no cross-task reuse, so task transcripts never bleed together).
+			const latestPlan = getPianolaPlan(plan.id) ?? state.plan;
+			let desktopSessions: DesktopSessionEntry[] | undefined;
 			let toolType = task.agentType;
 			if (!toolType) {
-				const choice = choosePianolaToolType(task, await listDesktopSessions(), state.plan.tasks);
+				desktopSessions = await listDesktopSessions();
+				const choice = choosePianolaToolType(task, desktopSessions, latestPlan.tasks);
 				if (choice.note) console.log(`[orchestrator] ${choice.note}`);
 				toolType = choice.toolType;
 			}
 
-			const result = await client.sendCommand<CreateSessionResult>(
+			const targetCwd = task.cwd || process.cwd();
+			const siblingUsesSameCwd = siblingUsesCheckout(
+				latestPlan.tasks,
+				claimedCwds,
+				task.id,
+				targetCwd
+			);
+			let parentOwner;
+			if (siblingUsesSameCwd) {
+				desktopSessions ??= await listDesktopSessions();
+				parentOwner = resolveWorktreeParentOwner(
+					sessionsCache?.owners ?? [],
+					desktopSessions,
+					readLiveSessions(),
+					targetCwd,
+					toolType
+				);
+			}
+
+			let result: CreateSessionResult | undefined;
+			let createdInWorktree = false;
+			if (parentOwner && fs.existsSync(path.join(targetCwd, '.git'))) {
+				const safeTaskSlug = task.id.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 20) || 'task';
+				const suffix = generateUUID().slice(0, 6);
+				const branchName = `pianola/${plan.id.slice(0, 8)}-${safeTaskSlug}-${suffix}`;
+				try {
+					const worktreeResult = await client.sendCommand<CreateSessionResult>(
+						{
+							type: 'create_worktree_session',
+							parentSessionId: parentOwner.id,
+							branchName,
+							background: true,
+						},
+						'create_worktree_session_result',
+						AGENT_CREATION_CLI_TIMEOUT_MS
+					);
+					if (worktreeResult.success && worktreeResult.sessionId) {
+						console.log(
+							`[orchestrator] isolated parallel task "${task.title}" in worktree branch ${branchName}`
+						);
+						result = worktreeResult;
+						createdInWorktree = true;
+					} else if (
+						worktreeResult.error &&
+						/was created but is not saved yet/i.test(worktreeResult.error)
+					) {
+						const createdId =
+							worktreeResult.sessionId ||
+							/Worktree agent\s+(\S+)\s+was created/i.exec(worktreeResult.error)?.[1];
+						// Hold for reconciliation with the created child ID so retries never spawn duplicate worktrees.
+						return {
+							error: worktreeResult.error,
+							...(createdId ? { agentId: createdId } : {}),
+							holdForReconciliation: true,
+						};
+					}
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					if (/timed out|timeout|disconnected|closed/i.test(message)) {
+						// Outcome is unconfirmed; hold for reconciliation instead of spawning duplicate worktrees.
+						return {
+							error: `create_worktree_session outcome unconfirmed (branch ${branchName}): ${message}`,
+							holdForReconciliation: true,
+						};
+					}
+					// Confirmed unsupported/rejected on this host: fall back to standard session.
+				}
+			}
+
+			result ??= await client.sendCommand<CreateSessionResult>(
 				{
 					type: 'create_session',
 					name: task.title,
 					toolType,
-					cwd: task.cwd || process.cwd(),
+					cwd: targetCwd,
 				},
 				'create_session_result'
 			);
@@ -1283,14 +1531,40 @@ export async function pianolaOrchestrate(
 				const sessions = await listDesktopSessions();
 				const matching = sessions.filter((entry) => entry.agentId === result.sessionId);
 				const target = matching.find((entry) => entry.active) ?? matching[0];
+				const createdOwner = currentOwners().find((owner) => owner.id === result.sessionId);
+				const createdLive = readLiveSessions().find((entry) => entry.id === result.sessionId);
+				const actualToolType = target?.toolType ?? createdLive?.toolType ?? toolType;
+				const worktreeCwd = createdInWorktree
+					? createdOwner?.cwd || createdLive?.cwd || undefined
+					: undefined;
+				const resolvedCwd = worktreeCwd || targetCwd;
+				const rebasedValidation = worktreeCwd
+					? rebaseTaskValidationForWorktree(task.validation, targetCwd, worktreeCwd)
+					: undefined;
+				claimedCwds.set(checkoutKey(resolvedCwd), task.id);
 				return {
 					agentId: result.sessionId,
-					agentType: toolType,
+					agentType: actualToolType,
 					tabId: target?.tabId,
+					...(worktreeCwd ? { cwd: worktreeCwd } : {}),
+					...(rebasedValidation ? { validation: rebasedValidation } : {}),
 				};
 			} catch {
+				const createdLive = readLiveSessions().find((entry) => entry.id === result.sessionId);
+				const actualToolType = createdLive?.toolType ?? toolType;
+				const worktreeCwd = createdInWorktree ? createdLive?.cwd || undefined : undefined;
+				const resolvedCwd = worktreeCwd || targetCwd;
+				const rebasedValidation = worktreeCwd
+					? rebaseTaskValidationForWorktree(task.validation, targetCwd, worktreeCwd)
+					: undefined;
+				claimedCwds.set(checkoutKey(resolvedCwd), task.id);
 				// Preserve the newly created agent so a discovery timeout cannot orphan it.
-				return { agentId: result.sessionId, agentType: toolType };
+				return {
+					agentId: result.sessionId,
+					agentType: actualToolType,
+					...(worktreeCwd ? { cwd: worktreeCwd } : {}),
+					...(rebasedValidation ? { validation: rebasedValidation } : {}),
+				};
 			}
 		},
 		dispatch: async (task, agentId) => {
@@ -1307,9 +1581,30 @@ export async function pianolaOrchestrate(
 					`[orchestrator] memory recall skipped: ${error instanceof Error ? error.message : String(error)}`
 				);
 			}
-			const prompt = context ? `${task.prompt}\n\n${context}` : task.prompt;
-			if (programPausedNow()) return { success: false, error: 'program paused' };
 			const currentPlan = getPianolaPlan(plan.id) ?? plan;
+			const completedDeps = (task.dependsOn ?? [])
+				.map((depId) => currentPlan.tasks.find((candidate) => candidate.id === depId))
+				.filter((dep): dep is NonNullable<typeof dep> => !!dep && dep.status === 'done');
+			const upstreamLines = await Promise.all(
+				completedDeps.map(async (dep) => {
+					try {
+						const messages = await getTaskMessages(dep);
+						const lastReply = [...messages]
+							.reverse()
+							.find((m) => m.role === 'assistant' || m.source === 'ai');
+						const summary = (lastReply?.content ?? '').trim().slice(0, 1200);
+						return summary ? `- ${dep.title} (${dep.id}): ${summary}` : null;
+					} catch {
+						return null;
+					}
+				})
+			);
+			const upstreamSummary = upstreamLines
+				.filter((line): line is string => line !== null)
+				.join('\n');
+			const upstreamBlock = upstreamSummary ? `Upstream completed tasks:\n${upstreamSummary}` : '';
+			const prompt = [task.prompt, upstreamBlock, context].filter(Boolean).join('\n\n');
+			if (programPausedNow()) return { success: false, error: 'program paused' };
 			const currentLimit = plan.programId
 				? (readPianolaPrograms().find((entry) => entry.id === plan.programId)?.charter
 						.maxConcurrent ?? concurrencyLimit)
@@ -1356,14 +1651,21 @@ export async function pianolaOrchestrate(
 				: undefined;
 			if (program?.charter.validationRequired === false)
 				return { verdict: 'verified', reason: 'Validation not required by program charter' };
-			const { verdict, reason } = await validateTask(plan.id, task);
+			const { verdict, reason } = await validateTask(plan.id, task, sessionsCache?.owners);
 			return { verdict, reason };
 		},
 		dispatchFix: async (task, ledger) => {
 			// Gated + audited: only auto-fix with explicit repair permission.
 			if (!autopilotEnabledNow())
 				return { success: false, error: 'Pianola automatic repairs are disabled' };
-			const fixPrompt = `The acceptance ledger is AgentRun ${ledger.runId ?? '(unavailable)'}. It has ${ledger.openFindings ?? 0} open review finding(s) and/or failing checks. Required checks: ${(task.requiredChecks ?? []).join(', ') || '(existing ledger checks)'}. Address them and record evidence on that exact acceptance run, then stop.`;
+			const fixContext = [
+				`Original task (${task.title}):\n${task.prompt.slice(0, 2500)}`,
+				task.error ? `Last error/failure:\n${task.error.slice(0, 1200)}` : '',
+				`The acceptance ledger is AgentRun ${ledger.runId ?? '(unavailable)'}. It has ${ledger.openFindings ?? 0} open review finding(s) and/or failing checks. Required checks: ${(task.requiredChecks ?? []).join(', ') || '(existing ledger checks)'}. Address them and record evidence on that exact acceptance run, then stop.`,
+			]
+				.filter(Boolean)
+				.join('\n\n');
+			const fixPrompt = fixContext;
 			const agentId = task.agentId;
 			if (!agentId) return { success: false, error: 'no agent bound' };
 			if (programPausedNow()) return { success: false, error: 'program paused' };
@@ -1474,6 +1776,7 @@ export async function pianolaOrchestrate(
 			}
 
 			let result: OrchestratorIterationResult;
+			claimedCwds.clear();
 			try {
 				result = await withPianolaPlanLock(planId, async () => {
 					const saved = getPianolaPlan(planId);
@@ -1511,7 +1814,29 @@ export async function pianolaOrchestrate(
 
 			if (result.done) {
 				const pr = result.progress;
-				if (!plan.programId) await reportOutcome(client, state.plan);
+				if (!plan.programId) {
+					await reportOutcome(client, state.plan);
+					if (!once) {
+						try {
+							const pianolaAgent = readLiveSessions().find((entry) => entry.isPianola === true);
+							if (pianolaAgent) {
+								const lines = state.plan.tasks
+									.map(
+										(task) =>
+											`- ${task.title} (${task.id}): ${task.status}${task.error ? ` (${task.error.slice(0, 160)})` : ''}`
+									)
+									.join('\n');
+								await runDispatch(
+									pianolaAgent.id,
+									`Plan "${state.plan.title}" (${state.plan.id}) finished (${pr.done}/${pr.total} done, ${pr.failed} failed, ${pr.blocked} blocked).\n\n${lines}\n\nVerify the result and give the user one concise report.`,
+									{ background: true }
+								);
+							}
+						} catch {
+							// Best-effort completion report wake; never fail plan completion.
+						}
+					}
+				}
 				if (options.json) {
 					console.log(JSON.stringify({ success: true, done: true, progress: pr }));
 				} else {

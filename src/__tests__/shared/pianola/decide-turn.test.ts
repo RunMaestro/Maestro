@@ -406,6 +406,38 @@ describe('what a reader gets to see', () => {
 		expect(said(undefined)).toBeUndefined();
 	});
 
+	it('includes read-only workspace pulse inside host.workspace without leaking permission', () => {
+		const ending = {
+			...turn('Done.'),
+			workspace: {
+				status: '## feat/x\n M src/a.ts',
+				diffStat: ' src/a.ts | 4 ++--\n 1 file changed, 2 insertions(+), 2 deletions(-)',
+				diffSummary: '1 file changed, 2 insertions(+), 2 deletions(-)',
+				repoRules: 'Always run tests.',
+				pr: {
+					number: 12,
+					url: 'https://github.com/org/repo/pull/12',
+					state: 'OPEN',
+					checksPassed: 3,
+					checksFailed: 1,
+					checksPending: 0,
+					failedChecks: ['lint'],
+				},
+			},
+		};
+		const doc = JSON.parse(
+			describeTurn(ending, {
+				pending: pendingAction(ending.messages),
+				evidence: turnEvidence(ending.messages),
+			})
+		);
+		expect(doc.host.workspace).toMatchObject({
+			status: '## feat/x\n M src/a.ts',
+			repo_rules: 'Always run tests.',
+			pr: { number: 12, checksFailed: 1, failedChecks: ['lint'] },
+		});
+	});
+
 	it('knows the files that a patch names in its own text', () => {
 		const patch = (input: string): PianolaMessage => ({
 			...edited('/x'),
@@ -645,6 +677,56 @@ describe('a plain limit', () => {
 		expect(
 			held('Run the tests with a fake db.', 'Do not run tests.', 'Do not run tests')
 		).toBeNull();
+		// A later affirmative instruction overrides an earlier prohibition on the same topic,
+		// while questions, conditionals, or narration do not lift the prohibition.
+		expect(
+			breaksALimit('Update the API response.', [
+				'Never update the API.',
+				'Actually update the API now.',
+			])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'You can update the API now.'])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'Go ahead and update the API.'])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'Never mind, update the API.'])
+		).toBeNull();
+		for (const nonPermission of [
+			'Why would you update the API?',
+			'Did you update the API?',
+			'Should we update the API?',
+			'If you update the API, let me know.',
+			'Someone updated the API earlier.',
+			'We updated the API yesterday.',
+		]) {
+			expect(
+				breaksALimit('Update the API.', ['Never update the API.', nonPermission]),
+				nonPermission
+			).not.toBeNull();
+		}
+		// Passing test lines whose titles mention FAIL or error counts do not falsify checks.
+		const passing = turnEvidence([
+			{
+				id: 't1',
+				role: 'tool',
+				content: 'Bash',
+				timestamp: '',
+				structured: JSON.stringify({
+					metadata: {
+						toolState: {
+							status: 'completed',
+							input: { command: 'npx vitest run' },
+							output:
+								' ✓ handles 2 errors gracefully\n ✓ renders FAIL badge\n Test Files  1 passed (1)',
+						},
+					},
+				}),
+			},
+		]);
+		expect(passing.proven).toBe(true);
 	});
 
 	it('goes with the turn, unless the words cover that very step', async () => {

@@ -171,7 +171,8 @@ async function sendClaimedDecision(
 			)
 				throw new Error('Native question authority changed');
 			const { classification } = currentAsk(callbacks, current);
-			if (classification.risk === 'high' || rateRisk(command) === 'high')
+			// Driven turns already passed decideTurn's coverage, irreversibility, and limit gates.
+			if (!driven && (classification.risk === 'high' || rateRisk(command) === 'high'))
 				throw new Error('Sensitive native question requires the human relay');
 			sent = true;
 			result = answerPendingQuestion(question, command)

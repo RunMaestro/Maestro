@@ -108,6 +108,7 @@ import { TAB_CONTEXT_OP_EVENT, type TabContextOpEventDetail } from '../../servic
 import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
 import { runRemoteChatShellCommand } from '../../services/remoteShellCommand';
 import { recordAgentDelegation } from '../../services/agentDelegation';
+import { persistHandoffRows } from '../../services/handoffRows';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
 import { setTabStarredAndConfirm } from '../../services/tabStar';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
@@ -1651,6 +1652,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// the tab open in both places, never gone on the host while the CLI says not
 					// closed (R57).
 					if (closed && before) closeHostedTab(before, tabId);
+					const closedTab = closed ? before?.aiTabs.find((t) => t.id === tabId) : undefined;
+					if (closedTab) persistHandoffRows(closedTab);
 					// Do not leave a confirmed close waiting for the 500ms inventory poll.
 					if (closedSession) broadcastTabInventory(closedSession);
 				} finally {

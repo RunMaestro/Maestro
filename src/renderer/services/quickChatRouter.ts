@@ -80,6 +80,11 @@ export interface RouteContext {
 
 /** How long the routing model gets. Past this the message is routed without it. */
 export const ROUTE_MODEL_TIMEOUT_MS = 20_000;
+/**
+ * How long it gets to say which question a message follows up on. Shorter: the
+ * message only waits to learn whether it may start now, and no answer means it may.
+ */
+export const FOLLOW_UP_MODEL_TIMEOUT_MS = 8_000;
 /** History entries scanned for closed conversations (newest first). */
 const HISTORY_SCAN_LIMIT = 400;
 /** Turn summaries kept per closed conversation. */
@@ -314,10 +319,11 @@ function tabLastActiveAt(tab: AITab): number {
  * @returns The 0-based shortlist index, `'new'`, or null when there is no usable
  * answer (the model is unavailable, too slow, or said something else).
  */
-async function askRoutingModel(
+export async function askRoutingModel(
 	session: Session,
 	message: string,
-	shortlist: readonly RouteCandidate[]
+	shortlist: readonly RouteCandidate[],
+	timeoutMs: number = ROUTE_MODEL_TIMEOUT_MS
 ): Promise<number | 'new' | null> {
 	try {
 		const template = await window.maestro.prompts.get(PROMPT_IDS.QUICK_CHAT_ROUTE);
@@ -337,7 +343,7 @@ async function askRoutingModel(
 				cheapTurn: true,
 				readOnly: true,
 				disableTools: true,
-				timeoutMs: ROUTE_MODEL_TIMEOUT_MS,
+				timeoutMs,
 				ownerAgentId: session.id,
 				quickChatRoute: true,
 			}

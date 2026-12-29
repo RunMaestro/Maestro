@@ -2,7 +2,7 @@
  * PhoneSheetRows - the row vocabulary every `PhoneBottomSheet` is built from.
  *
  * `PhoneBottomSheet` owns the chrome (scrim, grip, swipe, safe area). These are
- * what goes INSIDE it, and there are only four shapes:
+ * what goes INSIDE it, and there are only five shapes:
  *
  *   - `PhoneSheetSection` - an expandable header with its options beneath. The
  *     desktop equivalent is a pill that advances one step per click, which is a
@@ -17,6 +17,8 @@
  *     the same height.
  *   - `PhoneSheetSwitchRow` - a plain on/off setting. A boolean has nothing to
  *     list, so it stays a switch rather than becoming a section.
+ *   - `PhoneSheetButtonRow` - a few buttons side by side, for jumps that leave the
+ *     sheet. It goes in the shell's `headerActions`, beside the close button.
  *
  * All of them are sized for a thumb rather than a cursor: 52px for a top-level row
  * and 44px for a nested option, Apple's 44pt minimum. The sizes are set HERE
@@ -229,5 +231,44 @@ export function PhoneSheetSwitchRow({
 				{checked ? 'On' : 'Off'}
 			</span>
 		</button>
+	);
+}
+
+export interface PhoneSheetButton {
+	icon: LucideIcon;
+	/** Kept short: the label is one line, and the buttons share the sheet's header. */
+	label: string;
+	onSelect: () => void;
+	testId?: string;
+}
+
+export function PhoneSheetButtonRow({
+	buttons,
+	theme,
+}: {
+	buttons: PhoneSheetButton[];
+	theme: Theme;
+}) {
+	return (
+		<div className="flex flex-1 min-w-0 gap-2">
+			{buttons.map(({ icon: Icon, label, onSelect, testId }) => (
+				<button
+					key={label}
+					type="button"
+					onClick={onSelect}
+					className="flex flex-1 min-w-0 items-center justify-center gap-2 px-2 rounded-lg border"
+					style={{
+						minHeight: PHONE_SHEET_OPTION_HEIGHT,
+						borderColor: theme.colors.border,
+						backgroundColor: theme.colors.bgActivity,
+						color: theme.colors.textMain,
+					}}
+					data-testid={testId}
+				>
+					<Icon className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
+					<span className="text-sm truncate">{label}</span>
+				</button>
+			))}
+		</div>
 	);
 }

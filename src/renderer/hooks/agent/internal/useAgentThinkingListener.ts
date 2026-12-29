@@ -28,6 +28,7 @@
 import { useEffect, useRef } from 'react';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { noteRetryProgress } from '../../../stores/retryStore';
+import { findChatTab, updateChatTabs } from '../../../utils/tabHelpers';
 import { noteLiveTabOutput } from './helpers/liveTabOutput';
 import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
 import { isLikelyConcatenatedToolNames } from '../../../constants/app';
@@ -91,13 +92,13 @@ export function useAgentThinkingListener(): void {
 					// footer pill matches the assistant text in the same turn.
 					const isInteractive = s.claudeInteractive?.mode === 'interactive';
 
-					let updatedTabs = s.aiTabs;
+					let updated = s;
 					for (const [key, buffered] of chunksToProcess) {
 						const bufferedContent = buffered.text;
 						const [chunkSessionId, chunkTabId] = key.split(':');
 						if (chunkSessionId !== s.id) continue;
 
-						const targetTab = updatedTabs.find((t) => t.id === chunkTabId);
+						const targetTab = findChatTab(updated, chunkTabId);
 						if (!targetTab) continue;
 
 						if (!thinkingLogsRecorded(targetTab.showThinking)) continue;
@@ -170,12 +171,13 @@ export function useAgentThinkingListener(): void {
 							};
 						}
 
-						updatedTabs = updatedTabs.map((tab) =>
-							tab.id === chunkTabId ? { ...tab, logs: nextLogs } : tab
-						);
+						updated = updateChatTabs(updated, new Set([chunkTabId]), (tab) => ({
+							...tab,
+							logs: nextLogs,
+						}));
 					}
 
-					return updatedTabs === s.aiTabs ? s : { ...s, aiTabs: updatedTabs };
+					return updated;
 				})
 			);
 		};

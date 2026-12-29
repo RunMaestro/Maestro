@@ -20,6 +20,7 @@ import { SortableTh } from '../ui/SortableTh';
 import { openConfirmModal } from '../../stores/modalStore';
 import { useScheduledTasks } from '../../hooks/cue/useScheduledTasks';
 import { useTableSort } from '../../hooks/ui/useTableSort';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { fuzzyMatchWithScore } from '../../utils/search';
@@ -165,6 +166,7 @@ export function ScheduledTasksTab({
 	agents,
 	defaultAgentId,
 }: ScheduledTasksTabProps) {
+	const phone = usePhoneLayout();
 	const { tasks, warnings, loading, createTask, updateTask, cancelTask, setTaskEnabled } =
 		useScheduledTasks(active);
 	const [editing, setEditing] = useState<
@@ -302,7 +304,7 @@ export function ScheduledTasksTab({
 					</span>
 				</div>
 
-				<div className="flex items-center gap-2 min-w-0 flex-1 justify-center flex-wrap">
+				<div className="flex items-center gap-2 min-w-0 flex-1 justify-center flex-wrap phone:order-last phone:basis-full phone:justify-start">
 					<FilterInput
 						ref={filterInputRef}
 						theme={theme}
@@ -313,7 +315,7 @@ export function ScheduledTasksTab({
 						ariaLabel="Filter scheduled tasks"
 						resultLabel={isNarrowed ? `${visibleTasks.length} of ${tasks.length}` : undefined}
 						width={260}
-						className="max-w-full"
+						className="max-w-full phone:!w-full"
 					/>
 					<SegmentedControl
 						value={kindFilter}
@@ -328,7 +330,7 @@ export function ScheduledTasksTab({
 				<button
 					onClick={() => setEditing({ mode: 'create' })}
 					disabled={agents.length === 0}
-					className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium disabled:opacity-50 shrink-0"
+					className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium whitespace-nowrap disabled:opacity-50 shrink-0"
 					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 				>
 					<Plus className="w-3.5 h-3.5" />
@@ -372,13 +374,21 @@ export function ScheduledTasksTab({
 						{/* Fixed widths keep the columns from reflowing as the filter
 						    changes which rows are visible, and give the Task cell a
 						    definite width to truncate against. */}
-						<colgroup>
-							<col style={{ width: '38%' }} />
-							<col style={{ width: '18%' }} />
-							<col style={{ width: '26%' }} />
-							<col style={{ width: '10%' }} />
-							<col style={{ width: '8%' }} />
-						</colgroup>
+						{phone ? (
+							<colgroup>
+								<col />
+								<col style={{ width: '5rem' }} />
+								<col style={{ width: '5rem' }} />
+							</colgroup>
+						) : (
+							<colgroup>
+								<col style={{ width: '38%' }} />
+								<col style={{ width: '18%' }} />
+								<col style={{ width: '26%' }} />
+								<col style={{ width: '10%' }} />
+								<col style={{ width: '8%' }} />
+							</colgroup>
+						)}
 						<thead>
 							<tr
 								className="text-left text-xs border-b"
@@ -391,22 +401,24 @@ export function ScheduledTasksTab({
 										['schedule', 'Schedule', 'left'],
 										['next', 'Next', 'right'],
 									] as [TaskSortKey, string, 'left' | 'right'][]
-								).map(([key, label, align]) => (
-									<SortableTh
-										key={key}
-										columnKey={key}
-										label={label}
-										sortKey={sortKey}
-										direction={direction}
-										onSort={toggleSort}
-										theme={theme}
-										align={align}
-										title={SORT_TITLES[key]}
-										className={`${headerClass}${align === 'right' ? ' text-right' : ''}`}
-										style={stickyHeaderStyle}
-										testId={`scheduled-tasks-sort-${key}`}
-									/>
-								))}
+								)
+									.filter(([key]) => !phone || key === 'task' || key === 'next')
+									.map(([key, label, align]) => (
+										<SortableTh
+											key={key}
+											columnKey={key}
+											label={label}
+											sortKey={sortKey}
+											direction={direction}
+											onSort={toggleSort}
+											theme={theme}
+											align={align}
+											title={SORT_TITLES[key]}
+											className={`${headerClass}${align === 'right' ? ' text-right' : ''}`}
+											style={stickyHeaderStyle}
+											testId={`scheduled-tasks-sort-${key}`}
+										/>
+									))}
 								<th className={`${headerClass} text-right`} style={stickyHeaderStyle} />
 							</tr>
 						</thead>
@@ -433,31 +445,42 @@ export function ScheduledTasksTab({
 													style={{ color: theme.colors.textDim }}
 													title={subtitleFor(task)}
 												>
-													{subtitleFor(task)}
+													{phone
+														? `${task.agentName} · ${describeSchedule(task)}`
+														: subtitleFor(task)}
 												</span>
 											</div>
 										</td>
-										<td
-											className="py-2 pr-3 truncate"
-											style={{ color: theme.colors.textDim }}
-											title={task.agentName}
-										>
-											{task.agentName}
-										</td>
-										<td className="py-2 pr-3" style={{ color: theme.colors.textDim }}>
-											{/* The kind lives here as an icon rather than as its own text
+										{/* Phone: agent and schedule fold into the task's second line.
+										    Five columns left each one an unreadable stub. */}
+										{!phone && (
+											<td
+												className="py-2 pr-3 truncate"
+												style={{ color: theme.colors.textDim }}
+												title={task.agentName}
+											>
+												{task.agentName}
+											</td>
+										)}
+										{!phone && (
+											<td className="py-2 pr-3" style={{ color: theme.colors.textDim }}>
+												{/* The kind lives here as an icon rather than as its own text
 											    column: it was the same three words on almost every row and
 											    wrapped each one onto a second line. */}
-											<span className="flex items-center gap-1.5 min-w-0">
-												<Icon className="w-3.5 h-3.5 shrink-0" aria-label={KIND_LABEL[task.kind]} />
-												<span
-													className="font-mono text-xs truncate"
-													title={`${KIND_LABEL[task.kind]} · ${describeSchedule(task)}`}
-												>
-													{describeSchedule(task)}
+												<span className="flex items-center gap-1.5 min-w-0">
+													<Icon
+														className="w-3.5 h-3.5 shrink-0"
+														aria-label={KIND_LABEL[task.kind]}
+													/>
+													<span
+														className="font-mono text-xs truncate"
+														title={`${KIND_LABEL[task.kind]} · ${describeSchedule(task)}`}
+													>
+														{describeSchedule(task)}
+													</span>
 												</span>
-											</span>
-										</td>
+											</td>
+										)}
 										<td
 											className="py-2 pr-3 text-right whitespace-nowrap"
 											style={{ color: theme.colors.textDim }}

@@ -1699,7 +1699,7 @@ describe('provider translation read scope', () => {
 			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
 			const identity = {
 				provider: 'grok' as const,
-				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 				accountRoot,
 				projectRoot,
 			};
@@ -1728,7 +1728,7 @@ describe('provider translation read scope', () => {
 			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
 			const identity = {
 				provider: 'grok' as const,
-				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 				accountRoot,
 				projectRoot,
 			};
@@ -1752,7 +1752,7 @@ describe('provider translation read scope', () => {
 			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
 			const identity = {
 				provider: 'grok' as const,
-				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 				accountRoot,
 				projectRoot,
 			};

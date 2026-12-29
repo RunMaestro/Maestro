@@ -61,7 +61,7 @@ export function trackAutoRunLaunch(
 	config: BatchRunConfig,
 	folderPath: string
 ): void {
-	// The saved entry recomputes both from the live run, which already includes
+	// The saved entry recomputes these from the live run, which already includes
 	// what this launch inherited; keeping them would count the inheritance twice.
 	const { resumeFrom: _resumeFrom, carryOver: _carryOver, ...launchConfig } = config;
 	launches.set(sessionId, { runId: generateId(), config: launchConfig, folderPath });
@@ -202,6 +202,9 @@ export function buildRestartEntries(
 				goalIterationsCompleted: cursor.goalIterationsCompleted,
 			}),
 			elapsedMs,
+			...(state.initialCompletedTasks !== undefined && {
+				initialCompletedTasks: state.initialCompletedTasks,
+			}),
 			...(launch.statsAutoRunId && { statsAutoRunId: launch.statsAutoRunId }),
 			reason,
 			runId: cursor.runId,

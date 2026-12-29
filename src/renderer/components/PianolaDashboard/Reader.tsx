@@ -91,7 +91,7 @@ export function Reader({
 	const vendor = pianola ? getAgentDisplayName(pianola.toolType) : "Pianola's agent";
 	const choose = (next: typeof mode): void => {
 		setMode(next);
-		if (next === 'strong' || next === 'small') void setReader({ mode: next });
+		if (next === 'tiered' || next === 'strong' || next === 'small') void setReader({ mode: next });
 	};
 	const runTest = async (): Promise<void> => {
 		if (!testReader || testing) return;
@@ -124,6 +124,7 @@ export function Reader({
 					aria-label="Model that reads finished turns"
 					onChange={(event) => choose(event.target.value as typeof mode)}
 				>
+					<option value="tiered">Fast first, strong when risky ({vendor}, recommended)</option>
 					<option value="strong">The strongest one, from {vendor}</option>
 					<option value="small">Small, fast and cheaper, from {vendor}</option>
 					<option value="custom">Another CLI provider and model</option>
@@ -148,11 +149,13 @@ export function Reader({
 			)}
 			{mode !== 'strong' && (
 				<p className="pnl-soft mt-2">
-					{mode === 'small'
-						? 'Not meant for work you leave alone. In our tests the small model believed an agent that made up what a command does, and called half-finished work done. Use it while you are around.'
-						: mode === 'custom'
-							? 'Uses any installed CLI provider and model id. Leave the model blank to use that provider default.'
-							: 'Not meant for work you leave alone. Runs against a loopback Ollama or OpenAI-compatible server on this device (127.0.0.1, localhost, or [::1]).'}
+					{mode === 'tiered'
+						? 'Uses the fast model on routine turns and automatically escalates to the strong model whenever a step is risky, has external effects, reports harm, or would ask you.'
+						: mode === 'small'
+							? 'Fast and low-cost, best while supervising closely. Escalates less accurately than tiered or strong on subtle scripts.'
+							: mode === 'custom'
+								? 'Uses any installed CLI provider and model id. Leave the model blank to use that provider default.'
+								: 'Runs against a loopback Ollama or OpenAI-compatible server on this device (127.0.0.1, localhost, or [::1]).'}
 				</p>
 			)}
 			{mode === 'custom' && (

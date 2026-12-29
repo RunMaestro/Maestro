@@ -15,6 +15,7 @@ import { logger } from '../../../utils/logger';
 import { canStarTab } from '../../../utils/starredSessions';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { closeAiTabInSession } from '../../../services/aiTabClose';
+import { persistHandoffRows } from '../../../services/handoffRows';
 import { requestDesktopTabCloses } from '../../../services/desktopTabClose';
 import { cycleTabThinkingMode } from '../../../services/tabThinkingMode';
 import {
@@ -146,7 +147,10 @@ export function useAITabHandlers(
 			);
 			return;
 		}
-		visibleAiTabs(activeSession?.aiTabs).forEach((t) => clearLiveDraft(t.id));
+		visibleAiTabs(activeSession?.aiTabs).forEach((t) => {
+			clearLiveDraft(t.id);
+			persistHandoffRows(t);
+		});
 
 		const wizardTabIds = visibleAiTabs(activeSession?.aiTabs)
 			.filter((t) => hasActiveWizard(t))

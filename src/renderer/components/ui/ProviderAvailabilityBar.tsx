@@ -67,7 +67,7 @@ export function ProviderAvailabilityBar({
 
 			<label
 				{...{ [PROVIDER_BAR_NAV_EXEMPT_ATTR]: true }}
-				className={`flex items-center gap-2 select-none ${isFallback ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+				className={`flex items-center gap-2 select-none whitespace-nowrap ${isFallback ? 'cursor-not-allowed' : 'cursor-pointer'}`}
 				title={isFallback ? fallbackHint : undefined}
 			>
 				<ToggleSwitch

@@ -51,3 +51,27 @@ export function computeBrowserViewportBox(
 		frame: { left: 0, width: host.width },
 	};
 }
+
+/** Bars thinner than this are rounding (a fractional tab size), not a different shape. */
+const FRAME_BAR_MIN_PX = 2;
+
+/**
+ * Where a streamed frame sits in a tab of `host` px: scaled to fit with its shape
+ * kept, and centered. The host may show the page in a tab of another shape (a
+ * desktop tab watched from a phone); stretching that frame would distort the page
+ * and put anything drawn over it, such as the Design Mode outline, beside the
+ * element it belongs to. Null when the frame fills the tab, or before either is
+ * measured.
+ */
+export function computeStreamedFrameBox(
+	frame: { width: number; height: number } | null,
+	host: { width: number; height: number }
+): { left: number; top: number; width: number; height: number } | null {
+	if (!frame || !(frame.width > 0) || !(frame.height > 0)) return null;
+	if (!(host.width > 0) || !(host.height > 0)) return null;
+	const scale = Math.min(host.width / frame.width, host.height / frame.height);
+	const width = frame.width * scale;
+	const height = frame.height * scale;
+	if (host.width - width < FRAME_BAR_MIN_PX && host.height - height < FRAME_BAR_MIN_PX) return null;
+	return { left: (host.width - width) / 2, top: (host.height - height) / 2, width, height };
+}

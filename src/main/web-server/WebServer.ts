@@ -513,6 +513,11 @@ export class WebServer {
 		});
 	}
 
+	/** Host-only native callbacks for owner-triggered Pianola sweeps. */
+	getPianolaDriverCallbacks() {
+		return this.callbackRegistry.toMessageHandlerCallbacks();
+	}
+
 	startQueueHandoffFromMain(
 		...args: Parameters<
 			import('../pianola/pianola-new-tab-dispatch').PianolaNewTabDispatch['startQueueHandoff']

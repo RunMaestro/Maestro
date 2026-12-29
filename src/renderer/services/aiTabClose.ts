@@ -22,6 +22,7 @@
  */
 
 import { updateSessionWith, useSessionStore } from '../stores/sessionStore';
+import { persistHandoffRows } from './handoffRows';
 import { clearLiveDraft } from '../utils/liveDraftStore';
 import { logger } from '../utils/logger';
 import { isWebDesktop } from '../utils/runtimeContext';
@@ -53,6 +54,7 @@ export function closeAiTabInSession(
 	}
 	snapshotClosedTabTranscript(sessionBeforeClose, tabBeforeClose);
 	if (tabBeforeClose.pinnedMessages?.length) persistTabPins(sessionBeforeClose, tabBeforeClose);
+	persistHandoffRows(tabBeforeClose);
 
 	clearLiveDraft(tabId);
 	closeHostedTab(sessionBeforeClose, tabId);

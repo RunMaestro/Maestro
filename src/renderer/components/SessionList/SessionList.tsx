@@ -1118,18 +1118,17 @@ function SessionListInner(props: SessionListProps) {
 		});
 	};
 
-	// Close menu when clicking outside. Clicks inside the phone full-screen
-	// sheet don't count as outside - it renders through a body portal (see
-	// HamburgerDropdown), so menuRef.contains() can't see it.
+	// Close menu when clicking outside. Not on a phone: the menu is a sheet in a
+	// body portal there, so menuRef.contains() can't see it, and it owns its own
+	// dismissal (see HamburgerDropdown).
 	useEventListener(
 		'mousedown',
 		(e: Event) => {
-			if ((e.target as Element).closest?.('[data-hamburger-sheet]')) return;
 			if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
 				setMenuOpen(false);
 			}
 		},
-		{ target: document, enabled: menuOpen }
+		{ target: document, enabled: menuOpen && !isPhone }
 	);
 
 	// Close overlays/menus with Escape key
@@ -2677,7 +2676,7 @@ function SessionListInner(props: SessionListProps) {
 								{menuOpen && (
 									<HamburgerDropdown
 										theme={theme}
-										isPhone={isXs}
+										isPhone={isPhone}
 										onClose={() => setMenuOpen(false)}
 										dataTour="hamburger-menu-contents"
 									>
@@ -2737,7 +2736,7 @@ function SessionListInner(props: SessionListProps) {
 						{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 						{/* Menu Overlay for Collapsed Sidebar */}
 						{menuOpen && (
-							<HamburgerDropdown theme={theme} isPhone={isXs} onClose={() => setMenuOpen(false)}>
+							<HamburgerDropdown theme={theme} isPhone={isPhone} onClose={() => setMenuOpen(false)}>
 								<HamburgerMenuContent
 									theme={theme}
 									onNewAgentSession={onNewAgentSession}

@@ -445,6 +445,22 @@ export const {
 	getRetryEntry,
 } = engine;
 
+/**
+ * End this tab's outage because the host had the kept message all along (its turn still runs there,
+ * or its answer is in the transcript), and take the outage's card out of the transcript. Nothing was
+ * lost or sent, so the card has nothing to tell, and a link that drops often (a sleeping laptop's
+ * dark wakes) would otherwise leave one behind per drop (#2498).
+ */
+export function settleAnsweredRetryOnHost(sessionId: string, tabId: string): void {
+	const outageId = getRetryEntry(sessionId, tabId)?.outageId;
+	if (!outageId || !settleRetryOnHost(sessionId, tabId)) return;
+	updateAiTab(sessionId, tabId, (tab) =>
+		tab.logs.some((entry) => entry.retryOutageId === outageId)
+			? { ...tab, logs: tab.logs.filter((entry) => entry.retryOutageId !== outageId) }
+			: tab
+	);
+}
+
 // ============================================================================
 // Reading the retries
 // ============================================================================

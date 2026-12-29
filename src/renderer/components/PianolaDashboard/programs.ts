@@ -8,6 +8,7 @@ import type {
 	PianolaAsk,
 	PianolaAskSeverity,
 	PianolaBrief,
+	PianolaBriefGoal,
 	PianolaBriefItem,
 	PianolaBriefProgram,
 	PianolaBriefVerified,
@@ -101,6 +102,8 @@ export interface ProgramGroup<T> {
 
 export interface PortfolioData {
 	programs: PianolaBriefProgram[];
+	/** Active and recently completed multi-step plans rendered as live Goal DAG cards on Now. */
+	goals: PianolaBriefGoal[];
 	/** Open founder asks, most severe first, then oldest first. */
 	asks: AskRow[];
 	stuckTasks: StuckTaskRow[];
@@ -287,6 +290,7 @@ export function derivePortfolio(
 
 	return {
 		programs: brief?.programs ?? [],
+		goals: brief?.goals ?? [],
 		asks,
 		stuckTasks,
 		waiting: brief?.waiting ?? [],

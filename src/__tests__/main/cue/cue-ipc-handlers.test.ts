@@ -159,6 +159,8 @@ function createMockEngine() {
 		}),
 		saveSettings: vi.fn().mockResolvedValue({ writtenRoots: ['/projects/test'] }),
 		getRunLiveOutput: vi.fn().mockReturnValue(null),
+		getRunStory: vi.fn().mockReturnValue(null),
+		getActiveRunProgress: vi.fn().mockReturnValue([]),
 		getStatus: vi.fn().mockReturnValue([]),
 		getActiveRuns: vi.fn().mockReturnValue([]),
 		getActivityLog: vi.fn().mockReturnValue([]),
