@@ -199,12 +199,12 @@ describe('TerminalOutput', () => {
 			expect(container).toBeTruthy();
 		});
 
-		it('renders with transparent AI mode background so the ambient backdrop shows through', () => {
+		it('renders with AI mode background color', () => {
 			const props = createDefaultProps();
 			const { container } = render(<TerminalOutput {...props} />);
 
 			const outputDiv = container.firstChild as HTMLElement;
-			expect(outputDiv.style.backgroundColor).toBe('transparent');
+			expect(outputDiv).toHaveStyle({ backgroundColor: defaultTheme.colors.bgMain });
 		});
 
 		it('is focusable with tabIndex 0', () => {
