@@ -131,14 +131,17 @@ describe('activeSessionPersistence', () => {
 
 		it('answers nothing when browser Storage refuses reads', () => {
 			asWebDesktop(true);
-			const blocked = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+			// The installed mocks carry their own getItem, so Storage.prototype is
+			// never reached; block the two installed reads directly.
+			const blockedSession = vi.mocked(sessionStorage.getItem).mockImplementation(() => {
 				throw new DOMException('SecurityError');
 			});
-			try {
-				expect(takeRequestedActiveTabId()).toBe('');
-			} finally {
-				blocked.mockRestore();
-			}
+			const blockedLocal = vi.mocked(localStorage.getItem).mockImplementation(() => {
+				throw new DOMException('SecurityError');
+			});
+			expect(takeRequestedActiveTabId()).toBe('');
+			expect(blockedSession).toHaveBeenCalledWith(WEB_REQUESTED_TAB_STORAGE_KEY);
+			expect(blockedLocal).toHaveBeenCalledWith(WEB_REQUESTED_TAB_STORAGE_KEY);
 		});
 	});
 
