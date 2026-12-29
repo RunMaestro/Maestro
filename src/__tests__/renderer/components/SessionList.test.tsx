@@ -477,25 +477,20 @@ describe('SessionList', () => {
 	});
 
 	describe('Basic Rendering', () => {
-		it('renders the MAESTRO branding header when expanded', () => {
+		it('renders the Agents header title when expanded', () => {
 			useUIStore.setState({ leftSidebarOpen: true });
-			// Wide enough to clear the wordmark's width gate. The default sidebar
-			// width is the 256px minimum, where the wordmark is dropped rather than
-			// clipped, so a branding assertion has to state the width it means.
-			useSettingsStore.setState({ leftSidebarWidth: 400 });
 			const props = createDefaultProps({});
 			render(<SessionList {...props} />);
 
-			expect(screen.getByText('MAESTRO')).toBeInTheDocument();
+			expect(screen.getByText('Agents')).toBeInTheDocument();
 		});
 
 		it('branding header has z-20 to stack menu above sidebar content', () => {
 			useUIStore.setState({ leftSidebarOpen: true });
-			useSettingsStore.setState({ leftSidebarWidth: 400 });
 			const props = createDefaultProps({});
 			render(<SessionList {...props} />);
 
-			const header = screen.getByText('MAESTRO').closest('.border-b');
+			const header = screen.getByText('Agents').closest('.border-b');
 			expect(header).toHaveClass('z-20');
 			expect(header).toHaveClass('relative');
 		});
@@ -505,8 +500,8 @@ describe('SessionList', () => {
 			const props = createDefaultProps({});
 			render(<SessionList {...props} />);
 
-			// MAESTRO text should not be visible in collapsed mode
-			expect(screen.queryByText('MAESTRO')).not.toBeInTheDocument();
+			// Agents header title should not be visible in collapsed mode
+			expect(screen.queryByText('Agents')).not.toBeInTheDocument();
 		});
 
 		it('renders New Agent button in expanded mode', () => {
@@ -4739,7 +4734,7 @@ describe('SessionList', () => {
 		 * layout engine, so these assert the structure that produces the centering
 		 * (a flex-1 band between two shrink-0 zones) rather than pixel positions.
 		 */
-		it('puts every indicator in the centered band, not beside the wordmark', () => {
+		it('puts header indicators in the centered band and LIVE in the sidebar footer', () => {
 			useSettingsStore.setState({
 				leftSidebarWidth: 600,
 				autoRunStats: {
@@ -4754,17 +4749,20 @@ describe('SessionList', () => {
 			render(<SessionList {...createDefaultProps({})} />);
 
 			const band = screen.getByTestId('sidebar-header-indicators');
-			// flex-1 between two shrink-0 zones is what centers the band.
+			// flex-1 keeps header indicators centered.
 			expect(band.className).toContain('flex-1');
 			expect(band.className).toContain('justify-center');
 
-			// The wordmark is identity, so it stays out of the band.
-			expect(band.contains(screen.getByText('MAESTRO'))).toBe(false);
+			// The Agents title, hamburger menu, wand, and LIVE toggle stay out of the band.
+			expect(band.contains(screen.getByText('Agents'))).toBe(false);
 			expect(band.contains(screen.getByTitle('Switch agent'))).toBe(false);
 			expect(band.contains(screen.getByTitle('Menu'))).toBe(false);
+			expect(band.contains(screen.getByTestId('icon-radio'))).toBe(false);
 
-			// Every indicator lives inside it.
-			expect(band.contains(screen.getByTestId('icon-radio'))).toBe(true);
+			// LIVE toggle lives in the sidebar footer alongside Switch agent.
+			expect(screen.getByTestId('icon-radio')).toBeInTheDocument();
+
+			// Header indicators live inside the band.
 			expect(band.contains(screen.getByTestId('now-playing-indicator'))).toBe(true);
 			expect(band.contains(screen.getByTestId('icon-trophy'))).toBe(true);
 		});
@@ -4788,56 +4786,41 @@ describe('SessionList', () => {
 			expect(screen.queryByTestId('now-playing-indicator')).toBeNull();
 		});
 
-		it('shows the wordmark on a wide sidebar', () => {
+		it('shows the Agents title on a wide sidebar', () => {
 			useSettingsStore.setState({ leftSidebarWidth: 600 });
 			render(<SessionList {...createDefaultProps({})} />);
 
-			expect(screen.getByText('MAESTRO')).toBeInTheDocument();
+			expect(screen.getByText('Agents')).toBeInTheDocument();
 		});
 
-		it('drops the wordmark entirely on a narrow sidebar', () => {
+		it('shows the Agents title and Switch agent footer control on a narrow sidebar', () => {
 			useSettingsStore.setState({ leftSidebarWidth: 256 });
 			render(<SessionList {...createDefaultProps({})} />);
 
-			// Absence, not a class. Asserting that `truncate` is gone would pass on
-			// a wordmark that still renders clipped.
-			expect(screen.queryByText('MAESTRO')).not.toBeInTheDocument();
-			// The wand stays at every width, so the header keeps its identity and
-			// its switch-agent affordance.
+			expect(screen.getByText('Agents')).toBeInTheDocument();
 			expect(screen.getByTitle('Switch agent')).toBeInTheDocument();
 		});
 
-		// The regression that matters. Nothing between "MAESTRO" and nothing.
-		it('never renders a partial wordmark at any allowed width', () => {
+		it('renders the Agents heading cleanly without truncation at any allowed width', () => {
 			for (let width = 256; width <= 600; width += 8) {
 				useSettingsStore.setState({ leftSidebarWidth: width });
 				const { unmount } = render(<SessionList {...createDefaultProps({})} />);
 
 				const heading = document.querySelector('h1');
-				if (heading) {
-					expect(heading.textContent).toBe('MAESTRO');
-					// A clipped wordmark is a full one that CSS cut off, so the class
-					// that would do the cutting must not be there either.
-					expect(heading.className).not.toContain('truncate');
-				}
+				expect(heading?.textContent).toBe('Agents');
+				expect(heading?.className).not.toContain('truncate');
 				unmount();
 			}
 		});
 
-		it('gives up the wordmark once the badge and the now-playing pill take the room', () => {
-			// One width, three states: the wordmark survives each control alone and
-			// is dropped once both are drawn.
+		it('keeps the Agents title visible alongside the badge and now-playing pill', () => {
 			const width = 330;
-
-			useSettingsStore.setState({ leftSidebarWidth: width, autoRunStats: undefined });
-			const bare = render(<SessionList {...createDefaultProps({})} />);
-			expect(screen.getByText('MAESTRO')).toBeInTheDocument();
-			bare.unmount();
 
 			useSettingsStore.setState({ leftSidebarWidth: width });
 			showNowPlayingPill();
 			const withPill = render(<SessionList {...createDefaultProps({})} />);
-			expect(screen.queryByText('MAESTRO')).not.toBeInTheDocument();
+			expect(screen.getByText('Agents')).toBeInTheDocument();
+			expect(screen.getByTestId('now-playing-indicator')).toBeInTheDocument();
 			withPill.unmount();
 		});
 	});

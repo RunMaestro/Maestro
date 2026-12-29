@@ -34,7 +34,6 @@ import {
 	clearLeftBarPointerInput,
 	takeLeftBarPointerInput,
 } from '../../utils/sidebarReveal';
-import { useMediaPlaybackStore, selectNowPlayingVisible } from '../../stores/mediaPlaybackStore';
 import type { Session, Group, Theme } from '../../types';
 import { isWorktreeGroup } from '../../../shared/types';
 import { canSetGroupParent, removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
@@ -97,7 +96,6 @@ import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
 import { useHeaderTextDelta } from '../../hooks/ui/useHeaderTextDelta';
-import { Wordmark } from '../ui/Wordmark';
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import { usePluginGroupings } from '../../hooks/usePluginGroupings';
 import { buildVirtualGrouping } from '../../utils/pluginGroupings';
@@ -137,35 +135,9 @@ import { starredSectionPassesUnreadFilter } from '../../utils/sidebarMembership'
 const LIVE_LABEL_MIN_WIDTH = 256;
 const NOW_PLAYING_LABEL_MIN_WIDTH = 401;
 /**
- * Room the achievements badge takes when the conductor has one, pushing both
- * label thresholds out by the same amount. Shared so the two cannot drift.
+ * Room the achievements badge takes when the conductor has one.
  */
 const HEADER_BADGE_WIDTH = 39;
-/**
- * Width the header's left cluster needs before the MAESTRO wordmark is drawn:
- * the wand, the wordmark itself, the hamburger, and the row's own padding.
- * Excludes the LIVE pill and the now-playing pill, which are added below.
- *
- * The wordmark is drawn IN FULL or not at all. It used to `truncate`, which is
- * how a narrow sidebar rendered the brand as "MAE...", and a clipped brand
- * reads as a rendering bug rather than as a deliberate space saving. The wand
- * stays at every width, so the header never loses its identity or its
- * switch-agent affordance.
- */
-const WORDMARK_MIN_WIDTH = 232;
-/**
- * The LIVE toggle's own reserve, broken out rather than folded into the
- * constant above so a build that hides the toggle can zero it in one line.
- */
-const LIVE_PILL_RESERVE = 48;
-/**
- * What the now-playing pill costs, by the form it is currently drawn in. It
- * sheds its filename below NOW_PLAYING_LABEL_MIN_WIDTH, so reserving the wide
- * figure at every width would hide the wordmark for a pill that is no longer
- * that wide.
- */
-const NOW_PLAYING_COMPACT_RESERVE = 59;
-const NOW_PLAYING_LABEL_RESERVE = 181;
 
 // ============================================================================
 // SessionContextMenu - Right-click context menu for session items
@@ -322,33 +294,11 @@ function SessionListInner(props: SessionListProps) {
 	// than in the one the thresholds below were measured against. Zero when the
 	// user is on the original monospace face.
 	const headerTextDelta = useHeaderTextDelta();
-	// The badge pill occupies part of the header's left cluster, so both label
-	// thresholds below shift by the same amount when it is showing. Its box is
-	// rem-built, so it grows with the root size.
 	const headerBadgeWidth =
 		autoRunStats && autoRunStats.currentBadgeLevel > 0
 			? HEADER_BADGE_WIDTH * headerTextDelta.remScale
 			: 0;
-	// Whether the now-playing pill is on screen, and in which form. Read from the
-	// store's own selector rather than re-derived here, so the reserve below
-	// cannot end up describing a header nobody is looking at.
-	const nowPlayingVisible = useMediaPlaybackStore(selectNowPlayingVisible);
 	const nowPlayingCompact = leftSidebarWidthState < NOW_PLAYING_LABEL_MIN_WIDTH + headerBadgeWidth;
-	const nowPlayingReserve = !nowPlayingVisible
-		? 0
-		: (nowPlayingCompact ? NOW_PLAYING_COMPACT_RESERVE : NOW_PLAYING_LABEL_RESERVE) *
-			headerTextDelta.remScale;
-	// Constant on this build. The indirection is deliberate: a build that hides
-	// the LIVE toggle zeroes this one line instead of re-deriving the threshold.
-	// The label's own delta rides with it, since the reserve exists to hold it.
-	const livePillReserve = LIVE_PILL_RESERVE + headerTextDelta.liveLabel;
-	const showWordmark =
-		leftSidebarWidthState >=
-		WORDMARK_MIN_WIDTH +
-			headerTextDelta.wordmark +
-			livePillReserve +
-			headerBadgeWidth +
-			nowPlayingReserve;
 	const contextWarningYellowThreshold = useSettingsStore(
 		(s) => s.contextManagementSettings.contextWarningYellowThreshold
 	);
@@ -1597,10 +1547,7 @@ function SessionListInner(props: SessionListProps) {
 				)}
 				{leftSidebarOpen ? (
 					<>
-						{/* Left zone: hamburger menu and optional wordmark on wide sidebars.
-						    The indicator band takes the remaining space and stays centered,
-						    with a matching spacer on the right when no wordmark is shown so
-						    the LIVE pill stays visually centered. */}
+						{/* Left zone: hamburger menu and Agents section title. */}
 						<div className="flex items-center gap-2 shrink-0">
 							{/* Hamburger Menu */}
 							<div className="relative z-30" ref={menuRef} data-tour="hamburger-menu">
@@ -1633,13 +1580,12 @@ function SessionListInner(props: SessionListProps) {
 									</HamburgerDropdown>
 								)}
 							</div>
-							{showWordmark && (
-								<Wordmark
-									as="h1"
-									className="text-lg shrink-0 whitespace-nowrap"
-									style={{ color: theme.colors.textMain }}
-								/>
-							)}
+							<h1
+								className="text-sm font-semibold tracking-tight shrink-0 whitespace-nowrap"
+								style={{ color: theme.colors.textMain }}
+							>
+								Agents
+							</h1>
 						</div>
 
 						{/* Indicator band. `flex-1` centers status indicators in the remaining
@@ -1665,83 +1611,9 @@ function SessionListInner(props: SessionListProps) {
 							)}
 							{/* Now playing - only while the floating player is hidden, so the
 							    user can always see that audio is coming from Maestro and get
-							    the widget back with one click. Sheds its label on a narrow
-							    sidebar, the same way the LIVE pill below does. */}
+							    the widget back with one click. */}
 							<NowPlayingIndicator theme={theme} compact={nowPlayingCompact} />
-							{/* Global LIVE Toggle - hidden in the web-desktop bundle, where
-							    toggling it would kill the webserver the user's browser is
-							    currently connected to. */}
-							{!isWebDesktop() && (
-								<div className="relative z-10" ref={liveOverlayRef} data-tour="remote-control">
-									<button
-										onClick={() => {
-											if (!isLiveMode) {
-												void toggleGlobalLive();
-												setLiveOverlayOpen(true);
-											} else {
-												setLiveOverlayOpen(!liveOverlayOpen);
-											}
-										}}
-										className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-2xs font-bold transition-colors ${
-											isLiveMode
-												? 'bg-green-500/20 text-green-500 hover:bg-green-500/30'
-												: 'text-gray-500 hover:bg-white/10'
-										}`}
-										title={
-											isLiveMode
-												? 'Web interface active - Click to show URL'
-												: 'Click to enable web interface'
-										}
-									>
-										<Radio className={`w-3 h-3 ${isLiveMode ? 'animate-pulse' : ''}`} />
-										{/* The badge is an indicator and the wordmark is the yield ahead of
-										    it: once the wordmark has been dropped the row already holds more
-										    width than the badge costs, so charging for it either way is what
-										    left a 256px sidebar showing a bare radio dot beside the space the
-										    wordmark had just vacated. */}
-										{leftSidebarWidthState >=
-											LIVE_LABEL_MIN_WIDTH +
-												headerTextDelta.liveLabel +
-												headerTextDelta.wordmark +
-												(showWordmark ? headerBadgeWidth : 0) && (isLiveMode ? 'LIVE' : 'OFFLINE')}
-									</button>
-
-									{/* LIVE Overlay with URL and QR Code */}
-									{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
-										<LiveOverlayPanel
-											theme={theme}
-											webInterfaceUrl={webInterfaceUrl}
-											tunnelStatus={tunnelStatus}
-											tunnelUrl={tunnelUrl}
-											tunnelError={tunnelError}
-											cloudflaredInstalled={cloudflaredInstalled}
-											activeUrlTab={activeUrlTab}
-											setActiveUrlTab={setActiveUrlTab}
-											copyFlash={copyFlash}
-											setCopyFlash={setCopyFlash}
-											handleTunnelToggle={handleTunnelToggle}
-											persistentWebLink={persistentWebLink}
-											setPersistentWebLink={setPersistentWebLink}
-											webInterfaceUseCustomPort={webInterfaceUseCustomPort}
-											webInterfaceCustomPort={webInterfaceCustomPort}
-											setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
-											setWebInterfaceCustomPort={setWebInterfaceCustomPort}
-											isLiveMode={isLiveMode}
-											toggleGlobalLive={toggleGlobalLive}
-											setLiveOverlayOpen={setLiveOverlayOpen}
-											restartWebServer={restartWebServer}
-											restartTunnel={restartTunnel}
-											namedTunnel={namedTunnel}
-											saveNamedTunnel={saveNamedTunnel}
-											stableLink={stableLink}
-											changeStableLink={changeStableLink}
-										/>
-									)}
-								</div>
-							)}
 						</div>
-						{/* Right balance spacer matching the hamburger button width when wordmark is hidden */}
-						{!showWordmark && <div className="w-8 shrink-0" aria-hidden="true" />}
 					</>
 				) : (
 					// The collapsed rail carries no media pill. The rail is an icon strip
@@ -2601,6 +2473,69 @@ function SessionListInner(props: SessionListProps) {
 				}}
 				isAnyBusy={isAnyBusy}
 				profilingActive={profilingActive}
+				liveControl={
+					!isWebDesktop() ? (
+						<div className="relative z-30 shrink-0" ref={liveOverlayRef} data-tour="remote-control">
+							<button
+								type="button"
+								onClick={() => {
+									if (!isLiveMode) {
+										void toggleGlobalLive();
+										setLiveOverlayOpen(true);
+									} else {
+										setLiveOverlayOpen(!liveOverlayOpen);
+									}
+								}}
+								className={`flex items-center gap-1 px-2 py-1 rounded text-2xs font-bold transition-colors ${
+									isLiveMode
+										? 'bg-green-500/20 text-green-500 hover:bg-green-500/30'
+										: 'text-gray-500 hover:bg-white/10'
+								}`}
+								title={
+									isLiveMode
+										? 'Web interface active - Click to show URL'
+										: 'Click to enable web interface'
+								}
+							>
+								<Radio className={`w-3 h-3 ${isLiveMode ? 'animate-pulse' : ''}`} />
+								{leftSidebarWidthState >= LIVE_LABEL_MIN_WIDTH + headerTextDelta.liveLabel &&
+									(isLiveMode ? 'LIVE' : 'OFFLINE')}
+							</button>
+
+							{/* LIVE Overlay with URL and QR Code */}
+							{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
+								<LiveOverlayPanel
+									theme={theme}
+									webInterfaceUrl={webInterfaceUrl}
+									tunnelStatus={tunnelStatus}
+									tunnelUrl={tunnelUrl}
+									tunnelError={tunnelError}
+									cloudflaredInstalled={cloudflaredInstalled}
+									activeUrlTab={activeUrlTab}
+									setActiveUrlTab={setActiveUrlTab}
+									copyFlash={copyFlash}
+									setCopyFlash={setCopyFlash}
+									handleTunnelToggle={handleTunnelToggle}
+									persistentWebLink={persistentWebLink}
+									setPersistentWebLink={setPersistentWebLink}
+									webInterfaceUseCustomPort={webInterfaceUseCustomPort}
+									webInterfaceCustomPort={webInterfaceCustomPort}
+									setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
+									setWebInterfaceCustomPort={setWebInterfaceCustomPort}
+									isLiveMode={isLiveMode}
+									toggleGlobalLive={toggleGlobalLive}
+									setLiveOverlayOpen={setLiveOverlayOpen}
+									restartWebServer={restartWebServer}
+									restartTunnel={restartTunnel}
+									namedTunnel={namedTunnel}
+									saveNamedTunnel={saveNamedTunnel}
+									stableLink={stableLink}
+									changeStableLink={changeStableLink}
+								/>
+							)}
+						</div>
+					) : undefined
+				}
 				createNewGroup={!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined}
 				openFeedback={props.openFeedback}
 				toggleShowUnreadAgentsOnly={toggleShowUnreadAgentsOnly}
