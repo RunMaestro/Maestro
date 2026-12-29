@@ -680,7 +680,7 @@ function TabBarInner({
 	return (
 		<div
 			ref={tabBarRef}
-			className="chrome-sheen flex items-end gap-0.5 pt-2 border-b overflow-x-auto overflow-y-hidden no-scrollbar transition-shadow duration-150"
+			className="relative z-10 flex items-end gap-0.5 pt-2 border-b overflow-x-auto overflow-y-hidden no-scrollbar transition-shadow duration-150"
 			data-tour="tab-bar"
 			// Accept a tiled pane's title-bar drag dropped onto the bar background to
 			// promote it back to a standalone tab. Chip reorder is unaffected (it
@@ -688,19 +688,25 @@ function TabBarInner({
 			onDragOver={handleBarDragOver}
 			onDrop={handleBarDrop}
 			style={{
-				backgroundColor: theme.colors.bgSidebar,
+				backgroundColor: `color-mix(in srgb, ${theme.colors.bgSidebar} 72%, transparent)`,
+				backdropFilter: 'blur(10px)',
+				WebkitBackdropFilter: 'blur(10px)',
 				borderColor: theme.colors.border,
 			}}
 		>
-			{/* Sticky left: search + unread filter. It paints an opaque background so
-			    scrolling tabs pass underneath, so it has to carry the bar's own sheen
-			    and reach the bar's top edge (-mt-2 cancels the container's pt-2, and
-			    pt-2 puts the icons back where they were). Without that it reads as a
-			    flat patch with a gradient strip floating above it. */}
+			{/* Sticky left: search + unread filter. Transparent when not overflowing so
+			    no mismatched patch appears over the translucent tab bar. */}
 			<div
 				ref={stickyLeftRef}
-				className="chrome-sheen sticky left-0 flex items-center shrink-0 -mt-2 pt-2 pl-2 pr-1 gap-1 self-stretch"
-				style={{ backgroundColor: theme.colors.bgSidebar, zIndex: 5 }}
+				className="sticky left-0 flex items-center shrink-0 -mt-2 pt-2 pl-2 pr-1 gap-1 self-stretch"
+				style={{
+					backgroundColor: isOverflowing
+						? `color-mix(in srgb, ${theme.colors.bgSidebar} 90%, transparent)`
+						: 'transparent',
+					backdropFilter: isOverflowing ? 'blur(10px)' : undefined,
+					WebkitBackdropFilter: isOverflowing ? 'blur(10px)' : undefined,
+					zIndex: 5,
+				}}
 			>
 				{onOpenTabSearch && (
 					<SearchPopover

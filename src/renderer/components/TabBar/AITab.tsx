@@ -471,15 +471,19 @@ export const AITab = memo(function AITab({
 				// All tabs have rounded top corners
 				borderTopLeftRadius: '6px',
 				borderTopRightRadius: '6px',
-				// Active tab: bright background matching content area
+				// Active tab: translucent surface blending into the cosmic workspace below
 				// Inactive tabs: transparent with subtle hover
-				backgroundColor: isActive ? theme.colors.bgMain : isHovered ? hoverBgColor : 'transparent',
+				backgroundColor: isActive
+					? `color-mix(in srgb, ${theme.colors.bgMain} 74%, transparent)`
+					: isHovered
+						? hoverBgColor
+						: 'transparent',
 				// Active tab has visible borders, inactive tabs have no borders (cleaner look)
 				borderTop: isActive ? `1px solid ${theme.colors.border}` : '1px solid transparent',
 				borderLeft: isActive ? `1px solid ${theme.colors.border}` : '1px solid transparent',
 				borderRight: isActive ? `1px solid ${theme.colors.border}` : '1px solid transparent',
 				// Active tab has no bottom border (connects to content)
-				borderBottom: isActive ? `1px solid ${theme.colors.bgMain}` : '1px solid transparent',
+				borderBottom: '1px solid transparent',
 				// Active tab sits on top of the tab bar's bottom border
 				marginBottom: isActive ? '-1px' : '0',
 				// Slight z-index for active tab to cover border properly

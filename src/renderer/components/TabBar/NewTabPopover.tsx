@@ -131,13 +131,19 @@ export const NewTabPopover = memo(function NewTabPopover({
 
 	return (
 		<>
-			{/* Opaque so tabs scroll under it, so it carries the tab bar's sheen and
-			    reaches the bar's top edge (-mt-2 cancels the container's pt-2, pt-2
-			    keeps the button on the same baseline). */}
+			{/* Transparent when not overflowing so no solid rectangle appears on the
+			    translucent tab bar; frosted when pinned over overflowing tabs. */}
 			<div
 				ref={stickyRef}
-				className={`chrome-sheen flex items-center shrink-0 -mt-2 pt-2 pl-2 pr-2 self-stretch ${isOverflowing ? 'sticky right-0' : ''}`}
-				style={{ backgroundColor: theme.colors.bgSidebar, zIndex: 5 }}
+				className={`flex items-center shrink-0 -mt-2 pt-2 pl-2 pr-2 self-stretch ${isOverflowing ? 'sticky right-0' : ''}`}
+				style={{
+					backgroundColor: isOverflowing
+						? `color-mix(in srgb, ${theme.colors.bgSidebar} 90%, transparent)`
+						: 'transparent',
+					backdropFilter: isOverflowing ? 'blur(10px)' : undefined,
+					WebkitBackdropFilter: isOverflowing ? 'blur(10px)' : undefined,
+					zIndex: 5,
+				}}
 			>
 				<button
 					ref={btnRef}
