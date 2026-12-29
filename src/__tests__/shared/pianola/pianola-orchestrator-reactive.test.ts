@@ -47,6 +47,7 @@ interface ReactiveConfig {
 	messages?: Record<string, readonly PianolaMessage[]>;
 	reactiveEnabled?: OrchestratorDeps['reactiveEnabled'];
 	getRunLedger?: OrchestratorDeps['getRunLedger'];
+	review?: OrchestratorDeps['review'];
 	dispatchFix?: OrchestratorDeps['dispatchFix'];
 	requestMerge?: OrchestratorDeps['requestMerge'];
 	notify?: OrchestratorDeps['notify'];
@@ -73,6 +74,7 @@ function makeReactiveDeps(config: ReactiveConfig = {}): OrchestratorDeps {
 		notify: config.notify,
 		reactiveEnabled: config.reactiveEnabled,
 		getRunLedger: config.getRunLedger,
+		review: config.review,
 		dispatchFix: config.dispatchFix
 			? vi.fn(async (task, ledger) => {
 					const result = await config.dispatchFix!(task, ledger);
@@ -343,8 +345,8 @@ describe('bounded auto-fix cycle (ISC-8.8)', () => {
 		}
 	);
 
-	it('still dispatches a fix at fixAttempts 2 (just under the cap)', async () => {
-		const p = plan([task({ id: 'A', status: 'needs_review', runId: 'r-A', fixAttempts: 2 })]);
+	it('still dispatches a fix at fixAttempts 1 (just under the 2-round cap)', async () => {
+		const p = plan([task({ id: 'A', status: 'needs_review', runId: 'r-A', fixAttempts: 1 })]);
 		const dispatchFix = vi.fn(async () => ({ success: true, tabId: 'fix-tab' }));
 		const deps = makeReactiveDeps({
 			reactiveEnabled: () => true,
@@ -356,16 +358,21 @@ describe('bounded auto-fix cycle (ISC-8.8)', () => {
 		});
 		expect(dispatchFix).toHaveBeenCalledTimes(1);
 		expect(statusOf(r.state, 'A')).toBe('fixing');
-		expect(taskOf(r.state, 'A')?.fixAttempts).toBe(3);
+		expect(taskOf(r.state, 'A')?.fixAttempts).toBe(2);
 	});
 
-	it('escalates a still-needs_review task to failed at the cap, dispatching no further fix', async () => {
-		const p = plan([task({ id: 'A', status: 'needs_review', runId: 'r-A', fixAttempts: 3 })]);
+	it('escalates a still-needs_review task to failed at the 2-round cap with the concrete remaining failure', async () => {
+		const p = plan([task({ id: 'A', status: 'needs_review', runId: 'r-A', fixAttempts: 2 })]);
 		const dispatchFix = vi.fn(async () => ({ success: true, tabId: 'fix-tab' }));
 		const notify = vi.fn(async () => {});
 		const deps = makeReactiveDeps({
 			reactiveEnabled: () => true,
-			getRunLedger: vi.fn(async () => ({ openFindings: 1, checksPassed: false, runId: 'r-A' })),
+			getRunLedger: vi.fn(async () => ({
+				openFindings: 1,
+				checksPassed: false,
+				runId: 'r-A',
+				failureSummary: 'Check "independent-validation" (failed): AssertionError in parser.ts',
+			})),
 			dispatchFix,
 			notify,
 		});
@@ -375,12 +382,13 @@ describe('bounded auto-fix cycle (ISC-8.8)', () => {
 		expect(statusOf(r.state, 'A')).toBe('failed');
 		expect(r.failedTaskIds).toEqual(['A']);
 		expect(taskOf(r.state, 'A')?.error).toMatch(/fix loop exhausted/i);
+		expect(taskOf(r.state, 'A')?.error).toContain('AssertionError in parser.ts');
 		// The cap is a hard stop: no fix is dispatched for a task at the limit.
 		expect(dispatchFix).not.toHaveBeenCalled();
 		expect(notify).toHaveBeenCalledTimes(1);
 	});
 
-	it('accumulates fixAttempts across iterations and escalates on the fourth review', async () => {
+	it('accumulates fixAttempts across iterations and escalates on the third review (2-round cap)', async () => {
 		// Drive the real fixing<->needs_review cycle: each tick the fix agent is
 		// seen going working->idle (prevStates seeded 'busy'), the ledger still has
 		// open findings, so the task re-enters needs_review and the counter climbs.
@@ -409,21 +417,54 @@ describe('bounded auto-fix cycle (ISC-8.8)', () => {
 		expect(statusOf(r.state, 'A')).toBe('fixing');
 		expect(taskOf(r.state, 'A')?.fixAttempts).toBe(2);
 
-		// Tick 2: same cycle -> attempt 3. Re-seed 'busy' (fix agent ran again).
-		state = { plan: r.state.plan, prevStates: { A: 'busy' } };
-		r = await runOrchestratorIteration(state, deps, { concurrencyLimit: 5 });
-		expect(statusOf(r.state, 'A')).toBe('fixing');
-		expect(taskOf(r.state, 'A')?.fixAttempts).toBe(3);
-
-		// Tick 3: fix finishes, task re-enters needs_review at attempts 3 -> escalate.
+		// Tick 2: fix finishes, task re-enters needs_review at attempts 2 -> escalate.
 		state = { plan: r.state.plan, prevStates: { A: 'busy' } };
 		r = await runOrchestratorIteration(state, deps, { concurrencyLimit: 5 });
 		expect(statusOf(r.state, 'A')).toBe('failed');
 		expect(r.failedTaskIds).toEqual(['A']);
 
-		// Exactly two more fix dispatches happened (attempts 2 and 3); the fourth
-		// review escalated instead of dispatching a fifth.
-		expect(dispatchFix).toHaveBeenCalledTimes(2);
+		// Exactly one more fix dispatch happened (attempt 2); the third review escalated.
+		expect(dispatchFix).toHaveBeenCalledTimes(1);
+	});
+
+	it('routes independent review blocking findings to needs_review and blocks on unavailable reviewer', async () => {
+		const p = plan([task({ id: 'A', status: 'running', runId: 'r-A' })]);
+		const deps = makeReactiveDeps({
+			runStates: { A: 'idle' },
+			getRunLedger: vi.fn(async () => ({ checksPassed: true, openFindings: 0, runId: 'r-A' })),
+			review: vi.fn(async () => ({
+				verdict: 'fix' as const,
+				reason: '1 blocking finding: null crash',
+			})),
+		});
+		const r = await runOrchestratorIteration({ plan: p, prevStates: { A: 'busy' } }, deps, {
+			concurrencyLimit: 5,
+		});
+		expect(statusOf(r.state, 'A')).toBe('needs_review');
+		expect(taskOf(r.state, 'A')?.error).toContain('null crash');
+
+		const requestMerge = vi.fn(async () => ({ merged: true }));
+		const unavailDeps = makeReactiveDeps({
+			runStates: { A: 'idle' },
+			reactiveEnabled: () => true,
+			getRunLedger: vi.fn(async () => ({ checksPassed: true, openFindings: 0, runId: 'r-A' })),
+			review: vi.fn(async () => ({ verdict: 'unavailable' as const, reason: 'codex timed out' })),
+			requestMerge,
+		});
+		const first = await runOrchestratorIteration(
+			{ plan: p, prevStates: { A: 'busy' } },
+			unavailDeps,
+			{ concurrencyLimit: 5 }
+		);
+		expect(statusOf(first.state, 'A')).toBe('running');
+		const second = await runOrchestratorIteration(
+			{ plan: first.state.plan, prevStates: { A: 'idle' } },
+			unavailDeps,
+			{ concurrencyLimit: 5 }
+		);
+		expect(statusOf(second.state, 'A')).toBe('needs_review');
+		expect(taskOf(second.state, 'A')?.error).toContain('codex timed out');
+		expect(requestMerge).not.toHaveBeenCalled();
 	});
 });
 

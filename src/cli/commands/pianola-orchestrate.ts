@@ -16,10 +16,27 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { planMarks } from '../../shared/pianola/plan-marks';
 import { spawn } from 'child_process';
 import { killProcessTreeNow } from '../../main/utils/processTree';
+import { execFileNoThrow } from '../../shared/maestro-lib/launch/exec-file';
+import { getAgentDefinition } from '../../shared/maestro-lib/providers/definitions';
+import type { MemoryPacket } from '../../shared/pianola/memory';
+import { repositoryOf } from '../../shared/pianola/turn/git';
+import {
+	applyReviewOutcomesToRun,
+	buildExecutionReviewPrompt,
+	buildReviewCliInvocation,
+	chooseCrossFamilyReviewers,
+	parseReviewCliStdout,
+	parseReviewVerdict,
+	SUPPORTED_REVIEW_PROVIDERS,
+	type ReviewCliProvider,
+	type ReviewerRunOutcome,
+	type ReviewProviderCandidate,
+} from '../../shared/pianola/pianola-review';
 import { readLiveSessions, readSettingValue } from '../services/storage';
 import { isEncoreEnabled, requireEncore } from '../utils/encore-gate';
 import { failBare } from '../services/session-command';
@@ -42,7 +59,6 @@ import {
 } from '../services/agent-run-store';
 import { MaestroClient } from '../services/maestro-client';
 import { requestPianolaMemory } from './pianola-memory';
-import type { MemoryPacket } from '../../shared/pianola/memory';
 import { runDispatch } from './dispatch';
 import {
 	runOrchestratorIteration,
@@ -69,6 +85,7 @@ import type { DesktopAgentEntry } from '../../shared/desktopTabs';
 import { generateUUID } from '../../shared/uuid';
 import {
 	checkFromVerdict,
+	evaluateValidationWithBaseline,
 	translatePianolaSandboxPath,
 	validatePianolaVerdict,
 	type PianolaSandboxObservation,
@@ -207,6 +224,101 @@ function autopilotEnabledNow(): boolean {
 	return pianolaEnabledNow() && readSettingValue('pianolaAutoFixEnabled') === true;
 }
 
+/**
+ * Summarize concrete failing checks and open review findings from an AgentRun so
+ * escalation messages and fix prompts state what is actually wrong.
+ */
+export function summarizeRunFailures(run: AgentRun | null | undefined, maxChars = 900): string {
+	if (!run) return '';
+	const parts: string[] = [];
+	const failedChecks = (run.checks ?? []).filter(
+		(check) => check.status === 'failed' || check.status === 'error'
+	);
+	for (const check of failedChecks.slice(0, 4)) {
+		const summary = check.summary?.trim() || `status ${check.status}`;
+		parts.push(`Check "${check.name}" (${check.status}): ${summary}`);
+	}
+	const openFindings = (run.reviews ?? []).filter((finding) => finding.status === 'open');
+	for (const finding of openFindings.slice(0, 6)) {
+		const where = finding.file
+			? `${finding.file}${finding.line ? `:${finding.line}` : ''}`
+			: finding.category;
+		parts.push(`[${finding.severity}] ${where}: ${finding.message}`);
+	}
+	const joined = parts.join(' | ');
+	return joined.length > maxChars ? `${joined.slice(0, maxChars)}...` : joined;
+}
+
+/**
+ * Build a concrete repair prompt carrying exact failing check outputs and open
+ * review findings. Never tells the worker to record or grade its own acceptance run.
+ */
+export function buildOrchestratorFixPrompt(
+	task: Pick<PianolaTask, 'title' | 'prompt' | 'error' | 'requiredChecks'>,
+	ledger: Pick<PianolaTaskLedger, 'runId' | 'openFindings' | 'failureSummary'>,
+	run?: AgentRun | null
+): string {
+	const sections: string[] = [`Original task (${task.title}):\n${task.prompt.slice(0, 2500)}`];
+
+	const failedChecks = (run?.checks ?? []).filter(
+		(check) => check.status === 'failed' || check.status === 'error'
+	);
+	if (failedChecks.length > 0) {
+		const lines = failedChecks.slice(0, 6).map((check, idx) => {
+			const header = `${idx + 1}. ${check.name} (${check.status})${check.command ? ` [${check.command}]` : ''}`;
+			const detail = check.summary?.trim() ? `\n   ${check.summary.trim().slice(0, 1400)}` : '';
+			return `${header}${detail}`;
+		});
+		sections.push(`Failing validation checks:\n${lines.join('\n')}`);
+	}
+
+	const openFindings = (run?.reviews ?? []).filter((finding) => finding.status === 'open');
+	if (openFindings.length > 0) {
+		const lines = openFindings.slice(0, 10).map((finding, idx) => {
+			const loc = finding.file ? ` (${finding.file}${finding.line ? `:${finding.line}` : ''})` : '';
+			const meta = (finding.metadata ?? {}) as {
+				command?: string;
+				observed?: string;
+				expected?: string;
+			};
+			const extras = [
+				meta.command ? `   Command: ${meta.command}` : '',
+				meta.observed ? `   Observed: ${meta.observed}` : '',
+				meta.expected || finding.suggestedFix
+					? `   Expected/Fix: ${meta.expected ?? finding.suggestedFix}`
+					: '',
+			]
+				.filter(Boolean)
+				.join('\n');
+			return `${idx + 1}. [${finding.severity}]${loc} ${finding.message}${extras ? `\n${extras}` : ''}`;
+		});
+		sections.push(`Open review findings (${openFindings.length}):\n${lines.join('\n')}`);
+	}
+
+	if (failedChecks.length === 0 && openFindings.length === 0) {
+		const fallback = ledger.failureSummary?.trim() || task.error?.trim();
+		if (fallback) {
+			sections.push(`Last error/failure:\n${fallback.slice(0, 1400)}`);
+		} else if (ledger.openFindings && ledger.openFindings > 0) {
+			sections.push(`Open review findings reported on ledger: ${ledger.openFindings}.`);
+		}
+	}
+
+	const required = (task.requiredChecks ?? []).join(', ');
+	sections.push(
+		[
+			'Find the root cause of every issue above, fix it cleanly on this branch, run the affected tests locally to verify, and commit with a clean tree.',
+			ledger.runId ? `Acceptance run reference (orchestrator-managed): ${ledger.runId}.` : '',
+			required ? `Required acceptance checks that the orchestrator will re-run: ${required}.` : '',
+			'Do not attempt to edit or record acceptance run verdicts directly; the orchestrator re-validates and re-reviews independently once you stop.',
+		]
+			.filter(Boolean)
+			.join(' ')
+	);
+
+	return sections.join('\n\n');
+}
+
 /** Project a captured AgentRun into the engine's ledger view (F8 / ISC-8.3). */
 function ledgerForTask(task: PianolaTask): PianolaTaskLedger | undefined {
 	const execution = capturedRunForTask(task);
@@ -231,6 +343,7 @@ function ledgerForTask(task: PianolaTask): PianolaTaskLedger | undefined {
 		: checks.length === 0
 			? undefined
 			: checks.every((c) => c.status === 'passed');
+	const failureSummary = summarizeRunFailures(run);
 	return {
 		runId: run.id,
 		executionRunId: execution?.id,
@@ -251,6 +364,7 @@ function ledgerForTask(task: PianolaTask): PianolaTaskLedger | undefined {
 		checksPending,
 		openCriticalOrHighFindings: openCriticalOrHigh,
 		openFindings: openFindings.length,
+		...(failureSummary ? { failureSummary } : {}),
 		pullRequestUrl: run.pullRequest?.url,
 		merged: run.merge?.status === 'merged',
 	};
@@ -568,10 +682,38 @@ export function resolveValidationTrustedRoot(
 	return programRoot;
 }
 
+async function captureReviewedCommit(cwd: string | undefined): Promise<{
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
+	repo?: string;
+}> {
+	if (!cwd) return {};
+	const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+	const [statusRes, headRes, topRes, repo] = await Promise.all([
+		execFileNoThrow('git', ['status', '--porcelain'], cwd, { timeout: 5_000, env: gitEnv }),
+		execFileNoThrow('git', ['rev-parse', 'HEAD'], cwd, { timeout: 5_000, env: gitEnv }),
+		execFileNoThrow('git', ['rev-parse', '--show-toplevel'], cwd, { timeout: 5_000, env: gitEnv }),
+		repositoryOf(cwd).catch(() => null),
+	]);
+	if (statusRes.exitCode !== 0 || statusRes.stdout.trim().length > 0 || headRes.exitCode !== 0) {
+		return {};
+	}
+	const reviewedCommit = headRes.stdout.trim();
+	if (!/^[0-9a-f]{40}$/i.test(reviewedCommit)) return {};
+	return {
+		reviewedCommit,
+		...(repo?.branch ? { branch: repo.branch } : {}),
+		...(repo?.main ? { baseBranch: repo.main } : {}),
+		...(topRes.exitCode === 0 && topRes.stdout.trim() ? { repo: topRes.stdout.trim() } : {}),
+	};
+}
+
 async function validateTask(
 	planId: string,
 	task: PianolaTask,
-	owners?: readonly Pick<DesktopAgentEntry, 'id' | 'cwd' | 'parentSessionId'>[]
+	owners?: readonly Pick<DesktopAgentEntry, 'id' | 'cwd' | 'parentSessionId'>[],
+	baselineObservation?: PianolaSandboxObservation | null
 ) {
 	const spec = task.validation!;
 	const runId = resolvePianolaRunId(planId, task);
@@ -606,7 +748,39 @@ async function validateTask(
 			: {}),
 	});
 	const observation = preflight.verdict === 'failed' ? null : await runSandbox(task, trustedRoot!);
-	const { verdict, reason } = observation ? validatePianolaVerdict(spec, observation) : preflight;
+	let evaluated: {
+		verdict: 'verified' | 'failed' | 'unknown';
+		reason: string;
+		newFailures: string[];
+	};
+	if (!observation) {
+		evaluated = { ...preflight, newFailures: [] };
+	} else {
+		const initial = evaluateValidationWithBaseline({
+			spec,
+			after: observation,
+			baseline: baselineObservation,
+		});
+		// When baseline already failed and new failures appeared, rerun once to filter flakes.
+		if (
+			initial.verdict === 'failed' &&
+			baselineObservation &&
+			baselineObservation.observed &&
+			baselineObservation.returncode !== 0 &&
+			initial.newFailures.length > 0
+		) {
+			const rerun = await runSandbox(task, trustedRoot!);
+			evaluated = evaluateValidationWithBaseline({
+				spec,
+				after: observation,
+				baseline: baselineObservation,
+				rerun,
+			});
+		} else {
+			evaluated = initial;
+		}
+	}
+	const { verdict, reason } = evaluated;
 	const check = checkFromVerdict(verdict, reason, spec.command, startedAt, Date.now());
 	let run = getAgentRun(runId);
 	if (!run) {
@@ -614,10 +788,26 @@ async function validateTask(
 		run = getAgentRun(runId);
 	}
 	if (!run) throw new Error('Could not create Agent Run for validation');
+	const commitInfo = verdict === 'verified' ? await captureReviewedCommit(task.cwd) : {};
+	const nextMetadata: Record<string, unknown> = {
+		...run.metadata,
+		reviewedCommit:
+			verdict === 'verified' && commitInfo.reviewedCommit ? commitInfo.reviewedCommit : undefined,
+		newFailures:
+			verdict === 'verified'
+				? undefined
+				: evaluated.newFailures.length > 0
+					? evaluated.newFailures
+					: undefined,
+	};
 	upsertAgentRun({
 		...run,
 		updatedAt: Date.now(),
+		...(commitInfo.branch ? { branch: commitInfo.branch } : {}),
+		...(commitInfo.baseBranch ? { baseBranch: commitInfo.baseBranch } : {}),
+		...(commitInfo.repo ? { repo: commitInfo.repo } : {}),
 		checks: [...run.checks.filter((entry) => entry.name !== check.name), check],
+		metadata: nextMetadata,
 	});
 	appendAgentRunEvent({
 		id: `evt_${runId}_check_${Date.now()}`,
@@ -633,6 +823,270 @@ async function validateTask(
 		attempt: (task.validationUnknownAttempts ?? 0) + 1,
 	});
 	return { verdict, reason, check, runId };
+}
+
+const REVIEW_TIMEOUT_MS = 180_000;
+
+/** Locate an executable on PATH without spawning a shell subprocess. */
+function resolveExecutableOnPath(binaryName: string): string | null {
+	if (!binaryName) return null;
+	if (path.isAbsolute(binaryName)) {
+		return fs.existsSync(binaryName) ? binaryName : null;
+	}
+	const pathEntries = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+	const isWin = process.platform === 'win32';
+	const extensions = isWin
+		? (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM')
+				.split(';')
+				.map((ext) => ext.trim())
+				.filter(Boolean)
+		: [''];
+	const hasExt = isWin && /\.[a-z0-9]+$/i.test(binaryName);
+	for (const dir of pathEntries) {
+		const candidates = hasExt ? [binaryName] : extensions.map((ext) => `${binaryName}${ext}`);
+		for (const file of candidates) {
+			const full = path.join(dir, file);
+			try {
+				fs.accessSync(full, isWin ? fs.constants.F_OK : fs.constants.X_OK);
+				if (fs.statSync(full).isFile()) return full;
+			} catch {
+				// Continue searching PATH.
+			}
+		}
+	}
+	return null;
+}
+
+function resolveCliReviewCandidates(explicitList?: string): {
+	candidates: ReviewProviderCandidate[];
+	invalidIds: string[];
+	missingBinaries: string[];
+} {
+	const rawIds = explicitList
+		? explicitList
+				.split(',')
+				.map((s) => s.trim())
+				.filter(Boolean)
+		: [...SUPPORTED_REVIEW_PROVIDERS];
+	const candidates: ReviewProviderCandidate[] = [];
+	const invalidIds: string[] = [];
+	const missingBinaries: string[] = [];
+	for (const id of rawIds) {
+		if (!(SUPPORTED_REVIEW_PROVIDERS as readonly string[]).includes(id)) {
+			invalidIds.push(id);
+			continue;
+		}
+		const binaryName = getAgentDefinition(id)?.binaryName ?? id;
+		const resolvedPath = resolveExecutableOnPath(binaryName);
+		if (!resolvedPath) {
+			missingBinaries.push(`${id} (${binaryName})`);
+			continue;
+		}
+		candidates.push({ id, path: resolvedPath });
+	}
+	return { candidates, invalidIds, missingBinaries };
+}
+
+async function runSingleCliReview(
+	candidate: ReviewProviderCandidate,
+	prompt: string,
+	scratchDir: string
+): Promise<ReviewerRunOutcome> {
+	const provider = candidate.id as ReviewCliProvider;
+	const binaryPath = candidate.path || getAgentDefinition(provider)?.binaryName || provider;
+	const invocation = buildReviewCliInvocation(provider, binaryPath, prompt, candidate.model);
+	let lastError = 'Reviewer produced no verdict';
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const res = await execFileNoThrow(invocation.command, invocation.args, scratchDir, {
+			timeout: REVIEW_TIMEOUT_MS,
+			input: invocation.input,
+			env: { ...process.env, ...invocation.env },
+		});
+		if (res.exitCode !== 0) {
+			lastError = `${provider} exited ${res.exitCode}: ${(res.stderr || res.stdout).trim().slice(-240)}`;
+			continue;
+		}
+		try {
+			const content = parseReviewCliStdout(provider, res.stdout);
+			const checked = parseReviewVerdict(content);
+			if (checked.ok) {
+				return { ok: true, reviewer: provider, verdict: checked.verdict };
+			}
+			lastError = checked.error;
+		} catch (error) {
+			lastError = error instanceof Error ? error.message : String(error);
+		}
+	}
+	return { ok: false, reviewer: provider, error: lastError };
+}
+
+async function computeReviewDiff(
+	cwd: string,
+	headSha: string,
+	mainBranch: string | null | undefined,
+	gitEnv: NodeJS.ProcessEnv
+): Promise<string> {
+	const ranges = [
+		...(mainBranch ? [`origin/${mainBranch}...${headSha}`, `${mainBranch}...${headSha}`] : []),
+		`${headSha}~1...${headSha}`,
+	];
+	for (const range of ranges) {
+		const res = await execFileNoThrow('git', ['diff', '--no-ext-diff', range], cwd, {
+			timeout: 10_000,
+			env: gitEnv,
+		});
+		if (res.exitCode === 0 && res.stdout.trim()) return res.stdout;
+	}
+	const fallback = await execFileNoThrow('git', ['diff', '--no-ext-diff', 'HEAD'], cwd, {
+		timeout: 10_000,
+		env: gitEnv,
+	});
+	return fallback.stdout.trim() || '(no diff output available)';
+}
+
+/**
+ * Run up to two independent cross-family reviewers against separate disposable
+ * worktrees of the task's exact clean HEAD commit, apply reproduced blocking
+ * findings (and non-blocking minor notes) onto the task's acceptance AgentRun,
+ * and stamp `reviewedCommit` only when accepted and HEAD has not moved.
+ */
+async function reviewTaskIndependently(
+	planId: string,
+	task: PianolaTask,
+	candidates: readonly ReviewProviderCandidate[]
+): Promise<{ verdict: 'accept' | 'fix' | 'unavailable'; reason: string }> {
+	const reviewers = chooseCrossFamilyReviewers(task.agentType ?? 'unknown', candidates, {
+		maxReviewers: 2,
+	});
+	if (reviewers.length === 0) {
+		return {
+			verdict: 'unavailable',
+			reason:
+				'No installed cross-family CLI reviewers available different from the worker provider.',
+		};
+	}
+	const runId = resolvePianolaRunId(planId, task);
+	let run = getAgentRun(runId);
+	if (!run) {
+		upsertPianolaTaskRun(planId, task, taskRunStatus(task, 'running'), 'pianola.review');
+		run = getAgentRun(runId);
+	}
+	if (!run) return { verdict: 'unavailable', reason: 'Could not open AgentRun for review.' };
+
+	const cwd = task.cwd || process.cwd();
+	const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+	const beforeInfo = await captureReviewedCommit(cwd);
+	if (!beforeInfo.reviewedCommit) {
+		upsertAgentRun({
+			...run,
+			updatedAt: Date.now(),
+			metadata: {
+				...run.metadata,
+				reviewedCommit: undefined,
+			},
+		});
+		return {
+			verdict: 'unavailable',
+			reason:
+				'Task checkout must be a clean git repository with a committed HEAD before independent review.',
+		};
+	}
+	const reviewedHead = beforeInfo.reviewedCommit;
+	const repo = await repositoryOf(cwd).catch(() => null);
+	const diffText = await computeReviewDiff(cwd, reviewedHead, repo?.main, gitEnv);
+	const checksSummary = (run.checks ?? [])
+		.map((c) => `${c.name}: ${c.status}${c.summary ? ` - ${c.summary.slice(0, 300)}` : ''}`)
+		.join('\n');
+	const newFailures = Array.isArray(run.metadata?.newFailures)
+		? (run.metadata.newFailures as string[])
+		: undefined;
+	const prompt = buildExecutionReviewPrompt({
+		request: task.prompt,
+		diff: diffText,
+		checksSummary,
+		newFailures,
+	});
+
+	const createdWorktrees: Array<{ dir: string; registered: boolean }> = [];
+	try {
+		for (const reviewer of reviewers) {
+			const dir = await fs.promises.mkdtemp(
+				path.join(os.tmpdir(), `maestro-pianola-review-${reviewer.id}-`)
+			);
+			const wtAdd = await execFileNoThrow(
+				'git',
+				['worktree', 'add', '--detach', '--force', dir, reviewedHead],
+				cwd,
+				{ timeout: 15_000, env: gitEnv }
+			);
+			createdWorktrees.push({ dir, registered: wtAdd.exitCode === 0 });
+			if (wtAdd.exitCode !== 0) {
+				return {
+					verdict: 'unavailable',
+					reason: `Could not create disposable review worktree for ${reviewer.id}: ${(wtAdd.stderr || wtAdd.stdout).trim().slice(0, 240)}`,
+				};
+			}
+		}
+		const outcomes = await Promise.all(
+			reviewers.map((candidate, index) =>
+				runSingleCliReview(candidate, prompt, createdWorktrees[index].dir)
+			)
+		);
+		const latestRun = getAgentRun(runId) ?? run;
+		const applied = applyReviewOutcomesToRun(latestRun, outcomes);
+		const afterInfo = applied.verdict === 'accept' ? await captureReviewedCommit(cwd) : {};
+		if (applied.verdict === 'accept' && afterInfo.reviewedCommit !== reviewedHead) {
+			upsertAgentRun({
+				...applied.nextRun,
+				updatedAt: Date.now(),
+				metadata: {
+					...applied.nextRun.metadata,
+					reviewedCommit: undefined,
+				},
+			});
+			return {
+				verdict: 'unavailable',
+				reason: 'Task checkout changed during independent review; re-review required.',
+			};
+		}
+		const stampedCommit = applied.verdict === 'accept' ? reviewedHead : undefined;
+		upsertAgentRun({
+			...applied.nextRun,
+			...(beforeInfo.branch ? { branch: beforeInfo.branch } : {}),
+			...(beforeInfo.baseBranch ? { baseBranch: beforeInfo.baseBranch } : {}),
+			...(beforeInfo.repo ? { repo: beforeInfo.repo } : {}),
+			metadata: {
+				...applied.nextRun.metadata,
+				reviewedCommit: stampedCommit,
+			},
+		});
+		auditAgentRunAction(runId, 'independent-review', {
+			verdict: applied.verdict,
+			blockingCount: applied.blockingCount,
+			minorCount: applied.minorCount,
+			reviewers: reviewers.map((r) => r.id),
+			...(stampedCommit ? { reviewedCommit: stampedCommit } : {}),
+		});
+		return { verdict: applied.verdict, reason: applied.reason };
+	} finally {
+		let needsPrune = false;
+		for (const wt of createdWorktrees) {
+			if (wt.registered) {
+				const rmRes = await execFileNoThrow('git', ['worktree', 'remove', '--force', wt.dir], cwd, {
+					timeout: 10_000,
+					env: gitEnv,
+				}).catch(() => ({ exitCode: 1 }));
+				if (rmRes.exitCode !== 0) needsPrune = true;
+			}
+			await fs.promises.rm(wt.dir, { recursive: true, force: true }).catch(() => undefined);
+		}
+		if (needsPrune) {
+			await execFileNoThrow('git', ['worktree', 'prune'], cwd, {
+				timeout: 10_000,
+				env: gitEnv,
+			}).catch(() => undefined);
+		}
+	}
 }
 
 export async function pianolaValidate(
@@ -1196,6 +1650,9 @@ export interface PianolaOrchestrateOptions {
 	concurrency?: string;
 	once?: boolean;
 	json?: boolean;
+	baseline?: boolean;
+	review?: boolean;
+	reviewers?: string;
 }
 
 /**
@@ -1355,6 +1812,70 @@ export async function pianolaOrchestrate(
 	// Tracks checkouts claimed by tasks started within the current iteration so
 	// independent pending tasks dispatched in parallel do not share one checkout.
 	const claimedCwds = new Map<string, string>();
+
+	const reviewRequested = Boolean(options.review || options.reviewers);
+	const resolvedReviewers = reviewRequested
+		? resolveCliReviewCandidates(options.reviewers)
+		: { candidates: [], invalidIds: [], missingBinaries: [] };
+	if (options.reviewers && resolvedReviewers.candidates.length === 0) {
+		const detail = [
+			resolvedReviewers.invalidIds.length > 0
+				? `unsupported: ${resolvedReviewers.invalidIds.join(', ')}`
+				: '',
+			resolvedReviewers.missingBinaries.length > 0
+				? `not installed on PATH: ${resolvedReviewers.missingBinaries.join(', ')}`
+				: '',
+		]
+			.filter(Boolean)
+			.join('; ');
+		client.disconnect();
+		process.off('SIGINT', onSignal);
+		failBare(
+			`No usable independent reviewers found for --reviewers (${detail || 'empty'}). Supported providers: ${SUPPORTED_REVIEW_PROVIDERS.join(', ')}`,
+			options.json
+		);
+		return;
+	}
+	const reviewCandidates = resolvedReviewers.candidates;
+	const baselineByKey = new Map<string, PianolaSandboxObservation>();
+	const baselineKeyFor = (task: PianolaTask): string | null =>
+		task.validation
+			? `${checkoutKey(task.validation.target)}::${task.validation.command.join('\0')}`
+			: null;
+
+	const captureBaselineIfEnabled = async (task: PianolaTask): Promise<void> => {
+		if (!options.baseline || !task.validation) return;
+		const key = baselineKeyFor(task);
+		if (!key || baselineByKey.has(key)) return;
+		try {
+			const owners =
+				sessionsCache?.owners &&
+				(!task.agentId || sessionsCache.owners.some((owner) => owner.id === task.agentId))
+					? sessionsCache.owners
+					: readLiveSessions().map((session) => ({
+							id: session.id,
+							cwd: session.cwd,
+							parentSessionId: session.parentSessionId ?? null,
+						}));
+			const trustedRoot = resolveValidationTrustedRoot(plan, task, readPianolaPrograms(), owners);
+			if (!trustedRoot?.trim()) return;
+			const preflight = validatePianolaVerdict(task.validation, {
+				observed: false,
+				returncode: null,
+				stdout: '',
+				stderr: '',
+				timedOut: false,
+				error: null,
+			});
+			if (preflight.verdict === 'failed') return;
+			const obs = await runSandbox(task, trustedRoot);
+			baselineByKey.set(key, obs);
+		} catch (error) {
+			console.error(
+				`[orchestrator] baseline capture skipped: ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+	};
 
 	const deps: OrchestratorDeps = {
 		getRunState: async (task) => {
@@ -1568,6 +2089,7 @@ export async function pianolaOrchestrate(
 		},
 		dispatch: async (task, agentId) => {
 			if (programPausedNow()) return { success: false, error: 'program paused' };
+			await captureBaselineIfEnabled(task);
 			let context = '';
 			try {
 				const packet = await requestPianolaMemory<MemoryPacket>({
@@ -1646,21 +2168,28 @@ export async function pianolaOrchestrate(
 				: undefined;
 			if (program?.charter.validationRequired === false)
 				return { verdict: 'verified', reason: 'Validation not required by program charter' };
-			const { verdict, reason } = await validateTask(plan.id, task, sessionsCache?.owners);
+			const key = baselineKeyFor(task);
+			const baselineObs = key ? baselineByKey.get(key) : undefined;
+			const { verdict, reason } = await validateTask(
+				plan.id,
+				task,
+				sessionsCache?.owners,
+				baselineObs
+			);
 			return { verdict, reason };
 		},
+		...(reviewRequested
+			? {
+					review: async (task: PianolaTask) =>
+						reviewTaskIndependently(plan.id, task, reviewCandidates),
+				}
+			: {}),
 		dispatchFix: async (task, ledger) => {
 			// Gated + audited: only auto-fix with explicit repair permission.
 			if (!autopilotEnabledNow())
 				return { success: false, error: 'Pianola automatic repairs are disabled' };
-			const fixContext = [
-				`Original task (${task.title}):\n${task.prompt.slice(0, 2500)}`,
-				task.error ? `Last error/failure:\n${task.error.slice(0, 1200)}` : '',
-				`The acceptance ledger is AgentRun ${ledger.runId ?? '(unavailable)'}. It has ${ledger.openFindings ?? 0} open review finding(s) and/or failing checks. Required checks: ${(task.requiredChecks ?? []).join(', ') || '(existing ledger checks)'}. Address them and record evidence on that exact acceptance run, then stop.`,
-			]
-				.filter(Boolean)
-				.join('\n\n');
-			const fixPrompt = fixContext;
+			const acceptanceRun = ledger.runId ? getAgentRun(ledger.runId) : undefined;
+			const fixPrompt = buildOrchestratorFixPrompt(task, ledger, acceptanceRun);
 			const agentId = task.agentId;
 			if (!agentId) return { success: false, error: 'no agent bound' };
 			if (programPausedNow()) return { success: false, error: 'program paused' };

@@ -13,6 +13,7 @@ import {
 import type { PianolaSupervisorSnapshot } from '../../main/ipc/handlers/pianola';
 import type { PianolaSweepResult } from '../../main/pianola/pianola-driver-host';
 import type { PianolaPrWatchResult } from '../../main/pianola/pianola-pr-watch';
+import type { MergeReviewedResult } from '../../shared/pianola/pianola-merge-reviewed';
 import { MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
 import {
 	hasInvalidLocalEndpoint,
@@ -384,4 +385,18 @@ export async function pianolaPrStatus(options: CliJsonOption & { fix?: boolean }
 			`Dispatched CI fix prompts for ${result.dispatchedFixes.length} PR(s): ${result.dispatchedFixes.map((f) => `#${f.prNumber}`).join(', ')}`
 		);
 	}
+}
+
+/** Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app). */
+export async function pianolaMergeReviewed(runId: string, options: CliJsonOption): Promise<void> {
+	ensurePianolaEnabled(options.json);
+	const result = await invoke<MergeReviewedResult>(options, 'pianola:merge-reviewed', runId);
+	if (!result.ok) {
+		return fail(result.error ?? 'Reviewed merge did not complete', options.json);
+	}
+	report(
+		options,
+		`Merged reviewed commit ${result.reviewedCommit?.slice(0, 12) ?? ''} (${result.branch}) into ${result.baseBranch} as ${result.mergeCommit?.slice(0, 12) ?? ''}. Nothing was pushed.`,
+		{ ...result }
+	);
 }

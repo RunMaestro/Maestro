@@ -89,6 +89,27 @@ describe('AgentRun IPC handlers', () => {
 		expect(result).toEqual({ success: true, run: { id: 'run-1' } });
 	});
 
+	it('rejects IPC tampering with Pianola-managed runs or reviewedCommit metadata', async () => {
+		const recordHandler = registeredHandlers.get('agentRun:record');
+		const eventHandler = registeredHandlers.get('agentRun:event');
+
+		const r1 = await recordHandler?.({}, { id: 'pianola:plan-1:task-1' });
+		expect(r1).toMatchObject({ success: false });
+		expect(storeMocks.upsertAgentRun).not.toHaveBeenCalled();
+
+		const r2 = await recordHandler?.(
+			{},
+			{ id: 'run-1', metadata: { reviewedCommit: 'a'.repeat(40) } }
+		);
+		expect(r2).toMatchObject({ success: false });
+		expect(storeMocks.upsertAgentRun).not.toHaveBeenCalled();
+
+		storeMocks.getAgentRun.mockReturnValueOnce({ id: 'uuid-1', source: 'pianola:plan-1' });
+		const r3 = await eventHandler?.({}, { id: 'evt-1', runId: 'uuid-1', status: 'completed' });
+		expect(r3).toMatchObject({ success: false });
+		expect(storeMocks.appendAgentRunEvent).not.toHaveBeenCalled();
+	});
+
 	it('shows a run when it exists', async () => {
 		storeMocks.getAgentRun.mockReturnValue({ id: 'run-1' });
 		const handler = registeredHandlers.get('agentRun:show');

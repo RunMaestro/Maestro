@@ -4270,6 +4270,14 @@ Inspect open pull requests and CI checks across active driven branches, optional
 | `--fix`  | Dispatch failing CI check logs back into idle owning agent tabs | -       |
 | `--json` | Output as JSON                                                  | -       |
 
+## `maestro-cli pianola merge-reviewed <runId>`
+
+Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app; never pushes)
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
 ## `maestro-cli pianola presets`
 
 List built-in plain-English instruction presets for Pianola
@@ -4400,12 +4408,15 @@ Show one plan: its tasks, statuses, and dependencies
 
 Run a saved plan to completion, dispatching tasks as their dependencies finish
 
-| Option                 | Description                               | Default |
-| ---------------------- | ----------------------------------------- | ------- |
-| `--interval <seconds>` | Polling interval in seconds (default 5)   | -       |
-| `--concurrency <n>`    | Max tasks running at once (default 3)     | -       |
-| `--once`               | Run a single iteration instead of looping | -       |
-| `--json`               | Output as JSON (for scripting)            | -       |
+| Option                    | Description                                                                           | Default |
+| ------------------------- | ------------------------------------------------------------------------------------- | ------- |
+| `--interval <seconds>`    | Polling interval in seconds (default 5)                                               | -       |
+| `--concurrency <n>`       | Max tasks running at once (default 3)                                                 | -       |
+| `--once`                  | Run a single iteration instead of looping                                             | -       |
+| `--baseline`              | Run validation checks on the starting checkout first and block only on new failures   | -       |
+| `--review`                | Run independent cross-family review-by-execution after validation passes              | -       |
+| `--reviewers <providers>` | Comma-separated CLI providers for independent review (must differ from worker family) | -       |
+| `--json`                  | Output as JSON (for scripting)                                                        | -       |
 
 ## `maestro-cli pianola validate <planId> <taskId>`
 

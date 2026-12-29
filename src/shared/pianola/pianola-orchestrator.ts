@@ -44,7 +44,7 @@ import type { PianolaProgramCharter } from './pianola-programs';
 export type { AgentRunState } from './pianola-completion-detector';
 
 /** Bounded auto-fix attempts before a needs_review task escalates (F8 / ISC-8.8). */
-const MAX_FIX_ATTEMPTS = 3;
+const MAX_FIX_ATTEMPTS = 2;
 
 /**
  * The carried state of an orchestration run: the live plan plus the last observed
@@ -79,6 +79,8 @@ export interface PianolaTaskLedger {
 	checksPending?: boolean;
 	openCriticalOrHighFindings?: number;
 	openFindings?: number;
+	/** Concrete summary of failing checks and/or open blocking review findings for escalation and repair. */
+	failureSummary?: string;
 	pullRequestUrl?: string;
 	merged?: boolean;
 }
@@ -136,6 +138,10 @@ export interface OrchestratorDeps {
 	validate?: (
 		task: PianolaTask
 	) => Promise<{ verdict: 'verified' | 'failed' | 'unknown'; reason: string }>;
+	/** Optional independent cross-family review-by-execution after validation passes. */
+	review?: (
+		task: PianolaTask
+	) => Promise<{ verdict: 'accept' | 'fix' | 'unavailable'; reason: string }>;
 	/**
 	 * F8 reactive loop (optional, gated by the CLI on encore/autopilot): dispatch
 	 * a bounded fix agent for a task whose run needs review. Returns success.
@@ -293,20 +299,42 @@ export async function runOrchestratorIteration(
 					continue;
 				}
 			}
+			let unknownAttempts = task.validationUnknownAttempts ?? 0;
 			if (task.validation && deps.validate) {
 				const validation = await deps.validate(task);
 				if (validation.verdict === 'unknown') {
-					const attempts = (task.validationUnknownAttempts ?? 0) + 1;
+					const attempts = unknownAttempts + 1;
 					plan = markTaskStatus(plan, task.id, attempts >= 2 ? 'needs_review' : 'running', {
 						validationUnknownAttempts: attempts,
-						...(attempts >= 2 ? { error: validation.reason } : {}),
+						...(attempts >= 2 ? { holdReason: undefined, error: validation.reason } : {}),
 					});
 					continue;
 				}
+				unknownAttempts = 0;
 				plan = markTaskStatus(plan, task.id, task.status, { validationUnknownAttempts: 0 });
 				if (validation.verdict === 'failed') {
 					failedValidationTaskIds.add(task.id);
 					plan = markTaskStatus(plan, task.id, 'needs_review', { error: validation.reason });
+				}
+			}
+			if (!failedValidationTaskIds.has(task.id) && deps.review) {
+				const reviewed = await deps.review(task);
+				if (reviewed.verdict === 'unavailable') {
+					const attempts = unknownAttempts + 1;
+					plan = markTaskStatus(plan, task.id, attempts >= 2 ? 'needs_review' : 'running', {
+						validationUnknownAttempts: attempts,
+						...(attempts >= 2 ? { holdReason: undefined, error: reviewed.reason } : {}),
+					});
+					continue;
+				}
+				unknownAttempts = 0;
+				plan = markTaskStatus(plan, task.id, task.status, { validationUnknownAttempts: 0 });
+				if (reviewed.verdict === 'fix') {
+					failedValidationTaskIds.add(task.id);
+					plan = markTaskStatus(plan, task.id, 'needs_review', {
+						holdReason: 'acceptance',
+						error: reviewed.reason,
+					});
 				}
 			}
 			// F8 (ISC-8.4): settle on the ledger, not busy-to-idle alone. Open
@@ -401,6 +429,8 @@ export async function runOrchestratorIteration(
 			} else if (
 				task.status === 'needs_review' &&
 				task.holdReason === 'acceptance' &&
+				(task.validationUnknownAttempts ?? 0) < 2 &&
+				!failedValidationTaskIds.has(task.id) &&
 				!blocked &&
 				ledger &&
 				(!task.requiredChecks?.length || ledger.checksPassed === true) &&
@@ -436,8 +466,9 @@ export async function runOrchestratorIteration(
 				});
 				continue;
 			}
-			// Infrastructure failures are not candidate failures and must not trigger a fix or merge.
-			if (task.validation && (task.validationUnknownAttempts ?? 0) >= 2) continue;
+			// Infrastructure failures (validation unknown or reviewer unavailable) are not
+			// candidate failures and must not trigger a fix or merge.
+			if ((task.validationUnknownAttempts ?? 0) >= 2) continue;
 			const ledger = deps.getRunLedger ? await deps.getRunLedger(task) : undefined;
 			if (ledger?.executionComplete === false) continue;
 			// Fully green (zero open findings of ANY severity AND checks passed): the
@@ -473,8 +504,11 @@ export async function runOrchestratorIteration(
 			// Still needs work: dispatch a bounded fix, or escalate when capped.
 			const attempts = task.fixAttempts ?? 0;
 			if (attempts >= maxFixAttempts) {
+				const remaining = (ledger?.failureSummary || task.error || '').trim().slice(0, 800);
 				plan = markTaskStatus(plan, task.id, 'failed', {
-					error: `fix loop exhausted after ${attempts} attempts; escalated to user`,
+					error: remaining
+						? `fix loop exhausted after ${attempts} attempts; escalated to user: ${remaining}`
+						: `fix loop exhausted after ${attempts} attempts; escalated to user`,
 				});
 				failedTaskIds.push(task.id);
 				await safeNotify(deps, plan.tasks.find((t) => t.id === task.id) ?? task);
@@ -496,6 +530,7 @@ export async function runOrchestratorIteration(
 				plan = markTaskStatus(plan, task.id, 'fixing', {
 					tabId: undefined,
 					executionRunId: undefined,
+					holdReason: undefined,
 					completionCursor: '',
 					fixAttempts: attempts + 1,
 				});
@@ -515,6 +550,7 @@ export async function runOrchestratorIteration(
 						runId: ledger.runId,
 						tabId: fix.tabId,
 						executionRunId: undefined,
+						holdReason: undefined,
 						completionCursor: '',
 						fixAttempts: attempts + 1,
 						validationUnknownAttempts: 0,
@@ -526,6 +562,7 @@ export async function runOrchestratorIteration(
 					plan = markTaskStatus(plan, task.id, 'needs_review', {
 						tabId: task.tabId,
 						executionRunId: task.executionRunId,
+						holdReason: task.holdReason,
 						fixAttempts: attempts,
 					});
 					deps.log(

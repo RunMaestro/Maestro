@@ -1,0 +1,586 @@
+/**
+ * Independent cross-family review-by-execution contract for Pianola orchestrator tasks.
+ *
+ * Pure module: selects cross-family reviewers, builds execution-focused review prompts,
+ * strictly validates reviewer JSON verdicts (rejecting diff-only approvals and
+ * unverified objections), and applies verdicts to AgentRun records without letting
+ * minor notes trigger infinite repair loops.
+ */
+
+import type { AgentRun, AgentRunReviewFinding } from '../agent-run/types';
+import { createOutputParser } from '../maestro-lib/parsers/parser-factory';
+import { isRecord } from '../typeGuards';
+
+export const SUPPORTED_REVIEW_PROVIDERS = [
+	'claude-code',
+	'codex',
+	'gemini-cli',
+	'antigravity',
+	'opencode',
+	'omp',
+	'pi',
+	'qwen3-coder',
+] as const;
+
+export type ReviewCliProvider = (typeof SUPPORTED_REVIEW_PROVIDERS)[number];
+
+export interface ReviewCliInvocation {
+	command: string;
+	args: string[];
+	input: string;
+	env?: Record<string, string>;
+}
+
+export interface ReviewFinding {
+	problem: string;
+	command: string;
+	observed: string;
+	expected?: string;
+	blocking: boolean;
+	file?: string;
+	line?: number;
+}
+
+export interface ReviewVerdict {
+	verdict: 'accept' | 'fix';
+	reason: string;
+	checked: string[];
+	blocking: ReviewFinding[];
+	minor: ReviewFinding[];
+}
+
+export type ReviewerRunOutcome =
+	| { ok: true; reviewer: string; verdict: ReviewVerdict }
+	| { ok: false; reviewer: string; error: string };
+
+export interface ReviewProviderCandidate {
+	id: string;
+	model?: string;
+	path?: string;
+}
+
+export const REVIEW_VERDICT_SCHEMA: Record<string, unknown> = {
+	type: 'object',
+	additionalProperties: false,
+	required: ['verdict', 'reason', 'checked', 'findings'],
+	properties: {
+		verdict: { type: 'string', enum: ['accept', 'fix'] },
+		reason: { type: 'string' },
+		checked: { type: 'array', items: { type: 'string' } },
+		findings: {
+			type: 'array',
+			items: {
+				type: 'object',
+				additionalProperties: false,
+				required: ['problem', 'command', 'observed', 'blocking'],
+				properties: {
+					problem: { type: 'string' },
+					command: { type: 'string' },
+					observed: { type: 'string' },
+					expected: { type: 'string' },
+					blocking: { type: 'boolean' },
+					file: { type: 'string' },
+					line: { type: 'number' },
+				},
+			},
+		},
+	},
+};
+
+/** Map a Maestro provider or model string to its vendor/model family for cross-family review. */
+export function modelFamilyOfProvider(provider: string, model?: string): string {
+	const combined = `${provider} ${model ?? ''}`.toLowerCase();
+	if (/\b(?:claude|anthropic|opus|sonnet|haiku)\b/.test(combined)) return 'anthropic';
+	if (/\b(?:codex|openai|gpt-|o1|o3|o4)\b/.test(combined)) return 'openai';
+	if (/\b(?:gemini|google)\b/.test(combined)) return 'google';
+	if (/\b(?:grok|xai)\b/.test(combined)) return 'xai';
+	return provider.trim().toLowerCase() || 'unknown';
+}
+
+/**
+ * Pick up to `maxReviewers` installed providers from distinct model families that
+ * do not match the worker's own family.
+ */
+export function chooseCrossFamilyReviewers<T extends ReviewProviderCandidate>(
+	workerProvider: string,
+	available: readonly T[],
+	options?: { workerModel?: string; maxReviewers?: number }
+): T[] {
+	const workerFamily = modelFamilyOfProvider(workerProvider, options?.workerModel);
+	const maxReviewers = options?.maxReviewers ?? 2;
+	const chosen: T[] = [];
+	const seenFamilies = new Set<string>([workerFamily]);
+	for (const candidate of available) {
+		if (chosen.length >= maxReviewers) break;
+		const family = modelFamilyOfProvider(candidate.id, candidate.model);
+		if (seenFamilies.has(family)) continue;
+		seenFamilies.add(family);
+		chosen.push(candidate);
+	}
+	return chosen;
+}
+
+/**
+ * Parse and validate one reviewer's JSON verdict.
+ * Enforces:
+ * - `accept` MUST list at least one item in `checked` (no diff-only rubber stamps).
+ * - Every finding MUST include non-empty `problem`, `command`, and `observed`.
+ * - `fix` MUST include at least one `blocking: true` finding.
+ */
+export function parseReviewVerdict(
+	raw: string
+): { ok: true; verdict: ReviewVerdict } | { ok: false; error: string } {
+	const start = raw.indexOf('{');
+	const end = raw.lastIndexOf('}');
+	if (start < 0 || end <= start) {
+		return { ok: false, error: 'Reviewer did not return JSON verdict' };
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw.slice(start, end + 1));
+	} catch {
+		return { ok: false, error: 'Reviewer returned malformed JSON' };
+	}
+	if (!isRecord(parsed)) {
+		return { ok: false, error: 'Reviewer JSON must be an object' };
+	}
+	const verdict = parsed.verdict;
+	if (verdict !== 'accept' && verdict !== 'fix') {
+		return { ok: false, error: 'Reviewer verdict must be "accept" or "fix"' };
+	}
+	const reason = typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, 400) : '';
+	if (!reason) {
+		return { ok: false, error: 'Reviewer verdict missing reason' };
+	}
+	const checked = Array.isArray(parsed.checked)
+		? parsed.checked
+				.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+				.map((item) => item.trim().slice(0, 300))
+				.slice(0, 20)
+		: [];
+	const rawFindings = Array.isArray(parsed.findings) ? parsed.findings : [];
+	const validFindings: ReviewFinding[] = [];
+	for (const entry of rawFindings) {
+		if (!isRecord(entry)) continue;
+		const problem = typeof entry.problem === 'string' ? entry.problem.trim().slice(0, 500) : '';
+		const command = typeof entry.command === 'string' ? entry.command.trim().slice(0, 400) : '';
+		const observed = typeof entry.observed === 'string' ? entry.observed.trim().slice(0, 600) : '';
+		if (!problem || !command || !observed) continue;
+		const expected =
+			typeof entry.expected === 'string' && entry.expected.trim()
+				? entry.expected.trim().slice(0, 400)
+				: undefined;
+		const file =
+			typeof entry.file === 'string' && entry.file.trim()
+				? entry.file.trim().slice(0, 260)
+				: undefined;
+		const line =
+			typeof entry.line === 'number' && Number.isInteger(entry.line) && entry.line > 0
+				? entry.line
+				: undefined;
+		validFindings.push({
+			problem,
+			command,
+			observed,
+			...(expected ? { expected } : {}),
+			blocking: entry.blocking !== false,
+			...(file ? { file } : {}),
+			...(line !== undefined ? { line } : {}),
+		});
+	}
+	const blocking = validFindings.filter((f) => f.blocking);
+	const minor = validFindings.filter((f) => !f.blocking);
+	if (verdict === 'accept' && blocking.length > 0) {
+		return { ok: false, error: 'Reviewer returned accept alongside blocking findings' };
+	}
+	if (verdict === 'accept' && checked.length === 0) {
+		return { ok: false, error: 'Reviewer approved without reporting what it verified' };
+	}
+	if (verdict === 'fix' && blocking.length === 0) {
+		return {
+			ok: false,
+			error: 'Reviewer objected without reproducing a concrete blocking finding',
+		};
+	}
+	return {
+		ok: true,
+		verdict: { verdict, reason, checked, blocking, minor },
+	};
+}
+
+/**
+ * Build an execution-capable CLI invocation for independent cross-family review
+ * inside a disposable git worktree. Unlike memory extraction (`memoryCliInvocation`),
+ * this allows read/exec tools in the scratch checkout and delivers the prompt on
+ * stdin so Windows cmd shims and argv length limits never break.
+ */
+export function buildReviewCliInvocation(
+	provider: ReviewCliProvider,
+	binaryPath: string,
+	prompt: string,
+	model?: string
+): ReviewCliInvocation {
+	const trimmedModel = model?.trim() || '';
+	const fullPrompt = [
+		'You are an independent final reviewer. Inspect and execute verification commands inside this disposable git worktree only. Never modify or push the main checkout. Reply with strict JSON only matching this schema:',
+		JSON.stringify(REVIEW_VERDICT_SCHEMA),
+		'',
+		prompt,
+	].join('\n');
+
+	switch (provider) {
+		case 'claude-code':
+			return {
+				command: binaryPath,
+				args: [
+					'--print',
+					'--output-format',
+					'json',
+					'--json-schema',
+					JSON.stringify(REVIEW_VERDICT_SCHEMA),
+					'--allowedTools',
+					'Bash,Read,Glob,Grep',
+					'--no-session-persistence',
+					...(trimmedModel ? ['--model', trimmedModel] : []),
+				],
+				input: fullPrompt,
+				env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
+			};
+		case 'codex':
+			return {
+				command: binaryPath,
+				args: [
+					'exec',
+					'--json',
+					'--sandbox',
+					'workspace-write',
+					'--skip-git-repo-check',
+					'--ephemeral',
+					'-c',
+					'mcp_servers={}',
+					...(trimmedModel ? ['-m', trimmedModel] : []),
+				],
+				input: fullPrompt,
+			};
+		case 'gemini-cli':
+			return {
+				command: binaryPath,
+				args: ['--output-format', 'json', '--yolo', ...(trimmedModel ? ['-m', trimmedModel] : [])],
+				input: fullPrompt,
+			};
+		case 'antigravity':
+			return {
+				command: binaryPath,
+				args: [
+					'--output-format',
+					'stream-json',
+					'--sandbox',
+					...(trimmedModel ? ['--model', trimmedModel] : []),
+				],
+				input: fullPrompt,
+			};
+		case 'opencode':
+			return {
+				command: binaryPath,
+				args: ['run', '--format', 'json', ...(trimmedModel ? ['--model', trimmedModel] : [])],
+				input: fullPrompt,
+				env: {
+					OPENCODE_CONFIG_CONTENT: '{"permission":{"question":"deny"},"tools":{"question":false}}',
+				},
+			};
+		case 'omp':
+			return {
+				command: binaryPath,
+				args: [
+					'--print',
+					'--mode=json',
+					'--no-session',
+					...(trimmedModel ? [`--model=${trimmedModel}`] : []),
+				],
+				input: fullPrompt,
+			};
+		case 'pi':
+			return {
+				command: binaryPath,
+				args: ['-p', '--mode=json', ...(trimmedModel ? ['--model', trimmedModel] : [])],
+				input: fullPrompt,
+			};
+		case 'qwen3-coder':
+			return {
+				command: binaryPath,
+				args: ['--output-format', 'stream-json', ...(trimmedModel ? ['-m', trimmedModel] : [])],
+				input: fullPrompt,
+			};
+	}
+}
+
+/**
+ * Extract the reviewer's final text payload from provider CLI stdout.
+ * Throws on malformed provider envelopes or explicit provider error responses.
+ */
+export function parseReviewCliStdout(provider: ReviewCliProvider, stdout: string): string {
+	const trimmed = stdout.trim();
+	if (!trimmed) throw new Error(`${provider} CLI produced empty output`);
+
+	if (provider === 'claude-code') {
+		const envelope: unknown = JSON.parse(trimmed);
+		if (!isRecord(envelope) || envelope.is_error === true) {
+			throw new Error('Claude Code CLI review failed');
+		}
+		if (envelope.structured_output !== undefined) {
+			return JSON.stringify(envelope.structured_output);
+		}
+		if (typeof envelope.result === 'string' && envelope.result.trim()) {
+			return envelope.result;
+		}
+		throw new Error('Claude Code CLI returned no review output');
+	}
+
+	if (provider === 'gemini-cli') {
+		try {
+			const envelope: unknown = JSON.parse(trimmed);
+			if (isRecord(envelope)) {
+				if (typeof envelope.response === 'string' && envelope.response.trim()) {
+					return envelope.response;
+				}
+				if (typeof envelope.result === 'string' && envelope.result.trim()) {
+					return envelope.result;
+				}
+			}
+		} catch {
+			// Fall through to raw stdout parsing if Gemini returned plain JSON or text.
+		}
+		return trimmed;
+	}
+
+	if (provider === 'omp') {
+		let content: string | undefined;
+		for (const line of trimmed.split(/\r?\n/)) {
+			if (!line.trim()) continue;
+			const event: unknown = JSON.parse(line);
+			if (!isRecord(event) || event.type !== 'message_end' || !isRecord(event.message)) continue;
+			const message = event.message;
+			if (message.role !== 'assistant' || !Array.isArray(message.content)) continue;
+			const text = message.content
+				.map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
+				.join('');
+			if (text.trim()) content = text;
+		}
+		if (!content) throw new Error('Oh My Pi CLI returned no review output');
+		return content;
+	}
+
+	const parser = createOutputParser(provider);
+	if (parser) {
+		let content: string | undefined;
+		let streamed = '';
+		for (const line of trimmed.split(/\r?\n/)) {
+			if (!line.trim()) continue;
+			const event = parser.parseJsonLine(line);
+			if (!event) continue;
+			if (event.type === 'error') throw new Error(`${provider} CLI review failed`);
+			if (event.type === 'text' && !event.isReasoning) streamed += event.text ?? '';
+			if (event.type === 'result' && event.text?.trim()) content = event.text;
+		}
+		if (content) return content;
+		if (streamed.trim()) return streamed;
+	}
+	return trimmed;
+}
+
+/** Build the execution-focused independent review prompt for a disposable scratch copy. */
+export function buildExecutionReviewPrompt(input: {
+	request: string;
+	diff: string;
+	checksSummary?: string;
+	newFailures?: readonly string[];
+}): string {
+	const clippedRequest = input.request.trim().slice(0, 4000);
+	const clippedDiff = input.diff.trim().slice(0, 24000);
+	const checksBlock = input.checksSummary
+		? `\n\nValidation check summary:\n${input.checksSummary.slice(0, 2000)}`
+		: '';
+	const failuresBlock =
+		input.newFailures && input.newFailures.length > 0
+			? `\n\nNew failure lines vs baseline:\n${input.newFailures.slice(0, 20).join('\n')}`
+			: '';
+	return [
+		'You are an independent final reviewer verifying a change before it reaches the owner.',
+		'Never modify or commit to the main checkout. Use only this disposable working copy.',
+		'',
+		`Owner request:\n${clippedRequest}`,
+		checksBlock,
+		failuresBlock,
+		'',
+		`Full diff:\n\`\`\`diff\n${clippedDiff}\n\`\`\``,
+		'',
+		'Verification rules:',
+		'1. Exercise the changed behavior on realistic cases and edge cases, including failure paths and existing behavior at risk. Reading the diff alone or trusting author-written tests is not enough.',
+		'2. Check every removed or weakened existing test: unless made obsolete by the request, report it as a blocking finding.',
+		'3. Keep checking after finding the first problem so all concrete issues are returned in one round.',
+		'4. Every finding MUST include the exact command or input you ran (`command`) and what you observed (`observed`). Leave out style nits and speculation.',
+		'5. Set `blocking: true` only when the owner should not merge until fixed (wrong behavior in realistic use, broken existing behavior, lost/exposed data, unmet request). Set `blocking: false` for minor rough edges.',
+		'6. Return JSON only matching: {"verdict":"accept"|"fix","reason":"one plain sentence","checked":["what you ran and observed"],"findings":[{"problem":"...","command":"...","observed":"...","expected":"...","blocking":true|false,"file":"optional","line":1}]}',
+	]
+		.filter((line) => line !== undefined)
+		.join('\n');
+}
+
+/**
+ * Apply one completed round of independent reviewer outcomes to an AgentRun.
+ * - Any unavailable reviewer blocks (`verdict: 'unavailable'`); never skipped.
+ * - Prior `open` independent-review findings are marked `fixed` before adding new
+ *   blocking findings so repairs converge cleanly.
+ * - Minor findings (`blocking: false`) are stored as a non-blocking artifact and
+ *   metadata note, never as `status: 'open'` on `run.reviews`.
+ */
+export function applyReviewOutcomesToRun(
+	run: AgentRun,
+	outcomes: readonly ReviewerRunOutcome[],
+	now = Date.now()
+): {
+	nextRun: AgentRun;
+	verdict: 'accept' | 'fix' | 'unavailable';
+	reason: string;
+	blockingCount: number;
+	minorCount: number;
+} {
+	if (outcomes.length === 0) {
+		return {
+			nextRun: run,
+			verdict: 'unavailable',
+			reason: 'No independent reviewers produced a verdict',
+			blockingCount: 0,
+			minorCount: 0,
+		};
+	}
+	const failed = outcomes.filter(
+		(entry): entry is Extract<ReviewerRunOutcome, { ok: false }> => !entry.ok
+	);
+	if (failed.length > 0) {
+		const reason = `Independent review unavailable: ${failed.map((f) => `${f.reviewer}: ${f.error}`).join('; ')}`;
+		return {
+			nextRun: {
+				...run,
+				updatedAt: now,
+				metadata: {
+					...run.metadata,
+					lastReviewError: reason,
+					lastReviewAt: now,
+				},
+			},
+			verdict: 'unavailable',
+			reason,
+			blockingCount: 0,
+			minorCount: 0,
+		};
+	}
+
+	const succeeded = outcomes as Extract<ReviewerRunOutcome, { ok: true }>[];
+	// Mark prior open independent-review findings as fixed before ingesting this round's
+	// reproduced blocking findings so repaired issues do not keep the run permanently red.
+	const priorResolved: AgentRunReviewFinding[] = (run.reviews ?? []).map((finding) =>
+		finding.status === 'open' && finding.category === 'independent-review'
+			? { ...finding, status: 'fixed' }
+			: finding
+	);
+
+	const newBlocking: AgentRunReviewFinding[] = [];
+	const minorNotes: Array<{
+		reviewer: string;
+		problem: string;
+		command: string;
+		observed: string;
+		expected?: string;
+	}> = [];
+	const checked: string[] = [];
+
+	for (const { reviewer, verdict } of succeeded) {
+		for (const item of verdict.checked) {
+			checked.push(`[${reviewer}] ${item}`);
+		}
+		for (const finding of verdict.blocking) {
+			newBlocking.push({
+				severity: 'high',
+				category: 'independent-review',
+				message: finding.problem,
+				status: 'open',
+				...(finding.file ? { file: finding.file } : {}),
+				...(finding.line !== undefined ? { line: finding.line } : {}),
+				...(finding.expected ? { suggestedFix: finding.expected } : {}),
+				metadata: {
+					reviewer,
+					command: finding.command,
+					observed: finding.observed,
+					...(finding.expected ? { expected: finding.expected } : {}),
+				},
+			});
+		}
+		for (const finding of verdict.minor) {
+			minorNotes.push({
+				reviewer,
+				problem: finding.problem,
+				command: finding.command,
+				observed: finding.observed,
+				...(finding.expected ? { expected: finding.expected } : {}),
+			});
+		}
+	}
+
+	const existingArtifacts = (run.artifacts ?? []).filter(
+		(artifact) => artifact.kind !== 'minor-review-notes'
+	);
+	const nextArtifacts =
+		minorNotes.length > 0
+			? [
+					...existingArtifacts,
+					{
+						name: 'Minor review notes',
+						kind: 'minor-review-notes',
+						metadata: { notes: minorNotes, recordedAt: now },
+					},
+				]
+			: existingArtifacts;
+
+	const nextRun: AgentRun = {
+		...run,
+		updatedAt: now,
+		reviews: [...priorResolved, ...newBlocking],
+		artifacts: nextArtifacts,
+		metadata: {
+			...run.metadata,
+			reviewedBy: succeeded.map((s) => s.reviewer),
+			reviewerChecked: checked.slice(0, 30),
+			minorReviewNotes: minorNotes,
+			lastReviewAt: now,
+			lastReviewError: undefined,
+		},
+	};
+
+	if (newBlocking.length > 0) {
+		const top = newBlocking[0];
+		const topMeta = top.metadata as { command?: string; observed?: string } | undefined;
+		const detail = [
+			top.message,
+			topMeta?.command ? `Command: ${topMeta.command}` : '',
+			topMeta?.observed ? `Observed: ${topMeta.observed}` : '',
+		]
+			.filter(Boolean)
+			.join(' | ');
+		return {
+			nextRun,
+			verdict: 'fix',
+			reason: `${newBlocking.length} blocking review finding(s): ${detail}`.slice(0, 600),
+			blockingCount: newBlocking.length,
+			minorCount: minorNotes.length,
+		};
+	}
+
+	return {
+		nextRun,
+		verdict: 'accept',
+		reason: succeeded[0].verdict.reason,
+		blockingCount: 0,
+		minorCount: minorNotes.length,
+	};
+}

@@ -1,0 +1,166 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { execFileSync } from 'child_process';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AgentRun } from '../../../shared/agent-run/types';
+import {
+	mergeReviewedRun,
+	validateReviewedMergeEligibility,
+} from '../../../shared/pianola/pianola-merge-reviewed';
+
+const tempDirs: string[] = [];
+
+function createTempRepo() {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-merge-reviewed-'));
+	tempDirs.push(dir);
+	execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+	execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore' });
+	execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir, stdio: 'ignore' });
+	fs.writeFileSync(path.join(dir, 'file.txt'), 'base\n');
+	execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' });
+	execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' });
+	execFileSync('git', ['checkout', '-b', 'feat/work'], { cwd: dir, stdio: 'ignore' });
+	fs.writeFileSync(path.join(dir, 'feature.txt'), 'reviewed\n');
+	execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' });
+	execFileSync('git', ['commit', '-m', 'add feature'], { cwd: dir, stdio: 'ignore' });
+	const reviewedCommit = execFileSync('git', ['rev-parse', 'HEAD'], {
+		cwd: dir,
+		encoding: 'utf8',
+	}).trim();
+	execFileSync('git', ['checkout', 'main'], { cwd: dir, stdio: 'ignore' });
+	return { dir, reviewedCommit };
+}
+
+function makeEligibleRun(
+	dir: string,
+	reviewedCommit: string,
+	over: Partial<AgentRun> = {}
+): AgentRun {
+	return {
+		id: 'pianola:plan-1:task-1',
+		createdAt: 1000,
+		updatedAt: 1000,
+		provider: 'claude-code',
+		status: 'completed',
+		cwd: dir,
+		repo: dir,
+		branch: 'feat/work',
+		baseBranch: 'main',
+		artifacts: [],
+		touchedFiles: ['feature.txt'],
+		checks: [{ name: 'independent-validation', status: 'passed' }],
+		reviews: [],
+		metadata: { reviewedCommit },
+		...over,
+	};
+}
+
+afterEach(() => {
+	while (tempDirs.length > 0) {
+		fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+	}
+});
+
+describe('pianola-merge-reviewed', () => {
+	it('merges the exact reviewed commit locally into baseBranch', async () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		const run = makeEligibleRun(dir, reviewedCommit);
+		expect(validateReviewedMergeEligibility(run).eligible).toBe(true);
+
+		const res = await mergeReviewedRun(run);
+		expect(res.ok).toBe(true);
+		expect(res.status).toBe('merged');
+		expect(res.reviewedCommit).toBe(reviewedCommit);
+		expect(fs.existsSync(path.join(dir, 'feature.txt'))).toBe(true);
+	});
+
+	it('refuses to merge if the branch moved past the reviewedCommit SHA', async () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		execFileSync('git', ['checkout', 'feat/work'], { cwd: dir, stdio: 'ignore' });
+		fs.writeFileSync(path.join(dir, 'unreviewed.txt'), 'sneaky\n');
+		execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' });
+		execFileSync('git', ['commit', '-m', 'unreviewed commit'], { cwd: dir, stdio: 'ignore' });
+		execFileSync('git', ['checkout', 'main'], { cwd: dir, stdio: 'ignore' });
+
+		const res = await mergeReviewedRun(makeEligibleRun(dir, reviewedCommit));
+		expect(res.ok).toBe(false);
+		expect(res.error).toMatch(/moved since review/i);
+		expect(fs.existsSync(path.join(dir, 'unreviewed.txt'))).toBe(false);
+	});
+
+	it('refuses when checks fail, open review findings remain, or working tree is dirty', async () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		expect(
+			validateReviewedMergeEligibility(
+				makeEligibleRun(dir, reviewedCommit, {
+					reviews: [
+						{ severity: 'high', category: 'independent-review', message: 'bug', status: 'open' },
+					],
+				})
+			).eligible
+		).toBe(false);
+
+		fs.writeFileSync(path.join(dir, 'dirty.txt'), 'uncommitted\n');
+		const dirtyRes = await mergeReviewedRun(makeEligibleRun(dir, reviewedCommit));
+		expect(dirtyRes.ok).toBe(false);
+		expect(dirtyRes.error).toMatch(/uncommitted changes/i);
+	});
+
+	it('rejects unsafe/option-injection branch names', () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		expect(
+			validateReviewedMergeEligibility(makeEligibleRun(dir, reviewedCommit, { branch: '--force' }))
+				.eligible
+		).toBe(false);
+		expect(
+			validateReviewedMergeEligibility(
+				makeEligibleRun(dir, reviewedCommit, { baseBranch: 'main..bad' })
+			).eligible
+		).toBe(false);
+	});
+
+	it('merges a linked worktree branch cleanly when baseBranch is checked out in the primary worktree', async () => {
+		const { dir } = createTempRepo();
+		const wtDir = path.join(
+			os.tmpdir(),
+			`maestro-wt-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+		);
+		tempDirs.push(wtDir);
+		execFileSync('git', ['worktree', 'add', '-b', 'pianola/wt-task', wtDir, 'main'], {
+			cwd: dir,
+			stdio: 'ignore',
+		});
+		fs.writeFileSync(path.join(wtDir, 'wt-feature.txt'), 'from worktree\n');
+		execFileSync('git', ['add', '.'], { cwd: wtDir, stdio: 'ignore' });
+		execFileSync('git', ['commit', '-m', 'worktree commit'], { cwd: wtDir, stdio: 'ignore' });
+		const wtSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+			cwd: wtDir,
+			encoding: 'utf8',
+		}).trim();
+
+		const run = makeEligibleRun(wtDir, wtSha, { branch: 'pianola/wt-task', baseBranch: 'main' });
+		const res = await mergeReviewedRun(run);
+		expect(res.ok).toBe(true);
+		expect(res.status).toBe('merged');
+		expect(fs.existsSync(path.join(dir, 'wt-feature.txt'))).toBe(true);
+	});
+
+	it('restores the previous branch cleanly when a merge conflicts', async () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		// Create a conflicting edit on main and switch back to feat/work before merging.
+		fs.writeFileSync(path.join(dir, 'feature.txt'), 'conflicting main edit\n');
+		execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' });
+		execFileSync('git', ['commit', '-m', 'conflicting main'], { cwd: dir, stdio: 'ignore' });
+		execFileSync('git', ['checkout', 'feat/work'], { cwd: dir, stdio: 'ignore' });
+
+		const res = await mergeReviewedRun(makeEligibleRun(dir, reviewedCommit));
+		expect(res.ok).toBe(false);
+		expect(res.status).toBe('conflict');
+		const activeBranch = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], {
+			cwd: dir,
+			encoding: 'utf8',
+		}).trim();
+		expect(activeBranch).toBe('feat/work');
+	});
+});

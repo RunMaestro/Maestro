@@ -1,0 +1,305 @@
+/**
+ * Commit-pinned local merge for reviewed Pianola AgentRuns.
+ *
+ * Refuses to merge unless the run has passing checks, zero open review findings,
+ * a recorded 40-char `reviewedCommit` SHA, a clean target repository, and the
+ * branch HEAD strictly equals `reviewedCommit`. Never pushes to any remote.
+ */
+
+import * as fs from 'fs';
+import { execFileNoThrow } from '../maestro-lib/launch/exec-file';
+import type { AgentRun } from '../agent-run/types';
+
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+const GIT_TIMEOUT_MS = 30_000;
+
+export interface ReviewedMergeEligibility {
+	eligible: boolean;
+	error?: string;
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
+	repoDir?: string;
+}
+
+export interface MergeReviewedResult {
+	ok: boolean;
+	status: 'merged' | 'conflict' | 'failed';
+	mergeCommit?: string;
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
+	error?: string;
+}
+
+export function isCommitSha(value: unknown): value is string {
+	return typeof value === 'string' && COMMIT_SHA_RE.test(value.trim());
+}
+
+/** Reject leading-dash option injection, whitespace, control characters, and ref-traversal tokens. */
+export function isSafeBranchName(value: unknown): value is string {
+	if (typeof value !== 'string') return false;
+	const name = value.trim();
+	if (!name || name.startsWith('-') || name.endsWith('/') || name.endsWith('.')) return false;
+	if (/[\s~^:?*[\]\\\x00-\x1f\x7f]/.test(name)) return false;
+	if (name.includes('..') || name.includes('@{') || name.includes('//')) return false;
+	return true;
+}
+
+/** Pure eligibility validation for a reviewed AgentRun before any git operation runs. */
+export function validateReviewedMergeEligibility(
+	run: AgentRun | null | undefined
+): ReviewedMergeEligibility {
+	if (!run) return { eligible: false, error: 'Agent run not found.' };
+	if (run.merge?.status === 'merged') {
+		return { eligible: false, error: `Run ${run.id} was already merged.` };
+	}
+	const reviewedCommit =
+		typeof run.metadata?.reviewedCommit === 'string'
+			? run.metadata.reviewedCommit.trim()
+			: undefined;
+	if (!isCommitSha(reviewedCommit)) {
+		return {
+			eligible: false,
+			error: 'This run has no verified reviewedCommit SHA recorded.',
+		};
+	}
+	if (run.checks.length === 0 || !run.checks.every((check) => check.status === 'passed')) {
+		return {
+			eligible: false,
+			error: 'All recorded checks must pass before merging.',
+		};
+	}
+	const openFindings = (run.reviews ?? []).filter((finding) => finding.status === 'open');
+	if (openFindings.length > 0) {
+		return {
+			eligible: false,
+			error: `Cannot merge with ${openFindings.length} open review finding(s).`,
+		};
+	}
+	const branch = run.branch?.trim();
+	const baseBranch = run.baseBranch?.trim();
+	const repoDir = (run.repo || run.cwd)?.trim();
+	if (!branch || !baseBranch) {
+		return {
+			eligible: false,
+			error: 'Run is missing branch or baseBranch metadata required for merge.',
+		};
+	}
+	if (!isSafeBranchName(branch) || !isSafeBranchName(baseBranch)) {
+		return {
+			eligible: false,
+			error: 'Run contains an invalid branch or baseBranch name.',
+		};
+	}
+	if (branch === baseBranch) {
+		return {
+			eligible: false,
+			error: `Branch "${branch}" is already the base branch.`,
+		};
+	}
+	if (!repoDir) {
+		return { eligible: false, error: 'Run has no repository directory recorded.' };
+	}
+	return {
+		eligible: true,
+		reviewedCommit,
+		branch,
+		baseBranch,
+		repoDir,
+	};
+}
+
+async function gitLocal(cwd: string, args: string[]) {
+	return execFileNoThrow('git', args, cwd, {
+		timeout: GIT_TIMEOUT_MS,
+		env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+	});
+}
+
+interface GitWorktreeEntry {
+	path: string;
+	branchRef?: string;
+}
+
+function parseWorktreeListPorcelain(output: string): GitWorktreeEntry[] {
+	const entries: GitWorktreeEntry[] = [];
+	let current: GitWorktreeEntry | null = null;
+	for (const rawLine of output.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line) {
+			if (current) entries.push(current);
+			current = null;
+			continue;
+		}
+		if (line.startsWith('worktree ')) {
+			if (current) entries.push(current);
+			current = { path: line.slice('worktree '.length).trim() };
+		} else if (current && line.startsWith('branch ')) {
+			current.branchRef = line.slice('branch '.length).trim();
+		}
+	}
+	if (current) entries.push(current);
+	return entries;
+}
+
+/**
+ * Resolve the worktree directory where `baseBranch` can be checked out and merged.
+ * When `repoDir` is a linked worktree (e.g. a Pianola-isolated task branch) and
+ * `baseBranch` is already checked out in the primary worktree, git refuses
+ * `git checkout baseBranch` in the linked worktree; targeting the worktree that
+ * owns `refs/heads/${baseBranch}` makes worktree-isolated merges work cleanly.
+ */
+async function resolveMergeCheckoutDir(repoDir: string, baseBranch: string): Promise<string> {
+	const wtRes = await gitLocal(repoDir, ['worktree', 'list', '--porcelain']);
+	if (wtRes.exitCode !== 0) return repoDir;
+	const entries = parseWorktreeListPorcelain(wtRes.stdout);
+	const expectedRef = `refs/heads/${baseBranch}`;
+	const matching = entries.find(
+		(entry) => entry.branchRef === expectedRef && fs.existsSync(entry.path)
+	);
+	return matching?.path ?? repoDir;
+}
+
+/**
+ * Merge the exact `reviewedCommit` SHA of `run` locally into `run.baseBranch`.
+ * Refuses if the target checkout is dirty or if `run.branch` moved past `reviewedCommit`.
+ * Restores the previous branch/HEAD on merge conflict or error. Never pushes to any remote.
+ */
+export async function mergeReviewedRun(
+	run: AgentRun,
+	options?: { repoDirOverride?: string }
+): Promise<MergeReviewedResult> {
+	const check = validateReviewedMergeEligibility(run);
+	if (!check.eligible) {
+		return { ok: false, status: 'failed', error: check.error };
+	}
+	const repoDir = options?.repoDirOverride?.trim() || check.repoDir!;
+	const { reviewedCommit, branch, baseBranch } = check;
+	if (!fs.existsSync(repoDir)) {
+		return { ok: false, status: 'failed', error: `Repository path not found: ${repoDir}` };
+	}
+
+	const [branchValid, baseValid] = await Promise.all([
+		gitLocal(repoDir, ['check-ref-format', '--branch', branch!]),
+		gitLocal(repoDir, ['check-ref-format', '--branch', baseBranch!]),
+	]);
+	if (branchValid.exitCode !== 0 || baseValid.exitCode !== 0) {
+		return {
+			ok: false,
+			status: 'failed',
+			error: `Invalid git branch name: "${branch}" or "${baseBranch}".`,
+		};
+	}
+
+	const mergeDir = await resolveMergeCheckoutDir(repoDir, baseBranch!);
+	const statusRes = await gitLocal(mergeDir, ['status', '--porcelain']);
+	if (statusRes.exitCode !== 0) {
+		return {
+			ok: false,
+			status: 'failed',
+			error: `Not a readable git repository: ${statusRes.stderr.trim() || mergeDir}`,
+		};
+	}
+	if (statusRes.stdout.trim().length > 0) {
+		return {
+			ok: false,
+			status: 'failed',
+			error: `Target checkout (${mergeDir}) has uncommitted changes. Commit or stash them before merging.`,
+		};
+	}
+
+	// Strictly resolve local branch heads (never tags, remote refs, or option flags).
+	const branchTipRes = await gitLocal(mergeDir, [
+		'rev-parse',
+		'--verify',
+		`refs/heads/${branch}^{commit}`,
+	]);
+	if (branchTipRes.exitCode !== 0) {
+		return {
+			ok: false,
+			status: 'failed',
+			error: `Reviewed branch "${branch}" was not found locally in ${mergeDir}.`,
+		};
+	}
+	const actualTip = branchTipRes.stdout.trim();
+	if (actualTip.toLowerCase() !== reviewedCommit!.toLowerCase()) {
+		return {
+			ok: false,
+			status: 'failed',
+			error: `Branch "${branch}" moved since review (expected ${reviewedCommit!.slice(0, 12)}, found ${actualTip.slice(0, 12)}). Re-verify before merging.`,
+		};
+	}
+
+	const baseVerify = await gitLocal(mergeDir, [
+		'rev-parse',
+		'--verify',
+		`refs/heads/${baseBranch}^{commit}`,
+	]);
+	if (baseVerify.exitCode !== 0) {
+		return {
+			ok: false,
+			status: 'failed',
+			error: `Base branch "${baseBranch}" was not found locally.`,
+		};
+	}
+
+	const currentBranchRes = await gitLocal(mergeDir, ['symbolic-ref', '--short', 'HEAD']);
+	const priorBranch = currentBranchRes.exitCode === 0 ? currentBranchRes.stdout.trim() : '';
+	const priorHeadRes = priorBranch ? null : await gitLocal(mergeDir, ['rev-parse', 'HEAD']);
+	const priorDetachedHead =
+		priorHeadRes && priorHeadRes.exitCode === 0 ? priorHeadRes.stdout.trim() : '';
+
+	let switchedToBase = false;
+	if (priorBranch !== baseBranch) {
+		const checkoutRes = await gitLocal(mergeDir, ['checkout', baseBranch!]);
+		if (checkoutRes.exitCode !== 0) {
+			return {
+				ok: false,
+				status: 'failed',
+				error: `Could not switch to base branch "${baseBranch}": ${checkoutRes.stderr.trim()}`,
+			};
+		}
+		switchedToBase = true;
+	}
+
+	// Merge the exact reviewed commit SHA, never a moving branch ref.
+	const mergeRes = await gitLocal(mergeDir, [
+		'merge',
+		'--no-ff',
+		'-m',
+		`Merge reviewed ${branch} (${reviewedCommit!.slice(0, 12)}) into ${baseBranch}`,
+		reviewedCommit!,
+	]);
+	if (mergeRes.exitCode !== 0) {
+		await gitLocal(mergeDir, ['merge', '--abort']);
+		if (switchedToBase) {
+			if (priorBranch) {
+				await gitLocal(mergeDir, ['checkout', priorBranch]);
+			} else if (priorDetachedHead) {
+				await gitLocal(mergeDir, ['checkout', '--detach', priorDetachedHead]);
+			}
+		}
+		const combined = [mergeRes.stdout.trim(), mergeRes.stderr.trim()].filter(Boolean).join('\n');
+		const detail = combined.slice(0, 400);
+		return {
+			ok: false,
+			status: /conflict/i.test(combined) ? 'conflict' : 'failed',
+			reviewedCommit,
+			branch,
+			baseBranch,
+			error: detail || 'git merge failed',
+		};
+	}
+
+	const headRes = await gitLocal(mergeDir, ['rev-parse', 'HEAD']);
+	const mergeCommit = headRes.exitCode === 0 ? headRes.stdout.trim() : reviewedCommit;
+	return {
+		ok: true,
+		status: 'merged',
+		mergeCommit,
+		reviewedCommit,
+		branch,
+		baseBranch,
+	};
+}

@@ -10,11 +10,13 @@ import {
 	upsertAgentRun,
 	upsertCampaign,
 } from '../../../cli/services/agent-run-store';
-import type {
-	AgentRun,
-	AgentRunEvent,
-	AgentRunStatus,
-	AgentRunReviewStatus,
+import {
+	hasUntrustedReviewedCommit,
+	isPianolaManagedRun,
+	type AgentRun,
+	type AgentRunEvent,
+	type AgentRunStatus,
+	type AgentRunReviewStatus,
 } from '../../../shared/agent-run';
 import { assertTransition } from '../../../shared/agent-run/lifecycle';
 import type { Campaign, CampaignStatus } from '../../../shared/campaign';
@@ -72,6 +74,21 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 
 	ipcMain.handle('agentRun:record', async (_event, run: AgentRun) => {
 		try {
+			const existing = run?.id ? getAgentRun(run.id) : undefined;
+			if (isPianolaManagedRun(run) || isPianolaManagedRun(existing)) {
+				return {
+					success: false,
+					error:
+						'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot record or overwrite acceptance verdicts.',
+				};
+			}
+			if (hasUntrustedReviewedCommit(run)) {
+				return {
+					success: false,
+					error:
+						'Cannot manually set metadata.reviewedCommit; only Pianola validation and independent review may stamp reviewed commits.',
+				};
+			}
 			const saved = upsertAgentRun(run);
 			broadcastRunUpdated(saved);
 			return { success: true, run: saved };
@@ -105,6 +122,14 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 
 	ipcMain.handle('agentRun:event', async (_event, event: AgentRunEvent) => {
 		try {
+			const existing = event?.runId ? getAgentRun(event.runId) : undefined;
+			if (isPianolaManagedRun({ id: event?.runId }) || isPianolaManagedRun(existing)) {
+				return {
+					success: false,
+					error:
+						'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot append events or change acceptance status.',
+				};
+			}
 			const saved = appendAgentRunEvent(event);
 			broadcastEventAppended(saved);
 			const run = getAgentRun(saved.runId);
@@ -253,6 +278,13 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 				}
 				const run = getAgentRun(runId);
 				if (!run) return { success: false, error: `Run not found: ${runId}` };
+				if (isPianolaManagedRun(run)) {
+					return {
+						success: false,
+						error:
+							'Pianola acceptance findings are resolved by re-running verification or independent review.',
+					};
+				}
 				if (findingIndex < 0 || findingIndex >= run.reviews.length) {
 					return { success: false, error: `Finding index out of range: ${findingIndex}` };
 				}

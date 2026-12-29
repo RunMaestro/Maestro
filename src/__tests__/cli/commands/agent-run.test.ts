@@ -110,6 +110,86 @@ describe('agent-run command surface', () => {
 		expect(processExitSpy).toHaveBeenCalledWith(1);
 	});
 
+	it('rejects worker attempts to record or overwrite a Pianola acceptance run', () => {
+		const filePath = writeJsonFile('pianola-acceptance.json', {
+			id: 'pianola:plan-1:task-1',
+			createdAt: 1714268000000,
+			updatedAt: 1714268000000,
+			provider: 'claude-code',
+			status: 'completed',
+			artifacts: [],
+			touchedFiles: [],
+			checks: [{ name: 'independent-validation', status: 'passed' }],
+			reviews: [],
+		});
+
+		agentRunRecord({ file: filePath, json: true });
+
+		expect(upsertAgentRun).not.toHaveBeenCalled();
+		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		expect(output).toMatchObject({ success: false, code: 'INVALID_AGENT_RUN' });
+		expect(output.error).toMatch(/exclusively by the orchestrator/i);
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	it('rejects forging captured UUID Pianola runs, reviewedCommit metadata, and Pianola events', () => {
+		vi.mocked(getAgentRun).mockReturnValueOnce({
+			id: 'uuid-captured-1',
+			source: 'pianola:plan-1',
+			metadata: { pianola: { planId: 'plan-1', taskId: 'task-1' } },
+		} as never);
+		const capturedFile = writeJsonFile('captured-forged.json', {
+			id: 'uuid-captured-1',
+			createdAt: 1714268000000,
+			updatedAt: 1714268000000,
+			provider: 'claude-code',
+			status: 'completed',
+			artifacts: [],
+			touchedFiles: [],
+			checks: [{ name: 'independent-validation', status: 'passed' }],
+			reviews: [],
+		});
+
+		agentRunRecord({ file: capturedFile, json: true });
+		expect(upsertAgentRun).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+
+		consoleSpy.mockClear();
+		processExitSpy.mockClear();
+		vi.mocked(getAgentRun).mockReturnValueOnce(undefined);
+		const commitFile = writeJsonFile('forged-commit.json', {
+			id: 'run-ordinary-1',
+			createdAt: 1714268000000,
+			updatedAt: 1714268000000,
+			provider: 'claude-code',
+			status: 'completed',
+			artifacts: [],
+			touchedFiles: [],
+			checks: [],
+			reviews: [],
+			metadata: { reviewedCommit: 'a'.repeat(40) },
+		});
+		agentRunRecord({ file: commitFile, json: true });
+		expect(upsertAgentRun).not.toHaveBeenCalled();
+		expect(JSON.parse(consoleSpy.mock.calls[0][0]).error).toMatch(/reviewedCommit/i);
+
+		consoleSpy.mockClear();
+		processExitSpy.mockClear();
+		vi.mocked(getAgentRun).mockReturnValueOnce({
+			id: 'uuid-captured-1',
+			source: 'pianola:plan-1',
+		} as never);
+		agentRunAppendEvent('uuid-captured-1', {
+			type: 'status_change',
+			status: 'completed',
+			json: true,
+		});
+		expect(appendAgentRunEvent).not.toHaveBeenCalled();
+		expect(JSON.parse(consoleSpy.mock.calls[0][0]).error).toMatch(
+			/exclusively by the orchestrator/i
+		);
+	});
+
 	it('rejects agent runs with malformed child evidence instead of dropping it', () => {
 		const filePath = writeJsonFile('run-with-bad-check.json', {
 			id: 'run-1',

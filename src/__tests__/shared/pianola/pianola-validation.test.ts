@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
 	checkFromVerdict,
+	diffNewFailures,
+	evaluateValidationWithBaseline,
+	extractFailureLines,
+	formatValidationFailureTail,
 	translatePianolaSandboxPath,
 	validatePianolaVerdict,
 	type PianolaSandboxObservation,
@@ -97,12 +101,94 @@ describe('independent validation verdict', () => {
 			'error'
 		);
 	});
-	it('treats ordinary nonzero exit as a failed oracle', () => {
+	it('treats ordinary nonzero exit as a failed oracle and preserves ANSI-free failure tail', () => {
+		const failed = validatePianolaVerdict(spec, {
+			...success,
+			returncode: 1,
+			stderr: '\x1b[31mFAIL src/a.test.ts\x1b[0m\nAssertionError: expected 1 to be 2',
+		});
+		expect(failed.verdict).toBe('failed');
+		expect(failed.reason).toContain('Validation command exited 1');
+		expect(failed.reason).toContain('AssertionError: expected 1 to be 2');
+		expect(failed.reason).not.toContain('\x1b[');
+		expect(formatValidationFailureTail({ stdout: 'a'.repeat(3000), stderr: '' }, 200).length).toBe(
+			203
+		);
+		expect(checkFromVerdict('failed', 'test failed', spec.command, 1, 2).status).toBe('failed');
+	});
+
+	it('compares before-and-after failure lines and filters transient flakes on rerun', () => {
+		const baseline: PianolaSandboxObservation = {
+			...success,
+			returncode: 1,
+			stdout: 'FAIL src/legacy.test.ts (142ms)\n✓ src/core.test.ts',
+		};
+		const sameFailure: PianolaSandboxObservation = {
+			...success,
+			returncode: 1,
+			stdout: 'FAIL src/legacy.test.ts (289ms)\n✓ src/core.test.ts',
+		};
+		expect(extractFailureLines(baseline.stdout)).toEqual(['FAIL src/legacy.test.ts ()']);
+		expect(diffNewFailures(baseline.stdout, sameFailure.stdout)).toEqual([]);
+		expect(evaluateValidationWithBaseline({ spec, after: sameFailure, baseline }).verdict).toBe(
+			'verified'
+		);
+
+		const newRegression: PianolaSandboxObservation = {
+			...success,
+			returncode: 1,
+			stdout: 'FAIL src/legacy.test.ts (120ms)\nFAIL src/new-bug.test.ts (45ms)',
+		};
+		const failedPersistent = evaluateValidationWithBaseline({
+			spec,
+			after: newRegression,
+			baseline,
+			rerun: newRegression,
+		});
+		expect(failedPersistent.verdict).toBe('failed');
+		expect(failedPersistent.reason).toContain('FAIL src/new-bug.test.ts');
+
+		// Transient flake disappears on rerun -> verified
+		const flakeRecovered = evaluateValidationWithBaseline({
+			spec,
+			after: newRegression,
+			baseline,
+			rerun: sameFailure,
+		});
+		expect(flakeRecovered.verdict).toBe('verified');
+
+		// Opaque crash with no structured failure lines fails conservatively
+		const opaqueCrash: PianolaSandboxObservation = {
+			...success,
+			returncode: 137,
+			stdout: '',
+			stderr: 'Killed',
+		};
+		expect(evaluateValidationWithBaseline({ spec, after: opaqueCrash, baseline }).verdict).toBe(
+			'failed'
+		);
+
+		// Opaque crash on rerun cannot clear real new failures
 		expect(
-			validatePianolaVerdict(spec, { ...success, returncode: 1, stderr: 'assertion failed' })
+			evaluateValidationWithBaseline({
+				spec,
+				after: newRegression,
+				baseline,
+				rerun: opaqueCrash,
+			}).verdict
+		).toBe('failed');
+
+		// Infrastructure-unknown baseline (exit 127 command not found) is not treated as a failed baseline
+		const unknownBaseline: PianolaSandboxObservation = {
+			...success,
+			returncode: 127,
+			stdout: '',
+			stderr: 'vitest: not found',
+		};
+		expect(
+			evaluateValidationWithBaseline({ spec, after: sameFailure, baseline: unknownBaseline })
 				.verdict
 		).toBe('failed');
-		expect(checkFromVerdict('failed', 'test failed', spec.command, 1, 2).status).toBe('failed');
 	});
 	it('translates Windows paths but leaves POSIX paths alone', () => {
 		expect(translatePianolaSandboxPath('C:\\Users\\dev\\repo')).toBe('/mnt/c/Users/dev/repo');
