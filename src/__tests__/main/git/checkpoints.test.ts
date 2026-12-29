@@ -20,6 +20,17 @@ vi.mock('../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
+vi.mock('../../../main/utils/remote-git', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../main/utils/remote-git')>();
+	return {
+		...actual,
+		execGit: vi.fn(actual.execGit),
+		execShellRemote: vi.fn(actual.execShellRemote),
+	};
+});
+
+import { execGit, execShellRemote } from '../../../main/utils/remote-git';
+import type { SshRemoteConfig } from '../../../shared/types';
 import {
 	createCheckpoint,
 	deleteCheckpoint,
@@ -625,6 +636,22 @@ describe('restoreCheckpoint', () => {
 		expect(git('show', `${safetyRef}:notes.txt`)).toBe('written after the checkpoint\n');
 	});
 
+	it('saves an ignored file that differs only in letter case from the one it overwrites', async () => {
+		write('Notes.txt', 'from the checkpoint\n');
+		const created = await createCheckpoint({ cwd: repo });
+		fs.rmSync(path.join(repo, 'Notes.txt'));
+		write('.gitignore', 'ignored.txt\nnotes.txt\n');
+		write('notes.txt', 'written after the checkpoint\n');
+		// The setting `git init` writes on macOS and Windows.
+		git('config', 'core.ignorecase', 'true');
+
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+		expect(result.success).toBe(true);
+		const safetyRef = `refs/maestro/checkpoints/${result.safetyCheckpoint!.id}`;
+		expect(git('show', `${safetyRef}:notes.txt`)).toBe('written after the checkpoint\n');
+	});
+
 	it('refuses a checkpoint whose staging tree is gone, before changing anything', async () => {
 		// Staged contents differ from the working tree, so the staging tree is a
 		// different object from the full tree. Otherwise the rewrite below would
@@ -792,6 +819,94 @@ describe('files marked with git add -N', () => {
 	});
 });
 
+describe('an ignored file marked with git add -N', () => {
+	it('comes back when the restore that removed it is undone', async () => {
+		const created = await createCheckpoint({ cwd: repo });
+		write('ignored.txt', 'mine\n');
+		git('add', '-N', '-f', 'ignored.txt');
+		const before = status();
+
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+		expect(result.success).toBe(true);
+		const undo = await restoreCheckpoint({ cwd: repo }, result.safetyCheckpoint!.id);
+
+		expect(undo.success).toBe(true);
+		expect(read('ignored.txt')).toBe('mine\n');
+		expect(status()).toEqual(before);
+	});
+});
+
+describe('files whose changes git was told to overlook', () => {
+	/** The staging area with its marks: `h` is assume-unchanged, `S` skip-worktree. */
+	const index = () => git('ls-files', '-v', '-s');
+
+	describe.each(['--assume-unchanged', '--skip-worktree'])('%s', (mark) => {
+		it.each([
+			['edited on disk', 'local edit\n'],
+			['already as the checkpoint has it', 'original\n'],
+		])('restores one that is %s, and the undo brings everything back', async (_when, onDisk) => {
+			const created = await createCheckpoint({ cwd: repo });
+			write('tracked.txt', 'committed later\n');
+			git('commit', '-am', 'later');
+			git('update-index', mark, 'tracked.txt');
+			write('tracked.txt', onDisk);
+			write('untracked.txt', 'untracked\n');
+			const before = index();
+
+			const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+			expect(result).toMatchObject({ success: true });
+			expect(read('tracked.txt')).toBe('original\n');
+			expect(index()).toMatch(mark === '--skip-worktree' ? /^S .*tracked/m : /^h .*tracked/m);
+
+			const undo = await restoreCheckpoint({ cwd: repo }, result.safetyCheckpoint!.id);
+			expect(undo).toMatchObject({ success: true });
+			expect(read('tracked.txt')).toBe(onDisk);
+			expect(read('untracked.txt')).toBe('untracked\n');
+			expect(index()).toBe(before);
+		});
+
+		it('removes one the checkpoint does not have, and the undo brings it back', async () => {
+			const created = await createCheckpoint({ cwd: repo });
+			write('later.txt', 'later\n');
+			git('add', 'later.txt');
+			git('update-index', mark, 'later.txt');
+			write('later.txt', 'local edit\n');
+
+			const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+			expect(result).toMatchObject({ success: true });
+			expect(exists('later.txt')).toBe(false);
+
+			const undo = await restoreCheckpoint({ cwd: repo }, result.safetyCheckpoint!.id);
+			expect(undo).toMatchObject({ success: true });
+			expect(read('later.txt')).toBe('local edit\n');
+		});
+	});
+
+	it('does not report files outside a sparse checkout as deleted', async () => {
+		write('in/file.txt', 'one\n');
+		write('out/file.txt', 'one\n');
+		git('add', '.');
+		git('commit', '-m', 'dirs');
+		const created = await createCheckpoint({ cwd: repo });
+		write('out/file.txt', 'two\n');
+		git('commit', '-am', 'out');
+		git('sparse-checkout', 'set', 'in');
+		write('in/file.txt', 'edit\n');
+		const before = { status: status(), index: index() };
+
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+		expect(result).toMatchObject({ success: true });
+		expect(read('in/file.txt')).toBe('one\n');
+		// The commit after the checkpoint changed it. Nothing was deleted.
+		expect(status()).toEqual(['M  out/file.txt']);
+
+		const undo = await restoreCheckpoint({ cwd: repo }, result.safetyCheckpoint!.id);
+		expect(undo).toMatchObject({ success: true });
+		expect({ status: status(), index: index() }).toEqual(before);
+		expect(exists('out/file.txt')).toBe(false);
+	});
+});
+
 describe('restoreCheckpoint while something works in the tree', () => {
 	it.each([
 		['before it starts', 0],
@@ -835,6 +950,62 @@ describe('createCheckpoint when git stalls', () => {
 			expect((await createCheckpoint({ cwd: repo })).success).toBe(true);
 		}
 	);
+
+	describe('over SSH', () => {
+		const sshRemote: SshRemoteConfig = {
+			id: 'remote',
+			name: 'Remote',
+			host: 'remote.test',
+			port: 22,
+			username: 'dev',
+			privateKeyPath: '',
+			enabled: true,
+		};
+		const stopped = { stdout: '', stderr: 'Command failed: ssh dev@remote.test', exitCode: 255 };
+
+		/** The repository answers as the remote's, except `stalled`, which ssh ends at its limit. */
+		async function whenStalled(stalled: string) {
+			const actual = await vi.importActual<typeof import('../../../main/utils/remote-git')>(
+				'../../../main/utils/remote-git'
+			);
+			vi.mocked(execGit).mockImplementation(async (args, _cwd, _ssh, _remoteCwd, options) => {
+				if (args[0] !== stalled) return actual.execGit(args, repo, null, undefined, options);
+				expect(options?.timeout).toBeGreaterThan(0);
+				vi.setSystemTime(Date.now() + options!.timeout!);
+				return stopped;
+			});
+			vi.mocked(execShellRemote).mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+		}
+
+		beforeEach(() => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+			vi.mocked(execGit).mockReset();
+			vi.mocked(execShellRemote).mockReset();
+		});
+
+		it('says the time ran out, and limits the cleanup on the same server', async () => {
+			await whenStalled('add');
+			const result = await createCheckpoint({ cwd: repo, remoteCwd: repo, sshRemote });
+			expect(result.error).toMatch(/did not finish reading the working tree in time/);
+			expect(execShellRemote).toHaveBeenCalledOnce();
+			expect(vi.mocked(execShellRemote).mock.calls[0][2]?.timeoutMs).toBeGreaterThan(0);
+		});
+
+		it.each<[string, (target: CheckpointTarget) => Promise<{ success: boolean; error?: string }>]>([
+			['checkpoint', (target) => createCheckpoint(target)],
+			['restore', (target) => restoreCheckpoint(target, '20261229-101500-abc123')],
+		])('a %s gives up on a server that never says where the tree is', async (_name, start) => {
+			await whenStalled('rev-parse');
+			expect(await start({ cwd: repo, remoteCwd: repo, sshRemote })).toEqual({
+				success: false,
+				error: 'Git did not answer in time',
+			});
+		});
+	});
 });
 
 describe('deleteCheckpoint', () => {

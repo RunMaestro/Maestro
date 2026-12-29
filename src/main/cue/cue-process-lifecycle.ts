@@ -104,6 +104,8 @@ export interface CueProcessInfo {
 	startTime: number;
 	/** For SSH spawns: the agent invocation running on the remote host. */
 	sshRemoteCommand?: string;
+	/** Whether the agent runs on a remote host. A prompt-file run says so only here. */
+	overSsh: boolean;
 }
 
 /** Result of a process execution */
@@ -1004,6 +1006,7 @@ export function getProcessList(): CueProcessInfo[] {
 				toolType: entry.toolType,
 				startTime: entry.startTime,
 				sshRemoteCommand: entry.sshRemoteCommand,
+				overSsh: Boolean(entry.sshRemoteCommand || entry.sshRemotePromptArtifactPath),
 			});
 		}
 	}

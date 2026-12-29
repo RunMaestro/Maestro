@@ -64,8 +64,8 @@ async function resolveWorkTreeRoot(
 		sshRemote ? dir : undefined
 	);
 	if (result.exitCode !== 0) return null;
-	const root = result.stdout.trim();
-	return root || null;
+	// Never `trim()`: a directory name may itself start or end with a space.
+	return result.stdout.replace(/\r?\n$/, '') || null;
 }
 
 /**
@@ -125,18 +125,23 @@ export async function openGuardedWorkTree(
 ): Promise<GuardedWorkTree | null> {
 	const root = await resolveWorkTreeRoot(sshRemote ? remoteCwd || cwd : cwd, sshRemote);
 	if (!root) return null;
-	const pathMod = sshRemote ? path.posix : path;
 	const localRoot = sshRemote ? root : await realpathOrSelf(root);
 	return {
 		remoteSync: remoteSyncsInFlight.get(workTreeKey(sshRemote?.id, root))?.operation,
 		holds: async (candidate, sshRemoteId) => {
 			if (sshRemoteId !== (sshRemote?.id ?? undefined)) return false;
-			const dir = sshRemote ? candidate : await realpathOrSelf(candidate);
-			if (!isWithin(dir, localRoot, pathMod)) return false;
+			if (sshRemote) {
+				if (candidate === root) return true;
+				// Git resolves the symlinks on the host, which a path comparison here cannot.
+				const candidateRoot = await resolveWorkTreeRoot(candidate, sshRemote);
+				return candidateRoot ? candidateRoot === root : isWithin(candidate, root, path.posix);
+			}
+			const dir = await realpathOrSelf(candidate);
+			if (!isWithin(dir, localRoot, path)) return false;
 			if (dir === localRoot) return true;
 			// A worktree nested inside the repo is its own work tree.
-			const ownRoot = await resolveWorkTreeRoot(dir, sshRemote);
-			return !ownRoot || (sshRemote ? ownRoot : await realpathOrSelf(ownRoot)) === localRoot;
+			const ownRoot = await resolveWorkTreeRoot(dir);
+			return !ownRoot || (await realpathOrSelf(ownRoot)) === localRoot;
 		},
 	};
 }

@@ -2,11 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Work trees on the fake disk. `rev-parse --show-toplevel` answers with the
 // deepest root that contains the directory, as git does.
-const ROOTS = ['/repo', '/repo/.wt/nested', '/worktrees/feature'];
+const ROOTS = ['/repo', '/repo/.wt/nested', '/worktrees/feature', '/worktrees/ends in a space '];
+// Symlinks on the SSH host. Git answers with the real path.
+const REMOTE_LINKS: Record<string, string> = { '/home/me/project': '/repo' };
 
 vi.mock('../../../main/utils/remote-git', () => ({
-	execGit: vi.fn(async (_args: string[], localCwd: string, _ssh?: unknown, remoteCwd?: string) => {
-		const dir = remoteCwd || localCwd;
+	execGit: vi.fn(async (_args: string[], localCwd: string, ssh?: unknown, remoteCwd?: string) => {
+		const asked = remoteCwd || localCwd;
+		const dir = (ssh ? REMOTE_LINKS[asked] : undefined) ?? asked;
 		const root = ROOTS.filter((r) => dir === r || dir.startsWith(`${r}/`)).sort(
 			(a, b) => b.length - a.length
 		)[0];
@@ -19,9 +22,11 @@ vi.mock('../../../main/utils/remote-git', () => ({
 import {
 	beginRemoteSync,
 	branchSwitchBlocker,
+	openGuardedWorkTree,
 	__resetBranchSwitchGuardForTests,
 	type WorkTreeProcess,
 } from '../../../main/utils/branch-switch-guard';
+import type { SshRemoteConfig } from '../../../shared/types';
 
 const AGENT = '11111111-2222-3333-4444-555555555555';
 const OTHER = '66666666-7777-8888-9999-000000000000';
@@ -105,6 +110,21 @@ describe('branchSwitchBlocker', () => {
 			'/repo'
 		);
 		expect(result).toBeNull();
+	});
+
+	it('sees a turn in a work tree whose name ends in a space', async () => {
+		const tree = '/worktrees/ends in a space ';
+		const result = await branchSwitchBlocker(deps([proc(`${AGENT}-ai-tab1`, tree)]), tree);
+		expect(result).toMatch(/^Maestro/);
+	});
+
+	it('follows a symlink on the SSH host, and keeps a nested work tree apart', async () => {
+		const ssh = { id: 'box' } as SshRemoteConfig;
+		const tree = await openGuardedWorkTree('/not/here', ssh, '/repo');
+		expect(await tree!.holds('/home/me/project', 'box')).toBe(true);
+		expect(await tree!.holds('/repo/src', 'box')).toBe(true);
+		expect(await tree!.holds('/repo/.wt/nested', 'box')).toBe(false);
+		expect(await tree!.holds('/home/me/project', 'other-box')).toBe(false);
 	});
 
 	it('prefers projectPath over cwd (SSH spawns run locally from home)', async () => {

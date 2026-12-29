@@ -107,6 +107,13 @@ export interface CheckpointTarget {
  */
 const SNAPSHOT_TIME_LIMIT_MS = 9 * 60 * 1000;
 
+/**
+ * For the two quick commands around a snapshot: finding the tree's root, and
+ * removing the scratch index. Over SSH, a server that stops answering would
+ * otherwise keep them waiting for good.
+ */
+const SHORT_COMMAND_TIME_LIMIT_MS = 30 * 1000;
+
 /** A target whose git commands all have to finish by `deadline` (epoch ms). */
 interface TimedTarget extends CheckpointTarget {
 	deadline?: number;
@@ -118,16 +125,21 @@ interface TimedTarget extends CheckpointTarget {
  */
 export type RestoreBlocker = () => Promise<string | null>;
 
-function run(
+async function run(
 	target: TimedTarget,
 	args: string[],
 	env?: Record<string, string>
 ): Promise<ExecResult> {
+	const { deadline } = target;
 	const effectiveRemoteCwd = target.sshRemote ? target.remoteCwd || target.cwd : undefined;
-	return execGit(args, target.cwd, target.sshRemote, effectiveRemoteCwd, {
+	const result = await execGit(args, target.cwd, target.sshRemote, effectiveRemoteCwd, {
 		...(env ? { env } : {}),
-		...(target.deadline ? { timeout: Math.max(1, target.deadline - Date.now()) } : {}),
+		...(deadline ? { timeout: Math.max(1, deadline - Date.now()) } : {}),
 	});
+	// Stopped at its time limit, ssh still exits with a code of its own (255), so
+	// the result alone reads as an ordinary failure.
+	const ranOutOfTime = deadline !== undefined && result.exitCode !== 0 && Date.now() >= deadline;
+	return ranOutOfTime ? { ...result, exitCode: 'ETIMEDOUT' } : result;
 }
 
 /** git's stderr is the useful half of a failure; fall back to stdout, then a label. */
@@ -192,6 +204,7 @@ async function removeScratchIndex(target: CheckpointTarget, indexPath: string): 
 		if (target.sshRemote) {
 			await execShellRemote(`rm -f ${shellEscape(indexPath)}`, target.sshRemote, {
 				cwd: target.remoteCwd || target.cwd,
+				timeoutMs: SHORT_COMMAND_TIME_LIMIT_MS,
 			});
 			return;
 		}
@@ -215,11 +228,15 @@ async function readHead(target: TimedTarget): Promise<string | null> {
 	return result.stdout.trim() || null;
 }
 
-/** Absolute path of the working tree, as git sees it. */
-async function readWorktreeRoot(target: CheckpointTarget): Promise<string | null> {
-	const result = await run(target, ['rev-parse', '--show-toplevel']);
-	if (result.exitCode !== 0) return null;
-	return pathFromGit(result.stdout);
+/** Absolute path of the working tree, as git sees it, or why it is not known. */
+async function readWorktreeRoot(
+	target: CheckpointTarget
+): Promise<{ root: string; error?: undefined } | { root?: undefined; error: string }> {
+	const deadline = Date.now() + SHORT_COMMAND_TIME_LIMIT_MS;
+	const result = await run({ ...target, deadline }, ['rev-parse', '--show-toplevel']);
+	if (isGitTimeout(result)) return { error: 'Git did not answer in time' };
+	const root = result.exitCode === 0 ? pathFromGit(result.stdout) : null;
+	return root ? { root } : { error: 'Not a git repository' };
 }
 
 /**
@@ -293,10 +310,8 @@ export async function createCheckpoint(
 	target: CheckpointTarget,
 	options: CreateCheckpointOptions = {}
 ): Promise<CheckpointResult> {
-	const worktreePath = await readWorktreeRoot(target);
-	if (!worktreePath) {
-		return { success: false, error: 'Not a git repository' };
-	}
+	const { root: worktreePath, error } = await readWorktreeRoot(target);
+	if (!worktreePath) return { success: false, error };
 	return treeLocks.enqueue(treeLockKey(target, worktreePath), () =>
 		createCheckpointAtRoot(atWorktreeRoot(target, worktreePath), worktreePath, options)
 	);
@@ -394,6 +409,10 @@ async function createCheckpointAtRoot(
 		if (add.exitCode !== 0) {
 			return { success: false, error: failureText(add, 'git add failed') };
 		}
+		// The seed has no entry for a file marked with `git add -N`, so the add
+		// above skips the ignored ones.
+		const marked = await addPaths(root, ['-f'], intentToAdd.paths, env);
+		if (marked) return { success: false, error: failureText(marked, 'git add -f failed') };
 		// An ignored-inclusive checkpoint already holds them all.
 		if (restoringTree && !includeIgnored) {
 			// Listed from the scratch index, now that it matches the disk. The real
@@ -557,7 +576,7 @@ export async function listCheckpoints(
 		? checkpoints
 		: filterCheckpointsForWorktree(
 				checkpoints,
-				(await readWorktreeRoot(target)) || target.cwd,
+				(await readWorktreeRoot(target)).root || target.cwd,
 				hasPosixPaths(target)
 			);
 
@@ -605,10 +624,8 @@ export async function restoreCheckpoint(
 	// `git clean` below is cwd-relative, so the whole restore runs from the
 	// worktree root. Restoring from a subdirectory would leave every file added
 	// outside it in place - a partial restore reported as a complete one.
-	const worktreeRoot = await readWorktreeRoot(target);
-	if (!worktreeRoot) {
-		return { success: false, error: 'Not a git repository' };
-	}
+	const { root: worktreeRoot, error } = await readWorktreeRoot(target);
+	if (!worktreeRoot) return { success: false, error };
 	return treeLocks.enqueue(treeLockKey(target, worktreeRoot), () =>
 		restoreAtRoot(atWorktreeRoot(target, worktreeRoot), worktreeRoot, id, blocker)
 	);
@@ -692,6 +709,16 @@ async function restoreAtRoot(
 		};
 	}
 
+	const hidden = await hiddenFilesInTheWay(root, checkpoint, safetyCheckpoint);
+	if (!hidden) {
+		await dropSafetyCheckpoint();
+		return {
+			success: false,
+			error:
+				'Could not list the files marked skip-worktree or assume-unchanged; nothing was changed.',
+		};
+	}
+
 	// Asked again because the safety checkpoint can take minutes on a large tree,
 	// long enough for an agent to have started a turn since the first answer.
 	const blockedSince = await blocker();
@@ -700,17 +727,10 @@ async function restoreAtRoot(
 		return { success: false, error: blockedSince };
 	}
 
-	// Remove the untracked files, before the snapshot comes back: the
-	// `.gitignore` read here is the user's current one, so what is ignored now
-	// stays. `-x` ONLY when the checkpoint captured ignored files - otherwise
-	// this would delete the .env and build output the snapshot never contained
-	// and cannot put back. The argument list is fixed, so no repository can
-	// grow it past the command-line limit.
-	const cleanFlags = checkpoint.includesIgnored ? ['-x'] : [];
-	const clean = await run(root, ['clean', '-fd', ...cleanFlags]);
-	if (clean.exitCode !== 0) {
-		return { success: false, safetyCheckpoint, error: failureText(clean, 'git clean failed') };
-	}
+	const failure = (await unhideFiles(root, hidden)) ?? (await writeSnapshot(root, checkpoint));
+	const hideFailure = await hideFilesAgain(root, hidden);
+	const error = failure ?? hideFailure;
+	if (error) return { success: false, safetyCheckpoint, error };
 
 	// One added after the checkpoint stays: `clean -fd` skips nested repositories
 	// (removing one takes a second `-f`), and `read-tree` leaves a submodule's
@@ -724,6 +744,36 @@ async function restoreAtRoot(
 		});
 	}
 
+	logger.info(`Restored checkpoint ${id}`, LOG_CONTEXT, {
+		worktreePath: checkpoint.worktreePath,
+		safetyCheckpointId: safetyCheckpoint.id,
+	});
+
+	return {
+		success: true,
+		safetyCheckpoint,
+		...(keptNestedRepositories.length > 0 ? { keptNestedRepositories } : {}),
+	};
+}
+
+/**
+ * Make the files and the staging area what the checkpoint recorded. Returns an
+ * error, or null.
+ */
+async function writeSnapshot(
+	root: CheckpointTarget,
+	checkpoint: GitCheckpoint
+): Promise<string | null> {
+	// Remove the untracked files, before the snapshot comes back: the
+	// `.gitignore` read here is the user's current one, so what is ignored now
+	// stays. `-x` ONLY when the checkpoint captured ignored files - otherwise
+	// this would delete the .env and build output the snapshot never contained
+	// and cannot put back. The argument list is fixed, so no repository can
+	// grow it past the command-line limit.
+	const cleanFlags = checkpoint.includesIgnored ? ['-x'] : [];
+	const clean = await run(root, ['clean', '-fd', ...cleanFlags]);
+	if (clean.exitCode !== 0) return failureText(clean, 'git clean failed');
+
 	// Index + working tree to the snapshot. `--reset` discards conflicting
 	// entries instead of refusing, which is what makes this work on a dirty tree
 	// (the only kind anyone ever restores). `--no-recurse-submodules` overrides a
@@ -736,38 +786,100 @@ async function restoreAtRoot(
 		'--no-recurse-submodules',
 		checkpoint.treeSha,
 	]);
-	if (readTree.exitCode !== 0) {
-		return {
-			success: false,
-			safetyCheckpoint,
-			error: failureText(readTree, 'git read-tree failed'),
-		};
-	}
+	if (readTree.exitCode !== 0) return failureText(readTree, 'git read-tree failed');
 
 	// Rewind the staging area. Without this every file that was untracked at
 	// checkpoint time comes back STAGED, because the snapshot tree necessarily
-	// tracks everything it contains.
-	const restoreIndex = await run(root, ['read-tree', checkpoint.indexTreeSha]);
+	// tracks everything it contains. `--reset` keeps the marks on the entries it
+	// does not change. Without them, git reports every file outside a sparse
+	// checkout as deleted. `-i` leaves the files alone.
+	const restoreIndex = await run(root, ['read-tree', '--reset', '-i', checkpoint.indexTreeSha]);
 	if (restoreIndex.exitCode !== 0) {
-		return {
-			success: false,
-			safetyCheckpoint,
-			error: failureText(restoreIndex, 'git read-tree (index) failed'),
-		};
+		return failureText(restoreIndex, 'git read-tree (index) failed');
 	}
-	const intentToAddError = await restoreIntentToAdd(root, checkpoint.intentToAddTreeSha);
-	if (intentToAddError) return { success: false, safetyCheckpoint, error: intentToAddError };
+	return restoreIntentToAdd(root, checkpoint.intentToAddTreeSha);
+}
 
-	logger.info(`Restored checkpoint ${id}`, LOG_CONTEXT, {
-		worktreePath: checkpoint.worktreePath,
-		safetyCheckpointId: safetyCheckpoint.id,
-	});
+/** Files whose changes git was told to overlook, by the mark that does it. */
+interface HiddenFiles {
+	'assume-unchanged': string[];
+	'skip-worktree': string[];
+}
 
+/**
+ * The hidden files a restore has to write or stage, or that hold local edits.
+ * Git stops at them halfway through a restore, or drops their marks, so the
+ * marks have to come off first. Null when git could not list them.
+ */
+async function hiddenFilesInTheWay(
+	root: CheckpointTarget,
+	checkpoint: GitCheckpoint,
+	safety: GitCheckpoint
+): Promise<HiddenFiles | null> {
+	const listing = await run(root, ['ls-files', '-v', '-z']);
+	if (listing.exitCode !== 0) return null;
+	const hidden: HiddenFiles = { 'assume-unchanged': [], 'skip-worktree': [] };
+	// `<tag> <path>`: the tag is `S` for skip-worktree, and lower case for
+	// assume-unchanged.
+	for (const entry of listing.stdout.split('\0')) {
+		const tag = entry.charAt(0);
+		const path = entry.slice(2);
+		if (tag !== tag.toUpperCase()) hidden['assume-unchanged'].push(path);
+		if (tag.toUpperCase() === 'S') hidden['skip-worktree'].push(path);
+	}
+	if (hidden['assume-unchanged'].length + hidden['skip-worktree'].length === 0) return hidden;
+
+	// The safety checkpoint holds the files as they are on disk, marks or not.
+	const changed = new Set<string>();
+	for (const tree of [checkpoint.treeSha, checkpoint.indexTreeSha, safety.indexTreeSha]) {
+		const diff = await run(root, [
+			'diff-tree',
+			'-r',
+			'-z',
+			'--no-renames',
+			'--name-only',
+			tree,
+			safety.treeSha,
+		]);
+		if (diff.exitCode !== 0) return null;
+		for (const path of diff.stdout.split('\0')) changed.add(path);
+	}
 	return {
-		success: true,
-		safetyCheckpoint,
-		...(keptNestedRepositories.length > 0 ? { keptNestedRepositories } : {}),
+		'assume-unchanged': hidden['assume-unchanged'].filter((path) => changed.has(path)),
+		'skip-worktree': hidden['skip-worktree'].filter((path) => changed.has(path)),
 	};
+}
+
+/** Take the marks off, so git sees and writes these files. Returns an error, or null. */
+async function unhideFiles(root: CheckpointTarget, hidden: HiddenFiles): Promise<string | null> {
+	const failed =
+		(await runOnPaths(
+			root,
+			['update-index', '--no-assume-unchanged'],
+			hidden['assume-unchanged']
+		)) ?? (await runOnPaths(root, ['update-index', '--no-skip-worktree'], hidden['skip-worktree']));
+	return failed && failureText(failed, 'git update-index failed');
+}
+
+/** Mark the files the staging area still has again. Returns an error, or null. */
+async function hideFilesAgain(root: CheckpointTarget, hidden: HiddenFiles): Promise<string | null> {
+	if (hidden['assume-unchanged'].length + hidden['skip-worktree'].length === 0) return null;
+	const listing = await run(root, ['ls-files', '-z']);
+	if (listing.exitCode !== 0) return failureText(listing, 'git ls-files failed');
+	const tracked = new Set(listing.stdout.split('\0'));
+	const stillTracked = (paths: string[]) => paths.filter((path) => tracked.has(path));
+	const failed =
+		(await runOnPaths(
+			root,
+			['update-index', '--assume-unchanged'],
+			stillTracked(hidden['assume-unchanged'])
+		)) ??
+		(await runOnPaths(
+			root,
+			['update-index', '--skip-worktree'],
+			stillTracked(hidden['skip-worktree'])
+		));
+	return failed && failureText(failed, 'git update-index failed');
 }
 
 /**
@@ -789,6 +901,12 @@ async function listIgnoredPaths(
 	return result.stdout.split('\0').filter((entry) => entry.length > 0);
 }
 
+/** How to compare paths here: where the filesystem folds case, `Lib` lands on `lib`. */
+async function readPathFold(root: TimedTarget): Promise<(path: string) => string> {
+	const ignoreCase = await run(root, ['config', '--type=bool', '--get', 'core.ignorecase']);
+	return ignoreCase.stdout.trim() === 'true' ? (path) => path.toLowerCase() : (path) => path;
+}
+
 /**
  * The ignored entries a tree would overwrite: a file the tree also holds, a
  * directory with a path of the tree inside it, or an entry under a path the
@@ -803,10 +921,14 @@ async function ignoredPathsInTree(
 	if (ignored.length === 0) return [];
 	const listing = await run(root, ['ls-tree', '-r', '-z', '--name-only', treeSha]);
 	if (listing.exitCode !== 0) return null;
-	const treePaths = listing.stdout.split('\0').filter((entry) => entry.length > 0);
+	const fold = await readPathFold(root);
+	const treePaths = listing.stdout
+		.split('\0')
+		.filter((entry) => entry.length > 0)
+		.map(fold);
 	const treeSet = new Set(treePaths);
 	return ignored.filter((entry) => {
-		const bare = entry.replace(/\/$/, '');
+		const bare = fold(entry.replace(/\/$/, ''));
 		if (treeSet.has(bare)) return true;
 		for (let slash = bare.indexOf('/'); slash !== -1; slash = bare.indexOf('/', slash + 1)) {
 			if (treeSet.has(bare.slice(0, slash))) return true;
@@ -824,13 +946,23 @@ function literalPathspec(entry: string): string {
 /** Well under Windows' 32,767 character limit for a whole command line. */
 const MAX_PATH_ARGS_LENGTH = 16_000;
 
-/**
- * `git add` the paths, over as many commands as their combined length needs.
- * Returns the first failure, or null when every path was added.
- */
-async function addPaths(
+/** `git add` the paths. Returns the first failure, or null when every path was added. */
+function addPaths(
 	root: TimedTarget,
 	flags: string[],
+	paths: string[],
+	env?: Record<string, string>
+): Promise<ExecResult | null> {
+	return runOnPaths(root, ['add', ...flags], paths.map(literalPathspec), env);
+}
+
+/**
+ * Run a command on the paths, as often as their combined length needs. Returns
+ * the first failure, or null when every run worked.
+ */
+async function runOnPaths(
+	root: TimedTarget,
+	command: string[],
 	paths: string[],
 	env?: Record<string, string>
 ): Promise<ExecResult | null> {
@@ -838,18 +970,18 @@ async function addPaths(
 	let length = 0;
 	const flush = async (): Promise<ExecResult | null> => {
 		if (batch.length === 0) return null;
-		const result = await run(root, ['add', ...flags, '--', ...batch], env);
+		const result = await run(root, [...command, '--', ...batch], env);
 		batch = [];
 		length = 0;
 		return result.exitCode === 0 ? null : result;
 	};
-	for (const spec of paths.map(literalPathspec)) {
-		if (length + spec.length > MAX_PATH_ARGS_LENGTH) {
+	for (const path of paths) {
+		if (length + path.length > MAX_PATH_ARGS_LENGTH) {
 			const failed = await flush();
 			if (failed) return failed;
 		}
-		batch.push(spec);
-		length += spec.length + 1;
+		batch.push(path);
+		length += path.length + 1;
 	}
 	return flush();
 }
@@ -857,12 +989,12 @@ async function addPaths(
 /**
  * Record which files are marked with `git add -N`, as a tree that names them.
  * The commit around it keeps that tree out of reach of `git gc`. Uses the
- * scratch index before the snapshot seeds it. Empty when no file is marked.
+ * scratch index before the snapshot seeds it. No tree when no file is marked.
  */
 async function captureIntentToAdd(
 	root: TimedTarget,
 	env: Record<string, string>
-): Promise<{ treeSha?: string; commitSha?: string } | { error: string }> {
+): Promise<{ paths: string[]; treeSha?: string; commitSha?: string } | { error: string }> {
 	const listing = await run(root, [
 		'diff-files',
 		'--ita-invisible-in-index',
@@ -874,7 +1006,7 @@ async function captureIntentToAdd(
 		return { error: failureText(listing, 'Could not list files marked with git add -N') };
 	}
 	const paths = listing.stdout.split('\0').filter((entry) => entry.length > 0);
-	if (paths.length === 0) return {};
+	if (paths.length === 0) return { paths };
 
 	const failed = await addPaths(root, ['-f'], paths, env);
 	if (failed) return { error: failureText(failed, 'git add (intent to add) failed') };
@@ -892,7 +1024,7 @@ async function captureIntentToAdd(
 	if (commit.exitCode !== 0 || !commitSha) {
 		return { error: failureText(commit, 'git commit-tree (intent to add) failed') };
 	}
-	return { treeSha, commitSha };
+	return { paths, treeSha, commitSha };
 }
 
 /** Mark the recorded files with `git add -N` again. Returns an error, or null. */
@@ -947,9 +1079,7 @@ async function compareNestedRepositories(
 	}
 	if (nested.length === 0) return { overwritten: [], kept: [] };
 
-	// Where the filesystem folds case, a file `Lib` lands on a directory `lib`.
-	const ignoreCase = await run(root, ['config', '--type=bool', '--get', 'core.ignorecase']);
-	const fold = (path: string) => (ignoreCase.stdout.trim() === 'true' ? path.toLowerCase() : path);
+	const fold = await readPathFold(root);
 	const files = restoredFiles.map(fold);
 	const isOverwritten = (repository: string) => {
 		const path = fold(repository);

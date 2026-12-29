@@ -263,7 +263,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 			return agentProcesses.map((proc) => ({
 				agentId: activeRuns.find((run) => run.runId === proc.runId)?.sessionId,
 				cwd: proc.cwd,
-				overSsh: Boolean(proc.sshRemoteCommand),
+				overSsh: proc.overSsh,
 			}));
 		},
 	});
