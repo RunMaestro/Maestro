@@ -157,10 +157,12 @@ vi.mock('../../../main/agents/opencode-config', () => ({
 	withOpenCodeUserDenyRules: vi.fn(async (env: Record<string, string | undefined>) => env),
 }));
 
+const mockSettings: Record<string, unknown> = {};
 vi.mock('../../../cli/services/storage', () => ({
 	getAgentCustomPath: (...args: unknown[]) => mockGetAgentCustomPath(...args),
 	readAgentConfig: (toolType: string) => mockReadAgentConfig(toolType),
 	readSshRemotes: () => mockReadSshRemotes(),
+	readSettingValue: (key: string) => mockSettings[key],
 }));
 
 // The agent's model source: how its source is looked up is run-on.test.ts's
@@ -169,6 +171,7 @@ vi.mock('../../../cli/services/storage', () => ({
 const mockPrepareCliRunOn = vi.fn();
 vi.mock('../../../cli/services/run-on', () => ({
 	prepareCliRunOn: (...args: unknown[]) => mockPrepareCliRunOn(...args),
+	reportedCliModelWindow: async () => undefined,
 }));
 
 // Mock SSH wrapper so SSH tests don't need real ssh/bash on the test machine
@@ -5037,6 +5040,96 @@ describe('agent-spawner', () => {
 				expect(args[args.length - 1]).toContain('user msg');
 				expect(fs.writeFileSync).not.toHaveBeenCalled();
 			});
+		});
+	});
+
+	describe('a refused turn', () => {
+		const line = (record: Record<string, unknown>) => `${JSON.stringify(record)}\n`;
+		const refusedTurn =
+			line({
+				type: 'assistant',
+				session_id: 'sess-1',
+				message: {
+					id: 'm1',
+					model: 'claude-opus-5-6',
+					stop_reason: 'refusal',
+					stop_details: { type: 'refusal', category: 'cyber' },
+				},
+			}) +
+			line({
+				type: 'result',
+				subtype: 'success',
+				is_error: true,
+				result: 'x',
+				session_id: 'sess-1',
+			});
+		const answer = line({
+			type: 'result',
+			subtype: 'success',
+			is_error: false,
+			result: 'Done.',
+			session_id: 'sess-2',
+		});
+
+		beforeEach(() => {
+			mockSettings.refusalSideStepEnabled = true;
+			mockSettings.modelMap = {
+				refusal: { type: 'provider', agentId: 'claude-code', modelId: 'claude-sonnet-5-6' },
+			};
+		});
+		afterEach(() => {
+			for (const key of Object.keys(mockSettings)) delete mockSettings[key];
+		});
+
+		/** Answer the nth process of this test, and let its listeners go before the next one. */
+		async function finish(nth: number, output: string, code = 0) {
+			await waitForSpawnCall(nth);
+			await yieldTick();
+			mockStdout.emit('data', Buffer.from(output));
+			await yieldTick();
+			const child = mockChild as EventEmitter;
+			const closers = child.listeners('close');
+			child.removeAllListeners();
+			mockStdout.removeAllListeners();
+			mockStderr.removeAllListeners();
+			for (const close of closers) close.call(child, code, null);
+		}
+		const call = (nth: number) =>
+			mockSpawn.mock.calls[nth - 1] as unknown as [string, string[], { env: NodeJS.ProcessEnv }];
+
+		it('is asked again on the Refusal model, and that answer is the result', async () => {
+			const pending = spawnAgent('claude-code', '/proj', 'scan it', undefined, {
+				customModel: 'claude-opus-5-6',
+			});
+			await finish(1, refusedTurn, 1);
+			await finish(2, answer);
+
+			expect(await pending).toMatchObject({ success: true, response: 'Done.' });
+			expect(call(1)[2].env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBe('1');
+			expect(call(2)[1].join(' ')).toContain('--model claude-sonnet-5-6');
+			expect(call(2)[2].env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined();
+		});
+
+		it('ends on the own model with its own fallback when the Refusal model fails', async () => {
+			const pending = spawnAgent('claude-code', '/proj', 'scan it', undefined, {
+				customModel: 'claude-opus-5-6',
+			});
+			await finish(1, refusedTurn, 1);
+			await finish(2, '', 1);
+			await finish(3, answer);
+
+			expect(await pending).toMatchObject({ success: true, response: 'Done.' });
+			expect(call(3)[1].join(' ')).toContain('--model claude-opus-5-6');
+			expect(call(3)[2].env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined();
+		});
+
+		it('stands when side-stepping is off', async () => {
+			mockSettings.refusalSideStepEnabled = false;
+			const pending = spawnAgent('claude-code', '/proj', 'scan it');
+			await finish(1, refusedTurn, 1);
+			expect((await pending).success).toBe(false);
+			expect(mockSpawn).toHaveBeenCalledOnce();
+			expect(call(1)[2].env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined();
 		});
 	});
 });

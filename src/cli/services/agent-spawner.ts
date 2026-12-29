@@ -13,6 +13,7 @@ import type {
 	SshRemoteConfig,
 	ToolType,
 	UsageStats,
+	SessionInfo,
 } from '../../shared/types';
 import { createOutputParser } from '../../shared/maestro-lib/parsers/parser-factory';
 import type {
@@ -68,8 +69,16 @@ import { TurnCapture, usageReportingFor } from '../../shared/maestro-lib/run/tur
 import { replaceUsageStats } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import { resolveCliTurnResult, interruptedResult, spawnFailureResult } from './turn-result';
-import { getAgentCustomPath, readAgentConfig, readSshRemotes } from './storage';
-import { prepareCliRunOn } from './run-on';
+import { getAgentCustomPath, readAgentConfig, readSettingValue, readSshRemotes } from './storage';
+import { prepareCliRunOn, reportedCliModelWindow } from './run-on';
+import type { TurnRefusal } from '../../shared/modelRefusal';
+import { refusalLaunchSettings } from '../../shared/refusalSideStep';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { projectTabProvider } from '../../shared/maestro-lib/agents/providerSwap';
+import {
+	createUnattendedSideStep,
+	runSideSteppedTurn,
+} from '../../shared/maestro-lib/refusal/unattended';
 import { runOnHarnessMode, type ResolvedRunOn } from '../../shared/local-models/run-on';
 import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
 import { generateUUID } from '../../shared/uuid';
@@ -216,6 +225,8 @@ type SpawnOverrides = Pick<
 	| 'requireProcessExit'
 	| 'maestroPMaxWaitSeconds'
 	| 'images'
+	| 'disableRefusalFallback'
+	| 'onTurnRefusal'
 > & {
 	deadlineAt?: number;
 	/** The image files written for this attempt; `spawnAgentOnce` removes them when it ends. */
@@ -638,6 +649,7 @@ function planCliLaunch(
 		isResuming: boolean;
 		querySource?: SpawnOverrides['querySource'];
 		consultChain?: SpawnOverrides['consultChain'];
+		disableRefusalFallback?: boolean;
 		sshRemoteConfig?: AgentSshRemoteConfig;
 		gatewayUrl?: string;
 		runOn?: ResolvedRunOn;
@@ -670,6 +682,7 @@ function planCliLaunch(
 		batchMode: true,
 		isResuming: input.isResuming,
 		querySource: input.querySource,
+		disableRefusalFallback: input.disableRefusalFallback,
 		// Stated over the inherited environment, and carried to an SSH remote,
 		// which inherits nothing from this process.
 		maestroEnvVars: input.consultChain ? buildConsultChainEnv(input.consultChain) : undefined,
@@ -1287,6 +1300,7 @@ async function prepareCliLaunch(input: {
 		isResuming: isResume,
 		querySource: overrides.querySource,
 		consultChain: overrides.consultChain,
+		disableRefusalFallback: overrides.disableRefusalFallback,
 		sshRemoteConfig,
 		gatewayUrl: overrides.gatewayUrl,
 		runOn: preparedRunOn.kind === 'ready' ? preparedRunOn.runOn : undefined,
@@ -1456,6 +1470,7 @@ async function spawnClaudeAgent(
 	let usageStats: UsageStats | undefined;
 	let resultMessageSeen = false;
 	let errorText: string | undefined;
+	let refusal: TurnRefusal | null = null;
 	const toolTracker = createToolProgressTracker(overrides.onProgress);
 
 	return runSupervisedCliTurn({
@@ -1502,6 +1517,7 @@ async function spawnClaudeAgent(
 				resultMessageSeen = true;
 				if (event.text && result === undefined) result = event.text;
 			}
+			refusal ??= claudeParser.extractRefusal(event.raw);
 			if (!errorText && event.raw && !claudeParser.isProvisionalErrorNotice(event.raw)) {
 				const inBand = claudeParser.detectErrorFromParsed(event.raw);
 				if (inBand) errorText = inBand.message;
@@ -1538,8 +1554,10 @@ async function spawnClaudeAgent(
 		},
 		formatSpawnError: (error) => `Failed to spawn Claude: ${error.message}`,
 		getStopSnapshot: () => ({ agentSessionId: sessionId, usageStats }),
-		finalize: (exit) =>
-			resolveCliTurnResult({
+		finalize: (exit) => {
+			refusal ??= claudeParser.endRefusal();
+			if (refusal) overrides.onTurnRefusal?.(refusal);
+			return resolveCliTurnResult({
 				toolType: 'claude-code',
 				provider: claudeParser,
 				exitCode: exit.exitCode,
@@ -1556,7 +1574,8 @@ async function spawnClaudeAgent(
 				strictEmptyAnswer: true,
 				answerOutranksBareExit: false,
 				droppedOutputBytes: exit.droppedOutputBytes,
-			}),
+			});
+		},
 	});
 }
 
@@ -2042,6 +2061,15 @@ export interface SpawnAgentOptions {
 	 */
 	appendSystemPrompt?: string;
 	/**
+	 * The agent this turn belongs to. A refused turn can go to a Refusal model in
+	 * another provider only when its settings for that provider are known.
+	 */
+	agent?: SessionInfo;
+	/** Keep the provider's own fallback model from answering a refusal. Set by `spawnAgent`. */
+	disableRefusalFallback?: boolean;
+	/** Called when the model refused in this attempt, recovered or not. Set by `spawnAgent`. */
+	onTurnRefusal?: (turn: TurnRefusal) => void;
+	/**
 	 * Claude token source (Claude Code only), forwarded so CLI Auto Run / batch /
 	 * `send` honor the SAME per-agent selection the desktop chat does: API
 	 * (`claude --print`), TUI (maestro-p), or Dynamic. Absent collapses to API
@@ -2082,7 +2110,7 @@ export interface SpawnAgentOptions {
 }
 
 /**
- * Spawn an agent with a prompt and return the result.
+ * One attempt at a turn.
  *
  * When the provider refuses the effort level the turn asked for, the turn is
  * run once more with the effort left to the agent's own configuration. The
@@ -2094,12 +2122,13 @@ export interface SpawnAgentOptions {
  * Grok preserves the failure: these options carry neither automatic-hint
  * provenance nor a distinct fallback validated for the selected model/account/host.
  */
-export async function spawnAgent(
+async function spawnWithEffortRetry(
 	toolType: ToolType,
 	cwd: string,
 	prompt: string,
-	agentSessionId?: string,
-	options?: SpawnAgentOptions
+	agentSessionId: string | undefined,
+	options: SpawnAgentOptions | undefined,
+	deadlineAt: number | undefined
 ): Promise<AgentResult> {
 	// A standalone Codex caller gets the same host-owned inactivity/tool
 	// budgets as agents.send. Startup alone cannot catch a later auth/MCP stall.
@@ -2110,8 +2139,6 @@ export async function spawnAgent(
 			idle: options?.idle ?? HEADLESS_IDLE_PROFILE,
 		};
 	assertHeadlessIdleProfile(options?.idle, options?.timeoutMs);
-	// Effort fallback and asynchronous launch planning share one absolute ceiling.
-	const deadlineAt = options?.timeoutMs ? Date.now() + options.timeoutMs : undefined;
 	const runAttempt = async (attemptOptions?: SpawnAgentOptions): Promise<AgentResult> => {
 		const signal = attemptOptions?.signal;
 		if (signal?.aborted) return interruptedResult();
@@ -2180,6 +2207,115 @@ export async function spawnAgent(
 	return runAttempt({ ...options, customEffort: undefined });
 }
 
+/** The options `agent` spawns with on another provider: that provider's own settings. */
+function optionsOnProvider(agent: SessionInfo, provider: ToolType): SpawnAgentOptions {
+	const projected = projectTabProvider(agent, undefined, provider).agent;
+	return {
+		agentCommand: undefined,
+		agentConfigValues: undefined,
+		customArgs: projected.customArgs,
+		sessionCustomPath: projected.customPath,
+		customEnvVars: projected.customEnvVars,
+		gatewayUrl: projected.gatewayUrl,
+		cyberAccessProgram: projected.cyberAccessProgram,
+		projectKnowledge: projected.projectKnowledge,
+		enableMaestroP: projected.enableMaestroP,
+		maestroPMode: projected.maestroPMode,
+		maestroPPath: projected.maestroPPath,
+		harnessControlMode: projected.harnessControlMode,
+	};
+}
+
+/**
+ * Spawn an agent with a prompt and return the result.
+ *
+ * A turn whose model refuses it is asked again on the Refusal model when the user
+ * turned that on (`refusal/unattended.ts`), inside the same call and the same
+ * `timeoutMs`. The caller gets the result of the last attempt.
+ */
+export async function spawnAgent(
+	toolType: ToolType,
+	cwd: string,
+	prompt: string,
+	agentSessionId?: string,
+	options?: SpawnAgentOptions
+): Promise<AgentResult> {
+	// Every attempt and its launch planning share one absolute ceiling.
+	const deadlineAt = options?.timeoutMs ? Date.now() + options.timeoutMs : undefined;
+	const sideStep = createUnattendedSideStep({
+		read: readSettingValue,
+		turn: { provider: toolType, model: options?.customModel, runOn: options?.runOn },
+		prompt,
+		resumeSessionId: agentSessionId,
+		where: { surface: 'cli', cwd },
+		reportedWindow: reportedCliModelWindow,
+		cannotRun: (target) =>
+			target.provider === toolType || options?.agent
+				? null
+				: `This turn can run on ${getAgentDisplayName(toolType)} only.`,
+		notify: (message) => console.error(`[maestro] ${message}`),
+	});
+
+	const { result } = await runSideSteppedTurn(
+		sideStep,
+		async (step) => {
+			if (!step) {
+				return {
+					result: await spawnWithEffortRetry(
+						toolType,
+						cwd,
+						prompt,
+						agentSessionId,
+						options,
+						deadlineAt
+					),
+				};
+			}
+			const provider = step.target?.provider ?? toolType;
+			const foreign = provider !== toolType;
+			let refusal: TurnRefusal | undefined;
+			const spawned = await spawnWithEffortRetry(
+				provider,
+				cwd,
+				step.prompt,
+				step.resumeSessionId,
+				{
+					...options,
+					...(foreign && options?.agent ? optionsOnProvider(options.agent, provider) : {}),
+					...(step.target
+						? refusalLaunchSettings(step.target, {
+								provider: toolType,
+								effort: options?.customEffort,
+							})
+						: {}),
+					// The native transport cannot run on a model source.
+					...(step.target?.runOn.type === 'source' ? { harnessControlMode: undefined } : {}),
+					disableRefusalFallback: step.disableProviderFallback,
+					onTurnRefusal: (turn) => {
+						refusal = turn;
+					},
+				},
+				deadlineAt
+			);
+			// A session of another provider is none of this agent's to resume.
+			return {
+				result: foreign ? { ...spawned, agentSessionId: undefined } : spawned,
+				refusal,
+			};
+		},
+		({ result: ended, refusal }: { result: AgentResult; refusal?: TurnRefusal }) => ({
+			refusal,
+			succeeded: ended.success,
+			stopped:
+				ended.outcome === 'interrupted' ||
+				options?.signal?.aborted === true ||
+				(deadlineAt !== undefined && Date.now() >= deadlineAt),
+			sessionId: ended.agentSessionId,
+		})
+	);
+	return result;
+}
+
 async function spawnAgentOnce(
 	toolType: ToolType,
 	cwd: string,
@@ -2245,6 +2381,8 @@ async function spawnAgentOnce(
 		permissionMode: options?.permissionMode,
 		maestroPMaxWaitSeconds: options?.maestroPMaxWaitSeconds,
 		images: options?.images,
+		disableRefusalFallback: options?.disableRefusalFallback,
+		onTurnRefusal: options?.onTurnRefusal,
 	};
 	// Single source of truth for the token-source triple (never a partial forward).
 	const tokenSource = getClaudeTokenSourceFields(options);

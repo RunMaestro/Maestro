@@ -26,7 +26,13 @@
 
 import * as fs from 'fs';
 
-import type { AutoRunSession, AutoRunTask, QueryEvent, RefusalEvent } from '../../stats-types';
+import type {
+	AutoRunSession,
+	AutoRunTask,
+	QueryEvent,
+	RefusalEvent,
+	RefusalOutcome,
+} from '../../stats-types';
 import { readStoreDocument } from '../store/io';
 import { logger } from '../host';
 import type { DataDirVerdict } from '../runtime/data-dir-lock';
@@ -48,6 +54,7 @@ import {
 import {
 	INSERT_REFUSAL_EVENT_SQL,
 	REFUSAL_EVENT_COLUMNS,
+	UPDATE_REFUSAL_OUTCOME_SQL,
 	bindRefusalEvent,
 } from '../stats/refusal-event-insert';
 import { generateId } from '../stats/utils';
@@ -99,6 +106,8 @@ export interface StatsRecorder {
 	recordQuery(event: Omit<QueryEvent, 'id'>): Promise<StatsRecordResult>;
 	/** Insert one `refusal_events` row. Never throws. */
 	recordRefusal(event: RefusalEvent): Promise<StatsRecordResult>;
+	/** Say what became of a recorded refusal. Never throws. */
+	settleRefusal(id: string, outcome: RefusalOutcome): Promise<StatsRecordResult>;
 	/** Insert one `auto_run_sessions` row, the start of a run. `id` is the run's handle. Never throws. */
 	startAutoRun(session: Omit<AutoRunSession, 'id'>): Promise<StatsRecordResult>;
 	/** Insert one `auto_run_tasks` row for the run `task.autoRunSessionId` names. Never throws. */
@@ -197,6 +206,11 @@ export function createStatsRecorder(options: StatsRecorderOptions): StatsRecorde
 			withDatabase('refusal_events', REFUSAL_EVENT_COLUMNS, (db) => {
 				db.prepare(INSERT_REFUSAL_EVENT_SQL).run(...bindRefusalEvent(event));
 				return event.id;
+			}),
+		settleRefusal: (id, outcome) =>
+			withDatabase('refusal_events', REFUSAL_EVENT_COLUMNS, (db) => {
+				db.prepare(UPDATE_REFUSAL_OUTCOME_SQL).run(outcome, id);
+				return id;
 			}),
 		startAutoRun: (session) =>
 			withDatabase('auto_run_sessions', AUTO_RUN_SESSION_COLUMNS, (db) => {

@@ -76,6 +76,7 @@ export async function requestCliSynopsis(
 				await getCliPrompt(PROMPT_IDS.AUTORUN_SYNOPSIS),
 				agentSessionId,
 				{
+					agent: session,
 					// A read-only turn stays read-only. The synopsis resumes the same
 					// session, so without this a read-only turn is followed by one that
 					// holds full permissions.

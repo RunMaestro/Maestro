@@ -550,6 +550,13 @@ export function argsResumeSession(args: string[]): boolean {
 	);
 }
 
+/** `args` without the `--resume <id>` (or `--resume=<id>`) argument {@link resumeIdFromArgs} reads. */
+export function withoutResumeArgs(args: readonly string[]): string[] {
+	return args.filter(
+		(arg, i) => arg !== '--resume' && args[i - 1] !== '--resume' && !arg.startsWith('--resume=')
+	);
+}
+
 /** The session id a `--resume <id>` (or `--resume=<id>`) argument names, if any. */
 export function resumeIdFromArgs(args: readonly string[]): string | undefined {
 	for (let i = 0; i < args.length; i += 1) {

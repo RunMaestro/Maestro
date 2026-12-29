@@ -30,6 +30,7 @@ import { AntigravitySdkSpawner } from './spawners/AntigravitySdkSpawner';
 import { GrokAcpSpawner, type GrokCommandObservationSelection } from './spawners/GrokAcpSpawner';
 import type { GrokCommandObservation } from '../agents/grok-skills';
 import { codexAppServerConfigBlocker, wantsCodexAppServer } from '../codex-app-server/invocation';
+import { RefusalHolds } from './refusal-hold';
 import { DataBufferManager } from './handlers/DataBufferManager';
 import { pushResolvedOmpContextWindow } from './handlers/StdoutHandler';
 import { LocalCommandRunner } from './runners/LocalCommandRunner';
@@ -120,6 +121,10 @@ export class ProcessManager extends EventEmitter {
 	private readonly steeringUnavailable = new Map<string, string>();
 	private readonly isCoworkingEnabled: () => boolean;
 	private readonly isSketchBookEnabled: () => boolean;
+	private readonly refusalHolds = new RefusalHolds({
+		emit: (event, sessionId, ...args) => void super.emit(event, sessionId, ...args),
+		kill: (sessionId) => void this.kill(sessionId),
+	});
 
 	constructor(
 		/**
@@ -340,13 +345,39 @@ export class ProcessManager extends EventEmitter {
 		this.isRestartCommitted = check;
 	}
 
+	/** Every event of a process passes here, so a refused turn can be asked again unseen. */
+	override emit(event: string | symbol, ...args: unknown[]): boolean {
+		// Undefined while the base constructor runs.
+		if (this.refusalHolds?.take(event, args[0], args.slice(1))) {
+			// The process is gone all the same, and its control channel with it.
+			if (event === 'exit') this.harnessControls.forget(args[0] as string);
+			return true;
+		}
+		return super.emit(event, ...args);
+	}
+
+	/** {@link spawnProcess}, with a refusal of the turn side-stepped when the config asks for it. */
+	spawn(config: ProcessConfig): SpawnResult {
+		if (!config.refusalSideStep) return this.spawnProcess(config);
+		// Before the spawn: a process can end while it is being started.
+		this.refusalHolds.open(config.sessionId, config.refusalSideStep);
+		let started = false;
+		try {
+			const result = this.spawnProcess(config);
+			started = result.success;
+			return result;
+		} finally {
+			if (!started) this.refusalHolds.close(config.sessionId);
+		}
+	}
+
 	/**
 	 * Spawn a new process for a session.
 	 *
 	 * Live AI processes own their sessionId until they exit. Canonical terminal-tab
 	 * creation attaches to a live handle; generic terminal spawn can still replace it.
 	 */
-	spawn(config: ProcessConfig): SpawnResult {
+	private spawnProcess(config: ProcessConfig): SpawnResult {
 		if (this.isRestartCommitted?.()) {
 			return {
 				pid: 0,
@@ -999,7 +1030,7 @@ export class ProcessManager extends EventEmitter {
 	 */
 	interrupt(sessionId: string): boolean {
 		const process = this.processes.get(sessionId);
-		if (!process) return false;
+		if (!process) return this.refusalHolds.cancel(sessionId);
 
 		// Mark the turn as user-interrupted BEFORE signalling. `interrupt()` (unlike
 		// `kill()`) leaves the process in the map, so its `close` still reaches
@@ -1089,6 +1120,7 @@ export class ProcessManager extends EventEmitter {
 		{ sync = false, shutdown = false }: { sync?: boolean; shutdown?: boolean } = {}
 	): boolean {
 		const proc = this.processes.get(sessionId);
+		if (!proc && this.refusalHolds.cancel(sessionId)) return true;
 		if (!proc)
 			return this._copilotSdkSpawner ? this._copilotSdkSpawner.closeSession(sessionId) : false;
 
@@ -1258,6 +1290,7 @@ export class ProcessManager extends EventEmitter {
 	 * Electron environment cleanup (see kill() docs).
 	 */
 	killAll({ shutdown = false }: { shutdown?: boolean } = {}): void {
+		this.refusalHolds.cancelAll();
 		const sessionIds = [...this.processes.keys()];
 		for (const sessionId of sessionIds) {
 			// Use sync kills so process trees are dead before the app exits.

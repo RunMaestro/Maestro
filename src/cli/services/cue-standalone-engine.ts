@@ -86,6 +86,7 @@ import {
 	readSshRemotes,
 	getAgentCustomPath,
 	readAgentConfig,
+	readSettingValue,
 	readSettings,
 } from './storage';
 import { readHarnessTierDefaults } from './local-model-settings';
@@ -357,6 +358,7 @@ function buildOnCueRun(
 				const session = readSessions().find((s) => s.id === sessionId);
 				return session ? prepareMaestroSystemPromptCli(session) : undefined;
 			},
+			sideStep: { read: readSettingValue },
 			onAutoRun: buildOnAutoRun(executors, onLog, runAutoRun, autoRunStops),
 			sshStore: sshStoreAdapter(),
 			getAgentConfigValues: (toolType) => readAgentConfig(toolType),

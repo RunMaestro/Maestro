@@ -60,6 +60,7 @@ import {
 	type RunOnLaunchResolution,
 	type RunOnRefusalCode,
 } from '../../local-models/run-on';
+import { withoutProviderFallback } from '../../refusalSideStep';
 import { placeSubcommandArgs, replaceModelArg } from './agent-args';
 import {
 	describeSecretProblem,
@@ -228,6 +229,11 @@ export interface AgentLaunchInput {
 	 * Reported back as `plan.permission`.
 	 */
 	permissionMode?: LaunchPermissionMode;
+	/**
+	 * Keep the provider from answering a refusal on a model of its own choice, because
+	 * Maestro will ask again (`refusal/unattended.ts`). The user's own value wins.
+	 */
+	disableRefusalFallback?: boolean;
 	/** Adds the provider's `batchModeEnvVars` (CLI batch spawns only). */
 	batchMode?: boolean;
 	/** Vars Maestro states about this spawn (caller identity and the like). */
@@ -506,14 +512,17 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 			...placeSubcommandArgs(agent, selectionArgs, planGateway.subcommandArgs),
 		];
 	}
+	const agentDefaultEnvVars = gatedDefaultEnvVars(
+		agent,
+		inheritedSpawnEnv({
+			remote: target.kind === 'remote',
+			globalShellEnvVars: input.globalShellEnvVars,
+		})
+	);
 	const layers = {
-		defaultEnvVars: gatedDefaultEnvVars(
-			agent,
-			inheritedSpawnEnv({
-				remote: target.kind === 'remote',
-				globalShellEnvVars: input.globalShellEnvVars,
-			})
-		),
+		defaultEnvVars: input.disableRefusalFallback
+			? withoutProviderFallback(agentDefaultEnvVars)
+			: agentDefaultEnvVars,
 		batchModeEnvVars: input.batchMode ? agent?.batchModeEnvVars : undefined,
 		globalShellEnvVars: input.globalShellEnvVars,
 		agentCustomEnvVars: input.agentCustomEnvVars,

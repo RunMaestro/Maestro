@@ -171,10 +171,15 @@ import {
 import { turnRunOnTarget } from '../../../../shared/autorunTurnSettings';
 import { runOnHarnessMode } from '../../../../shared/local-models/run-on';
 import {
-	CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV,
+	refusalLaunchSettings,
+	withoutProviderFallback,
 	wouldSideStepRefusal,
 } from '../../../../shared/refusalSideStep';
 import { logRunOnLaunch, prepareLaunchRunOn } from '../../../local-models/run-on';
+import { createDesktopSideStep } from '../../../local-models/refusal-side-step';
+import { settingsReader } from '../../../local-models/sources';
+import type { SideStepAttempt } from '../../../../shared/maestro-lib/refusal/unattended';
+import type { ToolType } from '../../../../shared/types';
 import {
 	resolvePromptDelivery,
 	type PromptDelivery,
@@ -438,12 +443,110 @@ export async function handleProcessSpawn(
 	}
 }
 
+/**
+ * Start the next attempt of a refused turn under the same process id. The writer
+ * lock and the listeners of the first launch stay in place until the turn's exit,
+ * so this goes past {@link handleProcessSpawn}.
+ */
+async function spawnAfterRefusal(
+	config: SpawnProcessConfig,
+	turn: { provider: string; effort?: string },
+	attempt: SideStepAttempt,
+	deps: SpawnHandlerDependencies
+) {
+	const pending = registerPendingDesktopSpawn(config.sessionId);
+	// A Stop that lands now finds no process: it aborts this launch, and the hold has
+	// to hear of it too, or it would start the attempt after this one.
+	pending.signal.addEventListener('abort', () => {
+		deps.getProcessManager()?.kill(config.sessionId);
+	});
+	const proofCleanup: Parameters<typeof handleProcessSpawnImpl>[2] = { notStarted: true };
+	try {
+		const next = await configForAttempt(config, turn, attempt, deps);
+		const result = await handleProcessSpawnImpl(
+			next,
+			deps,
+			proofCleanup,
+			pending.signal,
+			() => {},
+			attempt
+		);
+		if (!result.success) proofCleanup.release?.();
+		return result;
+	} catch (error) {
+		proofCleanup.release?.();
+		throw error;
+	} finally {
+		pending.release();
+	}
+}
+
+/** The spawn request of one attempt: `config`, on the attempt's session and model. */
+async function configForAttempt(
+	config: SpawnProcessConfig,
+	turn: { provider: string; effort?: string },
+	{ prompt, resumeSessionId, target }: SideStepAttempt,
+	deps: SpawnHandlerDependencies
+): Promise<SpawnProcessConfig> {
+	const next = {
+		...config,
+		transcriptBoundaryId: undefined,
+		prompt,
+		agentSessionId: resumeSessionId,
+	};
+	if (!target) return next;
+	const { customModel, customEffort, runOn } = refusalLaunchSettings(target, turn);
+	return {
+		...next,
+		...(target.provider === config.toolType
+			? {}
+			: await launchOnProvider(config, target.provider, deps)),
+		sessionCustomModel: customModel,
+		sessionCustomEffort: customEffort,
+		runOnOverride: runOn,
+	};
+}
+
+/** What the agent of `config` launches with on another provider: that provider's own settings. */
+async function launchOnProvider(
+	config: SpawnProcessConfig,
+	provider: ToolType,
+	deps: SpawnHandlerDependencies
+): Promise<Partial<SpawnProcessConfig>> {
+	const definition = await requireDependency(deps.getAgentDetector, 'Agent detector').getAgent(
+		provider
+	);
+	if (!definition) throw new Error(`Unknown agent type: ${provider}`);
+	const agentId = agentIdFromProcessId(config.sessionId);
+	const stored = (deps.sessionsStore.get('sessions', []) as ProviderSwitchAgent[]).find(
+		(agent) => (agent as { id?: string }).id === agentId
+	);
+	const agent = stored && projectTabProvider(stored, undefined, provider).agent;
+	return {
+		toolType: provider,
+		command: definition.path ?? definition.command,
+		args: definition.args ?? [],
+		sessionCustomPath: agent?.customPath,
+		sessionCustomArgs: agent?.customArgs,
+		sessionCustomEnvVars: agent?.customEnvVars,
+		sessionCustomContextWindow: agent?.customContextWindow,
+		sessionCyberAccessProgram: undefined,
+		enableMaestroP: agent?.enableMaestroP,
+		maestroPMode: agent?.maestroPMode,
+		maestroPPath: agent?.maestroPPath,
+		harnessControlMode: agent?.harnessControlMode,
+		codexTransport: undefined,
+	};
+}
+
 async function handleProcessSpawnImpl(
 	config: SpawnProcessConfig,
 	deps: SpawnHandlerDependencies,
 	proofCleanup: { release?: () => void; privatePrompt?: boolean; notStarted: boolean },
 	signal: AbortSignal,
-	admissionGuard: () => void
+	admissionGuard: () => void,
+	/** Set when this launch follows a refusal of the same turn (`refusal-hold.ts`). */
+	attempt?: SideStepAttempt
 ) {
 	const callerSpawnGeneration = generateUUID();
 	const {
@@ -1195,22 +1298,37 @@ async function handleProcessSpawnImpl(
 	// rest of the session. With this set, `claude --print` and the TUI both end the
 	// turn on the refusal. It also outranks `switchModelsOnFlag: false`, whose
 	// dialog would park the TUI (measured on 2.1.357). The user's own value wins.
-	// Same injection point as above, for the SSH path too.
+	// Same injection point as above, for the SSH path too. A chat tab's refusal is
+	// side-stepped by the renderer's retry engine; a turn with no tab (Auto Run, a
+	// goal run, a synopsis) by the refusal hold this launch hands ProcessManager.
+	const refusalTurn = {
+		provider: config.toolType,
+		model: config.sessionCustomModel,
+		effort: config.sessionCustomEffort,
+		runOn: launchRunOn,
+	};
+	const readSetting = settingsReader(settingsStore);
+	const refusalSideStep =
+		launchTabId || attempt || config.pianolaDispatchId || !config.prompt
+			? null
+			: createDesktopSideStep(
+					{
+						turn: refusalTurn,
+						prompt: config.prompt,
+						resumeSessionId: config.agentSessionId,
+						where: { surface: 'process', sessionId: config.sessionId },
+					},
+					settingsStore
+				);
 	if (
-		isClaudeCode &&
-		launchTabId &&
-		!config.pianolaDispatchId &&
-		effectiveCustomEnvVars?.[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV] === undefined &&
-		wouldSideStepRefusal((key) => settingsStore.get(key), {
-			provider: config.toolType,
-			model: config.sessionCustomModel,
-			runOn: launchRunOn,
-		})
+		refusalSideStep ||
+		attempt?.disableProviderFallback ||
+		(isClaudeCode &&
+			launchTabId &&
+			!config.pianolaDispatchId &&
+			wouldSideStepRefusal(readSetting, refusalTurn))
 	) {
-		effectiveCustomEnvVars = {
-			...(effectiveCustomEnvVars || {}),
-			[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV]: '1',
-		};
+		effectiveCustomEnvVars = withoutProviderFallback(effectiveCustomEnvVars);
 	}
 
 	// Consult chain: tell the agent's shell which user message its peer consults
@@ -2189,6 +2307,13 @@ async function handleProcessSpawnImpl(
 		codexAppServerSsh: sshWrap.codexAppServerSsh,
 		// Steering channel of a Claude TUI turn on an SSH remote (maestro-p serves it there).
 		remoteSteering: sshWrap.remoteSteering,
+		...(refusalSideStep && {
+			refusalSideStep: {
+				provider: config.toolType,
+				sideStep: refusalSideStep,
+				respawn: (next) => spawnAfterRefusal(config, refusalTurn, next, deps),
+			},
+		}),
 	};
 	const assertSpawnAllowed = () => {
 		signal.throwIfAborted();

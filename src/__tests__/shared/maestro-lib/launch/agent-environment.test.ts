@@ -451,3 +451,19 @@ describe('runOnEnvVarMerges: a variable a model source adds to', () => {
 		}
 	});
 });
+
+describe("the refusal fallback switch Maestro sets for one chat tab's turn", () => {
+	const KEY = 'CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK';
+	it.each(['desktop', 'cli', 'cue'] as const)(
+		'does not reach what that turn starts through %s, and stays when the user exported it',
+		(surface) => {
+			process.env[KEY] = '1';
+			process.env[QUERY_SOURCE_ENV_VAR] = 'user';
+			expect(buildAgentEnvironment({ surface })[KEY]).toBeUndefined();
+			expect(buildAgentEnvironment({ surface, defaultEnvVars: { [KEY]: '1' } })[KEY]).toBe('1');
+
+			delete process.env[QUERY_SOURCE_ENV_VAR];
+			expect(buildAgentEnvironment({ surface })[KEY]).toBe('1');
+		}
+	);
+});

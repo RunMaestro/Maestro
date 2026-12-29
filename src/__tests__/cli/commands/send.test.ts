@@ -622,6 +622,7 @@ describe('send command', () => {
 			'Hello world',
 			undefined,
 			{
+				agent: expect.objectContaining({ id: 'agent-abc-123' }),
 				readOnlyMode: undefined,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
@@ -675,6 +676,7 @@ describe('send command', () => {
 			'Continue from before',
 			'session-xyz-789',
 			{
+				agent: expect.objectContaining({ id: 'agent-abc-123' }),
 				readOnlyMode: undefined,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
@@ -747,6 +749,7 @@ describe('send command', () => {
 			'Do something',
 			undefined,
 			{
+				agent: expect.objectContaining({ id: 'agent-abc-123' }),
 				readOnlyMode: undefined,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
@@ -770,6 +773,7 @@ describe('send command', () => {
 
 		expect(detectAgent).toHaveBeenCalledWith('codex');
 		expect(spawnAgent).toHaveBeenCalledWith('codex', expect.any(String), 'Use codex', undefined, {
+			agent: expect.objectContaining({ id: 'agent-codex-1' }),
 			signal: expect.any(AbortSignal),
 			readOnlyMode: undefined,
 			consultChain: TARGET_CHAIN,
@@ -794,6 +798,7 @@ describe('send command', () => {
 			'Analyze this code',
 			undefined,
 			{
+				agent: expect.objectContaining({ id: 'agent-abc-123' }),
 				readOnlyMode: true,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,

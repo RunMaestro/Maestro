@@ -120,6 +120,7 @@ function prepareNativeLaunch(
 		sessionCustomEnvVars: options.customEnvVars,
 		isResuming: !!agentSessionId,
 		querySource: options.querySource,
+		disableRefusalFallback: options.disableRefusalFallback,
 		requiredSecrets: options.requiredSecrets,
 		projectKnowledge: options.projectKnowledge,
 	});
@@ -500,6 +501,8 @@ async function spawnClaudeNative(
 		nativeQuery.close();
 		broker.closeAll();
 	}
+	const refusal = capture.endRefusal();
+	if (refusal) options.onTurnRefusal?.(refusal);
 	if (options.signal?.aborted)
 		return settleNativeResult('claude-code', parser, capture, exitCode, failure, true);
 	return settleNativeResult('claude-code', parser, capture, exitCode, failure);

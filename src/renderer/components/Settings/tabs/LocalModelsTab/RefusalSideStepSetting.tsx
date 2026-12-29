@@ -46,8 +46,9 @@ export function RefusalSideStepSetting({
 					</label>
 					<p className="text-xs opacity-70 mt-0.5">
 						When a model refuses a chat message, delete the message and the refusal, ask the Refusal
-						model the same thing, then continue on your own model. Works with Claude Code. If a
-						finished reply declines only one step, Maestro offers to ask the Refusal model for it.
+						model the same thing, then continue on your own model. Auto Run, Cue, consults, group
+						chats and maestro-cli run the refused turn again. Works with Claude Code. If a finished
+						reply declines only one step, Maestro offers to ask the Refusal model for it.
 					</p>
 				</div>
 				<select

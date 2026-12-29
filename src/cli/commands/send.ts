@@ -666,6 +666,7 @@ export async function send(
 						? await prepareMaestroSystemPromptCli(agent, { consultChain })
 						: undefined;
 				const spawned = await spawnAgent(agent.toolType, agent.cwd, agentPrompt, agentSessionId, {
+					agent,
 					signal: interrupt.signal,
 					readOnlyMode: options.readOnly,
 					appendSystemPrompt,

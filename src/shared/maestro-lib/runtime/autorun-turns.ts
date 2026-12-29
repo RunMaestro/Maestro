@@ -36,6 +36,15 @@ import { modelDeclinedEvent } from '../stats/refusal-event-insert';
 import { getClaudeTokenSourceFields, type ClaudeTokenSourceFields } from '../../claudeTokenMode';
 import { usageStatsToTurnFields } from '../../turnUsageLedger';
 import type { UsageStats } from '../../types';
+import { getAgentDisplayName } from '../../agentMetadata';
+import type { TurnRefusal } from '../../modelRefusal';
+import { refusalLaunchSettings } from '../../refusalSideStep';
+import { generateUUID } from '../../uuid';
+import {
+	createUnattendedSideStep,
+	runSideSteppedTurn,
+	type UnattendedSideStep,
+} from '../refusal/unattended';
 import type { AgentRepository } from '../agents/repository';
 import type { NativeSessionBinding } from '../agents/providerSwap';
 import type { AutoRunTurnResult, AutoRunTurnRequest } from '../autorun/engine-types';
@@ -113,7 +122,7 @@ export interface AutoRunTurnRunnerOptions {
 	paths: MaestroPaths;
 	repository: Pick<AgentRepository, 'getAgent'> & Partial<Pick<AgentRepository, 'writeRefusal'>>;
 	registry: ProcessRegistry;
-	statsRecorder: Pick<StatsRecorder, 'recordQuery' | 'recordRefusal'>;
+	statsRecorder: Pick<StatsRecorder, 'recordQuery' | 'recordRefusal' | 'settleRefusal'>;
 	/** What the host told the runtime about prompts, the CLI script, and maestro-p. */
 	host: RuntimeTurnOptions;
 	deps: Pick<RuntimeTurnDeps, 'runAgentTurn' | 'probeBinary' | 'readGitBranch' | 'now'>;
@@ -175,6 +184,7 @@ const failure = (error: string): AutoRunTurnResult => ({ success: false, error }
 interface AutoRunAttempt {
 	result: AutoRunTurnResult;
 	effortRefused: boolean;
+	refusal?: TurnRefusal;
 }
 
 const attempt = (result: AutoRunTurnResult): AutoRunAttempt => ({ result, effortRefused: false });
@@ -184,21 +194,88 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 	const sshStore = createSshRemoteStore(paths);
 	const startTurn = deps.runAgentTurn ?? runAgentTurn;
 
+	/** The steps after a refusal, for a turn that is the agent's own work. */
+	function planSideStep(request: AutoRunTurnRequest): UnattendedSideStep | null {
+		const record = repository.getAgent(agentId);
+		if (!record || options.sideQuestion || options.helper) return null;
+		const provider = record.toolType as string;
+		return createUnattendedSideStep({
+			read: (key) => {
+				const settings = readSettingsStore(paths.settingsFile);
+				return settings.status === 'ok'
+					? (settings.data as Record<string, unknown>)[key]
+					: undefined;
+			},
+			turn: {
+				provider,
+				model: request.model ?? (record.customModel as string | undefined),
+				runOn: record.runOn,
+			},
+			prompt: request.prompt,
+			resumeSessionId: request.resumeSessionId,
+			where: { surface: options.agentRun ? 'agent-run' : 'auto-run', agentId },
+			cannotRun: (target) => {
+				if (target.runOn.type === 'source') return 'This host cannot run a turn on a model source.';
+				return target.provider === provider
+					? null
+					: `This host keeps the turn on ${getAgentDisplayName(provider)}.`;
+			},
+			recordOutcome: (id, outcome) => void statsRecorder.settleRefusal(id, outcome),
+		});
+	}
+
 	async function run(request: AutoRunTurnRequest): Promise<AutoRunTurnResult> {
-		const first = await runOnce(request);
+		const { result } = await runSideSteppedTurn(
+			planSideStep(request),
+			(step) => {
+				if (!step) return runWithEffortRetry(request);
+				const settings =
+					step.target &&
+					refusalLaunchSettings(step.target, {
+						provider: step.target.provider,
+						effort: request.effort,
+					});
+				return runWithEffortRetry(
+					{
+						...request,
+						prompt: step.prompt,
+						resumeSessionId: step.resumeSessionId,
+						...(settings && { model: settings.customModel, effort: settings.customEffort }),
+					},
+					step.disableProviderFallback
+				);
+			},
+			({ result: ended, refusal }) => ({
+				refusal,
+				succeeded: ended.success,
+				stopped: ended.outcome === 'interrupted' || request.signal?.aborted === true,
+				sessionId: ended.agentSessionId,
+			})
+		);
+		return result;
+	}
+
+	async function runWithEffortRetry(
+		request: AutoRunTurnRequest,
+		disableRefusalFallback = false
+	): Promise<AutoRunAttempt> {
+		const first = await runOnce(request, disableRefusalFallback);
 		// Only a turn that sent an effort retries, so a refusal of the agent's own configured
 		// effort cannot loop. A run stopped meanwhile is not started again.
-		if (first.result.success || !request.effort || !first.effortRefused) return first.result;
-		if (request.signal?.aborted) return first.result;
+		if (first.result.success || !request.effort || !first.effortRefused) return first;
+		if (request.signal?.aborted) return first;
 		logger.warn(
 			`The provider refused effort "${request.effort}"; running the turn again at the agent's own effort`,
 			LOG_CONTEXT,
 			{ agentId }
 		);
-		return (await runOnce({ ...request, effort: undefined })).result;
+		return runOnce({ ...request, effort: undefined }, disableRefusalFallback);
 	}
 
-	async function runOnce(request: AutoRunTurnRequest): Promise<AutoRunAttempt> {
+	async function runOnce(
+		request: AutoRunTurnRequest,
+		disableRefusalFallback: boolean
+	): Promise<AutoRunAttempt> {
 		const record = repository.getAgent(agentId);
 		const agent = record ? toTurnAgent(record) : undefined;
 		if (!record || !agent)
@@ -256,6 +333,7 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 			maestroPBinPath: host.maestroPBinPath ?? null,
 			...(options.agentRun || options.helper ? { unattended: true } : {}),
 			...(request.signal ? { signal: request.signal } : {}),
+			...(disableRefusalFallback ? { disableRefusalFallback } : {}),
 			...(host.grokLaunchScope ? { grokLaunchScope: host.grokLaunchScope } : {}),
 			...(options.retainedNativeSessionBinding
 				? { retainedNativeSessionBinding: structuredClone(options.retainedNativeSessionBinding) }
@@ -334,6 +412,11 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 		});
 		const completed = await finished;
 		const endedAt = deps.now();
+		// Named here, so that what becomes of the refusal can be recorded on its row.
+		const refusal = completed.refusal && {
+			...completed.refusal,
+			refusal: { ...completed.refusal.refusal, eventId: generateUUID() },
+		};
 
 		// The usage row the desktop writes for every turn it spawns, marked as automation.
 		if (!options.sideQuestion && !options.agentRun && !options.helper) {
@@ -348,9 +431,9 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 				isWorktree: typeof record.parentSessionId === 'string' && record.parentSessionId !== '',
 				...usageStatsToTurnFields(completed.usage),
 			});
-			if (completed.refusal) {
+			if (refusal) {
 				await statsRecorder.recordRefusal(
-					modelDeclinedEvent(completed.refusal, {
+					modelDeclinedEvent(refusal, {
 						sessionId: agentId,
 						agentType: provider,
 						// A summary too: its turn is in the row above, so its refusal belongs to the same rate.
@@ -385,6 +468,7 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 		}
 		return {
 			// Keyed on the provider that ran, not the one requested; see the header on Grok.
+			refusal,
 			effortRefused: provider !== 'grok' && effortRefusalOf(completed) !== null,
 			result: {
 				success: finishedWell,

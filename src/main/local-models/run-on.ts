@@ -362,6 +362,33 @@ export async function resolveSourceCallTarget(
 	return { ok: true, endpoint: modelServerEndpoint(server.baseUrl), key: server.key };
 }
 
+/**
+ * The context window a saved source reports for a model, in tokens. Undefined when it
+ * does not say or cannot be asked now, which is ordinary: a launch then takes the
+ * smallest agent window.
+ */
+export async function reportedModelWindow(
+	endpointId: string,
+	model: string
+): Promise<number | undefined> {
+	const resolver = requireDeps();
+	const endpoint = resolver.endpoints().find((candidate) => candidate.id === endpointId);
+	if (!endpoint?.enabled) return undefined;
+	try {
+		const models = await (resolver.listModels ?? listEndpointModels)(endpoint, {
+			shellEnvVars: resolver.shellEnvVars(),
+		});
+		return models.find((candidate) => candidate.id === model)?.contextTokens;
+	} catch (error) {
+		if (!isLocalModelEndpointError(error)) throw error;
+		logger.info(
+			`${endpoint.name} did not say how much ${model} holds: ${error.message}`,
+			LOG_CONTEXT
+		);
+		return undefined;
+	}
+}
+
 export interface LaunchRunOnRequest extends Omit<AgentRunOnRequest, 'remote'> {
 	/** The agent's SSH setting, and where to look its remote up: what the plan is given. */
 	sshRemoteConfig?: AgentSshRemoteConfig | null;
@@ -410,6 +437,8 @@ export interface SpawnRunOnInput {
 	customEnvVars?: Record<string, string>;
 	/** The SSH remote the process runs on, when it runs on one. */
 	remote?: { name: string } | null;
+	/** Launch here in place of the agent's stored target. */
+	target?: RunOnTarget;
 }
 
 export type SpawnRunOnResult =
@@ -444,7 +473,7 @@ export async function applyAgentRunOnToSpawn(input: SpawnRunOnInput): Promise<Sp
 	const remote = input.remote ?? null;
 	const prepared = await prepareAgentRunOn({
 		toolType: input.toolType,
-		target: storedAgentRunOn(input.agentId),
+		target: input.target ?? storedAgentRunOn(input.agentId),
 		userEnvVars: input.customEnvVars,
 		remote,
 	});

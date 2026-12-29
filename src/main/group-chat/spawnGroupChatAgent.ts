@@ -20,14 +20,24 @@ import type { AgentSshRemoteConfig } from '../../shared/types';
 import { resolveClaudeSpawnMode } from '../agents/resolveClaudeSpawnMode';
 import type { ClaudeTokenMode } from '../../shared/claudeTokenMode';
 import type { AgentLaunchInput } from '../../shared/maestro-lib/launch/launch-plan';
-import { argsResumeSession, resumeIdFromArgs } from '../../shared/maestro-lib/run/pipe-spawn';
+import {
+	argsResumeSession,
+	resumeIdFromArgs,
+	withoutResumeArgs,
+} from '../../shared/maestro-lib/run/pipe-spawn';
 import { prepareGroupChatSpawn } from '../../shared/maestro-lib/groupchat/spawn';
 import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
 import { remoteSteeringSocketFor, steeringSocketPathFor } from '../process-manager/steering-client';
 import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
 import { applyAgentGatewayToSpawn } from '../local-models/proxy/service';
 import { applyAgentRunOnToSpawn, logRunOnLaunch, storedAgentRunOn } from '../local-models/run-on';
-import { runOnHarnessMode } from '../../shared/local-models/run-on';
+import { createDesktopSideStep } from '../local-models/refusal-side-step';
+import { runOnHarnessMode, type RunOnTarget } from '../../shared/local-models/run-on';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { withoutProviderFallback } from '../../shared/refusalSideStep';
+import { replaceModelArg } from '../../shared/maestro-lib/launch/agent-args';
+import type { SideStepAttempt } from '../../shared/maestro-lib/refusal/unattended';
+import type { RefusalSideStepRequest } from '../process-manager/refusal-hold';
 import { getRemoteMaestroPCanSteer } from '../agents/remoteMaestroPCache';
 import { parseCodexAppServerInvocation, wantsCodexAppServer } from '../codex-app-server/invocation';
 import { buildCodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
@@ -130,6 +140,89 @@ export interface SpawnGroupChatAgentResult {
 	success: boolean;
 }
 
+/** Launch settings of one attempt of a refused turn (`refusal-hold.ts`). */
+interface GroupChatAttempt {
+	/** Where the turn runs in place of the agent's stored model source. */
+	runOn?: RunOnTarget;
+	hold?: RefusalSideStepRequest;
+}
+
+/**
+ * Spawn a Group Chat or consult turn, and ask it again on the Refusal model when its
+ * model refuses it and the user turned that on. Only a model of the turn's own
+ * provider can take it: the caller reads the output as that provider's.
+ */
+export async function spawnGroupChatAgent(
+	config: SpawnGroupChatAgentConfig
+): Promise<SpawnGroupChatAgentResult> {
+	const { sessionId, agentId, agent, prompt, maestroAgentId } = config;
+	const resumed = config.agentSessionId ?? resumeIdFromArgs(config.args);
+	const sideStep =
+		prompt === undefined
+			? null
+			: createDesktopSideStep({
+					turn: {
+						provider: agentId,
+						model: modelFromArgs(agent, config.args),
+						runOn: maestroAgentId ? storedAgentRunOn(maestroAgentId) : undefined,
+					},
+					prompt,
+					resumeSessionId: resumed,
+					where: { surface: 'group-chat', sessionId, turn: config.debugLabel },
+					cannotRun: (target) =>
+						target.provider === agentId
+							? null
+							: `A group chat or consult turn stays on ${getAgentDisplayName(agentId)}.`,
+				});
+	if (!sideStep) return spawnGroupChatTurn(config);
+	return spawnGroupChatTurn(configForAttempt(config, sideStep.first), {
+		hold: {
+			provider: agentId,
+			sideStep,
+			respawn: (attempt) =>
+				spawnGroupChatTurn(
+					// The caller's fence admitted the turn, and this is the same turn.
+					{ ...configForAttempt(config, attempt), beforeSpawn: undefined },
+					{ runOn: attempt.target?.runOn }
+				),
+		},
+	});
+}
+
+/** `config` on an attempt's session and model. Its model source is applied by the spawn. */
+function configForAttempt(
+	config: SpawnGroupChatAgentConfig,
+	{ kind, prompt, resumeSessionId, target, disableProviderFallback }: SideStepAttempt
+): SpawnGroupChatAgentConfig {
+	const customEnvVars = disableProviderFallback
+		? withoutProviderFallback(config.customEnvVars)
+		: config.customEnvVars;
+	if (kind === 'own') return { ...config, customEnvVars };
+
+	const { agent } = config;
+	const args = withoutResumeArgs(config.args);
+	const model = target?.runOn.type === 'provider' ? target.model : undefined;
+	return {
+		...config,
+		customEnvVars,
+		prompt,
+		args: [
+			...(model ? (replaceModelArg(agent, args, model) ?? args) : args),
+			...(resumeSessionId ? (agent.resumeArgs?.(resumeSessionId) ?? []) : []),
+		],
+		agentSessionId: resumeSessionId,
+		isResume: !!resumeSessionId,
+		// A native adapter takes its model from elsewhere, and cannot run on a source.
+		...(target ? { nativeTurn: undefined } : {}),
+	};
+}
+
+function modelFromArgs(agent: AgentConfig, args: readonly string[]): string | undefined {
+	const flag = agent.modelArgs?.('')[0];
+	const at = flag ? args.indexOf(flag) : -1;
+	return at < 0 ? undefined : args[at + 1];
+}
+
 /**
  * Spawn a Group Chat agent process with SSH + Windows shell handling applied.
  *
@@ -142,8 +235,9 @@ export interface SpawnGroupChatAgentResult {
  * this exact sequence with only cosmetic differences - see git history for the
  * inline versions this replaces.
  */
-export async function spawnGroupChatAgent(
-	config: SpawnGroupChatAgentConfig
+async function spawnGroupChatTurn(
+	config: SpawnGroupChatAgentConfig,
+	attempt: GroupChatAttempt = {}
 ): Promise<SpawnGroupChatAgentResult> {
 	// A hosted agent's launch from here is refused (throws) unless its feature may run here.
 	if (config.ownerAgentId && config.launchFeature) {
@@ -244,24 +338,25 @@ export async function spawnGroupChatAgent(
 	// the turn by name rather than running it somewhere the user did not choose.
 	let args = delivered.args;
 	let customEnvVars = config.customEnvVars;
-	if (config.maestroAgentId) {
+	if (config.maestroAgentId || attempt.runOn) {
 		const remote = sshRemoteConfig?.enabled
 			? { name: sshRemoteName(sshStore, sshRemoteConfig) }
 			: null;
 		const runOn = await applyAgentRunOnToSpawn({
-			agentId: config.maestroAgentId,
+			agentId: config.maestroAgentId ?? '',
 			toolType: agentId,
 			agent,
 			args,
 			customEnvVars,
 			remote,
+			target: attempt.runOn,
 		});
 		if (!runOn.ok) throw new Error(runOn.error);
 		args = runOn.args;
 		customEnvVars = runOn.customEnvVars;
 		if (runOn.runOn) {
 			logRunOnLaunch('[GroupChat:Spawn]', { sessionId, toolType: agentId }, runOn.runOn);
-		} else {
+		} else if (config.maestroAgentId) {
 			const gateway = await applyAgentGatewayToSpawn({
 				agentId: config.maestroAgentId,
 				toolType: agentId,
@@ -303,7 +398,8 @@ export async function spawnGroupChatAgent(
 			agentConfigValues: config.agentConfigValues,
 			sshRemoteConfig: config.sshRemoteConfig,
 			tokenMode: runOnHarnessMode(
-				config.maestroAgentId ? storedAgentRunOn(config.maestroAgentId) : undefined,
+				attempt.runOn ??
+					(config.maestroAgentId ? storedAgentRunOn(config.maestroAgentId) : undefined),
 				config.tokenMode ?? 'api',
 				'api'
 			),
@@ -387,6 +483,7 @@ export async function spawnGroupChatAgent(
 		}
 	}
 	config.beforeSpawn?.();
+	if (attempt.hold) spawnConfig.refusalSideStep = attempt.hold;
 	return processManager.spawn(spawnConfig);
 }
 

@@ -151,6 +151,9 @@ vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 const { backupSessionsBeforeWipeMock } = vi.hoisted(() => ({
 	backupSessionsBeforeWipeMock: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock('../../../../main/local-models/refusal-side-step', () => ({
+	createDesktopSideStep: () => null,
+}));
 vi.mock('../../../../main/stores/sessions-backup', () => ({
 	backupSessionsBeforeWipe: backupSessionsBeforeWipeMock,
 }));

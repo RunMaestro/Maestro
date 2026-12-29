@@ -2094,7 +2094,7 @@ app
 				require('./cue/cue-engine-lease') as typeof import('./cue/cue-engine-lease');
 			const { executeCuePrompt, stopCueRun } =
 				require('./cue/cue-executor') as typeof import('./cue/cue-executor');
-			const { recordRefusal } =
+			const { recordRefusal, settleRefusal } =
 				require('./stats/record-refusal') as typeof import('./stats/record-refusal');
 			const { modelDeclinedEvent } =
 				require('../shared/maestro-lib/stats/refusal-event-insert') as typeof import('../shared/maestro-lib/stats/refusal-event-insert');
@@ -2288,6 +2288,10 @@ app
 						}),
 						store
 					),
+				sideStep: {
+					read: (key) => store.get(key as never),
+					recordOutcome: (id, outcome) => settleRefusal(id, outcome, store),
+				},
 				reportAuthFailure: async (result, toolType, sshRemoteId) => {
 					reportCueAuthFailure(mainWindow, result, toolType as ToolType, sshRemoteId);
 				},

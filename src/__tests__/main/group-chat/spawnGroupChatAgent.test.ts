@@ -56,6 +56,10 @@ vi.mock('../../../main/local-models/proxy/service', () => ({
 const mockApplyRunOn = vi.fn();
 const mockStoredRunOn = vi.fn();
 const mockLogRunOn = vi.fn();
+const mockCreateDesktopSideStep = vi.hoisted(() => vi.fn());
+vi.mock('../../../main/local-models/refusal-side-step', () => ({
+	createDesktopSideStep: mockCreateDesktopSideStep,
+}));
 vi.mock('../../../main/local-models/run-on', () => ({
 	applyAgentRunOnToSpawn: (...args: unknown[]) => mockApplyRunOn(...args),
 	storedAgentRunOn: (...args: unknown[]) => mockStoredRunOn(...args),
@@ -1304,5 +1308,71 @@ describe('spawnGroupChatAgent', () => {
 				]);
 			}
 		);
+	});
+
+	describe('a refused turn', () => {
+		const next = vi.fn();
+		const start = async () => {
+			mockResolve.mockReturnValue({ mode: 'api', reason: 'api' });
+			mockApplyGateway.mockImplementation(async (input) => ({ ok: true, gateway: null, ...input }));
+			mockCreateDesktopSideStep.mockReturnValue({
+				first: { kind: 'own', prompt: 'hi', resumeSessionId: 'old', disableProviderFallback: true },
+				next,
+			});
+			const beforeSpawn = vi.fn();
+			await spawnGroupChatAgent({
+				sessionId: 'sess-1',
+				agentId: 'claude-code',
+				agent: getAgentDefinition('claude-code') as AgentConfig,
+				command: 'claude',
+				args: ['--print', '--model', 'opus', '--resume', 'old'],
+				prompt: 'hi',
+				cwd: '/tmp/work',
+				tokenMode: 'api',
+				maestroAgentId: 'agent-1',
+				beforeSpawn,
+				processManager,
+			});
+			const spawned = () => spawnSpy.mock.calls.at(-1)![0] as ProcessConfig;
+			return { first: spawned(), spawned, beforeSpawn };
+		};
+
+		it('is asked again on the Refusal model in the session it names', async () => {
+			const { first, spawned, beforeSpawn } = await start();
+			expect(first.customEnvVars).toMatchObject({ CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1' });
+			expect(mockCreateDesktopSideStep).toHaveBeenCalledWith(
+				expect.objectContaining({
+					turn: expect.objectContaining({ model: 'opus' }),
+					resumeSessionId: 'old',
+				})
+			);
+
+			await first.refusalSideStep!.respawn({
+				kind: 'refusal-model',
+				prompt: 'hi again',
+				resumeSessionId: 'refused',
+				target: { provider: 'claude-code', model: 'sonnet', runOn: { type: 'provider' } },
+				disableProviderFallback: false,
+			});
+			const { args, customEnvVars, refusalSideStep } = spawned();
+			expect(args.join(' ')).toContain('--model sonnet');
+			expect(args.join(' ')).toContain('--resume refused');
+			expect(args).not.toContain('old');
+			expect(customEnvVars?.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined();
+			expect(refusalSideStep).toBeUndefined();
+			expect(beforeSpawn).toHaveBeenCalledOnce();
+		});
+
+		it("runs on the Refusal model's source, not on the agent's", async () => {
+			const { first } = await start();
+			const runOn = { type: 'source', endpointId: 'ep-1', model: 'glm', contextTokens: 64_000 };
+			await first.refusalSideStep!.respawn({
+				kind: 'refusal-model',
+				prompt: 'hi',
+				target: { provider: 'claude-code', runOn } as never,
+				disableProviderFallback: false,
+			});
+			expect(mockApplyRunOn).toHaveBeenLastCalledWith(expect.objectContaining({ target: runOn }));
+		});
 	});
 });
