@@ -1212,7 +1212,7 @@ export function NewInstanceModal({
 			backdropContent={
 				<FuturisticWarpBackdrop
 					accentColor={theme.colors.accent}
-					variant="ambient"
+					variant="modal"
 					activeEnergy={initialPrompt.trim().length > 0}
 				/>
 			}

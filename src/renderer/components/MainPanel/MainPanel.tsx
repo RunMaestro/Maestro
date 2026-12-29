@@ -1176,6 +1176,19 @@ export const MainPanel = React.memo(
 						onClick={() => useUIStore.getState().setActiveFocus('main')}
 						{...chatDropZone.dragHandlers}
 					>
+						{/* Calm ambient cosmic warp canvas behind the chat workspace */}
+						<div
+							className="absolute inset-0 pointer-events-none z-0"
+							style={{ opacity: theme.mode === 'light' ? 0.28 : 0.88 }}
+						>
+							<FuturisticWarpBackdrop
+								accentColor={theme.colors.accent}
+								contained
+								variant="ambient"
+								activeEnergy={activeSession.state === 'busy'}
+								interactiveMouse
+							/>
+						</div>
 						{chatDropZone.overlay}
 						{/* Top Bar (hidden in mobile landscape for focused reading) */}
 						{!isMobileLandscape && (

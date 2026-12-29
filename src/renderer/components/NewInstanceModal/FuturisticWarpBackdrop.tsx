@@ -25,8 +25,8 @@ interface FuturisticWarpBackdropProps {
 	wandTipRef?: RefObject<WandTipState | null>;
 	/** Enable mouse parallax, cursor plasma wake, and click shockwaves. Defaults to true. */
 	interactiveMouse?: boolean;
-	/** Visual intensity preset: full 'portal' for welcome/modals, subtle 'ambient' for workspace. */
-	variant?: 'portal' | 'ambient';
+	/** Visual intensity preset: full 'portal' for welcome, lively 'modal' for new prompts, subtle 'ambient' for chat. */
+	variant?: 'portal' | 'modal' | 'ambient';
 	/** When true in ambient mode (e.g., agent busy), subtly boosts warp speed and horizon glow. */
 	activeEnergy?: boolean;
 }
@@ -76,7 +76,8 @@ interface TrailPoint {
 }
 
 const STAR_COUNT = 320;
-const AMBIENT_STAR_COUNT = 150;
+const MODAL_STAR_COUNT = 150;
+const AMBIENT_STAR_COUNT = 96;
 const SPARK_COUNT = 36;
 const PORTAL_RING_COUNT = 10;
 const GRID_DEPTH_LINES = 16;
@@ -182,11 +183,13 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 		];
 
 		const isAmbient = variant === 'ambient';
+		const isModal = variant === 'modal';
+		const isCalmPreset = isAmbient || isModal;
 		const stars: StarParticle[] = Array.from(
-			{ length: isAmbient ? AMBIENT_STAR_COUNT : STAR_COUNT },
+			{ length: isAmbient ? AMBIENT_STAR_COUNT : isModal ? MODAL_STAR_COUNT : STAR_COUNT },
 			() => createStar(true)
 		);
-		const sparks: EnergySpark[] = Array.from({ length: isAmbient ? 14 : SPARK_COUNT }, (_, i) =>
+		const sparks: EnergySpark[] = Array.from({ length: isCalmPreset ? 14 : SPARK_COUNT }, (_, i) =>
 			createSpark(i)
 		);
 		const stardust: StardustParticle[] = [];
@@ -285,6 +288,10 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 
 			if (dist > 4 && localX >= 0 && localX <= width && localY >= 0 && localY <= height) {
 				if (isAmbient) {
+					if (dist > 22) {
+						spawnStardust(localX, localY, -dx * 0.6, -dy * 0.6, 1, 24);
+					}
+				} else if (isModal) {
 					if (dist > 14) {
 						spawnStardust(localX, localY, -dx * 0.75, -dy * 0.75, 1, 30);
 					}
@@ -307,7 +314,7 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 		};
 
 		const handleMouseDown = (e: MouseEvent) => {
-			if (!interactiveMouse || isAmbient) return;
+			if (!interactiveMouse || isCalmPreset) return;
 			const rect = containerRef.current?.getBoundingClientRect();
 			const localX = e.clientX - (rect ? rect.left : offsetLeft);
 			const localY = e.clientY - (rect ? rect.top : offsetTop);
@@ -409,12 +416,15 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 			mouse.normY += (mouse.targetNormY - mouse.normY) * ease;
 			mouse.speed = Math.max(0, mouse.speed - dt * 1200);
 
-			if (isAmbient) {
+			if (isCalmPreset) {
 				const diag = Math.hypot(width, height);
-				const cx = width * 0.5 + mouse.normX * width * 0.08;
-				const cy = height * 0.52 + mouse.normY * height * 0.06;
-				const speedScale = 0.62 + smoothActiveEnergy * 0.55;
-				const glowScale = 1 + smoothActiveEnergy * 0.4;
+				const cx = width * 0.5 + mouse.normX * width * (isModal ? 0.08 : 0.06);
+				const cy =
+					height * (isModal ? 0.52 : 0.54) + mouse.normY * height * (isModal ? 0.06 : 0.05);
+				const speedScale = isModal
+					? 0.62 + smoothActiveEnergy * 0.55
+					: 0.34 + smoothActiveEnergy * 0.48;
+				const glowScale = 1 + smoothActiveEnergy * (isModal ? 0.4 : 0.45);
 
 				// Clear transparently so the active Maestro theme background shines through.
 				ctx.globalCompositeOperation = 'source-over';
@@ -424,31 +434,42 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 				ctx.globalCompositeOperation = 'lighter';
 				const ambientAuroras = [
 					{
-						x: width * 0.14 + Math.cos(elapsed * 0.28) * width * 0.09 + mouse.normX * 32,
-						y: height * 0.12 + Math.sin(elapsed * 0.24) * height * 0.07 + mouse.normY * 22,
-						r: diag * 0.45,
+						x:
+							width * 0.14 +
+							Math.cos(elapsed * (isModal ? 0.28 : 0.22)) * width * (isModal ? 0.09 : 0.08) +
+							mouse.normX * (isModal ? 32 : 26),
+						y:
+							height * 0.12 +
+							Math.sin(elapsed * (isModal ? 0.24 : 0.18)) * height * (isModal ? 0.07 : 0.06) +
+							mouse.normY * (isModal ? 22 : 18),
+						r: diag * (isModal ? 0.45 : 0.44),
 						rgb: palette[1],
-						alpha: 0.115 * glowScale,
+						alpha: (isModal ? 0.115 : 0.085) * glowScale,
 					},
 					{
-						x: width * 0.86 + Math.sin(elapsed * 0.24) * width * 0.08 - mouse.normX * 28,
-						y: height * 0.22 + Math.cos(elapsed * 0.28) * height * 0.07,
-						r: diag * 0.4,
+						x:
+							width * 0.86 +
+							Math.sin(elapsed * (isModal ? 0.24 : 0.19)) * width * (isModal ? 0.08 : 0.07) -
+							mouse.normX * (isModal ? 28 : 24),
+						y:
+							height * 0.22 +
+							Math.cos(elapsed * (isModal ? 0.28 : 0.24)) * height * (isModal ? 0.07 : 0.06),
+						r: diag * (isModal ? 0.4 : 0.38),
 						rgb: palette[0],
-						alpha: 0.09 * glowScale,
+						alpha: (isModal ? 0.09 : 0.065) * glowScale,
 					},
 					{
-						x: cx + Math.sin(elapsed * 0.3) * width * 0.12,
-						y: height * 0.9,
-						r: diag * 0.44,
+						x: cx + Math.sin(elapsed * (isModal ? 0.3 : 0.25)) * width * (isModal ? 0.12 : 0.1),
+						y: height * (isModal ? 0.9 : 0.92),
+						r: diag * (isModal ? 0.44 : 0.42),
 						rgb: palette[2],
-						alpha: 0.085 * glowScale,
+						alpha: (isModal ? 0.085 : 0.06) * glowScale,
 					},
 				];
 				for (const node of ambientAuroras) {
 					const grad = ctx.createRadialGradient(node.x, node.y, 0, node.x, node.y, node.r);
 					grad.addColorStop(0, rgba(node.rgb, node.alpha));
-					grad.addColorStop(0.5, rgba(node.rgb, node.alpha * 0.38));
+					grad.addColorStop(0.5, rgba(node.rgb, node.alpha * (isModal ? 0.38 : 0.35)));
 					grad.addColorStop(1, rgba(node.rgb, 0));
 					ctx.fillStyle = grad;
 					ctx.fillRect(0, 0, width, height);
@@ -462,48 +483,54 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 						0,
 						mouse.x,
 						mouse.y,
-						Math.min(width, height) * 0.24
+						Math.min(width, height) * (isModal ? 0.24 : 0.22)
 					);
-					aura.addColorStop(0, rgba(palette[1], 0.09));
-					aura.addColorStop(0.5, rgba(palette[0], 0.04));
+					aura.addColorStop(0, rgba(palette[1], isModal ? 0.09 : 0.055));
+					aura.addColorStop(0.5, rgba(palette[0], isModal ? 0.04 : 0.025));
 					aura.addColorStop(1, rgba(palette[0], 0));
 					ctx.fillStyle = aura;
 					ctx.fillRect(0, 0, width, height);
 				}
 
-				// Atmospheric lower horizon perspective floor (futuristic depth without overpowering text).
-				const floorHorizonY = height * 0.68 + mouse.normY * height * 0.04;
+				// Lower horizon perspective floor (whisper-subtle in chat, richer in modal).
+				const floorHorizonY =
+					height * (isModal ? 0.68 : 0.72) + mouse.normY * height * (isModal ? 0.04 : 0.03);
 				const floorSpan = height - floorHorizonY;
 				if (floorSpan > 20) {
 					ctx.save();
 					ctx.beginPath();
 					ctx.rect(0, floorHorizonY, width, floorSpan);
 					ctx.clip();
-					const gridPhase = (elapsed * 0.62 * speedScale) % 1;
-					const ambientRays = 12;
+					const gridPhase = (elapsed * (isModal ? 0.62 : 0.42) * speedScale) % 1;
+					const ambientRays = isModal ? 12 : 10;
 					for (let i = -ambientRays; i <= ambientRays; i++) {
 						const norm = i / ambientRays;
 						const spreadX = cx + norm * width * 1.4;
 						const grad = ctx.createLinearGradient(cx, floorHorizonY, spreadX, height + 20);
-						const edgeA = (0.075 + smoothActiveEnergy * 0.04) * (1 - Math.abs(norm) * 0.45);
+						const edgeA =
+							((isModal ? 0.075 : 0.045) + smoothActiveEnergy * (isModal ? 0.04 : 0.03)) *
+							(1 - Math.abs(norm) * 0.45);
 						grad.addColorStop(0, rgba(palette[1], 0));
-						grad.addColorStop(0.38, rgba(palette[0], edgeA * 0.6));
+						grad.addColorStop(
+							isModal ? 0.38 : 0.4,
+							rgba(palette[0], edgeA * (isModal ? 0.6 : 0.55))
+						);
 						grad.addColorStop(1, rgba(palette[0], edgeA));
 						ctx.strokeStyle = grad;
-						ctx.lineWidth = 0.85;
+						ctx.lineWidth = isModal ? 0.85 : 0.75;
 						ctx.beginPath();
 						ctx.moveTo(cx, floorHorizonY);
 						ctx.lineTo(spreadX, height + 20);
 						ctx.stroke();
 					}
-					const depthCount = 10;
+					const depthCount = isModal ? 10 : 8;
 					for (let i = 0; i < depthCount; i++) {
 						const raw = (i + gridPhase) / depthCount;
 						const t = Math.pow(raw, 2.2);
 						const y = floorHorizonY + t * floorSpan;
-						const a = (0.028 + t * 0.095) * glowScale;
+						const a = ((isModal ? 0.028 : 0.018) + t * (isModal ? 0.095 : 0.06)) * glowScale;
 						ctx.strokeStyle = rgba(i % 2 === 0 ? palette[0] : palette[1], a);
-						ctx.lineWidth = 0.7 + t * 0.75;
+						ctx.lineWidth = (isModal ? 0.7 : 0.65) + t * (isModal ? 0.75 : 0.6);
 						ctx.beginPath();
 						ctx.moveTo(0, y);
 						ctx.lineTo(width, y);
@@ -512,33 +539,43 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 					ctx.restore();
 				}
 
-				// Three flowing translucent harmonic orbital rings behind the center.
-				for (let i = 0; i < 3; i++) {
-					const cycle = (i / 3 + elapsed * 0.13 * (1 + smoothActiveEnergy * 0.75)) % 1;
-					const p = Math.pow(cycle, 1.75);
-					const rx = (0.12 + p * 0.58) * diag;
-					const ry = rx * 0.54;
+				// Harmonic orbital rings behind the center (2 whisper rings in chat, 3 flowing rings in modal).
+				const ringCount = isModal ? 3 : 2;
+				for (let i = 0; i < ringCount; i++) {
+					const cycle =
+						(i / ringCount +
+							elapsed *
+								(isModal ? 0.13 : 0.08) *
+								(1 + smoothActiveEnergy * (isModal ? 0.75 : 0.9))) %
+						1;
+					const p = Math.pow(cycle, isModal ? 1.75 : 1.8);
+					const rx = ((isModal ? 0.12 : 0.14) + p * (isModal ? 0.58 : 0.55)) * diag;
+					const ry = rx * (isModal ? 0.54 : 0.52);
 					const fade = Math.sin(cycle * Math.PI);
-					const ringA = fade * (0.105 + smoothActiveEnergy * 0.065);
+					const ringA =
+						fade * ((isModal ? 0.105 : 0.065) + smoothActiveEnergy * (isModal ? 0.065 : 0.055));
 					ctx.save();
 					ctx.translate(cx, cy);
-					ctx.rotate(mouse.normX * 0.1 + (i % 2 === 0 ? 0.07 : -0.07));
+					ctx.rotate(
+						mouse.normX * (isModal ? 0.1 : 0.08) +
+							(i % 2 === 0 ? (isModal ? 0.07 : 0.06) : isModal ? -0.07 : -0.06)
+					);
 					ctx.strokeStyle = rgba(palette[i % 3], ringA);
-					ctx.lineWidth = 1.15;
-					ctx.setLineDash([22, 24]);
-					ctx.lineDashOffset = -elapsed * (i % 2 === 0 ? 32 : -26);
+					ctx.lineWidth = isModal ? 1.15 : 1;
+					ctx.setLineDash(isModal ? [22, 24] : [18, 24]);
+					ctx.lineDashOffset = -elapsed * (i % 2 === 0 ? (isModal ? 32 : 22) : isModal ? -26 : -18);
 					ctx.beginPath();
 					ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
 					ctx.stroke();
 					ctx.restore();
 				}
 
-				// Flowing 3D warp starfield with sleek subtle motion tails.
+				// 3D drifting starfield (calm dots in chat, sleek motion tails in modal or active chat).
 				const focal = Math.min(width, height) * 0.78;
 				for (let i = 0; i < stars.length; i++) {
 					const s = stars[i];
 					s.prevZ = s.z;
-					s.z -= dt * s.speed * 0.56 * speedScale;
+					s.z -= dt * s.speed * (isModal ? 0.56 : 0.42) * speedScale;
 					if (s.z <= 0.06) {
 						stars[i] = createStar(false);
 						continue;
@@ -550,23 +587,33 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 						continue;
 					}
 					const proximity = Math.max(0, Math.min(1, 1 - s.z / 1.55));
-					const alpha = (0.18 + proximity * 0.44) * (0.9 + smoothActiveEnergy * 0.32);
+					const alpha = isModal
+						? (0.18 + proximity * 0.44) * (0.9 + smoothActiveEnergy * 0.32)
+						: (0.12 + proximity * 0.34) * (0.85 + smoothActiveEnergy * 0.35);
 					const rgb =
 						s.hueIndex === 0 ? ([226, 244, 255] as [number, number, number]) : palette[s.hueIndex];
 
-					const tailDepth = 0.022 + smoothActiveEnergy * 0.024;
-					const px = cx + (s.x / Math.min(1.6, s.prevZ + tailDepth * speedScale)) * focal;
-					const py = cy + (s.y / Math.min(1.6, s.prevZ + tailDepth * speedScale)) * focal;
-					ctx.strokeStyle = rgba(rgb, alpha * (0.42 + smoothActiveEnergy * 0.3));
-					ctx.lineWidth = 0.75 + proximity * 0.95;
-					ctx.beginPath();
-					ctx.moveTo(px, py);
-					ctx.lineTo(sx, sy);
-					ctx.stroke();
+					if (isModal || smoothActiveEnergy > 0.15) {
+						const tailDepth = isModal ? 0.022 + smoothActiveEnergy * 0.024 : 0.025;
+						const px = cx + (s.x / Math.min(1.6, s.prevZ + tailDepth * speedScale)) * focal;
+						const py = cy + (s.y / Math.min(1.6, s.prevZ + tailDepth * speedScale)) * focal;
+						ctx.strokeStyle = rgba(rgb, alpha * (isModal ? 0.42 + smoothActiveEnergy * 0.3 : 0.65));
+						ctx.lineWidth = (isModal ? 0.75 : 0.7) + proximity * (isModal ? 0.95 : 0.9);
+						ctx.beginPath();
+						ctx.moveTo(px, py);
+						ctx.lineTo(sx, sy);
+						ctx.stroke();
+					}
 
 					ctx.fillStyle = rgba(rgb, alpha);
 					ctx.beginPath();
-					ctx.arc(sx, sy, 0.75 + proximity * s.size * 0.72, 0, Math.PI * 2);
+					ctx.arc(
+						sx,
+						sy,
+						(isModal ? 0.75 : 0.7) + proximity * s.size * (isModal ? 0.72 : 0.65),
+						0,
+						Math.PI * 2
+					);
 					ctx.fill();
 				}
 
@@ -583,9 +630,9 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 					p.vx *= 0.94;
 					p.vy *= 0.94;
 					const ratio = 1 - p.life / p.maxLife;
-					ctx.fillStyle = rgba(palette[p.hueIndex], ratio * 0.55);
+					ctx.fillStyle = rgba(palette[p.hueIndex], ratio * (isModal ? 0.55 : 0.45));
 					ctx.beginPath();
-					ctx.arc(p.x, p.y, p.size * ratio * 0.85, 0, Math.PI * 2);
+					ctx.arc(p.x, p.y, p.size * ratio * (isModal ? 0.85 : 0.8), 0, Math.PI * 2);
 					ctx.fill();
 				}
 

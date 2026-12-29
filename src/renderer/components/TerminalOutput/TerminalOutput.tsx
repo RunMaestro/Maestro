@@ -474,7 +474,7 @@ export const TerminalOutput = memo(
 				aria-label="Terminal output"
 				className="terminal-output flex-1 flex flex-col overflow-hidden transition-colors outline-none relative z-10"
 				style={{
-					backgroundColor: theme.colors.bgMain,
+					backgroundColor: 'transparent',
 				}}
 				onKeyDown={(e) => {
 					// Cmd+F to open search
