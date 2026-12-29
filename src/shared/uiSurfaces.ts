@@ -736,7 +736,7 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'agentModals',
 		commandPalette: 'Agent Modals',
 		click:
-			'Agent Modals in the Left Bar hamburger menu, or the robot icon below the Left Bar header',
+			'Agent Modals in the Left Bar hamburger menu, or the robot icon at the top of the Left Bar',
 	},
 	{
 		id: 'auto-run-programme',

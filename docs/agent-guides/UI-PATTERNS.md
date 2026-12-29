@@ -2474,13 +2474,15 @@ Escape ordering is the host's call. On a layer-stack modal, delegate to `closeIf
 
 ## Left Bar Status Strip
 
-Achievements, the web interface switch, and agent modals sit in a strip under the Left Bar header (`data-testid="left-bar-status-strip"` in `SessionList.tsx`), in the same order whether the Left Bar is open or a 64px rail. Each is one icon in an equal cell (`STATUS_CELL_CLASS`): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and keeps the three in its header.
+Achievements, the web interface switch, and agent modals are one `statusIcons` element in `SessionList.tsx`. The open Left Bar draws it first in the header's indicator band. The 64px rail has no room there, so it draws the same icons in the same order in a strip under its header (`data-testid="left-bar-status-strip"`). Each is one icon (`HEADER_ICON_CLASS` in the header, an equal `STATUS_CELL_CLASS` cell in the strip): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and draws its own form of the three in its header.
+
+**The trophy yields first.** When the icons do not fit a header whose wordmark is already gone, `useSidebarHeaderForm()` drops achievements and keeps the other two. The hamburger menu still opens About. The rail never drops one: its icons stop growing at the width of their cell.
 
 ## Left Bar Header Width Gates
 
 The Left Bar header is a single row that neither wraps nor scrolls, and the user can drag the sidebar down to 256px. Every control added to it (the now-playing pill, the docked gauge, the bell) takes room from a fixed budget, so the row needs a declared yield order rather than whatever CSS happens to shrink first.
 
-**The row is three zones: identity, indicators, menu.** The wand and the wordmark sit in a `shrink-0` zone on the left, the hamburger in a `shrink-0` zone on the right, and every status control goes in the `flex-1 justify-center min-w-0` band between them (`data-testid="sidebar-header-indicators"`). `flex-1` is what centers the band: it takes whatever the two fixed zones leave and centers its contents in that, so the indicators read as their own group rather than as a tail on the wordmark. A new status control belongs in the band, not beside the wordmark.
+**The row is three zones: identity, indicators, menu.** The wand and the wordmark sit in a `shrink-0` zone on the left, the hamburger in a `shrink-0` zone on the right, and every status control goes in the `flex-1 justify-center` band between them (`data-testid="sidebar-header-indicators"`). `flex-1` is what centers the band: it takes whatever the two fixed zones leave and centers its contents in that, so the indicators read as their own group rather than as a tail on the wordmark. A new status control belongs in the band, not beside the wordmark.
 
 Voice has no header control. A Cappella lives at the foot of the Left Bar: in the expanded Left Bar, `VoiceDockButton` is the on/off microphone in the footer beside New Agent (shaped like the unread bell), and `VoiceDock` is a small voice panel above the footer only while a session runs (a centred microphone in a `VoiceLevelHalo` that also shuts and reopens the floor, the state and scope, the Tab / Agent / Conductor switch, and two corner controls: voice settings and expand to the full HUD); on the collapsed rail, `VoiceDock collapsed` is the glyph toggle above the expand button.
 
@@ -2488,9 +2490,10 @@ Voice has no header control. A Cappella lives at the foot of the Left Bar: in th
 
 1. Every label shown.
 2. The now-playing filename drops.
-3. The LIVE / OFFLINE text drops. The radio icon and its color still tell the state. Only Studio has this label in the header; elsewhere the switch is an icon in the strip above.
+3. The LIVE / OFFLINE text drops. The radio icon and its color still tell the state. Only Studio has this label; elsewhere the switch is a plain icon.
 4. The wordmark drops. The LIVE text returns when the space it left is enough.
 5. Icons only.
+6. The trophy drops.
 
 A label is drawn whole or not at all. "MAE..." reads as a rendering bug, not as a space saving. The wand button stays at every width, so the header never loses its identity or its switch-agent affordance.
 
@@ -2940,7 +2943,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A button label that must never wrap (swap to a short label):** `<FittingLabel>` in `src/renderer/components/ui/FittingLabel.tsx`
 - **A line of text that scrolls sideways when it does not fit:** `<ScrollingText>` in `src/renderer/components/ui/ScrollingText.tsx`
 - **A Settings section the search can show inline:** `GENERAL_SECTIONS`, `DISPLAY_SECTIONS`, `ENCORE_SECTIONS` in each tab's `sections.tsx`, `findSettingsSection(settingId)` in `src/renderer/components/Settings/settingsSections.ts`
-- **Adding a control to the Left Bar header:** fixed icons go in the status strip under it (`STATUS_CELL_CLASS` in `SessionList.tsx`), others in the CENTER band and the wordmark is the last label to drop (`useSidebarHeaderForm()` in `src/renderer/components/SessionList/useSidebarHeaderForm.ts`)
+- **Adding a control to the Left Bar header:** fixed icons go in `statusIcons`, others in the CENTER band and the wordmark is the last label to drop (`useSidebarHeaderForm()` in `src/renderer/components/SessionList/useSidebarHeaderForm.ts`)
 - **Diagram labels on fills the AUTHOR chose:** `repairDiagramLabelContrast(svg)` in `src/renderer/utils/diagramLabelContrast.ts`, over `cssColorToHex()` in `src/shared/colorContrast.ts`
 - **Whether a string is a CSS color (lenient, or safe to write raw into CSS text):** `isValidCssColor()`, `isStrictCssColor()`, `strictCssColors()` in `src/shared/cssColor.ts`
 - **Naming the OS file manager in copy:** `getFileManagerName()`, `fileManagerName()`, `getRevealLabel()`, `getOpenInLabel()` in `src/renderer/utils/platformUtils.ts`

@@ -1,6 +1,6 @@
 /**
- * The Left Bar header gives up its labels in a fixed order, and MAESTRO goes
- * last. jsdom has no layout, so the row's widths come from the form it is
+ * The Left Bar header gives up its labels in a fixed order, MAESTRO goes
+ * last, and only then the trophy. jsdom has no layout, so the row's widths come from the form it is
  * showing, the way a browser would report them.
  */
 
@@ -9,7 +9,8 @@ import { act, render } from '@testing-library/react';
 import { useRef } from 'react';
 import { useSidebarHeaderForm } from '../../../../renderer/components/SessionList/useSidebarHeaderForm';
 
-const ICONS = 100;
+const ICONS = 80;
+const TROPHY = 20;
 const WORDMARK = 100;
 const FILENAME = 80;
 
@@ -21,6 +22,7 @@ function Header({ live }: { live: boolean }) {
 	const form = useSidebarHeaderForm(rowRef, String(live));
 	return (
 		<div ref={rowRef} data-testid="row">
+			{form.trophy && <i data-width={TROPHY}>🏆</i>}
 			{form.wordmark && <i data-width={WORDMARK}>MAESTRO</i>}
 			{form.nowPlayingLabel && <i data-width={FILENAME}>song</i>}
 			{form.liveLabel && <i data-width={live ? 30 : 50}>{live ? 'LIVE' : 'OFFLINE'}</i>}
@@ -56,16 +58,18 @@ describe('useSidebarHeaderForm', () => {
 	});
 
 	const LADDER: [number, string][] = [
-		[330, 'MAESTROsongOFFLINE'],
-		[329, 'MAESTROOFFLINE'],
-		[250, 'MAESTROOFFLINE'],
-		[249, 'MAESTRO'],
-		[200, 'MAESTRO'],
-		[199, 'OFFLINE'],
-		[149, ''],
+		[330, '🏆MAESTROsongOFFLINE'],
+		[329, '🏆MAESTROOFFLINE'],
+		[250, '🏆MAESTROOFFLINE'],
+		[249, '🏆MAESTRO'],
+		[200, '🏆MAESTRO'],
+		[199, '🏆OFFLINE'],
+		[149, '🏆'],
+		[100, '🏆'],
+		[99, ''],
 	];
 
-	it('drops the filename, then the LIVE text, then the wordmark, and restores them in reverse', () => {
+	it('drops the filename, then the LIVE text, then the wordmark, then the trophy, and restores them in reverse', () => {
 		available = 400;
 		const { getByTestId } = render(<Header live={false} />);
 		for (const [width, shown] of [...LADDER, ...[...LADDER].reverse()]) {
@@ -78,8 +82,8 @@ describe('useSidebarHeaderForm', () => {
 	it('measures again when the shorter LIVE text replaces OFFLINE', () => {
 		available = 230;
 		const { getByTestId, rerender } = render(<Header live={false} />);
-		expect(getByTestId('row').textContent).toBe('MAESTRO');
+		expect(getByTestId('row').textContent).toBe('🏆MAESTRO');
 		rerender(<Header live />);
-		expect(getByTestId('row').textContent).toBe('MAESTROLIVE');
+		expect(getByTestId('row').textContent).toBe('🏆MAESTROLIVE');
 	});
 });

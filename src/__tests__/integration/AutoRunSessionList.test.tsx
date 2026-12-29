@@ -504,16 +504,21 @@ describe('Auto Run + Session List Integration', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('keeps the same status icons under the header when the Left Bar collapses', () => {
-		render(<IntegrationTestWrapper />);
-		const icons = () =>
-			within(screen.getByTestId('left-bar-status-strip'))
+	describe('Left Bar status icons', () => {
+		const all = ['Achievements: no level yet', 'Web interface off', 'Agent Modals'];
+		const iconsIn = (testId: string) =>
+			within(screen.getByTestId(testId))
 				.getAllByRole('button')
-				.map((button) => button.getAttribute('aria-label'));
-		const idle = ['Achievements: no level yet', 'Web interface off', 'Agent Modals'];
-		expect(icons()).toEqual(idle);
-		act(() => useUIStore.setState({ leftSidebarOpen: false }));
-		expect(icons()).toEqual(idle);
+				.map((button) => button.getAttribute('aria-label'))
+				.filter((label) => label !== null && all.includes(label));
+
+		it('sit in the header while the Left Bar is open and in the strip once it collapses', () => {
+			render(<IntegrationTestWrapper />);
+			expect(iconsIn('sidebar-header-indicators')).toEqual(all);
+			expect(screen.queryByTestId('left-bar-status-strip')).toBeNull();
+			act(() => useUIStore.setState({ leftSidebarOpen: false }));
+			expect(iconsIn('left-bar-status-strip')).toEqual(all);
+		});
 	});
 
 	describe('Session Selection Loads Correct Document', () => {
