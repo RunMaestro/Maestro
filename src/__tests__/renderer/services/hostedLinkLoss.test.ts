@@ -1125,6 +1125,56 @@ describe('a turn cut by a lost link is kept under the retry card, drawn once (R1
 		expect(linkNotes()).toHaveLength(0);
 	});
 
+	/** The retry cards in the tab, written as `useAgentErrorListener` does: once, at an outage's start. */
+	const retryCards = () => tab().logs.filter((entry) => entry.retryOutageId);
+	function drawRetryCards() {
+		registerAgentErrorSurfacer((processSessionId, error, retry) => {
+			listenerStandIn(processSessionId, error, retry);
+			const entry = getRetryEntry('row', 't1');
+			if (!entry || entry.attempt > 0) return;
+			updateAiTab('row', 't1', (current) => ({
+				...current,
+				logs: [
+					...current.logs,
+					{
+						id: `agent-error-t1-${entry.outageId}`,
+						timestamp: error.timestamp,
+						source: 'system',
+						text: error.message,
+						retryOutageId: entry.outageId,
+					},
+				],
+			}));
+		});
+	}
+
+	// Issue #2498: a laptop that sleeps mid-turn loses and regains the link on every dark wake, and
+	// each cycle left a card behind for a message the host had all along.
+	it('leaves no card behind when the host had the message, however often the link drops (#2498)', async () => {
+		drawRetryCards();
+		for (let wake = 0; wake < 3; wake += 1) {
+			cut();
+			expect(retryCards()).toHaveLength(1);
+			await hostBack('busy', [QUESTION]);
+			expect(tab().state).toBe('busy');
+			expect(retryCards()).toHaveLength(0);
+		}
+		// The turn finished while the link was down: its answer is drawn, and no card.
+		cut();
+		await hostBack('idle', [QUESTION, { id: 'a1', timestamp: 20, source: 'ai', text: 'Done.' }]);
+		expect(tab().logs.map((entry) => entry.id)).toEqual(['u1', 'a1']);
+		expect(sends()).toHaveLength(0);
+		expect(queue()).toHaveLength(0);
+	});
+
+	it('keeps the card of a message the host no longer has, which waits for the user (#2498)', async () => {
+		drawRetryCards();
+		cut();
+		await hostBack('idle', [LATER_MESSAGE]);
+		expect(retryCards()).toHaveLength(1);
+		expect(queue().map((item) => item.paused)).toEqual([true]);
+	});
+
 	it('sends the kept message at once, naming its entry, when the host is back and the turn died', async () => {
 		cut();
 		act$.mockResolvedValue({ ok: true, result: { kind: 'send', receipt: { status: 'ran' } } });
