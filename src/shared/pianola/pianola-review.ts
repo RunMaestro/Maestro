@@ -134,14 +134,22 @@ const SINGLE_FAMILY_PROVIDERS: Readonly<Record<string, string>> = {
 function modelFamilyFromModelId(model: string): string | null {
 	const normalized = model.trim().toLowerCase();
 	if (!normalized) return null;
-	if (/\b(?:claude|anthropic|opus|sonnet|haiku)\b/.test(normalized)) return 'anthropic';
-	if (/\b(?:codex|openai|gpt-|o1|o3|o4)\b/.test(normalized)) return 'openai';
-	if (/\b(?:gemini|google)\b/.test(normalized)) return 'google';
-	if (/\b(?:grok|xai)\b/.test(normalized)) return 'xai';
-	if (/\b(?:qwen|alibaba|dashscope)\b/.test(normalized)) return 'qwen';
-	if (/\bdeepseek\b/.test(normalized)) return 'deepseek';
-	if (/\b(?:llama|meta)\b/.test(normalized)) return 'meta';
-	if (/\b(?:mistral|mixtral|codestral)\b/.test(normalized)) return 'mistral';
+	if (/(?:^|[\s/:_-])(?:claude|anthropic|opus|sonnet|haiku)(?:$|[\s/:_.-]|\d)/.test(normalized)) {
+		return 'anthropic';
+	}
+	if (/(?:^|[\s/:_-])(?:codex|openai|chatgpt|gpt|o1|o3|o4)(?:$|[\s/:_.-])/.test(normalized)) {
+		return 'openai';
+	}
+	if (/(?:^|[\s/:_-])(?:gemini|google)(?:$|[\s/:_.-]|\d)/.test(normalized)) return 'google';
+	if (/(?:^|[\s/:_-])(?:grok|xai)(?:$|[\s/:_.-]|\d)/.test(normalized)) return 'xai';
+	if (/(?:^|[\s/:_-])(?:qwen|alibaba|dashscope)(?:$|[\s/:_.-]|\d)/.test(normalized)) {
+		return 'qwen';
+	}
+	if (/(?:^|[\s/:_-])deepseek(?:$|[\s/:_.-]|\d)/.test(normalized)) return 'deepseek';
+	if (/(?:^|[\s/:_-])(?:llama|meta)(?:$|[\s/:_.-]|\d)/.test(normalized)) return 'meta';
+	if (/(?:^|[\s/:_-])(?:mistral|mixtral|codestral)(?:$|[\s/:_.-]|\d)/.test(normalized)) {
+		return 'mistral';
+	}
 	return null;
 }
 
@@ -457,7 +465,15 @@ export function buildReviewCliInvocation(
 		case 'qwen3-coder':
 			return {
 				command: binaryPath,
-				args: ['--output-format', 'stream-json', ...(trimmedModel ? ['-m', trimmedModel] : [])],
+				args: [
+					'--exclude-tools=write_file',
+					'--exclude-tools=edit',
+					'--exclude-tools=notebook_edit',
+					'-y',
+					'--output-format',
+					'stream-json',
+					...(trimmedModel ? ['-m', trimmedModel] : []),
+				],
 				input: fullPrompt,
 			};
 	}
@@ -566,6 +582,22 @@ export function parseReviewCliStdout(provider: ReviewCliProvider, stdout: string
 	return parseReviewCliOutput(provider, stdout).content;
 }
 
+const MAX_REVIEW_DIFF_CHARS = 24_000;
+
+function extractChangedFilesFromDiff(diff: string): string[] {
+	const files: string[] = [];
+	const seen = new Set<string>();
+	for (const line of diff.split(/\r?\n/)) {
+		const gitMatch = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+		const file = gitMatch?.[2]?.trim();
+		if (file && !seen.has(file)) {
+			seen.add(file);
+			files.push(file);
+		}
+	}
+	return files;
+}
+
 /** Build the execution-focused independent review prompt for a disposable scratch copy. */
 export function buildExecutionReviewPrompt(input: {
 	request: string;
@@ -574,7 +606,10 @@ export function buildExecutionReviewPrompt(input: {
 	newFailures?: readonly string[];
 }): string {
 	const clippedRequest = input.request.trim().slice(0, 4000);
-	const clippedDiff = input.diff.trim().slice(0, 24000);
+	const rawDiff = input.diff.trim();
+	const diffTruncated = rawDiff.length > MAX_REVIEW_DIFF_CHARS;
+	const clippedDiff = diffTruncated ? rawDiff.slice(0, MAX_REVIEW_DIFF_CHARS) : rawDiff;
+	const changedFiles = diffTruncated ? extractChangedFilesFromDiff(rawDiff) : [];
 	const checksBlock = input.checksSummary
 		? `\n\nValidation check summary:\n${input.checksSummary.slice(0, 2000)}`
 		: '';
@@ -582,6 +617,13 @@ export function buildExecutionReviewPrompt(input: {
 		input.newFailures && input.newFailures.length > 0
 			? `\n\nNew failure lines vs baseline:\n${input.newFailures.slice(0, 20).join('\n')}`
 			: '';
+	const filesBlock =
+		diffTruncated && changedFiles.length > 0
+			? `\nChanged files in full diff (${changedFiles.length}):\n${changedFiles.map((file) => `- ${file}`).join('\n')}\n`
+			: '';
+	const diffHeader = diffTruncated
+		? `Diff (TRUNCATED to ${MAX_REVIEW_DIFF_CHARS} of ${rawDiff.length} characters; inspect the remaining changed files directly in this disposable worktree):`
+		: 'Full diff:';
 	return [
 		'You are an independent final reviewer verifying a change before it reaches the owner.',
 		'Never modify or commit to the main checkout. Use only this disposable working copy.',
@@ -589,8 +631,8 @@ export function buildExecutionReviewPrompt(input: {
 		`Owner request:\n${clippedRequest}`,
 		checksBlock,
 		failuresBlock,
-		'',
-		`Full diff:\n\`\`\`diff\n${clippedDiff}\n\`\`\``,
+		filesBlock,
+		`${diffHeader}\n\`\`\`diff\n${clippedDiff}\n\`\`\``,
 		'',
 		'Verification rules:',
 		'1. Exercise the changed behavior on realistic cases and edge cases, including failure paths and existing behavior at risk. Reading the diff alone or trusting author-written tests is not enough.',

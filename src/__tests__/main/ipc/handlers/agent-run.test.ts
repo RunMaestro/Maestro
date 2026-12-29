@@ -208,4 +208,32 @@ describe('AgentRun IPC handlers', () => {
 		);
 		expect(result).toEqual({ success: false, error: 'read failed' });
 	});
+
+	it('guards agentRun:resolveFinding with rejectPianolaManaged and blocks stamped reviewedCommit runs', async () => {
+		const handler = registeredHandlers.get('agentRun:resolveFinding');
+		storeMocks.getAgentRun.mockReturnValueOnce({
+			id: 'run-normal',
+			reviews: [{ severity: 'high', message: 'bug', status: 'open' }],
+		});
+		storeMocks.upsertAgentRun.mockReturnValueOnce({
+			id: 'run-normal',
+			reviews: [{ severity: 'high', message: 'bug', status: 'fixed' }],
+		});
+		const okRes = await handler?.({}, 'run-normal', 0, 'fixed');
+		expect(okRes).toMatchObject({ success: true });
+		expect(storeMocks.upsertAgentRun).toHaveBeenCalledWith(
+			expect.objectContaining({ id: 'run-normal' }),
+			{ rejectPianolaManaged: true }
+		);
+
+		storeMocks.upsertAgentRun.mockClear();
+		storeMocks.getAgentRun.mockReturnValueOnce({
+			id: 'run-stamped',
+			reviews: [{ severity: 'high', message: 'bug', status: 'open' }],
+			metadata: { reviewedCommit: 'a'.repeat(40) },
+		});
+		const blockedRes = await handler?.({}, 'run-stamped', 0, 'fixed');
+		expect(blockedRes).toMatchObject({ success: false });
+		expect(storeMocks.upsertAgentRun).not.toHaveBeenCalled();
+	});
 });

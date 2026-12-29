@@ -401,9 +401,10 @@ export async function pianolaMergeReviewed(runId: string, options: CliJsonOption
 	if (!result.ok) {
 		return fail(result.error ?? 'Reviewed merge did not complete', options.json);
 	}
+	const warningSuffix = result.recordingWarning ? ` Warning: ${result.recordingWarning}` : '';
 	report(
 		options,
-		`Merged reviewed commit ${result.reviewedCommit?.slice(0, 12) ?? ''} (${result.branch}) into ${result.baseBranch} as ${result.mergeCommit?.slice(0, 12) ?? ''}. Nothing was pushed.`,
+		`Merged reviewed commit ${result.reviewedCommit?.slice(0, 12) ?? ''} (${result.branch}) into ${result.baseBranch} as ${result.mergeCommit?.slice(0, 12) ?? ''}. Nothing was pushed.${warningSuffix}`,
 		{ ...result }
 	);
 }

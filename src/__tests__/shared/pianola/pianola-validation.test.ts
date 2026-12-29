@@ -292,6 +292,15 @@ describe('independent validation verdict', () => {
 		});
 		expect(killedRerun.verdict).toBe('failed');
 		expect(killedRerun.reason).toMatch(/abnormally/i);
+
+		// Exit code 128 is also abnormal termination and must not pass via baseline equivalence
+		const exit128Result = evaluateValidationWithBaseline({
+			spec,
+			after: { ...killedAfterBaselineLine, returncode: 128 },
+			baseline,
+		});
+		expect(exit128Result.verdict).toBe('failed');
+		expect(exit128Result.reason).toMatch(/abnormally/i);
 	});
 	it('translates Windows paths but leaves POSIX paths alone', () => {
 		expect(translatePianolaSandboxPath('C:\\Users\\dev\\repo')).toBe('/mnt/c/Users/dev/repo');

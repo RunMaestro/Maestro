@@ -39,6 +39,18 @@ describe('pianola-review', () => {
 		expect(modelFamilyOfProvider('omp')).toBe('unknown');
 		expect(modelFamilyOfProvider('opencode', 'anthropic/claude-sonnet-4')).toBe('anthropic');
 		expect(modelFamilyOfProvider('omp', 'openai/gpt-5.2')).toBe('openai');
+		expect(modelFamilyOfProvider('qwen3-coder', 'qwen3-coder-plus')).toBe('qwen');
+		expect(modelFamilyOfProvider('opencode', 'qwen2.5-coder')).toBe('qwen');
+		expect(modelFamilyOfProvider('opencode', 'llama3.3')).toBe('meta');
+		expect(modelFamilyOfProvider('omp', 'chatgpt-4o-latest')).toBe('openai');
+
+		// Versioned Qwen worker resolves to 'qwen' and selects cross-family reviewers
+		const forQwenWorker = chooseCrossFamilyReviewers(
+			'qwen3-coder',
+			[{ id: 'qwen3-coder', model: 'qwen2.5-coder' }, { id: 'codex' }, { id: 'claude-code' }],
+			{ workerModel: 'qwen3-coder-plus' }
+		);
+		expect(forQwenWorker.map((p) => p.id)).toEqual(['codex', 'claude-code']);
 
 		const picked = chooseCrossFamilyReviewers('claude-code', [
 			{ id: 'claude-code' },
@@ -307,6 +319,22 @@ describe('pianola-review', () => {
 				checksSummary: 'passed',
 			})
 		).toContain('Exercise the changed behavior');
+
+		// Truncated diffs must notify the reviewer and list every changed file from the full diff
+		const oversizedDiff = [
+			'diff --git a/src/first.ts b/src/first.ts',
+			`+${'a'.repeat(25_000)}`,
+			'diff --git a/src/second.ts b/src/second.ts',
+			'+export const b = 2;',
+		].join('\n');
+		const truncatedPrompt = buildExecutionReviewPrompt({
+			request: 'Large change',
+			diff: oversizedDiff,
+		});
+		expect(truncatedPrompt).toContain('TRUNCATED');
+		expect(truncatedPrompt).toContain('src/first.ts');
+		expect(truncatedPrompt).toContain('src/second.ts');
+		expect(truncatedPrompt).toContain('disposable worktree');
 	});
 
 	it('builds execution-capable CLI invocations and parses provider envelopes safely', () => {
@@ -345,6 +373,18 @@ describe('pianola-review', () => {
 		expect(ompArg.input).toBeUndefined();
 		expect(ompArg.args[ompArg.args.length - 2]).toBe('--');
 		expect(ompArg.args[ompArg.args.length - 1]).toContain('review this');
+
+		// Qwen3-Coder enables shell execution via -y while excluding file-writing tools before -y
+		const qwen = buildReviewCliInvocation('qwen3-coder', 'qwen', 'review this', 'qwen3-coder-plus');
+		expect(qwen.args).toContain('--exclude-tools=write_file');
+		expect(qwen.args).toContain('--exclude-tools=edit');
+		expect(qwen.args).toContain('--exclude-tools=notebook_edit');
+		expect(qwen.args).toContain('-y');
+		expect(qwen.args.indexOf('-y')).toBeGreaterThan(
+			qwen.args.indexOf('--exclude-tools=notebook_edit')
+		);
+		expect(qwen.args).toContain('stream-json');
+		expect(qwen.input).toContain('review this');
 
 		const parsedClaude = parseReviewCliStdout(
 			'claude-code',

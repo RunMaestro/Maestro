@@ -45,7 +45,7 @@ function isOutputTruncated(observation: PianolaSandboxObservation | null | undef
  * and must never be treated as equivalent to a known baseline failure.
  */
 function isAbnormalTermination(returncode: number | null): boolean {
-	return returncode === null || returncode < 0 || returncode > 128;
+	return returncode === null || returncode < 0 || returncode >= 128;
 }
 
 /**

@@ -286,7 +286,7 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 				}
 				const run = getAgentRun(runId);
 				if (!run) return { success: false, error: `Run not found: ${runId}` };
-				if (isPianolaManagedRun(run)) {
+				if (isPianolaManagedRun(run) || hasUntrustedReviewedCommit(run)) {
 					return {
 						success: false,
 						error:
@@ -299,7 +299,10 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 				const reviews = run.reviews.map((finding, index) =>
 					index === findingIndex ? { ...finding, status } : finding
 				);
-				const saved = upsertAgentRun({ ...run, reviews, updatedAt: Date.now() });
+				const saved = upsertAgentRun(
+					{ ...run, reviews, updatedAt: Date.now() },
+					{ rejectPianolaManaged: true }
+				);
 				broadcastRunUpdated(saved);
 				return { success: true, run: saved };
 			} catch (error) {

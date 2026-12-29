@@ -294,4 +294,36 @@ describe('pianola-merge-reviewed', () => {
 		expect(res.mergeCommit).toBe(headSha);
 		expect(fs.existsSync(path.join(dir, 'feature.txt'))).toBe(true);
 	});
+
+	it('refuses to merge onto the wrong branch when a post-checkout hook switches HEAD and exits 0', async () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		execFileSync('git', ['branch', 'decoy', 'main'], { cwd: dir, stdio: 'ignore' });
+		execFileSync('git', ['checkout', 'feat/work'], { cwd: dir, stdio: 'ignore' });
+		const mainBefore = execFileSync('git', ['rev-parse', 'refs/heads/main'], {
+			cwd: dir,
+			encoding: 'utf8',
+		}).trim();
+		const hookPath = path.join(dir, '.git', 'hooks', 'post-checkout');
+		// Move HEAD to decoy branch whenever checkout lands on main, exiting 0
+		fs.writeFileSync(
+			hookPath,
+			'#!/bin/sh\nbranch=$(git symbolic-ref --short HEAD 2>/dev/null || true)\nif [ "$branch" = "main" ]; then git symbolic-ref HEAD refs/heads/decoy; fi\nexit 0\n',
+			{ mode: 0o755 }
+		);
+
+		const res = await mergeReviewedRun(makeEligibleRun(dir, reviewedCommit));
+		expect(res.ok).toBe(false);
+		expect(res.status).toBe('failed');
+		expect(res.error).toMatch(/expected base branch "main"/i);
+		const mainAfter = execFileSync('git', ['rev-parse', 'refs/heads/main'], {
+			cwd: dir,
+			encoding: 'utf8',
+		}).trim();
+		expect(mainAfter).toBe(mainBefore);
+		const decoyAfter = execFileSync('git', ['rev-parse', 'refs/heads/decoy'], {
+			cwd: dir,
+			encoding: 'utf8',
+		}).trim();
+		expect(decoyAfter).toBe(mainBefore);
+	});
 });

@@ -47,6 +47,7 @@ interface ReactiveConfig {
 	messages?: Record<string, readonly PianolaMessage[]>;
 	reactiveEnabled?: OrchestratorDeps['reactiveEnabled'];
 	getRunLedger?: OrchestratorDeps['getRunLedger'];
+	validate?: OrchestratorDeps['validate'];
 	review?: OrchestratorDeps['review'];
 	dispatchFix?: OrchestratorDeps['dispatchFix'];
 	requestMerge?: OrchestratorDeps['requestMerge'];
@@ -74,6 +75,7 @@ function makeReactiveDeps(config: ReactiveConfig = {}): OrchestratorDeps {
 		notify: config.notify,
 		reactiveEnabled: config.reactiveEnabled,
 		getRunLedger: config.getRunLedger,
+		validate: config.validate,
 		review: config.review,
 		dispatchFix: config.dispatchFix
 			? vi.fn(async (task, ledger) => {
@@ -900,5 +902,7 @@ describe('rolling transcript history', () => {
 		expect(statusOf(second.state, 'A')).toBe('needs_review');
 		expect(taskOf(second.state, 'A')?.validationUnknownAttempts).toBe(2);
 		expect(taskOf(second.state, 'A')?.error).toContain('No cross-family reviewer available');
+		expect(deps.validate).toHaveBeenCalledTimes(2);
+		expect(deps.review).toHaveBeenCalledTimes(2);
 	});
 });

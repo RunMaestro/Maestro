@@ -1476,6 +1476,130 @@ describe('pianola validate CLI', () => {
 		}
 	});
 
+	it('binds independent review to validatedCommit and preserves merged runs in requestMerge and task-run upserts', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-review-bind-'));
+		const binDir = path.join(dir, 'bin');
+		fs.mkdirSync(binDir);
+		const fakeCodex = path.join(binDir, process.platform === 'win32' ? 'codex.cmd' : 'codex');
+		fs.writeFileSync(fakeCodex, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n', {
+			mode: 0o755,
+		});
+		const prevPath = process.env.PATH;
+		process.env.PATH = `${binDir}${path.delimiter}${prevPath ?? ''}`;
+		const runner = path.join(dir, 'runner.cjs');
+		const repoDir = path.join(dir, 'repo');
+		fs.mkdirSync(repoDir);
+		execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+		execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+			cwd: repoDir,
+			stdio: 'ignore',
+		});
+		execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir, stdio: 'ignore' });
+		fs.writeFileSync(path.join(repoDir, 'a.txt'), 'v1\n');
+		execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+		execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+		const sha1 = execFileSync('git', ['rev-parse', 'HEAD'], {
+			cwd: repoDir,
+			encoding: 'utf8',
+		}).trim();
+		fs.writeFileSync(
+			runner,
+			'console.log(JSON.stringify({observed:true,returncode:0,stdout:"ok",stderr:"",timedOut:false,error:null}))'
+		);
+		const runsById = new Map<string, AgentRun>();
+		const taskWithValidation: PianolaTask = {
+			id: 'task-1',
+			title: 'Task 1',
+			prompt: 'Safe small doc tweak',
+			dependsOn: [],
+			status: 'running',
+			agentType: 'claude-code',
+			cwd: repoDir,
+			validation: { command: ['true'], target: repoDir },
+		};
+		const testPlan: PianolaPlan = { ...PLAN, tasks: [taskWithValidation] };
+		try {
+			vi.mocked(readSettingValue).mockImplementation((key) => {
+				if (key === 'encoreFeatures') return { pianola: true, pianolaAutopilot: true };
+				return [process.execPath, runner];
+			});
+			vi.mocked(getPianolaPlan).mockReturnValue(testPlan);
+			getAgentRunMock.mockImplementation((id: string) => runsById.get(id));
+			upsertAgentRunMock.mockImplementation((next: AgentRun) => {
+				runsById.set(next.id, next);
+				return next;
+			});
+			connectMock.mockResolvedValue(undefined);
+			disconnectMock.mockReturnValue(undefined);
+
+			let reviewVerdictAfterDrift: string | undefined;
+			let reviewReasonAfterDrift: string | undefined;
+			runIterationMock.mockImplementationOnce(
+				async (state: OrchestratorState, deps: OrchestratorDeps) => {
+					// Step 1: validate runs on sha1 -> records validatedCommit=sha1, reviewStatus=pending
+					const valRes = await deps.validate!(taskWithValidation);
+					expect(valRes.verdict).toBe('verified');
+					const afterValidate = runsById.get('pianola:plan-1:task-1');
+					expect(afterValidate?.metadata?.validatedCommit).toBe(sha1);
+					expect(afterValidate?.metadata?.reviewedCommit).toBeUndefined();
+
+					// Step 2: commit sha2 between validation and review
+					fs.writeFileSync(path.join(repoDir, 'b.txt'), 'unvalidated\n');
+					execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+					execFileSync('git', ['commit', '-m', 'unvalidated'], {
+						cwd: repoDir,
+						stdio: 'ignore',
+					});
+
+					// Step 3: independent review must refuse because HEAD != validatedCommit
+					const revRes = await deps.review!(taskWithValidation);
+					reviewVerdictAfterDrift = revRes.verdict;
+					reviewReasonAfterDrift = revRes.reason;
+
+					// Step 4: simulate a concurrent merge on the run; requestMerge must NOT overwrite status='merged' with 'skipped'
+					const mergedRun: AgentRun = {
+						...runsById.get('pianola:plan-1:task-1')!,
+						status: 'merged',
+						merge: { status: 'merged', commit: sha1 },
+					};
+					runsById.set('pianola:plan-1:task-1', mergedRun);
+					await deps.requestMerge!(taskWithValidation, {
+						runId: 'pianola:plan-1:task-1',
+						checksPassed: true,
+						openFindings: 0,
+					});
+
+					return {
+						state,
+						done: true,
+						dispatchedTaskIds: [],
+						completedTaskIds: ['task-1'],
+						failedTaskIds: [],
+						blockedTaskIds: [],
+						progress: {
+							total: 1,
+							pending: 0,
+							running: 0,
+							done: 1,
+							failed: 0,
+							blocked: 0,
+							skipped: 0,
+						},
+					};
+				}
+			);
+			await pianolaOrchestrate('plan-1', { once: true, review: true, reviewers: 'codex' });
+			expect(reviewVerdictAfterDrift).toBe('unavailable');
+			expect(reviewReasonAfterDrift).toMatch(/does not match the commit verified by validation/i);
+			// Both requestMerge and post-iteration recordPianolaAgentRunProgress must preserve merged status & outcome
+			expect(runsById.get('pianola:plan-1:task-1')?.status).toBe('merged');
+			expect(runsById.get('pianola:plan-1:task-1')?.merge?.status).toBe('merged');
+		} finally {
+			process.env.PATH = prevPath;
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it('resolves root-relative artifacts to absolute sandbox paths before calling the runner', async () => {
 		// Leads list artifacts the way they appear in a repo; the runner compares absolute paths.
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-runner-'));

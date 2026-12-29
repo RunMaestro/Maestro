@@ -31,6 +31,7 @@ export interface MergeReviewedResult {
 	branch?: string;
 	baseBranch?: string;
 	error?: string;
+	recordingWarning?: string;
 }
 
 export function isCommitSha(value: unknown): value is string {
@@ -339,6 +340,24 @@ export async function mergeReviewedRun(
 		switchedToBase = true;
 	}
 
+	// Confirm the active branch is still baseBranch immediately before merging:
+	// a post-checkout hook can switch HEAD elsewhere and still exit 0.
+	const activeBeforeMergeRes = await gitLocal(mergeDir, ['symbolic-ref', '--short', 'HEAD']);
+	const activeBeforeMerge =
+		activeBeforeMergeRes.exitCode === 0 ? activeBeforeMergeRes.stdout.trim() : '';
+	if (activeBeforeMerge !== baseBranch) {
+		await restorePriorCheckout();
+		return {
+			ok: false,
+			status: 'failed',
+			reviewedCommit,
+			branch,
+			baseBranch,
+			error: `Expected base branch "${baseBranch}" before merge, found "${activeBeforeMerge || 'detached HEAD'}".`,
+		};
+	}
+
+	const baseRef = `refs/heads/${baseBranch}`;
 	const verifyCompletedMerge = async (): Promise<{ completed: boolean; mergeCommit?: string }> => {
 		const mergeHeadRes = await gitLocal(mergeDir, ['rev-parse', '--verify', '-q', 'MERGE_HEAD']);
 		if (mergeHeadRes.exitCode === 0) return { completed: false };
@@ -346,11 +365,11 @@ export async function mergeReviewedRun(
 			'merge-base',
 			'--is-ancestor',
 			reviewedCommit!,
-			'HEAD',
+			baseRef,
 		]);
 		if (ancestorRes.exitCode !== 0) return { completed: false };
-		const headRes = await gitLocal(mergeDir, ['rev-parse', 'HEAD']);
-		const mergeCommit = headRes.exitCode === 0 ? headRes.stdout.trim() : '';
+		const baseTipRes = await gitLocal(mergeDir, ['rev-parse', '--verify', `${baseRef}^{commit}`]);
+		const mergeCommit = baseTipRes.exitCode === 0 ? baseTipRes.stdout.trim() : '';
 		if (!isCommitSha(mergeCommit)) return { completed: false };
 		return { completed: true, mergeCommit };
 	};

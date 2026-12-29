@@ -1533,21 +1533,31 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 						mergedAt: now,
 					},
 				};
-				const saved =
-					mods.agentRunStore.updateAgentRun(runId, (latest) => ({
-						...latest,
-						updatedAt: now,
-						...(result.ok ? { status: 'merged' as const } : {}),
-						merge: mergeRecord,
-					})) ??
-					mods.agentRunStore.upsertAgentRun({
-						...currentRun,
-						updatedAt: now,
-						...(result.ok ? { status: 'merged' as const } : {}),
-						merge: mergeRecord,
-					});
-				broadcastRunUpdated(saved);
-				return result;
+				try {
+					const saved =
+						mods.agentRunStore.updateAgentRun(runId, (latest) => ({
+							...latest,
+							updatedAt: now,
+							...(result.ok ? { status: 'merged' as const } : {}),
+							merge: mergeRecord,
+						})) ??
+						mods.agentRunStore.upsertAgentRun({
+							...currentRun,
+							updatedAt: now,
+							...(result.ok ? { status: 'merged' as const } : {}),
+							merge: mergeRecord,
+						});
+					broadcastRunUpdated(saved);
+					return result;
+				} catch (saveError) {
+					captureException(saveError);
+					const saveMessage = saveError instanceof Error ? saveError.message : String(saveError);
+					const recordingWarning = `Merge outcome could not be persisted to the AgentRun store: ${saveMessage}`;
+					return {
+						...result,
+						recordingWarning,
+					};
+				}
 			} finally {
 				activeReviewedMergeLocks.delete(runLockKey);
 				activeReviewedMergeLocks.delete(repoLockKey);

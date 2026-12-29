@@ -848,6 +848,7 @@ async function validateTask(
 				taskId: task.id,
 				taskStatus: task.status,
 			},
+			validatedCommit: verifiedCleanCommit,
 			reviewedCommit: nextReviewedCommit,
 			...(reviewRequired ? { reviewRequired: true, reviewStatus: nextReviewStatus } : {}),
 			...(persistedBaseline && !current.metadata?.validationBaseline
@@ -1076,7 +1077,8 @@ async function reviewTaskIndependently(
 	planId: string,
 	task: PianolaTask,
 	candidates: readonly ReviewProviderCandidate[],
-	capturedRun?: ReturnType<typeof getAgentRun>
+	capturedRun?: ReturnType<typeof getAgentRun>,
+	options?: { validationRequired?: boolean }
 ): Promise<{ verdict: 'accept' | 'fix' | 'unavailable'; reason: string }> {
 	const runId = resolvePianolaRunId(planId, task);
 	let run = getAgentRun(runId);
@@ -1139,9 +1141,22 @@ async function reviewTaskIndependently(
 		return { verdict: 'unavailable', reason };
 	}
 	const reviewedHead = beforeInfo.reviewedCommit;
+	const latestBeforeReview = getAgentRun(runId) ?? run;
+	if (task.validation && options?.validationRequired !== false) {
+		const validatedCommit =
+			typeof latestBeforeReview.metadata?.validatedCommit === 'string'
+				? latestBeforeReview.metadata.validatedCommit.trim()
+				: undefined;
+		if (!validatedCommit || validatedCommit.toLowerCase() !== reviewedHead.toLowerCase()) {
+			const reason =
+				'Task checkout HEAD does not match the commit verified by validation; re-validation required before independent review.';
+			markReviewState('unavailable', { lastReviewError: reason, lastReviewAt: Date.now() });
+			return { verdict: 'unavailable', reason };
+		}
+	}
 	const repo = await repositoryOf(cwd).catch(() => null);
 	const diffText = await computeReviewDiff(cwd, reviewedHead, repo?.main, gitEnv);
-	const latestForPrompt = getAgentRun(runId) ?? run;
+	const latestForPrompt = latestBeforeReview;
 	const checksSummary = (latestForPrompt.checks ?? [])
 		.map((c) => `${c.name}: ${c.status}${c.summary ? ` - ${c.summary.slice(0, 300)}` : ''}`)
 		.join('\n');
@@ -1515,8 +1530,7 @@ function upsertPianolaTaskRun(
 ): void {
 	const runId = resolvePianolaRunId(planId, task);
 	const now = Date.now();
-	const existing = getAgentRun(runId);
-	const run: AgentRun = {
+	const buildRun = (existing: AgentRun | undefined): AgentRun => ({
 		...(existing ?? {
 			id: runId,
 			createdAt: now,
@@ -1533,7 +1547,7 @@ function upsertPianolaTaskRun(
 		provider: existing?.provider ?? task.agentType ?? 'unknown',
 		status:
 			existing &&
-			(['failed', 'cancelled', 'discarded'].includes(existing.status) ||
+			(['failed', 'cancelled', 'discarded', 'merged'].includes(existing.status) ||
 				(existing.metadata?.completedAt !== undefined && status === 'running'))
 				? existing.status
 				: status,
@@ -1554,14 +1568,15 @@ function upsertPianolaTaskRun(
 				taskStatus: task.status,
 			},
 		},
-	};
-	upsertAgentRun(run);
+	});
+	const saved =
+		updateAgentRun(runId, (existing) => buildRun(existing)) ?? upsertAgentRun(buildRun(undefined));
 	appendAgentRunEvent({
 		id: `evt_${runId}_${eventType}_${now}`,
 		runId,
 		timestamp: now,
 		type: eventType,
-		status: run.status,
+		status: saved.status,
 		message: task.title,
 		data: { planId, taskId: task.id },
 	});
@@ -2475,8 +2490,20 @@ export async function pianolaOrchestrate(
 		},
 		...(reviewRequested
 			? {
-					review: async (task: PianolaTask) =>
-						reviewTaskIndependently(plan.id, task, reviewCandidates, capturedRunForTask(task)),
+					review: async (task: PianolaTask) => {
+						const currentProgram = plan.programId
+							? readPianolaPrograms().find((entry) => entry.id === plan.programId)
+							: undefined;
+						return reviewTaskIndependently(
+							plan.id,
+							task,
+							reviewCandidates,
+							capturedRunForTask(task),
+							{
+								validationRequired: currentProgram?.charter.validationRequired !== false,
+							}
+						);
+					},
 				}
 			: {}),
 		dispatchFix: async (task, ledger) => {
@@ -2551,19 +2578,22 @@ export async function pianolaOrchestrate(
 			// merge or sending a command with no handler. When a merge path lands,
 			// this is the single site to wire it to.
 			if (ledger.runId) {
-				const run = getAgentRun(ledger.runId);
-				if (run) {
-					upsertAgentRun({
-						...run,
-						updatedAt: Date.now(),
+				const now = Date.now();
+				updateAgentRun(ledger.runId, (current) => {
+					if (current.status === 'merged' || current.merge?.status === 'merged') {
+						return current;
+					}
+					return {
+						...current,
+						updatedAt: now,
 						merge: {
 							status: 'skipped',
 							error:
 								'No git-merge path reachable from the AgentRun control plane; merge not attempted.',
-							metadata: { requestedAt: Date.now(), risk },
+							metadata: { requestedAt: now, risk },
 						},
-					});
-				}
+					};
+				});
 			}
 			return { merged: false, error: 'merge path not available (recorded skipped)' };
 		},
