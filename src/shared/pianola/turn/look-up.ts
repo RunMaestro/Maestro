@@ -21,18 +21,6 @@ const MAX_FILE = 200_000;
 const MAX_ENTRIES = 40;
 const MAX_COMMANDS = 60;
 const MAX_DEPTH = 8;
-const PROJECT_FOLDERS_CACHE_TTL_MS = 10_000;
-const PROJECT_FOLDERS_CACHE_MAX = 64;
-
-const projectFoldersCache = new Map<
-	string,
-	{ rootMtimeMs: number; folders: string[]; expiresAt: number }
->();
-
-/** Clear cached workspace folder scans (intended for tests). */
-export function clearLookUpCaches(): void {
-	projectFoldersCache.clear();
-}
 const SKIPPED_FOLDERS = new Set([
 	'node_modules',
 	'.git',
@@ -276,14 +264,6 @@ class Finder {
 
 	async projectFolders(): Promise<string[]> {
 		if (this.folders) return this.folders;
-		const now = Date.now();
-		const rootStat = this.root ? await fs.promises.stat(this.root).catch(() => null) : null;
-		if (this.root && rootStat) {
-			const cached = projectFoldersCache.get(this.root);
-			if (cached && cached.rootMtimeMs === rootStat.mtimeMs && cached.expiresAt > now) {
-				return (this.folders = cached.folders);
-			}
-		}
 		const found: string[] = [];
 		const walk = async (folder: string, depth: number): Promise<void> => {
 			if (found.length > 400) return;
@@ -298,20 +278,6 @@ class Finder {
 					await walk(path.posix.join(folder, entry.name), depth - 1);
 		};
 		await walk('.', 3);
-		if (this.root && rootStat) {
-			if (
-				projectFoldersCache.size >= PROJECT_FOLDERS_CACHE_MAX &&
-				!projectFoldersCache.has(this.root)
-			) {
-				const oldest = projectFoldersCache.keys().next().value;
-				if (oldest !== undefined) projectFoldersCache.delete(oldest);
-			}
-			projectFoldersCache.set(this.root, {
-				rootMtimeMs: rootStat.mtimeMs,
-				folders: found,
-				expiresAt: now + PROJECT_FOLDERS_CACHE_TTL_MS,
-			});
-		}
 		return (this.folders = found);
 	}
 

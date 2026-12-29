@@ -7,8 +7,12 @@
 import { useState, type CSSProperties, type MouseEvent } from 'react';
 import { AlertTriangle, LayoutDashboard, PauseCircle } from 'lucide-react';
 import { getStatusForeground } from '../../../shared/colorContrast';
+import { notifyToast } from '../../stores/notificationStore';
 import type { Theme } from '../../types';
+import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { captureException } from '../../utils/sentry';
 import { CountBadge } from '../ui/CountBadge';
+import { describeFailure } from './failure';
 import { needsMark, type SupervisorState } from './supervisorState';
 import {
 	publishWatching,
@@ -99,8 +103,23 @@ export function PianolaNeedsBadge({ theme }: { theme: Theme }) {
 				const snap = await window.maestro.pianola.setDrive(!driving);
 				publishWatching(snap);
 			}
-		} catch {
-			// Failure surfaces through the dashboard status bar; keep the row interactive.
+		} catch (err) {
+			const failure = err instanceof Error ? err : new Error(String(err));
+			const message = ipcErrorMessage(failure);
+			const action = paused
+				? 'resume watching'
+				: driving
+					? 'switch to only watching'
+					: 'turn Autopilot on';
+			publishWatching({ error: message });
+			notifyToast({
+				color: 'red',
+				title: 'Pianola watch action failed',
+				message: describeFailure(`Could not ${action}`, message).message,
+			});
+			if (!message.includes('PianolaDisabled')) {
+				captureException(failure, { tags: { feature: 'pianola' }, extra: { action } });
+			}
 		} finally {
 			setToggling(false);
 		}

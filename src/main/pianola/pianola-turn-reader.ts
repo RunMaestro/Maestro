@@ -222,10 +222,13 @@ export function createTurnReader(deps: TurnReaderDeps): TurnReader {
 			(turn.looked?.unclear.length ?? 0) === 0 &&
 			(turn.looked?.shown.length ?? 0) === 0;
 		if (canTryFast) {
+			// Keep the fast pass fast-only so a fast-model failure falls through cleanly
+			// to the single strong-reader pass below instead of invoking the strong model twice.
 			const fastChoice: Extract<PianolaReaderChoice, { mode: 'cli' }> = {
 				...choice,
 				model: choice.fastModel!,
-				fallback: choice.model || choice.fallback,
+				fastModel: undefined,
+				fallback: undefined,
 			};
 			const fastAnswer = await askReader(deps, system, user, TURN_READING_SCHEMA, {
 				choiceOverride: fastChoice,

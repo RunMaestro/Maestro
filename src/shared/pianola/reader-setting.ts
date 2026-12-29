@@ -159,12 +159,14 @@ export function resolveReaderChoice(
 		const strongModel = modelOf('strong', manager.toolType, own);
 		const fastModel = modelOf('small', manager.toolType, own);
 		const primary = strongModel ?? own;
+		const hasTieredFast = Boolean(fastModel && fastModel !== primary);
 		return {
 			mode: 'cli',
 			provider: manager.toolType,
 			model: primary,
-			...(fastModel && fastModel !== primary ? { fastModel } : {}),
-			...(strongModel && strongModel !== own ? { fallback: own } : {}),
+			...(hasTieredFast ? { fastModel } : {}),
+			// Never silently downgrade an escalated tiered read back to a weaker model if the strong model fails.
+			...(!hasTieredFast && strongModel && strongModel !== own ? { fallback: own } : {}),
 			...(manager.customPath ? { path: manager.customPath } : {}),
 		};
 	}

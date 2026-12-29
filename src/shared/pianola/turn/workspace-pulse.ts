@@ -40,15 +40,37 @@ export interface WorkspacePulse {
 const MAX_STATUS_LINES = 30;
 const MAX_DIFF_STAT_LINES = 20;
 const MAX_REPO_RULES_CHARS = 1200;
+const MAX_REPO_RULES_BYTES = MAX_REPO_RULES_CHARS * 4 + 16;
+const REPO_RULES_TIMEOUT_MS = 1_500;
 const REPO_RULES_TTL_MS = 60_000;
 const PR_PULSE_TTL_MS = 30_000;
 const MAX_CACHE_ENTRIES = 64;
 
 const repoRulesCache = new Map<
 	string,
-	{ mtimeMs: number; content: string | undefined; expiresAt: number }
+	{
+		realPath: string;
+		mtimeMs: number;
+		size: number;
+		content: string | undefined;
+		expiresAt: number;
+	}
 >();
 const prPulseCache = new Map<string, { value: WorkspacePrPulse | undefined; expiresAt: number }>();
+
+function gitReadOptions() {
+	return {
+		timeout: 2_500,
+		env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+	};
+}
+
+function isInsideWorkspace(rootReal: string, targetReal: string): boolean {
+	const rel = path.relative(rootReal, targetReal);
+	if (!rel || path.isAbsolute(rel)) return false;
+	const firstSegment = rel.split(path.sep)[0];
+	return firstSegment !== '..';
+}
 
 function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
 	if (cache.size >= MAX_CACHE_ENTRIES && !cache.has(key)) {
@@ -84,32 +106,86 @@ export function extractDiffSummary(diffStat: string): string | undefined {
 	return last.slice(0, 140);
 }
 
+async function readBoundedUtf8Prefix(
+	filePath: string,
+	maxBytes: number
+): Promise<{ text: string; truncatedBytes: boolean } | null> {
+	let handle: fs.promises.FileHandle | null = null;
+	try {
+		handle = await fs.promises.open(filePath, 'r');
+		const buffer = Buffer.alloc(maxBytes);
+		const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
+		const stat = await handle.stat();
+		const text = buffer.subarray(0, bytesRead).toString('utf8');
+		if (text.includes('\u0000')) return null;
+		const truncatedBytes = stat.size > bytesRead;
+		return {
+			text: truncatedBytes ? text.replace(/\uFFFD+$/, '') : text,
+			truncatedBytes,
+		};
+	} catch {
+		return null;
+	} finally {
+		await handle?.close().catch(() => undefined);
+	}
+}
+
 /** Read a bounded snippet of the repository's AGENTS.md or CLAUDE.md, cached by mtime. */
-async function readRepoRules(cwd: string): Promise<string | undefined> {
+async function readRepoRulesInner(cwd: string): Promise<string | undefined> {
+	const realRoot = await fs.promises.realpath(cwd).catch(() => null);
+	if (!realRoot) return undefined;
 	const now = Date.now();
 	for (const candidate of ['AGENTS.md', 'CLAUDE.md']) {
 		const fullPath = path.join(cwd, candidate);
-		const stat = await fs.promises.stat(fullPath).catch(() => null);
+		const realPath = await fs.promises.realpath(fullPath).catch(() => null);
+		if (!realPath || !isInsideWorkspace(realRoot, realPath)) continue;
+		const stat = await fs.promises.stat(realPath).catch(() => null);
 		if (!stat?.isFile()) continue;
-		const cached = repoRulesCache.get(fullPath);
-		if (cached && cached.mtimeMs === stat.mtimeMs && cached.expiresAt > now) {
+		const cacheKey = `${realRoot}\0${candidate}`;
+		const cached = repoRulesCache.get(cacheKey);
+		if (
+			cached &&
+			cached.realPath === realPath &&
+			cached.mtimeMs === stat.mtimeMs &&
+			cached.size === stat.size &&
+			cached.expiresAt > now
+		) {
 			return cached.content;
 		}
-		const raw = await fs.promises.readFile(fullPath, 'utf8').catch(() => null);
-		const trimmed = raw?.trim();
+		const read = await readBoundedUtf8Prefix(realPath, MAX_REPO_RULES_BYTES);
+		if (!read) continue;
+		const trimmed = read.text.trim();
+		const truncated = read.truncatedBytes || trimmed.length > MAX_REPO_RULES_CHARS;
 		const content = trimmed
-			? trimmed.length > MAX_REPO_RULES_CHARS
+			? truncated
 				? `${trimmed.slice(0, MAX_REPO_RULES_CHARS)}\n[truncated]`
 				: trimmed
 			: undefined;
-		setBounded(repoRulesCache, fullPath, {
+		setBounded(repoRulesCache, cacheKey, {
+			realPath,
 			mtimeMs: stat.mtimeMs,
+			size: stat.size,
 			content,
 			expiresAt: now + REPO_RULES_TTL_MS,
 		});
 		return content;
 	}
 	return undefined;
+}
+
+async function readRepoRules(cwd: string): Promise<string | undefined> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			readRepoRulesInner(cwd),
+			new Promise<undefined>((resolve) => {
+				timer = setTimeout(() => resolve(undefined), REPO_RULES_TIMEOUT_MS);
+				timer.unref?.();
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
 }
 
 /** Parse `gh pr view --json ...` stdout into a bounded PR + CI check pulse. */
@@ -209,25 +285,36 @@ export async function readWorkspacePulse(
 	cwd: string,
 	repository?: Repository | null
 ): Promise<WorkspacePulse | null> {
-	const [statusRes, diffRes, cachedDiffRes, repoRules, pr] = await Promise.all([
-		execFileNoThrow('git', ['status', '--short', '--branch'], cwd, { timeout: 2_500 }),
-		execFileNoThrow('git', ['diff', '--stat'], cwd, { timeout: 2_500 }),
-		execFileNoThrow('git', ['diff', '--cached', '--stat'], cwd, { timeout: 2_500 }),
+	const gitOpts = gitReadOptions();
+	const [statusRes, diffHeadRes, repoRules, pr] = await Promise.all([
+		execFileNoThrow('git', ['status', '--short', '--branch'], cwd, gitOpts),
+		execFileNoThrow('git', ['diff', 'HEAD', '--stat'], cwd, gitOpts),
 		readRepoRules(cwd),
 		readPrPulse(cwd, repository),
 	]);
 	if (statusRes.exitCode !== 0) return null;
 	const status = capLines(statusRes.stdout, MAX_STATUS_LINES);
-	const combinedDiff = [
-		diffRes.exitCode === 0 ? diffRes.stdout.trim() : '',
-		cachedDiffRes.exitCode === 0 ? cachedDiffRes.stdout.trim() : '',
-	]
-		.filter(Boolean)
-		.join('\n');
-	const diffStat = capLines(combinedDiff, MAX_DIFF_STAT_LINES);
-	const diffSummary =
-		extractDiffSummary(diffRes.exitCode === 0 ? diffRes.stdout : '') ??
-		extractDiffSummary(cachedDiffRes.exitCode === 0 ? cachedDiffRes.stdout : '');
+	let diffStat = '';
+	let diffSummary: string | undefined;
+	if (diffHeadRes.exitCode === 0) {
+		diffStat = capLines(diffHeadRes.stdout, MAX_DIFF_STAT_LINES);
+		diffSummary = extractDiffSummary(diffHeadRes.stdout);
+	} else {
+		// Unborn HEAD (repository with no commits yet): combine staged and unstaged stats.
+		const [cachedDiffRes, unstagedDiffRes] = await Promise.all([
+			execFileNoThrow('git', ['diff', '--cached', '--stat'], cwd, gitOpts),
+			execFileNoThrow('git', ['diff', '--stat'], cwd, gitOpts),
+		]);
+		const cachedOut = cachedDiffRes.exitCode === 0 ? cachedDiffRes.stdout.trim() : '';
+		const unstagedOut = unstagedDiffRes.exitCode === 0 ? unstagedDiffRes.stdout.trim() : '';
+		diffStat = capLines([cachedOut, unstagedOut].filter(Boolean).join('\n'), MAX_DIFF_STAT_LINES);
+		const cachedSummary = extractDiffSummary(cachedOut);
+		const unstagedSummary = extractDiffSummary(unstagedOut);
+		diffSummary =
+			cachedSummary && unstagedSummary
+				? `${cachedSummary}; unstaged: ${unstagedSummary}`.slice(0, 140)
+				: (cachedSummary ?? unstagedSummary);
+	}
 	return {
 		status,
 		diffStat,

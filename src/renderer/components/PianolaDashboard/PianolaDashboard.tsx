@@ -131,10 +131,13 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		try {
 			const result = await supervisor.sweepWaiting();
 			await refreshPianolaFeed();
+			const errorNote = result.errors?.length
+				? ` (${result.errors.length} unreadable chat${result.errors.length === 1 ? '' : 's'} skipped)`
+				: '';
 			setSweepMessage(
 				result.queued > 0
-					? `Queued ${result.queued} waiting chat${result.queued === 1 ? '' : 's'} for Pianola.`
-					: (result.reason ?? 'No pre-existing waiting chats needed sweeping.')
+					? `Queued ${result.queued} waiting chat${result.queued === 1 ? '' : 's'} for Pianola.${errorNote}`
+					: `${result.reason ?? 'No pre-existing waiting chats needed sweeping.'}${errorNote}`
 			);
 		} finally {
 			setSweeping(false);

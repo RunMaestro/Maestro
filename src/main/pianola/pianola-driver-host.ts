@@ -434,15 +434,30 @@ export interface PianolaSweepResult {
 	queued: number;
 	skipped: number;
 	tabs: Array<{ agentId: string; tabId: string; decisionId: string }>;
+	errors?: Array<{ agentId: string; tabId: string; error: string }>;
 	reason?: string;
 }
+
+let sweepQueue: Promise<unknown> = Promise.resolve();
 
 /**
  * Scan all idle covered tabs in active driving scopes whose latest message is an
  * unanswered assistant turn, create durable `reading` records, and queue them into
  * the Pianola driver immediately through the stored-turn safety path.
+ *
+ * Calls are serialized so concurrent sweeps cannot queue duplicate reads for the
+ * same waiting turn before the first sweep persists its `reading` records.
  */
-export async function sweepWaitingChats(native: Callbacks): Promise<PianolaSweepResult> {
+export function sweepWaitingChats(native: Callbacks): Promise<PianolaSweepResult> {
+	const run = sweepQueue.then(
+		() => sweepWaitingChatsLocked(native),
+		() => sweepWaitingChatsLocked(native)
+	);
+	sweepQueue = run.catch(() => undefined);
+	return run;
+}
+
+async function sweepWaitingChatsLocked(native: Callbacks): Promise<PianolaSweepResult> {
 	if (!isEncoreFeatureEnabled(getSettingsStore(), 'pianola')) {
 		return { queued: 0, skipped: 0, tabs: [], reason: 'Pianola is turned off.' };
 	}
@@ -475,6 +490,7 @@ export async function sweepWaitingChats(native: Callbacks): Promise<PianolaSweep
 	});
 	const existing = store.readDecisions();
 	const queuedTabs: Array<{ agentId: string; tabId: string; decisionId: string }> = [];
+	const errors: Array<{ agentId: string; tabId: string; error: string }> = [];
 	let skipped = 0;
 
 	for (const tab of snapshot.tabs) {
@@ -483,83 +499,99 @@ export async function sweepWaitingChats(native: Callbacks): Promise<PianolaSweep
 		if (owned.kind !== 'scope') continue;
 		const scope = drivingScopes.get(owned.scopeId);
 		if (!scope) continue;
-		const history = native.getStoredSessionHistory?.(tab.tabId);
-		const rows = history?.messages ?? [];
-		const lastRow = rows.at(-1);
-		if (!lastRow || lastRow.role !== 'assistant' || !lastRow.content.trim()) continue;
-		const lastUserIdx = rows.map((row) => row.role).lastIndexOf('user');
-		if (lastUserIdx < 0) continue;
+		try {
+			const history = native.getStoredSessionHistory?.(tab.tabId);
+			const rows = history?.messages ?? [];
+			const lastRow = rows.at(-1);
+			if (!lastRow || lastRow.role !== 'assistant' || !lastRow.content.trim()) continue;
+			const lastUserIdx = rows.map((row) => row.role).lastIndexOf('user');
+			if (lastUserIdx < 0) continue;
 
-		const alreadyTracked = existing.some(
-			(entry) =>
-				!entry.dryRun &&
-				entry.agentId === tab.agentId &&
-				entry.tabId === tab.tabId &&
-				(entry.classification.evidence.messageId === lastRow.id ||
-					entry.lifecycle?.guard.cursor.id === lastRow.id) &&
-				entry.lifecycle?.delivery !== 'rejected'
-		);
-		if (alreadyTracked) {
-			skipped += 1;
-			continue;
-		}
+			const alreadyTracked = existing.some(
+				(entry) =>
+					!entry.dryRun &&
+					entry.agentId === tab.agentId &&
+					entry.tabId === tab.tabId &&
+					(entry.classification.evidence.messageId === lastRow.id ||
+						entry.lifecycle?.guard.cursor.id === lastRow.id) &&
+					entry.lifecycle?.delivery !== 'rejected'
+			);
+			if (alreadyTracked) {
+				skipped += 1;
+				continue;
+			}
 
-		const turnRows = rows.slice(lastUserIdx) as PianolaMessage[];
-		const classification = classifyTurnEnd(turnRows);
-		if (!classification) {
-			skipped += 1;
-			continue;
-		}
+			const turnRows = rows.slice(lastUserIdx) as PianolaMessage[];
+			const classification = classifyTurnEnd(turnRows);
+			if (!classification) {
+				skipped += 1;
+				continue;
+			}
 
-		const owner = snapshot.owners.find((candidate) => candidate.id === tab.agentId);
-		const nowIso = new Date().toISOString();
-		const decisionId = generateUUID();
-		const record: PianolaDecisionRecord = {
-			id: decisionId,
-			timestamp: nowIso,
-			agentId: tab.agentId,
-			tabId: tab.tabId,
-			...(owner?.cwd ? { projectPath: owner.cwd } : {}),
-			classification,
-			decision: { action: 'escalate', matchedRuleId: null, reason: PIANOLA_DRIVE_REASON },
-			dispatched: false,
-			dryRun: false,
-			drive: { version: 1, outcome: 'reading', reason: PIANOLA_DRIVE_REASON },
-			lifecycle: {
-				version: 1,
-				guard: {
-					scopeId: scope.id,
-					configurationFingerprint: pianolaScopeConfigurationFingerprint(scope),
-					bindingFingerprint: pianolaScopeBindingFingerprint(scope, tab.agentId, snapshot.owners),
-					agentId: tab.agentId,
-					tabId: tab.tabId,
-					messageId: lastRow.id,
-					decisionId,
-					cursor: {
-						id: lastRow.id,
-						count: rows.length,
-						textLength: lastRow.content.length,
+			const owner = snapshot.owners.find((candidate) => candidate.id === tab.agentId);
+			const nowIso = new Date().toISOString();
+			const decisionId = generateUUID();
+			const record: PianolaDecisionRecord = {
+				id: decisionId,
+				timestamp: nowIso,
+				agentId: tab.agentId,
+				tabId: tab.tabId,
+				...(owner?.cwd ? { projectPath: owner.cwd } : {}),
+				classification,
+				decision: { action: 'escalate', matchedRuleId: null, reason: PIANOLA_DRIVE_REASON },
+				dispatched: false,
+				dryRun: false,
+				drive: { version: 1, outcome: 'reading', reason: PIANOLA_DRIVE_REASON },
+				lifecycle: {
+					version: 1,
+					guard: {
+						scopeId: scope.id,
+						configurationFingerprint: pianolaScopeConfigurationFingerprint(scope),
+						bindingFingerprint: pianolaScopeBindingFingerprint(scope, tab.agentId, snapshot.owners),
+						agentId: tab.agentId,
+						tabId: tab.tabId,
+						messageId: lastRow.id,
+						decisionId,
+						cursor: {
+							id: lastRow.id,
+							count: rows.length,
+							textLength: lastRow.content.length,
+						},
 					},
+					managerAgentId: scope.managerAgentId,
+					groupId: owner?.groupId ?? null,
+					status: 'mira_processing',
+					nextActor: 'manager',
+					nextAction: 'Read swept waiting turn',
+					phase: 'judgment',
+					delivery: 'not_sent',
+					updatedAt: nowIso,
+					deadlineAt: Date.now() + 10 * 60_000,
+					source: { kind: 'manager', actorId: scope.managerAgentId, timestamp: nowIso },
 				},
-				managerAgentId: scope.managerAgentId,
-				groupId: owner?.groupId ?? null,
-				status: 'mira_processing',
-				nextActor: 'manager',
-				nextAction: 'Read swept waiting turn',
-				phase: 'judgment',
-				delivery: 'not_sent',
-				updatedAt: nowIso,
-				deadlineAt: Date.now() + 10 * 60_000,
-				source: { kind: 'manager', actorId: scope.managerAgentId, timestamp: nowIso },
-			},
-		};
-		await store.appendDecisionAsync(record);
-		existing.push(record);
-		theDriver(native).takeOrphan(decisionId);
-		queuedTabs.push({ agentId: tab.agentId, tabId: tab.tabId, decisionId });
+			};
+			await store.appendDecisionAsync(record);
+			existing.push(record);
+			theDriver(native).takeOrphan(decisionId);
+			queuedTabs.push({ agentId: tab.agentId, tabId: tab.tabId, decisionId });
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			logger.warn('Skipped unreadable waiting chat during sweep', '[PianolaDriver]', {
+				agentId: tab.agentId,
+				tabId: tab.tabId,
+				reason: message,
+			});
+			errors.push({ agentId: tab.agentId, tabId: tab.tabId, error: message });
+			skipped += 1;
+		}
 	}
 
-	return { queued: queuedTabs.length, skipped, tabs: queuedTabs };
+	return {
+		queued: queuedTabs.length,
+		skipped,
+		tabs: queuedTabs,
+		...(errors.length > 0 ? { errors } : {}),
+	};
 }
 
 /** Read and settle one finished turn that was just handed over. */

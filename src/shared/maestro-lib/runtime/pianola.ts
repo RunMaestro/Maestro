@@ -518,8 +518,9 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 				(turn.looked?.unclear.length ?? 0) === 0 &&
 				(turn.looked?.shown.length ?? 0) === 0;
 			if (canTryFast) {
+				// Fast pass must be fast-only so failures fall through once to the strong model below.
 				const fastAnswer = await askViaCli(
-					{ ...choice, model: choice.fastModel!, fallback: choice.model || choice.fallback },
+					{ ...choice, model: choice.fastModel!, fastModel: undefined, fallback: undefined },
 					input
 				).catch(() => null);
 				if (fastAnswer) {

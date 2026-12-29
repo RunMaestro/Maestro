@@ -10,7 +10,9 @@ import { lookUp } from './look-up';
 
 /** Output of a git command, or null when it failed. */
 export async function gitIn(cwd: string, ...args: string[]): Promise<string | null> {
-	const { exitCode, stdout } = await execFileNoThrow('git', args, cwd);
+	const { exitCode, stdout } = await execFileNoThrow('git', args, cwd, {
+		env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+	});
 	return exitCode === 0 ? stdout.trim() : null;
 }
 
@@ -31,9 +33,16 @@ const REPO_CACHE_MAX = 64;
 
 interface RepoCacheEntry {
 	value: Repository | null;
-	gitDir: string | null;
+	headPath: string;
+	configPath: string;
+	worktreeConfigPath: string | null;
+	originHeadPath: string;
+	packedRefsPath: string;
 	headMtimeMs: number | null;
 	configMtimeMs: number | null;
+	worktreeConfigMtimeMs: number | null;
+	originHeadMtimeMs: number | null;
+	packedRefsMtimeMs: number | null;
 	expiresAt: number;
 }
 
@@ -44,18 +53,45 @@ export function clearGitRepositoryCache(): void {
 	repoCache.clear();
 }
 
-async function resolveGitDirFast(cwd: string): Promise<string | null> {
+interface GitWatchPaths {
+	headPath: string;
+	configPath: string;
+	worktreeConfigPath: string | null;
+	originHeadPath: string;
+	packedRefsPath: string;
+}
+
+async function resolveGitWatchPathsFast(cwd: string): Promise<GitWatchPaths | null> {
 	const dotGit = path.join(cwd, '.git');
 	const stat = await fs.promises.stat(dotGit).catch(() => null);
 	if (!stat) return null;
-	if (stat.isDirectory()) return dotGit;
-	if (!stat.isFile()) return null;
-	const raw = await fs.promises.readFile(dotGit, 'utf8').catch(() => '');
-	const match = /^gitdir:\s*(.+)$/im.exec(raw);
-	return match ? path.resolve(cwd, match[1].trim()) : null;
+	let gitDir: string;
+	if (stat.isDirectory()) {
+		gitDir = dotGit;
+	} else if (stat.isFile()) {
+		const raw = await fs.promises.readFile(dotGit, 'utf8').catch(() => '');
+		const match = /^gitdir:\s*(.+)$/im.exec(raw);
+		if (!match) return null;
+		gitDir = path.resolve(cwd, match[1].trim());
+	} else {
+		return null;
+	}
+	const commonDirRaw = await fs.promises
+		.readFile(path.join(gitDir, 'commondir'), 'utf8')
+		.catch(() => '');
+	const commonDirTrimmed = commonDirRaw.trim();
+	const commonDir = commonDirTrimmed ? path.resolve(gitDir, commonDirTrimmed) : gitDir;
+	return {
+		headPath: path.join(gitDir, 'HEAD'),
+		configPath: path.join(commonDir, 'config'),
+		worktreeConfigPath: commonDir !== gitDir ? path.join(gitDir, 'config.worktree') : null,
+		originHeadPath: path.join(commonDir, 'refs', 'remotes', 'origin', 'HEAD'),
+		packedRefsPath: path.join(commonDir, 'packed-refs'),
+	};
 }
 
-async function statMtime(filePath: string): Promise<number | null> {
+async function statMtime(filePath: string | null): Promise<number | null> {
+	if (!filePath) return null;
 	const stat = await fs.promises.stat(filePath).catch(() => null);
 	return stat ? stat.mtimeMs : null;
 }
@@ -64,29 +100,53 @@ async function statMtime(filePath: string): Promise<number | null> {
 export async function repositoryOf(cwd: string): Promise<Repository | null> {
 	const now = Date.now();
 	const cached = repoCache.get(cwd);
-	if (cached && cached.expiresAt > now && cached.gitDir) {
-		const [headMtimeMs, configMtimeMs] = await Promise.all([
-			statMtime(path.join(cached.gitDir, 'HEAD')),
-			statMtime(path.join(cached.gitDir, 'config')),
+	if (cached && cached.expiresAt > now) {
+		const [
+			headMtimeMs,
+			configMtimeMs,
+			worktreeConfigMtimeMs,
+			originHeadMtimeMs,
+			packedRefsMtimeMs,
+		] = await Promise.all([
+			statMtime(cached.headPath),
+			statMtime(cached.configPath),
+			statMtime(cached.worktreeConfigPath),
+			statMtime(cached.originHeadPath),
+			statMtime(cached.packedRefsPath),
 		]);
-		if (headMtimeMs === cached.headMtimeMs && configMtimeMs === cached.configMtimeMs) {
+		if (
+			headMtimeMs === cached.headMtimeMs &&
+			configMtimeMs === cached.configMtimeMs &&
+			worktreeConfigMtimeMs === cached.worktreeConfigMtimeMs &&
+			originHeadMtimeMs === cached.originHeadMtimeMs &&
+			packedRefsMtimeMs === cached.packedRefsMtimeMs
+		) {
 			return cached.value;
 		}
 	}
-	const [branch, head, remotes, gitDir] = await Promise.all([
+	const [branch, head, remotes, watchPaths] = await Promise.all([
 		gitIn(cwd, 'symbolic-ref', '--short', 'HEAD'),
 		gitIn(cwd, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'),
 		gitIn(cwd, 'remote'),
-		resolveGitDirFast(cwd),
+		resolveGitWatchPathsFast(cwd),
 	]);
 	const value: Repository | null =
 		remotes === null
 			? null
 			: { branch: branch ?? '', main: head?.replace(/^origin\//, '') ?? null, remote: !!remotes };
-	if (gitDir) {
-		const [headMtimeMs, configMtimeMs] = await Promise.all([
-			statMtime(path.join(gitDir, 'HEAD')),
-			statMtime(path.join(gitDir, 'config')),
+	if (watchPaths) {
+		const [
+			headMtimeMs,
+			configMtimeMs,
+			worktreeConfigMtimeMs,
+			originHeadMtimeMs,
+			packedRefsMtimeMs,
+		] = await Promise.all([
+			statMtime(watchPaths.headPath),
+			statMtime(watchPaths.configPath),
+			statMtime(watchPaths.worktreeConfigPath),
+			statMtime(watchPaths.originHeadPath),
+			statMtime(watchPaths.packedRefsPath),
 		]);
 		if (repoCache.size >= REPO_CACHE_MAX && !repoCache.has(cwd)) {
 			const oldest = repoCache.keys().next().value;
@@ -94,9 +154,12 @@ export async function repositoryOf(cwd: string): Promise<Repository | null> {
 		}
 		repoCache.set(cwd, {
 			value,
-			gitDir,
+			...watchPaths,
 			headMtimeMs,
 			configMtimeMs,
+			worktreeConfigMtimeMs,
+			originHeadMtimeMs,
+			packedRefsMtimeMs,
 			expiresAt: now + REPO_CACHE_TTL_MS,
 		});
 	}

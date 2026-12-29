@@ -154,7 +154,19 @@ describe('reader-setting', () => {
 			fastModel: expect.any(String),
 			model: expect.any(String),
 		});
+		expect(tiered && 'fallback' in tiered ? tiered.fallback : undefined).toBeUndefined();
 		expect(formatReaderName(tiered)).toContain('tiered:');
+
+		// Even when the manager itself runs on Haiku, tiered mode must never fall back to Haiku after escalation
+		const haikuManagerTiered = resolveReaderChoice(
+			{ mode: 'tiered' },
+			{ toolType: 'claude-code', customModel: 'haiku' }
+		);
+		expect(
+			haikuManagerTiered && 'fallback' in haikuManagerTiered
+				? haikuManagerTiered.fallback
+				: undefined
+		).toBeUndefined();
 
 		const safeSend = {
 			outcome: 'send' as const,

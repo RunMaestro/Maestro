@@ -342,9 +342,12 @@ export async function pianolaSweep(options: CliJsonOption): Promise<void> {
 		report(options, result.reason, { ...result });
 		return;
 	}
+	const errorNote = result.errors?.length
+		? ` (${result.errors.length} unreadable chat${result.errors.length === 1 ? '' : 's'} skipped)`
+		: '';
 	const text =
 		result.queued === 0
-			? `No waiting chats needed sweeping (${result.skipped} already tracked).`
-			: `Queued ${result.queued} waiting chat${result.queued === 1 ? '' : 's'} for Pianola to decide.`;
+			? `No waiting chats needed sweeping (${result.skipped} already tracked).${errorNote}`
+			: `Queued ${result.queued} waiting chat${result.queued === 1 ? '' : 's'} for Pianola to decide.${errorNote}`;
 	report(options, text, { ...result });
 }
