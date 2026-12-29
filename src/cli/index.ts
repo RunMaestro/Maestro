@@ -3898,7 +3898,7 @@ registerSubcommands(pianola, {
 		(options) => pianolaManageCmd.pianolaReader(options),
 	],
 	'set-reader <mode>': [
-		'Choose which model reads finished turns (strong | small | custom | local; the owner approves it in the app)',
+		'Choose which model reads finished turns (tiered | strong | small | custom | local; the owner approves it in the app)',
 		{
 			'--provider <provider>': 'CLI provider id when mode is custom',
 			'--model <model>': 'Model id (required for local, optional for custom)',
@@ -3906,6 +3906,11 @@ registerSubcommands(pianola, {
 			'--json': 'Output as JSON',
 		},
 		(mode, options) => pianolaManageCmd.pianolaSetReader(mode, options),
+	],
+	sweep: [
+		'Immediately sweep pre-existing idle waiting chats across active driving scopes',
+		{ '--json': 'Output as JSON' },
+		(options) => pianolaManageCmd.pianolaSweep(options),
 	],
 	presets: [
 		'List built-in plain-English instruction presets for Pianola',
@@ -3915,7 +3920,8 @@ registerSubcommands(pianola, {
 	'instructions [text]': [
 		'Show how Pianola should decide, or replace it (the owner approves the text in the app)',
 		{
-			'--preset <id>': 'Apply a built-in preset (balanced | overnight | cautious | read-only)',
+			'--preset <id>':
+				'Apply a built-in preset (ship-it | balanced | overnight | cautious | read-only)',
 			'--agent <agent>': 'Only for this agent (name or id)',
 			'--group <group>': 'Only for this group (name or id)',
 			'--json': 'Output as JSON',
