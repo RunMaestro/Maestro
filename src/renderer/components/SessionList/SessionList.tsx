@@ -1727,7 +1727,7 @@ function SessionListInner(props: SessionListProps) {
 						<div className="px-3 mb-2">
 							<div
 								data-testid="quick-chat-pinned-row"
-								className="group relative flex items-center gap-2 rounded-lg border px-2.5 py-2 transition-all cursor-pointer"
+								className="group relative flex items-center gap-2 rounded-lg border pl-3 pr-[11px] py-2 transition-all cursor-pointer"
 								style={{
 									backgroundColor: isQuickChatActive
 										? `color-mix(in srgb, ${theme.colors.accent} 18%, ${theme.colors.bgActivity})`
@@ -1762,19 +1762,7 @@ function SessionListInner(props: SessionListProps) {
 								>
 									Quick Chat
 								</span>
-								{quickChatBusy ? (
-									<span
-										className="w-2 h-2 rounded-full animate-pulse shrink-0"
-										style={{ backgroundColor: theme.colors.warning }}
-										title="Quick Chat is answering"
-									/>
-								) : quickChatUnread ? (
-									<span
-										className="w-2 h-2 rounded-full shrink-0"
-										style={{ backgroundColor: theme.colors.error }}
-										title="Unread Quick Chat reply"
-									/>
-								) : quickChatTabCount > 1 ? (
+								{quickChatTabCount > 1 && (
 									<span
 										className="text-2xs px-1.5 py-0.5 rounded shrink-0 opacity-70"
 										style={{
@@ -1783,13 +1771,6 @@ function SessionListInner(props: SessionListProps) {
 										}}
 									>
 										{quickChatTabCount}
-									</span>
-								) : (
-									<span
-										className="text-2xs opacity-50 shrink-0 group-hover:hidden"
-										style={{ color: theme.colors.textDim }}
-									>
-										Temp
 									</span>
 								)}
 								<button
@@ -1805,6 +1786,31 @@ function SessionListInner(props: SessionListProps) {
 								>
 									<Plus className="w-3.5 h-3.5" />
 								</button>
+								{/* Status dot pinned at the exact same right inset as SessionItem rows */}
+								<div className="relative w-2 h-2 shrink-0">
+									{quickChatBusy && (
+										<span
+											className="absolute inset-0 rounded-full animate-ping"
+											style={{ backgroundColor: theme.colors.warning, opacity: 0.3 }}
+											aria-hidden="true"
+										/>
+									)}
+									<div
+										className="relative w-2 h-2 rounded-full"
+										style={{
+											backgroundColor: quickChatBusy ? theme.colors.warning : theme.colors.success,
+											boxShadow: quickChatBusy ? `0 0 6px ${theme.colors.warning}60` : undefined,
+										}}
+										title={quickChatBusy ? 'Quick Chat is answering' : 'Quick Chat ready'}
+									/>
+									{quickChatUnread && !isQuickChatActive && (
+										<div
+											className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full"
+											style={{ backgroundColor: theme.colors.error }}
+											title="Unread Quick Chat reply"
+										/>
+									)}
+								</div>
 							</div>
 							<div
 								className="mt-2 border-t opacity-60"
