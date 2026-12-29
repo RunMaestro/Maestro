@@ -1156,7 +1156,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 											data-testid="recall-hit"
 											onDoubleClick={() => openItem(message)}
 											onContextMenu={onContextMenu}
-											className="w-full text-left px-3 py-2 border-b flex flex-col gap-0.5"
+											className="card-button w-full text-left px-3 py-2 border-b flex flex-col gap-0.5"
 										>
 											<div className="flex items-center gap-2 text-xs min-w-0">
 												{studio ? (
