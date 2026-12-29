@@ -263,13 +263,14 @@ function harness(
 		getTargetSession?: () => CrossAgentTargetSession | null;
 		writable?: boolean;
 		agentId?: 'claude-code' | 'opencode';
+		resumeAgentSessionId?: string;
 	} = {}
 ) {
 	const definition = getAgentDefinition(overrides.agentId ?? 'claude-code')!;
 	const processManager = new FakeProcessManager();
 	const chunks: CrossAgentResponseChunk[] = [];
 	const dispatch = () =>
-		startCrossAgentRequest(request(), {
+		startCrossAgentRequest(request({ resumeAgentSessionId: overrides.resumeAgentSessionId }), {
 			processManager: processManager as never,
 			agentDetector: {
 				getAgent: async () => ({
@@ -284,6 +285,7 @@ function harness(
 					// and the flag assertions below silently pass on any input.
 					fullAccessArgs: ['--dangerously-skip-permissions'],
 					readOnlyArgs: definition.readOnlyArgs,
+					resumeArgs: definition.resumeArgs,
 					defaultEnvVars: definition.defaultEnvVars,
 					readOnlyEnvOverrides: definition.readOnlyEnvOverrides,
 					readOnlyCliEnforced: true,
@@ -518,6 +520,107 @@ describe('startCrossAgentRequest dispatch lifecycle', () => {
 		emitExit(7);
 
 		expect(chunks[0].error).toContain('produced no visible output (exit code 7)');
+	});
+
+	describe('resuming a consult session the provider no longer has (#2487)', () => {
+		const resumed = () => {
+			const h = harness({ resumeAgentSessionId: 'dead-session' });
+			const emit = (event: string, payload: unknown) =>
+				h.processManager.emit(event, 'cross-agent-r1', payload);
+			// maestro-p's order: an init naming the dead id, the error, then exit 9.
+			const failResume = () => {
+				emit('session-id', 'dead-session');
+				emit('agent-error', { type: 'session_not_found' });
+				h.emitExit(9);
+			};
+			return { ...h, emit, failResume };
+		};
+		const spawnArgs = (call: number) => vi.mocked(spawnGroupChatAgent).mock.calls[call][0].args;
+
+		it('answers from a fresh session and hands back its id', async () => {
+			const { chunks, dispatch, emit, emitData, emitExit, failResume } = resumed();
+			await dispatch();
+			expect(spawnArgs(0)).toEqual(expect.arrayContaining(['--resume', 'dead-session']));
+
+			failResume();
+			expect(chunks).toHaveLength(0);
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(2);
+			expect(spawnArgs(1)).not.toContain('--resume');
+
+			emit('session-id', 'fresh-session');
+			emitData('the answer');
+			emitExit(0);
+
+			expect(chunks).toHaveLength(1);
+			expect(chunks[0]).toMatchObject({
+				chunk: 'the answer',
+				done: true,
+				targetAgentSessionId: 'fresh-session',
+			});
+			expect(chunks[0].error).toBeUndefined();
+		});
+
+		it('retries once, then reports the failure', async () => {
+			const { chunks, dispatch, failResume } = resumed();
+			await dispatch();
+
+			failResume();
+			failResume();
+
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(2);
+			expect(chunks).toHaveLength(1);
+			expect(chunks[0].error).toContain('exit code 9');
+			expect(chunks[0].targetAgentSessionId).toBeUndefined();
+		});
+
+		it('does not repeat work the target already started, and names the lost session', async () => {
+			const { chunks, dispatch, emitTool, failResume } = resumed();
+			await dispatch();
+
+			emitTool();
+			failResume();
+
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(1);
+			expect(chunks[0].error).toContain('transcript no longer exists');
+		});
+
+		it('keeps naming the lost session when the fresh retry also fails', async () => {
+			const { chunks, dispatch, emitExit, failResume } = resumed();
+			await dispatch();
+
+			failResume();
+			emitExit(1);
+
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(2);
+			expect(chunks).toHaveLength(1);
+			expect(chunks[0].error).toContain('transcript no longer exists');
+			expect(chunks[0].error).toContain('exit code 1');
+		});
+
+		it('does not retry a resume that failed for another reason', async () => {
+			const { chunks, dispatch, emit, emitExit } = resumed();
+			await dispatch();
+
+			emit('agent-error', { type: 'rate_limited' });
+			emitExit(1);
+
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(1);
+			expect(chunks).toHaveLength(1);
+		});
+
+		it('kills the fresh process when Stop lands while it is spawning', async () => {
+			const { chunks, dispatch, failResume, processManager } = resumed();
+			await dispatch();
+
+			failResume();
+			cancelCrossAgentRequestsForSource('src');
+			processManager.kill.mockClear();
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(processManager.kill).toHaveBeenCalledWith('cross-agent-r1');
+			expect(chunks).toHaveLength(1);
+			expect(chunks[0].canceled).toBe(true);
+		});
 	});
 
 	it('kills the target and flushes partial output once it goes silent', async () => {
