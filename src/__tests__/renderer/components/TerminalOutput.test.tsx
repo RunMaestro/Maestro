@@ -2991,7 +2991,7 @@ describe('TerminalOutput', () => {
 			expect(screen.queryByText(/tool calls?$/)).not.toBeInTheDocument();
 		});
 
-		it('renders Bash tool with description and full multi-line command', () => {
+		it('keeps multi-line Bash tool commands collapsed behind the description until clicked', () => {
 			const logs: LogEntry[] = [
 				createLogEntry({
 					text: 'Bash',
@@ -3019,9 +3019,13 @@ describe('TerminalOutput', () => {
 			const props = createDefaultProps({ session });
 			render(<TerminalOutput {...props} />);
 
-			// Description shown separately
-			expect(screen.getByText('List comparison samples')).toBeInTheDocument();
-			// Full command shown without truncation - use regex since getByText struggles with newlines
+			// Description shown on the collapsed 1-line row; multi-line script stays hidden by default
+			const summaryLabel = screen.getByText('List comparison samples');
+			expect(summaryLabel).toBeInTheDocument();
+			expect(screen.queryByText(/All comparison samples/)).not.toBeInTheDocument();
+
+			// Clicking the row expands the full multi-line command
+			fireEvent.click(summaryLabel.closest('button')!);
 			expect(screen.getByText(/All comparison samples/)).toBeInTheDocument();
 			expect(screen.getByText(/compare_\* 2>\/dev\/null/)).toBeInTheDocument();
 			expect(screen.getByText(/Done ===/)).toBeInTheDocument();

@@ -30,18 +30,20 @@ export const summarizeToolInput = (input: unknown): ToolSummary | null => {
 	}
 	const inputRecord = input as Record<string, unknown>;
 
-	// Extract description field separately for structured display
+	// Extract human-readable summary/description field separately for the collapsed 1-line header
 	const description =
 		typeof inputRecord.description === 'string' && inputRecord.description
 			? inputRecord.description
-			: undefined;
+			: typeof inputRecord.toolSummary === 'string' && inputRecord.toolSummary
+				? inputRecord.toolSummary
+				: undefined;
 
 	// Collect displayable values (skip huge blobs)
 	const parts: string[] = [];
 	for (const [key, val] of Object.entries(inputRecord)) {
 		if (val === undefined || val === null || val === '') continue;
-		// Skip description - rendered separately
-		if (key === 'description') continue;
+		// Skip description / toolSummary - rendered separately
+		if (key === 'description' || key === 'toolSummary') continue;
 		// Command arrays (Codex)
 		const cmd = safeCommand(val);
 		if (cmd) {

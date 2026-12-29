@@ -699,25 +699,19 @@ export const LogItem = memo(
 						</div>
 					</div>
 				)}
-				{/* Special rendering for tool execution events (shown alongside thinking) */}
+				{/* Special rendering for tool execution events (compact collapsible 1-line row) */}
 				{log.source === 'tool' && (
-					<div
-						className="px-3.5 py-1.5 text-xs font-mono border-l-2"
-						style={{
-							color: theme.colors.textMain,
-							borderColor: theme.colors.accent,
-						}}
-					>
+					<div className="py-0.5 text-xs" style={{ color: theme.colors.textDim }}>
 						<ToolBadge log={log} theme={theme} />
 						{/* Subagent tool calls (claude-code Task): collapsed behind a
 						    count, expanded in place under the parent badge. */}
 						{subagentLogs && subagentLogs.length > 0 && (
-							<div className="mt-1">
+							<div className="mt-1 ml-4">
 								<button
 									type="button"
 									onClick={() => onToggleExpanded(log.id)}
 									className="flex items-center gap-1 opacity-60 hover:opacity-100 transition-opacity"
-									style={{ color: theme.colors.textMain }}
+									style={{ color: theme.colors.textDim }}
 									aria-expanded={isExpanded}
 								>
 									{isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
@@ -727,8 +721,8 @@ export const LogItem = memo(
 								</button>
 								{isExpanded && (
 									<div
-										className="mt-1 ml-1 pl-3 flex flex-col gap-1.5 border-l"
-										style={{ borderColor: `${theme.colors.accent}40` }}
+										className="mt-1 ml-1 pl-3 flex flex-col gap-1 border-l"
+										style={{ borderColor: theme.colors.border }}
 									>
 										{subagentLogs.map((child) => (
 											<ToolBadge key={child.id} log={child} theme={theme} />
