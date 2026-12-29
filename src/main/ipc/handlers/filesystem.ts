@@ -880,6 +880,14 @@ export function registerFilesystemHandlers(): void {
 		}
 	});
 
+	// Resolve and ensure the shared temporary scratch directory for Quick Chat
+	// sessions so ephemeral questions never create folders inside ~/Maestro.
+	ipcMain.handle('fs:getQuickChatDir', async () => {
+		const quickChatDir = path.join(os.tmpdir(), 'maestro-quick-chat');
+		await fs.mkdir(quickChatDir, { recursive: true });
+		return quickChatDir;
+	});
+
 	// Rename a file or folder (supports SSH remote)
 	ipcMain.handle('fs:rename', async (_, oldPath: string, newPath: string, sshRemoteId?: string) => {
 		try {

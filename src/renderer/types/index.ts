@@ -1509,6 +1509,10 @@ export interface Session {
 	// very top of the Left Bar, cannot be deleted/renamed/moved/bookmarked, and is
 	// excluded from the normal session categories. Gated by the `pianola` Encore flag.
 	isPianola?: boolean;
+	// Quick Chat flag - the pinned lightweight scratchpad session for temporary
+	// questions & ad-hoc chats. Uses a shared OS temp directory, never creates
+	// folders in ~/Maestro, and stays separated from persistent project agents.
+	isQuickChat?: boolean;
 	// Pending AI command that will trigger a synopsis on completion (e.g., '/commit')
 	pendingAICommandForSynopsis?: string;
 	// Custom batch runner prompt (persisted per session)

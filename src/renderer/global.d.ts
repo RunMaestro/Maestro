@@ -1860,6 +1860,7 @@ interface MaestroAPI {
 		) => Promise<{ success: boolean }>;
 		startDragOut: (paths: string[]) => void;
 		getPathForFile: (file: File) => string;
+		getQuickChatDir: () => Promise<string>;
 	};
 	webserver: {
 		getUrl: () => Promise<string>;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 // Menu + Command are rc-only: the narrow-viewport sidebar opener and the Quick
 // Actions button, neither of which exists on main's header.
 import {
@@ -11,6 +11,9 @@ import {
 	Brain,
 	Menu,
 	Command,
+	MessageCircle,
+	RotateCcw,
+	ArrowUpRight,
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import { HoverTooltip } from '../ui/HoverTooltip';
@@ -23,7 +26,12 @@ import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { useUIStore } from '../../stores/uiStore';
-import { getModalActions } from '../../stores/modalStore';
+import { getModalActions, useModalStore } from '../../stores/modalStore';
+import {
+	clearQuickChatActiveTab,
+	switchQuickChatProvider,
+	buildPromoteToAgentPrompt,
+} from '../../utils/quickChat';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import {
@@ -44,7 +52,7 @@ import {
 	useResolvedClaudeConfigDirKey,
 } from '../../stores/claudeUsageStore';
 import { formatCost, formatFutureTime } from '../../../shared/formatters';
-import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { getAgentDisplayName, PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 import { autoRunTaskCounts } from '../../../shared/autorunProgress';
 import {
 	computeTabConversationStats,
@@ -177,6 +185,44 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 		activeProfile && (activeProfile.accountKey || activeProfile.credential)
 			? activeProfile.shortLabel
 			: null;
+
+	const isQuickChat = Boolean(activeSession.isQuickChat);
+	const [quickChatProviders, setQuickChatProviders] = useState<string[]>([]);
+
+	useEffect(() => {
+		if (!isQuickChat) return;
+		let cancelled = false;
+		void window.maestro?.agents
+			?.detect?.()
+			.then((detected) => {
+				if (cancelled || !Array.isArray(detected)) return;
+				const available = detected
+					.filter(
+						(a) =>
+							a.available &&
+							a.id !== 'terminal' &&
+							(PICKABLE_AGENT_IDS as readonly string[]).includes(a.id)
+					)
+					.map((a) => a.id);
+				if (!available.includes(activeSession.toolType)) {
+					available.unshift(activeSession.toolType);
+				}
+				setQuickChatProviders(available);
+			})
+			.catch(() => {
+				if (!cancelled) {
+					setQuickChatProviders([activeSession.toolType]);
+				}
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [isQuickChat, activeSession.toolType]);
+
+	const quickChatHasContent = Boolean(
+		isQuickChat &&
+		((activeTab?.logs && activeTab.logs.length > 0) || Boolean(activeTab?.inputValue?.trim()))
+	);
 
 	const headerRef = useRef<HTMLDivElement>(null);
 	// Anchors the git menu, and is the hover target that opens it. Wrapping both
@@ -403,104 +449,147 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				    compact, since the header has no room for a filename. */}
 				{showSidebarOpener && <NowPlayingIndicator theme={theme} compact />}
 				<div className="flex items-center gap-2 text-sm font-medium min-w-0 overflow-hidden">
-					{/* Session name - hidden at narrow widths via CSS container query */}
-					{showAgentName && (
-						<span className="header-session-name truncate">{activeSession.name}</span>
-					)}
-					{activeSession.bookmarked && (
-						<Bookmark
-							className="w-3.5 h-3.5 shrink-0"
-							style={{ color: theme.colors.accent }}
-							fill={theme.colors.accent}
-							data-testid="bookmark-icon"
-						/>
-					)}
-					{/* min-w-0 (not shrink-0) so the pills inside can give up width when the
-					    header runs out of room. A hard cap truncates a name that had space to
-					    spare; letting flex do the clamping means the text is only ever cut when
-					    something else genuinely needs the pixels. */}
-					<div
-						ref={gitPillRef}
-						className="header-git-pill relative min-w-0 flex items-center gap-2"
-						{...gitPillHoverHandlers}
-					>
-						{/* SSH Host Pill - show SSH remote name when running remotely (replaces the
-						    GIT/LOCAL badge). For git repos the branch name is rendered in a separate
-						    badge just after this pill (see below) so SSH/container agents still surface
-						    the branch the same way local agents do. */}
-						{activeSession.sessionSshRemoteConfig?.enabled && sshRemoteName ? (
-							<button
-								className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border border-purple-500/30 text-purple-500 bg-purple-500/10 min-w-0 outline-none ${
-									activeSession.isGitRepo ? 'cursor-pointer hover:bg-purple-500/20' : ''
-								}`}
-								title={`SSH Remote: ${sshRemoteName}${activeSession.isGitRepo && gitInfo?.branch ? ` (${gitInfo.branch})` : ''}`}
-								onClick={handleGitPillClick}
+					{isQuickChat ? (
+						<>
+							<MessageCircle className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
+							<span className="header-session-name truncate">Quick Chat</span>
+							<span
+								className="text-2xs px-2 py-0.5 rounded-full border shrink-0"
+								style={{
+									borderColor: `${theme.colors.accent}40`,
+									backgroundColor: `${theme.colors.accent}15`,
+									color: theme.colors.accent,
+								}}
 							>
-								<Server className="w-3 h-3 shrink-0" />
-								<span className="truncate uppercase">{sshRemoteName}</span>
-							</button>
-						) : (
-							/* The LOCAL badge carries the `header-local-badge` hook so the phone
-							   layout can retire it. It is inert for non-git agents (no menu, no
-							   hover handlers), so on a 390px header it spends width to say
-							   nothing; the git pill keeps its icon because that one opens a menu. */
-							<button
-								className={`flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border min-w-0 cursor-pointer outline-none ${
-									activeSession.isGitRepo
-										? 'border-orange-500/30 text-orange-500 bg-orange-500/10 hover:bg-orange-500/20'
-										: 'header-local-badge border-blue-500/30 text-blue-500 bg-blue-500/10'
-								}`}
-								onClick={handleGitPillClick}
-								title={activeSession.isGitRepo && gitInfo?.branch ? gitInfo.branch : undefined}
-								aria-haspopup="menu"
-								aria-expanded={gitMenuOpen}
-							>
-								{activeSession.isGitRepo ? (
-									<>
-										<GitBranch className="w-3 h-3 shrink-0" />
-										{/* Hide branch name text at narrow widths via CSS container query */}
-										<span className="header-git-branch-text truncate">
-											{gitInfo?.branch || 'GIT'}
-										</span>
-									</>
-								) : (
-									'LOCAL'
-								)}
-							</button>
-						)}
-						{/* Branch badge for SSH/container git agents. The SSH host pill above
-						    replaces the GIT/branch badge, so without this remote agents lose the
-						    branch name that local agents show. Render it alongside the host pill,
-						    styled like the local git badge, reusing the same git-log click. */}
-						{activeSession.sessionSshRemoteConfig?.enabled &&
-							sshRemoteName &&
-							activeSession.isGitRepo && (
-								<button
-									className="flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border border-orange-500/30 text-orange-500 bg-orange-500/10 hover:bg-orange-500/20 min-w-0 cursor-pointer outline-none"
-									title={gitInfo?.branch || undefined}
-									onClick={handleGitPillClick}
-									aria-haspopup="menu"
-									aria-expanded={gitMenuOpen}
+								Scratchpad
+							</span>
+							{quickChatProviders.length > 0 && (
+								<select
+									aria-label="Quick Chat provider"
+									value={activeSession.toolType}
+									onChange={(e) =>
+										switchQuickChatProvider(activeSession.id, e.target.value as Session['toolType'])
+									}
+									className="text-xs px-2 py-0.5 rounded-md border outline-none cursor-pointer"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+									title="Switch AI provider for Quick Chat"
 								>
-									<GitBranch className="w-3 h-3 shrink-0" />
-									{/* Hide branch name text at narrow widths via CSS container query */}
-									<span className="header-git-branch-text truncate">
-										{gitInfo?.branch || 'GIT'}
-									</span>
-								</button>
+									{quickChatProviders.map((agentId) => (
+										<option key={agentId} value={agentId}>
+											{getAgentDisplayName(agentId)}
+										</option>
+									))}
+								</select>
 							)}
-						{gitPillMenu}
-					</div>
+						</>
+					) : (
+						<>
+							{/* Session name - hidden at narrow widths via CSS container query */}
+							{showAgentName && (
+								<span className="header-session-name truncate">{activeSession.name}</span>
+							)}
+							{activeSession.bookmarked && (
+								<Bookmark
+									className="w-3.5 h-3.5 shrink-0"
+									style={{ color: theme.colors.accent }}
+									fill={theme.colors.accent}
+									data-testid="bookmark-icon"
+								/>
+							)}
+							{/* min-w-0 (not shrink-0) so the pills inside can give up width when the
+							    header runs out of room. A hard cap truncates a name that had space to
+							    spare; letting flex do the clamping means the text is only ever cut when
+							    something else genuinely needs the pixels. */}
+							<div
+								ref={gitPillRef}
+								className="header-git-pill relative min-w-0 flex items-center gap-2"
+								{...gitPillHoverHandlers}
+							>
+								{/* SSH Host Pill - show SSH remote name when running remotely (replaces the
+								    GIT/LOCAL badge). For git repos the branch name is rendered in a separate
+								    badge just after this pill (see below) so SSH/container agents still surface
+								    the branch the same way local agents do. */}
+								{activeSession.sessionSshRemoteConfig?.enabled && sshRemoteName ? (
+									<button
+										className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border border-purple-500/30 text-purple-500 bg-purple-500/10 min-w-0 outline-none ${
+											activeSession.isGitRepo ? 'cursor-pointer hover:bg-purple-500/20' : ''
+										}`}
+										title={`SSH Remote: ${sshRemoteName}${activeSession.isGitRepo && gitInfo?.branch ? ` (${gitInfo.branch})` : ''}`}
+										onClick={handleGitPillClick}
+									>
+										<Server className="w-3 h-3 shrink-0" />
+										<span className="truncate uppercase">{sshRemoteName}</span>
+									</button>
+								) : (
+									/* The LOCAL badge carries the `header-local-badge` hook so the phone
+									   layout can retire it. It is inert for non-git agents (no menu, no
+									   hover handlers), so on a 390px header it spends width to say
+									   nothing; the git pill keeps its icon because that one opens a menu. */
+									<button
+										className={`flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border min-w-0 cursor-pointer outline-none ${
+											activeSession.isGitRepo
+												? 'border-orange-500/30 text-orange-500 bg-orange-500/10 hover:bg-orange-500/20'
+												: 'header-local-badge border-blue-500/30 text-blue-500 bg-blue-500/10'
+										}`}
+										onClick={handleGitPillClick}
+										title={activeSession.isGitRepo && gitInfo?.branch ? gitInfo.branch : undefined}
+										aria-haspopup="menu"
+										aria-expanded={gitMenuOpen}
+									>
+										{activeSession.isGitRepo ? (
+											<>
+												<GitBranch className="w-3 h-3 shrink-0" />
+												{/* Hide branch name text at narrow widths via CSS container query */}
+												<span className="header-git-branch-text truncate">
+													{gitInfo?.branch || 'GIT'}
+												</span>
+											</>
+										) : (
+											'LOCAL'
+										)}
+									</button>
+								)}
+								{/* Branch badge for SSH/container git agents. The SSH host pill above
+								    replaces the GIT/branch badge, so without this remote agents lose the
+								    branch name that local agents show. Render it alongside the host pill,
+								    styled like the local git badge, reusing the same git-log click. */}
+								{activeSession.sessionSshRemoteConfig?.enabled &&
+									sshRemoteName &&
+									activeSession.isGitRepo && (
+										<button
+											className="flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border border-orange-500/30 text-orange-500 bg-orange-500/10 hover:bg-orange-500/20 min-w-0 cursor-pointer outline-none"
+											title={gitInfo?.branch || undefined}
+											onClick={handleGitPillClick}
+											aria-haspopup="menu"
+											aria-expanded={gitMenuOpen}
+										>
+											<GitBranch className="w-3 h-3 shrink-0" />
+											{/* Hide branch name text at narrow widths via CSS container query */}
+											<span className="header-git-branch-text truncate">
+												{gitInfo?.branch || 'GIT'}
+											</span>
+										</button>
+									)}
+								{gitPillMenu}
+							</div>
+						</>
+					)}
 				</div>
 
 				{/* Git Status Widget - compact mode handled via CSS container queries */}
-				<GitStatusWidget
-					sessionId={activeSession.id}
-					isGitRepo={activeSession.isGitRepo}
-					theme={theme}
-					onViewDiff={handleViewGitDiff}
-					onViewLog={() => setGitLogOpen?.(true)}
-				/>
+				{!isQuickChat && (
+					<GitStatusWidget
+						sessionId={activeSession.id}
+						isGitRepo={activeSession.isGitRepo}
+						theme={theme}
+						onViewDiff={handleViewGitDiff}
+						onViewLog={() => setGitLogOpen?.(true)}
+					/>
+				)}
 			</div>
 
 			{/* Center: AUTO Mode Indicator - only show for current session */}
@@ -967,19 +1056,60 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					)}
 
 				{/* Built-in Auto-Optimize Recursive Self-Improvement Loop pill & inspector */}
-				<SelfImprovePill
-					cwd={activeSession.cwd}
-					agentType={activeSession.toolType}
-					theme={theme}
-					isRemote={Boolean(sshRemoteName)}
-				/>
+				{isQuickChat ? (
+					<div className="flex items-center gap-1.5">
+						<button
+							type="button"
+							onClick={() => clearQuickChatActiveTab(activeSession.id)}
+							disabled={!quickChatHasContent && activeSession.state !== 'busy'}
+							className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed"
+							style={{
+								borderColor: theme.colors.border,
+								color: theme.colors.textDim,
+							}}
+							title="Clear current Quick Chat tab and start fresh"
+						>
+							<RotateCcw className="w-3.5 h-3.5" />
+							<span>Clear</span>
+						</button>
+						{quickChatHasContent && (
+							<button
+								type="button"
+								onClick={() => {
+									const seedPrompt = buildPromoteToAgentPrompt(activeSession);
+									useModalStore.getState().openModal('newInstance', {
+										duplicatingSessionId: null,
+										presetInitialPrompt: seedPrompt,
+									});
+								}}
+								className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium transition-colors hover:brightness-110"
+								style={{
+									borderColor: `${theme.colors.accent}55`,
+									backgroundColor: `${theme.colors.accent}22`,
+									color: theme.colors.textMain,
+								}}
+								title="Turn this Quick Chat into a dedicated project agent with its own workspace folder"
+							>
+								<ArrowUpRight className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+								<span>Promote to Agent</span>
+							</button>
+						)}
+					</div>
+				) : (
+					<SelfImprovePill
+						cwd={activeSession.cwd}
+						agentType={activeSession.toolType}
+						theme={theme}
+						isRemote={Boolean(sshRemoteName)}
+					/>
+				)}
 
 				{/* Notification center - every toast, kept after it leaves the screen */}
 				<NotificationCenter theme={theme} />
 				<PluginUiItemsSlot surface="toolbar" />
 
 				{/* Memory Viewer Button - only show if agent maintains per-project memory */}
-				{hasCapability('supportsProjectMemory') && (
+				{!isQuickChat && hasCapability('supportsProjectMemory') && (
 					<HoverTooltip
 						theme={theme}
 						label="Memory Viewer"
@@ -999,7 +1129,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				)}
 
 				{/* Agent Sessions Button - only show if agent supports session storage */}
-				{hasCapability('supportsSessionStorage') && (
+				{!isQuickChat && hasCapability('supportsSessionStorage') && (
 					<HoverTooltip
 						theme={theme}
 						label="Agent Sessions"
@@ -1041,7 +1171,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					</HoverTooltip>
 				)}
 
-				{!rightPanelOpen && (
+				{!isQuickChat && !rightPanelOpen && (
 					<HoverTooltip
 						theme={theme}
 						label="Show right panel"

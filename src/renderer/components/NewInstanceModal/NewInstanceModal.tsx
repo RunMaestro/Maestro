@@ -24,6 +24,7 @@ import { SshRemoteSelector } from '../shared/SshRemoteSelector';
 import { ThemedSelect } from '../shared/ThemedSelect';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useModalStore, selectModalData } from '../../stores/modalStore';
 import { deriveQuickAgentDefaults } from '../../../shared/quickAgentDefaults';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import type { AgentDebugInfo, NewInstanceModalProps } from './types';
@@ -1012,7 +1013,10 @@ export function NewInstanceModal({
 	useEffect(() => {
 		if (isOpen) {
 			attemptedModelLoadsRef.current.clear();
-			setInitialPrompt('');
+			const presetPrompt = selectModalData('newInstance')(
+				useModalStore.getState()
+			)?.presetInitialPrompt;
+			setInitialPrompt(presetPrompt ?? '');
 			setShowAdvanced(Boolean(sourceSession || defaultShowAdvanced));
 			// Pass sourceSession to loadAgents to handle pre-fill AFTER agents are loaded
 			// This prevents the race condition where loadAgents would overwrite pre-filled values

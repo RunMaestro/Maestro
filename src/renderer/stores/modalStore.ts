@@ -86,6 +86,8 @@ export interface NewInstanceModalData {
 	presetGroupId?: string | null;
 	/** When set, seeds the working directory (and a default name from its basename). Ignored if duplicatingSessionId is set - duplicates inherit the source's cwd. */
 	presetWorkingDir?: string | null;
+	/** Optional initial prompt pre-filled into the quick-start prompt box (e.g. Promote Quick Chat to Agent). */
+	presetInitialPrompt?: string | null;
 }
 
 /** Edit agent modal data */

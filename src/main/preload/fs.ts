@@ -308,6 +308,12 @@ export function createFsApi() {
 				return '';
 			}
 		},
+
+		/**
+		 * Resolve (and lazily create) the shared OS temp directory used by
+		 * Quick Chat scratchpad sessions.
+		 */
+		getQuickChatDir: (): Promise<string> => ipcRenderer.invoke('fs:getQuickChatDir'),
 	};
 }
 

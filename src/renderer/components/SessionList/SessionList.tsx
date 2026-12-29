@@ -23,7 +23,9 @@ import {
 	Bot,
 	Star,
 	Link2,
+	MessageCircle,
 } from 'lucide-react';
+import { openOrCreateQuickChat } from '../../utils/quickChat';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { HamburgerDropdown } from './HamburgerDropdown';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
@@ -286,6 +288,7 @@ function SessionListInner(props: SessionListProps) {
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
 	const groupsPlusEnabled = useSettingsStore(selectGroupsPlusEnabled);
 	const pianolaSession = useSessionStore((s) => s.sessions.find((x) => x.isPianola));
+	const quickChatSession = useSessionStore((s) => s.sessions.find((x) => x.isQuickChat));
 	const showLeftPanelGroupMemberCount = useSettingsStore((s) => s.showLeftPanelGroupMemberCount);
 	const showLeftPanelCollapsedInitials = useSettingsStore((s) => s.showLeftPanelCollapsedInitials);
 	const leftPanelCollapsedPillsPerRow = useSettingsStore((s) => s.leftPanelCollapsedPillsPerRow);
@@ -436,6 +439,16 @@ function SessionListInner(props: SessionListProps) {
 
 	const groupChats = useGroupChatStore((s) => s.groupChats);
 	const activeGroupChatId = useGroupChatStore((s) => s.activeGroupChatId);
+	const isQuickChatActive =
+		Boolean(quickChatSession) && activeSessionId === quickChatSession?.id && !activeGroupChatId;
+	const quickChatBusy = Boolean(
+		quickChatSession &&
+		(quickChatSession.state === 'busy' || quickChatSession.aiTabs?.some((t) => t.state === 'busy'))
+	);
+	const quickChatUnread = Boolean(
+		quickChatSession && !isQuickChatActive && quickChatSession.aiTabs?.some((t) => t.hasUnread)
+	);
+	const quickChatTabCount = quickChatSession?.aiTabs?.length ?? 0;
 	const groupChatState = useGroupChatStore((s) => s.groupChatState);
 	const participantStates = useGroupChatStore((s) => s.participantStates);
 	const groupChatStates = useGroupChatStore((s) => s.groupChatStates);
@@ -1708,6 +1721,94 @@ function SessionListInner(props: SessionListProps) {
 						</label>
 					)}
 
+					{/* PINNED QUICK CHAT - one-click lightweight scratchpad for temporary
+					    questions & ad-hoc chats, separate from persistent project agents. */}
+					{!isSecondaryWindow && (
+						<div className="px-3 mb-2">
+							<div
+								data-testid="quick-chat-pinned-row"
+								className="group relative flex items-center gap-2 rounded-lg border px-2.5 py-2 transition-all cursor-pointer"
+								style={{
+									backgroundColor: isQuickChatActive
+										? `color-mix(in srgb, ${theme.colors.accent} 18%, ${theme.colors.bgActivity})`
+										: `color-mix(in srgb, ${theme.colors.bgActivity} 55%, transparent)`,
+									borderColor: isQuickChatActive ? `${theme.colors.accent}70` : theme.colors.border,
+									boxShadow: isQuickChatActive ? `inset 2px 0 0 ${theme.colors.accent}` : undefined,
+								}}
+								onClick={() => void openOrCreateQuickChat()}
+								role="button"
+								tabIndex={0}
+								onKeyDown={(e) => {
+									if (e.key === 'Enter' || e.key === ' ') {
+										e.preventDefault();
+										void openOrCreateQuickChat();
+									}
+								}}
+								title="Open Quick Chat scratchpad (temporary questions without creating a project folder)"
+							>
+								<MessageCircle
+									className="w-3.5 h-3.5 shrink-0"
+									style={{
+										color: isQuickChatActive ? theme.colors.accent : theme.colors.textDim,
+									}}
+								/>
+								<span
+									className="text-xs font-medium truncate flex-1"
+									style={{ color: theme.colors.textMain }}
+								>
+									Quick Chat
+								</span>
+								{quickChatBusy ? (
+									<span
+										className="w-2 h-2 rounded-full animate-pulse shrink-0"
+										style={{ backgroundColor: theme.colors.warning }}
+										title="Quick Chat is answering"
+									/>
+								) : quickChatUnread ? (
+									<span
+										className="w-2 h-2 rounded-full shrink-0"
+										style={{ backgroundColor: theme.colors.error }}
+										title="Unread Quick Chat reply"
+									/>
+								) : quickChatTabCount > 1 ? (
+									<span
+										className="text-2xs px-1.5 py-0.5 rounded shrink-0 opacity-70"
+										style={{
+											backgroundColor: `${theme.colors.textDim}20`,
+											color: theme.colors.textDim,
+										}}
+									>
+										{quickChatTabCount}
+									</span>
+								) : (
+									<span
+										className="text-2xs opacity-50 shrink-0 group-hover:hidden"
+										style={{ color: theme.colors.textDim }}
+									>
+										Temp
+									</span>
+								)}
+								<button
+									type="button"
+									onClick={(e) => {
+										e.stopPropagation();
+										void openOrCreateQuickChat({ createFreshTab: true });
+									}}
+									className="p-0.5 rounded opacity-0 group-hover:opacity-75 hover:!opacity-100 hover:bg-white/10 transition-opacity shrink-0"
+									style={{ color: theme.colors.textDim }}
+									title="New temp chat tab"
+									aria-label="New temp chat tab"
+								>
+									<Plus className="w-3.5 h-3.5" />
+								</button>
+							</div>
+							<div
+								className="mt-2 border-t opacity-60"
+								style={{ borderColor: theme.colors.border }}
+							/>
+						</div>
+					)}
+
 					{/* PIANOLA - the single pinned manager agent, rendered as one clean row at
 					    the very top of the list (no section header or bordered box, so it reads
 					    as "the manager, pinned" rather than a category). A pin marker on the row
@@ -2429,22 +2530,56 @@ function SessionListInner(props: SessionListProps) {
 				</div>
 			) : (
 				/* SIDEBAR CONTENT: SKINNY MODE */
-				<SkinnySidebar
-					theme={theme}
-					sortedSessions={sortedSessions}
-					activeSessionId={activeSessionId}
-					groups={groups}
-					activeBatchSessionIds={activeBatchSessionIds}
-					contextWarningYellowThreshold={contextWarningYellowThreshold}
-					contextWarningRedThreshold={contextWarningRedThreshold}
-					getFileCount={getFileCount}
-					setActiveSessionId={setActiveSessionId}
-					handleContextMenu={handleContextMenu}
-					showUnreadAgentsOnly={showUnreadAgentsOnly}
-					stuckOutageSignature={stuckOutageSignature}
-					showInitials={showLeftPanelCollapsedInitials}
-					worktreeChildrenByParentId={sortedWorktreeChildrenByParentId}
-				/>
+				<div className="flex-1 flex flex-col min-h-0">
+					{!isSecondaryWindow && (
+						<div
+							className="flex flex-col items-center py-2 border-b shrink-0"
+							style={{ borderColor: theme.colors.border }}
+						>
+							<button
+								type="button"
+								onClick={() => void openOrCreateQuickChat()}
+								className="relative w-9 h-9 rounded-lg flex items-center justify-center transition-colors hover:bg-white/10"
+								style={{
+									backgroundColor: isQuickChatActive ? `${theme.colors.accent}28` : undefined,
+									color: isQuickChatActive ? theme.colors.accent : theme.colors.textDim,
+								}}
+								title="Quick Chat (temporary scratchpad)"
+								aria-label="Quick Chat"
+							>
+								<MessageCircle className="w-4 h-4" />
+								{quickChatBusy && (
+									<span
+										className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full animate-pulse"
+										style={{ backgroundColor: theme.colors.warning }}
+									/>
+								)}
+								{!quickChatBusy && quickChatUnread && (
+									<span
+										className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
+										style={{ backgroundColor: theme.colors.error }}
+									/>
+								)}
+							</button>
+						</div>
+					)}
+					<SkinnySidebar
+						theme={theme}
+						sortedSessions={sortedSessions.filter((s) => !s.isQuickChat)}
+						activeSessionId={activeSessionId}
+						groups={groups}
+						activeBatchSessionIds={activeBatchSessionIds}
+						contextWarningYellowThreshold={contextWarningYellowThreshold}
+						contextWarningRedThreshold={contextWarningRedThreshold}
+						getFileCount={getFileCount}
+						setActiveSessionId={setActiveSessionId}
+						handleContextMenu={handleContextMenu}
+						showUnreadAgentsOnly={showUnreadAgentsOnly}
+						stuckOutageSignature={stuckOutageSignature}
+						showInitials={showLeftPanelCollapsedInitials}
+						worktreeChildrenByParentId={sortedWorktreeChildrenByParentId}
+					/>
+				</div>
 			)}
 
 			{/* DOCKED UPDATE CHECK PANEL INSIDE LEFT RAIL */}

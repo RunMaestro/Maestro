@@ -12,7 +12,9 @@ import {
 	Globe,
 	BookOpen,
 	ExternalLink,
+	MessageCircle,
 } from 'lucide-react';
+import { openOrCreateQuickChat } from '../utils/quickChat';
 import { GhostIconButton } from './ui/GhostIconButton';
 import type { Theme, Shortcut } from '../types';
 import { useClickOutside } from '../hooks';
@@ -299,8 +301,8 @@ export function EmptyStateView({
 						Home of the Recursive Self Improvement Loop
 					</p>
 
-					{/* Action Button - matching futuristic purple/cyan palette */}
-					<div className="flex items-center justify-center mt-8">
+					{/* Action Buttons - Create Project Agent + Quick Chat scratchpad */}
+					<div className="flex flex-wrap items-center justify-center gap-3 mt-8">
 						<button
 							onClick={onNewAgent}
 							className="flex items-center justify-center gap-3 px-8 py-4 rounded-xl text-base font-bold text-white transition-all hover:scale-[1.03] hover:brightness-110 active:scale-[0.99] min-w-[220px] border"
@@ -313,6 +315,20 @@ export function EmptyStateView({
 						>
 							<Bot className="w-5 h-5" />
 							Create your first agent
+						</button>
+						<button
+							type="button"
+							onClick={() => void openOrCreateQuickChat()}
+							className="flex items-center justify-center gap-2.5 px-6 py-4 rounded-xl text-base font-semibold transition-all hover:scale-[1.02] hover:bg-white/10 active:scale-[0.99] border"
+							style={{
+								backgroundColor: 'rgba(15, 23, 42, 0.55)',
+								backdropFilter: 'blur(10px)',
+								borderColor: 'rgba(196, 181, 253, 0.32)',
+								color: theme.colors.textMain,
+							}}
+						>
+							<MessageCircle className="w-4 h-4" style={{ color: theme.colors.accent }} />
+							Quick Chat
 						</button>
 					</div>
 

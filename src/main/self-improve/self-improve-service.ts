@@ -469,6 +469,7 @@ export class SelfImproveService {
 		toolType: string;
 	}): string | null {
 		if (!params.cwd || params.toolType === 'terminal') return null;
+		if (path.basename(normalizeCwdKey(params.cwd)) === 'maestro-quick-chat') return null;
 		if (isInternalSessionId(params.compoundSessionId)) return null;
 		if (this.getMode() === 'off') return null;
 
@@ -492,6 +493,7 @@ export class SelfImproveService {
 		readOnly?: boolean;
 	}): void {
 		if (!params.cwd || !params.prompt || params.toolType === 'terminal') return;
+		if (path.basename(normalizeCwdKey(params.cwd)) === 'maestro-quick-chat') return;
 		if (
 			!params.compoundSessionId.includes('-ai-') ||
 			isInternalSessionId(params.compoundSessionId)
