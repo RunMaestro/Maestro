@@ -32,7 +32,7 @@ function PipelineLegendInner({
 	if (selectedPipelineId !== null || pipelines.length === 0) return null;
 	return (
 		<div
-			className="no-scrollbar"
+			className="no-scrollbar phone:hidden"
 			style={{
 				position: 'absolute',
 				top: 8,

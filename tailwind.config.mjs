@@ -1,3 +1,5 @@
+import plugin from 'tailwindcss/plugin';
+
 /** @type {import('tailwindcss').Config} */
 export default {
 	content: ['./src/renderer/**/*.{js,ts,jsx,tsx}'],
@@ -36,5 +38,18 @@ export default {
 			},
 		},
 	},
-	plugins: [],
+	plugins: [
+		// `phone:` applies on the phone layout only: the web build at the `xs`
+		// breakpoint, or on a phone held in landscape (`data-phone`). Same selector
+		// as the "Phone layout" block in src/renderer/index.css and the same
+		// condition as usePhoneLayout(), so the Electron app can never match it. Use
+		// it for pure layout (wrap, basis, hide); use the hook when a phone renders
+		// different content.
+		plugin(({ addVariant }) => {
+			addVariant(
+				'phone',
+				"html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) &"
+			);
+		}),
+	],
 };

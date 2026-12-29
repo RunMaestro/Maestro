@@ -108,7 +108,7 @@ export const DelegationScoreCard = memo(function DelegationScoreCard({
 			role="figure"
 			aria-label={`Delegation score, all time: ${Math.round(percent)} percent of tracked AI time ran without you`}
 		>
-			<div className="flex items-start justify-between gap-3 mb-3">
+			<div className="flex phone:flex-wrap items-start justify-between gap-3 mb-3">
 				<div className="flex items-center gap-2">
 					<Rocket className="w-4 h-4" style={{ color: theme.colors.accent }} aria-hidden="true" />
 					<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>

@@ -527,7 +527,7 @@ export function Modal({
 						<div
 							className={`${
 								isSurfaceHeader ? 'px-5 py-4' : 'p-4'
-							} border-b flex items-center justify-between shrink-0 ${
+							} border-b flex items-center justify-between gap-2 shrink-0 ${
 								isFloating ? 'cursor-grab active:cursor-grabbing select-none' : ''
 							}`}
 							style={{ borderColor: theme.colors.border }}
@@ -555,7 +555,7 @@ export function Modal({
 								) : (
 									<div className="flex items-center gap-2 min-w-0">
 										<h2
-											className={`${isSurfaceHeader ? 'text-base' : 'text-sm'} font-bold shrink-0`}
+											className={`${isSurfaceHeader ? 'text-base' : 'text-sm'} font-bold shrink-0 phone:shrink phone:truncate`}
 											style={{ color: theme.colors.textMain }}
 										>
 											{title}
@@ -564,7 +564,7 @@ export function Modal({
 									</div>
 								)}
 							</div>
-							<div className="flex items-center gap-2">
+							<div className="flex items-center gap-2 shrink-0">
 								{headerActions}
 								{showCloseButton &&
 									(isSurfaceHeader ? (
@@ -588,7 +588,7 @@ export function Modal({
 				{/* Footer */}
 				{footer && (
 					<div
-						className="p-4 border-t flex justify-end gap-2 shrink-0"
+						className="p-4 border-t flex phone:flex-wrap justify-end gap-2 shrink-0"
 						style={{ borderColor: theme.colors.border }}
 					>
 						{footer}

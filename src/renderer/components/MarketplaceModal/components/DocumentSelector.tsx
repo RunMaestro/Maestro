@@ -48,18 +48,18 @@ export function DocumentSelector({
 			<div className="relative" ref={dropdownRef}>
 				<button
 					onClick={() => setShowDocDropdown(!showDocDropdown)}
-					className="w-full flex items-center justify-between px-3 py-2 rounded text-sm"
+					className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded text-sm"
 					style={{
 						backgroundColor: theme.colors.bgActivity,
 						color: theme.colors.textMain,
 						border: `1px solid ${theme.colors.border}`,
 					}}
 				>
-					<span className="truncate">
+					<span className="truncate min-w-0">
 						{selectedDocFilename ? `${selectedDocFilename}.md` : 'README.md'}
 					</span>
 					<ChevronDown
-						className={`w-4 h-4 transition-transform ${showDocDropdown ? 'rotate-180' : ''}`}
+						className={`w-4 h-4 shrink-0 transition-transform ${showDocDropdown ? 'rotate-180' : ''}`}
 					/>
 				</button>
 

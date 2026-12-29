@@ -190,6 +190,7 @@ import {
 	type CodexFollowupRequest,
 } from './services/codexFollowup';
 import { openTerminalForCommand } from './services/terminalSpawn';
+import { NEXT_UNREAD_TAB_EVENT } from './services/unreadNavigation';
 import {
 	CODE_FENCE_COMMAND_EVENT,
 	type CodeFenceCommandRequest,
@@ -2475,6 +2476,7 @@ function MaestroConsoleInner() {
 
 	const goToNextUnreadTab = useCallback(() => goToUnreadTab('next'), [goToUnreadTab]);
 	const goToPreviousUnreadTab = useCallback(() => goToUnreadTab('previous'), [goToUnreadTab]);
+	useEventListener(NEXT_UNREAD_TAB_EVENT, goToNextUnreadTab);
 
 	// showConfirmation, performDeleteSession - provided by useSessionLifecycle hook (Phase 2H)
 	// deleteSession, deleteWorktreeGroup - provided by useSessionCrud hook

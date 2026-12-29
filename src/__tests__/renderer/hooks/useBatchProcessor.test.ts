@@ -16,15 +16,26 @@ import type {
 	HistoryEntry,
 	UsageStats,
 	BatchRunConfig,
+	BatchRunState,
 	AgentError,
 } from '../../../renderer/types';
 
 // Import the exported functions directly
 import { countUnfinishedTasks, uncheckAllTasks } from '../../../renderer/hooks/batch/batchUtils';
 import { useBatchProcessor } from '../../../renderer/hooks/batch/useBatchProcessor';
+import {
+	buildRestartEntries,
+	buildResumedConfig,
+	resetAutoRunRestartTrackingForTests,
+} from '../../../renderer/services/autoRunRestartResume';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { estimateAutoRunEta } from '../../../shared/autorunProgress';
+import {
+	parseRestartEntries,
+	type AutoRunRestartEntry,
+} from '../../../shared/autorunRestartResume';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 import { createMockGroup as baseCreateMockGroup } from '../../helpers/mockTab';
 
@@ -934,6 +945,98 @@ describe('useBatchProcessor hook', () => {
 			expect(info.carriedElapsedMs).toBe(36_000_000);
 			// The clock itself still continues from the carried time.
 			expect(info.elapsedTimeMs).toBeGreaterThanOrEqual(36_000_000);
+		});
+
+		describe('the REMAINING estimate of a run resumed after a restart', () => {
+			const HOUR = 3_600_000;
+			const PRE_CHECKED = 4;
+			const TOTAL = 40;
+			const docWith = (checked: number) =>
+				Array.from({ length: TOTAL }, (_, i) => `- [${i < checked ? 'x' : ' '}] Task ${i}`).join(
+					'\n'
+				);
+			let checked = PRE_CHECKED;
+
+			beforeEach(() => {
+				checked = PRE_CHECKED;
+				mockReadDoc.mockImplementation(async () => ({ success: true, content: docWith(checked) }));
+			});
+			afterEach(() => {
+				useBatchStore.setState({ batchRunStates: {}, customPrompts: {} });
+				resetAutoRunRestartTrackingForTests();
+			});
+
+			/**
+			 * Run until `quitAt` boxes are checked, save the run as a restart does, and read the
+			 * entry back as the next launch does. The launch then ends, and the documents are left as
+			 * they were at the quit.
+			 */
+			const runUntilQuit = async (config: Partial<BatchRunConfig>, quitAt: number) => {
+				let entry: AutoRunRestartEntry<BatchRunConfig> | undefined;
+				let live: BatchRunState | undefined;
+				mockOnSpawnAgent.mockImplementation(async (agentId: string) => {
+					if (checked === quitAt) {
+						// The last task's progress reaches the store through a debounce.
+						await vi.waitFor(() =>
+							expect(
+								useBatchStore.getState().batchRunStates[agentId].completedTasksAcrossAllDocs
+							).toBe(quitAt)
+						);
+						live = useBatchStore.getState().batchRunStates[agentId];
+						const [saved] = buildRestartEntries('update');
+						// An hour per task, whatever the mocked tasks really took.
+						const written = { ...saved, elapsedMs: (quitAt - PRE_CHECKED) * HOUR };
+						[entry] = parseRestartEntries(
+							JSON.parse(JSON.stringify([written]))
+						) as AutoRunRestartEntry<BatchRunConfig>[];
+						checked = TOTAL;
+					} else {
+						checked++;
+					}
+					return makeSpawnResult();
+				});
+				mockBroadcastAutoRunState.mockClear();
+				const { unmount } = await runBatch({ config });
+				const firstFrame = mockBroadcastAutoRunState.mock.calls[0][1]!;
+				unmount();
+				checked = quitAt;
+				return { entry: entry!, live: live!, firstFrame };
+			};
+
+			const etaOf = (state: BatchRunState, activeElapsedMs: number) =>
+				estimateAutoRunEta({ ...state, activeElapsedMs });
+
+			it('matches a run that never stopped, also after a second restart', async () => {
+				const unbroken = await runUntilQuit({}, 14);
+
+				checked = PRE_CHECKED;
+				const first = await runUntilQuit({}, 7);
+				const second = await runUntilQuit(buildResumedConfig(first.entry), 10);
+				const third = await runUntilQuit(buildResumedConfig(second.entry), 14);
+
+				const expected = {
+					available: true,
+					msPerTask: HOUR,
+					remainingTasks: 26,
+					remainingMs: 26 * HOUR,
+				};
+				expect(etaOf(unbroken.live, 10 * HOUR)).toEqual(expected);
+				expect(etaOf(third.live, 10 * HOUR)).toEqual(expected);
+				// Other clients draw the same estimate from the broadcast.
+				expect(second.firstFrame.initialCompletedTasks).toBe(PRE_CHECKED);
+				expect(third.firstFrame.initialCompletedTasks).toBe(PRE_CHECKED);
+			});
+
+			it('gives no estimate for an entry saved before the baseline was', async () => {
+				const first = await runUntilQuit({}, 9);
+				const { initialCompletedTasks: _dropped, ...oldEntry } = first.entry;
+				const second = await runUntilQuit(buildResumedConfig(oldEntry), 14);
+
+				expect(etaOf(second.live, 10 * HOUR)).toEqual({ available: false, reason: 'no-baseline' });
+				expect(second.firstFrame.initialCompletedTasks).toBeUndefined();
+				// The next restart must not invent a baseline either.
+				expect(second.entry).not.toHaveProperty('initialCompletedTasks');
+			});
 		});
 
 		it('should handle agent failure gracefully', async () => {

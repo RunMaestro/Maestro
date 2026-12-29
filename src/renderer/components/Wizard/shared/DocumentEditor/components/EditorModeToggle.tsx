@@ -17,7 +17,7 @@ export function EditorModeToggle({
 	isLocked,
 }: EditorModeToggleProps): JSX.Element {
 	return (
-		<div className="flex gap-2">
+		<div className="flex gap-2 shrink-0">
 			<button
 				onClick={() => !isLocked && onModeChange('edit')}
 				disabled={isLocked}

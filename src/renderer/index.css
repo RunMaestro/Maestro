@@ -2144,6 +2144,18 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	line-height: 1.4;
 }
 
+/*
+ * A form control is as wide as its content by default (about 200px for a text
+ * input at the 16px above, the longest option for a <select>) and a flex row
+ * cannot shrink it past that. On a phone that pushes the buttons beside it off
+ * the screen. `:where()` keeps the specificity at zero, so any min-width a
+ * component asks for still wins.
+ */
+:where(html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']))
+	:where(input:not([type='checkbox'], [type='radio']), select, textarea) {
+	min-width: 0;
+}
+
 html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	.maestro-input-text-overlay {
 	font-size: 16px !important;
@@ -2177,6 +2189,12 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 @media (pointer: coarse) {
 	[class*='group-hover:opacity-100']:not([class*='pointer-events-none']) {
 		opacity: 1 !important;
+	}
+
+	/* The quieter form of the same pattern: message footer actions (copy, replay,
+	   fork, delete) rest at half strength under a mouse. */
+	[class*='group-hover:opacity-50']:not([class*='pointer-events-none']) {
+		opacity: 0.6 !important;
 	}
 }
 

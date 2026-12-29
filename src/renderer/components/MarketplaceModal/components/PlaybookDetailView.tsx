@@ -45,7 +45,7 @@ export function PlaybookDetailView({
 				</GhostIconButton>
 
 				<div className="flex-1 min-w-0">
-					<div className="flex items-center gap-2 mb-0.5">
+					<div className="flex flex-wrap items-center gap-2 mb-0.5">
 						<span
 							className="px-2 py-0.5 rounded text-xs"
 							style={{ backgroundColor: `${theme.colors.accent}20`, color: theme.colors.accent }}
@@ -102,7 +102,7 @@ export function PlaybookDetailView({
 
 			{!compatible && (
 				<div
-					className="px-4 py-3 border-b shrink-0 flex items-center gap-3"
+					className="px-4 py-3 border-b shrink-0 flex phone:flex-wrap items-center gap-3"
 					style={{
 						backgroundColor: `${INCOMPAT_BADGE_BG}15`,
 						borderColor: theme.colors.border,
@@ -141,7 +141,9 @@ export function PlaybookDetailView({
 				</div>
 			)}
 
-			<div className="flex-1 flex min-h-0 overflow-hidden">
+			{/* Two panes that scroll on their own; on a phone one column that scrolls
+			    as a whole, the document under its details. */}
+			<div className="flex-1 flex min-h-0 overflow-hidden phone:flex-col phone:overflow-y-auto">
 				<PlaybookMetadataSidebar
 					theme={theme}
 					playbook={playbook}
@@ -149,7 +151,7 @@ export function PlaybookDetailView({
 					onSelectDocument={onSelectDocument}
 				/>
 
-				<div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+				<div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden phone:flex-none phone:overflow-visible">
 					<DocumentSelector
 						theme={theme}
 						playbook={playbook}

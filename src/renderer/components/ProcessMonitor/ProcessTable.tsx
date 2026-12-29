@@ -37,7 +37,8 @@ interface Column {
 
 const COLUMNS: readonly Column[] = [
 	{ key: 'agent', label: 'Agent' },
-	{ key: 'task', label: 'Tab' },
+	// Below this the Agent cell carries the tab as its second line.
+	{ key: 'task', label: 'Tab', minTableWidth: 460 },
 	{ key: 'type', label: 'Type', width: 96, minTableWidth: 680 },
 	{ key: 'provider', label: 'Provider', width: 116, minTableWidth: 860 },
 	{
@@ -58,7 +59,7 @@ const COLUMNS: readonly Column[] = [
 			'Memory held by the process and everything it started. The largest process fills the bar.',
 	},
 	{ key: 'pid', label: 'PID', width: 72, align: 'right', minTableWidth: 680 },
-	{ key: 'uptime', label: 'Uptime', width: 88, align: 'right' },
+	{ key: 'uptime', label: 'Uptime', width: 88, align: 'right', minTableWidth: 460 },
 ];
 const ACTIONS_WIDTH = 72;
 
@@ -101,6 +102,8 @@ export function ProcessTable(props: ProcessTableProps) {
 	const columns = COLUMNS.filter(
 		({ minTableWidth }) => !width || !minTableWidth || width >= minTableWidth
 	);
+
+	const hasTaskColumn = columns.some(({ key }) => key === 'task');
 
 	const renderBody = () => {
 		if (isLoading) {
@@ -198,6 +201,7 @@ export function ProcessTable(props: ProcessTableProps) {
 											row={entry.row}
 											column={column.key}
 											peakMemoryBytes={props.peakMemoryBytes}
+											showTaskUnderAgent={!hasTaskColumn}
 										/>
 									</td>
 								))}
@@ -292,9 +296,17 @@ interface ProcessCellProps {
 	row: ProcessRow;
 	column: ProcessSortKey;
 	peakMemoryBytes: number;
+	/** The table is too narrow for a Tab column, so the Agent cell names the tab. */
+	showTaskUnderAgent: boolean;
 }
 
-function ProcessCell({ theme, row, column, peakMemoryBytes }: ProcessCellProps) {
+function ProcessCell({
+	theme,
+	row,
+	column,
+	peakMemoryBytes,
+	showTaskUnderAgent,
+}: ProcessCellProps) {
 	const { process } = row;
 	switch (column) {
 		case 'agent':
@@ -304,7 +316,18 @@ function ProcessCell({ theme, row, column, peakMemoryBytes }: ProcessCellProps) 
 						className="w-2 h-2 rounded-full flex-shrink-0"
 						style={{ backgroundColor: theme.colors.success }}
 					/>
-					<span className="truncate">{row.agentName}</span>
+					<span className="min-w-0">
+						<span className="block truncate">{row.agentName}</span>
+						{showTaskUnderAgent && (
+							<span
+								className="block truncate"
+								style={{ color: theme.colors.textDim }}
+								title={row.taskName}
+							>
+								{row.taskName}
+							</span>
+						)}
+					</span>
 					<ModeBadge theme={theme} row={row} />
 				</span>
 			);

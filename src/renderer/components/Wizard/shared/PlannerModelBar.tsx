@@ -48,7 +48,10 @@ export function PlannerModelBar({
 	const showPicker = !!modelPicker;
 
 	return (
-		<div className="flex items-center gap-2 text-xs" style={{ color: theme.colors.textDim }}>
+		<div
+			className="flex flex-wrap items-center gap-2 text-xs"
+			style={{ color: theme.colors.textDim }}
+		>
 			<span>
 				Planning with <strong style={{ color: theme.colors.textMain }}>{providerName}</strong>
 				{showPicker ? (
