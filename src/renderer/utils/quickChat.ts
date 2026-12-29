@@ -84,19 +84,30 @@ export async function openOrCreateQuickChat(options?: {
 	const existing = sessionStore.sessions.find((s) => s.isQuickChat);
 
 	if (existing) {
+		let targetTabId = existing.activeTabId || existing.aiTabs[0]?.id || '';
+		const needsResetToAiComposer =
+			existing.inputMode !== 'ai' ||
+			existing.activeFileTabId !== null ||
+			existing.activeBrowserTabId !== null ||
+			existing.activeTerminalTabId !== null;
+
 		if (options?.createFreshTab) {
 			const activeTab =
 				existing.aiTabs.find((t) => t.id === existing.activeTabId) ?? existing.aiTabs[0];
 			const hasMessages = Boolean(activeTab && activeTab.logs.length > 0);
 			if (hasMessages) {
 				const newTab = createFreshQuickChatTab();
+				targetTabId = newTab.id;
 				sessionStore.setSessions((prev) =>
 					prev.map((s) => {
 						if (s.id !== existing.id) return s;
 						return {
 							...s,
+							inputMode: 'ai',
 							activeTabId: newTab.id,
 							activeFileTabId: null,
+							activeBrowserTabId: null,
+							activeTerminalTabId: null,
 							aiTabs: [...s.aiTabs, newTab],
 							unifiedTabOrder: [
 								...(s.unifiedTabOrder ?? s.aiTabs.map((t) => ({ type: 'ai' as const, id: t.id }))),
@@ -105,17 +116,50 @@ export async function openOrCreateQuickChat(options?: {
 						};
 					})
 				);
+			} else if (needsResetToAiComposer) {
+				sessionStore.setSessions((prev) =>
+					prev.map((s) =>
+						s.id === existing.id
+							? {
+									...s,
+									inputMode: 'ai',
+									activeFileTabId: null,
+									activeBrowserTabId: null,
+									activeTerminalTabId: null,
+								}
+							: s
+					)
+				);
 			}
 		} else if (existing.aiTabs.length === 0) {
 			const newTab = createFreshQuickChatTab();
+			targetTabId = newTab.id;
 			sessionStore.setSessions((prev) =>
 				prev.map((s) =>
 					s.id === existing.id
 						? {
 								...s,
+								inputMode: 'ai',
 								activeTabId: newTab.id,
+								activeFileTabId: null,
+								activeBrowserTabId: null,
+								activeTerminalTabId: null,
 								aiTabs: [newTab],
 								unifiedTabOrder: [{ type: 'ai' as const, id: newTab.id }],
+							}
+						: s
+				)
+			);
+		} else if (needsResetToAiComposer) {
+			sessionStore.setSessions((prev) =>
+				prev.map((s) =>
+					s.id === existing.id
+						? {
+								...s,
+								inputMode: 'ai',
+								activeFileTabId: null,
+								activeBrowserTabId: null,
+								activeTerminalTabId: null,
 							}
 						: s
 				)
@@ -124,7 +168,12 @@ export async function openOrCreateQuickChat(options?: {
 
 		useGroupChatStore.getState().setActiveGroupChatId(null);
 		sessionStore.setActiveSessionId(existing.id);
-		useUIStore.getState().setActiveFocus('main');
+		const ui = useUIStore.getState();
+		ui.closeLeftSidebarForNavigation();
+		ui.setActiveFocus('main');
+		if (targetTabId) {
+			ui.requestTabFocus({ type: 'ai', id: targetTabId });
+		}
 		return existing;
 	}
 
@@ -200,7 +249,13 @@ export async function openOrCreateQuickChat(options?: {
 
 	useGroupChatStore.getState().setActiveGroupChatId(null);
 	sessionStore.setActiveSessionId(createdOrExisting.id);
-	useUIStore.getState().setActiveFocus('main');
+	const ui = useUIStore.getState();
+	ui.closeLeftSidebarForNavigation();
+	ui.setActiveFocus('main');
+	const focusTabId = createdOrExisting.activeTabId || initialTab.id;
+	if (focusTabId) {
+		ui.requestTabFocus({ type: 'ai', id: focusTabId });
+	}
 	return createdOrExisting;
 }
 
@@ -210,12 +265,14 @@ export async function openOrCreateQuickChat(options?: {
  */
 export function clearQuickChatActiveTab(sessionId: string): void {
 	const { setSessions } = useSessionStore.getState();
+	let focusedTabId = '';
 	setSessions((prev) =>
 		prev.map((s) => {
 			if (s.id !== sessionId) return s;
 			const targetTabId = s.activeTabId || s.aiTabs[0]?.id;
 			if (!targetTabId) {
 				const fresh = createFreshQuickChatTab();
+				focusedTabId = fresh.id;
 				return {
 					...s,
 					activeTabId: fresh.id,
@@ -226,6 +283,7 @@ export function clearQuickChatActiveTab(sessionId: string): void {
 				};
 			}
 
+			focusedTabId = targetTabId;
 			return {
 				...s,
 				contextUsage: 0,
@@ -249,6 +307,9 @@ export function clearQuickChatActiveTab(sessionId: string): void {
 			};
 		})
 	);
+	if (focusedTabId) {
+		useUIStore.getState().requestTabFocus({ type: 'ai', id: focusedTabId });
+	}
 }
 
 /**
@@ -260,9 +321,11 @@ export function switchQuickChatProvider(sessionId: string, nextToolType: ToolTyp
 	const settings = useSettingsStore.getState();
 	settings.setLastUsedAgentId(nextToolType);
 	const nextModel = settings.lastUsedAgentModel?.[nextToolType];
+	let focusedTabId = '';
 	setSessions((prev) =>
 		prev.map((s) => {
 			if (s.id !== sessionId) return s;
+			focusedTabId = s.activeTabId || s.aiTabs[0]?.id || '';
 			if (s.toolType === nextToolType) return s;
 			return {
 				...s,
@@ -274,6 +337,9 @@ export function switchQuickChatProvider(sessionId: string, nextToolType: ToolTyp
 			};
 		})
 	);
+	if (focusedTabId) {
+		useUIStore.getState().requestTabFocus({ type: 'ai', id: focusedTabId });
+	}
 }
 
 const MAX_PROMOTE_EXCERPT_CHARS = 2400;

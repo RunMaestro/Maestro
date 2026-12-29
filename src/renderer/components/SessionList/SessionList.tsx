@@ -1735,12 +1735,16 @@ function SessionListInner(props: SessionListProps) {
 									borderColor: isQuickChatActive ? `${theme.colors.accent}70` : theme.colors.border,
 									boxShadow: isQuickChatActive ? `inset 2px 0 0 ${theme.colors.accent}` : undefined,
 								}}
-								onClick={() => void openOrCreateQuickChat()}
+								onClick={(e) => {
+									e.stopPropagation();
+									void openOrCreateQuickChat();
+								}}
 								role="button"
 								tabIndex={0}
 								onKeyDown={(e) => {
 									if (e.key === 'Enter' || e.key === ' ') {
 										e.preventDefault();
+										e.stopPropagation();
 										void openOrCreateQuickChat();
 									}
 								}}
@@ -2538,7 +2542,10 @@ function SessionListInner(props: SessionListProps) {
 						>
 							<button
 								type="button"
-								onClick={() => void openOrCreateQuickChat()}
+								onClick={(e) => {
+									e.stopPropagation();
+									void openOrCreateQuickChat();
+								}}
 								className="relative w-9 h-9 rounded-lg flex items-center justify-center transition-colors hover:bg-white/10"
 								style={{
 									backgroundColor: isQuickChatActive ? `${theme.colors.accent}28` : undefined,

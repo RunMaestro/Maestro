@@ -8,6 +8,7 @@ import {
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
+import { useUIStore } from '../../../renderer/stores/uiStore';
 import type { Session } from '../../../renderer/types';
 
 describe('quickChat utilities', () => {
@@ -18,6 +19,10 @@ describe('quickChat utilities', () => {
 		});
 		useGroupChatStore.setState({
 			activeGroupChatId: null,
+		});
+		useUIStore.setState({
+			activeFocus: 'sidebar',
+			focusRequest: null,
 		});
 		useSettingsStore.setState({
 			lastUsedAgentId: 'antigravity',
@@ -55,10 +60,19 @@ describe('quickChat utilities', () => {
 		expect(created.aiTabs).toHaveLength(1);
 		expect(created.aiTabs[0].saveToHistory).toBe(false);
 		expect(useSessionStore.getState().activeSessionId).toBe(created.id);
+		expect(useUIStore.getState().activeFocus).toBe('main');
+		expect(useUIStore.getState().focusRequest).toEqual({
+			tab: { type: 'ai', id: created.aiTabs[0].id },
+		});
 
+		useUIStore.setState({ activeFocus: 'sidebar', focusRequest: null });
 		const reopened = await openOrCreateQuickChat();
 		expect(reopened.id).toBe(created.id);
 		expect(useSessionStore.getState().sessions.filter((s) => s.isQuickChat)).toHaveLength(1);
+		expect(useUIStore.getState().activeFocus).toBe('main');
+		expect(useUIStore.getState().focusRequest).toEqual({
+			tab: { type: 'ai', id: created.aiTabs[0].id },
+		});
 	});
 
 	it('opens a fresh tab when createFreshTab is true and the active tab has messages', async () => {
@@ -113,6 +127,9 @@ describe('quickChat utilities', () => {
 		expect(updated.aiTabs[0].agentSessionId).toBeNull();
 		expect(updated.aiTabs[0].name).toBeNull();
 		expect(updated.aiTabs[0].inputValue).toBe('');
+		expect(useUIStore.getState().focusRequest).toEqual({
+			tab: { type: 'ai', id: updated.aiTabs[0].id },
+		});
 	});
 
 	it('switches provider and resets active tab provider session id', async () => {
