@@ -8456,14 +8456,15 @@ maestro-cli models endpoints list --json
 
 Add an endpoint. Ollama and LM Studio default to their standard local port
 
-| Option                 | Description                                                                                       | Default |
-| ---------------------- | ------------------------------------------------------------------------------------------------- | ------- |
-| `--kind <kind>`        | ollama \| lmstudio \| openai-compatible                                                           | -       |
-| `--url <url>`          | Base URL (http/https, no credentials); required for openai-compatible                             | -       |
-| `--name <name>`        | Display name (default: the kind, e.g. "Ollama")                                                   | -       |
-| `--api-key-env <name>` | NAME of the Settings -> Environment variable holding the API key (the key itself is never stored) | -       |
-| `--disabled`           | Add it switched off                                                                               | -       |
-| `--json`               | Output as JSON (for scripting)                                                                    | -       |
+| Option                 | Description                                                                                         | Default |
+| ---------------------- | --------------------------------------------------------------------------------------------------- | ------- |
+| `--kind <kind>`        | ollama \| lmstudio \| openai-compatible                                                             | -       |
+| `--url <url>`          | Base URL (http/https, no credentials); required for openai-compatible                               | -       |
+| `--name <name>`        | Display name (default: the kind, e.g. "Ollama")                                                     | -       |
+| `--api-key-env <name>` | NAME of the Settings -> Environment variable holding the API key (the key itself is never stored)   | -       |
+| `--forwards-to-cloud`  | The server passes every request on to a cloud, so its models never count as running on this machine | -       |
+| `--disabled`           | Add it switched off                                                                                 | -       |
+| `--json`               | Output as JSON (for scripting)                                                                      | -       |
 
 ```bash
 maestro-cli models endpoints add --kind ollama
@@ -8474,19 +8475,22 @@ maestro-cli models endpoints add --kind openai-compatible --url https://llm.exam
 
 Edit an endpoint, named by id, id prefix, or name; only the fields you pass change
 
-| Option                 | Description                                                                                       | Default |
-| ---------------------- | ------------------------------------------------------------------------------------------------- | ------- |
-| `--name <name>`        | Display name                                                                                      | -       |
-| `--url <url>`          | Base URL (http/https, no credentials)                                                             | -       |
-| `--kind <kind>`        | ollama \| lmstudio \| openai-compatible                                                           | -       |
-| `--api-key-env <name>` | NAME of the Settings -> Environment variable holding the API key (the key itself is never stored) | -       |
-| `--clear-api-key-env`  | Stop sending an API key                                                                           | -       |
-| `--enable`             | Switch the endpoint on                                                                            | -       |
-| `--disable`            | Switch the endpoint off; tasks assigned to it become unavailable                                  | -       |
-| `--json`               | Output as JSON (for scripting)                                                                    | -       |
+| Option                   | Description                                                                                         | Default |
+| ------------------------ | --------------------------------------------------------------------------------------------------- | ------- |
+| `--name <name>`          | Display name                                                                                        | -       |
+| `--url <url>`            | Base URL (http/https, no credentials)                                                               | -       |
+| `--kind <kind>`          | ollama \| lmstudio \| openai-compatible                                                             | -       |
+| `--api-key-env <name>`   | NAME of the Settings -> Environment variable holding the API key (the key itself is never stored)   | -       |
+| `--clear-api-key-env`    | Stop sending an API key                                                                             | -       |
+| `--forwards-to-cloud`    | The server passes every request on to a cloud, so its models never count as running on this machine | -       |
+| `--no-forwards-to-cloud` | Its models run where its URL points (the default)                                                   | -       |
+| `--enable`               | Switch the endpoint on                                                                              | -       |
+| `--disable`              | Switch the endpoint off; tasks assigned to it become unavailable                                    | -       |
+| `--json`                 | Output as JSON (for scripting)                                                                      | -       |
 
 ```bash
 maestro-cli models endpoints update <endpoint> --name "Studio Ollama" --disable
+maestro-cli models endpoints update <endpoint> --forwards-to-cloud
 ```
 
 ## `maestro-cli models endpoints remove <endpoint>`

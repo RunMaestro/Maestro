@@ -111,7 +111,7 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	localModelEndpoints: {
 		description:
-			'Local Models endpoints: model servers you run (Ollama, LM Studio, any OpenAI-compatible URL). Each entry is { id, name, kind, baseUrl, apiKeyEnvVar?, enabled }. API keys are never stored here: apiKeyEnvVar names a variable in Settings -> Environment.',
+			'Local Models endpoints: model servers you run (Ollama, LM Studio, any OpenAI-compatible URL). Each entry is { id, name, kind, baseUrl, apiKeyEnvVar?, forwardsToCloud?, enabled }. API keys are never stored here: apiKeyEnvVar names a variable in Settings -> Environment. forwardsToCloud marks a local proxy whose models run in a cloud.',
 		type: 'array',
 		default: [],
 		category: 'integrations',

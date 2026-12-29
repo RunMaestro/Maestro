@@ -36,6 +36,7 @@ beforeEach(() => {
 	state.endpoints = [
 		endpoint('here', 'http://127.0.0.1:11434'),
 		endpoint('desk', 'http://192.168.1.9:11434'),
+		{ ...endpoint('proxy', 'http://127.0.0.1:9000'), forwardsToCloud: true },
 	];
 });
 
@@ -45,6 +46,8 @@ describe('battery hold', () => {
 		expect(isLocalWorkHeldOnBattery(on('maestro-server'))).toBe(true);
 		expect(isLocalWorkHeldOnBattery(on('here'))).toBe(true);
 		expect(isLocalWorkHeldOnBattery(on('desk'))).toBe(false);
+		// Its models run in a cloud, so the work costs this battery nothing.
+		expect(isLocalWorkHeldOnBattery(on('proxy'))).toBe(false);
 	});
 
 	it('holds nothing on mains power or with the setting off', () => {

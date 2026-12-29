@@ -280,6 +280,7 @@ function EndpointRow({
 				</div>
 			</div>
 			<div className="text-xs font-mono opacity-70 truncate select-text">{endpoint.baseUrl}</div>
+			{endpoint.forwardsToCloud && <div className="text-xs opacity-70">Forwards to a cloud</div>}
 			{endpoint.apiKeyEnvVar && (
 				<div className="text-xs opacity-70">
 					API key from <span className="font-mono select-text">{endpoint.apiKeyEnvVar}</span>

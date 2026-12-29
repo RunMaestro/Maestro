@@ -703,8 +703,8 @@ Model servers the user runs for Local Models (Ollama, LM Studio, any OpenAI-comp
 
 ```bash
 maestro-cli models endpoints list [--json]
-maestro-cli models endpoints add --kind <ollama|lmstudio|openai-compatible> [--url <url>] [--name <name>] [--api-key-env <VAR>] [--disabled] [--json]
-maestro-cli models endpoints update <id|id-prefix|name> [--name <name>] [--url <url>] [--kind <kind>] [--api-key-env <VAR> | --clear-api-key-env] [--enable | --disable] [--json]
+maestro-cli models endpoints add --kind <ollama|lmstudio|openai-compatible> [--url <url>] [--name <name>] [--api-key-env <VAR>] [--forwards-to-cloud] [--disabled] [--json]
+maestro-cli models endpoints update <id|id-prefix|name> [--name <name>] [--url <url>] [--kind <kind>] [--api-key-env <VAR> | --clear-api-key-env] [--forwards-to-cloud | --no-forwards-to-cloud] [--enable | --disable] [--json]
 maestro-cli models endpoints remove <id|id-prefix|name> [--json]
 maestro-cli models endpoints models <id|id-prefix|name> [--json]
 maestro-cli models endpoints test <id|id-prefix|name> [-m <model>] [--json]
@@ -713,6 +713,7 @@ maestro-cli models endpoints detect [--json]
 
 - `list` / `add` / `update` / `remove` edit the `localModelEndpoints` setting on disk (`readLocalModelEndpoints()` / `writeLocalModelEndpoints()`), like the SSH remote verbs, so they work with the app closed; the settings watcher reloads every window. The list changes go through the shared `addLocalModelEndpoint()` / `updateLocalModelEndpoint()` / `removeLocalModelEndpoint()` / `findLocalModelEndpoint()` in `src/shared/local-models/endpoints.ts`, so the CLI cannot save a record the app would drop (bad URL, credentials in the URL, taken id, or a server already configured under another loopback spelling).
 - `--url` defaults to the standard local port for `ollama` and `lmstudio`; `openai-compatible` requires it. `--api-key-env` stores the NAME of a Settings -> Environment variable, never the key. `list` and `add` flag a name that is not set there yet.
+- `--forwards-to-cloud` marks a local proxy in front of a cloud (`forwardsToCloud` on the record), so `endpointModelRunsHere()` is false for all its models. `--no-forwards-to-cloud` clears it.
 - `update` is the row's Edit form and its enabled switch in one verb. Only the fields a flag names change; the id and the list position are kept, so an assignment that names the endpoint still resolves. A call with no field flag, with both `--enable` and `--disable`, or with both `--api-key-env` and `--clear-api-key-env` is a usage error. `--disable` is not checked against assignments (neither is the switch in Settings): a task assigned to a disabled endpoint reports `endpoint-disabled` in `models status`.
 - `models` prints the ids the server lists now, one per line, with the on-disk size when the server reports one (Ollama does). It is the row's "List the models this server serves now" button and the source of the `<model>` half of `models assign <task> endpoint:<endpoint>:<model>`. A server that cannot be listed exits non-zero with the same failure kinds as `test`.
 - `models`, `test` and `detect` need the network and Settings -> Environment, so they run in the desktop over the WS bridge (`local_models_endpoint_models`, `local_models_endpoint_test`, `local_models_endpoints_detect`, handlers in `src/main/web-server/handlers/messageHandlers/localModels.ts`) through the same `endpoint-service.ts` functions as the `localModels:endpoints:*` IPC channels. A failed test exits non-zero and reports the failure `kind` (`missing-key`, `auth`, `network`, `timeout`, ...) in `--json`. `detect` saves nothing; it prints the `add` command for each server it finds.

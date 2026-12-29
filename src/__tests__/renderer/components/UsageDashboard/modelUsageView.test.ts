@@ -25,6 +25,7 @@ import {
 	sortModelSources,
 	sortModelTasks,
 	sourceLocation,
+	sourceModelsTitle,
 	summarizeModelUsage,
 	systemOneOutcomeSlices,
 } from '../../../../renderer/components/UsageDashboard/ModelUsage/modelUsageView';
@@ -34,11 +35,13 @@ import {
 	COLORBLIND_STATUS_COLORS,
 } from '../../../../renderer/constants/colorblindPalettes';
 import { addLocalDays } from '../../../../shared/localDay';
+import type { ModelUsageLocation } from '../../../../shared/local-models/model-usage';
 import { TOKEN_PROXY_UNKNOWN_LABELS } from '../../../../shared/local-models/token-proxy';
 import type { ProxyTrendDay } from '../../../../shared/stats-types';
 import {
 	BUSY_MODEL_USAGE,
 	EMPTY_MODEL_USAGE,
+	MIXED_MODEL_SOURCE,
 	PROXY_LOADED_AT,
 	PROXY_RANGE_SINCE,
 	currentProxyUsage,
@@ -97,12 +100,25 @@ describe('formatting', () => {
 	});
 
 	it('says where a source ran, and does not guess for one it cannot place', () => {
-		expect(sourceLocation({ onDevice: true })).toMatchObject({
-			label: 'This machine',
-			tone: 'local',
-		});
-		expect(sourceLocation({ onDevice: false })).toMatchObject({ label: 'Remote', tone: 'remote' });
-		expect(sourceLocation({ onDevice: null })).toMatchObject({ label: 'Unknown', tone: 'unknown' });
+		const label = (location: ModelUsageLocation) =>
+			sourceLocation({ ...MIXED_MODEL_SOURCE, location }).label;
+		expect(label('local')).toBe('This machine');
+		expect(label('remote')).toBe('Remote');
+		expect(label('unknown')).toBe('Unknown');
+	});
+
+	it('gives the counts of a mixed source, and places each of its models', () => {
+		const { label, title } = sourceLocation(MIXED_MODEL_SOURCE);
+		expect(label).toBe('Mixed');
+		expect(title).toContain('11 of 312 requests');
+		expect(title).toContain('5.5K of 960.0K tokens');
+		expect(sourceModelsTitle(MIXED_MODEL_SOURCE)).toBe(
+			'glm-5.3:cloud (301, remote), gemma4:31b (11, here)'
+		);
+		// One place is already said by the badge.
+		expect(sourceModelsTitle(BUSY_MODEL_USAGE.sources[0])).toBe(
+			'qwen3-coder (30), qwen3.5-4b (11)'
+		);
 	});
 });
 

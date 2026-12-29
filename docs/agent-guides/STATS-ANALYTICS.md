@@ -711,9 +711,12 @@ Rules a new reader of the record needs:
 - **A provider's own cloud is a source kind** (`provider:<agent type>`) from `query_events` rows with no model source
   source. `errors` is always 0 there, because `query_events` records no outcome, and cache tokens are
   `cachedTokensIn`, never folded into `tokensIn`.
-- **`onDevice` is three-valued.** The in-process engine and the model server are `true`. An endpoint is
-  `true` only when its URL is loopback. An endpoint that was removed, or OpenJev with no URL, is `null`
-  (shown as Unknown, never as remote) and `totals.onDeviceRequests` does not count it.
+- **Where work ran is decided per model, never per source.** `modelUsageRunsHere(ref, model, names)` is
+  three-valued, and an endpoint's models answer through `endpointModelRunsHere()`: one Ollama runs its own
+  models and its cloud's, and a loopback proxy can be marked `forwardsToCloud`. A source carries the sum as
+  `onDeviceRequests` and `onDeviceTokens`, which the totals add up, and `location`: `mixed` when its models
+  disagree. An endpoint that was removed, or OpenJev with no URL, is `unknown` (never remote) and counts as 0.
+  Location is derived at read time from the endpoints as saved now, so no row stores it.
 - **The System One block reads the 30-day ledger.** `coversRange` is false for quarter, year and all, and the
   tab says so. `routedTiers` comes from `query_events` and covers the whole range.
 - **There is no cost per source.** `systemOne.costUsd` is the only cost. There is no per-day block: a trend

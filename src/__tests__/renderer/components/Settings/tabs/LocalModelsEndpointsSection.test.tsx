@@ -142,6 +142,26 @@ describe('LocalModelsEndpointsSection', () => {
 		expect(screen.queryByTestId('local-model-endpoint-form')).not.toBeInTheDocument();
 	});
 
+	it('marks a local proxy as forwarding to a cloud, and offers that only for this machine', async () => {
+		useSettingsStore.setState({ localModelEndpoints: [ollama] });
+		render(<EndpointsSection />);
+		fireEvent.click(screen.getByTestId(`local-model-endpoint-edit-${ollama.id}`));
+
+		const url = screen.getByTestId('local-model-endpoint-url').querySelector('input')!;
+		fireEvent.change(url, { target: { value: 'https://llm.example.com' } });
+		expect(screen.queryByRole('switch', { name: 'Forwards to a cloud' })).not.toBeInTheDocument();
+
+		fireEvent.change(url, { target: { value: ollama.baseUrl } });
+		fireEvent.click(screen.getByRole('switch', { name: 'Forwards to a cloud' }));
+		fireEvent.click(screen.getByTestId('local-model-endpoint-save'));
+		await waitFor(() =>
+			expect(useSettingsStore.getState().localModelEndpoints).toEqual([
+				{ ...ollama, forwardsToCloud: true },
+			])
+		);
+		expect(screen.getByText('Forwards to a cloud')).toBeInTheDocument();
+	});
+
 	it('shows the error when a Test fails', async () => {
 		endpointsApi().test.mockResolvedValue({
 			ok: false,

@@ -31,7 +31,9 @@ import {
 	type PoolReport,
 } from '../../shared/local-models/pool';
 import {
+	MODEL_USAGE_LOCATION_LABELS,
 	MODEL_USAGE_SOURCE_KIND_LABELS,
+	describeModelUsageLocationSplit,
 	describeModelUsageRequestSplit,
 	isModelUsageEmpty,
 	modelUsageOnDeviceShare,
@@ -1335,6 +1337,7 @@ export interface LocalModelEndpointDisplay {
 	kindLabel: string;
 	baseUrl: string;
 	enabled: boolean;
+	forwardsToCloud?: boolean;
 	apiKeyEnvVar?: string;
 	/** False when `apiKeyEnvVar` names a variable Settings -> Environment does not set. */
 	apiKeyResolved?: boolean;
@@ -1353,6 +1356,7 @@ export function formatLocalModelEndpoints(endpoints: LocalModelEndpointDisplay[]
 		const status = endpoint.enabled ? c('green', 'enabled') : c('red', 'disabled');
 		lines.push(`  ${c('white', endpoint.name)} ${status} ${c('blue', `[${endpoint.kindLabel}]`)}`);
 		lines.push(`      ${dim(endpoint.baseUrl)}`);
+		if (endpoint.forwardsToCloud) lines.push(`      ${dim('forwards to a cloud')}`);
 		if (endpoint.apiKeyEnvVar) {
 			const key =
 				endpoint.apiKeyResolved === false
@@ -1800,6 +1804,7 @@ export function formatModelUsage(usage: ModelUsage): string {
 	const labelWidth = Math.max(...usage.sources.map((source) => source.label.length), 0);
 	for (const source of usage.sources) {
 		const errors = source.errors > 0 ? c('red', plural(source.errors, 'error')) : '';
+		const locationSplit = describeModelUsageLocationSplit(source);
 		const read = modelUsageSourceLatency(source);
 		const latency = read
 			? `${latencyCells(read.distribution)}${read.unit === 'turn' ? ' (turns)' : ''}`
@@ -1808,6 +1813,7 @@ export function formatModelUsage(usage: ModelUsage): string {
 			[
 				`  ${c('white', source.label.padEnd(labelWidth))}`,
 				dim(MODEL_USAGE_SOURCE_KIND_LABELS[source.kind]),
+				`${MODEL_USAGE_LOCATION_LABELS[source.location]}${locationSplit ? ` ${dim(`(${locationSplit})`)}` : ''}`,
 				`${plural(source.requests, 'request')} ${dim(`(${describeModelUsageRequestSplit(source)})`)}`,
 				`${formatTokens(source.tokensIn)} in, ${formatTokens(source.tokensOut)} out`,
 				errors,

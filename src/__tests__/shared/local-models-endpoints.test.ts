@@ -109,6 +109,14 @@ describe('validateLocalModelEndpoint', () => {
 		if (result.ok) expect('apiKeyEnvVar' in result.endpoint).toBe(false);
 	});
 
+	it('keeps forwardsToCloud only when it is on, and refuses a value that is not a boolean', () => {
+		const read = (forwardsToCloud: unknown) =>
+			validateLocalModelEndpoint({ ...valid, forwardsToCloud });
+		expect(read(true)).toEqual({ ok: true, endpoint: { ...valid, forwardsToCloud: true } });
+		expect(read(false)).toEqual({ ok: true, endpoint: valid });
+		expect(read('yes')).toMatchObject({ ok: false, issues: [{ field: 'forwardsToCloud' }] });
+	});
+
 	it('reports every bad field at once', () => {
 		const result = validateLocalModelEndpoint({
 			id: '',
@@ -402,5 +410,11 @@ describe('endpointModelRunsHere', () => {
 		['https://api.example.com/v1', 'gpt', false],
 	])('%s running %s: %s', (baseUrl, model, here) => {
 		expect(endpointModelRunsHere({ baseUrl }, model)).toBe(here);
+	});
+
+	it('is false for every model of a loopback server marked as forwarding to a cloud', () => {
+		const baseUrl = 'http://127.0.0.1:9000';
+		expect(endpointModelRunsHere({ baseUrl, forwardsToCloud: true }, 'vendor/model')).toBe(false);
+		expect(endpointModelRunsHere({ baseUrl, forwardsToCloud: false }, 'vendor/model')).toBe(true);
 	});
 });

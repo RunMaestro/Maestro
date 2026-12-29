@@ -29,6 +29,8 @@ import type { StatsTimeRange } from '../../shared/stats-types';
 import { asTierLevel } from '../../shared/tierLevels';
 import {
 	describeModelUsageSource,
+	modelUsageLocation,
+	modelUsageRunsHere,
 	MODEL_USAGE_MAX_MODELS_PER_SOURCE,
 	modelUsageEndpointSource,
 	modelUsageProviderSource,
@@ -75,7 +77,8 @@ interface SourceAcc {
 	/** Ascending, because every scan is ordered by its duration. */
 	latencies: number[];
 	turnDurations: number[];
-	models: Map<string, number>;
+	/** Every request by the model it ran on, under null when its row names none. */
+	models: Map<string | null, { requests: number; tokens: number }>;
 }
 
 interface TaskAcc {
@@ -165,6 +168,21 @@ function bump<K>(counts: Map<K, number>, key: K, by = 1): void {
 	counts.set(key, (counts.get(key) ?? 0) + by);
 }
 
+/** File work on a source under its model, which is what decides where it ran. */
+function addWork(
+	source: SourceAcc,
+	model: string | null,
+	work: { requests?: number; tokensIn?: number; tokensOut?: number }
+): void {
+	const { requests = 1, tokensIn = 0, tokensOut = 0 } = work;
+	source.tokensIn += tokensIn;
+	source.tokensOut += tokensOut;
+	const entry = source.models.get(model) ?? { requests: 0, tokens: 0 };
+	entry.requests += requests;
+	entry.tokens += tokensIn + tokensOut;
+	source.models.set(model, entry);
+}
+
 // ============================================================================
 // Scans
 // ============================================================================
@@ -203,8 +221,11 @@ function scanRuns(db: Database.Database, startTime: number, acc: UsageAcc): void
 
 		source.runs += 1;
 		task.runs += 1;
-		source.tokensIn += tokensIn;
-		source.tokensOut += tokensOut;
+		// A System One request with no answer names its engine where a model goes.
+		addWork(source, row.model_id === row.endpoint_id ? null : row.model_id, {
+			tokensIn,
+			tokensOut,
+		});
 		task.tokensIn += tokensIn;
 		task.tokensOut += tokensOut;
 		bump(task.sources, source.ref.key);
@@ -221,8 +242,6 @@ function scanRuns(db: Database.Database, startTime: number, acc: UsageAcc): void
 			task.errors += 1;
 		}
 
-		// A System One request with no answer names its engine where a model goes.
-		if (row.model_id !== row.endpoint_id) bump(source.models, row.model_id);
 		if (row.agent_id !== null) acc.agent(row.agent_id).runs += 1;
 	}
 }
@@ -275,14 +294,12 @@ function scanTurns(
 		const tokensOut = row.output_tokens ?? 0;
 
 		source.turns += 1;
-		source.tokensIn += tokensIn;
-		source.tokensOut += tokensOut;
+		addWork(source, ranOnSource ? row.run_on_model : null, { tokensIn, tokensOut });
 		source.cachedTokensIn += (row.cache_read_tokens ?? 0) + (row.cache_creation_tokens ?? 0);
 		source.turnDurations.push(row.duration);
 
 		if (ranOnSource) {
 			const model = row.run_on_model as string;
-			bump(source.models, model);
 			const agent = acc.agent(row.session_id);
 			agent.agentType = row.agent_type;
 			agent.turns += 1;
@@ -331,7 +348,7 @@ function scanRoutedRequests(db: Database.Database, startTime: number, acc: Usage
 		const source = acc.source(modelUsageEndpointSource(target?.endpointId ?? null));
 		source.routed += requests;
 		source.errors += Number(row.errors);
-		if (target) bump(source.models, target.model, requests);
+		addWork(source, target?.model ?? null, { requests });
 	}
 	return total;
 }
@@ -445,10 +462,21 @@ function scanDecisions(
 // ============================================================================
 
 function toSource(acc: SourceAcc, names: ModelUsageNames): ModelUsageSource {
+	// Where the work ran is read here, from the endpoints as saved now, and is
+	// not stored: marking an endpoint corrects its past rows too.
+	const work = [...acc.models.entries()].map(([model, counts]) => ({
+		model,
+		...counts,
+		onDevice: modelUsageRunsHere(acc.ref, model, names),
+	}));
+	const here = work.filter((entry) => entry.onDevice === true);
 	return {
 		...acc.ref,
 		...describeModelUsageSource(acc.ref, names),
+		location: modelUsageLocation(work.map((entry) => entry.onDevice)),
 		requests: acc.runs + acc.turns + acc.routed,
+		onDeviceRequests: here.reduce((total, entry) => total + entry.requests, 0),
+		onDeviceTokens: here.reduce((total, entry) => total + entry.tokens, 0),
 		runs: acc.runs,
 		turns: acc.turns,
 		routed: acc.routed,
@@ -459,8 +487,10 @@ function toSource(acc: SourceAcc, names: ModelUsageNames): ModelUsageSource {
 		cachedTokensIn: acc.cachedTokensIn,
 		latency: percentilesFromSorted(acc.latencies),
 		turnDuration: percentilesFromSorted(acc.turnDurations),
-		models: [...acc.models.entries()]
-			.map(([model, requests]) => ({ model, requests }))
+		models: work
+			.flatMap(({ model, requests, onDevice }) =>
+				model === null ? [] : [{ model, requests, onDevice }]
+			)
 			.sort((a, b) => b.requests - a.requests || a.model.localeCompare(b.model))
 			.slice(0, MODEL_USAGE_MAX_MODELS_PER_SOURCE),
 	};
@@ -482,10 +512,8 @@ function sumTotals(sources: ModelUsageSource[]): ModelUsageTotals {
 		totals.tokensIn += source.tokensIn;
 		totals.tokensOut += source.tokensOut;
 		if (source.kind !== 'provider') totals.otherModelRequests += source.requests;
-		if (source.onDevice) {
-			totals.onDeviceRequests += source.requests;
-			totals.onDeviceTokens += source.tokensIn + source.tokensOut;
-		}
+		totals.onDeviceRequests += source.onDeviceRequests;
+		totals.onDeviceTokens += source.onDeviceTokens;
 	}
 	return totals;
 }

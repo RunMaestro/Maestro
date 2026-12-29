@@ -9,13 +9,17 @@
  */
 
 import { formatDurationDecimal } from '../../../../shared/duration';
+import { formatCount, formatTokensCompact } from '../../../../shared/formatters';
 import { addLocalDays, toLocalYmd } from '../../../../shared/localDay';
 import {
+	MODEL_USAGE_LOCATION_LABELS,
 	modelUsageOnDeviceShare,
 	modelUsageSourceLatency,
 	type ModelUsage,
 	type ModelUsageAgent,
 	type ModelUsageDecisionCounts,
+	type ModelUsageLocation,
+	type ModelUsageModel,
 	type ModelUsageSource,
 	type ModelUsageTask,
 } from '../../../../shared/local-models/model-usage';
@@ -100,26 +104,30 @@ export function formatLatency(ms: number): string {
 	return formatDurationDecimal(Math.round(ms));
 }
 
-/** Where a source's model is, as the Location column says it. */
-export type SourceLocationTone = 'local' | 'remote' | 'unknown';
-
-export function sourceLocation(source: Pick<ModelUsageSource, 'onDevice'>): {
-	label: string;
-	tone: SourceLocationTone;
-	title: string;
-} {
-	if (source.onDevice === true) {
-		return { label: 'This machine', tone: 'local', title: 'The model ran on this computer.' };
-	}
-	if (source.onDevice === false) {
-		return { label: 'Remote', tone: 'remote', title: 'The work left this computer.' };
-	}
-	return {
-		label: 'Unknown',
-		tone: 'unknown',
-		title:
+/** What the Location column says, and why. A mixed source never claims one place. */
+export function sourceLocation(
+	source: Pick<
+		ModelUsageSource,
+		'location' | 'requests' | 'onDeviceRequests' | 'onDeviceTokens' | 'tokensIn' | 'tokensOut'
+	>
+): { label: string; title: string } {
+	const titles: Record<ModelUsageLocation, string> = {
+		local: 'The model ran on this computer.',
+		remote: 'The work left this computer.',
+		mixed: `Some of its models run on this computer and some do not. Here: ${formatCount(source.onDeviceRequests)} of ${formatCount(source.requests)} requests, ${formatTokensCompact(source.onDeviceTokens)} of ${formatTokensCompact(source.tokensIn + source.tokensOut)} tokens.`,
+		unknown:
 			'This source is no longer saved, so where it ran is not known. It is not counted as on this machine.',
 	};
+	return { label: MODEL_USAGE_LOCATION_LABELS[source.location], title: titles[source.location] };
+}
+
+/** `gemma4:31b (11, here), glm-5.3:cloud (301, remote)`: a source's models, placed only when they differ. */
+export function sourceModelsTitle(source: Pick<ModelUsageSource, 'location' | 'models'>): string {
+	const place = (entry: ModelUsageModel) =>
+		source.location === 'mixed' ? `, ${entry.onDevice ? 'here' : 'remote'}` : '';
+	return source.models
+		.map((entry) => `${entry.model} (${entry.requests}${place(entry)})`)
+		.join(', ');
 }
 
 // ---------------------------------------------------------------------------

@@ -370,6 +370,8 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 			'detect local servers',
 			'url',
 			'api key',
+			'forwards to a cloud',
+			'proxy',
 			'sources',
 			'deepseek',
 			'kimi',

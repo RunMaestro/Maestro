@@ -227,6 +227,7 @@ An endpoint serves text generation and embeddings, and on some servers speech-to
 
 - **Detect local servers** looks for Ollama, LM Studio and [Colibri](https://github.com/JustVugg/colibri) at their default addresses on this machine, skipping any you already added, and offers each one it finds with its model count and an **Add** button. It runs only when you click it, and adds nothing on its own. When it finds none: "No new Ollama, LM Studio or Colibri server is running on this machine." (`maestro-cli models endpoints detect`)
 - **Add endpoint** and **Edit** open a small form: the kind (Ollama, LM Studio, or OpenAI-compatible), **Name**, **Base URL**, and **API key variable (optional)**. Choosing a kind fills in its default name and address unless you typed your own. **Test** sends a one-token request to the first model the server lists and shows which model answered and how many milliseconds it took, or the error, before you save. **Add endpoint** or **Save** stores it, and **Cancel** discards it. (`maestro-cli models endpoints add --kind <ollama|lmstudio|openai-compatible> [--url <url>] [--name <name>] [--api-key-env <VAR>] [--disabled]`, and `models endpoints update <endpoint>` with the same fields)
+- **Forwards to a cloud** marks a local proxy that passes every request to a cloud service. The form shows it when the address is on this machine, because Maestro cannot see past a local address. Its models then never count as running here: the Usage Dashboard shows them as **Remote**, a reply is not checked for a declined step on them, and background work on them does not wait for power. Ollama's own cloud models (`glm-5.3:cloud`) are recognized without it. (`maestro-cli models endpoints update <endpoint> --forwards-to-cloud` or `--no-forwards-to-cloud`)
 - Each endpoint has an **enabled** switch, the list of models it serves, and **Test**, **Refresh models**, **Edit**, and **Remove**. A disabled endpoint stays configured and is never called; a task assigned to it is unavailable until you enable it again. (`maestro-cli models endpoints update <endpoint> --enable` or `--disable`, `models endpoints models <endpoint>`, `models endpoints test <endpoint> [--model <model>]`)
 - **Remove** warns first when a task is assigned to the endpoint. It names the task, which stays unavailable until you add the endpoint again or assign another source. Choose **Remove anyway** or **Keep it**. `maestro-cli models endpoints remove <endpoint>` removes it at once, without that warning.
 
@@ -1723,8 +1724,8 @@ maestro-cli models runtimes install <onnx|llama> # install or update one engine 
 
 maestro-cli models endpoints list
 maestro-cli models endpoints detect              # probe for Ollama, LM Studio, Colibri; adds nothing
-maestro-cli models endpoints add --kind ollama [--url <url>] [--name <name>] [--api-key-env <VAR>] [--disabled]
-maestro-cli models endpoints update <endpoint> [--name <name>] [--url <url>] [--kind <kind>] [--api-key-env <VAR> | --clear-api-key-env] [--enable | --disable]
+maestro-cli models endpoints add --kind ollama [--url <url>] [--name <name>] [--api-key-env <VAR>] [--forwards-to-cloud] [--disabled]
+maestro-cli models endpoints update <endpoint> [--name <name>] [--url <url>] [--kind <kind>] [--api-key-env <VAR> | --clear-api-key-env] [--forwards-to-cloud | --no-forwards-to-cloud] [--enable | --disable]
 maestro-cli models endpoints models <endpoint>   # the models the server lists now, for `assign endpoint:...`
 maestro-cli models endpoints test <endpoint> [--model <model>]
 maestro-cli models endpoints remove <endpoint>

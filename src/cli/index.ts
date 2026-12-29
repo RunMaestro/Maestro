@@ -6100,6 +6100,10 @@ modelEndpoints
 		'--api-key-env <name>',
 		'NAME of the Settings -> Environment variable holding the API key (the key itself is never stored)'
 	)
+	.option(
+		'--forwards-to-cloud',
+		'The server passes every request on to a cloud, so its models never count as running on this machine'
+	)
 	.option('--disabled', 'Add it switched off')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsEndpointsAdd);
@@ -6115,6 +6119,11 @@ modelEndpoints
 		'NAME of the Settings -> Environment variable holding the API key (the key itself is never stored)'
 	)
 	.option('--clear-api-key-env', 'Stop sending an API key')
+	.option(
+		'--forwards-to-cloud',
+		'The server passes every request on to a cloud, so its models never count as running on this machine'
+	)
+	.option('--no-forwards-to-cloud', 'Its models run where its URL points (the default)')
 	.option('--enable', 'Switch the endpoint on')
 	.option('--disable', 'Switch the endpoint off; tasks assigned to it become unavailable')
 	.option('--json', 'Output as JSON (for scripting)')

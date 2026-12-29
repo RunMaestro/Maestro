@@ -980,6 +980,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'models endpoints update': [
 		'maestro-cli models endpoints update <endpoint> --name "Studio Ollama" --disable',
+		'maestro-cli models endpoints update <endpoint> --forwards-to-cloud',
 	],
 	'models endpoints remove': ['maestro-cli models endpoints remove <endpoint>'],
 	'models endpoints models': ['maestro-cli models endpoints models <endpoint>'],
