@@ -433,7 +433,7 @@ function CompressionRow({ theme, entry, agentName }: CompressionRowProps) {
 		<li data-testid="token-proxy-compression" data-hash={entry.hash}>
 			<button
 				type="button"
-				className="w-full text-left text-xs flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1"
+				className="card-button w-full text-left text-xs flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1"
 				style={{ color: theme.colors.textMain }}
 				onClick={toggle}
 				aria-expanded={open}

@@ -160,6 +160,10 @@ describe('ModelsSettingsTab', () => {
 			'Open System One',
 			'Open System Two',
 		]);
+		// Each card holds a summary that must wrap: a plain button is one line.
+		for (const card of cards) {
+			expect(card).toHaveClass('card-button');
+		}
 		expect(cards[0].parentElement).toHaveStyle({
 			gridTemplateColumns: 'repeat(6, minmax(0, 1fr))',
 		});

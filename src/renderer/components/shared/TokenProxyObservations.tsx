@@ -69,7 +69,7 @@ function OpportunityRow({ theme, entry, agentName }: OpportunityRowProps) {
 		<li data-testid="token-proxy-opportunity" data-kind={entry.kind}>
 			<button
 				type="button"
-				className="w-full text-left text-xs flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1"
+				className="card-button w-full text-left text-xs flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1"
 				style={{ color: theme.colors.textMain }}
 				onClick={() => setOpen((current) => !current)}
 				aria-expanded={open}
