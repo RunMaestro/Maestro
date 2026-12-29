@@ -381,4 +381,30 @@ describe('deriveNeeds', () => {
 		expect(open).toEqual([]);
 		expect(earlier.map((chat) => chat.agentId)).toEqual(['watched']);
 	});
+
+	it('excludes unwatched waiting_input agents and clears unknown delivery once the user replies', () => {
+		const unwatched = session({ id: 'unwatched', state: 'waiting_input', aiTabs: [origin] });
+		const watched = session({ id: 'watched', state: 'waiting_input', aiTabs: [origin] });
+		const needs = deriveNeeds([unwatched, watched], [], {
+			watchedAgentIds: new Set(['watched']),
+			now: at(4),
+		});
+		expect(needs.prompts.map((p) => p.agentId)).toEqual(['watched']);
+
+		const unknownDelivery = recorded({
+			lifecycle: lifecycle({
+				phase: 'answer',
+				delivery: 'unknown',
+				status: 'blocked',
+				nextActor: 'human',
+			}),
+		});
+		const repliedTab = { ...origin, logs: [ask, reply] };
+		const afterReply = deriveNeeds(
+			[session({ id: 'lead', aiTabs: [repliedTab] })],
+			[unknownDelivery],
+			{ watchedAgentIds: new Set(['lead']), now: at(5) }
+		);
+		expect(afterReply.questions).toEqual([]);
+	});
 });

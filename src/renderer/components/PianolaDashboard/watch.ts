@@ -185,7 +185,7 @@ export function explainWatchRefusal(reason: string): string {
 	if (/unique native manager/i.test(reason))
 		return 'The agent that judges for Pianola is missing or runs on another host. Pick a different one under More options.';
 	if (/rules unavailable/i.test(reason))
-		return 'The rules file cannot be read. Fix it on the Rules page first.';
+		return 'The rules file cannot be read. Fix it on the Instructions page first.';
 	if (/requires acknowledgment|unresolved delivery|manager handoff/i.test(reason))
 		return 'An earlier answer to one of these agents is still settling. Open its chat, make sure it moved on, then try again.';
 	if (/send fence/i.test(reason))
@@ -314,7 +314,7 @@ export function deriveCoverage(
 	sessions: readonly Session[],
 	groups: readonly Group[],
 	targets: readonly PianolaSupervisedTarget[],
-	hostingOn: boolean
+	_hostingOn: boolean
 ): PianolaCoverage {
 	const all = everythingTarget(targets);
 	const everything = all?.selection?.mode === 'everything' ? all.selection : undefined;
@@ -373,12 +373,7 @@ export function deriveCoverage(
 				.map(({ id, name }) => ({ subject: { agentId: id }, name })),
 		],
 		seenOnly: agents
-			.filter(
-				(s) =>
-					(isPairedStationSession(s) || !!hostedPointer(s, hostingOn)) &&
-					!leftOutIds.has(s.id) &&
-					!judging(s)
-			)
+			.filter((s) => isPairedStationSession(s) && !leftOutIds.has(s.id) && !judging(s))
 			.map((session) => ({
 				agentId: session.id,
 				name: session.name,

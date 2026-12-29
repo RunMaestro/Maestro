@@ -256,15 +256,17 @@ export function RulesPage({
 				</Section>
 			)}
 
-			<ProfileSuggestion
-				suggestions={suggestions}
-				judging={supervisor.judge.allowed}
-				onApply={async (text) => {
-					const saved = await state.applyProfile(text);
-					supervisor.refresh();
-					return saved;
-				}}
-			/>
+			{!driving && (
+				<ProfileSuggestion
+					suggestions={suggestions}
+					judging={supervisor.judge.allowed}
+					onApply={async (text) => {
+						const saved = await state.applyProfile(text);
+						supervisor.refresh();
+						return saved;
+					}}
+				/>
+			)}
 			{deleting && (
 				<ConfirmDialog
 					theme={theme}

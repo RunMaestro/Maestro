@@ -42,7 +42,13 @@ import { NO_REACH, notePianolaReach } from '../../services/pianolaDriving';
 import { useAuthOutageStore } from '../../stores/authOutageStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { deriveNeeds, type NeedsData, type StoppedChat, type UnreadChat } from './needs';
+import {
+	countNeeds,
+	deriveNeeds,
+	type NeedsData,
+	type StoppedChat,
+	type UnreadChat,
+} from './needs';
 import { derivePortfolio, type PortfolioData, type PortfolioSnapshot } from './programs';
 
 const OPEN_POLL_MS = 4000;
@@ -282,6 +288,10 @@ export function readPianolaStatus(now = Date.now()): PianolaStatus {
 	const needs: NeedsData = {
 		...found,
 		earlier: found.earlier.filter((question) => !attention.dismissed[question.id]),
+		stopped: found.stopped.filter(
+			(stoppage) => !attention.dismissed[`stopped:${stoppage.key}:${stoppage.chats[0]?.since ?? 0}`]
+		),
+		prompts: found.prompts.filter((prompt) => !attention.dismissed[`prompt:${prompt.agentId}`]),
 	};
 	const portfolio = derivePortfolio(snapshot, sessions, transcripts);
 	const overview = watching
@@ -325,7 +335,13 @@ export function readPianolaStatus(now = Date.now()): PianolaStatus {
 			driving,
 			everything: coverage.mode === 'everything',
 		}),
-		count: entries.length,
+		count:
+			coverage.mode === 'none'
+				? 0
+				: countNeeds(needs) +
+					portfolio.asks.length +
+					portfolio.stuckTasks.filter((task) => !task.awaitingChecks).length +
+					(tasksHeld.length > 0 ? 1 : 0),
 	};
 }
 

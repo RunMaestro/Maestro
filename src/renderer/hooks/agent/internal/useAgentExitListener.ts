@@ -962,13 +962,17 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						const completedSession = getSessions().find((s) => s.id === actualSessionId);
 						const completedAiTab = completedSession?.aiTabs?.find((t) => t.id === tabIdFromSession);
 						const isQuickChatReply = isQuickChatTab(completedAiTab);
+						// Pianola driven turns and internal judge handoffs are managed by Pianola's
+						// own completion notices; skipping Notification Center entries avoids unread
+						// spam on every intermediate turn.
+						const isPianolaManagedTurn =
+							!!toastData!.prompt?.startsWith(JUDGE_HANDOFF_OPENING) ||
+							isDrivenByPianola(actualSessionId);
+						if (isPianolaManagedTurn) return;
 						// A hidden tab main opened for unwatched work (a dispatch callback with
 						// no caller tab) finishes quietly: the entry still goes to the
 						// Notification Center, but nothing pops and no cue plays.
-						const isQuietReply =
-							isQuietCompletionTab(completedAiTab) ||
-							!!toastData!.prompt?.startsWith(JUDGE_HANDOFF_OPENING) ||
-							isDrivenByPianola(actualSessionId);
+						const isQuietReply = isQuietCompletionTab(completedAiTab);
 						const isViewingCompletedTab =
 							isQuickChatReply ||
 							(currentActiveSession?.id === actualSessionId &&

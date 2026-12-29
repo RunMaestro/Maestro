@@ -12,7 +12,7 @@ export function useKeepMoving(
 	supervisor: PianolaSupervisorState,
 	instructions: InstructionsState
 ): {
-	start: (options: { drive: boolean; words?: string }) => Promise<void>;
+	start: (options: { drive: boolean; words?: string }) => Promise<boolean>;
 	busy: boolean;
 	/** Why it did not start, in words. */
 	refusal: string | null;
@@ -24,23 +24,23 @@ export function useKeepMoving(
 	const [refused, setRefused] = useState<SaveRefusal | null>(null);
 	const [last, setLast] = useState<{ drive: boolean; words?: string }>({ drive: true });
 
-	const start = async (options: { drive: boolean; words?: string }): Promise<void> => {
+	const start = async (options: { drive: boolean; words?: string }): Promise<boolean> => {
 		setBusy(true);
 		setRefused(null);
 		setLast(options);
 		try {
 			// The words come first: nothing may be decided by an older text.
 			if (options.words !== undefined && !(await instructions.save('everything', options.words)))
-				return;
-			setRefused(
-				await supervisor.saveScope({
-					kind: 'watch-scope',
-					enabled: true,
-					managerAgentId: pianolaId,
-					...(options.drive ? { drive: true } : { onlyWatch: true }),
-					selection: everythingSelection(),
-				})
-			);
+				return false;
+			const refusalResult = await supervisor.saveScope({
+				kind: 'watch-scope',
+				enabled: true,
+				managerAgentId: pianolaId,
+				...(options.drive ? { drive: true } : { onlyWatch: true }),
+				selection: everythingSelection(),
+			});
+			setRefused(refusalResult);
+			return refusalResult === null;
 		} finally {
 			setBusy(false);
 		}

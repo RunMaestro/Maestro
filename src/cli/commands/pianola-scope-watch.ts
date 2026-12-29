@@ -184,7 +184,7 @@ export function createPianolaScopeWorkerDeps(
 				turns.delete(key);
 				turns.set(key, turn);
 				// A reconnect or eviction costs a full refresh, never authority or a second watcher.
-				while (turns.size > 20) turns.delete(turns.keys().next().value!);
+				while (turns.size > 256) turns.delete(turns.keys().next().value!);
 				return {
 					agentId: target.agentId,
 					tabId: target.tabId,
@@ -198,6 +198,36 @@ export function createPianolaScopeWorkerDeps(
 		},
 		watch: {
 			resolveProfile: judgingProfile,
+			resolveContext: async (query, projectPath) => {
+				if (!query.trim()) return null;
+				try {
+					const response = await client.sendCommand<{
+						ok?: boolean;
+						result?: { context?: string };
+					}>(
+						{
+							type: 'bridge.invoke',
+							channel: 'pianola:memory',
+							args: [
+								{
+									action: 'recall',
+									query: {
+										query: query.slice(0, 1200),
+										...(projectPath ? { projectPath } : {}),
+										limit: 5,
+									},
+								},
+							],
+						},
+						'bridge.response',
+						3000
+					);
+					const context = response.ok ? response.result?.context?.trim() : '';
+					return context || null;
+				} catch {
+					return null;
+				}
+			},
 			readRules: readPianolaRules,
 			/**
 			 * Append decision evidence with a tracked mutation receipt when available. The canonical
@@ -238,11 +268,13 @@ export class PianolaScopeWakeups {
 	private stopped = false;
 	private unselected = new Set<string>();
 	private busyOwners = new Set<string>();
+	private busyTabs = new Set<string>();
 	private membershipGeneration = 0;
 	invalidate = (): void => {
 		this.membershipGeneration++;
 		this.unselected.clear();
 		this.busyOwners.clear();
+		this.busyTabs.clear();
 		this.signal();
 	};
 	get generation(): number {
@@ -263,6 +295,7 @@ export class PianolaScopeWakeups {
 		if (!snapshot.complete || owners.size !== snapshot.owners.length) {
 			this.unselected.clear();
 			this.busyOwners.clear();
+			this.busyTabs.clear();
 			return;
 		}
 		const selected = new Set<string>();
@@ -273,7 +306,13 @@ export class PianolaScopeWakeups {
 		}
 		this.unselected = unselected;
 		// Busy streams get one census per five seconds, independent of chunk frequency.
-		// Deadlines and process/owner events retain their own earlier wakeup.
+		// Track busy tabs individually so an idle sibling tab never disables throttling
+		// for a streaming tab on the same multi-tab agent.
+		this.busyTabs = new Set(
+			snapshot.tabs
+				.filter((tab) => tab.busy === true && selected.has(tab.agentId))
+				.map((tab) => `${tab.agentId}\0${tab.tabId}`)
+		);
 		this.busyOwners = new Set(
 			snapshot.tabs
 				.filter((tab) => tab.busy === true && selected.has(tab.agentId))
@@ -303,12 +342,15 @@ export class PianolaScopeWakeups {
 					cursor && typeof cursor === 'object'
 						? (cursor as { agentId?: unknown }).agentId
 						: undefined;
+				const tabId =
+					cursor && typeof cursor === 'object' ? (cursor as { tabId?: unknown }).tabId : undefined;
 				if (typeof agentId === 'string' && this.unselected.has(agentId)) return;
-				if (
+				const tabBusy =
 					typeof agentId === 'string' &&
-					this.busyOwners.has(agentId) &&
-					!(cursor as { inputRequest?: unknown })?.inputRequest
-				) {
+					(typeof tabId === 'string'
+						? this.busyTabs.has(`${agentId}\0${tabId}`)
+						: this.busyOwners.has(agentId));
+				if (tabBusy && !(cursor as { inputRequest?: unknown })?.inputRequest) {
 					if (this.stopped) return;
 					this.dirtyAt = Math.min(this.dirtyAt ?? Infinity, Date.now() + 5000);
 					this.wake?.();

@@ -389,7 +389,7 @@ const nameList = (names: readonly string[]): string =>
 
 /** One thing that stops one or more agents: a sign-in they share, or a failed turn. */
 function StoppedCard({
-	stoppage: { chats },
+	stoppage: { key, chats },
 	onOpen,
 }: {
 	stoppage: Stoppage;
@@ -444,6 +444,16 @@ function StoppedCard({
 						{chats.length > 1 ? `Open ${chat.agentName}` : 'Open chat'}
 					</PnlButton>
 				))}
+				<PnlButton
+					kind="quiet"
+					onClick={() =>
+						void changePianolaAttention({
+							dismiss: `stopped:${key}:${first.since}`,
+						})
+					}
+				>
+					Dismiss
+				</PnlButton>
 			</div>
 		</article>
 	);
@@ -524,6 +534,12 @@ function PromptCard({
 				<PnlButton kind="primary" onClick={() => onOpen(prompt.agentId, prompt.tabId)}>
 					Open chat
 				</PnlButton>
+				<PnlButton
+					kind="quiet"
+					onClick={() => void changePianolaAttention({ dismiss: `prompt:${prompt.agentId}` })}
+				>
+					Dismiss
+				</PnlButton>
 			</div>
 		</article>
 	);
@@ -592,8 +608,26 @@ export function NeedsYou({
 		}
 	};
 	if (entries.length === 0) return null;
+	const earlierIds = entries
+		.filter(
+			(entry): entry is Extract<BriefingEntry, { type: 'question' }> =>
+				entry.type === 'question' && !!entry.question.unrecorded
+		)
+		.map((entry) => entry.question.id);
 	return (
-		<Section title="Only you">
+		<Section
+			title="Only you"
+			action={
+				earlierIds.length >= 2 ? (
+					<PnlButton
+						kind="quiet"
+						onClick={() => void changePianolaAttention({ dismissMany: earlierIds })}
+					>
+						Dismiss {earlierIds.length} pre-existing
+					</PnlButton>
+				) : undefined
+			}
+		>
 			<ul className="pnl-only">
 				{entries.map((entry) => (
 					<li key={entry.key}>

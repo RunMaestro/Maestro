@@ -414,6 +414,7 @@ export function deriveNeeds(
 			}
 		}
 		if (session.isPianola) continue;
+		if (!watched) continue;
 		if (session.state === 'waiting_input' && !holding.has(session.id)) {
 			prompts.push({
 				agentId: session.id,
@@ -421,7 +422,6 @@ export function deriveNeeds(
 				text: 'Waiting for a permission or an answer in its chat.',
 			});
 		}
-		if (!watched) continue;
 		for (const tab of visibleAiTabs(session.aiTabs ?? [])) {
 			if (tab.state !== 'idle' || askingTabs.has(tab.id)) continue;
 			const read = withText(session, tab);
@@ -604,8 +604,7 @@ function needsHuman(
 	const since = Date.parse(record.timestamp);
 	const life = record.lifecycle;
 	if (life) {
-		if (isAwaitingHuman(record, now))
-			return ['unknown', 'rejected'].includes(life.delivery) || !repliedSince(tab, since);
+		if (isAwaitingHuman(record, now)) return !repliedSince(tab, since);
 		// Pausing a watch parks its open questions; the agents are still stuck. A
 		// running turn means somebody answered, unless that turn is the one asking.
 		if (!isParkedAsk(record) || (tab.state === 'busy' && !life.guard.nativeQuestion)) return false;

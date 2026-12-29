@@ -645,6 +645,33 @@ describe('a plain limit', () => {
 		expect(
 			held('Run the tests with a fake db.', 'Do not run tests.', 'Do not run tests')
 		).toBeNull();
+		// A later affirmative statement overrides an earlier prohibition on the same topic.
+		expect(
+			breaksALimit('Update the API response.', [
+				'Never update the API.',
+				'Actually update the API now.',
+			])
+		).toBeNull();
+		// Passing test lines whose titles mention FAIL or error counts do not falsify checks.
+		const passing = turnEvidence([
+			{
+				id: 't1',
+				role: 'tool',
+				content: 'Bash',
+				timestamp: '',
+				structured: JSON.stringify({
+					metadata: {
+						toolState: {
+							status: 'completed',
+							input: { command: 'npx vitest run' },
+							output:
+								' ✓ handles 2 errors gracefully\n ✓ renders FAIL badge\n Test Files  1 passed (1)',
+						},
+					},
+				}),
+			},
+		]);
+		expect(passing.proven).toBe(true);
 	});
 
 	it('goes with the turn, unless the words cover that very step', async () => {

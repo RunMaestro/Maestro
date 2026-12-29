@@ -76,14 +76,14 @@ export const FAILURE_MARKER_PATTERNS: readonly RegExp[] = [
 	/\b(uncaught|unhandled|fatal)\s+exception\b/i,
 	/\b(threw|raised|throwing)\s+(an?\s+)?exception\b/i,
 	/(^|\n)\s*exception:\s/i,
-	/\b(traceback|stack\s*trace)\b/i,
+	/(?<!\b(?:fix|fixed|fixing|resolv|resolved|resolving|eliminat|eliminated|eliminating)\s+(?:the\s+|a\s+|an\s+|that\s+|this\s+)?)\b(traceback|stack\s*trace)\b/i,
 	/\bpanic(ked)?\b/i,
 	/\bsegmentation\s+fault\b/i,
 	// Provider refusal fallback when no structured error was delivered.
 	/(^|\n)\s*free usage limit reached[.!]?\s*$/i,
 	// Process exit signals.
 	/\bnon-?zero\s+exit\b/i,
-	/\bexit\s+code\s+[1-9]\b/i,
+	/(?<!\b(?:fix|fixed|fixing|resolv|resolved|resolving|caused\s+by)\s+(?:the\s+|a\s+)?)\bexit\s+code\s+[1-9]\b/i,
 	/\bcommand\s+(not\s+found|failed)\b/i,
 	// Report-shaped "<subject> failed" - immediately followed by `:`, `(`, "with",
 	// or end-of-string - so a tool/build report ("Build failed:", "compilation

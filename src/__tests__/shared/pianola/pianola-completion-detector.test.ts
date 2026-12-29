@@ -225,6 +225,7 @@ describe('FAILURE_MARKER_PATTERNS - exception/error-prefix precision (Q7)', () =
 		'Completed without exception.',
 		'Result: no error: all tests pass',
 		'0 errors, build succeeded',
+		'Fixed the traceback caused by exit code 1 and all tests pass.',
 	];
 	for (const text of negatives) {
 		it(`does not fire on benign prose: ${text}`, () => {

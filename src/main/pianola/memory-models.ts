@@ -352,7 +352,10 @@ export class MemoryModels {
 			user,
 			schema,
 			citationSpans,
-			tokens: Buffer.byteLength(system + '\n' + user + '\n' + JSON.stringify(schema), 'utf8') + 512,
+			tokens:
+				Math.ceil(
+					Buffer.byteLength(system + '\n' + user + '\n' + JSON.stringify(schema), 'utf8') / 4
+				) + 512,
 			output: 8192,
 		};
 	}
@@ -388,7 +391,7 @@ export class MemoryModels {
 		return {
 			system,
 			user,
-			tokens: Buffer.byteLength(system + '\n' + user, 'utf8') + 512,
+			tokens: Math.ceil(Buffer.byteLength(system + '\n' + user, 'utf8') / 4) + 512,
 			output: 4096,
 			schema: verificationSchema(candidates.length),
 			verificationCount: candidates.length,

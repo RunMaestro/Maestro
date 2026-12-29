@@ -391,13 +391,24 @@ export function breaksALimit(
 		.split(/[.;\n!?]+/)
 		.map((sentence) => new Set(stems(sentence)));
 	const known = new Set(stems(weighed));
-	for (const text of personSaid)
+	const laterAllows = (fromIndex: number, verb: string, thing: string): boolean => {
+		for (let i = fromIndex + 1; i < personSaid.length; i += 1) {
+			const clean = withoutRefusals(personSaid[i]);
+			const later = new Set(stems(clean));
+			if (later.has(verb) && later.has(thing)) return true;
+		}
+		return false;
+	};
+	for (let i = 0; i < personSaid.length; i += 1) {
+		const text = personSaid[i];
 		for (const [whole, ruledOut] of text.matchAll(PROHIBITS)) {
 			const about = [...new Set(stems(ruledOut))];
 			const [verb, thing = verb] = about;
 			if (!verb || QUALIFIED.test(ruledOut)) continue;
 			if (known.has(verb) && known.has(thing)) continue;
+			if (laterAllows(i, verb, thing)) continue;
 			if (orders.some((order) => order.has(verb) && order.has(thing))) return whole.trim();
 		}
+	}
 	return null;
 }
