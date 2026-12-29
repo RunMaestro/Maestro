@@ -40,6 +40,7 @@ import { subscribeToActivity } from '../../utils/activityBus';
 import { captureException } from '../../utils/sentry';
 import { NO_REACH, notePianolaReach } from '../../services/pianolaDriving';
 import { useAuthOutageStore } from '../../stores/authOutageStore';
+import { usePermissionRequestStore } from '../../stores/permissionRequestStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import {
@@ -282,6 +283,7 @@ export function readPianolaStatus(now = Date.now()): PianolaStatus {
 		signedOutTabIds: new Set(
 			outages.flatMap(({ blocked }) => blocked.flatMap(({ tabIds }) => tabIds))
 		),
+		pendingRequests: usePermissionRequestStore.getState().queue,
 		transcripts,
 		now,
 	});
@@ -454,6 +456,7 @@ function startFacts(): void {
 		useSessionStore.subscribe(scheduleStatus),
 		usePianolaFeedStore.subscribe(scheduleStatus),
 		useAuthOutageStore.subscribe(scheduleStatus),
+		usePermissionRequestStore.subscribe(scheduleStatus),
 		subscribeToActivity(noteActivity),
 	];
 	scheduleStatus();

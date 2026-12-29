@@ -25,6 +25,7 @@ import { stripMarkdown } from '../../../shared/markdown';
 import { mergeDeferredLogs } from '../../../shared/deferredSessionContent';
 import { visibleAiTabs } from '../../utils/unifiedTabOrderUtils';
 import { isTranscriptElsewhere } from '../../utils/transcriptParking';
+import { parseSessionId } from '../../utils/sessionIdParser';
 import { providerKeyForSession } from '../../stores/authOutageStore';
 
 export interface OpenQuestion {
@@ -289,6 +290,7 @@ export function deriveNeeds(
 		untrackedTabIds = new Set(),
 		transcripts = new Map(),
 		leftOutIds = new Set(),
+		pendingRequests = [],
 		unrecordedAfterMs = 0,
 		now = Date.now(),
 	}: {
@@ -304,6 +306,8 @@ export function deriveNeeds(
 		transcripts?: ReadonlyMap<string, LogEntry[]>;
 		/** Agents the user left out. Nothing about them is raised. */
 		leftOutIds?: ReadonlySet<string>;
+		/** Live permission/question requests waiting on the human, with exact request and tab identity. */
+		pendingRequests?: readonly { requestId: string; sessionId: string; tabId?: string }[];
 		/**
 		 * How long a question may be missing from the log before it counts as unrecorded.
 		 * While a watch runs, the next moment brings the record, or a rule's answer.
@@ -418,7 +422,7 @@ export function deriveNeeds(
 		if (session.isPianola) continue;
 		if (!watched) continue;
 		if (session.state === 'waiting_input' && !holding.has(session.id)) {
-			prompts.push(waitingChatFor(session, withText));
+			prompts.push(waitingChatFor(session, withText, pendingRequests));
 		}
 		for (const tab of visibleAiTabs(session.aiTabs ?? [])) {
 			if (tab.state !== 'idle' || askingTabs.has(tab.id)) continue;
@@ -473,25 +477,44 @@ const UNRECORDED_REASON = 'asked while Pianola was not watching';
 
 function waitingChatFor(
 	session: Session,
-	withText: (session: Session, tab: AITab) => AITab | null
+	withText: (session: Session, tab: AITab) => AITab | null,
+	pendingRequests: readonly { requestId: string; sessionId: string; tabId?: string }[]
 ): WaitingChat {
 	const tabs = visibleAiTabs(session.aiTabs ?? []);
-	const tab =
-		tabs.find((entry) => entry.state === 'busy') ??
-		tabs.find((entry) => entry.id === session.activeTabId) ??
-		tabs[0];
-	const logs = tab ? (withText(session, tab)?.logs ?? tab.logs) : [];
-	const runningTool = [...logs]
-		.reverse()
-		.find((log) => log.source === 'tool' && log.metadata?.toolState?.status === 'running');
-	const latestLog = [...logs].reverse().find((log) => log.source !== 'system');
-	const turnStart = tab?.thinkingStartTime ?? session.thinkingStartTime ?? 0;
-	const requestId = runningTool?.id ?? latestLog?.id ?? '';
-	const key = `prompt:${session.id}:${tab?.id ?? ''}:${turnStart}:${requestId}`.slice(0, 480);
+	const pending = pendingRequests.find(
+		(request) => parseSessionId(request.sessionId).baseSessionId === session.id
+	);
+	const rawPendingTabId = pending
+		? (pending.tabId ?? parseSessionId(pending.sessionId).tabId ?? undefined)
+		: undefined;
+	const pendingTab = rawPendingTabId
+		? tabs.find((entry) => entry.id === rawPendingTabId)
+		: undefined;
+	const busyTabs = tabs.filter((entry) => entry.state === 'busy');
+	// Only attach tabId when the pending request names it or a single busy tab is unambiguous;
+	// never guess the first of several busy tabs and switch the user away from the waiting tab.
+	const targetTab = pendingTab ?? (busyTabs.length === 1 ? busyTabs[0] : undefined);
+	const keyForTab = (tab: AITab): string => {
+		const logs = withText(session, tab)?.logs ?? tab.logs;
+		const runningTool = [...logs]
+			.reverse()
+			.find((log) => log.source === 'tool' && log.metadata?.toolState?.status === 'running');
+		const latestLog = [...logs].reverse().find((log) => log.source !== 'system');
+		const turnStart = tab.thinkingStartTime ?? session.thinkingStartTime ?? 0;
+		return `${tab.id}:${turnStart}:${runningTool?.id ?? latestLog?.id ?? ''}`;
+	};
+	const identity = pending?.requestId
+		? `${targetTab?.id ?? rawPendingTabId ?? ''}:${pending.requestId}`
+		: targetTab
+			? keyForTab(targetTab)
+			: busyTabs.length > 0
+				? busyTabs.map(keyForTab).join(',')
+				: `${session.activeTabId ?? ''}:${session.thinkingStartTime ?? 0}:`;
+	const key = `prompt:${session.id}:${identity}`.slice(0, 480);
 	return {
 		key,
 		agentId: session.id,
-		...(tab ? { tabId: tab.id } : {}),
+		...(targetTab ? { tabId: targetTab.id } : {}),
 		agentName: session.name,
 		text: 'Waiting for a permission or an answer in its chat.',
 	};

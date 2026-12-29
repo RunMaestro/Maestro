@@ -314,6 +314,22 @@ describe('Pianola evidence admission boundaries', () => {
 			validFrom: '2025-01-01T00:00:00.000Z',
 		});
 	});
+	it('reserves conservative UTF-8 byte budget upper bounds for multi-byte input', () => {
+		const models = new MemoryModels('unused-memory-test-cache');
+		const japanese = { ...evidence, text: '日本語のメモリ抽出テスト用テキストです。'.repeat(20) };
+		const project = { projectId: 'project', projectPath: '/repo' };
+		const extracted = models.input([japanese], [], project);
+		const verified = models.verificationInput([japanese], [claim()], [], project);
+		expect(extracted.tokens).toBe(
+			Buffer.byteLength(
+				extracted.system + '\n' + extracted.user + '\n' + JSON.stringify(extracted.schema),
+				'utf8'
+			) + 512
+		);
+		expect(verified.tokens).toBe(
+			Buffer.byteLength(verified.system + '\n' + verified.user, 'utf8') + 512
+		);
+	});
 	it('does not supersede a claim belonging to another project or person', () => {
 		const models = new MemoryModels('unused-memory-test-cache');
 		const [original] = models.validate([claim()], [evidence], 'owner', 'project', []);

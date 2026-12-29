@@ -475,4 +475,26 @@ describe('deriveNeeds', () => {
 		const cleared = applyPianolaAttention(dismissed, undismissChange!, at(3));
 		expect(cleared.dismissed[p1.key]).toBeUndefined();
 	});
+
+	it('uses pending permission request tabId and avoids guessing when multiple tabs are busy', () => {
+		const tabA = createMockAITab({ id: 'tab-a', state: 'busy', thinkingStartTime: at(1) });
+		const tabB = createMockAITab({ id: 'tab-b', state: 'busy', thinkingStartTime: at(2) });
+		const multiBusy = session({
+			id: 'watched',
+			state: 'waiting_input',
+			activeTabId: 'tab-b',
+			aiTabs: [tabA, tabB],
+		});
+		const [withRequest] = deriveNeeds([multiBusy], [], {
+			watchedAgentIds: new Set(['watched']),
+			pendingRequests: [{ requestId: 'req-42', sessionId: 'watched-ai-tab-b' }],
+		}).prompts;
+		expect(withRequest.tabId).toBe('tab-b');
+		expect(withRequest.key).toBe('prompt:watched:tab-b:req-42');
+
+		const [withoutRequest] = deriveNeeds([multiBusy], [], {
+			watchedAgentIds: new Set(['watched']),
+		}).prompts;
+		expect(withoutRequest.tabId).toBeUndefined();
+	});
 });
