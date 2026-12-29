@@ -1514,7 +1514,7 @@ function SessionListInner(props: SessionListProps) {
 			data-panel="left"
 			data-collapsed={leftSidebarOpen ? 'false' : 'true'}
 			data-hidden={leftSidebarHidden ? 'true' : 'false'}
-			className={`chrome-sheen border-r flex flex-col shrink-0 ${sidebarTransitionClass} outline-none relative z-20 maestro-side-panel maestro-side-panel--left`}
+			className={`border-r flex flex-col shrink-0 ${sidebarTransitionClass} outline-none relative z-20 maestro-side-panel maestro-side-panel--left`}
 			style={
 				{
 					width: leftSidebarOpen ? `${leftSidebarWidthState}px` : '64px',
@@ -1567,13 +1567,13 @@ function SessionListInner(props: SessionListProps) {
 
 			{/* Branding Header */}
 			<div
-				className={`unified-header-bar p-4 border-b flex items-center justify-between h-16 shrink-0 relative z-20 ${leftSidebarOpen ? 'unified-header-traffic-inset' : ''}`}
+				className="p-4 border-b flex items-center justify-between h-16 shrink-0 relative z-20"
 				style={{
 					borderColor: theme.colors.border,
 					backgroundImage:
 						theme.mode === 'light'
 							? undefined
-							: 'linear-gradient(180deg, rgba(139, 92, 246, 0.07) 0%, transparent 100%)',
+							: 'linear-gradient(180deg, rgba(139, 92, 246, 0.05) 0%, rgba(139, 92, 246, 0) 100%)',
 				}}
 			>
 				{/* Continuous luminous cosmic bottom hairline matching MainPanelHeader */}
@@ -1763,12 +1763,10 @@ function SessionListInner(props: SessionListProps) {
 						</div>
 					</>
 				) : (
-					// The collapsed rail carries no media pill. When unified titlebar is active,
-					// macOS traffic lights occupy this header box so the menu wand renders right below it.
-					<div
-						className="unified-collapsed-wand-in-header w-full flex flex-col items-center gap-2 relative z-30"
-						ref={menuRef}
-					>
+					// The collapsed rail carries no media pill. The rail is an icon strip
+					// for agents, and a minimized player is restored by expanding the Left
+					// Bar, where the full pill lives.
+					<div className="w-full flex flex-col items-center gap-2 relative z-30" ref={menuRef}>
 						<GhostIconButton onClick={() => setMenuOpen(!menuOpen)} padding="p-2" title="Menu">
 							<BusyWand
 								busy={isAnyBusy}
@@ -2578,51 +2576,22 @@ function SessionListInner(props: SessionListProps) {
 				</div>
 			) : (
 				/* SIDEBAR CONTENT: SKINNY MODE */
-				<>
-					<div
-						className="unified-collapsed-wand-below-header w-full flex flex-col items-center pt-2 pb-1 relative z-30"
-						ref={menuRef}
-					>
-						<GhostIconButton onClick={() => setMenuOpen(!menuOpen)} padding="p-2" title="Menu">
-							<BusyWand
-								busy={isAnyBusy}
-								profiling={profilingActive}
-								sizeClass="w-5 h-5"
-								color={theme.colors.accent}
-							/>
-						</GhostIconButton>
-						{menuOpen && (
-							<HamburgerDropdown theme={theme} isPhone={isXs} onClose={() => setMenuOpen(false)}>
-								<HamburgerMenuContent
-									theme={theme}
-									onNewAgentSession={onNewAgentSession}
-									onCreateNewGroup={
-										!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined
-									}
-									openWizard={openWizard}
-									startTour={startTour}
-									setMenuOpen={setMenuOpen}
-								/>
-							</HamburgerDropdown>
-						)}
-					</div>
-					<SkinnySidebar
-						theme={theme}
-						sortedSessions={sortedSessions}
-						activeSessionId={activeSessionId}
-						groups={groups}
-						activeBatchSessionIds={activeBatchSessionIds}
-						contextWarningYellowThreshold={contextWarningYellowThreshold}
-						contextWarningRedThreshold={contextWarningRedThreshold}
-						getFileCount={getFileCount}
-						setActiveSessionId={setActiveSessionId}
-						handleContextMenu={handleContextMenu}
-						showUnreadAgentsOnly={showUnreadAgentsOnly}
-						stuckOutageSignature={stuckOutageSignature}
-						showInitials={showLeftPanelCollapsedInitials}
-						worktreeChildrenByParentId={sortedWorktreeChildrenByParentId}
-					/>
-				</>
+				<SkinnySidebar
+					theme={theme}
+					sortedSessions={sortedSessions}
+					activeSessionId={activeSessionId}
+					groups={groups}
+					activeBatchSessionIds={activeBatchSessionIds}
+					contextWarningYellowThreshold={contextWarningYellowThreshold}
+					contextWarningRedThreshold={contextWarningRedThreshold}
+					getFileCount={getFileCount}
+					setActiveSessionId={setActiveSessionId}
+					handleContextMenu={handleContextMenu}
+					showUnreadAgentsOnly={showUnreadAgentsOnly}
+					stuckOutageSignature={stuckOutageSignature}
+					showInitials={showLeftPanelCollapsedInitials}
+					worktreeChildrenByParentId={sortedWorktreeChildrenByParentId}
+				/>
 			)}
 
 			{/* DOCKED UPDATE CHECK PANEL INSIDE LEFT RAIL */}

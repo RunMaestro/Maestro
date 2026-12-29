@@ -568,8 +568,14 @@ export const RightPanel = memo(
 
 				{/* Tab Header */}
 				<div
-					className="unified-header-bar flex border-b h-16"
-					style={{ borderColor: theme.colors.border }}
+					className="flex border-b h-16"
+					style={{
+						borderColor: theme.colors.border,
+						backgroundImage:
+							theme.mode === 'light'
+								? undefined
+								: 'linear-gradient(180deg, rgba(139, 92, 246, 0.05) 0%, rgba(139, 92, 246, 0) 100%)',
+					}}
 				>
 					{(['files', 'history', ...(autoRunDisabled ? [] : ['autorun'])] as const).map((tab) => {
 						const label =

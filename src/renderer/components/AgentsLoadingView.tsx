@@ -28,8 +28,15 @@ export function AgentsLoadingView({ theme, readFailed = false }: AgentsLoadingVi
 		<div className="flex-1 flex flex-col" style={{ backgroundColor: theme.colors.bgMain }}>
 			{/* Top Bar - mirrors EmptyStateView so the transition is seamless */}
 			<div
-				className="unified-header-bar unified-header-traffic-inset h-16 border-b flex items-center px-4 shrink-0"
-				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+				className="h-16 border-b flex items-center px-4 shrink-0"
+				style={{
+					borderColor: theme.colors.border,
+					backgroundColor: theme.colors.bgSidebar,
+					backgroundImage:
+						theme.mode === 'light'
+							? undefined
+							: 'linear-gradient(180deg, rgba(139, 92, 246, 0.05) 0%, rgba(139, 92, 246, 0) 100%)',
+				}}
 			>
 				<div className="flex items-center gap-2">
 					<Wand2 className="w-5 h-5" style={{ color: theme.colors.accent }} />

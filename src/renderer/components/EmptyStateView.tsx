@@ -76,8 +76,15 @@ export function EmptyStateView({
 		<div className="flex-1 flex flex-col" style={{ backgroundColor: theme.colors.bgMain }}>
 			{/* Top Bar */}
 			<div
-				className="unified-header-bar unified-header-traffic-inset relative z-20 h-16 border-b flex items-center justify-between px-4 shrink-0"
-				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+				className="relative z-20 h-16 border-b flex items-center justify-between px-4 shrink-0"
+				style={{
+					borderColor: theme.colors.border,
+					backgroundColor: theme.colors.bgSidebar,
+					backgroundImage:
+						theme.mode === 'light'
+							? undefined
+							: 'linear-gradient(180deg, rgba(139, 92, 246, 0.05) 0%, rgba(139, 92, 246, 0) 100%)',
+				}}
 			>
 				{/* Left: Logo and Name */}
 				<div className="flex items-center gap-2">

@@ -350,14 +350,14 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	return (
 		<div
 			ref={headerRef}
-			className={`unified-header-bar chrome-sheen header-container h-16 border-b flex items-center justify-between gap-4 px-6 shrink-0 relative z-20 ${leftSidebarHidden ? 'unified-header-traffic-inset' : ''} ${isCurrentSessionAutoMode ? 'header-auto-mode' : ''}`}
+			className={`header-container h-16 border-b flex items-center justify-between gap-4 px-6 shrink-0 relative z-20 ${isCurrentSessionAutoMode ? 'header-auto-mode' : ''}`}
 			style={{
 				borderColor: theme.colors.border,
 				backgroundColor: theme.colors.bgSidebar,
 				backgroundImage:
 					theme.mode === 'light'
 						? undefined
-						: 'linear-gradient(180deg, rgba(139, 92, 246, 0.07) 0%, transparent 100%)',
+						: 'linear-gradient(180deg, rgba(139, 92, 246, 0.05) 0%, rgba(139, 92, 246, 0) 100%)',
 			}}
 			data-tour="header-controls"
 		>
