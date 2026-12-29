@@ -224,6 +224,41 @@ describe('pianola-pr-watch', () => {
 		expect(nativeDisabled.executeCommand).toHaveBeenCalledTimes(1);
 	});
 
+	it('aborts background repair if instructions change while awaiting semantic reader approval', async () => {
+		const native = setupDrivenAgent(false, true);
+		mocks.execFileNoThrow.mockResolvedValue({
+			exitCode: 0,
+			stdout: JSON.stringify({
+				number: 2519,
+				url: 'https://github.com/RunMaestro/Maestro/pull/2519',
+				state: 'OPEN',
+				headRefOid: 'race123',
+				mergeStateStatus: 'UNSTABLE',
+				statusCheckRollup: [{ name: 'test-ubuntu', status: 'COMPLETED', conclusion: 'FAILURE' }],
+			}),
+			stderr: '',
+		});
+		// Simulate the owner revoking CI fix instructions while askReader is in flight.
+		mocks.askReader.mockImplementationOnce(async () => {
+			mocks.readInstructions.mockReturnValue({
+				everywhere: 'Do not fix failing CI automatically.',
+				agents: {},
+				groups: {},
+			});
+			return {
+				content: JSON.stringify({ allowed: true, reason: 'approved earlier layers' }),
+			};
+		});
+
+		const res = await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
+		});
+		expect(res.dispatchedFixes).toEqual([]);
+		expect(native.executeCommand).not.toHaveBeenCalled();
+	});
+
 	it('emits one deduped ready-to-merge green notice only for non-draft mergeable PRs', async () => {
 		const native = setupDrivenAgent(false);
 		mocks.execFileNoThrow.mockResolvedValue({

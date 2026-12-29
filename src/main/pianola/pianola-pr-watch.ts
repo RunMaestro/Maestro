@@ -8,6 +8,7 @@
  */
 
 import * as crypto from 'crypto';
+import { canonicalJson } from '../../shared/canonicalJson';
 import { isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { execFileNoThrow } from '../../shared/maestro-lib/launch/exec-file';
 import { isSharedBranch } from '../../shared/pianola/turn/action-risk';
@@ -147,7 +148,7 @@ export function parseCiFixAuthResponse(raw: string): boolean | null {
 }
 
 function instructionLayersDigest(layers: readonly string[]): string {
-	return crypto.createHash('sha256').update(JSON.stringify(layers)).digest('hex');
+	return crypto.createHash('sha256').update(canonicalJson(layers)).digest('hex');
 }
 
 /**
@@ -361,16 +362,16 @@ export async function stewardDrivenPullRequests(
 	return run;
 }
 
-function isTabStillDriven(
+function liveOwnersIfTabStillDriven(
 	native: PrCallbacks,
 	pr: Pick<PianolaPrStatus, 'agentId' | 'tabId'>,
 	requireIdle: boolean
-): boolean {
-	if (!pr.tabId || !isEncoreFeatureEnabled(getSettingsStore(), 'pianola')) return false;
+): Map<string, ReturnType<typeof pianolaScopeSnapshotFromDesktop>['owners'][number]> | null {
+	if (!pr.tabId || !isEncoreFeatureEnabled(getSettingsStore(), 'pianola')) return null;
 	const { scopeTargets, drivingScopeIds, watchTargets } = extractDrivingScopes(
 		store.readSupervisorTargets()
 	);
-	if (drivingScopeIds.size === 0) return false;
+	if (drivingScopeIds.size === 0) return null;
 	let snapshot;
 	try {
 		snapshot = pianolaScopeSnapshotFromDesktop({
@@ -378,18 +379,19 @@ function isTabStillDriven(
 			...native.listDesktopSessions?.(),
 		});
 	} catch {
-		return false;
+		return null;
 	}
 	const liveTab = snapshot.tabs.find((tab) => tab.agentId === pr.agentId && tab.tabId === pr.tabId);
-	if (!liveTab || liveTab.consult || liveTab.ephemeral || liveTab.paused) return false;
-	if (requireIdle && liveTab.busy) return false;
+	if (!liveTab || liveTab.consult || liveTab.ephemeral || liveTab.paused) return null;
+	if (requireIdle && liveTab.busy) return null;
 	const liveOwnership = resolvePianolaScopeOwnership(
 		liveTab,
 		snapshot.owners,
 		scopeTargets,
 		watchTargets
 	);
-	return liveOwnership.kind === 'scope' && drivingScopeIds.has(liveOwnership.scopeId);
+	if (liveOwnership.kind !== 'scope' || !drivingScopeIds.has(liveOwnership.scopeId)) return null;
+	return new Map(snapshot.owners.map((owner) => [owner.id, owner]));
 }
 
 async function runStewardPass(
@@ -498,11 +500,20 @@ async function runStewardPass(
 			// Background automatic repairs require BOTH explicit owner repair permission
 			// AND semantic LLM confirmation of the agent's ordered instruction layers.
 			if (!autoFixSettingEnabled()) continue;
-			const layers = instructionLayersFor(savedInstructions, pr.agentId, ownersById);
-			const authorized = await authorizeAutomaticCiFix(layers, options.readerDeps);
+			const approvedLayers = instructionLayersFor(savedInstructions, pr.agentId, ownersById);
+			const authorized = await authorizeAutomaticCiFix(approvedLayers, options.readerDeps);
 			if (!authorized) continue;
-			// Re-verify consent, scope ownership, and tab idle state after async reader call.
-			if (!autoFixSettingEnabled() || !isTabStillDriven(native, pr, true)) continue;
+			// Re-verify consent, scope ownership, tab idle state, and unchanged instruction layers
+			// after the async reader call so revoked permission can never still dispatch.
+			if (!autoFixSettingEnabled()) continue;
+			const liveOwnersById = liveOwnersIfTabStillDriven(native, pr, true);
+			if (!liveOwnersById) continue;
+			const currentLayers = instructionLayersFor(
+				readInstructions(store.pianolaDir()),
+				pr.agentId,
+				liveOwnersById
+			);
+			if (canonicalJson(currentLayers) !== canonicalJson(approvedLayers)) continue;
 		}
 
 		addBounded(dispatchedFailureSigs, failureSig);
