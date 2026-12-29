@@ -2043,14 +2043,17 @@ export async function pianolaOrchestrate(
 		task: PianolaTask,
 		expectedKey: string | null
 	): PianolaValidationBaseline | undefined => {
-		// Check both the deterministic synthetic Pianola run ID (always written at
-		// dispatch time before a captured UUID run exists) and the current acceptance
-		// run ID so restarts never lose the baseline after capture assigns a UUID.
+		// Primary home: persisted directly on the plan task (no synthetic AgentRun needed).
+		const fromTask = parsePersistedValidationBaseline(task.validationBaseline);
+		if (fromTask && (!expectedKey || !fromTask.key || fromTask.key === expectedKey)) {
+			return fromTask;
+		}
+		// Back-compat fallback for runs that already persisted validationBaseline in AgentRun metadata.
 		const candidateRunIds = [
 			...new Set([
-				pianolaTaskAgentRunId(plan.id, task.id),
 				resolvePianolaRunId(plan.id, task),
 				...(task.runId ? [task.runId] : []),
+				pianolaTaskAgentRunId(plan.id, task.id),
 			]),
 		];
 		for (const candidateRunId of candidateRunIds) {
@@ -2064,68 +2067,6 @@ export async function pianolaOrchestrate(
 		return undefined;
 	};
 
-	const persistBaselineOnTaskRun = (
-		task: PianolaTask,
-		baseline: PianolaValidationBaseline
-	): void => {
-		const canonicalRunId = pianolaTaskAgentRunId(plan.id, task.id);
-		const activeRunId = resolvePianolaRunId(plan.id, task);
-		const now = Date.now();
-		if (!getAgentRun(canonicalRunId)) {
-			upsertAgentRun({
-				id: canonicalRunId,
-				createdAt: now,
-				updatedAt: now,
-				provider: task.agentType ?? 'unknown',
-				status: taskRunStatus(task, 'running'),
-				agentId: task.agentId,
-				agentName: task.title,
-				sessionId: task.agentId,
-				tabId: task.tabId,
-				cwd: task.cwd,
-				prompt: task.prompt,
-				source: campaignIdForPianolaPlan(plan.id),
-				artifacts: [],
-				touchedFiles: [],
-				checks: [],
-				reviews: [],
-				metadata: {
-					pianola: { planId: plan.id, taskId: task.id, taskStatus: task.status },
-					validationBaseline: baseline,
-				},
-			});
-		} else {
-			updateAgentRun(canonicalRunId, (current) => ({
-				...current,
-				updatedAt: now,
-				metadata: {
-					...current.metadata,
-					pianola: current.metadata?.pianola ?? {
-						planId: plan.id,
-						taskId: task.id,
-						taskStatus: task.status,
-					},
-					validationBaseline: baseline,
-				},
-			}));
-		}
-		if (activeRunId !== canonicalRunId && getAgentRun(activeRunId)) {
-			updateAgentRun(activeRunId, (current) => ({
-				...current,
-				updatedAt: now,
-				metadata: {
-					...current.metadata,
-					pianola: current.metadata?.pianola ?? {
-						planId: plan.id,
-						taskId: task.id,
-						taskStatus: task.status,
-					},
-					validationBaseline: baseline,
-				},
-			}));
-		}
-	};
-
 	// Hydrate persisted baselines only when --baseline is active so resuming
 	// without --baseline restores normal strict validation.
 	if (options.baseline) {
@@ -2137,15 +2078,16 @@ export async function pianolaOrchestrate(
 		}
 	}
 
-	const captureBaselineIfEnabled = async (task: PianolaTask): Promise<void> => {
-		if (!options.baseline || !task.validation) return;
+	const captureBaselineIfEnabled = async (
+		task: PianolaTask
+	): Promise<PianolaValidationBaseline | undefined> => {
+		if (!options.baseline || !task.validation) return undefined;
 		const key = baselineKeyFor(task);
-		if (!key) return;
+		if (!key) return undefined;
 		const existing = baselineByKey.get(key) ?? readPersistedBaselineForTask(task, key);
 		if (existing) {
 			baselineByKey.set(key, existing);
-			persistBaselineOnTaskRun(task, existing);
-			return;
+			return existing;
 		}
 		try {
 			const owners =
@@ -2158,7 +2100,7 @@ export async function pianolaOrchestrate(
 							parentSessionId: session.parentSessionId ?? null,
 						}));
 			const trustedRoot = resolveValidationTrustedRoot(plan, task, readPianolaPrograms(), owners);
-			if (!trustedRoot?.trim()) return;
+			if (!trustedRoot?.trim()) return undefined;
 			const preflight = validatePianolaVerdict(task.validation, {
 				observed: false,
 				returncode: null,
@@ -2167,15 +2109,16 @@ export async function pianolaOrchestrate(
 				timedOut: false,
 				error: null,
 			});
-			if (preflight.verdict === 'failed') return;
+			if (preflight.verdict === 'failed') return undefined;
 			const obs = await runSandbox(task, trustedRoot);
 			const summary = summarizeValidationBaseline(task.validation, obs, key);
 			baselineByKey.set(key, summary);
-			persistBaselineOnTaskRun(task, summary);
+			return summary;
 		} catch (error) {
 			console.error(
 				`[orchestrator] baseline capture skipped: ${error instanceof Error ? error.message : String(error)}`
 			);
+			return undefined;
 		}
 	};
 
@@ -2391,7 +2334,7 @@ export async function pianolaOrchestrate(
 		},
 		dispatch: async (task, agentId) => {
 			if (programPausedNow()) return { success: false, error: 'program paused' };
-			await captureBaselineIfEnabled(task);
+			const capturedBaseline = await captureBaselineIfEnabled(task);
 			let context = '';
 			try {
 				const packet = await requestPianolaMemory<MemoryPacket>({
@@ -2447,6 +2390,7 @@ export async function pianolaOrchestrate(
 				tabId,
 				error: res.error,
 				deliveryUncertain: !res.success && !UNDISPATCHED_CODES.has(res.code ?? ''),
+				...(capturedBaseline ? { validationBaseline: capturedBaseline } : {}),
 			};
 		},
 		persist: (p) => {

@@ -326,4 +326,24 @@ describe('pianola-merge-reviewed', () => {
 		}).trim();
 		expect(decoyAfter).toBe(mainBefore);
 	});
+
+	it('restores the local branch without detaching HEAD when a tag shares the branch name', async () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		// Create a conflicting edit on main, switch back to feat/work, and add a same-named tag
+		fs.writeFileSync(path.join(dir, 'feature.txt'), 'conflicting main edit\n');
+		execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' });
+		execFileSync('git', ['commit', '-m', 'conflicting main'], { cwd: dir, stdio: 'ignore' });
+		execFileSync('git', ['checkout', 'feat/work'], { cwd: dir, stdio: 'ignore' });
+		execFileSync('git', ['tag', 'feat/work', 'HEAD'], { cwd: dir, stdio: 'ignore' });
+
+		const res = await mergeReviewedRun(makeEligibleRun(dir, reviewedCommit));
+		expect(res.ok).toBe(false);
+		expect(res.status).toBe('conflict');
+		// HEAD must remain attached to refs/heads/feat/work, NOT detached at the tag
+		const fullRef = execFileSync('git', ['symbolic-ref', '-q', 'HEAD'], {
+			cwd: dir,
+			encoding: 'utf8',
+		}).trim();
+		expect(fullRef).toBe('refs/heads/feat/work');
+	});
 });

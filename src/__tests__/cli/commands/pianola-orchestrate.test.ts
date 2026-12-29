@@ -1348,27 +1348,8 @@ describe('pianola validate CLI', () => {
 		);
 		const runsById = new Map<string, AgentRun>();
 		const targetKey = `task-1::${checkoutKey(dir)}::npm\0test`;
-		// Baseline was saved during dispatch onto the synthetic pianola run ID before a captured UUID run existed
-		runsById.set('pianola:plan-1:task-1', {
-			id: 'pianola:plan-1:task-1',
-			createdAt: 1000,
-			updatedAt: 1000,
-			provider: 'claude-code',
-			status: 'running',
-			artifacts: [],
-			touchedFiles: [],
-			checks: [],
-			reviews: [],
-			metadata: {
-				validationBaseline: {
-					verdict: 'failed',
-					failureLines: ['FAIL src/legacy.test.ts ()'],
-					key: targetKey,
-					capturedAt: 1000,
-				},
-			},
-		});
-		// After dispatch, task now points to a captured UUID run without validationBaseline yet
+		// After dispatch, task points to a captured UUID run while the baseline lives on the plan task
+		// (avoiding a synthetic running pianola:<plan>:<task> AgentRun that recovery would mark failed)
 		runsById.set('captured-uuid-99', {
 			id: 'captured-uuid-99',
 			createdAt: 1005,
@@ -1389,6 +1370,12 @@ describe('pianola validate CLI', () => {
 			runId: 'captured-uuid-99',
 			cwd: dir,
 			validation: { command: ['npm', 'test'], target: dir },
+			validationBaseline: {
+				verdict: 'failed',
+				failureLines: ['FAIL src/legacy.test.ts ()'],
+				key: targetKey,
+				capturedAt: 1000,
+			},
 		};
 		const secondTaskSameCheckout: PianolaTask = {
 			id: 'task-2',
@@ -1442,12 +1429,27 @@ describe('pianola validate CLI', () => {
 
 			let capturedVerdictWithFlag: string | undefined;
 			let secondTaskVerdictWithFlag: string | undefined;
+			let dispatchedBaseline: PianolaTask['validationBaseline'];
 			runIterationMock.mockImplementationOnce(
 				async (state: OrchestratorState, deps: OrchestratorDeps) => {
 					const res = await deps.validate!(taskWithUuid);
 					capturedVerdictWithFlag = res.verdict;
 					const secondRes = await deps.validate!(secondTaskSameCheckout);
 					secondTaskVerdictWithFlag = secondRes.verdict;
+					// Dispatching task-3 with --baseline returns validationBaseline without creating a synthetic running AgentRun
+					const thirdTask: PianolaTask = {
+						id: 'task-3',
+						title: 'Task 3',
+						prompt: 'Fresh task',
+						dependsOn: [],
+						status: 'pending',
+						cwd: dir,
+						validation: { command: ['npm', 'test'], target: dir },
+					};
+					upsertAgentRunMock.mockClear();
+					vi.mocked(runDispatch).mockResolvedValueOnce({ success: true, tabId: 'tab-3' } as never);
+					const dispatchRes = await deps.dispatch(thirdTask, 'agent-3');
+					dispatchedBaseline = dispatchRes.validationBaseline;
 					return {
 						state,
 						done: true,
@@ -1471,6 +1473,11 @@ describe('pianola validate CLI', () => {
 			expect(capturedVerdictWithFlag).toBe('verified');
 			// A second task on the same checkout must NOT reuse task-1's baseline
 			expect(secondTaskVerdictWithFlag).toBe('failed');
+			expect(dispatchedBaseline).toMatchObject({
+				verdict: 'failed',
+				failureLines: ['FAIL src/legacy.test.ts ()'],
+			});
+			expect(runsById.has('pianola:plan-1:task-3')).toBe(false);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

@@ -116,7 +116,13 @@ export interface OrchestratorDeps {
 	dispatch: (
 		task: PianolaTask,
 		agentId: string
-	) => Promise<{ success: boolean; tabId?: string; deliveryUncertain?: boolean; error?: string }>;
+	) => Promise<{
+		success: boolean;
+		tabId?: string;
+		deliveryUncertain?: boolean;
+		error?: string;
+		validationBaseline?: PianolaTask['validationBaseline'];
+	}>;
 	/** Persist claims/receipts across delivery boundaries and the final plan each iteration. */
 	persist: (plan: PianolaPlan) => void;
 	/** Human-readable progress line. */
@@ -661,11 +667,14 @@ export async function runOrchestratorIteration(
 		});
 		deps.persist(plan);
 		const res = await deps.dispatch(dispatchedTask, agentResult.agentId);
+		const baselinePatch =
+			res.validationBaseline !== undefined ? { validationBaseline: res.validationBaseline } : {};
 		if (!res.success && res.deliveryUncertain) {
 			plan = markTaskStatus(plan, task.id, 'needs_review', {
 				holdReason: 'delivery_uncertain',
 				error: 'Dispatch outcome unknown without a confirmed worker tab; reconcile before retry',
 				...checkoutPatch,
+				...baselinePatch,
 			});
 			deps.persist(plan);
 			runningCount += 1;
@@ -682,6 +691,7 @@ export async function runOrchestratorIteration(
 				agentType: agentResult.agentType,
 				tabId: dispatchedTask.tabId,
 				...checkoutPatch,
+				...baselinePatch,
 			});
 			deps.log(
 				`[orchestrator] task "${task.id}" pending (dispatch failed: ${res.error ?? 'unknown error'})`
@@ -696,6 +706,7 @@ export async function runOrchestratorIteration(
 				holdReason: 'delivery_uncertain',
 				error: 'Dispatch delivered without a confirmed worker tab; manual reconciliation required',
 				...checkoutPatch,
+				...baselinePatch,
 			});
 			deps.log(`[orchestrator] task "${task.id}" needs_review (missing dispatch tab identity)`);
 			runningCount += 1;
@@ -710,6 +721,7 @@ export async function runOrchestratorIteration(
 			validationUnknownAttempts: 0,
 			tabId: dispatchedTask.tabId ?? res.tabId,
 			...checkoutPatch,
+			...baselinePatch,
 		});
 		// A dispatch receipt proves delivery only; wait for a real run observation.
 		// Checkpoint accepted work before another await or task can begin. A supervisor

@@ -301,32 +301,38 @@ export async function mergeReviewedRun(
 		};
 	}
 
-	const currentBranchRes = await gitLocal(mergeDir, ['symbolic-ref', '--short', 'HEAD']);
-	const priorBranch = currentBranchRes.exitCode === 0 ? currentBranchRes.stdout.trim() : '';
+	const HEADS_PREFIX = 'refs/heads/';
+	const readCurrentLocalBranch = async (): Promise<string> => {
+		const res = await gitLocal(mergeDir, ['symbolic-ref', '-q', 'HEAD']);
+		if (res.exitCode !== 0) return '';
+		const fullRef = res.stdout.trim();
+		return fullRef.startsWith(HEADS_PREFIX) ? fullRef.slice(HEADS_PREFIX.length) : '';
+	};
+
+	const priorBranch = await readCurrentLocalBranch();
 	const priorHeadRes = priorBranch ? null : await gitLocal(mergeDir, ['rev-parse', 'HEAD']);
 	const priorDetachedHead =
 		priorHeadRes && priorHeadRes.exitCode === 0 ? priorHeadRes.stdout.trim() : '';
 
 	const restorePriorCheckout = async (): Promise<void> => {
 		if (priorBranch) {
-			const nowBranchRes = await gitLocal(mergeDir, ['symbolic-ref', '--short', 'HEAD']);
-			const nowBranch = nowBranchRes.exitCode === 0 ? nowBranchRes.stdout.trim() : '';
+			const nowBranch = await readCurrentLocalBranch();
 			if (nowBranch !== priorBranch) {
-				await gitLocal(mergeDir, ['checkout', priorBranch]);
+				await gitLocal(mergeDir, ['switch', priorBranch]);
 			}
 		} else if (priorDetachedHead) {
 			const nowHeadRes = await gitLocal(mergeDir, ['rev-parse', 'HEAD']);
 			const nowHead = nowHeadRes.exitCode === 0 ? nowHeadRes.stdout.trim() : '';
-			const nowSymRes = await gitLocal(mergeDir, ['symbolic-ref', '--short', 'HEAD']);
-			if (nowSymRes.exitCode === 0 || nowHead !== priorDetachedHead) {
-				await gitLocal(mergeDir, ['checkout', '--detach', priorDetachedHead]);
+			const nowBranch = await readCurrentLocalBranch();
+			if (nowBranch || nowHead !== priorDetachedHead) {
+				await gitLocal(mergeDir, ['switch', '--detach', priorDetachedHead]);
 			}
 		}
 	};
 
 	let switchedToBase = false;
 	if (priorBranch !== baseBranch) {
-		const checkoutRes = await gitLocal(mergeDir, ['checkout', baseBranch!]);
+		const checkoutRes = await gitLocal(mergeDir, ['switch', baseBranch!]);
 		if (checkoutRes.exitCode !== 0) {
 			// A post-checkout hook can exit nonzero after Git has already switched HEAD;
 			// inspect and restore the prior branch/detached HEAD before reporting failure.
@@ -342,9 +348,7 @@ export async function mergeReviewedRun(
 
 	// Confirm the active branch is still baseBranch immediately before merging:
 	// a post-checkout hook can switch HEAD elsewhere and still exit 0.
-	const activeBeforeMergeRes = await gitLocal(mergeDir, ['symbolic-ref', '--short', 'HEAD']);
-	const activeBeforeMerge =
-		activeBeforeMergeRes.exitCode === 0 ? activeBeforeMergeRes.stdout.trim() : '';
+	const activeBeforeMerge = await readCurrentLocalBranch();
 	if (activeBeforeMerge !== baseBranch) {
 		await restorePriorCheckout();
 		return {

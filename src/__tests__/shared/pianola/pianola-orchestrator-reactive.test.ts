@@ -905,4 +905,34 @@ describe('rolling transcript history', () => {
 		expect(deps.validate).toHaveBeenCalledTimes(2);
 		expect(deps.review).toHaveBeenCalledTimes(2);
 	});
+
+	it('persists dispatch-captured validationBaseline directly on the plan task', async () => {
+		const baseline = {
+			verdict: 'failed' as const,
+			failureLines: ['FAIL src/legacy.test.ts ()'],
+			key: 'A::/work::npm\0test',
+			capturedAt: 1000,
+		};
+		const deps = makeReactiveDeps();
+		deps.dispatch = vi.fn(async () => ({
+			success: true,
+			tabId: 'tab-A',
+			validationBaseline: baseline,
+		}));
+		const res = await runOrchestratorIteration(
+			initialOrchestratorState(
+				plan([
+					task({
+						id: 'A',
+						status: 'pending',
+						validation: { command: ['npm', 'test'], target: '/work' },
+					}),
+				])
+			),
+			deps,
+			{ concurrencyLimit: 1 }
+		);
+		expect(statusOf(res.state, 'A')).toBe('running');
+		expect(taskOf(res.state, 'A')?.validationBaseline).toEqual(baseline);
+	});
 });

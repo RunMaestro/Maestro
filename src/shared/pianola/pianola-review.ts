@@ -15,7 +15,6 @@ import { isRecord } from '../typeGuards';
 export const SUPPORTED_REVIEW_PROVIDERS = [
 	'claude-code',
 	'codex',
-	'gemini-cli',
 	'antigravity',
 	'opencode',
 	'omp',
@@ -51,19 +50,34 @@ export interface ReviewCheckedItem {
 
 export interface ParsedReviewCliOutput {
 	content: string;
-	/** True when this provider's JSON stream emits tool-call events we can verify. */
+	/** True when this provider's JSON stream emits completed shell tool-call events we can verify. */
 	tracksToolCalls: boolean;
-	/** Count of tool calls observed in the provider's JSON stream. */
+	/** Count of completed shell/command tool calls observed in the provider's JSON stream. */
 	toolCallCount: number;
 }
 
 const TOOL_STREAM_REVIEW_PROVIDERS = new Set<ReviewCliProvider>([
+	'claude-code',
 	'codex',
-	'opencode',
-	'pi',
 	'antigravity',
+	'opencode',
 	'omp',
+	'pi',
+	'qwen3-coder',
 ]);
+
+const SHELL_TOOL_NAMES = new Set([
+	'bash',
+	'powershell',
+	'shell',
+	'run_command',
+	'run_shell_command',
+]);
+
+function isCompletedShellTool(toolName: string | undefined, status: string | undefined): boolean {
+	if (!toolName || !SHELL_TOOL_NAMES.has(toolName.trim().toLowerCase())) return false;
+	return status === 'completed' || status === 'failed' || status === 'error';
+}
 
 export interface ReviewVerdict {
 	verdict: 'accept' | 'fix';
@@ -328,7 +342,8 @@ export function parseReviewVerdict(
 	) {
 		return {
 			ok: false,
-			error: 'Reviewer approved without executing any tool calls in its session stream',
+			error:
+				'Reviewer approved without executing any completed shell commands in its session stream',
 		};
 	}
 	if (verdict === 'fix' && blocking.length === 0) {
@@ -371,8 +386,9 @@ export function buildReviewCliInvocation(
 				command: binaryPath,
 				args: [
 					'--print',
+					'--verbose',
 					'--output-format',
-					'json',
+					'stream-json',
 					'--json-schema',
 					JSON.stringify(REVIEW_VERDICT_SCHEMA),
 					'--allowedTools',
@@ -397,12 +413,6 @@ export function buildReviewCliInvocation(
 					'mcp_servers={}',
 					...(trimmedModel ? ['-m', trimmedModel] : []),
 				],
-				input: fullPrompt,
-			};
-		case 'gemini-cli':
-			return {
-				command: binaryPath,
-				args: ['--output-format', 'json', '--yolo', ...(trimmedModel ? ['-m', trimmedModel] : [])],
 				input: fullPrompt,
 			};
 		case 'antigravity': {
@@ -480,8 +490,8 @@ export function buildReviewCliInvocation(
 }
 
 /**
- * Extract the reviewer's final text payload and observed tool-call telemetry from
- * provider CLI stdout. Throws on malformed provider envelopes or explicit errors.
+ * Extract the reviewer's final text payload and completed shell-command count
+ * from provider CLI stdout. Throws on malformed envelopes or explicit errors.
  */
 export function parseReviewCliOutput(
 	provider: ReviewCliProvider,
@@ -490,41 +500,6 @@ export function parseReviewCliOutput(
 	const trimmed = stdout.trim();
 	if (!trimmed) throw new Error(`${provider} CLI produced empty output`);
 
-	if (provider === 'claude-code') {
-		const envelope: unknown = JSON.parse(trimmed);
-		if (!isRecord(envelope) || envelope.is_error === true) {
-			throw new Error('Claude Code CLI review failed');
-		}
-		if (envelope.structured_output !== undefined) {
-			return {
-				content: JSON.stringify(envelope.structured_output),
-				tracksToolCalls: false,
-				toolCallCount: 0,
-			};
-		}
-		if (typeof envelope.result === 'string' && envelope.result.trim()) {
-			return { content: envelope.result, tracksToolCalls: false, toolCallCount: 0 };
-		}
-		throw new Error('Claude Code CLI returned no review output');
-	}
-
-	if (provider === 'gemini-cli') {
-		try {
-			const envelope: unknown = JSON.parse(trimmed);
-			if (isRecord(envelope)) {
-				if (typeof envelope.response === 'string' && envelope.response.trim()) {
-					return { content: envelope.response, tracksToolCalls: false, toolCallCount: 0 };
-				}
-				if (typeof envelope.result === 'string' && envelope.result.trim()) {
-					return { content: envelope.result, tracksToolCalls: false, toolCallCount: 0 };
-				}
-			}
-		} catch {
-			// Fall through to raw stdout parsing if Gemini returned plain JSON or text.
-		}
-		return { content: trimmed, tracksToolCalls: false, toolCallCount: 0 };
-	}
-
 	if (provider === 'omp') {
 		let content: string | undefined;
 		let toolCallCount = 0;
@@ -532,18 +507,16 @@ export function parseReviewCliOutput(
 			if (!line.trim()) continue;
 			const event: unknown = JSON.parse(line);
 			if (!isRecord(event)) continue;
-			if (event.type === 'tool_execution_start') {
-				toolCallCount += 1;
+			if (event.type === 'tool_execution_end') {
+				const toolName = typeof event.toolName === 'string' ? event.toolName : undefined;
+				if (isCompletedShellTool(toolName, event.isError ? 'failed' : 'completed')) {
+					toolCallCount += 1;
+				}
 				continue;
 			}
 			if (event.type !== 'message_end' || !isRecord(event.message)) continue;
 			const message = event.message;
 			if (message.role !== 'assistant' || !Array.isArray(message.content)) continue;
-			for (const part of message.content) {
-				if (isRecord(part) && (part.type === 'toolCall' || part.type === 'tool_use')) {
-					toolCallCount += 1;
-				}
-			}
 			const text = message.content
 				.map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
 				.join('');
@@ -564,12 +537,46 @@ export function parseReviewCliOutput(
 			const event = parser.parseJsonLine(line);
 			if (!event) continue;
 			if (event.type === 'error') throw new Error(`${provider} CLI review failed`);
-			if (event.type === 'tool_use') toolCallCount += 1;
+			if (event.type === 'tool_use') {
+				const primaryStatus = isRecord(event.toolState)
+					? typeof event.toolState.status === 'string'
+						? event.toolState.status
+						: undefined
+					: undefined;
+				if (isCompletedShellTool(event.toolName, primaryStatus)) {
+					toolCallCount += 1;
+				}
+				if (Array.isArray(event.toolResultBlocks)) {
+					for (const block of event.toolResultBlocks) {
+						const blockStatus = isRecord(block.toolState)
+							? typeof block.toolState.status === 'string'
+								? block.toolState.status
+								: undefined
+							: undefined;
+						if (isCompletedShellTool(block.toolName, blockStatus)) {
+							toolCallCount += 1;
+						}
+					}
+				}
+			}
 			if (event.type === 'text' && !event.isReasoning) streamed += event.text ?? '';
-			if (event.type === 'result' && event.text?.trim()) content = event.text;
+			if (event.type === 'result') {
+				const rawRecord = isRecord(event.raw) ? event.raw : undefined;
+				if (rawRecord?.is_error === true) {
+					throw new Error(`${provider} CLI review failed`);
+				}
+				if (rawRecord?.structured_output !== undefined) {
+					content = JSON.stringify(rawRecord.structured_output);
+				} else if (event.text?.trim()) {
+					content = event.text;
+				}
+			}
 		}
 		if (content) return { content, tracksToolCalls, toolCallCount };
 		if (streamed.trim()) return { content: streamed, tracksToolCalls, toolCallCount };
+		if (provider === 'claude-code') {
+			throw new Error('Claude Code CLI returned no review output');
+		}
 	}
 	return { content: trimmed, tracksToolCalls, toolCallCount: 0 };
 }

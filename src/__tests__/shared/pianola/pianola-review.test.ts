@@ -9,6 +9,7 @@ import {
 	parseReviewCliOutput,
 	parseReviewCliStdout,
 	parseReviewVerdict,
+	SUPPORTED_REVIEW_PROVIDERS,
 } from '../../../shared/pianola/pianola-review';
 import {
 	buildOrchestratorFixPrompt,
@@ -341,8 +342,11 @@ describe('pianola-review', () => {
 		const claude = buildReviewCliInvocation('claude-code', '/usr/bin/claude', 'review this');
 		expect(claude.command).toBe('/usr/bin/claude');
 		expect(claude.args).toContain('--allowedTools');
+		expect(claude.args).toContain('stream-json');
+		expect(claude.args).toContain('--verbose');
 		expect(claude.args).not.toContain('--tools');
 		expect(claude.input).toContain('review this');
+		expect(SUPPORTED_REVIEW_PROVIDERS).not.toContain('gemini-cli');
 
 		const codex = buildReviewCliInvocation('codex', 'codex', 'review this');
 		expect(codex.args).toContain('workspace-write');
@@ -386,56 +390,171 @@ describe('pianola-review', () => {
 		expect(qwen.args).toContain('stream-json');
 		expect(qwen.input).toContain('review this');
 
-		const parsedClaude = parseReviewCliStdout(
+		const claudeStreamWithBash = parseReviewCliOutput(
 			'claude-code',
-			JSON.stringify({
-				is_error: false,
-				structured_output: {
-					verdict: 'accept',
-					reason: 'All checks passed.',
-					checked: [{ command: 'npm test', observed: '10/10 passed', exitCode: 0 }],
-					findings: [],
-				},
-			})
+			[
+				JSON.stringify({
+					type: 'assistant',
+					message: {
+						role: 'assistant',
+						content: [
+							{ type: 'tool_use', id: 'tu-1', name: 'Bash', input: { command: 'npm test' } },
+						],
+					},
+				}),
+				JSON.stringify({
+					type: 'user',
+					message: {
+						role: 'user',
+						content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: '10/10 passed' }],
+					},
+				}),
+				JSON.stringify({
+					type: 'result',
+					is_error: false,
+					structured_output: {
+						verdict: 'accept',
+						reason: 'All checks passed.',
+						checked: [{ command: 'npm test', observed: '10/10 passed', exitCode: 0 }],
+						findings: [],
+					},
+				}),
+			].join('\n')
 		);
-		expect(parseReviewVerdict(parsedClaude).ok).toBe(true);
+		expect(claudeStreamWithBash.tracksToolCalls).toBe(true);
+		expect(claudeStreamWithBash.toolCallCount).toBe(1);
+		expect(
+			parseReviewVerdict(claudeStreamWithBash.content, {
+				requireObservedToolCall: claudeStreamWithBash.tracksToolCalls,
+				observedToolCalls: claudeStreamWithBash.toolCallCount,
+			}).ok
+		).toBe(true);
+
+		// Claude stream with only a Read tool call (no completed Bash shell command) rejects accept
+		const claudeReadOnly = parseReviewCliOutput(
+			'claude-code',
+			[
+				JSON.stringify({
+					type: 'assistant',
+					message: {
+						role: 'assistant',
+						content: [{ type: 'tool_use', id: 'tu-2', name: 'Read', input: { file_path: 'a.ts' } }],
+					},
+				}),
+				JSON.stringify({
+					type: 'user',
+					message: {
+						role: 'user',
+						content: [{ type: 'tool_result', tool_use_id: 'tu-2', content: 'const x = 1;' }],
+					},
+				}),
+				JSON.stringify({
+					type: 'result',
+					is_error: false,
+					structured_output: {
+						verdict: 'accept',
+						reason: 'Read file.',
+						checked: [{ command: 'read a.ts', observed: 'looks fine' }],
+						findings: [],
+					},
+				}),
+			].join('\n')
+		);
+		expect(claudeReadOnly.toolCallCount).toBe(0);
+		expect(
+			parseReviewVerdict(claudeReadOnly.content, {
+				requireObservedToolCall: claudeReadOnly.tracksToolCalls,
+				observedToolCalls: claudeReadOnly.toolCallCount,
+			}).ok
+		).toBe(false);
+
 		expect(() =>
-			parseReviewCliStdout('claude-code', JSON.stringify({ is_error: true, result: 'boom' }))
+			parseReviewCliStdout(
+				'claude-code',
+				JSON.stringify({ type: 'result', is_error: true, result: 'boom' })
+			)
 		).toThrow(/failed/i);
 
-		const parsedGemini = parseReviewCliStdout(
-			'gemini-cli',
-			JSON.stringify({
-				response:
-					'{"verdict":"accept","reason":"ok","checked":[{"command":"npm test","observed":"passed","exitCode":0}],"findings":[]}',
-			})
+		// Qwen3-Coder also requires completed shell command execution
+		const qwenWithShell = parseReviewCliOutput(
+			'qwen3-coder',
+			[
+				JSON.stringify({
+					type: 'assistant',
+					message: {
+						role: 'assistant',
+						content: [
+							{
+								type: 'tool_use',
+								id: 'q-1',
+								name: 'run_shell_command',
+								input: { command: 'npm test' },
+							},
+						],
+					},
+				}),
+				JSON.stringify({
+					type: 'user',
+					message: {
+						role: 'user',
+						content: [{ type: 'tool_result', tool_use_id: 'q-1', content: 'passed' }],
+					},
+				}),
+				JSON.stringify({
+					type: 'result',
+					result:
+						'{"verdict":"accept","reason":"ok","checked":[{"command":"npm test","observed":"passed","exitCode":0}],"findings":[]}',
+				}),
+			].join('\n')
 		);
-		expect(parseReviewVerdict(parsedGemini).ok).toBe(true);
+		expect(qwenWithShell.tracksToolCalls).toBe(true);
+		expect(qwenWithShell.toolCallCount).toBe(1);
+		expect(
+			parseReviewVerdict(qwenWithShell.content, {
+				requireObservedToolCall: qwenWithShell.tracksToolCalls,
+				observedToolCalls: qwenWithShell.toolCallCount,
+			}).ok
+		).toBe(true);
 
-		// Tool-streaming providers (Codex, OpenCode, Pi, Antigravity, OMP) reject accept verdicts with zero tool calls
+		// Tool-streaming providers reject accept verdicts with zero completed shell commands
+		// (including non-shell tool events like todo_list, web_search, or file_change)
 		const fakeAcceptJson = JSON.stringify({
 			verdict: 'accept',
 			reason: 'Looks good.',
 			checked: [{ command: 'git diff', observed: 'read the diff' }],
 			findings: [],
 		});
-		const codexNoTools = parseReviewCliOutput(
+		const codexNonShellOnly = parseReviewCliOutput(
 			'codex',
-			JSON.stringify({
-				type: 'item.completed',
-				item: { type: 'agent_message', text: fakeAcceptJson },
-			})
+			[
+				JSON.stringify({
+					type: 'item.completed',
+					item: { type: 'todo_list', items: [{ text: 'check diff', completed: true }] },
+				}),
+				JSON.stringify({
+					type: 'item.completed',
+					item: { type: 'web_search', query: 'vitest' },
+				}),
+				JSON.stringify({
+					type: 'item.started',
+					item: { type: 'command_execution', command: 'npm test' },
+				}),
+				JSON.stringify({
+					type: 'item.completed',
+					item: { type: 'agent_message', text: fakeAcceptJson },
+				}),
+			].join('\n')
 		);
-		expect(codexNoTools.tracksToolCalls).toBe(true);
-		expect(codexNoTools.toolCallCount).toBe(0);
+		expect(codexNonShellOnly.tracksToolCalls).toBe(true);
+		expect(codexNonShellOnly.toolCallCount).toBe(0);
 		expect(
-			parseReviewVerdict(codexNoTools.content, {
-				requireObservedToolCall: codexNoTools.tracksToolCalls,
-				observedToolCalls: codexNoTools.toolCallCount,
+			parseReviewVerdict(codexNonShellOnly.content, {
+				requireObservedToolCall: codexNonShellOnly.tracksToolCalls,
+				observedToolCalls: codexNonShellOnly.toolCallCount,
 			})
 		).toMatchObject({
 			ok: false,
-			error: expect.stringMatching(/without executing any tool calls/i),
+			error: expect.stringMatching(/without executing any completed shell commands/i),
 		});
 
 		const codexWithTools = parseReviewCliOutput(
@@ -452,7 +571,7 @@ describe('pianola-review', () => {
 			].join('\n')
 		);
 		expect(codexWithTools.tracksToolCalls).toBe(true);
-		expect(codexWithTools.toolCallCount).toBeGreaterThan(0);
+		expect(codexWithTools.toolCallCount).toBe(1);
 		expect(
 			parseReviewVerdict(codexWithTools.content, {
 				requireObservedToolCall: codexWithTools.tracksToolCalls,
@@ -460,20 +579,43 @@ describe('pianola-review', () => {
 			}).ok
 		).toBe(true);
 
-		const ompNoTools = parseReviewCliOutput(
+		// OMP requires completed shell tool_execution_end (not tool_execution_start or read tool)
+		const ompNonShell = parseReviewCliOutput(
 			'omp',
-			JSON.stringify({
-				type: 'message_end',
-				message: { role: 'assistant', content: [{ type: 'text', text: fakeAcceptJson }] },
-			})
+			[
+				JSON.stringify({ type: 'tool_execution_start', toolName: 'bash' }),
+				JSON.stringify({ type: 'tool_execution_end', toolName: 'read', isError: false }),
+				JSON.stringify({
+					type: 'message_end',
+					message: { role: 'assistant', content: [{ type: 'text', text: fakeAcceptJson }] },
+				}),
+			].join('\n')
 		);
-		expect(ompNoTools.tracksToolCalls).toBe(true);
-		expect(ompNoTools.toolCallCount).toBe(0);
+		expect(ompNonShell.tracksToolCalls).toBe(true);
+		expect(ompNonShell.toolCallCount).toBe(0);
 		expect(
-			parseReviewVerdict(ompNoTools.content, {
-				requireObservedToolCall: ompNoTools.tracksToolCalls,
-				observedToolCalls: ompNoTools.toolCallCount,
+			parseReviewVerdict(ompNonShell.content, {
+				requireObservedToolCall: ompNonShell.tracksToolCalls,
+				observedToolCalls: ompNonShell.toolCallCount,
 			}).ok
 		).toBe(false);
+
+		const ompWithShell = parseReviewCliOutput(
+			'omp',
+			[
+				JSON.stringify({ type: 'tool_execution_end', toolName: 'bash', isError: false }),
+				JSON.stringify({
+					type: 'message_end',
+					message: { role: 'assistant', content: [{ type: 'text', text: fakeAcceptJson }] },
+				}),
+			].join('\n')
+		);
+		expect(ompWithShell.toolCallCount).toBe(1);
+		expect(
+			parseReviewVerdict(ompWithShell.content, {
+				requireObservedToolCall: ompWithShell.tracksToolCalls,
+				observedToolCalls: ompWithShell.toolCallCount,
+			}).ok
+		).toBe(true);
 	});
 });
