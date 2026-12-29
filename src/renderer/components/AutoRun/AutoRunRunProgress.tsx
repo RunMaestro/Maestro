@@ -8,16 +8,83 @@
 
 import { memo } from 'react';
 import type { BatchRunState, Theme } from '../../types';
-import { autoRunProgressPercent } from '../../../shared/autorunProgress';
+import {
+	AUTO_RUN_MAX_SEGMENTS,
+	autoRunDocumentSegments,
+	autoRunProgressPercent,
+} from '../../../shared/autorunProgress';
+import { useBatchStore } from '../../stores/batchStore';
 import { StartTruncatedText } from '../ui/StartTruncatedText';
 import { useAutoRunElapsedMs } from '../../hooks/batch/useTimeTracking';
 import { AutoRunProgressStats } from './AutoRunProgressStats';
+import type { AutoRunProgressLayout } from './AutoRunProgressStats';
 import { Checkbox } from '../ui/Checkbox';
+
+interface AutoRunProgressBarProps {
+	theme: Theme;
+	batchState: BatchRunState;
+	halted: boolean;
+}
+
+/**
+ * The run's one progress bar. A multi-document run is split into a segment per
+ * document, as wide as its task count: finished documents in the warning color,
+ * the current one in the accent color. A goal run, a single document, or more
+ * documents than `AUTO_RUN_MAX_SEGMENTS` draws one plain bar.
+ */
+function AutoRunProgressBar({ theme, batchState, halted }: AutoRunProgressBarProps) {
+	const documentTaskCounts = useBatchStore((s) => s.documentTaskCounts);
+	const documentCount = batchState.documents?.length ?? 0;
+	const isSegmented =
+		!batchState.goalMode && documentCount > 1 && documentCount <= AUTO_RUN_MAX_SEGMENTS;
+	const segments = isSegmented
+		? autoRunDocumentSegments(batchState, documentTaskCounts)
+		: [
+				{
+					document: '',
+					weight: 1,
+					percent: autoRunProgressPercent(batchState),
+					tasks: null,
+					isCurrent: false,
+				},
+			];
+
+	return (
+		<div className="flex gap-0.5 h-1.5" data-testid="autorun-progress-bar">
+			{segments.map((segment, index) => (
+				<div
+					// A run may list the same document twice, so the name is not a key.
+					key={index}
+					className="min-w-0 rounded-full overflow-hidden"
+					style={{ flex: `${segment.weight} 1 0px`, backgroundColor: theme.colors.border }}
+					title={
+						segment.document
+							? `${segment.document}.md${segment.tasks ? ` (${segment.tasks.total} task${segment.tasks.total === 1 ? '' : 's'})` : ''}`
+							: undefined
+					}
+				>
+					<div
+						className="h-full transition-all duration-500 ease-out"
+						style={{
+							width: `${segment.percent}%`,
+							backgroundColor: halted
+								? theme.colors.error
+								: segment.isCurrent
+									? theme.colors.accent
+									: theme.colors.warning,
+						}}
+					/>
+				</div>
+			))}
+		</div>
+	);
+}
 
 interface AutoRunOverallProgressProps {
 	theme: Theme;
 	batchState: BatchRunState;
 	errorPaused: boolean;
+	layout: AutoRunProgressLayout;
 	/**
 	 * Whether the Elapsed column ticks. The Right Bar card passes whether the
 	 * Right Bar is open; a hidden window stops the tick either way.
@@ -26,41 +93,29 @@ interface AutoRunOverallProgressProps {
 }
 
 /**
- * Progress / Elapsed / Remaining strip plus the overall bar under it. It owns
- * the 1s Elapsed tick, so ticking re-renders only this strip, never the Right
- * Bar or the Playbook view around it.
+ * Progress / Elapsed / Remaining and the run's bar. It owns the 1s Elapsed
+ * tick, so ticking re-renders only this strip, never the Right Bar or the
+ * Playbook view around it.
  */
 export const AutoRunOverallProgress = memo(function AutoRunOverallProgress({
 	theme,
 	batchState,
 	errorPaused,
+	layout,
 	tickActive = true,
 }: AutoRunOverallProgressProps) {
 	const elapsedMs = useAutoRunElapsedMs(batchState, { active: tickActive });
 	const halted = batchState.isStopping || errorPaused;
 	return (
-		<>
-			<AutoRunProgressStats
-				theme={theme}
-				batchState={batchState}
-				elapsedMs={elapsedMs}
-				halted={halted}
-				errorPaused={errorPaused}
-			/>
-			{/* Same percent as the strip above it */}
-			<div
-				className="h-1.5 rounded-full overflow-hidden mb-2"
-				style={{ backgroundColor: theme.colors.border }}
-			>
-				<div
-					className="h-full transition-all duration-500 ease-out"
-					style={{
-						width: `${autoRunProgressPercent(batchState)}%`,
-						backgroundColor: halted ? theme.colors.error : theme.colors.warning,
-					}}
-				/>
-			</div>
-		</>
+		<AutoRunProgressStats
+			theme={theme}
+			batchState={batchState}
+			elapsedMs={elapsedMs}
+			halted={halted}
+			errorPaused={errorPaused}
+			layout={layout}
+			bar={<AutoRunProgressBar theme={theme} batchState={batchState} halted={halted} />}
+		/>
 	);
 });
 
@@ -71,12 +126,14 @@ interface AutoRunDocumentProgressProps {
 
 /**
  * The document the run is on. A single-document run shows its name; a
- * multi-document run shows "Document i/n: name" with that document's own bar.
+ * multi-document run shows "Document i/n: name" and that document's task count.
+ * Its progress is drawn as its segment of the run's bar, not as a second bar.
  */
 export const AutoRunDocumentProgress = memo(function AutoRunDocumentProgress({
 	theme,
 	batchState,
 }: AutoRunDocumentProgressProps) {
+	const documentTaskCounts = useBatchStore((s) => s.documentTaskCounts);
 	const documents = batchState.documents;
 	if (!documents || documents.length === 0) return null;
 
@@ -96,10 +153,7 @@ export const AutoRunDocumentProgress = memo(function AutoRunDocumentProgress({
 
 	const index = batchState.currentDocumentIndex;
 	const name = documents[index];
-	const docPercent =
-		batchState.currentDocTasksTotal > 0
-			? (batchState.currentDocTasksCompleted / batchState.currentDocTasksTotal) * 100
-			: 0;
+	const tasks = autoRunDocumentSegments(batchState, documentTaskCounts)[index]?.tasks;
 	return (
 		<div className="flex items-center gap-2 min-w-0">
 			<StartTruncatedText
@@ -109,15 +163,14 @@ export const AutoRunDocumentProgress = memo(function AutoRunDocumentProgress({
 			>
 				Document {index + 1}/{documents.length}: {name}
 			</StartTruncatedText>
-			<div
-				className="flex-1 h-1 rounded-full overflow-hidden shrink-0"
-				style={{ backgroundColor: theme.colors.border, minWidth: '60px' }}
-			>
-				<div
-					className="h-full transition-all duration-300 ease-out"
-					style={{ width: `${docPercent}%`, backgroundColor: theme.colors.accent }}
-				/>
-			</div>
+			{tasks && (
+				<span
+					className="text-xs shrink-0 whitespace-nowrap tabular-nums"
+					style={{ color: theme.colors.textDim }}
+				>
+					{tasks.completed} of {tasks.total} task{tasks.total === 1 ? '' : 's'}
+				</span>
+			)}
 		</div>
 	);
 });
