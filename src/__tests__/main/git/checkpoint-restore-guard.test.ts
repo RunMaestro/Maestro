@@ -41,6 +41,7 @@ import {
 	__resetBranchSwitchGuardForTests,
 	type WorkTreeProcess,
 } from '../../../main/utils/branch-switch-guard';
+import { TAB_NAMING_SESSION_PREFIX } from '../../../main/constants';
 import type { CheckpointTarget } from '../../../main/git/checkpoints';
 import type { SshRemoteConfig } from '../../../shared/types';
 
@@ -156,10 +157,22 @@ describe('checkpointRestoreBlocker', () => {
 			expect(await blocked()).not.toBeNull();
 		});
 
+		it('lets the first turn of a tab restore while the tab is still being named', async () => {
+			proc(`${MAIN}-ai-t1`);
+			proc(`${TAB_NAMING_SESSION_PREFIX}1`);
+			expect(await blocked(LOCAL, MAIN)).toBeNull();
+		});
+
 		it('lets an Auto Run task restore the tree of its run', async () => {
 			getAutoRunStateTracker().update(MAIN, { isRunning: true });
-			proc(`${MAIN}-batch-1`);
+			// The shell of a task carries the id of its process, not of its agent.
+			const task = `${MAIN}-batch-1`;
+			proc(task);
+			expect(await blocked(LOCAL, task)).toBeNull();
 			expect(await blocked(LOCAL, MAIN)).toBeNull();
+
+			proc(`${DOCS}-ai-t1`);
+			expect(await blocked(LOCAL, task)).toContain('Docs is working');
 		});
 
 		it.each<[string, () => void]>([

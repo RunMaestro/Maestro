@@ -15,6 +15,7 @@
  * playbook runs do not say which agent is calling, so those are refused.
  */
 
+import { TAB_NAMING_SESSION_PREFIX } from '../constants';
 import { getSessionsStore } from '../stores';
 import { getAutoRunStateTracker } from '../autorun/autorun-state-tracker';
 import { getHeadlessAgentActivity } from '../utils/headless-agent-activity';
@@ -78,12 +79,14 @@ function processDir(proc: WorkTreeProcess, agent: StoredSession | undefined): st
 /**
  * The check `restoreCheckpoint` runs before it changes a file.
  *
- * `callerAgentId` is the agent whose own turn asked for the restore.
+ * `callerId` names the agent whose own turn asked for the restore, as its shell
+ * does: the agent's id, or the process id of an Auto Run task.
  */
 export function checkpointRestoreBlocker(
 	target: CheckpointTarget,
-	callerAgentId?: string
+	callerId?: string
 ): RestoreBlocker {
+	const callerAgentId = callerId && agentIdFromProcessId(callerId);
 	return async () => {
 		const tree = await openGuardedWorkTree(target.cwd, target.sshRemote, target.remoteCwd);
 		// Not a repo: the restore fails with its own message.
@@ -109,6 +112,8 @@ export function checkpointRestoreBlocker(
 		for (const proc of guardDeps.getProcessManager?.()?.getAll() ?? []) {
 			// Shell tabs stay open whether or not anything runs in them.
 			if (proc.isTerminal) continue;
+			// Naming a tab runs beside the tab's first turn, and never edits a file.
+			if (proc.sessionId.startsWith(TAB_NAMING_SESSION_PREFIX)) continue;
 			const agentId = agentIdFromProcessId(proc.sessionId);
 			const dir = processDir(proc, agents.get(agentId));
 			if (!dir || !(await tree.holds(dir, proc.sshRemoteId ?? undefined))) continue;

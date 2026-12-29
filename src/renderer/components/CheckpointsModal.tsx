@@ -308,6 +308,7 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 						onChange={setQuery}
 						placeholder="Filter checkpoints..."
 						resultLabel={`${filtered.length} of ${checkpoints.length}`}
+						width="100%"
 					/>
 				</div>
 			)}
