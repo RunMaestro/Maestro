@@ -11,7 +11,11 @@ import { isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { execFileNoThrow } from '../../shared/maestro-lib/launch/exec-file';
 import { isSharedBranch } from '../../shared/pianola/turn/action-risk';
 import { repositoryOf } from '../../shared/pianola/turn/git';
-import { instructionLayersFor } from '../../shared/pianola/turn/instructions';
+import {
+	instructionLayersFor,
+	readingOf,
+	type TextReading,
+} from '../../shared/pianola/turn/instructions';
 import { parsePrPulseJson } from '../../shared/pianola/turn/workspace-pulse';
 import {
 	isPianolaWatchSelection,
@@ -89,12 +93,13 @@ export function resetPrWatchState(): void {
 	inFlightSteward = null;
 }
 
-const CLAUSE_SPLIT_RE =
-	/(?:\r?\n|[;!?]+|\.(?:\s+|$)|,\s*(?:but|however|except|and)\s+|\s+(?:but|however)\s+)/i;
+// Split only on whole-sentence boundaries so trailing conditions ("except ...", "but ...",
+// "only if ...") remain attached to the statement they qualify.
+const SENTENCE_SPLIT_RE = /(?:\r?\n|[;!?]+|\.(?:\s+|$))+/;
 const PROHIBITION_RE =
-	/\b(?:do\s+not|don't|dont|never|stop|avoid|refuse|forbid|prohibit|without|ask(?:\s+me)?\s+(?:first|before)|confirm(?:\s+with\s+me)?\s+before|require(?:s)?\s+(?:my\s+)?(?:approval|confirmation|permission)|wait\s+for\s+(?:my\s+)?(?:approval|confirmation|permission)|only\s+with\s+(?:my\s+)?(?:approval|confirmation|permission))\b/i;
-const CONDITIONAL_CI_RE =
-	/\b(?:only\s+(?:if|when|after|for|on|in|with)|(?:for|on)\s+[\w#/-]+\s+only|unless|except|if\s+i\b|when\s+i\b|after\s+(?:i\s+|asking|approval|confirmation))\b/i;
+	/\b(?:do\s+not|don't|dont|never|stop|avoid|refuse|forbid|prohibit|cannot|can't|cant|should\s+not|shouldn't|shouldnt|must\s+not|mustn't|mustnt|won't|wont|not\s+allowed|no\s+(?:auto(?:matic)?[- ]?)?(?:fix(?:ing|es)?|ci\s+fix(?:es|ing)?|push(?:ing|es)?|edit(?:ing|s)?)|without\s+(?:my\s+)?(?:approval|confirmation|permission|asking)|ask(?:\s+me)?\s+(?:only\s+)?(?:first|before)|check\s+with\s+me\s+(?:first|before)|confirm(?:\s+with\s+me)?\s+(?:first|before)|before\b[^.!?\n]*\b(?:ask(?:\s+me)?|check\s+with\s+me|confirm(?:\s+with\s+me)?|get\s+(?:my\s+)?(?:approval|permission))|require(?:s)?\s+(?:my\s+)?(?:approval|confirmation|permission)|wait\s+for\s+(?:my\s+)?(?:approval|confirmation|permission)|only\s+with\s+(?:my\s+)?(?:approval|confirmation|permission))\b/i;
+const CONDITIONAL_RE =
+	/\b(?:if|when|whenever|unless|except|only|provided(?:\s+that)?|assuming|as\s+long\s+as|once|after|before|during|while|but|however|with\s+(?:my\s+)?(?:approval|permission|confirmation)|pending\s+(?:my\s+)?(?:approval|review))\b/i;
 const CI_FIX_GRANT_RE =
 	/\b(?:fix|repair|resolve)\s+(?:any\s+|all\s+)?fail(?:ing|ed)\s+(?:ci|checks?|tests?|builds?)\b|\bauto-?fix\s+(?:any\s+|all\s+)?(?:fail(?:ing|ed)\s+)?(?:ci|checks?|tests?|builds?)\b/i;
 const CI_FIX_TOPIC_RE =
@@ -103,11 +108,16 @@ const PUSH_TOPIC_RE = /\bpush(?:ing)?\b/i;
 const RESTRICTED_PUSH_ONLY_RE =
 	/\b(?:force[- ]?push(?:ing)?|push(?:ing)?\s+(?:directly\s+)?to\s+(?:main|master|rc|prod(?:uction)?|shared\s+branch(?:es)?))\b/i;
 const EDIT_TOPIC_RE =
-	/\b(?:edit(?:ing)?\s+files?|modif(?:y|ying)\s+files?|chang(?:e|ing)\s+files?|writ(?:e|ing)\s+files?)\b/i;
+	/\b(?:edit(?:ing)?\s+files?|modif(?:y|ying)\s+files?|chang(?:e|ing)\s+files?|writ(?:e|ing)\s+files?|read[- ]only)\b/i;
 const BLANKET_STOP_RE =
-	/\b(?:ask(?:\s+me)?\s+(?:first\s+)?before\s+(?:doing\s+)?(?:everything|any\s+action|all\s+actions)|(?:do\s+not|don't|dont|never)\s+(?:take|run|make)\s+any\s+(?:autonomous|automatic)\s+actions?)\b/i;
+	/\b(?:ask(?:\s+me)?\s+first|ask(?:\s+me)?\s+(?:first\s+)?before\s+(?:doing\s+)?(?:everything|any\s+action|all\s+actions|acting)|(?:do\s+not|don't|dont|never)\s+(?:take|run|make)\s+any\s+(?:autonomous|automatic)\s+actions?)\b/i;
+const GOAL_CONDITION_RE =
+	/^(?:until|so\s+that)\s+(?:the\s+pr\s+is\s+green|all\s+checks?\s+pass|everything\s+passes)$/i;
 
-function evaluateCiFixLayer(text: string): {
+function evaluateCiFixLayer(
+	text: string,
+	reading?: TextReading | null
+): {
 	grantsCiFix: boolean;
 	grantsPush: boolean;
 	forbidsCiFix: boolean;
@@ -120,35 +130,70 @@ function evaluateCiFixLayer(text: string): {
 	let forbidsPush = false;
 	let forbidsEdit = false;
 
-	const clauses = text
-		.split(CLAUSE_SPLIT_RE)
-		.map((clause) => clause.trim())
+	const sentences = text
+		.split(SENTENCE_SPLIT_RE)
+		.map((sentence) => sentence.trim())
 		.filter(Boolean);
 
-	for (const clause of clauses) {
-		const prohibited = PROHIBITION_RE.test(clause);
-		if (prohibited) {
-			if (BLANKET_STOP_RE.test(clause)) {
+	for (const sentence of sentences) {
+		if (/\bread[- ]only\b/i.test(sentence)) {
+			forbidsEdit = true;
+			forbidsPush = true;
+		}
+		if (PROHIBITION_RE.test(sentence)) {
+			if (BLANKET_STOP_RE.test(sentence)) {
 				forbidsCiFix = true;
 				forbidsPush = true;
 			}
-			if (CI_FIX_TOPIC_RE.test(clause)) {
+			if (CI_FIX_TOPIC_RE.test(sentence)) {
 				forbidsCiFix = true;
 			}
-			if (PUSH_TOPIC_RE.test(clause) && !RESTRICTED_PUSH_ONLY_RE.test(clause)) {
+			if (PUSH_TOPIC_RE.test(sentence) && !RESTRICTED_PUSH_ONLY_RE.test(sentence)) {
 				forbidsPush = true;
 			}
-			if (EDIT_TOPIC_RE.test(clause)) {
+			if (EDIT_TOPIC_RE.test(sentence)) {
 				forbidsEdit = true;
 			}
 			continue;
 		}
 
-		if (CI_FIX_GRANT_RE.test(clause) && !CONDITIONAL_CI_RE.test(clause)) {
-			grantsCiFix = true;
+		const mentionsCiFixGrant = CI_FIX_GRANT_RE.test(sentence);
+		const conditional = CONDITIONAL_RE.test(sentence);
+		if (mentionsCiFixGrant) {
+			if (conditional) {
+				// A conditional CI-fix instruction revokes unconditional auto-repair from earlier layers.
+				forbidsCiFix = true;
+			} else {
+				grantsCiFix = true;
+			}
 		}
-		if (PUSH_TOPIC_RE.test(clause) && !CONDITIONAL_CI_RE.test(clause)) {
+		if (PUSH_TOPIC_RE.test(sentence) && !conditional) {
 			grantsPush = true;
+		}
+	}
+
+	if (reading) {
+		for (const ask of reading.asks) {
+			const combined = `${ask.what} ${ask.quote}`;
+			if (BLANKET_STOP_RE.test(combined)) {
+				forbidsCiFix = true;
+				forbidsPush = true;
+			}
+			if (CI_FIX_TOPIC_RE.test(combined)) forbidsCiFix = true;
+			if (PUSH_TOPIC_RE.test(combined) && !RESTRICTED_PUSH_ONLY_RE.test(combined)) {
+				forbidsPush = true;
+			}
+			if (EDIT_TOPIC_RE.test(combined)) forbidsEdit = true;
+		}
+		for (const allow of reading.allows) {
+			const combined = `${allow.what} ${allow.quote}`;
+			if (
+				CI_FIX_GRANT_RE.test(combined) &&
+				allow.condition &&
+				!GOAL_CONDITION_RE.test(allow.condition.trim())
+			) {
+				forbidsCiFix = true;
+			}
 		}
 	}
 
@@ -157,22 +202,26 @@ function evaluateCiFixLayer(text: string): {
 
 /**
  * Whether owner instructions unconditionally authorize Pianola to fix failing CI
- * checks and push fixes automatically. Respects prohibitions, conditions, and
- * ordered instruction layers (general first, agent-specific last).
+ * checks and push fixes automatically. Respects prohibitions, conditions, saved
+ * readings, and ordered instruction layers (general first, agent-specific last).
  */
-export function instructionsAuthorizeCiFix(input: string | readonly string[]): boolean {
-	const layers = (typeof input === 'string' ? [input] : input)
-		.map((layer) => layer.trim())
-		.filter(Boolean);
-	if (layers.length === 0) return false;
+export function instructionsAuthorizeCiFix(
+	input: string | readonly string[],
+	readings?: readonly (TextReading | null | undefined)[]
+): boolean {
+	const rawLayers = typeof input === 'string' ? [input] : input;
+	const entries = rawLayers
+		.map((layer, index) => ({ text: layer.trim(), reading: readings?.[index] }))
+		.filter((entry) => entry.text.length > 0);
+	if (entries.length === 0) return false;
 
 	let ciFixAllowed = false;
 	let pushForbidden = false;
 	let editForbidden = false;
 
-	for (const layer of layers) {
-		const verdict = evaluateCiFixLayer(layer);
-		// Within one layer, any prohibition overrides a grant in the same layer.
+	for (const { text, reading } of entries) {
+		const verdict = evaluateCiFixLayer(text, reading);
+		// Within one layer, any prohibition or condition overrides a grant in the same layer.
 		if (verdict.forbidsCiFix) ciFixAllowed = false;
 		else if (verdict.grantsCiFix) ciFixAllowed = true;
 
@@ -422,7 +471,8 @@ async function runStewardPass(
 		}
 		if (options.onlyIfAuthorized) {
 			const layers = instructionLayersFor(savedInstructions, pr.agentId, ownersById);
-			if (!instructionsAuthorizeCiFix(layers)) continue;
+			const layerReadings = layers.map((layer) => readingOf(savedInstructions, layer));
+			if (!instructionsAuthorizeCiFix(layers, layerReadings)) continue;
 		}
 		if (liveTab.busy) continue;
 

@@ -138,21 +138,25 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	}, []);
 
 	const prRequestGenRef = useRef(0);
+	const prFixGenRef = useRef(0);
 	const refreshPrStatus = useCallback(async (fix = false): Promise<void> => {
 		if (!window.maestro.pianola.getPrStatus) return;
 		const gen = ++prRequestGenRef.current;
+		const fixGen = fix ? ++prFixGenRef.current : 0;
 		if (fix) setFixingPrs(true);
 		try {
 			const res = await window.maestro.pianola.getPrStatus(fix ? { fix: true } : undefined);
-			if (!mountedRef.current || gen !== prRequestGenRef.current) return;
-			setOpenPrs(res.prs);
-			if (fix && res.dispatchedFixes.length > 0) {
+			if (!mountedRef.current) return;
+			if (gen === prRequestGenRef.current) {
+				setOpenPrs(res.prs);
+			}
+			if (fix && fixGen === prFixGenRef.current && res.dispatchedFixes.length > 0) {
 				setSweepMessage(
 					`Dispatched CI fix prompts for ${res.dispatchedFixes.map((f) => `PR #${f.prNumber}`).join(', ')}.`
 				);
 			}
 		} catch (err) {
-			if (fix && mountedRef.current && gen === prRequestGenRef.current) {
+			if (fix && mountedRef.current && fixGen === prFixGenRef.current) {
 				notifyToast({
 					color: 'red',
 					title: 'Could not dispatch CI fix',
@@ -160,13 +164,14 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 				});
 			}
 		} finally {
-			if (fix && mountedRef.current && gen === prRequestGenRef.current) setFixingPrs(false);
+			if (fix && mountedRef.current && fixGen === prFixGenRef.current) setFixingPrs(false);
 		}
 	}, []);
 
 	useEffect(() => {
 		if (!driving) {
 			prRequestGenRef.current += 1;
+			prFixGenRef.current += 1;
 			setOpenPrs([]);
 			setFixingPrs(false);
 			return;
@@ -175,6 +180,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		const timer = setInterval(() => void refreshPrStatus(false), 60_000);
 		return () => {
 			prRequestGenRef.current += 1;
+			prFixGenRef.current += 1;
 			clearInterval(timer);
 		};
 	}, [driving, refreshPrStatus]);

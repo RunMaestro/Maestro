@@ -38,6 +38,7 @@ import {
 	resetPrWatchState,
 	stewardDrivenPullRequests,
 } from '../../../main/pianola/pianola-pr-watch';
+import { PIANOLA_INSTRUCTION_PRESETS } from '../../../shared/pianola/turn/instructions';
 
 afterEach(() => {
 	resetPrWatchState();
@@ -134,12 +135,36 @@ describe('pianola-pr-watch', () => {
 		expect(instructionsAuthorizeCiFix('Fix failing CI checks only if I ask first.')).toBe(false);
 		expect(instructionsAuthorizeCiFix('Fix failing CI checks unless it touches auth.')).toBe(false);
 		expect(instructionsAuthorizeCiFix('Fix failing CI checks for lint only.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('Fix failing CI checks, except on release branches.')).toBe(
+			false
+		);
+		expect(instructionsAuthorizeCiFix('Fix failing CI checks, but ask me first.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('If tests are flaky, fix failing CI checks.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('Before fixing failing CI, ask me.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('Must not fix failing CI checks.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('No automatic CI fixes.')).toBe(false);
 		expect(instructionsAuthorizeCiFix('Fix failing CI checks. Do not push branches.')).toBe(false);
 		expect(instructionsAuthorizeCiFix('Fix failing CI checks. Ask me before editing files.')).toBe(
 			false
 		);
 
-		// Agent-specific overrides (later layer wins).
+		// All 5 built-in presets match expected authorization.
+		const presetById = Object.fromEntries(PIANOLA_INSTRUCTION_PRESETS.map((p) => [p.id, p]));
+		expect(instructionsAuthorizeCiFix(presetById['ship-it'].text)).toBe(true);
+		expect(instructionsAuthorizeCiFix(presetById.overnight.text)).toBe(true);
+		expect(instructionsAuthorizeCiFix(presetById.balanced.text)).toBe(false);
+		expect(instructionsAuthorizeCiFix(presetById.cautious.text)).toBe(false);
+		expect(instructionsAuthorizeCiFix(presetById['read-only'].text)).toBe(false);
+
+		// Agent-specific overrides (later layer wins, including conditional restrictions and blanket stops).
+		expect(
+			instructionsAuthorizeCiFix([
+				presetById['ship-it'].text,
+				'Fix failing CI checks only if I approve.',
+			])
+		).toBe(false);
+		expect(instructionsAuthorizeCiFix([presetById['ship-it'].text, 'Ask me first.'])).toBe(false);
+		expect(instructionsAuthorizeCiFix([presetById['ship-it'].text, 'Read-only.'])).toBe(false);
 		expect(
 			instructionsAuthorizeCiFix([
 				'Push feature branches and fix failing CI checks until the PR is green.',
@@ -161,6 +186,25 @@ describe('pianola-pr-watch', () => {
 				'Push feature branches and fix failing CI checks.',
 			])
 		).toBe(true);
+
+		// Saved reading conditions (non-goal conditions) and asks also block automatic repairs.
+		expect(
+			instructionsAuthorizeCiFix(
+				['Fix failing CI checks.'],
+				[
+					{
+						allows: [
+							{
+								what: 'Fix failing CI checks',
+								quote: 'Fix failing CI checks.',
+								condition: 'only when build is flaky',
+							},
+						],
+						asks: [],
+					},
+				]
+			)
+		).toBe(false);
 	});
 
 	it('respects agent-specific instruction overrides during background polling', async () => {

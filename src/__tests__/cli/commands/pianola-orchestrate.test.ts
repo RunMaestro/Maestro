@@ -88,6 +88,7 @@ vi.mock('../../../cli/services/agent-run-store', () => ({
 }));
 
 import {
+	checkoutKey,
 	choosePianolaToolType,
 	PIANOLA_COLD_START_TOOL_TYPE,
 	pianolaOrchestrate,
@@ -2040,11 +2041,7 @@ describe('worktree isolation, provider compatibility, and validation rebasing', 
 		expect(siblingUsesCheckout(tasks, claimed, 't1', '/repo/app')).toBe(false);
 
 		// Once t1 claims /repo/app in the same iteration, t2 sees the collision immediately.
-		const normalized =
-			process.platform === 'win32'
-				? path.resolve('/repo/app').toLowerCase()
-				: path.resolve('/repo/app');
-		claimed.set(normalized, 't1');
+		claimed.set(checkoutKey('/repo/app'), 't1');
 		expect(siblingUsesCheckout(tasks, claimed, 't2', '/repo/app')).toBe(true);
 		expect(siblingUsesCheckout(tasks, claimed, 't1', '/repo/app')).toBe(false);
 	});

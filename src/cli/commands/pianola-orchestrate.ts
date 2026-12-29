@@ -83,6 +83,7 @@ import { AgentRunSignals } from '../../main/agent-run/signals';
 import { pianolaTaskAgentRunId, type AgentRun, type AgentRunStatus } from '../../shared/agent-run';
 import { tabProcessId } from '../../shared/maestro-lib/runtime/server-frames';
 import { AGENT_CREATION_CLI_TIMEOUT_MS } from '../../shared/agentConstants';
+import { isPathAtOrUnderRoot, normalizeWorktreePath } from '../../shared/worktreePaths';
 import { exitIfMaestroNotRunning } from '../services/session-command';
 
 const DEFAULT_INTERVAL_SECONDS = 5;
@@ -418,9 +419,9 @@ async function runSandbox(
 	});
 }
 
-function checkoutKey(p: string): string {
-	const resolved = path.resolve(p).replace(/[\\/]+$/, '');
-	return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+export function checkoutKey(p: string): string {
+	const normalized = normalizeWorktreePath(path.resolve(p));
+	return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
 function sameCheckoutPath(a: string, b: string): boolean {
@@ -428,8 +429,7 @@ function sameCheckoutPath(a: string, b: string): boolean {
 }
 
 function isSameOrInsideCheckout(root: string, candidate: string): boolean {
-	const rel = path.relative(checkoutKey(root), checkoutKey(candidate));
-	return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+	return isPathAtOrUnderRoot(checkoutKey(candidate), checkoutKey(root));
 }
 
 function isAbsoluteOrDrivePath(p: string): boolean {
@@ -1490,14 +1490,24 @@ export async function pianolaOrchestrate(
 						worktreeResult.error &&
 						/was created but is not saved yet/i.test(worktreeResult.error)
 					) {
-						// Do not fall back to a second session when a worktree child was already created.
-						return { error: worktreeResult.error };
+						const createdId =
+							worktreeResult.sessionId ||
+							/Worktree agent\s+(\S+)\s+was created/i.exec(worktreeResult.error)?.[1];
+						// Hold for reconciliation with the created child ID so retries never spawn duplicate worktrees.
+						return {
+							error: worktreeResult.error,
+							...(createdId ? { agentId: createdId } : {}),
+							holdForReconciliation: true,
+						};
 					}
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
 					if (/timed out|timeout|disconnected|closed/i.test(message)) {
-						// Outcome is unconfirmed; avoid creating a duplicate regular session.
-						return { error: `create_worktree_session outcome unconfirmed: ${message}` };
+						// Outcome is unconfirmed; hold for reconciliation instead of spawning duplicate worktrees.
+						return {
+							error: `create_worktree_session outcome unconfirmed (branch ${branchName}): ${message}`,
+							holdForReconciliation: true,
+						};
 					}
 					// Confirmed unsupported/rejected on this host: fall back to standard session.
 				}

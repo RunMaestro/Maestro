@@ -108,7 +108,7 @@ export interface OrchestratorDeps {
 				cwd?: string;
 				validation?: PianolaTaskValidation;
 		  }
-		| { error: string }
+		| { error: string; agentId?: string; holdForReconciliation?: boolean }
 	>;
 	/** Send the task's prompt to the bound agent, returning success and the tab it landed in. */
 	dispatch: (
@@ -551,6 +551,19 @@ export async function runOrchestratorIteration(
 
 		const agentResult = await deps.ensureAgent(task);
 		if ('error' in agentResult) {
+			if (agentResult.holdForReconciliation) {
+				plan = markTaskStatus(plan, task.id, 'needs_review', {
+					...(agentResult.agentId ? { agentId: agentResult.agentId } : {}),
+					holdReason: 'delivery_uncertain',
+					error: agentResult.error,
+				});
+				deps.persist(plan);
+				runningCount += 1;
+				deps.log(
+					`[orchestrator] task "${task.id}" needs_review (reconcile before retry: ${agentResult.error})`
+				);
+				continue;
+			}
 			// Expected failure: no agent available yet. Leave pending; retry next tick.
 			deps.log(`[orchestrator] task "${task.id}" pending (ensureAgent: ${agentResult.error})`);
 			continue;

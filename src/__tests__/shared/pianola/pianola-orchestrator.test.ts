@@ -938,4 +938,35 @@ describe('runOrchestratorIteration with Grok agents', () => {
 		expect(finished.done).toBe(true);
 		expect(typeof finished.state.plan.completedAt).toBe('number');
 	});
+
+	it('holds a task for reconciliation with its created child id instead of repeatedly creating worktrees', async () => {
+		const ensureAgent: OrchestratorDeps['ensureAgent'] = vi.fn(async () => ({
+			error: 'Worktree agent wt-unsaved was created but is not saved yet.',
+			agentId: 'wt-unsaved',
+			holdForReconciliation: true,
+		}));
+		const dispatch = vi.fn(async () => ({ success: true, tabId: 'tab-1' }));
+		const p = plan([task({ id: 'A' })]);
+		const first = await runOrchestratorIteration(
+			initialOrchestratorState(p),
+			makeDeps({ ensureAgent, dispatch }),
+			{ concurrencyLimit: 1 }
+		);
+		expect(taskOf(first.state, 'A')).toMatchObject({
+			status: 'needs_review',
+			agentId: 'wt-unsaved',
+			holdReason: 'delivery_uncertain',
+			error: 'Worktree agent wt-unsaved was created but is not saved yet.',
+		});
+		expect(dispatch).not.toHaveBeenCalled();
+
+		// A subsequent tick must not retry ensureAgent and spawn another worktree.
+		const second = await runOrchestratorIteration(
+			first.state,
+			makeDeps({ ensureAgent, dispatch }),
+			{ concurrencyLimit: 1 }
+		);
+		expect(ensureAgent).toHaveBeenCalledTimes(1);
+		expect(taskOf(second.state, 'A')?.status).toBe('needs_review');
+	});
 });
