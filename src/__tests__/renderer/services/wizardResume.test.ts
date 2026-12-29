@@ -12,7 +12,13 @@ import {
 
 type Listener = (...args: any[]) => void;
 type Entry = { role: 'user' | 'assistant'; content: string };
-type Turn = { id?: string; reply?: string; fail?: string; stderr?: boolean };
+type Turn = {
+	id?: string;
+	reply?: string;
+	fail?: string;
+	stderr?: boolean;
+	beforeExit?: () => void;
+};
 
 const maestro = window.maestro as any;
 let listeners: Record<string, Set<Listener>>;
@@ -26,6 +32,8 @@ const answer = (message: string) => JSON.stringify({ confidence: 50, ready: fals
 interface Driver {
 	settings: Record<string, any>;
 	send: (text: string, history: Entry[]) => Promise<{ success: boolean; error?: string }>;
+	/** What the user's Stop does: the Setup Wizard ends the conversation, the inline one the message. */
+	stop: () => void;
 }
 
 function setupWizard(): Driver {
@@ -41,6 +49,7 @@ function setupWizard(): Driver {
 			await conversationManager.startConversation(settings as any);
 			return conversationManager.sendMessage(text, history as any);
 		},
+		stop: () => void conversationManager.endConversation(),
 	};
 }
 
@@ -53,6 +62,7 @@ function inlineWizard(): Driver {
 		autoRunFolderPath: '/p/docs',
 	};
 	let session: InlineWizardConversationSession | undefined;
+	let stopped = false;
 	return {
 		settings,
 		send: async (text, history) => {
@@ -60,10 +70,19 @@ function inlineWizard(): Driver {
 			Object.assign(session, {
 				agentType: settings.agentType,
 				directoryPath: settings.directoryPath,
+				sessionCustomPath: settings.sessionCustomPath,
+				sessionCustomArgs: settings.sessionCustomArgs,
 				sessionCustomEnvVars: settings.sessionCustomEnvVars,
+				sessionCustomModel: settings.model,
+				sessionCustomEffort: settings.sessionCustomEffort,
+				sessionClaudeTokenSource: settings.claudeTokenSource,
 				sessionSshRemoteConfig: settings.sshRemoteConfig,
 			});
-			return sendWizardMessage(session, text, history as any);
+			stopped = false;
+			return sendWizardMessage(session, text, history as any, { isCanceled: () => stopped });
+		},
+		stop: () => {
+			stopped = true;
 		},
 	};
 }
@@ -100,6 +119,7 @@ describe.each<[string, () => Driver]>([
 					const type = /no rollout found/.test(turn.fail) ? 'session_not_found' : 'network_error';
 					emit('onAgentError', sessionId, { type, message: turn.fail });
 				} else emit('onData', sessionId, answer(turn.reply ?? 'ok'));
+				turn.beforeExit?.();
 				emit('onExit', sessionId, turn.fail ? 1 : 0);
 			}, 0);
 			return { success: true };
@@ -170,7 +190,12 @@ describe.each<[string, () => Driver]>([
 	it.each<[string, Record<string, unknown>]>([
 		['agent', { agentType: 'claude-code' }],
 		['folder', { directoryPath: '/other' }],
+		['path', { sessionCustomPath: '/bin/codex-2' }],
+		['arguments', { sessionCustomArgs: '--search' }],
 		['environment', { sessionCustomEnvVars: { CODEX_HOME: '/account-2' } }],
+		['model', { model: 'other-model' }],
+		['effort', { sessionCustomEffort: 'high' }],
+		['token source', { claudeTokenSource: { enableMaestroP: true } }],
 		['SSH host', { sshRemoteConfig: { enabled: true, remoteId: 'box' } }],
 	])('sends the whole conversation after the %s changed', async (_what, change) => {
 		turns = [{ id: 's1' }, { id: 's2' }];
@@ -214,6 +239,25 @@ describe.each<[string, () => Driver]>([
 		expect(result.success).toBe(false);
 		expect(result.error).not.toMatch(/session|rollout/i);
 		expect(spawns()).toHaveLength(3);
+	});
+
+	it('does not start over when the user stops the message', async () => {
+		const gone = 'no rollout found for thread id s1';
+		turns = [{ id: 's1' }, { fail: gone, beforeExit: () => wizard.stop() }, { id: 's2' }];
+		await wizard.send('a', []);
+		expect(await wizard.send('b', [user('a'), assistant('ok')])).toMatchObject({ success: false });
+		expect(spawns()).toHaveLength(2);
+	});
+
+	it('starts no process for a message stopped before its launch', async () => {
+		const lookUp = maestro.agents.get;
+		maestro.agents.get = vi.fn((id: string) => {
+			wizard.stop();
+			return lookUp(id);
+		});
+		turns = [{ id: 's1' }];
+		expect(await wizard.send('a', [])).toMatchObject({ success: false });
+		expect(spawns()).toHaveLength(0);
 	});
 
 	it('does not run a failed turn twice, and sends the whole conversation next time', async () => {

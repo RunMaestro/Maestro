@@ -411,6 +411,8 @@ class ConversationManager {
 				customPath: session.sessionCustomPath,
 				customArgs: session.sessionCustomArgs,
 				customEnvVars: session.sessionCustomEnvVars,
+				model: session.model,
+				effort: session.sessionCustomEffort,
 				claudeTokenSource: session.claudeTokenSource,
 				harnessControlMode: session.harnessControlMode,
 			};

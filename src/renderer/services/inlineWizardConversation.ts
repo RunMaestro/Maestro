@@ -228,6 +228,8 @@ export interface ConversationCallbacks {
 	onComplete?: (result: InlineWizardSendResult) => void;
 	/** Called when an error occurs */
 	onError?: (error: string) => void;
+	/** Whether the user stopped this message, so no process may start for it anymore */
+	isCanceled?: () => boolean;
 }
 
 /**
@@ -756,6 +758,8 @@ export async function sendWizardMessage(
 			customPath: session.sessionCustomPath,
 			customArgs: session.sessionCustomArgs,
 			customEnvVars: session.sessionCustomEnvVars,
+			model: session.sessionCustomModel,
+			effort: session.sessionCustomEffort,
 			claudeTokenSource: session.sessionClaudeTokenSource,
 		};
 		const resumeSessionId = wizardSessionToResume(
@@ -789,7 +793,10 @@ export async function sendWizardMessage(
 			: session.agentType === 'grok'
 				? [...GROK_WIZARD_DISCOVERY_ARGS]
 				: [];
-		if (!session.isActive) return { success: false, error: 'Session is not active' };
+		// The user may have ended the wizard or stopped this message in the meantime.
+		if (!session.isActive || callbacks?.isCanceled?.()) {
+			return { success: false, error: 'Session is not active' };
+		}
 
 		let providerSessionId = resumeSessionId;
 		let sessionLost = false;

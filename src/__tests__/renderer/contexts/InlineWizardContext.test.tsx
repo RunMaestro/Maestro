@@ -228,6 +228,37 @@ describe('InlineWizardContext', () => {
 			expect(seen).toEqual(['first', 'second', 'second']);
 		});
 
+		it('tells the running message that the user stopped it', async () => {
+			setCapabilitiesCache('claude-code', { ...DEFAULT_CAPABILITIES, supportsWizard: true });
+			const { result } = renderHook(() => useInlineWizardContext(), { wrapper: createWrapper() });
+			let isCanceled: (() => boolean) | undefined;
+			let finish = () => {};
+			vi.mocked(sendWizardMessage).mockImplementationOnce(
+				(_session, _text, _history, callbacks) => {
+					isCanceled = callbacks?.isCanceled;
+					return new Promise((resolve) => {
+						finish = () => resolve({ success: false, error: 'stopped' });
+					});
+				}
+			);
+			await act(async () => {
+				await result.current.startWizard('new', undefined, '/test/project', 'claude-code');
+			});
+			await act(async () => {
+				void result.current.sendMessage('a');
+			});
+			expect(isCanceled?.()).toBe(false);
+
+			await act(async () => {
+				await result.current.cancelTurn();
+			});
+			expect(isCanceled?.()).toBe(true);
+
+			await act(async () => finish());
+			clearCapabilitiesCache();
+			expect(result.current.state.error).toBeNull();
+		});
+
 		it('should reset conversation history when starting', async () => {
 			const { result } = renderHook(() => useInlineWizardContext(), {
 				wrapper: createWrapper(),
