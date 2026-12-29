@@ -2,6 +2,13 @@
 
 import { useState } from 'react';
 import { formatRelativeTime, formatTimestamp } from '../../../shared/formatters';
+import type {
+	PianolaBriefGoal,
+	PianolaBriefGoalTask,
+} from '../../../shared/pianola/pianola-programs';
+import type { PianolaPrStatus } from '../../../main/pianola/pianola-pr-watch';
+import type { Session } from '../../types';
+import { useOptionalGitBranch } from '../../contexts/GitStatusContext';
 import { enqueuePromptForTab } from '../../services/queuedPrompt';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -16,7 +23,8 @@ import { clearAway } from './usePianolaFeed';
 type Open = (agentId: string, tabId?: string) => void;
 
 /** Rows before the rest waits behind one line. */
-const SHOWN = 5;
+const MOVING_SHOWN = 12;
+const FINISHED_SHOWN = 6;
 
 export function Away({ away, onOpen }: { away: AwaySummary; onOpen: Open }) {
 	return (
@@ -50,35 +58,57 @@ export function Away({ away, onOpen }: { away: AwaySummary; onOpen: Open }) {
 	);
 }
 
+const PHASE_LABEL: Record<MovingChat['phase'], string> = {
+	reading: 'Reading',
+	steering: 'Steering',
+	working: 'Working',
+};
+
 function describeMoving({ reading, told, steps }: MovingChat): string {
-	if (reading) return 'Reading what it just said';
-	if (!told) return 'Working';
-	return `Told it: ${told.replace(/\s+/g, ' ')}${steps > 1 ? ` (${steps} steps so far)` : ''}`;
+	if (reading) return 'Evaluating the finished turn';
+	if (!told) return 'Running autonomously';
+	return `Told it: ${told.replace(/\s+/g, ' ')}${steps > 1 ? ` (${steps} steps)` : ''}`;
 }
 
 export function Moving({ chats: { moving }, onOpen }: { chats: DrivingData; onOpen: Open }) {
 	const [all, setAll] = useState(false);
+	const gitBranch = useOptionalGitBranch();
 	if (moving.length === 0) return null;
 	return (
-		<Section title="Moving">
+		<Section title={`Live fleet (${moving.length})`}>
 			<ul className="pnl-rows">
-				{moving.slice(0, all ? undefined : SHOWN).map((chat) => (
-					<li key={chat.tabId}>
-						<button
-							type="button"
-							className="pnl-work"
-							onClick={() => onOpen(chat.agentId, chat.tabId)}
-						>
-							<strong>{chat.agentName}</strong>
-							<span>{chat.goal}</span>
-							<small>{describeMoving(chat)}</small>
-						</button>
-					</li>
-				))}
+				{moving.slice(0, all ? undefined : MOVING_SHOWN).map((chat) => {
+					const branch = chat.branch || gitBranch?.getBranchInfo(chat.agentId)?.branch;
+					return (
+						<li key={chat.tabId}>
+							<button
+								type="button"
+								className="pnl-work"
+								onClick={() => onOpen(chat.agentId, chat.tabId)}
+							>
+								<span className="pnl-work-head">
+									<strong>{chat.agentName}</strong>
+									<span className="pnl-pill" data-tone={chat.phase === 'reading' ? 'warn' : 'on'}>
+										{PHASE_LABEL[chat.phase]}
+									</span>
+									{branch && <span className="pnl-pill pnl-pill-muted">{branch}</span>}
+									{chat.steps > 0 && (
+										<span className="pnl-meta">
+											{chat.steps} {chat.steps === 1 ? 'step' : 'steps'}
+										</span>
+									)}
+									<span className="pnl-meta">{formatRelativeTime(chat.since)}</span>
+								</span>
+								<span>{chat.goal}</span>
+								<small>{describeMoving(chat)}</small>
+							</button>
+						</li>
+					);
+				})}
 			</ul>
-			{moving.length > SHOWN && (
+			{moving.length > MOVING_SHOWN && (
 				<PnlButton kind="quiet" onClick={() => setAll((value) => !value)}>
-					{all ? 'Show fewer' : `${moving.length - SHOWN} more`}
+					{all ? 'Show fewer' : `${moving.length - MOVING_SHOWN} more`}
 				</PnlButton>
 			)}
 		</Section>
@@ -120,51 +150,265 @@ function Decided({ choice, chat }: { choice: DecidedForYou; chat: FinishedChat }
 	);
 }
 
+const PR_CHECK_LABEL: Record<NonNullable<FinishedChat['prChecks']>, string> = {
+	pass: 'CI passing',
+	fail: 'CI failing',
+	pending: 'CI running',
+};
+
 export function Finished({ chats: { finished }, onOpen }: { chats: DrivingData; onOpen: Open }) {
 	const [all, setAll] = useState(false);
+	const gitBranch = useOptionalGitBranch();
 	if (finished.length === 0) return null;
 	return (
-		<Section title="Finished today">
+		<Section title="Ready to ship">
 			<ul className="pnl-rows">
-				{finished.slice(0, all ? undefined : SHOWN).map((chat) => (
-					<li key={chat.id}>
-						<button
-							type="button"
-							className="pnl-work"
-							title={chat.reason}
-							onClick={() => onOpen(chat.agentId, chat.tabId)}
-						>
-							<strong>{chat.agentName}</strong>
-							<span>{chat.goal}</span>
-							<small>
-								{chat.proof?.replace(/`/g, '') ??
-									(chat.unchecked ? 'Done, no check on record' : 'Done, nothing to run')}
-								, {formatRelativeTime(chat.at)}
-							</small>
-						</button>
-						{chat.repaired && (
-							<div className="pnl-decided">
-								<p>
-									<span className="pnl-meta">Repaired on the way: </span>
-									{chat.repaired}
-								</p>
+				{finished.slice(0, all ? undefined : FINISHED_SHOWN).map((chat) => {
+					const branch = chat.branch || gitBranch?.getBranchInfo(chat.agentId)?.branch;
+					return (
+						<li key={chat.id}>
+							<button
+								type="button"
+								className="pnl-work"
+								title={chat.reason}
+								onClick={() => onOpen(chat.agentId, chat.tabId)}
+							>
+								<span className="pnl-work-head">
+									<strong>{chat.agentName}</strong>
+									{branch && <span className="pnl-pill pnl-pill-muted">{branch}</span>}
+									{chat.proof && (
+										<span className="pnl-pill" data-tone="on">
+											{chat.proof.replace(/`/g, '')}
+										</span>
+									)}
+									{chat.diffSummary && (
+										<span className="pnl-pill pnl-pill-muted">{chat.diffSummary}</span>
+									)}
+									{chat.prChecks && (
+										<span
+											className="pnl-pill"
+											data-tone={
+												chat.prChecks === 'pass' ? 'on' : chat.prChecks === 'fail' ? 'bad' : 'warn'
+											}
+										>
+											{chat.prNumber ? `PR #${chat.prNumber} · ` : ''}
+											{PR_CHECK_LABEL[chat.prChecks]}
+										</span>
+									)}
+								</span>
+								<span>{chat.goal}</span>
+								<small>
+									{!chat.proof && (chat.unchecked ? 'Done, no check on record · ' : 'Done · ')}
+									{formatRelativeTime(chat.at)}
+								</small>
+							</button>
+							{chat.prUrl && /^https?:\/\//i.test(chat.prUrl) && (
+								<div className="pnl-decided">
+									<a
+										className="pnl-link"
+										href={chat.prUrl}
+										target="_blank"
+										rel="noopener noreferrer"
+									>
+										Open PR {chat.prNumber ? `#${chat.prNumber}` : ''}
+									</a>
+								</div>
+							)}
+							{chat.repaired && (
+								<div className="pnl-decided">
+									<p>
+										<span className="pnl-meta">Repaired on the way: </span>
+										{chat.repaired}
+									</p>
+								</div>
+							)}
+							{chat.decided.length > 0 && (
+								<div className="pnl-decided" role="group" aria-label="Decided for you">
+									{chat.decided.map((choice) => (
+										<Decided key={choice.id} choice={choice} chat={chat} />
+									))}
+								</div>
+							)}
+						</li>
+					);
+				})}
+			</ul>
+			{finished.length > FINISHED_SHOWN && (
+				<PnlButton kind="quiet" onClick={() => setAll((value) => !value)}>
+					{all ? 'Show fewer' : `${finished.length - FINISHED_SHOWN} more`}
+				</PnlButton>
+			)}
+		</Section>
+	);
+}
+
+const GOAL_TASK_TONE: Record<PianolaBriefGoalTask['status'], 'on' | 'warn' | 'bad' | undefined> = {
+	done: 'on',
+	running: 'on',
+	fixing: 'warn',
+	needs_review: 'warn',
+	failed: 'bad',
+	blocked: 'bad',
+	pending: undefined,
+	skipped: undefined,
+};
+
+const GOAL_TASK_LABEL: Record<PianolaBriefGoalTask['status'], string> = {
+	done: 'Done',
+	running: 'Running',
+	fixing: 'Fixing',
+	needs_review: 'Review',
+	failed: 'Failed',
+	blocked: 'Blocked',
+	pending: 'Queued',
+	skipped: 'Skipped',
+};
+
+/** Live Goal DAG cards for active and recently completed multi-step plans on Now. */
+export function Goals({
+	goals,
+	sessions,
+	onOpen,
+}: {
+	goals: readonly PianolaBriefGoal[];
+	sessions: readonly Session[];
+	onOpen: Open;
+}) {
+	if (goals.length === 0) return null;
+	const nameById = new Map(sessions.map((session) => [session.id, session.name]));
+	return (
+		<Section title="Goals">
+			<div className="pnl-stack">
+				{goals.map((goal) => {
+					const hasFailures = goal.tasks.some(
+						(task) => task.status === 'failed' || task.status === 'blocked'
+					);
+					const allSucceeded = goal.complete && goal.done === goal.total;
+					const goalTone = allSucceeded ? 'on' : goal.complete && hasFailures ? 'bad' : 'warn';
+					const goalLabel = allSucceeded
+						? 'Complete'
+						: goal.complete && hasFailures && goal.done === 0
+							? 'Failed'
+							: `${goal.done}/${goal.total} done`;
+					return (
+						<article key={goal.id} className="pnl-card pnl-goal">
+							<div className="pnl-card-head">
+								<strong>{goal.title}</strong>
+								<span className="pnl-pill" data-tone={goalTone}>
+									{goalLabel}
+								</span>
+								<span className="pnl-meta">
+									{formatRelativeTime(
+										goal.complete && goal.completedAt ? goal.completedAt : goal.createdAt
+									)}
+								</span>
 							</div>
-						)}
-						{chat.decided.length > 0 && (
-							<div className="pnl-decided" role="group" aria-label="Decided for you">
-								{chat.decided.map((choice) => (
-									<Decided key={choice.id} choice={choice} chat={chat} />
-								))}
-							</div>
-						)}
+							<ul className="pnl-goal-tasks">
+								{goal.tasks.map((task) => {
+									const agentName = task.agentId ? nameById.get(task.agentId) : undefined;
+									const canJump = !!task.agentId && nameById.has(task.agentId);
+									return (
+										<li key={task.id} className="pnl-goal-task">
+											<span className="pnl-pill" data-tone={GOAL_TASK_TONE[task.status]}>
+												{GOAL_TASK_LABEL[task.status]}
+											</span>
+											<span className="pnl-goal-task-title">{task.title}</span>
+											{agentName && <span className="pnl-meta">{agentName}</span>}
+											{canJump && (
+												<button
+													type="button"
+													className="pnl-link pnl-goal-jump"
+													onClick={() => onOpen(task.agentId!, task.tabId)}
+												>
+													Open
+												</button>
+											)}
+										</li>
+									);
+								})}
+							</ul>
+						</article>
+					);
+				})}
+			</div>
+		</Section>
+	);
+}
+
+/** Live open pull requests on active driven branches, with 1-click CI fix dispatch. */
+export function OpenPullRequests({
+	prs,
+	fixing,
+	onFixFailing,
+	onOpen,
+}: {
+	prs: readonly PianolaPrStatus[];
+	fixing: boolean;
+	onFixFailing: () => void;
+	onOpen: Open;
+}) {
+	if (prs.length === 0) return null;
+	const hasFailing = prs.some((pr) => pr.checksFailed > 0);
+	return (
+		<Section
+			title="Open pull requests"
+			action={
+				hasFailing ? (
+					<PnlButton kind="primary" disabled={fixing} onClick={onFixFailing}>
+						{fixing ? 'Dispatching...' : 'Fix failing CI'}
+					</PnlButton>
+				) : undefined
+			}
+		>
+			<ul className="pnl-rows">
+				{prs.map((pr) => (
+					<li key={`${pr.cwd}#${pr.number}`}>
+						<div className="pnl-work">
+							<span className="pnl-work-head">
+								<strong>
+									PR #{pr.number} · {pr.agentName}
+								</strong>
+								<span className="pnl-pill pnl-pill-muted">{pr.branch}</span>
+								<span
+									className="pnl-pill"
+									data-tone={
+										pr.readyToMerge
+											? 'on'
+											: pr.checksFailed > 0
+												? 'bad'
+												: pr.checksPending > 0
+													? 'warn'
+													: undefined
+									}
+								>
+									{pr.readyToMerge
+										? `Ready to merge (${pr.checksPassed} checks)`
+										: pr.checksFailed > 0
+											? `${pr.checksFailed} failing`
+											: pr.checksPending > 0
+												? `${pr.checksPending} running`
+												: `${pr.checksPassed} passed`}
+								</span>
+							</span>
+							{pr.failedChecks.length > 0 && <small>Failing: {pr.failedChecks.join(', ')}</small>}
+							<span className="pnl-actions mt-1">
+								{/^https?:\/\//i.test(pr.url) && (
+									<a className="pnl-link" href={pr.url} target="_blank" rel="noopener noreferrer">
+										View PR
+									</a>
+								)}
+								<button
+									type="button"
+									className="pnl-link"
+									onClick={() => onOpen(pr.agentId, pr.tabId)}
+								>
+									Open chat
+								</button>
+							</span>
+						</div>
 					</li>
 				))}
 			</ul>
-			{finished.length > SHOWN && (
-				<PnlButton kind="quiet" onClick={() => setAll((value) => !value)}>
-					{all ? 'Show fewer' : `${finished.length - SHOWN} more`}
-				</PnlButton>
-			)}
 		</Section>
 	);
 }

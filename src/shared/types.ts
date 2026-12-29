@@ -369,6 +369,8 @@ export interface SessionInfo {
 	 * Set on parent agents from the Git menu's Configure Worktrees dialog.
 	 */
 	worktreeConfig?: SessionWorktreeConfig;
+	/** Links a worktree child session back to its parent agent session. */
+	parentSessionId?: string;
 	/** Left Bar bookmark - pins the agent to the Bookmarks section at the top. */
 	bookmarked?: boolean;
 	/** Studio session kind: omitted or `'agent'` = long-lasting configured agent; `'conversation'` = lightweight project thread. */

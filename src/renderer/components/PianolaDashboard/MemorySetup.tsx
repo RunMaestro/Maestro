@@ -18,6 +18,7 @@ import {
 	withMemoryProvider,
 	type MemoryProviderId,
 } from '../../../shared/pianola/memory-providers';
+import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
 import { PnlButton } from './controls';
 import { MemoryAdvanced, historyProviderName } from './MemoryAdvanced';
@@ -202,6 +203,10 @@ export function MemorySetup({
 	onClose?: () => void;
 }) {
 	const cliProviders = state.cliProviders ?? [];
+	const pianolaProvider = useSessionStore(
+		(store) => store.sessions.find((session) => session.isPianola)?.toolType
+	);
+	const matchingPianolaCli = cliProviders.find((cli) => cli.id === pianolaProvider);
 	const preset = memoryProviderPreset(memoryProviderId(config));
 	const reader = readerOf(config.mode);
 	const cliReady = cliProviders.some((cli) => cli.id === config.cliProvider);
@@ -275,7 +280,15 @@ export function MemorySetup({
 			</section>
 
 			<section aria-labelledby="pnl-memory-reader">
-				<h3 id="pnl-memory-reader">2. Who reads it?</h3>
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<h3 id="pnl-memory-reader">2. Who reads it?</h3>
+					{matchingPianolaCli &&
+						!(reader === 'cli' && config.cliProvider === matchingPianolaCli.id) && (
+							<PnlButton kind="quiet" disabled={busy} onClick={() => choose(matchingPianolaCli.id)}>
+								Match Pianola's brain ({matchingPianolaCli.name})
+							</PnlButton>
+						)}
+				</div>
 				<p className="pnl-soft">
 					A model turns your chats into short facts. The facts stay on this device either way.
 				</p>

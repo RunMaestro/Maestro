@@ -29,6 +29,7 @@ import type {
 } from '../../shared/pianola/pianola-attention';
 import type { PianolaReaderSetting, PianolaReaderTestResult } from '../pianola/pianola-turn-reader';
 import type { PianolaSweepResult } from '../pianola/pianola-driver-host';
+import type { PianolaPrWatchResult } from '../pianola/pianola-pr-watch';
 import type { PianolaBriefingReport } from '../../shared/pianola/pianola-briefing';
 import type { PianolaInstructions } from '../../shared/pianola/turn/instructions';
 import type { PianolaScopeDeliveryResult } from '../../shared/pianola/pianola-scope-cycle';
@@ -130,6 +131,9 @@ export function createPianolaApi() {
 		testReader: (): Promise<PianolaReaderTestResult> => ipcRenderer.invoke('pianola:test-reader'),
 		/** Immediately sweep pre-existing idle waiting chats across active driving scopes. */
 		sweepWaiting: (): Promise<PianolaSweepResult> => ipcRenderer.invoke('pianola:sweep-waiting'),
+		/** Inspect open pull requests and CI checks for driven agents, optionally dispatching fixes. */
+		getPrStatus: (options?: { fix?: boolean }): Promise<PianolaPrWatchResult> =>
+			ipcRenderer.invoke('pianola:pr-status', options),
 		/** What the person dismissed, and when they were last here. */
 		getAttention: (): Promise<PianolaAttention> => ipcRenderer.invoke('pianola:get-attention'),
 		noteAttention: (change: PianolaAttentionChange): Promise<PianolaAttention> =>
