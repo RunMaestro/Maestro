@@ -3241,6 +3241,15 @@ One fixed Remote Control address through runmaestro.ai, free and with no account
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli live https [state]`
+
+Also serve the web interface over HTTPS on the local network, with a self-signed certificate: "on" or "off". No argument shows it.
+
+| Option          | Description                                                   | Default |
+| --------------- | ------------------------------------------------------------- | ------- |
+| `--port <port>` | HTTPS port (default 8443); alone, it moves HTTPS to this port | -       |
+| `--json`        | Output as JSON (for scripting)                                | -       |
+
 ## `maestro-cli tab`
 
 Manage an agent's tabs in the desktop app

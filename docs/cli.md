@@ -1174,6 +1174,12 @@ maestro-cli live on --tunnel
 maestro-cli live tunnel on
 maestro-cli live tunnel off
 
+# Also serve HTTPS on your network, with a self-signed certificate
+maestro-cli live https                                           # show the address and the certificate
+maestro-cli live https on
+maestro-cli live https on --port 9443
+maestro-cli live https off
+
 # Keep one remote URL for free, with no account: the stable link through runmaestro.ai
 maestro-cli live stable-link                                     # show it, and where it forwards
 maestro-cli live stable-link on
@@ -1190,6 +1196,8 @@ maestro-cli live tunnel-config --clear                           # back to quick
 `live on` and `live off` run the same main-process switch as the pill, so every open window's pill follows. They are explicit set verbs, safe to re-run: when Live is already in the requested state nothing restarts, the access token stays the same, and the command prints `Live mode was already on` (`changed: false` in JSON). `live off` also stops Remote Control (the tunnel), as the pill does; `live on` starts it only with `--tunnel`. A `live on` that does start the server gives the web interface a new URL token unless Persistent Web Link is on in the LIVE panel, which also keeps the port and brings Live back on after a restart.
 
 Remote Control needs `cloudflared` on your PATH (macOS: `brew install cloudflared`), and refuses while Live is off, because the only server running then is the local one `maestro-cli` itself talks to. It does not restart the server, so `live tunnel on` simply waits for the tunnel (up to 45 seconds) and prints its public URL. The LIVE panel's Remote Control row follows whatever the CLI does.
+
+`live https` is the same setting as **HTTPS** in the LIVE panel (see [HTTPS on Your Network](./remote-control#https-on-your-network)). It adds a second address beside the HTTP one, so nothing restarts and the CLI stays connected. The choice stays on this machine; while Live is off it is saved and starts with Live. A port in use exits 1 with the reason. The JSON payload is `{ success, https: { enabled, port, url, fingerprint, certificatePath, error? } }`; `live status --json` carries `https` too.
 
 A quick tunnel gets a new `*.trycloudflare.com` address each start. `live stable-link on` gives it one fixed link through runmaestro.ai, the same setting as **Stable Link** in the LIVE panel (see [A Stable Link](./remote-control#a-stable-link-free-no-account)). `off` and `rotate` first make runmaestro.ai forget the old link, and fail if it cannot be reached. The JSON payload is `{ success, stableLink: { url, slug, blocker, lastPublish } | null }`; `live status --json` carries `stableLink` too.
 

@@ -505,6 +505,7 @@ describe('web handlers', () => {
 				remoteControlUrl: null,
 				namedTunnel: null,
 				stableLink: null,
+				https: expect.objectContaining({ enabled: false, url: null }),
 			});
 		});
 
