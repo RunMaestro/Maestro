@@ -1597,32 +1597,54 @@ function SessionListInner(props: SessionListProps) {
 				)}
 				{leftSidebarOpen ? (
 					<>
-						{/* Three zones, left to right: identity, indicators, menu. The
-						    indicator band is the flexible one, so it centers itself in
-						    whatever the other two leave behind and reads as its own group
-						    rather than as a tail on the wordmark.
-
-						    This row neither wraps nor scrolls, so it needs a legitimate
-						    shrink target or any added indicator pushes the hamburger menu
-						    off the edge on a narrow sidebar. That role belongs to the
-						    now-playing pill's filename, which can be clipped without looking
-						    broken. The wordmark is drawn in full or dropped entirely - see
-						    `showWordmark`. */}
-						{showWordmark && (
-							<div className="flex items-center gap-2 shrink-0">
+						{/* Left zone: hamburger menu and optional wordmark on wide sidebars.
+						    The indicator band takes the remaining space and stays centered,
+						    with a matching spacer on the right when no wordmark is shown so
+						    the LIVE pill stays visually centered. */}
+						<div className="flex items-center gap-2 shrink-0">
+							{/* Hamburger Menu */}
+							<div className="relative z-30" ref={menuRef} data-tour="hamburger-menu">
+								<GhostIconButton
+									onClick={() => setMenuOpen(!menuOpen)}
+									padding="p-2"
+									title="Menu"
+									color={theme.colors.textDim}
+								>
+									<Menu className="w-4 h-4" />
+								</GhostIconButton>
+								{/* Menu Overlay */}
+								{menuOpen && (
+									<HamburgerDropdown
+										theme={theme}
+										isPhone={isXs}
+										onClose={() => setMenuOpen(false)}
+										dataTour="hamburger-menu-contents"
+									>
+										<HamburgerMenuContent
+											theme={theme}
+											onNewAgentSession={onNewAgentSession}
+											onCreateNewGroup={
+												!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined
+											}
+											openWizard={openWizard}
+											startTour={startTour}
+											setMenuOpen={setMenuOpen}
+										/>
+									</HamburgerDropdown>
+								)}
+							</div>
+							{showWordmark && (
 								<Wordmark
 									as="h1"
 									className="text-lg shrink-0 whitespace-nowrap"
 									style={{ color: theme.colors.textMain }}
 								/>
-							</div>
-						)}
+							)}
+						</div>
 
-						{/* Indicator band. `flex-1` is what centers it: it takes the space
-						    the identity and menu zones do not, and centers its contents in
-						    that. Anything status-shaped added to the header belongs here,
-						    not beside the wordmark. `min-w-0` so the now-playing filename
-						    stays the row's shrink target. */}
+						{/* Indicator band. `flex-1` centers status indicators in the remaining
+						    header width. `min-w-0` keeps the now-playing filename as the row's
+						    shrink target on narrow sidebars. */}
 						<div
 							data-testid="sidebar-header-indicators"
 							className="flex flex-1 items-center justify-center gap-2 min-w-0"
@@ -1650,7 +1672,7 @@ function SessionListInner(props: SessionListProps) {
 							    toggling it would kill the webserver the user's browser is
 							    currently connected to. */}
 							{!isWebDesktop() && (
-								<div className="ml-2 relative z-10" ref={liveOverlayRef} data-tour="remote-control">
+								<div className="relative z-10" ref={liveOverlayRef} data-tour="remote-control">
 									<button
 										onClick={() => {
 											if (!isLiveMode) {
@@ -1718,39 +1740,8 @@ function SessionListInner(props: SessionListProps) {
 								</div>
 							)}
 						</div>
-						<div className="flex items-center shrink-0">
-							{/* Hamburger Menu */}
-							<div className="relative z-30" ref={menuRef} data-tour="hamburger-menu">
-								<GhostIconButton
-									onClick={() => setMenuOpen(!menuOpen)}
-									padding="p-2"
-									title="Menu"
-									color={theme.colors.textDim}
-								>
-									<Menu className="w-4 h-4" />
-								</GhostIconButton>
-								{/* Menu Overlay */}
-								{menuOpen && (
-									<HamburgerDropdown
-										theme={theme}
-										isPhone={isXs}
-										onClose={() => setMenuOpen(false)}
-										dataTour="hamburger-menu-contents"
-									>
-										<HamburgerMenuContent
-											theme={theme}
-											onNewAgentSession={onNewAgentSession}
-											onCreateNewGroup={
-												!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined
-											}
-											openWizard={openWizard}
-											startTour={startTour}
-											setMenuOpen={setMenuOpen}
-										/>
-									</HamburgerDropdown>
-								)}
-							</div>
-						</div>
+						{/* Right balance spacer matching the hamburger button width when wordmark is hidden */}
+						{!showWordmark && <div className="w-8 shrink-0" aria-hidden="true" />}
 					</>
 				) : (
 					// The collapsed rail carries no media pill. The rail is an icon strip
