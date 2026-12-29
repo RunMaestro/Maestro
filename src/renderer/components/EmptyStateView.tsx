@@ -76,7 +76,7 @@ export function EmptyStateView({
 		<div className="flex-1 flex flex-col" style={{ backgroundColor: theme.colors.bgMain }}>
 			{/* Top Bar */}
 			<div
-				className="relative z-20 h-16 border-b flex items-center justify-between px-4 shrink-0"
+				className="unified-header-bar unified-header-traffic-inset relative z-20 h-16 border-b flex items-center justify-between px-4 shrink-0"
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 			>
 				{/* Left: Logo and Name */}

@@ -567,7 +567,10 @@ export const RightPanel = memo(
 				)}
 
 				{/* Tab Header */}
-				<div className="flex border-b h-16" style={{ borderColor: theme.colors.border }}>
+				<div
+					className="unified-header-bar flex border-b h-16"
+					style={{ borderColor: theme.colors.border }}
+				>
 					{(['files', 'history', ...(autoRunDisabled ? [] : ['autorun'])] as const).map((tab) => {
 						const label =
 							tab === 'autorun' ? 'Auto Run' : tab.charAt(0).toUpperCase() + tab.slice(1);

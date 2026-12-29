@@ -2697,3 +2697,34 @@ html[data-fx-toolbar='on'] .fx-btn.fx-primary {
 	color: #16171f !important;
 	font-weight: 600 !important;
 }
+
+/* Unified titlebar (Electron hiddenInset): top headers act as the window drag bar
+   and reserve clean inset for macOS traffic lights without a separate 40px top strip. */
+.maestro-app-shell[data-unified-titlebar='true'] .unified-header-bar {
+	-webkit-app-region: drag;
+}
+
+.maestro-app-shell[data-unified-titlebar='true'] .unified-header-bar button,
+.maestro-app-shell[data-unified-titlebar='true'] .unified-header-bar a,
+.maestro-app-shell[data-unified-titlebar='true'] .unified-header-bar input,
+.maestro-app-shell[data-unified-titlebar='true'] .unified-header-bar select,
+.maestro-app-shell[data-unified-titlebar='true'] .unified-header-bar [role='button'],
+.maestro-app-shell[data-unified-titlebar='true'] .unified-header-bar [data-no-drag='true'] {
+	-webkit-app-region: no-drag;
+}
+
+.maestro-app-shell[data-unified-titlebar='true'] .unified-header-traffic-inset {
+	padding-left: 80px;
+}
+
+.maestro-app-shell[data-unified-titlebar='true'] .maestro-side-panel--left[data-collapsed='true'] {
+	width: 78px !important;
+}
+
+.maestro-app-shell[data-unified-titlebar='true'] .unified-collapsed-wand-in-header {
+	display: none;
+}
+
+.maestro-app-shell:not([data-unified-titlebar='true']) .unified-collapsed-wand-below-header {
+	display: none;
+}

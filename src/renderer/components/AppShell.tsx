@@ -28,7 +28,7 @@ import { CadenzaLayer } from './Cadenza';
 import { ConcertoStageModal } from './Concerto/ConcertoStageModal';
 import { useCadenzaStore } from '../stores/cadenzaStore';
 import { useMovementStore } from '../stores/movementStore';
-import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
+import { useSessionStore } from '../stores/sessionStore';
 import type { Group, GroupChat, Theme } from '../types';
 import type { DrawerSwipeHandlers } from '../hooks/ui/useDrawerSwipes';
 
@@ -109,23 +109,7 @@ export function AppShell({
 	drawerSwipes,
 	onToastSessionClick,
 }: AppShellProps) {
-	// PERF: Title chrome self-sources a narrow slice so App does not pass
-	// activeSession into the shell (busy/log flushes stay off this paint path when
-	// App's chrome equality ignores state).
-	const titleGroupId = useSessionStore((s) => selectActiveSession(s)?.groupId);
-	const titleSessionName = useSessionStore((s) => selectActiveSession(s)?.name);
 	const sessionsReadOk = useSessionStore((s) => s.sessionsReadOk);
-	const titleTabLabel = useSessionStore((s) => {
-		const sess = selectActiveSession(s);
-		if (!sess) return null;
-		const activeTab = sess.aiTabs?.find((t) => t.id === sess.activeTabId);
-		if (!activeTab) return null;
-		return (
-			activeTab.name ||
-			(activeTab.agentSessionId ? activeTab.agentSessionId.split('-')[0].toUpperCase() : null)
-		);
-	});
-	const hasTitleSession = useSessionStore((s) => !!selectActiveSession(s));
 	// Unmounting the Concerto surfaces only hides them; their Zustand stores live
 	// outside React. Clear both stores when the feature is disabled so stale views
 	// do not return if the user enables it again later.
@@ -135,7 +119,7 @@ export function AppShell({
 		useMovementStore.getState().clearItems();
 	}, [concertoEnabled]);
 
-	const showTitleBar = shouldShowAppTitleStrip({
+	const useUnifiedTitleBar = shouldShowAppTitleStrip({
 		isMobileLandscape,
 		useNativeTitleBar,
 		isMdDownViewport,
@@ -146,9 +130,8 @@ export function AppShell({
 			// `font-mono` is deliberately absent. It resolves to the CODE face now
 			// (see tailwind.config.mjs), which is not what the shell wants, and it
 			// was already dead here - the inline fontFamily below has always won.
-			className={`flex maestro-app-shell w-full overflow-hidden transition-colors duration-300 ${
-				showTitleBar ? 'pt-10' : 'pt-0'
-			}`}
+			className="flex maestro-app-shell w-full overflow-hidden transition-colors duration-300 pt-0"
+			data-unified-titlebar={useUnifiedTitleBar ? 'true' : undefined}
 			style={
 				{
 					backgroundColor: theme.colors.bgMain,
@@ -164,49 +147,6 @@ export function AppShell({
 			// Panel-opening edge swipes. Empty unless a panel may open.
 			{...drawerSwipes.edge}
 		>
-			{showTitleBar && (
-				<div
-					className="chrome-sheen fixed top-0 left-0 right-0 h-10 flex items-center justify-center"
-					style={
-						{
-							WebkitAppRegion: 'drag',
-							backgroundColor: theme.colors.bgTitleBar ?? theme.colors.bgMain,
-						} as React.CSSProperties
-					}
-				>
-					{activeGroupChatId ? (
-						<span
-							className="text-xs select-none opacity-50"
-							style={{ color: theme.colors.textDim }}
-						>
-							Maestro Group Chat:{' '}
-							{groupChats.find((c) => c.id === activeGroupChatId)?.name || 'Unknown'}
-						</span>
-					) : (
-						hasTitleSession &&
-						titleSessionName && (
-							<span
-								className="text-xs select-none opacity-50"
-								style={{ color: theme.colors.textDim }}
-							>
-								{(() => {
-									const parts: string[] = [];
-									const group = groups.find((g) => g.id === titleGroupId);
-									if (group) {
-										parts.push(`${group.emoji} ${group.name}`);
-									}
-									parts.push(titleSessionName);
-									if (titleTabLabel) {
-										parts.push(titleTabLabel);
-									}
-									return parts.join(' | ');
-								})()}
-							</span>
-						)
-					)}
-				</div>
-			)}
-
 			{modals}
 			{standaloneModals}
 
