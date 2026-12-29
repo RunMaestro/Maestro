@@ -173,13 +173,24 @@ export type PoolOutput =
 	| { kind: 'classifier'; label: string; score: number; flagged: boolean; chunks: number }
 	| { kind: 'stt'; text: string };
 
-/** The kinds of model the pool runs. Live speech, wake words and voices stay on the computer in use. */
-export const POOL_MODEL_KINDS: readonly LocalModelKind[] = Object.freeze([
-	'text-gen',
-	'embedding',
-	'classifier',
-	'stt',
-] satisfies PoolWork['kind'][]);
+/**
+ * Whether the pool runs each kind of model. Every kind is listed, so a new one does
+ * not compile until someone decides. `false` is for what cannot wait for a network:
+ * the wake phrase and a spoken reply.
+ */
+const POOL_RUNS_KIND = {
+	'text-gen': true,
+	embedding: true,
+	classifier: true,
+	stt: true,
+	'wake-word': false,
+	tts: false,
+} as const satisfies Record<LocalModelKind, boolean> & Record<PoolWork['kind'], true>;
+
+/** Whether the pool runs this kind of model. */
+export function poolRunsKind(kind: LocalModelKind): boolean {
+	return POOL_RUNS_KIND[kind];
+}
 
 export interface PoolJob {
 	/** Made by the caller, so it can cancel the job. */

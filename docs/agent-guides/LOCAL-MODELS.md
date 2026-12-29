@@ -2,6 +2,28 @@
 
 Guide to the code an agent touches when it works on Local Models (the catalog, runtimes, the model server, the token proxy, System One, semantic search, the housekeeping tasks) or on A Cappella, the voice interface. Architecture lives in [docs/architecture/local-models.md](../architecture/local-models.md) and [docs/architecture/acappella/](../architecture/acappella/); user docs in [docs/local-models.md](../local-models.md) and [docs/voice-mode.md](../voice-mode.md).
 
+## All local inference goes through one function
+
+`runLocalInference()` in `src/main/local-models/pool/pool-router.ts` decides which of the user's computers runs a local model: this one, or a plugged-in one in the Maestro Pool. No feature opts in, and no feature may go around it. A bypass works on the author's machine and fails quietly for the user: it drains a laptop battery, needs its own download, and never uses the desktop beside it.
+
+| You need to...               | Call                                                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Generate text                | `generateText()` in `src/main/local-models/text-gen.ts`, or `runLocalTask()` in `task-router.ts` for a task the user assigns         |
+| Embed text                   | `embedTexts()` in `embeddings.ts`, or `runEmbeddingTask()`                                                                           |
+| Score text with a classifier | `classifyText()` in `classifier.ts`, or `runClassifierTask()`                                                                        |
+| Transcribe a recording       | `transcribeSpeech()` in `speech-to-text.ts`, or `runSpeechToTextTask()`                                                              |
+| Run a new kind of model      | Add the kind to `PoolWork` and `POOL_RUNS_KIND` in `src/shared/local-models/pool.ts`, and a service that calls `runLocalInference()` |
+
+The ESLint rule `local-inference/no-local-inference-bypass` (`eslint-rules/no-local-inference-bypass.mjs`) refuses three things in `src/`: a function or class that runs a model on this computer, an import of an inference package, and a hardcoded Ollama or LM Studio address in the main process. Its `ALLOWED` list names each exception and why. An entry its file no longer needs is an error.
+
+Exempt on purpose: the services and engines themselves, the lender (`pool-host.ts`), and live voice (streaming speech, the wake phrase, spoken replies), which cannot wait for a network. Agents and Auto Run on the model server do not use the pool yet. They stream over HTTP from the agent's own process, which the rule does not see.
+
+Known debt, older than the router. Do not copy it, and remove its `ALLOWED` entry when it moves:
+
+- **Pianola memory** loads its own encoder (`memory-models.ts`) and calls Ollama directly (`memory-relevance.ts`).
+- **Crew** calls Ollama or LM Studio directly (`src/main/crew/local-inference.ts`).
+- **The plugin media tool** runs `whisper-cli` as a process (`src/main/plugins/plugin-media-tools.ts`). The rule does not check for processes.
+
 ## Voice owns no model stack
 
 Local Models is the core service for every model, and A Cappella consumes it like any other feature. Voice words for a model (slot, capability, setup bundle) live in `src/shared/acappella/voice-models.ts`, keyed by core model id, and a local voice provider leases or loads its model through the core. Never add a catalog, a download path, or a runtime under `src/main/acappella/`.
@@ -111,6 +133,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **An agent's Maestro token proxy mode (`off | passthrough | compress | compress-early`):** `resolveTokenProxyMode()`, `asTokenProxyMode()`, `asStoredTokenProxyMode()`, `isCompressingTokenProxyMode()`, `TOKEN_PROXY_MODE_DESCRIPTIONS`, `tokenProxyRouteForAgent()`, `tokenProxyAgentGatewayUrl()`
 - **The global proxy default (new agents, followers, overrides):** `chooseTokenProxyDefault()`, `syncAgentsToTokenProxyDefault()`, `followTokenProxyDefault()`, `applyDefaultAgentTokenProxy()` in `src/renderer/services/agentGateway.ts`; `followsTokenProxyDefault()` in `token-proxy.ts`
 - **What the token proxy carried, saved and shortened:** `recordTokenProxyRequest()`, `proxyRequestFromLog()`, `readTokenProxyUsage()` in `src/main/local-models/proxy/request-stats.ts`; `getTokenProxyReport()`, `readTokenProxyBlock()` in `proxy/service.ts`; table `proxy_requests` via `src/main/stats/proxy-requests.ts`
+- **Whether token proxy compression pays (the holdout test):** `createHoldoutEnrollment()`, `conversationKey()` in `src/main/local-models/proxy/holdout.ts`; `compareProxyHoldout()`, `describeHoldoutResult()` in `src/shared/local-models/token-proxy-holdout.ts`; `getProxyHoldout()` in `src/main/stats/proxy-holdout.ts`
 - **How sure a token proxy figure is:** `proxyFigure()`, `addProxyFigures()`, `proxyBlockCountsProblem()`, `proxyProviderClassReading()` in `src/shared/local-models/token-proxy.ts`; `ProxyFigure`, `ProxyBlockCounts` in `src/shared/stats-types.ts`; `getProxyEffectiveness()` in `src/main/stats/proxy-effectiveness.ts`
 - **Saying the token proxy report (CLI, Settings, dashboard):** `describeProxyEffectiveness()`, `describeProxyHandling()`, `describeProxyAlgorithmCohort()`, `describeProviderUsage()`, `describeProxyRecovery()`, `describeProxyTrend()` in `src/shared/local-models/token-proxy-report.ts`
 - **Saying what the token proxy could have shortened (read opportunities):** `describeProxyOpportunities()`, `describeOpportunityPreview()`, `describeOpportunityIdentity()` in `src/shared/local-models/token-proxy-report.ts`
@@ -133,7 +156,6 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Whether a local source holds a large context (sizing a prompt budget):** `sourceHoldsLargeContext()`, `LARGE_CONTEXT_TOKENS`, `SMALL_CONTEXT_TOKENS` in `src/shared/local-models/source-context.ts`
 - **Gating a Cue run on a local model (`gate`):** `resolveCueGateDecision()`, `parseCueGateReply()`, `formatCueGateInput()`, `readCueGateRecord()` in `src/shared/cue/gate.ts`; `evaluateCueGate()` in `src/main/local-models/cue-gate.ts`; applied only in `dispatchSubscription()` (`src/main/cue/cue-dispatch-service.ts`)
 - **Telling the user a housekeeping task was skipped (`unavailable`):** `reportLocalTaskUnavailable()`, `clearLocalTaskNotice()` in `src/main/local-models/task-notices.ts` (logs every time, one yellow toast per task and agent; clear on `ok`)
-- **Whether token proxy compression pays (the holdout test):** `createHoldoutEnrollment()`, `conversationKey()` in `src/main/local-models/proxy/holdout.ts`; `compareProxyHoldout()`, `describeHoldoutResult()` in `src/shared/local-models/token-proxy-holdout.ts`; `getProxyHoldout()` in `src/main/stats/proxy-holdout.ts`
 - **Tokenizing text for an ONNX model:** `loadTokenizer(dir)`, `clearTokenizerCache()`, `padTokenizedRows()` in `src/main/local-models/tokenizer.ts` (truncation and `encodeWindows` keep the special tokens; never slice encoded ids)
 - **Running an ONNX encoder model:** `getOnnxEncoderPool()`, `encoderFeeds()` in `src/main/local-models/onnx-encoder.ts` (one idle-unloading session per model; never `InferenceSession.create` an encoder elsewhere)
 - **Embedding text for search by meaning:** `embedTexts(source, texts, { mode })` in `src/main/local-models/embeddings.ts` (unit vectors; `mode` picks the trained prefix; reach it through `runEmbeddingTask`)

@@ -4546,7 +4546,8 @@ Rules the code keeps:
 - **The same model means the same file.** An offer carries one SHA-256 over every file of the
   model. A job carries it too, and the lender checks it again.
 - **A new consumer calls a service, never an engine.** A direct call to `getLocalTextEngine()` or
-  another engine pool skips the pool. The `*Here` functions (`generateTextHere()` and its siblings)
+  another engine pool skips the pool, and ESLint refuses it
+  (`local-inference/no-local-inference-bypass`). The `*Here` functions (`generateTextHere()` and its siblings)
   skip it on purpose: they are what a lender runs, so a lent job is never lent on.
 - **A person does not wait for a sleeping computer.** A call that can run here gives members one
   second to answer. A member that fails a job loses its cached offer.

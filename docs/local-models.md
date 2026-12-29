@@ -1078,12 +1078,12 @@ The card is on **Models -> Sources**, below the model server. Sharing is off unt
 1. On the computer that does the work, turn on **Share this computer's models**. (`maestro-cli models pool set --share on`)
 2. On the computer that asks, add the first one as an SSH host, then turn it on under **Computers this one may ask**. (`maestro-cli models pool add <ssh-host>`)
 
-There is no third step. From then on, everything that uses a local model can run there.
+There is no third step. From then on, any task on a local model can run there.
 
 The same version of Maestro must be running on both computers. Setting this up works in one direction; do it again from the other side to share both ways. Each computer keeps its own choices, even when your Maestros share a Storage Location. Set them on the desktop app, or with the CLI while the app runs: a browser shows these switches but cannot change them.
 
 - **What uses it.** Every task assigned to a local model, whether you assign it or a [Model Map](#model-map) slot does: text tasks, screens and gates, the local judge, semantic search, model routing, the voice Brain, and dictation of a finished recording. Plugins that call a local model use it too. A task on Ollama, another endpoint or a cloud provider is not a local model, so it never does.
-- **What stays on this computer.** Live voice listening, the wake phrase and spoken replies, since they cannot wait for a network. Agents and Auto Run on the [model server](#model-server) also stay here.
+- **What stays on this computer.** Live voice listening, the wake phrase and spoken replies, since they cannot wait for a network. Agents and Auto Run on the [model server](#model-server) also stay here. So do Pianola memory, Crew, and the transcription tool a plugin can use: they run their own models, outside this page.
 - **The same model, always.** You choose a model from the Library, and only a computer with the same files runs it. If no computer can, the task fails with the reason. Maestro never tries another model or a cloud service instead.
 - **Which computer runs it.** This one, while it is plugged in and has the model. Otherwise a plugged-in computer in the pool, one with the model already loaded first. If none can, this computer runs it, on battery or not. Digests and semantic indexing wait for power instead (see below).
 - **A model you have not downloaded.** A model that only another computer has is in the **Maestro Pool** group of each picker. Assign it like any local model.

@@ -454,6 +454,16 @@ Field data from production crashes is how bugs get found, so do NOT swallow erro
 
 Code examples: [[CLAUDE-PATTERNS.md]] §15.
 
+### Local Inference Goes Through `runLocalInference()`
+
+**Non-negotiable.** `runLocalInference()` in `src/main/local-models/pool/pool-router.ts` is the one place that decides which of the user's computers runs a local model (the Maestro Pool). Every feature, plugin, and task that runs one MUST go through it.
+
+- **Call a service or a task:** `generateText()`, `embedTexts()`, `classifyText()`, `transcribeSpeech()`, or the task router. They call it for you.
+- **Never** open an engine, import an inference package, or call a hardcoded Ollama or LM Studio address from a feature. Never add a per-task pool switch.
+- ESLint enforces this (`local-inference/no-local-inference-bypass`, in CI). Its `ALLOWED` list holds the few exceptions with reasons. Do not add a feature to it, and never disable the rule: extend a service instead.
+
+Why, and what is exempt: [LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md#all-local-inference-goes-through-one-function).
+
 ### SSH Remote Execution Awareness
 
 Any feature that spawns an agent process (context grooming, group chat, batch operations, a new CLI spawn site) MUST support SSH remote execution. Without the wrapping, the agent runs locally against the remote's path.
