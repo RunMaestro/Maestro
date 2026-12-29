@@ -4,6 +4,10 @@ description: Cross-platform desktop app for orchestrating multiple AI coding age
 icon: wand-sparkles
 ---
 
+**Don't pick an AI. Conduct them all.**
+
+Run Claude Code, Codex, OpenCode, and more side by side, from one keyboard-first app.
+
 > Maestro hones fractured attention into focused intent.
 
 Maestro is a cross-platform desktop app for orchestrating your fleet of AI agents and projects. It's a high-velocity solution for hackers who are juggling multiple projects in parallel. Designed for power users who live on the keyboard and rarely touch the mouse.
