@@ -998,7 +998,7 @@ export const TerminalOutput = memo(
 			!isShowingPreview &&
 			filteredLogs.length > 0 &&
 			!isWebKitEngine();
-		const { pendingRowIds, drawAround, drawInView } = useDeferredRestoreRows({
+		const { pendingRowIds, drawAround, drawInView, drawRows } = useDeferredRestoreRows({
 			conversationKey,
 			getRestoredRowIds: restoresRows
 				? () => filteredLogs.slice(-restoreInitialCount).map((log) => log.id)
@@ -1835,6 +1835,10 @@ export const TerminalOutput = memo(
 												logs={block.logs}
 												isRunning={block.isRunning}
 												durationMs={block.durationMs}
+												onOpened={() => {
+													if (scrollContainerRef.current) drawInView(scrollContainerRef.current);
+												}}
+												onPeek={drawRows}
 											>
 												{block.items.map((item) =>
 													renderLogItem(

@@ -25,6 +25,7 @@ import {
 	recordSavedScrollWindow,
 	resetSavedScrollWindowsForTests,
 } from '../../../../renderer/components/TerminalOutput/utils/savedScrollWindow';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
@@ -60,6 +61,20 @@ function makeLogs(count: number): LogEntry[] {
 		source: i % 2 === 0 ? 'user' : 'stdout',
 		text: `Message number ${i}`,
 	}));
+}
+
+/** A tool call for every row from `first` to `last`: Studio folds them into one line. */
+function withFold(logs: LogEntry[], first: number, last: number, statuses: Record<number, string>) {
+	return logs.map((log, i) =>
+		i < first || i > last
+			? log
+			: {
+					...log,
+					source: 'tool' as const,
+					text: 'Read',
+					metadata: { toolState: { status: statuses[i] ?? 'completed' } },
+				}
+	) as LogEntry[];
 }
 
 function tree(logs: LogEntry[], outputSearchOpen = false) {
@@ -104,8 +119,11 @@ const isDrawn = (el: HTMLElement, id: string) =>
 const ROW_PX = 120;
 const VIEWPORT_PX = 800;
 
-/** jsdom has no layout: stack every row at ROW_PX inside a VIEWPORT_PX tall container. */
-function layOutRows(container: HTMLElement) {
+/**
+ * jsdom has no layout: stack every row at ROW_PX inside a VIEWPORT_PX tall container.
+ * `slotOf` puts row `i` somewhere other than the `i`th place.
+ */
+function layOutRows(container: HTMLElement, slotOf = (i: number) => i) {
 	const scroller = container
 		.querySelector<HTMLElement>('[data-log-id]')!
 		.closest('.overflow-y-auto')!;
@@ -115,7 +133,7 @@ function layOutRows(container: HTMLElement) {
 		if (this === scroller) return new DOMRect(0, 0, 600, VIEWPORT_PX);
 		const id = this.getAttribute('data-log-id');
 		if (id === null) return new DOMRect(0, 0, 0, 0);
-		return new DOMRect(0, Number(id.slice(4)) * ROW_PX - scroller.scrollTop, 600, ROW_PX);
+		return new DOMRect(0, slotOf(Number(id.slice(4))) * ROW_PX - scroller.scrollTop, 600, ROW_PX);
 	});
 	return scroller as HTMLElement;
 }
@@ -196,6 +214,60 @@ describe('reopening a long conversation left scrolled up (#2500)', () => {
 		const scroller = layOutRows(container);
 
 		expect(blankRowsAfterScroll(container, scroller, 4000)).toEqual([]);
+	});
+
+	describe('with the steps of a turn folded (Studio)', () => {
+		beforeEach(() => {
+			const { encoreFeatures, showToolCalls } = useSettingsStore.getState();
+			useSettingsStore.setState({
+				encoreFeatures: { ...encoreFeatures, studio: true },
+				showToolCalls: true,
+			});
+			return () => useSettingsStore.setState({ encoreFeatures, showToolCalls });
+		});
+
+		it('draws the steps on screen when the fold opens, before any idle tick', () => {
+			recordSavedScrollWindow('sess-1-tab-1', ROWS, { logId: 'log-100', offset: 0 });
+			const { container } = render(tree(withFold(makeLogs(ROWS), 200, 299, {})));
+			const scroller = layOutRows(container);
+			scroller.scrollTop = 200 * ROW_PX;
+			const fold = container.querySelector<HTMLDetailsElement>('details')!;
+			expect(isDrawn(container, 'log-200')).toBe(false);
+
+			fold.open = true;
+			fireEvent(fold, new Event('toggle'));
+
+			const blank = [200, 201, 202, 203, 204, 205, 206].filter(
+				(i) => !isDrawn(container, `log-${i}`)
+			);
+			expect(blank).toEqual([]);
+			expect(isDrawn(container, 'log-299')).toBe(false);
+		});
+
+		it('draws the running and the failed step a closed fold shows, in the first commit', () => {
+			recordSavedScrollWindow('sess-1-tab-1', ROWS, { logId: 'log-100', offset: 0 });
+			const logs = withFold(makeLogs(ROWS), 90, 189, { 150: 'failed', 180: 'running' });
+			const { container } = render(tree(logs));
+
+			expect(isDrawn(container, 'log-150')).toBe(true);
+			expect(isDrawn(container, 'log-180')).toBe(true);
+			expect(isDrawn(container, 'log-170')).toBe(false);
+		});
+
+		it('looks past the steps of a closed fold for the rows on screen', () => {
+			recordSavedScrollWindow('sess-1-tab-1', ROWS, { logId: 'log-390', offset: 0 });
+			const { container } = render(tree(withFold(makeLogs(ROWS), 100, 199, {})));
+			// Chromium still reports a full box for each folded step, laid over the
+			// rows after the fold.
+			const scroller = layOutRows(container, (i) => (i < 200 ? i : i - 100));
+
+			scroller.scrollTop = 100 * ROW_PX;
+			fireEvent.scroll(scroller);
+
+			expect(isDrawn(container, 'log-200')).toBe(true);
+			expect(isDrawn(container, 'log-206')).toBe(true);
+			expect(isDrawn(container, 'log-100')).toBe(false);
+		});
 	});
 
 	it('draws every row at once when Find opens, so no hit is missed', () => {
