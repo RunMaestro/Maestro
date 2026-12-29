@@ -1587,6 +1587,15 @@ describe('agentStore', () => {
 			expect(dispatchCrossAgentMentionsForMessage).not.toHaveBeenCalled();
 		});
 
+		it('sends a slash command as typed, and keeps the merged context for the next message', async () => {
+			seedTabSession({ pendingMergedContext: '# Prior Conversation' });
+
+			await processItem({ tabId: 'tab-1', text: '/compact' });
+
+			expect(mockSpawn).toHaveBeenCalledWith(expect.objectContaining({ prompt: '/compact' }));
+			expect(getSession().aiTabs[0].pendingMergedContext).toBe('# Prior Conversation');
+		});
+
 		it('prepends and clears the tab pendingMergedContext (session recovery sent while queued)', async () => {
 			seedTabSession({ pendingMergedContext: '# Prior Conversation' });
 

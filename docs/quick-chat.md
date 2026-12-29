@@ -48,7 +48,7 @@ Before your first message the window is just the composer: it grows taller as yo
 
 ## How a chat finds its tab
 
-Every message you send from Quick Chat runs in a real AI tab on the agent you chose. It uses that agent's provider, model, working directory, SSH remote, and permissions, exactly like a tab you type into yourself. Which tab is decided once, for the chat's first message. Every later message goes to that same tab, even one whose words would fit another tab better, because a follow-up belongs to the conversation it follows. The exception is a message sent while that tab is still answering (see [Asking several questions at once](#asking-several-questions-at-once)). A new chat (`Cmd+N` / `Ctrl+N`, or the pencil) is how you start a new subject; its first message finds a tab again. If you close the chat's tab, the next message finds one again too.
+Every message you send from Quick Chat runs in a real AI tab on the agent you chose. It uses that agent's provider, working directory, SSH remote, and permissions, exactly like a tab you type into yourself. The model and effort are Quick Chat's own (see [Settings](#settings)). Which tab is decided once, for the chat's first message. Every later message goes to that same tab, even one whose words would fit another tab better, because a follow-up belongs to the conversation it follows. The exception is a message sent while that tab is still answering (see [Asking several questions at once](#asking-several-questions-at-once)). A new chat (`Cmd+N` / `Ctrl+N`, or the pencil) is how you start a new subject; its first message finds a tab again. If you close the chat's tab, the next message finds one again too.
 
 The tab name beside the agent at the top of the window shows where your next message goes. Until the chat has a tab it reads **Choose tab**, and Maestro finds one for the first message. Set **Default Tab** to **New tab** in the settings and it reads **New tab** instead: every chat starts in a new tab and nothing is searched. Set it to **Daily tab** and it reads today's tab name, such as **Quick Chat 2026-12-09** (see [Daily tab](#daily-tab)). To move the chat, click it (or press `Cmd+T` / `Ctrl+T`) and pick another of the agent's tabs, **New tab** to start fresh in a new one, **Today's tab** for the day's Quick Chat tab, **Yesterday's tab** to go back to the previous day's (shown when it is open or can be reopened), or **Any tab** to let Maestro find the one that fits the next message. The chat continues in whatever tab that message lands in. The picker opens on the row in effect, with **New tab** at the top: from **Any tab**, `Cmd+T`, `Up`, `Enter` is the fast way to a new tab. From the command line, `maestro-cli quick-chat tab` does the same (`status` lists the tab ids; `daily` picks today's tab, `yesterday` the previous day's).
 
@@ -87,24 +87,27 @@ When Maestro picks the wrong tab, click the thumbs-down beside the pill. A reply
 
 ### Asking several questions at once
 
-Send as many messages as you like without waiting. A message sent while the chat is still answering runs in parallel, in a tab of its own, and its answer appears under its own question whichever finishes first. The pill under it reads **Answered in parallel** when you point at it.
+Send as many messages as you like without waiting. A message sent while the chat is still answering runs in parallel, and its answer appears under its own question whichever finishes first. The pill under it reads **Answered in parallel** when you point at it.
 
-The conversation stays whole across those tabs:
+The conversation still ends up in one tab:
 
-- The parallel tab is told what the chat has said so far, including the question still being answered, so a follow-up such as "and for cameras?" makes sense there. It uses the same model, effort, and read-only mode as the chat's tab.
-- When the chat's own tab is free again, your next message goes back to it, and the agent is told about the questions answered beside it. The transcript in the tab does not show this background.
+- Each parallel question runs in a hidden tab of its own for as long as its answer takes. When that answer is done and the chat's tab is free, the question and its answer move into the chat's tab together, in the order you asked, and the hidden tab is deleted. With a [Daily tab](#daily-tab), the day's tab holds everything you asked that day.
+- The parallel tab is told what the chat has said so far. It uses the same model, effort, and read-only mode as the chat's tab.
+- The agent in the chat's tab is told about the answers that moved in, with the next message sent there, from Quick Chat or from the main window.
 
-Parallel tabs follow the chat's mode: hidden and deleted with an ephemeral chat, visible in a kept one. Clicking a parallel message's pill opens only that tab.
+**Follow-ups wait for the answer they are about.** A message that names its own subject starts at once. One that may refer back to a question still being answered ("why is that?", "and for cameras?", or a question that shares a subject word with it) gets a quick check by a light model first. If it is about an unfinished answer, it waits for that answer and shows **Queued**. If it is not, or the check gives no answer within 8 seconds, it runs in parallel. When Maestro holds a message you would rather run now, click **Send to a new tab**.
 
 To make a message wait for the reply in progress, or to steer it into that reply, pick the chat's tab in the tab picker (`Cmd+T` / `Ctrl+T`) before you send. A slash command always waits, because it acts on the conversation it is typed into.
 
 Parallel questions apply when the chat is in a tab Quick Chat made or reopened, the day's tab included. When the chat is in one of your own tabs, a message sent mid-reply waits there, as described next.
 
+On an agent [hosted](/federation) by another computer, that computer owns the transcript, so parallel answers stay in their own tabs. The chat's agent is still told about them.
+
 ### When the tab is busy
 
 A tab answers one message at a time. When Maestro finds a tab for a message, it skips the agent's tabs that are in the middle of a reply, so a message that matches a busy tab starts a new tab instead of waiting behind it. A message you sent to a busy tab yourself, or a follow-up in one of your own tabs sent before the last answer finished, waits in the agent's queue and shows **Queued** under it. It runs when that tab is free.
 
-If you would rather not wait, click **Send to a new tab** next to **Queued**. The message leaves the queue and runs in a new tab now, and the chat moves with it: your next message goes to that new tab. The same thing from the command line is `maestro-cli quick-chat new-tab`.
+If you would rather not wait, click **Send to a new tab** next to **Queued**. The message leaves the queue and runs in a new tab now. If it was waiting in one of your own tabs, the chat moves with it: your next message goes to that new tab. If it was waiting in a Quick Chat tab, it runs in parallel and the chat stays where it is. The same thing from the command line is `maestro-cli quick-chat new-tab`.
 
 When the running reply can take input, a **Steer** button shows beside **Queued** too. It hands the message to the reply in progress, so the agent can change course now instead of answering it afterwards. It is the same steer as the queue card's [Steer](./general-usage#steer) button in the main window, offered under the same conditions, and the message never sends twice: if the agent does not take it, it goes back to **Queued**. From the command line, `maestro-cli quick-chat steer [message-id]` does the same, and `status` marks a queued message that can be steered.
 
@@ -145,6 +148,7 @@ Open **Settings -> Plugins**, select **Quick Chat**, and open its **Settings** t
 
 - **Hotkey.** Click the button and press a new combo. Leave it blank to turn the hotkey off. If another app or Maestro hotkey already holds the combo, Maestro shows a warning and the hotkey stays off until you pick another one.
 - **Agent.** The agent every new chat talks to. "The agent active in the main window" follows whatever agent you last selected. You can also switch agents from the window itself: click the agent name at the top left (or press `Cmd+O` / `Ctrl+O`), type a few letters of the agent's name, group, or provider, and press `Enter`. Switching starts a new chat on that agent and saves the choice; picking the agent you are already on keeps the chat. A chat in progress stays on its agent even if you change this setting.
+- **Model and Effort.** How Quick Chat answers. **Fast** (the default) uses the provider's light model at its lowest effort, because Quick Chat is for quick questions: Haiku at low effort on Claude Code, for example. Where Maestro knows of no light model or effort for a provider, Fast is the agent's own. You can pick **The agent's own**, or any model and effort the provider offers. The choice is kept per provider and takes effect with your next message. It applies to the tabs Quick Chat makes, not to a tab of your own or a conversation it reopens, and a model you pick on a tab wins.
 - **Default Tab.** Where a new chat's first message goes, and the next message after you close the chat's tab. **Choose tab** (the default) lets Maestro find the tab: an open tab already on the subject, a conversation you closed in the last two weeks, or a new tab when nothing fits. **New tab** always starts a new tab and skips the search, so the first message sends at once. **Daily tab** keeps one tab per day, named `Quick Chat YYYY-MM-DD` (see [Daily tab](#daily-tab)). Whichever you choose, later messages stay in the chat's tab, and you can still pick a tab, **New tab**, or **Any tab** for any one message from the window.
 - **Keep new chats as tabs.** The default mode for a new chat. Off by default, so no Quick Chat tab shows in the tab bar until you ask for it. The day's tab follows this setting too, and is never deleted.
 - **Record ephemeral chats in History.** On by default, so an ephemeral chat still leaves a History entry after its tab is gone. Kept chats follow your normal history setting.
@@ -188,7 +192,7 @@ maestro-cli quick-chat bounds --x 200 --y 120 --width 640 --height 520   # move 
 
 `bounds` takes any of the four flags (`--x` and `--y` together). `--height` is the conversation height, so before the first message it is remembered rather than applied. `quick-chat status` reports the current size and spot.
 
-The settings live in `quickChatSettings` (`hotkey`, `agentId`, `defaultTab` (`auto`, `new`, or `daily`), `persistent`, `ephemeralHistory`), readable and writable with `maestro-cli settings get` / `settings set`. Turn the feature off or on with `maestro-cli encore disable quickChat` / `encore enable quickChat`.
+The settings live in `quickChatSettings` (`hotkey`, `agentId`, `defaultTab` (`auto`, `new`, or `daily`), `persistent`, `ephemeralHistory`, `models`, `efforts`), readable and writable with `maestro-cli settings get` / `settings set`. `models` and `efforts` hold one value per provider: `fast`, `agent` (the agent's own), or a value the provider offers, as in `maestro-cli settings set quickChatSettings.models.claude-code sonnet`. Turn the feature off or on with `maestro-cli encore disable quickChat` / `encore enable quickChat`.
 
 ## Turning it off
 

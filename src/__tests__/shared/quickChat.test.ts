@@ -75,6 +75,15 @@ describe('resolveQuickChatSettings', () => {
 		expect(resolveQuickChatSettings({ defaultTab: 'tab' }).defaultTab).toBe('auto');
 	});
 
+	it('keeps the model and effort picked per provider, and drops what is not text', () => {
+		const resolved = resolveQuickChatSettings({
+			models: { 'claude-code': 'sonnet', codex: 7, opencode: ' ' },
+			efforts: 'low',
+		});
+		expect(resolved.models).toEqual({ 'claude-code': 'sonnet' });
+		expect(resolved.efforts).toEqual({});
+	});
+
 	it('never hands back the shared default array', () => {
 		const resolved = resolveQuickChatSettings(undefined);
 		resolved.hotkey.push('X');
@@ -197,7 +206,7 @@ describe('describeQuickChatRoute', () => {
 			'cancelled, was for open tab "CI Build"'
 		);
 		expect(describeQuickChatRoute({ ...route, origin: 'new', parallel: true })).toBe(
-			'sent to new tab "CI Build" in parallel'
+			'sent to tab "CI Build" in parallel'
 		);
 	});
 

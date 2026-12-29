@@ -550,6 +550,16 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		keywords: ['quick chat', 'agent', 'primary agent', 'default agent'],
 	},
 	{
+		id: 'encore-quick-chat-model',
+		requiresEncore: 'quickChat',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Quick Chat Model and Effort',
+		description:
+			"The model and effort Quick Chat answers at: fast by default, the agent's own, or one you pick",
+		keywords: ['quick chat', 'model', 'effort', 'fast', 'light', 'speed', 'haiku', 'thinking'],
+	},
+	{
 		id: 'encore-quick-chat-default-tab',
 		requiresEncore: 'quickChat',
 		tab: 'encore',

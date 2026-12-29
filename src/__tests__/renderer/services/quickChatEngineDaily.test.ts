@@ -35,6 +35,8 @@ vi.mock('../../../renderer/services/agentNavigation', () => ({ jumpToAgent: vi.f
 vi.mock('../../../renderer/services/quickChatRouter', () => ({
 	routeQuickChatMessage: vi.fn(),
 	reopenClosedConversation: vi.fn(),
+	askRoutingModel: vi.fn(async () => null),
+	FOLLOW_UP_MODEL_TIMEOUT_MS: 8_000,
 }));
 import { routeQuickChatMessage } from '../../../renderer/services/quickChatRouter';
 vi.mock('../../../renderer/services/tabAutoNaming', async (original) => ({

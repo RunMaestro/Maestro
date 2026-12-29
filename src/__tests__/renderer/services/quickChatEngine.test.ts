@@ -47,8 +47,11 @@ import { jumpToAgent } from '../../../renderer/services/agentNavigation';
 vi.mock('../../../renderer/services/quickChatRouter', () => ({
 	routeQuickChatMessage: vi.fn(),
 	reopenClosedConversation: vi.fn(),
+	askRoutingModel: vi.fn(),
+	FOLLOW_UP_MODEL_TIMEOUT_MS: 8_000,
 }));
 import {
+	askRoutingModel,
 	reopenClosedConversation,
 	routeQuickChatMessage,
 } from '../../../renderer/services/quickChatRouter';
@@ -106,7 +109,10 @@ function reply(sessionId: string, tabId: string, text: string): void {
 	patchTab(sessionId, tabId, (t) => ({
 		state: 'idle',
 		thinkingStartTime: undefined,
-		logs: [...t.logs, { id: `out-${t.logs.length}`, timestamp: 2, source: 'stdout', text }],
+		logs: [
+			...t.logs,
+			{ id: `out-${tabId}-${t.logs.length}`, timestamp: 2, source: 'stdout', text },
+		],
 	}));
 }
 
@@ -158,6 +164,7 @@ beforeEach(() => {
 	vi.mocked(captureException).mockClear();
 	vi.mocked(routeQuickChatMessage).mockReset().mockResolvedValue({ kind: 'new' });
 	vi.mocked(reopenClosedConversation).mockReset().mockResolvedValue(null);
+	vi.mocked(askRoutingModel).mockReset().mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -619,35 +626,112 @@ describe('messages sent while the chat tab is mid-reply run side by side', () =>
 		expect(tab('b', beside.route!.tabId).logs.map((l) => l.text)).toEqual(['and for cameras?']);
 	});
 
-	it('returns to the chat tab once it is free, and tells it once what it missed', async () => {
-		const home = (await send('one')).message.route!.tabId!;
+	it('moves the question and its answer into the chat tab, and deletes the hidden tab', async () => {
+		const home = (await send('when did it ship?')).message.route!.tabId!;
 		const beside = (await send('what is TDX?')).message.route!.tabId!;
 		reply('b', beside, 'trust domains');
-		reply('b', home, 'first answer');
+		// The chat's tab is still writing: nothing is put in the middle of its reply.
+		expect(tab('b', home).logs.map((l) => l.text)).toEqual(['when did it ship?']);
+		reply('b', home, 'last month');
 
 		const next = (await send('who makes it?')).message;
 		expect(next.route).toMatchObject({ tabId: home, status: 'running' });
 		expect(next.route!.parallel).toBeUndefined();
-		expect(contextOf('who makes it?')).toContain('trust domains');
-		// Its own exchanges are already in its transcript.
-		expect(contextOf('who makes it?')).not.toContain('first answer');
-
-		reply('b', home, 'intel');
-		await send('since when?');
-		expect(contextOf('since when?')).toBeUndefined();
+		expect(tab('b', home).logs.map((l) => l.text)).toEqual([
+			'when did it ship?',
+			'last month',
+			'what is TDX?',
+			'trust domains',
+			'who makes it?',
+		]);
+		expect(tab('b', beside)).toBeUndefined();
+		// The thread still shows it as answered in parallel, now from the chat's tab.
+		expect(sent()[1].route).toMatchObject({
+			tabId: home,
+			status: 'done',
+			parallel: true,
+			tabOpen: true,
+		});
 	});
 
-	it('tells the chat tab a late reply in full with a later message', async () => {
-		const home = (await send('one')).message.route!.tabId!;
-		const beside = (await send('slow one')).message.route!.tabId!;
+	it('tells the chat agent once about an answer that moved in, whoever writes next', async () => {
+		const home = (await send('when did it ship?')).message.route!.tabId!;
+		const beside = (await send('what is TDX?')).message.route!.tabId!;
+		reply('b', beside, 'trust domains');
+		reply('b', home, 'last month');
+		await send('who makes it?');
+
+		// It waits on the tab, so a message from the main window carries it too.
+		const pending = tab('b', home).pendingMergedContext!;
+		expect(pending).toContain('trust domains');
+		expect(pending).not.toContain('last month');
+		expect(tab('b', home).pendingContextInLogs).toBe(true);
+		expect(contextOf('who makes it?')).toBeUndefined();
+
+		patchTab('b', home, () => ({ pendingMergedContext: undefined }));
+		reply('b', home, 'intel');
+		await send('since when?');
+		expect(tab('b', home).pendingMergedContext).toBeUndefined();
+	});
+
+	it('moves a finished answer as soon as both tabs are done, with no message sent', async () => {
+		const stop = startQuickChatEngine();
+		const home = (await send('when did it ship?')).message.route!.tabId!;
+		const beside = (await send('what is TDX?')).message.route!.tabId!;
+		reply('b', home, 'last month');
+		reply('b', beside, 'trust domains');
+		await waitFor(() => expect(tab('b', beside)).toBeUndefined());
+		expect(tab('b', home).logs.map((l) => l.text)).toEqual([
+			'when did it ship?',
+			'last month',
+			'what is TDX?',
+			'trust domains',
+		]);
+		stop();
+	});
+
+	it('leaves open a parallel tab the user opened, and still copies its answer', async () => {
+		const home = (await send('when did it ship?')).message.route!.tabId!;
+		const { message } = await send('what is TDX?');
+		const beside = message.route!.tabId!;
+		await runQuickChatCommand({ type: 'reveal', messageId: message.id });
+		reply('b', beside, 'trust domains');
+		reply('b', home, 'last month');
+		await send('who makes it?');
+		expect(tab('b', beside)).toBeDefined();
+		expect(tab('b', home).logs.map((l) => l.text)).toContain('trust domains');
+	});
+
+	it('mentions an unfinished answer now, and moves it in later', async () => {
+		const home = (await send('when did it ship?')).message.route!.tabId!;
+		const beside = (await send('what is TDX?')).message.route!.tabId!;
 		reply('b', home, 'done');
-		await send('two');
-		expect(contextOf('two')).toContain('Still being written');
+		await send('who sells laptops?');
+		expect(contextOf('who sells laptops?')).toContain('Still being written');
 
 		reply('b', beside, 'late answer');
 		reply('b', home, 'done again');
-		await send('three');
-		expect(contextOf('three')).toContain('late answer');
+		await send('best pizza dough?');
+		expect(tab('b', home).pendingMergedContext).toContain('late answer');
+		// In the order asked, not the order answered.
+		expect(tab('b', home).logs.map((l) => l.text)).toEqual([
+			'when did it ship?',
+			'done',
+			'what is TDX?',
+			'late answer',
+			'who sells laptops?',
+			'done again',
+			'best pizza dough?',
+		]);
+	});
+
+	it('hides the parallel tab even when chats are kept as tabs, and does not name it', async () => {
+		setQuickChatSettings({ persistent: true });
+		await send('when did it ship?');
+		vi.mocked(requestTabAutoName).mockClear();
+		const beside = (await send('what is TDX?')).message.route!.tabId!;
+		expect(tab('b', beside).hidden).toBe(true);
+		expect(requestTabAutoName).not.toHaveBeenCalled();
 	});
 
 	it('waits for the chat tab when the user picks it by hand, or sends a slash command', async () => {
@@ -670,7 +754,7 @@ describe('messages sent while the chat tab is mid-reply run side by side', () =>
 		patchTab('b', home, () => ({
 			readOnlyMode: true,
 			permissionMode: 'readonly',
-			customModel: 'haiku',
+			customModel: 'opus',
 		}));
 		const beside = (await send('two')).message.route!.tabId!;
 		expect(tab('b', beside)).toMatchObject({ readOnlyMode: true, permissionMode: 'readonly' });
@@ -679,7 +763,7 @@ describe('messages sent while the chat tab is mid-reply run side by side', () =>
 			.mock.calls.map(([, queued]) => queued)
 			.find((queued) => queued.text === 'two')!;
 		expect(item.readOnlyMode).toBe(true);
-		expect(item.turnSettings?.model).toBe('haiku');
+		expect(item.turnSettings?.model).toBe('opus');
 	});
 
 	it('Stop interrupts every reply', async () => {
@@ -705,6 +789,107 @@ describe('messages sent while the chat tab is mid-reply run side by side', () =>
 		reply('b', two, 'b');
 		await runQuickChatCommand({ type: 'new' });
 		expect(session('b').aiTabs.map((t) => t.id)).toEqual(['b-main']);
+	});
+});
+
+describe('a follow-up on an answer still being written', () => {
+	it('starts a message that stands on its own at once, without asking the model', async () => {
+		await send('capital of Peru?');
+		const { message } = await send('merkle tree definition');
+		expect(message.route).toMatchObject({ status: 'running', parallel: true });
+		expect(askRoutingModel).not.toHaveBeenCalled();
+	});
+
+	it('waits in the chat tab when the model says it is about the answer there', async () => {
+		const home = (await send('capital of Peru?')).message.route!.tabId!;
+		vi.mocked(askRoutingModel).mockResolvedValue(0);
+		const { message } = await send('how old is it?');
+		expect(message.route).toMatchObject({ status: 'queued', tabId: home });
+	});
+
+	it('waits in the parallel tab when it is about the answer there', async () => {
+		const home = (await send('capital of Peru?')).message.route!.tabId!;
+		const beside = (await send('merkle tree definition')).message.route!.tabId!;
+		vi.mocked(askRoutingModel).mockResolvedValue(1);
+		const { message } = await send('who invented it?');
+		expect(message.route).toMatchObject({ status: 'queued', tabId: beside });
+		expect(tab('b', home).logs).toHaveLength(1);
+	});
+
+	it('runs in parallel when it is about something else, or the model does not answer', async () => {
+		await send('capital of Peru?');
+		vi.mocked(askRoutingModel).mockResolvedValue('new');
+		expect((await send('is it raining?')).message.route).toMatchObject({ status: 'running' });
+		vi.mocked(askRoutingModel).mockResolvedValue(null);
+		expect((await send('is it late?')).message.route).toMatchObject({ status: 'running' });
+	});
+
+	it('does not hold up the next message while one is being checked', async () => {
+		await send('capital of Peru?');
+		let answer: (value: number | null) => void = () => {};
+		vi.mocked(askRoutingModel).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+		await runQuickChatCommand({ type: 'send', text: 'how old is it?' });
+		const { message } = await send('merkle tree definition');
+		expect(message.route?.status).toBe('running');
+		expect(sent()[1].route?.status).toBe('searching');
+		answer(0);
+		await waitFor(() => expect(sent()[1].route?.status).toBe('queued'));
+	});
+
+	it('goes nowhere when Stop is pressed during the check', async () => {
+		const home = (await send('capital of Peru?')).message.route!.tabId!;
+		let answer: (value: number | null) => void = () => {};
+		vi.mocked(askRoutingModel).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+		await runQuickChatCommand({ type: 'send', text: 'how old is it?' });
+		await waitFor(() => expect(askRoutingModel).toHaveBeenCalled());
+		await runQuickChatCommand({ type: 'stop' });
+		answer(0);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(sent()[1].route?.status).toBe('cancelled');
+		expect(session('b').executionQueue).toEqual([]);
+		expect(session('b').aiTabs.map((t) => t.id)).toEqual(['b-main', home]);
+	});
+
+	it('runs at once in parallel, with the chat staying put, when the user will not wait', async () => {
+		const home = (await send('capital of Peru?')).message.route!.tabId!;
+		vi.mocked(askRoutingModel).mockResolvedValue(0);
+		await send('how old is it?');
+		const result = await runQuickChatCommand({ type: 'moveToNewTab' });
+		expect(result.ok).toBe(true);
+		const moved = sent(result.snapshot.messages)[1];
+		expect(moved.route).toMatchObject({ status: 'running', parallel: true });
+		expect(moved.route!.tabId).not.toBe(home);
+		expect(result.snapshot.next).toMatchObject({ tabId: home });
+	});
+});
+
+describe('model and effort', () => {
+	const settingsOf = (text: string) =>
+		vi
+			.mocked(useAgentStore.getState().processQueuedItem)
+			.mock.calls.map(([, item]) => item)
+			.find((item) => item.text === text)?.turnSettings;
+
+	it('answers on the light model at low effort, and leaves the tab itself alone', async () => {
+		const { message } = await send('hello');
+		expect(settingsOf('hello')).toMatchObject({ model: 'haiku', effort: 'low' });
+		expect(tab('b', message.route!.tabId).customModel).toBeUndefined();
+	});
+
+	it('uses the model picked in settings', async () => {
+		setQuickChatSettings({
+			models: { 'claude-code': 'sonnet' },
+			efforts: { 'claude-code': 'high' },
+		});
+		await send('hello');
+		expect(settingsOf('hello')).toMatchObject({ model: 'sonnet', effort: 'high' });
+	});
+
+	it("keeps the agent's own model in a tab of the user's", async () => {
+		updateSessionWith('b', (s) => ({ ...s, customModel: 'opus' }));
+		vi.mocked(routeQuickChatMessage).mockResolvedValue({ kind: 'open', tabId: 'b-main' });
+		await send('hello');
+		expect(settingsOf('hello')?.model).toBe('opus');
 	});
 });
 

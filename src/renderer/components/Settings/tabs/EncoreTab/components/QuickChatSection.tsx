@@ -7,6 +7,7 @@ import { RadioGroup, type RadioOption } from '../../../../ui/RadioGroup';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
 import { SectionCard, ToggleSettingRow } from '../../../primitives';
 import type { SettingsSectionProps } from '../../../settingsSections';
+import { QuickChatSpeedSettings } from './QuickChatSpeedSettings';
 
 const DEFAULT_TAB_OPTIONS: ReadonlyArray<RadioOption<QuickChatDefaultTab>> = [
 	{
@@ -35,7 +36,7 @@ const DAILY_PERSISTENCE_NOTE =
 
 /**
  * Quick Chat's settings, shown in its Extensions tile: the system-wide hotkey,
- * the agent chats run on, where a chat's first message goes, and what happens
+ * the agent chats run on, how fast they answer, where a chat's first message goes, and what happens
  * to a chat when the next one starts.
  */
 export function QuickChatSection({ theme }: SettingsSectionProps) {
@@ -48,6 +49,11 @@ export function QuickChatSection({ theme }: SettingsSectionProps) {
 		quickChatSettings.agentId !== '' && !agents.some((a) => a.id === quickChatSettings.agentId);
 	const primaryAgentId = useSettingsStore((s) => s.primaryAgentId);
 	const primaryAgent = primaryAgentId ? agents.find((a) => a.id === primaryAgentId) : undefined;
+	const activeSessionId = useSessionStore((s) => s.activeSessionId);
+	const targetAgent =
+		agents.find((a) => a.id === quickChatSettings.agentId) ??
+		primaryAgent ??
+		agents.find((a) => a.id === activeSessionId);
 	const fallbackLabel = primaryAgent
 		? `The Primary Agent (${primaryAgent.name})`
 		: 'The agent active in the main window';
@@ -103,6 +109,13 @@ export function QuickChatSection({ theme }: SettingsSectionProps) {
 					</select>
 				</SectionCard>
 			</div>
+
+			<QuickChatSpeedSettings
+				theme={theme}
+				agent={targetAgent}
+				settings={quickChatSettings}
+				onChange={update}
+			/>
 
 			<div data-setting-id="encore-quick-chat-default-tab">
 				<SettingsSectionHeading
