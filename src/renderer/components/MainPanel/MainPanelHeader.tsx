@@ -353,21 +353,25 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 			className={`chrome-sheen header-container h-16 border-b flex items-center justify-between gap-4 px-6 shrink-0 relative z-20 ${isCurrentSessionAutoMode ? 'header-auto-mode' : ''}`}
 			style={{
 				borderColor: theme.colors.border,
-				backgroundColor: `color-mix(in srgb, ${theme.colors.bgSidebar} 82%, transparent)`,
-				backdropFilter: 'blur(12px)',
-				WebkitBackdropFilter: 'blur(12px)',
+				backgroundColor: theme.colors.bgSidebar,
+				backgroundImage:
+					theme.mode === 'light'
+						? undefined
+						: 'linear-gradient(180deg, rgba(139, 92, 246, 0.07) 0%, transparent 100%)',
 			}}
 			data-tour="header-controls"
 		>
-			{/* Luminous cosmic hairline along bottom edge of header */}
-			<div
-				className="pointer-events-none absolute inset-x-0 bottom-0 h-px transition-opacity duration-500"
-				style={{
-					background:
-						'linear-gradient(90deg, transparent 0%, rgba(168, 85, 247, 0.55) 22%, rgba(56, 189, 248, 0.62) 50%, rgba(232, 121, 249, 0.5) 78%, transparent 100%)',
-					opacity: activeSession.state === 'busy' ? 0.95 : 0.45,
-				}}
-			/>
+			{/* Continuous luminous cosmic bottom hairline seamlessly extending from sidebar header */}
+			{theme.mode !== 'light' && (
+				<div
+					className="pointer-events-none absolute inset-x-0 bottom-0 h-px transition-opacity duration-500"
+					style={{
+						background:
+							'linear-gradient(90deg, rgba(168, 85, 247, 0.52) 0%, rgba(56, 189, 248, 0.55) 45%, rgba(232, 121, 249, 0.45) 82%, transparent 100%)',
+						opacity: activeSession.state === 'busy' ? 0.9 : 0.45,
+					}}
+				/>
+			)}
 			<div className="flex items-center gap-4 min-w-0 overflow-hidden">
 				{/* Inline hamburger - appears when the left sidebar is fully hidden,
 				    or (on web-desktop phones) when it is collapsed, since the 64px

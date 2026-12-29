@@ -1521,10 +1521,6 @@ function SessionListInner(props: SessionListProps) {
 					// The drawer rule reads the open width from here (index.css).
 					[SIDE_PANEL_WIDTH_CSS_VAR]: `${leftSidebarWidthState}px`,
 					backgroundColor: theme.colors.bgSidebar,
-					backgroundImage:
-						theme.mode === 'light'
-							? undefined
-							: 'radial-gradient(ellipse 140% 34% at 50% 0%, rgba(139, 92, 246, 0.16) 0%, rgba(56, 189, 248, 0.05) 52%, transparent 100%)',
 					borderColor: theme.colors.border,
 					boxShadow:
 						activeFocus === 'sidebar' && !activeGroupChatId
@@ -1572,8 +1568,25 @@ function SessionListInner(props: SessionListProps) {
 			{/* Branding Header */}
 			<div
 				className="p-4 border-b flex items-center justify-between h-16 shrink-0 relative z-20"
-				style={{ borderColor: theme.colors.border }}
+				style={{
+					borderColor: theme.colors.border,
+					backgroundImage:
+						theme.mode === 'light'
+							? undefined
+							: 'linear-gradient(180deg, rgba(139, 92, 246, 0.07) 0%, transparent 100%)',
+				}}
 			>
+				{/* Continuous luminous cosmic bottom hairline matching MainPanelHeader */}
+				{theme.mode !== 'light' && (
+					<div
+						className="pointer-events-none absolute inset-x-0 bottom-0 h-px transition-opacity duration-500"
+						style={{
+							background:
+								'linear-gradient(90deg, transparent 0%, rgba(168, 85, 247, 0.45) 45%, rgba(168, 85, 247, 0.52) 100%)',
+							opacity: isAnyBusy ? 0.9 : 0.45,
+						}}
+					/>
+				)}
 				{leftSidebarOpen ? (
 					<>
 						{/* Three zones, left to right: identity, indicators, menu. The

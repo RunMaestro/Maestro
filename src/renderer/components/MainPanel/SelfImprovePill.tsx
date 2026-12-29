@@ -204,11 +204,11 @@ export const SelfImprovePill = React.memo(function SelfImprovePill({
 					setOpen(nextOpen);
 					if (nextOpen) void refresh();
 				}}
-				className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition-colors hover:brightness-110"
+				className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium transition-colors hover:brightness-110"
 				style={{
 					backgroundColor:
-						isOff || isPaused ? `${theme.colors.border}40` : `${theme.colors.accent}1a`,
-					border: `1px solid ${isOff || isPaused ? theme.colors.border : `${theme.colors.accent}55`}`,
+						isOff || isPaused ? `${theme.colors.border}35` : `${theme.colors.accent}18`,
+					border: `1px solid ${isOff || isPaused ? theme.colors.border : `${theme.colors.accent}48`}`,
 					color: pillAccent,
 				}}
 				title="Auto-Optimize Recursive Self-Improvement Loop"
