@@ -36,14 +36,16 @@ export const summarizeToolInput = (input: unknown): ToolSummary | null => {
 			? inputRecord.description
 			: typeof inputRecord.toolSummary === 'string' && inputRecord.toolSummary
 				? inputRecord.toolSummary
-				: undefined;
+				: typeof inputRecord.focus === 'string' && inputRecord.focus
+					? inputRecord.focus
+					: undefined;
 
 	// Collect displayable values (skip huge blobs)
 	const parts: string[] = [];
 	for (const [key, val] of Object.entries(inputRecord)) {
 		if (val === undefined || val === null || val === '') continue;
-		// Skip description / toolSummary - rendered separately
-		if (key === 'description' || key === 'toolSummary') continue;
+		// Skip description / toolSummary / focus - rendered separately
+		if (key === 'description' || key === 'toolSummary' || key === 'focus') continue;
 		// Command arrays (Codex)
 		const cmd = safeCommand(val);
 		if (cmd) {

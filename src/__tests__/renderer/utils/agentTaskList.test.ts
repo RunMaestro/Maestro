@@ -49,6 +49,20 @@ describe('extractAgentTaskList', () => {
 		expect(list?.tasks[1].status).toBe('pending');
 	});
 
+	it('extracts an Antigravity update_steps steps array', () => {
+		const list = extractAgentTaskList({
+			steps: [
+				{ title: 'Inspect timeline and replay zones', status: 'in_progress' },
+				{ title: 'Persist WITS zones in backend', status: 'pending' },
+				{ title: 'Test, push, and deploy updates', status: 'pending' },
+			],
+		});
+
+		expect(list?.tasks).toHaveLength(3);
+		expect(list?.inProgress?.content).toBe('Inspect timeline and replay zones');
+		expect(list?.completed).toBe(0);
+	});
+
 	it('normalizes status spellings and unknown values', () => {
 		const list = extractAgentTaskList({
 			todos: [

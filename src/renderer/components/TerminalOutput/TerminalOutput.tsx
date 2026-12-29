@@ -43,6 +43,8 @@ import { jumpToElement } from '../../utils/jumpHighlight';
 import { LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from './components/ScrollToBottomButton';
+import { WorkingStatePanel } from './components/WorkingStatePanel';
+import { extractActiveTurnWorkingState, isFocusToolLog } from './utils/workingState';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
@@ -223,10 +225,27 @@ export const TerminalOutput = memo(
 		// no reasoning at all. One switch, one meaning.
 		const toolsVisible = useSettingsStore((s) => s.showToolCalls);
 		const showProviderModePill = useSettingsStore((s) => s.showProviderModePill);
-		const collapsedLogs = useMemo(
-			() => (toolsVisible ? collapsedAll : collapsedAll.filter((l) => l.source !== 'tool')),
-			[collapsedAll, toolsVisible]
+		const isTabBusy = activeTab?.state === 'busy';
+		const activeTurnWorkingState = useMemo(
+			() =>
+				extractActiveTurnWorkingState(
+					activeLogs,
+					isTabBusy,
+					activeTab?.thinkingStartTime || session.thinkingStartTime
+				),
+			[activeLogs, isTabBusy, activeTab?.thinkingStartTime, session.thinkingStartTime]
 		);
+		const collapsedLogs = useMemo(() => {
+			const foldedIds = activeTurnWorkingState?.foldedLogIds;
+			return collapsedAll.filter((l) => {
+				if (foldedIds?.has(l.id)) return false;
+				if (l.source === 'tool') {
+					if (!toolsVisible) return false;
+					if (isFocusToolLog(l)) return false;
+				}
+				return true;
+			});
+		}, [collapsedAll, toolsVisible, activeTurnWorkingState]);
 		// Nest subagent tool badges (claude-code Task) under the tool entry that
 		// spawned them; orphans and non-claude agents pass through untouched.
 		const { logs: filteredLogs, childrenByParentId } = useMemo(
@@ -777,6 +796,11 @@ export const TerminalOutput = memo(
 								/>
 							);
 						})}
+
+						{/* Live inline working state (steps card + shimmering status + elapsed timer) */}
+						{activeTurnWorkingState && (
+							<WorkingStatePanel workingState={activeTurnWorkingState} theme={theme} />
+						)}
 
 						{/* Queued items section - filtered to active tab */}
 						{session.executionQueue && session.executionQueue.length > 0 && (

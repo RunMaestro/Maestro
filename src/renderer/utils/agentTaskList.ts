@@ -35,7 +35,7 @@ export interface AgentTaskList {
 }
 
 /** Keys whose array value may hold a checklist, in priority order. */
-const TASK_ARRAY_KEYS = ['todos', 'plan', 'tasks'] as const;
+const TASK_ARRAY_KEYS = ['todos', 'plan', 'tasks', 'steps'] as const;
 
 /** Keys that may hold an individual task's label, in priority order. */
 const CONTENT_KEYS = ['content', 'step', 'title', 'task', 'description', 'text'] as const;
