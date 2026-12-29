@@ -30,7 +30,7 @@ export function registerGitHandlers(deps: GitHandlerDependencies): void {
 	registerBranchHandlers(deps);
 	registerStreamingHandlers();
 	registerWorktreeHandlers(deps);
-	registerCheckpointHandlers();
+	registerCheckpointHandlers(deps);
 	registerWorktreeWatchHandlers(deps);
 	registerGithubHandlers();
 

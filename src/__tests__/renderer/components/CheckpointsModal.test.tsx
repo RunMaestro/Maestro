@@ -97,6 +97,39 @@ describe('CheckpointsModal', () => {
 		expect(nameField().value).toBe(expected);
 	});
 
+	it('keeps a failed checkpoint on screen when the list answers after it', async () => {
+		const lists = holdCalls<CheckpointListResult>('listCheckpoints');
+		vi.spyOn(gitService, 'createCheckpoint').mockResolvedValue({
+			success: false,
+			error: 'snapshot failed',
+		});
+		renderWithLayerStack(<CheckpointsModal theme={mockTheme} data={AGENT_A} onClose={vi.fn()} />);
+
+		await act(async () => fireEvent.click(screen.getByTestId('checkpoints-create')));
+		await act(async () => lists[0](listOf('one')));
+
+		expect(screen.getByTestId('checkpoints-row-one')).toBeInTheDocument();
+		expect(screen.getByTestId('checkpoints-error')).toHaveTextContent('snapshot failed');
+	});
+
+	it('clears the filter on the first Escape and closes on the second', async () => {
+		vi.spyOn(gitService, 'listCheckpoints').mockResolvedValue(
+			listOf(...Array.from({ length: 9 }, (_, i) => `c${i}`))
+		);
+		const onClose = vi.fn();
+		renderWithLayerStack(<CheckpointsModal theme={mockTheme} data={AGENT_A} onClose={onClose} />);
+		const filter = await screen.findByPlaceholderText('Filter checkpoints...');
+		fireEvent.change(filter, { target: { value: 'c3' } });
+		expect(screen.queryByTestId('checkpoints-row-c4')).not.toBeInTheDocument();
+
+		fireEvent.keyDown(filter, { key: 'Escape' });
+		expect(onClose).not.toHaveBeenCalled();
+		expect(screen.getByTestId('checkpoints-row-c4')).toBeInTheDocument();
+
+		fireEvent.keyDown(filter, { key: 'Escape' });
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
 	it('starts empty when it is opened for another working tree', async () => {
 		vi.spyOn(gitService, 'listCheckpoints')
 			.mockResolvedValueOnce(listOf('from-a'))

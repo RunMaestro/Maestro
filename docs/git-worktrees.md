@@ -39,9 +39,11 @@ Restoring rewrites the working tree to match the checkpoint. It does **not** mov
 Two things make this safe to reach for:
 
 - Maestro takes a checkpoint of the current state first, so a restore can itself be undone. The confirmation and the toast afterwards both name it.
-- Ignored files are only deleted if the checkpoint you are restoring actually captured them. Restoring a checkpoint that skipped ignored files leaves your `.env` and `node_modules` where they are. The exception is a file git tracked when the checkpoint was taken and ignores now: the restore puts the saved version back, and the safety checkpoint keeps the current one.
+- Ignored files are only deleted if the checkpoint you are restoring actually captured them. Restoring a checkpoint that skipped ignored files leaves your `.env` and `node_modules` where they are. The exception is a file that was not ignored when the checkpoint was taken and is ignored now: the restore puts the saved version back, and the safety checkpoint keeps the current one.
 
 A checkpoint cannot hold the contents of a nested git repository or a submodule. A restore leaves one that was added after the checkpoint in place and names it. If the checkpoint has files at that path, Maestro refuses the restore before it changes anything.
+
+Maestro also refuses a restore while an agent, an Auto Run, or a Cue run is working in the same tree, because a file it writes during the restore could be lost. Wait for it to finish, or stop it, then restore. An agent can still restore its own tree from its own turn or Auto Run task. A Cue run and a playbook started with `maestro-cli` cannot.
 
 ### From the CLI
 

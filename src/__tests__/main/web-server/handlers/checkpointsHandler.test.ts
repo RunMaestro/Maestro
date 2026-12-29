@@ -8,6 +8,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const sessions: Record<string, unknown>[] = [];
 const createCheckpoint = vi.fn();
+const restoreCheckpoint = vi.fn();
+const checkpointRestoreBlocker = vi.fn();
 
 vi.mock('../../../../main/stores', () => ({
 	getSessionsStore: () => ({ get: () => sessions }),
@@ -18,10 +20,18 @@ vi.mock('../../../../main/git/checkpoints', () => ({
 	createCheckpoint: (...args: unknown[]) => createCheckpoint(...args),
 	deleteCheckpoint: vi.fn(),
 	listCheckpoints: vi.fn(),
-	restoreCheckpoint: vi.fn(),
+	restoreCheckpoint: (...args: unknown[]) => restoreCheckpoint(...args),
 }));
 
-import { handleCheckpointCreate } from '../../../../main/web-server/handlers/messageHandlers/checkpoints';
+vi.mock('../../../../main/git/checkpoint-restore-guard', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/git/checkpoint-restore-guard')>()),
+	checkpointRestoreBlocker: (...args: unknown[]) => checkpointRestoreBlocker(...args),
+}));
+
+import {
+	handleCheckpointCreate,
+	handleCheckpointRestore,
+} from '../../../../main/web-server/handlers/messageHandlers/checkpoints';
 import type {
 	MessageHandlerContext,
 	WebClient,
@@ -77,5 +87,56 @@ describe('worktree checkpoint handlers: SSH target', () => {
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
 		});
 		expect(target.remoteCwd).toBe('/local/repo');
+	});
+
+	it('uses the local tree once SSH is switched off, whatever the last spawn ran on', async () => {
+		const target = await targetFor({
+			sshRemoteId: 'remote-1',
+			sessionSshRemoteConfig: { enabled: false, remoteId: 'remote-1' },
+		});
+		expect(target).toEqual({ cwd: '/local/repo' });
+	});
+
+	it('keeps the last spawn remote for an agent saved without an SSH config', async () => {
+		const target = await targetFor({ sshRemoteId: 'remote-1' });
+		expect(target.sshRemote).toMatchObject({ id: 'remote-1' });
+	});
+
+	it('refuses an agent on a paired machine instead of using the same path here', async () => {
+		sessions.splice(0, sessions.length, {
+			id: 'agent-1',
+			cwd: '/local/repo',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'paired:station-1' },
+		});
+		const ctx = makeCtx();
+		await handleCheckpointCreate(ctx, client, {
+			type: 'worktree_checkpoint_create',
+			sessionId: 'agent-1',
+		});
+		expect(createCheckpoint).not.toHaveBeenCalled();
+		expect(ctx.send).toHaveBeenCalledWith(
+			client,
+			expect.objectContaining({ success: false, error: expect.stringMatching(/paired/) })
+		);
+	});
+});
+
+describe('worktree checkpoint restore over the CLI', () => {
+	it('restores behind the guard, which is told which agent is calling', async () => {
+		sessions.splice(0, sessions.length, { id: 'agent-1', cwd: '/local/repo' });
+		const blocker = async () => null;
+		checkpointRestoreBlocker.mockReturnValue(blocker);
+		restoreCheckpoint.mockResolvedValue({ success: true });
+
+		await handleCheckpointRestore(makeCtx(), client, {
+			type: 'worktree_checkpoint_restore',
+			sessionId: 'agent-1',
+			checkpointId: 'ckpt-1',
+			fromSessionId: 'agent-2',
+		});
+
+		const target = { cwd: '/local/repo' };
+		expect(checkpointRestoreBlocker).toHaveBeenCalledWith(target, 'agent-2');
+		expect(restoreCheckpoint).toHaveBeenCalledWith(target, 'ckpt-1', blocker);
 	});
 });

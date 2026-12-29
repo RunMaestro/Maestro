@@ -8,6 +8,10 @@ import {
 	restoreCheckpoint,
 	type CheckpointTarget,
 } from '../../../git/checkpoints';
+import {
+	checkpointRestoreBlocker,
+	configureCheckpointRestoreGuard,
+} from '../../../git/checkpoint-restore-guard';
 import type {
 	CheckpointListResult,
 	CheckpointResult,
@@ -15,7 +19,7 @@ import type {
 	DeleteCheckpointResult,
 	RestoreCheckpointResult,
 } from '../../../../shared/gitCheckpoints';
-import { handlerOpts } from './shared';
+import { handlerOpts, type GitHandlerDependencies } from './shared';
 
 /**
  * Resolve the SSH remote for a checkpoint operation.
@@ -43,7 +47,9 @@ function resolveTarget(
  * `checkpointDelete`. The mechanism lives in `src/main/git/checkpoints.ts`;
  * these are the thin SSH-resolving wrappers around it.
  */
-export function registerCheckpointHandlers(): void {
+export function registerCheckpointHandlers(deps: GitHandlerDependencies): void {
+	configureCheckpointRestoreGuard(deps);
+
 	ipcMain.handle(
 		'git:checkpointCreate',
 		withIpcErrorLogging(
@@ -96,7 +102,11 @@ export function registerCheckpointHandlers(): void {
 				// IPC. Every caller that can reach this is a UI gesture or a CLI verb,
 				// and neither has taken its own snapshot - so there is no legitimate
 				// caller for the un-undoable form.
-				return restoreCheckpoint(resolved.target, checkpointId);
+				return restoreCheckpoint(
+					resolved.target,
+					checkpointId,
+					checkpointRestoreBlocker(resolved.target)
+				);
 			}
 		)
 	);

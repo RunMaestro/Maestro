@@ -5,6 +5,7 @@ import {
 	withIpcErrorLogging,
 } from '../../../utils/ipcHandler';
 import type { BranchSwitchGuardDeps } from '../../../utils/branch-switch-guard';
+import type { CheckpointRestoreGuardDeps } from '../../../git/checkpoint-restore-guard';
 import type { ExecResult } from '../../../utils/execFile';
 import { isGitTimeout } from '../../../utils/remote-git';
 import { getSshRemoteById } from '../../../stores';
@@ -30,6 +31,8 @@ export interface GitHandlerDependencies {
 	getProcessManager?: BranchSwitchGuardDeps['getProcessManager'];
 	/** Agent name for an agent id, for the refusal message. */
 	getAgentName?: BranchSwitchGuardDeps['getAgentName'];
+	/** Live Cue agent processes, which the process manager does not list. */
+	getCueRuns?: CheckpointRestoreGuardDeps['getCueRuns'];
 }
 
 /** Helper to create handler options with Git context */

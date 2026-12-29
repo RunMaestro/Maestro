@@ -47,6 +47,7 @@ export const CHECKPOINT_TRAILERS = {
 	version: 'Maestro-Checkpoint-Version',
 	id: 'Maestro-Checkpoint-Id',
 	indexTree: 'Maestro-Checkpoint-Index-Tree',
+	intentToAdd: 'Maestro-Checkpoint-Intent-To-Add',
 	head: 'Maestro-Checkpoint-Head',
 	branch: 'Maestro-Checkpoint-Branch',
 	worktree: 'Maestro-Checkpoint-Worktree',
@@ -73,6 +74,12 @@ export interface GitCheckpoint {
 	treeSha: string;
 	/** Tree holding the staged-only snapshot. See the note at the top of this file. */
 	indexTreeSha: string;
+	/**
+	 * Tree naming the files that were marked with `git add -N` (intent to add).
+	 * Absent when there were none. Git leaves these out of any tree written from
+	 * the index, so without it a restore would bring them back untracked.
+	 */
+	intentToAddTreeSha?: string;
 	/** HEAD at checkpoint time, or null in a repo with no commits yet. */
 	headSha: string | null;
 	/** Branch checked out at checkpoint time, or null when detached. */
@@ -199,6 +206,7 @@ export interface CheckpointCommitMessageInput {
 	/** Epoch milliseconds. See `GitCheckpoint.createdAt` for why this is stored. */
 	createdAt: number;
 	indexTreeSha: string;
+	intentToAddTreeSha?: string;
 	headSha: string | null;
 	branch: string | null;
 	worktreePath: string;
@@ -257,6 +265,7 @@ export function formatCheckpointCommitMessage(input: CheckpointCommitMessageInpu
 		`${t.version}: ${CHECKPOINT_FORMAT_VERSION}`,
 		`${t.id}: ${input.id}`,
 		`${t.indexTree}: ${input.indexTreeSha}`,
+		...(input.intentToAddTreeSha ? [`${t.intentToAdd}: ${input.intentToAddTreeSha}`] : []),
 		`${t.head}: ${input.headSha ?? ''}`,
 		`${t.branch}: ${encodeTrailerValue(input.branch ?? '')}`,
 		`${t.worktree}: ${encodeTrailerValue(input.worktreePath)}`,
@@ -326,6 +335,7 @@ export function parseCheckpointRef(input: ParseCheckpointInput): GitCheckpoint |
 		input.ref.slice(input.ref.lastIndexOf('/') + 1);
 	if (!id) return null;
 
+	const intentToAddTreeSha = readTrailer(input.message, CHECKPOINT_TRAILERS.intentToAdd);
 	const head = readTrailer(input.message, CHECKPOINT_TRAILERS.head);
 	const branch = readTrailer(input.message, CHECKPOINT_TRAILERS.branch);
 	const origin = readTrailer(input.message, CHECKPOINT_TRAILERS.origin);
@@ -336,6 +346,7 @@ export function parseCheckpointRef(input: ParseCheckpointInput): GitCheckpoint |
 		commitSha: input.commitSha,
 		treeSha: input.treeSha,
 		indexTreeSha,
+		...(intentToAddTreeSha ? { intentToAddTreeSha } : {}),
 		headSha: head ? head : null,
 		branch: branch ? decodeTrailerValue(branch) : null,
 		worktreePath: decodeTrailerValue(

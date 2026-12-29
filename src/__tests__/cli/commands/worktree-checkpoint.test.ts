@@ -132,4 +132,21 @@ describe('worktree checkpoint', () => {
 		);
 		expect(spies.getLogOutput()).toContain('vendor/lib');
 	});
+
+	it('says which agent turn asks for the restore, so the desktop can let it through', async () => {
+		vi.stubEnv('MAESTRO_CALLER_AGENT_ID', 'agent-1');
+		const sendCommand = vi.fn(async () => ({ success: true }));
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as unknown as Parameters<typeof action>[0])
+		);
+
+		await worktreeCheckpointRestore('ckpt-1', { agent: 'agent-1' });
+
+		expect(sendCommand).toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'worktree_checkpoint_restore', fromSessionId: 'agent-1' }),
+			'worktree_checkpoint_restore_result',
+			expect.any(Number)
+		);
+		vi.unstubAllEnvs();
+	});
 });

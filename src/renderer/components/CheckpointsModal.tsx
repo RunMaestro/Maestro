@@ -61,7 +61,11 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 	const [label, setLabel] = useState('');
 	const [includeIgnored, setIncludeIgnored] = useState(false);
 	const [query, setQuery] = useState('');
-	const [error, setError] = useState<string | null>(null);
+	// Apart from the list's own error: a list that answers late must not clear the
+	// failure of a checkpoint taken while it was loading.
+	const [actionError, setError] = useState<string | null>(null);
+	const [listError, setListError] = useState<string | null>(null);
+	const error = actionError ?? listError;
 
 	/**
 	 * Re-read the list from git.
@@ -79,7 +83,7 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 		const result = await gitService.listCheckpoints(cwd, undefined, sshRemoteId, remoteCwd);
 		if (thisReload !== latestReload.current) return;
 		setCheckpoints(result.checkpoints);
-		setError(result.success ? null : (result.error ?? 'Failed to list checkpoints'));
+		setListError(result.success ? null : (result.error ?? 'Failed to list checkpoints'));
 		setLoading(false);
 	}, [cwd, sshRemoteId, remoteCwd]);
 
@@ -188,6 +192,7 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 				onConfirm: () => {
 					void (async () => {
 						setBusy(checkpoint.id);
+						setError(null);
 						const result = await gitService.deleteCheckpoint(
 							cwd,
 							checkpoint.id,
@@ -214,6 +219,8 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 			subtitle={agentName}
 			priority={MODAL_PRIORITIES.CHECKPOINTS}
 			onClose={onClose}
+			// The layer stack takes Escape before `FilterInput` sees it.
+			onEscape={query ? () => setQuery('') : onClose}
 			width={640}
 			maxHeight="80vh"
 			resizeKey="modal-checkpoints"

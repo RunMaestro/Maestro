@@ -17,6 +17,7 @@
 import { CommandTimeoutError, withMaestroClient } from '../services/maestro-client';
 import { failFromError, failPlain, resolveOptionalAgentOrFail } from '../services/session-command';
 import { resolveTargetAgent } from '../utils/owning-agent';
+import { callerMessageFields, readCallerIdentity } from '../../shared/agentDelegation';
 import {
 	describeCheckpointOrigin,
 	type CheckpointListResult,
@@ -187,6 +188,9 @@ export async function worktreeCheckpointRestore(
 					type: 'worktree_checkpoint_restore',
 					sessionId,
 					checkpointId: checkpointId.trim(),
+					// A restore is refused while an agent works in the tree. This is
+					// how the turn that runs this command is told from the others.
+					...callerMessageFields(readCallerIdentity(process.env)),
 				},
 				'worktree_checkpoint_restore_result',
 				CHECKPOINT_WRITE_TIMEOUT_MS

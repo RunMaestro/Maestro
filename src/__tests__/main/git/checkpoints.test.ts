@@ -25,8 +25,17 @@ import {
 	deleteCheckpoint,
 	getCheckpoint,
 	listCheckpoints,
-	restoreCheckpoint,
+	restoreCheckpoint as restoreWithBlocker,
+	type CheckpointTarget,
+	type RestoreBlocker,
 } from '../../../main/git/checkpoints';
+
+/** A restore with nothing else working in the tree, unless the test says so. */
+const restoreCheckpoint = (
+	target: CheckpointTarget,
+	id: string,
+	blocker: RestoreBlocker = async () => null
+) => restoreWithBlocker(target, id, blocker);
 
 let repo: string;
 
@@ -743,6 +752,89 @@ describe('restoreCheckpoint', () => {
 		expect(result.success).toBe(false);
 		expect(result.error).toMatch(/invalid/i);
 	});
+});
+
+describe('files marked with git add -N', () => {
+	it('come back marked, with their contents, and staged files stay staged', async () => {
+		write('marked.txt', 'marked\n');
+		write('dir/odd [name].txt', 'odd\n');
+		git('add', '-N', '.');
+		write('staged.txt', 'staged\n');
+		git('add', 'staged.txt');
+		write('untracked.txt', 'untracked\n');
+		const before = status();
+		expect(before).toContain(' A marked.txt');
+
+		const created = await createCheckpoint({ cwd: repo });
+		git('reset', '--hard');
+		git('clean', '-fd');
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+		expect(result.success).toBe(true);
+		expect(status()).toEqual(before);
+		expect(read('dir/odd [name].txt')).toBe('odd\n');
+	});
+
+	it('survive git gc, and more of them than one command line can name', async () => {
+		const names = Array.from({ length: 300 }, (_, i) => `${'n'.repeat(80)}-${i}.txt`);
+		for (const name of names) write(name, `${name}\n`);
+		git('add', '-N', '.');
+		const before = status();
+
+		const created = await createCheckpoint({ cwd: repo });
+		git('reset', '--hard');
+		git('clean', '-fd');
+		git('gc', '--prune=now', '--quiet');
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+		expect(result.success).toBe(true);
+		expect(status()).toEqual(before);
+	});
+});
+
+describe('restoreCheckpoint while something works in the tree', () => {
+	it.each([
+		['before it starts', 0],
+		['by the time the safety checkpoint is taken', 1],
+	])('changes nothing when an agent is working %s', async (_when, clearAnswers) => {
+		const created = await createCheckpoint({ cwd: repo });
+		write('tracked.txt', 'agent edit\n');
+		write('new.txt', 'agent file\n');
+		const before = status();
+		let asked = 0;
+
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id, async () =>
+			asked++ < clearAnswers ? null : 'Docs is working in this working tree.'
+		);
+
+		expect(result).toEqual({ success: false, error: 'Docs is working in this working tree.' });
+		expect(status()).toEqual(before);
+		expect(read('new.txt')).toBe('agent file\n');
+		const { checkpoints } = await listCheckpoints({ cwd: repo });
+		expect(checkpoints.map((c) => c.id)).toEqual([created.checkpoint!.id]);
+	});
+});
+
+describe('createCheckpoint when git stalls', () => {
+	// A killed filter keeps its directory open on Windows, so the fixture could
+	// not be deleted there.
+	it.skipIf(process.platform === 'win32')(
+		'gives up at the time limit and lets the next checkpoint run',
+		async () => {
+			git('config', 'filter.stall.clean', 'sleep 20');
+			write('.gitattributes', '*.big filter=stall\n');
+			write('file.big', 'x\n');
+			const before = status();
+
+			const stalled = await createCheckpoint({ cwd: repo, timeLimitMs: 1500 });
+			expect(stalled.success).toBe(false);
+			expect(stalled.error).toMatch(/did not finish reading the working tree in time/);
+			expect(status()).toEqual(before);
+
+			git('config', 'filter.stall.clean', 'cat');
+			expect((await createCheckpoint({ cwd: repo })).success).toBe(true);
+		}
+	);
 });
 
 describe('deleteCheckpoint', () => {

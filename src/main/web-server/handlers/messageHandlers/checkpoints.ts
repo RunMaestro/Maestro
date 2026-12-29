@@ -19,6 +19,13 @@ import {
 	restoreCheckpoint,
 	type CheckpointTarget,
 } from '../../../git/checkpoints';
+import {
+	agentExecutionTarget,
+	agentSshRemoteId,
+	checkpointRestoreBlocker,
+} from '../../../git/checkpoint-restore-guard';
+import { readCallerMessageFields } from '../../../../shared/agentDelegation';
+import { PAIRED_STATION_LOCAL_OP_UNAVAILABLE } from '../../../../shared/executionTarget';
 import type { CheckpointOrigin } from '../../../../shared/gitCheckpoints';
 import { captureException } from '../../../utils/sentry';
 import type { MessageHandlerFn } from './shared';
@@ -30,8 +37,9 @@ import type { WebClient, WebClientMessage, MessageHandlerContext } from './types
  * Mirrors the renderer's `resolveGitCwd` / `resolveGitSshRemoteId`: a
  * terminal-mode agent's live shell cwd wins over its configured one, and the
  * SSH remote can live in either the legacy top-level field or the per-session
- * config. Getting either wrong would snapshot a different directory than the
- * one the desktop shows for that agent.
+ * config, and counts only while SSH is on for the agent. Getting either wrong
+ * would snapshot a different directory than the one the desktop shows for that
+ * agent.
  */
 function resolveCheckpointTarget(
 	sessionId: string
@@ -40,16 +48,16 @@ function resolveCheckpointTarget(
 	const session = sessions.find((s) => s.id === sessionId);
 	if (!session) return { error: `Agent not found: ${sessionId}` };
 
+	// Its tree is on the paired machine. The same path here, if there is one, is
+	// another checkout.
+	if (agentExecutionTarget(session) === 'paired') {
+		return { error: PAIRED_STATION_LOCAL_OP_UNAVAILABLE };
+	}
+
 	const cwd = session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
 	if (!cwd) return { error: `Agent ${sessionId} has no working directory` };
 
-	const sshRemoteId: string | undefined =
-		session.sshRemoteId ||
-		(session.sessionSshRemoteConfig?.enabled
-			? session.sessionSshRemoteConfig.remoteId
-			: undefined) ||
-		undefined;
-
+	const sshRemoteId = agentSshRemoteId(session);
 	if (!sshRemoteId) return { target: { cwd } };
 
 	const sshRemote = getSshRemoteById(sshRemoteId);
@@ -179,7 +187,12 @@ export async function handleCheckpointRestore(
 	// No opt-out of the safety checkpoint over the wire. An agent driving the CLI
 	// is exactly the caller most likely to restore the wrong snapshot, and the
 	// undo is what makes that survivable.
-	const result = await restoreCheckpoint(resolved.target, checkpointId);
+	const caller = readCallerMessageFields(message)?.fromSessionId;
+	const result = await restoreCheckpoint(
+		resolved.target,
+		checkpointId,
+		checkpointRestoreBlocker(resolved.target, caller)
+	);
 
 	ctx.send(client, {
 		type: 'worktree_checkpoint_restore_result',

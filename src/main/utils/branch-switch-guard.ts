@@ -109,8 +109,53 @@ async function realpathOrSelf(p: string): Promise<string> {
 	}
 }
 
+/** A git work tree, and the questions a guard asks about it. */
+export interface GuardedWorkTree {
+	/** The push or pull Maestro is running here, or undefined. */
+	remoteSync: string | undefined;
+	/** Whether `dir` on that host (undefined for this machine) is in this work tree. */
+	holds(dir: string, sshRemoteId: string | undefined): Promise<boolean>;
+}
+
+/** The work tree that holds the directory, or null when it is not in a repo. */
+export async function openGuardedWorkTree(
+	cwd: string,
+	sshRemote?: SshRemoteConfig | null,
+	remoteCwd?: string
+): Promise<GuardedWorkTree | null> {
+	const root = await resolveWorkTreeRoot(sshRemote ? remoteCwd || cwd : cwd, sshRemote);
+	if (!root) return null;
+	const pathMod = sshRemote ? path.posix : path;
+	const localRoot = sshRemote ? root : await realpathOrSelf(root);
+	return {
+		remoteSync: remoteSyncsInFlight.get(workTreeKey(sshRemote?.id, root))?.operation,
+		holds: async (candidate, sshRemoteId) => {
+			if (sshRemoteId !== (sshRemote?.id ?? undefined)) return false;
+			const dir = sshRemote ? candidate : await realpathOrSelf(candidate);
+			if (!isWithin(dir, localRoot, pathMod)) return false;
+			if (dir === localRoot) return true;
+			// A worktree nested inside the repo is its own work tree.
+			const ownRoot = await resolveWorkTreeRoot(dir, sshRemote);
+			return !ownRoot || (sshRemote ? ownRoot : await realpathOrSelf(ownRoot)) === localRoot;
+		},
+	};
+}
+
+/** Agent names as a sentence subject: "A", "A and B", "A, B and C". */
+export function describeAgents(
+	agentIds: Iterable<string>,
+	getAgentName: BranchSwitchGuardDeps['getAgentName']
+): { who: string; plural: boolean } {
+	const unique = [...new Set([...agentIds].map((id) => getAgentName?.(id) || 'an agent'))];
+	const who =
+		unique.length === 1
+			? unique[0]
+			: `${unique.slice(0, -1).join(', ')} and ${unique[unique.length - 1]}`;
+	return { who: who.charAt(0).toUpperCase() + who.slice(1), plural: unique.length > 1 };
+}
+
 /** `{agentId}-ai-{tabId}`, `{agentId}-batch-...`, etc. -> `{agentId}`. */
-function agentIdFromProcessId(processId: string): string {
+export function agentIdFromProcessId(processId: string): string {
 	const match = /^(.+?)-(?:ai|batch|cue|synopsis)(?:-|$)/.exec(processId);
 	return match ? match[1] : processId;
 }
@@ -125,48 +170,27 @@ export async function branchSwitchBlocker(
 	sshRemote?: SshRemoteConfig | null,
 	remoteCwd?: string
 ): Promise<string | null> {
-	const targetDir = sshRemote ? remoteCwd || cwd : cwd;
-	const root = await resolveWorkTreeRoot(targetDir, sshRemote);
+	const tree = await openGuardedWorkTree(cwd, sshRemote, remoteCwd);
 	// Not a repo: git checkout will fail with its own message.
-	if (!root) return null;
-
-	const sync = remoteSyncsInFlight.get(workTreeKey(sshRemote?.id, root));
-	if (sync) {
-		return `A git ${sync.operation} is running in this working tree. Wait for it to finish before you change branch.`;
+	if (!tree) return null;
+	if (tree.remoteSync) {
+		return `A git ${tree.remoteSync} is running in this working tree. Wait for it to finish before you change branch.`;
 	}
 
 	const processes = deps.getProcessManager?.()?.getAll() ?? [];
-	const pathMod = sshRemote ? path.posix : path;
-	const localRoot = sshRemote ? root : await realpathOrSelf(root);
 	const busyAgentIds = new Set<string>();
 	for (const proc of processes) {
 		// Shell tabs stay open whether or not anything runs in them.
 		if (proc.isTerminal) continue;
-		if ((proc.sshRemoteId ?? undefined) !== (sshRemote?.id ?? undefined)) continue;
 		const agentDir = proc.projectPath || proc.cwd;
-		if (!agentDir) continue;
-		const dir = sshRemote ? agentDir : await realpathOrSelf(agentDir);
-		if (!isWithin(dir, localRoot, pathMod)) continue;
-		// A worktree nested inside the repo is its own work tree.
-		if (dir !== localRoot) {
-			const procRoot = await resolveWorkTreeRoot(dir, sshRemote);
-			if (procRoot && (sshRemote ? procRoot : await realpathOrSelf(procRoot)) !== localRoot) {
-				continue;
-			}
-		}
+		if (!agentDir || !(await tree.holds(agentDir, proc.sshRemoteId ?? undefined))) continue;
 		busyAgentIds.add(agentIdFromProcessId(proc.sessionId));
 	}
 	if (busyAgentIds.size === 0) return null;
 
-	const names = [...busyAgentIds].map((id) => deps.getAgentName?.(id) || 'an agent');
-	const unique = [...new Set(names)];
-	const who =
-		unique.length === 1
-			? unique[0]
-			: `${unique.slice(0, -1).join(', ')} and ${unique[unique.length - 1]}`;
-	const running = unique.length === 1 ? 'has a turn running' : 'have turns running';
-	const sentence = `${who} ${running} in this working tree. Wait for it to finish before you change branch.`;
-	return sentence.charAt(0).toUpperCase() + sentence.slice(1);
+	const { who, plural } = describeAgents(busyAgentIds, deps.getAgentName);
+	const running = plural ? 'have turns running' : 'has a turn running';
+	return `${who} ${running} in this working tree. Wait for it to finish before you change branch.`;
 }
 
 /** Test-only: forget every in-flight push/pull. */

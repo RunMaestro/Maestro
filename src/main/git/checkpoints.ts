@@ -58,7 +58,7 @@
  */
 
 import * as fsp from 'fs/promises';
-import { execGit, execShellRemote } from '../utils/remote-git';
+import { execGit, execShellRemote, isGitTimeout } from '../utils/remote-git';
 import { createKeyedWriteQueue } from '../utils/atomic-json-store';
 import { normalizeWorktreePath } from '../../shared/worktreePaths';
 import { isWindows } from '../../shared/platformDetection';
@@ -95,19 +95,46 @@ export interface CheckpointTarget {
 	cwd: string;
 	sshRemote?: SshRemoteConfig | null;
 	remoteCwd?: string;
+	/** How long taking a snapshot may run. Defaults to `SNAPSHOT_TIME_LIMIT_MS`. */
+	timeLimitMs?: number;
 }
 
+/**
+ * A snapshot reads every file in the tree, and one file git cannot read in time
+ * (a stalled clean filter, a cloud folder still downloading) would hold the
+ * tree's lock, and an Auto Run waiting on it, for good. Below the CLI's own ten
+ * minute wait, so the CLI reports this failure and not a timeout of its own.
+ */
+const SNAPSHOT_TIME_LIMIT_MS = 9 * 60 * 1000;
+
+/** A target whose git commands all have to finish by `deadline` (epoch ms). */
+interface TimedTarget extends CheckpointTarget {
+	deadline?: number;
+}
+
+/**
+ * Why a restore must not run now, or null when it may. Asked under the tree's
+ * lock, so the answer describes the moment the files are about to change.
+ */
+export type RestoreBlocker = () => Promise<string | null>;
+
 function run(
-	target: CheckpointTarget,
+	target: TimedTarget,
 	args: string[],
 	env?: Record<string, string>
 ): Promise<ExecResult> {
 	const effectiveRemoteCwd = target.sshRemote ? target.remoteCwd || target.cwd : undefined;
-	return execGit(args, target.cwd, target.sshRemote, effectiveRemoteCwd, env ? { env } : {});
+	return execGit(args, target.cwd, target.sshRemote, effectiveRemoteCwd, {
+		...(env ? { env } : {}),
+		...(target.deadline ? { timeout: Math.max(1, target.deadline - Date.now()) } : {}),
+	});
 }
 
 /** git's stderr is the useful half of a failure; fall back to stdout, then a label. */
 function failureText(result: ExecResult, fallback: string): string {
+	if (isGitTimeout(result)) {
+		return 'Git did not finish reading the working tree in time, so no checkpoint was saved';
+	}
 	return result.stderr?.trim() || result.stdout?.trim() || fallback;
 }
 
@@ -145,7 +172,7 @@ function randomTail(): string {
  * worktree's own git dir, so two worktrees checkpointing at once never share a
  * scratch file.
  */
-async function resolveScratchIndexPath(target: CheckpointTarget): Promise<string | null> {
+async function resolveScratchIndexPath(target: TimedTarget): Promise<string | null> {
 	const result = await run(target, ['rev-parse', '--absolute-git-dir']);
 	if (result.exitCode !== 0) return null;
 	const gitDir = pathFromGit(result.stdout);
@@ -175,14 +202,14 @@ async function removeScratchIndex(target: CheckpointTarget, indexPath: string): 
 }
 
 /** Read the current branch, or null when HEAD is detached or unborn. */
-async function readBranch(target: CheckpointTarget): Promise<string | null> {
+async function readBranch(target: TimedTarget): Promise<string | null> {
 	const result = await run(target, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
 	if (result.exitCode !== 0) return null;
 	return result.stdout.trim() || null;
 }
 
 /** Read HEAD's commit, or null in a repo with no commits yet. */
-async function readHead(target: CheckpointTarget): Promise<string | null> {
+async function readHead(target: TimedTarget): Promise<string | null> {
 	const result = await run(target, ['rev-parse', '--verify', '--quiet', 'HEAD']);
 	if (result.exitCode !== 0) return null;
 	return result.stdout.trim() || null;
@@ -248,7 +275,7 @@ function treeLockKey(target: CheckpointTarget, worktreeRoot: string): string {
  * working agent. It is what lets a restore put the staging area back exactly as
  * the user left it.
  */
-async function writeIndexTree(target: CheckpointTarget): Promise<string | null> {
+async function writeIndexTree(target: TimedTarget): Promise<string | null> {
 	const result = await run(target, ['write-tree']);
 	if (result.exitCode !== 0) return null;
 	return result.stdout.trim() || null;
@@ -284,7 +311,7 @@ export async function createCheckpoint(
  * be lost with nothing to undo it from.
  */
 async function createCheckpointAtRoot(
-	root: CheckpointTarget,
+	target: CheckpointTarget,
 	worktreePath: string,
 	options: CreateCheckpointOptions,
 	restoringTree?: string
@@ -292,6 +319,12 @@ async function createCheckpointAtRoot(
 	const includeIgnored = options.includeIgnored === true;
 	const origin = options.origin ?? 'manual';
 	const createdAt = Date.now();
+	// Safe to cut short at any point: these commands write new objects and the
+	// scratch index, never the user's files or their staging area.
+	const root: TimedTarget = {
+		...target,
+		deadline: createdAt + (target.timeLimitMs ?? SNAPSHOT_TIME_LIMIT_MS),
+	};
 
 	const scratchIndex = await resolveScratchIndexPath(root);
 	if (!scratchIndex) {
@@ -318,6 +351,9 @@ async function createCheckpointAtRoot(
 			};
 		}
 
+		const intentToAdd = await captureIntentToAdd(root, env);
+		if ('error' in intentToAdd) return { success: false, error: intentToAdd.error };
+
 		// Keep the staged-only tree reachable. A tree named only in the commit
 		// message is invisible to `git gc`, which would collect it (and any
 		// staged-only blob) once the real index moves on, leaving a checkpoint
@@ -329,6 +365,7 @@ async function createCheckpointAtRoot(
 				'commit-tree',
 				indexTreeSha,
 				...(headSha ? ['-p', headSha] : []),
+				...(intentToAdd.commitSha ? ['-p', intentToAdd.commitSha] : []),
 				'-m',
 				'Maestro checkpoint: staging area',
 			],
@@ -368,16 +405,8 @@ async function createCheckpointAtRoot(
 			if (overwritten === null) {
 				return { success: false, error: 'Could not read the checkpoint tree' };
 			}
-			if (overwritten.length > 0) {
-				const forced = await run(
-					root,
-					['add', '-f', '--', ...overwritten.map(literalPathspec)],
-					env
-				);
-				if (forced.exitCode !== 0) {
-					return { success: false, error: failureText(forced, 'git add -f failed') };
-				}
-			}
+			const forced = await addPaths(root, ['-f'], overwritten, env);
+			if (forced) return { success: false, error: failureText(forced, 'git add -f failed') };
 		}
 
 		const writeTree = await run(root, ['write-tree'], env);
@@ -396,6 +425,7 @@ async function createCheckpointAtRoot(
 			id,
 			createdAt,
 			indexTreeSha,
+			intentToAddTreeSha: intentToAdd.treeSha,
 			headSha,
 			branch,
 			worktreePath,
@@ -447,6 +477,7 @@ async function createCheckpointAtRoot(
 				commitSha,
 				treeSha,
 				indexTreeSha,
+				...(intentToAdd.treeSha ? { intentToAddTreeSha: intentToAdd.treeSha } : {}),
 				headSha,
 				branch,
 				worktreePath,
@@ -557,10 +588,15 @@ export async function getCheckpoint(
  * A safety checkpoint is ALWAYS taken first and there is no way to skip it:
  * every restore is undoable, with no internal exception for a caller to grow
  * into later.
+ *
+ * `blocker` is required for the same reason. A file written after the safety
+ * checkpoint and before the cleanup is in neither, so a restore must not run
+ * beside anything that writes to the tree.
  */
 export async function restoreCheckpoint(
 	target: CheckpointTarget,
-	id: string
+	id: string,
+	blocker: RestoreBlocker
 ): Promise<RestoreCheckpointResult> {
 	if (!isValidCheckpointId(id)) {
 		return { success: false, error: `Invalid checkpoint id: ${id}` };
@@ -574,7 +610,7 @@ export async function restoreCheckpoint(
 		return { success: false, error: 'Not a git repository' };
 	}
 	return treeLocks.enqueue(treeLockKey(target, worktreeRoot), () =>
-		restoreAtRoot(atWorktreeRoot(target, worktreeRoot), worktreeRoot, id)
+		restoreAtRoot(atWorktreeRoot(target, worktreeRoot), worktreeRoot, id, blocker)
 	);
 }
 
@@ -582,8 +618,12 @@ export async function restoreCheckpoint(
 async function restoreAtRoot(
 	root: CheckpointTarget,
 	worktreeRoot: string,
-	id: string
+	id: string,
+	blocker: RestoreBlocker
 ): Promise<RestoreCheckpointResult> {
+	const blocked = await blocker();
+	if (blocked) return { success: false, error: blocked };
+
 	const checkpoint = await getCheckpoint(root, id);
 	if (!checkpoint) {
 		return { success: false, error: `Checkpoint not found: ${id}` };
@@ -593,7 +633,11 @@ async function restoreAtRoot(
 	// taken by an older build anchored only its full tree, and a missing
 	// staging tree found at the last step would leave the tree replaced and
 	// cleaned with no way to finish.
-	for (const tree of [checkpoint.treeSha, checkpoint.indexTreeSha]) {
+	for (const tree of [
+		checkpoint.treeSha,
+		checkpoint.indexTreeSha,
+		...(checkpoint.intentToAddTreeSha ? [checkpoint.intentToAddTreeSha] : []),
+	]) {
 		const present = await run(root, ['cat-file', '-e', `${tree}^{tree}`]);
 		if (present.exitCode !== 0) {
 			return {
@@ -625,29 +669,35 @@ async function restoreAtRoot(
 		};
 	}
 	const safetyCheckpoint: GitCheckpoint = safety.checkpoint;
+	// For a restore that stops while nothing has changed: there is nothing to undo.
+	const dropSafetyCheckpoint = () =>
+		run(root, ['update-ref', '-d', checkpointRef(safetyCheckpoint.id), safetyCheckpoint.commitSha]);
 
 	// A checkpoint records a nested repository or a submodule only as a commit
 	// id, never its files or history. Where the restore would write over one, the
 	// safety checkpoint could not bring it back, so stop while nothing has
-	// changed. The safety checkpoint then has nothing to undo and goes too.
+	// changed.
 	const nested = await compareNestedRepositories(
 		root,
 		checkpoint.treeSha,
 		safetyCheckpoint.treeSha
 	);
 	if (nested === null || nested.overwritten.length > 0) {
-		await run(root, [
-			'update-ref',
-			'-d',
-			checkpointRef(safetyCheckpoint.id),
-			safetyCheckpoint.commitSha,
-		]);
+		await dropSafetyCheckpoint();
 		return {
 			success: false,
 			error: nested
 				? `The checkpoint has files where a nested git repository or submodule is now: ${nested.overwritten.join(', ')}. Restoring would delete work in it that no checkpoint can hold. Move it out of the working tree and restore again. Nothing was changed.`
 				: 'Could not compare the checkpoint with the working tree; nothing was changed.',
 		};
+	}
+
+	// Asked again because the safety checkpoint can take minutes on a large tree,
+	// long enough for an agent to have started a turn since the first answer.
+	const blockedSince = await blocker();
+	if (blockedSince) {
+		await dropSafetyCheckpoint();
+		return { success: false, error: blockedSince };
 	}
 
 	// Remove the untracked files, before the snapshot comes back: the
@@ -705,6 +755,8 @@ async function restoreAtRoot(
 			error: failureText(restoreIndex, 'git read-tree (index) failed'),
 		};
 	}
+	const intentToAddError = await restoreIntentToAdd(root, checkpoint.intentToAddTreeSha);
+	if (intentToAddError) return { success: false, safetyCheckpoint, error: intentToAddError };
 
 	logger.info(`Restored checkpoint ${id}`, LOG_CONTEXT, {
 		worktreePath: checkpoint.worktreePath,
@@ -725,7 +777,7 @@ async function restoreAtRoot(
  * answer.
  */
 async function listIgnoredPaths(
-	root: CheckpointTarget,
+	root: TimedTarget,
 	env: Record<string, string>
 ): Promise<string[] | null> {
 	const result = await run(
@@ -744,7 +796,7 @@ async function listIgnoredPaths(
  * the ignored files in it go too). Null when the tree could not be listed.
  */
 async function ignoredPathsInTree(
-	root: CheckpointTarget,
+	root: TimedTarget,
 	treeSha: string,
 	ignored: string[]
 ): Promise<string[] | null> {
@@ -767,6 +819,95 @@ async function ignoredPathsInTree(
 /** A path as a pathspec that git reads literally (no globbing), slash dropped. */
 function literalPathspec(entry: string): string {
 	return `:(literal)${entry.replace(/\/$/, '')}`;
+}
+
+/** Well under Windows' 32,767 character limit for a whole command line. */
+const MAX_PATH_ARGS_LENGTH = 16_000;
+
+/**
+ * `git add` the paths, over as many commands as their combined length needs.
+ * Returns the first failure, or null when every path was added.
+ */
+async function addPaths(
+	root: TimedTarget,
+	flags: string[],
+	paths: string[],
+	env?: Record<string, string>
+): Promise<ExecResult | null> {
+	let batch: string[] = [];
+	let length = 0;
+	const flush = async (): Promise<ExecResult | null> => {
+		if (batch.length === 0) return null;
+		const result = await run(root, ['add', ...flags, '--', ...batch], env);
+		batch = [];
+		length = 0;
+		return result.exitCode === 0 ? null : result;
+	};
+	for (const spec of paths.map(literalPathspec)) {
+		if (length + spec.length > MAX_PATH_ARGS_LENGTH) {
+			const failed = await flush();
+			if (failed) return failed;
+		}
+		batch.push(spec);
+		length += spec.length + 1;
+	}
+	return flush();
+}
+
+/**
+ * Record which files are marked with `git add -N`, as a tree that names them.
+ * The commit around it keeps that tree out of reach of `git gc`. Uses the
+ * scratch index before the snapshot seeds it. Empty when no file is marked.
+ */
+async function captureIntentToAdd(
+	root: TimedTarget,
+	env: Record<string, string>
+): Promise<{ treeSha?: string; commitSha?: string } | { error: string }> {
+	const listing = await run(root, [
+		'diff-files',
+		'--ita-invisible-in-index',
+		'--diff-filter=A',
+		'--name-only',
+		'-z',
+	]);
+	if (listing.exitCode !== 0) {
+		return { error: failureText(listing, 'Could not list files marked with git add -N') };
+	}
+	const paths = listing.stdout.split('\0').filter((entry) => entry.length > 0);
+	if (paths.length === 0) return {};
+
+	const failed = await addPaths(root, ['-f'], paths, env);
+	if (failed) return { error: failureText(failed, 'git add (intent to add) failed') };
+	const tree = await run(root, ['write-tree'], env);
+	const treeSha = tree.stdout.trim();
+	if (tree.exitCode !== 0 || !treeSha) {
+		return { error: failureText(tree, 'git write-tree (intent to add) failed') };
+	}
+	const commit = await run(
+		root,
+		['commit-tree', treeSha, '-m', 'Maestro checkpoint: intent to add'],
+		CHECKPOINT_IDENTITY_ENV
+	);
+	const commitSha = commit.stdout.trim();
+	if (commit.exitCode !== 0 || !commitSha) {
+		return { error: failureText(commit, 'git commit-tree (intent to add) failed') };
+	}
+	return { treeSha, commitSha };
+}
+
+/** Mark the recorded files with `git add -N` again. Returns an error, or null. */
+async function restoreIntentToAdd(
+	root: CheckpointTarget,
+	treeSha: string | undefined
+): Promise<string | null> {
+	if (!treeSha) return null;
+	const listing = await run(root, ['ls-tree', '-r', '-z', '--name-only', treeSha]);
+	if (listing.exitCode !== 0) {
+		return failureText(listing, 'Could not read the files marked with git add -N');
+	}
+	const paths = listing.stdout.split('\0').filter((entry) => entry.length > 0);
+	const failed = await addPaths(root, ['-N', '-f'], paths);
+	return failed ? failureText(failed, 'git add -N failed') : null;
 }
 
 /** The tree-entry mode of a nested repository or submodule. */

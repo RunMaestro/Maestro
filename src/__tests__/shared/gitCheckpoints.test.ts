@@ -151,6 +151,12 @@ describe('formatCheckpointCommitMessage / parseCheckpointRef', () => {
 		}
 	});
 
+	it('records the intent-to-add tree only when there is one', () => {
+		const message = formatCheckpointCommitMessage({ ...BASE, intentToAddTreeSha: 'f00d' });
+		expect(parse(message)?.intentToAddTreeSha).toBe('f00d');
+		expect(parse(formatCheckpointCommitMessage(BASE))).not.toHaveProperty('intentToAddTreeSha');
+	});
+
 	it('round-trips the ignored-files flag', () => {
 		// This flag decides whether a restore runs `git clean -fdx`, so losing it
 		// would either strand files or delete a .env the snapshot cannot restore.

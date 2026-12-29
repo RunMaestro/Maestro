@@ -19,12 +19,17 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useGitBranch, useGitDetail, useGitFileStatus } from '../../contexts/GitStatusContext';
 import { gitService } from '../../services/git';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
+import { notifyToast } from '../../stores/notificationStore';
 import { useGitRunActive } from '../../stores/gitCommandRunStore';
 import { usePRCreationActive } from '../../stores/prCreationStore';
 import type { GitChangeTotals, GitStreamingOperation } from '../../../shared/gitUtils';
 import type { Session } from '../../types';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
+import {
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+	isPairedStationSession,
+} from '../../../shared/executionTarget';
 
 export interface GitAgentActions {
 	/** False for non-git agents - callers should render nothing. */
@@ -245,6 +250,17 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 
 	const viewCheckpoints = useCallback(() => {
 		if (!target) return;
+		// Its tree is on the paired machine. A restore here would overwrite the
+		// checkout this machine has at the same path.
+		if (isPairedStationSession(session)) {
+			notifyToast({
+				color: 'orange',
+				title: 'Unavailable for paired station',
+				message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+				sessionId: target.sessionId,
+			});
+			return;
+		}
 		// Same shape as viewLog: the path travels explicitly so the Left Bar can
 		// open the checkpoint list for an agent that isn't the active one.
 		useModalStore.getState().openModal('checkpoints', {
@@ -254,7 +270,7 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 			remoteCwd: target.remoteCwd,
 			branch,
 		});
-	}, [target, branch]);
+	}, [target, branch, session]);
 
 	const configureWorktrees = useCallback(() => {
 		if (!session) return;

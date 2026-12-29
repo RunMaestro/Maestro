@@ -3022,7 +3022,7 @@ registerGroup(
 			checkpointCmd.worktreeCheckpointList,
 		],
 		'restore <checkpoint-id>': [
-			'Roll the working tree back to a checkpoint. Your branch and commit history are untouched, and the pre-restore state is saved as a new checkpoint so this can be undone.',
+			'Roll the working tree back to a checkpoint. Your branch and commit history are untouched, and the pre-restore state is saved as a new checkpoint so this can be undone. Refused while another agent, an Auto Run or a Cue run is working in the same tree.',
 			checkpointAgentOpt,
 			checkpointCmd.worktreeCheckpointRestore,
 		],
