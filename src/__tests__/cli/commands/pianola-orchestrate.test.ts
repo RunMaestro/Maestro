@@ -48,7 +48,10 @@ const {
 	readAgentRunsMock: vi.fn(),
 }));
 
-vi.mock('../../../cli/services/storage', () => ({ readSettingValue: vi.fn() }));
+vi.mock('../../../cli/services/storage', () => ({
+	readSettingValue: vi.fn(),
+	readLiveSessions: vi.fn(() => []),
+}));
 vi.mock('../../../cli/services/pianola-store', () => ({
 	readPianolaSupervisorTargets: () => [],
 	readPianolaDecisions: () => [],
@@ -92,7 +95,11 @@ import {
 	pianolaPlanRevise,
 	pianolaPlanSkip,
 	pianolaValidate,
+	rebaseTaskValidationForWorktree,
+	resolveValidationTrustedRoot,
+	resolveWorktreeParentOwner,
 	sandboxLaunchOptions,
+	siblingUsesCheckout,
 	resolveExistingPianolaAgentType,
 	resolvePianolaSandboxRunner,
 	type DesktopSessionEntry,
@@ -2020,5 +2027,133 @@ describe('choosePianolaToolType with Grok in the pool', () => {
 		expect(choice.toolType).toBe(PIANOLA_COLD_START_TOOL_TYPE);
 		expect(choice.note).toContain('no candidate agents');
 		expect(choice.note).toContain(`defaulting to ${PIANOLA_COLD_START_TOOL_TYPE}`);
+	});
+});
+
+describe('worktree isolation, provider compatibility, and validation rebasing', () => {
+	it('detects same-iteration checkout claims for parallel pending tasks', () => {
+		const tasks: PianolaTask[] = [
+			{ id: 't1', title: 'T1', prompt: 'p1', dependsOn: [], status: 'pending', cwd: '/repo/app' },
+			{ id: 't2', title: 'T2', prompt: 'p2', dependsOn: [], status: 'pending', cwd: '/repo/app' },
+		];
+		const claimed = new Map<string, string>();
+		expect(siblingUsesCheckout(tasks, claimed, 't1', '/repo/app')).toBe(false);
+
+		// Once t1 claims /repo/app in the same iteration, t2 sees the collision immediately.
+		const normalized =
+			process.platform === 'win32'
+				? path.resolve('/repo/app').toLowerCase()
+				: path.resolve('/repo/app');
+		claimed.set(normalized, 't1');
+		expect(siblingUsesCheckout(tasks, claimed, 't2', '/repo/app')).toBe(true);
+		expect(siblingUsesCheckout(tasks, claimed, 't1', '/repo/app')).toBe(false);
+	});
+
+	it('only selects a worktree parent whose root provider matches the task toolType', () => {
+		const owners = [
+			{
+				id: 'claude-root',
+				cwd: '/repo/app',
+				parentSessionId: null,
+				isPianola: false,
+				remote: false,
+			},
+			{
+				id: 'codex-root',
+				cwd: '/repo/app',
+				parentSessionId: null,
+				isPianola: false,
+				remote: false,
+			},
+		];
+		const desktopSessions = [
+			{ agentId: 'claude-root', toolType: 'claude-code' },
+			{ agentId: 'codex-root', toolType: 'codex' },
+		];
+
+		expect(resolveWorktreeParentOwner(owners, desktopSessions, [], '/repo/app', 'codex')?.id).toBe(
+			'codex-root'
+		);
+		expect(
+			resolveWorktreeParentOwner(owners, desktopSessions, [], '/repo/app', 'grok')
+		).toBeUndefined();
+
+		// When a child session is passed, provider matching checks its root parent.
+		const nestedOwners = [
+			{
+				id: 'claude-root',
+				cwd: '/repo/other',
+				parentSessionId: null,
+				isPianola: false,
+				remote: false,
+			},
+			{
+				id: 'child-wt',
+				cwd: '/repo/app',
+				parentSessionId: 'claude-root',
+				isPianola: false,
+				remote: false,
+			},
+		];
+		expect(
+			resolveWorktreeParentOwner(
+				nestedOwners,
+				[
+					{ agentId: 'claude-root', toolType: 'claude-code' },
+					{ agentId: 'child-wt', toolType: 'codex' },
+				],
+				[],
+				'/repo/app',
+				'codex'
+			)
+		).toBeUndefined();
+	});
+
+	it('rebases validation target and absolute artifacts from original checkout into worktree', () => {
+		const original = path.resolve('/repo/app');
+		const worktree = path.resolve('/repo/worktrees/pianola-t2');
+		const rebased = rebaseTaskValidationForWorktree(
+			{
+				command: ['npm', 'test'],
+				target: path.join(original, 'packages', 'api'),
+				artifacts: [path.join(original, 'packages', 'api', 'report.json'), 'relative.log'],
+			},
+			original,
+			worktree
+		);
+		expect(rebased).toEqual({
+			command: ['npm', 'test'],
+			target: path.join(worktree, 'packages', 'api'),
+			artifacts: [path.join(worktree, 'packages', 'api', 'report.json'), 'relative.log'],
+		});
+	});
+
+	it('trusts a verified worktree child checkout for program validation while blocking forged cwds', () => {
+		const programRoot = path.resolve('/repo/app');
+		const worktreePath = path.resolve('/repo/worktrees/pianola-t2');
+		const programs = [{ id: 'prog-1', root: programRoot }];
+		const owners = [
+			{ id: 'parent-1', cwd: programRoot, parentSessionId: null },
+			{ id: 'wt-1', cwd: worktreePath, parentSessionId: 'parent-1' },
+		];
+
+		expect(
+			resolveValidationTrustedRoot(
+				{ programId: 'prog-1' },
+				{ agentId: 'wt-1', cwd: worktreePath },
+				programs,
+				owners
+			)
+		).toBe(worktreePath);
+
+		// A task claiming an arbitrary cwd without a verified parent in programRoot stays pinned to programRoot.
+		expect(
+			resolveValidationTrustedRoot(
+				{ programId: 'prog-1' },
+				{ agentId: 'rogue', cwd: path.resolve('/etc') },
+				programs,
+				owners
+			)
+		).toBe(programRoot);
 	});
 });

@@ -93,6 +93,24 @@ describe('what the page says about driven work', () => {
 		expect(deriveDriving([session('idle', chat.slice(0, 2))], [told], NOW).finished).toEqual([]);
 	});
 
+	it('uses worktreeBranch or current-branch lookup and never guesses from gitBranches[0]', () => {
+		const ordinary = {
+			...session('busy', chat),
+			gitBranches: ['other-branch', 'main'],
+		} as unknown as Session;
+		expect(deriveDriving([ordinary], [pick], NOW).moving[0].branch).toBeUndefined();
+		expect(
+			deriveDriving([ordinary], [pick], NOW, (id) => (id === 'a' ? 'feat/current' : undefined))
+				.moving[0].branch
+		).toBe('feat/current');
+
+		const worktree = {
+			...ordinary,
+			worktreeBranch: 'feat/worktree',
+		} as unknown as Session;
+		expect(deriveDriving([worktree], [pick], NOW).moving[0].branch).toBe('feat/worktree');
+	});
+
 	it('adds up what reading cost, and does not guess it', () => {
 		const read = (cost?: number) => decided('x', 30, { outcome: 'done', read: true, cost });
 		expect(readingToday([read(0.01), read(0.02), pick], T0 + 60_000)).toEqual({

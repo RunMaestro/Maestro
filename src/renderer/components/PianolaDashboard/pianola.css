@@ -1453,6 +1453,10 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
 	display: none;
 }
 
+.pnl-only > li[tabindex='-1']:focus:not(:focus-visible) {
+	outline: none;
+}
+
 @container pnl (min-width: 38rem) {
 	.pnl-kbd-hint {
 		display: inline;

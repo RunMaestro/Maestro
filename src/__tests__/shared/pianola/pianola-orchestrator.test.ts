@@ -893,4 +893,49 @@ describe('runOrchestratorIteration with Grok agents', () => {
 			tabId: 'fresh-tab',
 		});
 	});
+
+	it('persists worktree cwd and rebased validation returned by ensureAgent, and records plan completedAt', async () => {
+		const ensureAgent: OrchestratorDeps['ensureAgent'] = vi.fn(async () => ({
+			agentId: 'wt-agent',
+			agentType: 'codex',
+			tabId: 'wt-tab',
+			cwd: '/repo/worktrees/pianola-A',
+			validation: { command: ['npm', 'test'], target: '/repo/worktrees/pianola-A' },
+		}));
+		const dispatch = vi.fn(async () => ({ success: true, tabId: 'wt-tab' }));
+		const p = plan([
+			task({
+				id: 'A',
+				cwd: '/repo/app',
+				validation: { command: ['npm', 'test'], target: '/repo/app' },
+			}),
+		]);
+		const started = await runOrchestratorIteration(
+			initialOrchestratorState(p),
+			makeDeps({ ensureAgent, dispatch }),
+			{ concurrencyLimit: 1 }
+		);
+		expect(taskOf(started.state, 'A')).toMatchObject({
+			cwd: '/repo/worktrees/pianola-A',
+			validation: { command: ['npm', 'test'], target: '/repo/worktrees/pianola-A' },
+		});
+		expect(started.state.plan.completedAt).toBeUndefined();
+
+		const validate = vi.fn(async () => ({ verdict: 'verified' as const, reason: 'passed' }));
+		const finishDeps = makeDeps({ runStates: { A: 'idle' } });
+		finishDeps.validate = validate;
+		const finished = await runOrchestratorIteration(
+			{ plan: started.state.plan, prevStates: { A: 'busy' } },
+			finishDeps,
+			{ concurrencyLimit: 1 }
+		);
+		expect(validate).toHaveBeenCalledWith(
+			expect.objectContaining({
+				cwd: '/repo/worktrees/pianola-A',
+				validation: { command: ['npm', 'test'], target: '/repo/worktrees/pianola-A' },
+			})
+		);
+		expect(finished.done).toBe(true);
+		expect(typeof finished.state.plan.completedAt).toBe('number');
+	});
 });

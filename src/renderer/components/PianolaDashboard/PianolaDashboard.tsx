@@ -137,12 +137,14 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		};
 	}, []);
 
+	const prRequestGenRef = useRef(0);
 	const refreshPrStatus = useCallback(async (fix = false): Promise<void> => {
 		if (!window.maestro.pianola.getPrStatus) return;
+		const gen = ++prRequestGenRef.current;
 		if (fix) setFixingPrs(true);
 		try {
 			const res = await window.maestro.pianola.getPrStatus(fix ? { fix: true } : undefined);
-			if (!mountedRef.current) return;
+			if (!mountedRef.current || gen !== prRequestGenRef.current) return;
 			setOpenPrs(res.prs);
 			if (fix && res.dispatchedFixes.length > 0) {
 				setSweepMessage(
@@ -150,7 +152,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 				);
 			}
 		} catch (err) {
-			if (fix && mountedRef.current) {
+			if (fix && mountedRef.current && gen === prRequestGenRef.current) {
 				notifyToast({
 					color: 'red',
 					title: 'Could not dispatch CI fix',
@@ -158,18 +160,23 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 				});
 			}
 		} finally {
-			if (fix && mountedRef.current) setFixingPrs(false);
+			if (fix && mountedRef.current && gen === prRequestGenRef.current) setFixingPrs(false);
 		}
 	}, []);
 
 	useEffect(() => {
 		if (!driving) {
+			prRequestGenRef.current += 1;
 			setOpenPrs([]);
+			setFixingPrs(false);
 			return;
 		}
 		void refreshPrStatus(false);
 		const timer = setInterval(() => void refreshPrStatus(false), 60_000);
-		return () => clearInterval(timer);
+		return () => {
+			prRequestGenRef.current += 1;
+			clearInterval(timer);
+		};
 	}, [driving, refreshPrStatus]);
 
 	const runSweep = useCallback(async (): Promise<void> => {

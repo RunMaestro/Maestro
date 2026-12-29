@@ -114,13 +114,84 @@ function setupDrivenAgent(busy = false) {
 }
 
 describe('pianola-pr-watch', () => {
-	it('recognizes instructions authorizing CI fix dispatch', () => {
+	it('recognizes unconditional CI fix authorization and rejects prohibitions, conditions, and overrides', () => {
 		expect(instructionsAuthorizeCiFix('Fix failing CI checks until the PR is green.')).toBe(true);
 		expect(instructionsAuthorizeCiFix('Fix any failed tests and push.')).toBe(true);
+		expect(
+			instructionsAuthorizeCiFix('Never force-push to main. Fix failing CI checks and push.')
+		).toBe(true);
+
+		// Prohibitions and non-authorizing waits must never grant repair permission.
+		expect(instructionsAuthorizeCiFix('Do not fix failing CI checks.')).toBe(false);
+		expect(instructionsAuthorizeCiFix("Don't fix failed tests automatically.")).toBe(false);
+		expect(instructionsAuthorizeCiFix('Never fix failing CI.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('Ask me before fixing failing CI checks.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('Wait until all checks pass.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('Do not merge until all checks pass.')).toBe(false);
 		expect(instructionsAuthorizeCiFix('Ask me before everything.')).toBe(false);
+
+		// Conditional repair rules and conflicting push/edit bans must fail closed.
+		expect(instructionsAuthorizeCiFix('Fix failing CI checks only if I ask first.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('Fix failing CI checks unless it touches auth.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('Fix failing CI checks for lint only.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('Fix failing CI checks. Do not push branches.')).toBe(false);
+		expect(instructionsAuthorizeCiFix('Fix failing CI checks. Ask me before editing files.')).toBe(
+			false
+		);
+
+		// Agent-specific overrides (later layer wins).
+		expect(
+			instructionsAuthorizeCiFix([
+				'Push feature branches and fix failing CI checks until the PR is green.',
+				'Do not fix failing CI.',
+			])
+		).toBe(false);
+		expect(
+			instructionsAuthorizeCiFix([
+				'Push feature branches and fix failing CI checks until the PR is green.',
+				'Ask me before pushing branches.',
+			])
+		).toBe(false);
+		expect(
+			instructionsAuthorizeCiFix(['Ask me before pushing branches.', 'Fix failing CI checks.'])
+		).toBe(false);
+		expect(
+			instructionsAuthorizeCiFix([
+				'Ask me before pushing branches.',
+				'Push feature branches and fix failing CI checks.',
+			])
+		).toBe(true);
 	});
 
-	it('emits one deduped ready-to-merge green notice when all CI checks pass', async () => {
+	it('respects agent-specific instruction overrides during background polling', async () => {
+		const native = setupDrivenAgent(false);
+		mocks.readInstructions.mockReturnValue({
+			everywhere: 'Push feature branches and fix failing CI checks until the PR is green.',
+			agents: { 'agent-1': 'Do not fix failing CI.' },
+			groups: {},
+		});
+		mocks.execFileNoThrow.mockResolvedValue({
+			exitCode: 0,
+			stdout: JSON.stringify({
+				number: 2510,
+				url: 'https://github.com/RunMaestro/Maestro/pull/2510',
+				state: 'OPEN',
+				headRefOid: 'aaa111',
+				mergeStateStatus: 'UNSTABLE',
+				statusCheckRollup: [{ name: 'test-ubuntu', status: 'COMPLETED', conclusion: 'FAILURE' }],
+			}),
+			stderr: '',
+		});
+
+		const res = await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+		});
+		expect(res.dispatchedFixes).toEqual([]);
+		expect(native.executeCommand).not.toHaveBeenCalled();
+	});
+
+	it('emits one deduped ready-to-merge green notice only for non-draft mergeable PRs', async () => {
 		const native = setupDrivenAgent(false);
 		mocks.execFileNoThrow.mockResolvedValue({
 			exitCode: 0,
@@ -128,6 +199,8 @@ describe('pianola-pr-watch', () => {
 				number: 2504,
 				url: 'https://github.com/RunMaestro/Maestro/pull/2504',
 				state: 'OPEN',
+				isDraft: false,
+				headRefOid: 'sha-green-1',
 				mergeStateStatus: 'CLEAN',
 				statusCheckRollup: [
 					{ name: 'test-ubuntu', status: 'COMPLETED', conclusion: 'SUCCESS' },
@@ -142,28 +215,114 @@ describe('pianola-pr-watch', () => {
 		expect(first.prs[0].readyToMerge).toBe(true);
 		expect(native.notifyToast).toHaveBeenCalledTimes(1);
 
-		// Second pass on same PR does not spam duplicate toasts
+		// Second pass on same green commit does not spam duplicate toasts
 		await stewardDrivenPullRequests(native);
 		expect(native.notifyToast).toHaveBeenCalledTimes(1);
 	});
 
-	it('dispatches a deduped CI fix prompt into an idle owning tab when checks fail', async () => {
+	it.each([
+		{ label: 'BLOCKED', mergeStateStatus: 'BLOCKED', isDraft: false },
+		{ label: 'BEHIND', mergeStateStatus: 'BEHIND', isDraft: false },
+		{ label: 'DRAFT', mergeStateStatus: 'DRAFT', isDraft: false },
+		{ label: 'UNKNOWN', mergeStateStatus: 'UNKNOWN', isDraft: false },
+		{ label: 'missing mergeStateStatus', mergeStateStatus: undefined, isDraft: false },
+		{ label: 'draft PR with CLEAN state', mergeStateStatus: 'CLEAN', isDraft: true },
+	])('does not mark $label PRs as ready to merge', async ({ mergeStateStatus, isDraft }) => {
 		const native = setupDrivenAgent(false);
 		mocks.execFileNoThrow.mockResolvedValue({
+			exitCode: 0,
+			stdout: JSON.stringify({
+				number: 2511,
+				url: 'https://github.com/RunMaestro/Maestro/pull/2511',
+				state: 'OPEN',
+				isDraft,
+				...(mergeStateStatus !== undefined ? { mergeStateStatus } : {}),
+				statusCheckRollup: [{ name: 'test-ubuntu', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+			}),
+			stderr: '',
+		});
+
+		const res = await stewardDrivenPullRequests(native);
+		expect(res.prs).toHaveLength(1);
+		expect(res.prs[0].readyToMerge).toBe(false);
+		expect(native.notifyToast).not.toHaveBeenCalled();
+	});
+
+	it('re-checks per-PR scope ownership after async gh calls before dispatching', async () => {
+		const native = setupDrivenAgent(false);
+		const initialTargets = mocks.readSupervisorTargets();
+		// While gh runs, agent-1 is excluded from the everything scope while another scope stays active.
+		const updatedTargets = [
+			{
+				...initialTargets[0],
+				selection: {
+					...initialTargets[0].selection,
+					excludedAgentIds: ['agent-1'],
+				},
+			},
+			{
+				id: '22222222-2222-4222-8222-222222222222',
+				kind: 'watch-scope',
+				enabled: true,
+				drive: true,
+				createdAt: 2,
+				managerAgentId: 'pianola-1',
+				selection: {
+					label: 'Other agent',
+					mode: 'explicit',
+					agentIds: ['agent-other'],
+					groupIds: [],
+				},
+			},
+		];
+		mocks.readSupervisorTargets
+			.mockReturnValueOnce(initialTargets)
+			.mockReturnValueOnce(updatedTargets);
+		mocks.execFileNoThrow.mockResolvedValue({
+			exitCode: 0,
+			stdout: JSON.stringify({
+				number: 2512,
+				url: 'https://github.com/RunMaestro/Maestro/pull/2512',
+				state: 'OPEN',
+				headRefOid: 'bbb222',
+				mergeStateStatus: 'UNSTABLE',
+				statusCheckRollup: [{ name: 'test-windows', status: 'COMPLETED', conclusion: 'FAILURE' }],
+			}),
+			stderr: '',
+		});
+
+		const res = await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+		});
+		expect(res.dispatchedFixes).toEqual([]);
+		expect(native.executeCommand).not.toHaveBeenCalled();
+	});
+
+	it('dispatches fixes for new commits, post-recovery regressions, and manual --fix retries', async () => {
+		const native = setupDrivenAgent(false);
+		const failingPr = (headRefOid: string, detailsUrl: string) => ({
 			exitCode: 0,
 			stdout: JSON.stringify({
 				number: 2505,
 				url: 'https://github.com/RunMaestro/Maestro/pull/2505',
 				state: 'OPEN',
+				headRefOid,
 				mergeStateStatus: 'UNSTABLE',
 				statusCheckRollup: [
 					{ name: 'test-ubuntu', status: 'COMPLETED', conclusion: 'SUCCESS' },
-					{ name: 'test-windows', status: 'COMPLETED', conclusion: 'FAILURE' },
+					{
+						name: 'test-windows',
+						status: 'COMPLETED',
+						conclusion: 'FAILURE',
+						detailsUrl,
+					},
 				],
 			}),
 			stderr: '',
 		});
 
+		mocks.execFileNoThrow.mockResolvedValue(failingPr('commit-1', 'https://ci/run/1'));
 		const first = await stewardDrivenPullRequests(native, {
 			dispatchFixes: true,
 			onlyIfAuthorized: true,
@@ -173,12 +332,92 @@ describe('pianola-pr-watch', () => {
 		]);
 		expect(native.executeCommand).toHaveBeenCalledTimes(1);
 
-		// Same failing check signature is not re-dispatched in a loop
-		const second = await stewardDrivenPullRequests(native, {
+		// Same commit + same check run is deduped during background poll.
+		const dup = await stewardDrivenPullRequests(native, {
 			dispatchFixes: true,
 			onlyIfAuthorized: true,
 		});
-		expect(second.dispatchedFixes).toEqual([]);
+		expect(dup.dispatchedFixes).toEqual([]);
+		expect(native.executeCommand).toHaveBeenCalledTimes(1);
+
+		// Explicit manual --fix retry bypasses background dedupe and starts a new attempt.
+		const manual = await stewardDrivenPullRequests(native, { dispatchFixes: true });
+		expect(manual.dispatchedFixes).toHaveLength(1);
+		expect(native.executeCommand).toHaveBeenCalledTimes(2);
+
+		// New commit failing the same check name is dispatched automatically.
+		mocks.execFileNoThrow.mockResolvedValue(failingPr('commit-2', 'https://ci/run/2'));
+		const nextCommit = await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+		});
+		expect(nextCommit.dispatchedFixes).toHaveLength(1);
+		expect(native.executeCommand).toHaveBeenCalledTimes(3);
+
+		// After CI recovers, a later regression on the same check name is dispatched again.
+		mocks.execFileNoThrow.mockResolvedValue({
+			exitCode: 0,
+			stdout: JSON.stringify({
+				number: 2505,
+				url: 'https://github.com/RunMaestro/Maestro/pull/2505',
+				state: 'OPEN',
+				isDraft: false,
+				headRefOid: 'commit-2',
+				mergeStateStatus: 'CLEAN',
+				statusCheckRollup: [{ name: 'test-windows', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+			}),
+			stderr: '',
+		});
+		await stewardDrivenPullRequests(native, { dispatchFixes: true, onlyIfAuthorized: true });
+
+		mocks.execFileNoThrow.mockResolvedValue(failingPr('commit-2', 'https://ci/run/2'));
+		const regressed = await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+		});
+		expect(regressed.dispatchedFixes).toHaveLength(1);
+		expect(native.executeCommand).toHaveBeenCalledTimes(4);
+	});
+
+	it('releases ready-to-merge reservation if toast delivery returns false, and keeps failure signature on uncertain throw', async () => {
+		const native = setupDrivenAgent(false);
+		native.notifyToast.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+		mocks.execFileNoThrow.mockResolvedValue({
+			exitCode: 0,
+			stdout: JSON.stringify({
+				number: 2515,
+				url: 'https://github.com/RunMaestro/Maestro/pull/2515',
+				state: 'OPEN',
+				isDraft: false,
+				headRefOid: 'sha-toast',
+				mergeStateStatus: 'CLEAN',
+				statusCheckRollup: [{ name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+			}),
+			stderr: '',
+		});
+
+		await stewardDrivenPullRequests(native);
+		await Promise.resolve();
+		await stewardDrivenPullRequests(native);
+		expect(native.notifyToast).toHaveBeenCalledTimes(2);
+
+		// Uncertain executeCommand throw keeps failureSig so background poll does not duplicate-send.
+		native.executeCommand.mockRejectedValueOnce(new Error('Renderer delivery outcome unknown'));
+		mocks.execFileNoThrow.mockResolvedValue({
+			exitCode: 0,
+			stdout: JSON.stringify({
+				number: 2516,
+				url: 'https://github.com/RunMaestro/Maestro/pull/2516',
+				state: 'OPEN',
+				headRefOid: 'sha-fail',
+				mergeStateStatus: 'UNSTABLE',
+				statusCheckRollup: [{ name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }],
+			}),
+			stderr: '',
+		});
+
+		await stewardDrivenPullRequests(native, { dispatchFixes: true, onlyIfAuthorized: true });
+		await stewardDrivenPullRequests(native, { dispatchFixes: true, onlyIfAuthorized: true });
 		expect(native.executeCommand).toHaveBeenCalledTimes(1);
 	});
 

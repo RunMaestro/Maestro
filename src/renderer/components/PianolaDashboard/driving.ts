@@ -118,7 +118,8 @@ function decidedIn(tab: AITab, sent: readonly PianolaDecisionRecord[]): DecidedF
 export function deriveDriving(
 	sessions: readonly Session[],
 	decisions: readonly PianolaDecisionRecord[],
-	now: number
+	now: number,
+	branchOf?: (agentId: string) => string | undefined
 ): DrivingData {
 	const byTab = new Map<string, PianolaDecisionRecord[]>();
 	for (const record of decisions) {
@@ -143,7 +144,7 @@ export function deriveDriving(
 			if (!goal) continue;
 			const own = records.filter((record) => Date.parse(record.timestamp) >= goal.at);
 			const sent = own.filter((record) => record.drive?.outcome === 'send' && record.dispatched);
-			const branch = session.worktreeBranch || session.gitBranches?.[0] || undefined;
+			const branch = session.worktreeBranch || branchOf?.(session.id) || undefined;
 			const subject: ChatSubject = {
 				agentId: session.id,
 				tabId: tab.id,

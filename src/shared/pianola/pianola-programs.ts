@@ -133,6 +133,7 @@ export interface PianolaBriefGoal {
 	title: string;
 	programId?: string;
 	createdAt: number;
+	completedAt?: number;
 	complete: boolean;
 	done: number;
 	total: number;
@@ -399,11 +400,26 @@ export function derivePianolaBrief(
 	const goals: PianolaBriefGoal[] = plans
 		.map((plan) => {
 			const progress = planProgress(plan);
+			let completedAt = plan.completedAt;
+			if (progress.complete && completedAt === undefined) {
+				let latestRunCompletedAt = -Infinity;
+				for (const task of plan.tasks) {
+					const runCompletedAt = runs[`${plan.id}:${task.id}`]?.completedAt;
+					const parsed = runCompletedAt ? Date.parse(runCompletedAt) : Number.NaN;
+					if (Number.isFinite(parsed) && parsed > latestRunCompletedAt) {
+						latestRunCompletedAt = parsed;
+					}
+				}
+				if (Number.isFinite(latestRunCompletedAt)) {
+					completedAt = latestRunCompletedAt;
+				}
+			}
 			return {
 				id: plan.id,
 				title: plan.title,
 				...(plan.programId ? { programId: plan.programId } : {}),
 				createdAt: plan.createdAt,
+				...(completedAt !== undefined ? { completedAt } : {}),
 				complete: progress.complete,
 				done: progress.done,
 				total: progress.total,
@@ -416,8 +432,12 @@ export function derivePianolaBrief(
 				})),
 			};
 		})
-		.filter((goal) => !goal.complete || goal.createdAt >= goalsCutoff)
-		.sort((a, b) => Number(a.complete) - Number(b.complete) || b.createdAt - a.createdAt);
+		.filter((goal) => !goal.complete || (goal.completedAt ?? goal.createdAt) >= goalsCutoff)
+		.sort(
+			(a, b) =>
+				Number(a.complete) - Number(b.complete) ||
+				(b.completedAt ?? b.createdAt) - (a.completedAt ?? a.createdAt)
+		);
 
 	return {
 		generatedAt,

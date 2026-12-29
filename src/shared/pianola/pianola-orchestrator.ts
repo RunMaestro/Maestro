@@ -25,8 +25,19 @@
 
 import type { AgentRunState } from './pianola-completion-detector';
 import { detectTaskOutcome } from './pianola-completion-detector';
-import type { PianolaPlan, PianolaPlanProgress, PianolaTask } from './pianola-tasks';
-import { computeReadyTasks, markTaskStatus, planProgress, propagateBlocked } from './pianola-tasks';
+import type {
+	PianolaPlan,
+	PianolaPlanProgress,
+	PianolaTask,
+	PianolaTaskValidation,
+} from './pianola-tasks';
+import {
+	computeReadyTasks,
+	markTaskStatus,
+	planProgress,
+	propagateBlocked,
+	syncPlanCompletedAt,
+} from './pianola-tasks';
 import type { PianolaMessage } from './types';
 import type { PianolaProgramCharter } from './pianola-programs';
 
@@ -88,10 +99,17 @@ export interface OrchestratorDeps {
 		| (Pick<PianolaProgramCharter, 'validationRequired' | 'maxAttempts'> &
 				Partial<Pick<PianolaProgramCharter, 'maxConcurrent'>>)
 		| undefined;
-	/** Reuse task.agentId or create an agent for the task. Returns the bound id/type or an error. */
-	ensureAgent: (
-		task: PianolaTask
-	) => Promise<{ agentId: string; agentType?: string; tabId?: string } | { error: string }>;
+	/** Reuse task.agentId or create an agent for the task. Returns the bound id/type (and isolated checkout if moved to a worktree) or an error. */
+	ensureAgent: (task: PianolaTask) => Promise<
+		| {
+				agentId: string;
+				agentType?: string;
+				tabId?: string;
+				cwd?: string;
+				validation?: PianolaTaskValidation;
+		  }
+		| { error: string }
+	>;
 	/** Send the task's prompt to the bound agent, returning success and the tab it landed in. */
 	dispatch: (
 		task: PianolaTask,
@@ -538,10 +556,15 @@ export async function runOrchestratorIteration(
 			continue;
 		}
 
+		const checkoutPatch = {
+			...(agentResult.cwd !== undefined ? { cwd: agentResult.cwd } : {}),
+			...(agentResult.validation !== undefined ? { validation: agentResult.validation } : {}),
+		};
 		const dispatchedTask = {
 			...task,
 			agentId: agentResult.agentId,
 			tabId: agentResult.tabId ?? task.tabId,
+			...checkoutPatch,
 		};
 		let beforeDispatch: readonly PianolaMessage[];
 		try {
@@ -551,6 +574,7 @@ export async function runOrchestratorIteration(
 				agentId: agentResult.agentId,
 				agentType: agentResult.agentType,
 				tabId: dispatchedTask.tabId,
+				...checkoutPatch,
 			});
 			deps.log(`[orchestrator] task "${task.id}" pending (history unavailable: ${String(error)})`);
 			continue;
@@ -561,6 +585,7 @@ export async function runOrchestratorIteration(
 				agentId: agentResult.agentId,
 				agentType: agentResult.agentType,
 				tabId: dispatchedTask.tabId,
+				...checkoutPatch,
 			});
 			break;
 		}
@@ -576,6 +601,7 @@ export async function runOrchestratorIteration(
 			completionCursor: '',
 			holdReason: undefined,
 			error: undefined,
+			...checkoutPatch,
 		});
 		deps.persist(plan);
 		const res = await deps.dispatch(dispatchedTask, agentResult.agentId);
@@ -583,6 +609,7 @@ export async function runOrchestratorIteration(
 			plan = markTaskStatus(plan, task.id, 'needs_review', {
 				holdReason: 'delivery_uncertain',
 				error: 'Dispatch outcome unknown without a confirmed worker tab; reconcile before retry',
+				...checkoutPatch,
 			});
 			deps.persist(plan);
 			runningCount += 1;
@@ -598,6 +625,7 @@ export async function runOrchestratorIteration(
 				agentId: agentResult.agentId,
 				agentType: agentResult.agentType,
 				tabId: dispatchedTask.tabId,
+				...checkoutPatch,
 			});
 			deps.log(
 				`[orchestrator] task "${task.id}" pending (dispatch failed: ${res.error ?? 'unknown error'})`
@@ -611,6 +639,7 @@ export async function runOrchestratorIteration(
 				agentType: agentResult.agentType,
 				holdReason: 'delivery_uncertain',
 				error: 'Dispatch delivered without a confirmed worker tab; manual reconciliation required',
+				...checkoutPatch,
 			});
 			deps.log(`[orchestrator] task "${task.id}" needs_review (missing dispatch tab identity)`);
 			runningCount += 1;
@@ -624,6 +653,7 @@ export async function runOrchestratorIteration(
 			dispatchedMessageId: beforeDispatch[beforeDispatch.length - 1]?.id ?? null,
 			validationUnknownAttempts: 0,
 			tabId: dispatchedTask.tabId ?? res.tabId,
+			...checkoutPatch,
 		});
 		// A dispatch receipt proves delivery only; wait for a real run observation.
 		// Checkpoint accepted work before another await or task can begin. A supervisor
@@ -634,7 +664,8 @@ export async function runOrchestratorIteration(
 		deps.log(`[orchestrator] task "${task.id}" dispatched to agent "${agentResult.agentId}"`);
 	}
 
-	// 4. Persist the final plan after polling and delivery checkpoints.
+	// 4. Record completion time when all tasks settle, then persist the final plan.
+	plan = syncPlanCompletedAt(plan);
 	deps.persist(plan);
 
 	// 5. Report progress and the new carried state.

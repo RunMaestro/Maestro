@@ -1700,10 +1700,12 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 							throw new Error('This task is not waiting for a review any more.');
 						if (task.holdReason === 'acceptance')
 							throw new Error('This task still has to pass its checks.');
-						approved = tasks.markTaskStatus(plan, taskId, 'done', {
-							error: undefined,
-							holdReason: undefined,
-						});
+						approved = tasks.syncPlanCompletedAt(
+							tasks.markTaskStatus(plan, taskId, 'done', {
+								error: undefined,
+								holdReason: undefined,
+							})
+						);
 						return plans.map((entry) => (entry.id === planId ? approved! : entry));
 					});
 				},
@@ -1730,7 +1732,9 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 						const task = plan.tasks.find((entry) => entry.id === taskId);
 						if (!task) throw new Error(`No task with id "${taskId}" in plan "${planId}".`);
 						if (task.status !== 'failed') throw new Error('Only failed tasks can be skipped.');
-						skipped = tasks.propagateBlocked(tasks.markTaskStatus(plan, taskId, 'skipped'));
+						skipped = tasks.syncPlanCompletedAt(
+							tasks.propagateBlocked(tasks.markTaskStatus(plan, taskId, 'skipped'))
+						);
 						return plans.map((entry) => (entry.id === planId ? skipped! : entry));
 					});
 				},

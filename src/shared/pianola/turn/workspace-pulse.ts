@@ -17,11 +17,15 @@ export interface WorkspacePrPulse {
 	number: number;
 	url: string;
 	state: string;
+	isDraft?: boolean;
+	headRefOid?: string;
 	mergeStateStatus?: string;
 	checksPassed: number;
 	checksFailed: number;
 	checksPending: number;
 	failedChecks: string[];
+	/** Per-check failure tokens including run URL/timestamp when present, for dedupe across reruns. */
+	failedCheckTokens?: string[];
 }
 
 export interface WorkspacePulse {
@@ -201,6 +205,11 @@ export function parsePrPulseJson(raw: string): WorkspacePrPulse | undefined {
 	const url = typeof parsed.url === 'string' ? parsed.url.trim() : '';
 	const state = typeof parsed.state === 'string' ? parsed.state.trim() : '';
 	if (!number || !url || !state) return undefined;
+	const isDraft = typeof parsed.isDraft === 'boolean' ? parsed.isDraft : undefined;
+	const headRefOid =
+		typeof parsed.headRefOid === 'string' && parsed.headRefOid.trim()
+			? parsed.headRefOid.trim()
+			: undefined;
 	const mergeStateStatus =
 		typeof parsed.mergeStateStatus === 'string' ? parsed.mergeStateStatus.trim() : undefined;
 	const rollup = Array.isArray(parsed.statusCheckRollup) ? parsed.statusCheckRollup : [];
@@ -208,6 +217,8 @@ export function parsePrPulseJson(raw: string): WorkspacePrPulse | undefined {
 	let checksFailed = 0;
 	let checksPending = 0;
 	const failedChecks: string[] = [];
+	const failedCheckTokens: string[] = [];
+	let hasFailedRunRef = false;
 	for (const item of rollup) {
 		if (!isRecord(item)) continue;
 		const conclusion =
@@ -232,7 +243,18 @@ export function parsePrPulseJson(raw: string): WorkspacePrPulse | undefined {
 			conclusion === 'STARTUP_FAILURE'
 		) {
 			checksFailed += 1;
-			if (failedChecks.length < 8) failedChecks.push(name.slice(0, 80));
+			if (failedChecks.length < 8) {
+				const shortName = name.slice(0, 80);
+				failedChecks.push(shortName);
+				const runRef =
+					(typeof item.detailsUrl === 'string' && item.detailsUrl.trim()) ||
+					(typeof item.targetUrl === 'string' && item.targetUrl.trim()) ||
+					(typeof item.completedAt === 'string' && item.completedAt.trim()) ||
+					(typeof item.startedAt === 'string' && item.startedAt.trim()) ||
+					'';
+				if (runRef) hasFailedRunRef = true;
+				failedCheckTokens.push(runRef ? `${shortName}@${runRef.slice(0, 160)}` : shortName);
+			}
 		} else if (
 			status === 'IN_PROGRESS' ||
 			status === 'QUEUED' ||
@@ -247,11 +269,14 @@ export function parsePrPulseJson(raw: string): WorkspacePrPulse | undefined {
 		number,
 		url,
 		state,
+		...(isDraft !== undefined ? { isDraft } : {}),
+		...(headRefOid ? { headRefOid } : {}),
 		...(mergeStateStatus ? { mergeStateStatus } : {}),
 		checksPassed,
 		checksFailed,
 		checksPending,
 		failedChecks,
+		...(hasFailedRunRef ? { failedCheckTokens } : {}),
 	};
 }
 
@@ -268,7 +293,12 @@ async function readPrPulse(
 	if (cached && cached.expiresAt > now) return cached.value;
 	const { exitCode, stdout } = await execFileNoThrow(
 		'gh',
-		['pr', 'view', '--json', 'number,url,state,mergeStateStatus,statusCheckRollup'],
+		[
+			'pr',
+			'view',
+			'--json',
+			'number,url,state,isDraft,headRefOid,mergeStateStatus,statusCheckRollup',
+		],
 		cwd,
 		{ timeout: 2_500 }
 	);

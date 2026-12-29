@@ -587,6 +587,17 @@ export function NeedsYou({
 	const [chosen, setChosen] = useState<string>();
 	const wanted = chosen ?? focusId;
 	const open = entries.some((entry) => entry.key === wanted) ? wanted : entries[0]?.key;
+	const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+	const pendingFocusKeyRef = useRef<string | null>(null);
+	const selectEntry = (key: string): void => {
+		pendingFocusKeyRef.current = key;
+		setChosen(key);
+	};
+	useEffect(() => {
+		if (!open || pendingFocusKeyRef.current !== open) return;
+		pendingFocusKeyRef.current = null;
+		itemRefs.current.get(open)?.focus();
+	}, [open]);
 	const onInboxKeyDown = (event: KeyboardEvent<HTMLUListElement>): void => {
 		const tag = (event.target as HTMLElement | null)?.tagName;
 		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -598,11 +609,11 @@ export function NeedsYou({
 		if (event.key === 'j' || event.key === 'ArrowDown') {
 			event.preventDefault();
 			const next = entries[(idx + 1) % entries.length];
-			if (next) setChosen(next.key);
+			if (next) selectEntry(next.key);
 		} else if (event.key === 'k' || event.key === 'ArrowUp') {
 			event.preventDefault();
 			const prev = entries[(idx - 1 + entries.length) % entries.length];
-			if (prev) setChosen(prev.key);
+			if (prev) selectEntry(prev.key);
 		} else if (event.key === 'o') {
 			const active = entries[idx];
 			if (active?.agentId) {
@@ -675,11 +686,18 @@ export function NeedsYou({
 		>
 			<ul className="pnl-only" onKeyDown={onInboxKeyDown}>
 				{entries.map((entry) => (
-					<li key={entry.key}>
+					<li
+						key={entry.key}
+						tabIndex={-1}
+						ref={(el) => {
+							if (el) itemRefs.current.set(entry.key, el);
+							else itemRefs.current.delete(entry.key);
+						}}
+					>
 						{entry.key === open ? (
 							card(entry)
 						) : (
-							<button type="button" className="pnl-line" onClick={() => setChosen(entry.key)}>
+							<button type="button" className="pnl-line" onClick={() => selectEntry(entry.key)}>
 								<strong>{entry.name}</strong>
 								<span>{entry.line}</span>
 								{entry.since > 0 && (
