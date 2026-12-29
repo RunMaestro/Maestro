@@ -391,7 +391,7 @@ export function Modal({
 					borderColor: theme.colors.border,
 					...(backdropContent
 						? {
-								boxShadow: `0 0 0 1px ${theme.colors.accent}40, 0 0 42px rgba(0, 240, 255, 0.22), 0 0 90px rgba(192, 64, 255, 0.18), 0 24px 60px rgba(0, 0, 0, 0.72)`,
+								boxShadow: `0 0 0 1px ${theme.colors.accent}35, 0 0 48px rgba(139, 92, 246, 0.16), 0 24px 60px rgba(0, 0, 0, 0.68)`,
 							}
 						: null),
 				}}

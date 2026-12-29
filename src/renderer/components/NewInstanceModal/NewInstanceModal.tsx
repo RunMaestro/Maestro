@@ -1210,10 +1210,7 @@ export function NewInstanceModal({
 			width={showAdvanced ? 600 : 540}
 			initialFocusRef={showAdvanced ? nameInputRef : promptInputRef}
 			backdropContent={
-				<FuturisticWarpBackdrop
-					accentColor={theme.colors.accent}
-					boostSignal={initialPrompt.length}
-				/>
+				<FuturisticWarpBackdrop accentColor={theme.colors.accent} variant="ambient" />
 			}
 			footer={
 				<ModalFooter
