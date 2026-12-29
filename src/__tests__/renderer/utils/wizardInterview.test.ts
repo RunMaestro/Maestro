@@ -21,6 +21,7 @@ vi.stubGlobal('window', {
 			onThinkingChunk: listener(),
 			onToolExecution: listener(),
 			onAgentError: listener(),
+			onSessionId: listener(),
 		},
 		autorun: { listDocuments: vi.fn().mockResolvedValue([]) },
 	},

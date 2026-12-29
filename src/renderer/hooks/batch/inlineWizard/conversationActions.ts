@@ -397,7 +397,8 @@ export function useInlineWizardConversationActions({
 						ready: result.response!.ready,
 						extractedProjectName: incomingProjectName || prev.extractedProjectName,
 						isWaiting: false,
-						agentSessionId: prev.agentSessionId || result.agentSessionId || null,
+						// The latest session holds the whole conversation; an earlier one may not.
+						agentSessionId: result.agentSessionId || prev.agentSessionId || null,
 					}));
 
 					logger.info(

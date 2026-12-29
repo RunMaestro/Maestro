@@ -12,7 +12,13 @@ import {
 	InlineWizardProvider,
 	useInlineWizardContext,
 } from '../../../renderer/contexts/InlineWizardContext';
+import { sendWizardMessage } from '../../../renderer/services/inlineWizardConversation';
 import type { PreviousUIState } from '../../../renderer/hooks/batch/useInlineWizard';
+import {
+	clearCapabilitiesCache,
+	setCapabilitiesCache,
+} from '../../../renderer/hooks/agent/useAgentCapabilities';
+import { DEFAULT_CAPABILITIES } from '../../../shared/types';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { WizardModePrompt } from '../../../renderer/components/InlineWizard/WizardModePrompt';
@@ -51,6 +57,7 @@ vi.mock('../../../renderer/services/inlineWizardConversation', () => ({
 		},
 	}),
 	endInlineWizardConversation: vi.fn().mockResolvedValue(undefined),
+	applyCrewCompatibleToSession: vi.fn(),
 	READY_CONFIDENCE_THRESHOLD: 80,
 }));
 
@@ -192,6 +199,33 @@ describe('InlineWizardContext', () => {
 			});
 
 			expect(result.current.state.previousUIState).toEqual(previousUIState);
+		});
+
+		it('keeps the session of the latest answer, which holds the whole conversation', async () => {
+			setCapabilitiesCache('claude-code', { ...DEFAULT_CAPABILITIES, supportsWizard: true });
+			const answer = { confidence: 50, ready: false, message: 'ok' };
+			for (const agentSessionId of ['first', 'second', undefined]) {
+				vi.mocked(sendWizardMessage).mockResolvedValueOnce({
+					success: true,
+					response: answer,
+					agentSessionId,
+				});
+			}
+			const { result } = renderHook(() => useInlineWizardContext(), { wrapper: createWrapper() });
+			await act(async () => {
+				await result.current.startWizard('new', undefined, '/test/project', 'claude-code');
+			});
+
+			const seen: unknown[] = [];
+			for (const message of ['a', 'b', 'c']) {
+				await act(async () => {
+					await result.current.sendMessage(message);
+				});
+				seen.push(result.current.state.agentSessionId);
+			}
+
+			clearCapabilitiesCache();
+			expect(seen).toEqual(['first', 'second', 'second']);
 		});
 
 		it('should reset conversation history when starting', async () => {

@@ -1,0 +1,227 @@
+/**
+ * Both wizards continue the provider session of the previous message instead of
+ * sending the whole conversation again (#2451).
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { conversationManager } from '../../../renderer/components/Wizard/services/conversationManager';
+import {
+	sendWizardMessage,
+	startInlineWizardConversation,
+	type InlineWizardConversationSession,
+} from '../../../renderer/services/inlineWizardConversation';
+
+type Listener = (...args: any[]) => void;
+type Entry = { role: 'user' | 'assistant'; content: string };
+type Turn = { id?: string; reply?: string; fail?: string; stderr?: boolean };
+
+const maestro = window.maestro as any;
+let listeners: Record<string, Set<Listener>>;
+let turns: Turn[];
+const emit = (event: string, ...args: unknown[]) =>
+	[...listeners[event]].forEach((l) => l(...args));
+const spawns = () => maestro.process.spawn.mock.calls.map(([config]: any[]) => config);
+const answer = (message: string) => JSON.stringify({ confidence: 50, ready: false, message });
+
+/** One wizard: send a message with the history the screen shows. */
+interface Driver {
+	settings: Record<string, any>;
+	send: (text: string, history: Entry[]) => Promise<{ success: boolean; error?: string }>;
+}
+
+function setupWizard(): Driver {
+	const settings: Record<string, any> = {
+		agentType: 'codex',
+		directoryPath: '/p',
+		projectName: 'P',
+	};
+	return {
+		settings,
+		send: async (text, history) => {
+			// The screen starts the conversation again before every message.
+			await conversationManager.startConversation(settings as any);
+			return conversationManager.sendMessage(text, history as any);
+		},
+	};
+}
+
+function inlineWizard(): Driver {
+	const settings: Record<string, any> = {
+		agentType: 'codex',
+		directoryPath: '/p',
+		projectName: 'P',
+		mode: 'new',
+		autoRunFolderPath: '/p/docs',
+	};
+	let session: InlineWizardConversationSession | undefined;
+	return {
+		settings,
+		send: async (text, history) => {
+			session ??= startInlineWizardConversation(settings as any);
+			Object.assign(session, {
+				agentType: settings.agentType,
+				directoryPath: settings.directoryPath,
+				sessionCustomEnvVars: settings.sessionCustomEnvVars,
+				sessionSshRemoteConfig: settings.sshRemoteConfig,
+			});
+			return sendWizardMessage(session, text, history as any);
+		},
+	};
+}
+
+const user = (content: string): Entry => ({ role: 'user', content });
+const assistant = (content: string): Entry => ({ role: 'assistant', content });
+
+describe.each<[string, () => Driver]>([
+	['Setup Wizard', setupWizard],
+	['inline wizard', inlineWizard],
+])('%s', (_name, create) => {
+	let wizard: Driver;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		listeners = {};
+		for (const event of ['onData', 'onExit', 'onSessionId', 'onAgentError', 'onStderr']) {
+			listeners[event] = new Set();
+			maestro.process[event] = vi.fn((listener: Listener) => {
+				listeners[event].add(listener);
+				return () => listeners[event].delete(listener);
+			});
+		}
+		maestro.process.kill = vi.fn(async () => true);
+		maestro.process.spawn = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+			const turn = turns.shift()!;
+			setTimeout(() => {
+				emit('onSessionId', 'another-process', 'not-ours');
+				emit('onAgentError', 'another-process', { type: 'session_not_found', message: '' });
+				if (turn.id) emit('onSessionId', sessionId, turn.id);
+				if (turn.fail) {
+					// Only some providers have their stderr passed on; all have it classified.
+					if (turn.stderr) emit('onStderr', sessionId, turn.fail);
+					const type = /no rollout found/.test(turn.fail) ? 'session_not_found' : 'network_error';
+					emit('onAgentError', sessionId, { type, message: turn.fail });
+				} else emit('onData', sessionId, answer(turn.reply ?? 'ok'));
+				emit('onExit', sessionId, turn.fail ? 1 : 0);
+			}, 0);
+			return { success: true };
+		});
+		maestro.agents.get = vi.fn(async (id: string) => ({
+			id,
+			available: true,
+			command: id,
+			args: [],
+			capabilities: { supportsResume: id !== 'hermes' },
+		}));
+		wizard = create();
+	});
+
+	it('continues the session and sends only the new message', async () => {
+		turns = [{ id: 's1', reply: 'r1' }, { id: 's1', reply: 'r2' }, { id: 's1' }];
+		await wizard.send('first', []);
+		await wizard.send('second', [user('first'), assistant('r1')]);
+		await wizard.send('third', [user('first'), assistant('r1'), user('second'), assistant('r2')]);
+
+		expect(spawns().map((s: any) => s.agentSessionId)).toEqual([undefined, 's1', 's1']);
+		const [first, second, third] = spawns().map((s: any) => s.prompt as string);
+		expect(first).toContain('## Current Message');
+		expect(second.startsWith('second')).toBe(true);
+		expect(second).toContain('JSON');
+		expect(third.startsWith('third')).toBe(true);
+		expect(third).not.toMatch(/first|Previous Conversation/);
+	});
+
+	it('continues past the greeting the provider was never sent', async () => {
+		turns = [{ id: 's1' }, { id: 's1' }];
+		await wizard.send('first', []);
+		await wizard.send('second', [assistant('Hello!'), user('first'), assistant('ok')]);
+		expect(spawns()[1].agentSessionId).toBe('s1');
+	});
+
+	it('follows a provider that moves the conversation to a new session', async () => {
+		turns = [{ id: 's1' }, { id: 's2' }, { id: 's2' }];
+		await wizard.send('a', []);
+		await wizard.send('b', [user('a'), assistant('ok')]);
+		await wizard.send('c', [user('a'), assistant('ok'), user('b'), assistant('ok')]);
+		expect(spawns()[2].agentSessionId).toBe('s2');
+	});
+
+	it('keeps the session when a resumed turn does not name it again', async () => {
+		turns = [{ id: 's1' }, {}, {}];
+		await wizard.send('a', []);
+		await wizard.send('b', [user('a'), assistant('ok')]);
+		await wizard.send('c', [user('a'), assistant('ok'), user('b'), assistant('ok')]);
+		expect(spawns()[2].agentSessionId).toBe('s1');
+	});
+
+	it.each<[string, Entry[]]>([
+		['was edited', [user('changed'), assistant('ok')]],
+		['has no reply', [user('a')]],
+		['ends in a message the session never saw', [user('a'), user('x')]],
+		['holds more than the session saw', [user('a'), assistant('ok'), user('x'), assistant('y')]],
+		['was cleared', []],
+	])('sends the whole conversation when the history %s', async (_how, history) => {
+		turns = [{ id: 's1' }, { id: 's2' }];
+		await wizard.send('a', []);
+		await wizard.send('b', history);
+		expect(spawns()[1].agentSessionId).toBeUndefined();
+		expect(spawns()[1].prompt).toContain('## Current Message');
+		for (const { content } of history) expect(spawns()[1].prompt).toContain(content);
+	});
+
+	it.each<[string, Record<string, unknown>]>([
+		['agent', { agentType: 'claude-code' }],
+		['folder', { directoryPath: '/other' }],
+		['environment', { sessionCustomEnvVars: { CODEX_HOME: '/account-2' } }],
+		['SSH host', { sshRemoteConfig: { enabled: true, remoteId: 'box' } }],
+	])('sends the whole conversation after the %s changed', async (_what, change) => {
+		turns = [{ id: 's1' }, { id: 's2' }];
+		await wizard.send('a', []);
+		Object.assign(wizard.settings, change);
+		await wizard.send('b', [user('a'), assistant('ok')]);
+		expect(spawns()[1].agentSessionId).toBeUndefined();
+		expect(spawns()[1].prompt).toContain('User: a');
+	});
+
+	it.each(['hermes', 'grok'])('never resumes %s', async (agentType) => {
+		wizard.settings.agentType = agentType;
+		turns = [{ id: 's1' }, { id: 's1' }];
+		await wizard.send('a', []);
+		await wizard.send('b', [user('a'), assistant('ok')]);
+		expect(spawns()).toHaveLength(2);
+		expect(spawns()[1].agentSessionId).toBeUndefined();
+	});
+
+	it('starts over once when the provider no longer has the session', async () => {
+		const gone = 'thread/resume failed: no rollout found for thread id s1';
+		turns = [{ id: 's1' }, { fail: gone }, { id: 's2' }, { id: 's2' }];
+		await wizard.send('a', []);
+		expect(await wizard.send('b', [user('a'), assistant('ok')])).toMatchObject({ success: true });
+		expect(spawns().map((s: any) => s.agentSessionId)).toEqual([undefined, 's1', undefined]);
+		expect(spawns()[2].prompt).toContain('User: a');
+
+		await wizard.send('c', [user('a'), assistant('ok'), user('b'), assistant('ok')]);
+		expect(spawns()[3].agentSessionId).toBe('s2');
+		for (const event of Object.keys(listeners)) expect(listeners[event].size).toBe(0);
+	});
+
+	it('reports why the second try failed, not that the session was gone', async () => {
+		turns = [
+			{ id: 's1' },
+			{ fail: 'no rollout found for thread id s1', stderr: true },
+			{ fail: 'disk is full' },
+		];
+		await wizard.send('a', []);
+		const result = await wizard.send('b', [user('a'), assistant('ok')]);
+		expect(result.success).toBe(false);
+		expect(result.error).not.toMatch(/session|rollout/i);
+		expect(spawns()).toHaveLength(3);
+	});
+
+	it('does not run a failed turn twice, and sends the whole conversation next time', async () => {
+		turns = [{ id: 's1' }, { id: 's1', fail: 'stream disconnected' }, { id: 's2' }];
+		await wizard.send('a', []);
+		expect(await wizard.send('b', [user('a'), assistant('ok')])).toMatchObject({ success: false });
+		expect(spawns()).toHaveLength(2);
+		await wizard.send('b', [user('a'), assistant('ok')]);
+		expect(spawns()[2].agentSessionId).toBeUndefined();
+	});
+});

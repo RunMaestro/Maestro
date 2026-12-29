@@ -9778,6 +9778,8 @@ function createUtilityBridge(
 			onStderr: () => () => undefined,
 			onExit: subscribe(listeners.exit),
 			onAgentError: subscribe(listeners.error),
+			// Grok never continues a wizard session, so the wizard has no use for its id.
+			onSessionId: () => () => undefined,
 			onThinkingChunk: () => () => undefined,
 			onToolExecution: () => () => undefined,
 		},

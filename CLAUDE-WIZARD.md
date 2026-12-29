@@ -261,6 +261,16 @@ The Inline Wizard creates Auto Run Playbook documents from within an existing ag
   when the host tab has no non-`system` log entries. Otherwise a wizard started
   in a tab with a real conversation would throw that conversation away.
 
+### One provider session per interview
+
+Each message runs its own provider process, in both wizards, and that process
+continues the provider session of the previous message. Only the new message is
+sent. `wizardSessionToResume()` (`src/renderer/utils/wizardContinuation.ts`)
+decides this, and the whole conversation goes to a new session when the launch
+settings or the messages changed, the previous message failed, the app was
+restarted, or the provider lost the session. Grok and hosted agents always get
+the whole conversation.
+
 ### A hosted agent's wizard: the conversation here, the turns on the host
 
 Wizard state is renderer memory for every agent. For a hosted (Federation) agent,

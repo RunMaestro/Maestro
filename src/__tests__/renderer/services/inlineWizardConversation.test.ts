@@ -17,6 +17,7 @@ const mockMaestro = {
 		onData: vi.fn(() => vi.fn()),
 		onExit: vi.fn(() => vi.fn()),
 		onAgentError: vi.fn(() => vi.fn()),
+		onSessionId: vi.fn(() => vi.fn()),
 		kill: vi.fn().mockResolvedValue(undefined),
 		onThinkingChunk: vi.fn(() => vi.fn()),
 		onToolExecution: vi.fn(() => vi.fn()),
