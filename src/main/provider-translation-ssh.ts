@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { canonicalJson } from '../shared/canonicalJson';
 import { expandTilde } from '../shared/pathUtils';
 import { stripBlankEnvVars } from '../shared/agentEnvironment';
-import { resolveAgentAccountKey } from '../shared/providerProfiles';
+import { getProviderProfileConfig, resolveAgentAccountKey } from '../shared/providerProfiles';
 import { providerOverridesFor } from '../shared/maestro-lib/agents/providerSwap';
 import { applyAgentConfigOverrides } from '../shared/maestro-lib/launch/agent-args';
 import { resolveAgentEnvVars } from '../shared/maestro-lib/launch/env';
@@ -156,7 +156,8 @@ export async function resolveSshTranslationHost(
 					provider,
 					stripBlankEnvVars({ CLAUDE_CONFIG_DIR: claudeRoot, CODEX_HOME: codexRoot }),
 					home
-				);
+				) ??
+				(getProviderProfileConfig(provider) ? null : home);
 			if (!account) throw new Error(`Cannot resolve remote ${provider} account`);
 			let accountRoot = path.posix.resolve(cwd, expandTilde(account, home));
 			try {

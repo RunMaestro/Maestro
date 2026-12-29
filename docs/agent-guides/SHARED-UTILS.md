@@ -1298,6 +1298,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A `file://` URL to a path and back (incl. Windows drives):** `fileUrlToPath(href)`, `pathToFileUrl(path)`, `windowsDrivePathToFileUrl(path)` in `src/renderer/utils/openFileUrl.ts`.
 - **A raw local path as a browser-tab `file://` URL, and what an open-browser request may carry:** `localPathToFileUrl()`, `parseOpenBrowserTabUrl()` in `src/shared/browserTabUrl.ts`
 - **Reading a zip from disk:** `readZipArchive()`, `extractZipTo()`, `isUnsafeZipEntryName()` in `src/main/utils/zip-archive.ts` (never `adm-zip`)
+- **Reading protobuf bytes without a published schema:** `fieldAt()`, `fieldsAt()`, `varintAt()`, `utf8()` in `src/shared/protobufWire.ts`
 - **A file handed back as a marker instead of its bytes (parquet, SQLite):** `createPreviewMarkerCodec()`, `utf8ToHex()`, `hexToUtf8()` in `src/shared/previewMarker.ts`
 - **How many bytes a directory occupies:** `directoryBytes(target)` in `src/main/utils/directory-size.ts`
 - **Parsing a base64 data URL (an image payload):** `parseBase64DataUrl()`, `mediaSubtype()` in `src/shared/dataUrl.ts` (never a `base64,(.+)$` capture)

@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { isWindows } from '../../platformDetection';
 import { realpathThroughAncestorStrict } from '../../pathUtils';
@@ -114,5 +115,21 @@ export async function realpathThroughAncestorOn(
 		if (await orMissing(nativeFs.lstat(current))) return null;
 		if (paths.dirname(current) === current) return null;
 		missing.unshift(paths.basename(current));
+	}
+}
+
+/** Hand `content` to `read` as a file only this user can read, and remove it whatever happens. */
+export async function withPrivateTempFile<T>(
+	name: string,
+	content: string,
+	read: (file: string) => Promise<T>
+): Promise<T> {
+	const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-translation-'));
+	try {
+		const file = path.join(folder, name);
+		await fs.writeFile(file, content, { mode: 0o600, flag: 'wx' });
+		return await read(file);
+	} finally {
+		await fs.rm(folder, { recursive: true, force: true });
 	}
 }

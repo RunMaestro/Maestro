@@ -1026,11 +1026,14 @@ describe('continueWithoutTranslation', () => {
 			],
 		});
 	}
+	beforeEach(() => {
+		translateProvider.mockResolvedValue({ success: true });
+	});
 	const current = () => useSessionStore.getState().sessions[0];
 
-	it('carries the transcript as plain text, releases only that tab, and keeps the old session', () => {
+	it('carries the transcript as plain text, releases only that tab, and keeps the old session', async () => {
 		switched();
-		continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript');
+		await continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript');
 		const [tab] = current().aiTabs;
 		expect(tab.pendingProviderHandoff).toMatchObject({
 			fromProvider: 'claude-code',
@@ -1046,15 +1049,40 @@ describe('continueWithoutTranslation', () => {
 
 	it('starts fresh, then lets the tab send without asking again', async () => {
 		switched();
-		continueWithoutTranslation('agent', 'tab', 'antigravity', 'fresh');
+		await continueWithoutTranslation('agent', 'tab', 'antigravity', 'fresh');
 		expect(current().aiTabs[0].pendingProviderHandoff).toBeUndefined();
 		expect(await prepareProviderTranslationForSend('agent', 'tab', 'antigravity')).toBeUndefined();
-		expect(translateProvider).not.toHaveBeenCalled();
+		expect(translateProvider).toHaveBeenCalledTimes(1);
+		expect(translateProvider.mock.calls[0][0]).toMatchObject({ action: 'knowledge' });
 	});
 
-	it('forgets the choice on a provider switch, and switching back resumes the old session', () => {
+	it('tells the provider about the project files, and says so when they cannot be read', async () => {
 		switched();
-		continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript');
+		const projectKnowledge = { resources: [{ kind: 'instruction', path: '/project/CLAUDE.md' }] };
+		translateProvider.mockResolvedValueOnce({ success: true, projectKnowledge });
+		expect(await continueWithoutTranslation('agent', 'tab', 'antigravity', 'fresh')).toEqual([]);
+		expect(current().projectKnowledge).toEqual(projectKnowledge);
+		switched();
+		translateProvider.mockResolvedValueOnce({ success: false, error: 'disk gone' });
+		const [notice] = await continueWithoutTranslation('agent', 'tab', 'antigravity', 'fresh');
+		expect(notice).toContain('disk gone');
+		expect(current().aiTabs[0].translationDeclinedFor).toBe('antigravity');
+	});
+
+	it('refuses when a turn starts while the project files are read', async () => {
+		switched();
+		translateProvider.mockImplementationOnce(async () => {
+			switched({ state: 'busy' });
+			return { success: true };
+		});
+		await expect(
+			continueWithoutTranslation('agent', 'tab', 'antigravity', 'fresh')
+		).rejects.toThrow('mid-turn');
+	});
+
+	it('forgets the choice on a provider switch, and switching back resumes the old session', async () => {
+		switched();
+		await continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript');
 		switchProviderWithoutConversion('agent', 'claude-code');
 		const [tab] = current().aiTabs;
 		expect(tab.agentSessionId).toBe('source-final');
@@ -1062,7 +1090,7 @@ describe('continueWithoutTranslation', () => {
 		expect(tab.pendingProviderHandoff).toBeUndefined();
 	});
 
-	it('names the provider the text came from when several are parked', () => {
+	it('names the provider the text came from when several are parked', async () => {
 		switched({
 			turnProvider: 'claude-code',
 			providerSessions: {
@@ -1070,22 +1098,22 @@ describe('continueWithoutTranslation', () => {
 				'claude-code': { agentSessionId: 'source-final' },
 			},
 		});
-		continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript');
+		await continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript');
 		expect(current().aiTabs[0].pendingProviderHandoff?.fromProvider).toBe('claude-code');
 	});
 
-	it('refuses, changing nothing, mid-turn or on a transcript this client has not loaded', () => {
+	it('refuses, changing nothing, mid-turn or on a transcript this client has not loaded', async () => {
 		switched({ state: 'busy' });
-		expect(() => continueWithoutTranslation('agent', 'tab', 'antigravity', 'fresh')).toThrow(
-			'mid-turn'
-		);
+		await expect(
+			continueWithoutTranslation('agent', 'tab', 'antigravity', 'fresh')
+		).rejects.toThrow('mid-turn');
 		switched();
 		useSessionStore.setState({
 			sessions: [{ ...current(), deferredContent: { tabIds: ['tab'] } }],
 		});
-		expect(() => continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript')).toThrow(
-			'still loading'
-		);
+		await expect(
+			continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript')
+		).rejects.toThrow('still loading');
 		expect(current().executionQueue[0].translationHold).toBeDefined();
 	});
 });

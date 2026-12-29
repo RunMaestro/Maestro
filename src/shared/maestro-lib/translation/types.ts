@@ -290,7 +290,8 @@ export interface TranslationRequest {
 	agentId: string;
 	tabId?: string;
 	destination: ToolType;
-	action: 'plan' | 'apply' | 'status' | 'recover' | 'rollback';
+	/** `knowledge` changes nothing: it reports what a tab that continues without a conversion must be told. */
+	action: 'plan' | 'apply' | 'status' | 'recover' | 'rollback' | 'knowledge';
 	acceptLimitations?: boolean;
 	planId?: string;
 	selectedUserResources?: string[];
@@ -315,6 +316,8 @@ export interface TranslationReport {
 	error?: string;
 	/** A plain switch (no conversion): state that could not be parked, one line each. */
 	notices?: string[];
+	/** Answer to `knowledge`: the project files the destination does not load by itself. */
+	projectKnowledge?: ProjectKnowledge;
 }
 
 export class TranslationSourceBusyError extends Error {
@@ -354,11 +357,20 @@ export interface TranslationStageContext {
 	/** Must journal ownership BEFORE any provider mutation. */
 	recordIntent(mapping: TranslationTabMapping): Promise<void>;
 	codex?: TranslationRpc;
+	openCode?: OpenCodeSessionPort;
 	/**
 	 * The destination agent's selected model. A Grok `summary.json` requires
 	 * `current_model_id`; the source model is never copied and none is invented.
 	 */
 	destinationModel?: string;
+}
+
+/** OpenCode's own session transport. Its database belongs to a running server, never to Maestro. */
+export interface OpenCodeSessionPort {
+	/** The exported session as OpenCode wrote it, or null when OpenCode says there is no such session. */
+	exportSession(sessionId: string): Promise<Buffer | null>;
+	/** Creates the session the document names. OpenCode refuses an ID that exists. */
+	importSession(document: string, directory: string): Promise<void>;
 }
 
 export interface TranslationRpc {

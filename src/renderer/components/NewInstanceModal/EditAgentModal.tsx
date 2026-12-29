@@ -1,5 +1,6 @@
 import {
 	continueWithoutTranslation,
+	notifyProviderSwitchNotices,
 	requestProviderTranslation,
 } from '../../services/providerTranslation';
 import type {
@@ -1019,16 +1020,21 @@ export function EditAgentModal({
 	const handleSave = useCallback(async () => {
 		if (!session || migrationSaving) return;
 		if (translationReview && choosingFallback) {
+			setMigrationSaving(true);
 			try {
-				continueWithoutTranslation(
-					session.id,
-					translationReview.tabId,
-					translationReview.provider,
-					translationFallback
+				notifyProviderSwitchNotices(
+					await continueWithoutTranslation(
+						session.id,
+						translationReview.tabId,
+						translationReview.provider,
+						translationFallback
+					)
 				);
 				onClose();
 			} catch (error) {
 				setFallbackError(error instanceof Error ? error.message : String(error));
+			} finally {
+				setMigrationSaving(false);
 			}
 			return;
 		}

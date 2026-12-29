@@ -645,6 +645,62 @@ describe('single-tab provider translation service', () => {
 			}
 		}
 	);
+	it('reports the project files to a tab that continues without a conversion, changing nothing', async () => {
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'translation-knowledge-'))
+		);
+		try {
+			vi.spyOn(app, 'getPath').mockReturnValue(path.join(root, 'data'));
+			const projectRoot = path.join(root, 'project');
+			const accountRoot = path.join(root, 'claude');
+			const memory = path.join(projectRoot, 'memory');
+			await fs.mkdir(path.join(projectRoot, '.claude'), { recursive: true });
+			await fs.mkdir(memory);
+			await fs.mkdir(accountRoot);
+			await fs.writeFile(path.join(projectRoot, 'CLAUDE.md'), 'rules');
+			await fs.writeFile(
+				path.join(projectRoot, '.claude', 'settings.local.json'),
+				JSON.stringify({ autoMemoryDirectory: memory })
+			);
+			// The agent already moved to Antigravity; only its parked session says it used Claude.
+			const session = createMockSession({
+				id: 'agent',
+				toolType: 'antigravity',
+				aiTabs: [
+					{ id: 'tab', providerSessions: { 'claude-code': { agentSessionId: 'parked' } } },
+				] as any,
+			});
+			const set = vi.fn();
+			const service = new ProviderTranslationService({
+				sessionsStore: { get: () => [session], set },
+				agentConfigsStore: { get: () => ({}) },
+				getProcessManager: () => ({ get: () => undefined }),
+			} as unknown as ProviderTranslationDependencies);
+			vi.spyOn(service as any, 'identity').mockImplementation(async (_s: unknown, provider) => ({
+				provider,
+				version: '',
+				accountRoot,
+				projectRoot,
+				memoryProjectRoot: projectRoot,
+			}));
+			const report = await service.run({
+				agentId: 'agent',
+				tabId: 'tab',
+				destination: 'antigravity',
+				action: 'knowledge',
+			});
+			expect(report).toEqual({
+				success: true,
+				projectKnowledge: {
+					memoryDirectory: memory,
+					resources: [{ kind: 'instruction', path: path.join(projectRoot, 'CLAUDE.md') }],
+				},
+			});
+			expect(set).not.toHaveBeenCalled();
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
 	it('translates only open tabs, leaving blocked closed and missing History sources for next use', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-open-tabs-'));
 		try {
@@ -2375,6 +2431,11 @@ describe('provider translation Grok host', () => {
 					nativeSessionRoot: '/isolated/grok-selected/sessions',
 					projectRoot: '/isolated/project',
 				},
+				scope: {
+					projectKnowledge: true,
+					selectedUserResources: [],
+					projectResourcesIntoRepo: false,
+				},
 			},
 			resources: [],
 			mappings: tabs.map((tab) => ({
@@ -2994,6 +3055,11 @@ describe('provider translation round trip', () => {
 				agentId: 'agent',
 				source: { provider: 'codex', accountRoot: '/isolated/codex' },
 				destination: { provider: 'claude-code', accountRoot: '/isolated/own-claude' },
+				scope: {
+					projectKnowledge: true,
+					selectedUserResources: [],
+					projectResourcesIntoRepo: false,
+				},
 			},
 			resources: [],
 			mappings: [
@@ -3051,6 +3117,11 @@ describe('provider translation round trip', () => {
 					agentId: 'agent',
 					source: { provider: 'claude-code', version: '2.1.296', accountRoot, projectRoot },
 					destination: { provider: 'codex', accountRoot: path.join(root, 'codex'), projectRoot },
+					scope: {
+						projectKnowledge: true,
+						selectedUserResources: [],
+						projectResourcesIntoRepo: false,
+					},
 				},
 				resources: [],
 				mappings: [],

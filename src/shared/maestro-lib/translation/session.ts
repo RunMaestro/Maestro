@@ -436,16 +436,28 @@ export function commitTranslationSession<T extends TranslatableSession>(
 				...swapProviderOverrides(session as ProviderOverridesHolder, destination),
 				codexTransport: undefined,
 			}),
-		// The knowledge belongs to the provider it was written for. A one-tab migration to
-		// another provider parks it with that provider's settings, where its turns read it.
-		...(tabId === undefined || destination === session.toolType
+		...(tabId === undefined
 			? { projectKnowledge }
-			: {
-					providerOverrides: {
-						...session.providerOverrides,
-						[destination]: { ...session.providerOverrides?.[destination], projectKnowledge },
-					},
-				}),
+			: projectKnowledgePatch(session, destination, projectKnowledge)),
+	};
+}
+
+/**
+ * The knowledge belongs to the provider it was written for: the agent's own provider reads it from
+ * the agent, and another one (a tab pinned to it) from that provider's parked settings.
+ */
+export function projectKnowledgePatch<O extends object>(
+	session: { toolType: string; providerOverrides?: O },
+	provider: ToolType,
+	projectKnowledge: ProjectKnowledge | undefined
+): { projectKnowledge?: ProjectKnowledge; providerOverrides?: O } {
+	if (provider === session.toolType) return { projectKnowledge };
+	const parked = session.providerOverrides as Partial<Record<ToolType, object>> | undefined;
+	return {
+		providerOverrides: {
+			...parked,
+			[provider]: { ...parked?.[provider], projectKnowledge },
+		} as O,
 	};
 }
 

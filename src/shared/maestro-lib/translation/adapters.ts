@@ -16,6 +16,12 @@ import {
 	extractNativeConversation,
 } from './native-records';
 import { activeContextRecords } from './context-window';
+import { extractAntigravityConversation } from './antigravity-records';
+import {
+	extractOpenCodeConversation,
+	openCodeSessionSnapshot,
+	projectOpenCodeSession,
+} from './opencode-records';
 import { nativeRecordKey, nativeTranscriptRoot, recordKey, translationHash } from './identity';
 import { TranslationRegistry } from './registry';
 import { TRANSLATION_DIRECTIONS, TRANSLATION_PROVIDER_VERSIONS } from './support';
@@ -909,11 +915,74 @@ export const grokTranslationAdapter: TranslationAdapter = {
 	stage: stageGrok,
 };
 
+/**
+ * Stage a NEW OpenCode session through OpenCode's own import, then export it again and map what
+ * came back. OpenCode owns the store, so there is no file to journal: a rollback leaves the
+ * imported session in OpenCode's list, where the user can delete it.
+ */
+async function stageOpenCode(
+	conversation: PortableConversation,
+	context: TranslationStageContext
+): Promise<TranslationTabMapping> {
+	const { destination, openCode } = context;
+	if (!openCode) throw new Error('OpenCode session import is not available on this host');
+	const { document, lineage } = projectOpenCodeSession(conversation, destination.projectRoot);
+	if (!document.messages.length) throw new Error('No model-visible history to stage for OpenCode');
+	const sessionId = document.info.id as string;
+	const mapping: TranslationTabMapping = {
+		tabId: conversation.tabId,
+		sourceSessionId: conversation.nativeSessionId,
+		destinationSessionId: sessionId,
+		artifacts: [],
+		lineage: Object.fromEntries(
+			Object.entries(lineage).map(([id, origin]) => [
+				nativeRecordKey(destination, sessionId, id),
+				origin,
+			])
+		),
+	};
+	// Intent precedes the import. A lost reply is an uncertain mutation, never blindly retried.
+	await context.recordIntent(mapping);
+	await openCode.importSession(JSON.stringify(document), destination.projectRoot);
+	const exported = await openCode.exportSession(sessionId);
+	if (!exported) throw new Error('OpenCode does not have the session it imported');
+	const content = (bytes: Buffer) =>
+		canonicalJson(
+			extractOpenCodeConversation(
+				destination,
+				conversation.tabId,
+				sessionId,
+				openCodeSessionSnapshot(bytes)
+			).records.map((record) => [record.nativeId, record.role ?? null, record.semanticHash])
+		);
+	if (content(exported) !== content(Buffer.from(JSON.stringify(document))))
+		throw new Error('OpenCode changed an imported message during readback');
+	return mapping;
+}
+
+export const openCodeTranslationAdapter: TranslationAdapter = {
+	provider: 'opencode',
+	...TRANSLATION_PROVIDER_VERSIONS.opencode,
+	extract: extractOpenCodeConversation,
+	stage: stageOpenCode,
+};
+
+export const antigravityTranslationAdapter: TranslationAdapter = {
+	provider: 'antigravity',
+	...TRANSLATION_PROVIDER_VERSIONS.antigravity,
+	extract: extractAntigravityConversation,
+	stage: async () => {
+		throw new Error('Antigravity has no session import; it can only be a translation source');
+	},
+};
+
 export function createTranslationRegistry(): TranslationRegistry {
 	const registry = new TranslationRegistry();
 	registry.register(claudeTranslationAdapter);
 	registry.register(codexTranslationAdapter);
 	registry.register(grokTranslationAdapter);
+	registry.register(openCodeTranslationAdapter);
+	registry.register(antigravityTranslationAdapter);
 	for (const direction of TRANSLATION_DIRECTIONS) registry.declareDirection(direction);
 	return registry;
 }

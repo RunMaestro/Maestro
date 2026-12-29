@@ -250,8 +250,10 @@ describe('destination native projections', () => {
 			);
 			expect(direction.verification).toBe('unverified');
 		}
-		expect(getDeclaredTranslationDirection('opencode', 'codex')).toBeUndefined();
-		expect(getDeclaredTranslationDirection('claude-code', 'opencode')).toBeUndefined();
+		// Antigravity can be read but has no way in; Copilot is not read at all.
+		expect(getDeclaredTranslationDirection('antigravity', 'claude-code')).toBeDefined();
+		expect(getDeclaredTranslationDirection('claude-code', 'antigravity')).toBeUndefined();
+		expect(getDeclaredTranslationDirection('copilot-cli', 'codex')).toBeUndefined();
 		expect(getDeclaredTranslationDirection('codex', 'codex')).toBeUndefined();
 		expect(getDeclaredTranslationDirection('unknown-provider', 'codex')).toBeUndefined();
 	});
@@ -786,7 +788,7 @@ describe('destination native projections', () => {
 		expect(rows[1].item.parentUuid).toBe(rows[0].id);
 		expect(rows.every((r) => r.item.sessionId === 'new-native')).toBe(true);
 		expect(rows.every((r) => r.item.version === '2.1.296')).toBe(true);
-		expect(createTranslationRegistry().get('opencode')).toBeUndefined();
+		expect(createTranslationRegistry().get('copilot-cli')).toBeUndefined();
 	});
 	it('refuses broad imports before sending RPC', async () => {
 		const rpc = { request: vi.fn(), onNotification: vi.fn() } as unknown as TranslationRpc;

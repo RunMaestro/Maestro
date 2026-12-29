@@ -12,6 +12,7 @@ import { captureMessage } from './utils/sentry';
 import { CodexSessionStorage } from './storage/codex-session-storage';
 import { withStoredTranscriptSync } from './storage/parked-transcript-store';
 import { getHistoryManager } from './history-manager';
+import { readAntigravityConversation } from './storage/antigravity-session-storage';
 import { getContextWindowForAgent } from '../shared/agentConstants';
 import { translationSessionTabs } from '../shared/maestro-lib/translation/session';
 import {
@@ -78,6 +79,7 @@ export class ProviderTranslationService extends NativeTranslationService {
 			history: (id) => getHistoryManager().getEntries(id),
 			execGit: execGitReadOnly,
 			execFile: execFileNoThrow,
+			readAntigravityConversation,
 			contextWindow: (provider) =>
 				getContextWindowForAgent(provider, capabilitySnapshots.get(provider)),
 			reportPlan: (plan) => {

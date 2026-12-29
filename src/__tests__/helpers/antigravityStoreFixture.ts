@@ -9,23 +9,10 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 import { DatabaseSync } from 'node:sqlite';
+import { bytes, field, num } from './protobufFixture';
 
-function varint(value: number): number[] {
-	const out: number[] = [];
-	while (value > 0x7f) {
-		out.push((value & 0x7f) | 0x80);
-		value = Math.floor(value / 128);
-	}
-	out.push(value);
-	return out;
-}
-const bytes = (...parts: number[][]) => new Uint8Array(parts.flat());
-function field(n: number, body: Uint8Array | string): number[] {
-	const b = typeof body === 'string' ? Array.from(new TextEncoder().encode(body)) : [...body];
-	return [...varint(n * 8 + 2), ...varint(b.length), ...b];
-}
-const num = (n: number, value: number) => [...varint(n * 8), ...varint(value)];
 /** Step metadata (field 5): created time, plus whatever else the caller adds. */
 const meta = (seconds: number, ...extra: number[][]) =>
 	field(5, bytes(field(1, bytes(num(1, seconds))), ...extra));
@@ -64,22 +51,29 @@ export const agyModelStep = (
 	),
 ];
 
-/** Write `conversations/<id>.db` under `agyHome` with the given steps, in order. */
+/** Write `conversations/<id>.db` under `agyHome` with the given steps, in order, run in `workspace`. */
 export function writeAgyConversation(
 	agyHome: string,
 	id: string,
-	steps: Array<[number, Uint8Array]>
+	steps: Array<[number, Uint8Array]>,
+	workspace?: string
 ): string {
 	const dir = path.join(agyHome, 'conversations');
 	fs.mkdirSync(dir, { recursive: true });
 	const file = path.join(dir, `${id}.db`);
 	const db = new DatabaseSync(file);
 	db.exec(
-		'CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, step_payload blob)'
+		'CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 3, step_payload blob)'
 	);
+	db.exec('CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (id text PRIMARY KEY, data blob)');
 	db.exec('DELETE FROM steps');
 	const insert = db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)');
 	steps.forEach(([type, payload], idx) => insert.run(idx, type, payload));
+	if (workspace)
+		db.prepare('INSERT OR REPLACE INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run(
+			'main',
+			bytes(field(1, bytes(field(1, pathToFileURL(workspace).href))))
+		);
 	db.close();
 	return file;
 }

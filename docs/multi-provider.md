@@ -496,20 +496,27 @@ started on one account is intelligible to the other, and in Claude Code's case
 directly resumable.
 
 Different providers use different native formats. Maestro provides preview
-conversion of session history and project memory between three providers:
+conversion of session history and project memory between these providers:
 
-| Provider        | Versions accepted | Tested versions  |
-| --------------- | ----------------- | ---------------- |
-| **Claude Code** | 2.1.296 or newer  | 2.1.296, 2.1.302 |
-| **Codex**       | 0.162.1 or newer  | 0.162.1, 0.163.0 |
-| **Grok**        | 1.0.70 only       | 1.0.70           |
+| Provider            | Versions accepted | Tested versions                    | Converts from | Converts to |
+| ------------------- | ----------------- | ---------------------------------- | ------------- | ----------- |
+| **Claude Code**     | 2.1.296 or newer  | 2.1.296, 2.1.302, 2.1.351, 2.1.358 | Yes           | Yes         |
+| **Codex**           | 0.162.1 or newer  | 0.162.1, 0.163.0, 0.178.0, 0.180.0 | Yes           | Yes         |
+| **OpenCode**        | 2.5.1 or newer    | 2.5.1                              | Yes           | Yes         |
+| **Antigravity CLI** | 1.6.0 or newer    | 1.6.5                              | Yes           | No          |
+| **Grok**            | 1.0.70 only       | 1.0.70                             | Yes           | Yes         |
 
-Claude Code and Codex convert in both directions, and each converts to and from
-Grok. A Claude Code or Codex version at or above the minimum that is not in the
-tested list shows an `untested-version` warning naming the installed and tested
-versions. Grok accepts only the exact version listed. Any other Grok version,
-an unreadable or older version, and a provider without a converter are blocked
-by preflight.
+Any pair of these converts, except into Antigravity: it has no way to import a
+conversation, so a tab that moves there carries its transcript as text
+([No converter](#no-converter)). A version at or above the minimum that is not in
+the tested list shows an `untested-version` warning naming the installed and
+tested versions. Grok accepts only the exact version listed. Any other Grok
+version, an unreadable or older version, and a provider without a converter are
+blocked by preflight.
+
+OpenCode conversations are read and written with OpenCode's own
+`session export` and `session import`. Over SSH, OpenCode and Antigravity are not
+converted yet: such a tab asks how it continues.
 
 Every direction is **unverified**. Each plan carries an
 `unverified-native-resume` warning: native resume and repeated round-trip
@@ -605,8 +612,8 @@ migrate native conversations."
 
 ### No converter
 
-Nothing converts a conversation to or from a provider outside the table above,
-such as Antigravity or OpenCode. The tab's next message is held once, and its
+Nothing converts a conversation into Antigravity, or to and from a provider
+outside the table above, such as Copilot. The tab's next message is held once, and its
 queued card shows **Choose How to Continue**. Click it, or the toast, and pick:
 
 - **Carry the transcript**: the conversation in the tab goes ahead of your next
@@ -614,6 +621,9 @@ queued card shows **Choose How to Continue**. Click it, or the toast, and pick:
   provider's context window, the earliest entries are left out and the text says
   so. Images are not carried.
 - **Start fresh**: the new provider sees only your next message.
+
+Either way, the new provider is still told where the project's instructions,
+memory and skills are, when it does not load them itself.
 
 **Continue and Send** then sends the held messages, and the tab does not ask again
 on that provider. The original conversation is kept, so switching the agent back
@@ -683,13 +693,19 @@ attempt.
 
 ### Knowledge and project resources
 
-Carried knowledge stays outside your project. Local agents use Maestro's data
-directory at `<userData>/provider-knowledge/<agent-hash>/<operation-id>/`. SSH
-agents use `<remote HOME>/.maestro/provider-knowledge/<agent-hash>/<operation-id>/`
-on their configured host. Maestro connects its knowledge index to each turn,
-including resumed sessions. Claude also receives
-access to that directory and a memory setting for it. These bindings do not yet
-certify native recall or repeated round-trip continuity.
+Nothing is copied. Each turn on the new provider names the live files it does not
+load by itself, resumed sessions included, so an edit by either provider is the
+same edit. What a provider loads by itself differs:
+
+| Provider        | Instructions                            | Project skills                                         |
+| --------------- | --------------------------------------- | ------------------------------------------------------ |
+| **Claude Code** | `CLAUDE.md`                             | `.claude/skills`                                       |
+| **Codex**       | `AGENTS.md`                             | `.agents/skills`, `.codex/skills`                      |
+| **OpenCode**    | `AGENTS.md`, or `CLAUDE.md` without one | `.opencode/skills`, `.claude/skills`, `.agents/skills` |
+| **Antigravity** | `AGENTS.md`                             | `.agents/skills`                                       |
+
+So a project with only a `CLAUDE.md` works on Codex and Antigravity without a
+symlink. Claude's project memory is named the same way.
 
 Installing native project resources is **off by default for each switch**. The
 plan's Notes list instruction aliases, skills and subagents that were not
