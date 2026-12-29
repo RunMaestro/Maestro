@@ -235,6 +235,7 @@ import type {
 	QueuedItem,
 	CustomAICommand,
 	QueuedItemEditPatch,
+	UnifiedTabRef,
 } from './types';
 import { useResolvedTheme } from './hooks/ui/useResolvedTheme';
 import { getActiveOutputSearchKey } from './utils/outputSearch';
@@ -1317,6 +1318,18 @@ function MaestroConsoleInner() {
 	// --- TERMINAL TAB HANDLERS ---
 	const { handleOpenTerminalTab, handleSelectTerminalTab, handleCloseTerminalTab } =
 		useTerminalTabHandlers();
+
+	// Closes a tab of any kind through the same handler as its chip's X, so every
+	// confirmation (draft, wizard, unsaved edits, busy terminal) still applies.
+	const handleCloseTabRef = useCallback(
+		(ref: UnifiedTabRef) => {
+			if (ref.type === 'ai') handleTabClose(ref.id);
+			else if (ref.type === 'file') handleCloseFileTab(ref.id);
+			else if (ref.type === 'terminal') handleCloseTerminalTab(ref.id);
+			else if (ref.type === 'browser') handleCloseBrowserTab(ref.id);
+		},
+		[handleTabClose, handleCloseFileTab, handleCloseTerminalTab, handleCloseBrowserTab]
+	);
 
 	// Opens the rename modal for a terminal, browser, or file preview tab.
 	const requestNonAiTabRename = useCallback(
@@ -3694,6 +3707,7 @@ function MaestroConsoleInner() {
 						onFileTabSelect={handleUtilityFileTabSelect}
 						onTerminalTabSelect={handleSelectTerminalTab}
 						onBrowserTabSelect={handleSelectBrowserTab}
+						onCloseTab={handleCloseTabRef}
 						onNamedSessionSelect={handleNamedSessionSelect}
 						filteredFileTree={filteredFileTree}
 						onCloseFileSearch={modalCloser('fuzzyFileSearch')}
