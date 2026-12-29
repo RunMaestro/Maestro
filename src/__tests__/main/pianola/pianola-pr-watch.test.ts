@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TurnReaderDeps } from '../../../main/pianola/pianola-turn-reader';
 
 const mocks = vi.hoisted(() => ({
 	execFileNoThrow: vi.fn(),
@@ -7,6 +8,8 @@ const mocks = vi.hoisted(() => ({
 	readInstructions: vi.fn(),
 	isEncoreFeatureEnabled: vi.fn(),
 	sessionsGet: vi.fn(),
+	settingsGet: vi.fn(),
+	askReader: vi.fn(),
 }));
 
 vi.mock('../../../shared/encoreFeatureDefaults', () => ({
@@ -25,8 +28,11 @@ vi.mock('../../../main/pianola/pianola-store-main', () => ({
 vi.mock('../../../main/pianola/pianola-instructions-store', () => ({
 	readInstructions: mocks.readInstructions,
 }));
+vi.mock('../../../main/pianola/pianola-turn-reader', () => ({
+	askReader: mocks.askReader,
+}));
 vi.mock('../../../main/stores', () => ({
-	getSettingsStore: () => ({}),
+	getSettingsStore: () => ({ get: mocks.settingsGet }),
 	getSessionsStore: () => ({ get: mocks.sessionsGet }),
 }));
 vi.mock('../../../main/utils/logger', () => ({
@@ -34,19 +40,28 @@ vi.mock('../../../main/utils/logger', () => ({
 }));
 
 import {
-	instructionsAuthorizeCiFix,
+	authorizeAutomaticCiFix,
+	parseCiFixAuthResponse,
 	resetPrWatchState,
 	stewardDrivenPullRequests,
 } from '../../../main/pianola/pianola-pr-watch';
-import { PIANOLA_INSTRUCTION_PRESETS } from '../../../shared/pianola/turn/instructions';
+
+const fakeReaderDeps: TurnReaderDeps = {
+	choice: () => ({ mode: 'cli', provider: 'claude-code', model: 'haiku' }),
+	discover: async () => [],
+	environment: () => ({}),
+};
 
 afterEach(() => {
 	resetPrWatchState();
 	vi.clearAllMocks();
 });
 
-function setupDrivenAgent(busy = false) {
+function setupDrivenAgent(busy = false, autoFixEnabled = true) {
 	mocks.isEncoreFeatureEnabled.mockReturnValue(true);
+	mocks.settingsGet.mockImplementation((key: string) =>
+		key === 'pianolaAutoFixEnabled' ? autoFixEnabled : undefined
+	);
 	mocks.sessionsGet.mockReturnValue([{ id: 'agent-1', name: 'Maestro' }]);
 	mocks.readSupervisorTargets.mockReturnValue([
 		{
@@ -66,9 +81,12 @@ function setupDrivenAgent(busy = false) {
 	]);
 	mocks.repositoryOf.mockResolvedValue({ branch: 'feat/pr-watch', main: 'rc', remote: true });
 	mocks.readInstructions.mockReturnValue({
-		everywhere: 'Fix failing CI checks until the PR is green.',
+		everywhere: 'Push feature branches and fix failing CI checks until the PR is green.',
 		agents: {},
 		groups: {},
+	});
+	mocks.askReader.mockResolvedValue({
+		content: JSON.stringify({ allowed: true, reason: 'Unconditionally authorized.' }),
 	});
 	return {
 		listDesktopSessions: () => ({
@@ -109,130 +127,101 @@ function setupDrivenAgent(busy = false) {
 				},
 			],
 		}),
-		notifyToast: vi.fn(),
+		notifyToast: vi.fn().mockResolvedValue(true),
 		executeCommand: vi.fn().mockResolvedValue({ accepted: true }),
 	};
 }
 
 describe('pianola-pr-watch', () => {
-	it('recognizes unconditional CI fix authorization and rejects prohibitions, conditions, and overrides', () => {
-		expect(instructionsAuthorizeCiFix('Fix failing CI checks until the PR is green.')).toBe(true);
-		expect(instructionsAuthorizeCiFix('Fix any failed tests and push.')).toBe(true);
-		expect(
-			instructionsAuthorizeCiFix('Never force-push to main. Fix failing CI checks and push.')
-		).toBe(true);
-
-		// Prohibitions and non-authorizing waits must never grant repair permission.
-		expect(instructionsAuthorizeCiFix('Do not fix failing CI checks.')).toBe(false);
-		expect(instructionsAuthorizeCiFix("Don't fix failed tests automatically.")).toBe(false);
-		expect(instructionsAuthorizeCiFix('Never fix failing CI.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Ask me before fixing failing CI checks.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Wait until all checks pass.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Do not merge until all checks pass.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Ask me before everything.')).toBe(false);
-
-		// Conditional repair rules and conflicting push/edit bans must fail closed.
-		expect(instructionsAuthorizeCiFix('Fix failing CI checks only if I ask first.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Fix failing CI checks unless it touches auth.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Fix failing CI checks for lint only.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Fix failing CI checks, except on release branches.')).toBe(
+	it('parses strict JSON verdicts and fails closed when reader is absent, errors, or rejects', async () => {
+		expect(parseCiFixAuthResponse('{"allowed":true,"reason":"ok"}')).toBe(true);
+		expect(parseCiFixAuthResponse('prefix {"allowed":false,"reason":"conditional"} suffix')).toBe(
 			false
 		);
-		expect(instructionsAuthorizeCiFix('Fix failing CI checks, but ask me first.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('If tests are flaky, fix failing CI checks.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Before fixing failing CI, ask me.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Must not fix failing CI checks.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('No automatic CI fixes.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Fix failing CI checks. Do not push branches.')).toBe(false);
-		expect(instructionsAuthorizeCiFix('Fix failing CI checks. Ask me before editing files.')).toBe(
+		expect(parseCiFixAuthResponse('not json')).toBeNull();
+		expect(parseCiFixAuthResponse('{"allowed":"yes","reason":"bad type"}')).toBeNull();
+
+		// No reader deps -> fail closed.
+		await expect(authorizeAutomaticCiFix(['Fix failing CI checks.'], null)).resolves.toBe(false);
+		expect(mocks.askReader).not.toHaveBeenCalled();
+
+		// Reader returns null -> fail closed and does not poison cache.
+		mocks.askReader.mockResolvedValueOnce(null);
+		await expect(authorizeAutomaticCiFix(['Fix failing CI checks.'], fakeReaderDeps)).resolves.toBe(
 			false
 		);
+		expect(mocks.askReader).toHaveBeenCalledTimes(1);
 
-		// All 5 built-in presets match expected authorization.
-		const presetById = Object.fromEntries(PIANOLA_INSTRUCTION_PRESETS.map((p) => [p.id, p]));
-		expect(instructionsAuthorizeCiFix(presetById['ship-it'].text)).toBe(true);
-		expect(instructionsAuthorizeCiFix(presetById.overnight.text)).toBe(true);
-		expect(instructionsAuthorizeCiFix(presetById.balanced.text)).toBe(false);
-		expect(instructionsAuthorizeCiFix(presetById.cautious.text)).toBe(false);
-		expect(instructionsAuthorizeCiFix(presetById['read-only'].text)).toBe(false);
+		// Subsequent valid verdict is cached by SHA-256 of the ordered instruction layers.
+		mocks.askReader.mockResolvedValueOnce({
+			content: JSON.stringify({ allowed: true, reason: 'explicitly authorized' }),
+		});
+		await expect(authorizeAutomaticCiFix(['Fix failing CI checks.'], fakeReaderDeps)).resolves.toBe(
+			true
+		);
+		await expect(authorizeAutomaticCiFix(['Fix failing CI checks.'], fakeReaderDeps)).resolves.toBe(
+			true
+		);
+		expect(mocks.askReader).toHaveBeenCalledTimes(2);
 
-		// Agent-specific overrides (later layer wins, including conditional restrictions and blanket stops).
-		expect(
-			instructionsAuthorizeCiFix([
-				presetById['ship-it'].text,
-				'Fix failing CI checks only if I approve.',
-			])
-		).toBe(false);
-		expect(instructionsAuthorizeCiFix([presetById['ship-it'].text, 'Ask me first.'])).toBe(false);
-		expect(instructionsAuthorizeCiFix([presetById['ship-it'].text, 'Read-only.'])).toBe(false);
-		expect(
-			instructionsAuthorizeCiFix([
-				'Push feature branches and fix failing CI checks until the PR is green.',
-				'Do not fix failing CI.',
-			])
-		).toBe(false);
-		expect(
-			instructionsAuthorizeCiFix([
-				'Push feature branches and fix failing CI checks until the PR is green.',
-				'Ask me before pushing branches.',
-			])
-		).toBe(false);
-		expect(
-			instructionsAuthorizeCiFix(['Ask me before pushing branches.', 'Fix failing CI checks.'])
-		).toBe(false);
-		expect(
-			instructionsAuthorizeCiFix([
-				'Ask me before pushing branches.',
-				'Push feature branches and fix failing CI checks.',
-			])
-		).toBe(true);
-
-		// Saved reading conditions (non-goal conditions) and asks also block automatic repairs.
-		expect(
-			instructionsAuthorizeCiFix(
-				['Fix failing CI checks.'],
-				[
-					{
-						allows: [
-							{
-								what: 'Fix failing CI checks',
-								quote: 'Fix failing CI checks.',
-								condition: 'only when build is flaky',
-							},
-						],
-						asks: [],
-					},
-				]
-			)
-		).toBe(false);
+		// Changing the ordered layers (e.g. adding an agent-specific prohibition) invalidates the cache.
+		mocks.askReader.mockResolvedValueOnce({
+			content: JSON.stringify({ allowed: false, reason: 'agent layer prohibits CI repair' }),
+		});
+		await expect(
+			authorizeAutomaticCiFix(['Fix failing CI checks.', 'Do not fix failing CI.'], fakeReaderDeps)
+		).resolves.toBe(false);
+		expect(mocks.askReader).toHaveBeenCalledTimes(3);
 	});
 
-	it('respects agent-specific instruction overrides during background polling', async () => {
-		const native = setupDrivenAgent(false);
-		mocks.readInstructions.mockReturnValue({
-			everywhere: 'Push feature branches and fix failing CI checks until the PR is green.',
-			agents: { 'agent-1': 'Do not fix failing CI.' },
-			groups: {},
+	it('requires BOTH pianolaAutoFixEnabled and semantic reader approval for background dispatch', async () => {
+		const failingStdout = JSON.stringify({
+			number: 2510,
+			url: 'https://github.com/RunMaestro/Maestro/pull/2510',
+			state: 'OPEN',
+			headRefOid: 'aaa111',
+			mergeStateStatus: 'UNSTABLE',
+			statusCheckRollup: [{ name: 'test-ubuntu', status: 'COMPLETED', conclusion: 'FAILURE' }],
 		});
-		mocks.execFileNoThrow.mockResolvedValue({
-			exitCode: 0,
-			stdout: JSON.stringify({
-				number: 2510,
-				url: 'https://github.com/RunMaestro/Maestro/pull/2510',
-				state: 'OPEN',
-				headRefOid: 'aaa111',
-				mergeStateStatus: 'UNSTABLE',
-				statusCheckRollup: [{ name: 'test-ubuntu', status: 'COMPLETED', conclusion: 'FAILURE' }],
-			}),
-			stderr: '',
-		});
+		mocks.execFileNoThrow.mockResolvedValue({ exitCode: 0, stdout: failingStdout, stderr: '' });
 
-		const res = await stewardDrivenPullRequests(native, {
+		// 1. Auto-fix setting disabled -> never calls reader and never dispatches in background.
+		const nativeDisabled = setupDrivenAgent(false, false);
+		const blockedBySetting = await stewardDrivenPullRequests(nativeDisabled, {
 			dispatchFixes: true,
 			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
 		});
-		expect(res.dispatchedFixes).toEqual([]);
-		expect(native.executeCommand).not.toHaveBeenCalled();
+		expect(blockedBySetting.dispatchedFixes).toEqual([]);
+		expect(mocks.askReader).not.toHaveBeenCalled();
+		expect(nativeDisabled.executeCommand).not.toHaveBeenCalled();
+
+		// 2. Auto-fix setting enabled, but reader rejects (e.g. conditional/prohibited instructions) -> blocked.
+		const nativeDenied = setupDrivenAgent(false, true);
+		mocks.askReader.mockResolvedValueOnce({
+			content: JSON.stringify({ allowed: false, reason: 'conditional approval' }),
+		});
+		const blockedByReader = await stewardDrivenPullRequests(nativeDenied, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
+		});
+		expect(blockedByReader.dispatchedFixes).toEqual([]);
+		expect(nativeDenied.executeCommand).not.toHaveBeenCalled();
+
+		// 3. Auto-fix setting enabled, but no reader configured -> fails closed.
+		const blockedNoReader = await stewardDrivenPullRequests(nativeDenied, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+			readerDeps: null,
+		});
+		expect(blockedNoReader.dispatchedFixes).toEqual([]);
+		expect(nativeDenied.executeCommand).not.toHaveBeenCalled();
+
+		// 4. Explicit owner manual click (--fix / Fix failing CI button) works even when background auto-fix is off.
+		const manual = await stewardDrivenPullRequests(nativeDisabled, { dispatchFixes: true });
+		expect(manual.dispatchedFixes).toHaveLength(1);
+		expect(nativeDisabled.executeCommand).toHaveBeenCalledTimes(1);
 	});
 
 	it('emits one deduped ready-to-merge green notice only for non-draft mergeable PRs', async () => {
@@ -259,7 +248,7 @@ describe('pianola-pr-watch', () => {
 		expect(first.prs[0].readyToMerge).toBe(true);
 		expect(native.notifyToast).toHaveBeenCalledTimes(1);
 
-		// Second pass on same green commit does not spam duplicate toasts
+		// Second pass on same green commit does not spam duplicate toasts.
 		await stewardDrivenPullRequests(native);
 		expect(native.notifyToast).toHaveBeenCalledTimes(1);
 	});
@@ -338,6 +327,7 @@ describe('pianola-pr-watch', () => {
 		const res = await stewardDrivenPullRequests(native, {
 			dispatchFixes: true,
 			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
 		});
 		expect(res.dispatchedFixes).toEqual([]);
 		expect(native.executeCommand).not.toHaveBeenCalled();
@@ -370,6 +360,7 @@ describe('pianola-pr-watch', () => {
 		const first = await stewardDrivenPullRequests(native, {
 			dispatchFixes: true,
 			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
 		});
 		expect(first.dispatchedFixes).toEqual([
 			{ agentId: 'agent-1', tabId: 'tab-1', prNumber: 2505, checks: ['test-windows'] },
@@ -380,6 +371,7 @@ describe('pianola-pr-watch', () => {
 		const dup = await stewardDrivenPullRequests(native, {
 			dispatchFixes: true,
 			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
 		});
 		expect(dup.dispatchedFixes).toEqual([]);
 		expect(native.executeCommand).toHaveBeenCalledTimes(1);
@@ -394,6 +386,7 @@ describe('pianola-pr-watch', () => {
 		const nextCommit = await stewardDrivenPullRequests(native, {
 			dispatchFixes: true,
 			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
 		});
 		expect(nextCommit.dispatchedFixes).toHaveLength(1);
 		expect(native.executeCommand).toHaveBeenCalledTimes(3);
@@ -412,12 +405,17 @@ describe('pianola-pr-watch', () => {
 			}),
 			stderr: '',
 		});
-		await stewardDrivenPullRequests(native, { dispatchFixes: true, onlyIfAuthorized: true });
+		await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
+		});
 
 		mocks.execFileNoThrow.mockResolvedValue(failingPr('commit-2', 'https://ci/run/2'));
 		const regressed = await stewardDrivenPullRequests(native, {
 			dispatchFixes: true,
 			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
 		});
 		expect(regressed.dispatchedFixes).toHaveLength(1);
 		expect(native.executeCommand).toHaveBeenCalledTimes(4);
@@ -460,8 +458,16 @@ describe('pianola-pr-watch', () => {
 			stderr: '',
 		});
 
-		await stewardDrivenPullRequests(native, { dispatchFixes: true, onlyIfAuthorized: true });
-		await stewardDrivenPullRequests(native, { dispatchFixes: true, onlyIfAuthorized: true });
+		await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
+		});
+		await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
+		});
 		expect(native.executeCommand).toHaveBeenCalledTimes(1);
 	});
 
@@ -481,6 +487,7 @@ describe('pianola-pr-watch', () => {
 		const res = await stewardDrivenPullRequests(native, {
 			dispatchFixes: true,
 			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
 		});
 		expect(res.dispatchedFixes).toEqual([]);
 		expect(native.executeCommand).not.toHaveBeenCalled();

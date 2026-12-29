@@ -7,15 +7,12 @@
  * tab (bounded and deduped per PR + failure set).
  */
 
+import * as crypto from 'crypto';
 import { isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { execFileNoThrow } from '../../shared/maestro-lib/launch/exec-file';
 import { isSharedBranch } from '../../shared/pianola/turn/action-risk';
 import { repositoryOf } from '../../shared/pianola/turn/git';
-import {
-	instructionLayersFor,
-	readingOf,
-	type TextReading,
-} from '../../shared/pianola/turn/instructions';
+import { instructionLayersFor } from '../../shared/pianola/turn/instructions';
 import { parsePrPulseJson } from '../../shared/pianola/turn/workspace-pulse';
 import {
 	isPianolaWatchSelection,
@@ -23,11 +20,13 @@ import {
 } from '../../shared/pianola/pianola-scope';
 import { pianolaScopeSnapshotFromDesktop } from '../../shared/pianola/pianola-scope-cycle';
 import type { PianolaSupervisedTarget } from '../../shared/pianola/storage';
+import { isRecord } from '../../shared/typeGuards';
 import { getSessionsStore, getSettingsStore } from '../stores';
 import { logger } from '../utils/logger';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
 import { readInstructions } from './pianola-instructions-store';
 import * as store from './pianola-store-main';
+import { askReader, type TurnReaderDeps } from './pianola-turn-reader';
 
 const LOG_CONTEXT = '[PianolaPrWatch]';
 const GH_TIMEOUT_MS = 3_500;
@@ -82,157 +81,138 @@ type PrCallbacks = Partial<
 const notifiedReadyPrs = new Set<string>();
 /** Tracks PR failure signatures already dispatched to an agent tab so background polling never spams loops. */
 const dispatchedFailureSigs = new Set<string>();
+/** Semantic authorization verdicts cached by SHA-256 of the ordered instruction layers. */
+const ciFixAuthCache = new Map<string, boolean>();
+/** Deduplicates concurrent semantic reader calls for the same ordered instruction layers. */
+const ciFixAuthInFlight = new Map<string, Promise<boolean>>();
 let lastAutoPollAt = 0;
 let inFlightSteward: Promise<PianolaPrWatchResult> | null = null;
 
-/** Reset in-memory deduplication caches (intended for tests). */
+/** Reset in-memory deduplication and authorization caches (intended for tests). */
 export function resetPrWatchState(): void {
 	notifiedReadyPrs.clear();
 	dispatchedFailureSigs.clear();
+	ciFixAuthCache.clear();
+	ciFixAuthInFlight.clear();
 	lastAutoPollAt = 0;
 	inFlightSteward = null;
 }
 
-// Split only on whole-sentence boundaries so trailing conditions ("except ...", "but ...",
-// "only if ...") remain attached to the statement they qualify.
-const SENTENCE_SPLIT_RE = /(?:\r?\n|[;!?]+|\.(?:\s+|$))+/;
-const PROHIBITION_RE =
-	/\b(?:do\s+not|don't|dont|never|stop|avoid|refuse|forbid|prohibit|cannot|can't|cant|should\s+not|shouldn't|shouldnt|must\s+not|mustn't|mustnt|won't|wont|not\s+allowed|no\s+(?:auto(?:matic)?[- ]?)?(?:fix(?:ing|es)?|ci\s+fix(?:es|ing)?|push(?:ing|es)?|edit(?:ing|s)?)|without\s+(?:my\s+)?(?:approval|confirmation|permission|asking)|ask(?:\s+me)?\s+(?:only\s+)?(?:first|before)|check\s+with\s+me\s+(?:first|before)|confirm(?:\s+with\s+me)?\s+(?:first|before)|before\b[^.!?\n]*\b(?:ask(?:\s+me)?|check\s+with\s+me|confirm(?:\s+with\s+me)?|get\s+(?:my\s+)?(?:approval|permission))|require(?:s)?\s+(?:my\s+)?(?:approval|confirmation|permission)|wait\s+for\s+(?:my\s+)?(?:approval|confirmation|permission)|only\s+with\s+(?:my\s+)?(?:approval|confirmation|permission))\b/i;
-const CONDITIONAL_RE =
-	/\b(?:if|when|whenever|unless|except|only|provided(?:\s+that)?|assuming|as\s+long\s+as|once|after|before|during|while|but|however|with\s+(?:my\s+)?(?:approval|permission|confirmation)|pending\s+(?:my\s+)?(?:approval|review))\b/i;
-const CI_FIX_GRANT_RE =
-	/\b(?:fix|repair|resolve)\s+(?:any\s+|all\s+)?fail(?:ing|ed)\s+(?:ci|checks?|tests?|builds?)\b|\bauto-?fix\s+(?:any\s+|all\s+)?(?:fail(?:ing|ed)\s+)?(?:ci|checks?|tests?|builds?)\b/i;
-const CI_FIX_TOPIC_RE =
-	/\b(?:ci|checks?|tests?|builds?|auto-?fix|fix(?:ing|es)?\s+(?:any\s+|all\s+)?fail(?:ing|ed)|repair(?:ing|s)?\s+(?:any\s+|all\s+)?fail(?:ing|ed))\b/i;
-const PUSH_TOPIC_RE = /\bpush(?:ing)?\b/i;
-const RESTRICTED_PUSH_ONLY_RE =
-	/\b(?:force[- ]?push(?:ing)?|push(?:ing)?\s+(?:directly\s+)?to\s+(?:main|master|rc|prod(?:uction)?|shared\s+branch(?:es)?))\b/i;
-const EDIT_TOPIC_RE =
-	/\b(?:edit(?:ing)?\s+files?|modif(?:y|ying)\s+files?|chang(?:e|ing)\s+files?|writ(?:e|ing)\s+files?|read[- ]only)\b/i;
-const BLANKET_STOP_RE =
-	/\b(?:ask(?:\s+me)?\s+first|ask(?:\s+me)?\s+(?:first\s+)?before\s+(?:doing\s+)?(?:everything|any\s+action|all\s+actions|acting)|(?:do\s+not|don't|dont|never)\s+(?:take|run|make)\s+any\s+(?:autonomous|automatic)\s+actions?)\b/i;
-const GOAL_CONDITION_RE =
-	/^(?:until|so\s+that)\s+(?:the\s+pr\s+is\s+green|all\s+checks?\s+pass|everything\s+passes)$/i;
+const CI_FIX_AUTH_TIMEOUT_MS = 20_000;
+const CI_FIX_AUTH_SCHEMA: Record<string, unknown> = {
+	type: 'object',
+	additionalProperties: false,
+	required: ['allowed', 'reason'],
+	properties: {
+		allowed: { type: 'boolean' },
+		reason: { type: 'string' },
+	},
+};
 
-function evaluateCiFixLayer(
-	text: string,
-	reading?: TextReading | null
-): {
-	grantsCiFix: boolean;
-	grantsPush: boolean;
-	forbidsCiFix: boolean;
-	forbidsPush: boolean;
-	forbidsEdit: boolean;
-} {
-	let grantsCiFix = false;
-	let grantsPush = false;
-	let forbidsCiFix = false;
-	let forbidsPush = false;
-	let forbidsEdit = false;
+const CI_FIX_AUTH_SYSTEM_PROMPT = [
+	'You evaluate whether the owner instructions unconditionally authorize Pianola to automatically inspect failing CI checks on a pull request, edit code to fix the failure, and push the fix commit to the feature branch without asking the owner first.',
+	'Instructions are given as ordered layers from broadest (general) to most specific (group, parent agent, agent). Later layers override earlier layers.',
+	'Return {"allowed": true, "reason": "..."} ONLY when the effective instructions explicitly and unconditionally authorize both fixing failing CI/checks/tests and pushing fixes to feature branches.',
+	'Return {"allowed": false, "reason": "..."} whenever ANY of the following hold:',
+	'- The instructions do not explicitly authorize fixing failing CI/checks/tests.',
+	'- Any effective layer prohibits or asks before fixing CI, editing files, pushing branches, or taking autonomous actions.',
+	'- Authorization is conditional, scoped, or requires approval/confirmation (for example: only if flaky, only for lint, except release branches, after review, when I ask).',
+	'- There is any ambiguity or uncertainty.',
+].join('\n');
 
-	const sentences = text
-		.split(SENTENCE_SPLIT_RE)
-		.map((sentence) => sentence.trim())
-		.filter(Boolean);
-
-	for (const sentence of sentences) {
-		if (/\bread[- ]only\b/i.test(sentence)) {
-			forbidsEdit = true;
-			forbidsPush = true;
-		}
-		if (PROHIBITION_RE.test(sentence)) {
-			if (BLANKET_STOP_RE.test(sentence)) {
-				forbidsCiFix = true;
-				forbidsPush = true;
-			}
-			if (CI_FIX_TOPIC_RE.test(sentence)) {
-				forbidsCiFix = true;
-			}
-			if (PUSH_TOPIC_RE.test(sentence) && !RESTRICTED_PUSH_ONLY_RE.test(sentence)) {
-				forbidsPush = true;
-			}
-			if (EDIT_TOPIC_RE.test(sentence)) {
-				forbidsEdit = true;
-			}
-			continue;
-		}
-
-		const mentionsCiFixGrant = CI_FIX_GRANT_RE.test(sentence);
-		const conditional = CONDITIONAL_RE.test(sentence);
-		if (mentionsCiFixGrant) {
-			if (conditional) {
-				// A conditional CI-fix instruction revokes unconditional auto-repair from earlier layers.
-				forbidsCiFix = true;
-			} else {
-				grantsCiFix = true;
-			}
-		}
-		if (PUSH_TOPIC_RE.test(sentence) && !conditional) {
-			grantsPush = true;
-		}
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V): void {
+	if (map.size >= MAX_TRACKED_KEYS && !map.has(key)) {
+		const oldest = map.keys().next().value;
+		if (oldest !== undefined) map.delete(oldest);
 	}
+	map.set(key, value);
+}
 
-	if (reading) {
-		for (const ask of reading.asks) {
-			const combined = `${ask.what} ${ask.quote}`;
-			if (BLANKET_STOP_RE.test(combined)) {
-				forbidsCiFix = true;
-				forbidsPush = true;
-			}
-			if (CI_FIX_TOPIC_RE.test(combined)) forbidsCiFix = true;
-			if (PUSH_TOPIC_RE.test(combined) && !RESTRICTED_PUSH_ONLY_RE.test(combined)) {
-				forbidsPush = true;
-			}
-			if (EDIT_TOPIC_RE.test(combined)) forbidsEdit = true;
+/** Parse a strict boolean authorization decision from the reader's JSON reply. */
+export function parseCiFixAuthResponse(raw: string): boolean | null {
+	const parseCandidate = (text: string): boolean | null => {
+		try {
+			const value: unknown = JSON.parse(text);
+			return isRecord(value) && typeof value.allowed === 'boolean' ? value.allowed : null;
+		} catch {
+			return null;
 		}
-		for (const allow of reading.allows) {
-			const combined = `${allow.what} ${allow.quote}`;
-			if (
-				CI_FIX_GRANT_RE.test(combined) &&
-				allow.condition &&
-				!GOAL_CONDITION_RE.test(allow.condition.trim())
-			) {
-				forbidsCiFix = true;
-			}
-		}
-	}
+	};
+	const direct = parseCandidate(raw.trim());
+	if (direct !== null) return direct;
+	const start = raw.indexOf('{');
+	const end = raw.lastIndexOf('}');
+	if (start < 0 || end <= start) return null;
+	return parseCandidate(raw.slice(start, end + 1));
+}
 
-	return { grantsCiFix, grantsPush, forbidsCiFix, forbidsPush, forbidsEdit };
+function instructionLayersDigest(layers: readonly string[]): string {
+	return crypto.createHash('sha256').update(JSON.stringify(layers)).digest('hex');
 }
 
 /**
- * Whether owner instructions unconditionally authorize Pianola to fix failing CI
- * checks and push fixes automatically. Respects prohibitions, conditions, saved
- * readings, and ordered instruction layers (general first, agent-specific last).
+ * Semantically evaluate whether the ordered instruction layers unconditionally
+ * authorize automatic background CI fix-and-push dispatch, using Pianola's
+ * configured LLM reader. Cached per SHA-256 of the ordered layers and fail-closed
+ * (`false`) when no reader is available, the reader errors, or any condition/prohibition applies.
  */
-export function instructionsAuthorizeCiFix(
-	input: string | readonly string[],
-	readings?: readonly (TextReading | null | undefined)[]
-): boolean {
-	const rawLayers = typeof input === 'string' ? [input] : input;
-	const entries = rawLayers
-		.map((layer, index) => ({ text: layer.trim(), reading: readings?.[index] }))
-		.filter((entry) => entry.text.length > 0);
-	if (entries.length === 0) return false;
+export async function authorizeAutomaticCiFix(
+	layers: readonly string[],
+	readerDeps: TurnReaderDeps | null | undefined
+): Promise<boolean> {
+	const normalized = layers.map((layer) => layer.trim()).filter(Boolean);
+	if (normalized.length === 0 || !readerDeps) return false;
 
-	let ciFixAllowed = false;
-	let pushForbidden = false;
-	let editForbidden = false;
+	const digest = instructionLayersDigest(normalized);
+	const cached = ciFixAuthCache.get(digest);
+	if (cached !== undefined) return cached;
 
-	for (const { text, reading } of entries) {
-		const verdict = evaluateCiFixLayer(text, reading);
-		// Within one layer, any prohibition or condition overrides a grant in the same layer.
-		if (verdict.forbidsCiFix) ciFixAllowed = false;
-		else if (verdict.grantsCiFix) ciFixAllowed = true;
+	const pending = ciFixAuthInFlight.get(digest);
+	if (pending) return pending;
 
-		if (verdict.forbidsPush) pushForbidden = true;
-		else if (verdict.grantsPush) pushForbidden = false;
+	const payload = JSON.stringify({
+		orderedLayers: normalized.map((text, index) => ({
+			layer: index + 1,
+			scope:
+				index === 0
+					? 'general'
+					: index === normalized.length - 1
+						? 'most_specific'
+						: 'intermediate',
+			text,
+		})),
+	});
 
-		if (verdict.forbidsEdit) editForbidden = true;
-		else if (verdict.grantsCiFix) editForbidden = false;
-	}
+	const run = (async (): Promise<boolean> => {
+		try {
+			const answer = await askReader(
+				readerDeps,
+				CI_FIX_AUTH_SYSTEM_PROMPT,
+				payload,
+				CI_FIX_AUTH_SCHEMA,
+				{ timeoutMs: CI_FIX_AUTH_TIMEOUT_MS, retryOnSilence: false }
+			);
+			if (!answer) return false;
+			const verdict = parseCiFixAuthResponse(answer.content);
+			if (verdict === null) return false;
+			setBoundedMap(ciFixAuthCache, digest, verdict);
+			return verdict;
+		} catch (error) {
+			logger.debug('Semantic CI fix authorization failed closed', LOG_CONTEXT, {
+				reason: error instanceof Error ? error.message : String(error),
+			});
+			return false;
+		} finally {
+			ciFixAuthInFlight.delete(digest);
+		}
+	})();
 
-	return ciFixAllowed && !pushForbidden && !editForbidden;
+	ciFixAuthInFlight.set(digest, run);
+	return run;
+}
+
+function autoFixSettingEnabled(): boolean {
+	return getSettingsStore().get('pianolaAutoFixEnabled') === true;
 }
 
 function extractDrivingScopes(targets: readonly PianolaSupervisedTarget[]) {
@@ -357,13 +337,19 @@ export async function inspectDrivenPullRequests(native: PrCallbacks): Promise<Pi
 	return inspected.filter((entry): entry is PianolaPrStatus => entry !== null);
 }
 
+export interface StewardPullRequestsOptions {
+	dispatchFixes?: boolean;
+	onlyIfAuthorized?: boolean;
+	readerDeps?: TurnReaderDeps | null;
+}
+
 /**
  * Run one PR & CI stewardship pass: notify once per green PR ready to merge, and
  * optionally dispatch failing CI checks to idle owning agent tabs.
  */
 export async function stewardDrivenPullRequests(
 	native: PrCallbacks,
-	options?: { dispatchFixes?: boolean; onlyIfAuthorized?: boolean }
+	options?: StewardPullRequestsOptions
 ): Promise<PianolaPrWatchResult> {
 	if (inFlightSteward && !options?.dispatchFixes) return inFlightSteward;
 	const run = runStewardPass(native, options);
@@ -375,9 +361,40 @@ export async function stewardDrivenPullRequests(
 	return run;
 }
 
+function isTabStillDriven(
+	native: PrCallbacks,
+	pr: Pick<PianolaPrStatus, 'agentId' | 'tabId'>,
+	requireIdle: boolean
+): boolean {
+	if (!pr.tabId || !isEncoreFeatureEnabled(getSettingsStore(), 'pianola')) return false;
+	const { scopeTargets, drivingScopeIds, watchTargets } = extractDrivingScopes(
+		store.readSupervisorTargets()
+	);
+	if (drivingScopeIds.size === 0) return false;
+	let snapshot;
+	try {
+		snapshot = pianolaScopeSnapshotFromDesktop({
+			success: true,
+			...native.listDesktopSessions?.(),
+		});
+	} catch {
+		return false;
+	}
+	const liveTab = snapshot.tabs.find((tab) => tab.agentId === pr.agentId && tab.tabId === pr.tabId);
+	if (!liveTab || liveTab.consult || liveTab.ephemeral || liveTab.paused) return false;
+	if (requireIdle && liveTab.busy) return false;
+	const liveOwnership = resolvePianolaScopeOwnership(
+		liveTab,
+		snapshot.owners,
+		scopeTargets,
+		watchTargets
+	);
+	return liveOwnership.kind === 'scope' && drivingScopeIds.has(liveOwnership.scopeId);
+}
+
 async function runStewardPass(
 	native: PrCallbacks,
-	options?: { dispatchFixes?: boolean; onlyIfAuthorized?: boolean }
+	options?: StewardPullRequestsOptions
 ): Promise<PianolaPrWatchResult> {
 	const prs = await inspectDrivenPullRequests(native);
 	const dispatchedFixes: PianolaPrWatchResult['dispatchedFixes'] = [];
@@ -469,11 +486,6 @@ async function runStewardPass(
 		if (!options?.dispatchFixes || pr.checksFailed === 0 || !pr.tabId || !native.executeCommand) {
 			continue;
 		}
-		if (options.onlyIfAuthorized) {
-			const layers = instructionLayersFor(savedInstructions, pr.agentId, ownersById);
-			const layerReadings = layers.map((layer) => readingOf(savedInstructions, layer));
-			if (!instructionsAuthorizeCiFix(layers, layerReadings)) continue;
-		}
 		if (liveTab.busy) continue;
 
 		const failureTokens = (pr.failedCheckTokens?.length ? pr.failedCheckTokens : pr.failedChecks)
@@ -481,6 +493,18 @@ async function runStewardPass(
 			.sort();
 		const failureSig = `${prPrefix}${pr.headRefOid ?? ''}:${failureTokens.join(',')}`;
 		if (!manualRetry && dispatchedFailureSigs.has(failureSig)) continue;
+
+		if (options.onlyIfAuthorized) {
+			// Background automatic repairs require BOTH explicit owner repair permission
+			// AND semantic LLM confirmation of the agent's ordered instruction layers.
+			if (!autoFixSettingEnabled()) continue;
+			const layers = instructionLayersFor(savedInstructions, pr.agentId, ownersById);
+			const authorized = await authorizeAutomaticCiFix(layers, options.readerDeps);
+			if (!authorized) continue;
+			// Re-verify consent, scope ownership, and tab idle state after async reader call.
+			if (!autoFixSettingEnabled() || !isTabStillDriven(native, pr, true)) continue;
+		}
+
 		addBounded(dispatchedFailureSigs, failureSig);
 
 		const checkList = pr.failedChecks.length > 0 ? pr.failedChecks.join(', ') : 'CI checks';
@@ -521,13 +545,17 @@ async function runStewardPass(
 }
 
 /** Background periodic PR check invoked from the driver census loop (at most every 2 minutes). */
-export function maybePollDrivenPullRequests(native: PrCallbacks): void {
+export function maybePollDrivenPullRequests(
+	native: PrCallbacks,
+	readerDeps?: TurnReaderDeps | null
+): void {
 	const now = Date.now();
 	if (now - lastAutoPollAt < AUTO_POLL_EVERY_MS) return;
 	lastAutoPollAt = now;
 	void stewardDrivenPullRequests(native, {
 		dispatchFixes: true,
 		onlyIfAuthorized: true,
+		readerDeps,
 	}).catch((error: unknown) =>
 		logger.debug('Background PR poll skipped', LOG_CONTEXT, {
 			reason: error instanceof Error ? error.message : String(error),

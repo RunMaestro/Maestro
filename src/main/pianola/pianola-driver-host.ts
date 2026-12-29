@@ -618,5 +618,5 @@ export function resumeHandedTurns(native: Callbacks): void {
 		.catch((error: unknown) =>
 			logger.warn('Handed turns not taken up', '[PianolaDriver]', { reason: String(error) })
 		);
-	maybePollDrivenPullRequests(native);
+	maybePollDrivenPullRequests(native, readerDeps);
 }
