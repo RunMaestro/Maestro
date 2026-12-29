@@ -299,8 +299,10 @@ export async function runOrchestratorIteration(
 					continue;
 				}
 			}
-			let unknownAttempts = task.validationUnknownAttempts ?? 0;
+			const unknownAttempts = task.validationUnknownAttempts ?? 0;
+			let ranVerification = false;
 			if (task.validation && deps.validate) {
+				ranVerification = true;
 				const validation = await deps.validate(task);
 				if (validation.verdict === 'unknown') {
 					const attempts = unknownAttempts + 1;
@@ -310,14 +312,16 @@ export async function runOrchestratorIteration(
 					});
 					continue;
 				}
-				unknownAttempts = 0;
-				plan = markTaskStatus(plan, task.id, task.status, { validationUnknownAttempts: 0 });
 				if (validation.verdict === 'failed') {
 					failedValidationTaskIds.add(task.id);
-					plan = markTaskStatus(plan, task.id, 'needs_review', { error: validation.reason });
+					plan = markTaskStatus(plan, task.id, 'needs_review', {
+						validationUnknownAttempts: 0,
+						error: validation.reason,
+					});
 				}
 			}
 			if (!failedValidationTaskIds.has(task.id) && deps.review) {
+				ranVerification = true;
 				const reviewed = await deps.review(task);
 				if (reviewed.verdict === 'unavailable') {
 					const attempts = unknownAttempts + 1;
@@ -327,15 +331,17 @@ export async function runOrchestratorIteration(
 					});
 					continue;
 				}
-				unknownAttempts = 0;
-				plan = markTaskStatus(plan, task.id, task.status, { validationUnknownAttempts: 0 });
 				if (reviewed.verdict === 'fix') {
 					failedValidationTaskIds.add(task.id);
 					plan = markTaskStatus(plan, task.id, 'needs_review', {
+						validationUnknownAttempts: 0,
 						holdReason: 'acceptance',
 						error: reviewed.reason,
 					});
 				}
+			}
+			if (ranVerification && !failedValidationTaskIds.has(task.id)) {
+				plan = markTaskStatus(plan, task.id, task.status, { validationUnknownAttempts: 0 });
 			}
 			// F8 (ISC-8.4): settle on the ledger, not busy-to-idle alone. Open
 			// critical/high findings route the task to needs_review instead of done.

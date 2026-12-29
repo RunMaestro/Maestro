@@ -14,7 +14,6 @@
  * IPC failure.
  */
 
-import * as path from 'path';
 import type { PianolaLegacyMigrationResult } from '../../pianola/pianola-legacy-migration';
 import { broadcastRunUpdated } from '../../agent-run/broadcast';
 import { ipcMain, dialog, type BrowserWindow } from 'electron';
@@ -65,6 +64,7 @@ import {
 } from '../../pianola/pianola-pr-watch';
 import {
 	mergeReviewedRun,
+	resolveMergeRepoLockKey,
 	validateReviewedMergeEligibility,
 	type MergeReviewedResult,
 } from '../../../shared/pianola/pianola-merge-reviewed';
@@ -1484,8 +1484,9 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 				approve: 'Merge reviewed commit',
 			});
 
+			const repoLockTarget = await resolveMergeRepoLockKey(check.repoDir, check.baseBranch!);
 			const runLockKey = `run:${runId}`;
-			const repoLockKey = `repo:${path.resolve(check.repoDir).toLowerCase()}`;
+			const repoLockKey = `repo:${repoLockTarget}`;
 			if (activeReviewedMergeLocks.has(runLockKey) || activeReviewedMergeLocks.has(repoLockKey)) {
 				return {
 					ok: false,
@@ -1521,22 +1522,30 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 				}
 				const result = await mergeReviewedRun(currentRun);
 				const now = Date.now();
-				const saved = mods.agentRunStore.upsertAgentRun({
-					...currentRun,
-					updatedAt: now,
-					...(result.ok ? { status: 'merged' as const } : {}),
-					merge: {
-						status: result.status,
-						...(result.mergeCommit ? { commit: result.mergeCommit } : {}),
-						...(result.error ? { error: result.error } : {}),
-						metadata: {
-							reviewedCommit: recheck.reviewedCommit,
-							branch: recheck.branch,
-							baseBranch: recheck.baseBranch,
-							mergedAt: now,
-						},
+				const mergeRecord = {
+					status: result.status,
+					...(result.mergeCommit ? { commit: result.mergeCommit } : {}),
+					...(result.error ? { error: result.error } : {}),
+					metadata: {
+						reviewedCommit: recheck.reviewedCommit,
+						branch: recheck.branch,
+						baseBranch: recheck.baseBranch,
+						mergedAt: now,
 					},
-				});
+				};
+				const saved =
+					mods.agentRunStore.updateAgentRun(runId, (latest) => ({
+						...latest,
+						updatedAt: now,
+						...(result.ok ? { status: 'merged' as const } : {}),
+						merge: mergeRecord,
+					})) ??
+					mods.agentRunStore.upsertAgentRun({
+						...currentRun,
+						updatedAt: now,
+						...(result.ok ? { status: 'merged' as const } : {}),
+						merge: mergeRecord,
+					});
 				broadcastRunUpdated(saved);
 				return result;
 			} finally {

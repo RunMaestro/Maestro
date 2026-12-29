@@ -85,7 +85,10 @@ describe('AgentRun IPC handlers', () => {
 
 		const result = await handler?.({}, { id: 'run-1' });
 
-		expect(storeMocks.upsertAgentRun).toHaveBeenCalledWith({ id: 'run-1' });
+		expect(storeMocks.upsertAgentRun).toHaveBeenCalledWith(
+			{ id: 'run-1' },
+			{ rejectPianolaManaged: true }
+		);
 		expect(result).toEqual({ success: true, run: { id: 'run-1' } });
 	});
 
@@ -145,7 +148,10 @@ describe('AgentRun IPC handlers', () => {
 
 		const result = await handler?.({}, { id: 'event-1' });
 
-		expect(storeMocks.appendAgentRunEvent).toHaveBeenCalledWith({ id: 'event-1' });
+		expect(storeMocks.appendAgentRunEvent).toHaveBeenCalledWith(
+			{ id: 'event-1' },
+			{ rejectPianolaManaged: true }
+		);
 		expect(result).toEqual({ success: true, event: { id: 'event-1' } });
 	});
 

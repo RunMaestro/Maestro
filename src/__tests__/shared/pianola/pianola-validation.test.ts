@@ -5,6 +5,8 @@ import {
 	evaluateValidationWithBaseline,
 	extractFailureLines,
 	formatValidationFailureTail,
+	parsePersistedValidationBaseline,
+	summarizeValidationBaseline,
 	translatePianolaSandboxPath,
 	validatePianolaVerdict,
 	type PianolaSandboxObservation,
@@ -189,6 +191,107 @@ describe('independent validation verdict', () => {
 			evaluateValidationWithBaseline({ spec, after: sameFailure, baseline: unknownBaseline })
 				.verdict
 		).toBe('failed');
+	});
+
+	it('does not ignore distinct rerun failures, rejects truncated failed outputs, persists baselines, and strips OSC/private ANSI escapes', () => {
+		const baseline: PianolaSandboxObservation = {
+			...success,
+			returncode: 1,
+			stdout: 'FAIL src/legacy.test.ts (142ms)\n',
+		};
+		const firstRun: PianolaSandboxObservation = {
+			...success,
+			returncode: 1,
+			stdout: 'FAIL src/legacy.test.ts (120ms)\nFAIL src/bug-b.test.ts (45ms)\n',
+		};
+		const rerunWithDifferentFailure: PianolaSandboxObservation = {
+			...success,
+			returncode: 1,
+			stdout: 'FAIL src/legacy.test.ts (110ms)\nFAIL src/bug-c.test.ts (50ms)\n',
+		};
+		const distinctRerun = evaluateValidationWithBaseline({
+			spec,
+			after: firstRun,
+			baseline,
+			rerun: rerunWithDifferentFailure,
+		});
+		expect(distinctRerun.verdict).toBe('failed');
+		expect(distinctRerun.newFailures).toEqual(['FAIL src/bug-c.test.ts ()']);
+		expect(distinctRerun.reason).toContain('FAIL src/bug-c.test.ts');
+
+		// Truncated failed output matching baseline prefix must stay failed (hidden failures after cap)
+		const truncatedAfter: PianolaSandboxObservation = {
+			...success,
+			returncode: 1,
+			stdout: 'FAIL src/legacy.test.ts (120ms)\n',
+			outputTruncated: { stdout: true, stderr: false },
+		};
+		const truncatedResult = evaluateValidationWithBaseline({
+			spec,
+			after: truncatedAfter,
+			baseline,
+		});
+		expect(truncatedResult.verdict).toBe('failed');
+		expect(truncatedResult.reason).toMatch(/truncated/i);
+
+		const truncatedRerun = evaluateValidationWithBaseline({
+			spec,
+			after: firstRun,
+			baseline,
+			rerun: truncatedAfter,
+		});
+		expect(truncatedRerun.verdict).toBe('failed');
+		expect(truncatedRerun.reason).toMatch(/truncated/i);
+
+		// Compact persisted baseline survives restarts and drives identical comparisons
+		const summary = summarizeValidationBaseline(spec, baseline, '/work::pytest', 12345);
+		const reloaded = parsePersistedValidationBaseline(JSON.parse(JSON.stringify(summary)));
+		expect(reloaded).toEqual(summary);
+		expect(
+			evaluateValidationWithBaseline({
+				spec,
+				after: { ...success, returncode: 1, stdout: 'FAIL src/legacy.test.ts (99ms)\n' },
+				baseline: reloaded,
+			}).verdict
+		).toBe('verified');
+		expect(
+			evaluateValidationWithBaseline({
+				spec,
+				after: firstRun,
+				baseline: reloaded,
+			}).verdict
+		).toBe('failed');
+
+		// Uses shared stripAnsiCodes so OSC titles and DEC private-mode escapes are removed
+		const noisyTail = formatValidationFailureTail({
+			stdout: '\x1b]0;vitest\x07\x1b[?25l\x1b[31mFAIL src/esc.test.ts\x1b[0m',
+			stderr: '',
+		});
+		expect(noisyTail).toBe('FAIL src/esc.test.ts');
+
+		// Signal-killed run (exit 137) printing a known baseline line before dying must stay failed
+		const killedAfterBaselineLine: PianolaSandboxObservation = {
+			...success,
+			returncode: 137,
+			stdout: 'FAIL src/legacy.test.ts (120ms)\n',
+			stderr: 'Killed',
+		};
+		const killedResult = evaluateValidationWithBaseline({
+			spec,
+			after: killedAfterBaselineLine,
+			baseline,
+		});
+		expect(killedResult.verdict).toBe('failed');
+		expect(killedResult.reason).toMatch(/abnormally/i);
+
+		const killedRerun = evaluateValidationWithBaseline({
+			spec,
+			after: firstRun,
+			baseline,
+			rerun: killedAfterBaselineLine,
+		});
+		expect(killedRerun.verdict).toBe('failed');
+		expect(killedRerun.reason).toMatch(/abnormally/i);
 	});
 	it('translates Windows paths but leaves POSIX paths alone', () => {
 		expect(translatePianolaSandboxPath('C:\\Users\\dev\\repo')).toBe('/mnt/c/Users/dev/repo');

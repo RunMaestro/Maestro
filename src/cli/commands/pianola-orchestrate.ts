@@ -37,7 +37,7 @@ import {
 	type ReviewerRunOutcome,
 	type ReviewProviderCandidate,
 } from '../../shared/pianola/pianola-review';
-import { readLiveSessions, readSettingValue } from '../services/storage';
+import { readAgentConfig, readLiveSessions, readSettingValue } from '../services/storage';
 import { isEncoreEnabled, requireEncore } from '../utils/encore-gate';
 import { failBare } from '../services/session-command';
 import {
@@ -53,6 +53,7 @@ import {
 import {
 	appendAgentRunEvent,
 	getAgentRun,
+	updateAgentRun,
 	upsertAgentRun,
 	findActiveRunBySession,
 	readAgentRuns,
@@ -86,9 +87,12 @@ import { generateUUID } from '../../shared/uuid';
 import {
 	checkFromVerdict,
 	evaluateValidationWithBaseline,
+	parsePersistedValidationBaseline,
+	summarizeValidationBaseline,
 	translatePianolaSandboxPath,
 	validatePianolaVerdict,
 	type PianolaSandboxObservation,
+	type PianolaValidationBaseline,
 } from '../../shared/pianola/pianola-validation';
 import type { PianolaMessage, PianolaMessageRole } from '../../shared/pianola/types';
 import { selectAgentForTask, type AgentCandidate } from '../../shared/pianola/pianola-agent-select';
@@ -713,7 +717,8 @@ async function validateTask(
 	planId: string,
 	task: PianolaTask,
 	owners?: readonly Pick<DesktopAgentEntry, 'id' | 'cwd' | 'parentSessionId'>[],
-	baselineObservation?: PianolaSandboxObservation | null
+	baselineObservation?: PianolaSandboxObservation | PianolaValidationBaseline | null,
+	options?: { reviewRequired?: boolean }
 ) {
 	const spec = task.validation!;
 	const runId = resolvePianolaRunId(planId, task);
@@ -747,12 +752,22 @@ async function validateTask(
 				}
 			: {}),
 	});
+	// Capture the clean HEAD before running validation so a commit created mid-run
+	// can never be stamped as validated.
+	const beforeCommitInfo =
+		preflight.verdict === 'failed' ? {} : await captureReviewedCommit(task.cwd);
 	const observation = preflight.verdict === 'failed' ? null : await runSandbox(task, trustedRoot!);
 	let evaluated: {
 		verdict: 'verified' | 'failed' | 'unknown';
 		reason: string;
 		newFailures: string[];
 	};
+	const baselineAlreadyFailed = Boolean(
+		baselineObservation &&
+		('observed' in baselineObservation
+			? baselineObservation.observed && baselineObservation.returncode !== 0
+			: baselineObservation.verdict === 'failed')
+	);
 	if (!observation) {
 		evaluated = { ...preflight, newFailures: [] };
 	} else {
@@ -762,13 +777,7 @@ async function validateTask(
 			baseline: baselineObservation,
 		});
 		// When baseline already failed and new failures appeared, rerun once to filter flakes.
-		if (
-			initial.verdict === 'failed' &&
-			baselineObservation &&
-			baselineObservation.observed &&
-			baselineObservation.returncode !== 0 &&
-			initial.newFailures.length > 0
-		) {
+		if (initial.verdict === 'failed' && baselineAlreadyFailed && initial.newFailures.length > 0) {
 			const rerun = await runSandbox(task, trustedRoot!);
 			evaluated = evaluateValidationWithBaseline({
 				spec,
@@ -788,27 +797,43 @@ async function validateTask(
 		run = getAgentRun(runId);
 	}
 	if (!run) throw new Error('Could not create Agent Run for validation');
-	const commitInfo = verdict === 'verified' ? await captureReviewedCommit(task.cwd) : {};
-	const nextMetadata: Record<string, unknown> = {
-		...run.metadata,
-		reviewedCommit:
-			verdict === 'verified' && commitInfo.reviewedCommit ? commitInfo.reviewedCommit : undefined,
-		newFailures:
-			verdict === 'verified'
-				? undefined
-				: evaluated.newFailures.length > 0
-					? evaluated.newFailures
-					: undefined,
+	const afterCommitInfo = verdict === 'verified' ? await captureReviewedCommit(task.cwd) : {};
+	const verifiedCleanCommit =
+		verdict === 'verified' &&
+		beforeCommitInfo.reviewedCommit &&
+		afterCommitInfo.reviewedCommit === beforeCommitInfo.reviewedCommit
+			? beforeCommitInfo.reviewedCommit
+			: undefined;
+	const commitBranch = afterCommitInfo.branch ?? beforeCommitInfo.branch;
+	const commitBaseBranch = afterCommitInfo.baseBranch ?? beforeCommitInfo.baseBranch;
+	const commitRepo = afterCommitInfo.repo ?? beforeCommitInfo.repo;
+	const now = Date.now();
+	const applyValidationPatch = (current: typeof run) => {
+		const reviewRequired = Boolean(options?.reviewRequired || current.metadata?.reviewRequired);
+		const nextMetadata: Record<string, unknown> = {
+			...current.metadata,
+			reviewedCommit: reviewRequired ? undefined : verifiedCleanCommit,
+			...(reviewRequired ? { reviewRequired: true, reviewStatus: 'pending' } : {}),
+			newFailures:
+				verdict === 'verified'
+					? undefined
+					: evaluated.newFailures.length > 0
+						? evaluated.newFailures
+						: undefined,
+		};
+		return {
+			...current,
+			updatedAt: now,
+			...(commitBranch ? { branch: commitBranch } : {}),
+			...(commitBaseBranch ? { baseBranch: commitBaseBranch } : {}),
+			...(commitRepo ? { repo: commitRepo } : {}),
+			checks: [...current.checks.filter((entry) => entry.name !== check.name), check],
+			metadata: nextMetadata,
+		};
 	};
-	upsertAgentRun({
-		...run,
-		updatedAt: Date.now(),
-		...(commitInfo.branch ? { branch: commitInfo.branch } : {}),
-		...(commitInfo.baseBranch ? { baseBranch: commitInfo.baseBranch } : {}),
-		...(commitInfo.repo ? { repo: commitInfo.repo } : {}),
-		checks: [...run.checks.filter((entry) => entry.name !== check.name), check],
-		metadata: nextMetadata,
-	});
+	if (!updateAgentRun(runId, applyValidationPatch)) {
+		upsertAgentRun(applyValidationPatch(run));
+	}
 	appendAgentRunEvent({
 		id: `evt_${runId}_check_${Date.now()}`,
 		runId,
@@ -857,6 +882,16 @@ function resolveExecutableOnPath(binaryName: string): string | null {
 	return null;
 }
 
+function readConfiguredProviderModel(providerId: string | undefined): string | undefined {
+	if (!providerId) return undefined;
+	try {
+		const model = readAgentConfig(providerId).model;
+		return typeof model === 'string' && model.trim() ? model.trim() : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 function resolveCliReviewCandidates(explicitList?: string): {
 	candidates: ReviewProviderCandidate[];
 	invalidIds: string[];
@@ -882,7 +917,12 @@ function resolveCliReviewCandidates(explicitList?: string): {
 			missingBinaries.push(`${id} (${binaryName})`);
 			continue;
 		}
-		candidates.push({ id, path: resolvedPath });
+		const configuredModel = readConfiguredProviderModel(id);
+		candidates.push({
+			id,
+			path: resolvedPath,
+			...(configuredModel ? { model: configuredModel } : {}),
+		});
 	}
 	return { candidates, invalidIds, missingBinaries };
 }
@@ -894,30 +934,50 @@ async function runSingleCliReview(
 ): Promise<ReviewerRunOutcome> {
 	const provider = candidate.id as ReviewCliProvider;
 	const binaryPath = candidate.path || getAgentDefinition(provider)?.binaryName || provider;
-	const invocation = buildReviewCliInvocation(provider, binaryPath, prompt, candidate.model);
-	let lastError = 'Reviewer produced no verdict';
-	for (let attempt = 0; attempt < 2; attempt++) {
-		const res = await execFileNoThrow(invocation.command, invocation.args, scratchDir, {
-			timeout: REVIEW_TIMEOUT_MS,
-			input: invocation.input,
-			env: { ...process.env, ...invocation.env },
-		});
-		if (res.exitCode !== 0) {
-			lastError = `${provider} exited ${res.exitCode}: ${(res.stderr || res.stdout).trim().slice(-240)}`;
-			continue;
+	const def = getAgentDefinition(provider);
+	const caps = getAgentCapabilities(provider);
+	const usesPromptFile = caps.supportsPromptViaStdin === false && Boolean(def?.promptFileArgs);
+	const promptFilePath = usesPromptFile
+		? path.join(os.tmpdir(), `maestro-pianola-review-prompt-${generateUUID()}.txt`)
+		: undefined;
+	const invocation = buildReviewCliInvocation(provider, binaryPath, prompt, candidate.model, {
+		...(promptFilePath ? { promptFilePath } : {}),
+	});
+	try {
+		if (invocation.promptFile) {
+			await fs.promises.writeFile(invocation.promptFile.path, invocation.promptFile.content, {
+				encoding: 'utf8',
+				mode: 0o600,
+			});
 		}
-		try {
-			const content = parseReviewCliStdout(provider, res.stdout);
-			const checked = parseReviewVerdict(content);
-			if (checked.ok) {
-				return { ok: true, reviewer: provider, verdict: checked.verdict };
+		let lastError = 'Reviewer produced no verdict';
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const res = await execFileNoThrow(invocation.command, invocation.args, scratchDir, {
+				timeout: REVIEW_TIMEOUT_MS,
+				...(invocation.input !== undefined ? { input: invocation.input } : {}),
+				env: { ...process.env, ...invocation.env },
+			});
+			if (res.exitCode !== 0) {
+				lastError = `${provider} exited ${res.exitCode}: ${(res.stderr || res.stdout).trim().slice(-240)}`;
+				continue;
 			}
-			lastError = checked.error;
-		} catch (error) {
-			lastError = error instanceof Error ? error.message : String(error);
+			try {
+				const content = parseReviewCliStdout(provider, res.stdout);
+				const checked = parseReviewVerdict(content);
+				if (checked.ok) {
+					return { ok: true, reviewer: provider, verdict: checked.verdict };
+				}
+				lastError = checked.error;
+			} catch (error) {
+				lastError = error instanceof Error ? error.message : String(error);
+			}
+		}
+		return { ok: false, reviewer: provider, error: lastError };
+	} finally {
+		if (invocation.promptFile) {
+			await fs.promises.rm(invocation.promptFile.path, { force: true }).catch(() => undefined);
 		}
 	}
-	return { ok: false, reviewer: provider, error: lastError };
 }
 
 async function computeReviewDiff(
@@ -944,6 +1004,26 @@ async function computeReviewDiff(
 	return fallback.stdout.trim() || '(no diff output available)';
 }
 
+function resolveWorkerModel(
+	task: PianolaTask,
+	run: ReturnType<typeof getAgentRun>,
+	capturedRun?: ReturnType<typeof getAgentRun>
+): string | undefined {
+	if (typeof capturedRun?.model === 'string' && capturedRun.model.trim()) {
+		return capturedRun.model.trim();
+	}
+	if (typeof run?.model === 'string' && run.model.trim()) {
+		return run.model.trim();
+	}
+	const live = task.agentId
+		? readLiveSessions().find((session) => session.id === task.agentId)
+		: undefined;
+	if (typeof live?.customModel === 'string' && live.customModel.trim()) {
+		return live.customModel.trim();
+	}
+	return readConfiguredProviderModel(task.agentType ?? live?.toolType);
+}
+
 /**
  * Run up to two independent cross-family reviewers against separate disposable
  * worktrees of the task's exact clean HEAD commit, apply reproduced blocking
@@ -953,18 +1033,9 @@ async function computeReviewDiff(
 async function reviewTaskIndependently(
 	planId: string,
 	task: PianolaTask,
-	candidates: readonly ReviewProviderCandidate[]
+	candidates: readonly ReviewProviderCandidate[],
+	capturedRun?: ReturnType<typeof getAgentRun>
 ): Promise<{ verdict: 'accept' | 'fix' | 'unavailable'; reason: string }> {
-	const reviewers = chooseCrossFamilyReviewers(task.agentType ?? 'unknown', candidates, {
-		maxReviewers: 2,
-	});
-	if (reviewers.length === 0) {
-		return {
-			verdict: 'unavailable',
-			reason:
-				'No installed cross-family CLI reviewers available different from the worker provider.',
-		};
-	}
 	const runId = resolvePianolaRunId(planId, task);
 	let run = getAgentRun(runId);
 	if (!run) {
@@ -973,32 +1044,62 @@ async function reviewTaskIndependently(
 	}
 	if (!run) return { verdict: 'unavailable', reason: 'Could not open AgentRun for review.' };
 
+	const markReviewState = (
+		reviewStatus: 'pending' | 'unavailable' | 'changes_requested' | 'accepted',
+		extraMetadata?: Record<string, unknown>
+	) => {
+		const now = Date.now();
+		const patch = (current: NonNullable<typeof run>) => ({
+			...current,
+			updatedAt: now,
+			metadata: {
+				...current.metadata,
+				reviewRequired: true,
+				reviewStatus,
+				reviewedCommit: undefined,
+				...extraMetadata,
+			},
+		});
+		if (!updateAgentRun(runId, patch)) {
+			upsertAgentRun(patch(run!));
+		}
+	};
+
+	// Always clear any prior reviewedCommit and mark review required before any
+	// early return so merge-reviewed can never bypass a pending or failed review.
+	markReviewState('pending');
+
+	const workerProvider = task.agentType ?? capturedRun?.provider ?? run.provider ?? 'unknown';
+	const workerModel = resolveWorkerModel(task, run, capturedRun);
+	const reviewers = chooseCrossFamilyReviewers(workerProvider, candidates, {
+		workerModel,
+		maxReviewers: 2,
+	});
+	if (reviewers.length === 0) {
+		const reason =
+			'No installed cross-family CLI reviewers with a known distinct model family are available for the worker provider.';
+		markReviewState('unavailable', { lastReviewError: reason, lastReviewAt: Date.now() });
+		return { verdict: 'unavailable', reason };
+	}
+
 	const cwd = task.cwd || process.cwd();
 	const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
 	const beforeInfo = await captureReviewedCommit(cwd);
 	if (!beforeInfo.reviewedCommit) {
-		upsertAgentRun({
-			...run,
-			updatedAt: Date.now(),
-			metadata: {
-				...run.metadata,
-				reviewedCommit: undefined,
-			},
-		});
-		return {
-			verdict: 'unavailable',
-			reason:
-				'Task checkout must be a clean git repository with a committed HEAD before independent review.',
-		};
+		const reason =
+			'Task checkout must be a clean git repository with a committed HEAD before independent review.';
+		markReviewState('unavailable', { lastReviewError: reason, lastReviewAt: Date.now() });
+		return { verdict: 'unavailable', reason };
 	}
 	const reviewedHead = beforeInfo.reviewedCommit;
 	const repo = await repositoryOf(cwd).catch(() => null);
 	const diffText = await computeReviewDiff(cwd, reviewedHead, repo?.main, gitEnv);
-	const checksSummary = (run.checks ?? [])
+	const latestForPrompt = getAgentRun(runId) ?? run;
+	const checksSummary = (latestForPrompt.checks ?? [])
 		.map((c) => `${c.name}: ${c.status}${c.summary ? ` - ${c.summary.slice(0, 300)}` : ''}`)
 		.join('\n');
-	const newFailures = Array.isArray(run.metadata?.newFailures)
-		? (run.metadata.newFailures as string[])
+	const newFailures = Array.isArray(latestForPrompt.metadata?.newFailures)
+		? (latestForPrompt.metadata.newFailures as string[])
 		: undefined;
 	const prompt = buildExecutionReviewPrompt({
 		request: task.prompt,
@@ -1021,10 +1122,9 @@ async function reviewTaskIndependently(
 			);
 			createdWorktrees.push({ dir, registered: wtAdd.exitCode === 0 });
 			if (wtAdd.exitCode !== 0) {
-				return {
-					verdict: 'unavailable',
-					reason: `Could not create disposable review worktree for ${reviewer.id}: ${(wtAdd.stderr || wtAdd.stdout).trim().slice(0, 240)}`,
-				};
+				const reason = `Could not create disposable review worktree for ${reviewer.id}: ${(wtAdd.stderr || wtAdd.stdout).trim().slice(0, 240)}`;
+				markReviewState('unavailable', { lastReviewError: reason, lastReviewAt: Date.now() });
+				return { verdict: 'unavailable', reason };
 			}
 		}
 		const outcomes = await Promise.all(
@@ -1035,31 +1135,53 @@ async function reviewTaskIndependently(
 		const latestRun = getAgentRun(runId) ?? run;
 		const applied = applyReviewOutcomesToRun(latestRun, outcomes);
 		const afterInfo = applied.verdict === 'accept' ? await captureReviewedCommit(cwd) : {};
+		const now = Date.now();
 		if (applied.verdict === 'accept' && afterInfo.reviewedCommit !== reviewedHead) {
-			upsertAgentRun({
-				...applied.nextRun,
-				updatedAt: Date.now(),
-				metadata: {
-					...applied.nextRun.metadata,
-					reviewedCommit: undefined,
-				},
-			});
-			return {
-				verdict: 'unavailable',
-				reason: 'Task checkout changed during independent review; re-review required.',
+			const reason = 'Task checkout changed during independent review; re-review required.';
+			const applyChangedPatch = (current: NonNullable<typeof run>) => {
+				const freshApplied = applyReviewOutcomesToRun(current, outcomes, now);
+				return {
+					...freshApplied.nextRun,
+					updatedAt: now,
+					metadata: {
+						...freshApplied.nextRun.metadata,
+						reviewRequired: true,
+						reviewStatus: 'unavailable',
+						reviewedCommit: undefined,
+						lastReviewError: reason,
+					},
+				};
 			};
+			if (!updateAgentRun(runId, applyChangedPatch)) {
+				upsertAgentRun(applyChangedPatch(latestRun));
+			}
+			return { verdict: 'unavailable', reason };
 		}
 		const stampedCommit = applied.verdict === 'accept' ? reviewedHead : undefined;
-		upsertAgentRun({
-			...applied.nextRun,
-			...(beforeInfo.branch ? { branch: beforeInfo.branch } : {}),
-			...(beforeInfo.baseBranch ? { baseBranch: beforeInfo.baseBranch } : {}),
-			...(beforeInfo.repo ? { repo: beforeInfo.repo } : {}),
-			metadata: {
-				...applied.nextRun.metadata,
-				reviewedCommit: stampedCommit,
-			},
-		});
+		const nextReviewStatus =
+			applied.verdict === 'accept'
+				? 'accepted'
+				: applied.verdict === 'fix'
+					? 'changes_requested'
+					: 'unavailable';
+		const applyFinalPatch = (current: NonNullable<typeof run>) => {
+			const freshApplied = applyReviewOutcomesToRun(current, outcomes, now);
+			return {
+				...freshApplied.nextRun,
+				...(beforeInfo.branch ? { branch: beforeInfo.branch } : {}),
+				...(beforeInfo.baseBranch ? { baseBranch: beforeInfo.baseBranch } : {}),
+				...(beforeInfo.repo ? { repo: beforeInfo.repo } : {}),
+				metadata: {
+					...freshApplied.nextRun.metadata,
+					reviewRequired: true,
+					reviewStatus: nextReviewStatus,
+					reviewedCommit: stampedCommit,
+				},
+			};
+		};
+		if (!updateAgentRun(runId, applyFinalPatch)) {
+			upsertAgentRun(applyFinalPatch(latestRun));
+		}
 		auditAgentRunAction(runId, 'independent-review', {
 			verdict: applied.verdict,
 			blockingCount: applied.blockingCount,
@@ -1837,16 +1959,63 @@ export async function pianolaOrchestrate(
 		return;
 	}
 	const reviewCandidates = resolvedReviewers.candidates;
-	const baselineByKey = new Map<string, PianolaSandboxObservation>();
+	const baselineByKey = new Map<string, PianolaValidationBaseline>();
 	const baselineKeyFor = (task: PianolaTask): string | null =>
 		task.validation
 			? `${checkoutKey(task.validation.target)}::${task.validation.command.join('\0')}`
 			: null;
 
+	const readPersistedBaselineForTask = (
+		task: PianolaTask,
+		expectedKey: string | null
+	): PianolaValidationBaseline | undefined => {
+		const runId = resolvePianolaRunId(plan.id, task);
+		const persisted = parsePersistedValidationBaseline(
+			getAgentRun(runId)?.metadata?.validationBaseline
+		);
+		if (!persisted) return undefined;
+		if (expectedKey && persisted.key && persisted.key !== expectedKey) return undefined;
+		return persisted;
+	};
+
+	const persistBaselineOnTaskRun = (
+		task: PianolaTask,
+		baseline: PianolaValidationBaseline
+	): void => {
+		const runId = resolvePianolaRunId(plan.id, task);
+		if (!getAgentRun(runId)) {
+			upsertPianolaTaskRun(plan.id, task, taskRunStatus(task, 'running'), 'pianola.baseline');
+		}
+		const now = Date.now();
+		updateAgentRun(runId, (current) => ({
+			...current,
+			updatedAt: now,
+			metadata: {
+				...current.metadata,
+				validationBaseline: baseline,
+			},
+		}));
+	};
+
+	// Hydrate persisted baselines for tasks that were already dispatched before a
+	// restart, stop/resume, or prior `--once` invocation.
+	for (const existingTask of plan.tasks) {
+		const key = baselineKeyFor(existingTask);
+		if (!key || baselineByKey.has(key)) continue;
+		const persisted = readPersistedBaselineForTask(existingTask, key);
+		if (persisted) baselineByKey.set(key, persisted);
+	}
+
 	const captureBaselineIfEnabled = async (task: PianolaTask): Promise<void> => {
 		if (!options.baseline || !task.validation) return;
 		const key = baselineKeyFor(task);
-		if (!key || baselineByKey.has(key)) return;
+		if (!key) return;
+		const existing = baselineByKey.get(key) ?? readPersistedBaselineForTask(task, key);
+		if (existing) {
+			baselineByKey.set(key, existing);
+			persistBaselineOnTaskRun(task, existing);
+			return;
+		}
 		try {
 			const owners =
 				sessionsCache?.owners &&
@@ -1869,7 +2038,9 @@ export async function pianolaOrchestrate(
 			});
 			if (preflight.verdict === 'failed') return;
 			const obs = await runSandbox(task, trustedRoot);
-			baselineByKey.set(key, obs);
+			const summary = summarizeValidationBaseline(task.validation, obs, key);
+			baselineByKey.set(key, summary);
+			persistBaselineOnTaskRun(task, summary);
 		} catch (error) {
 			console.error(
 				`[orchestrator] baseline capture skipped: ${error instanceof Error ? error.message : String(error)}`
@@ -2169,19 +2340,24 @@ export async function pianolaOrchestrate(
 			if (program?.charter.validationRequired === false)
 				return { verdict: 'verified', reason: 'Validation not required by program charter' };
 			const key = baselineKeyFor(task);
-			const baselineObs = key ? baselineByKey.get(key) : undefined;
+			const baselineObs =
+				(key ? baselineByKey.get(key) : undefined) ?? readPersistedBaselineForTask(task, key);
+			if (key && baselineObs && !baselineByKey.has(key)) {
+				baselineByKey.set(key, baselineObs);
+			}
 			const { verdict, reason } = await validateTask(
 				plan.id,
 				task,
 				sessionsCache?.owners,
-				baselineObs
+				baselineObs,
+				{ reviewRequired: reviewRequested }
 			);
 			return { verdict, reason };
 		},
 		...(reviewRequested
 			? {
 					review: async (task: PianolaTask) =>
-						reviewTaskIndependently(plan.id, task, reviewCandidates),
+						reviewTaskIndependently(plan.id, task, reviewCandidates, capturedRunForTask(task)),
 				}
 			: {}),
 		dispatchFix: async (task, ledger) => {

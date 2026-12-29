@@ -13,6 +13,7 @@ import {
 	readAgentRuns,
 	readCampaigns,
 	readPianolaCampaigns,
+	updateAgentRun,
 	upsertAgentRun,
 	upsertCampaign,
 	type AgentRun,
@@ -877,5 +878,68 @@ describe('agent-run-store', () => {
 			upsertAgentRun({ ...larger, touchedFiles: manyFiles(7) });
 			expect(summarizeAgentRun(storedRuns(runsPath)[0]).touchedFileCount).toBe(7);
 		});
+	});
+
+	it('updateAgentRun atomically patches only target fields without erasing newer checks or reviews', () => {
+		upsertAgentRun(
+			run({
+				id: 'run-merge',
+				status: 'completed',
+				checks: [{ name: 'independent-validation', status: 'passed' }],
+				reviews: [],
+			})
+		);
+		// Simulate concurrent validation/review writing fresh evidence before merge saves outcome
+		upsertAgentRun(
+			run({
+				id: 'run-merge',
+				status: 'completed',
+				checks: [
+					{ name: 'independent-validation', status: 'passed' },
+					{ name: 'extra-check', status: 'passed' },
+				],
+				reviews: [
+					{
+						severity: 'high',
+						category: 'independent-review',
+						message: 'Late finding',
+						status: 'open',
+					},
+				],
+			})
+		);
+		const updated = updateAgentRun('run-merge', (latest) => ({
+			...latest,
+			updatedAt: 999,
+			status: 'merged',
+			merge: { status: 'merged', commit: 'a'.repeat(40) },
+		}));
+		expect(updated?.status).toBe('merged');
+		expect(updated?.checks).toHaveLength(2);
+		expect(updated?.reviews).toHaveLength(1);
+		expect(updated?.reviews[0].message).toBe('Late finding');
+		expect(getAgentRun('run-merge')?.merge?.commit).toBe('a'.repeat(40));
+		expect(updateAgentRun('missing-run', (latest) => latest)).toBeUndefined();
+	});
+
+	it('rejects Pianola-managed run mutations inside the locked write when rejectPianolaManaged is set', () => {
+		upsertAgentRun(
+			run({
+				id: 'captured-uuid-1',
+				status: 'running',
+				metadata: { pianola: { planId: 'plan-1', taskId: 'task-1' } },
+			})
+		);
+		expect(() =>
+			upsertAgentRun(run({ id: 'captured-uuid-1', status: 'completed' }), {
+				rejectPianolaManaged: true,
+			})
+		).toThrow(/Pianola acceptance runs/i);
+		expect(() =>
+			appendAgentRunEvent(event({ runId: 'captured-uuid-1', status: 'completed' }), {
+				rejectPianolaManaged: true,
+			})
+		).toThrow(/Pianola acceptance runs/i);
+		expect(getAgentRun('captured-uuid-1')?.status).toBe('running');
 	});
 });

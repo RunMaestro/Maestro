@@ -9,6 +9,7 @@
 
 import type { AgentRun, AgentRunReviewFinding } from '../agent-run/types';
 import { createOutputParser } from '../maestro-lib/parsers/parser-factory';
+import { getAgentDefinition } from '../maestro-lib/providers/definitions';
 import { isRecord } from '../typeGuards';
 
 export const SUPPORTED_REVIEW_PROVIDERS = [
@@ -27,7 +28,8 @@ export type ReviewCliProvider = (typeof SUPPORTED_REVIEW_PROVIDERS)[number];
 export interface ReviewCliInvocation {
 	command: string;
 	args: string[];
-	input: string;
+	input?: string;
+	promptFile?: { path: string; content: string };
 	env?: Record<string, string>;
 }
 
@@ -41,10 +43,16 @@ export interface ReviewFinding {
 	line?: number;
 }
 
+export interface ReviewCheckedItem {
+	command: string;
+	observed: string;
+	exitCode?: number;
+}
+
 export interface ReviewVerdict {
 	verdict: 'accept' | 'fix';
 	reason: string;
-	checked: string[];
+	checked: ReviewCheckedItem[];
 	blocking: ReviewFinding[];
 	minor: ReviewFinding[];
 }
@@ -66,7 +74,19 @@ export const REVIEW_VERDICT_SCHEMA: Record<string, unknown> = {
 	properties: {
 		verdict: { type: 'string', enum: ['accept', 'fix'] },
 		reason: { type: 'string' },
-		checked: { type: 'array', items: { type: 'string' } },
+		checked: {
+			type: 'array',
+			items: {
+				type: 'object',
+				additionalProperties: false,
+				required: ['command', 'observed'],
+				properties: {
+					command: { type: 'string' },
+					observed: { type: 'string' },
+					exitCode: { type: 'number' },
+				},
+			},
+		},
 		findings: {
 			type: 'array',
 			items: {
@@ -87,19 +107,50 @@ export const REVIEW_VERDICT_SCHEMA: Record<string, unknown> = {
 	},
 };
 
-/** Map a Maestro provider or model string to its vendor/model family for cross-family review. */
-export function modelFamilyOfProvider(provider: string, model?: string): string {
-	const combined = `${provider} ${model ?? ''}`.toLowerCase();
-	if (/\b(?:claude|anthropic|opus|sonnet|haiku)\b/.test(combined)) return 'anthropic';
-	if (/\b(?:codex|openai|gpt-|o1|o3|o4)\b/.test(combined)) return 'openai';
-	if (/\b(?:gemini|google)\b/.test(combined)) return 'google';
-	if (/\b(?:grok|xai)\b/.test(combined)) return 'xai';
-	return provider.trim().toLowerCase() || 'unknown';
+const SINGLE_FAMILY_PROVIDERS: Readonly<Record<string, string>> = {
+	'claude-code': 'anthropic',
+	codex: 'openai',
+	'gemini-cli': 'google',
+	antigravity: 'google',
+	grok: 'xai',
+};
+
+function modelFamilyFromModelId(model: string): string | null {
+	const normalized = model.trim().toLowerCase();
+	if (!normalized) return null;
+	if (/\b(?:claude|anthropic|opus|sonnet|haiku)\b/.test(normalized)) return 'anthropic';
+	if (/\b(?:codex|openai|gpt-|o1|o3|o4)\b/.test(normalized)) return 'openai';
+	if (/\b(?:gemini|google)\b/.test(normalized)) return 'google';
+	if (/\b(?:grok|xai)\b/.test(normalized)) return 'xai';
+	if (/\b(?:qwen|alibaba|dashscope)\b/.test(normalized)) return 'qwen';
+	if (/\bdeepseek\b/.test(normalized)) return 'deepseek';
+	if (/\b(?:llama|meta)\b/.test(normalized)) return 'meta';
+	if (/\b(?:mistral|mixtral|codestral)\b/.test(normalized)) return 'mistral';
+	return null;
 }
 
 /**
- * Pick up to `maxReviewers` installed providers from distinct model families that
- * do not match the worker's own family.
+ * Map a Maestro provider and optional model string to its vendor/model family
+ * for cross-family review. Multi-provider CLIs (opencode, omp, pi, qwen3-coder)
+ * return `'unknown'` unless a model identifying a known family is supplied.
+ */
+export function modelFamilyOfProvider(provider: string, model?: string): string {
+	if (model) {
+		const fromModel = modelFamilyFromModelId(model);
+		if (fromModel) return fromModel;
+	}
+	const key = provider.trim().toLowerCase();
+	if (key in SINGLE_FAMILY_PROVIDERS) {
+		return SINGLE_FAMILY_PROVIDERS[key];
+	}
+	return 'unknown';
+}
+
+/**
+ * Pick up to `maxReviewers` installed providers from distinct, known model
+ * families that do not match the worker's own family. Excludes unknown families
+ * so multi-provider CLIs without resolved models cannot silently share a family
+ * with the worker or with each other.
  */
 export function chooseCrossFamilyReviewers<T extends ReviewProviderCandidate>(
 	workerProvider: string,
@@ -107,13 +158,14 @@ export function chooseCrossFamilyReviewers<T extends ReviewProviderCandidate>(
 	options?: { workerModel?: string; maxReviewers?: number }
 ): T[] {
 	const workerFamily = modelFamilyOfProvider(workerProvider, options?.workerModel);
+	if (workerFamily === 'unknown') return [];
 	const maxReviewers = options?.maxReviewers ?? 2;
 	const chosen: T[] = [];
 	const seenFamilies = new Set<string>([workerFamily]);
 	for (const candidate of available) {
 		if (chosen.length >= maxReviewers) break;
 		const family = modelFamilyOfProvider(candidate.id, candidate.model);
-		if (seenFamilies.has(family)) continue;
+		if (family === 'unknown' || seenFamilies.has(family)) continue;
 		seenFamilies.add(family);
 		chosen.push(candidate);
 	}
@@ -123,8 +175,11 @@ export function chooseCrossFamilyReviewers<T extends ReviewProviderCandidate>(
 /**
  * Parse and validate one reviewer's JSON verdict.
  * Enforces:
- * - `accept` MUST list at least one item in `checked` (no diff-only rubber stamps).
- * - Every finding MUST include non-empty `problem`, `command`, and `observed`.
+ * - `checked` MUST be an array of structured `{ command, observed, exitCode? }`
+ *   execution records (bare prose strings like "read the diff" are rejected).
+ * - `findings` MUST be an array, and every finding MUST be a complete object
+ *   with non-empty `problem`, `command`, `observed`, and boolean `blocking`.
+ * - `accept` MUST list at least one structured execution check in `checked`.
  * - `fix` MUST include at least one `blocking: true` finding.
  */
 export function parseReviewVerdict(
@@ -152,20 +207,65 @@ export function parseReviewVerdict(
 	if (!reason) {
 		return { ok: false, error: 'Reviewer verdict missing reason' };
 	}
-	const checked = Array.isArray(parsed.checked)
-		? parsed.checked
-				.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-				.map((item) => item.trim().slice(0, 300))
-				.slice(0, 20)
-		: [];
-	const rawFindings = Array.isArray(parsed.findings) ? parsed.findings : [];
+	if (!Array.isArray(parsed.checked)) {
+		return { ok: false, error: 'Reviewer verdict must include a checked array' };
+	}
+	const checked: ReviewCheckedItem[] = [];
+	for (let i = 0; i < parsed.checked.length; i++) {
+		const item = parsed.checked[i];
+		if (!isRecord(item)) {
+			return {
+				ok: false,
+				error: `Reviewer checked entry at index ${i} must be an execution object with command and observed fields`,
+			};
+		}
+		const command = typeof item.command === 'string' ? item.command.trim().slice(0, 400) : '';
+		const observed = typeof item.observed === 'string' ? item.observed.trim().slice(0, 600) : '';
+		if (!command || !observed) {
+			return {
+				ok: false,
+				error: `Reviewer checked entry at index ${i} is missing required command or observed execution evidence`,
+			};
+		}
+		if (
+			item.exitCode !== undefined &&
+			(typeof item.exitCode !== 'number' || !Number.isInteger(item.exitCode))
+		) {
+			return {
+				ok: false,
+				error: `Reviewer checked entry at index ${i} has an invalid exitCode`,
+			};
+		}
+		checked.push({
+			command,
+			observed,
+			...(item.exitCode !== undefined ? { exitCode: item.exitCode } : {}),
+		});
+	}
+	if (!Array.isArray(parsed.findings)) {
+		return { ok: false, error: 'Reviewer verdict must include a findings array' };
+	}
 	const validFindings: ReviewFinding[] = [];
-	for (const entry of rawFindings) {
-		if (!isRecord(entry)) continue;
+	for (let i = 0; i < parsed.findings.length; i++) {
+		const entry = parsed.findings[i];
+		if (!isRecord(entry)) {
+			return { ok: false, error: `Reviewer finding at index ${i} must be an object` };
+		}
 		const problem = typeof entry.problem === 'string' ? entry.problem.trim().slice(0, 500) : '';
 		const command = typeof entry.command === 'string' ? entry.command.trim().slice(0, 400) : '';
 		const observed = typeof entry.observed === 'string' ? entry.observed.trim().slice(0, 600) : '';
-		if (!problem || !command || !observed) continue;
+		if (!problem || !command || !observed) {
+			return {
+				ok: false,
+				error: `Reviewer finding at index ${i} is missing required problem, command, or observed evidence`,
+			};
+		}
+		if (typeof entry.blocking !== 'boolean') {
+			return {
+				ok: false,
+				error: `Reviewer finding at index ${i} must include a boolean blocking flag`,
+			};
+		}
 		const expected =
 			typeof entry.expected === 'string' && entry.expected.trim()
 				? entry.expected.trim().slice(0, 400)
@@ -183,7 +283,7 @@ export function parseReviewVerdict(
 			command,
 			observed,
 			...(expected ? { expected } : {}),
-			blocking: entry.blocking !== false,
+			blocking: entry.blocking,
 			...(file ? { file } : {}),
 			...(line !== undefined ? { line } : {}),
 		});
@@ -204,21 +304,23 @@ export function parseReviewVerdict(
 	}
 	return {
 		ok: true,
-		verdict: { verdict, reason, checked, blocking, minor },
+		verdict: { verdict, reason, checked: checked.slice(0, 20), blocking, minor },
 	};
 }
 
 /**
  * Build an execution-capable CLI invocation for independent cross-family review
  * inside a disposable git worktree. Unlike memory extraction (`memoryCliInvocation`),
- * this allows read/exec tools in the scratch checkout and delivers the prompt on
- * stdin so Windows cmd shims and argv length limits never break.
+ * this allows read/exec tools in the scratch checkout and follows each provider's
+ * verified prompt-delivery contract (stream-json stdin for Antigravity, @promptFile
+ * or positional arg for OMP, raw stdin for the rest).
  */
 export function buildReviewCliInvocation(
 	provider: ReviewCliProvider,
 	binaryPath: string,
 	prompt: string,
-	model?: string
+	model?: string,
+	options?: { promptFilePath?: string }
 ): ReviewCliInvocation {
 	const trimmedModel = model?.trim() || '';
 	const fullPrompt = [
@@ -268,17 +370,25 @@ export function buildReviewCliInvocation(
 				args: ['--output-format', 'json', '--yolo', ...(trimmedModel ? ['-m', trimmedModel] : [])],
 				input: fullPrompt,
 			};
-		case 'antigravity':
+		case 'antigravity': {
+			const def = getAgentDefinition('antigravity');
+			const stdinArgs = def?.stdinPromptArgs ?? ['--input-format', 'stream-json'];
+			const encodedInput = def?.stdinPromptEncoder
+				? def.stdinPromptEncoder(fullPrompt)
+				: `${JSON.stringify({ event: 'user', message: { content: fullPrompt } })}\n`;
 			return {
 				command: binaryPath,
 				args: [
 					'--output-format',
 					'stream-json',
+					...stdinArgs,
+					'--dangerously-skip-permissions',
 					'--sandbox',
 					...(trimmedModel ? ['--model', trimmedModel] : []),
 				],
-				input: fullPrompt,
+				input: encodedInput,
 			};
+		}
 		case 'opencode':
 			return {
 				command: binaryPath,
@@ -288,17 +398,29 @@ export function buildReviewCliInvocation(
 					OPENCODE_CONFIG_CONTENT: '{"permission":{"question":"deny"},"tools":{"question":false}}',
 				},
 			};
-		case 'omp':
+		case 'omp': {
+			const def = getAgentDefinition('omp');
+			const baseArgs = [
+				'--print',
+				'--mode=json',
+				'--no-session',
+				...(trimmedModel ? [`--model=${trimmedModel}`] : []),
+			];
+			if (options?.promptFilePath) {
+				const fileArgs = def?.promptFileArgs
+					? def.promptFileArgs(options.promptFilePath)
+					: [`@${options.promptFilePath}`];
+				return {
+					command: binaryPath,
+					args: [...baseArgs, '--', ...fileArgs],
+					promptFile: { path: options.promptFilePath, content: fullPrompt },
+				};
+			}
 			return {
 				command: binaryPath,
-				args: [
-					'--print',
-					'--mode=json',
-					'--no-session',
-					...(trimmedModel ? [`--model=${trimmedModel}`] : []),
-				],
-				input: fullPrompt,
+				args: [...baseArgs, '--', fullPrompt],
 			};
+		}
 		case 'pi':
 			return {
 				command: binaryPath,
@@ -420,7 +542,7 @@ export function buildExecutionReviewPrompt(input: {
 		'3. Keep checking after finding the first problem so all concrete issues are returned in one round.',
 		'4. Every finding MUST include the exact command or input you ran (`command`) and what you observed (`observed`). Leave out style nits and speculation.',
 		'5. Set `blocking: true` only when the owner should not merge until fixed (wrong behavior in realistic use, broken existing behavior, lost/exposed data, unmet request). Set `blocking: false` for minor rough edges.',
-		'6. Return JSON only matching: {"verdict":"accept"|"fix","reason":"one plain sentence","checked":["what you ran and observed"],"findings":[{"problem":"...","command":"...","observed":"...","expected":"...","blocking":true|false,"file":"optional","line":1}]}',
+		'6. Return JSON only matching: {"verdict":"accept"|"fix","reason":"one plain sentence","checked":[{"command":"exact command you ran","observed":"stdout/stderr or exit code observed","exitCode":0}],"findings":[{"problem":"...","command":"...","observed":"...","expected":"...","blocking":true|false,"file":"optional","line":1}]}',
 	]
 		.filter((line) => line !== undefined)
 		.join('\n');
@@ -497,7 +619,8 @@ export function applyReviewOutcomesToRun(
 
 	for (const { reviewer, verdict } of succeeded) {
 		for (const item of verdict.checked) {
-			checked.push(`[${reviewer}] ${item}`);
+			const exitSuffix = item.exitCode !== undefined ? ` (exit ${item.exitCode})` : '';
+			checked.push(`[${reviewer}] ${item.command}${exitSuffix}: ${item.observed}`);
 		}
 		for (const finding of verdict.blocking) {
 			newBlocking.push({

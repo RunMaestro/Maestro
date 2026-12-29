@@ -7,6 +7,7 @@
  */
 
 import * as fs from 'fs';
+import * as path from 'path';
 import { execFileNoThrow } from '../maestro-lib/launch/exec-file';
 import type { AgentRun } from '../agent-run/types';
 
@@ -53,6 +54,24 @@ export function validateReviewedMergeEligibility(
 	if (!run) return { eligible: false, error: 'Agent run not found.' };
 	if (run.merge?.status === 'merged') {
 		return { eligible: false, error: `Run ${run.id} was already merged.` };
+	}
+	const reviewStatus =
+		typeof run.metadata?.reviewStatus === 'string' ? run.metadata.reviewStatus : undefined;
+	if (run.metadata?.reviewRequired === true && reviewStatus !== 'accepted') {
+		return {
+			eligible: false,
+			error: 'Independent cross-family review is required and has not accepted this commit yet.',
+		};
+	}
+	if (
+		reviewStatus === 'pending' ||
+		reviewStatus === 'unavailable' ||
+		reviewStatus === 'changes_requested'
+	) {
+		return {
+			eligible: false,
+			error: `Cannot merge while independent review status is "${reviewStatus}".`,
+		};
 	}
 	const reviewedCommit =
 		typeof run.metadata?.reviewedCommit === 'string'
@@ -161,6 +180,39 @@ async function resolveMergeCheckoutDir(repoDir: string, baseBranch: string): Pro
 	return matching?.path ?? repoDir;
 }
 
+function canonicalLockPath(target: string): string {
+	let resolved = path.resolve(target);
+	try {
+		resolved = fs.realpathSync.native(resolved);
+	} catch {
+		// Fall back to path.resolve if the path cannot be canonicalized.
+	}
+	return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Resolve the canonical shared repository lock key for a reviewed merge.
+ * Linked worktrees and the primary checkout share one Git common directory,
+ * so locking on `--git-common-dir` prevents concurrent merges into the same
+ * target checkout from interleaving git commands or aborting each other.
+ */
+export async function resolveMergeRepoLockKey(
+	repoDir: string,
+	baseBranch?: string
+): Promise<string> {
+	const commonRes = await gitLocal(repoDir, ['rev-parse', '--git-common-dir']);
+	if (commonRes.exitCode === 0 && commonRes.stdout.trim()) {
+		const rawCommon = commonRes.stdout.trim();
+		const fullCommon = path.isAbsolute(rawCommon) ? rawCommon : path.resolve(repoDir, rawCommon);
+		return canonicalLockPath(fullCommon);
+	}
+	if (baseBranch) {
+		const targetDir = await resolveMergeCheckoutDir(repoDir, baseBranch);
+		return canonicalLockPath(targetDir);
+	}
+	return canonicalLockPath(repoDir);
+}
+
 /**
  * Merge the exact `reviewedCommit` SHA of `run` locally into `run.baseBranch`.
  * Refuses if the target checkout is dirty or if `run.branch` moved past `reviewedCommit`.
@@ -250,10 +302,30 @@ export async function mergeReviewedRun(
 	const priorDetachedHead =
 		priorHeadRes && priorHeadRes.exitCode === 0 ? priorHeadRes.stdout.trim() : '';
 
+	const restorePriorCheckout = async (): Promise<void> => {
+		if (priorBranch) {
+			const nowBranchRes = await gitLocal(mergeDir, ['symbolic-ref', '--short', 'HEAD']);
+			const nowBranch = nowBranchRes.exitCode === 0 ? nowBranchRes.stdout.trim() : '';
+			if (nowBranch !== priorBranch) {
+				await gitLocal(mergeDir, ['checkout', priorBranch]);
+			}
+		} else if (priorDetachedHead) {
+			const nowHeadRes = await gitLocal(mergeDir, ['rev-parse', 'HEAD']);
+			const nowHead = nowHeadRes.exitCode === 0 ? nowHeadRes.stdout.trim() : '';
+			const nowSymRes = await gitLocal(mergeDir, ['symbolic-ref', '--short', 'HEAD']);
+			if (nowSymRes.exitCode === 0 || nowHead !== priorDetachedHead) {
+				await gitLocal(mergeDir, ['checkout', '--detach', priorDetachedHead]);
+			}
+		}
+	};
+
 	let switchedToBase = false;
 	if (priorBranch !== baseBranch) {
 		const checkoutRes = await gitLocal(mergeDir, ['checkout', baseBranch!]);
 		if (checkoutRes.exitCode !== 0) {
+			// A post-checkout hook can exit nonzero after Git has already switched HEAD;
+			// inspect and restore the prior branch/detached HEAD before reporting failure.
+			await restorePriorCheckout();
 			return {
 				ok: false,
 				status: 'failed',
@@ -263,22 +335,49 @@ export async function mergeReviewedRun(
 		switchedToBase = true;
 	}
 
-	// Merge the exact reviewed commit SHA, never a moving branch ref.
+	const verifyCompletedMerge = async (): Promise<{ completed: boolean; mergeCommit?: string }> => {
+		const mergeHeadRes = await gitLocal(mergeDir, ['rev-parse', '--verify', '-q', 'MERGE_HEAD']);
+		if (mergeHeadRes.exitCode === 0) return { completed: false };
+		const ancestorRes = await gitLocal(mergeDir, [
+			'merge-base',
+			'--is-ancestor',
+			reviewedCommit!,
+			'HEAD',
+		]);
+		if (ancestorRes.exitCode !== 0) return { completed: false };
+		const headRes = await gitLocal(mergeDir, ['rev-parse', 'HEAD']);
+		const mergeCommit = headRes.exitCode === 0 ? headRes.stdout.trim() : '';
+		if (!isCommitSha(mergeCommit)) return { completed: false };
+		return { completed: true, mergeCommit };
+	};
+
+	// Merge the exact reviewed commit SHA with explicit `--commit` (overriding any
+	// `branch.<name>.mergeOptions=--no-commit`), never a moving branch ref.
 	const mergeRes = await gitLocal(mergeDir, [
 		'merge',
 		'--no-ff',
+		'--commit',
 		'-m',
 		`Merge reviewed ${branch} (${reviewedCommit!.slice(0, 12)}) into ${baseBranch}`,
 		reviewedCommit!,
 	]);
 	if (mergeRes.exitCode !== 0) {
+		// A post-merge hook can fail or time out after Git has already committed the
+		// merge on baseBranch; reconcile before aborting or reporting failure.
+		const reconciled = await verifyCompletedMerge();
+		if (reconciled.completed && reconciled.mergeCommit) {
+			return {
+				ok: true,
+				status: 'merged',
+				mergeCommit: reconciled.mergeCommit,
+				reviewedCommit,
+				branch,
+				baseBranch,
+			};
+		}
 		await gitLocal(mergeDir, ['merge', '--abort']);
 		if (switchedToBase) {
-			if (priorBranch) {
-				await gitLocal(mergeDir, ['checkout', priorBranch]);
-			} else if (priorDetachedHead) {
-				await gitLocal(mergeDir, ['checkout', '--detach', priorDetachedHead]);
-			}
+			await restorePriorCheckout();
 		}
 		const combined = [mergeRes.stdout.trim(), mergeRes.stderr.trim()].filter(Boolean).join('\n');
 		const detail = combined.slice(0, 400);
@@ -292,12 +391,25 @@ export async function mergeReviewedRun(
 		};
 	}
 
-	const headRes = await gitLocal(mergeDir, ['rev-parse', 'HEAD']);
-	const mergeCommit = headRes.exitCode === 0 ? headRes.stdout.trim() : reviewedCommit;
+	const verified = await verifyCompletedMerge();
+	if (!verified.completed || !verified.mergeCommit) {
+		await gitLocal(mergeDir, ['merge', '--abort']);
+		if (switchedToBase) {
+			await restorePriorCheckout();
+		}
+		return {
+			ok: false,
+			status: 'failed',
+			reviewedCommit,
+			branch,
+			baseBranch,
+			error: 'Git merge did not produce a completed merge commit on the base branch.',
+		};
+	}
 	return {
 		ok: true,
 		status: 'merged',
-		mergeCommit,
+		mergeCommit: verified.mergeCommit,
 		reviewedCommit,
 		branch,
 		baseBranch,

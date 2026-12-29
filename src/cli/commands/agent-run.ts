@@ -169,7 +169,7 @@ export function agentRunRecord(options: AgentRunRecordOptions): void {
 		},
 		invalidMessage: 'Agent run file must contain a valid agent run object',
 		errorCode: 'INVALID_AGENT_RUN',
-		upsert: upsertAgentRun,
+		upsert: (run) => upsertAgentRun(run, { rejectPianolaManaged: true }),
 		jsonKey: 'run',
 		label: 'agent run',
 	});
@@ -195,7 +195,7 @@ export function agentRunAppendEvent(runId: string, options: AgentRunAppendEventO
 			...(options.message !== undefined ? { message: options.message } : {}),
 			...(status !== undefined ? { status } : {}),
 		};
-		const saved = appendAgentRunEvent(event);
+		const saved = appendAgentRunEvent(event, { rejectPianolaManaged: true });
 		if (options.json) {
 			emitJson({ success: true, event: saved });
 		} else {

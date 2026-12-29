@@ -872,4 +872,33 @@ describe('rolling transcript history', () => {
 		const second = await runOrchestratorIteration(first.state, deps, { concurrencyLimit: 1 });
 		expect(statusOf(second.state, 'A')).toBe('done');
 	});
+
+	it('holds in needs_review after two unavailable review attempts even when validation passes each tick', async () => {
+		const validation = { command: ['npm', 'test'], target: '/work' };
+		const deps = makeReactiveDeps({
+			reactiveEnabled: () => true,
+			getRunState: vi.fn(async () => 'idle'),
+			getRunLedger: vi.fn(async () => ({ runId: 'r-A', checksPassed: true })),
+			validate: vi.fn(async () => ({ verdict: 'verified' as const, reason: 'ok' })),
+			review: vi.fn(async () => ({
+				verdict: 'unavailable' as const,
+				reason: 'No cross-family reviewer available',
+			})),
+		});
+		const first = await runOrchestratorIteration(
+			{
+				plan: plan([task({ id: 'A', status: 'running', validation })]),
+				prevStates: { A: 'busy' },
+			},
+			deps,
+			{ concurrencyLimit: 1 }
+		);
+		expect(statusOf(first.state, 'A')).toBe('running');
+		expect(taskOf(first.state, 'A')?.validationUnknownAttempts).toBe(1);
+
+		const second = await runOrchestratorIteration(first.state, deps, { concurrencyLimit: 1 });
+		expect(statusOf(second.state, 'A')).toBe('needs_review');
+		expect(taskOf(second.state, 'A')?.validationUnknownAttempts).toBe(2);
+		expect(taskOf(second.state, 'A')?.error).toContain('No cross-family reviewer available');
+	});
 });

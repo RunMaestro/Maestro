@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentRun } from '../../../shared/agent-run/types';
 import {
 	mergeReviewedRun,
+	resolveMergeRepoLockKey,
 	validateReviewedMergeEligibility,
 } from '../../../shared/pianola/pianola-merge-reviewed';
 
@@ -162,5 +163,89 @@ describe('pianola-merge-reviewed', () => {
 			encoding: 'utf8',
 		}).trim();
 		expect(activeBranch).toBe('feat/work');
+	});
+
+	it('refuses merge when independent review is required or pending/unavailable and accepts once accepted', () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		expect(
+			validateReviewedMergeEligibility(
+				makeEligibleRun(dir, reviewedCommit, {
+					metadata: { reviewedCommit, reviewRequired: true, reviewStatus: 'pending' },
+				})
+			).eligible
+		).toBe(false);
+		expect(
+			validateReviewedMergeEligibility(
+				makeEligibleRun(dir, reviewedCommit, {
+					metadata: { reviewedCommit, reviewRequired: true, reviewStatus: 'unavailable' },
+				})
+			).eligible
+		).toBe(false);
+		expect(
+			validateReviewedMergeEligibility(
+				makeEligibleRun(dir, reviewedCommit, {
+					metadata: { reviewedCommit, reviewRequired: true },
+				})
+			).eligible
+		).toBe(false);
+		expect(
+			validateReviewedMergeEligibility(
+				makeEligibleRun(dir, reviewedCommit, {
+					metadata: { reviewedCommit, reviewStatus: 'changes_requested' },
+				})
+			).eligible
+		).toBe(false);
+		expect(
+			validateReviewedMergeEligibility(
+				makeEligibleRun(dir, reviewedCommit, {
+					metadata: { reviewedCommit, reviewRequired: true, reviewStatus: 'accepted' },
+				})
+			).eligible
+		).toBe(true);
+	});
+
+	it('resolves the same canonical merge lock key for primary checkout and multiple linked worktrees', async () => {
+		const { dir } = createTempRepo();
+		const wt1 = path.join(os.tmpdir(), `maestro-wt-lock1-${Date.now()}`);
+		const wt2 = path.join(os.tmpdir(), `maestro-wt-lock2-${Date.now()}`);
+		tempDirs.push(wt1, wt2);
+		execFileSync('git', ['worktree', 'add', '-b', 'pianola/wt-1', wt1, 'main'], {
+			cwd: dir,
+			stdio: 'ignore',
+		});
+		execFileSync('git', ['worktree', 'add', '-b', 'pianola/wt-2', wt2, 'main'], {
+			cwd: dir,
+			stdio: 'ignore',
+		});
+		const [mainKey, wt1Key, wt2Key] = await Promise.all([
+			resolveMergeRepoLockKey(dir, 'main'),
+			resolveMergeRepoLockKey(wt1, 'main'),
+			resolveMergeRepoLockKey(wt2, 'main'),
+		]);
+		expect(wt1Key).toBe(mainKey);
+		expect(wt2Key).toBe(mainKey);
+	});
+
+	it('creates a real merge commit even when branch.main.mergeOptions=--no-commit is configured', async () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		execFileSync('git', ['config', 'branch.main.mergeOptions', '--no-commit'], {
+			cwd: dir,
+			stdio: 'ignore',
+		});
+		const beforeHead = execFileSync('git', ['rev-parse', 'main'], {
+			cwd: dir,
+			encoding: 'utf8',
+		}).trim();
+
+		const res = await mergeReviewedRun(makeEligibleRun(dir, reviewedCommit));
+		expect(res.ok).toBe(true);
+		expect(res.status).toBe('merged');
+		expect(res.mergeCommit).not.toBe(beforeHead);
+		const afterHead = execFileSync('git', ['rev-parse', 'main'], {
+			cwd: dir,
+			encoding: 'utf8',
+		}).trim();
+		expect(afterHead).toBe(res.mergeCommit);
+		expect(fs.existsSync(path.join(dir, 'feature.txt'))).toBe(true);
 	});
 });

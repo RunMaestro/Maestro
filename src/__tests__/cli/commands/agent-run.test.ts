@@ -77,7 +77,7 @@ describe('agent-run command surface', () => {
 
 		agentRunRecord({ file: filePath, json: true });
 
-		expect(upsertAgentRun).toHaveBeenCalledWith(run);
+		expect(upsertAgentRun).toHaveBeenCalledWith(run, { rejectPianolaManaged: true });
 		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
 		expect(output).toEqual({ success: true, run });
 		expect(processExitSpy).not.toHaveBeenCalled();
@@ -227,7 +227,8 @@ describe('agent-run command surface', () => {
 				type: 'status_change',
 				status: 'needs_review',
 				message: 'Ready for review',
-			})
+			}),
+			{ rejectPianolaManaged: true }
 		);
 		const event = vi.mocked(appendAgentRunEvent).mock.calls[0][0];
 		expect(event.id).toMatch(/^evt_/);

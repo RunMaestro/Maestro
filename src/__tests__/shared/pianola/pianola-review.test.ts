@@ -32,15 +32,40 @@ describe('pianola-review', () => {
 		expect(modelFamilyOfProvider('claude-code')).toBe('anthropic');
 		expect(modelFamilyOfProvider('codex')).toBe('openai');
 		expect(modelFamilyOfProvider('gemini-cli')).toBe('google');
+		expect(modelFamilyOfProvider('antigravity')).toBe('google');
+		expect(modelFamilyOfProvider('opencode')).toBe('unknown');
+		expect(modelFamilyOfProvider('pi')).toBe('unknown');
+		expect(modelFamilyOfProvider('omp')).toBe('unknown');
+		expect(modelFamilyOfProvider('opencode', 'anthropic/claude-sonnet-4')).toBe('anthropic');
+		expect(modelFamilyOfProvider('omp', 'openai/gpt-5.2')).toBe('openai');
 
 		const picked = chooseCrossFamilyReviewers('claude-code', [
 			{ id: 'claude-code' },
+			{ id: 'opencode' },
+			{ id: 'pi' },
 			{ id: 'omp', model: 'anthropic/claude-opus-4-6' },
 			{ id: 'codex' },
 			{ id: 'gemini-cli' },
 			{ id: 'grok' },
 		]);
 		expect(picked.map((p) => p.id)).toEqual(['codex', 'gemini-cli']);
+
+		// Multi-provider worker without a resolved model cannot claim cross-family selection
+		expect(chooseCrossFamilyReviewers('opencode', [{ id: 'codex' }, { id: 'gemini-cli' }])).toEqual(
+			[]
+		);
+		// Multi-provider worker with resolved Claude model excludes other Claude reviewers
+		const resolvedMulti = chooseCrossFamilyReviewers(
+			'opencode',
+			[
+				{ id: 'claude-code' },
+				{ id: 'pi', model: 'claude-sonnet-4-5' },
+				{ id: 'omp', model: 'openai/gpt-5.2' },
+				{ id: 'antigravity' },
+			],
+			{ workerModel: 'anthropic/claude-sonnet-4' }
+		);
+		expect(resolvedMulti.map((p) => p.id)).toEqual(['omp', 'antigravity']);
 	});
 
 	it('rejects diff-only approvals without checked[] and fix verdicts without blocking findings', () => {
@@ -56,9 +81,23 @@ describe('pianola-review', () => {
 		expect(
 			parseReviewVerdict(
 				JSON.stringify({
+					verdict: 'accept',
+					reason: 'Read the diff.',
+					checked: ['Read the diff only; did not execute commands'],
+					findings: [],
+				})
+			)
+		).toMatchObject({
+			ok: false,
+			error: expect.stringMatching(/execution object with command and observed/i),
+		});
+
+		expect(
+			parseReviewVerdict(
+				JSON.stringify({
 					verdict: 'fix',
 					reason: 'Minor nit.',
-					checked: ['ran tests'],
+					checked: [{ command: 'npm test', observed: 'all passed', exitCode: 0 }],
 					findings: [
 						{
 							problem: 'Rename var',
@@ -76,7 +115,7 @@ describe('pianola-review', () => {
 				JSON.stringify({
 					verdict: 'accept',
 					reason: 'Looks okay despite crash.',
-					checked: ['ran tests'],
+					checked: [{ command: 'npm test', observed: 'ran suite', exitCode: 0 }],
 					findings: [
 						{
 							problem: 'Crashes on null',
@@ -93,7 +132,7 @@ describe('pianola-review', () => {
 			JSON.stringify({
 				verdict: 'fix',
 				reason: 'Null input crashes parser.',
-				checked: ['node -e "parse(null)"'],
+				checked: [{ command: 'node -e "parse(null)"', observed: 'threw TypeError', exitCode: 1 }],
 				findings: [
 					{
 						problem: 'Throws TypeError on null payload',
@@ -118,6 +157,50 @@ describe('pianola-review', () => {
 			expect(valid.verdict.blocking).toHaveLength(1);
 			expect(valid.verdict.minor).toHaveLength(1);
 		}
+
+		// Incomplete findings or malformed findings/checked arrays must fail instead of becoming approval
+		expect(
+			parseReviewVerdict(
+				JSON.stringify({
+					verdict: 'accept',
+					reason: 'Mostly fine.',
+					checked: [{ command: 'npm test', observed: 'passed', exitCode: 0 }],
+					findings: [{ problem: 'Crashes on empty', blocking: true }],
+				})
+			)
+		).toMatchObject({ ok: false, error: expect.stringMatching(/missing required/i) });
+
+		expect(
+			parseReviewVerdict(
+				JSON.stringify({
+					verdict: 'accept',
+					reason: 'Looks good.',
+					checked: [{ command: 'npm test', observed: 'passed', exitCode: 0 }],
+				})
+			)
+		).toMatchObject({ ok: false, error: expect.stringMatching(/findings array/i) });
+
+		expect(
+			parseReviewVerdict(
+				JSON.stringify({
+					verdict: 'accept',
+					reason: 'Looks good.',
+					checked: [{ command: 'npm test', observed: 'passed', exitCode: 0 }],
+					findings: ['not-an-object'],
+				})
+			)
+		).toMatchObject({ ok: false, error: expect.stringMatching(/must be an object/i) });
+
+		expect(
+			parseReviewVerdict(
+				JSON.stringify({
+					verdict: 'accept',
+					reason: 'Looks good.',
+					checked: [{ command: 'npm test', observed: 'passed', exitCode: 0 }],
+					findings: [{ problem: 'Bug', command: 'npm test', observed: 'failed' }],
+				})
+			)
+		).toMatchObject({ ok: false, error: expect.stringMatching(/boolean blocking/i) });
 	});
 
 	it('marks prior findings fixed, stores minor notes outside open reviews, and blocks on unavailable reviewer', () => {
@@ -140,7 +223,7 @@ describe('pianola-review', () => {
 				verdict: {
 					verdict: 'accept',
 					reason: 'Verified.',
-					checked: ['npm test'],
+					checked: [{ command: 'npm test', observed: 'all green', exitCode: 0 }],
 					blocking: [],
 					minor: [],
 				},
@@ -158,7 +241,7 @@ describe('pianola-review', () => {
 				verdict: {
 					verdict: 'accept',
 					reason: 'Verified behavior end to end.',
-					checked: ['ran CLI with real fixture'],
+					checked: [{ command: 'cli --fixture test.json', observed: 'exit 0, valid output' }],
 					blocking: [],
 					minor: [
 						{
@@ -236,6 +319,32 @@ describe('pianola-review', () => {
 		expect(codex.args).toContain('workspace-write');
 		expect(codex.input).toContain('review this');
 
+		// Antigravity requires --input-format stream-json and NDJSON-encoded user message on stdin
+		const agy = buildReviewCliInvocation('antigravity', 'agy', 'review this');
+		expect(agy.args).toContain('--input-format');
+		expect(agy.args).toContain('stream-json');
+		expect(agy.args).toContain('--dangerously-skip-permissions');
+		const parsedAgyInput = JSON.parse(agy.input!.trim());
+		expect(parsedAgyInput).toMatchObject({
+			event: 'user',
+			message: { content: expect.stringContaining('review this') },
+		});
+
+		// OMP does not read raw stdin: uses @promptFile (or positional -- prompt) with no stdin input
+		const ompFile = buildReviewCliInvocation('omp', 'omp', 'review this', 'openai/gpt-5.2', {
+			promptFilePath: '/tmp/review-prompt.txt',
+		});
+		expect(ompFile.input).toBeUndefined();
+		expect(ompFile.args).toContain('--');
+		expect(ompFile.args).toContain('@/tmp/review-prompt.txt');
+		expect(ompFile.promptFile?.path).toBe('/tmp/review-prompt.txt');
+		expect(ompFile.promptFile?.content).toContain('review this');
+
+		const ompArg = buildReviewCliInvocation('omp', 'omp', 'review this');
+		expect(ompArg.input).toBeUndefined();
+		expect(ompArg.args[ompArg.args.length - 2]).toBe('--');
+		expect(ompArg.args[ompArg.args.length - 1]).toContain('review this');
+
 		const parsedClaude = parseReviewCliStdout(
 			'claude-code',
 			JSON.stringify({
@@ -243,7 +352,7 @@ describe('pianola-review', () => {
 				structured_output: {
 					verdict: 'accept',
 					reason: 'All checks passed.',
-					checked: ['npm test'],
+					checked: [{ command: 'npm test', observed: '10/10 passed', exitCode: 0 }],
 					findings: [],
 				},
 			})
@@ -256,7 +365,8 @@ describe('pianola-review', () => {
 		const parsedGemini = parseReviewCliStdout(
 			'gemini-cli',
 			JSON.stringify({
-				response: '{"verdict":"accept","reason":"ok","checked":["test"],"findings":[]}',
+				response:
+					'{"verdict":"accept","reason":"ok","checked":[{"command":"npm test","observed":"passed","exitCode":0}],"findings":[]}',
 			})
 		);
 		expect(parseReviewVerdict(parsedGemini).ok).toBe(true);

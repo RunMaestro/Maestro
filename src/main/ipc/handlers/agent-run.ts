@@ -89,7 +89,7 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 						'Cannot manually set metadata.reviewedCommit; only Pianola validation and independent review may stamp reviewed commits.',
 				};
 			}
-			const saved = upsertAgentRun(run);
+			const saved = upsertAgentRun(run, { rejectPianolaManaged: true });
 			broadcastRunUpdated(saved);
 			return { success: true, run: saved };
 		} catch (error) {
@@ -130,7 +130,7 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 						'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot append events or change acceptance status.',
 				};
 			}
-			const saved = appendAgentRunEvent(event);
+			const saved = appendAgentRunEvent(event, { rejectPianolaManaged: true });
 			broadcastEventAppended(saved);
 			const run = getAgentRun(saved.runId);
 			if (run) broadcastRunUpdated(run);
