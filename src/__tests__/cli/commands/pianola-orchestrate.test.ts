@@ -49,6 +49,7 @@ const {
 }));
 
 vi.mock('../../../cli/services/storage', () => ({
+	readAgentConfig: vi.fn(() => ({})),
 	readSettingValue: vi.fn(),
 	readLiveSessions: vi.fn(() => []),
 }));
@@ -81,6 +82,13 @@ vi.mock('../../../shared/pianola/pianola-orchestrator', () => ({
 }));
 vi.mock('../../../cli/services/agent-run-store', () => ({
 	upsertAgentRun: upsertAgentRunMock,
+	updateAgentRun: vi.fn((runId: string, updater: (current: AgentRun) => AgentRun) => {
+		const current = getAgentRunMock(runId) as AgentRun | undefined;
+		if (!current) return undefined;
+		const next = updater(current);
+		upsertAgentRunMock(next);
+		return next;
+	}),
 	appendAgentRunEvent: appendAgentRunEventMock,
 	getAgentRun: getAgentRunMock,
 	findActiveRunBySession: findActiveRunBySessionMock,
