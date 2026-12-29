@@ -29,11 +29,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Folder, ShieldCheck } from 'lucide-react';
 
-import type { CotAgentStatus, CotChainVerifyResult } from '../../../shared/cotExport/types';
+import { COT_RETENTION_DAY_CHOICES } from '../../../shared/cotExport/types';
+import type {
+	CotAgentChoice,
+	CotAgentStatus,
+	CotChainVerifyResult,
+} from '../../../shared/cotExport/types';
 import { formatCount, formatRelativeTime } from '../../../shared/formatters';
 import type { Theme } from '../../types';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { SegmentedControl } from '../ui/SegmentedControl';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 
 interface AgentCotExportSectionProps {
@@ -57,6 +63,17 @@ type Verification = { results: CotChainVerifyResult[] } | { error: string };
 function countOf(count: number, noun: string): string {
 	return `${formatCount(count)} ${noun}${count === 1 ? '' : 's'}`;
 }
+
+/** The value of the segment that never deletes a file. The others are a number of days. */
+const KEEP_FOREVER = 'forever';
+
+const RETENTION_OPTIONS = [
+	{ value: KEEP_FOREVER, label: 'Forever' },
+	...COT_RETENTION_DAY_CHOICES.map((days) => ({
+		value: String(days),
+		label: days === 365 ? '1 year' : `${days} days`,
+	})),
+];
 
 const BUTTON_CLASS =
 	'shrink-0 flex items-center gap-1.5 text-xs px-2 py-1.5 rounded border transition-colors hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed';
@@ -114,7 +131,7 @@ function CotExportControls({
 	 * section keeps showing what is stored and says why.
 	 */
 	const saveChoice = useCallback(
-		async (choice: { enabled: boolean; folder: string | null }) => {
+		async (choice: CotAgentChoice) => {
 			const result = await api.set(agentId, choice);
 			if (!isShown()) return;
 			if (result.ok) {
@@ -149,12 +166,13 @@ function CotExportControls({
 		}
 	}, [api, agentId, status, isShown, saveChoice]);
 
-	const handleToggle = useCallback(
-		async (enabled: boolean) => {
+	/** Saves a change made with the switch or the age limit. The folder stays as it is. */
+	const handleChange = useCallback(
+		async (change: Partial<Pick<CotAgentChoice, 'enabled' | 'retentionDays'>>) => {
 			if (!status || status.folder === null) return;
 			setBusy(true);
 			try {
-				await saveChoice({ enabled, folder: status.folder });
+				await saveChoice({ enabled: status.enabled, folder: status.folder, ...change });
 			} catch (error) {
 				if (isShown()) setChangeError(ipcErrorMessage(error));
 			} finally {
@@ -278,16 +296,49 @@ function CotExportControls({
 						Keep an audit log for this agent
 					</span>
 					<span className="text-2xs" style={{ color: colors.textDim }}>
-						Applies from this agent's next message. Maestro never deletes these files. The folder
-						must be outside every agent's working directory.
+						Applies from this agent's next message. The folder must be outside every agent's working
+						directory.
 					</span>
 				</div>
 				<ToggleSwitch
 					checked={status?.enabled ?? false}
-					onChange={(next) => void handleToggle(next)}
+					onChange={(next) => void handleChange({ enabled: next })}
 					theme={theme}
 					disabled={toggleDisabled}
 					ariaLabel="Keep an audit log for this agent"
+				/>
+			</div>
+
+			<div
+				className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 px-2 py-1.5 rounded"
+				style={{ backgroundColor: colors.bgActivity }}
+			>
+				<div className="flex flex-col flex-1 min-w-[16rem]">
+					<span
+						className="text-xs font-medium"
+						style={{ color: toggleDisabled ? colors.textDim : colors.textMain }}
+					>
+						Keep log files for
+					</span>
+					<span
+						className="text-2xs"
+						style={{ color: colors.textDim }}
+						data-testid="cot-export-retention-note"
+					>
+						{status?.retentionDays === undefined
+							? 'Maestro never deletes these files.'
+							: 'While the audit log is on, Maestro deletes older files from this folder a few times a day, starting an hour after a change. The newest file always stays.'}
+					</span>
+				</div>
+				<SegmentedControl
+					value={status?.retentionDays === undefined ? KEEP_FOREVER : String(status.retentionDays)}
+					onChange={(value) =>
+						void handleChange({ retentionDays: value === KEEP_FOREVER ? null : Number(value) })
+					}
+					options={RETENTION_OPTIONS.map((option) => ({ ...option, disabled: toggleDisabled }))}
+					theme={theme}
+					ariaLabel="How long to keep log files"
+					testId="cot-export-retention"
 				/>
 			</div>
 
@@ -384,6 +435,11 @@ function VerificationOutput({
 						<div style={{ color: colors.success }}>
 							Intact: {countOf(result.recordsChecked, 'record')} in{' '}
 							{countOf(result.filesChecked, 'file')}
+							{result.recordsExpired !== undefined && (
+								<div style={{ color: colors.textDim }}>
+									{countOf(result.recordsExpired, 'older record')} deleted by the age limit.
+								</div>
+							)}
 						</div>
 					) : (
 						<div style={{ color: colors.error }}>

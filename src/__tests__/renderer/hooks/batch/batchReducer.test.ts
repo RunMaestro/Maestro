@@ -103,6 +103,33 @@ describe('batchReducer', () => {
 			expect(result['session-1'].initialCompletedTasks).toBe(4);
 		});
 
+		it('keeps the baseline a resumed run hands it, and leaves an unknown one unset', () => {
+			const payload = {
+				documents: ['doc1.md'],
+				lockedDocuments: ['doc1.md'],
+				totalTasksAcrossAllDocs: 10,
+				completedTasksAcrossAllDocs: 7,
+				loopEnabled: false,
+				maxLoops: null,
+				folderPath: '/test/folder',
+				worktreeActive: false,
+				startTime: 1000,
+				cumulativeTaskTimeMs: 0,
+				accumulatedElapsedMs: 5000,
+				lastActiveTimestamp: 1000,
+			};
+			const start = (initialCompletedTasks: number | null) =>
+				batchReducer(
+					{},
+					{ type: 'START_BATCH', sessionId: 's', payload: { ...payload, initialCompletedTasks } }
+				).s;
+
+			expect(start(0).initialCompletedTasks).toBe(0);
+			expect(start(4).initialCompletedTasks).toBe(4);
+			expect(start(4).completedTasksAcrossAllDocs).toBe(7);
+			expect(start(null).initialCompletedTasks).toBeUndefined();
+		});
+
 		it('should preserve other sessions when starting a new batch', () => {
 			const initialState: BatchState = {
 				'existing-session': {

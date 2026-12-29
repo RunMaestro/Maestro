@@ -421,8 +421,13 @@ describe('native ownership in translation snapshots', () => {
 					expect(getDeclaredTranslationDirection(source, destination)).toEqual({
 						source,
 						destination,
-						sourceVersions: TRANSLATION_PROVIDER_VERSIONS[source as 'grok' | 'codex'],
-						destinationVersions: TRANSLATION_PROVIDER_VERSIONS[destination as 'grok' | 'codex'],
+						sourceMinVersion: TRANSLATION_PROVIDER_VERSIONS[source as 'grok' | 'codex'].minVersion,
+						destinationMinVersion:
+							TRANSLATION_PROVIDER_VERSIONS[destination as 'grok' | 'codex'].minVersion,
+						sourceTestedVersions:
+							TRANSLATION_PROVIDER_VERSIONS[source as 'grok' | 'codex'].testedVersions,
+						destinationTestedVersions:
+							TRANSLATION_PROVIDER_VERSIONS[destination as 'grok' | 'codex'].testedVersions,
 						verification: 'unverified',
 					});
 			}

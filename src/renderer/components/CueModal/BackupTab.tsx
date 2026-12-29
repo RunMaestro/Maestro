@@ -279,12 +279,12 @@ export function BackupTab({ theme }: BackupTabProps) {
 	return (
 		<div className="flex-1 overflow-auto px-5 py-4 space-y-4">
 			{/* Top action row */}
-			<div className="flex items-center justify-between">
+			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex items-center gap-3">
 					<button
 						onClick={handleCreate}
 						disabled={creating}
-						className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors disabled:opacity-50"
+						className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap transition-colors disabled:opacity-50"
 						style={{
 							backgroundColor: theme.colors.accent,
 							color: theme.colors.accentForeground,
@@ -343,7 +343,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 								}}
 							>
 								{/* Backup row */}
-								<div className="flex items-center gap-3 px-3 py-2.5">
+								<div className="flex items-center gap-3 px-3 py-2.5 phone:flex-wrap">
 									<GhostIconButton
 										onClick={() => toggleExpanded(backup.filePath)}
 										ariaLabel={isExpanded ? 'Collapse' : 'Expand'}
@@ -364,7 +364,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 											{backup.fileName}
 										</div>
 										<div
-											className="text-xs flex items-center gap-3"
+											className="text-xs flex flex-wrap items-center gap-x-3 whitespace-nowrap"
 											style={{ color: theme.colors.textDim }}
 										>
 											<span>{formatTimestamp(backup.manifest.createdAt, 'datetime')}</span>
@@ -385,33 +385,37 @@ export function BackupTab({ theme }: BackupTabProps) {
 											)}
 										</div>
 									</div>
-									{!allUnchanged && (
+									{/* Phone: the actions take their own row. Beside the name they left
+									    it 20px, and the size and counts were painted under them. */}
+									<div className="flex items-center gap-3 shrink-0 phone:basis-full phone:justify-end">
+										{!allUnchanged && (
+											<button
+												onClick={() => handleRestoreAll(backup)}
+												disabled={fileCount === 0}
+												className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs whitespace-nowrap hover:bg-white/10 transition-colors disabled:opacity-40"
+												style={{
+													color: theme.colors.textMain,
+													border: `1px solid ${theme.colors.border}`,
+												}}
+												title="Restore all files in this backup"
+											>
+												<RotateCcw className="w-3.5 h-3.5" />
+												Restore All
+											</button>
+										)}
 										<button
-											onClick={() => handleRestoreAll(backup)}
-											disabled={fileCount === 0}
-											className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs hover:bg-white/10 transition-colors disabled:opacity-40"
+											onClick={() => handleDelete(backup)}
+											className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs whitespace-nowrap hover:bg-red-500/10 transition-colors"
 											style={{
-												color: theme.colors.textMain,
+												color: theme.colors.textDim,
 												border: `1px solid ${theme.colors.border}`,
 											}}
-											title="Restore all files in this backup"
+											title="Delete this backup zip"
 										>
-											<RotateCcw className="w-3.5 h-3.5" />
-											Restore All
+											<Trash2 className="w-3.5 h-3.5" />
+											Delete
 										</button>
-									)}
-									<button
-										onClick={() => handleDelete(backup)}
-										className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs hover:bg-red-500/10 transition-colors"
-										style={{
-											color: theme.colors.textDim,
-											border: `1px solid ${theme.colors.border}`,
-										}}
-										title="Delete this backup zip"
-									>
-										<Trash2 className="w-3.5 h-3.5" />
-										Delete
-									</button>
+									</div>
 								</div>
 
 								{/* Expanded workspace + file list */}
@@ -452,7 +456,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 															</span>
 															{ws.agents.length > 0 && (
 																<span
-																	className="text-xs-plus"
+																	className="text-xs-plus whitespace-nowrap"
 																	style={{ color: theme.colors.textDim }}
 																>
 																	· {ws.agents.length} agent
@@ -470,7 +474,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 																return (
 																	<div
 																		key={`${ws.id}-${f.relativePath}`}
-																		className="flex items-center gap-2 text-xs px-2 py-1 rounded hover:bg-white/5 transition-colors"
+																		className="flex items-center gap-2 text-xs px-2 py-1 rounded hover:bg-white/5 transition-colors whitespace-nowrap phone:flex-wrap"
 																	>
 																		<FileText
 																			className="w-3.5 h-3.5"
@@ -482,7 +486,8 @@ export function BackupTab({ theme }: BackupTabProps) {
 																			}}
 																		/>
 																		<span
-																			className="font-mono"
+																			className="font-mono min-w-0 truncate"
+																			title={f.relativePath}
 																			style={{
 																				color: isUnchanged
 																					? theme.colors.textDim

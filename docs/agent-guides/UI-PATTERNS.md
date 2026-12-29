@@ -444,7 +444,7 @@ Tests: query the pill by role, not by index. It is a real `<button>` now, so `ge
 
 ### Fixed-Position UI Inside the Mobile Drawers (portal or it's trapped)
 
-On narrow viewports the Left Bar and Right Bar float as CSS-transformed drawers (`index.css`, `[data-panel='left'|'right']`). A transformed ancestor becomes the containing block for `position: fixed`, so any full-screen overlay rendered inside them (modals, sheets) gets trapped to the ~320px drawer box instead of covering the viewport. Render such overlays through `createPortal(..., document.body)` - see `HistoryDetailModal.tsx` and `SessionList/HamburgerDropdown.tsx` (which also swaps the anchored dropdown for a full-screen sheet at the xs breakpoint). If the overlay must survive outside-click closers keyed on a container ref, mark it (e.g. `data-hamburger-sheet`) and have the closer ignore clicks inside the marker.
+On narrow viewports the Left Bar and Right Bar float as CSS-transformed drawers (`index.css`, `[data-panel='left'|'right']`). A transformed ancestor becomes the containing block for `position: fixed`, so any full-screen overlay rendered inside them (modals, sheets) gets trapped to the ~320px drawer box instead of covering the viewport. Render such overlays through `createPortal(..., document.body)` - see `HistoryDetailModal.tsx`. An anchored dropdown becomes a `<PhoneBottomSheet>` on a phone (see `SessionList/HamburgerDropdown.tsx`): it portals, clears the iOS status bar, and owns its own dismissal, so turn off any outside-click closer keyed on a container ref while the sheet is the one showing.
 
 ### Querying the Stack
 
@@ -2454,7 +2454,9 @@ Escape ordering is the host's call. On a layer-stack modal, delegate to `closeIf
 
 ## Left Bar Status Strip
 
-Achievements, the web interface switch, and agent modals sit in a strip under the Left Bar header (`data-testid="left-bar-status-strip"` in `SessionList.tsx`), in the same order whether the Left Bar is open or a 64px rail. Each is one icon in an equal cell (`STATUS_CELL_CLASS`): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and keeps the three in its header.
+Achievements, the web interface switch, and agent modals are one `statusIcons` element in `SessionList.tsx`. The open Left Bar draws it first in the header's indicator band. The 64px rail has no room there, so it draws the same icons in the same order in a strip under its header (`data-testid="left-bar-status-strip"`). Each is one icon (`HEADER_ICON_CLASS` in the header, an equal `STATUS_CELL_CLASS` cell in the strip): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and draws its own form of the three in its header.
+
+**The trophy yields first.** When the icons do not fit (a narrow header after the wordmark is gone, or a rail whose icons grew with the root size), `showTrophy` drops achievements and keeps the other two. The hamburger menu still opens About.
 
 ## Left Bar Header Width Gates
 

@@ -246,7 +246,7 @@ describe('provider translation read scope', () => {
 			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
 			const identity = {
 				provider: 'grok' as const,
-				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 				accountRoot,
 				projectRoot,
 			};
@@ -275,7 +275,7 @@ describe('provider translation read scope', () => {
 			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
 			const identity = {
 				provider: 'grok' as const,
-				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 				accountRoot,
 				projectRoot,
 			};
@@ -299,7 +299,7 @@ describe('provider translation read scope', () => {
 			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
 			const identity = {
 				provider: 'grok' as const,
-				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 				accountRoot,
 				projectRoot,
 			};
@@ -879,7 +879,7 @@ describe('provider translation operation ownership', () => {
 // Grok host seams: the stored agent the transaction commits into, with
 // synthetic accounts only. Deterministic tests, not native qualification.
 describe('provider translation Grok host', () => {
-	const grokVersion = TRANSLATION_PROVIDER_VERSIONS.grok[0];
+	const grokVersion = TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0];
 	function grokAgent() {
 		const tabs = ['one', 'two'].map((id) =>
 			createMockAITab({
@@ -1040,8 +1040,8 @@ describe('provider translation Grok host', () => {
 // Grok carry-over boundary: the one plan UI and CLI both reach, through
 // the real prepare() on synthetic accounts. Deterministic tests, not native qualification.
 describe('provider translation Grok boundary', () => {
-	const grokVersion = TRANSLATION_PROVIDER_VERSIONS.grok[0];
-	const claudeVersion = TRANSLATION_PROVIDER_VERSIONS['claude-code'][0];
+	const grokVersion = TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0];
+	const claudeVersion = TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions[0];
 
 	async function claudeToGrok(options: { grokAccount?: boolean; grokBinary?: string } = {}) {
 		const root = await fs.realpath(

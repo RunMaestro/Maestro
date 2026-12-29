@@ -32,7 +32,10 @@ vi.mock('electron', async () =>
 );
 
 vi.mock('../../../../main/utils/shellDetector', () => ({ detectShells: vi.fn() }));
-vi.mock('../../../../main/utils/cliDetection', () => ({ isCloudflaredInstalled: vi.fn() }));
+vi.mock('../../../../main/utils/cliDetection', () => ({
+	isCloudflaredInstalled: vi.fn(),
+	resolveSshPath: vi.fn(),
+}));
 vi.mock('../../../../main/utils/execFile', () => ({ execFileNoThrow: vi.fn() }));
 vi.mock('../../../../main/update-checker', () => ({ checkForUpdates: vi.fn() }));
 vi.mock('../../../../main/auto-updater', () => ({ setAllowPrerelease: vi.fn() }));

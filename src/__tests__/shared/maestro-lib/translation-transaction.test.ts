@@ -628,20 +628,20 @@ describe('Grok carry-over transactions (deterministic fixtures, not native quali
 		for (const name of ['grok-a', 'grok-b']) await mkdir(path.join(root, name));
 		const grok = (name: string): TranslationIdentity => ({
 			provider: 'grok',
-			version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+			version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 			accountRoot: path.join(root, name),
 			nativeSessionRoot: path.join(root, name, 'sessions'),
 			projectRoot,
 		});
 		const claude: TranslationIdentity = {
 			provider: 'claude-code',
-			version: TRANSLATION_PROVIDER_VERSIONS['claude-code'][0],
+			version: TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions[0],
 			accountRoot: path.join(root, 'claude'),
 			projectRoot,
 		};
 		const codex: TranslationIdentity = {
 			provider: 'codex',
-			version: TRANSLATION_PROVIDER_VERSIONS.codex[0],
+			version: TRANSLATION_PROVIDER_VERSIONS.codex.testedVersions[0],
 			accountRoot: path.join(root, 'codex'),
 			projectRoot,
 		};

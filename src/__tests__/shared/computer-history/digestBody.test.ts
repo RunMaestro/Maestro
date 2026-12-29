@@ -5,7 +5,12 @@ import {
 	pruneCarriedThreads,
 	splitDigestBody,
 	splitDigestSummary,
+	stripEchoedDigestFormat,
 } from '../../../shared/computer-history/digestBody';
+import {
+	DIGEST_ACCURACY_RULES,
+	digestFormatInstructions,
+} from '../../../shared/computer-history/digestFormat';
 
 describe('splitDigestBody', () => {
 	it('separates the header and provenance line from the summary', () => {
@@ -118,6 +123,26 @@ describe('splitDigestSummary', () => {
 	it('does not read bold text inside a sentence as the title', () => {
 		const summary = 'Worked on **Maestro** all morning.';
 		expect(splitDigestSummary(summary).title).toBeNull();
+	});
+});
+
+describe('stripEchoedDigestFormat', () => {
+	const echo = `${digestFormatInstructions('15m')}\n\n${DIGEST_ACCURACY_RULES}`;
+	const digest =
+		'**Invoices**\n\nThe person paid invoices.\n\n### Threads\n- **Invoices:** paid two.';
+
+	it('returns an answer without the template unchanged', () => {
+		expect(stripEchoedDigestFormat(digest)).toBe(digest);
+		expect(stripEchoedDigestFormat('- a list, no title')).toBe('- a list, no title');
+	});
+
+	it('cuts a template pasted above the digest', () => {
+		expect(stripEchoedDigestFormat(`${echo}\n\n${digest}`)).toBe(digest);
+		expect(stripEchoedDigestFormat(`${echo}\n\n${digest}`.replace(/\n/g, '\r\n'))).toBe(digest);
+	});
+
+	it('returns null when only the prompt came back', () => {
+		expect(stripEchoedDigestFormat(`${echo}\n\n21:15:00 Slack: on screen: Home DMs`)).toBeNull();
 	});
 });
 
@@ -234,6 +259,18 @@ describe('pruneCarriedThreads', () => {
 		const result = pruneCarriedThreads(previous, next, '');
 		expect(result.summary).toContain('**Invoices:**');
 		expect(result.dropped).toHaveLength(2);
+	});
+
+	it('does not take part of a longer word for a mention of the subject', () => {
+		const tasks = '### Threads\n- **Norse Era Hits:** checked the scan ETA.';
+		const result = pruneCarriedThreads(tasks, tasks, 'NorseStar, several whitelisted beta sites');
+		expect(result.dropped).toHaveLength(1);
+	});
+
+	it('takes a plural or possessive for a mention of the subject', () => {
+		const threads = '### Threads\n- **Invoice:** paid it.\n- **Corva:** read the report.';
+		const result = pruneCarriedThreads(threads, threads, "Invoices - Gmail\nCorva's findings");
+		expect(result.dropped).toEqual([]);
 	});
 
 	it('reports no threads left when every thread was carried over', () => {

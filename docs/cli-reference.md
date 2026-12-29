@@ -2350,11 +2350,20 @@ Update global Cue settings (policy-gated via CuePolicyService)
 
 ## `maestro-cli cue run`
 
-List and stop active Cue runs in the running Maestro desktop engine
+List, show, and stop active Cue runs in the running Maestro desktop engine
 
 ## `maestro-cli cue run list`
 
 List currently active Cue runs
+
+| Option              | Description                                                               | Default |
+| ------------------- | ------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                            | -       |
+
+## `maestro-cli cue run show <run-id>`
+
+Show what an active Cue run has said and done so far
 
 | Option              | Description                                                               | Default |
 | ------------------- | ------------------------------------------------------------------------- | ------- |

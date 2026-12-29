@@ -787,7 +787,7 @@ function QueueItemRow({
 				<span
 					// Monospace on purpose: these are #1..#N in a fixed 5px-wide slot,
 					// and proportional digits would make the column ragged.
-					className="text-xs font-mono mt-0.5 w-5 text-center transition-all duration-200"
+					className="text-xs font-mono mt-0.5 shrink-0 w-5 text-center transition-all duration-200"
 					style={{
 						color: theme.colors.textDim,
 						transform: showGrabbed ? 'scale(1.1)' : 'scale(1)',
@@ -799,7 +799,7 @@ function QueueItemRow({
 
 				{/* Type icon */}
 				<div
-					className="mt-0.5 transition-transform duration-200"
+					className="mt-0.5 shrink-0 transition-transform duration-200"
 					style={{
 						transform: showGrabbed ? 'scale(1.1)' : 'scale(1)',
 					}}
@@ -813,7 +813,7 @@ function QueueItemRow({
 
 				{/* Content */}
 				<div className="flex-1 min-w-0">
-					<div className="flex items-center gap-2">
+					<div className="flex flex-wrap items-center gap-2">
 						{tabLabel && (
 							<button
 								onClick={(e) => {
@@ -832,7 +832,7 @@ function QueueItemRow({
 							</button>
 						)}
 						<span
-							className="text-xs flex items-center gap-1"
+							className="text-xs whitespace-nowrap flex items-center gap-1"
 							style={{ color: theme.colors.textDim }}
 						>
 							<Clock className="w-3 h-3" />
@@ -1083,7 +1083,11 @@ function QueueItemActionMenu({
 			testId="queue-item-action-menu"
 			initialFocusRef={listRef}
 			footer={
-				<div className="text-xs w-full text-center" style={{ color: theme.colors.textDim }}>
+				<div
+					data-shortcut-hint=""
+					className="text-xs w-full text-center"
+					style={{ color: theme.colors.textDim }}
+				>
 					Up/Down to choose, Enter to run
 				</div>
 			}

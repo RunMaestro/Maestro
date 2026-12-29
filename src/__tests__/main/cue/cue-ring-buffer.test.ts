@@ -84,6 +84,13 @@ describe('BoundedRingBuffer', () => {
 		const body = tail.slice(tail.indexOf('\n') + 1);
 		expect(Buffer.byteLength(body, 'utf8')).toBeLessThanOrEqual(CUE_LIVE_OUTPUT_IPC_MAX_BYTES);
 	});
+
+	it('starts a tail view at a whole line and counts the cut one as dropped', () => {
+		const buf = new BoundedRingBuffer(1024);
+		buf.append('{"first":1}\n{"second":2}\n{"third":3}\n');
+
+		expect(buf.tail(20)).toBe('[truncated 25 bytes]\n{"third":3}\n');
+	});
 });
 
 describe('sliceLiveOutputTail', () => {
@@ -97,5 +104,18 @@ describe('sliceLiveOutputTail', () => {
 		expect(sliced).not.toContain('\uFFFD');
 		expect(sliced.endsWith('€€TAIL')).toBe(true);
 		expect(sliced.startsWith('[truncated 144 bytes]\n')).toBe(true);
+	});
+
+	it('starts at a whole line, so half a JSON record never reaches the reader', () => {
+		expect(sliceLiveOutputTail('{"first":1}\n{"second":2}\n{"third":3}\n', 20)).toBe(
+			'[truncated 25 bytes]\n{"third":3}\n'
+		);
+	});
+
+	it('leaves a tail that is already cut alone, with its own count', () => {
+		const once = sliceLiveOutputTail('x'.repeat(100), 40);
+		expect(once.startsWith('[truncated 60 bytes]\n')).toBe(true);
+		expect(sliceLiveOutputTail(once, 40)).toBe(once);
+		expect(sliceLiveOutputTail(once, 10)).toBe(`[truncated 90 bytes]\n${'x'.repeat(10)}`);
 	});
 });

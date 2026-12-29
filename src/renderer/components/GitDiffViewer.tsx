@@ -1135,8 +1135,11 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			footer={
 				hasFiles && activeFile ? (
 					<>
-						<div className="flex items-center gap-4 shrink-0">
-							<span className="whitespace-nowrap" style={{ color: theme.colors.textDim }}>
+						<div className="flex items-center gap-4 shrink-0 phone:shrink phone:min-w-0">
+							<span
+								className="whitespace-nowrap phone:truncate"
+								style={{ color: theme.colors.textDim }}
+							>
 								Current file:{' '}
 								<span className="font-mono" style={{ color: theme.colors.textMain }}>
 									{getFileName(activeFile.newPath)}
@@ -1165,7 +1168,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 								</div>
 							)}
 						</div>
-						<span className="text-right" style={{ color: theme.colors.textDim }}>
+						<span className="text-right" style={{ color: theme.colors.textDim }} data-shortcut-hint>
 							Press{' '}
 							<Keycap theme={theme} className="mx-0.5">
 								Enter

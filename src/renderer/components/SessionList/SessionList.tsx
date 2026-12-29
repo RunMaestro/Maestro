@@ -230,11 +230,16 @@ const NOW_PLAYING_LABEL_MIN_WIDTH = 401;
  */
 const HEADER_BADGE_WIDTH = 39;
 /**
- * Room the Notification Center bell takes while that Encore Feature is on: the
- * icon button plus the band's gap. Charged like the badge, against the
- * wordmark first.
+ * Room one plain icon button takes: the icon, its padding, and the band's gap.
+ * Achievements, the web interface, agent modals, and the Notification Center
+ * bell each cost one. Charged like the badge, against the wordmark first.
  */
-const HEADER_BELL_WIDTH = 30;
+const HEADER_ICON_WIDTH = 30;
+/**
+ * What the header holds besides the indicator band once the wordmark is gone:
+ * the wand, the hamburger, and the row's own padding.
+ */
+const HEADER_CHROME_WIDTH = 80;
 /**
  * Room the docked Throughput Gauge pill takes: a bordered icon button plus the
  * band's gap. Charged like the bell, against the wordmark first.
@@ -253,8 +258,8 @@ const HEADER_GAUGE_WIDTH = 32;
  */
 const WORDMARK_MIN_WIDTH = 232;
 /**
- * Studio's LIVE toggle. Everywhere else the toggle sits in the status strip and
- * costs the header nothing.
+ * Studio's LIVE toggle, which carries a label. Everywhere else the toggle is an
+ * icon and costs HEADER_ICON_WIDTH.
  */
 const LIVE_PILL_RESERVE = 48;
 /**
@@ -265,9 +270,18 @@ const LIVE_PILL_RESERVE = 48;
  */
 const NOW_PLAYING_COMPACT_RESERVE = 59;
 const NOW_PLAYING_LABEL_RESERVE = 181;
-/** One icon of the status strip. The cells share the width, so three fit the collapsed rail. */
+/** One status icon in the open Left Bar's header, the same box as the bell. */
+const HEADER_ICON_CLASS =
+	'flex shrink-0 items-center rounded p-1 transition-colors hover:bg-white/10';
+/** One status icon in the collapsed rail's strip. The cells share the width. */
 const STATUS_CELL_CLASS =
 	'flex min-w-0 flex-1 items-center justify-center rounded transition-colors hover:bg-white/10';
+/**
+ * Three status icons and the strip's padding, against the room the 64px rail has
+ * for them. The rail does not grow with the root size, but the icons do.
+ */
+const STATUS_STRIP_ICONS_WIDTH = 49;
+const STATUS_STRIP_ROOM = 60;
 
 // ============================================================================
 // SessionContextMenu - Right-click context menu for session items
@@ -353,18 +367,19 @@ interface SessionListProps {
 const UNGROUPED_DROP_TARGET = '__ungrouped__';
 
 /**
- * Isolated achievements trophy for the status strip and Studio's header. Owns the full
+ * Isolated achievements trophy for the Left Bar header and the collapsed rail. Owns the full
  * `autoRunStats` subscription so periodic cumulativeTimeMs ticks during Auto Run
  * re-render only this tiny button instead of the entire SessionList tree.
  */
 const AchievementBadgeButton = memo(function AchievementBadgeButton({
 	theme,
-	iconOnly = false,
+	iconClassName,
 }: {
 	theme: Theme;
-	/** A status strip cell: always drawn, with the level in the tooltip. */
-	iconOnly?: boolean;
+	/** The box of a bare icon: always drawn, with the level in the tooltip. */
+	iconClassName?: string;
 }) {
+	const iconOnly = iconClassName !== undefined;
 	const autoRunStats = useSettingsStore((s) => s.autoRunStats);
 	const level = autoRunStats?.currentBadgeLevel ?? 0;
 	if (level <= 0 && !iconOnly) return null;
@@ -379,7 +394,7 @@ const AchievementBadgeButton = memo(function AchievementBadgeButton({
 			onClick={modalOpener('about')}
 			className={
 				iconOnly
-					? STATUS_CELL_CLASS
+					? iconClassName
 					: 'flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold transition-colors hover:bg-white/10'
 			}
 			title={label}
@@ -536,11 +551,14 @@ function SessionListInner(props: SessionListProps) {
 	const gaugeDocked = useThroughputGaugeStore(selectThroughputGaugeDocked);
 	const gaugeEnabled = useSettingsStore((s) => s.encoreFeatures?.throughputGauge === true);
 	const agentModalWaiting = useAgentModalStore((s) => selectWaitingAgentModals(s).length > 0);
+	const statusIconsWidth = studio
+		? (hasAchievementBadge ? HEADER_BADGE_WIDTH : 0) + (agentModalWaiting ? HEADER_BADGE_WIDTH : 0)
+		: (isWebDesktop() ? 2 : 3) * HEADER_ICON_WIDTH;
 	const headerBadgeWidth =
-		(studio && hasAchievementBadge ? HEADER_BADGE_WIDTH : 0) * headerTextDelta.remScale +
-		(studio && agentModalWaiting ? HEADER_BADGE_WIDTH : 0) * headerTextDelta.remScale +
-		(notificationCenterEnabled ? HEADER_BELL_WIDTH * headerTextDelta.remScale : 0) +
-		(gaugeEnabled && gaugeDocked ? HEADER_GAUGE_WIDTH * headerTextDelta.remScale : 0);
+		(statusIconsWidth +
+			(notificationCenterEnabled ? HEADER_ICON_WIDTH : 0) +
+			(gaugeEnabled && gaugeDocked ? HEADER_GAUGE_WIDTH : 0)) *
+		headerTextDelta.remScale;
 	// Whether the now-playing pill is on screen, and in which form. Read from the
 	// store's own selector rather than re-derived here, so the reserve below
 	// cannot end up describing a header nobody is looking at.
@@ -558,6 +576,12 @@ function SessionListInner(props: SessionListProps) {
 			livePillReserve +
 			headerBadgeWidth +
 			nowPlayingReserve;
+	// When the status icons still do not fit without the wordmark, the trophy goes
+	// first: About stays one click away in the hamburger menu.
+	const showTrophy = leftSidebarOpen
+		? leftSidebarWidthState >=
+			HEADER_CHROME_WIDTH * headerTextDelta.remScale + headerBadgeWidth + nowPlayingReserve
+		: isWebDesktop() || STATUS_STRIP_ICONS_WIDTH * headerTextDelta.remScale <= STATUS_STRIP_ROOM;
 	const contextWarningYellowThreshold = useSettingsStore(
 		(s) => s.contextManagementSettings.contextWarningYellowThreshold
 	);
@@ -1169,18 +1193,17 @@ function SessionListInner(props: SessionListProps) {
 		});
 	};
 
-	// Close menu when clicking outside. Clicks inside the phone full-screen
-	// sheet don't count as outside - it renders through a body portal (see
-	// HamburgerDropdown), so menuRef.contains() can't see it.
+	// Close menu when clicking outside. Not on a phone: the menu is a sheet in a
+	// body portal there, so menuRef.contains() can't see it, and it owns its own
+	// dismissal (see HamburgerDropdown).
 	useEventListener(
 		'mousedown',
 		(e: Event) => {
-			if ((e.target as Element).closest?.('[data-hamburger-sheet]')) return;
 			if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
 				setMenuOpen(false);
 			}
 		},
-		{ target: document, enabled: menuOpen }
+		{ target: document, enabled: menuOpen && !isPhone }
 	);
 
 	// Close overlays/menus with Escape key
@@ -2458,12 +2481,18 @@ function SessionListInner(props: SessionListProps) {
 		/>
 	);
 
-	// The LIVE toggle and its overlay, drawn in the status strip or in Studio's
-	// header. Hidden in the web-desktop bundle, where toggling it would kill the
+	const statusIconClass = leftSidebarOpen ? HEADER_ICON_CLASS : STATUS_CELL_CLASS;
+
+	// The LIVE toggle and its overlay, drawn in the header or in the collapsed
+	// rail's status strip. Hidden in the web-desktop bundle, where toggling it would kill the
 	// webserver the user's browser is currently connected to.
 	const liveToggle = !isWebDesktop() && (
 		<div
-			className={studio ? 'ml-2 relative z-10' : 'relative flex min-w-0 flex-1'}
+			className={
+				studio
+					? 'ml-2 relative z-10'
+					: `relative flex ${leftSidebarOpen ? 'shrink-0' : 'min-w-0 flex-1'}`
+			}
 			ref={liveOverlayRef}
 			data-tour="remote-control"
 			data-live={isLiveMode || undefined}
@@ -2484,7 +2513,7 @@ function SessionListInner(props: SessionListProps) {
 									? 'bg-green-500/20 text-green-500 hover:bg-green-500/30'
 									: 'text-gray-500 hover:bg-white/10'
 							}`
-						: `${STATUS_CELL_CLASS} ${isLiveMode ? 'text-green-500' : 'text-gray-500'}`
+						: `${statusIconClass} ${isLiveMode ? 'text-green-500' : 'text-gray-500'}`
 				}
 				aria-label={studio ? undefined : isLiveMode ? 'Web interface on' : 'Web interface off'}
 				title={
@@ -2534,6 +2563,15 @@ function SessionListInner(props: SessionListProps) {
 				</Suspense>
 			)}
 		</div>
+	);
+
+	// The same icons in the same order in the open header and the collapsed rail.
+	const statusIcons = !studio && (
+		<>
+			{showTrophy && <AchievementBadgeButton theme={theme} iconClassName={statusIconClass} />}
+			{liveToggle}
+			<AgentModalButton theme={theme} className={statusIconClass} />
+		</>
 	);
 
 	return (
@@ -2665,7 +2703,7 @@ function SessionListInner(props: SessionListProps) {
 							data-testid="sidebar-header-indicators"
 							className="flex flex-1 items-center justify-center gap-2 min-w-0"
 						>
-							{/* Studio has no status strip, so its header keeps these three. */}
+							{statusIcons}
 							{studio && (
 								<>
 									<AchievementBadgeButton theme={theme} />
@@ -2708,7 +2746,7 @@ function SessionListInner(props: SessionListProps) {
 								{menuOpen && (
 									<HamburgerDropdown
 										theme={theme}
-										isPhone={isXs}
+										isPhone={isPhone}
 										onClose={() => setMenuOpen(false)}
 										dataTour="hamburger-menu-contents"
 									>
@@ -2765,7 +2803,7 @@ function SessionListInner(props: SessionListProps) {
 						{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 						{/* Menu Overlay for Collapsed Sidebar */}
 						{menuOpen && (
-							<HamburgerDropdown theme={theme} isPhone={isXs} onClose={() => setMenuOpen(false)}>
+							<HamburgerDropdown theme={theme} isPhone={isPhone} onClose={() => setMenuOpen(false)}>
 								<HamburgerMenuContent
 									theme={theme}
 									onNewAgentSession={onNewAgentSession}
@@ -2780,11 +2818,11 @@ function SessionListInner(props: SessionListProps) {
 				)}
 			</div>
 
-			{/* Status strip: the same icons in the same place whether the Left Bar is
-			    open or collapsed. As tall as the tab bar beside it, so their bottom
-			    lines meet. z-10 keeps the header's menu over it and the web interface
-			    panel over the rows. */}
-			{!studio && (
+			{/* Status strip: the header's status icons, for the rail that has no room
+			    for them in its header. As tall as the tab bar beside it, so their
+			    bottom lines meet. z-10 keeps the header's menu over it and the web
+			    interface panel over the rows. */}
+			{!studio && !leftSidebarOpen && (
 				<div
 					data-testid="left-bar-status-strip"
 					className="relative z-10 flex shrink-0 items-stretch border-b px-1"
@@ -2793,9 +2831,7 @@ function SessionListInner(props: SessionListProps) {
 						borderColor: theme.colors.border,
 					}}
 				>
-					<AchievementBadgeButton theme={theme} iconOnly />
-					{liveToggle}
-					<AgentModalButton theme={theme} className={STATUS_CELL_CLASS} />
+					{statusIcons}
 				</div>
 			)}
 

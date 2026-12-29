@@ -2,6 +2,8 @@
 
 Implementation mapping, 2026-10-14. Claude Code **2.1.296**, Codex **0.162.1**. Both directions remain **unverified**. Schema inspection, structural readback and lint are not native resume evidence. No imports, tests or live acceptance cases were executed while implementing this feature.
 
+Version policy, updated 2026-12-28: `translation/support.ts` declares `minVersion` and `testedVersions` and shares `translationVersionLimitation()` across registry, adapters and acceptance-driver preflight. Unparseable or below-minimum versions block with `unknown-version`. Valid semver versions at or above the minimum outside the tested list warn with `untested-version`, naming the installed and tested versions. A direction certified for tested versions remains unverified on any untested version. Per-record schema checks still block malformed records, invalid content and other extraction failures. Grok is pinned: only its listed version is accepted. A live switch on Claude Code 2.1.358 and Codex 0.180.0 (Claude to Codex, back, and to Codex again) kept the conversation and the project memory in both directions.
+
 ## Transport and projection
 
 `parseNativeLines` is shared by the native History readers and translation. History's flattened `SessionMessage.content` is never an import transport. `PortableRecord.native` retains each parsed row; a separate SHA-256 artifact retains the entire original file including malformed/unknown rows, whitespace and line endings.

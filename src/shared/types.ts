@@ -961,9 +961,10 @@ export interface BatchRunConfig {
 	resumeFrom?: import('./autorunRestartResume').AutoRunResumePoint;
 	/**
 	 * Set only on a launch that continues a run the app quit in the middle of,
-	 * document or goal: the active time already spent and the Usage Dashboard
-	 * row to keep recording into, so the quit leaves no seam in the run's clock
-	 * or its longest-run record. Never set by a launch modal.
+	 * document or goal: the active time already spent, the checked-task count it
+	 * is measured from, and the Usage Dashboard row to keep recording into, so
+	 * the quit leaves no seam in the run's clock or its longest-run record. Never
+	 * set by a launch modal.
 	 */
 	carryOver?: import('./autorunRestartResume').AutoRunCarryOver;
 	/**

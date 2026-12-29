@@ -37,6 +37,8 @@
  * - started after export was last turned on for that agent, so that turning
  *   it on never picks up a run that was already going
  * - not recorded before
+ * - not from before the days an age limit keeps (`retention.ts`): the file of
+ *   such a run may have been deleted, and would read as a run never recorded
  *
  * ONE RUN, ONE FILE
  * "Recorded before" is answered by the run's own id, never by a time. The
@@ -103,7 +105,10 @@ export interface CotLedgerRecorderDeps extends Pick<CotCueRecorderDeps, 'writer'
 	getFolders: (agentId: string) => string[];
 	/** The provider the agent runs, or null for an agent Maestro no longer has. */
 	getToolType: (agentId: string) => string | null;
-	/** When export was last turned on for the agent, or null when it never was. */
+	/**
+	 * From when runs are taken: when export was last turned on for the agent, or
+	 * the first day its age limit kept. Null when it was never turned on.
+	 */
 	getSince: (agentId: string) => number | null;
 }
 

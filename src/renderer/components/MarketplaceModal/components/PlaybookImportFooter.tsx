@@ -32,8 +32,8 @@ export function PlaybookImportFooter({
 			className="shrink-0 px-4 py-3 border-t"
 			style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
 		>
-			<div className="flex items-center gap-3">
-				<div className="flex-1">
+			<div className="flex items-center gap-3 phone:flex-wrap phone:gap-2">
+				<div className="flex-1 phone:basis-full">
 					<label
 						htmlFor="marketplace-target-folder"
 						className="block text-xs mb-1"
@@ -47,7 +47,7 @@ export function PlaybookImportFooter({
 							type="text"
 							value={targetFolderName}
 							onChange={(e) => onTargetFolderChange(e.target.value)}
-							className="flex-1 px-3 py-2 rounded border outline-none text-sm focus:ring-1"
+							className="flex-1 min-w-0 px-3 py-2 rounded border outline-none text-sm focus:ring-1"
 							style={{
 								borderColor: theme.colors.border,
 								color: theme.colors.textMain,
@@ -69,7 +69,7 @@ export function PlaybookImportFooter({
 				<button
 					onClick={onImport}
 					disabled={isImporting || !targetFolderName.trim() || !compatible}
-					className="px-4 py-2 rounded font-semibold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-5"
+					className="px-4 py-2 rounded font-semibold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-5 phone:mt-0 phone:ml-auto whitespace-nowrap"
 					style={{
 						backgroundColor: theme.colors.accent,
 						color: theme.colors.accentForeground,

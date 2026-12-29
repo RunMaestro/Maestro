@@ -11,7 +11,7 @@ const METHODS: Record<string, string> = {
 	agent: 'clearError retryAfterError',
 	agentRun: 'cancel event events list merge record resolveFinding retry show',
 	agentSessions:
-		'deleteMessagePair getAllNamedSessions getAvailableStorages getGlobalStats getOrigins getPath hasStorage list listPaginated read releaseSnoozedTranscript search setSessionName setSessionPins setSessionStarred snapshotStarredTranscript',
+		'deleteMessagePair getAllNamedSessions getAvailableStorages getGlobalStats getOrigins getPath hasStorage list listPaginated read readHandoffRows releaseSnoozedTranscript removeHandoffRows saveHandoffRows search setSessionName setSessionPins setSessionStarred snapshotStarredTranscript',
 	agents:
 		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getAntigravityUsageSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
 	aiCommand: 'suggest',
@@ -47,7 +47,7 @@ const METHODS: Record<string, string> = {
 	// setActive is absent on purpose: it is one host-wide visibility flag, and a
 	// browser reporting its own visibility paused the host's scanners on every
 	// phone lock.
-	cue: 'cancelScheduledTask createScheduledTask deleteYaml disable enable getActiveRuns getActivityLog getFanInHealth getFleetHourRuns getFleetSummary getGraphData getMetrics getQueueStatus getRunLiveOutput getSettings getStatus listScheduledTasks loadPipelineLayout notifyAutoRunCompleted readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings setPipelinesEnabled stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
+	cue: 'cancelScheduledTask createScheduledTask deleteYaml disable enable getActiveRunProgress getActiveRuns getActivityLog getFanInHealth getFleetHourRuns getFleetSummary getGraphData getMetrics getQueueStatus getRunLiveOutput getRunStory getSettings getStatus listScheduledTasks loadPipelineLayout notifyAutoRunCompleted readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings setPipelinesEnabled stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
 	cueBackup: 'create delete getDiffStatus inspect list readFile readLive restoreAll restoreFile',
 	// Remote-safe read & low-risk policy controls only (PM-04). Tier 2/3 grants,
 	// batch grants, preset changes, escalation approvals, and revoke-all stay

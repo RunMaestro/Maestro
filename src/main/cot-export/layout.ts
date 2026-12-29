@@ -92,6 +92,11 @@ export function turnFileFolder(filePath: string): string {
 	return path.resolve(filePath, '..', '..', '..', '..', '..');
 }
 
+/** The local day a turn file is filed under, as `YYYY-MM-DD`, read from its path. */
+export function turnFileDay(filePath: string): string {
+	return path.resolve(filePath).split(path.sep).slice(-5, -2).join('-');
+}
+
 const YEAR_FOLDER = /^\d{4}$/;
 const TWO_DIGIT_FOLDER = /^\d{2}$/;
 /** A turn file: `.jsonl`, and not a dotfile such as the write probe. */
@@ -129,11 +134,12 @@ async function namesNewestFirst(
  *
  * `newestHourFolders` stops the walk after that many hour folders that hold a
  * turn file, so a caller that needs only recent turns does not walk a year of
- * logs.
+ * logs. `fromDay` and `beforeDay` (local `YYYY-MM-DD`) keep the walk to the
+ * days on or after the one and before the other.
  */
 export async function listTurnFiles(
 	agentFolder: string,
-	options: { newestHourFolders?: number } = {}
+	options: { newestHourFolders?: number; fromDay?: string; beforeDay?: string } = {}
 ): Promise<string[]> {
 	const limit = options.newestHourFolders ?? Infinity;
 	const files: string[] = [];
@@ -143,6 +149,9 @@ export async function listTurnFiles(
 		for (const month of await namesNewestFirst(yearDir, TWO_DIGIT_FOLDER, 'folder')) {
 			const monthDir = path.join(yearDir, month);
 			for (const day of await namesNewestFirst(monthDir, TWO_DIGIT_FOLDER, 'folder')) {
+				const ymd = `${year}-${month}-${day}`;
+				if (options.fromDay !== undefined && ymd < options.fromDay) continue;
+				if (options.beforeDay !== undefined && ymd >= options.beforeDay) continue;
 				const dayDir = path.join(monthDir, day);
 				for (const hour of await namesNewestFirst(dayDir, TWO_DIGIT_FOLDER, 'folder')) {
 					const hourDir = path.join(dayDir, hour);
@@ -317,8 +326,8 @@ function describeFsError(action: string, error: unknown): string {
  * not exist, but only after the checks pass on the place it would be created.
  * The final real path is checked once more after creation. The folder must
  * also be writable, which is probed by creating and removing a scratch file.
- * That file is never a log, so removing it does not break the rule that
- * Maestro never deletes a log file.
+ * That file is never a log, so removing it does not break the rule that only
+ * the age limit deletes a log file (`retention.ts`).
  */
 export function validateAgentFolder(
 	candidate: string,

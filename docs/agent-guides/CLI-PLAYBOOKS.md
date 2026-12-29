@@ -826,3 +826,4 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **A report or form an agent puts on screen (`maestro-cli modal`):** `createAgentModalController()` in `src/main/agent-modals/controller.ts`, `respondToAgentModal()` in `src/renderer/services/agentModals.ts`, wire in `src/shared/agentModal.ts`
 - **Asking for values with JSON blocks (fields, `when`, validation):** `collectFields()`, `validateForm()`, `lintBlockSpec()` in `src/shared/blockSpec.ts`, `BlockFormContext` in `src/renderer/components/BlockView/blockForm.ts`
+- **Printing text the CLI did not write (no terminal escape sequences):** `terminalSafeLine()` in `src/cli/output/formatter.ts`

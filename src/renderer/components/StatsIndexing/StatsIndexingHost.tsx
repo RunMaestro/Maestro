@@ -138,7 +138,7 @@ function StatsIndexingCard({ theme, summary }: { theme: Theme; summary: StatsInd
 	return (
 		<div
 			ref={avoidRef}
-			className="fixed bottom-4 right-4 z-[70] w-80 rounded-lg p-3 select-none"
+			className="fixed bottom-4 right-4 phone:bottom-24 phone:left-4 phone:w-auto z-[70] w-80 rounded-lg p-3 select-none"
 			style={elevatedSurfaceStyle(theme)}
 			data-testid="stats-indexing-card"
 		>

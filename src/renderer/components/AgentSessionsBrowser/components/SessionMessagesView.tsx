@@ -28,7 +28,7 @@ export const SessionMessagesView = React.memo(function SessionMessagesView({
 	return (
 		<div
 			ref={messagesContainerRef}
-			className="flex-1 overflow-y-auto p-6 space-y-4 outline-none scrollbar-thin"
+			className="flex-1 overflow-y-auto p-6 phone:p-3 space-y-4 outline-none scrollbar-thin"
 			onScroll={onScroll}
 			onKeyDown={onKeyDown}
 			tabIndex={0}

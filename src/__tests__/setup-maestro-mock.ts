@@ -373,6 +373,9 @@ export function createMockMaestro() {
 			registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
 			// Message pins mirrored onto the origin record
 			setSessionPins: vi.fn().mockResolvedValue(undefined),
+			saveHandoffRows: vi.fn().mockResolvedValue(undefined),
+			removeHandoffRows: vi.fn().mockResolvedValue(undefined),
+			readHandoffRows: vi.fn().mockResolvedValue([]),
 			// Transcript mirror (starred + snoozed retention)
 			snapshotStarredTranscript: vi.fn().mockResolvedValue(undefined),
 			releaseSnoozedTranscript: vi.fn().mockResolvedValue(undefined),
@@ -802,6 +805,8 @@ export function createMockMaestro() {
 			saveSettings: vi.fn().mockResolvedValue({ writtenRoots: [], failedRoots: [] }),
 			getStatus: vi.fn().mockResolvedValue([]),
 			getActiveRuns: vi.fn().mockResolvedValue([]),
+			getActiveRunProgress: vi.fn().mockResolvedValue([]),
+			getRunStory: vi.fn().mockResolvedValue(null),
 			getActivityLog: vi.fn().mockResolvedValue([]),
 			getQueueStatus: vi.fn().mockResolvedValue({}),
 			getFleetSummary: vi.fn().mockResolvedValue(null),

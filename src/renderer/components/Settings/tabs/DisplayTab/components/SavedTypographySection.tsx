@@ -63,7 +63,7 @@ export function SavedTypographySection({ theme }: SettingsSectionProps) {
 						</span>
 						<span className="text-xs-plus opacity-55">{status}</span>
 					</div>
-					<div className="flex gap-2">
+					<div className="flex gap-2 phone:flex-col">
 						<button
 							type="button"
 							onClick={handleSave}

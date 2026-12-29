@@ -85,6 +85,7 @@ import {
 	groupHasUnreadTabs,
 	computeUnreadGroupIds,
 	computeQueuedTabIds,
+	restoreOrphanedTab,
 	settleTabThinkingState,
 	settleAgentStateFromTabs,
 	syncAgentStateToTabs,
@@ -3963,6 +3964,21 @@ describe('tabHelpers', () => {
 	});
 
 	describe('reopening a tab that was closed mid-turn', () => {
+		it('leaves no closed-tab entry behind when the parked tab is opened again', () => {
+			const running = createMockTab({ id: 'closed', state: 'busy', agentSessionId: null });
+			const open = createMockSession({
+				aiTabs: [createMockTab({ id: 'other' }), running],
+				activeTabId: 'closed',
+			});
+			const session = addAiTabToUnifiedHistory(closeTab(open, 'closed')!.session, running, 1);
+
+			const restored = restoreOrphanedTab(session, 'closed')!.session;
+
+			expect(restored.aiTabs.map((tab) => tab.id)).toEqual(['other', 'closed']);
+			expect(restored.closedTabHistory).toEqual([]);
+			expect(restored.unifiedClosedTabHistory).toEqual([]);
+		});
+
 		const closedMidTurn = () => {
 			const tab = createMockTab({ id: 'closed', state: 'busy', thinkingStartTime: 5 });
 			const session = createMockSession({
@@ -6547,6 +6563,29 @@ describe('settleTabThinkingState', () => {
 		expect(result.orphanedThinkingTabs).toBeUndefined();
 		expect(result.state).toBe('idle');
 		expect(result.busySource).toBeUndefined();
+	});
+
+	it('leaves what the retired tab wrote after the close in its closed-tab entry', () => {
+		const row = (id: string) => ({ id, timestamp: 1, source: 'stdout' as const, text: id });
+		const closed = createMockTab({ id: 'gone', state: 'busy', logs: [row('before')] });
+		const session = addAiTabToUnifiedHistory(
+			createMockSession({
+				state: 'busy',
+				busySource: 'ai',
+				aiTabs: [createMockTab({ id: 't1', state: 'idle' })],
+				orphanedThinkingTabs: [{ ...closed, logs: [row('before'), row('after')] }],
+			}),
+			closed,
+			0
+		);
+
+		const result = settleTabThinkingState(session, 'gone');
+
+		expect(result.orphanedThinkingTabs).toBeUndefined();
+		expect(result.unifiedClosedTabHistory[0].tab).toMatchObject({
+			state: 'idle',
+			logs: [{ id: 'before' }, { id: 'after' }],
+		});
 	});
 
 	it('keeps the agent busy for an orphan that is not the one being settled', () => {

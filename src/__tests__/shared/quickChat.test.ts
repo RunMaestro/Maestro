@@ -75,6 +75,15 @@ describe('resolveQuickChatSettings', () => {
 		expect(resolveQuickChatSettings({ defaultTab: 'tab' }).defaultTab).toBe('auto');
 	});
 
+	it('keeps the model and effort picked per provider, and drops what is not text', () => {
+		const resolved = resolveQuickChatSettings({
+			models: { 'claude-code': 'sonnet', codex: 7, opencode: ' ' },
+			efforts: 'low',
+		});
+		expect(resolved.models).toEqual({ 'claude-code': 'sonnet' });
+		expect(resolved.efforts).toEqual({});
+	});
+
 	it('never hands back the shared default array', () => {
 		const resolved = resolveQuickChatSettings(undefined);
 		resolved.hotkey.push('X');
@@ -196,6 +205,9 @@ describe('describeQuickChatRoute', () => {
 		expect(describeQuickChatRoute({ ...route, status: 'cancelled' })).toBe(
 			'cancelled, was for open tab "CI Build"'
 		);
+		expect(describeQuickChatRoute({ ...route, origin: 'new', parallel: true })).toBe(
+			'sent to tab "CI Build" in parallel'
+		);
 	});
 
 	it('covers a message with no tab yet, or none at all', () => {
@@ -308,7 +320,8 @@ const recentChat = (id: string, updatedAt: number, turns = [recentTurn('t1', 'he
 
 describe('parseQuickChatRecent', () => {
 	it('reads a well-formed chat back unchanged', () => {
-		const chat = recentChat('c1', 5);
+		const beside = { ...recentTurn('t2', 'two'), besideTabId: 'tab-1', caughtUp: true };
+		const chat = recentChat('c1', 5, [recentTurn('t1', 'hello'), beside]);
 		expect(parseQuickChatRecent(JSON.parse(JSON.stringify(chat)))).toEqual(chat);
 	});
 

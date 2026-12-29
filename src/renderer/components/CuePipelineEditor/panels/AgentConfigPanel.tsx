@@ -221,6 +221,7 @@ export function AgentConfigPanel({
 			}}
 		>
 			<div
+				className="phone:flex-col"
 				style={{
 					display: 'flex',
 					gap: 12,
