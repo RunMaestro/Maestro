@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockMaestro = {
 	agents: {
 		get: vi.fn(),
+		getConfig: vi.fn(async () => ({})),
 	},
 	process: {
 		spawn: vi.fn(),

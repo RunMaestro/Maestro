@@ -46,9 +46,11 @@ export function recordWizardTurn(
  * to be sent with the whole conversation.
  *
  * Resuming is only right while the session holds exactly what the wizard shows:
- * the same launch (agent, folder, host, instructions) and the same messages,
- * followed by the reply it gave. Anything else, such as edited settings or a
- * restarted interview, would continue a different conversation.
+ * the same launch (agent, folder, host, instructions, settings) and the same
+ * messages, followed by the reply it gave. Anything else, such as edited settings
+ * or a restarted interview, would continue a different conversation. The launch
+ * includes the provider's own saved settings: the main process falls back to them
+ * for the model, effort or arguments the wizard does not set.
  *
  * Grok never resumes here: its launch refuses a session no agent tab owns.
  */

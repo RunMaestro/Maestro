@@ -11,7 +11,7 @@ const listener = () => vi.fn(() => vi.fn());
 
 vi.stubGlobal('window', {
 	maestro: {
-		agents: { get: agentsGet },
+		agents: { get: agentsGet, getConfig: async () => ({}) },
 		process: {
 			spawn,
 			kill: vi.fn().mockResolvedValue(undefined),

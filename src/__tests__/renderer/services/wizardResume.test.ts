@@ -206,6 +206,21 @@ describe.each<[string, () => Driver]>([
 		expect(spawns()[1].prompt).toContain('User: a');
 	});
 
+	it.each<[string, Record<string, unknown>, string | undefined]>([
+		['continues after the same', { effort: 'low', model: 'gpt-a' }, 's1'],
+		['starts over after a changed model in the', { model: 'gpt-b', effort: 'low' }, undefined],
+		['starts over after a changed effort in the', { model: 'gpt-a', effort: 'high' }, undefined],
+		['starts over after cleared', {}, undefined],
+	])('%s settings of the provider, which the launch falls back to', async (_what, saved, id) => {
+		turns = [{ id: 's1' }, { id: 's2' }];
+		maestro.agents.getConfig.mockResolvedValueOnce({ model: 'gpt-a', effort: 'low' });
+		await wizard.send('a', []);
+		maestro.agents.getConfig.mockResolvedValueOnce(saved);
+		await wizard.send('b', [user('a'), assistant('ok')]);
+		expect(maestro.agents.getConfig).toHaveBeenLastCalledWith('codex');
+		expect(spawns()[1].agentSessionId).toBe(id);
+	});
+
 	it.each(['hermes', 'grok'])('never resumes %s', async (agentType) => {
 		wizard.settings.agentType = agentType;
 		turns = [{ id: 's1' }, { id: 's1' }];
@@ -258,6 +273,21 @@ describe.each<[string, () => Driver]>([
 		turns = [{ id: 's1' }];
 		expect(await wizard.send('a', [])).toMatchObject({ success: false });
 		expect(spawns()).toHaveLength(0);
+	});
+
+	it('does not continue a session whose answer came after the user stopped it', async () => {
+		turns = [{ id: 's1' }, { id: 's2' }];
+		const launch = maestro.process.spawn.getMockImplementation();
+		maestro.process.spawn.mockImplementationOnce((config: unknown) => {
+			const started = launch(config);
+			wizard.stop();
+			return started;
+		});
+		await wizard.send('a', []);
+		await wizard.send('b', [user('a')]);
+		expect(spawns()).toHaveLength(2);
+		expect(spawns()[1].agentSessionId).toBeUndefined();
+		expect(spawns()[1].prompt).toContain('User: a');
 	});
 
 	it('does not run a failed turn twice, and sends the whole conversation next time', async () => {

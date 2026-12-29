@@ -725,7 +725,10 @@ export async function sendWizardMessage(
 		}
 
 		// Get the agent configuration
-		const agent = await window.maestro.agents.get(session.agentType);
+		const [agent, providerSettings] = await Promise.all([
+			window.maestro.agents.get(session.agentType),
+			window.maestro.agents.getConfig(session.agentType),
+		]);
 		// For SSH remote sessions, skip local availability checks since agent may be remote
 		const isRemoteSession = session.sessionSshRemoteConfig?.enabled;
 		if (
@@ -761,6 +764,7 @@ export async function sendWizardMessage(
 			model: session.sessionCustomModel,
 			effort: session.sessionCustomEffort,
 			claudeTokenSource: session.sessionClaudeTokenSource,
+			providerSettings,
 		};
 		const resumeSessionId = wizardSessionToResume(
 			agent,

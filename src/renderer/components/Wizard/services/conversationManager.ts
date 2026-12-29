@@ -339,7 +339,10 @@ class ConversationManager {
 		try {
 			callbacks?.onSending?.();
 			// Get the agent configuration
-			const agent = await window.maestro.agents.get(session.agentType);
+			const [agent, providerSettings] = await Promise.all([
+				window.maestro.agents.get(session.agentType),
+				window.maestro.agents.getConfig(session.agentType),
+			]);
 			if (this.session !== session || !session.isActive) {
 				return { success: false, error: 'Wizard conversation was cancelled.' };
 			}
@@ -415,6 +418,7 @@ class ConversationManager {
 				effort: session.sessionCustomEffort,
 				claudeTokenSource: session.claudeTokenSource,
 				harnessControlMode: session.harnessControlMode,
+				providerSettings,
 			};
 			const history = conversationHistory.map(({ role, content, attachments }) => ({
 				role,

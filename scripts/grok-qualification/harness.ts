@@ -9767,7 +9767,10 @@ function createUtilityBridge(
 				}
 			},
 		},
-		agents: { get: async (id: string) => (id === 'grok' ? agentConfig : null) },
+		agents: {
+			get: async (id: string) => (id === 'grok' ? agentConfig : null),
+			getConfig: async () => ({}),
+		},
 		process: {
 			spawn: spawnTurn,
 			// Every bridged turn is bounded by the leg's own deadline; a consumer's kill has nothing to stop.
