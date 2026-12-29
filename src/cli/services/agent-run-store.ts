@@ -749,11 +749,14 @@ export function appendAgentRunEvent(
 		const stamped: AgentRunEvent = { ...validated, seq: maxSeq + 1 };
 		// Capture upserts a run and then logs its event with the same timestamp and
 		// status, so the rewrite below would change nothing. Skip it: it is a full
-		// rewrite of the multi-MB runs file on the main thread.
+		// rewrite of the multi-MB runs file on the main thread. Never let a late
+		// event replay overwrite a terminal `merged` run status.
+		const nextStatus =
+			existingRun?.status === 'merged' ? 'merged' : (stamped.status ?? existingRun?.status);
 		const runUnchanged =
 			existingRun !== undefined &&
 			existingRun.updatedAt === stamped.timestamp &&
-			(!stamped.status || stamped.status === existingRun.status);
+			nextStatus === existingRun.status;
 		if (existingRun !== undefined && !runUnchanged) {
 			const nextRuns = snapshot.entries.map((entry, index) =>
 				index === existingIndex
@@ -761,7 +764,7 @@ export function appendAgentRunEvent(
 							...(isRecord(entry) ? entry : {}),
 							...existingRun,
 							updatedAt: stamped.timestamp,
-							...(stamped.status ? { status: stamped.status } : {}),
+							...(nextStatus ? { status: nextStatus } : {}),
 						}
 					: entry
 			);

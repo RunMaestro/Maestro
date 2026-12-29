@@ -713,6 +713,14 @@ async function captureReviewedCommit(cwd: string | undefined): Promise<{
 	};
 }
 
+function resolveTaskCheckoutCwd(task: Pick<PianolaTask, 'cwd' | 'validation'>): string | undefined {
+	const explicitCwd = task.cwd?.trim();
+	if (explicitCwd) return explicitCwd;
+	const validationTarget = task.validation?.target?.trim();
+	if (validationTarget && fs.existsSync(validationTarget)) return validationTarget;
+	return undefined;
+}
+
 async function validateTask(
 	planId: string,
 	task: PianolaTask,
@@ -753,9 +761,11 @@ async function validateTask(
 			: {}),
 	});
 	// Capture the clean HEAD before running validation so a commit created mid-run
-	// can never be stamped as validated.
+	// can never be stamped as validated. Resolve the same effective checkout as
+	// independent review so program tasks omitting task.cwd stay aligned.
+	const checkoutCwd = resolveTaskCheckoutCwd(task);
 	const beforeCommitInfo =
-		preflight.verdict === 'failed' ? {} : await captureReviewedCommit(task.cwd);
+		preflight.verdict === 'failed' ? {} : await captureReviewedCommit(checkoutCwd);
 	const observation = preflight.verdict === 'failed' ? null : await runSandbox(task, trustedRoot!);
 	let evaluated: {
 		verdict: 'verified' | 'failed' | 'unknown';
@@ -791,7 +801,7 @@ async function validateTask(
 	}
 	const { verdict: evaluatedVerdict, reason: evaluatedReason } = evaluated;
 	const afterCommitInfo =
-		evaluatedVerdict === 'verified' ? await captureReviewedCommit(task.cwd) : {};
+		evaluatedVerdict === 'verified' ? await captureReviewedCommit(checkoutCwd) : {};
 	const checkoutMutatedDuringValidation =
 		evaluatedVerdict === 'verified' &&
 		Boolean(beforeCommitInfo.reviewedCommit) &&
@@ -1131,7 +1141,7 @@ async function reviewTaskIndependently(
 		return { verdict: 'unavailable', reason };
 	}
 
-	const cwd = task.cwd || process.cwd();
+	const cwd = resolveTaskCheckoutCwd(task) ?? process.cwd();
 	const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
 	const beforeInfo = await captureReviewedCommit(cwd);
 	if (!beforeInfo.reviewedCommit) {

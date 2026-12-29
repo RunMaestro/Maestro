@@ -962,4 +962,20 @@ describe('agent-run-store', () => {
 		).toThrow(/Pianola acceptance runs/i);
 		expect(getAgentRun('stamped-uuid-2')?.status).toBe('completed');
 	});
+
+	it('preserves terminal merged status when a late event with an older status is appended', () => {
+		upsertAgentRun(
+			run({
+				id: 'run-already-merged',
+				status: 'merged',
+				updatedAt: 100,
+				merge: { status: 'merged', commit: 'd'.repeat(40) },
+			})
+		);
+		appendAgentRunEvent(
+			event({ id: 'evt-late', runId: 'run-already-merged', status: 'completed', timestamp: 200 })
+		);
+		expect(getAgentRun('run-already-merged')?.status).toBe('merged');
+		expect(getAgentRun('run-already-merged')?.merge?.status).toBe('merged');
+	});
 });

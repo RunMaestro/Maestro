@@ -14,6 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 import type { AgentRun } from '../../../shared/agent-run';
+import * as pianolaRisk from '../../../shared/pianola/pianola-risk';
 import { tabProcessId } from '../../../shared/maestro-lib/runtime/server-frames';
 import type {
 	OrchestratorDeps,
@@ -1527,10 +1528,21 @@ describe('pianola validate CLI', () => {
 		const testPlan: PianolaPlan = { ...PLAN, tasks: [taskWithValidation] };
 		try {
 			vi.mocked(readSettingValue).mockImplementation((key) => {
-				if (key === 'encoreFeatures') return { pianola: true, pianolaAutopilot: true };
+				if (key === 'encoreFeatures') return { pianola: true };
+				if (key === 'pianolaAutoFixEnabled') return true;
 				return [process.execPath, runner];
 			});
-			vi.mocked(getPianolaPlan).mockReturnValue(testPlan);
+			vi.mocked(readPianolaPrograms).mockReturnValue([
+				{
+					id: 'prog-1',
+					title: 'Program',
+					root: repoDir,
+					status: 'active',
+					createdAt: 1000,
+					charter: { validationRequired: true, maxAttempts: 3, maxConcurrent: 2 },
+				} as never,
+			]);
+			vi.mocked(getPianolaPlan).mockReturnValue({ ...testPlan, programId: 'prog-1' });
 			getAgentRunMock.mockImplementation((id: string) => runsById.get(id));
 			upsertAgentRunMock.mockImplementation((next: AgentRun) => {
 				runsById.set(next.id, next);
@@ -1539,16 +1551,19 @@ describe('pianola validate CLI', () => {
 			connectMock.mockResolvedValue(undefined);
 			disconnectMock.mockReturnValue(undefined);
 
+			const riskSpy = vi.spyOn(pianolaRisk, 'rateRisk').mockReturnValueOnce('low');
+			let valRes: { verdict: string; reason: string } | undefined;
+			let afterValidate: AgentRun | undefined;
 			let reviewVerdictAfterDrift: string | undefined;
 			let reviewReasonAfterDrift: string | undefined;
+			let mergeRes: { merged: boolean; error?: string } | undefined;
+			let mergeUpdateCalls: AgentRun[] = [];
 			runIterationMock.mockImplementationOnce(
 				async (state: OrchestratorState, deps: OrchestratorDeps) => {
-					// Step 1: validate runs on sha1 -> records validatedCommit=sha1, reviewStatus=pending
-					const valRes = await deps.validate!(taskWithValidation);
-					expect(valRes.verdict).toBe('verified');
-					const afterValidate = runsById.get('pianola:plan-1:task-1');
-					expect(afterValidate?.metadata?.validatedCommit).toBe(sha1);
-					expect(afterValidate?.metadata?.reviewedCommit).toBeUndefined();
+					// Step 1: validate runs on sha1 for a program task that omits task.cwd (falls back to validation.target)
+					const programTaskNoCwd: PianolaTask = { ...taskWithValidation, cwd: undefined };
+					valRes = await deps.validate!(programTaskNoCwd);
+					afterValidate = runsById.get('pianola:plan-1:task-1');
 
 					// Step 2: commit sha2 between validation and review
 					fs.writeFileSync(path.join(repoDir, 'b.txt'), 'unvalidated\n');
@@ -1558,23 +1573,26 @@ describe('pianola validate CLI', () => {
 						stdio: 'ignore',
 					});
 
-					// Step 3: independent review must refuse because HEAD != validatedCommit
-					const revRes = await deps.review!(taskWithValidation);
+					// Step 3: independent review uses the same effective checkout and refuses because HEAD != validatedCommit
+					const revRes = await deps.review!(programTaskNoCwd);
 					reviewVerdictAfterDrift = revRes.verdict;
 					reviewReasonAfterDrift = revRes.reason;
 
-					// Step 4: simulate a concurrent merge on the run; requestMerge must NOT overwrite status='merged' with 'skipped'
+					// Step 4: simulate a concurrent merge on the run; requestMerge reaches the guarded update
+					// (pianolaAutoFixEnabled=true) and must NOT overwrite status='merged' with 'skipped'
 					const mergedRun: AgentRun = {
 						...runsById.get('pianola:plan-1:task-1')!,
 						status: 'merged',
 						merge: { status: 'merged', commit: sha1 },
 					};
 					runsById.set('pianola:plan-1:task-1', mergedRun);
-					await deps.requestMerge!(taskWithValidation, {
+					upsertAgentRunMock.mockClear();
+					mergeRes = await deps.requestMerge!(programTaskNoCwd, {
 						runId: 'pianola:plan-1:task-1',
 						checksPassed: true,
 						openFindings: 0,
 					});
+					mergeUpdateCalls = upsertAgentRunMock.mock.calls.map((c) => c[0] as AgentRun);
 
 					return {
 						state,
@@ -1595,9 +1613,24 @@ describe('pianola validate CLI', () => {
 					};
 				}
 			);
-			await pianolaOrchestrate('plan-1', { once: true, review: true, reviewers: 'codex' });
+			try {
+				await pianolaOrchestrate('plan-1', { once: true, review: true, reviewers: 'codex' });
+			} finally {
+				riskSpy.mockRestore();
+			}
+			expect(valRes?.verdict).toBe('verified');
+			expect(afterValidate?.metadata?.validatedCommit).toBe(sha1);
+			expect(afterValidate?.metadata?.reviewedCommit).toBeUndefined();
 			expect(reviewVerdictAfterDrift).toBe('unavailable');
 			expect(reviewReasonAfterDrift).toMatch(/does not match the commit verified by validation/i);
+			expect(mergeRes?.error).toMatch(/merge path not available/i);
+			expect(mergeUpdateCalls).toContainEqual(
+				expect.objectContaining({
+					id: 'pianola:plan-1:task-1',
+					status: 'merged',
+					merge: { status: 'merged', commit: sha1 },
+				})
+			);
 			// Both requestMerge and post-iteration recordPianolaAgentRunProgress must preserve merged status & outcome
 			expect(runsById.get('pianola:plan-1:task-1')?.status).toBe('merged');
 			expect(runsById.get('pianola:plan-1:task-1')?.merge?.status).toBe('merged');
