@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { DEFAULT_BACKFILL_CHUNK } from '../../../hooks/utils/useProgressiveRenderWindow';
 import { cancelIdle, scheduleIdle } from '../../../utils/idleSchedule';
 
@@ -38,6 +39,24 @@ export function planDeferredRows(
 	);
 }
 
+/**
+ * The rows still an empty box within one viewport height of the screen. The extra
+ * height covers a row that turns out shorter than its box, and the next scroll.
+ */
+function pendingRowsNearViewport(container: HTMLElement): string[] {
+	const viewport = container.getBoundingClientRect();
+	const found: string[] = [];
+	for (const row of container.querySelectorAll<HTMLElement>('[data-deferred-row]')) {
+		const rect = row.getBoundingClientRect();
+		// Rows folded away have no box, so they say nothing about where the list is.
+		if (rect.height <= 0 || rect.bottom <= viewport.top - viewport.height) continue;
+		if (rect.top >= viewport.bottom + viewport.height) break;
+		const logId = row.getAttribute('data-log-id');
+		if (logId) found.push(logId);
+	}
+	return found;
+}
+
 interface DeferredRowsState {
 	key: string;
 	rowIds: readonly string[];
@@ -69,7 +88,7 @@ interface UseDeferredRestoreRowsOptions {
  * after a scroll-up that is the whole transcript. Drawing them all at once froze
  * the window. This names the rows that may stay an empty box of their estimated
  * height, then lets them through a few at a time on idle ticks, nearest to the
- * reader first. Rows are tracked by id, so messages that arrive or are paged in
+ * reader first, and at once when a scroll brings them on screen. Rows are tracked by id, so messages that arrive or are paged in
  * meanwhile are never held back.
  */
 export function useDeferredRestoreRows({
@@ -112,11 +131,33 @@ export function useDeferredRestoreRows({
 	}, []);
 
 	const pending = state.pending;
+
+	// For the scroll handler. A jump, a scrollbar drag, and a restore by offset all
+	// land outside the rows drawn so far, and all of them end in a scroll event,
+	// which runs before the browser paints where a scripted scroll landed. Flushed
+	// here so that paint has the rows in it, not the empty boxes.
+	const drawInView = useCallback(
+		(container: HTMLElement) => {
+			if (!pending) return;
+			const inView = pendingRowsNearViewport(container);
+			if (inView.length === 0) return;
+			flushSync(() =>
+				setState((prev) => {
+					if (!prev?.pending) return prev;
+					const next = new Set(prev.pending);
+					for (const id of inView) next.delete(id);
+					return { ...prev, pending: next.size > 0 ? next : null };
+				})
+			);
+		},
+		[pending]
+	);
+
 	useEffect(() => {
 		if (!pending) return;
 		const handle = scheduleIdle(() => drawAround(getViewportRowIdRef.current()));
 		return () => cancelIdle(handle);
 	}, [pending, drawAround]);
 
-	return { pendingRowIds: pending, drawAround };
+	return { pendingRowIds: pending, drawAround, drawInView };
 }

@@ -998,7 +998,7 @@ export const TerminalOutput = memo(
 			!isShowingPreview &&
 			filteredLogs.length > 0 &&
 			!isWebKitEngine();
-		const { pendingRowIds, drawAround } = useDeferredRestoreRows({
+		const { pendingRowIds, drawAround, drawInView } = useDeferredRestoreRows({
 			conversationKey,
 			getRestoredRowIds: restoresRows
 				? () => filteredLogs.slice(-restoreInitialCount).map((log) => log.id)
@@ -1613,7 +1613,11 @@ export const TerminalOutput = memo(
 						// still arrives as a prop because individual rows override it.
 						fontSize: 'var(--maestro-size-chat, inherit)',
 					}}
-					onScroll={handleScroll}
+					onScroll={(e) => {
+						// First: it reads where the scroll landed, before drawn rows change heights.
+						handleScroll();
+						drawInView(e.currentTarget);
+					}}
 					onContextMenu={handleTranscriptContextMenu}
 					// The input events that prove a scroll is the user's. `scroll` itself
 					// cannot: this component writes `scrollTop` on every frame of a restore

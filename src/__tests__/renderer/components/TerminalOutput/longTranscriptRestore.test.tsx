@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 
 vi.mock('react-markdown', () => ({
 	default: ({ children }: { children: string }) => (
@@ -101,6 +101,38 @@ const drawn = (el: HTMLElement) =>
 const isDrawn = (el: HTMLElement, id: string) =>
 	el.querySelector(`[data-log-id="${id}"]:not([data-deferred-row])`) !== null;
 
+const ROW_PX = 120;
+const VIEWPORT_PX = 800;
+
+/** jsdom has no layout: stack every row at ROW_PX inside a VIEWPORT_PX tall container. */
+function layOutRows(container: HTMLElement) {
+	const scroller = container
+		.querySelector<HTMLElement>('[data-log-id]')!
+		.closest('.overflow-y-auto')!;
+	vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+		this: HTMLElement
+	) {
+		if (this === scroller) return new DOMRect(0, 0, 600, VIEWPORT_PX);
+		const id = this.getAttribute('data-log-id');
+		if (id === null) return new DOMRect(0, 0, 0, 0);
+		return new DOMRect(0, Number(id.slice(4)) * ROW_PX - scroller.scrollTop, 600, ROW_PX);
+	});
+	return scroller as HTMLElement;
+}
+
+/** The rows on screen at `top`, still an empty box once the scroll event has been handled. */
+function blankRowsAfterScroll(container: HTMLElement, scroller: HTMLElement, top: number) {
+	scroller.scrollTop = top;
+	fireEvent.scroll(scroller);
+	const first = Math.floor(top / ROW_PX);
+	const last = Math.min(ROWS - 1, Math.floor((top + VIEWPORT_PX - 1) / ROW_PX));
+	const blank: string[] = [];
+	for (let i = first; i <= last; i++) {
+		if (!isDrawn(container, `log-${i}`)) blank.push(`log-${i}`);
+	}
+	return blank;
+}
+
 describe('reopening a long conversation left scrolled up (#2500)', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
@@ -141,6 +173,29 @@ describe('reopening a long conversation left scrolled up (#2500)', () => {
 			});
 		}
 		expect(drawn(container)).toBe(ROWS);
+	});
+
+	it.each([
+		['the bottom', ROWS * ROW_PX - VIEWPORT_PX],
+		['the top', 0],
+		['a place far from the saved one', 250 * ROW_PX],
+	])(
+		'draws the rows on screen with the scroll that lands on %s, before any idle tick',
+		(_, top) => {
+			recordSavedScrollWindow('sess-1-tab-1', ROWS, { logId: 'log-100', offset: 0 });
+			const { container } = render(tree(makeLogs(ROWS)));
+			const scroller = layOutRows(container);
+
+			expect(blankRowsAfterScroll(container, scroller, top)).toEqual([]);
+			expect(drawn(container)).toBeLessThanOrEqual(60);
+		}
+	);
+
+	it('draws the rows an offset-only restore lands on, before any idle tick', () => {
+		const { container } = render(tree(makeLogs(ROWS)));
+		const scroller = layOutRows(container);
+
+		expect(blankRowsAfterScroll(container, scroller, 4000)).toEqual([]);
 	});
 
 	it('draws every row at once when Find opens, so no hit is missed', () => {
