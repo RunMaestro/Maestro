@@ -14,10 +14,11 @@
  * A goal run has no on-disk cursor at all, so it resumes as a new goal loop
  * with the iterations it already spent taken off its budget.
  *
- * Both kinds carry the active time already spent and the Usage Dashboard row
- * they were recording into, so the resumed run is the SAME run to the clock,
- * the longest-run record and the dashboard: the time the app was down is not
- * counted, and nothing before the quit is lost.
+ * Both kinds carry the active time already spent, the checked-task count that
+ * time is measured from, and the Usage Dashboard row they were recording into,
+ * so the resumed run is the SAME run to the clock, the longest-run record and
+ * the dashboard: the time the app was down is not counted, and nothing before
+ * the quit is lost.
  *
  * The entry is written by the renderer that owns the run and read once by the
  * next launch. The run's config is opaque here (it is the renderer's
@@ -46,6 +47,11 @@ export interface AutoRunResumePoint {
 export interface AutoRunCarryOver {
 	/** Active elapsed ms (pauses and sleep already out) spent before the quit. */
 	elapsedMs: number;
+	/**
+	 * Tasks already checked when the run FIRST started. `elapsedMs` covers every
+	 * task done since then, so the run's pace is only right against this count.
+	 */
+	initialCompletedTasks?: number;
 	/** Usage Dashboard row the run was recording into, continued instead of a new one. */
 	statsAutoRunId?: string;
 }
@@ -69,6 +75,8 @@ export interface AutoRunRestartEntry<TConfig = unknown> {
 	goalIterationsCompleted?: number;
 	/** Active elapsed ms at the quit. Absent in entries written before it was saved. */
 	elapsedMs?: number;
+	/** Tasks already checked when the run first started. Absent in entries written before it was saved. */
+	initialCompletedTasks?: number;
 	/** Usage Dashboard row of the run, when stats collection gave it one. */
 	statsAutoRunId?: string;
 	/** Why the app quit. Absent in entries written before quits were saved. */
@@ -158,13 +166,31 @@ function isNonNegativeFinite(value: unknown): value is number {
  * entry carries nothing (one written before these fields existed).
  */
 export function carryOverFromEntry(
-	entry: Pick<AutoRunRestartEntry, 'elapsedMs' | 'statsAutoRunId'>
+	entry: Pick<AutoRunRestartEntry, 'elapsedMs' | 'initialCompletedTasks' | 'statsAutoRunId'>
 ): AutoRunCarryOver | undefined {
 	if (entry.elapsedMs === undefined && entry.statsAutoRunId === undefined) return undefined;
 	return {
 		elapsedMs: entry.elapsedMs ?? 0,
+		...(entry.initialCompletedTasks !== undefined && {
+			initialCompletedTasks: entry.initialCompletedTasks,
+		}),
 		...(entry.statsAutoRunId && { statsAutoRunId: entry.statsAutoRunId }),
 	};
+}
+
+/**
+ * The checked-task count a launch measures its pace from (see
+ * `estimateAutoRunEta`). A launch that carries time over must use the count
+ * from when that time began; `null` when the entry did not save one, because
+ * dividing the carried time by only the tasks done since the resume would
+ * inflate the estimate. Any other launch starts from what is checked now.
+ */
+export function carriedTaskBaseline(
+	carryOver: AutoRunCarryOver | undefined,
+	checkedNow: number
+): number | null {
+	if (!carryOver || carryOver.elapsedMs <= 0) return checkedNow;
+	return carryOver.initialCompletedTasks ?? null;
 }
 
 /**
@@ -207,6 +233,9 @@ export function parseRestartEntries(raw: unknown): AutoRunRestartEntry[] {
 				goalIterationsCompleted: candidate.goalIterationsCompleted,
 			}),
 			...(isNonNegativeFinite(candidate.elapsedMs) && { elapsedMs: candidate.elapsedMs }),
+			...(isNonNegativeInteger(candidate.initialCompletedTasks) && {
+				initialCompletedTasks: candidate.initialCompletedTasks,
+			}),
 			...(typeof candidate.statsAutoRunId === 'string' &&
 				candidate.statsAutoRunId !== '' && { statsAutoRunId: candidate.statsAutoRunId }),
 			...((candidate.reason === 'update' || candidate.reason === 'quit') && {
