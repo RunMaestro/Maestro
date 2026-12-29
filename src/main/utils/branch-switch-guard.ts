@@ -22,7 +22,7 @@
 
 import fs from 'fs/promises';
 import path from 'path';
-import { execGit, isGitTimeout, READ_ONLY_GIT_TIMEOUT_MS } from './remote-git';
+import { execGit, READ_ONLY_GIT_TIMEOUT_MS } from './remote-git';
 import type { ExecResult } from './execFile';
 import type { SshRemoteConfig } from '../../shared/types';
 
@@ -67,9 +67,12 @@ function askWorkTreeRoot(dir: string, sshRemote?: SshRemoteConfig | null, timeou
 	);
 }
 
-/** False when the SSH host could not be asked, which says nothing about the directory. */
-function hostAnswered(result: ExecResult): boolean {
-	return !isGitTimeout(result) && result.exitCode !== SSH_CONNECTION_FAILED;
+/**
+ * Whether git on the SSH host answered. A timeout, a signal, or an `ssh` that did
+ * not start (its exit code is a string) says nothing about the directory.
+ */
+function hostAnswered({ exitCode, signal }: ExecResult): boolean {
+	return typeof exitCode === 'number' && exitCode !== SSH_CONNECTION_FAILED && !signal;
 }
 
 /** The directory in git's answer, or null when `dir` is in no work tree. */

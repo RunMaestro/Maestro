@@ -130,12 +130,14 @@ describe('branchSwitchBlocker', () => {
 	});
 
 	it.each([
-		['ran out of time', 'ETIMEDOUT'],
-		['lost the connection', 255],
-	])('counts a directory as inside when the SSH host %s, and asks once', async (_how, exitCode) => {
+		['ran out of time', { exitCode: 'ETIMEDOUT' }],
+		['lost the connection', { exitCode: 255 }],
+		['was not reached because ssh did not start', { exitCode: 'ENOENT' }],
+		['was cut off by a signal', { exitCode: 1, signal: 'SIGKILL' as const }],
+	])('counts a directory as inside when the SSH host %s, and asks once', async (_how, failure) => {
 		const tree = await openGuardedWorkTree('/not/here', { id: 'box' } as SshRemoteConfig, '/repo');
 		vi.mocked(execGit).mockClear();
-		vi.mocked(execGit).mockResolvedValueOnce({ exitCode, stdout: '', stderr: '' });
+		vi.mocked(execGit).mockResolvedValueOnce({ stdout: '', stderr: '', ...failure });
 		expect(await tree!.holds('/home/me/project', 'box')).toBe(true);
 		expect(await tree!.holds('/worktrees/feature', 'box')).toBe(true);
 		expect(await tree!.holds('/home/me/project', 'other-box')).toBe(false);
@@ -144,12 +146,14 @@ describe('branchSwitchBlocker', () => {
 	});
 
 	it.each([
-		['ran out of time', 'ETIMEDOUT'],
-		['lost the connection', 255],
-	])('counts all work on an SSH host that %s on the first question', async (_how, exitCode) => {
+		['ran out of time', { exitCode: 'ETIMEDOUT' }],
+		['lost the connection', { exitCode: 255 }],
+		['was not reached because ssh did not start', { exitCode: 'ENOENT' }],
+		['was cut off by a signal', { exitCode: 1, signal: 'SIGKILL' as const }],
+	])('counts all work on an SSH host that %s on the first question', async (_how, failure) => {
 		const ssh = { id: 'box' } as SshRemoteConfig;
 		const lost = () =>
-			vi.mocked(execGit).mockResolvedValueOnce({ exitCode, stdout: '', stderr: '' });
+			vi.mocked(execGit).mockResolvedValueOnce({ stdout: '', stderr: '', ...failure });
 		const blocker = (processes: WorkTreeProcess[]) => {
 			lost();
 			return branchSwitchBlocker(deps(processes), '/not/here', ssh, '/repo');
