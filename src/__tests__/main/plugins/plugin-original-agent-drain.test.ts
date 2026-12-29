@@ -25,6 +25,7 @@ vi.mock('node:child_process', async (original) => ({
 	execFile: native.execFile,
 }));
 vi.mock('../../../cli/services/storage', () => ({
+	readSettingValue: () => undefined,
 	getAgentCustomPath: () => undefined,
 	readAgentConfig: () => ({}),
 	readSshRemotes: () => [],

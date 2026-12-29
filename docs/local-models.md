@@ -379,6 +379,8 @@ Some turns cannot use every Refusal model. They go straight to the last resort, 
 | Group chats and consults                                 | A model, or a model source, that runs in the agent's own provider |
 | Auto Run, goal runs and Cue of an agent hosted elsewhere | Another model of the agent's own provider                         |
 
+A read-only or Standard turn goes to another provider only when that provider's CLI enforces the same limit. Otherwise it goes to the last resort too.
+
 Chat tabs, group chats and consults of an agent hosted on another Maestro, and short helper turns such as tab naming, keep Claude Code's own fallback.
 
 #### A step declined inside a reply

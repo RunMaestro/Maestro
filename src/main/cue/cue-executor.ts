@@ -239,6 +239,10 @@ function planSideStep(config: CueExecutionConfig, prompt: string): UnattendedSid
 		prompt,
 		where: { surface: 'cue', runId: config.runId, sessionId: config.session.id },
 		reportedWindow: reportedModelWindow,
+		permissionMode: async () => {
+			const permission = await resolveCueSpawnPermissionMode(config);
+			return permission.ok ? permission.mode : 'readonly';
+		},
 		notify: (message) => config.onLog('cue', `[CUE] Run ${config.runId}: ${message}`),
 	});
 }

@@ -1317,6 +1317,7 @@ async function handleProcessSpawnImpl(
 						prompt: config.prompt,
 						resumeSessionId: config.agentSessionId,
 						where: { surface: 'process', sessionId: config.sessionId },
+						permissionMode: () => effectivePermissionMode,
 					},
 					settingsStore
 				);

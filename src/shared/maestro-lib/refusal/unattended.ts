@@ -23,6 +23,7 @@
  */
 
 import type { RefusalOutcome } from '../../stats-types';
+import { getAgentDisplayName } from '../../agentMetadata';
 import { readModelMap } from '../../local-models/model-map';
 import { parseRunOnTarget } from '../../local-models/run-on';
 import {
@@ -43,6 +44,8 @@ import {
 import { redactForModel } from '../../relevantContext';
 import { describeToolActivity } from '../../toolActivityLabel';
 import { logger } from '../host';
+import type { LaunchPermissionMode } from '../launch/env';
+import { getAgentDefinition } from '../providers/definitions';
 
 /** The one provider that reports a refusal, and that has a fallback model of its own. */
 const REPORTS_REFUSALS = 'claude-code';
@@ -84,6 +87,11 @@ export interface UnattendedTurn {
 	reportedWindow?(endpointId: string, model: string): Promise<number | undefined>;
 	/** Why this caller cannot run a turn on `target`, or null when it can. */
 	cannotRun?(target: RefusalTurnTarget): string | null;
+	/**
+	 * What the turn may do. Another provider gets the turn only when its CLI enforces
+	 * that. Absent: the provider's unattended default, which asks for no approval.
+	 */
+	permissionMode?(): LaunchPermissionMode | undefined | Promise<LaunchPermissionMode | undefined>;
 	/** Settle the refusal's statistics row. */
 	recordOutcome?(eventId: string, outcome: RefusalOutcome): void;
 	/** Tell the caller's own log, in one sentence, what happens next. */
@@ -156,7 +164,11 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
 		const plan = planRefusalSideStep(map, turn, window);
 		if (!plan.ok) return ownFallback(plan.message, false);
 		const { target } = plan;
-		const problem = input.cannotRun?.(target);
+		const problem =
+			input.cannotRun?.(target) ??
+			(target.provider === input.turn.provider
+				? null
+				: permissionProblem(target.provider, await input.permissionMode?.()));
 		if (problem) return ownFallback(problem, false);
 
 		const notWhole = wholeSessionProblem(input, target, refusal);
@@ -203,6 +215,26 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
 			return attempt;
 		},
 	};
+}
+
+/**
+ * Why `provider` cannot hold a turn to `mode`, or null when it can. A provider that
+ * only takes a limit as an instruction, or that bypasses approvals in every batch
+ * turn, would give the second attempt more access than the user gave the turn.
+ */
+function permissionProblem(
+	provider: string,
+	mode: LaunchPermissionMode | undefined
+): string | null {
+	if (mode === undefined || mode === 'full') return null;
+	const definition = getAgentDefinition(provider);
+	const enforced =
+		mode === 'readonly'
+			? definition?.readOnlyCliEnforced === true
+			: definition?.skipBatchModeArgsInStandardMode === true;
+	return enforced
+		? null
+		: `${getAgentDisplayName(provider)} cannot enforce the turn's ${mode === 'readonly' ? 'read-only' : 'Standard'} permission mode.`;
 }
 
 /** Why the refused session cannot go to `target` whole, or null when it can. */

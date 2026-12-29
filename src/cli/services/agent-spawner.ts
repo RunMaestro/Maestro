@@ -2249,6 +2249,7 @@ export async function spawnAgent(
 		resumeSessionId: agentSessionId,
 		where: { surface: 'cli', cwd },
 		reportedWindow: reportedCliModelWindow,
+		permissionMode: () => (options?.readOnlyMode ? 'readonly' : options?.permissionMode),
 		cannotRun: (target) =>
 			target.provider === toolType || options?.agent
 				? null

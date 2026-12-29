@@ -132,6 +132,24 @@ describe('createUnattendedSideStep', () => {
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining('No room here.'));
 	});
 
+	it.each([
+		['codex', 'readonly', 'refusal-model'],
+		['codex', 'standard', 'refusal-model'],
+		['codex', 'full', 'refusal-model'],
+		// Takes read-only as an instruction only.
+		['gemini-cli', 'readonly', 'own-fallback'],
+		// Bypass approvals in every batch turn.
+		['antigravity', 'standard', 'own-fallback'],
+		['copilot-cli', 'standard', 'own-fallback'],
+		['copilot-cli', 'full', 'refusal-model'],
+	] as const)('hands a turn to %s in %s mode: %s', async (agentId, mode, kind) => {
+		const next = await plan({
+			settings: { modelMap: { refusal: { type: 'provider', agentId, modelId: 'm' } } },
+			permissionMode: async () => mode,
+		})!.next(refused());
+		expect(next?.kind).toBe(kind);
+	});
+
 	it('never falls back to the provider for an agent that runs on its own source', async () => {
 		const steps = plan({
 			turn: {
