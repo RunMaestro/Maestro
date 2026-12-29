@@ -106,10 +106,9 @@ function round6(n: number): number {
  * - `anthropic`: cache reads BESIDE input. A missing write rate is 1.25x input
  *   (5-minute) and 2x input (1-hour, which Claude Code writes).
  * - `openai`, `xai`: cache reads INSIDE input (`CACHE_READ_SUBSET_OF_INPUT`).
- *   OpenAI publishes a write rate for GPT-6 / 5.6; Codex reports
- *   `cache_write_input_tokens`, but its parser does not carry the field yet, so
- *   that rate is inert until it does (and whether those writes are also a
- *   subset of input must be checked then).
+ *   OpenAI publishes a cache write rate for most models from GPT-5.6 on. Codex counts the
+ *   writes inside `input_tokens` as well, and `splitCodexInput` takes them out, so
+ *   a model with no write rate bills them as the ordinary input they are.
  * - `google`: reads BESIDE input, as Antigravity's envelope reports them
  *   (verified on a live `agy` 1.5.20 run: `input_tokens: 2209,
  *   cache_read_tokens: 12968, total_tokens: 2248`). The raw Gemini API counts
@@ -135,7 +134,7 @@ export function buildPricing(rates: ModelRates): PricingConfig {
 		INPUT_PER_MILLION: input,
 		OUTPUT_PER_MILLION: output,
 		CACHE_READ_PER_MILLION: cacheRead,
-		CACHE_CREATION_PER_MILLION: rates.cacheWrite ?? 0,
+		CACHE_CREATION_PER_MILLION: rates.cacheWrite ?? (provider === 'openai' ? input : 0),
 	};
 	if (provider === 'openai' || provider === 'xai') pricing.CACHE_READ_SUBSET_OF_INPUT = true;
 	return pricing;

@@ -57,8 +57,9 @@ const MAX_CACHED_SCOPES = 32;
  * v7: main shipped its own v6 (1-hour cache writes billed at 2x input), with no
  *     `cacheCreation1hTokens` in its buckets. A v6 cache may hold either, so v7
  *     drops both and every session is derived again with the split and the price.
+ * v8: Codex cache writes counted in `cacheCreationTokens` instead of as input.
  */
-export const SESSION_INFO_CACHE_VERSION = 7;
+export const SESSION_INFO_CACHE_VERSION = 8;
 
 /** One source file to resolve: its identity within the scope plus its fingerprint. */
 export interface SessionFileRef {

@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	collectLifetimeConversations,
+	isLegacyCodexEntry,
 	mergeObservedSessions,
 	scannedConversationId,
 	sumConversationTokens,
@@ -19,7 +20,12 @@ import type {
 	GlobalStatsCache,
 	ObservedSessionStats,
 } from '../../../../main/utils/statsCache';
-import type { ModelTokenSplit } from '../../../../shared/modelPricing';
+import {
+	GLOBAL_STATS_CACHE_VERSION,
+	GLOBAL_STATS_DERIVATION_VERSIONS,
+	isDerivationStale,
+} from '../../../../main/utils/statsCache';
+import { priceModelSplits, type ModelTokenSplit } from '../../../../shared/modelPricing';
 
 const ID = '0b6a6c7e-1111-4222-8333-944455556666';
 const OTHER = '1c7b7d8f-2222-4333-8444-a55566667777';
@@ -230,6 +236,83 @@ describe('summarizeLifetimeUsage', () => {
 		expect(stats.byProvider.codex).toMatchObject({ inputTokens: 600_000, hasCostData: true });
 		expect(stats.byProvider.codex.costUsd).toBeCloseTo(upgraded.costUsd!, 10);
 		expect(stats.totalCacheReadTokens).toBe(400_000);
+	});
+
+	describe('Codex cache writes', () => {
+		// A conversation of 1M tokens, 600K of them cache writes: `writes` is 0 in a
+		// reading from before they were split out of the input.
+		const reading = (inputTokens: number, writes: number) => {
+			const byModel: ModelTokenSplit[] = [
+				{
+					model: 'gpt-6-sol',
+					inputTokens,
+					outputTokens: 0,
+					cacheReadTokens: 0,
+					cacheCreationTokens: writes,
+					cacheCreation1hTokens: 0,
+				},
+			];
+			return {
+				inputTokens,
+				outputTokens: 0,
+				cacheCreationTokens: writes,
+				byModel,
+				costUsd: priceModelSplits(byModel),
+			};
+		};
+		const BEFORE = reading(1_000_000, 0);
+		const AFTER = reading(400_000, 600_000);
+		const scanAndSighting = (
+			scanned: Partial<CachedSessionStats>,
+			seen: Partial<ObservedSessionStats>
+		) =>
+			summarizeLifetimeUsage(
+				cache({
+					providers: { codex: { sessions: { [`k/${ID}`]: entry(scanned) } } },
+					observed: { x: observed({ provider: 'codex', ...seen }) },
+				}),
+				{ isComplete: true }
+			);
+		const expectCountedOnce = (stats: ReturnType<typeof summarizeLifetimeUsage>) => {
+			expect(stats.totalInputTokens).toBe(400_000);
+			expect(stats.totalCacheCreationTokens).toBe(600_000);
+			expect(stats.totalCostUsd).toBeCloseTo(AFTER.costUsd, 9);
+		};
+
+		it('are counted once when a scan and a sighting are from different versions', () => {
+			expectCountedOnce(scanAndSighting(AFTER, BEFORE));
+			expectCountedOnce(scanAndSighting(BEFORE, AFTER));
+		});
+
+		it('are counted once when two sightings are from different versions', () => {
+			for (const sightings of [
+				[BEFORE, AFTER],
+				[AFTER, BEFORE],
+			]) {
+				const ledger = cache();
+				for (const seen of sightings) {
+					mergeObservedSessions(ledger, [observed({ provider: 'codex', ...seen })]);
+				}
+				expectCountedOnce(summarizeLifetimeUsage(ledger, { isComplete: true }));
+			}
+		});
+
+		it('are priced by the newer reading when the older one has no split', () => {
+			expectCountedOnce(scanAndSighting(AFTER, { ...BEFORE, byModel: undefined, costUsd: 99 }));
+		});
+
+		it('do not make an archived reading from the version before look like a pre-v8 one', () => {
+			const archived = entry({
+				inputTokens: 700_000,
+				cacheReadTokens: 300_000,
+				archived: true,
+				derivedVersion: 9,
+			});
+			const current = GLOBAL_STATS_DERIVATION_VERSIONS.codex;
+			// With its transcript it is read again; without one its cache reads must stay.
+			expect(isDerivationStale(archived, GLOBAL_STATS_CACHE_VERSION, current)).toBe(true);
+			expect(isLegacyCodexEntry(archived, GLOBAL_STATS_CACHE_VERSION)).toBe(false);
+		});
 	});
 
 	it('leaves out conversations last active before the first use, and reports the date', () => {

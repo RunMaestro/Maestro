@@ -192,10 +192,27 @@ interface TokenReading {
 	byModel?: ModelTokenSplit[];
 }
 
-/** Whether `a` holds at least every token `b` does. */
-function coversTokens(a: TokenReading, b: TokenReading): boolean {
+/** The two fields a conversation's input and cache writes are counted in. */
+type InputReading = Pick<TokenReading, 'inputTokens' | 'cacheCreationTokens'>;
+
+/**
+ * The input of two merged readings: the larger one. A Codex reading from before
+ * v10 holds its cache writes inside the input, so next to the write count of a
+ * later reading they would be counted twice. For Codex the larger input and
+ * writes TOGETHER are kept, less the writes the merged reading names.
+ */
+function mergedInputTokens(a: InputReading, b: InputReading, provider: string): number {
+	if (provider !== 'codex') return Math.max(a.inputTokens, b.inputTokens);
 	return (
-		a.inputTokens >= b.inputTokens &&
+		Math.max(a.inputTokens + a.cacheCreationTokens, b.inputTokens + b.cacheCreationTokens) -
+		Math.max(a.cacheCreationTokens, b.cacheCreationTokens)
+	);
+}
+
+/** Whether `a` holds at least every token `b` does. */
+function coversTokens(a: TokenReading, b: TokenReading, provider: string): boolean {
+	return (
+		a.inputTokens >= mergedInputTokens(a, b, provider) &&
 		a.outputTokens >= b.outputTokens &&
 		a.cacheReadTokens >= b.cacheReadTokens &&
 		a.cacheCreationTokens >= b.cacheCreationTokens
@@ -208,7 +225,11 @@ function coversTokens(a: TokenReading, b: TokenReading): boolean {
  * a split only when that one holds every token it does; otherwise there is no
  * split to price the merged reading by (undefined), and the larger cost stands.
  */
-export function mergeModelSplits(a: TokenReading, b: TokenReading): ModelTokenSplit[] | undefined {
+export function mergeModelSplits(
+	a: TokenReading,
+	b: TokenReading,
+	provider: string
+): ModelTokenSplit[] | undefined {
 	if (a.byModel && b.byModel) {
 		const byModel = new Map<string, ModelTokenSplit>();
 		for (const split of [...a.byModel, ...b.byModel]) {
@@ -218,7 +239,7 @@ export function mergeModelSplits(a: TokenReading, b: TokenReading): ModelTokenSp
 				kept
 					? {
 							model: split.model,
-							inputTokens: Math.max(kept.inputTokens, split.inputTokens),
+							inputTokens: mergedInputTokens(kept, split, provider),
 							outputTokens: Math.max(kept.outputTokens, split.outputTokens),
 							cacheReadTokens: Math.max(kept.cacheReadTokens, split.cacheReadTokens),
 							cacheCreationTokens: Math.max(kept.cacheCreationTokens, split.cacheCreationTokens),
@@ -232,8 +253,8 @@ export function mergeModelSplits(a: TokenReading, b: TokenReading): ModelTokenSp
 		}
 		return [...byModel.values()];
 	}
-	if (a.byModel) return coversTokens(a, b) ? a.byModel : undefined;
-	if (b.byModel) return coversTokens(b, a) ? b.byModel : undefined;
+	if (a.byModel) return coversTokens(a, b, provider) ? a.byModel : undefined;
+	if (b.byModel) return coversTokens(b, a, provider) ? b.byModel : undefined;
 	return undefined;
 }
 
@@ -251,12 +272,12 @@ export function mergeEntryReadings(
 ): CachedSessionStats {
 	const costA = entryCostUsd(provider, a);
 	const costB = entryCostUsd(provider, b);
-	const byModel = a.cost || b.cost ? undefined : mergeModelSplits(a, b);
+	const byModel = a.cost || b.cost ? undefined : mergeModelSplits(a, b, provider);
 	const { byModel: _byModel, ...rest } = a;
 	return {
 		...rest,
 		messages: Math.max(a.messages, b.messages),
-		inputTokens: Math.max(a.inputTokens, b.inputTokens),
+		inputTokens: mergedInputTokens(a, b, provider),
 		outputTokens: Math.max(a.outputTokens, b.outputTokens),
 		cacheReadTokens: Math.max(a.cacheReadTokens, b.cacheReadTokens),
 		cacheCreationTokens: Math.max(a.cacheCreationTokens, b.cacheCreationTokens),
@@ -659,11 +680,11 @@ function mergeObservedReadings(
 	previous: ObservedSessionStats,
 	record: ObservedSessionStats
 ): ObservedSessionStats {
-	const byModel = mergeModelSplits(previous, record);
+	const byModel = mergeModelSplits(previous, record, record.provider);
 	const { byModel: _byModel, ...rest } = record;
 	return {
 		...rest,
-		inputTokens: Math.max(previous.inputTokens, record.inputTokens),
+		inputTokens: mergedInputTokens(previous, record, record.provider),
 		outputTokens: Math.max(previous.outputTokens, record.outputTokens),
 		cacheReadTokens: Math.max(previous.cacheReadTokens, record.cacheReadTokens),
 		cacheCreationTokens: Math.max(previous.cacheCreationTokens, record.cacheCreationTokens),

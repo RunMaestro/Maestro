@@ -81,7 +81,7 @@ export interface SessionTokenSummary {
  * - `full` → all 4 token fields populated; `costUsd` present when the agent
  *   tracks cost (claude-code, opencode, kilo), otherwise absent (factory-droid).
  * - `partial` → at least one structural gap:
- *     - `codex`: `cacheCreationTokens` always 0; no `costUsd`.
+ *     - `codex`: no `costUsd`.
  *     - `copilot-cli`: tokens only emitted at `session.shutdown`; in-flight
  *       sessions report zeros.
  *

@@ -8,6 +8,7 @@ import {
 	resolveModelPricing,
 	normalizeModelId,
 	calculateModelCost,
+	calculateWithPricing,
 	computeClaudeUsageCost,
 	createClaudeUsageAccumulator,
 	DEFAULT_MODEL_PRICING,
@@ -486,9 +487,31 @@ describe('buildPricing (provider semantics)', () => {
 		for (const provider of ['openai', 'xai'] as const) {
 			const p = buildPricing({ provider, input: 2, output: 10 });
 			expect(p.CACHE_READ_SUBSET_OF_INPUT, provider).toBe(true);
-			expect(p.CACHE_CREATION_PER_MILLION, provider).toBe(0);
 			expect(p.CACHE_CREATION_1H_PER_MILLION, provider).toBeUndefined();
 		}
+	});
+
+	it('bills OpenAI cache writes at the published rate, else as the input they are', () => {
+		const rates = { provider: 'openai', input: 2, output: 10, cacheRead: 0.2 } as const;
+		// 1M input as Codex reports it: 100K read from the cache, 500K written to it.
+		const tokens = {
+			inputTokens: 500_000,
+			outputTokens: 0,
+			cacheReadTokens: 100_000,
+			cacheCreationTokens: 500_000,
+		};
+		// 400K at $2, 100K at $0.20 and 500K at $2.50.
+		expect(calculateWithPricing(tokens, buildPricing({ ...rates, cacheWrite: 2.5 }))).toBeCloseTo(
+			2.07,
+			10
+		);
+		// With no write rate, the 500K cost what the rest of the input does.
+		expect(calculateWithPricing(tokens, buildPricing(rates))).toBeCloseTo(1.82, 10);
+	});
+
+	it('has no cache write charge for xAI', () => {
+		const p = buildPricing({ provider: 'xai', input: 2, output: 10 });
+		expect(p.CACHE_CREATION_PER_MILLION).toBe(0);
 	});
 
 	it('counts Gemini and DeepSeek cache reads beside input, with no write charge', () => {

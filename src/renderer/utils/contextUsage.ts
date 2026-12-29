@@ -140,7 +140,8 @@ const MIN_PREV_CONTEXT_FRACTION = 0.05;
  *
  * - **OpenAI/Codex models** report `inputTokens` inclusive of cached input.
  *   `cacheReadInputTokens` is reported separately for display only and must
- *   NOT be double-counted (see codex-output-parser.ts).
+ *   NOT be double-counted (see codex-output-parser.ts). Codex's cache writes
+ *   are split out of `inputTokens` (`splitCodexInput`), so they are added back.
  *
  * Use this for per-entry / per-tab "input tokens" displays. For the context
  * window percentage gauge, use `calculateContextTokens` / `calculateContextDisplay`
@@ -158,9 +159,10 @@ export function calculateDisplayInputTokens(
 	},
 	agentId?: ToolType | string
 ): number {
-	// OpenAI/Codex: inputTokens already includes cached input, do not add cache fields.
+	// inputTokens already includes the cache reads, and for Copilot the cache writes too.
 	if (agentId && COMBINED_CONTEXT_AGENTS.has(agentId as ToolType)) {
-		return stats.inputTokens || 0;
+		const cacheWrites = agentId === 'codex' ? stats.cacheCreationInputTokens || 0 : 0;
+		return (stats.inputTokens || 0) + cacheWrites;
 	}
 
 	// Claude (and unknown agents, as a safe default): inputTokens is uncached only,
