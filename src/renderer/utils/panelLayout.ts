@@ -24,11 +24,14 @@ import {
 	getSketchTabLabel,
 	getTabDisplayName,
 	reopenUnifiedClosedTab,
+	resolveSingleViewTabRef,
 	standaloneFocusPatch,
 	type ReopenUnifiedClosedTabResult,
 } from './tabHelpers';
 import { getTerminalTabDisplayName } from './terminalTabHelpers';
 import { getBrowserTabLabel } from './browserTabPersistence';
+
+export { resolveSingleViewTabRef };
 
 /**
  * Minimum fractional size a pane may shrink to during a resize. Splits normalize
@@ -417,25 +420,6 @@ export function resolveTabRefRenameValue(session: Session, ref: UnifiedTabRef): 
 		default:
 			return null;
 	}
-}
-
-/**
- * The tab ref the single (non-tiled) view is currently showing. Terminal mode
- * wins, then a file tab, then a browser tab, then a sketch tab, then the AI tab -
- * file, browser and sketch tabs keep `inputMode: 'ai'` but outrank the AI tab in
- * render precedence, so
- * this order mirrors what the panel actually paints. Null when nothing is
- * showing (an agent with no tabs).
- */
-export function resolveSingleViewTabRef(session: Session): UnifiedTabRef | null {
-	if (session.inputMode === 'terminal' && session.activeTerminalTabId) {
-		return { type: 'terminal', id: session.activeTerminalTabId };
-	}
-	if (session.activeFileTabId) return { type: 'file', id: session.activeFileTabId };
-	if (session.activeBrowserTabId) return { type: 'browser', id: session.activeBrowserTabId };
-	if (session.activeSketchTabId) return { type: 'sketch', id: session.activeSketchTabId };
-	const aiTab = getActiveTab(session);
-	return aiTab ? { type: 'ai', id: aiTab.id } : null;
 }
 
 /**

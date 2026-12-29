@@ -936,22 +936,55 @@ export function getActiveTab(session: Pick<Session, 'aiTabs' | 'activeTabId'>): 
 }
 
 /**
- * Whether the AI tab `previous` had in front is gone from `next`. A file, browser,
- * sketch or terminal tab in front does not count, nor does a tiled group that does not
- * hold it: the AI tab is only remembered then, so losing it must not move the view.
+ * The tab the single-view panel is currently rendering (ignores any active
+ * group). Mirrors the main-panel routing: a terminal wins by inputMode, while
+ * file, browser and sketch tabs keep `inputMode: 'ai'` but outrank the AI tab in
+ * render precedence, so
+ * this order mirrors what the panel actually paints. Null when nothing is
+ * showing (an agent with no tabs).
  */
-function wasFrontAiTabClosed(previous: Session, next: Session): boolean {
-	const isActive = (tab: { id: string }) => tab.id === previous.activeTabId;
-	const group = previous.tabGroups?.find((g) => g.id === previous.activeGroupId);
-	return (
-		(!group || collectGroupLeafRefs(group).some(isActive)) &&
-		previous.inputMode !== 'terminal' &&
-		!previous.activeFileTabId &&
-		!previous.activeBrowserTabId &&
-		!previous.activeSketchTabId &&
-		previous.aiTabs.some(isActive) &&
-		!next.aiTabs.some(isActive)
-	);
+export function resolveSingleViewTabRef(session: Session): UnifiedTabRef | null {
+	if (session.inputMode === 'terminal' && session.activeTerminalTabId) {
+		return { type: 'terminal', id: session.activeTerminalTabId };
+	}
+	if (session.activeFileTabId) return { type: 'file', id: session.activeFileTabId };
+	if (session.activeBrowserTabId) return { type: 'browser', id: session.activeBrowserTabId };
+	if (session.activeSketchTabId) return { type: 'sketch', id: session.activeSketchTabId };
+	const aiTab = getActiveTab(session);
+	return aiTab ? { type: 'ai', id: aiTab.id } : null;
+}
+
+/** Whether `ref` is the standalone tab on screen. False while a tiled group has the panel. */
+function isTabInFront(session: Session, ref: UnifiedTabRef): boolean {
+	if (session.tabGroups?.some((group) => group.id === session.activeGroupId)) return false;
+	const front = resolveSingleViewTabRef(session);
+	return front?.type === ref.type && front.id === ref.id;
+}
+
+/**
+ * Focus patch for the tabs `previous` had selected that are gone from `next`,
+ * whoever closed them. Null when every selected tab is still open.
+ */
+function closedSelectionFocusPatch(previous: Session, next: Session): Partial<Session> | null {
+	const unreadFilterActive = resolveUnreadFilterState();
+	const isActiveAi = (tab: AITab) => tab.id === previous.activeTabId;
+	const aiPatch =
+		previous.aiTabs.some(isActiveAi) && !next.aiTabs.some(isActiveAi)
+			? closedAiTabFocusPatch(previous, next, previous.activeTabId, unreadFilterActive)
+			: null;
+
+	const front = resolveSingleViewTabRef(previous);
+	const frontClosed =
+		front !== null &&
+		front.type !== 'ai' &&
+		front.type !== 'group' &&
+		isTabInFront(previous, front) &&
+		!next[NON_AI_TAB_FIELDS[front.type].tabs]?.some((tab) => tab.id === front.id);
+	const frontPatch = frontClosed
+		? closedTabFocusPatch(previous, next, front, unreadFilterActive)
+		: null;
+
+	return aiPatch || frontPatch ? { ...aiPatch, ...frontPatch } : null;
 }
 
 /**
@@ -962,15 +995,12 @@ function wasFrontAiTabClosed(previous: Session, next: Session): boolean {
  * a tab that is still there, as closing a tab does.
  *
  * Pass `previous`, this client's session before the change, whenever there is
- * one. If the AI tab in front is the one that went away, focus then moves to its
- * neighbor, exactly as `closeTab()` does. Without it the closed tab's position is
- * unknown and the first visible AI tab wins.
+ * one. If the tab in front, of any kind, is the one that went away, focus then
+ * moves to its left neighbor, exactly as a close made here does. Without it the
+ * closed tab's position is unknown and the first visible AI tab wins.
  */
 export function getValidTabSelection(session: Session, previous?: Session) {
-	const neighborPatch =
-		previous && wasFrontAiTabClosed(previous, session)
-			? closedAiTabFocusPatch(previous, session, previous.activeTabId, resolveUnreadFilterState())
-			: null;
+	const neighborPatch = previous ? closedSelectionFocusPatch(previous, session) : null;
 	if (neighborPatch) session = { ...session, ...neighborPatch };
 
 	const terminalMode = session.inputMode === 'terminal';
@@ -1563,20 +1593,74 @@ function resolveUnreadFilterState(explicit?: boolean): boolean {
 	return explicit ?? useUIStore.getState().showUnreadOnly;
 }
 
+/** Where each non-AI tab kind keeps its tabs and its selection on a session. */
+const NON_AI_TAB_FIELDS = {
+	file: { tabs: 'filePreviewTabs', active: 'activeFileTabId' },
+	browser: { tabs: 'browserTabs', active: 'activeBrowserTabId' },
+	sketch: { tabs: 'sketchTabs', active: 'activeSketchTabId' },
+	terminal: { tabs: 'terminalTabs', active: 'activeTerminalTabId' },
+} as const;
+
+type NonAiTabKind = keyof typeof NON_AI_TAB_FIELDS;
+
+/** The nearest ref left of `closed` in `order` that `survives`, else the nearest right of it. */
+function nearestSurvivingRef(
+	order: UnifiedTabRef[],
+	closed: UnifiedTabRef,
+	survives: (ref: UnifiedTabRef) => boolean
+): UnifiedTabRef | undefined {
+	const closedIndex = order.findIndex((ref) => ref.type === closed.type && ref.id === closed.id);
+	if (closedIndex === -1) return undefined;
+	return (
+		order.slice(0, closedIndex).filter(survives).pop() ??
+		order.slice(closedIndex + 1).find(survives)
+	);
+}
+
 /**
- * Focus patch for the tab next to an AI tab that just closed: the nearest
- * surviving tab to its left, else the nearest to its right.
+ * Focus patch for closing the tab (or tiled group) in front: the nearest
+ * surviving tab to its left, else, when it led the strip, the nearest to its right.
  *
- * The one neighbor rule for a closed AI tab. `closeTab()` uses it for a close
- * made here, and `getValidTabSelection()` for a close another client made (every
- * close on Web-Desktop, which the desktop performs).
+ * THE neighbor rule. Every close goes through it, whatever the tab's kind and
+ * whoever closed it: a click or shortcut here, `maestro-cli`, or another client
+ * (every AI tab close on Web-Desktop, which the desktop performs).
  *
  * Neighbors are read from `previous`, where the closed tab still holds its slot,
  * and must still exist in `next`. The order is the one the strip draws: under the
  * unread filter the filtered list is tried first, so a close never lands on a tab
  * the user cannot see, and hidden consult tabs are never candidates.
  *
- * Returns null when no neighbor survives.
+ * Returns null when the closed tab has no slot in the strip (a pane of a tiled
+ * group) or no neighbor survives.
+ */
+export function closedTabFocusPatch(
+	previous: Session,
+	next: Session,
+	closed: UnifiedTabRef,
+	unreadFilterActive = resolveUnreadFilterState()
+): Partial<Session> | null {
+	const openAiIds = new Set(visibleAiTabs(next.aiTabs).map((tab) => tab.id));
+	const openKeys = new Set(getRepairedUnifiedTabOrder(next).map((ref) => `${ref.type}:${ref.id}`));
+	const survives = (ref: UnifiedTabRef) =>
+		ref.type === 'ai' ? openAiIds.has(ref.id) : openKeys.has(`${ref.type}:${ref.id}`);
+
+	const order = getRepairedUnifiedTabOrder(previous);
+	const neighbor =
+		(unreadFilterActive
+			? nearestSurvivingRef(filterUnifiedTabOrderForUnread(previous, order), closed, survives)
+			: undefined) ??
+		nearestSurvivingRef(getNavigableUnifiedTabOrder(previous, order), closed, survives);
+	if (!neighbor) return null;
+	if (neighbor.type !== 'group') return focusFieldsForTabRef(neighbor);
+	const group = next.tabGroups?.find((g) => g.id === neighbor.id);
+	return group ? groupFocusFields(group) : null;
+}
+
+/**
+ * Focus patch for closing the selected AI tab. In front, it follows
+ * {@link closedTabFocusPatch}. Behind a tab of another kind, or in a tiled group,
+ * it is only remembered: the view must not move, so only `activeTabId` changes,
+ * to the AI tab nearest to it.
  */
 function closedAiTabFocusPatch(
 	previous: Session,
@@ -1584,38 +1668,24 @@ function closedAiTabFocusPatch(
 	tabId: string,
 	unreadFilterActive: boolean
 ): Partial<Session> | null {
+	const closed: UnifiedTabRef = { type: 'ai', id: tabId };
+	const frontPatch = isTabInFront(previous, closed)
+		? closedTabFocusPatch(previous, next, closed, unreadFilterActive)
+		: null;
+	if (frontPatch) return frontPatch;
+
 	const openAiIds = new Set(visibleAiTabs(next.aiTabs).map((tab) => tab.id));
-	const openKeys = new Set(getRepairedUnifiedTabOrder(next).map((ref) => `${ref.type}:${ref.id}`));
-	const survives = (ref: UnifiedTabRef) =>
-		ref.type === 'ai' ? openAiIds.has(ref.id) : openKeys.has(`${ref.type}:${ref.id}`);
-	const nearest = (order: UnifiedTabRef[]): UnifiedTabRef | undefined => {
-		const closedIndex = order.findIndex((ref) => ref.type === 'ai' && ref.id === tabId);
-		if (closedIndex === -1) return undefined;
-		return (
-			order.slice(0, closedIndex).filter(survives).pop() ??
-			order.slice(closedIndex + 1).find(survives)
-		);
-	};
-
-	const order = getRepairedUnifiedTabOrder(previous);
+	const survives = (ref: UnifiedTabRef) => ref.type === 'ai' && openAiIds.has(ref.id);
 	const neighbor =
-		(unreadFilterActive ? nearest(filterUnifiedTabOrderForUnread(previous, order)) : undefined) ??
-		nearest(getNavigableUnifiedTabOrder(previous, order));
-	if (neighbor?.type === 'group') {
-		const group = next.tabGroups?.find((g) => g.id === neighbor.id);
-		if (group) return groupFocusFields(group);
-	} else if (neighbor) {
-		return focusFieldsForTabRef(neighbor);
-	}
-
-	// A pane of a tiled group has no slot of its own in the strip. Use its place
-	// among the AI tabs, and leave the group in front.
-	const aiNeighbor = nearest(
-		previous.aiTabs
-			.filter((tab) => !isAiTabHidden(tab) || tab.id === tabId)
-			.map((tab) => ({ type: 'ai', id: tab.id }))
-	);
-	return aiNeighbor ? { activeTabId: aiNeighbor.id } : null;
+		nearestSurvivingRef(getRepairedUnifiedTabOrder(previous), closed, survives) ??
+		// A pane of a tiled group has no slot of its own in the strip, so use its
+		// place among the AI tabs.
+		nearestSurvivingRef(
+			previous.aiTabs.map((tab) => ({ type: 'ai', id: tab.id })),
+			closed,
+			survives
+		);
+	return neighbor ? { activeTabId: neighbor.id } : null;
 }
 
 /**
@@ -1644,7 +1714,8 @@ export interface CloseTabResult {
  * Close an AI tab and optionally add it to the closed tab history.
  * The closed tab is stored in closedTabHistory for potential restoration via Cmd+Shift+T,
  * unless skipHistory is true (e.g., for wizard tabs which should not be restorable).
- * If the closed tab was active, the next tab (or previous if at end) becomes active.
+ * If the closed tab was in front, the tab to its left takes over, of any kind (see
+ * {@link closedTabFocusPatch}). If it was active behind another tab, the view stays.
  * While the unread filter is on, the replacement is picked from the tabs that filter
  * actually shows, so a close never lands the user on a tab that is hidden from them.
  * Closing the last AI tab creates a fresh replacement only when the agent has no
@@ -1716,7 +1787,7 @@ export function closeTab(
 		(session.sketchTabs?.length ?? 0);
 
 	let newActiveTabId = session.activeTabId;
-	// Focus for the neighbor when the closed tab was active - a tab of any kind.
+	// Selection changes when the closed tab was the active AI tab, in front or not.
 	let neighborPatch: Partial<Session> | null = null;
 	let createdFreshTab = false;
 	let freshTabId = '';
@@ -2033,86 +2104,53 @@ export interface CloseFileTabResult {
 function closeUnifiedNonAiTab(
 	session: Session,
 	tabId: string,
-	kind: 'file' | 'browser'
+	kind: NonAiTabKind
 ): CloseFileTabResult | null {
-	const tabs = kind === 'file' ? session?.filePreviewTabs : session?.browserTabs;
-	if (!session || !tabs || tabs.length === 0) return null;
-
+	const fields = NON_AI_TAB_FIELDS[kind];
+	const tabs: readonly { id: string }[] = session?.[fields.tabs] ?? [];
 	const tabToClose = tabs.find((tab) => tab.id === tabId);
 	if (!tabToClose) return null;
 
+	const closed: UnifiedTabRef = { type: kind, id: tabId };
 	const repairedOrder = getRepairedUnifiedTabOrder(session);
-	const unifiedIndex = repairedOrder.findIndex((ref) => ref.type === kind && ref.id === tabId);
-	const closedTabEntry: ClosedTabEntry =
-		kind === 'file'
-			? {
-					type: 'file',
-					tab: { ...(tabToClose as FilePreviewTab) },
-					unifiedIndex: unifiedIndex !== -1 ? unifiedIndex : repairedOrder.length,
-					closedAt: Date.now(),
-				}
-			: {
-					type: 'browser',
-					tab: { ...(tabToClose as BrowserTab) },
-					unifiedIndex: unifiedIndex !== -1 ? unifiedIndex : repairedOrder.length,
-					closedAt: Date.now(),
-				};
+	const isClosed = (ref: UnifiedTabRef) => ref.type === kind && ref.id === tabId;
+	const unifiedIndex = repairedOrder.findIndex(isClosed);
+	// `kind` names the list `tabToClose` came from, so the pair is a valid entry.
+	const closedTabEntry = {
+		type: kind,
+		tab: { ...tabToClose },
+		unifiedIndex: unifiedIndex !== -1 ? unifiedIndex : repairedOrder.length,
+		closedAt: Date.now(),
+	} as ClosedTabEntry;
 
-	const updatedUnifiedTabOrder = repairedOrder.filter(
-		(ref) => !(ref.type === kind && ref.id === tabId)
-	);
-	const isActive =
-		kind === 'file' ? session.activeFileTabId === tabId : session.activeBrowserTabId === tabId;
+	const remainingTabs = tabs.filter((tab) => tab.id !== tabId);
+	const next: Session = {
+		...session,
+		[fields.tabs]: remainingTabs,
+		unifiedTabOrder: repairedOrder.filter((ref) => !isClosed(ref)),
+		unifiedClosedTabHistory: [closedTabEntry, ...(session.unifiedClosedTabHistory || [])].slice(
+			0,
+			MAX_CLOSED_TAB_HISTORY
+		),
+	};
 
 	let focusPatch: Partial<Session> = {};
-	if (isActive) {
-		// Neighbor selection walks the NAVIGABLE order (what the strip renders), while
-		// closedTabEntry.unifiedIndex above stays in persisted-order coordinates so a
-		// reopen lands back in the same slot.
-		const navigableRemaining = getNavigableUnifiedTabOrder(session, updatedUnifiedTabOrder);
-		const navigableIndex = getNavigableUnifiedTabOrder(session, repairedOrder).findIndex(
-			(ref) => ref.type === kind && ref.id === tabId
-		);
-		const fallbackRef =
-			navigableRemaining.length > 0 && navigableIndex !== -1
-				? navigableRemaining[Math.max(0, navigableIndex - 1)]
-				: (navigableRemaining[0] ?? null);
-
-		const noFallbackFocus: Partial<Session> = {
+	if (session[fields.active] === tabId) {
+		focusPatch = closedTabFocusPatch(session, next, closed) ?? {
 			activeFileTabId: null,
 			activeBrowserTabId: null,
 			activeSketchTabId: null,
 			activeTerminalTabId: null,
 			inputMode: 'ai',
 		};
-		if (!fallbackRef) {
-			focusPatch = noFallbackFocus;
-		} else if (fallbackRef.type === 'group') {
-			const group = session.tabGroups?.find((g) => g.id === fallbackRef.id);
-			focusPatch = group ? groupFocusFields(group) : noFallbackFocus;
-		} else {
-			focusPatch = focusFieldsForTabRef(fallbackRef);
-		}
+	} else if (kind === 'terminal' && remainingTabs.length === 0) {
+		// Terminal mode with no terminal left would render nothing.
+		focusPatch = { activeTerminalTabId: null, inputMode: 'ai' };
 	}
-
-	const updatedUnifiedHistory = [closedTabEntry, ...(session.unifiedClosedTabHistory || [])].slice(
-		0,
-		MAX_CLOSED_TAB_HISTORY
-	);
-	const tabsPatch =
-		kind === 'file'
-			? { filePreviewTabs: (tabs as FilePreviewTab[]).filter((tab) => tab.id !== tabId) }
-			: { browserTabs: (tabs as BrowserTab[]).filter((tab) => tab.id !== tabId) };
 
 	return {
 		closedTabEntry,
-		session: ensureAgentHasVisibleTab({
-			...session,
-			...tabsPatch,
-			unifiedTabOrder: updatedUnifiedTabOrder,
-			...focusPatch,
-			unifiedClosedTabHistory: updatedUnifiedHistory,
-		}),
+		session: ensureAgentHasVisibleTab({ ...next, ...focusPatch }),
 	};
 }
 
@@ -2137,56 +2175,19 @@ export interface CloseSketchTabResult {
 /**
  * Close a Sketch Book tab. Only the tab goes: the sketch file and the live
  * `SketchSession` (room socket, bot) stay, so Cmd+Shift+T or reopening the
- * sketch brings the same drawing back. When the closed tab was the visible one,
- * the left neighbor in the navigable order takes over, like every other close.
+ * sketch brings the same drawing back.
  */
 export function closeSketchTab(session: Session, tabId: string): CloseSketchTabResult | null {
-	const tabToClose = session?.sketchTabs?.find((tab) => tab.id === tabId);
-	if (!tabToClose) return null;
+	return closeUnifiedNonAiTab(session, tabId, 'sketch');
+}
 
-	const repairedOrder = getRepairedUnifiedTabOrder(session);
-	const isClosed = (ref: UnifiedTabRef) => ref.type === 'sketch' && ref.id === tabId;
-	const unifiedIndex = repairedOrder.findIndex(isClosed);
-	const closedTabEntry: ClosedTabEntry = {
-		type: 'sketch',
-		tab: { ...tabToClose },
-		unifiedIndex: unifiedIndex !== -1 ? unifiedIndex : repairedOrder.length,
-		closedAt: Date.now(),
-	};
-	const updatedUnifiedTabOrder = repairedOrder.filter((ref) => !isClosed(ref));
-
-	let focusPatch: Partial<Session> = {};
-	if (session.activeSketchTabId === tabId) {
-		// Same two coordinate spaces as closeBrowserTab: the neighbor comes from the
-		// NAVIGABLE order, the reopen slot above from the persisted one.
-		const navigableRemaining = getNavigableUnifiedTabOrder(session, updatedUnifiedTabOrder);
-		const navigableIndex = getNavigableUnifiedTabOrder(session, repairedOrder).findIndex(isClosed);
-		const fallbackRef =
-			navigableRemaining.length > 0 && navigableIndex !== -1
-				? navigableRemaining[Math.max(0, navigableIndex - 1)]
-				: (navigableRemaining[0] ?? null);
-		const group =
-			fallbackRef?.type === 'group'
-				? session.tabGroups?.find((candidate) => candidate.id === fallbackRef.id)
-				: undefined;
-		focusPatch = group
-			? groupFocusFields(group)
-			: { activeSketchTabId: null, ...(fallbackRef ? standaloneFocusPatch(fallbackRef) : {}) };
-	}
-
-	return {
-		closedTabEntry,
-		session: ensureAgentHasVisibleTab({
-			...session,
-			sketchTabs: session.sketchTabs!.filter((tab) => tab.id !== tabId),
-			unifiedTabOrder: updatedUnifiedTabOrder,
-			...focusPatch,
-			unifiedClosedTabHistory: [closedTabEntry, ...(session.unifiedClosedTabHistory || [])].slice(
-				0,
-				MAX_CLOSED_TAB_HISTORY
-			),
-		}),
-	};
+/**
+ * Close a terminal tab. The caller kills its PTY.
+ *
+ * @returns New session with the tab removed, or the same session if it has no such tab
+ */
+export function closeTerminalTab(session: Session, tabId: string): Session {
+	return closeUnifiedNonAiTab(session, tabId, 'terminal')?.session ?? session;
 }
 
 /**
