@@ -1380,3 +1380,112 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
 .pnl-chain[hidden] {
 	display: none;
 }
+
+/* --- Mission Control pills & fleet strip ---------------------------------- */
+
+.pnl-work:has(.pnl-work-head) {
+	display: flex;
+	flex-direction: column;
+	gap: 0.2rem;
+}
+
+.pnl-work:has(.pnl-work-head) > span,
+.pnl-work:has(.pnl-work-head) > small {
+	white-space: normal;
+	overflow: visible;
+	text-overflow: unset;
+}
+
+.pnl-work-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.375rem 0.5rem;
+	min-width: 0;
+}
+
+.pnl-goal .pnl-card-head {
+	flex-wrap: wrap;
+}
+
+.pnl-pill {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+	padding: 0.0625rem 0.45rem;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	font-size: max(0.6875rem, 11px);
+	font-weight: 600;
+	line-height: 1.35;
+	color: var(--text-main);
+	background: color-mix(in srgb, var(--text-main) 6%, var(--bg-main));
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pnl-pill-muted {
+	font-weight: 500;
+	color: var(--pnl-soft);
+}
+
+.pnl-pill[data-tone='on'] {
+	border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+	color: color-mix(in srgb, var(--success) 75%, var(--text-main));
+	background: color-mix(in srgb, var(--success) 12%, var(--bg-main));
+}
+
+.pnl-pill[data-tone='warn'] {
+	border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+	color: var(--pnl-warn);
+	background: color-mix(in srgb, var(--warning) 12%, var(--bg-main));
+}
+
+.pnl-pill[data-tone='bad'] {
+	border-color: color-mix(in srgb, var(--error) 50%, var(--border));
+	color: var(--pnl-bad);
+	background: color-mix(in srgb, var(--error) 12%, var(--bg-main));
+}
+
+.pnl-kbd-hint {
+	display: none;
+}
+
+.pnl-only > li[tabindex='-1']:focus:not(:focus-visible) {
+	outline: none;
+}
+
+@container pnl (min-width: 38rem) {
+	.pnl-kbd-hint {
+		display: inline;
+	}
+}
+
+.pnl-goal-tasks {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+	margin: 0.625rem 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.pnl-goal-task {
+	display: flex;
+	align-items: baseline;
+	gap: 0.5rem;
+	min-width: 0;
+}
+
+.pnl-goal-task-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.pnl-goal-jump {
+	flex: none;
+	margin-left: auto;
+}

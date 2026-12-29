@@ -74,6 +74,37 @@ describe('workspace-pulse', () => {
 			checksPending: 1,
 			failedChecks: ['test-windows'],
 		});
+		const withMetadata = parsePrPulseJson(
+			JSON.stringify({
+				number: 43,
+				url: 'https://github.com/org/repo/pull/43',
+				state: 'OPEN',
+				isDraft: true,
+				headRefOid: 'abc1234',
+				mergeStateStatus: 'BLOCKED',
+				statusCheckRollup: [
+					{
+						name: 'test-windows',
+						status: 'COMPLETED',
+						conclusion: 'FAILURE',
+						detailsUrl: 'https://ci/run/99',
+					},
+				],
+			})
+		);
+		expect(withMetadata).toEqual({
+			number: 43,
+			url: 'https://github.com/org/repo/pull/43',
+			state: 'OPEN',
+			isDraft: true,
+			headRefOid: 'abc1234',
+			mergeStateStatus: 'BLOCKED',
+			checksPassed: 0,
+			checksFailed: 1,
+			checksPending: 0,
+			failedChecks: ['test-windows'],
+			failedCheckTokens: ['test-windows@https://ci/run/99'],
+		});
 		expect(parsePrPulseJson('not json')).toBeUndefined();
 	});
 

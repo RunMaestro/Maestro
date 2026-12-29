@@ -270,16 +270,22 @@ function textsFor(instructions: PianolaInstructions, agentId: string, owners: Ow
 	return [instructions.everywhere ?? STARTER_INSTRUCTIONS, ...chain.reverse()];
 }
 
+/** Ordered instruction layers for one agent, from general to most specific. */
+export const instructionLayersFor = (
+	instructions: PianolaInstructions,
+	agentId: string,
+	owners: Owners
+): string[] =>
+	textsFor(instructions, agentId, owners)
+		.map((text) => text.trim())
+		.filter(Boolean);
+
 /** Everything that applies to one agent, the closest word last so that it wins. */
 export const instructionsFor = (
 	instructions: PianolaInstructions,
 	agentId: string,
 	owners: Owners
-): string =>
-	textsFor(instructions, agentId, owners)
-		.map((text) => text.trim())
-		.filter(Boolean)
-		.join('\n');
+): string => instructionLayersFor(instructions, agentId, owners).join('\n');
 
 /** What a text allows, or null while nobody has read it. */
 export function readingOf(

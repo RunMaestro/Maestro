@@ -58,6 +58,10 @@ import {
 	type PianolaSweepResult,
 } from '../../pianola/pianola-driver-host';
 import {
+	stewardDrivenPullRequests,
+	type PianolaPrWatchResult,
+} from '../../pianola/pianola-pr-watch';
+import {
 	hasInvalidLocalEndpoint,
 	PIANOLA_READER_SETTING,
 	readReaderSetting,
@@ -1426,6 +1430,22 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		return sweepWaitingChats(nativeCallbacks);
 	});
 
+	/** Inspect open PRs and CI status across driven local agents, optionally dispatching CI fixes. */
+	ipcMain.handle(
+		'pianola:pr-status',
+		async (event, rawOptions?: unknown): Promise<PianolaPrWatchResult> => {
+			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+			const mods = await loadPianolaModules();
+			if (!isOwnerCaller(event, mods) && !isActiveCli(event)) {
+				throw new Error('Only the owner or the local CLI can inspect driven PR status.');
+			}
+			const nativeCallbacks = deps.getWebServer?.()?.getPianolaDriverCallbacks();
+			if (!nativeCallbacks) return { prs: [], dispatchedFixes: [] };
+			const dispatchFixes = isRecord(rawOptions) && rawOptions.fix === true;
+			return stewardDrivenPullRequests(nativeCallbacks, { dispatchFixes });
+		}
+	);
+
 	/** Which model gets to read chats is the owner's to say. */
 	ipcMain.handle(
 		'pianola:set-reader',
@@ -1680,10 +1700,12 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 							throw new Error('This task is not waiting for a review any more.');
 						if (task.holdReason === 'acceptance')
 							throw new Error('This task still has to pass its checks.');
-						approved = tasks.markTaskStatus(plan, taskId, 'done', {
-							error: undefined,
-							holdReason: undefined,
-						});
+						approved = tasks.syncPlanCompletedAt(
+							tasks.markTaskStatus(plan, taskId, 'done', {
+								error: undefined,
+								holdReason: undefined,
+							})
+						);
 						return plans.map((entry) => (entry.id === planId ? approved! : entry));
 					});
 				},
@@ -1710,7 +1732,9 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 						const task = plan.tasks.find((entry) => entry.id === taskId);
 						if (!task) throw new Error(`No task with id "${taskId}" in plan "${planId}".`);
 						if (task.status !== 'failed') throw new Error('Only failed tasks can be skipped.');
-						skipped = tasks.propagateBlocked(tasks.markTaskStatus(plan, taskId, 'skipped'));
+						skipped = tasks.syncPlanCompletedAt(
+							tasks.propagateBlocked(tasks.markTaskStatus(plan, taskId, 'skipped'))
+						);
 						return plans.map((entry) => (entry.id === planId ? skipped! : entry));
 					});
 				},

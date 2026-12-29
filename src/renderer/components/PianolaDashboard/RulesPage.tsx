@@ -80,6 +80,129 @@ export function RulesPage({
 	const usage = useMemo(() => ruleUsage(decisions), [decisions]);
 	const [deleting, setDeleting] = useState<PianolaRule | null>(null);
 
+	const exactRulesSection = !(state.error && rules.length === 0) && (
+		<Section
+			title={driving ? 'Exact rules' : 'Rules'}
+			action={
+				<PnlButton
+					kind={rules.length === 0 && !driving ? 'primary' : undefined}
+					disabled={malformed || !state.loaded}
+					onClick={() => onEdit(newRule(rules), true)}
+				>
+					<Plus className="w-4 h-4" aria-hidden="true" /> New rule
+				</PnlButton>
+			}
+		>
+			<p className="pnl-soft mb-3">
+				{malformed
+					? 'They are not shown, because their file cannot be read.'
+					: driving
+						? 'The same answer to the same question, before the instructions are read. Most people need none.'
+						: rules.length === 0
+							? 'You have none yet. Write one when you notice you keep giving the same answer.'
+							: 'Tried from the top. The first rule that fits decides.'}{' '}
+				{!driving &&
+					'High-risk questions, like deploying, pushing or deleting data, skip all of this and always come to you.'}
+			</p>
+			<ol className="pnl-chain" hidden={driving && rules.length === 0}>
+				{rules.map((rule, index) => {
+					const used = usage.get(rule.id);
+					const title = ruleTitle(rule);
+					return (
+						<li
+							key={rule.id}
+							data-does={rule.enabled ? rule.action : undefined}
+							data-off={!rule.enabled || undefined}
+						>
+							<div className="pnl-rule">
+								<div className="pnl-rule-text">
+									{rule.description && !rule.id.startsWith('suggested:') && (
+										<div className="font-medium">{rule.description}</div>
+									)}
+									<div>
+										When {ruleWhere(rule, names)} {ruleWhen(rule)}, {ruleThen(rule)}
+									</div>
+									<div className="pnl-meta">
+										{!rule.enabled && 'Off. '}
+										{describeUsage(used)}
+										{!!used?.undelivered && (
+											<button type="button" className="pnl-link pnl-aside" onClick={onUndelivered}>
+												See what was not delivered
+											</button>
+										)}
+									</div>
+								</div>
+								<div className="pnl-rule-tools">
+									<ToggleSwitch
+										theme={theme}
+										checked={rule.enabled}
+										ariaLabel={`Rule on: ${title}`}
+										onChange={(enabled) => void state.setRuleEnabled(rule.id, enabled)}
+									/>
+									<button
+										type="button"
+										className="pnl-icon ml-2"
+										disabled={index === 0}
+										aria-label={`Try earlier: ${title}`}
+										title="Try earlier"
+										onClick={() => void state.moveRule(rule.id, -1)}
+									>
+										<ArrowUp className="w-4 h-4" />
+									</button>
+									<button
+										type="button"
+										className="pnl-icon"
+										disabled={index === rules.length - 1}
+										aria-label={`Try later: ${title}`}
+										title="Try later"
+										onClick={() => void state.moveRule(rule.id, 1)}
+									>
+										<ArrowDown className="w-4 h-4" />
+									</button>
+									<button
+										type="button"
+										className="pnl-icon"
+										aria-label={`Edit rule: ${title}`}
+										title="Edit"
+										onClick={() => onEdit(rule, false)}
+									>
+										<Pencil className="w-4 h-4" />
+									</button>
+									<button
+										type="button"
+										className="pnl-icon"
+										aria-label={`Delete rule: ${title}`}
+										title="Delete"
+										onClick={() => setDeleting(rule)}
+									>
+										<Trash2 className="w-4 h-4" />
+									</button>
+								</div>
+							</div>
+						</li>
+					);
+				})}
+				{driving ? (
+					<li data-does="auto_answer">
+						<div className="font-medium">Everything else goes by your instructions</div>
+					</li>
+				) : (
+					<>
+						<JudgeStep
+							theme={theme}
+							supervisor={supervisor}
+							judgeName={judgeName}
+							down={judgeDown}
+						/>
+						<li data-does="you">
+							<div className="font-medium">Everything else comes to you</div>
+						</li>
+					</>
+				)}
+			</ol>
+		</Section>
+	);
+
 	return (
 		<>
 			{onlyWatching && (
@@ -129,132 +252,14 @@ export function RulesPage({
 				</Section>
 			)}
 
-			{!(state.error && rules.length === 0) && (
-				<Section
-					title={driving ? 'Exact rules' : 'Rules'}
-					action={
-						<PnlButton
-							kind={rules.length === 0 && !driving ? 'primary' : undefined}
-							disabled={malformed || !state.loaded}
-							onClick={() => onEdit(newRule(rules), true)}
-						>
-							<Plus className="w-4 h-4" aria-hidden="true" /> New rule
-						</PnlButton>
-					}
-				>
-					<p className="pnl-soft mb-3">
-						{malformed
-							? 'They are not shown, because their file cannot be read.'
-							: driving
-								? 'The same answer to the same question, before the instructions are read. Most people need none.'
-								: rules.length === 0
-									? 'You have none yet. Write one when you notice you keep giving the same answer.'
-									: 'Tried from the top. The first rule that fits decides.'}{' '}
-						{!driving &&
-							'High-risk questions, like deploying, pushing or deleting data, skip all of this and always come to you.'}
-					</p>
-					<ol className="pnl-chain" hidden={driving && rules.length === 0}>
-						{rules.map((rule, index) => {
-							const used = usage.get(rule.id);
-							const title = ruleTitle(rule);
-							return (
-								<li
-									key={rule.id}
-									data-does={rule.enabled ? rule.action : undefined}
-									data-off={!rule.enabled || undefined}
-								>
-									<div className="pnl-rule">
-										<div className="pnl-rule-text">
-											{rule.description && !rule.id.startsWith('suggested:') && (
-												<div className="font-medium">{rule.description}</div>
-											)}
-											<div>
-												When {ruleWhere(rule, names)} {ruleWhen(rule)}, {ruleThen(rule)}
-											</div>
-											<div className="pnl-meta">
-												{!rule.enabled && 'Off. '}
-												{describeUsage(used)}
-												{!!used?.undelivered && (
-													<button
-														type="button"
-														className="pnl-link pnl-aside"
-														onClick={onUndelivered}
-													>
-														See what was not delivered
-													</button>
-												)}
-											</div>
-										</div>
-										<div className="pnl-rule-tools">
-											<ToggleSwitch
-												theme={theme}
-												checked={rule.enabled}
-												ariaLabel={`Rule on: ${title}`}
-												onChange={(enabled) => void state.setRuleEnabled(rule.id, enabled)}
-											/>
-											<button
-												type="button"
-												className="pnl-icon ml-2"
-												disabled={index === 0}
-												aria-label={`Try earlier: ${title}`}
-												title="Try earlier"
-												onClick={() => void state.moveRule(rule.id, -1)}
-											>
-												<ArrowUp className="w-4 h-4" />
-											</button>
-											<button
-												type="button"
-												className="pnl-icon"
-												disabled={index === rules.length - 1}
-												aria-label={`Try later: ${title}`}
-												title="Try later"
-												onClick={() => void state.moveRule(rule.id, 1)}
-											>
-												<ArrowDown className="w-4 h-4" />
-											</button>
-											<button
-												type="button"
-												className="pnl-icon"
-												aria-label={`Edit rule: ${title}`}
-												title="Edit"
-												onClick={() => onEdit(rule, false)}
-											>
-												<Pencil className="w-4 h-4" />
-											</button>
-											<button
-												type="button"
-												className="pnl-icon"
-												aria-label={`Delete rule: ${title}`}
-												title="Delete"
-												onClick={() => setDeleting(rule)}
-											>
-												<Trash2 className="w-4 h-4" />
-											</button>
-										</div>
-									</div>
-								</li>
-							);
-						})}
-						{driving ? (
-							<li data-does="auto_answer">
-								<div className="font-medium">Everything else goes by your instructions</div>
-							</li>
-						) : (
-							<>
-								<JudgeStep
-									theme={theme}
-									supervisor={supervisor}
-									judgeName={judgeName}
-									down={judgeDown}
-								/>
-								<li data-does="you">
-									<div className="font-medium">Everything else comes to you</div>
-								</li>
-							</>
-						)}
-					</ol>
-				</Section>
-			)}
+			{driving
+				? exactRulesSection && (
+						<details className="pnl-more" open={rules.length > 0}>
+							<summary>Legacy exact rules ({rules.length})</summary>
+							<div className="mt-3">{exactRulesSection}</div>
+						</details>
+					)
+				: exactRulesSection}
 
 			{!driving && (
 				<ProfileSuggestion
