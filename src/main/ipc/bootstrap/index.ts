@@ -40,6 +40,7 @@ import {
 	registerWebHandlers,
 	registerWebLoginHandlers,
 	registerDevServerHandlers,
+	registerSelfImproveHandlers,
 	registerPromptLinkHandlers,
 	registerLeaderboardHandlers,
 	registerNotificationsHandlers,
@@ -117,6 +118,19 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// Automatic dev server setup and tunnel reverse-proxy management.
 	registerDevServerHandlers({
+		safeSend: deps.safeSend,
+	});
+
+	// Built-in Recursive Self-Improvement Loop (Auto-Optimize) handlers & lifecycle.
+	registerSelfImproveHandlers({
+		app: deps.app,
+		getProcessManager: deps.getProcessManager,
+		getAgentDetector: deps.getAgentDetector,
+		settingsStore: deps.settingsStore,
+		agentConfigsStore: deps.agentConfigsStore,
+		sessionsStore: deps.sessionsStore,
+		getMainWindow: deps.getMainWindow,
+		getWindowRegistry: () => deps.windowRegistry,
 		safeSend: deps.safeSend,
 	});
 

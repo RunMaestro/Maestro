@@ -41,7 +41,7 @@ export function buildWebSettingsSnapshot(settingsStore: SettingsStoreInterface):
 		fontSize: settingsStore.get('fontSize', 14) as number,
 		enterToSendAI: settingsStore.get('enterToSendAI', false) as boolean,
 		defaultSaveToHistory: settingsStore.get('defaultSaveToHistory', true) as boolean,
-		defaultShowThinking: settingsStore.get('defaultShowThinking', 'off') as string,
+		defaultShowThinking: settingsStore.get('defaultShowThinking', 'on') as string,
 		autoScroll: true,
 		notificationsEnabled: settingsStore.get('osNotificationsEnabled', true) as boolean,
 		audioFeedbackEnabled: settingsStore.get('audioFeedbackEnabled', false) as boolean,

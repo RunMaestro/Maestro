@@ -147,6 +147,7 @@ export {
 export type { WebHandlerDependencies };
 export { registerWebLoginHandlers };
 export { registerDevServerHandlers };
+export { registerSelfImproveHandlers };
 export type { DevServerHandlerDependencies };
 export { registerPromptLinkHandlers };
 export { registerLeaderboardHandlers };

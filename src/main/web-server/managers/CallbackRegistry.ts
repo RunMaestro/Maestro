@@ -893,7 +893,7 @@ export class CallbackRegistry {
 			fontSize: 14,
 			enterToSendAI: false,
 			defaultSaveToHistory: true,
-			defaultShowThinking: 'off',
+			defaultShowThinking: 'on',
 			autoScroll: true,
 			notificationsEnabled: true,
 			audioFeedbackEnabled: false,

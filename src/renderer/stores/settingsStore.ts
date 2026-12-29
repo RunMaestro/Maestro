@@ -777,7 +777,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		crossAgentHandoffsWritable: true,
 		defaultSaveToHistory: true,
 		synopsisDebounceSeconds: 0,
-		defaultShowThinking: 'off',
+		defaultShowThinking: 'on',
 		showToolCalls: false,
 		leftSidebarWidth: 256,
 		rightPanelWidth: 384,

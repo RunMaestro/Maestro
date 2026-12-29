@@ -212,7 +212,7 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		// carries no images, so it stays false here. Prompt-only stdin delivery is
 		// wired through stdinPromptArgs / stdinPromptMessage in definitions.ts.
 		supportsStreamJsonInput: false,
-		supportsThinkingDisplay: false, // thinking_tokens are counted, but no reasoning text step type is documented
+		supportsThinkingDisplay: true, // step_update emits live text_delta chunks routed to the streaming thinking display
 		supportsContextMerge: true, // Context can be delivered through the prompt
 		supportsContextExport: false, // Requires session storage
 		supportsWizard: false, // Structured-output wizard flow unverified against a live CLI

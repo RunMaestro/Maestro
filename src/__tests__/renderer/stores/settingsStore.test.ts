@@ -103,7 +103,7 @@ function resetStore() {
 		enterToSendAI: true,
 		enterToSendAIExpanded: false,
 		defaultSaveToHistory: true,
-		defaultShowThinking: 'off',
+		defaultShowThinking: 'on',
 		showToolCalls: false,
 		leftSidebarWidth: 256,
 		rightPanelWidth: 384,
@@ -279,7 +279,7 @@ describe('settingsStore', () => {
 			expect(state.enterToSendAI).toBe(true);
 			expect(state.enterToSendAIExpanded).toBe(false);
 			expect(state.defaultSaveToHistory).toBe(true);
-			expect(state.defaultShowThinking).toBe('off');
+			expect(state.defaultShowThinking).toBe('on');
 			expect(state.showToolCalls).toBe(false);
 			expect(state.leftSidebarWidth).toBe(256);
 			expect(state.rightPanelWidth).toBe(384);
