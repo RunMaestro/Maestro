@@ -93,10 +93,11 @@ export function hasInvalidLocalEndpoint(raw: unknown): boolean {
 	return normalizeLocalEndpoint(raw) === undefined;
 }
 
-/** The stored choice. Anything unreadable falls back to the default (`strong`). */
+/** The stored choice. Anything unreadable falls back to the default (`tiered`). */
 export function readReaderSetting(raw: unknown): PianolaReaderSetting {
-	if (!isRecord(raw)) return { mode: 'strong' };
+	if (!isRecord(raw)) return { mode: 'tiered' };
 	if (raw.mode === 'tiered') return { mode: 'tiered' };
+	if (raw.mode === 'strong') return { mode: 'strong' };
 	if (raw.mode === 'small') return { mode: 'small' };
 	if (raw.mode === 'custom' && isMemoryCliProvider(raw.provider)) {
 		const model = typeof raw.model === 'string' ? raw.model.trim().slice(0, 200) : '';
@@ -110,7 +111,7 @@ export function readReaderSetting(raw: unknown): PianolaReaderSetting {
 			...(endpoint && endpoint !== DEFAULT_LOCAL_ENDPOINT ? { endpoint } : {}),
 		};
 	}
-	return { mode: 'strong' };
+	return { mode: 'tiered' };
 }
 
 /** The Claude models for a turn over Oh My Pi, which reaches many vendors. */

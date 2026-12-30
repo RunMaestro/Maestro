@@ -261,7 +261,28 @@ export function MemorySetup({
 			}}
 		>
 			<section aria-labelledby="pnl-memory-history">
-				<h3 id="pnl-memory-history">1. Which history is yours?</h3>
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<h3 id="pnl-memory-history">1. Which history is yours?</h3>
+					{found.length > 1 && found.some((row) => !row.mine) && (
+						<PnlButton
+							kind="quiet"
+							disabled={busy}
+							onClick={() => {
+								const foundIndexes = new Set(found.map((row) => row.index));
+								onChange({
+									...config,
+									roots: config.roots.map((root, idx) =>
+										foundIndexes.has(idx)
+											? { ...root, enabled: true, authorship: 'human', userId: config.userId }
+											: root
+									),
+								});
+							}}
+						>
+							Select all found ({found.length})
+						</PnlButton>
+					)}
+				</div>
 				<p className="pnl-soft">
 					Tick only accounts you use yourself. Shared or automated history teaches Pianola somebody
 					else's habits.

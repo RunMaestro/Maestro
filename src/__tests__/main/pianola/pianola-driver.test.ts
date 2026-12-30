@@ -525,9 +525,17 @@ describe('keeping an agent going', () => {
 });
 
 describe('which model reads', () => {
-	it('is the strongest of the provider the chat already goes to, never another provider', () => {
+	it('defaults to tiered fast-first on the same provider, and strong keeps fallback', () => {
 		expect(
 			resolveReaderChoice(undefined, { toolType: 'claude-code', customModel: 'haiku' })
+		).toEqual({
+			mode: 'cli',
+			provider: 'claude-code',
+			model: 'opus',
+			fastModel: 'haiku',
+		});
+		expect(
+			resolveReaderChoice({ mode: 'strong' }, { toolType: 'claude-code', customModel: 'haiku' })
 		).toEqual({
 			mode: 'cli',
 			provider: 'claude-code',

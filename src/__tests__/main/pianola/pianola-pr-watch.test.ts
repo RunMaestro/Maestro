@@ -525,6 +525,7 @@ describe('pianola-pr-watch', () => {
 			readerDeps: fakeReaderDeps,
 		});
 		expect(res.dispatchedFixes).toEqual([]);
+		expect(res.skippedFixes).toEqual([{ prNumber: 2506, reason: 'agent tab is currently busy' }]);
 		expect(native.executeCommand).not.toHaveBeenCalled();
 	});
 });

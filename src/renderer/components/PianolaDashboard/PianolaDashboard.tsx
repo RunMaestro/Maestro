@@ -19,6 +19,7 @@ import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { useUIStore, type PianolaPage } from '../../stores/uiStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
@@ -96,6 +97,8 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	usePianolaFeedPolling('open');
 	const { decisions, portfolio: snapshot, loaded, error } = usePianolaFeedStore();
 	const sessions = useSessionStore((state) => state.sessions);
+	const autoFixEnabled = useSettingsStore((state) => state.pianolaAutoFixEnabled);
+	const setAutoFixEnabled = useSettingsStore((state) => state.setPianolaAutoFixEnabled);
 	const supervisor = usePianolaSupervisor();
 	const status = usePianolaStatus();
 	const { state, overview, coverage, driving, held, judgeDown, needs, portfolio, tasksHeld } =
@@ -150,10 +153,18 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 			if (gen === prRequestGenRef.current) {
 				setOpenPrs(res.prs);
 			}
-			if (fix && fixGen === prFixGenRef.current && res.dispatchedFixes.length > 0) {
-				setSweepMessage(
-					`Dispatched CI fix prompts for ${res.dispatchedFixes.map((f) => `PR #${f.prNumber}`).join(', ')}.`
-				);
+			if (fix && fixGen === prFixGenRef.current) {
+				if (res.dispatchedFixes.length > 0) {
+					setSweepMessage(
+						`Dispatched CI fix prompts for ${res.dispatchedFixes.map((f) => `PR #${f.prNumber}`).join(', ')}.`
+					);
+				} else if (res.skippedFixes && res.skippedFixes.length > 0) {
+					setSweepMessage(
+						res.skippedFixes.map((s) => `PR #${s.prNumber} skipped: ${s.reason}.`).join(' ')
+					);
+				} else {
+					setSweepMessage('No failing PRs needed a CI fix dispatch.');
+				}
 			}
 		} catch (err) {
 			if (fix && mountedRef.current && fixGen === prFixGenRef.current) {
@@ -532,6 +543,22 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							<OpenPullRequests
 								prs={openPrs}
 								fixing={fixingPrs}
+								autoFixEnabled={autoFixEnabled}
+								onEnableAutoFix={() => {
+									void setAutoFixEnabled(true)
+										.then(() =>
+											setSweepMessage(
+												'Automatic repairs enabled for failing PR CI checks and task plans.'
+											)
+										)
+										.catch((err: unknown) =>
+											notifyToast({
+												color: 'red',
+												title: 'Pianola',
+												message: `Could not enable automatic repairs: ${ipcErrorMessage(err)}`,
+											})
+										);
+								}}
 								onFixFailing={() => void refreshPrStatus(true)}
 								onOpen={onJumpToAgent}
 							/>

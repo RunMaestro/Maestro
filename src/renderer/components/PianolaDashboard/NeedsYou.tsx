@@ -598,30 +598,58 @@ export function NeedsYou({
 		pendingFocusKeyRef.current = null;
 		itemRefs.current.get(open)?.focus();
 	}, [open]);
-	const onInboxKeyDown = (event: KeyboardEvent<HTMLUListElement>): void => {
-		const tag = (event.target as HTMLElement | null)?.tagName;
-		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-		if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+	const handleInboxKey = (
+		key: string,
+		target: EventTarget | null,
+		metaOrCtrlOrAlt: boolean,
+		preventDefault: () => void
+	): void => {
+		if (entries.length === 0 || metaOrCtrlOrAlt) return;
+		const el = target as HTMLElement | null;
+		const tag = el?.tagName;
+		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
+		if (el?.closest('[role="dialog"], [aria-modal="true"]')) return;
 		const idx = Math.max(
 			0,
 			entries.findIndex((entry) => entry.key === open)
 		);
-		if (event.key === 'j' || event.key === 'ArrowDown') {
-			event.preventDefault();
+		if (key === 'j' || key === 'ArrowDown') {
+			preventDefault();
 			const next = entries[(idx + 1) % entries.length];
 			if (next) selectEntry(next.key);
-		} else if (event.key === 'k' || event.key === 'ArrowUp') {
-			event.preventDefault();
+		} else if (key === 'k' || key === 'ArrowUp') {
+			preventDefault();
 			const prev = entries[(idx - 1 + entries.length) % entries.length];
 			if (prev) selectEntry(prev.key);
-		} else if (event.key === 'o') {
+		} else if (key === 'o') {
 			const active = entries[idx];
 			if (active?.agentId) {
-				event.preventDefault();
+				preventDefault();
 				onOpen(active.agentId, active.tabId);
 			}
 		}
 	};
+
+	const onInboxKeyDown = (event: KeyboardEvent<HTMLUListElement>): void => {
+		handleInboxKey(event.key, event.target, event.metaKey || event.ctrlKey || event.altKey, () =>
+			event.preventDefault()
+		);
+	};
+
+	useEffect(() => {
+		if (entries.length === 0) return;
+		const onWindowKeyDown = (event: globalThis.KeyboardEvent): void => {
+			if (event.defaultPrevented) return;
+			// Only bind j/k/o globally (arrows should keep scrolling normally outside the list).
+			if (event.key !== 'j' && event.key !== 'k' && event.key !== 'o') return;
+			handleInboxKey(event.key, event.target, event.metaKey || event.ctrlKey || event.altKey, () =>
+				event.preventDefault()
+			);
+		};
+		window.addEventListener('keydown', onWindowKeyDown);
+		return () => window.removeEventListener('keydown', onWindowKeyDown);
+	});
 	const card = (entry: BriefingEntry): ReactNode => {
 		switch (entry.type) {
 			case 'question': {

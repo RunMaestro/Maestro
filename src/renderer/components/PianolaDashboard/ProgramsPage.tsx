@@ -1,11 +1,13 @@
 /** Standing programs and their plans. Only shown to people who have some. */
 
+import { useState } from 'react';
 import type { PianolaBriefProgram } from '../../../shared/pianola/pianola-programs';
 import { formatRelativeTime } from '../../../shared/formatters';
+import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { Dot, FailureNotice, Notice, PnlButton, Section, type Tone } from './controls';
 import { usePianolaAction } from './ProgramItems';
 import { programNeeds, type PortfolioData, type ProgramGroup } from './programs';
-import type { PianolaStatus } from './usePianolaFeed';
+import { refreshPianolaFeed, type PianolaStatus } from './usePianolaFeed';
 
 const tasks = (n: number): string => (n === 1 ? '1 task' : `${n} tasks`);
 
@@ -118,6 +120,28 @@ export function ProgramsPage({
 	onShowNeeds: () => void;
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
+	const [mergingId, setMergingId] = useState<string | null>(null);
+	const [mergeError, setMergeError] = useState<string | null>(null);
+	const [mergedIds, setMergedIds] = useState<Record<string, boolean>>({});
+
+	const handleMergeReviewed = async (runId: string): Promise<void> => {
+		if (!window.maestro.pianola.mergeReviewed || mergingId) return;
+		setMergingId(runId);
+		setMergeError(null);
+		try {
+			const res = await window.maestro.pianola.mergeReviewed(runId);
+			if (!res.ok) {
+				setMergeError(res.error ?? 'Reviewed merge did not complete.');
+			} else {
+				setMergedIds((prev) => ({ ...prev, [runId]: true }));
+				await refreshPianolaFeed();
+			}
+		} catch (err) {
+			setMergeError(ipcErrorMessage(err));
+		} finally {
+			setMergingId(null);
+		}
+	};
 	return (
 		<>
 			{held && (
@@ -177,22 +201,50 @@ export function ProgramsPage({
 				)}
 			</Section>
 			<Section title="Verified results">
+				{mergeError && <FailureNotice what="Reviewed merge could not finish" error={mergeError} />}
 				{portfolio.results.length === 0 ? (
 					<p className="pnl-soft">
 						None yet. A task counts once it is done and an independent check has passed.
 					</p>
 				) : (
 					<Groups groups={portfolio.results}>
-						{(result) => (
-							<div className="pnl-agent">
-								<Dot tone="on" />
-								<span className="min-w-0">
-									<span className="block pnl-truncate">{result.taskTitle}</span>
-									<span className="block pnl-meta pnl-truncate">{result.planTitle}</span>
-								</span>
-								<span className="pnl-meta">{formatRelativeTime(result.completedAt)}</span>
-							</div>
-						)}
+						{(result) => {
+							const isMerged = result.merged || (result.runId ? mergedIds[result.runId] : false);
+							const canMerge =
+								!isMerged &&
+								result.canMergeReviewed &&
+								!!result.runId &&
+								typeof window.maestro.pianola.mergeReviewed === 'function';
+							return (
+								<div className="pnl-agent">
+									<Dot tone="on" />
+									<span className="min-w-0">
+										<span className="block pnl-truncate">{result.taskTitle}</span>
+										<span className="block pnl-meta pnl-truncate">
+											{result.planTitle}
+											{result.branch && result.baseBranch
+												? ` (${result.branch} -> ${result.baseBranch})`
+												: ''}
+										</span>
+									</span>
+									{isMerged && (
+										<span className="pnl-pill" data-tone="on">
+											Merged
+										</span>
+									)}
+									{canMerge && (
+										<PnlButton
+											kind="primary"
+											disabled={mergingId === result.runId}
+											onClick={() => void handleMergeReviewed(result.runId!)}
+										>
+											{mergingId === result.runId ? 'Merging...' : 'Merge reviewed'}
+										</PnlButton>
+									)}
+									<span className="pnl-meta">{formatRelativeTime(result.completedAt)}</span>
+								</div>
+							);
+						}}
 					</Groups>
 				)}
 			</Section>

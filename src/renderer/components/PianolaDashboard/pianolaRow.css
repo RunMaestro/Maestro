@@ -37,6 +37,7 @@
 }
 
 .pnl-row-pill {
+	position: relative;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -50,6 +51,12 @@
 	letter-spacing: 0.01em;
 	cursor: pointer;
 	transition: opacity 120ms ease;
+}
+
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) .pnl-row-pill::after {
+	content: '';
+	position: absolute;
+	inset: -13px -8px;
 }
 
 .pnl-row-pill:hover:not(:disabled) {
