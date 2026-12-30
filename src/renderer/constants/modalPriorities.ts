@@ -154,6 +154,9 @@ export const MODAL_PRIORITIES = {
 	/** Link a Federation host as a station in the Left Bar. */
 	LINK_STATION: 825,
 
+	/** Remote Desktop Access: let another Maestro control this computer */
+	REMOTE_DESKTOP_ACCESS: 824,
+
 	/** Create new group modal */
 	CREATE_GROUP: 800,
 

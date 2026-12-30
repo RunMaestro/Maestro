@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as runtimeContext from '../../../renderer/utils/runtimeContext';
 import { resetStore } from '../../helpers/resetStores';
 import { openUiSurface, openUiSurfaceAndConfirm } from '../../../renderer/utils/openUiSurface';
 import { registerLayerIdReader } from '../../../renderer/services/layerPresence';
@@ -37,6 +38,22 @@ describe('openUiSurface - feedback', () => {
 
 		expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
 		expect(selectModalOpen('feedback')(useModalStore.getState())).toBe(true);
+	});
+});
+
+describe('openUiSurface - remote-desktop-access', () => {
+	beforeEach(() => useModalStore.getState().closeModal('remoteDesktopAccess'));
+	afterEach(() => vi.restoreAllMocks());
+
+	it('opens the modal in the desktop app', () => {
+		expect(openUiSurface('remote-desktop-access')).toEqual({ ok: true });
+		expect(selectModalOpen('remoteDesktopAccess')(useModalStore.getState())).toBe(true);
+	});
+
+	it('refuses in a browser, where nobody may approve a device', () => {
+		vi.spyOn(runtimeContext, 'isWebDesktop').mockReturnValue(true);
+		expect(openUiSurface('remote-desktop-access')).toMatchObject({ ok: false });
+		expect(selectModalOpen('remoteDesktopAccess')(useModalStore.getState())).toBe(false);
 	});
 });
 

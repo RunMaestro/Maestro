@@ -469,6 +469,7 @@ export type ModalId =
 	| 'moveToHost'
 	| 'addHostedAgent'
 	| 'linkStation'
+	| 'remoteDesktopAccess'
 	| 'renameInstance'
 	| 'agentError'
 	| 'reauth'

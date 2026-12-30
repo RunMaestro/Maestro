@@ -7,6 +7,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import { mockTheme } from '../../../helpers/mockTheme';
 import { LiveOverlayPanel } from '../../../../renderer/components/SessionList/LiveOverlayPanel';
 import { useLiveOverlay } from '../../../../renderer/hooks/remote/useLiveOverlay';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
 import type { NamedTunnelSummary } from '../../../../shared/liveMode';
 import type { StableLinkSummary } from '../../../../shared/stableLink';
 
@@ -55,52 +56,21 @@ function renderPanel(overrides: Partial<PanelProps> = {}) {
 }
 
 describe('LiveOverlayPanel', () => {
-	const openLitePairing = vi.fn<() => Promise<void>>();
-
 	beforeEach(() => {
 		webDesktopMode = false;
-		openLitePairing.mockReset().mockResolvedValue(undefined);
-		(
-			window as unknown as { maestro: { webserver: { openLitePairing: typeof openLitePairing } } }
-		).maestro = {
-			webserver: { openLitePairing },
-		};
+		useModalStore.getState().closeModal('remoteDesktopAccess');
 	});
 
 	afterEach(() => {
 		vi.clearAllMocks();
 	});
 
-	it('invokes openLitePairing, disables while pending, and surfaces errors', async () => {
-		let rejectPairing!: (error: Error) => void;
-		openLitePairing.mockImplementationOnce(
-			() =>
-				new Promise<void>((_resolve, reject) => {
-					rejectPairing = reject;
-				})
-		);
-
-		renderPanel();
-
-		const pairBtn = screen.getByRole('button', {
-			name: 'Pair for Remote Desktop Access',
-		}) as HTMLButtonElement;
-		fireEvent.click(pairBtn);
-
-		expect(openLitePairing).toHaveBeenCalledTimes(1);
-		expect(pairBtn.disabled).toBe(true);
-
-		rejectPairing(new Error('Existing Maestro server is not running'));
-
-		await waitFor(
-			() => {
-				expect(screen.getByRole('alert').textContent).toBe(
-					'Existing Maestro server is not running'
-				);
-				expect(pairBtn.disabled).toBe(false);
-			},
-			{ interval: 5 }
-		);
+	it('opens the Remote Desktop Access modal and closes itself', () => {
+		const setLiveOverlayOpen = vi.fn();
+		renderPanel({ setLiveOverlayOpen });
+		fireEvent.click(screen.getByRole('button', { name: 'Pair for Remote Desktop Access' }));
+		expect(useModalStore.getState().isOpen('remoteDesktopAccess')).toBe(true);
+		expect(setLiveOverlayOpen).toHaveBeenCalledWith(false);
 	});
 
 	it('keeps Open in Browser and Turn Off adjacent, with Remote Desktop Access last', () => {

@@ -48,6 +48,7 @@ import {
 } from '../../web-server/live-mode';
 import { createSafeSend, isWebContentsAvailable } from '../../utils/safe-send';
 import type { tunnelManager } from '../../tunnel-manager';
+import { registerRemoteAccessHandlers } from './remote-access';
 
 /**
  * Tell every window (and web-desktop client) a setting main wrote itself: the
@@ -636,14 +637,7 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	});
 
 	// Web server management
-	ipcMain.handle('webserver:openLitePairing', async (event) => {
-		const parent = BrowserWindow.fromWebContents(event.sender);
-		if (!parent || event.senderFrame !== event.sender.mainFrame)
-			throw new Error('Host-local window required');
-		const server = getWebServer();
-		if (!server?.isActive()) throw new Error('Existing Maestro server is not running');
-		await server.openLitePairing(parent);
-	});
+	registerRemoteAccessHandlers(getWebServer);
 	ipcMain.handle('webserver:getUrl', async () => {
 		return getWebServer()?.getSecureUrl();
 	});

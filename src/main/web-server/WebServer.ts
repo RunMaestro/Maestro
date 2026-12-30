@@ -46,7 +46,12 @@ import { app, type BrowserWindow } from 'electron';
 import { tunnelManager } from '../tunnel-manager';
 import { clearCloudflaredCache, isCloudflaredInstalled } from '../utils/cliDetection';
 import { getLiveModeController } from './live-mode';
-import { HostPairingWindow } from '../lite/pairing/host-window';
+import { HostAccess } from '../lite/pairing/host-access';
+import type {
+	RemoteAccessAction,
+	RemoteAccessPayload,
+	RemoteAccessState,
+} from '../../shared/remoteDesktopAccess';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
 import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
 import { registerPairingRoutes } from '../lite/pairing/routes';
@@ -152,7 +157,7 @@ export interface WebServerOptions {
 export class WebServer {
 	private server: FastifyInstance;
 	private port: number;
-	private litePairing = new HostPairingWindow();
+	private litePairing = new HostAccess();
 	private startedCloudflareTunnel = false;
 	private pendingTunnelStart: Promise<unknown> | null = null;
 	private getPairingParent: () => BrowserWindow | null = () => null;
@@ -223,11 +228,22 @@ export class WebServer {
 		};
 	}
 	/** Open the host owner's pairing controls using the running server's identity and scoped private listeners. */
-	async openLitePairing(parent: BrowserWindow): Promise<void> {
+	async openRemoteAccess(viewer: BrowserWindow): Promise<RemoteAccessState> {
 		if (!this.isRunning || !this.getRemoteHostStatus)
 			throw new Error('Existing Maestro server must be running');
 		const status = await this.getRemoteHostStatus();
-		await this.litePairing.open(parent, status.instanceId, this.buildLitePairingOptions(status));
+		return this.litePairing.open(viewer, status.instanceId, this.buildLitePairingOptions(status));
+	}
+	/** Run one of the host owner's pairing controls for a window that has them open. */
+	remoteAccessAction(
+		viewer: BrowserWindow,
+		action: RemoteAccessAction,
+		payload?: RemoteAccessPayload
+	): Promise<RemoteAccessState> {
+		return this.litePairing.act(viewer, action, payload);
+	}
+	closeRemoteAccess(viewer: BrowserWindow): void {
+		this.litePairing.closeControls(viewer);
 	}
 	private isRunning: boolean = false;
 	private webClients: Map<string, WebClient> = new Map();

@@ -77,6 +77,7 @@ import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
 import { buildAgentModalCommands } from './commands/agentModalCommands';
 import { buildCurtainsCommands } from './commands/curtainsCommands';
+import { buildRemoteAccessCommands } from './commands/remoteAccessCommands';
 import { closeCurtains } from '../../services/curtains';
 import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -850,6 +851,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				openAgentModals: () => useModalStore.getState().openModal('agentModals'),
 				setQuickActionOpen,
 				shortcut: shortcuts.agentModals,
+			}),
+			...buildRemoteAccessCommands({
+				available: !isWebDesktop(),
+				openRemoteAccess: () => openModal('remoteDesktopAccess'),
+				setQuickActionOpen,
+				shortcut: shortcuts.remoteDesktopAccess,
 			}),
 			...buildCurtainsCommands({
 				closeCurtains: () => void closeCurtains(),

@@ -186,6 +186,13 @@ export function openUiSurface(
 			else useModalStore.getState().openModal('feedback');
 			return { ok: true };
 		}
+		case 'remote-desktop-access':
+			// Approving a device is for the person at the desktop app.
+			if (isWebDesktop()) {
+				return { ok: false, error: 'Remote Desktop Access is available only in the desktop app' };
+			}
+			openModal('remoteDesktopAccess');
+			return { ok: true };
 		default:
 			// Surfaces with no data payload open generically - one line here beats
 			// a switch arm per modal that would drift as the registry grows.

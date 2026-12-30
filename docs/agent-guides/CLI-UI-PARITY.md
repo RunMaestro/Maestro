@@ -1036,9 +1036,12 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   desktop app or an authorized web session can dismiss them.
 - **Host LAN and Tailscale access controls** (enable, disable, select a LAN
   interface, and inspect access state in Remote Desktop Access / Manage access).
-  These remain in the protected native host window as a deliberate human-consent
-  design choice. Enabling a private listener requires the host owner's review;
-  no CLI verbs expose these controls. This is not Live mode: the LIVE pill
+  These stay in the desktop app's Remote Desktop Access modal as a deliberate
+  human-consent design choice. Enabling a private listener requires the host
+  owner's review; no CLI verbs expose these controls, and the handlers refuse
+  any caller that is not a desktop window (`desktopWindowOf()`).
+  `maestro-cli open remote-desktop-access` shows the modal, and nothing more.
+  This is not Live mode: the LIVE pill
   has no consent step, so `live on|off` mirrors it (see the Covered row).
 - **Run a DataviewJS block again, or Run once** (Run again on a block whose
   script timed out, crashed its sandbox, or failed to load; Run once on the

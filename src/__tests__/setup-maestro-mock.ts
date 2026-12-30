@@ -981,6 +981,13 @@ export function createMockMaestro() {
 			onStateChanged: vi.fn(() => () => {}),
 			onSetupProgress: vi.fn(() => () => {}),
 		},
+		// Remote Desktop Access. A test that opens the modal supplies its own state.
+		remoteAccess: {
+			open: vi.fn().mockRejectedValue(new Error('No synthetic access state')),
+			action: vi.fn().mockRejectedValue(new Error('No synthetic access state')),
+			close: vi.fn().mockResolvedValue(undefined),
+			onVisibility: vi.fn(() => () => {}),
+		},
 		// Quick Chat (floating window + its engine). Subscriptions return a no-op
 		// unsubscribe so App's engine hook mounts and cleans up in every render test.
 		quickChat: {

@@ -8,6 +8,7 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 
 import type { TunnelStatus } from '../../hooks/remote/useLiveOverlay';
 import { openUrl } from '../../utils/openUrl';
+import { useModalStore } from '../../stores/modalStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { isImeComposing } from '../../utils/ime';
 import type { NamedTunnelSummary } from '../../../shared/liveMode';
@@ -84,8 +85,6 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 }: LiveOverlayPanelProps) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [isPersistPending, setIsPersistPending] = useState(false);
-	const [isOpeningPairing, setIsOpeningPairing] = useState(false);
-	const [pairingError, setPairingError] = useState('');
 	const [editingNamedTunnel, setEditingNamedTunnel] = useState(false);
 	const [position, setPosition] = useState<{
 		top: number;
@@ -140,21 +139,6 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 			setIsPersistPending(false);
 		}
 	}, [setPersistentWebLink, persistentWebLink]);
-
-	const handleOpenLitePairing = useCallback(async () => {
-		if (isOpeningPairing) return;
-		setIsOpeningPairing(true);
-		setPairingError('');
-		try {
-			await window.maestro.webserver.openLitePairing();
-		} catch (error) {
-			setPairingError(
-				error instanceof Error ? error.message : 'Could not open Remote Desktop Access.'
-			);
-		} finally {
-			setIsOpeningPairing(false);
-		}
-	}, [isOpeningPairing]);
 
 	return (
 		<div
@@ -663,9 +647,11 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 							<button
 								type="button"
 								aria-label="Pair for Remote Desktop Access"
-								disabled={isOpeningPairing}
-								onClick={() => void handleOpenLitePairing()}
-								className="px-2.5 py-1 rounded text-2xs font-medium border flex items-center gap-1.5 shrink-0 transition-colors hover:bg-white/10 disabled:opacity-50"
+								onClick={() => {
+									setLiveOverlayOpen(false);
+									useModalStore.getState().openModal('remoteDesktopAccess');
+								}}
+								className="px-2.5 py-1 rounded text-2xs font-medium border flex items-center gap-1.5 shrink-0 transition-colors hover:bg-white/10"
 								style={{
 									color: theme.colors.textMain,
 									borderColor: theme.colors.border,
@@ -676,11 +662,6 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 								<span>Pair</span>
 							</button>
 						</div>
-						{pairingError && (
-							<p role="alert" className="text-2xs mt-1.5" style={{ color: theme.colors.error }}>
-								{pairingError}
-							</p>
-						)}
 					</div>
 				)}
 			</div>

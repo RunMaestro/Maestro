@@ -554,6 +554,17 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Link Station...',
 		click: 'Link Station in the Left Bar hamburger menu',
 	},
+	{
+		id: 'remote-desktop-access',
+		label: 'Remote Desktop Access',
+		aliases: ['remote-access', 'pairing'],
+		modal: 'remoteDesktopAccess',
+		description:
+			'Let another Maestro control this computer, and manage the devices paired with it.',
+		shortcutId: 'remoteDesktopAccess',
+		commandPalette: 'Remote Desktop Access',
+		click: 'the LIVE button in the Left Bar → Remote Desktop Access → Pair',
+	},
 ];
 
 /** Every valid `--tab` value for a surface, or an empty array when it has none. */
