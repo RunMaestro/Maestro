@@ -313,6 +313,11 @@ export interface ObservedSessionStats {
 	byModel?: ModelTokenSplit[];
 	/** The session's own cost observation, when its provider keeps one (Grok). */
 	cost?: UsageCost;
+	/**
+	 * Copilot only: `inputTokens` holds neither cache reads nor writes. Absent on a
+	 * reading from before they were taken out (`upgradeCopilotSighting`).
+	 */
+	freshInput?: true;
 	/** The conversation's last activity (the dashboard's `timestampMs`); 0 when unknown. */
 	lastActiveMs: number;
 	/** When this computer last saw these numbers. */

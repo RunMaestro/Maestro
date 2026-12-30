@@ -634,6 +634,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Where a dashboard time range starts:** `getTimeRangeStart()` in `src/shared/statsTimeRange.ts` (re-exported from `src/main/stats/utils.ts`)
 - **Agent busy time and concurrency per ISO week:** `summarizeAgentActivityWeeks()` in `src/shared/agentActivityWeeks.ts`, fed by `getAgentActivityWeeks()` in `src/main/stats/usage-dashboard-reads.ts`
 - **All-time peaks (busiest token hour, most delegated day):** `readTokenHourPeaks()` in `src/main/stats/token-hour-peaks.ts`, `delegationDayPeaks()` in `src/shared/delegation.ts`, joined by `leaderboardPeaks()` in `src/shared/leaderboardActivity.ts`
+- **Splitting a Copilot usage record's input tokens:** `splitCopilotInput(usage)` in `src/shared/copilotTokenUsage.ts`, priced through `resolveAgentPricing()` in `src/shared/modelPricing.ts`
 - **Live tokens-per-second rate:** `createThroughputTracker()`, `THROUGHPUT_WINDOWS_MS` in `src/shared/throughputRate.ts`
 - **Tokens per second:** `extractClaudeSpeedSamples()`, `computeClaudeTokenSpeed()`, `CodexTokenSpeedTracker`, `StreamCallTimer`, `summarizeTokenSpeed()` in `src/shared/tokenSpeed.ts`; `formatTokensPerSecond()` in `src/shared/formatters.ts`
 - **How fast the whole fleet produces output, as a named level:** `throughputLevelFor()`, `nextThroughputLevel()`, `measureThroughput()`, `mergeThroughputRecords()` in `src/shared/throughputLevels.ts`; `rememberThroughputRecord()` in `src/main/stats/token-speed.ts`; `<ThroughputLevelCard>`

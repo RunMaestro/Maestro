@@ -706,14 +706,14 @@ describe('calculateDisplayInputTokens', () => {
 		expect(calculateDisplayInputTokens(stats, 'codex')).toBe(12_000);
 	});
 
-	it("adds back Codex's cache writes, and leaves Copilot's, which are still in the input", () => {
+	it("adds back Codex's and Copilot's cache writes, which are split out of the input", () => {
 		const stats: Partial<UsageStats> = {
 			inputTokens: 9_000,
 			cacheReadInputTokens: 8_000,
 			cacheCreationInputTokens: 3_000,
 		};
 		expect(calculateDisplayInputTokens(stats, 'codex')).toBe(12_000);
-		expect(calculateDisplayInputTokens(stats, 'copilot-cli')).toBe(9_000);
+		expect(calculateDisplayInputTokens(stats, 'copilot-cli')).toBe(12_000);
 	});
 
 	it('handles all-zero / empty stats without throwing', () => {

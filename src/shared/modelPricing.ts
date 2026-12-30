@@ -309,6 +309,17 @@ export function resolveModelPricing(modelId?: string | null): PricingConfig {
 }
 
 /**
+ * Agents whose usage records count cached input tokens INSIDE `inputTokens`,
+ * whatever model they run. A dashboard breakdown reduces their input to the fresh
+ * part (so every provider's token fields add up the same way); pricing puts the
+ * reads back where the model's rates expect them ({@link inputForPricing}).
+ */
+export const CACHE_READ_INSIDE_INPUT_AGENTS: ReadonlySet<string> = new Set([
+	'codex',
+	'copilot-cli',
+]);
+
+/**
  * The model a provider's turns ran when the stats row names none: an agent with
  * no `customModel` runs the provider's own default, and a deleted agent leaves
  * only its agent type in the stats rows.
@@ -340,11 +351,29 @@ export function resolveAgentPricing(
 	agentType?: string | null
 ): PricingConfig {
 	const providerDefault = agentType ? PROVIDER_DEFAULT_MODEL[agentType] : undefined;
-	return (
+	const pricing =
 		matchModelPricing(modelId) ??
 		(providerDefault ? MODEL_PRICING[providerDefault] : undefined) ??
-		DEFAULT_MODEL_PRICING
-	);
+		DEFAULT_MODEL_PRICING;
+	// The rates belong to the model, the way tokens are counted to the agent:
+	// Copilot counts a Claude model's cache reads inside the input as well.
+	return !pricing.CACHE_READ_SUBSET_OF_INPUT &&
+		agentType &&
+		CACHE_READ_INSIDE_INPUT_AGENTS.has(agentType)
+		? { ...pricing, CACHE_READ_SUBSET_OF_INPUT: true }
+		: pricing;
+}
+
+/**
+ * The input count `pricing` bills correctly, from one with the cache reads taken
+ * out: they go back in for a model whose rates expect them there.
+ */
+export function inputForPricing(
+	freshInputTokens: number,
+	cacheReadTokens: number,
+	pricing: PricingConfig
+): number {
+	return pricing.CACHE_READ_SUBSET_OF_INPUT ? freshInputTokens + cacheReadTokens : freshInputTokens;
 }
 
 /**

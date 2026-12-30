@@ -20,9 +20,12 @@
  */
 
 import {
+	CACHE_READ_INSIDE_INPUT_AGENTS,
 	calculateModelCost,
+	inputForPricing,
 	normalizeModelId,
 	priceModelSplits,
+	resolveModelPricing,
 	type ModelCost,
 	type ModelTokenSplit,
 	type TokenCounts,
@@ -67,6 +70,12 @@ export class ModelUsageAccumulator {
 	private readonly buckets = new Map<string, ModelBucket>();
 
 	/**
+	 * `cacheReadsInsideInput`: the records count cache reads inside `inputTokens` for
+	 * every model (Copilot), so a model billed with them beside it is priced on the rest.
+	 */
+	constructor(private readonly options: { cacheReadsInsideInput?: boolean } = {}) {}
+
+	/**
 	 * Add one usage record for `rawModel`. Pass `reportedCostUsd` only when the
 	 * provider emits a real cost for this record; omit it to have the cost
 	 * estimated from the rate table at finalize time.
@@ -109,6 +118,16 @@ export class ModelUsageAccumulator {
 				cacheCreation1hTokens: bucket.cacheCreation1hTokens,
 			};
 			const costEstimated = !bucket.hasReportedCost;
+			const priced = this.options.cacheReadsInsideInput
+				? {
+						...tokens,
+						inputTokens: inputForPricing(
+							bucket.inputTokens - bucket.cacheReadTokens,
+							bucket.cacheReadTokens,
+							resolveModelPricing(model)
+						),
+					}
+				: tokens;
 			result.push({
 				model,
 				inputTokens: bucket.inputTokens,
@@ -117,7 +136,7 @@ export class ModelUsageAccumulator {
 				cacheCreationTokens: bucket.cacheCreationTokens,
 				...(bucket.splitComplete ? { cacheCreation1hTokens: bucket.cacheCreation1hTokens } : {}),
 				costUsd: costEstimated
-					? calculateModelCost(tokens, model || undefined)
+					? calculateModelCost(priced, model || undefined)
 					: bucket.reportedCostUsd,
 				costEstimated,
 			});
@@ -145,18 +164,12 @@ export function claudeModelUsage(byModel: ModelCost[]): ModelTokenUsage[] {
 }
 
 /**
- * Agents whose transcripts count cached input tokens INSIDE `inputTokens`. A
- * dashboard breakdown reduces their input to the fresh part (so every provider's
- * token fields add up the same way); pricing needs it back as they reported it.
- */
-export const CACHE_READ_INSIDE_INPUT_AGENTS: ReadonlySet<string> = new Set(['codex']);
-
-/**
  * Input tokens as the provider reported them, for a figure that shows or adds
  * input and output only. Cache writes a provider counts inside its input are
- * stored beside it (`splitCodexInput`), so they are added back. The record says
- * how many there are: a total can span providers after an agent switches. A sum
- * that also adds the cache writes takes `inputTokens` as stored.
+ * stored beside it (`splitCodexInput`, `splitCopilotInput`), so they are added
+ * back. The record says how many there are: a total can span providers after an
+ * agent switches. A sum that also adds the cache writes takes `inputTokens` as
+ * stored.
  */
 export function reportedInputTokens(
 	usage: Pick<Partial<UsageStats>, 'inputTokens' | 'inputCacheWriteTokens'> | null | undefined
@@ -183,13 +196,17 @@ export function storedReportedInputTokens(
  * cannot: a provider-reported or canonical cost, or a split that does not name
  * its 1-hour cache writes (`cacheCreation1hTokens` absent). `freshInput`: the
  * bucket's input had its cache reads taken out (a dashboard breakdown of an
- * agent in {@link CACHE_READ_INSIDE_INPUT_AGENTS}), so they are put back.
+ * agent in {@link CACHE_READ_INSIDE_INPUT_AGENTS}), so they are put back for a
+ * model whose rates expect them there.
  */
 export function repriceableSplit(m: ModelTokenUsage, freshInput: boolean): ModelTokenSplit | null {
 	if (!m.costEstimated || m.accounting || m.cacheCreation1hTokens === undefined) return null;
+	const model = m.rawModel || m.model;
 	return {
-		model: m.rawModel || m.model,
-		inputTokens: freshInput ? m.inputTokens + m.cacheReadTokens : m.inputTokens,
+		model,
+		inputTokens: freshInput
+			? inputForPricing(m.inputTokens, m.cacheReadTokens, resolveModelPricing(model))
+			: m.inputTokens,
 		outputTokens: m.outputTokens,
 		cacheReadTokens: m.cacheReadTokens,
 		cacheCreationTokens: m.cacheCreationTokens,

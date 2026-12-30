@@ -315,6 +315,81 @@ describe('summarizeLifetimeUsage', () => {
 		});
 	});
 
+	describe('Copilot cache tokens', () => {
+		// 100K tokens sent: 10K fresh, 60K read from the cache, 30K written to it.
+		const tokens = { outputTokens: 0, cacheReadTokens: 60_000, cacheCreationTokens: 30_000 };
+		const copilot = (over: Partial<ObservedSessionStats>) =>
+			observed({ provider: 'copilot-cli', ...tokens, ...over });
+		const BEFORE = { inputTokens: 100_000, costUsd: 0.15 };
+		const AFTER = { inputTokens: 10_000, costUsd: 0.05, freshInput: true as const };
+		const totals = (ledger: GlobalStatsCache) => {
+			const stats = summarizeLifetimeUsage(ledger, { isComplete: true });
+			return [
+				stats.totalInputTokens,
+				stats.totalCacheReadTokens,
+				stats.totalCacheCreationTokens,
+				stats.totalCostUsd,
+			];
+		};
+
+		it('are counted once in a reading saved with them inside the input', () => {
+			// Its model is unknown, so the saved cost stands until it is seen again.
+			expect(totals(cache({ observed: { x: copilot(BEFORE) } }))).toEqual([
+				10_000, 60_000, 30_000, 0.15,
+			]);
+			expect(totals(cache({ observed: { x: copilot(AFTER) } }))).toEqual([
+				10_000, 60_000, 30_000, 0.05,
+			]);
+		});
+
+		it('take the cost of the new reading once the conversation is seen again', () => {
+			const ledger = cache();
+			mergeObservedSessions(ledger, [copilot(BEFORE)]);
+			expect(mergeObservedSessions(ledger, [copilot(AFTER)])).toBe(true);
+			expect(totals(ledger)).toEqual([10_000, 60_000, 30_000, 0.05]);
+			// Saved as corrected: the same sighting again is nothing new.
+			expect(mergeObservedSessions(ledger, [copilot(AFTER)])).toBe(false);
+			expect(totals(ledger)).toEqual([10_000, 60_000, 30_000, 0.05]);
+		});
+
+		it('keep the larger cost when the new reading holds less than the saved one', () => {
+			const ledger = cache();
+			mergeObservedSessions(ledger, [copilot(BEFORE)]);
+			mergeObservedSessions(ledger, [copilot({ ...AFTER, cacheReadTokens: 100, costUsd: 0.01 })]);
+			expect(totals(ledger)).toEqual([10_000, 60_000, 30_000, 0.15]);
+		});
+
+		it('are priced by the corrected split when the saved reading has one', () => {
+			const split = (model: string, inputTokens: number): ModelTokenSplit => ({
+				model,
+				inputTokens,
+				outputTokens: 0,
+				cacheReadTokens: 60_000,
+				cacheCreationTokens: 0,
+				cacheCreation1hTokens: 0,
+			});
+			const costOf = (model: string) =>
+				totals(
+					cache({
+						observed: {
+							x: copilot({
+								inputTokens: 70_000,
+								cacheCreationTokens: 0,
+								byModel: [split(model, 70_000)],
+								costUsd: 99,
+							}),
+						},
+					})
+				)[3];
+			// Anthropic bills the reads beside the input, OpenAI as a part of it.
+			expect(costOf('claude-haiku-4.5')).toBeCloseTo(
+				priceModelSplits([split('claude-haiku-4.5', 10_000)]),
+				12
+			);
+			expect(costOf('gpt-5-mini')).toBeCloseTo(priceModelSplits([split('gpt-5-mini', 70_000)]), 12);
+		});
+	});
+
 	it('leaves out conversations last active before the first use, and reports the date', () => {
 		const firstUsedMs = Date.UTC(2025, 10, 22);
 		const stats = summarizeLifetimeUsage(

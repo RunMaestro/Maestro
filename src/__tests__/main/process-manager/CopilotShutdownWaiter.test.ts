@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { estimateContextUsage } from '../../../renderer/utils/contextUsage';
 
 vi.mock('../../../main/utils/remote-fs', () => ({
 	readFileRemote: vi.fn(),
@@ -572,6 +573,28 @@ describe('CopilotShutdownWaiter', () => {
 			expect(result).toBeNull();
 		});
 
+		it('never reports more cache writes than the window holds', async () => {
+			// Writes add up over the whole run, so they can pass what is in the window now.
+			await fs.writeFile(
+				eventsPath,
+				JSON.stringify({
+					type: 'session.shutdown',
+					data: {
+						currentTokens: 26_000,
+						modelMetrics: {
+							'claude-haiku-4.5': { usage: { outputTokens: 300, cacheWriteTokens: 90_000 } },
+						},
+					},
+				}) + '\n'
+			);
+
+			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
+
+			expect(result).toMatchObject({ inputTokens: 0, cacheCreationInputTokens: 26_000 });
+			// 26,000 of 200,000 in the window: 13%, where 90,000 more on top gave 58%.
+			expect(estimateContextUsage({ ...result, contextWindow: 200_000 }, 'copilot-cli')).toBe(13);
+		});
+
 		it('sums per-model usage rows when Copilot reports more than one (mid-session model switch)', async () => {
 			await fs.writeFile(
 				eventsPath,
@@ -594,10 +617,12 @@ describe('CopilotShutdownWaiter', () => {
 			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
 
 			expect(result).toEqual({
-				inputTokens: 9999,
+				// The 25 written tokens are part of the 9999 in the window.
+				inputTokens: 9974,
 				outputTokens: 150,
 				cacheReadInputTokens: 1500,
 				cacheCreationInputTokens: 25,
+				inputCacheWriteTokens: 25,
 				reasoningTokens: 5,
 			});
 		});

@@ -175,11 +175,13 @@ Proceeding with implementation in the next subtask.
 - **Token field names (parsed events):**
   - Tokens are emitted **only on the `session.shutdown` event**, in
     `data.modelMetrics[<modelId>].usage`:
-    - `inputTokens` → `inputTokens`
+    - `inputTokens` → `inputTokens`, less the cache writes. Copilot counts cache
+      reads **and** writes inside it for every model, Claude included.
     - `outputTokens` → `outputTokens`
-    - `cacheReadTokens` → `cacheReadTokens`
+    - `cacheReadTokens` → `cacheReadTokens` (still inside `inputTokens`)
     - `cacheWriteTokens` → `cacheCreationTokens`
-  - **Cost:** **absent**.
+  - **Cost:** **absent**. The `cost` fields are premium-request multipliers, not
+    dollars.
 - **Aggregation level:** per-shutdown-event (effectively per-session).
   **Sessions still in flight have zero tokens until shutdown.** This is
   a real partial-data case - the `coverage: 'partial'` flag in Phase 02

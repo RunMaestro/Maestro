@@ -715,6 +715,23 @@ describe('resolveAgentPricing', () => {
 		expect(resolveAgentPricing(undefined, 'grok')).toBe(MODEL_PRICING['grok-4.5']);
 	});
 
+	it("bills a Claude model's cache reads once when Copilot runs it", () => {
+		// 100K input as Copilot reports it, 90K of them read from the cache.
+		const tokens = { inputTokens: 100_000, outputTokens: 0, cacheReadTokens: 90_000 };
+		const cost = (agentType: string, inputTokens: number) =>
+			calculateWithPricing(
+				{ ...tokens, inputTokens, cacheCreationTokens: 0 },
+				resolveAgentPricing('claude-haiku-4.5', agentType)
+			);
+		expect(cost('copilot-cli', 100_000)).toBeCloseTo(cost('claude-code', 10_000), 12);
+	});
+
+	it('leaves a model that already counts them inside alone for Copilot', () => {
+		expect(resolveAgentPricing('gpt-5-mini', 'copilot-cli')).toBe(
+			resolveModelPricing('gpt-5-mini')
+		);
+	});
+
 	it('takes the default tier for a provider with no default of its own', () => {
 		expect(resolveAgentPricing(undefined, 'claude-code')).toBe(DEFAULT_MODEL_PRICING);
 		expect(resolveAgentPricing(undefined, undefined)).toBe(DEFAULT_MODEL_PRICING);

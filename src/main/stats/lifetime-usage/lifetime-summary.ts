@@ -26,8 +26,10 @@
 import { canonicalJson } from '../../../shared/canonicalJson';
 import {
 	calculateModelCost,
+	inputForPricing,
 	priceModelSplits,
 	providerDefaultModel,
+	resolveModelPricing,
 	type ModelTokenSplit,
 } from '../../../shared/modelPricing';
 import type { ProviderTokenTotals } from '../../../shared/leaderboardActivity';
@@ -145,6 +147,37 @@ export function upgradeLegacyCodexEntry(entry: CachedSessionStats): CachedSessio
 		byModel,
 		costUsd: priceModelSplits(byModel),
 		derivedVersion: GLOBAL_STATS_DERIVATION_VERSIONS.codex,
+	};
+}
+
+/** Whether a Copilot reading still holds its cache reads and writes inside the input. */
+function isLegacyCopilotSighting(observed: ObservedSessionStats): boolean {
+	return observed.provider === 'copilot-cli' && !observed.freshInput;
+}
+
+/**
+ * A legacy Copilot reading with fresh input, as a new one has it. Its cost follows
+ * the corrected split when it has one. Without a split the model is unknown, so
+ * the stored cost stands until the conversation is seen again.
+ */
+export function upgradeCopilotSighting(observed: ObservedSessionStats): ObservedSessionStats {
+	if (!isLegacyCopilotSighting(observed)) return observed;
+	const freshInput = (
+		t: Pick<TokenReading, 'inputTokens' | 'cacheReadTokens' | 'cacheCreationTokens'>
+	) => Math.max(0, t.inputTokens - t.cacheReadTokens - t.cacheCreationTokens);
+	const byModel = observed.byModel?.map((split) => ({
+		...split,
+		inputTokens: inputForPricing(
+			freshInput(split),
+			split.cacheReadTokens,
+			resolveModelPricing(split.model)
+		),
+	}));
+	return {
+		...observed,
+		inputTokens: freshInput(observed),
+		...(byModel ? { byModel, costUsd: priceModelSplits(byModel) } : {}),
+		freshInput: true,
 	};
 }
 
@@ -324,7 +357,8 @@ export function collectLifetimeConversations(cache: GlobalStatsCache): Map<strin
 			);
 		}
 	}
-	for (const observed of Object.values(cache.observed ?? {})) {
+	for (const stored of Object.values(cache.observed ?? {})) {
+		const observed = upgradeCopilotSighting(stored);
 		const id = observedConversationId(observed);
 		const entry = observedAsEntry(observed);
 		const source: LifetimeUsageSource = observed.origin === 'remote' ? 'remote' : 'local';
@@ -658,7 +692,16 @@ export function mergeObservedSessions(
 			changed = true;
 			continue;
 		}
-		const merged = mergeObservedReadings(previous, record);
+		const upgraded = upgradeCopilotSighting(previous);
+		const merged = mergeObservedReadings(upgraded, record);
+		// A legacy reading with no split was priced with its cache tokens counted twice.
+		if (
+			isLegacyCopilotSighting(previous) &&
+			!merged.byModel &&
+			coversTokens(record, upgraded, record.provider)
+		) {
+			merged.costUsd = record.costUsd;
+		}
 		if (sameObservedReading(previous, merged)) {
 			// Nothing new; still note when it was last seen, without a write.
 			previous.observedAt = Math.max(previous.observedAt, record.observedAt);
@@ -706,6 +749,7 @@ function sameObservedReading(kept: ObservedSessionStats, merged: ObservedSession
 		// A cent of float noise between two pricings of the same conversation is no news.
 		Math.abs(merged.costUsd - kept.costUsd) <= 0.005 &&
 		merged.lastActiveMs === kept.lastActiveMs &&
+		merged.freshInput === kept.freshInput &&
 		canonicalJson(merged.byModel ?? null) === canonicalJson(kept.byModel ?? null) &&
 		canonicalJson(merged.cost ?? null) === canonicalJson(kept.cost ?? null)
 	);
