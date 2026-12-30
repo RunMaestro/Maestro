@@ -38,6 +38,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'pianola briefing': ['maestro-cli pianola briefing --json'],
 	'pianola sweep': ['maestro-cli pianola sweep --json'],
 	'pianola pr-status': ['maestro-cli pianola pr-status --json'],
+	'pianola merge-reviewed': ['maestro-cli pianola merge-reviewed <run-id> --json'],
 	'pianola keep-moving': [
 		'maestro-cli pianola keep-moving --agent <agent-id>',
 		'maestro-cli pianola keep-moving --only-watch',

@@ -6599,6 +6599,18 @@ Inspect open pull requests and CI checks across active driven branches, optional
 maestro-cli pianola pr-status --json
 ```
 
+## `maestro-cli pianola merge-reviewed <runId>`
+
+Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app; never pushes)
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
+```bash
+maestro-cli pianola merge-reviewed <run-id> --json
+```
+
 ## `maestro-cli pianola presets`
 
 List built-in plain-English instruction presets for Pianola
@@ -6773,12 +6785,15 @@ maestro-cli pianola plan show <plan-id>
 
 Run a saved plan to completion, dispatching tasks as their dependencies finish
 
-| Option                 | Description                               | Default |
-| ---------------------- | ----------------------------------------- | ------- |
-| `--interval <seconds>` | Polling interval in seconds (default 5)   | -       |
-| `--concurrency <n>`    | Max tasks running at once (default 3)     | -       |
-| `--once`               | Run a single iteration instead of looping | -       |
-| `--json`               | Output as JSON (for scripting)            | -       |
+| Option                    | Description                                                                           | Default |
+| ------------------------- | ------------------------------------------------------------------------------------- | ------- |
+| `--interval <seconds>`    | Polling interval in seconds (default 5)                                               | -       |
+| `--concurrency <n>`       | Max tasks running at once (default 3)                                                 | -       |
+| `--once`                  | Run a single iteration instead of looping                                             | -       |
+| `--baseline`              | Run validation checks on the starting checkout first and block only on new failures   | -       |
+| `--review`                | Run independent cross-family review-by-execution after validation passes              | -       |
+| `--reviewers <providers>` | Comma-separated CLI providers for independent review (must differ from worker family) | -       |
+| `--json`                  | Output as JSON (for scripting)                                                        | -       |
 
 ```bash
 maestro-cli pianola orchestrate <plan-id> --concurrency 2 --once

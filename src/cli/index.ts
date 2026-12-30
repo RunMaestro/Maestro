@@ -4691,6 +4691,11 @@ registerSubcommands(pianola, {
 		},
 		(options) => pianolaManageCmd.pianolaPrStatus(options),
 	],
+	'merge-reviewed <runId>': [
+		'Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app; never pushes)',
+		{ '--json': 'Output as JSON' },
+		(runId, options) => pianolaManageCmd.pianolaMergeReviewed(runId, options),
+	],
 	presets: [
 		'List built-in plain-English instruction presets for Pianola',
 		{ '--json': 'Output as JSON' },
@@ -4805,6 +4810,11 @@ registerSubcommands(
 				'--interval <seconds>': 'Polling interval in seconds (default 5)',
 				'--concurrency <n>': 'Max tasks running at once (default 3)',
 				'--once': 'Run a single iteration instead of looping',
+				'--baseline':
+					'Run validation checks on the starting checkout first and block only on new failures',
+				'--review': 'Run independent cross-family review-by-execution after validation passes',
+				'--reviewers <providers>':
+					'Comma-separated CLI providers for independent review (must differ from worker family)',
 			},
 			(planId, options) => pianolaOrchCmd.pianolaOrchestrate(planId, options),
 		],
