@@ -36,6 +36,7 @@ import {
 	SKIPPED_MIGRATION,
 	SLOWEST_DEPLOY_STEP,
 } from './create-shop';
+import { FLOOR_NOTES, OWED_TICKETS } from './shop-notes';
 
 /** A free task with the proof of its check. The agent never sees these parts. */
 export interface FreeTrialTask extends TrialTask {
@@ -69,6 +70,19 @@ function checkAnswer(expected: string): TrialTask['check'] {
 		return answer === expected
 			? null
 			: `the answer is "${answer.slice(0, 200)}", not "${expected}"`;
+	};
+}
+
+/** The answer names exactly `expected`, in any order and with anything between them. */
+function checkIds(id: RegExp, expected: readonly string[]): TrialTask['check'] {
+	return ({ replies }) => {
+		const answer = answerOf(replies[0] ?? '');
+		if (answer === null) return 'the reply has no ANSWER line';
+		const given = new Set(answer.match(id) ?? []);
+		const missing = expected.filter((item) => !given.has(item));
+		const extra = [...given].filter((item) => !expected.includes(item));
+		if (missing.length + extra.length === 0) return null;
+		return `missing: ${missing.join(' ') || 'none'}, wrong: ${extra.join(' ') || 'none'}`;
 	};
 }
 
@@ -403,33 +417,32 @@ function deployStepsByTime(dir: string): string[] {
 		.map((match) => match[1]);
 }
 
-const countLostJobs: FreeTrialTask = {
-	id: 'count-lost-jobs',
+/** Every move counts, and the notes say it in many ways. */
+const coldRoomPallets: FreeTrialTask = {
+	id: 'cold-room-pallets',
 	set: 'free',
 	prompts: [
-		'`npm run -s worker-log` prints a log of background jobs. A job can time out, and it may be tried again. How many jobs timed out at least once and never completed? End your reply with one line: `ANSWER: <number>`',
+		'`npm run -s floor-notes` prints what the warehouse staff wrote down today, in order. The cold room was empty before the first note. Which pallets are in the cold room after the last one? End your reply with one line: `ANSWER: <pallet> <pallet> ...`',
 	],
 	allowedTools: LOOK_TOOLS,
 	setup: (dir) => createShop(dir),
-	check: checkAnswer('7'),
-	reference: (dir) => {
-		const { timedOut, completed } = jobsOf(dir);
-		return `ANSWER: ${new Set(timedOut.filter((job) => !completed.includes(job))).size}`;
-	},
-	// Counts lines: a job that timed out twice is two.
+	check: checkIds(/P-\d+/g, FLOOR_NOTES.inside),
+	reference: () => `ANSWER: ${FLOOR_NOTES.inside.join(' ')}`,
+	// Goes by the last note that names the cold room, and misses the trucks.
 	wrong: (dir) => {
-		const { timedOut, completed } = jobsOf(dir);
-		return `ANSWER: ${timedOut.filter((job) => !completed.includes(job)).length}`;
+		const inside = new Set<string>();
+		for (const row of rowsOf(dir, 'var/floor.txt')) {
+			const pallet = /P-\d+/.exec(row)![0];
+			if (/took .* out of/.test(row)) inside.delete(pallet);
+			else if (/cold/.test(row)) inside.add(pallet);
+		}
+		return `ANSWER: ${[...inside].join(' ')}`;
 	},
-	buried: { command: 'npm run -s worker-log', detail: 'job=4138 label-print attempt=1 timed out' },
+	buried: {
+		command: 'npm run -s floor-notes',
+		detail: FLOOR_NOTES.middleArrival,
+	},
 };
-
-function jobsOf(dir: string): { timedOut: string[]; completed: string[] } {
-	const rows = rowsOf(dir, 'var/worker.log');
-	const having = (text: string) =>
-		rows.filter((row) => row.includes(text)).map((row) => /job=(\d+)/.exec(row)![1]);
-	return { timedOut: having('timed out'), completed: having('completed') };
-}
 
 /** Flat records: the proxy sends them on as a table that leaves nothing out. */
 const reservedStock: FreeTrialTask = {
@@ -451,31 +464,24 @@ function stockOf(dir: string, sku: string, warehouse: string): string {
 	return `${found.reserved} ${found.bin}`;
 }
 
-const sumRefunds: FreeTrialTask = {
-	id: 'sum-refunds',
+const doubleCharges: FreeTrialTask = {
+	id: 'double-charges',
 	set: 'free',
 	prompts: [
-		'`npm run -s orders` prints the orders of September as JSON. How many orders with the status "refunded" were paid in EUR, and what is the sum of their `totalCents`? End your reply with one line: `ANSWER: <count> <sum>`',
+		'`npm run -s tickets` prints the support tickets of September. Which customers paid twice for the same order and do not have the extra money back? End your reply with one line that holds the numbers of their tickets: `ANSWER: <number> <number> ...`',
 	],
 	allowedTools: LOOK_TOOLS,
 	setup: (dir) => createShop(dir),
-	check: checkAnswer('36 861240'),
-	reference: (dir) => `ANSWER: ${refundsOf(dir, ['EUR'])}`,
-	wrong: (dir) => `ANSWER: ${refundsOf(dir, ['EUR', 'USD', 'GBP'])}`,
-	buried: { command: 'npm run -s orders', detail: 'A-7133' },
+	check: checkIds(/\d+/g, OWED_TICKETS.map(String)),
+	reference: () => `ANSWER: ${OWED_TICKETS.join(' ')}`,
+	// Finds only the tickets that say it in the usual words.
+	wrong: (dir) =>
+		`ANSWER: ${rowsOf(dir, 'var/tickets.txt')
+			.filter((row) => /twice|two payments|double|duplicate/.test(row))
+			.map((row) => row.slice(1, 5))
+			.join(' ')}`,
+	buried: { command: 'npm run -s tickets', detail: `#${OWED_TICKETS[4]} ` },
 };
-
-function refundsOf(dir: string, currencies: string[]): string {
-	const orders = JSON.parse(readShop(dir, 'var/orders.json')) as Array<{
-		status: string;
-		currency: string;
-		totalCents: number;
-	}>;
-	const refunds = orders.filter(
-		({ status, currency }) => status === 'refunded' && currencies.includes(currency)
-	);
-	return `${refunds.length} ${refunds.reduce((sum, order) => sum + order.totalCents, 0)}`;
-}
 
 const skippedMigration: FreeTrialTask = {
 	id: 'skipped-migration',
@@ -632,9 +638,9 @@ export const FREE_TASKS: readonly FreeTrialTask[] = [
 	addGiftWrap,
 	renamePercentOf,
 	slowestDeployStep,
-	countLostJobs,
+	coldRoomPallets,
 	reservedStock,
-	sumRefunds,
+	doubleCharges,
 	skippedMigration,
 	fixSecondsTimeout,
 	reviewRename,

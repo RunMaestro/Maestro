@@ -13,8 +13,8 @@
  * and the provider and reads the `usage` of each answer.
  *
  * Kept apart between runs: the working directory (Claude Code keys a
- * conversation by it, and names it in the prompt), the proxy log, the RTK hook
- * log and context-mode's data. Shared: the proxy's store of shortened blocks. It
+ * conversation by it, and names it in the prompt), the temporary directory, the
+ * proxy log, the RTK hook log and context-mode's data. Shared: the proxy's store of shortened blocks. It
  * is keyed by content, and with no local model assigned its answer for a text
  * is always the same, so a run cannot see that another one was there.
  *
@@ -86,6 +86,8 @@ const RTK_HOOK =
 	setting('RTK_HOOK') || path.join(os.homedir(), '.claude', 'hooks', 'rtk-rewrite.sh');
 const CONTEXT_MODE_DIR = setting('CONTEXT_MODE_DIR');
 const CONTEXT_MODE_TOOLS = 'mcp__plugin_context-mode_context-mode__*';
+/** Turns to warm the cache of one arm and model with, before the trial gives up. */
+const WARMUP_TURNS = 5;
 const TRIAL_TIMEOUT_MS = 7 * 24 * 60 * 60_000;
 
 vi.mock('electron', () => ({
@@ -129,6 +131,7 @@ import {
 import {
 	appendTrialRow,
 	armFault,
+	coldStart,
 	countRepeatedReads,
 	countToolCalls,
 	pendingTrialRuns,
@@ -236,6 +239,9 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 			DISABLE_AUTOUPDATER: '1',
 			// Two runs that write the same scratch file must not meet.
 			CLAUDE_CODE_TMPDIR: tmpDir,
+			// Bash in the sandbox gets its own from that. context-mode's tools do not:
+			// the pilot found them writing in the one directory of the whole machine.
+			TMPDIR: tmpDir,
 		};
 		const rtkLog = path.join(stateDir, 'rtk.jsonl');
 		const settings: Record<string, unknown> = {
@@ -380,8 +386,8 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 			reason = `usage is incomplete: the proxy carried ${carried.length} requests and ${requests.length} were read`;
 		} else {
 			const fault = armFault(arm, measured);
-			if (fault) reason = `arm not in effect: ${fault}`;
-			else {
+			reason = fault ? `arm not in effect: ${fault}` : coldStart(requests);
+			if (reason === null) {
 				reason = await task.check({
 					dir,
 					replies: turns.map((turn) => turn.reply),
@@ -450,14 +456,21 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 			// every session of an arm shares is in the provider's cache before the
 			// first measured run. Without it that run pays the write alone.
 			const warmups = [...new Map(pending.map((run) => [`${run.arm}|${run.model}`, run])).values()];
+			// The pilot found that one turn may not be enough: go on until a turn reads it.
 			await work(warmups, async (run) => {
 				const [arm] = selected(TRIAL_ARMS, [run.arm], 'arm');
-				const { error } = await runSession(arm, run.model, {
-					prompts: [BUILD_LOG_TURNS[2]],
-					allowedTools: [],
-					setup: () => {},
-				});
-				if (error) stopped ??= trialStopReason(error);
+				for (let turn = 1; turn <= WARMUP_TURNS && !stopped; turn++) {
+					const { error, requests } = await runSession(arm, run.model, {
+						prompts: [BUILD_LOG_TURNS[2]],
+						allowedTools: [],
+						setup: () => {},
+					});
+					if (error) stopped ??= trialStopReason(error);
+					const cold = error ? error.message.slice(0, 200) : coldStart(requests);
+					report(`warm-up ${turn} ${run.model}|${run.arm}: ${cold ?? 'the cache is warm'}`);
+					if (!cold) return;
+				}
+				if (!stopped) throw new Error(`The prompt cache does not warm up: ${run.model}|${run.arm}`);
 			});
 
 			let done = 0;

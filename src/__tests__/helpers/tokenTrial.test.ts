@@ -7,6 +7,7 @@ import type { RelayedExchange } from './recordingRelay';
 import {
 	appendTrialRow,
 	armFault,
+	coldStart,
 	countRepeatedReads,
 	pendingTrialRuns,
 	planTrial,
@@ -149,6 +150,15 @@ describe('armFault', () => {
 		const server = 'plugin:context-mode:context-mode';
 		expect(armFault(contextMode, { ...none, mcpServers: [`${server}:failed`] })).toMatch(/not/);
 		expect(armFault(contextMode, { ...none, mcpServers: [`${server}:connected`] })).toBeNull();
+	});
+});
+
+describe('coldStart', () => {
+	it('names a run whose first request found nothing in the cache', () => {
+		const request = (cacheRead: number) => ({ cacheRead }) as TrialRow['requests'][number];
+		expect(coldStart([request(13_178), request(0)])).toBeNull();
+		expect(coldStart([request(0), request(24_089)])).toMatch(/cold start/);
+		expect(coldStart([])).toMatch(/cold start/);
 	});
 });
 

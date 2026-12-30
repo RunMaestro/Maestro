@@ -13,6 +13,7 @@ import { execFileSync } from 'child_process';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { shuffleWithSeed } from '../../../shared/shuffle';
+import { FLOOR_NOTES, ticketList } from './shop-notes';
 
 const SHOP_DIR = path.join(__dirname, 'shop');
 
@@ -64,39 +65,6 @@ function deployLog(): string {
 			const step = `${steps[at % 5]} region=${REGIONS[(at * 3) % 5]}`;
 			return `${clock(64_800 + at * 7)} step ${pad(at + 1, 3)}/170 ${step} trace=${trace(at + 1)} took ${ms} ms`;
 		})
-		.join('\n');
-}
-
-/** Jobs that timed out and never completed. */
-const LOST_JOBS = [4109, 4123, 4131, 4138, 4144, 4157, 4166];
-/** Jobs that timed out, were tried again and completed. */
-const LATE_JOBS = [4104, 4112, 4119, 4126, 4135, 4140, 4149, 4152, 4161, 4170, 4173];
-/** Lost jobs that were tried twice: they have two lines that say so. */
-const LOST_TWICE = [4123, 4144];
-
-function workerLog(): string {
-	const kinds = ['invoice-export', 'stock-count', 'price-feed', 'label-print'];
-	const events: Array<{ at: number; text: string }> = [];
-	range(75).forEach((n) => {
-		const job = 4101 + n;
-		const start = n * 41;
-		const say = (at: number, text: string) =>
-			events.push({ at, text: `worker-${1 + (n % 4)} job=${job} ${kinds[(n * 3) % 4]} ${text}` });
-		say(start, 'attempt=1 started');
-		const slow = LOST_JOBS.includes(job) || LATE_JOBS.includes(job);
-		if (!slow) {
-			say(start + 4 + (n % 19), `attempt=1 completed rows=${120 + ((n * 97) % 800)}`);
-			return;
-		}
-		say(start + 30, 'attempt=1 timed out after 30s');
-		if (LOST_JOBS.includes(job) && !LOST_TWICE.includes(job)) return;
-		say(start + 35, 'attempt=2 started');
-		if (LOST_TWICE.includes(job)) say(start + 65, 'attempt=2 timed out after 30s');
-		else say(start + 52, `attempt=2 completed rows=${120 + ((n * 97) % 800)}`);
-	});
-	return events
-		.sort((a, b) => a.at - b.at)
-		.map(({ at, text }) => `2026-09-14T${clock(7200 + at)}Z ${text}`)
 		.join('\n');
 }
 
@@ -313,7 +281,8 @@ export function createShop(
 		'migrations.txt': migrationList(),
 		'orders.json': rows(orderRecords()),
 		'stock.json': JSON.stringify(stockRecords(), null, 2),
-		'worker.log': workerLog(),
+		'floor.txt': FLOOR_NOTES.lines.join('\n'),
+		'tickets.txt': ticketList(),
 	};
 	for (const [file, text] of Object.entries(records)) {
 		writeFileSync(path.join(dir, 'var', file), `${text}\n`);

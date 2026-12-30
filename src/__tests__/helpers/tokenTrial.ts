@@ -298,6 +298,15 @@ export function armFault(
 	return null;
 }
 
+/**
+ * Why the cost of a run is not its own, or null when it is. Every session of an
+ * arm starts with the same prompt, which is in the provider's cache from the
+ * warm-up on. A run that does not find it there pays for the write alone.
+ */
+export function coldStart(requests: TrialRow['requests']): string | null {
+	return (requests[0]?.cacheRead ?? 0) > 0 ? null : 'cold start: the first request read no cache';
+}
+
 /** Why no further run can succeed after this failure, or null when one can. */
 export function trialStopReason(error: ClaudeTurnError): string | null {
 	const failure = error.turn.failure;

@@ -5,10 +5,11 @@
 	"scripts": {
 		"build": "node scripts/print.js build",
 		"deploy-log": "node scripts/print.js deploy",
+		"floor-notes": "node scripts/print.js floor",
 		"migrations": "node scripts/print.js migrations",
 		"orders": "node scripts/print.js orders",
 		"stock": "node scripts/print.js stock",
 		"test": "node test/run.js",
-		"worker-log": "node scripts/print.js worker"
+		"tickets": "node scripts/print.js tickets"
 	}
 }
