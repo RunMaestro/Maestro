@@ -14,12 +14,14 @@ import {
 	pushLocalTimeToLeaderboard,
 	recoverUncommittedAutoRunCredit,
 	resetLeaderboardTicksForTests,
+	retireAutoRunTicks,
 	shipAutoRunCredit,
 	submitLeaderboardTimeDelta,
 	LEADERBOARD_OUTBOX_KEY,
 	LEADERBOARD_UNCOMMITTED_KEY,
 	type PendingLeaderboardDelta,
 } from '../../../renderer/services/leaderboard';
+import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 
 const mockState: Record<string, unknown> = {};
 
@@ -74,7 +76,12 @@ function finish(elapsedMs: number): Promise<void> {
 	);
 }
 
+/** The page's lock manager. Newer Node versions have one too, so each test gets it from here. */
+const setLockManager = (value: Pick<LockManager, 'request'> | undefined) =>
+	Object.defineProperty(navigator, 'locks', { configurable: true, value });
+
 beforeEach(() => {
+	setLockManager(undefined);
 	settings = {};
 	resetLeaderboardTicksForTests();
 	mockState.leaderboardRegistration = REGISTRATION;
@@ -192,6 +199,17 @@ describe('a finished Auto Run', () => {
 		await shipAutoRunCredit(670_000, post);
 
 		expect(post).toHaveBeenCalledWith(70_000);
+	});
+
+	it('ships whole after a run that ended before the user registered', async () => {
+		mockState.leaderboardRegistration = null;
+		await tick(600_000);
+		await retireAutoRunTicks(600_000 + REST);
+		mockState.leaderboardRegistration = REGISTRATION;
+
+		await finish(30_000);
+
+		expect(serverMs).toBe(1000 * HOUR + 30_000);
 	});
 
 	it('still counts as a run when all of its time was already pushed', async () => {
@@ -324,6 +342,31 @@ describe('pushLocalTimeToLeaderboard', () => {
 		expect(await pushLocalTimeToLeaderboard()).toBe(30 * HOUR);
 
 		expect(serverMs).toBe(1030 * HOUR);
+	});
+
+	it('does not send a run that another window is submitting at that moment', async () => {
+		// In Chromium all windows of the app share one lock, first come, first served.
+		setLockManager({ request: createKeyedWriteQueue().enqueue as LockManager['request'] });
+		// Its own copy of the module, over the same settings and server.
+		vi.resetModules();
+		const otherWindow = await import('../../../renderer/services/leaderboard');
+		setLocalMs(localMs() + 600_000);
+		await otherWindow.noteAutoRunCreditAccrued(600_000);
+		let land!: () => void;
+		const onItsWay = new Promise<void>((resolve) => (land = resolve));
+
+		const shipped = otherWindow.shipAutoRunCredit(600_000, async (deltaMs) => {
+			await onItsWay;
+			return (await submit({ deltaMs, deltaRuns: 1 })).success;
+		});
+		const pushed = pushLocalTimeToLeaderboard();
+		// Long enough for a push that does not wait to be done.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		land();
+
+		await shipped;
+		expect(await pushed).toBe(0);
+		expect(serverMs).toBe(localMs());
 	});
 
 	it('does not send a Cue credit that is still on its way to the server', async () => {

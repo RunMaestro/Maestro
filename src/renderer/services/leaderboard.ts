@@ -109,12 +109,18 @@ export interface SubmitLeaderboardTimeDeltaArgs {
  * Submissions run inside a link too, so a manual push never measures the server
  * total while another delta is on its way there and sends that time again.
  *
+ * All windows of the app share the ledgers and the server total, so they queue
+ * for one lock, first come, first served. The chain stands in where the page has
+ * no lock manager, which takes a secure context.
+ *
  * Work passed here must not call an exported function that takes the ledger
  * itself: it would wait for the link it is running in.
  */
+const LEDGER_LOCK = 'maestro-leaderboard-ledger';
 let ledgerChain: Promise<unknown> = Promise.resolve();
 
 function onLedger<T>(work: () => Promise<T>): Promise<T> {
+	if (navigator.locks) return navigator.locks.request(LEDGER_LOCK, work);
 	const next = ledgerChain.then(work, work);
 	// Keep the chain alive even when a link rejects.
 	ledgerChain = next.catch(() => undefined);
@@ -382,8 +388,8 @@ async function drainOutbox(): Promise<{ sent: number; pending: number }> {
  * `cumulativeTimeMs` / `clientTotalTimeMs` reflect the same total the local
  * badge is showing and the server's discrepancy check stays quiet.
  *
- * Only the lifecycle owner may call this: a success also flushes the outbox,
- * and two windows flushing at once would send the same queued deltas twice.
+ * Only the lifecycle owner may call this: every window hears about the same Cue
+ * credit, so a second caller would send it twice.
  */
 export function submitLeaderboardTimeDelta(args: SubmitLeaderboardTimeDeltaArgs): Promise<void> {
 	if (args.deltaMs <= 0) return Promise.resolve();
@@ -433,6 +439,17 @@ export function shipAutoRunCredit(
 		}
 	}).catch((error) => {
 		captureException(error, { extra: { operation: 'leaderboard-auto-run-ship', elapsedMs } });
+	});
+}
+
+/**
+ * Drop the ticks of a run that finished without being shipped, because the user is
+ * not registered. Left behind, they would pass for ticks of the next run and hide
+ * time that run still owes.
+ */
+export function retireAutoRunTicks(elapsedMs: number): Promise<void> {
+	return onLedger(async () => {
+		tickedHereMs = Math.max(0, tickedHereMs - elapsedMs);
 	});
 }
 

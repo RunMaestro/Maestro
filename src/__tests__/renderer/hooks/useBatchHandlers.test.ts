@@ -61,6 +61,8 @@ const mockShipAutoRunCredit = vi.fn(
 	(elapsedMs: number, post: (deltaMs: number) => Promise<boolean>) => post(elapsedMs)
 );
 
+const mockRetireAutoRunTicks = vi.fn();
+
 const mockSaveAutoRunsForRestart = vi.fn(() => Promise.resolve(0));
 
 vi.mock('../../../renderer/services/autoRunRestartResume', async (importOriginal) => ({
@@ -73,6 +75,7 @@ vi.mock('../../../renderer/services/leaderboard', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../renderer/services/leaderboard')>()),
 	shipAutoRunCredit: (elapsedMs: number, post: (deltaMs: number) => Promise<boolean>) =>
 		mockShipAutoRunCredit(elapsedMs, post),
+	retireAutoRunTicks: (elapsedMs: number) => mockRetireAutoRunTicks(elapsedMs),
 }));
 
 // ============================================================================
@@ -2106,6 +2109,16 @@ describe('useBatchHandlers', () => {
 			await completeRun({ leaderboardRegistration: REGISTRATION }, { elapsedTimeMs: 0 });
 
 			expect(window.maestro.leaderboard.submit).not.toHaveBeenCalled();
+		});
+
+		it('only retires the ticks of this launch when the user is not registered', async () => {
+			await completeRun(
+				{ leaderboardRegistration: null },
+				{ elapsedTimeMs: 90_000, carriedElapsedMs: 30_000 }
+			);
+
+			expect(mockRetireAutoRunTicks).toHaveBeenCalledExactlyOnceWith(60_000);
+			expect(mockShipAutoRunCredit).not.toHaveBeenCalled();
 		});
 
 		it('queues the delta when the auth token has not arrived yet', async () => {

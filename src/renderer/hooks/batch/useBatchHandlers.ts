@@ -46,7 +46,11 @@ import { quitApp } from '../../services/appQuit';
 import type { RightPanelHandle } from '../../components/RightPanel';
 import type { AgentSpawnResult, SpawnAgentOptions } from '../agent/useAgentExecution';
 import { captureException } from '../../utils/sentry';
-import { leaderboardProfileFields, shipAutoRunCredit } from '../../services/leaderboard';
+import {
+	leaderboardProfileFields,
+	retireAutoRunTicks,
+	shipAutoRunCredit,
+} from '../../services/leaderboard';
 import { saveSessionsAndConfirmQuit } from '../../services/confirmQuit';
 import { logger } from '../../utils/logger';
 import { groupChatAutoRunSummary } from '../../../shared/maestro-lib/groupchat/autorun-summary';
@@ -296,6 +300,20 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 					}
 				}
 
+				// The server accumulates deltas, so the most this run can add is the
+				// time this launch put in. A run resumed after a quit carries its
+				// pre-quit time in elapsedTimeMs (one continuous run for the
+				// longest-run record), but the 60s timer accrued that time to the
+				// uncommitted counter before the quit, and this launch's
+				// recoverUncommittedAutoRunCredit already shipped it. Shipping it
+				// again here counted a resumed 10h run twice.
+				//
+				// Edge, decided: a user who registers after the quit accrued no
+				// counter for the pre-quit time, so leaving it out under-reports
+				// that run by its carried time. That matches the ledger's rule: it
+				// may under-report, never invent.
+				const launchElapsedMs = Math.max(0, info.elapsedTimeMs - (info.carriedElapsedMs ?? 0));
+
 				// Submit to leaderboard if registered and email confirmed
 				if (isLbRegistered) {
 					// Calculate updated stats after this run. The 60s timer already added
@@ -319,20 +337,6 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 							.toISOString()
 							.split('T')[0];
 					}
-
-					// The server accumulates deltas, so the most this run can add is the
-					// time this launch put in. A run resumed after a quit carries its
-					// pre-quit time in elapsedTimeMs (one continuous run for the
-					// longest-run record), but the 60s timer accrued that time to the
-					// uncommitted counter before the quit, and this launch's
-					// recoverUncommittedAutoRunCredit already shipped it. Shipping it
-					// again here counted a resumed 10h run twice.
-					//
-					// Edge, decided: a user who registers after the quit accrued no
-					// counter for the pre-quit time, so leaving it out under-reports
-					// that run by its carried time. That matches the ledger's rule: it
-					// may under-report, never invent.
-					const launchElapsedMs = Math.max(0, info.elapsedTimeMs - (info.carriedElapsedMs ?? 0));
 
 					// Submit to leaderboard in background. This run's time is already on
 					// the local badge, so every branch must either ship the delta or
@@ -442,6 +446,8 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 								return false;
 							});
 					});
+				} else {
+					void retireAutoRunTicks(launchElapsedMs);
 				}
 			}
 
