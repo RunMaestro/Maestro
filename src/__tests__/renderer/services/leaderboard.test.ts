@@ -42,6 +42,7 @@ const REGISTRATION = {
 	emailConfirmed: true,
 	authToken: 'token123',
 };
+const OTHER_ACCOUNT = { ...REGISTRATION, email: 'other@example.com', authToken: 'token456' };
 
 let settings: Record<string, unknown>;
 /** Main answers a settings write with false, and saves nothing, when the disk refuses it. */
@@ -312,6 +313,38 @@ describe('a finished Auto Run', () => {
 	});
 });
 
+// Registering sends the account the local total, which already has this time in it.
+describe.each([
+	['a finished run', () => finish(100_000)],
+	['a Cue credit', () => submitLeaderboardTimeDelta({ deltaMs: 100_000, source: 'cue' })],
+])('%s of an account the user has left', (_name, send) => {
+	const LEFT = [
+		['opted out', null],
+		['registered another email', OTHER_ACCOUNT],
+	] as const;
+
+	it.each(LEFT)('is dropped when the user %s before its turn', async (_label, now) => {
+		const done = send();
+		mockState.leaderboardRegistration = now;
+		await done;
+
+		expect(submit).not.toHaveBeenCalled();
+		expect(outbox()).toEqual([]);
+	});
+
+	it.each(LEFT)('is not queued when the user %s during the request', async (_label, now) => {
+		submit.mockImplementationOnce(async () => {
+			mockState.leaderboardRegistration = now;
+			return { success: false, message: 'no' };
+		});
+
+		await send();
+
+		expect(submit).toHaveBeenCalledOnce();
+		expect(outbox()).toEqual([]);
+	});
+});
+
 describe('pushLocalTimeToLeaderboard', () => {
 	it('sends the time the server is missing as a delta', async () => {
 		setLocalMs(1002 * HOUR);
@@ -338,6 +371,33 @@ describe('pushLocalTimeToLeaderboard', () => {
 	it('sends nothing when the disk refuses to record it', async () => {
 		await tick(10 * HOUR);
 		diskFull = true;
+
+		expect(await pushLocalTimeToLeaderboard()).toBeNull();
+		expect(submit).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['stops when the user opts out', null, null],
+		['stops when the user registers another email', OTHER_ACCOUNT, null],
+		['goes on after a profile edit', { ...REGISTRATION, displayName: 'New name' }, 10 * HOUR],
+	])('%s while it measures the gap', async (_label, now, pushedMs) => {
+		await tick(10 * HOUR);
+		sync.mockImplementationOnce(async () => {
+			mockState.leaderboardRegistration = now;
+			return { success: true, found: true, data: { cumulativeTimeMs: serverMs } };
+		});
+
+		expect(await pushLocalTimeToLeaderboard()).toBe(pushedMs);
+		expect(serverMs).toBe(1000 * HOUR + (pushedMs ?? 0));
+		expect(settings[LEADERBOARD_UNCOMMITTED_KEY]).toBe(pushedMs ? 0 : 10 * HOUR);
+	});
+
+	it('sends nothing to an account registered while it was being recorded', async () => {
+		await tick(10 * HOUR);
+		vi.mocked(window.maestro.settings.set).mockImplementationOnce(async () => {
+			mockState.leaderboardRegistration = OTHER_ACCOUNT;
+			return true;
+		});
 
 		expect(await pushLocalTimeToLeaderboard()).toBeNull();
 		expect(submit).not.toHaveBeenCalled();

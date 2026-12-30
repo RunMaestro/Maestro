@@ -344,7 +344,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 					// lost for good.
 					void shipAutoRunCredit(launchElapsedMs, (deltaMs) => {
 						// Read now, not when the run ended: this may have waited behind
-						// another submission while the user edited the profile or opted out.
+						// another submission while the user edited the profile.
 						const reg = useSettingsStore.getState().leaderboardRegistration;
 						if (!reg?.authToken) {
 							// The token arrives when the user confirms their email.

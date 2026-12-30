@@ -380,6 +380,31 @@ async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promi
 	}
 }
 
+/** The account submissions go to. The server knows it by email; its token can still arrive. */
+function currentAccount(): string | undefined {
+	const email = useSettingsStore.getState().leaderboardRegistration?.email;
+	return email && normalizeLeaderboardEmail(email);
+}
+
+/**
+ * Send a delta that was earned for `account`, or queue it when the server does not
+ * take it. Answers whether it was sent. Call it from inside a ledger link.
+ *
+ * Waiting for the ledger and the request take time, in which the user can opt out
+ * or register another email. The delta is dropped then: registering sends the
+ * local total, which it is already part of.
+ */
+async function sendOrQueue(
+	account: string | undefined,
+	delta: SubmitLeaderboardTimeDeltaArgs,
+	send: () => Promise<boolean>
+): Promise<boolean> {
+	if (currentAccount() !== account) return false;
+	if (await send()) return true;
+	if (currentAccount() === account) await appendToOutbox(delta);
+	return false;
+}
+
 /**
  * Send queued deltas in order. Stops at the first failure so a server that is
  * down does not burn the whole queue. Call it from inside a ledger link.
@@ -425,13 +450,10 @@ async function drainOutbox(): Promise<{ sent: number; pending: number }> {
 export function submitLeaderboardTimeDelta(args: SubmitLeaderboardTimeDeltaArgs): Promise<void> {
 	if (args.deltaMs <= 0) return Promise.resolve();
 	if (!selectIsLeaderboardRegistered(useSettingsStore.getState())) return Promise.resolve();
+	const account = currentAccount();
 
 	return onLedger(async () => {
-		if (await postLeaderboardDelta(args)) {
-			await drainOutbox();
-		} else {
-			await appendToOutbox(args);
-		}
+		if (await sendOrQueue(account, args, () => postLeaderboardDelta(args))) await drainOutbox();
 	}).catch((error) => {
 		captureException(error, {
 			extra: { operation: 'leaderboard-delta-ledger', deltaMs: args.deltaMs },
@@ -451,6 +473,7 @@ export function shipAutoRunCredit(
 	elapsedMs: number,
 	post: (deltaMs: number) => Promise<boolean>
 ): Promise<void> {
+	const account = currentAccount();
 	return onLedger(async () => {
 		const uncommitted = await readUncommittedMs();
 		// Time the timer never credited, so no counter holds it: the minute the run
@@ -462,9 +485,7 @@ export function shipAutoRunCredit(
 		// Never 0: the server only adds to its totals for a positive delta, and this
 		// submission also carries the run itself.
 		const deltaMs = Math.max(1, owedMs);
-		if (!(await post(deltaMs))) {
-			await appendToOutbox({ deltaMs, deltaRuns: 1, source: 'auto-run' });
-		}
+		await sendOrQueue(account, { deltaMs, deltaRuns: 1, source: 'auto-run' }, () => post(deltaMs));
 	}).catch((error) => {
 		captureException(error, { extra: { operation: 'leaderboard-auto-run-ship', elapsedMs } });
 	});
@@ -493,6 +514,7 @@ export function pushLocalTimeToLeaderboard(): Promise<number | null> {
 	const { autoRunStats, leaderboardRegistration } = useSettingsStore.getState();
 	const { email, authToken } = leaderboardRegistration ?? {};
 	if (!email || !authToken) return Promise.resolve(null);
+	const account = currentAccount();
 
 	// Read before queueing: every credit in this total has already queued its own
 	// ledger link ahead of ours, and none after it has, so the total and the
@@ -517,7 +539,10 @@ export function pushLocalTimeToLeaderboard(): Promise<number | null> {
 		// timed out may still have landed, and restoring would ship it again. The
 		// next push measures the gap afresh, so it is right in either case.
 		const uncommitted = await readUncommittedMs();
+		// The gap was measured for this account, and the user can leave it at any await.
+		if (currentAccount() !== account) return null;
 		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, Math.max(0, uncommitted - gapMs));
+		if (currentAccount() !== account) return null;
 		const sent = await postLeaderboardDelta({ deltaMs: gapMs, source: 'auto-run' });
 		return sent && queuedMs === 0 ? drainedMs + gapMs : null;
 	}).catch((error) => {
