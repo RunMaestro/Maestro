@@ -10,7 +10,7 @@ import {
 	type PianolaReaderTestResult,
 } from '../../../shared/pianola/reader-setting';
 import { useSessionStore } from '../../stores/sessionStore';
-import { Notice, PnlButton, Section } from './controls';
+import { Notice, PnlButton } from './controls';
 import type { PianolaSupervisorState } from './usePianolaSupervisor';
 
 /** What today's reading came to. Turns that needed no model are free and count as such. */
@@ -106,16 +106,19 @@ export function Reader({
 		}
 	};
 	return (
-		<Section title="Turn reader">
-			<p className="pnl-meta mb-2">
-				{reader.name ?? 'No reader active'}
-				{' · '}
-				{turns === 0
-					? '0 turns today'
-					: `${read}/${turns} turns today${
-							cost === null ? '' : cost === 0 ? ' · $0' : ` · ~${formatCost(cost)}`
-						}`}
-			</p>
+		<section className="pnl-card mt-3" aria-label="Turn reader">
+			<div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+				<h3>Turn reader</h3>
+				<span className="pnl-pill pnl-pill-muted">
+					{reader.name ?? 'No reader active'}
+					{' · '}
+					{turns === 0
+						? '0 turns today'
+						: `${read}/${turns} turns today${
+								cost === null ? '' : cost === 0 ? ' · $0' : ` · ~${formatCost(cost)}`
+							}`}
+				</span>
+			</div>
 			<ReaderProblem reader={reader} />
 			<div className="pnl-actions flex-wrap">
 				<select
@@ -231,6 +234,6 @@ export function Reader({
 					</PnlButton>
 				</form>
 			)}
-		</Section>
+		</section>
 	);
 }

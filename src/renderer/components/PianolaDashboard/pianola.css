@@ -500,6 +500,102 @@ textarea.pnl-field {
 	cursor: default;
 }
 
+.pnl-mode-switch {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	max-width: 100%;
+	padding: 2px;
+	border: 1px solid var(--border);
+	border-radius: 0.5rem;
+	background: color-mix(in srgb, var(--text-main) 4%, var(--bg-main));
+	gap: 2px;
+}
+
+.pnl-mode-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 1.75rem;
+	padding: 0 0.65rem;
+	border-radius: 0.375rem;
+	color: var(--pnl-soft);
+	font-size: 0.75rem;
+	font-weight: 500;
+	transition:
+		background-color 120ms,
+		color 120ms;
+}
+
+.pnl-mode-btn:hover:not(:disabled):not([aria-pressed='true']) {
+	background: var(--bg-hover);
+	color: var(--text-main);
+}
+
+.pnl-mode-btn[aria-pressed='true'] {
+	background: var(--accent-color);
+	color: var(--accent-fg);
+	font-weight: 600;
+}
+
+.pnl-mode-btn:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.pnl-memory-card {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+}
+
+.pnl-memory-block + .pnl-memory-block {
+	margin-top: 1rem;
+	padding-top: 1rem;
+	border-top: 1px solid var(--pnl-line);
+}
+
+.pnl-source-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+}
+
+.pnl-source-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	min-height: 2rem;
+	padding: 0 0.7rem;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: var(--bg-main);
+	color: var(--pnl-soft);
+	font-size: 0.8125rem;
+	font-weight: 500;
+	transition:
+		background-color 120ms,
+		border-color 120ms,
+		color 120ms;
+}
+
+.pnl-source-chip:hover:not(:disabled) {
+	background: var(--bg-hover);
+	color: var(--text-main);
+}
+
+.pnl-source-chip[aria-pressed='true'] {
+	border-color: var(--accent-color);
+	background: color-mix(in srgb, var(--accent-color) 16%, var(--bg-main));
+	color: var(--text-main);
+}
+
+.pnl-source-check {
+	font-size: 0.75rem;
+	font-weight: 700;
+	opacity: 0.85;
+}
+
 .pnl-lead {
 	margin-bottom: 0.5rem;
 	font-size: 1.125rem;
@@ -1257,10 +1353,21 @@ button.pnl-agent:hover {
 	.pnl .pnl-tab,
 	.pnl .pnl-btn,
 	.pnl .pnl-preset,
+	.pnl .pnl-mode-btn,
+	.pnl .pnl-source-chip,
 	.pnl .pnl-line,
 	.pnl .pnl-field,
 	.pnl-who > summary {
 		min-height: 44px;
+	}
+
+	.pnl-mode-switch {
+		width: 100%;
+	}
+
+	.pnl-mode-btn {
+		flex: 1 1 auto;
+		padding: 0 0.5rem;
 	}
 
 	/* One more, because the line under the tabs covers the last pixel. */
@@ -1356,6 +1463,8 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
 		:is(
 			.pnl-btn,
 			.pnl-preset,
+			.pnl-mode-btn,
+			.pnl-source-chip,
 			.pnl-tab,
 			.pnl-agent,
 			.pnl-field,

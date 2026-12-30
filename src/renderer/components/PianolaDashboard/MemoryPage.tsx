@@ -161,13 +161,6 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 	if (!on || settings)
 		return (
 			<>
-				{!on && (
-					<p className="pnl-meta mb-3 max-w-2xl">
-						Recalls your preferences locally from selected chat history. Never grants permission to
-						act.
-						{progress.memories > 0 && ` ${progress.memories} facts already stored.`}
-					</p>
-				)}
 				{error && (
 					<div className="mb-4">
 						<FailureNotice what="That did not work" error={error} />

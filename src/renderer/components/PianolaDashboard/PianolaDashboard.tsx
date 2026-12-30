@@ -340,7 +340,9 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		? 'Pianola cannot tell whether an agent waits. Check your chats until this is fixed.'
 		: state.kind === 'paused' || state.kind === 'stopped' || state.kind === 'restarting'
 			? ''
-			: 'Nothing needs you.';
+			: driving
+				? 'All clear. Pianola is handling routine turns automatically.'
+				: 'Nothing needs you.';
 	const included = [
 		`${overview.agentCount} ${overview.agentCount === 1 ? 'agent' : 'agents'} included`,
 		...(coverage.leftOut.length > 0 ? [`${coverage.leftOut.length} left out`] : []),
@@ -348,6 +350,28 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 			? [`${coverage.seenOnly.length} on another machine`]
 			: []),
 	].join(', ');
+
+	const canSwitchMode =
+		ready &&
+		!unwatched &&
+		state.kind !== 'unknown' &&
+		state.kind !== 'stopped' &&
+		supervisor.canConfigure &&
+		overview.lists.length > 0;
+	const currentMode: 'autopilot' | 'watch' | 'paused' =
+		state.kind === 'paused' ? 'paused' : driving ? 'autopilot' : 'watch';
+	const switchMode = (next: 'autopilot' | 'watch' | 'paused'): void => {
+		if (next === currentMode) return;
+		if (next === 'paused') {
+			void Promise.all(activeLists.map((list) => supervisor.setEnabled(list.target.id, false)));
+			return;
+		}
+		const resumePaused =
+			pausedLists.length > 0
+				? Promise.all(pausedLists.map((list) => supervisor.setEnabled(list.target.id, true)))
+				: Promise.resolve();
+		void resumePaused.then(() => supervisor.setDrive(next === 'autopilot'));
+	};
 
 	const showSweepBanner =
 		current === 'now' &&
@@ -391,58 +415,85 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 					</div>
 					{ready && !unwatched && state.kind !== 'unknown' && (
 						<>
-							{primary || resume}
-							<PnlButton
-								className="pnl-tools-toggle"
-								aria-label="Watching options"
-								aria-expanded={toolsOpen}
-								aria-controls="pnl-tools"
-								onClick={() => setToolsOpen((open) => !open)}
-							>
-								<MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-								Options
-							</PnlButton>
-							<div
-								id="pnl-tools"
-								className="pnl-actions pnl-tools"
-								data-open={toolsOpen || undefined}
-							>
-								{activeLists.length > 0 && state.kind !== 'stopped' && (
-									<PnlButton
-										onClick={() =>
-											void Promise.all(
-												activeLists.map((list) => supervisor.setEnabled(list.target.id, false))
-											)
-										}
+							{primary || (!canSwitchMode && resume)}
+							{canSwitchMode && (
+								<div
+									className="pnl-mode-switch"
+									role="group"
+									aria-label="Pianola mode"
+									data-testid="pnl-mode-switch"
+								>
+									<button
+										type="button"
+										className="pnl-mode-btn"
+										aria-pressed={currentMode === 'autopilot'}
+										title="Pianola reads finished turns, answers routine questions, and keeps agents moving."
+										onClick={() => switchMode('autopilot')}
 									>
-										<Pause className="w-3.5 h-3.5" aria-hidden="true" />
-										{driving && coverage.mode === 'everything' ? 'Pause everything' : 'Pause'}
+										Autopilot
+									</button>
+									<button
+										type="button"
+										className="pnl-mode-btn"
+										aria-pressed={currentMode === 'watch'}
+										title="Watch agents and surface escalations without sending automatic replies."
+										onClick={() => switchMode('watch')}
+									>
+										Watch
+									</button>
+									<button
+										type="button"
+										className="pnl-mode-btn"
+										aria-pressed={currentMode === 'paused'}
+										title="Pause all Pianola monitoring."
+										onClick={() => switchMode('paused')}
+									>
+										Paused
+									</button>
+								</div>
+							)}
+							{(!canSwitchMode || coverage.mode !== 'everything') && (
+								<>
+									<PnlButton
+										className="pnl-tools-toggle"
+										aria-label="Watching options"
+										aria-expanded={toolsOpen}
+										aria-controls="pnl-tools"
+										onClick={() => setToolsOpen((open) => !open)}
+									>
+										<MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+										Options
 									</PnlButton>
-								)}
-								{driving && (
-									<PnlButton kind="quiet" onClick={() => void supervisor.setDrive(false)}>
-										Only watch
-									</PnlButton>
-								)}
-								{driving &&
-									supervisor.canConfigure &&
-									supervisor.sweepWaiting &&
-									!showSweepBanner && (
-										<PnlButton kind="quiet" disabled={sweeping} onClick={() => void runSweep()}>
-											{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
-										</PnlButton>
-									)}
-								{coverage.mode !== 'everything' && supervisor.canConfigure && (
-									<PnlButton kind="primary" onClick={() => setOffering(true)}>
-										Monitor all
-									</PnlButton>
-								)}
-								{coverage.mode !== 'everything' && (
-									<PnlButton onClick={() => setPicking({ list: only ?? undefined })}>
-										{only || overview.lists.length === 0 ? 'Choose agents' : 'Add a list'}
-									</PnlButton>
-								)}
-							</div>
+									<div
+										id="pnl-tools"
+										className="pnl-actions pnl-tools"
+										data-open={toolsOpen || undefined}
+									>
+										{!canSwitchMode && activeLists.length > 0 && state.kind !== 'stopped' && (
+											<PnlButton
+												onClick={() =>
+													void Promise.all(
+														activeLists.map((list) => supervisor.setEnabled(list.target.id, false))
+													)
+												}
+											>
+												<Pause className="w-3.5 h-3.5" aria-hidden="true" />
+												Pause
+											</PnlButton>
+										)}
+										{coverage.mode !== 'everything' && supervisor.canConfigure && (
+											<PnlButton kind="primary" onClick={() => setOffering(true)}>
+												Monitor all
+											</PnlButton>
+										)}
+										{coverage.mode !== 'everything' && (
+											<PnlButton onClick={() => setPicking({ list: only ?? undefined })}>
+												{only || overview.lists.length === 0 ? 'Choose agents' : 'Add a list'}
+											</PnlButton>
+										)}
+									</div>
+								</>
+							)}
 						</>
 					)}
 				</header>
@@ -524,16 +575,16 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 									{sweepMessage}
 								</p>
 							)}
-							{!driving && state.kind !== 'paused' && supervisor.canConfigure && !readError && (
-								<div className="pnl-offer">
-									<p>
-										{held === 'only-watch'
-											? 'Watch-only mode. No answers are sent.'
-											: 'Watching only. Turn on Autopilot to keep agents moving.'}
-									</p>
-									<PnlButton onClick={() => setOffering(true)}>Keep my agents moving</PnlButton>
-								</div>
-							)}
+							{!driving &&
+								held !== 'only-watch' &&
+								state.kind !== 'paused' &&
+								supervisor.canConfigure &&
+								!readError && (
+									<div className="pnl-offer">
+										<p>Watching only. Switch to Autopilot to let Pianola keep agents moving.</p>
+										<PnlButton onClick={() => setOffering(true)}>Turn on Autopilot</PnlButton>
+									</div>
+								)}
 							{entries.length > 0 ? (
 								<NeedsYou
 									entries={entries}
