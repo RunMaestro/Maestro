@@ -1,4 +1,4 @@
-import { Bot, User, Zap, MessagesSquare } from 'lucide-react';
+import { Bot, User, Zap, MessagesSquare, RadioTower } from 'lucide-react';
 import type { Theme, HistoryEntryType } from '../../types';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { AGENT_COLOR } from '../../../shared/crossAgentTypes';
@@ -29,6 +29,13 @@ export { CUE_COLOR };
 // can use it too) and re-exported here for History consumers, mirroring CUE_COLOR.
 export { AGENT_COLOR };
 
+/**
+ * Display color for Relay (Discord and Slack) history entries. A fixed hue like
+ * CUE_COLOR and AGENT_COLOR: lime stays apart from all four other pills in every
+ * theme, where blue, teal and orange each match some theme's accent or warning.
+ */
+export const RELAY_COLOR = '#84cc16';
+
 export { tintedPillColors };
 
 // A row selection or hover must not change the contrast of its type label.
@@ -43,10 +50,9 @@ export const getPillColor = (type: HistoryEntryType, theme: Theme) => {
 	let pills = historyPills.get(colors);
 	if (!pills) {
 		const pill = (tint: string) => tintedPillColors(tint, colors.bgSidebar);
-		const accent = pill(colors.accent);
 		pills = {
-			USER: accent,
-			RELAY: accent,
+			USER: pill(colors.accent),
+			RELAY: pill(RELAY_COLOR),
 			AUTO: pill(colors.warning),
 			CUE: pill(CUE_COLOR),
 			AGENT: pill(AGENT_COLOR),
@@ -68,7 +74,7 @@ export const getEntryIcon = (type: HistoryEntryType) => {
 		case 'AGENT':
 			return MessagesSquare;
 		case 'RELAY':
-			return MessagesSquare;
+			return RadioTower;
 		default:
 			return Bot;
 	}

@@ -17,6 +17,7 @@ History entries are categorized by source:
 | **AUTO**  | 🤖 AUTO  | Entries created by Auto Run task completions                       |
 | **USER**  | 👤 USER  | Turns you asked for, in the app or with `maestro-cli send`         |
 | **AGENT** | 💬 AGENT | Turns another agent asked for, by `@mention` or `maestro-cli send` |
+| **RELAY** | 📡 RELAY | Turns that came in from Discord or Slack through Maestro Relay     |
 | **CUE**   | ⚡ CUE   | Turns Maestro Cue started (when the feature is on)                 |
 
 ### Auto Entries
@@ -46,6 +47,10 @@ User entries are created in four ways:
 
 Agent entries are created when another agent consults this one by `@mention`ing it, or runs `maestro-cli send` against it from its own shell. They are ordinary turns, not automation - the only difference from a user entry is who asked. Each entry names the calling agent, carries a pass/fail indicator, and links to the conversation the answer was written in. A consult's summary reads `Consulted by <agent>: <subject>`; a send's reads `Sent by <agent>:` followed by a synopsis of the turn.
 
+### Relay Entries
+
+Relay entries are created when someone messages this agent from a Discord or Slack channel connected through the Maestro Relay plugin. The turn runs in the background, and each entry carries a pass/fail indicator.
+
 ### Cue Entries
 
 Cue entries are created when a [Maestro Cue](/maestro-cue) subscription runs a turn on this agent. A `maestro-cli send` that Cue started is recorded the same way, on the agent that received the message: a `command` action that runs it, or an agent Cue woke that runs it from its shell. Each entry carries a pass/fail indicator.
@@ -65,6 +70,7 @@ Use the filter buttons at the top of the History panel to show or hide each entr
 - Click **AUTO** to toggle Auto Run entries
 - Click **USER** to toggle user-created entries
 - Click **AGENT** to toggle turns other agents asked for
+- Click **RELAY** to toggle turns from Discord or Slack (shown only when the Relay plugin is installed, or the time range on screen holds Relay entries)
 - Click **CUE** to toggle Cue-triggered entries (shown only when Maestro Cue is enabled)
 - Any combination can be active simultaneously
 

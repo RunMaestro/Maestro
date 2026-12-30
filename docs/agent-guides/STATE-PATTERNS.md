@@ -749,6 +749,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **What a duplicated agent inherits:** `buildDuplicateAgentInput(source, overrides?)`, `defaultDuplicateAgentName()`, `duplicateAgentBlocker()` in `src/shared/newAgentRecord.ts`
 - **The Primary Agent (app-level default receiver of the user's input):** `PRIMARY_AGENT_SETTING_KEY`, `pickPrimaryAgentSeed()` in `src/shared/primaryAgent.ts`; `readPrimaryAgentId()` in `src/cli/services/storage.ts`
 - **Which agent this client is looking at:** `persistActiveSessionId()`, `readPersistedActiveSessionId()` in `src/renderer/utils/activeSessionPersistence.ts` (never `sessions.getActiveSessionId()` directly)
+- **Whether a plugin is installed on this machine (renderer):** `usePluginInstalled(pluginId)` in `src/renderer/hooks/usePluginInstalled.ts`; `useVisibleHistoryEntryTypes(relayCount)` in `src/renderer/hooks/history/useVisibleHistoryEntryTypes.ts`
 - **Which client this page is, across a reload:** `getClientInstanceId()` / `isReloadedClientInstance()` in `src/renderer/utils/clientInstance.ts`
 - **Telling the other clients an agent appeared or went away:** `sessions:lifecycleSync`, emitted in `src/main/ipc/handlers/persistence.ts`, applied by `useSessionLifecycleSync` in `src/renderer/hooks/session/useSessionLifecycleSync.ts`
 - **Moving an agent to another directory:** `withWorkingDirectory()`, `workingDirectoryChangeBlocker()` in `src/renderer/utils/agentWorkingDirectory.ts`; `isSameDirectory()` in `src/shared/sameDirectory.ts`
