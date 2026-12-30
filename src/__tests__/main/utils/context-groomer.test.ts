@@ -1058,11 +1058,13 @@ describe('groomContext', () => {
 		};
 
 		afterEach(() => {
+			const pendingTimers = vi.getTimerCount();
+			vi.restoreAllMocks();
+			vi.useRealTimers();
 			// Whatever ended the turn, nothing of it may stay behind.
 			for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
 			expect(getActiveGroomingSessionCount()).toBe(0);
-			expect(vi.getTimerCount()).toBe(0);
-			vi.useRealTimers();
+			expect(pendingTimers).toBe(0);
 		});
 
 		it('waits through a pause and returns the whole answer', async () => {
