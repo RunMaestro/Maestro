@@ -14,7 +14,7 @@
 import { ipcMain, App } from 'electron';
 import Store from 'electron-store';
 import { logger } from '../../utils/logger';
-import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
+import { fetchWithBodyTimeout, fetchWithTimeout } from '../../utils/fetchWithTimeout';
 import { createTtlPromiseCache, type TtlPromiseCache } from '../../utils/ttl-promise-cache';
 import {
 	LEADERBOARD_API_BASE,
@@ -260,23 +260,30 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 					installId: installationId,
 				};
 
-				const response = await fetchWithTimeout(`${M4ESTR0_API_BASE}/submit`, {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						'User-Agent': `Maestro/${app.getVersion()}`,
-					},
-					body: JSON.stringify(submissionData),
-				});
-
-				const result = (await response.json()) as {
-					success?: boolean;
-					message?: string;
-					pendingEmailConfirmation?: boolean;
-					error?: string;
-					ranking?: LeaderboardSubmitResponse['ranking'];
-					serverTotals?: LeaderboardSubmitResponse['serverTotals'];
-				};
+				// The deadline covers the body: the renderer holds the leaderboard ledger
+				// of every window until this settles.
+				const { response, result } = await fetchWithBodyTimeout(
+					`${M4ESTR0_API_BASE}/submit`,
+					async (res) => ({
+						response: res,
+						result: (await res.json()) as {
+							success?: boolean;
+							message?: string;
+							pendingEmailConfirmation?: boolean;
+							error?: string;
+							ranking?: LeaderboardSubmitResponse['ranking'];
+							serverTotals?: LeaderboardSubmitResponse['serverTotals'];
+						},
+					}),
+					{
+						method: 'POST',
+						headers: {
+							'Content-Type': 'application/json',
+							'User-Agent': `Maestro/${app.getVersion()}`,
+						},
+						body: JSON.stringify(submissionData),
+					}
+				);
 
 				if (response.ok) {
 					logger.info('Leaderboard submission successful', 'Leaderboard', {

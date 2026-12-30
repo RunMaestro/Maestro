@@ -139,7 +139,9 @@ one, Push Up has nothing to send, and the run's time is added when it finishes.
 
 When a submission cannot go through (you are offline, the server is unreachable,
 or you quit mid-run before the time was sent), Maestro keeps the unsent time in a
-queue and ships it at the next launch at the latest instead of dropping it.
+queue and ships it at the next launch at the latest instead of dropping it. A
+**Push Up** that fails is not queued: click it again, and it works out what is
+missing afresh.
 
 Occasionally time still goes missing - usually from a crash or a machine that
 was offline for a long stretch. The leaderboard adds up the time it receives, so

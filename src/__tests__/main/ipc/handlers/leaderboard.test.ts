@@ -42,6 +42,7 @@ const mockFetch = vi.fn();
 global.fetch = mockFetch;
 
 import { registerLeaderboardHandlers } from '../../../../main/ipc/handlers/leaderboard';
+import { DEFAULT_FETCH_TIMEOUT_MS } from '../../../../main/utils/fetchWithTimeout';
 
 describe('Leaderboard IPC Handlers', () => {
 	const mockApp = {
@@ -914,6 +915,26 @@ describe('Leaderboard IPC Handlers', () => {
 	});
 
 	describe('timeout handling in handlers', () => {
+		it.each(['leaderboard:submit', 'leaderboard:sync'])(
+			'gives up in %s when the response body never arrives',
+			async (channel) => {
+				vi.useFakeTimers();
+				try {
+					mockFetch.mockResolvedValue({ ok: true, json: () => new Promise(() => {}) });
+
+					const pending = handlers.get(channel)!(
+						{},
+						{ email: 'test@example.com', authToken: 'token' }
+					);
+					await vi.advanceTimersByTimeAsync(DEFAULT_FETCH_TIMEOUT_MS);
+
+					expect((await pending).success).toBe(false);
+				} finally {
+					vi.useRealTimers();
+				}
+			}
+		);
+
 		it('should handle timeout in leaderboard:submit', async () => {
 			const abortError = new Error('Aborted');
 			abortError.name = 'AbortError';

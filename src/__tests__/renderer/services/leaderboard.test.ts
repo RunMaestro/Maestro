@@ -44,6 +44,8 @@ const REGISTRATION = {
 };
 
 let settings: Record<string, unknown>;
+/** Main answers a settings write with false, and saves nothing, when the disk refuses it. */
+let diskFull: boolean;
 let serverMs: number;
 let submit: Mock;
 let sync: Mock;
@@ -83,6 +85,7 @@ const setLockManager = (value: Pick<LockManager, 'request'> | undefined) =>
 beforeEach(() => {
 	setLockManager(undefined);
 	settings = {};
+	diskFull = false;
 	resetLeaderboardTicksForTests();
 	mockState.leaderboardRegistration = REGISTRATION;
 	mockState.setLeaderboardRegistration = vi.fn();
@@ -101,6 +104,7 @@ beforeEach(() => {
 	}));
 	window.maestro.settings.get = vi.fn(async (key: string) => settings[key]);
 	window.maestro.settings.set = vi.fn(async (key: string, value: unknown) => {
+		if (diskFull) return false;
 		settings[key] = value;
 		return true;
 	});
@@ -133,6 +137,21 @@ describe('submitLeaderboardTimeDelta', () => {
 
 		expect(serverMs).toBe(1000 * HOUR + 67_000);
 		expect(outbox()).toHaveLength(0);
+	});
+
+	it.each([
+		['edited', { ...REGISTRATION, displayName: 'New name' }],
+		['cleared', null],
+	])('leaves a registration %s during the request as the user left it', async (_label, now) => {
+		submit.mockImplementationOnce(async () => {
+			mockState.leaderboardRegistration = now;
+			return { success: true, message: 'ok' };
+		});
+
+		await submitLeaderboardTimeDelta({ deltaMs: 60_000, source: 'cue' });
+
+		const saved = (mockState.setLeaderboardRegistration as Mock).mock.calls;
+		expect(saved).toEqual(now ? [[{ ...now, lastSubmissionAt: expect.any(Number) }]] : []);
 	});
 
 	it('stops at the first queued delta the server refuses and keeps the rest', async () => {
@@ -230,6 +249,16 @@ describe('a finished Auto Run', () => {
 		expect(settings[LEADERBOARD_UNCOMMITTED_KEY]).toBe(300_000);
 	});
 
+	it('waits for the next launch when the disk refuses to record that it was sent', async () => {
+		await tick(10 * HOUR);
+		diskFull = true;
+		await finish(10 * HOUR + REST);
+		expect(submit).not.toHaveBeenCalled();
+
+		diskFull = false;
+		expect(await recoverUncommittedAutoRunCredit()).toBe(10 * HOUR);
+	});
+
 	it('is recovered at the next launch when the app quit before it finished', async () => {
 		await noteAutoRunCreditAccrued(60_000);
 		await noteAutoRunCreditAccrued(60_000);
@@ -252,6 +281,36 @@ describe('pushLocalTimeToLeaderboard', () => {
 			expect.objectContaining({ deltaMs: 2 * HOUR, deltaRuns: 0 })
 		);
 		expect(serverMs).toBe(localMs());
+	});
+
+	it.each([
+		['next to a gap', 5],
+		['and nothing else', 2],
+	])('counts queued time %s in what it says it sent', async (_label, hours) => {
+		setLocalMs((1000 + hours) * HOUR);
+		seedOutbox(2 * HOUR);
+
+		expect(await pushLocalTimeToLeaderboard()).toBe(hours * HOUR);
+		expect(serverMs).toBe(localMs());
+	});
+
+	it('sends nothing when the disk refuses to record it', async () => {
+		await tick(10 * HOUR);
+		diskFull = true;
+
+		expect(await pushLocalTimeToLeaderboard()).toBeNull();
+		expect(submit).not.toHaveBeenCalled();
+	});
+
+	it('counts a tick the disk refused to save once', async () => {
+		diskFull = true;
+		await tick(1 * HOUR);
+		diskFull = false;
+
+		expect(await pushLocalTimeToLeaderboard()).toBe(1 * HOUR);
+		await finish(1 * HOUR + REST);
+
+		expect(serverMs).toBe(1001 * HOUR + REST);
 	});
 
 	it('sends nothing when the server is level with or ahead of this machine', async () => {

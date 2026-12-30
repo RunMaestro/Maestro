@@ -158,8 +158,19 @@ async function readOutbox(): Promise<PendingLeaderboardDelta[]> {
 	return raw.filter(isPendingDelta);
 }
 
-async function writeOutbox(entries: PendingLeaderboardDelta[]): Promise<void> {
-	await window.maestro.settings.set(LEADERBOARD_OUTBOX_KEY, entries);
+/**
+ * Save one of the ledgers. Main answers false when the disk refuses the write.
+ * Carrying on as if it were saved loses time or sends it twice, so stop the link.
+ */
+async function saveLedger(key: string, value: unknown): Promise<void> {
+	if ((await window.maestro.settings.set(key, value)) === false) {
+		throw new Error(`Could not save ${key}`);
+	}
+}
+
+/** Time held by queued deltas. */
+function sumDeltaMs(entries: PendingLeaderboardDelta[]): number {
+	return entries.reduce((sum, entry) => sum + entry.deltaMs, 0);
 }
 
 async function readUncommittedMs(): Promise<number> {
@@ -178,7 +189,7 @@ function capOutbox(entries: PendingLeaderboardDelta[]): PendingLeaderboardDelta[
 	const collapsed = entries.slice(0, overflow);
 	const aggregate: PendingLeaderboardDelta = {
 		id: generateId(),
-		deltaMs: collapsed.reduce((sum, e) => sum + e.deltaMs, 0),
+		deltaMs: sumDeltaMs(collapsed),
 		deltaRuns: collapsed.reduce((sum, e) => sum + e.deltaRuns, 0),
 		source: collapsed.some((e) => e.source !== 'cue') ? 'auto-run' : 'cue',
 		queuedAt: collapsed[0]?.queuedAt ?? Date.now(),
@@ -191,7 +202,7 @@ async function appendToOutbox(args: SubmitLeaderboardTimeDeltaArgs): Promise<voi
 	const { deltaMs, deltaRuns = 0, source } = args;
 	const entries = await readOutbox();
 	entries.push({ id: generateId(), deltaMs, deltaRuns, source, queuedAt: Date.now() });
-	await writeOutbox(capOutbox(entries));
+	await saveLedger(LEADERBOARD_OUTBOX_KEY, capOutbox(entries));
 	logger.warn(
 		`[Leaderboard] Queued ${Math.round(deltaMs / 1000)}s of unsubmitted time (${entries.length} pending)`
 	);
@@ -206,13 +217,13 @@ export function noteAutoRunCreditAccrued(deltaMs: number): Promise<void> {
 	if (deltaMs <= 0) return Promise.resolve();
 	const isRegistered = selectIsLeaderboardRegistered(useSettingsStore.getState());
 	return onLedger(async () => {
+		// Before the save, which can fail: the run then ships too little, and a push
+		// makes that good. Left out, a push and then the run would both send it.
+		tickedHereMs += deltaMs;
 		// Nothing is owed for time earned before registering: the registration ships
 		// the total it is part of.
-		if (isRegistered) {
-			const previous = await readUncommittedMs();
-			await window.maestro.settings.set(LEADERBOARD_UNCOMMITTED_KEY, previous + deltaMs);
-		}
-		tickedHereMs += deltaMs;
+		if (!isRegistered) return;
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, (await readUncommittedMs()) + deltaMs);
 	}).catch(() => undefined);
 }
 
@@ -225,7 +236,7 @@ export async function recoverUncommittedAutoRunCredit(): Promise<number> {
 	return onLedger(async () => {
 		const pending = await readUncommittedMs();
 		if (pending <= 0) return 0;
-		await window.maestro.settings.set(LEADERBOARD_UNCOMMITTED_KEY, 0);
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, 0);
 		await appendToOutbox({ deltaMs: pending, source: 'auto-run' });
 		logger.warn(
 			`[Leaderboard] Recovered ${Math.round(pending / 60000)}m of Auto Run time from a previous session`
@@ -328,10 +339,11 @@ async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promi
 		});
 
 		if (result.success) {
-			useSettingsStore.getState().setLeaderboardRegistration({
-				...registration,
-				lastSubmissionAt: Date.now(),
-			});
+			// The registration as it is now: the user may have edited it or opted out
+			// during the request.
+			const { leaderboardRegistration: latest, setLeaderboardRegistration } =
+				useSettingsStore.getState();
+			if (latest) setLeaderboardRegistration({ ...latest, lastSubmissionAt: Date.now() });
 			return true;
 		}
 		logger.warn(`Leaderboard delta submission failed: ${result.error ?? result.message}`);
@@ -369,7 +381,7 @@ async function drainOutbox(): Promise<{ sent: number; pending: number }> {
 		if (!ok) break;
 		entries = entries.slice(1);
 		sent++;
-		await writeOutbox(entries);
+		await saveLedger(LEADERBOARD_OUTBOX_KEY, entries);
 	}
 
 	if (sent > 0) {
@@ -427,10 +439,7 @@ export function shipAutoRunCredit(
 		const untickedMs = Math.max(0, elapsedMs - tickedHereMs);
 		const owedMs = Math.min(elapsedMs, uncommitted + untickedMs);
 		tickedHereMs = Math.max(0, tickedHereMs - elapsedMs);
-		await window.maestro.settings.set(
-			LEADERBOARD_UNCOMMITTED_KEY,
-			uncommitted + untickedMs - owedMs
-		);
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, uncommitted + untickedMs - owedMs);
 		// Never 0: the server only adds to its totals for a positive delta, and this
 		// submission also carries the run itself.
 		const deltaMs = Math.max(1, owedMs);
@@ -458,8 +467,8 @@ export function retireAutoRunTicks(elapsedMs: number): Promise<void> {
  * server ignores a total sent without a delta, so this measures the gap and
  * sends it as one, time from Auto Runs that are still going included.
  *
- * Returns the ms sent (0 when the server already had everything), or null when
- * some of the time did not get through.
+ * Returns the ms sent, queued deltas included (0 when the server already had
+ * everything), or null when some of the time did not get through.
  */
 export function pushLocalTimeToLeaderboard(): Promise<number | null> {
 	const { autoRunStats, leaderboardRegistration } = useSettingsStore.getState();
@@ -472,27 +481,26 @@ export function pushLocalTimeToLeaderboard(): Promise<number | null> {
 	const localMs = autoRunStats.cumulativeTimeMs;
 
 	return onLedger(async () => {
+		const queuedBeforeMs = sumDeltaMs(await readOutbox());
 		await drainOutbox();
 		// Whatever the server would not take stays the queue's to ship. It is part
 		// of the gap too, so leave it out or it is sent twice.
-		const queuedMs = (await readOutbox()).reduce((sum, entry) => sum + entry.deltaMs, 0);
+		const queuedMs = sumDeltaMs(await readOutbox());
+		const drainedMs = queuedBeforeMs - queuedMs;
 
 		const server = await window.maestro.leaderboard.sync({ email, authToken });
 		if (!server.success || !server.found || !server.data) return null;
 
 		const gapMs = localMs - server.data.cumulativeTimeMs - queuedMs;
-		if (gapMs <= LEADERBOARD_DRIFT_TOLERANCE_MS) return queuedMs > 0 ? null : 0;
+		if (gapMs <= LEADERBOARD_DRIFT_TOLERANCE_MS) return queuedMs > 0 ? null : drainedMs;
 
 		// Retired before the POST and not restored when it fails: a submission that
 		// timed out may still have landed, and restoring would ship it again. The
 		// next push measures the gap afresh, so it is right in either case.
 		const uncommitted = await readUncommittedMs();
-		await window.maestro.settings.set(
-			LEADERBOARD_UNCOMMITTED_KEY,
-			Math.max(0, uncommitted - gapMs)
-		);
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, Math.max(0, uncommitted - gapMs));
 		const sent = await postLeaderboardDelta({ deltaMs: gapMs, source: 'auto-run' });
-		return sent && queuedMs === 0 ? gapMs : null;
+		return sent && queuedMs === 0 ? drainedMs + gapMs : null;
 	}).catch((error) => {
 		captureException(error, { extra: { operation: 'leaderboard-manual-push' } });
 		return null;
