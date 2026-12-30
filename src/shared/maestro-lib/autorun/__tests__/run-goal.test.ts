@@ -68,6 +68,34 @@ describe('runGoal (library engine)', () => {
 		expect(second.prompt).toContain('NOTE-FOR-NEXT');
 	});
 
+	it.each([
+		['codex', 3000],
+		['claude-code', 2100],
+	] as const)('adds the input a %s turn reported, handoff included', async (toolType, expected) => {
+		const fake = createFakeDeps({});
+		fake.onTurn = (request, f) => ({
+			success: true,
+			response:
+				f.requests.filter((r) => r.purpose === 'goal-iteration').length === 1
+					? '<!-- maestro:progress 40 -->'
+					: '<!-- maestro:goal-complete -->',
+			agentSessionId: `prov-${request.purpose}`,
+			usageStats: {
+				inputTokens: 700,
+				outputTokens: 0,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 300,
+				totalCostUsd: 0,
+				contextWindow: 0,
+			},
+		});
+
+		await collect(runGoal(session({ toolType }), goal(), {}, fake.deps));
+
+		expect(fake.requests).toHaveLength(3);
+		expect(fake.history.at(-1)?.usageStats?.inputTokens).toBe(expected);
+	});
+
 	it('carries on when the handoff turn throws', async () => {
 		const fake = createFakeDeps({});
 		const warnings: string[] = [];

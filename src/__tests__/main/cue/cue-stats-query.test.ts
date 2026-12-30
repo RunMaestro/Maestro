@@ -966,6 +966,29 @@ describe('cue-stats-query - getCueStatsAggregation', () => {
 		});
 	});
 
+	it('counts the input Codex reported, cache writes included, in every total', async () => {
+		const createdAt = Date.now() - 60 * 60 * 1000;
+		for (const [id, agentType] of [
+			['s-codex', 'codex'],
+			['s-claude', 'claude-code'],
+		]) {
+			mockEvents.push(makeEvent({ id, sessionId: id, createdAt, completedAt: createdAt + 1000 }));
+			mockSummaries.set(
+				sessionTokenLookupKey(id, id),
+				makeSummary({ sessionId: id, agentType, inputTokens: 700, cacheCreationTokens: 300 })
+			);
+		}
+
+		const result = await getCueStatsAggregation('day');
+
+		expect(result.totals.totalInputTokens).toBe(1000 + 700);
+		expect(result.timeSeries.reduce((sum, b) => sum + b.inputTokens, 0)).toBe(1000 + 700);
+		expect(Object.fromEntries(result.slowestRuns.map((r) => [r.eventId, r.tokens]))).toEqual({
+			's-codex': 1050,
+			's-claude': 750,
+		});
+	});
+
 	describe('slowestRuns', () => {
 		it('ranks finished runs of every status by span, skips running and swept runs', async () => {
 			const now = Date.now();

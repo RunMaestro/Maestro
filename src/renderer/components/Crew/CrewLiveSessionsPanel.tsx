@@ -48,6 +48,7 @@ import type {
 } from '../../../shared/crew/types';
 import { tabLastLogAt } from '../../../shared/parkedTranscript';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { reportedInputTokens } from '../../../shared/modelUsage';
 import {
 	formatRelativeTime,
 	formatTokensCompact,
@@ -578,7 +579,8 @@ export function CrewLiveSessionsPanel({
 		const sessionTokens =
 			(session.currentCycleTokens ?? 0) > 0
 				? (session.currentCycleTokens ?? 0)
-				: (session.usageStats?.inputTokens ?? 0) + (session.usageStats?.outputTokens ?? 0);
+				: reportedInputTokens(session.toolType, session.usageStats) +
+					(session.usageStats?.outputTokens ?? 0);
 
 		return (
 			<section
@@ -968,7 +970,8 @@ export function CrewLiveSessionsPanel({
 												)
 											: null;
 										const tabTokens =
-											(tab.usageStats?.inputTokens ?? 0) + (tab.usageStats?.outputTokens ?? 0);
+											reportedInputTokens(tab.turnProvider ?? session.toolType, tab.usageStats) +
+											(tab.usageStats?.outputTokens ?? 0);
 
 										return (
 											<div

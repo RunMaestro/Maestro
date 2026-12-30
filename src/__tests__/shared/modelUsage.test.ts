@@ -9,6 +9,7 @@ import {
 	ModelUsageAccumulator,
 	claudeModelUsage,
 	repriceableSplits,
+	reportedInputTokens,
 	withCurrentPrices,
 } from '../../shared/modelUsage';
 import type { ModelTokenUsage, SessionTokenBreakdown } from '../../shared/tokenUsage';
@@ -279,5 +280,25 @@ describe('repriceableSplits', () => {
 			repriceableSplits([bucket(), bucket({ cacheCreation1hTokens: undefined })], false)
 		).toBeUndefined();
 		expect(repriceableSplits([], false)).toBeUndefined();
+	});
+});
+
+describe('reportedInputTokens', () => {
+	it('puts the cache writes back for an agent that counts them in its input', () => {
+		expect(reportedInputTokens('codex', { inputTokens: 700, cacheCreationInputTokens: 300 })).toBe(
+			1000
+		);
+		expect(reportedInputTokens('codex', { inputTokens: 700, cacheCreationTokens: 300 })).toBe(1000);
+	});
+
+	it('returns the stored input for every other agent', () => {
+		const usage = { inputTokens: 700, cacheCreationInputTokens: 300 };
+		for (const agentType of ['claude-code', 'opencode', undefined, null]) {
+			expect(reportedInputTokens(agentType, usage)).toBe(700);
+		}
+	});
+
+	it('is 0 without usage', () => {
+		expect(reportedInputTokens('codex', undefined)).toBe(0);
 	});
 });

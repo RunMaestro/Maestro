@@ -1189,6 +1189,38 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 	});
 
 	it.each([
+		['codex', 1000],
+		['claude-code', 700],
+	] as const)('adds the input a %s turn reported, handoff included', async (toolType, perTurn) => {
+		mockOnSpawnAgent.mockImplementation(async () => ({
+			success: true,
+			agentSessionId: 'goal-agent',
+			response: progressResponse(mockOnSpawnAgent.mock.calls.length > 2 ? 100 : 40),
+			usageStats: {
+				inputTokens: 700,
+				outputTokens: 0,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 300,
+				totalCostUsd: 0,
+				contextWindow: 0,
+			},
+		}));
+		const { result } = renderProcessor([createMockSession({ toolType })], [createMockGroup()]);
+
+		await act(async () => {
+			await result.current.startBatchRun(
+				SESSION_ID,
+				goalConfig('Count the input', 'Done when X', 3),
+				'/test/folder'
+			);
+		});
+
+		const turns = mockOnSpawnAgent.mock.calls.length;
+		expect(turns).toBeGreaterThan(2);
+		expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ inputTokens: perTurn * turns });
+	});
+
+	it.each([
 		['before its auto-resume fires', 0],
 		['after its auto-resume has fired', 300],
 	])('retries the same iteration when the failed turn settles %s', async (_when, settleAfterMs) => {

@@ -27,6 +27,7 @@ import type {
 } from '../../../shared/crew/types';
 import { CREW_BUILTIN_PERSONA_CATALOG } from '../../../shared/crew/constants';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { reportedInputTokens } from '../../../shared/modelUsage';
 import { getBasename, truncateAtWordBoundary } from '../../../shared/formatters';
 import type { ThoughtBuffer } from '../../stores/thoughtStreamStore';
 import { getPersonaInitials, getPersonaSubtitle, sanitizeBoardDisplayText } from './crewTheme';
@@ -1391,7 +1392,8 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 				profile?.displayName ?? builtin?.displayName ?? op.displayName
 			);
 			const tabTokens = tab
-				? (tab.usageStats?.inputTokens ?? 0) + (tab.usageStats?.outputTokens ?? 0)
+				? reportedInputTokens(tab.turnProvider ?? s.toolType, tab.usageStats) +
+					(tab.usageStats?.outputTokens ?? 0)
 				: 0;
 			const isBusy = promptRun
 				? promptRun.isLive && Boolean(op.isWorking || tab?.state === 'busy')
@@ -1462,7 +1464,9 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 			);
 			const providerLabel = getAgentDisplayName(tab.turnProvider ?? s.toolType);
 			const modelLabel = tab.turnModel ?? tab.customModel ?? null;
-			const tabTokens = (tab.usageStats?.inputTokens ?? 0) + (tab.usageStats?.outputTokens ?? 0);
+			const tabTokens =
+				reportedInputTokens(tab.turnProvider ?? s.toolType, tab.usageStats) +
+				(tab.usageStats?.outputTokens ?? 0);
 
 			ensureParticipant(
 				`tab:${tab.id}`,

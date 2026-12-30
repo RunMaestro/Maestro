@@ -431,6 +431,128 @@ describe('CrewStageInteraction (Live Sessions, Roster, Fault Diagnostics & Guard
 		);
 	});
 
+	it.each([
+		['codex', '1.1K tok'],
+		['claude-code', '750 tok'],
+	] as const)('counts a %s tab as that agent reports its input', (toolType, expected) => {
+		const usageStats = {
+			inputTokens: 700,
+			outputTokens: 50,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 300,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		};
+		const tab = makeTab({ id: 'tab-usage', state: 'busy', usageStats });
+		const session = createMockSessionWithTab(
+			{
+				id: 'sess-usage',
+				toolType,
+				state: 'busy',
+				usageStats,
+				aiTabs: [tab],
+				activeTabId: tab.id,
+			},
+			tab
+		);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		useCrewStore.setState({ selectedLiveSessionId: session.id });
+
+		const live = render(
+			<CrewLiveSessionsPanel
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				linkedTasks={[]}
+			/>
+		);
+		expect(live.container.textContent).toContain(expected);
+		live.unmount();
+
+		const roster = render(
+			<CrewSessionRosterTab
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				nowMs={FIXED_NOW_MS}
+				session={session}
+				thoughtBuffers={{}}
+				roster={buildSampleCrewRoster()}
+				activeTask={null}
+				graph={null}
+				banterEnabled={false}
+				activePokeBubble={null}
+			/>
+		);
+		fireEvent.click(screen.getByTestId('crew-roster-member-tab:tab-usage'));
+		expect(roster.container.textContent).toContain(expected);
+	});
+
+	it('counts a tab by its own provider when that differs from the agent', () => {
+		const usageStats = {
+			inputTokens: 700,
+			outputTokens: 50,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 300,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		};
+		const plain = makeTab({ id: 'tab-plain', state: 'busy', usageStats, turnProvider: 'codex' });
+		const persona = makeTab({
+			id: 'tab-persona',
+			state: 'busy',
+			usageStats,
+			turnProvider: 'codex',
+			logs: [
+				{
+					id: 'draft',
+					timestamp: FIXED_NOW_MS,
+					source: 'user',
+					text: '[CREW-DRAFT personas=neckbeard] Fix the build',
+				},
+			],
+		});
+		const session = createMockSessionWithTab(
+			{
+				id: 'sess-mixed',
+				toolType: 'claude-code',
+				state: 'busy',
+				aiTabs: [plain, persona],
+				activeTabId: plain.id,
+			},
+			plain
+		);
+
+		const members = buildSessionRosterMembers({
+			session,
+			allSessions: [session],
+			thoughtBuffers: {},
+			roster: buildSampleCrewRoster(),
+			activeTask: null,
+			graph: null,
+		});
+		expect(members.map((m) => [m.tabId, m.personaId, m.tokensTotal])).toEqual(
+			expect.arrayContaining([
+				['tab-plain', null, 1050],
+				['tab-persona', 'neckbeard', 1050],
+			])
+		);
+
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		useCrewStore.setState({ selectedLiveSessionId: session.id });
+		const live = render(
+			<CrewLiveSessionsPanel
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				linkedTasks={[]}
+			/>
+		);
+		fireEvent.click(screen.getByRole('tab', { name: /Agents & Tabs/ }));
+		expect(live.container.textContent).toContain('1.1K tok');
+		expect(live.container.textContent).not.toContain('750 tok');
+	});
+
 	it('supports workload metric switching, persona soloing, expandable drawers, XSS stripping, and cross-session roster isolation', async () => {
 		const roster = buildSampleCrewRoster();
 		const task = buildSampleCrewTask();

@@ -18,6 +18,7 @@
  *     tokens again with each one.
  */
 
+import { reportedInputTokens } from '../../modelUsage';
 import { stripAnsiCodes } from '../../stringUtils';
 import { describeToolActivity } from '../../toolActivityLabel';
 import { asRecord } from '../../typeGuards';
@@ -160,7 +161,8 @@ export function runElapsedMs(run: AutoRunRun, now: number): number {
 	return Math.max(0, end - run.startedAt - run.pausedMs - openPause);
 }
 
-export function runUsageTotals(run: AutoRunRun): AutoRunUsageTotals {
+/** `agentType` is the agent the run belongs to: providers differ in what they count as input. */
+export function runUsageTotals(run: AutoRunRun, agentType?: string): AutoRunUsageTotals {
 	const totals: AutoRunUsageTotals = {
 		inputTokens: 0,
 		outputTokens: 0,
@@ -168,7 +170,7 @@ export function runUsageTotals(run: AutoRunRun): AutoRunUsageTotals {
 		costUsd: 0,
 	};
 	for (const usage of Object.values(run.usageByProcess)) {
-		totals.inputTokens += usage.inputTokens || 0;
+		totals.inputTokens += reportedInputTokens(agentType, usage);
 		totals.outputTokens += usage.outputTokens || 0;
 		totals.cacheReadTokens += usage.cacheReadInputTokens || 0;
 		totals.costUsd += usage.totalCostUsd || 0;

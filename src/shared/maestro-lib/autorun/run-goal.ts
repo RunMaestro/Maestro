@@ -35,6 +35,7 @@ import { prependNewSessionMessage } from '../../newSessionMessage';
 import { PROMPT_IDS } from '../../promptDefinitions';
 import { substituteTemplateVariables, type TemplateContext } from '../../templateVariables';
 import type { SessionInfo, UsageStats } from '../../types';
+import { reportedInputTokens } from '../../modelUsage';
 import type { AutoRunDeps, AutoRunEvent } from './engine-types';
 import {
 	buildErrorPauseEntry,
@@ -258,7 +259,7 @@ export async function* runGoal(
 			const elapsedMs = clock.now() - iterationStart;
 
 			if (result.usageStats) {
-				totalInputTokens += result.usageStats.inputTokens || 0;
+				totalInputTokens += reportedInputTokens(session.toolType, result.usageStats);
 				totalOutputTokens += result.usageStats.outputTokens || 0;
 				totalCost += result.usageStats.totalCostUsd || 0;
 			}
@@ -435,7 +436,7 @@ export async function* runGoal(
 					signal,
 				});
 				if (handoff.usageStats) {
-					totalInputTokens += handoff.usageStats.inputTokens || 0;
+					totalInputTokens += reportedInputTokens(session.toolType, handoff.usageStats);
 					totalOutputTokens += handoff.usageStats.outputTokens || 0;
 					totalCost += handoff.usageStats.totalCostUsd || 0;
 				}

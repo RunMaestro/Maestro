@@ -79,6 +79,7 @@ import {
 	formatDelegationHistory,
 	type AutoRunDelegation,
 } from '../../../../shared/autoRunDelegation';
+import { reportedInputTokens } from '../../../../shared/modelUsage';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
 import type { BatchCompleteInfo, NewAutoRunHistoryEntry, PRResultInfo } from '../useBatchProcessor';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
@@ -1304,11 +1305,12 @@ export function useBatchRunner({
 
 							// Track token usage for loop summary and cumulative totals
 							if (usageStats) {
-								loopTotalInputTokens += usageStats.inputTokens || 0;
+								const inputTokens = reportedInputTokens(session.toolType, usageStats);
+								loopTotalInputTokens += inputTokens;
 								loopTotalOutputTokens += usageStats.outputTokens || 0;
 								loopTotalCost += usageStats.totalCostUsd || 0;
 								// Also track cumulative totals for final summary
-								totalInputTokens += usageStats.inputTokens || 0;
+								totalInputTokens += inputTokens;
 								totalOutputTokens += usageStats.outputTokens || 0;
 								totalCost += usageStats.totalCostUsd || 0;
 							}
@@ -1923,7 +1925,7 @@ export function useBatchRunner({
 				const historyEntries = await window.maestro.history.getAll(undefined, sessionId);
 				finalTotals = mergeFinalSummaryTotals(
 					finalTotals,
-					aggregateAutoRunHistoryTotals(historyEntries)
+					aggregateAutoRunHistoryTotals(historyEntries, session.toolType)
 				);
 			} catch (historyError) {
 				logger.warn('[BatchProcessor] Failed to aggregate Auto Run history totals:', undefined, {

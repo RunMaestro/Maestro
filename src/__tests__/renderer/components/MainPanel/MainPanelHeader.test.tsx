@@ -17,13 +17,20 @@ import { GitStatusProvider } from '../../../../renderer/contexts/GitStatusContex
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../../renderer/stores/uiStore';
+import type { AITab } from '../../../../renderer/types';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { getShortcutKeys } from '../../../helpers/shortcutKeys';
 
-function renderHeader(name: string) {
-	const tab = createMockAITab({ id: 'tab-name' });
+const layout = vi.hoisted(() => ({ phone: false }));
+vi.mock('../../../../renderer/hooks/ui/useViewportBreakpoint', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	usePhoneLayout: () => layout.phone,
+}));
+
+function renderHeader(name: string, tabOverrides: Partial<AITab> = {}) {
+	const tab = createMockAITab({ id: 'tab-name', ...tabOverrides });
 	const session = createMockSession({
 		id: 'sess-name',
 		name,
@@ -108,5 +115,42 @@ describe('MainPanelHeader button shortcuts', () => {
 
 		fireEvent.click(button);
 		expect(screen.queryByRole('tooltip')).toBeNull();
+	});
+});
+
+describe('MainPanelHeader context sheet on a phone', () => {
+	const { encoreFeatures } = useSettingsStore.getState();
+
+	beforeEach(() => {
+		useSettingsStore.setState({ encoreFeatures: { ...encoreFeatures, studio: true } });
+		layout.phone = true;
+	});
+
+	afterEach(() => {
+		useSettingsStore.setState({ encoreFeatures });
+		layout.phone = false;
+		useSessionStore.setState({ sessions: [], activeSessionId: '' });
+	});
+
+	it.each([
+		['codex', 1000],
+		['claude-code', 700],
+	] as const)('shows the input a %s tab reported', (turnProvider, expected) => {
+		const { container } = renderHeader('rc', {
+			turnProvider,
+			usageStats: {
+				inputTokens: 700,
+				outputTokens: 50,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 300,
+				totalCostUsd: 0,
+				contextWindow: 200_000,
+			},
+		});
+		fireEvent.click(container.querySelector('[data-studio-mobile-context]')!);
+
+		expect(screen.getByText('Input tokens').parentElement).toHaveTextContent(
+			`Input tokens${expected.toLocaleString()}`
+		);
 	});
 });

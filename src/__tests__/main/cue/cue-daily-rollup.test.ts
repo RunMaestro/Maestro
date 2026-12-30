@@ -119,6 +119,25 @@ describe('buildCueDailyRollup', () => {
 		]);
 	});
 
+	it.each([
+		['codex', 1000],
+		['claude-code', 700],
+	])('keeps the input a %s run reported in every figure of the day', (agentType, input) => {
+		const streamUsageJson = JSON.stringify({
+			inputTokens: 700,
+			outputTokens: 50,
+			cacheCreationInputTokens: 300,
+		});
+		const { stats, profiles } = buildCueDailyRollup(
+			[makeEvent({ id: 'run', streamUsageJson, completedAt: NOW + 1_000 })],
+			{ ...noAttribution, agentTypeBySession: new Map([['agent-1', agentType]]) }
+		);
+
+		expect(stats[0].totals.totalInputTokens).toBe(input);
+		expect(Array.from(profiles[0].hours.values())[0].inputTokens).toBe(input);
+		expect(profiles[0].slowest[0].tokens).toBe(input + 50);
+	});
+
 	it('keeps the shortest and longest duration exact and buckets the rest', () => {
 		const durations = [1_234, 45_678, 45_712, 98_765];
 		const [profile] = buildCueDailyRollup(

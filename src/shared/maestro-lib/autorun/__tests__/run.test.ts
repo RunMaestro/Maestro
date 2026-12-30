@@ -249,6 +249,21 @@ describe('the run tracker', () => {
 		expect(totals.costUsd).toBeCloseTo(0.3);
 	});
 
+	it.each([
+		['codex', 1000],
+		['claude-code', 700],
+	])('totals the input a %s run reported', (agentType, expected) => {
+		const run = replay([
+			{
+				kind: 'usage',
+				at: 1,
+				processId: 'a-batch-1',
+				usage: usage({ inputTokens: 700, cacheCreationInputTokens: 300 }),
+			},
+		]);
+		expect(runUsageTotals(run, agentType).inputTokens).toBe(expected);
+	});
+
 	it('tails output by line, drops ANSI and blank lines, and caps the buffer', () => {
 		const run = replay([
 			{

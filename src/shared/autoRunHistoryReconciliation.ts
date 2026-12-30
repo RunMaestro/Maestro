@@ -12,6 +12,7 @@
 // This is shared verbatim between the renderer and the CLI so both surfaces
 // report identical cumulative stats.
 
+import { reportedInputTokens } from './modelUsage';
 import type { HistoryEntry } from './types';
 
 // Only the fields reconciliation needs. Accepts both the shared HistoryEntry
@@ -91,9 +92,13 @@ function isAutoRunControlEntry(entry: AutoRunHistoryEntry): boolean {
  * merge with `Math.max`, that inflation wins over the live counter. Filtering by
  * a per-run start timestamp would close this gap; until every run writes a start
  * marker, treat the aggregate as an upper bound rather than an exact count.
+ *
+ * `agentType` is the provider the entries ran on: it decides what their input
+ * count includes ({@link reportedInputTokens}).
  */
 export function aggregateAutoRunHistoryTotals(
-	entries: ReadonlyArray<AutoRunHistoryEntry>
+	entries: ReadonlyArray<AutoRunHistoryEntry>,
+	agentType?: string
 ): AutoRunHistoryTotals | null {
 	const orderedEntries = [...entries]
 		.filter((entry) => entry.type === 'AUTO')
@@ -120,7 +125,7 @@ export function aggregateAutoRunHistoryTotals(
 			// written by current code always carry the exact count.
 			totals.totalCompletedTasks += Math.max(0, entry.completedTaskCount ?? 1);
 			totals.totalElapsedMs += entry.elapsedTimeMs || 0;
-			totals.totalInputTokens += usageStats?.inputTokens || 0;
+			totals.totalInputTokens += reportedInputTokens(agentType, usageStats);
 			totals.totalOutputTokens += usageStats?.outputTokens || 0;
 			totals.totalCost += usageStats?.totalCostUsd || 0;
 			totals.entryCount += 1;

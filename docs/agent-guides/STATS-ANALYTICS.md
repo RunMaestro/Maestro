@@ -644,6 +644,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Lifetime usage totals (About's Global Statistics, `stats-lifetime`):** `getLifetimeUsage()` in `src/main/stats/lifetime-usage/lifetime-usage-service.ts`, `summarizeLifetimeUsage()` in `src/main/stats/lifetime-usage/lifetime-summary.ts`, `loadFirstUsedMs()` in `src/main/stats/lifetime-usage/first-used.ts`
 - **Leaderboard standing (About's standing strip, `leaderboard-standing`):** `readLeaderboardStanding()` in `src/main/leaderboard/standing.ts`; `locateLeaderboardStanding()`, `leaderboardStandingWindow()` in `src/shared/leaderboardStanding.ts`
 - **Claude usage older than its transcripts (Claude Code's own counters):** `claudeCounterFileDays()`, `mergeClaudeCounterDays()`, `estimateFromClaudeCounters()` in `src/main/stats/lifetime-usage/claude-usage-counters.ts`
+- **Input tokens for a total of input and output:** `reportedInputTokens(agentType, usage)` in `src/shared/modelUsage.ts` (never a bare `inputTokens + outputTokens`)
 
 #### Main process: stores, persistence, platform
 

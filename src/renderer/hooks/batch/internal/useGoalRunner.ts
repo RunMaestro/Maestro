@@ -82,6 +82,7 @@ import {
 	joinAutoRunPromptBlocks,
 	type AutoRunSteeringNote,
 } from '../../../../shared/autorunSteering';
+import { reportedInputTokens } from '../../../../shared/modelUsage';
 import {
 	clearPendingSteeringNotes,
 	clearSteeringNotes,
@@ -695,7 +696,7 @@ export function useGoalRunner({
 				}
 
 				const countUsage = () => {
-					totalInputTokens += result.usageStats?.inputTokens || 0;
+					totalInputTokens += reportedInputTokens(session.toolType, result.usageStats);
 					totalOutputTokens += result.usageStats?.outputTokens || 0;
 					totalCost += result.usageStats?.totalCostUsd || 0;
 				};
@@ -1013,7 +1014,7 @@ export function useGoalRunner({
 							() => ({ success: false, response: '' })
 						);
 						if (handoff.usageStats) {
-							totalInputTokens += handoff.usageStats.inputTokens || 0;
+							totalInputTokens += reportedInputTokens(session.toolType, handoff.usageStats);
 							totalOutputTokens += handoff.usageStats.outputTokens || 0;
 							totalCost += handoff.usageStats.totalCostUsd || 0;
 						}

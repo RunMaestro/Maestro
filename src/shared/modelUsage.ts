@@ -150,6 +150,29 @@ export function claudeModelUsage(byModel: ModelCost[]): ModelTokenUsage[] {
  */
 export const CACHE_READ_INSIDE_INPUT_AGENTS: ReadonlySet<string> = new Set(['codex']);
 
+/** The input and cache-write counts of a usage record or a stored session. */
+interface InputUsage {
+	inputTokens?: number;
+	cacheCreationInputTokens?: number;
+	cacheCreationTokens?: number;
+}
+
+/**
+ * Input tokens as the provider reported them, for a figure that shows or adds
+ * input and output only. Agents in {@link CACHE_READ_INSIDE_INPUT_AGENTS} count
+ * cache writes inside their input as well, and Maestro stores those beside it
+ * (`splitCodexInput`), so they are added back. A sum that also adds the cache
+ * writes takes `inputTokens` as stored.
+ */
+export function reportedInputTokens(
+	agentType: string | null | undefined,
+	usage: InputUsage | null | undefined
+): number {
+	const inputTokens = usage?.inputTokens || 0;
+	if (!agentType || !CACHE_READ_INSIDE_INPUT_AGENTS.has(agentType)) return inputTokens;
+	return inputTokens + (usage?.cacheCreationInputTokens || usage?.cacheCreationTokens || 0);
+}
+
 /**
  * The split a bucket's rate-table cost can be derived from again, or null when it
  * cannot: a provider-reported or canonical cost, or a split that does not name

@@ -11,6 +11,7 @@ import {
 	HardDrive,
 } from 'lucide-react';
 import { FALLBACK_CONTEXT_WINDOW } from '../../../../shared/agentConstants';
+import { reportedInputTokens } from '../../../../shared/modelUsage';
 import type { Theme } from '../../../types';
 import type { AgentSession } from '../../../hooks/agent/useSessionViewer';
 import { formatNumber, formatSize } from '../../../utils/formatters';
@@ -18,6 +19,8 @@ import { formatDurationHuman, DURATION_MS } from '../../../../shared/duration';
 
 interface SessionDetailStatsPanelProps {
 	viewingSession: AgentSession;
+	/** Provider of the viewed session, which decides what its input count includes. */
+	agentId: string;
 	theme: Theme;
 }
 
@@ -28,9 +31,10 @@ function formatSessionDuration(seconds: number): string {
 
 export const SessionDetailStatsPanel = React.memo(function SessionDetailStatsPanel({
 	viewingSession,
+	agentId,
 	theme,
 }: SessionDetailStatsPanelProps) {
-	const totalTokens = viewingSession.inputTokens + viewingSession.outputTokens;
+	const totalTokens = reportedInputTokens(agentId, viewingSession) + viewingSession.outputTokens;
 	const usagePercent = (totalTokens / FALLBACK_CONTEXT_WINDOW) * 100;
 	const contextColor =
 		usagePercent >= 90

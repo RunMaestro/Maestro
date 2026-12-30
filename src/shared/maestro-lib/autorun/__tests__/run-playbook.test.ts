@@ -48,6 +48,33 @@ describe('runPlaybook (library engine)', () => {
 		});
 	});
 
+	it.each([
+		['codex', '2,100 (2,000 in / 100 out)'],
+		['claude-code', '1,500 (1,400 in / 100 out)'],
+	] as const)('adds the input a %s turn reported', async (toolType, expected) => {
+		const fake = createFakeDeps({ tasks: '- [ ] one\n- [ ] two\n' });
+		fake.onTurn = (_request, f) => {
+			f.docs.set('tasks', tickFirstTask(f.docs.get('tasks') ?? ''));
+			return {
+				success: true,
+				usageStats: {
+					inputTokens: 700,
+					outputTokens: 50,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 300,
+					totalCostUsd: 0,
+					contextWindow: 0,
+				},
+			};
+		};
+
+		await collect(
+			runPlaybook(session({ toolType }), playbook(), '/p', { skipSynopsis: true }, fake.deps)
+		);
+
+		expect(fake.history.at(-1)?.fullResponse).toContain(expected);
+	});
+
 	it('prepares once, after the preflight reads and before the first task', async () => {
 		const fake = createFakeDeps({ tasks: '- [ ] one\n- [ ] two\n' });
 

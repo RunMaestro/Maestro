@@ -3190,6 +3190,32 @@ describe('useBatchProcessor hook', () => {
 		});
 	});
 
+	describe('token totals of a run', () => {
+		it.each([
+			['codex', 1000],
+			['claude-code', 700],
+		] as const)('adds the input a %s turn reported', async (toolType, expected) => {
+			mockOnSpawnAgent.mockResolvedValue({
+				success: true,
+				agentSessionId: 'test-session',
+				usageStats: {
+					inputTokens: 700,
+					outputTokens: 50,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 300,
+					totalCostUsd: 0,
+					contextWindow: 0,
+				},
+			});
+
+			await runBatch({ singleTask: 3, session: { toolType } });
+
+			const turns = mockOnSpawnAgent.mock.calls.length;
+			expect(turns).toBeGreaterThan(0);
+			expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ inputTokens: expected * turns });
+		});
+	});
+
 	describe('elapsed time tracking', () => {
 		it('should track elapsed time for each task', async () => {
 			mockSingleTaskDoc(2);
