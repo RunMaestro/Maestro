@@ -8,8 +8,6 @@ icon: wand-sparkles
 
 Run Claude Code, Codex, OpenCode, and more side by side, from one keyboard-first app.
 
-> Maestro hones fractured attention into focused intent.
-
 Maestro is a cross-platform desktop app for orchestrating your fleet of AI agents and projects. It's a high-velocity solution for hackers who are juggling multiple projects in parallel. Designed for power users who live on the keyboard and rarely touch the mouse.
 
 Collaborate with AI to create detailed specification documents, then let Auto Run execute them automatically, each task in a fresh session with clean context. Allowing for long-running unattended sessions, my current record is over 61 hours of continuous runtime.
