@@ -25,7 +25,11 @@ import { isEphemeralBrowserTab, rehydrateBrowserTab } from '../../utils/browserT
 import { applyLiveAiTurns } from '../../utils/liveTurnReattach';
 import { fetchLiveAiTurns } from '../../services/process';
 import { useOwnedSessionGate } from '../agent/internal/useOwnedSessionGate';
-import { ensureAgentHasVisibleTab, getRepairedUnifiedTabOrder } from '../../utils/tabHelpers';
+import {
+	ensureAgentHasVisibleTab,
+	focusAiTabInSession,
+	getRepairedUnifiedTabOrder,
+} from '../../utils/tabHelpers';
 import {
 	collectLeafTabRefs,
 	normalizeTabGroups,
@@ -36,7 +40,10 @@ import { collectTerminalScrollbackKeys } from '../../utils/terminalTabHelpers';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { logger } from '../../utils/logger';
-import { readPersistedActiveSessionId } from '../../utils/activeSessionPersistence';
+import {
+	readPersistedActiveSessionId,
+	takeRequestedActiveTabId,
+} from '../../utils/activeSessionPersistence';
 import { useSessionLifecycleSync } from './useSessionLifecycleSync';
 import { useEventListener } from '../utils/useEventListener';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
@@ -853,7 +860,17 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					// focused agent, so a browser refresh returns to what the user was
 					// working in rather than to whatever the desktop has focused.
 					const savedActiveSessionId = await readPersistedActiveSessionId().catch(() => '');
+					const requestedTabId = takeRequestedActiveTabId();
 					if (savedActiveSessionId && restoredSessions.find((s) => s.id === savedActiveSessionId)) {
+						// A deep link can name the tab too. Focus it before the agent, so the
+						// deferred load fetches that conversation and not the stored tab's.
+						if (requestedTabId) {
+							updateSessionWith(savedActiveSessionId, (s) =>
+								s.aiTabs.some((tab) => tab.id === requestedTabId)
+									? focusAiTabInSession(s, requestedTabId)
+									: s
+							);
+						}
 						// Saved ID is valid - hydrate locally without writing back to disk
 						hydrateActiveSessionId(savedActiveSessionId);
 					} else if (restoredSessions[0]?.id) {
