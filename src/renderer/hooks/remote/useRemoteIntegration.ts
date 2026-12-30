@@ -82,6 +82,7 @@ import { readTabTranscript } from '../../services/parkedTranscripts';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteSessionRefresh } from '../../services/ompSessionImporter';
+import { runRemoteClearAgentErrors } from '../../services/agentErrors';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { programmeStock } from '../../components/AutoRunProgramme/programmeStyle';
@@ -1844,6 +1845,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				proc.sendRemoteRefreshSessionResponse,
 				(request) => runRemoteSessionRefresh(request),
 				logRpcFailure('Session refresh failed')
+			),
+			bindRemoteRpc(
+				proc.onRemoteClearAgentErrors,
+				proc.sendRemoteClearAgentErrorsResponse,
+				(request) => runRemoteClearAgentErrors(request),
+				logRpcFailure('Clear-error failed')
 			),
 			proc.onRemoteSummarizeContext(forwardTabContextOp(proc.sendRemoteSummarizeContextResponse)),
 			proc.onRemoteMergeContext(forwardTabContextOp(proc.sendRemoteMergeContextResponse)),

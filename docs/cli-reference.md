@@ -3181,6 +3181,14 @@ Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's 
 | `--tab <tab-id>` | Stop only this tab (exact id, unique prefix, or "active") | -       |
 | `--json`         | Output as JSON (for scripting)                            | -       |
 
+## `maestro-cli clear-error <agent-id>`
+
+Clear an agent's errors on every tab, like Clear Error in the Left Bar right-click menu
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli live`
 
 Read or switch Live mode (the web interface other devices on the network can open)

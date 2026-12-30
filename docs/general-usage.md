@@ -953,6 +953,10 @@ Changing the **Agent Provider** here is a plain switch by default. Tabs, transcr
 
 Where a converter exists (marked **Carry Over**), you can also check **Convert memory and session history** to carry conversations and project memory across. Conversion is opt-in: it opens a native translation preflight that lists any limits, and saving accepts them. Native resume and round-trip conversion remain unverified until live acceptance checks pass. A running turn defers the migration until its final native events are recorded. If the conversion is blocked or fails, a notice says so and saving switches providers without converting.
 
+### Clearing Errors
+
+When an agent shows an **ERR** badge, right-click it and select **Clear Error** (**Clear Errors** when several tabs failed). The item appears only while the agent has an error. It clears the error on every tab, and messages that waited behind the error are sent. An Auto Run paused on an error stays paused until you resume, skip, or abort it.
+
 ### Deleting Agents
 
 Right-click an agent and select **Remove Agent** to delete it. This removes the agent from Maestro but does not delete any files or AI session data.

@@ -285,6 +285,7 @@ const switchMode = lazyFn('core', 'switchMode');
 const interrupt = lazyFn('peer', 'interrupt');
 const tabCmd = lazyNs('peer', 'tabCmd');
 const setBookmark = lazyFn('extra', 'setBookmark');
+const clearError = lazyFn('extra', 'clearError');
 const setTheme = lazyFn('extra', 'setTheme');
 const gloss = lazyFn('extra', 'gloss');
 const themeCmd = lazyNs('extra', 'themeCmd');
@@ -2987,6 +2988,10 @@ registerSubcommands(
 			"Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's with --tab",
 			{ '--tab <tab-id>': 'Stop only this tab (exact id, unique prefix, or "active")' },
 			(agentId, options) => interrupt(agentId, options),
+		],
+		'clear-error <agent-id>': [
+			"Clear an agent's errors on every tab, like Clear Error in the Left Bar right-click menu",
+			(agentId, options) => clearError(agentId, options),
 		],
 	},
 	{ json: true }

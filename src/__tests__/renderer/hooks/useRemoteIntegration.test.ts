@@ -176,6 +176,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteMessagePinCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteClearAgentErrorsHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	let onRemoteRefreshSessionHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
@@ -349,6 +352,7 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteMessagePinCommandResponse',
 		'sendRemoteDeleteMessageResponse',
 		'sendRemoteRefreshSessionResponse',
+		'sendRemoteClearAgentErrorsResponse',
 		'sendRemoteSummarizeContextResponse',
 		'sendRemoteMergeContextResponse',
 		'sendRemoteTransferContextResponse',
@@ -439,6 +443,7 @@ describe('useRemoteIntegration', () => {
 			(h) => (onRemoteDeleteMessageHandler = h)
 		),
 		onRemoteRefreshSession: captureSub((h) => (onRemoteRefreshSessionHandler = h)),
+		onRemoteClearAgentErrors: captureSub((h) => (onRemoteClearAgentErrorsHandler = h)),
 		onRemoteSummarizeContext: captureSub((h) => (contextOpHandlers.compact = h)),
 		onRemoteMergeContext: captureSub((h) => (contextOpHandlers.merge = h)),
 		onRemoteTransferContext: captureSub((h) => (contextOpHandlers.transfer = h)),
@@ -4161,6 +4166,28 @@ describe('useRemoteIntegration', () => {
 			expect(send).toHaveBeenCalledWith('refresh-response', {
 				success: false,
 				error: 'That tab is no longer open.',
+			});
+		});
+	});
+
+	describe('remote clear error', () => {
+		it('answers a clear on an unknown agent with a failure on its own channel', async () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+
+			act(() => {
+				onRemoteClearAgentErrorsHandler?.(
+					{ action: 'clear', sessionId: 'missing' },
+					'clear-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteClearAgentErrorsResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await vi.waitFor(() => expect(send).toHaveBeenCalled(), { interval: 5 });
+			expect(send).toHaveBeenCalledWith('clear-response', {
+				success: false,
+				error: 'That agent is no longer open.',
 			});
 		});
 	});

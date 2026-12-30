@@ -1154,6 +1154,17 @@ The verb is safe to re-run. When nothing is running it prints `Nothing to stop` 
 
 An agent cannot interrupt itself from inside its own turn: the verb refuses the caller's own agent, or `--tab` naming the caller's own tab. A sibling tab of the same agent is allowed.
 
+### Clearing an Agent's Errors (`clear-error`)
+
+Clear the error on every tab of an agent, the same as right-clicking it in the Left Bar and choosing **Clear Error**. It requires the desktop app to be running.
+
+```bash
+maestro-cli clear-error <agent-id>
+maestro-cli clear-error <agent-id> --json
+```
+
+The verb is safe to re-run. With nothing to clear it exits 0 (`cleared: false` in JSON). The JSON payload is `{ success, agentId, cleared, tabIds }`. Messages that waited behind the error are sent. An Auto Run paused on an error stays paused: use `maestro-cli resume-auto-run`, `skip-auto-run`, or `abort-auto-run`.
+
 ### Live Mode (`live`)
 
 Read or switch Live mode, the LIVE pill in the Left Bar that opens the web interface to other devices on the network, and Remote Control, the Cloudflare tunnel that opens it to the internet. It requires the desktop app to be running.
