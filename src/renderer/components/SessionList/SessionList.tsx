@@ -1004,6 +1004,8 @@ function SessionListInner(props: SessionListProps) {
 		saveNamedTunnel,
 		stableLink,
 		changeStableLink,
+		https,
+		changeHttps,
 		copyFlash,
 		setCopyFlash,
 		handleTunnelToggle,
@@ -2564,6 +2566,8 @@ function SessionListInner(props: SessionListProps) {
 						saveNamedTunnel={saveNamedTunnel}
 						stableLink={stableLink}
 						changeStableLink={changeStableLink}
+						https={https}
+						changeHttps={changeHttps}
 					/>
 				</Suspense>
 			)}

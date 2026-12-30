@@ -59,7 +59,7 @@ Damage that the agent tells about in passing is put right first when that is pos
 
 When no model can be asked, because it is signed out, at its limit or silent, nothing is sent and nothing is called finished. Pianola says so once and tries again by itself. A turn that stays unread for twelve hours goes to you.
 
-The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose a smaller model, any supported CLI provider and model id, or a local Ollama or OpenAI-compatible loopback endpoint on this device. You can inspect or change the reader from the terminal with `maestro-cli pianola reader` and `maestro-cli pianola set-reader <strong|small|custom|local>` (owner approval required). Use the strongest one for work you leave alone. In our tests a small model believed an agent that made up what a command does.
+The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Turn reader** shows what it cost today, and lets you choose a smaller model, any supported CLI provider and model id, or a local Ollama or OpenAI-compatible loopback endpoint on this device. You can inspect or change the reader from the terminal with `maestro-cli pianola reader` and `maestro-cli pianola set-reader <strong|small|custom|local>` (owner approval required). Use the strongest one for work you leave alone. In our tests a small model believed an agent that made up what a command does.
 
 If the agent writes an explicit Maestro halt marker (`<!-- maestro:halt -->`) or a pending HITL gate (`<!-- MAESTRO:HITL ... -->`), Pianola immediately hands the turn to you without calling the reader model.
 

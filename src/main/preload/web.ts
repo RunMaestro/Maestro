@@ -26,6 +26,7 @@ import {
 	type RemoteAccessPayload,
 	type RemoteAccessState,
 } from '../../shared/remoteDesktopAccess';
+import type { WebHttpsChange, WebHttpsStatus } from '../../shared/webHttps';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
 import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
 
@@ -216,6 +217,13 @@ export function createLiveApi() {
 		/** Turn Live mode on or off. Idempotent; the same switch `maestro-cli live` runs. */
 		set: (live: boolean, options?: { restoreRemoteControl?: boolean }) =>
 			ipcRenderer.invoke('live:set', live, options) as Promise<LiveModeSetResult>,
+		/** Turn HTTPS on or off, or move it to another port. Saved on this machine. */
+		setHttps: (change: WebHttpsChange) =>
+			ipcRenderer.invoke('live:setHttps', change) as Promise<{
+				success: boolean;
+				error?: string;
+				https: WebHttpsStatus;
+			}>,
 		startServer: () => ipcRenderer.invoke('live:startServer'),
 		stopServer: () => ipcRenderer.invoke('live:stopServer'),
 		persistCurrentToken: () => ipcRenderer.invoke('live:persistCurrentToken'),

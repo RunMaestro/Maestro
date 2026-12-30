@@ -10,7 +10,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { WEB_LOGIN_COOKIE } from '../../../../shared/webLogin';
+import { WEB_LOGIN_COOKIE, WEB_LOGIN_TLS_COOKIE } from '../../../../shared/webLogin';
 
 const { state } = vi.hoisted(() => ({
 	state: {
@@ -311,6 +311,43 @@ describe('GET /<token>/auth/me', () => {
 		const res = await server.inject({ method: 'GET', url: `/${TOKEN}/auth/me` });
 
 		expect(res.json()).toEqual({ required: false, user: null });
+		await server.close();
+	});
+});
+
+describe('over the direct HTTPS listener', () => {
+	/** `inject` has no TLS socket, so mark the request the way Fastify reads it. */
+	async function makeTlsServer(): Promise<FastifyInstance> {
+		const server = Fastify();
+		server.addHook('onRequest', async (request) => {
+			Object.defineProperty(request, 'protocol', { value: 'https' });
+		});
+		new AuthRoutes(TOKEN).registerRoutes(server);
+		await server.ready();
+		return server;
+	}
+
+	it('signs in with its own Secure cookie, so the HTTP address keeps working', async () => {
+		const server = await makeTlsServer();
+		const res = await server.inject({
+			method: 'POST',
+			url: `/${TOKEN}/auth/login`,
+			payload: { username: 'ada', password: 'hunter2hunter2' },
+		});
+		expect(res.headers['set-cookie']).toContain(`${WEB_LOGIN_TLS_COOKIE}=sid-1`);
+		expect(res.headers['set-cookie']).toContain('Secure');
+		await server.close();
+	});
+
+	it('signs out of both sessions the browser sends', async () => {
+		const server = await makeTlsServer();
+		const res = await server.inject({
+			method: 'POST',
+			url: `/${TOKEN}/auth/logout`,
+			headers: { cookie: `${WEB_LOGIN_COOKIE}=sid-http; ${WEB_LOGIN_TLS_COOKIE}=sid-tls` },
+		});
+		expect(state.loggedOut.sort()).toEqual(['sid-http', 'sid-tls']);
+		expect(res.headers['set-cookie']).toHaveLength(2);
 		await server.close();
 	});
 });

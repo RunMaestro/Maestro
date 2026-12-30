@@ -101,6 +101,11 @@ export interface PianolaBriefVerified {
 	runId?: string;
 	checkName: string;
 	completedAt: string;
+	canMergeReviewed?: boolean;
+	merged?: boolean;
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
 }
 export interface PianolaBriefProgram {
 	id: string;
@@ -113,6 +118,38 @@ export interface PianolaBriefProgram {
 	verifiedLast7d: number;
 	loop: { supervised: boolean; lastWakeReason?: string; lastWakeAt?: string };
 }
+export interface PianolaBriefGoalTask {
+	id: string;
+	title: string;
+	status:
+		| 'pending'
+		| 'running'
+		| 'fixing'
+		| 'needs_review'
+		| 'done'
+		| 'failed'
+		| 'skipped'
+		| 'blocked';
+	agentId?: string;
+	tabId?: string;
+	runId?: string;
+	canMergeReviewed?: boolean;
+	merged?: boolean;
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
+}
+export interface PianolaBriefGoal {
+	id: string;
+	title: string;
+	programId?: string;
+	createdAt: number;
+	completedAt?: number;
+	complete: boolean;
+	done: number;
+	total: number;
+	tasks: PianolaBriefGoalTask[];
+}
 export interface PianolaBrief {
 	generatedAt: string;
 	needsMe: PianolaBriefItem[];
@@ -120,6 +157,7 @@ export interface PianolaBrief {
 	waiting: PianolaBriefWaiting[];
 	verified: PianolaBriefVerified[];
 	programs: PianolaBriefProgram[];
+	goals?: PianolaBriefGoal[];
 }
 
 const optionalString = (value: Record<string, unknown>, key: string): boolean =>
@@ -244,10 +282,27 @@ export interface PianolaBriefRun {
 	id: string;
 	completedAt?: string;
 	checks: readonly { name: string; status: string }[];
+	canMergeReviewed?: boolean;
+	merged?: boolean;
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
 }
 export function briefRunsForPlans(
 	plans: readonly PianolaPlan[],
-	agentRuns: readonly Pick<AgentRun, 'id' | 'checks' | 'updatedAt'>[],
+	agentRuns: readonly Pick<
+		AgentRun,
+		| 'id'
+		| 'checks'
+		| 'updatedAt'
+		| 'reviews'
+		| 'branch'
+		| 'baseBranch'
+		| 'repo'
+		| 'cwd'
+		| 'merge'
+		| 'metadata'
+	>[],
 	runIdForTask: (planId: string, taskId: string) => string
 ): Record<string, PianolaBriefRun> {
 	const byId = new Map(agentRuns.map((run) => [run.id, run]));
@@ -260,10 +315,37 @@ export function briefRunsForPlans(
 			const check = run.checks.find(
 				(entry) => entry.name === 'independent-validation' && entry.status === 'passed'
 			);
+			const reviewedCommit =
+				typeof run.metadata?.reviewedCommit === 'string' &&
+				/^[0-9a-f]{40}$/i.test(run.metadata.reviewedCommit.trim())
+					? run.metadata.reviewedCommit.trim()
+					: undefined;
+			const merged = run.merge?.status === 'merged';
+			const openFindings = (run.reviews ?? []).some((finding) => finding.status === 'open');
+			const allChecksPassed =
+				run.checks.length > 0 && run.checks.every((entry) => entry.status === 'passed');
+			const branch = run.branch?.trim();
+			const baseBranch = run.baseBranch?.trim();
+			const repoDir = (run.repo || run.cwd)?.trim();
+			const canMergeReviewed = Boolean(
+				!merged &&
+				reviewedCommit &&
+				allChecksPassed &&
+				!openFindings &&
+				branch &&
+				baseBranch &&
+				branch !== baseBranch &&
+				repoDir
+			);
 			result[plan.id + ':' + task.id] = {
 				id: run.id,
 				checks: run.checks,
 				completedAt: new Date(check?.completedAt ?? run.updatedAt).toISOString(),
+				...(canMergeReviewed ? { canMergeReviewed: true } : {}),
+				...(merged ? { merged: true } : {}),
+				...(reviewedCommit ? { reviewedCommit } : {}),
+				...(branch ? { branch } : {}),
+				...(baseBranch ? { baseBranch } : {}),
 			};
 		}
 	return result;
@@ -342,6 +424,11 @@ export function derivePianolaBrief(
 					runId: run.id,
 					checkName: 'independent-validation',
 					completedAt: run.completedAt ?? generatedAt,
+					...(run.canMergeReviewed ? { canMergeReviewed: true } : {}),
+					...(run.merged ? { merged: true } : {}),
+					...(run.reviewedCommit ? { reviewedCommit: run.reviewedCommit } : {}),
+					...(run.branch ? { branch: run.branch } : {}),
+					...(run.baseBranch ? { baseBranch: run.baseBranch } : {}),
 				});
 		}
 	const now = Date.parse(generatedAt);
@@ -369,12 +456,65 @@ export function derivePianolaBrief(
 				since: decision.timestamp,
 			});
 	}
+	const goalsCutoff = now - 86_400_000;
+	const goals: PianolaBriefGoal[] = plans
+		.map((plan) => {
+			const progress = planProgress(plan);
+			let completedAt = plan.completedAt;
+			if (progress.complete && completedAt === undefined) {
+				let latestRunCompletedAt = -Infinity;
+				for (const task of plan.tasks) {
+					const runCompletedAt = runs[`${plan.id}:${task.id}`]?.completedAt;
+					const parsed = runCompletedAt ? Date.parse(runCompletedAt) : Number.NaN;
+					if (Number.isFinite(parsed) && parsed > latestRunCompletedAt) {
+						latestRunCompletedAt = parsed;
+					}
+				}
+				if (Number.isFinite(latestRunCompletedAt)) {
+					completedAt = latestRunCompletedAt;
+				}
+			}
+			return {
+				id: plan.id,
+				title: plan.title,
+				...(plan.programId ? { programId: plan.programId } : {}),
+				createdAt: plan.createdAt,
+				...(completedAt !== undefined ? { completedAt } : {}),
+				complete: progress.complete,
+				done: progress.done,
+				total: progress.total,
+				tasks: plan.tasks.map((task) => {
+					const run = runs[`${plan.id}:${task.id}`];
+					return {
+						id: task.id,
+						title: task.title,
+						status: task.status,
+						...(task.agentId ? { agentId: task.agentId } : {}),
+						...(task.tabId ? { tabId: task.tabId } : {}),
+						...(run?.id ? { runId: run.id } : {}),
+						...(run?.canMergeReviewed ? { canMergeReviewed: true } : {}),
+						...(run?.merged ? { merged: true } : {}),
+						...(run?.reviewedCommit ? { reviewedCommit: run.reviewedCommit } : {}),
+						...(run?.branch ? { branch: run.branch } : {}),
+						...(run?.baseBranch ? { baseBranch: run.baseBranch } : {}),
+					};
+				}),
+			};
+		})
+		.filter((goal) => !goal.complete || (goal.completedAt ?? goal.createdAt) >= goalsCutoff)
+		.sort(
+			(a, b) =>
+				Number(a.complete) - Number(b.complete) ||
+				(b.completedAt ?? b.createdAt) - (a.completedAt ?? a.createdAt)
+		);
+
 	return {
 		generatedAt,
 		needsMe,
 		inFlight,
 		waiting,
 		verified,
+		goals,
 		programs: programs.map((program) => {
 			const active = plans.find(
 				(plan) => plan.programId === program.id && !planProgress(plan).complete

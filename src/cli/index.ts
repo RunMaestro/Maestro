@@ -3040,6 +3040,11 @@ registerGroup(
 			'One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.',
 			(action, options) => liveCmd.liveStableLink(action, options),
 		],
+		'https [state]': [
+			'Also serve the web interface over HTTPS on the local network, with a self-signed certificate: "on" or "off". No argument shows it.',
+			{ '--port <port>': 'HTTPS port (default 8443); alone, it moves HTTPS to this port' },
+			(state, options) => liveCmd.liveHttps(state, options),
+		],
 	},
 	{ json: true }
 );
@@ -3917,6 +3922,19 @@ registerSubcommands(pianola, {
 		{ '--json': 'Output as JSON' },
 		(options) => pianolaManageCmd.pianolaSweep(options),
 	],
+	'pr-status': [
+		'Inspect open pull requests and CI checks across active driven branches, optionally dispatching fixes',
+		{
+			'--fix': 'Dispatch failing CI check logs back into idle owning agent tabs',
+			'--json': 'Output as JSON',
+		},
+		(options) => pianolaManageCmd.pianolaPrStatus(options),
+	],
+	'merge-reviewed <runId>': [
+		'Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app; never pushes)',
+		{ '--json': 'Output as JSON' },
+		(runId, options) => pianolaManageCmd.pianolaMergeReviewed(runId, options),
+	],
 	presets: [
 		'List built-in plain-English instruction presets for Pianola',
 		{ '--json': 'Output as JSON' },
@@ -4027,6 +4045,11 @@ registerSubcommands(
 				'--interval <seconds>': 'Polling interval in seconds (default 5)',
 				'--concurrency <n>': 'Max tasks running at once (default 3)',
 				'--once': 'Run a single iteration instead of looping',
+				'--baseline':
+					'Run validation checks on the starting checkout first and block only on new failures',
+				'--review': 'Run independent cross-family review-by-execution after validation passes',
+				'--reviewers <providers>':
+					'Comma-separated CLI providers for independent review (must differ from worker family)',
 			},
 			(planId, options) => pianolaOrchCmd.pianolaOrchestrate(planId, options),
 		],

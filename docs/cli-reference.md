@@ -3249,6 +3249,15 @@ One fixed Remote Control address through runmaestro.ai, free and with no account
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli live https [state]`
+
+Also serve the web interface over HTTPS on the local network, with a self-signed certificate: "on" or "off". No argument shows it.
+
+| Option          | Description                                                   | Default |
+| --------------- | ------------------------------------------------------------- | ------- |
+| `--port <port>` | HTTPS port (default 8443); alone, it moves HTTPS to this port | -       |
+| `--json`        | Output as JSON (for scripting)                                | -       |
+
 ## `maestro-cli tab`
 
 Manage an agent's tabs in the desktop app
@@ -4269,6 +4278,23 @@ Immediately sweep pre-existing idle waiting chats across active driving scopes
 | -------- | -------------- | ------- |
 | `--json` | Output as JSON | -       |
 
+## `maestro-cli pianola pr-status`
+
+Inspect open pull requests and CI checks across active driven branches, optionally dispatching fixes
+
+| Option   | Description                                                     | Default |
+| -------- | --------------------------------------------------------------- | ------- |
+| `--fix`  | Dispatch failing CI check logs back into idle owning agent tabs | -       |
+| `--json` | Output as JSON                                                  | -       |
+
+## `maestro-cli pianola merge-reviewed <runId>`
+
+Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app; never pushes)
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
 ## `maestro-cli pianola presets`
 
 List built-in plain-English instruction presets for Pianola
@@ -4399,12 +4425,15 @@ Show one plan: its tasks, statuses, and dependencies
 
 Run a saved plan to completion, dispatching tasks as their dependencies finish
 
-| Option                 | Description                               | Default |
-| ---------------------- | ----------------------------------------- | ------- |
-| `--interval <seconds>` | Polling interval in seconds (default 5)   | -       |
-| `--concurrency <n>`    | Max tasks running at once (default 3)     | -       |
-| `--once`               | Run a single iteration instead of looping | -       |
-| `--json`               | Output as JSON (for scripting)            | -       |
+| Option                    | Description                                                                           | Default |
+| ------------------------- | ------------------------------------------------------------------------------------- | ------- |
+| `--interval <seconds>`    | Polling interval in seconds (default 5)                                               | -       |
+| `--concurrency <n>`       | Max tasks running at once (default 3)                                                 | -       |
+| `--once`                  | Run a single iteration instead of looping                                             | -       |
+| `--baseline`              | Run validation checks on the starting checkout first and block only on new failures   | -       |
+| `--review`                | Run independent cross-family review-by-execution after validation passes              | -       |
+| `--reviewers <providers>` | Comma-separated CLI providers for independent review (must differ from worker family) | -       |
+| `--json`                  | Output as JSON (for scripting)                                                        | -       |
 
 ## `maestro-cli pianola validate <planId> <taskId>`
 

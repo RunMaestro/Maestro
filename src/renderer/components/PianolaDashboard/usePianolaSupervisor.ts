@@ -124,7 +124,7 @@ export interface PianolaSupervisorState {
 	unwatch: (targetId: string) => Promise<void>;
 	setEnabled: (targetId: string, enabled: boolean) => Promise<void>;
 	/** Keep the watched agents going, or only watch them. */
-	setDrive: (drive: boolean) => Promise<void>;
+	setDrive: (drive: boolean) => Promise<SaveRefusal | null>;
 	leaveOut: (subject: { agentId: string } | { groupId: string }, out: boolean) => Promise<void>;
 	refresh: () => void;
 }
@@ -137,7 +137,7 @@ const NOTHING_WATCHED: PianolaSupervisorSnapshot = {
 	rulesChangedFor: [],
 	approvedRules: {},
 	judge: { allowed: true, everywhere: false, projects: [] },
-	reader: { name: null, setting: { mode: 'small' } },
+	reader: { name: null, setting: { mode: 'strong' } },
 };
 
 /** True when an IPC rejection is the gated 'PianolaDisabled' error (feature off). */
@@ -304,8 +304,8 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		[mutate]
 	);
 	const setDrive = useCallback(
-		async (drive: boolean) => {
-			await mutate(
+		async (drive: boolean): Promise<SaveRefusal | null> => {
+			return mutate(
 				window.maestro.pianola.setDrive(drive),
 				drive ? 'keep your agents moving' : 'switch to only watching'
 			);
