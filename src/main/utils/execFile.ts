@@ -34,6 +34,12 @@ export interface ExecResult {
 	 * - A string error code ('ENOENT', 'EPERM', 'EACCES', etc.) when the process couldn't be spawned
 	 */
 	exitCode: number | string;
+	/**
+	 * Set when the process was killed for exceeding `timeout`. `exitCode` alone
+	 * does not say so: ssh traps the kill signal and exits 255, which reads as an
+	 * unreachable host.
+	 */
+	timedOut?: true;
 }
 
 /**
@@ -193,6 +199,7 @@ export async function execFileNoThrow(
 		// Note: maxBuffer kills also set error.killed, but those have
 		// error.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', so we exclude them.
 		const isTimeout = timeout && error.killed && !error.code;
+		const timedOut = timeout && error.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
 
 		return {
 			stdout: error.stdout || '',
@@ -200,6 +207,7 @@ export async function execFileNoThrow(
 				? `${error.stderr || ''}\nETIMEDOUT: process timed out after ${timeout}ms`
 				: error.stderr || error.message || '',
 			exitCode: isTimeout ? 'ETIMEDOUT' : (error.code ?? 1),
+			...(timedOut ? { timedOut: true as const } : {}),
 		};
 	}
 }
@@ -414,6 +422,7 @@ async function execFileWithInput(
 				stdout,
 				stderr: killed ? `${stderr}\nETIMEDOUT: process timed out after ${timeout}ms` : stderr,
 				exitCode: killed ? 'ETIMEDOUT' : (code ?? 1),
+				...(killed ? { timedOut: true as const } : {}),
 			});
 		});
 
