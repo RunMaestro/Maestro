@@ -227,6 +227,7 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 	ipcMain.handle(
 		'leaderboard:submit',
 		async (_event, data: LeaderboardSubmitData): Promise<LeaderboardSubmitResponse> => {
+			let accepted = false;
 			try {
 				// Auto-inject installation ID if not provided
 				const installationId =
@@ -264,17 +265,18 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 				// of every window until this settles.
 				const { response, result } = await fetchWithBodyTimeout(
 					`${M4ESTR0_API_BASE}/submit`,
-					async (res) => ({
-						response: res,
-						result: (await res.json()) as {
+					async (res) => {
+						accepted = res.ok;
+						const result = (await res.json()) as {
 							success?: boolean;
 							message?: string;
 							pendingEmailConfirmation?: boolean;
 							error?: string;
 							ranking?: LeaderboardSubmitResponse['ranking'];
 							serverTotals?: LeaderboardSubmitResponse['serverTotals'];
-						},
-					}),
+						};
+						return { response: res, result };
+					},
 					{
 						method: 'POST',
 						headers: {
@@ -326,6 +328,13 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 					};
 				}
 			} catch (error) {
+				// The status arrived and only the body is missing. The server has added the
+				// delta, and calling this a failure would queue it to be added again. A
+				// registration needs the body, which says whether to confirm the email.
+				if (accepted && data.deltaMs) {
+					logger.warn('Leaderboard submission accepted, response unread', 'Leaderboard', error);
+					return { success: true, message: 'Submission received' };
+				}
 				// Handle timeout specifically
 				if (error instanceof Error && error.name === 'AbortError') {
 					logger.error('Leaderboard submission timed out', 'Leaderboard');
