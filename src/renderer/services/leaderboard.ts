@@ -397,6 +397,9 @@ async function drainOutbox(): Promise<{ sent: number; pending: number }> {
 	let entries = await readOutbox();
 	let sent = 0;
 	while (entries.length > 0) {
+		// Nothing changes yet: this finds out whether the disk takes writes. If it does
+		// not, a sent entry could not be taken off the queue and would go out again.
+		await saveLedger(LEADERBOARD_OUTBOX_KEY, entries);
 		const entry = entries[0];
 		const ok = await postLeaderboardDelta({
 			deltaMs: entry.deltaMs,

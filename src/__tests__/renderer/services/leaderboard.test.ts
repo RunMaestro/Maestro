@@ -178,6 +178,18 @@ describe('submitLeaderboardTimeDelta', () => {
 		expect(await flushLeaderboardOutbox()).toEqual({ sent: 1, pending: 2 });
 		expect(outbox().map((entry) => entry.deltaMs)).toEqual([2000, 3000]);
 	});
+
+	it('sends each queued delta once, however often it was flushed while the disk refused writes', async () => {
+		seedOutbox(1000, 2000);
+		diskFull = true;
+		await flushLeaderboardOutbox();
+		await flushLeaderboardOutbox();
+		diskFull = false;
+		await flushLeaderboardOutbox();
+
+		expect(serverMs).toBe(1000 * HOUR + 3000);
+		expect(outbox()).toEqual([]);
+	});
 });
 
 describe('a finished Auto Run', () => {
