@@ -18,8 +18,10 @@
  * is keyed by content, and with no local model assigned its answer for a text
  * is always the same, so a run cannot see that another one was there.
  *
- * It SPENDS REAL TOKENS on the account `claude` is logged in to, and it lets the
- * model run shell commands in a scratch directory. SKIPPED unless
+ * It SPENDS REAL TOKENS on the account `claude` is logged in to. The model
+ * may use the tools its task names, and nothing sandboxes it: the scratch
+ * directory is where it starts, not a wall. The context-mode arms also allow that
+ * plugin's own tools, one of which runs code. SKIPPED unless
  *   MAESTRO_TOKEN_TRIAL=1
  * Build the bridge first (`npm run build:cli`), then run with:
  *   MAESTRO_TOKEN_TRIAL=1 MAESTRO_TOKEN_TRIAL_CONTEXT_MODE_DIR=<plugin dir> npx vitest run src/__tests__/main/local-models/proxy/token-savings-trial-e2e.test.ts
@@ -205,7 +207,7 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 	async function runSession(
 		arm: TrialArm,
 		model: string,
-		task: Pick<TrialTask, 'prompts' | 'setup'>
+		task: Pick<TrialTask, 'prompts' | 'allowedTools' | 'setup'>
 	) {
 		const agentId = `token-trial-${++launches}`;
 		// The names say nothing of the arm: the model can read them.
@@ -215,7 +217,7 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 		mkdirSync(stateDir);
 		task.setup(dir);
 
-		const allowedTools = ['Bash', 'Read', 'Edit', 'Write', 'Grep', 'Glob'];
+		const allowedTools = [...task.allowedTools];
 		const extraArgs: string[] = [];
 		const env: Record<string, string> = {
 			// The account's connectors would join some runs and not others.
@@ -428,6 +430,7 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 				const [arm] = selected(TRIAL_ARMS, [run.arm], 'arm');
 				const { error } = await runSession(arm, run.model, {
 					prompts: [BUILD_LOG_TURNS[2]],
+					allowedTools: [],
 					setup: () => {},
 				});
 				if (error) stopped ??= trialStopReason(error);

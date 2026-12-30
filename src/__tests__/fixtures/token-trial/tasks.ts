@@ -10,6 +10,7 @@ const smoke: TrialTask = {
 	id: 'smoke',
 	set: 'smoke',
 	prompts: BUILD_LOG_TURNS.slice(0, 3),
+	allowedTools: ['Bash(cat build.log)', 'Bash(rtk read build.log)'],
 	setup: (dir) => writeFileSync(path.join(dir, 'build.log'), buildLog()),
 	check: ({ replies }) => {
 		if (!/billing/i.test(replies[0])) return 'the first answer does not name the billing module';

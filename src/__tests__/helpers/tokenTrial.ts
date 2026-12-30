@@ -48,6 +48,12 @@ export interface TrialTask {
 	set: 'smoke' | 'fixed' | 'free';
 	/** One turn each, in one session. */
 	prompts: string[];
+	/**
+	 * What the model may use without being asked, as `--allowedTools` rules. Nothing
+	 * sandboxes a run, so name the narrowest that does the task. RTK rewrites a
+	 * command before the rule is checked: allow the `rtk` form of it too.
+	 */
+	allowedTools: string[];
 	/** Write the task's files into an empty directory. */
 	setup: (dir: string) => void;
 	/** Why the run is wrong, or null when it is right. The agent never sees this. */
