@@ -5,8 +5,13 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setupExitListener } from '../exit-listener';
+import { extractCopilotUsageFromDisk } from '../../group-chat/copilot-usage-extractor';
 import type { ProcessManager } from '../../process-manager';
 import type { ProcessListenerDependencies } from '../types';
+
+vi.mock('../../group-chat/copilot-usage-extractor', () => ({
+	extractCopilotUsageFromDisk: vi.fn().mockResolvedValue(null),
+}));
 
 describe('Exit Listener', () => {
 	let mockProcessManager: ProcessManager;
@@ -465,6 +470,32 @@ describe('Exit Listener', () => {
 				);
 				expect(mockDeps.outputBuffer.clearGroupChatBuffer).toHaveBeenCalledWith(MODERATOR_SESSION);
 			});
+		});
+
+		it("reads a Copilot participant's usage from its agent's own folder", async () => {
+			const chat = createMockGroupChat();
+			chat.participants = [
+				{ ...chat.participants[0], agentId: 'copilot-cli', agentSessionId: 'cp-1' } as never,
+			];
+			vi.mocked(mockDeps.groupChatStorage.loadGroupChat).mockResolvedValue(chat as never);
+			vi.mocked(mockDeps.outputParser.parseParticipantSessionId).mockReturnValue({
+				groupChatId: chat.id,
+				participantName: 'TestAgent',
+			});
+			mockDeps.getAgentContextWindow = () => 200000;
+			mockDeps.getParticipantAccountDir = (name) => `/accounts/${name}`;
+			setupListener();
+
+			eventHandlers.get('exit')?.(chat.participants[0].sessionId, 0);
+
+			await vi.waitFor(() =>
+				expect(extractCopilotUsageFromDisk).toHaveBeenCalledWith(
+					'cp-1',
+					200000,
+					null,
+					'/accounts/TestAgent'
+				)
+			);
 		});
 
 		it('does not forward a group chat exit to the renderer or the web clients', () => {

@@ -52,6 +52,7 @@ export function setupExitListener(
 		| 'getCueEngine'
 		| 'isCueEnabled'
 		| 'getSshRemoteByName'
+		| 'getParticipantAccountDir'
 		| 'getAgentContextWindow'
 	>
 ): void {
@@ -73,6 +74,7 @@ export function setupExitListener(
 		getCueEngine,
 		isCueEnabled,
 		getSshRemoteByName,
+		getParticipantAccountDir,
 		getAgentContextWindow,
 	} = deps;
 	const { REGEX_MODERATOR_SESSION, REGEX_AI_TAB_ID } = patterns;
@@ -96,7 +98,8 @@ export function setupExitListener(
 			const usage = await extractCopilotUsageFromDisk(
 				participant.agentSessionId,
 				contextWindow,
-				sshRemote
+				sshRemote,
+				getParticipantAccountDir?.(participantName)
 			);
 			if (!usage) return;
 

@@ -1677,21 +1677,23 @@ describe('ExitHandler', () => {
 				].join('\n') + '\n'
 			);
 
-			const prevConfigDir = process.env.COPILOT_CONFIG_DIR;
-			process.env.COPILOT_CONFIG_DIR = configDir;
-
 			try {
 				const proc = createMockProcess({
 					toolType: 'copilot-cli',
 					isStreamJsonMode: true,
 					isBatchMode: true,
 					agentSessionId,
+					accountDir: configDir,
 					streamedText: "I'll run this end-to-end.",
 				});
 				processes.set('test-session', proc);
 
 				const dataEvents: string[] = [];
 				const exitEvents: number[] = [];
+				const usageEvents: Array<{ inputTokens: number }> = [];
+				emitter.on('usage', (_sid: string, usage: { inputTokens: number }) =>
+					usageEvents.push(usage)
+				);
 				emitter.on('data', (_sid: string, data: string) => dataEvents.push(data));
 				emitter.on('exit', (_sid: string, code: number) => exitEvents.push(code));
 
@@ -1700,13 +1702,9 @@ describe('ExitHandler', () => {
 				expect(dataEvents).toContain('Final: I did the thing.');
 				expect(dataEvents).not.toContain("I'll run this end-to-end.");
 				expect(exitEvents).toEqual([0]);
+				expect(usageEvents).toEqual([expect.objectContaining({ inputTokens: 42 })]);
 				expect(processes.has('test-session')).toBe(false);
 			} finally {
-				if (prevConfigDir === undefined) {
-					delete process.env.COPILOT_CONFIG_DIR;
-				} else {
-					process.env.COPILOT_CONFIG_DIR = prevConfigDir;
-				}
 				await fs.rm(configDir, { recursive: true, force: true });
 			}
 		});

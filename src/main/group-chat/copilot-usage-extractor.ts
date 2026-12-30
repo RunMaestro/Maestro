@@ -43,13 +43,14 @@ interface CopilotEventEntry {
 export async function extractCopilotUsageFromDisk(
 	agentSessionId: string,
 	contextWindow: number,
-	sshRemote: SshRemoteConfig | null
+	sshRemote: SshRemoteConfig | null,
+	copilotHome?: string
 ): Promise<CopilotUsageInfo | null> {
 	if (!agentSessionId || !contextWindow || contextWindow <= 0) {
 		return null;
 	}
 
-	const content = await readCopilotEventsContent(agentSessionId, sshRemote);
+	const content = await readCopilotEventsContent(agentSessionId, sshRemote, copilotHome);
 	if (!content) return null;
 
 	const latest = findLastShutdown(content);

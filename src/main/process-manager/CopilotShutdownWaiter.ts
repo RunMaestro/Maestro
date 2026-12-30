@@ -87,8 +87,8 @@ export interface CopilotShutdownWaitOptions {
 	maxWaitMs?: number;
 	inactivityMs?: number;
 	pollIntervalMs?: number;
-	/** Override for testing - defaults to `~/.copilot` (or $COPILOT_CONFIG_DIR). */
-	configDir?: string;
+	/** The `COPILOT_HOME` the turn ran with, on the host it ran on. */
+	copilotHome?: string;
 	/** When set, read the events file from this remote host over SSH instead of locally. */
 	sshRemote?: SshRemoteConfig | null;
 }
@@ -155,6 +155,7 @@ export async function waitForCopilotShutdown(
 		return waitForCopilotShutdownRemote(
 			agentSessionId,
 			options.sshRemote,
+			options.copilotHome,
 			maxWait,
 			inactivityThreshold,
 			options.pollIntervalMs
@@ -163,7 +164,7 @@ export async function waitForCopilotShutdown(
 
 	return waitForCopilotShutdownLocal(
 		agentSessionId,
-		options.configDir,
+		options.copilotHome,
 		maxWait,
 		inactivityThreshold,
 		options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
@@ -176,12 +177,12 @@ export async function waitForCopilotShutdown(
  */
 async function waitForCopilotShutdownLocal(
 	agentSessionId: string,
-	configDir: string | undefined,
+	copilotHome: string | undefined,
 	maxWait: number,
 	inactivityThreshold: number,
 	pollInterval: number
 ): Promise<CopilotShutdownWaitResult> {
-	const filePath = resolveCopilotEventsPath(agentSessionId, configDir);
+	const filePath = resolveCopilotEventsPath(agentSessionId, copilotHome);
 
 	const start = Date.now();
 	let lastMtimeMs: number | null = null;
@@ -246,11 +247,12 @@ async function waitForCopilotShutdownLocal(
 async function waitForCopilotShutdownRemote(
 	agentSessionId: string,
 	sshRemote: SshRemoteConfig,
+	copilotHome: string | undefined,
 	maxWait: number,
 	inactivityThreshold: number,
 	fixedPollIntervalMs?: number
 ): Promise<CopilotShutdownWaitResult> {
-	const remotePath = copilotRemoteEventsPath(agentSessionId);
+	const remotePath = copilotRemoteEventsPath(agentSessionId, copilotHome);
 	const adaptive = fixedPollIntervalMs === undefined;
 
 	const start = Date.now();
@@ -334,10 +336,10 @@ async function waitForCopilotShutdownRemote(
  */
 export async function readCopilotFinalAnswer(
 	agentSessionId: string,
-	configDir?: string,
+	copilotHome?: string,
 	sshRemote: SshRemoteConfig | null = null
 ): Promise<CopilotFinalAnswer | null> {
-	const content = await readCopilotEventsContent(agentSessionId, sshRemote, configDir);
+	const content = await readCopilotEventsContent(agentSessionId, sshRemote, copilotHome);
 	if (content === null) return null;
 
 	// Scope to the current turn so a resumed session's earlier-turn answers
@@ -403,10 +405,10 @@ export async function readCopilotFinalAnswer(
  */
 export async function readCopilotShutdownUsage(
 	agentSessionId: string,
-	configDir?: string,
+	copilotHome?: string,
 	sshRemote: SshRemoteConfig | null = null
 ): Promise<CopilotShutdownUsage | null> {
-	const content = await readCopilotEventsContent(agentSessionId, sshRemote, configDir);
+	const content = await readCopilotEventsContent(agentSessionId, sshRemote, copilotHome);
 	if (content === null) return null;
 
 	interface ShutdownData {
