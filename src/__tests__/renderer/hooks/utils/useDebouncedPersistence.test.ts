@@ -2843,4 +2843,68 @@ describe('useDebouncedPersistence', () => {
 			expect(reported.message).toBe('boom');
 		});
 	});
+
+	// The store is one file, so every save rewrites all of it (issue #2520).
+	describe('scroll-only changes', () => {
+		const logs = [makeLog('1')];
+		const patchTab = (updates: Partial<AITab>) =>
+			act(() => {
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((session) => ({
+						...session,
+						aiTabs: session.aiTabs.map((tab) => ({ ...tab, ...updates })),
+					})),
+				}));
+			});
+		const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+		const savedTab = () =>
+			vi.mocked(window.maestro.sessions.setMany).mock.calls.at(-1)?.[0][0].aiTabs[0];
+
+		/** Mount with a saved baseline, so later flushes ship only what changed. */
+		const mountWithBaseline = async () => {
+			seedSessions([makeSession({ id: 's1', aiTabs: [makeTab({ id: 't1', logs })] })]);
+			const hook = renderPersistence(makeInitialLoadRef(true));
+			patchTab({ inputValue: 'baseline' });
+			await wait(DEFAULT_DEBOUNCE_DELAY);
+			vi.mocked(window.maestro.sessions.setAll).mockClear();
+			vi.mocked(window.maestro.sessions.setMany).mockClear();
+			return hook;
+		};
+
+		it('does not save, then rides along with the next real change', async () => {
+			await mountWithBaseline();
+
+			patchTab({ scrollTop: 420, isAtBottom: false });
+			await wait(DEFAULT_DEBOUNCE_DELAY * 10);
+			expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+			expect(window.maestro.sessions.setAll).not.toHaveBeenCalled();
+
+			patchTab({ inputValue: 'draft' });
+			await wait(DEFAULT_DEBOUNCE_DELAY);
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+			expect(savedTab()).toMatchObject({ scrollTop: 420, inputValue: 'draft' });
+		});
+
+		it('does not push back a save that a real change already armed', async () => {
+			await mountWithBaseline();
+
+			patchTab({ inputValue: 'draft' });
+			await wait(DEFAULT_DEBOUNCE_DELAY - 100);
+			patchTab({ scrollTop: 420 });
+			await wait(100);
+
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+			expect(savedTab()).toMatchObject({ scrollTop: 420, inputValue: 'draft' });
+		});
+
+		it('is saved when the app closes', async () => {
+			await mountWithBaseline();
+
+			patchTab({ scrollTop: 420 });
+			await act(async () => void window.dispatchEvent(new Event('beforeunload')));
+
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+			expect(savedTab()).toMatchObject({ scrollTop: 420 });
+		});
+	});
 });

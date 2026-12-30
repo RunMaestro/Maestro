@@ -29,6 +29,8 @@
  * - Flush-on-unmount to prevent data loss
  * - isPending state for UI feedback
  * - flushNow() for immediate persistence at critical moments
+ * - A scroll-only change never starts a save: it goes out with the next real
+ *   change, or when the app closes
  */
 
 import { useEffect, useRef, useCallback, useState } from 'react';
@@ -38,6 +40,7 @@ import {
 	isEphemeralBrowserTab,
 	sanitizeBrowserTabForPersistence,
 } from '../../utils/browserTabPersistence';
+import { isScrollOnlyChange } from '../../utils/scrollOnlyChange';
 import { useSessionStore } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
@@ -396,6 +399,9 @@ export function useDebouncedPersistence(
 	// Track if flush is in progress to prevent double-flushing
 	const flushingRef = useRef(false);
 
+	// The last save failed, so real changes wait for any store write to retry them.
+	const saveFailedRef = useRef(false);
+
 	// Snapshot of the sessions array as it existed at the previous flush.
 	// Captured from the successful initial load. If this hook did not observe
 	// that load, the first flush establishes the baseline instead.
@@ -497,9 +503,11 @@ export function useDebouncedPersistence(
 		flushingRef.current = true;
 		try {
 			await persistInternal();
+			saveFailedRef.current = false;
 			isPendingRef.current = false;
 			setIsPending(false);
 		} catch (err) {
+			saveFailedRef.current = true;
 			logger.warn(
 				'[Persistence] flush failed; isPending preserved for next-mutation/beforeunload retry',
 				undefined,
@@ -604,6 +612,13 @@ export function useDebouncedPersistence(
 				return;
 			}
 			if (state.sessions === prevState.sessions) return;
+			// Any save rewrites the whole sessions file, so a scroll does not start
+			// one, and does not push back one already armed. `sessionsRef` holds the
+			// new offset, so the next flush carries it. A crash loses only the offset.
+			// After a failed save every change retries it, a scroll included.
+			if (!saveFailedRef.current && isScrollOnlyChange(prevState.sessions, state.sessions)) {
+				return;
+			}
 			schedulePersist();
 		});
 
@@ -654,7 +669,11 @@ export function useDebouncedPersistence(
 	// Flush on beforeunload (app closing)
 	useEffect(() => {
 		const handleBeforeUnload = () => {
-			if (isPendingRef.current) {
+			// A scroll-only change leaves `isPending` false, so compare the trees too.
+			const hasUnsavedScroll =
+				previouslyPersistedRef.current !== null &&
+				previouslyPersistedRef.current !== sessionsRef.current;
+			if (isPendingRef.current || hasUnsavedScroll) {
 				// Synchronous flush for beforeunload - uses the same dirty-only
 				// path as the debounce timer (see persistInternal).
 				// Swallow rejections: the window is closing, there's no caller
