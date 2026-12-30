@@ -38,6 +38,7 @@ import { addParticipant } from '../../main/group-chat/group-chat-agent';
 import { routeModeratorResponse, routeUserMessage } from '../../main/group-chat/group-chat-router';
 import { AgentDetector } from '../../main/agents';
 import { initializePrompts } from '../../main/prompt-manager';
+import { initializeStores } from '../../main/stores';
 import {
 	selectTestAgents,
 	waitForAgentResponse,
@@ -126,8 +127,9 @@ function createMockAgentDetector(): AgentDetector {
 describe('Group Chat Integration Tests', () => {
 	const createdChatIds: string[] = [];
 
-	// The app loads its prompts before any chat can start.
+	// The app opens its stores and loads its prompts before any chat can start.
 	beforeAll(async () => {
+		initializeStores({ productionDataPath: path.join(os.tmpdir(), 'maestro-test-group-chat') });
 		await initializePrompts();
 		if (shouldSkipIntegrationTests()) {
 			console.log('Skipping integration tests (SKIP_INTEGRATION_TESTS=true)');
