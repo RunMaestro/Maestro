@@ -157,6 +157,27 @@ describe('createClaudeRefusalTracker', () => {
 		expect(tracker.end()).toMatchObject({ recovered: true });
 	});
 
+	it('says what a refused turn had done, and says nothing of it for a recovered one', () => {
+		const worked = {
+			type: 'assistant',
+			message: {
+				id: 'msg_0',
+				model: 'claude-opus-5-5',
+				stop_reason: 'tool_use',
+				usage: { input_tokens: 10, cache_read_input_tokens: 900, output_tokens: 90 },
+				content: [{ type: 'tool_use', name: 'Bash', input: { command: 'nmap host' } }],
+			},
+		};
+		const [, , standing] = feed(worked, refused(), result({ stop_reason: 'refusal' }));
+		expect(standing).toMatchObject({
+			toolCalls: [{ name: 'Bash', input: { command: 'nmap host' } }],
+			contextTokens: 1000,
+		});
+		const recovered = feed(worked, refused(), reply(), result())[3];
+		expect(recovered).toMatchObject({ recovered: true });
+		expect(recovered).not.toHaveProperty('toolCalls');
+	});
+
 	it("ignores a subagent's refusal", () => {
 		expect(feed({ ...refused(), parent_tool_use_id: 'toolu_1' }, result())).toEqual([null, null]);
 	});

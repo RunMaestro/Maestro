@@ -42,6 +42,12 @@ export interface ModelRefusal {
 	eventId?: string;
 }
 
+/** A tool call the turn made before the model refused, as the provider sent it. */
+export interface RefusedTurnToolCall {
+	name: string;
+	input: unknown;
+}
+
 /** What one turn's refusals came to, reported once when the turn is over. */
 export interface TurnRefusal {
 	refusal: ModelRefusal;
@@ -49,6 +55,13 @@ export interface TurnRefusal {
 	recovered: boolean;
 	/** The provider's id of the refused message, for telling copies of it apart. */
 	messageId?: string;
+	/**
+	 * The newest tool calls the turn made, oldest first. Set only for a refusal that
+	 * stands: whoever asks again must know what already ran.
+	 */
+	toolCalls?: RefusedTurnToolCall[];
+	/** Set with `toolCalls`' rule: the tokens the conversation held at the last reply. */
+	contextTokens?: number;
 }
 
 /** The refusal on one Claude assistant message, with its raw `stop_details`. */
@@ -134,6 +147,21 @@ export function claudeRefusalNoticeFrame(raw: unknown): JsonRecord | null {
 	};
 }
 
+/** How many of a turn's tool calls are kept for {@link TurnRefusal.toolCalls}. */
+const KEPT_TOOL_CALLS = 40;
+
+/** The tokens a Claude message's request and reply held together. Zero when not reported. */
+function messageContextTokens(message: JsonRecord | null): number {
+	const usage = record(message?.usage);
+	if (!usage) return 0;
+	return [
+		usage.input_tokens,
+		usage.cache_read_input_tokens,
+		usage.cache_creation_input_tokens,
+		usage.output_tokens,
+	].reduce<number>((sum, value) => sum + (typeof value === 'number' ? value : 0), 0);
+}
+
 export interface RefusalTracker {
 	/**
 	 * Read one raw event. Returns what the turn's refusals came to on the event that
@@ -160,6 +188,19 @@ export function createClaudeRefusalTracker(): RefusalTracker {
 	/** The turn's newest refusal that a reply or the fallback model overtook. */
 	let recovered: ModelRefusal | null = null;
 	let recoveredMessageId: string | undefined;
+	/** The turn's tool calls, with the message each came in. */
+	let toolCalls: Array<RefusedTurnToolCall & { messageId?: string }> = [];
+	let contextTokens = 0;
+
+	const noteWork = (message: JsonRecord | null, messageId: string | undefined) => {
+		contextTokens = messageContextTokens(message) || contextTokens;
+		const content = Array.isArray(message?.content) ? message.content : [];
+		for (const block of content.map(record)) {
+			const name = block?.type === 'tool_use' ? refusalText(block.name) : undefined;
+			if (name) toolCalls.push({ name, input: block?.input, messageId });
+		}
+		toolCalls = toolCalls.slice(-KEPT_TOOL_CALLS);
+	};
 
 	const note = (refusal: ModelRefusal, messageId?: string) => {
 		pending = { ...pending, ...compact(refusal) };
@@ -181,8 +222,21 @@ export function createClaudeRefusalTracker(): RefusalTracker {
 		pendingMessageId = undefined;
 		recovered = null;
 		recoveredMessageId = undefined;
+		// A call in the refused message itself never ran.
+		const ran = toolCalls
+			.filter((call) => call.messageId === undefined || call.messageId !== messageId)
+			.map(({ name, input }) => ({ name, input }));
+		const context = contextTokens;
+		toolCalls = [];
+		contextTokens = 0;
 		if (!refusal) return null;
-		return { refusal, recovered: !standing, ...(messageId ? { messageId } : {}) };
+		return {
+			refusal,
+			recovered: !standing,
+			...(messageId ? { messageId } : {}),
+			...(standing && ran.length > 0 ? { toolCalls: ran } : {}),
+			...(standing && context > 0 ? { contextTokens: context } : {}),
+		};
 	};
 
 	return {
@@ -199,6 +253,7 @@ export function createClaudeRefusalTracker(): RefusalTracker {
 				}
 				const message = record(event.message);
 				const id = refusalText(message?.id);
+				noteWork(message, id);
 				// One API message arrives as several events, so a block of the refused
 				// message itself is not a reply, and neither is Claude Code's notice.
 				const isReply =

@@ -30,6 +30,7 @@ import {
 import type { TurnRefusal } from '../../shared/modelRefusal';
 import { resolveTurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import { cueStatusForTurn } from './cue-turn-status';
+import { createCueRunStoryRecorder, type CueRunStory } from '../../shared/cue/run-story';
 import { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
 import {
 	addUsageStats,
@@ -84,6 +85,9 @@ export interface CueActiveProcess {
 	getStdout: () => string;
 	/** Live ref to the accumulating stderr buffer. */
 	getStderr: () => string;
+	/** What the agent has said and done so far. Omitted by shell and maestro-cli runs, which
+	 *  narrate nothing, and null for an agent whose output is not parsed. */
+	getStory?: () => CueRunStory | null;
 	/** Marks a deliberate stop so the exit resolves as an interrupt, not a crash.
 	 *  Only agent runs ({@link runProcess}) settle through the turn contract and
 	 *  need it; shell and maestro-cli runs report their own exit and omit it. */
@@ -244,6 +248,8 @@ class CueRunStreamCapture {
 	private stderrPartialLine = '';
 	/** What the turn's refusals came to, set by the event that ended the turn. */
 	turnRefusal: TurnRefusal | undefined;
+	private readonly storyRecorder: ReturnType<typeof createCueRunStoryRecorder>;
+	private storyFailed = false;
 
 	constructor(private readonly toolType: string) {
 		// A fresh instance per run, never the shared registry parser: parsers keep
@@ -268,6 +274,23 @@ class CueRunStreamCapture {
 		}
 		this.usageLastWriteWins = toolType === 'claude-code';
 		this.concatenatesDeltas = streamsTokenDeltaText(toolType);
+		this.storyRecorder = createCueRunStoryRecorder(toolType);
+	}
+
+	/** What the agent has said and done so far, or null when its output is not parsed. */
+	getStory(): CueRunStory | null {
+		return this.parser && !this.storyFailed ? this.storyRecorder.story() : null;
+	}
+
+	/** The story is a view of the run, so a failure to record it must never touch the run. */
+	private recordStory(event: ParsedEvent): void {
+		if (this.storyFailed) return;
+		try {
+			this.storyRecorder.handleEvent(event);
+		} catch (error) {
+			this.storyFailed = true;
+			captureException(error, { operation: 'cue:recordStory', toolType: this.toolType });
+		}
 	}
 
 	/** A raw stdout chunk, kept in a bounded tail for agents whose output is not parsed. */
@@ -290,6 +313,7 @@ class CueRunStreamCapture {
 	handleEvent(event: ParsedEvent): void {
 		const parser = this.parser;
 		if (!parser) return;
+		this.recordStory(event);
 
 		if (this.toolType === 'claude-code') {
 			const refused = unapprovedCallFromClaudeEvent(event.raw);
@@ -754,6 +778,7 @@ export async function runProcess(
 			: {}),
 		getStdout: () => stdoutBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
 		getStderr: () => stderrBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
+		getStory: () => capture.getStory(),
 		requestStop: () => {
 			stopRequested = true;
 		},
@@ -970,6 +995,11 @@ export function getActiveProcessOutput(runId: string): { stdout: string; stderr:
 		stdout: sliceLiveOutputTail(entry.getStdout(), CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
 		stderr: sliceLiveOutputTail(entry.getStderr(), CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
 	};
+}
+
+/** The story of a still-running Cue process, or null when it is not running or has none. */
+export function getActiveProcessStory(runId: string): CueRunStory | null {
+	return activeProcesses.get(runId)?.getStory?.() ?? null;
 }
 
 /**

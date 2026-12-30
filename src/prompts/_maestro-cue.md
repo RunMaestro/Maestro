@@ -492,7 +492,7 @@ The user can turn on Save battery for this computer. Agent work from `time.heart
 # Manage global settings, desktop engine toggle, active runs, backups, and pipeline renames
 {{MAESTRO_CLI_PATH}} cue settings get|set [--max-concurrent <n>] [--json]
 {{MAESTRO_CLI_PATH}} cue engine enable|disable [--json]
-{{MAESTRO_CLI_PATH}} cue run list|stop <run-id>|stop-all [--json]
+{{MAESTRO_CLI_PATH}} cue run list|show <run-id>|stop <run-id>|stop-all [--json]
 {{MAESTRO_CLI_PATH}} cue backup create|list|inspect <id>|diff <id>|restore <id> [--file <rel>|--all]|delete <id> [--json]
 {{MAESTRO_CLI_PATH}} cue pipeline rename <old-name> <new-name> [--json]
 

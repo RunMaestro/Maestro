@@ -110,15 +110,18 @@ export function isFullImageCrop(rect: CropRect, width: number, height: number): 
 /**
  * A `null` rect is the untouched default frame. It is resolved here, against the
  * decoded image's real size, so the pixels cut are exactly the frame the canvas
- * drew from the same `defaultCropRect`.
+ * drew from the same `defaultCropRect`. `minSize` is the smallest side accepted:
+ * a cut the user did not drag out (a small icon on a page) can go below the
+ * annotator's minimum.
  */
 export default async function cropImageDataUrl(
 	imageDataUrl: string,
-	rect: CropRect | null
+	rect: CropRect | null,
+	minSize = MIN_CROP_SIZE
 ): Promise<{ dataUrl: string; rect: CropRect }> {
 	const img = await loadImageElement(imageDataUrl);
 	const source = rect ?? defaultCropRect(img.naturalWidth, img.naturalHeight);
-	const clamped = clampCropRect(source, img.naturalWidth, img.naturalHeight);
+	const clamped = clampCropRect(source, img.naturalWidth, img.naturalHeight, minSize);
 	if (!clamped) throw new Error('Crop area is too small');
 
 	// Round to whole pixels so the cropped image has an integral size and the

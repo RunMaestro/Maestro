@@ -46,6 +46,7 @@ import type {
 } from '../../cue/cue-types';
 import type { ClearableCueSettingKey, CueSaveSettingsResult } from '../../../shared/cue/contracts';
 import type { CueScreenStatus } from '../../../shared/cue/screen-status';
+import type { CueRunProgress, CueRunStory } from '../../../shared/cue/run-story';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../../shared/cue/fleet-summary';
 import type { PipelineLayoutState } from '../../../shared/cue-pipeline-types';
 import type {
@@ -205,6 +206,25 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(handlerOpts('getActiveRuns'), async (): Promise<CueRunResult[]> => {
 			return requireEngine().getActiveRuns();
 		})
+	);
+
+	// Where each active run is now, for the status line of its row.
+	ipcMain.handle(
+		'cue:getActiveRunProgress',
+		withIpcErrorLogging(
+			handlerOpts('getActiveRunProgress'),
+			async (): Promise<CueRunProgress[]> => requireEngine().getActiveRunProgress()
+		)
+	);
+
+	// What an active run's agent has said and done, for its expanded row.
+	ipcMain.handle(
+		'cue:getRunStory',
+		withIpcErrorLogging(
+			handlerOpts('getRunStory'),
+			async (options: { runId: string }): Promise<CueRunStory | null> =>
+				requireEngine().getRunStory(options.runId)
+		)
 	);
 
 	// Snapshot the in-flight stdout/stderr for an active Cue run. Returns null

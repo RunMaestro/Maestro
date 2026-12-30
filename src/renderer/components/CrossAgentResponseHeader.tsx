@@ -78,6 +78,7 @@ export function CrossAgentResponseHeader({
 			// Full-bleed bar: negative margins break out of the bubble's p-4 so the
 			// header sits flush against the (overflow-hidden, rounded) top edge.
 			className="-mx-4 -mt-4 mb-3 flex items-center gap-2 px-3 py-1.5 border-b select-none"
+			data-log-consult-header
 			style={{
 				backgroundColor: `color-mix(in srgb, ${accent} 16%, transparent)`,
 				borderColor: `color-mix(in srgb, ${accent} 30%, ${theme.colors.border})`,

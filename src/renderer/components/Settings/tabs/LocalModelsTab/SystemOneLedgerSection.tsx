@@ -313,7 +313,7 @@ function LedgerRow({ theme, entry, agentName }: LedgerRowProps) {
 		<li data-testid="system-one-ledger-row" data-outcome={entry.outcome} data-task={entry.taskId}>
 			<button
 				type="button"
-				className="w-full text-left text-xs flex items-start gap-2 py-1.5 rounded focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2"
+				className="card-button w-full text-left text-xs flex items-start gap-2 py-1.5 rounded focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2"
 				style={{ color: theme.colors.textMain, outlineColor: theme.colors.accent }}
 				onClick={() => setOpen((current) => !current)}
 				aria-expanded={open}

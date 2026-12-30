@@ -352,6 +352,8 @@ export class MemoryModels {
 			user,
 			schema,
 			citationSpans,
+			// Conservative UTF-8 byte upper bound for pre-call spend/token cap reservation;
+			// settle() replaces this reservation with actual provider-reported usage.
 			tokens: Buffer.byteLength(system + '\n' + user + '\n' + JSON.stringify(schema), 'utf8') + 512,
 			output: 8192,
 		};
@@ -388,6 +390,8 @@ export class MemoryModels {
 		return {
 			system,
 			user,
+			// Conservative UTF-8 byte upper bound for pre-call spend/token cap reservation;
+			// settle() replaces this reservation with actual provider-reported usage.
 			tokens: Buffer.byteLength(system + '\n' + user, 'utf8') + 512,
 			output: 4096,
 			schema: verificationSchema(candidates.length),

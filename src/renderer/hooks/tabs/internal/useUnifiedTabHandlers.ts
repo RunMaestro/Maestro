@@ -6,6 +6,7 @@ import { clearLiveDraft } from '../../../utils/liveDraftStore';
 import { logger } from '../../../utils/logger';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { requestDesktopTabCloses } from '../../../services/desktopTabClose';
+import { persistHandoffRows } from '../../../services/handoffRows';
 import { closeHostedTab } from '../../../services/hostedTurns';
 import {
 	closeBrowserTab as closeBrowserTabHelper,
@@ -91,7 +92,11 @@ export function useUnifiedTabHandlers({
 			// sync does not bring them back.
 			refsToClose
 				.filter((ref) => ref.type === 'ai')
-				.forEach((ref) => closeHostedTab(session, ref.id));
+				.forEach((ref) => {
+					closeHostedTab(session, ref.id);
+					const tab = session.aiTabs.find((item) => item.id === ref.id);
+					if (tab) persistHandoffRows(tab);
+				});
 			const wizardTabIds = getWizardTabIds(session, refsToClose);
 
 			setSessions((prev: Session[]) =>

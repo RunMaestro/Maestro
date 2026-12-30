@@ -15,11 +15,21 @@ import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 import type { CuePolicyService } from './policy/cue-policy-service';
-import type { SessionInfo } from '../../shared/types';
+import type { SessionInfo, ToolType } from '../../shared/types';
 import { isStationPointer, liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import type { CueTurnLaunch } from '../../shared/cue/turn-settings';
 import type { TurnRefusal } from '../../shared/modelRefusal';
+import { refusalLaunchSettings } from '../../shared/refusalSideStep';
+import {
+	createUnattendedSideStep,
+	runSideSteppedTurn,
+	type SideStepAttempt,
+	type UnattendedSideStep,
+	type UnattendedTurn,
+} from '../../shared/maestro-lib/refusal/unattended';
+import { generateUUID } from '../../shared/uuid';
+import { reportedModelWindow } from '../local-models/run-on';
 import { parseRunOnTarget } from '../../shared/local-models/run-on';
 import { prependNewSessionMessage } from '../../shared/newSessionMessage';
 import { buildCueTemplateContext } from './cue-template-context-builder';
@@ -32,6 +42,7 @@ import {
 	stopAllProcesses,
 	getActiveProcessMap,
 	getActiveProcessOutput,
+	getActiveProcessStory,
 	getProcessList,
 } from './cue-process-lifecycle';
 import { beginSleepAwareSpan, sleepAwareElapsedMs } from '../utils/sleep-tracker';
@@ -143,6 +154,15 @@ export interface CueExecutionConfig {
 		turn: TurnRefusal
 	) => void;
 	/**
+	 * Lets a refused run be asked again on the Refusal model (`refusal/unattended.ts`).
+	 * Absent: the provider's own fallback is the only recovery.
+	 */
+	sideStep?: CueSideStepDeps;
+	/** Set by the executor for a run it continues after a refusal. */
+	resumeSessionId?: string;
+	/** Set by the executor for a run whose refusal it will act on. */
+	disableRefusalFallback?: boolean;
+	/**
 	 * The Maestro system prompt for the target agent (built in main from the
 	 * stored session). Delivered by `applySystemPromptDelivery`: the native flag
 	 * for agents that support it, embedded into the prompt otherwise.
@@ -178,6 +198,78 @@ export interface CueExecutionConfig {
 	pipelineName?: string;
 	/** Full dispatching subscription policy context carried for escalation park/resume fidelity. */
 	dispatchPolicy?: CueDispatchPolicyContext;
+}
+
+/** The launch settings that belong to one provider, so they never cross to another. */
+export type CueProviderLaunch = Pick<
+	CueExecutionConfig,
+	| 'customPath'
+	| 'customArgs'
+	| 'customEnvVars'
+	| 'gatewayUrl'
+	| 'cyberAccessProgram'
+	| 'enableMaestroP'
+	| 'maestroPMode'
+	| 'maestroPPath'
+	| 'agentConfigValues'
+> &
+	Pick<SessionInfo, 'projectKnowledge'>;
+
+/** What a run needs from its host to side-step a refusal. */
+export interface CueSideStepDeps extends Pick<UnattendedTurn, 'read' | 'recordOutcome'> {
+	/** What the agent launches with on a provider other than its own. */
+	providerLaunch(toolType: ToolType): Promise<CueProviderLaunch>;
+}
+
+/** One run of the agent's process, or the reason none was started. */
+interface CueAttemptResult {
+	result: CueRunResult;
+	refusal?: TurnRefusal;
+	/** Absent when no process was started. */
+	transcript?: { rawStdout: string; toolType: string; sshRemoteId?: string | null };
+}
+
+/** The steps that follow a refusal of this run, or null when it is not side-stepped. */
+function planSideStep(config: CueExecutionConfig, prompt: string): UnattendedSideStep | null {
+	if (!config.sideStep) return null;
+	const { read, recordOutcome } = config.sideStep;
+	return createUnattendedSideStep({
+		read,
+		recordOutcome,
+		turn: { provider: config.toolType, model: config.customModel, runOn: config.runOn },
+		prompt,
+		where: { surface: 'cue', runId: config.runId, sessionId: config.session.id },
+		reportedWindow: reportedModelWindow,
+		permissionMode: async () => {
+			const permission = await resolveCueSpawnPermissionMode(config);
+			return permission.ok ? permission.mode : 'readonly';
+		},
+		notify: (message) => config.onLog('cue', `[CUE] Run ${config.runId}: ${message}`),
+	});
+}
+
+/** `config` as one attempt of a side-stepped run launches it. */
+async function configForAttempt(
+	config: CueExecutionConfig,
+	{ target, resumeSessionId, disableProviderFallback }: SideStepAttempt
+): Promise<CueExecutionConfig> {
+	const attempt = {
+		...config,
+		resumeSessionId,
+		disableRefusalFallback: disableProviderFallback,
+	};
+	if (!target) return attempt;
+	let foreign: Partial<CueExecutionConfig> = {};
+	if (target.provider !== config.toolType && config.sideStep) {
+		const { projectKnowledge, ...launch } = await config.sideStep.providerLaunch(target.provider);
+		foreign = { ...launch, session: { ...config.session, projectKnowledge } };
+	}
+	return {
+		...attempt,
+		...foreign,
+		toolType: target.provider,
+		...refusalLaunchSettings(target, { provider: config.toolType, effort: config.customEffort }),
+	};
 }
 
 /**
@@ -284,7 +376,7 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 		);
 	}
 
-	// Every Cue run spawns a fresh provider session (no `--resume`), so prefix
+	// Every Cue run starts a fresh provider session, so prefix
 	// the agent's New Session Message onto each one, as Auto Run does per task.
 	// Applied after the empty check above: that warning is about the
 	// subscription's own prompt, which a standing prefix must not mask.
@@ -308,13 +400,14 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 	const reportTranscript = (
 		result: CueRunResult,
 		rawStdout: string,
-		sshRemoteId?: string | null
+		sshRemoteId?: string | null,
+		toolType = config.toolType
 	): void => {
 		if (!config.onRunTranscript) return;
 		try {
 			config.onRunTranscript({
 				agentId: session.id,
-				toolType: config.toolType,
+				toolType,
 				prompt: substitutedPrompt,
 				rawStdout,
 				cwd: config.projectRoot,
@@ -373,130 +466,172 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 		return hosted;
 	}
 
-	// 4. Build spawn spec (agent args, SSH wrapping, etc.)
-	const buildResult = await buildSpawnSpec(launchConfig, finalPrompt);
-	// A successful build hands its proofs to this executor before any cancellation
-	// return or setup callback can run. Prompt artifacts stay with the process sink.
-	let sshActuallyUsed = false;
-	// Capture the existing raw stream only when the optional recorder listens.
-	let rawStdout = '';
-	let processResult;
-	try {
-		// Stopped while the spec was being built (SSH resolution, spawn-mode probe).
-		if (isLaunchCancelled(config.signal)) {
-			return stoppedBeforeLaunchResult({
-				runId,
-				sessionId: session.id,
-				sessionName: session.name,
-				subscriptionName: subscription.name,
-				pipelineName: subscription.pipeline_name,
-				event,
-				startedAt,
-			});
-		}
-		if (!buildResult.ok) {
-			onLog('error', buildResult.message);
-			return failedResult(buildResult.message);
-		}
+	const runOnce = async (attempt: SideStepAttempt | undefined): Promise<CueAttemptResult> => {
+		// The run's time is one budget, whatever number of attempts it takes.
+		const remainingMs =
+			timeoutMs > 0 ? Math.max(1, timeoutMs - sleepAwareElapsedMs(runSpan)) : timeoutMs;
+		const attemptConfig = {
+			...(attempt ? await configForAttempt(launchConfig, attempt) : launchConfig),
+			timeoutMs: remainingMs,
+		};
+		// 4. Build spawn spec (agent args, SSH wrapping, etc.)
+		const buildResult = await buildSpawnSpec(attemptConfig, attempt?.prompt ?? finalPrompt);
+		// A successful build hands its proofs to this executor before any cancellation
+		// return or setup callback can run. Prompt artifacts stay with the process sink.
+		let sshActuallyUsed = false;
+		// Capture the existing raw stream only when the optional recorder listens.
+		let rawStdout = '';
+		let processResult;
+		try {
+			// Stopped while the spec was being built (SSH resolution, spawn-mode probe).
+			if (isLaunchCancelled(config.signal)) {
+				return {
+					result: stoppedBeforeLaunchResult({
+						runId,
+						sessionId: session.id,
+						sessionName: session.name,
+						subscriptionName: subscription.name,
+						pipelineName: subscription.pipeline_name,
+						event,
+						startedAt,
+					}),
+				};
+			}
+			if (!buildResult.ok) {
+				onLog('error', buildResult.message);
+				return { result: failedResult(buildResult.message) };
+			}
 
-		const { spec } = buildResult;
-
-		// Log SSH remote usage
-		if (spec.sshRemoteUsed) {
-			onLog('cue', `[CUE] Using SSH remote: ${spec.sshRemoteUsed.name || spec.sshRemoteUsed.host}`);
-		}
-
-		// 5. Execute the process
-		onLog(
-			'cue',
-			`[CUE] Executing run ${runId}: "${subscription.name}" → ${spec.command} (${event.type})`
-		);
-
-		sshActuallyUsed = !!spec.sshRemoteUsed;
-
-		// Cue spawns agents directly, so the ProcessManager's WakaTime listener
-		// never sees this run. Beat off the output stream instead. The run gets its
-		// own debounce bucket rather than sharing the desktop chat's, so a Cue run
-		// and a chat session in the same project both register.
-		const wakaHeartbeat = buildCueWakaTimeHeartbeat(
-			`cue:${session.id}:${runId}`,
-			session.projectRoot || session.cwd,
-			sshActuallyUsed
-		);
-
-		processResult = await runProcess(runId, spec, {
-			toolType: config.toolType,
-			timeoutMs,
-			sshRemoteEnabled: sshActuallyUsed,
-			sshStdinScript: sshActuallyUsed ? spec.sshStdinScript : undefined,
-			stdinPrompt: spec.stdinPrompt,
-			onLog,
-			onActivity: wakaHeartbeat,
-			signal: config.signal,
-			...(config.onRunTranscript
-				? {
-						onRawStdout: (raw: string) => {
-							rawStdout = raw;
-						},
-					}
-				: {}),
-		});
-	} finally {
-		if (buildResult.ok) {
 			const { spec } = buildResult;
-			if (spec.pluginRunToken) pluginToolRunIdentity.revoke(spec.pluginRunToken);
-			if (spec.pluginRunProofFile) {
-				try {
-					removePluginRunProofFile(spec.pluginRunProofFile);
-				} catch {
-					logger.warn('Could not remove plugin run proof file', '[PluginRunIdentity]');
+
+			// Log SSH remote usage
+			if (spec.sshRemoteUsed) {
+				onLog(
+					'cue',
+					`[CUE] Using SSH remote: ${spec.sshRemoteUsed.name || spec.sshRemoteUsed.host}`
+				);
+			}
+
+			// 5. Execute the process
+			onLog(
+				'cue',
+				`[CUE] Executing run ${runId}: "${subscription.name}" → ${spec.command} (${event.type})`
+			);
+
+			sshActuallyUsed = !!spec.sshRemoteUsed;
+
+			// Cue spawns agents directly, so the ProcessManager's WakaTime listener
+			// never sees this run. Beat off the output stream instead. The run gets its
+			// own debounce bucket rather than sharing the desktop chat's, so a Cue run
+			// and a chat session in the same project both register.
+			const wakaHeartbeat = buildCueWakaTimeHeartbeat(
+				`cue:${session.id}:${runId}`,
+				session.projectRoot || session.cwd,
+				sshActuallyUsed
+			);
+
+			processResult = await runProcess(runId, spec, {
+				toolType: attemptConfig.toolType,
+				timeoutMs: remainingMs,
+				sshRemoteEnabled: sshActuallyUsed,
+				sshStdinScript: sshActuallyUsed ? spec.sshStdinScript : undefined,
+				stdinPrompt: spec.stdinPrompt,
+				onLog,
+				onActivity: wakaHeartbeat,
+				signal: config.signal,
+				...(config.onRunTranscript
+					? {
+							onRawStdout: (raw: string) => {
+								rawStdout = raw;
+							},
+						}
+					: {}),
+			});
+		} finally {
+			if (buildResult.ok) {
+				const { spec } = buildResult;
+				if (spec.pluginRunToken) pluginToolRunIdentity.revoke(spec.pluginRunToken);
+				if (spec.pluginRunProofFile) {
+					try {
+						removePluginRunProofFile(spec.pluginRunProofFile);
+					} catch {
+						logger.warn('Could not remove plugin run proof file', '[PluginRunIdentity]');
+					}
 				}
 			}
 		}
-	}
 
-	// 6. Assemble final result. `processResult.stdout` is already clean text and
-	// `providerSessionId`/`usage` already extracted - both parsed once, live,
-	// by `cue-process-lifecycle.ts`'s stream capture as stdout arrived, rather
-	// than re-parsed here from the finished buffer.
-	const result: CueRunResult = {
-		runId,
-		sessionId: session.id,
-		sessionName: session.name,
-		subscriptionName: subscription.name,
-		pipelineName: subscription.pipeline_name,
-		event,
-		status: processResult.status,
-		executionStarted: processResult.executionStarted,
-		...(processResult.failedOnlyOnRefusedCalls ? { failedOnlyOnRefusedCalls: true } : {}),
-		stdout: processResult.stdout,
-		stderr: processResult.stderr,
-		exitCode: processResult.exitCode,
-		durationMs: sleepAwareElapsedMs(runSpan),
-		startedAt,
-		endedAt: new Date().toISOString(),
-		providerSessionId: processResult.providerSessionId,
-		usage: processResult.usage ?? undefined,
-		...(processResult.endedByRefusal ? { refusal: 'model-declined' as const } : {}),
-	};
-	if (processResult.turnRefusal) {
-		config.onTurnRefusal?.(
-			{
-				runId,
-				agentId: session.id,
-				toolType: config.toolType,
-				startedAt: Date.parse(startedAt),
+		// 6. Assemble final result. `processResult.stdout` is already clean text and
+		// `providerSessionId`/`usage` already extracted - both parsed once, live,
+		// by `cue-process-lifecycle.ts`'s stream capture as stdout arrived, rather
+		// than re-parsed here from the finished buffer.
+		const result: CueRunResult = {
+			runId,
+			sessionId: session.id,
+			sessionName: session.name,
+			subscriptionName: subscription.name,
+			pipelineName: subscription.pipeline_name,
+			event,
+			status: processResult.status,
+			executionStarted: processResult.executionStarted,
+			...(processResult.failedOnlyOnRefusedCalls ? { failedOnlyOnRefusedCalls: true } : {}),
+			stdout: processResult.stdout,
+			stderr: processResult.stderr,
+			exitCode: processResult.exitCode,
+			durationMs: sleepAwareElapsedMs(runSpan),
+			startedAt,
+			endedAt: new Date().toISOString(),
+			// A session of another provider is none of this agent's to resume or count.
+			providerSessionId:
+				attemptConfig.toolType === config.toolType ? processResult.providerSessionId : null,
+			usage: processResult.usage ?? undefined,
+			...(processResult.endedByRefusal ? { refusal: 'model-declined' as const } : {}),
+		};
+		// Named here, so that what becomes of the refusal can be recorded on its row.
+		const refusal = processResult.turnRefusal && {
+			...processResult.turnRefusal,
+			refusal: { ...processResult.turnRefusal.refusal, eventId: generateUUID() },
+		};
+		if (refusal) {
+			config.onTurnRefusal?.(
+				{
+					runId,
+					agentId: session.id,
+					toolType: attemptConfig.toolType,
+					startedAt: Date.parse(startedAt),
+				},
+				refusal
+			);
+		}
+		return {
+			result,
+			refusal,
+			transcript: {
+				rawStdout,
+				toolType: attemptConfig.toolType,
+				sshRemoteId: sshActuallyUsed ? config.sshRemoteConfig?.remoteId : undefined,
 			},
-			processResult.turnRefusal
-		);
-	}
+		};
+	};
+
+	const { result, transcript } = await runSideSteppedTurn(
+		planSideStep(launchConfig, finalPrompt),
+		runOnce,
+		({ result: ended, refusal }) => ({
+			refusal,
+			succeeded: ended.status === 'completed',
+			stopped:
+				ended.status === 'stopped' ||
+				ended.status === 'timeout' ||
+				isLaunchCancelled(config.signal),
+			sessionId: ended.providerSessionId ?? undefined,
+		})
+	);
 
 	// After the result is built, so nothing the observer does is in its timing.
-	reportTranscript(
-		result,
-		rawStdout,
-		sshActuallyUsed ? config.sshRemoteConfig?.remoteId : undefined
-	);
+	if (transcript) {
+		reportTranscript(result, transcript.rawStdout, transcript.sshRemoteId, transcript.toolType);
+	}
 
 	return result;
 }
@@ -541,4 +676,11 @@ export function getCueProcessList(): import('./cue-process-lifecycle').CueProces
  */
 export function getCueRunLiveOutput(runId: string): { stdout: string; stderr: string } | null {
 	return getActiveProcessOutput(runId);
+}
+
+/** What the agent of a still-running Cue run has said and done, or null when it has no story. */
+export function getCueRunStory(
+	runId: string
+): import('../../shared/cue/run-story').CueRunStory | null {
+	return getActiveProcessStory(runId);
 }

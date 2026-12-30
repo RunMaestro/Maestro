@@ -112,6 +112,8 @@ describe('RecallModal', () => {
 		expect(hits).toHaveLength(2);
 		expect(hits[0].textContent).toContain('Beta Agent');
 		expect(hits[1].textContent).toContain('Alpha Agent');
+		// The snippet must wrap: a plain button is one line.
+		for (const hit of hits) expect(hit).toHaveClass('card-button');
 		expect(screen.getByTestId('recall-status').textContent).toBe('2 messages · 0 tabs');
 	});
 

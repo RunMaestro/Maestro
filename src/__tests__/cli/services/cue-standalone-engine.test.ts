@@ -47,6 +47,7 @@ const RUN_ON = { type: 'source', endpointId: 'ep-ollama', model: 'qwen3:latest' 
 const resolveCliAutoTurn = vi.hoisted(() => vi.fn());
 vi.mock('../../../cli/services/auto-turn', () => ({ resolveCliAutoTurn }));
 vi.mock('../../../cli/services/storage', () => ({
+	readSettingValue: () => undefined,
 	readSessions: () => [
 		{
 			id: 'agent-1',

@@ -17,7 +17,6 @@ import {
 	Eye,
 	EyeOff,
 	Globe,
-	MousePointerClick,
 	RotateCw,
 	Trash2,
 	VenetianMask,
@@ -28,12 +27,14 @@ import { HoverTooltip } from '../ui/HoverTooltip';
 import { isImeComposing } from '../../utils/ime';
 import type { BrowserTab } from '../../../shared/browserPage';
 import { BrowserDesignModeLayer } from './BrowserDesignModeLayer';
+import { BrowserDesignModeToggle } from './BrowserDesignModeToggle';
 import { BrowserViewportControl } from './BrowserViewportControl';
-import { useDesignModePanelCollapse } from '../../hooks/ui/useDesignModePanelCollapse';
+import {
+	useBrowserDesignMode,
+	type BrowserDesignModeProps,
+} from '../../hooks/ui/useBrowserDesignMode';
 import { useElementSize } from '../../hooks/ui/useElementWidth';
-import { shortcutSuffix } from '../ui/ShortcutHint';
 import type { Theme } from '../../types';
-import type { DesignPickTargets } from '../../services/designModePick';
 import {
 	DEFAULT_BROWSER_TAB_TITLE,
 	DEFAULT_BROWSER_TAB_URL,
@@ -71,7 +72,6 @@ import {
 	type DesignModeMiss,
 	type DesignModeRect,
 	type DesignModeRegionCapture,
-	type DesignPickCapture,
 } from '../../utils/designModePicker';
 
 /** The agent whose tab bar holds this browser tab, if any. */
@@ -106,7 +106,7 @@ type ElectronWebviewElement = HTMLElement & {
 	capturePage?: (rect?: DesignModeRect) => Promise<{ toDataURL: () => string }>;
 };
 
-interface BrowserTabViewProps {
+interface BrowserTabViewProps extends BrowserDesignModeProps {
 	tab: BrowserTab;
 	theme: Theme;
 	onUpdateTab: (tabId: string, updates: Partial<BrowserTab>) => void;
@@ -127,28 +127,6 @@ interface BrowserTabViewProps {
 	 * bars back and take them away again. Defaults to `isActive`.
 	 */
 	isCurrent?: boolean;
-	/**
-	 * Hands a Design Mode pick to the agent: an element the user clicked or a
-	 * region they dragged out, with its cropped screenshot (null when there is
-	 * none). `reveal` false means the user keeps picking. `targetTabId` is the
-	 * pick card's "To" choice (an AI tab, or `NEW_AI_TAB`). Resolves the id of the
-	 * AI tab it landed in, or null when it could not be delivered. The Design Mode toggle is
-	 * only offered when this is provided.
-	 */
-	onDesignPick?: (
-		capture: DesignPickCapture & { note: string; reveal: boolean; targetTabId?: string }
-	) => Promise<string | null>;
-	/**
-	 * Queues a pick (an element or a region) as its own message for the agent
-	 * instead of adding it to the draft, and the user keeps picking. Resolves the
-	 * tab it was queued on, or null when it could not be queued. The
-	 * pick card offers Queue only when this is provided.
-	 */
-	onDesignQueue?: (
-		capture: DesignPickCapture & { note: string; targetTabId?: string }
-	) => Promise<{ aiTabId: string; tabName: string } | null>;
-	/** The AI tabs the pick card's "To" dropdown offers (see BrowserDesignModeLayer). */
-	designTargets?: DesignPickTargets;
 }
 
 export interface BrowserTabViewHandle {
@@ -190,8 +168,8 @@ export interface BrowserTabViewHandle {
 	 *  unavailable (e.g. webview not ready). */
 	capturePage(rect?: DesignModeRect): Promise<string>;
 	/** Turn Design Mode on or off (toolbar button, shortcut, palette). Turning it
-	 *  on is a no-op on a tab that cannot offer it (blank page, streamed remote
-	 *  page, web build); turning it off always works. */
+	 *  on is a no-op on a tab that cannot offer it (blank page, a page not
+	 *  streaming yet); turning it off always works. */
 	toggleDesignMode(): void;
 	/** The width this tab shows its page at ('fit' fills the tab). Reads the
 	 *  preset a `setViewportPreset` just chose, before the tab store hands it back. */
@@ -451,29 +429,18 @@ const NativeBrowserTabView = React.memo(
 			void handBrowserTabBackToDesktop({ sessionId, tabId: tab.id });
 		}, [isCurrent, tab.id, tab.remotePage]);
 		// Design Mode needs a live page to pick from: not the blank tab, and not a
-		// remotely streamed page, which has no guest to script or capture.
-		// This guard only hides the overlay; it never turns Design Mode off, so a
-		// load that passes through the blank URL (or a page the address bar cannot
-		// show) keeps it on.
-		// Read by the imperative toggle, whose handle is built once.
-		const designModeAvailableRef = useRef(false);
-		const designModeAvailable =
-			!!onDesignPick && !tab.remotePage && tab.url !== DEFAULT_BROWSER_TAB_URL;
-		designModeAvailableRef.current = designModeAvailable;
-		// Design Mode is per-tab state on the tab itself (`tab.designMode`), so it
-		// survives page loads, tab switches, keep-alive remounts and restarts.
-		// Read by the setter and the imperative toggle through a ref.
-		const designMode = tab.designMode === true;
-		const designModeRef = useRef(designMode);
-		designModeRef.current = designMode;
-		// Written through onUpdateTab, which lands in the store's single-tab
-		// browser updater (updateBrowserTab). The ref moves ahead of the store
-		// round trip, so a second toggle in the same tick flips the new value.
-		const setDesignMode = useCallback((on: boolean) => {
-			if (designModeRef.current === on) return;
-			designModeRef.current = on;
-			onUpdateTabRef.current(latestTabRef.current.id, { designMode: on });
-		}, []);
+		// remotely streamed page, which goes back to a real webview once it is shown.
+		const designMode = useBrowserDesignMode({
+			tab,
+			pageReady: !tab.remotePage && tab.url !== DEFAULT_BROWSER_TAB_URL,
+			isActive,
+			isCurrent,
+			onUpdateTab,
+			onDesignPick,
+			onDesignQueue,
+		});
+		const designModeArmed = designMode.armed;
+		const toggleDesignMode = designMode.toggle;
 		// Viewport preset: the width this tab shows its page at, so a page that
 		// picks its layout by width (a laptop with both side bars open can land on
 		// the phone layout) can be seen at the width the user cares about. 'fit', the
@@ -506,47 +473,6 @@ const NativeBrowserTabView = React.memo(
 		useLayoutEffect(() => {
 			syncWebviewLayout(webviewRef.current, viewportBox);
 		}, [viewportBox]);
-		// The overlay is up only while this tab is the active surface. A hidden or
-		// covered tab keeps the flag but draws no picker, so it swallows nothing,
-		// and showing the tab again re-arms it: a fresh layer that takes focus and
-		// probes from the center.
-		const designModeArmed = designMode && designModeAvailable && isActive;
-		// The side bars fold while Design Mode is up in a tab the user is looking at.
-		// Keyed on isCurrent, not isActive: a dialog un-arms the overlay, but the
-		// page must not reflow behind it (see useDesignModePanelCollapse).
-		useDesignModePanelCollapse(designMode && designModeAvailable && isCurrent);
-		const exitDesignMode = useCallback(() => setDesignMode(false), [setDesignMode]);
-		const onDesignPickRef = useRef(onDesignPick);
-		onDesignPickRef.current = onDesignPick;
-		// Design Mode stays on after a pick either way. Without keepPicking the
-		// pick reveals the chat, which takes this tab off screen; the picker
-		// re-arms when the tab is shown again.
-		const handleDesignDeliver = useCallback(
-			async (
-				capture: DesignPickCapture,
-				note: string,
-				keepPicking: boolean,
-				targetTabId?: string
-			) => {
-				const deliver = onDesignPickRef.current;
-				if (!deliver) return null;
-				return deliver({ ...capture, note, reveal: !keepPicking, targetTabId });
-			},
-			[]
-		);
-		// Queueing never leaves Design Mode: the user is lining up more picks.
-		const onDesignQueueRef = useRef(onDesignQueue);
-		onDesignQueueRef.current = onDesignQueue;
-		const handleDesignQueue = useCallback(
-			async (capture: DesignPickCapture, note: string, targetTabId?: string) =>
-				(await onDesignQueueRef.current?.({ ...capture, note, targetTabId })) ?? null,
-			[]
-		);
-		// Design Mode: while armed, BrowserDesignModeLayer covers the webview and
-		// does the picking (see the trust model in utils/designModePicker.ts).
-		const designModeShortcut = useSettingsStore(
-			(s) => s.tabShortcuts.toggleBrowserDesignMode?.keys
-		);
 		// Bumped on every finished page load, so the Design Mode overlay re-probes
 		// the new document instead of keeping the old page's outline.
 		const [pageLoadCount, setPageLoadCount] = useState(0);
@@ -715,10 +641,7 @@ const NativeBrowserTabView = React.memo(
 				capturePage(rect?: DesignModeRect): Promise<string> {
 					return captureGuestRef.current(rect);
 				},
-				toggleDesignMode(): void {
-					if (designModeRef.current) setDesignMode(false);
-					else if (designModeAvailableRef.current) setDesignMode(true);
-				},
+				toggleDesignMode,
 				getViewportPreset(): BrowserViewportPreset {
 					return viewportPresetRef.current;
 				},
@@ -1526,30 +1449,12 @@ const NativeBrowserTabView = React.memo(
 							/>
 						) : null}
 						{onDesignPick && !tab.remotePage ? (
-							<button
-								type="button"
-								onClick={() => setDesignMode(!designMode)}
-								// Off is always allowed: a sticky flag must never be stuck on a
-								// tab that cannot show the picker (the blank page).
-								disabled={!designModeAvailable && !designMode}
-								aria-pressed={designMode}
-								aria-label="Design Mode"
-								className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
-								style={{
-									color: designMode ? theme.colors.accent : theme.colors.textDim,
-									backgroundColor: designMode
-										? `color-mix(in srgb, ${theme.colors.accent} 16%, transparent)`
-										: undefined,
-								}}
-								title={
-									designMode
-										? 'Exit Design Mode (Esc)'
-										: `Design Mode: pick an element and send it to the agent${shortcutSuffix(designModeShortcut)}`
-								}
-								data-testid="browser-tab-design-mode-toggle"
-							>
-								<MousePointerClick className="w-4 h-4" />
-							</button>
+							<BrowserDesignModeToggle
+								theme={theme}
+								on={designMode.designMode}
+								available={designMode.available}
+								onToggle={designMode.toggle}
+							/>
 						) : null}
 						<button
 							type="button"
@@ -1661,9 +1566,9 @@ const NativeBrowserTabView = React.memo(
 									access={designAccessRef.current}
 									pageLoadCount={pageLoadCount}
 									layoutKey={viewportPreset}
-									onExit={exitDesignMode}
-									onDeliver={handleDesignDeliver}
-									onQueue={onDesignQueue ? handleDesignQueue : undefined}
+									onExit={designMode.exit}
+									onDeliver={designMode.deliver}
+									onQueue={designMode.queue}
 									targets={designTargets}
 								/>
 							) : null}

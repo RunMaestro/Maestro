@@ -2,7 +2,7 @@
 
 # Deduplication Tracker
 
-Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-verified counts from scan files.
+Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-verified counts from scan files. For user-facing feature and plugin overlaps across branches, PRs, and first-party/external plugins, see [FEATURE-OVERLAP-AUDIT.md](FEATURE-OVERLAP-AUDIT.md).
 
 <!-- doc-refs-ignore -->
 

@@ -364,12 +364,13 @@ export function Instructions({
 				{!canEdit && <p className="pnl-meta mt-2">Only the owner can change these.</p>}
 			</Section>
 			{driven.length > 0 && (
-				<Section title="If it reads something wrong">
-					<p className="pnl-soft">
+				<details className="pnl-more mb-4">
+					<summary>Safety guard details</summary>
+					<p className="pnl-soft mt-2">
 						With every turn it starts, Pianola tells the agent what your words cover.{' '}
 						{describeProtection(driven)} In your own turns nothing is held.
 					</p>
-				</Section>
+				</details>
 			)}
 			{drafts.length > 0 && (
 				<Section title="From your own answers">

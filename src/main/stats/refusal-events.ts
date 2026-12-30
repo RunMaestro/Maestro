@@ -2,8 +2,9 @@
  * Refusal Event CRUD Operations
  *
  * One row per refused turn (see `refusal_events` in schema.ts). The main process
- * writes the row when the turn ends. A refusal in a chat can still be asked again
- * on the Refusal model, so the renderer that does it settles the outcome after.
+ * writes the row when the turn ends. A refused turn can still be asked again on the
+ * Refusal model, so whoever does that settles the outcome after: the renderer for a
+ * chat, `maestro-lib/refusal/unattended.ts` for a turn with no tab.
  */
 
 import type Database from 'better-sqlite3';
@@ -11,6 +12,7 @@ import type { AgentTurnDay } from '../../shared/refusalStats';
 import type { RefusalEvent, RefusalOutcome, StatsTimeRange } from '../../shared/stats-types';
 import {
 	INSERT_REFUSAL_EVENT_SQL,
+	UPDATE_REFUSAL_OUTCOME_SQL,
 	bindRefusalEvent,
 } from '../../shared/maestro-lib/stats/refusal-event-insert';
 import { getStmt, queryRangeRows } from './utils';
@@ -57,9 +59,7 @@ export function setRefusalOutcome(
 	id: string,
 	outcome: RefusalOutcome
 ): boolean {
-	return (
-		getStmt(db, 'UPDATE refusal_events SET outcome = ? WHERE id = ?').run(outcome, id).changes > 0
-	);
+	return getStmt(db, UPDATE_REFUSAL_OUTCOME_SQL).run(outcome, id).changes > 0;
 }
 
 interface RefusalEventRow {

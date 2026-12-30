@@ -12,6 +12,7 @@
  * - live:broadcastActiveSession: Broadcast active session change
  * - live:getState: Read Live mode (on/off, URL, tunnel)
  * - live:set: Turn Live mode on or off (the LIVE pill; idempotent)
+ * - live:setHttps: Turn HTTPS on or off, or change its port
  * - live:startServer: Start the web server
  * - live:stopServer: Stop the web server
  * - live:persistCurrentToken: Persist the running server's token and enable persistent web link
@@ -31,6 +32,7 @@ import { getAutoRunStateTracker, type AutoRunOwner } from '../../autorun/autorun
 import type { AutoRunBroadcastState } from '../../../shared/autoRunBroadcast';
 import type { BatchRunConfig } from '../../../shared/types';
 import type { AutoRunRemoteControl } from '../../../shared/autoRunRemote';
+import type { WebHttpsChange } from '../../../shared/webHttps';
 import { parseWizardRemoteAction } from '../../../shared/wizardRemote';
 import type { SettingsStoreInterface } from '../../stores/types';
 import {
@@ -586,6 +588,9 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 				options?.restoreRemoteControl === true ? { restoreRemoteControl: 'auto-start' } : undefined
 			)
 	);
+
+	// The LIVE panel's HTTPS row; `maestro-cli live https` reaches the same call.
+	ipcMain.handle('live:setHttps', async (_, change: WebHttpsChange) => liveMode.setHttps(change));
 
 	// Start web server (creates if needed, starts if not running). Used by the
 	// port-change restart, which wants a fresh server even while Live is on.

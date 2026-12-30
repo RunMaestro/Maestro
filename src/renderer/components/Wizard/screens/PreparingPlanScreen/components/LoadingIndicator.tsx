@@ -27,8 +27,8 @@ export function LoadingIndicator({
 	const elapsedMs = useElapsedGenerationTime(Boolean(startTime), startTime, false);
 
 	return (
-		<div className="flex-1 flex flex-col p-6 items-center justify-center">
-			<div className="flex flex-col items-center">
+		<div className="flex-1 min-h-0 flex flex-col p-6 phone:p-4 items-center overflow-y-auto">
+			<div className="flex flex-col items-center w-full my-auto">
 				<DocumentGenerationProgress
 					theme={theme}
 					title={message}

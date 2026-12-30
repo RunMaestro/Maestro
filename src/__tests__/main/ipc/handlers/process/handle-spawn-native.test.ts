@@ -546,4 +546,42 @@ describe("Claude Code's own refusal fallback", () => {
 			})
 		).toBe('0');
 	});
+
+	describe('a turn with no chat tab', () => {
+		const batch = { sessionId: 'agent-1-batch-1', tabId: undefined, agentSessionId: 'sess-old' };
+		const start = (overrides: Partial<SpawnProcessConfig> = {}) =>
+			spawnNativeWithResult(
+				'claude-code',
+				{ sessionCustomModel: 'opus', ...batch, ...overrides },
+				{},
+				{ settings: sideStepOn }
+			);
+
+		it('is started again on the Refusal model, under the same process id', async () => {
+			const { config, processManager } = await start();
+			expect(config?.customEnvVars?.[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV]).toBe('1');
+
+			const next = await config!.refusalSideStep!.sideStep.next({
+				refusal: { refusal: {}, recovered: false },
+				succeeded: false,
+				stopped: false,
+				sessionId: 'sess-refused',
+			});
+			expect(await config!.refusalSideStep!.respawn(next!)).toMatchObject({ success: true });
+
+			const second = processManager.spawn.mock.calls[1] as unknown as [ProcessConfig];
+			const [{ sessionId, args, customEnvVars, refusalSideStep }] = second;
+			expect(sessionId).toBe('agent-1-batch-1');
+			expect(args[args.indexOf('--model') + 1]).toBe('sonnet');
+			expect(args).toContain('sess-refused');
+			expect(customEnvVars?.[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV]).toBeUndefined();
+			// The hold of the first launch still has the turn.
+			expect(refusalSideStep).toBeUndefined();
+		});
+
+		it('leaves a chat tab to the retry engine', async () => {
+			const { config } = await start({ sessionId: 'agent-1-ai-tab-1', tabId: 'tab-1' });
+			expect(config?.refusalSideStep).toBeUndefined();
+		});
+	});
 });

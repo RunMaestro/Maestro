@@ -60,6 +60,12 @@ export const DIGEST_ACCURACY_RULES = [
 ].join('\n');
 
 /**
+ * The title line of the output template. A small model sometimes pastes the
+ * template above its answer, or in place of one; no real digest holds this line.
+ */
+export const DIGEST_TITLE_PLACEHOLDER = '**<a title of five to eight words naming the main work>**';
+
+/**
  * The output template for one digest. `kind` picks the 15-minute digest or
  * the roll-up, which groups across windows and reports where each thread
  * stood at the END of the block.
@@ -78,7 +84,7 @@ export function digestFormatInstructions(kind: '15m' | '6h'): string {
 	return [
 		'Reply in exactly this markdown shape, with no other heading, introduction, or closing remark:',
 		'',
-		'**<a title of five to eight words naming the main work>**',
+		DIGEST_TITLE_PLACEHOLDER,
 		'',
 		`<one sentence: what the person mostly did in these ${span}>`,
 		'',

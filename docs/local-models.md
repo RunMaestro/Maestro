@@ -334,7 +334,7 @@ What to know:
 - **Claude Code has a fallback of its own**, which picks the model for you and stays on it for the rest of the session. While side-stepping is on, Maestro turns that off for the turns it can side-step.
 - **Another provider as the Refusal model** needs the conversation translated first. If that translation wants your review, the message waits in the queue and its card says so.
 - **A message is asked again once.** If the Refusal model declines too, you see its refusal.
-- **Chat tabs only.** Auto Run tasks, group chats and agents hosted on another Maestro keep their usual behavior.
+- **It works outside chat tabs too.** See [Turns with no chat tab](#turns-with-no-chat-tab).
 - **It does not matter which window sent the message.** One sent from the [web interface](./remote-control), or before a reload, is read from the chat and asked again too.
 - **A message you steered into the refused turn goes along.** Maestro joins it to the message it followed and asks the Refusal model both as one.
 - If the exchange cannot be removed, or another agent's reply arrived during the turn, the refusal stays. A note in the chat says why, with the provider's explanation.
@@ -362,6 +362,26 @@ A turn that got the relevant part runs in a session of its own. The tab keeps it
 ```bash
 maestro-cli settings set refusalSideStepContext relevant   # or auto
 ```
+
+#### Turns with no chat tab
+
+Auto Run tasks, goal runs, Cue runs, consults, group chats and `maestro-cli` runs are side-stepped by the same switch. Nobody watches such a turn, so three things differ from a chat:
+
+- **The session is not edited.** A turn that had run tools before the refusal continues its own session on the Refusal model, with a note not to repeat what is done. When that session is too large for the model, or belongs to another provider, the model gets your prompt and a list of the tool calls instead. A turn that had done nothing, and continues no earlier conversation, starts clean.
+- **There is a last resort.** If the Refusal model declines, fails, or cannot take the turn (for example, the turn continues a conversation that does not fit), the agent's own model runs it once more with Claude Code's own fallback on. An agent that runs on one of your model sources has no such fallback, so there the refusal stands.
+- **It counts as one run.** All attempts share the run's time limit, and History shows one entry.
+
+Some turns cannot use every Refusal model. They go straight to the last resort, and the System Logs say why:
+
+| Turn                                                     | Refusal model it can use                                          |
+| -------------------------------------------------------- | ----------------------------------------------------------------- |
+| Auto Run, goal runs, Cue, `maestro-cli`                  | Any                                                               |
+| Group chats and consults                                 | A model, or a model source, that runs in the agent's own provider |
+| Auto Run, goal runs and Cue of an agent hosted elsewhere | Another model of the agent's own provider                         |
+
+A read-only or Standard turn goes to another provider only when that provider's CLI enforces the same limit. Otherwise it goes to the last resort too.
+
+Chat tabs, group chats and consults of an agent hosted on another Maestro, and short helper turns such as tab naming, keep Claude Code's own fallback.
 
 #### A step declined inside a reply
 

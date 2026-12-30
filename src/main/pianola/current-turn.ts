@@ -88,7 +88,7 @@ export class NativeCurrentTurns {
 			tabs: 2048,
 			messages: 8192,
 			bytes: 2 * 1024 * 1024,
-			totalBytes: 32 * 1024 * 1024,
+			totalBytes: 128 * 1024 * 1024,
 		},
 		private enabled = true
 	) {}

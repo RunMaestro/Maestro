@@ -11,6 +11,9 @@ import {
 	type PianolaBriefingReport,
 } from '../../shared/pianola/pianola-briefing';
 import type { PianolaSupervisorSnapshot } from '../../main/ipc/handlers/pianola';
+import type { PianolaSweepResult } from '../../main/pianola/pianola-driver-host';
+import type { PianolaPrWatchResult } from '../../main/pianola/pianola-pr-watch';
+import type { MergeReviewedResult } from '../../shared/pianola/pianola-merge-reviewed';
 import { MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
 import {
 	hasInvalidLocalEndpoint,
@@ -39,6 +42,8 @@ import { ensurePianolaEnabled } from './pianola';
 const OWNER_WAIT_MS = 70_000;
 /** Covers the bounded reader probe timeout plus CLI/IPC overhead so the CLI never times out early. */
 const READER_TEST_WAIT_MS = READER_PROBE_TIMEOUT_MS + 15_000;
+/** Owner approval window plus bounded sequential git merge and restore operations. */
+const MERGE_REVIEWED_WAIT_MS = OWNER_WAIT_MS + 180_000;
 
 async function invoke<T>(options: CliJsonOption, channel: string, ...args: unknown[]): Promise<T> {
 	return invokeWithTimeout<T>(options, OWNER_WAIT_MS, channel, ...args);
@@ -295,7 +300,7 @@ interface SetReaderOptions extends CliJsonOption {
 export async function pianolaSetReader(mode: string, options: SetReaderOptions): Promise<void> {
 	ensurePianolaEnabled(options.json);
 	let setting: PianolaReaderSetting;
-	if (mode === 'strong' || mode === 'small') {
+	if (mode === 'tiered' || mode === 'strong' || mode === 'small') {
 		setting = { mode };
 	} else if (mode === 'custom') {
 		if (!options.provider || !isMemoryCliProvider(options.provider)) {
@@ -325,10 +330,81 @@ export async function pianolaSetReader(mode: string, options: SetReaderOptions):
 			...(options.endpoint?.trim() ? { endpoint: options.endpoint.trim() } : {}),
 		};
 	} else {
-		return fail('Say strong, small, custom, or local', options.json);
+		return fail('Say tiered, strong, small, custom, or local', options.json);
 	}
 	const snap = await invoke<PianolaSupervisorSnapshot>(options, 'pianola:set-reader', setting);
 	report(options, `Pianola turn reader set to ${snap.reader.name ?? mode}.`, {
 		reader: snap.reader,
 	});
+}
+
+/** Sweep pre-existing idle waiting chats across active driving scopes right now. */
+export async function pianolaSweep(options: CliJsonOption): Promise<void> {
+	ensurePianolaEnabled(options.json);
+	const result = await invoke<PianolaSweepResult>(options, 'pianola:sweep-waiting');
+	if (result.reason && result.queued === 0) {
+		report(options, result.reason, { ...result });
+		return;
+	}
+	const errorNote = result.errors?.length
+		? ` (${result.errors.length} unreadable chat${result.errors.length === 1 ? '' : 's'} skipped)`
+		: '';
+	const text =
+		result.queued === 0
+			? `No waiting chats needed sweeping (${result.skipped} already tracked).${errorNote}`
+			: `Queued ${result.queued} waiting chat${result.queued === 1 ? '' : 's'} for Pianola to decide.${errorNote}`;
+	report(options, text, { ...result });
+}
+
+/** Inspect open pull requests and CI checks across driven local agents, optionally dispatching CI fixes. */
+export async function pianolaPrStatus(options: CliJsonOption & { fix?: boolean }): Promise<void> {
+	ensurePianolaEnabled(options.json);
+	const result = await invoke<PianolaPrWatchResult>(options, 'pianola:pr-status', {
+		fix: options.fix === true,
+	});
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, ...result }));
+		return;
+	}
+	if (result.prs.length === 0) {
+		console.log('No open pull requests found on active driven branches.');
+		return;
+	}
+	for (const pr of result.prs) {
+		const status = pr.readyToMerge
+			? 'READY TO MERGE'
+			: pr.checksFailed > 0
+				? `FAILING (${pr.failedChecks.join(', ')})`
+				: pr.checksPending > 0
+					? `PENDING (${pr.checksPending})`
+					: 'OPEN';
+		console.log(
+			`PR #${pr.number} [${status}] ${pr.agentName} (${pr.branch}) - ${pr.checksPassed} passed, ${pr.checksFailed} failed, ${pr.checksPending} pending - ${pr.url}`
+		);
+	}
+	if (result.dispatchedFixes.length > 0) {
+		console.log(
+			`Dispatched CI fix prompts for ${result.dispatchedFixes.length} PR(s): ${result.dispatchedFixes.map((f) => `#${f.prNumber}`).join(', ')}`
+		);
+	}
+}
+
+/** Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app). */
+export async function pianolaMergeReviewed(runId: string, options: CliJsonOption): Promise<void> {
+	ensurePianolaEnabled(options.json);
+	const result = await invokeWithTimeout<MergeReviewedResult>(
+		options,
+		MERGE_REVIEWED_WAIT_MS,
+		'pianola:merge-reviewed',
+		runId
+	);
+	if (!result.ok) {
+		return fail(result.error ?? 'Reviewed merge did not complete', options.json);
+	}
+	const warningSuffix = result.recordingWarning ? ` Warning: ${result.recordingWarning}` : '';
+	report(
+		options,
+		`Merged reviewed commit ${result.reviewedCommit?.slice(0, 12) ?? ''} (${result.branch}) into ${result.baseBranch} as ${result.mergeCommit?.slice(0, 12) ?? ''}. Nothing was pushed.${warningSuffix}`,
+		{ ...result }
+	);
 }

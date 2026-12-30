@@ -375,7 +375,7 @@ export function extractNativeConversation(
 }
 
 /** Per-record limitations every native extractor shares (opaque state, instructions, boundaries). */
-function pushRecordLimitations(
+export function pushRecordLimitations(
 	conversation: PortableConversation,
 	record: PortableRecord,
 	entry: Record<string, any>
@@ -439,7 +439,7 @@ function pushRecordLimitations(
  * order. A tool call left without a result by the last conversational turn is a
  * stopped call: it stays archived and is dropped from the destination.
  */
-function finishConversation(conversation: PortableConversation, compacted = false): void {
+export function finishConversation(conversation: PortableConversation, compacted = false): void {
 	const tabId = conversation.tabId;
 	const activeRecords = conversation.records.filter((record) => record.window !== 'archived');
 	if (compacted)
@@ -544,7 +544,7 @@ function finishConversation(conversation: PortableConversation, compacted = fals
 }
 
 /** Validate captured base64 image bytes into an attachment artifact, or block on a missing capture. */
-function pushImageAttachment(
+export function pushImageAttachment(
 	conversation: PortableConversation,
 	origin: PortableRecord['origin'],
 	blocks: PortableBlock[],

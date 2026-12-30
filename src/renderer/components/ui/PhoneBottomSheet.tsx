@@ -59,6 +59,11 @@ export interface PhoneBottomSheetProps {
 	 * where no synthesized click trails the gesture.
 	 */
 	scrimArmMs?: number;
+	/**
+	 * Buttons drawn beside the close button when `title` is not used, so a sheet
+	 * whose rows name themselves spends that line on controls instead of a label.
+	 */
+	headerActions?: React.ReactNode;
 	/** Optional custom header rendered below the grip when `title` is not used. */
 	header?: React.ReactNode;
 	testId?: string;
@@ -77,6 +82,7 @@ export function PhoneBottomSheet({
 	scrimClassName = '',
 	bodyClassName = '',
 	scrimArmMs = PHONE_SHEET_SCRIM_ARM_MS,
+	headerActions,
 	header,
 	testId,
 	children,
@@ -108,6 +114,21 @@ export function PhoneBottomSheet({
 	}, [onClose, scrimArmMs]);
 
 	if (!open) return null;
+
+	const leading = title ? (
+		<div className="min-w-0">
+			<div className="text-sm font-semibold truncate" style={{ color: theme.colors.textMain }}>
+				{title}
+			</div>
+			{subtitle && (
+				<div className="text-xs truncate mt-0.5" style={{ color: theme.colors.textDim }}>
+					{subtitle}
+				</div>
+			)}
+		</div>
+	) : (
+		headerActions
+	);
 
 	return createPortal(
 		<div
@@ -145,49 +166,24 @@ export function PhoneBottomSheet({
 							aria-hidden="true"
 						/>
 					</div>
-					{title ? (
-						<div
-							className="flex items-center justify-between gap-2 pl-4 pr-1.5 pb-2.5 border-b"
-							style={{ borderColor: theme.colors.border }}
+					<div
+						className={`flex items-center gap-2 ${
+							leading ? 'justify-between pl-4 pr-1.5 pb-2.5 border-b' : 'justify-end px-2 pb-1'
+						}`}
+						style={{ borderColor: theme.colors.border }}
+					>
+						{leading}
+						<button
+							type="button"
+							onClick={onClose}
+							aria-label="Close"
+							title="Close"
+							className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors active:bg-[var(--studio-active,var(--bg-hover-wash))] outline-none"
+							style={{ color: theme.colors.textDim }}
 						>
-							<div className="min-w-0">
-								<div
-									className="text-sm font-semibold truncate"
-									style={{ color: theme.colors.textMain }}
-								>
-									{title}
-								</div>
-								{subtitle && (
-									<div className="text-xs truncate mt-0.5" style={{ color: theme.colors.textDim }}>
-										{subtitle}
-									</div>
-								)}
-							</div>
-							<button
-								type="button"
-								onClick={onClose}
-								aria-label="Close"
-								title="Close"
-								className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors active:bg-[var(--studio-active,var(--bg-hover-wash))] outline-none"
-								style={{ color: theme.colors.textDim }}
-							>
-								<X className="w-4 h-4" />
-							</button>
-						</div>
-					) : (
-						<div className="flex items-center justify-end px-2 pb-1">
-							<button
-								type="button"
-								onClick={onClose}
-								aria-label="Close"
-								title="Close"
-								className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors active:bg-[var(--studio-active,var(--bg-hover-wash))] outline-none"
-								style={{ color: theme.colors.textDim }}
-							>
-								<X className="w-4 h-4" />
-							</button>
-						</div>
-					)}
+							<X className="w-4 h-4" />
+						</button>
+					</div>
 				</div>
 				{!title && header}
 				<div

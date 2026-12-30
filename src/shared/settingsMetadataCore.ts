@@ -30,7 +30,7 @@ export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	// See src/shared/refusalSideStep.ts.
 	refusalSideStepEnabled: {
 		description:
-			"When a model refuses a chat message, delete the message and the refusal from the conversation, ask the Model Map's Refusal model the same thing, and continue on the tab's own model. Works with Claude Code agents. Also checks finished replies for a step the model declined in words, on a model on this machine, and offers to ask the Refusal model for that step. Does nothing until a Refusal model is set with `maestro-cli models map refusal <model>`.",
+			"When a model refuses a chat message, delete the message and the refusal from the conversation, ask the Model Map's Refusal model the same thing, and continue on the tab's own model. A turn with no chat tab (Auto Run, goal runs, Cue, consults, group chats, maestro-cli) is run again on the Refusal model, and on the agent's own model if that fails. Works with Claude Code agents. Also checks finished replies for a step the model declined in words, on a model on this machine, and offers to ask the Refusal model for that step. Does nothing until a Refusal model is set with `maestro-cli models map refusal <model>`.",
 		type: 'boolean',
 		default: false,
 		category: 'advanced',

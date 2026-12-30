@@ -59,6 +59,7 @@ vi.mock('fs', async () => {
 });
 
 vi.mock('../../../cli/services/storage', () => ({
+	readSettingValue: () => undefined,
 	// Resolves the agent binary from settings so detection never spawns a lookup.
 	getAgentCustomPath: vi.fn(() => '/custom/path/to/claude'),
 	readAgentConfig: vi.fn(() => ({})),

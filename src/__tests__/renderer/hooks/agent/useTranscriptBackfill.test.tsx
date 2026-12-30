@@ -17,6 +17,7 @@ import { createMockAITab } from '../../../helpers/mockTab';
 import type { AITab, Session } from '../../../../renderer/types';
 
 const read = vi.fn();
+const readHandoffRows = vi.fn();
 
 /** A provider transcript message as agentSessions.read returns it. */
 function message(n: number) {
@@ -74,8 +75,9 @@ beforeEach(() => {
 	} as never);
 	(window as any).maestro = {
 		...((window as any).maestro || {}),
-		agentSessions: { read },
+		agentSessions: { read, readHandoffRows },
 	};
+	readHandoffRows.mockResolvedValue([]);
 });
 
 describe('useTranscriptBackfill', () => {
@@ -163,6 +165,42 @@ describe('useTranscriptBackfill', () => {
 			...Array.from({ length: 8 }, (_, i) => `message ${i}`),
 			'message 8',
 			'message 9',
+		]);
+	});
+
+	it('brings the hand-off rows of the page it prepends, and repeats none on screen', async () => {
+		const pill = (id: string, n: number) => ({
+			id,
+			timestamp: 1_700_000_000_000 + n * 1000,
+			source: 'system' as const,
+			text: id,
+			delegation: { kind: 'dispatch' },
+		});
+		const visible = [
+			{
+				id: 'uuid-2',
+				timestamp: pill('', 2).timestamp,
+				source: 'user' as const,
+				text: 'message 2',
+			},
+			pill('pill on screen', 2.5),
+		];
+		const session = seedStore(makeTab({ logs: visible as AITab['logs'] }));
+		read.mockResolvedValue(page(3, 3));
+		readHandoffRows.mockResolvedValue([pill('older pill', 0.5), pill('pill on screen', 2.5)]);
+
+		const { result } = renderHook(() =>
+			useTranscriptBackfill(session, useSessionStore.getState().sessions[0].aiTabs![0])
+		);
+		act(() => result.current.loadEarlier());
+		await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+		expect(storedLogs()).toEqual([
+			'message 0',
+			'older pill',
+			'message 1',
+			'message 2',
+			'pill on screen',
 		]);
 	});
 

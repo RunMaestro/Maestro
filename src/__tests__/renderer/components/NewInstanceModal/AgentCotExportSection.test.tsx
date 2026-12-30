@@ -297,9 +297,63 @@ describe('AgentCotExportSection', () => {
 
 			expect(
 				screen.getByText(
-					/Applies from this agent's next message\. Maestro never deletes these files\. The folder must be outside every agent's working directory\./
+					/Applies from this agent's next message\. The folder must be outside every agent's working directory\./
 				)
 			).toBeInTheDocument();
+		});
+	});
+
+	describe('the age limit', () => {
+		const pressed = (value: string): string | null =>
+			screen.getByTestId(`cot-export-retention-${value}`).getAttribute('aria-pressed');
+
+		it('keeps everything until the person picks a limit, and says so', async () => {
+			await renderLoaded(createApi(statusOf({ enabled: true, folder: FOLDER })));
+
+			expect(pressed('forever')).toBe('true');
+			expect(screen.getByTestId('cot-export-retention-note')).toHaveTextContent(
+				'Maestro never deletes these files.'
+			);
+		});
+
+		it.each([
+			['30', undefined, 30],
+			['forever', 30, null],
+		])('saves "%s" at once and leaves the switch and the folder', async (value, stored, sent) => {
+			const before = statusOf({ enabled: true, folder: FOLDER, retentionDays: stored });
+			const api = createApi(before);
+			api.set.mockResolvedValue({
+				ok: true,
+				status: { ...before, retentionDays: sent ?? undefined },
+			});
+			await renderLoaded(api);
+
+			fireEvent.click(screen.getByTestId(`cot-export-retention-${value}`));
+
+			await waitFor(() => expect(pressed(value)).toBe('true'));
+			expect(api.set).toHaveBeenCalledWith(AGENT, {
+				enabled: true,
+				folder: FOLDER,
+				retentionDays: sent,
+			});
+		});
+
+		it('is held until a folder is chosen', async () => {
+			await renderLoaded(createApi());
+
+			expect(screen.getByTestId('cot-export-retention-30')).toBeDisabled();
+		});
+
+		it('says how many records it removed when the rest is intact', async () => {
+			const api = createApi(statusOf({ enabled: true, folder: FOLDER, retentionDays: 30 }));
+			api.verify.mockResolvedValue([verdictOf({ recordsExpired: 1200 })]);
+			await renderLoaded(api);
+
+			fireEvent.click(screen.getByText('Verify Log'));
+
+			expect(await screen.findByTestId('cot-export-verification')).toHaveTextContent(
+				'1,200 older records deleted by the age limit.'
+			);
 		});
 	});
 

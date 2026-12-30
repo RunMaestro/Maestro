@@ -1226,11 +1226,12 @@ export async function runPianolaScopeCycle(
 				}
 				if (observed !== record) {
 					deps.watch.recordDecision(observed);
-					if (
-						!options.dryRun &&
+					const timedOut =
+						record.lifecycle.status === 'mira_processing' &&
 						observed.lifecycle!.status === 'waiting_human' &&
-						record.lifecycle.status !== 'waiting_human'
-					)
+						record.lifecycle.deadlineAt !== undefined &&
+						Date.parse(deps.watch.now()) >= record.lifecycle.deadlineAt;
+					if (!options.dryRun && timedOut)
 						await deps.watch.notify?.({
 							kind: 'handoff_timeout',
 							target,

@@ -94,6 +94,16 @@ export async function configureCliRunOn(): Promise<void> {
 	});
 }
 
+/** `reportedModelWindow` over this process's view of the stores. */
+export async function reportedCliModelWindow(
+	endpointId: string,
+	model: string
+): Promise<number | undefined> {
+	await configureCliRunOn();
+	const { reportedModelWindow } = await import('../../main/local-models/run-on');
+	return reportedModelWindow(endpointId, model);
+}
+
 export interface CliRunOnRequest {
 	/** The agent's provider, e.g. `claude-code`. */
 	toolType: string;

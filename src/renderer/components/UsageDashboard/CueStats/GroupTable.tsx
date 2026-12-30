@@ -144,29 +144,50 @@ export const GroupTable = memo(function GroupTable({
 									<td className="px-3 py-2" style={{ color: theme.colors.textMain }}>
 										{row.label}
 									</td>
-									<td className="px-3 py-2 font-mono" style={{ color: theme.colors.textMain }}>
+									<td
+										className="px-3 py-2 font-mono whitespace-nowrap"
+										style={{ color: theme.colors.textMain }}
+									>
 										{formatNumber(row.totals.occurrences)}
 									</td>
-									<td className="px-3 py-2 font-mono" style={{ color: theme.colors.textDim }}>
+									<td
+										className="px-3 py-2 font-mono whitespace-nowrap"
+										style={{ color: theme.colors.textDim }}
+									>
 										{formatPercent(successRate(row.totals))}
 									</td>
-									<td className="px-3 py-2 font-mono" style={{ color: theme.colors.textDim }}>
+									<td
+										className="px-3 py-2 font-mono whitespace-nowrap"
+										style={{ color: theme.colors.textDim }}
+									>
 										{formatNumber(row.totals.refusedCount)}
 									</td>
-									<td className="px-3 py-2 font-mono" style={{ color: theme.colors.textDim }}>
+									<td
+										className="px-3 py-2 font-mono whitespace-nowrap"
+										style={{ color: theme.colors.textDim }}
+									>
 										{row.totals.timedRunCount > 0
 											? formatDurationHuman(averageRunMs(row.totals))
 											: '-'}
 									</td>
-									<td className="px-3 py-2 font-mono" style={{ color: theme.colors.textDim }}>
+									<td
+										className="px-3 py-2 font-mono whitespace-nowrap"
+										style={{ color: theme.colors.textDim }}
+									>
 										{formatDurationHuman(row.totals.totalDurationMs)}
 									</td>
 									{!hideTokenColumns && (
 										<>
-											<td className="px-3 py-2 font-mono" style={{ color: theme.colors.textDim }}>
+											<td
+												className="px-3 py-2 font-mono whitespace-nowrap"
+												style={{ color: theme.colors.textDim }}
+											>
 												{formatTokensCompact(totalTokens(row.totals))}
 											</td>
-											<td className="px-3 py-2 font-mono" style={{ color: theme.colors.textDim }}>
+											<td
+												className="px-3 py-2 font-mono whitespace-nowrap"
+												style={{ color: theme.colors.textDim }}
+											>
 												{row.totals.totalCostUsd != null
 													? formatCost(row.totals.totalCostUsd)
 													: '-'}

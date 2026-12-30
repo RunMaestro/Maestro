@@ -1416,6 +1416,7 @@ export async function tabTranslate(
 			for (const item of held) console.log(`  ${item.id}: ${item.translationHold?.reason}`);
 		}
 		printTranslationReport(report);
+		for (const notice of report.notices ?? []) console.log(`  ${notice}`);
 		if (fallback && report.success)
 			console.log(
 				fallback === 'transcript'

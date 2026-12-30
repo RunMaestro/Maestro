@@ -16,6 +16,7 @@ import {
 	recordTranslationCommit,
 	translationSessionTabs,
 	migrationHoldsTurns,
+	projectKnowledgePatch,
 } from '../../shared/maestro-lib/translation/session';
 import {
 	providerOverridesFor,
@@ -261,7 +262,7 @@ export async function requestProviderTranslation(
 		};
 	}
 	try {
-		if (request.action === 'plan' || request.action === 'apply')
+		if (['plan', 'apply', 'knowledge'].includes(request.action))
 			await snapshotAgent(request.agentId);
 		const report = await window.maestro.agents.translateProvider(request);
 		await applyReport(request.agentId, report);
@@ -347,27 +348,42 @@ function handoffSource(session: Session, tab: AITab, provider: ToolType): ToolTy
  *
  * `transcript` puts the visible conversation, as plain text, ahead of the tab's next message.
  * `fresh` sends without it. Neither touches the source provider's parked session, so switching
- * back resumes it, and the messages the translation held run again.
+ * back resumes it, and the messages the translation held run again. Both still tell the provider
+ * about the project's instructions, memory and skills, which need no converter.
+ *
+ * Returns one line per thing that could not be carried.
  */
-export function continueWithoutTranslation(
+export async function continueWithoutTranslation(
 	agentId: string,
 	tabId: string,
 	provider: ToolType,
 	fallback: TranslationFallback
-): void {
-	const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
-	if (!session) throw new Error('Agent not found');
-	const tab = [...session.aiTabs, ...(session.orphanedThinkingTabs ?? [])].find(
-		(candidate) => candidate.id === tabId
-	);
-	if (!tab) throw new Error(`Open the tab first: ${tabId} is not an open tab of this agent.`);
-	if (migrationHoldsTab(session, tabId))
-		throw new Error('A provider conversion is in progress for this tab. Wait for it to finish.');
-	if (tab.state === 'busy')
-		throw new Error('The tab is mid-turn. Wait for its turn to finish, then choose.');
-	// A browser client may hold only part of a conversation: never carry less than the user sees.
-	if (fallback === 'transcript' && session.deferredContent?.tabIds.includes(tabId))
-		throw new Error("The tab's transcript is still loading. Open the tab, then choose again.");
+): Promise<string[]> {
+	/** The tab as it is now, or a refusal. Asked again after the await: a turn may have started. */
+	const continuable = (): { session: Session; tab: AITab } => {
+		const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
+		if (!session) throw new Error('Agent not found');
+		const tab = [...session.aiTabs, ...(session.orphanedThinkingTabs ?? [])].find(
+			(candidate) => candidate.id === tabId
+		);
+		if (!tab) throw new Error(`Open the tab first: ${tabId} is not an open tab of this agent.`);
+		if (migrationHoldsTab(session, tabId))
+			throw new Error('A provider conversion is in progress for this tab. Wait for it to finish.');
+		if (tab.state === 'busy')
+			throw new Error('The tab is mid-turn. Wait for its turn to finish, then choose.');
+		// A browser client may hold only part of a conversation: never carry less than the user sees.
+		if (fallback === 'transcript' && session.deferredContent?.tabIds.includes(tabId))
+			throw new Error("The tab's transcript is still loading. Open the tab, then choose again.");
+		return { session, tab };
+	};
+	continuable();
+	const known = await requestProviderTranslation({
+		agentId,
+		tabId,
+		destination: provider,
+		action: 'knowledge',
+	});
+	const { session, tab } = continuable();
 	const from = handoffSource(session, tab, provider);
 	const context =
 		fallback === 'transcript'
@@ -393,10 +409,16 @@ export function continueWithoutTranslation(
 			: candidate;
 	updateSessionWith(agentId, (s) => ({
 		...s,
+		...(known.success && projectKnowledgePatch(s, provider, known.projectKnowledge)),
 		aiTabs: s.aiTabs.map(settle),
 		orphanedThinkingTabs: s.orphanedThinkingTabs?.map(settle),
 		executionQueue: releaseTranslationHolds(s.executionQueue ?? [], new Set([tabId]), provider),
 	}));
+	return known.success
+		? []
+		: [
+				`${getAgentDisplayName(provider)} was not told about this project's instructions, memory and skills: ${known.error ?? 'they could not be read'}`,
+			];
 }
 
 /** Tell the user what a plain provider switch cleared, one toast per line it returned. */

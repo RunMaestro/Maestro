@@ -19,7 +19,9 @@ import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { useSessionStore } from '../../stores/sessionStore';
+import { notifyToast } from '../../stores/notificationStore';
 import { useUIStore, type PianolaPage } from '../../stores/uiStore';
+import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import type { Theme } from '../../types';
 import { Dot, FailureNotice, PnlButton } from './controls';
 import { DamagedFiles, useDamagedFiles } from './DamagedFiles';
@@ -29,7 +31,8 @@ import { MemoryPage } from './MemoryPage';
 import { Instructions, useInstructions } from './Instructions';
 import { NeedsYou } from './NeedsYou';
 import { StartPage } from './StartPage';
-import { Away, Finished, Moving, OutcomeBox } from './Work';
+import type { PianolaPrStatus } from '../../../main/pianola/pianola-pr-watch';
+import { Away, Finished, Goals, Moving, OpenPullRequests, OutcomeBox } from './Work';
 import { Reader, ReaderProblem } from './Reader';
 import { ProgramsPage } from './ProgramsPage';
 import { RuleEditor } from './RuleEditor';
@@ -120,7 +123,87 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	const [filter, setFilter] = useState<HistoryFilter>('all');
 	const [focusId, setFocusId] = useState<string>();
 	const [toolsOpen, setToolsOpen] = useState(false);
+	const [sweeping, setSweeping] = useState(false);
+	const [sweepMessage, setSweepMessage] = useState<string | null>(null);
+	const [openPrs, setOpenPrs] = useState<PianolaPrStatus[]>([]);
+	const [fixingPrs, setFixingPrs] = useState(false);
 	const tabsRef = useRef<HTMLDivElement>(null);
+
+	const mountedRef = useRef(true);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+
+	const prRequestGenRef = useRef(0);
+	const prFixGenRef = useRef(0);
+	const refreshPrStatus = useCallback(async (fix = false): Promise<void> => {
+		if (!window.maestro.pianola.getPrStatus) return;
+		const gen = ++prRequestGenRef.current;
+		const fixGen = fix ? ++prFixGenRef.current : 0;
+		if (fix) setFixingPrs(true);
+		try {
+			const res = await window.maestro.pianola.getPrStatus(fix ? { fix: true } : undefined);
+			if (!mountedRef.current) return;
+			if (gen === prRequestGenRef.current) {
+				setOpenPrs(res.prs);
+			}
+			if (fix && fixGen === prFixGenRef.current && res.dispatchedFixes.length > 0) {
+				setSweepMessage(
+					`Dispatched CI fix prompts for ${res.dispatchedFixes.map((f) => `PR #${f.prNumber}`).join(', ')}.`
+				);
+			}
+		} catch (err) {
+			if (fix && mountedRef.current && fixGen === prFixGenRef.current) {
+				notifyToast({
+					color: 'red',
+					title: 'Could not dispatch CI fix',
+					message: ipcErrorMessage(err),
+				});
+			}
+		} finally {
+			if (fix && mountedRef.current && fixGen === prFixGenRef.current) setFixingPrs(false);
+		}
+	}, []);
+
+	useEffect(() => {
+		if (!driving) {
+			prRequestGenRef.current += 1;
+			prFixGenRef.current += 1;
+			setOpenPrs([]);
+			setFixingPrs(false);
+			return;
+		}
+		void refreshPrStatus(false);
+		const timer = setInterval(() => void refreshPrStatus(false), 60_000);
+		return () => {
+			prRequestGenRef.current += 1;
+			prFixGenRef.current += 1;
+			clearInterval(timer);
+		};
+	}, [driving, refreshPrStatus]);
+
+	const runSweep = useCallback(async (): Promise<void> => {
+		if (!supervisor.sweepWaiting || sweeping) return;
+		setSweeping(true);
+		setSweepMessage(null);
+		try {
+			const result = await supervisor.sweepWaiting();
+			await refreshPianolaFeed();
+			const errorNote = result.errors?.length
+				? ` (${result.errors.length} unreadable chat${result.errors.length === 1 ? '' : 's'} skipped)`
+				: '';
+			setSweepMessage(
+				result.queued > 0
+					? `Queued ${result.queued} waiting chat${result.queued === 1 ? '' : 's'} for Pianola.${errorNote}`
+					: `${result.reason ?? 'No pre-existing waiting chats needed sweeping.'}${errorNote}`
+			);
+		} finally {
+			setSweeping(false);
+		}
+	}, [supervisor, sweeping]);
 
 	const damaged = useDamagedFiles(
 		[error, supervisor.error, rules.error, rules.malformed].join('\n')
@@ -207,21 +290,33 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 
 	// Starting again would fail the same way until the file is repaired.
 	const unreadable = damaged.files.some((file) => file.id === 'decisions');
-	const primary: ReactNode = only &&
-		state.kind === 'stopped' &&
-		only.restartable &&
+	const restartableLists = overview.lists.filter((list) => list.restartable);
+	const primary: ReactNode = state.kind === 'stopped' &&
+		restartableLists.length > 0 &&
 		!unreadable && (
-			<PnlButton kind="primary" onClick={() => void restartList(supervisor, only)}>
+			<PnlButton
+				kind="primary"
+				onClick={() =>
+					void Promise.all(restartableLists.map((list) => restartList(supervisor, list)))
+				}
+			>
 				<RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
 				Restart
 			</PnlButton>
 		);
-	const resume: ReactNode = only && state.kind === 'paused' && (
-		<PnlButton kind="primary" onClick={() => void supervisor.setEnabled(only.target.id, true)}>
+	const pausedLists = overview.lists.filter((list) => !list.target.enabled);
+	const resume: ReactNode = state.kind === 'paused' && pausedLists.length > 0 && (
+		<PnlButton
+			kind="primary"
+			onClick={() =>
+				void Promise.all(pausedLists.map((list) => supervisor.setEnabled(list.target.id, true)))
+			}
+		>
 			<Play className="w-3.5 h-3.5" aria-hidden="true" />
 			Resume
 		</PnlButton>
 	);
+	const activeLists = overview.lists.filter((list) => list.target.enabled);
 
 	const nothing = readError
 		? 'Pianola cannot tell whether an agent waits. Check your chats until this is fixed.'
@@ -284,8 +379,14 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								className="pnl-actions pnl-tools"
 								data-open={toolsOpen || undefined}
 							>
-								{only?.target.enabled && state.kind !== 'stopped' && (
-									<PnlButton onClick={() => void supervisor.setEnabled(only.target.id, false)}>
+								{activeLists.length > 0 && state.kind !== 'stopped' && (
+									<PnlButton
+										onClick={() =>
+											void Promise.all(
+												activeLists.map((list) => supervisor.setEnabled(list.target.id, false))
+											)
+										}
+									>
 										<Pause className="w-3.5 h-3.5" aria-hidden="true" />
 										{driving && coverage.mode === 'everything' ? 'Pause everything' : 'Pause'}
 									</PnlButton>
@@ -293,6 +394,16 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								{driving && (
 									<PnlButton kind="quiet" onClick={() => void supervisor.setDrive(false)}>
 										Only watch
+									</PnlButton>
+								)}
+								{driving && supervisor.canConfigure && supervisor.sweepWaiting && (
+									<PnlButton kind="quiet" disabled={sweeping} onClick={() => void runSweep()}>
+										{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
+									</PnlButton>
+								)}
+								{coverage.mode !== 'everything' && supervisor.canConfigure && (
+									<PnlButton kind="primary" onClick={() => setOffering(true)}>
+										Monitor all
 									</PnlButton>
 								)}
 								{coverage.mode !== 'everything' && (
@@ -357,12 +468,34 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							supervisor={supervisor}
 							instructions={instructions}
 							onOpen={onJumpToAgent}
+							onCancel={offering ? () => setOffering(false) : undefined}
 						/>
 					)}
 					{current === 'now' && ready && !unwatched && !offering && (
 						<div className="pnl-now">
 							{away && <Away away={away} onOpen={onJumpToAgent} />}
 							{driving && <ReaderProblem reader={supervisor.reader} />}
+							{driving &&
+								supervisor.canConfigure &&
+								supervisor.sweepWaiting &&
+								needs.earlier.length > 0 && (
+									<div className="pnl-offer" data-testid="pnl-sweep-banner">
+										<p>
+											{needs.earlier.length === 1
+												? '1 waiting chat started before Autopilot took over.'
+												: `${needs.earlier.length} waiting chats started before Autopilot took over.`}{' '}
+											Sweep them now so Pianola can answer or close them immediately.
+										</p>
+										<PnlButton kind="primary" disabled={sweeping} onClick={() => void runSweep()}>
+											{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
+										</PnlButton>
+									</div>
+								)}
+							{sweepMessage && (
+								<p className="pnl-meta" role="status">
+									{sweepMessage}
+								</p>
+							)}
 							{!driving && state.kind !== 'paused' && supervisor.canConfigure && !readError && (
 								<div className="pnl-offer">
 									<p>
@@ -395,6 +528,13 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							) : (
 								nothing && <p className="pnl-calm">{nothing}</p>
 							)}
+							<Goals goals={portfolio.goals} sessions={sessions} onOpen={onJumpToAgent} />
+							<OpenPullRequests
+								prs={openPrs}
+								fixing={fixingPrs}
+								onFixFailing={() => void refreshPrStatus(true)}
+								onOpen={onJumpToAgent}
+							/>
 							<Moving chats={chats} onOpen={onJumpToAgent} />
 							<Finished chats={chats} onOpen={onJumpToAgent} />
 							<details className="pnl-who">

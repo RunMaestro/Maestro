@@ -931,3 +931,4 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **When Cue counts a change between battery and mains (the 2-minute settle):** `watchCuePower()`, `countsAsOnBattery()`, `CUE_BATTERY_SETTLE_MS` in `src/main/cue/cue-power-monitor.ts`
 - **What every Cue subscription does on battery, and why (Battery tab, `cue battery`):** `buildCueBatteryList()`, `groupCueBatteryRows()` in `src/shared/cue/battery-list.ts`; `getCueBatteryList()` in `src/main/cue/cue-fleet-summary.ts`
 - **Whether a `cue trigger` came from a Cue run or a person:** `cueTriggerOriginFromEnv()`, `parseCueTriggerOrigin()` in `src/shared/cue/trigger-origin.ts`
+- **What a live Cue run is doing (its story, status line, usual run time):** `createCueRunStoryRecorder()`, `summarizeCueRunStory()` in `src/shared/cue/run-story.ts`; `getCueTypicalRuntime()` in `src/main/cue/cue-db.ts`

@@ -274,7 +274,7 @@ export function ModelsOverview({
 					onClick={() =>
 						onOpen(modelsSettingsSubTab('library', localModelLibrarySection(firstCorrupt.entry)))
 					}
-					className="w-full flex items-start gap-1.5 text-xs text-left"
+					className="card-button w-full flex items-start gap-1.5 text-xs text-left"
 					style={{ color: theme.colors.warning }}
 					data-testid="models-overview-needs-attention"
 				>
@@ -336,7 +336,7 @@ export function ModelsOverview({
 								onClick={() => onOpen(panel)}
 								// A button centers its content vertically by default; as a flex
 								// column it starts at the top, so cards in one row line up.
-								className="group rounded border p-3 flex flex-col items-stretch justify-start text-left transition-colors outline-none focus-visible:ring-2"
+								className="card-button group rounded border p-3 flex flex-col items-stretch justify-start text-left transition-colors outline-none focus-visible:ring-2"
 								style={{
 									borderColor: theme.colors.border,
 									backgroundColor: theme.colors.bgMain,

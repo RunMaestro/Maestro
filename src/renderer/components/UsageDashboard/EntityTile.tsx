@@ -286,7 +286,7 @@ export const EntityTile = memo(function EntityTile({
 			)}
 			<div className={`mt-auto flex flex-col ${tokens.bottomGap}`}>
 				{hasMetaRow && (
-					<div className="flex items-center gap-1.5 min-w-0">
+					<div className="flex phone:flex-wrap items-center gap-1.5 min-w-0">
 						{badges?.map((badge) => (
 							<MiniBadge
 								key={badge.label}

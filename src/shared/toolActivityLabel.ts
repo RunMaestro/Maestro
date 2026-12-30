@@ -482,6 +482,46 @@ export function describeToolKind(toolName: string, input: unknown): ToolKind {
 	return TOOL_KIND_BY_VERB.get(describeToolActivity(toolName, input).verb) ?? 'other';
 }
 
+/** What a tool call is FOR, with the literal it ran or touched kept apart. */
+export interface ToolIntent {
+	/** Plain words: the agent's own description of the call, else our verb for it. */
+	text: string;
+	/** The command, path or pattern, when there is one. */
+	code?: string;
+}
+
+/** Max characters of `code` kept. A row truncates it to fit; this only bounds what is sent. */
+const MAX_INTENT_CODE_LENGTH = 200;
+
+/** The `cd <dir> &&` an agent opens most commands with. It hides the command in a one-line row. */
+const LEADING_CD = /^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&]+)\s*(?:&&|;|\n)\s*(?=\S)/;
+
+/**
+ * Describe a tool call by its purpose. `describeToolActivity()` names what was run; an agent often
+ * says why in the call's own `description` ("Fetch the review packets"), and that reads better than
+ * the shell line that does it. The description is trusted only beside a command or a script: on
+ * other tools (create an issue, save a note) a `description` field is the content being written.
+ */
+export function describeToolIntent(toolName: string, input: unknown): ToolIntent {
+	const record: Record<string, unknown> =
+		input && typeof input === 'object' && !Array.isArray(input)
+			? (input as Record<string, unknown>)
+			: {};
+	const command =
+		commandString(record.command ?? record.cmd ?? record.script ?? record.CommandLine) ??
+		firstString(record, ['code']);
+	if (command) {
+		const { verb } = describeToolActivity(toolName, input);
+		return {
+			text: firstString(record, ['description']) ?? (/^(Called|Used) /.test(verb) ? 'Ran' : verb),
+			code: truncateCommand(command.replace(LEADING_CD, ''), MAX_INTENT_CODE_LENGTH),
+		};
+	}
+	const { verb, target, targetIsCode } = describeToolActivity(toolName, input);
+	if (!target) return { text: verb };
+	return targetIsCode ? { text: verb, code: target } : { text: `${verb} ${target}` };
+}
+
 /**
  * How a tool call ended, as the activity feed renders it. `running` is also
  * what we show when a provider sends no status at all - an unfinished call is

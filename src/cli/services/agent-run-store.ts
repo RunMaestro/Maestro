@@ -2,6 +2,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
 	boundAgentRunEntry,
+	hasUntrustedReviewedCommit,
+	isPianolaManagedRun,
 	PIANOLA_PLANS_FILE,
 	pianolaPlansToCampaigns,
 	validateAgentRun,
@@ -587,11 +589,37 @@ export function readAgentRuns(): AgentRun[] {
 	return [...live, ...archived.filter((run) => !seen.has(run.id))];
 }
 
-export function upsertAgentRun(run: AgentRun): AgentRun {
+export function upsertAgentRun(
+	run: AgentRun,
+	options?: { rejectPianolaManaged?: boolean }
+): AgentRun {
 	const validated = assertAgentRun(run);
 	return withStoreLock(() => {
 		const snapshot = readSnapshotForWrite(AGENT_RUNS_FILE, 'runs', validateAgentRunStrict);
 		const existingIndex = snapshot.validatedEntries.findIndex((entry) => entry.id === validated.id);
+		if (options?.rejectPianolaManaged) {
+			const existingLive =
+				existingIndex === -1 ? undefined : snapshot.validatedEntries[existingIndex];
+			const existingArchived =
+				existingLive === undefined
+					? readSnapshot(
+							AGENT_RUNS_ARCHIVE_FILE,
+							(raw) => validateAgentRunFile(raw).runs,
+							validateAgentRun
+						).find((entry) => entry.id === validated.id)
+					: undefined;
+			if (
+				isPianolaManagedRun(validated) ||
+				isPianolaManagedRun(existingLive) ||
+				hasUntrustedReviewedCommit(existingLive) ||
+				isPianolaManagedRun(existingArchived) ||
+				hasUntrustedReviewedCommit(existingArchived)
+			) {
+				throw new Error(
+					'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot record or overwrite acceptance verdicts.'
+				);
+			}
+		}
 		const nextRuns =
 			existingIndex === -1
 				? [...snapshot.entries, validated]
@@ -600,6 +628,40 @@ export function upsertAgentRun(run: AgentRun): AgentRun {
 					);
 		writeRunsSnapshot(nextRuns);
 		return validated;
+	});
+}
+
+/**
+ * Atomically read the latest persisted run under the store lock, apply `updater`
+ * to it, validate, and write back. Prevents concurrent writers (e.g. validation
+ * or independent review updating checks/findings while a merge runs) from being
+ * overwritten by a stale pre-await snapshot.
+ */
+export function updateAgentRun(
+	runId: string,
+	updater: (current: AgentRun) => AgentRun
+): AgentRun | undefined {
+	return withStoreLock(() => {
+		const snapshot = readSnapshotForWrite(AGENT_RUNS_FILE, 'runs', validateAgentRunStrict);
+		const existingIndex = snapshot.validatedEntries.findIndex((entry) => entry.id === runId);
+		if (existingIndex !== -1) {
+			const current = snapshot.validatedEntries[existingIndex];
+			const updated = assertAgentRun(updater(current));
+			const nextRuns = snapshot.entries.map((entry, index) =>
+				index === existingIndex ? { ...(isRecord(entry) ? entry : {}), ...updated } : entry
+			);
+			writeRunsSnapshot(nextRuns);
+			return updated;
+		}
+		const archived = readSnapshot(
+			AGENT_RUNS_ARCHIVE_FILE,
+			(raw) => validateAgentRunFile(raw).runs,
+			validateAgentRun
+		).find((entry) => entry.id === runId);
+		if (!archived) return undefined;
+		const updated = assertAgentRun(updater(archived));
+		writeRunsSnapshot([...snapshot.entries, updated]);
+		return updated;
 	});
 }
 
@@ -643,10 +705,39 @@ export function listAgentRuns(options: ListAgentRunsOptions = {}): AgentRun[] {
 	return applyWindow(filteredRuns, options.offset, options.limit);
 }
 
-export function appendAgentRunEvent(event: AgentRunEvent): AgentRunEvent {
+export function appendAgentRunEvent(
+	event: AgentRunEvent,
+	options?: { rejectPianolaManaged?: boolean }
+): AgentRunEvent {
 	const validated = assertAgentRunEvent(event);
 	ensureConfigDirectory();
 	return withStoreLock(() => {
+		const snapshot = readSnapshotForWrite(AGENT_RUNS_FILE, 'runs', validateAgentRunStrict);
+		const existingIndex = snapshot.validatedEntries.findIndex(
+			(entry) => entry.id === validated.runId
+		);
+		const existingRun = existingIndex === -1 ? undefined : snapshot.validatedEntries[existingIndex];
+		if (options?.rejectPianolaManaged) {
+			const existingArchived =
+				existingRun === undefined
+					? readSnapshot(
+							AGENT_RUNS_ARCHIVE_FILE,
+							(raw) => validateAgentRunFile(raw).runs,
+							validateAgentRun
+						).find((entry) => entry.id === validated.runId)
+					: undefined;
+			if (
+				isPianolaManagedRun({ id: validated.runId }) ||
+				isPianolaManagedRun(existingRun) ||
+				hasUntrustedReviewedCommit(existingRun) ||
+				isPianolaManagedRun(existingArchived) ||
+				hasUntrustedReviewedCommit(existingArchived)
+			) {
+				throw new Error(
+					'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot append events or change acceptance status.'
+				);
+			}
+		}
 		// Bound the events log before appending so the current file stays small.
 		rotateEventLogIfNeeded();
 		// Stamp a monotonic per-run sequence from the (post-rotation) current file.
@@ -656,24 +747,16 @@ export function appendAgentRunEvent(event: AgentRunEvent): AgentRunEvent {
 			if (existing.runId === validated.runId) maxSeq = Math.max(maxSeq, existing.seq ?? 0);
 		}
 		const stamped: AgentRunEvent = { ...validated, seq: maxSeq + 1 };
-		// Live file only, so an event for an already-archived run does not drag
-		// the archive back into the write path. Archived runs are terminal by
-		// construction, and a terminal run can only change through an audited
-		// action, which goes via upsertAgentRun - so the only thing lost here is
-		// an updatedAt bump on a run that is already finished. The event itself
-		// is still appended to the log below either way.
-		const snapshot = readSnapshotForWrite(AGENT_RUNS_FILE, 'runs', validateAgentRunStrict);
-		const existingIndex = snapshot.validatedEntries.findIndex(
-			(entry) => entry.id === stamped.runId
-		);
-		const existingRun = existingIndex === -1 ? undefined : snapshot.validatedEntries[existingIndex];
 		// Capture upserts a run and then logs its event with the same timestamp and
 		// status, so the rewrite below would change nothing. Skip it: it is a full
-		// rewrite of the multi-MB runs file on the main thread.
+		// rewrite of the multi-MB runs file on the main thread. Never let a late
+		// event replay overwrite a terminal `merged` run status.
+		const nextStatus =
+			existingRun?.status === 'merged' ? 'merged' : (stamped.status ?? existingRun?.status);
 		const runUnchanged =
 			existingRun !== undefined &&
 			existingRun.updatedAt === stamped.timestamp &&
-			(!stamped.status || stamped.status === existingRun.status);
+			nextStatus === existingRun.status;
 		if (existingRun !== undefined && !runUnchanged) {
 			const nextRuns = snapshot.entries.map((entry, index) =>
 				index === existingIndex
@@ -681,7 +764,7 @@ export function appendAgentRunEvent(event: AgentRunEvent): AgentRunEvent {
 							...(isRecord(entry) ? entry : {}),
 							...existingRun,
 							updatedAt: stamped.timestamp,
-							...(stamped.status ? { status: stamped.status } : {}),
+							...(nextStatus ? { status: nextStatus } : {}),
 						}
 					: entry
 			);

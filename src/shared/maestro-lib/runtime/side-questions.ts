@@ -126,6 +126,7 @@ export function createRuntimeSideQuestions(
 				statsRecorder: {
 					recordQuery: async () => NO_USAGE_ROW,
 					recordRefusal: async () => NO_USAGE_ROW,
+					settleRefusal: async () => NO_USAGE_ROW,
 				},
 				host: options.host,
 				deps: options.deps,

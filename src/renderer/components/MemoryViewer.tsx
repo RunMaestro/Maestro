@@ -907,7 +907,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 
 			{/* Header */}
 			<div
-				className="h-16 border-b flex items-center justify-between px-6 shrink-0"
+				className="h-16 border-b flex items-center justify-between gap-2 px-6 phone:px-3 shrink-0"
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 			>
 				<div className="flex items-center gap-3 min-w-0">
@@ -922,13 +922,14 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 							: `${agentDisplayName} Memories for ${activeSession?.name || 'Agent'}`}
 					</span>
 				</div>
-				<div className="flex items-center gap-2">
+				<div className="flex items-center gap-2 shrink-0">
 					{canCreate && (
 						<HeaderActionButton
 							theme={theme}
 							onClick={handleCreate}
 							icon={<Plus />}
 							title="Create a new memory file"
+							iconOnlyOnPhone
 						>
 							New Memory
 						</HeaderActionButton>
@@ -944,12 +945,13 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 				</div>
 			</div>
 
-			{/* Toolbar: everything the user can act on, in one non-wrapping row.
+			{/* Toolbar: everything the user can act on, in one non-wrapping row
+			    (a phone gives the filter its own row above the rest).
 			    Filter first because it is what gets reached for most, then the
 			    two things that narrow or re-shape the same list, then the view
 			    switch pushed right - it acts on the pane rather than the list. */}
 			<div
-				className="px-6 py-3 border-b shrink-0 flex items-center gap-3 text-xs"
+				className="px-6 phone:px-3 py-3 border-b shrink-0 flex phone:flex-wrap items-center gap-3 text-xs"
 				style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 			>
 				<FilterInput
@@ -960,6 +962,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 					placeholder="Filter by name or content..."
 					ariaLabel="Filter memories by name or content"
 					width={280}
+					className="phone:basis-full"
 					resultLabel={matches ? `${filteredEntries.length}/${entries.length}` : undefined}
 				/>
 				{orphans.length > 0 && (

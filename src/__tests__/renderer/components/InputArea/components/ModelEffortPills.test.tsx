@@ -1,7 +1,7 @@
 /**
- * The composer's model menu opens above its pill and is resizable by drag.
+ * The composer's model menu is resizable by drag, above its pill or below it.
  * It keeps the edges beside its pill fixed while it resizes, and remembers its
- * size under the `composer-model-picker` key, for both `menuAlign` directions.
+ * size under the `model-menu` key, for both `menuAlign` directions.
  * Its filter picks source models from the keyboard like the provider's own.
  */
 import { createRef } from 'react';
@@ -12,7 +12,7 @@ import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { resetStore } from '../../../../helpers/resetStores';
 import { mockTheme } from '../../../../helpers/mockTheme';
 
-const RESIZE_KEY = 'composer-model-picker';
+const RESIZE_KEY = 'model-menu';
 const ANCHOR = { top: 600, bottom: 620, left: 100, right: 900 };
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
@@ -40,7 +40,7 @@ beforeEach(() => {
 			return rect(ANCHOR.left, ANCHOR.top, ANCHOR.right - ANCHOR.left, ANCHOR.bottom - ANCHOR.top);
 		}
 		if (this.hasAttribute('data-model-menu-portal')) {
-			return rect(0, 0, parseFloat(this.style.width) || 0, parseFloat(this.style.height) || 0);
+			return rect(0, 0, parseFloat(this.style.width) || 0, parseFloat(this.style.maxHeight) || 0);
 		}
 		return rect(0, 0, 0, 0);
 	});
@@ -107,15 +107,21 @@ describe('ModelEffortPills model menu resize', () => {
 		);
 		const menu = renderModelMenu('start');
 		expect(menu.style.width).toBe('300px');
-		expect(menu.style.height).toBe('250px');
+		expect(menu.style.maxHeight).toBe('250px');
 	});
 
-	it('a menu that opens below its pill is not resizable (the drag pins the edge above)', () => {
+	it('a menu that opens below its pill grows down, its top edge fixed', () => {
 		const menu = renderModelMenu('start', 'below');
+		const top = menu.style.top;
+		expect(top).not.toBe('');
+		expect(menu.style.bottom).toBe('');
 		expect(screen.queryByTestId('model-menu-resize-n')).toBeNull();
-		expect(screen.queryByTestId('model-menu-resize-e')).toBeNull();
-		expect(menu.style.width).toBe('340px');
-		expect(menu.style.maxWidth).toBe('calc(100vw - 24px)');
+		const startWidth = parseFloat(menu.style.width);
+
+		dragHandle('e', 30, 0);
+
+		expect(menu.style.width).toBe(`${startWidth + 30}px`);
+		expect(menu.style.top).toBe(top);
 	});
 
 	it.each(['above', 'below'] as const)('%s: widens for a long model name, up to 15%%', (side) => {
@@ -155,12 +161,12 @@ describe('ModelEffortPills model menu resize', () => {
 		expect(menu.style.bottom).toBe(bottom);
 		expect(menu.style.left).toBe(`${ANCHOR.left}px`);
 		expect(menu.style.top).toBe('');
-		const startHeight = parseFloat(menu.style.height);
+		const startHeight = parseFloat(menu.style.maxHeight);
 		const startWidth = parseFloat(menu.style.width);
 
 		dragHandle('ne', 30, -40);
 
-		expect(menu.style.height).toBe(`${startHeight + 40}px`);
+		expect(menu.style.maxHeight).toBe(`${startHeight + 40}px`);
 		expect(menu.style.width).toBe(`${startWidth + 30}px`);
 		expect(menu.style.bottom).toBe(bottom);
 		expect(menu.style.left).toBe(`${ANCHOR.left}px`);
@@ -181,12 +187,12 @@ describe('ModelEffortPills model menu resize', () => {
 		expect(menu.style.bottom).toBe(bottom);
 		expect(menu.style.right).toBe(right);
 		expect(menu.style.left).toBe('');
-		const startHeight = parseFloat(menu.style.height);
+		const startHeight = parseFloat(menu.style.maxHeight);
 		const startWidth = parseFloat(menu.style.width);
 
 		dragHandle('nw', -30, -40);
 
-		expect(menu.style.height).toBe(`${startHeight + 40}px`);
+		expect(menu.style.maxHeight).toBe(`${startHeight + 40}px`);
 		expect(menu.style.width).toBe(`${startWidth + 30}px`);
 		expect(menu.style.bottom).toBe(bottom);
 		expect(menu.style.right).toBe(right);
@@ -196,7 +202,7 @@ describe('ModelEffortPills model menu resize', () => {
 		const menu = renderModelMenu('start');
 		dragHandle('n', 0, -5000);
 		// 600px above the pill, less the 6px gap and the 8px window padding.
-		expect(menu.style.height).toBe(`${ANCHOR.top - 6 - 8}px`);
+		expect(menu.style.maxHeight).toBe(`${ANCHOR.top - 6 - 8}px`);
 	});
 });
 
@@ -315,5 +321,53 @@ describe('ModelEffortPills in Studio', () => {
 		unmount();
 		renderPills({ currentModel: 'sonnet', lastReportedModel: 'claude-opus-4-5-20251101' });
 		expect(pills()[0]).toBe('Sonnet');
+	});
+});
+
+describe('ModelEffortPills model menu', () => {
+	beforeEach(() => {
+		useSettingsStore.setState((s) => ({
+			encoreFeatures: { ...s.encoreFeatures, studio: false },
+			modalSizes: {},
+		}));
+	});
+
+	const menu = () => screen.getByRole('menu', { name: 'Choose model' });
+
+	it('opens at the size it was dragged to, and forgets it on a double-click', () => {
+		const { unmount } = renderPills({ modelMenuOpen: true });
+		expect(menu().style.width).toBe('340px');
+
+		fireEvent.mouseDown(screen.getByTestId('model-menu-resize-e'), { clientX: 340, clientY: 0 });
+		fireEvent.mouseMove(document, { clientX: 440, clientY: 0 });
+		fireEvent.mouseUp(document);
+		expect(useSettingsStore.getState().modalSizes['model-menu'].width).toBe(440);
+		unmount();
+
+		renderPills({ modelMenuOpen: true });
+		expect(menu().style.width).toBe('440px');
+		fireEvent.doubleClick(screen.getByTestId('model-menu-resize-e'));
+		expect(menu().style.width).toBe('340px');
+		expect(useSettingsStore.getState().modalSizes['model-menu']).toBeUndefined();
+	});
+
+	it('marks the models that support Daybreak and says nothing on the others', () => {
+		renderPills({
+			provider: 'codex',
+			modelMenuOpen: true,
+			availableModels: ['gpt-6-sol', 'gpt-6.3-astra'],
+			daybreak: {
+				on: true,
+				models: ['gpt-6-sol', 'gpt-6.3-astra'],
+				support: new Map([
+					['gpt-6-sol', true],
+					['gpt-6.3-astra', false],
+				]),
+				inheritedModel: 'gpt-6-sol',
+				onProgram: undefined,
+			},
+		});
+		expect(screen.getByTitle('gpt-6-sol').textContent).toBe('gpt-6-solDaybreak');
+		expect(screen.getByTitle('gpt-6.3-astra').textContent).toBe('gpt-6.3-astra');
 	});
 });

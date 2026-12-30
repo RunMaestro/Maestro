@@ -17,6 +17,7 @@ import {
 	matchesNativeSessionBinding,
 	type NativeSessionBinding,
 } from '../../shared/maestro-lib/agents/providerSwap';
+import { mergeHandoffRows } from '../../shared/handoffRows';
 import {
 	assertResumeOwnership,
 	SessionResumeRefusedError,
@@ -32,6 +33,7 @@ import {
 	type TranscriptMessage,
 } from '../utils/transcriptMessages';
 import { logger } from '../utils/logger';
+import { readHandoffRows } from './handoffRows';
 
 export {
 	liveTabBinding,
@@ -101,6 +103,7 @@ export async function loadResumableSession(
 	});
 
 	let messages: LogEntry[];
+	let readWhole = false;
 	if (toolType !== 'grok' && providedMessages && providedMessages.length > 0) {
 		messages = providedMessages;
 	} else {
@@ -142,9 +145,16 @@ export async function loadResumableSession(
 		messages = transcriptMessagesToLogEntries(
 			stripSynopsisTurns(result.messages as TranscriptMessage[])
 		).map((entry) => ({ ...entry, turnProvider: toolType || 'claude-code' }));
+		readWhole = !result.hasMore;
 	}
 
 	if (messages.length === 0) return null;
+
+	// Delegation pills and @mention answers are Maestro's own rows, so no provider transcript has
+	// them. Rows older than a partial read wait for the scroll-to-top backfill to reach them.
+	messages = mergeHandoffRows(messages, await readHandoffRows(agentSessionId), {
+		since: readWhole ? undefined : messages[0].timestamp,
+	});
 
 	let isStarred = options.starred ?? false;
 	// A caller's `sessionName` is a RECORDED display name (a history entry's

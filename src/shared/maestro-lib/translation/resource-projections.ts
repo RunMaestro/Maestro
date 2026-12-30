@@ -185,7 +185,7 @@ export async function planResourceProjections(
 		} else if (artifact.kind === 'instruction' && artifact.scope === 'project') {
 			file = paths.join(
 				destination.projectRoot,
-				destination.provider === 'codex' ? 'AGENTS.md' : 'CLAUDE.md'
+				destination.provider === 'claude-code' ? 'CLAUDE.md' : 'AGENTS.md'
 			);
 			format = 'markdown';
 			const sibling = paths.join(destination.projectRoot, artifact.relativePath);
@@ -212,7 +212,7 @@ export async function planResourceProjections(
 			// (pinned compat.rs `skill_config_dirs`); `.claude/skills` is gated.
 			file = paths.join(
 				destination.projectRoot,
-				destination.provider === 'codex' || grok ? '.agents' : '.claude',
+				destination.provider === 'claude-code' ? '.claude' : '.agents',
 				'skills',
 				match[1],
 				match[2]
@@ -238,6 +238,13 @@ export async function planResourceProjections(
 					artifact.id
 				)
 			);
+			continue;
+		} else if (
+			artifact.kind === 'subagent' &&
+			destination.provider !== 'claude-code' &&
+			destination.provider !== 'codex'
+		) {
+			// No projection into this provider's subagent format: the launch names the source file.
 			continue;
 		} else if (artifact.kind === 'subagent') {
 			const definition = projectResourceDefinition(artifact, destination.provider);
@@ -359,7 +366,11 @@ export async function planResourceProjections(
 	for (const [file, owned] of Object.entries(checkpoint?.ownedResources ?? {})) {
 		if (selected.has(owned.resourceKey)) continue;
 		const nativeRoots =
-			destination.provider === 'codex' ? ['.agents', '.codex'] : grok ? ['.agents'] : ['.claude'];
+			destination.provider === 'claude-code'
+				? ['.claude']
+				: destination.provider === 'codex'
+					? ['.agents', '.codex']
+					: ['.agents'];
 		const relative = paths.relative(destination.projectRoot, file).split(paths.sep).join('/');
 		if (!nativeRoots.some((prefix) => relative.startsWith(prefix + '/'))) continue;
 		if (await skipLinkedDestination(file)) continue;

@@ -170,7 +170,7 @@ export const GitPillMenu = memo(function GitPillMenu({
 	return createPortal(
 		<div
 			ref={menuRef}
-			className="fixed z-[100] rounded overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin whitespace-nowrap select-none"
+			className="fixed z-[100] rounded overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin whitespace-nowrap select-none max-w-[calc(100vw-16px)]"
 			style={{
 				left,
 				top,
@@ -204,7 +204,7 @@ export const GitPillMenu = memo(function GitPillMenu({
 								Branch
 							</span>
 							<span
-								className="text-xs font-mono font-medium truncate"
+								className="text-xs font-mono font-medium min-w-0 truncate"
 								style={{ color: theme.colors.textMain }}
 								title={branch}
 							>
@@ -240,7 +240,7 @@ export const GitPillMenu = memo(function GitPillMenu({
 									if (browserUrl) openUrl(browserUrl);
 								}}
 								disabled={!browserUrl}
-								className="text-xs font-mono truncate text-left hover:underline disabled:no-underline disabled:cursor-default"
+								className="text-xs font-mono min-w-0 truncate text-left hover:underline disabled:no-underline disabled:cursor-default"
 								style={{ color: theme.colors.textMain }}
 								title={browserUrl ? `Open ${remote}` : remote}
 								data-testid="git-pill-menu-open-remote"

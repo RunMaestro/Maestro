@@ -1900,13 +1900,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					const tabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
 					if (!tabId || !isTranslationFallback(patchObj.translationFallback))
 						throw new Error('Continuing without a conversion requires a tab and a choice');
-					continueWithoutTranslation(
+					const notices = await continueWithoutTranslation(
 						sessionId,
 						tabId,
 						requestedToolType ?? translationReviewDestination(session, tabId),
 						patchObj.translationFallback
 					);
-					reply.ok();
+					reply.ok({ notices });
 				} catch (error) {
 					reply.fail(errorMessage(error));
 				}

@@ -3621,7 +3621,7 @@ maestro-cli cue settings set --injection-second-opinion true
 
 ## `maestro-cli cue run`
 
-List and stop active Cue runs in the running Maestro desktop engine
+List, show, and stop active Cue runs in the running Maestro desktop engine
 
 ## `maestro-cli cue run list`
 
@@ -3634,6 +3634,19 @@ List currently active Cue runs
 
 ```bash
 maestro-cli cue run list --json
+```
+
+## `maestro-cli cue run show <run-id>`
+
+Show what an active Cue run has said and done so far
+
+| Option              | Description                                                               | Default |
+| ------------------- | ------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                            | -       |
+
+```bash
+maestro-cli cue run show <run-id> --json
 ```
 
 ## `maestro-cli cue run stop <run-id>`
@@ -5039,6 +5052,19 @@ One fixed Remote Control address through runmaestro.ai, free and with no account
 
 ```bash
 maestro-cli live stable-link on
+```
+
+## `maestro-cli live https [state]`
+
+Also serve the web interface over HTTPS on the local network, with a self-signed certificate: "on" or "off". No argument shows it.
+
+| Option          | Description                                                   | Default |
+| --------------- | ------------------------------------------------------------- | ------- |
+| `--port <port>` | HTTPS port (default 8443); alone, it moves HTTPS to this port | -       |
+| `--json`        | Output as JSON (for scripting)                                | -       |
+
+```bash
+maestro-cli live https on --port 8443
 ```
 
 ## `maestro-cli tab`
@@ -6539,7 +6565,7 @@ Show or test which model reads finished turns for Pianola
 
 ## `maestro-cli pianola set-reader <mode>`
 
-Choose which model reads finished turns (strong | small | custom | local; the owner approves it in the app)
+Choose which model reads finished turns (tiered | strong | small | custom | local; the owner approves it in the app)
 
 | Option                  | Description                                                 | Default |
 | ----------------------- | ----------------------------------------------------------- | ------- |
@@ -6547,6 +6573,43 @@ Choose which model reads finished turns (strong | small | custom | local; the ow
 | `--model <model>`       | Model id (required for local, optional for custom)          | -       |
 | `--endpoint <url>`      | Loopback Ollama or OpenAI-compatible URL when mode is local | -       |
 | `--json`                | Output as JSON                                              | -       |
+
+## `maestro-cli pianola sweep`
+
+Immediately sweep pre-existing idle waiting chats across active driving scopes
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
+```bash
+maestro-cli pianola sweep --json
+```
+
+## `maestro-cli pianola pr-status`
+
+Inspect open pull requests and CI checks across active driven branches, optionally dispatching fixes
+
+| Option   | Description                                                     | Default |
+| -------- | --------------------------------------------------------------- | ------- |
+| `--fix`  | Dispatch failing CI check logs back into idle owning agent tabs | -       |
+| `--json` | Output as JSON                                                  | -       |
+
+```bash
+maestro-cli pianola pr-status --json
+```
+
+## `maestro-cli pianola merge-reviewed <runId>`
+
+Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app; never pushes)
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
+```bash
+maestro-cli pianola merge-reviewed <run-id> --json
+```
 
 ## `maestro-cli pianola presets`
 
@@ -6560,12 +6623,12 @@ List built-in plain-English instruction presets for Pianola
 
 Show how Pianola should decide, or replace it (the owner approves the text in the app)
 
-| Option            | Description                                                              | Default |
-| ----------------- | ------------------------------------------------------------------------ | ------- |
-| `--preset <id>`   | Apply a built-in preset (balanced \| overnight \| cautious \| read-only) | -       |
-| `--agent <agent>` | Only for this agent (name or id)                                         | -       |
-| `--group <group>` | Only for this group (name or id)                                         | -       |
-| `--json`          | Output as JSON                                                           | -       |
+| Option            | Description                                                                         | Default |
+| ----------------- | ----------------------------------------------------------------------------------- | ------- |
+| `--preset <id>`   | Apply a built-in preset (ship-it \| balanced \| overnight \| cautious \| read-only) | -       |
+| `--agent <agent>` | Only for this agent (name or id)                                                    | -       |
+| `--group <group>` | Only for this group (name or id)                                                    | -       |
+| `--json`          | Output as JSON                                                                      | -       |
 
 ## `maestro-cli pianola stats`
 
@@ -6722,12 +6785,15 @@ maestro-cli pianola plan show <plan-id>
 
 Run a saved plan to completion, dispatching tasks as their dependencies finish
 
-| Option                 | Description                               | Default |
-| ---------------------- | ----------------------------------------- | ------- |
-| `--interval <seconds>` | Polling interval in seconds (default 5)   | -       |
-| `--concurrency <n>`    | Max tasks running at once (default 3)     | -       |
-| `--once`               | Run a single iteration instead of looping | -       |
-| `--json`               | Output as JSON (for scripting)            | -       |
+| Option                    | Description                                                                           | Default |
+| ------------------------- | ------------------------------------------------------------------------------------- | ------- |
+| `--interval <seconds>`    | Polling interval in seconds (default 5)                                               | -       |
+| `--concurrency <n>`       | Max tasks running at once (default 3)                                                 | -       |
+| `--once`                  | Run a single iteration instead of looping                                             | -       |
+| `--baseline`              | Run validation checks on the starting checkout first and block only on new failures   | -       |
+| `--review`                | Run independent cross-family review-by-execution after validation passes              | -       |
+| `--reviewers <providers>` | Comma-separated CLI providers for independent review (must differ from worker family) | -       |
+| `--json`                  | Output as JSON (for scripting)                                                        | -       |
 
 ```bash
 maestro-cli pianola orchestrate <plan-id> --concurrency 2 --once

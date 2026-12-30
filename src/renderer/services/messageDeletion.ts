@@ -35,6 +35,7 @@ import {
 	resolveTabNativeProvider,
 	updateProviderSlot,
 } from '../utils/providerTabSessions';
+import { forgetHandoffRows } from './handoffRows';
 import { hostedTargetOf, isHostTab } from './hostedTurns';
 import { actOnMirroredAgentQuietly, callMirroredAgentAction } from './peerMirror';
 import { ensureTabTranscript, TRANSCRIPT_NOT_LOADED } from './parkedTranscripts';
@@ -289,6 +290,7 @@ export async function deleteTabMessage(
 		};
 	}
 	removeFromTab(sessionId, tabId, spanIds, options.keepRecall ? undefined : log.text, emptied);
+	forgetHandoffRows(tab, spanEntries);
 	// The tab record names the removed ids either way: a client that misses this drops them later.
 	announceTranscriptChanged({ sessionId, tabId });
 	return { ok: true, removedIds: spanIds };

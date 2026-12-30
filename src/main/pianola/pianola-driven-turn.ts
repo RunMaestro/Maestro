@@ -71,7 +71,10 @@ export function turnLimits({ allowed, look, limits }: NonNullable<DrivenTurn['te
 }
 
 /** Prepare the spawn of a turn. Anything Pianola did not write itself passes unchanged. */
-export function prepareDrivenTurn(config: SpawnProcessConfig): SpawnProcessConfig {
+export function prepareDrivenTurn(
+	config: SpawnProcessConfig,
+	options?: { native?: boolean }
+): SpawnProcessConfig {
 	stopped.delete(config.sessionId);
 	running.delete(config.sessionId);
 	if (!config.pianolaDispatchId) return config;
@@ -83,7 +86,7 @@ export function prepareDrivenTurn(config: SpawnProcessConfig): SpawnProcessConfi
 	const protection = protectionOf({
 		toolType: config.toolType,
 		ssh,
-		native: resolveHarnessControlMode(config) === 'native',
+		native: options?.native ?? resolveHarnessControlMode(config) === 'native',
 	});
 	// Claude Code asks Maestro before a call in Standard mode only. An agent that already
 	// asks the person, or may only read, keeps exactly what the person gave it.

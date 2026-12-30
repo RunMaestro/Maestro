@@ -2668,9 +2668,10 @@ registerGroup(
 registerGroup(
 	cue,
 	'run',
-	'List and stop active Cue runs in the running Maestro desktop engine',
+	'List, show, and stop active Cue runs in the running Maestro desktop engine',
 	{
 		list: ['List currently active Cue runs', cueRunCmd.cueRunList],
+		'show <run-id>': ['Show what an active Cue run has said and done so far', cueRunCmd.cueRunShow],
 		'stop <run-id>': [
 			'Stop a specific active Cue run by ID',
 			undefined,
@@ -3723,6 +3724,11 @@ registerGroup(
 			'One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.',
 			(action, options) => liveCmd.liveStableLink(action, options),
 		],
+		'https [state]': [
+			'Also serve the web interface over HTTPS on the local network, with a self-signed certificate: "on" or "off". No argument shows it.',
+			{ '--port <port>': 'HTTPS port (default 8443); alone, it moves HTTPS to this port' },
+			(state, options) => liveCmd.liveHttps(state, options),
+		],
 	},
 	{ json: true }
 );
@@ -4663,7 +4669,7 @@ registerSubcommands(pianola, {
 		(options) => pianolaManageCmd.pianolaReader(options),
 	],
 	'set-reader <mode>': [
-		'Choose which model reads finished turns (strong | small | custom | local; the owner approves it in the app)',
+		'Choose which model reads finished turns (tiered | strong | small | custom | local; the owner approves it in the app)',
 		{
 			'--provider <provider>': 'CLI provider id when mode is custom',
 			'--model <model>': 'Model id (required for local, optional for custom)',
@@ -4671,6 +4677,24 @@ registerSubcommands(pianola, {
 			'--json': 'Output as JSON',
 		},
 		(mode, options) => pianolaManageCmd.pianolaSetReader(mode, options),
+	],
+	sweep: [
+		'Immediately sweep pre-existing idle waiting chats across active driving scopes',
+		{ '--json': 'Output as JSON' },
+		(options) => pianolaManageCmd.pianolaSweep(options),
+	],
+	'pr-status': [
+		'Inspect open pull requests and CI checks across active driven branches, optionally dispatching fixes',
+		{
+			'--fix': 'Dispatch failing CI check logs back into idle owning agent tabs',
+			'--json': 'Output as JSON',
+		},
+		(options) => pianolaManageCmd.pianolaPrStatus(options),
+	],
+	'merge-reviewed <runId>': [
+		'Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app; never pushes)',
+		{ '--json': 'Output as JSON' },
+		(runId, options) => pianolaManageCmd.pianolaMergeReviewed(runId, options),
 	],
 	presets: [
 		'List built-in plain-English instruction presets for Pianola',
@@ -4680,7 +4704,8 @@ registerSubcommands(pianola, {
 	'instructions [text]': [
 		'Show how Pianola should decide, or replace it (the owner approves the text in the app)',
 		{
-			'--preset <id>': 'Apply a built-in preset (balanced | overnight | cautious | read-only)',
+			'--preset <id>':
+				'Apply a built-in preset (ship-it | balanced | overnight | cautious | read-only)',
 			'--agent <agent>': 'Only for this agent (name or id)',
 			'--group <group>': 'Only for this group (name or id)',
 			'--json': 'Output as JSON',
@@ -4785,6 +4810,11 @@ registerSubcommands(
 				'--interval <seconds>': 'Polling interval in seconds (default 5)',
 				'--concurrency <n>': 'Max tasks running at once (default 3)',
 				'--once': 'Run a single iteration instead of looping',
+				'--baseline':
+					'Run validation checks on the starting checkout first and block only on new failures',
+				'--review': 'Run independent cross-family review-by-execution after validation passes',
+				'--reviewers <providers>':
+					'Comma-separated CLI providers for independent review (must differ from worker family)',
 			},
 			(planId, options) => pianolaOrchCmd.pianolaOrchestrate(planId, options),
 		],

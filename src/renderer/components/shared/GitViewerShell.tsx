@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { X } from 'lucide-react';
 import type { Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
@@ -118,7 +119,7 @@ export function GitViewerShell({
 					className={`flex items-center justify-between border-b ${headerClassName}`}
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 				>
-					<div className="flex items-center gap-3 min-w-0">
+					<div className="flex items-center gap-3 min-w-0 phone:flex-1">
 						{headerIcon}
 						<span
 							className="text-lg font-semibold shrink-0"
@@ -134,9 +135,9 @@ export function GitViewerShell({
 						{headerActions}
 						<button
 							onClick={onClose}
-							className="px-3 py-1 rounded text-sm hover:bg-white/10 transition-colors"
+							className="px-3 phone:px-1.5 py-1 rounded text-sm whitespace-nowrap hover:bg-white/10 transition-colors"
 							style={{ color: theme.colors.textDim }}
-							aria-label={closeAriaLabel}
+							aria-label={closeAriaLabel ?? 'Close (Esc)'}
 						>
 							{compactCloseOnMobile ? (
 								<>
@@ -144,7 +145,10 @@ export function GitViewerShell({
 									<span className="md:hidden text-base leading-none">×</span>
 								</>
 							) : (
-								'Close (Esc)'
+								<>
+									<X className="w-4 h-4 hidden phone:block" />
+									<span className="phone:hidden">Close (Esc)</span>
+								</>
 							)}
 						</button>
 					</div>

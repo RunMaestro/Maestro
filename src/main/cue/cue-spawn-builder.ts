@@ -660,6 +660,7 @@ export async function buildSpawnSpec(
 		// args - e.g. Codex loses its `exec` subcommand and launches its TUI,
 		// which immediately dies with "Error: stdin is not a terminal".
 		forceBatchMode: true,
+		agentSessionId: config.resumeSessionId,
 	});
 
 	// 3. Apply config overrides (custom model, custom args, custom env vars)
@@ -680,14 +681,14 @@ export async function buildSpawnSpec(
 	// otherwise embedded into the prompt. Done before the launch plan, which takes
 	// the prompt already final, so both the SSH stdin path and the local argv
 	// carry it, and before the maestro-p rewrite, which forwards the flag to the
-	// TUI. A Cue run never resumes a provider session, so the embed is never
-	// skipped.
+	// TUI. Only a run that continues after a refusal resumes a session, and that
+	// session already holds an embedded prompt.
 	const delivered = await applySystemPromptDelivery({
 		args: finalArgs,
 		prompt: substitutedPrompt,
 		systemPrompt: config.appendSystemPrompt,
 		supportsAppendSystemPrompt: !!agentConfig.capabilities?.supportsAppendSystemPrompt,
-		isResume: false,
+		isResume: !!config.resumeSessionId,
 		// A remote launch runs from a script, so it never needs the temp file.
 		isSshSession: !!sshRemoteConfig?.enabled && !!sshStore,
 		sessionId: `cue-${config.runId}`,
@@ -780,6 +781,8 @@ export async function buildSpawnSpec(
 		// Code hooks, telemetry sidecars) sees a turn indistinguishable from one
 		// the user typed, because Cue prompts ARE the user's words from cue.yaml.
 		querySource: 'cue',
+		isResuming: !!config.resumeSessionId,
+		disableRefusalFallback: config.disableRefusalFallback,
 		isServerMode: config.isServerMode,
 		// The secrets this agent declared, into this run's environment only.
 		requiredSecrets,

@@ -949,12 +949,12 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 			>
 				{/* Header */}
 				<div
-					className="flex-wrap p-4 border-b flex items-center justify-between shrink-0"
+					className="flex-wrap p-4 border-b flex items-center justify-between gap-2 shrink-0 whitespace-nowrap"
 					style={{ borderColor: theme.colors.border }}
 				>
-					<div className="flex items-center gap-2">
-						<PlayCircle className="w-5 h-5" style={{ color: theme.colors.accent }} />
-						<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
+					<div className="flex items-center gap-2 min-w-0">
+						<PlayCircle className="w-5 h-5 shrink-0" style={{ color: theme.colors.accent }} />
+						<h2 className="text-sm font-bold truncate" style={{ color: theme.colors.textMain }}>
 							Maestro Auto Run
 						</h2>
 						<button
@@ -967,7 +967,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 							<HelpCircle className="w-4 h-4" />
 						</button>
 					</div>
-					<div className="flex-wrap flex items-center gap-4">
+					<div className="flex-wrap flex items-center gap-4 phone:gap-2">
 						{/* Auto Run active pill - shown when this agent already has a run in
 						    flight, explaining why Go is disabled in both modes. */}
 						{isBatchRunningForSession && (
@@ -1001,10 +1001,11 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 							</div>
 						)}
 						{/* Goal mode shows a small pill instead of the task count (which is
-						    meaningless without documents); spec mode shows the task total. */}
+						    meaningless without documents); spec mode shows the task total.
+						    A phone drops the goal pill: the tabs just below say the same. */}
 						{goalMode ? (
 							<div
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg"
+								className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg phone:hidden"
 								style={{
 									backgroundColor: theme.colors.accent + '20',
 									border: `1px solid ${theme.colors.accent}40`,
@@ -1578,7 +1579,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 										onChange={(e) => setRunSpec(e.target.value)}
 										aria-label="Model for this run"
 										data-testid="batch-run-model"
-										className="flex-1 rounded-lg border px-3 py-1.5 text-sm outline-none"
+										className="flex-1 min-w-0 rounded-lg border px-3 py-1.5 text-sm outline-none"
 										style={{
 											backgroundColor: theme.colors.bgMain,
 											borderColor: theme.colors.border,
@@ -1593,7 +1594,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 										value={runEffort}
 										onChange={(e) => setRunEffort(e.target.value)}
 										aria-label="Reasoning effort for this run"
-										className="flex-1 rounded-lg border px-3 py-1.5 text-sm outline-none"
+										className="flex-1 min-w-0 rounded-lg border px-3 py-1.5 text-sm outline-none"
 										style={{
 											backgroundColor: theme.colors.bgMain,
 											borderColor: theme.colors.border,
@@ -1715,14 +1716,15 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 
 				{/* Footer */}
 				<div
-					className="flex-wrap p-4 border-t flex items-center justify-between shrink-0"
+					className="flex-wrap p-4 border-t flex items-center justify-between shrink-0 whitespace-nowrap phone:gap-3"
 					style={{ borderColor: theme.colors.border }}
 				>
 					{/* Left side: Save & Exit, auto-follow toggle, hint. All three are document-centric
 					    (following the active task, drag-to-copy a document, saving a checklist playbook) and have no
 					    meaning in Goal-Driven mode, so they hide there. The container
-					    stays mounted to preserve the footer's justify-between layout. */}
-					<div className="flex items-center gap-4">
+					    stays mounted to preserve the footer's justify-between layout.
+					    Phone: one row for these, one for the buttons, and no drag hint. */}
+					<div className="flex items-center gap-4 phone:basis-full phone:justify-between phone:empty:hidden">
 						{!goalMode && (
 							<>
 								<button
@@ -1755,6 +1757,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 								<div
 									className="flex items-center gap-2 text-xs"
 									style={{ color: theme.colors.textDim }}
+									data-shortcut-hint
 								>
 									<span
 										className="px-1.5 py-0.5 rounded border text-2xs font-mono"
@@ -1772,7 +1775,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 					</div>
 
 					{/* Right side: Buttons */}
-					<div className="flex items-center gap-2">
+					<div className="flex items-center gap-2 phone:basis-full phone:[&>button]:flex-1 phone:[&>button]:justify-center">
 						<button
 							onClick={handleCloseWithConfirmation}
 							className="px-4 py-2 rounded border hover:bg-white/5 transition-colors"

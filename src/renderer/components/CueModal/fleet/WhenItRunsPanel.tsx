@@ -187,6 +187,12 @@ export function WhenItRunsPanel({
 	const shareOf = (value: number, whole: number) =>
 		whole > 0 && value > 0 ? { height: `${(value / whole) * 100}%`, minHeight: 2 } : { height: 0 };
 
+	const futureCaption = !summary.engineEnabled
+		? 'Cue is off: nothing is scheduled'
+		: summary.upcomingFires.length > 0
+			? 'next 8h, from schedules'
+			: 'next 8h: nothing scheduled';
+
 	const renderBar = (bar: FleetChartBar) => {
 		const isSelected = bar.startMs === selectedStart;
 		const hasFailed = metric === 'runs' && bar.failed > 0 && bar.value > 0;
@@ -345,17 +351,20 @@ export function WhenItRunsPanel({
 						{futureBars.map(renderBar)}
 					</div>
 				</div>
-				<div className="flex text-2xs -mt-[14px]" style={{ color: theme.colors.textDim }}>
-					<div style={{ flex: `${pastBars.length} 1 0` }} />
+				{/* Under the future bars, level with the hour labels. A phone's bars are too
+				    narrow for the caption, so there it takes a line of its own. */}
+				<div
+					className="flex text-2xs -mt-[14px] phone:mt-0 phone:justify-end"
+					style={{ color: theme.colors.textDim }}
+				>
+					<div className="phone:hidden" style={{ flex: `${pastBars.length} 1 0` }} />
+					{/* min-w-0: a caption wider than its column would push left over the hour labels. */}
 					<div
-						className="text-center whitespace-nowrap"
+						className="text-center truncate min-w-0 phone:!flex-none"
 						style={{ flex: `${futureBars.length} 1 0`, paddingLeft: 8 }}
+						title={futureCaption}
 					>
-						{!summary.engineEnabled
-							? 'Cue is off: nothing is scheduled'
-							: summary.upcomingFires.length > 0
-								? 'next 8h, from schedules'
-								: 'next 8h: nothing scheduled'}
+						{futureCaption}
 					</div>
 				</div>
 

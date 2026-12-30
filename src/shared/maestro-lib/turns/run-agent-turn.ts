@@ -204,6 +204,8 @@ export interface RunAgentTurnOptions {
 	 * then runs with the provider refusing what needs one, as a Cue run does. A chat turn is refused.
 	 */
 	unattended?: boolean;
+	/** See `AgentLaunchInput.disableRefusalFallback`. */
+	disableRefusalFallback?: boolean;
 	/** The agent's Codex transport (`app-server` | `exec`). Resolved via `resolveCodexTransport`. */
 	codexTransport?: CodexTransport;
 	/** Client version reported in Codex `initialize` `clientInfo.version`. */
@@ -566,6 +568,7 @@ export async function runAgentTurn(
 			hasImages,
 			promptFileDestination,
 			sshStore: options.sshStore,
+			disableRefusalFallback: options.disableRefusalFallback,
 		});
 	// Grok's configuration refusals must precede every prompt artifact, including
 	// a system-prompt file. Grant validation stays solely in the shared planner.

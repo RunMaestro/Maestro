@@ -23,6 +23,8 @@ import type { CueRunStatus } from '../../shared/cue/contracts';
 import type { CueObservedTrigger } from '../../shared/cue/battery-list';
 import type { AgentTurnDay } from '../../shared/refusalStats';
 import type { RefusalReason } from '../../shared/stats-types';
+import type { CueTypicalRuntime } from '../../shared/cue/run-story';
+import { computePercentiles } from '../../shared/percentiles';
 import type {
 	CuePendingEscalationStatus,
 	CuePolicyChokePoint,
@@ -1917,6 +1919,41 @@ export async function getCueRunIntervals(
 		await yieldToEventLoop();
 	}
 	return intervals;
+}
+
+/** Recent completed runs the usual run time is read from. */
+const TYPICAL_RUNTIME_SAMPLE = 30;
+/** Fewer completed runs than this say nothing about what is usual. */
+const TYPICAL_RUNTIME_MIN_RUNS = 2;
+
+/**
+ * How long this agent's completed runs of one subscription usually take: the
+ * median of the most recent ones, so a prompt that has since changed stops
+ * counting. Failed and stopped runs are left out, because they end early or
+ * hang and neither is what a healthy run takes. Null when too few have finished.
+ */
+export function getCueTypicalRuntime(
+	sessionId: string,
+	subscriptionName: string
+): CueTypicalRuntime | null {
+	if (!db) return null;
+	const rows = prepareCached(
+		db,
+		`SELECT completed_at - created_at AS duration_ms
+			 FROM cue_events
+			 WHERE session_id = ?
+			   AND subscription_name = ?
+			   AND status = 'completed'
+			   AND completed_at IS NOT NULL
+			   AND completed_at >= created_at
+			 ORDER BY created_at DESC
+			 LIMIT ${TYPICAL_RUNTIME_SAMPLE}`
+	).all(sessionId, subscriptionName) as Array<{ duration_ms: number }>;
+	if (rows.length < TYPICAL_RUNTIME_MIN_RUNS) return null;
+	return {
+		medianMs: computePercentiles(rows.map((row) => row.duration_ms)).p50,
+		runs: rows.length,
+	};
 }
 
 /**

@@ -29,6 +29,7 @@ export const PROJECT_SKILL_ROOTS = [
 	'.agents/skills',
 	'.codex/skills',
 	'.grok/skills',
+	'.opencode/skills',
 ] as const;
 
 async function resolveResourceRoot(root: string, nativeFs: TranslationFs): Promise<string> {

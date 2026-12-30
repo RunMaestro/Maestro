@@ -12,15 +12,19 @@ import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
 import type { AgentRun } from '../../../shared/agent-run';
+import * as pianolaRisk from '../../../shared/pianola/pianola-risk';
+import { tabProcessId } from '../../../shared/maestro-lib/runtime/server-frames';
 import type {
 	OrchestratorDeps,
 	OrchestratorState,
 } from '../../../shared/pianola/pianola-orchestrator';
-import type {
-	PianolaPlan,
-	PianolaPlanProgress,
-	PianolaTask,
+import {
+	revisePlanTask,
+	type PianolaPlan,
+	type PianolaPlanProgress,
+	type PianolaTask,
 } from '../../../shared/pianola/pianola-tasks';
 
 const {
@@ -47,7 +51,11 @@ const {
 	readAgentRunsMock: vi.fn(),
 }));
 
-vi.mock('../../../cli/services/storage', () => ({ readSettingValue: vi.fn() }));
+vi.mock('../../../cli/services/storage', () => ({
+	readAgentConfig: vi.fn(() => ({})),
+	readSettingValue: vi.fn(),
+	readLiveSessions: vi.fn(() => []),
+}));
 vi.mock('../../../cli/services/pianola-store', () => ({
 	readPianolaSupervisorTargets: () => [],
 	readPianolaDecisions: () => [],
@@ -77,6 +85,13 @@ vi.mock('../../../shared/pianola/pianola-orchestrator', () => ({
 }));
 vi.mock('../../../cli/services/agent-run-store', () => ({
 	upsertAgentRun: upsertAgentRunMock,
+	updateAgentRun: vi.fn((runId: string, updater: (current: AgentRun) => AgentRun) => {
+		const current = getAgentRunMock(runId) as AgentRun | undefined;
+		if (!current) return undefined;
+		const next = updater(current);
+		upsertAgentRunMock(next);
+		return next;
+	}),
 	appendAgentRunEvent: appendAgentRunEventMock,
 	getAgentRun: getAgentRunMock,
 	findActiveRunBySession: findActiveRunBySessionMock,
@@ -84,6 +99,7 @@ vi.mock('../../../cli/services/agent-run-store', () => ({
 }));
 
 import {
+	checkoutKey,
 	choosePianolaToolType,
 	PIANOLA_COLD_START_TOOL_TYPE,
 	pianolaOrchestrate,
@@ -91,7 +107,11 @@ import {
 	pianolaPlanRevise,
 	pianolaPlanSkip,
 	pianolaValidate,
+	rebaseTaskValidationForWorktree,
+	resolveValidationTrustedRoot,
+	resolveWorktreeParentOwner,
 	sandboxLaunchOptions,
+	siblingUsesCheckout,
 	resolveExistingPianolaAgentType,
 	resolvePianolaSandboxRunner,
 	type DesktopSessionEntry,
@@ -210,6 +230,75 @@ describe('pianolaOrchestrate - iteration error resilience', () => {
 		});
 		expect(persisted?.tasks[0]).toEqual(completed);
 		expect(persisted?.tasks[1]).toMatchObject({ prompt: 'Founder correction', status: 'running' });
+	});
+
+	it('includes upstream completed task answerTail even when historyCache is empty', async () => {
+		const { runOrchestratorIteration: actualIteration } = await vi.importActual<
+			typeof import('../../../shared/pianola/pianola-orchestrator')
+		>('../../../shared/pianola/pianola-orchestrator');
+		const upstream = {
+			id: 'dep-1',
+			title: 'Build schema',
+			prompt: 'Create schema',
+			status: 'done' as const,
+			dependsOn: [],
+			agentId: 'architect',
+			tabId: 'dep-tab',
+			executionRunId: 'run-dep-1',
+		};
+		const dependent = {
+			id: 'task-2',
+			title: 'Wire API',
+			prompt: 'Implement endpoints',
+			status: 'pending' as const,
+			dependsOn: ['dep-1'],
+			agentId: 'engineer',
+		};
+		vi.mocked(getPianolaPlan).mockReturnValue({
+			...PLAN,
+			tasks: [upstream, dependent],
+		});
+		getAgentRunMock.mockImplementation((id: string) =>
+			id === 'run-dep-1'
+				? ({
+						id: 'run-dep-1',
+						sessionId: tabProcessId('architect', 'dep-tab'),
+						tabId: 'dep-tab',
+						status: 'completed',
+						createdAt: 100,
+						reviews: [],
+						checks: [],
+						metadata: {
+							completedAt: 200,
+							answerTail: 'Created users and orders tables in schema.sql.',
+						},
+					} as unknown as AgentRun)
+				: undefined
+		);
+		sendCommandMock.mockImplementation(async (command) =>
+			command.type === 'list_desktop_sessions'
+				? {
+						sessions: [
+							{
+								agentId: 'engineer',
+								sessionId: 'tab-2',
+								tabId: 'tab-2',
+								toolType: 'codex',
+								state: 'idle',
+								active: true,
+							},
+						],
+					}
+				: { success: true, messages: [] }
+		);
+		vi.mocked(runDispatch).mockResolvedValue({ success: true, sessionId: 'tab-2' });
+		runIterationMock.mockImplementation(actualIteration);
+		await pianolaOrchestrate(PLAN.id, { once: true });
+		expect(runDispatch).toHaveBeenCalledWith(
+			'engineer',
+			'Implement endpoints\n\nUpstream completed tasks:\n- Build schema (dep-1): Created users and orders tables in schema.sql.',
+			{ newTab: true, background: true, skipConsultBudget: true }
+		);
 	});
 
 	it('does not start direct orchestration for a paused program', async () => {
@@ -558,9 +647,12 @@ describe('pianolaOrchestrate - iteration error resilience', () => {
 			expect.objectContaining({
 				runId: 'captured:task-1',
 				type: 'pianola.dispatched',
-				status: 'running',
 			})
 		);
+		const dispatchedEvent = appendAgentRunEventMock.mock.calls.find(
+			(call) => call[0]?.type === 'pianola.dispatched'
+		)?.[0];
+		expect(dispatchedEvent).not.toHaveProperty('status');
 	});
 
 	it('starts a fresh dispatch with no checks or reviews from the previous attempt', async () => {
@@ -1147,6 +1239,544 @@ describe('pianola validate CLI', () => {
 		}
 	});
 
+	it('preserves accepted review on unchanged commit and rejects mid-validation commit changes', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-validate-git-'));
+		const runner = path.join(dir, 'runner.cjs');
+		const repoDir = path.join(dir, 'repo');
+		fs.mkdirSync(repoDir);
+		execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+		execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+			cwd: repoDir,
+			stdio: 'ignore',
+		});
+		execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir, stdio: 'ignore' });
+		fs.writeFileSync(path.join(repoDir, 'a.txt'), 'v1\n');
+		execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+		execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+		const sha1 = execFileSync('git', ['rev-parse', 'HEAD'], {
+			cwd: repoDir,
+			encoding: 'utf8',
+		}).trim();
+
+		let run: AgentRun | undefined = {
+			id: 'pianola:plan-1:task-1',
+			createdAt: 1000,
+			updatedAt: 1000,
+			provider: 'claude-code',
+			status: 'completed',
+			artifacts: [],
+			touchedFiles: [],
+			checks: [],
+			reviews: [],
+			metadata: {
+				reviewRequired: true,
+				reviewStatus: 'accepted',
+				reviewedCommit: sha1,
+			},
+		};
+		const oldExitCode = process.exitCode;
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			vi.mocked(readSettingValue).mockImplementation((key) =>
+				key === 'encoreFeatures' ? { pianola: true } : [process.execPath, runner]
+			);
+			vi.mocked(getPianolaPlan).mockReturnValue({
+				...PLAN,
+				tasks: [
+					{
+						id: 'task-1',
+						title: 'T',
+						prompt: 'p',
+						dependsOn: [],
+						status: 'done',
+						cwd: repoDir,
+						validation: { command: ['true'], target: repoDir, artifacts: [] },
+					},
+				],
+			});
+			getAgentRunMock.mockImplementation(() => run);
+			upsertAgentRunMock.mockImplementation((next: AgentRun) => {
+				run = next;
+				return next;
+			});
+
+			// 1. Rechecking unchanged accepted commit keeps reviewStatus=accepted, reviewedCommit=sha1, and stamps metadata.pianola
+			fs.writeFileSync(
+				runner,
+				'console.log(JSON.stringify({observed:true,returncode:0,stdout:"ok",stderr:"",timedOut:false,error:null}))'
+			);
+			await pianolaValidate('plan-1', 'task-1', { json: true });
+			expect(JSON.parse(log.mock.lastCall![0] as string).verdict).toBe('verified');
+			expect(run?.metadata?.reviewStatus).toBe('accepted');
+			expect(run?.metadata?.reviewedCommit).toBe(sha1);
+			expect(run?.metadata?.pianola).toMatchObject({ planId: 'plan-1', taskId: 'task-1' });
+
+			// 2. Concurrent merge saved while validation runs is preserved (not overwritten by stale snapshot)
+			let readCount = 0;
+			getAgentRunMock.mockImplementation(() => {
+				readCount += 1;
+				if (readCount >= 2 && run) {
+					return {
+						...run,
+						status: 'merged',
+						merge: { status: 'merged', commit: 'c'.repeat(40) },
+					};
+				}
+				return run;
+			});
+			await pianolaValidate('plan-1', 'task-1', { json: true });
+			expect(run?.status).toBe('merged');
+			expect(run?.merge?.status).toBe('merged');
+			getAgentRunMock.mockImplementation(() => run);
+
+			// 3. If another commit lands while validation runs, refuse to stamp the later commit
+			fs.writeFileSync(
+				runner,
+				`const fs = require('fs'); const cp = require('child_process'); ` +
+					`fs.writeFileSync(${JSON.stringify(path.join(repoDir, 'b.txt'))}, 'v2\\n'); ` +
+					`cp.execFileSync('git', ['add', '.'], { cwd: ${JSON.stringify(repoDir)} }); ` +
+					`cp.execFileSync('git', ['commit', '-m', 'mid-run'], { cwd: ${JSON.stringify(repoDir)} }); ` +
+					`console.log(JSON.stringify({observed:true,returncode:0,stdout:"ok",stderr:"",timedOut:false,error:null}));`
+			);
+			await pianolaValidate('plan-1', 'task-1', { json: true });
+			const midRunResult = JSON.parse(log.mock.lastCall![0] as string);
+			expect(midRunResult.verdict).toBe('unknown');
+			expect(midRunResult.reason).toMatch(/changed during validation/i);
+			expect(run?.metadata?.reviewedCommit).toBeUndefined();
+			expect(run?.metadata?.reviewStatus).toBe('pending');
+		} finally {
+			process.exitCode = oldExitCode;
+			log.mockRestore();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	}, 30_000);
+
+	it('gates saved baseline loading on --baseline and reloads baselines across captured UUID run switches', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-baseline-resume-'));
+		const runner = path.join(dir, 'runner.cjs');
+		fs.writeFileSync(
+			runner,
+			'console.log(JSON.stringify({observed:true,returncode:1,stdout:"FAIL src/legacy.test.ts (10ms)",stderr:"",timedOut:false,error:null}))'
+		);
+		const runsById = new Map<string, AgentRun>();
+		const targetKey = `task-1::${checkoutKey(dir)}::npm\0test`;
+		// After dispatch, task points to a captured UUID run while the baseline lives on the plan task
+		// (avoiding a synthetic running pianola:<plan>:<task> AgentRun that recovery would mark failed)
+		runsById.set('captured-uuid-99', {
+			id: 'captured-uuid-99',
+			createdAt: 1005,
+			updatedAt: 1005,
+			provider: 'claude-code',
+			status: 'completed',
+			artifacts: [],
+			touchedFiles: [],
+			checks: [],
+			reviews: [],
+		});
+		const taskWithUuid: PianolaTask = {
+			id: 'task-1',
+			title: 'Task 1',
+			prompt: 'Do work',
+			dependsOn: [],
+			status: 'running',
+			runId: 'captured-uuid-99',
+			cwd: dir,
+			validation: { command: ['npm', 'test'], target: dir },
+			validationBaseline: {
+				verdict: 'failed',
+				failureLines: ['FAIL src/legacy.test.ts ()'],
+				key: targetKey,
+				capturedAt: 1000,
+			},
+		};
+		const secondTaskSameCheckout: PianolaTask = {
+			id: 'task-2',
+			title: 'Task 2',
+			prompt: 'Do more work',
+			dependsOn: ['task-1'],
+			status: 'running',
+			cwd: dir,
+			validation: { command: ['npm', 'test'], target: dir },
+		};
+		const testPlan: PianolaPlan = { ...PLAN, tasks: [taskWithUuid, secondTaskSameCheckout] };
+		try {
+			vi.mocked(readSettingValue).mockImplementation((key) =>
+				key === 'encoreFeatures' ? { pianola: true } : [process.execPath, runner]
+			);
+			vi.mocked(getPianolaPlan).mockReturnValue(testPlan);
+			getAgentRunMock.mockImplementation((id: string) => runsById.get(id));
+			upsertAgentRunMock.mockImplementation((next: AgentRun) => {
+				runsById.set(next.id, next);
+				return next;
+			});
+			connectMock.mockResolvedValue(undefined);
+			disconnectMock.mockReturnValue(undefined);
+
+			let capturedVerdictWithoutFlag: string | undefined;
+			runIterationMock.mockImplementationOnce(
+				async (state: OrchestratorState, deps: OrchestratorDeps) => {
+					const res = await deps.validate!(taskWithUuid);
+					capturedVerdictWithoutFlag = res.verdict;
+					return {
+						state,
+						done: true,
+						dispatchedTaskIds: [],
+						completedTaskIds: [],
+						failedTaskIds: [],
+						blockedTaskIds: [],
+						progress: {
+							total: 1,
+							pending: 0,
+							running: 1,
+							done: 0,
+							failed: 0,
+							blocked: 0,
+							skipped: 0,
+						},
+					};
+				}
+			);
+			await pianolaOrchestrate('plan-1', { once: true });
+			expect(capturedVerdictWithoutFlag).toBe('failed');
+
+			let capturedVerdictWithFlag: string | undefined;
+			let secondTaskVerdictWithFlag: string | undefined;
+			let capturedThirdBaseline: PianolaTask['validationBaseline'];
+			let revisedTaskVerdictBeforeRecapture: string | undefined;
+			let revisedBaselineWithRejectedEdits: PianolaTask['validationBaseline'];
+			let revisedVerdictWithRejectedEdits: string | undefined;
+			let revisedBaselineAfterFixingLegacy: PianolaTask['validationBaseline'];
+			let revisedVerdictReintroducingLegacy: string | undefined;
+			runIterationMock.mockImplementationOnce(
+				async (state: OrchestratorState, deps: OrchestratorDeps) => {
+					const res = await deps.validate!(taskWithUuid);
+					capturedVerdictWithFlag = res.verdict;
+					const secondRes = await deps.validate!(secondTaskSameCheckout);
+					secondTaskVerdictWithFlag = secondRes.verdict;
+					// Capturing baseline for task-3 with --baseline returns validationBaseline without creating a synthetic running AgentRun
+					const thirdTask: PianolaTask = {
+						id: 'task-3',
+						title: 'Task 3',
+						prompt: 'Fresh task',
+						dependsOn: [],
+						status: 'pending',
+						cwd: dir,
+						validation: { command: ['npm', 'test'], target: dir },
+					};
+					upsertAgentRunMock.mockClear();
+					capturedThirdBaseline = await deps.captureBaseline!(thirdTask);
+
+					// Revising a needs_review task marks validationBaseline.needsRecapture=true and assigns a new runId.
+					// Case A: Attempt 1 left rejected edits adding FAIL src/rejected.test.ts alongside pre-existing FAIL src/legacy.test.ts.
+					// Recapture intersects against the prior baseline so rejected edits are NEVER blessed as pre-existing.
+					const needsReviewPlan: PianolaPlan = {
+						...testPlan,
+						tasks: [{ ...taskWithUuid, status: 'needs_review' }],
+					};
+					const revisedPlan = revisePlanTask(
+						needsReviewPlan,
+						'task-1',
+						'Fix the rejected regression',
+						'revised-uuid-100'
+					);
+					const revisedTask = revisedPlan.tasks[0];
+					revisedTaskVerdictBeforeRecapture = (await deps.validate!(revisedTask)).verdict;
+
+					fs.writeFileSync(
+						runner,
+						'console.log(JSON.stringify({observed:true,returncode:1,stdout:"FAIL src/legacy.test.ts (10ms)\\nFAIL src/rejected.test.ts (5ms)",stderr:"",timedOut:false,error:null}))'
+					);
+					revisedBaselineWithRejectedEdits = await deps.captureBaseline!(revisedTask);
+					revisedVerdictWithRejectedEdits = (
+						await deps.validate!({
+							...revisedTask,
+							validationBaseline: revisedBaselineWithRejectedEdits,
+						})
+					).verdict;
+
+					// Case B: Attempt 1 fixed FAIL src/legacy.test.ts (checkout is green at revision recapture).
+					// Recapture narrows the baseline to verified/[] so reintroducing legacy.test.ts FAILS.
+					fs.writeFileSync(
+						runner,
+						'console.log(JSON.stringify({observed:true,returncode:0,stdout:"all green",stderr:"",timedOut:false,error:null}))'
+					);
+					revisedBaselineAfterFixingLegacy = await deps.captureBaseline!(revisedTask);
+					fs.writeFileSync(
+						runner,
+						'console.log(JSON.stringify({observed:true,returncode:1,stdout:"FAIL src/legacy.test.ts (10ms)",stderr:"",timedOut:false,error:null}))'
+					);
+					revisedVerdictReintroducingLegacy = (
+						await deps.validate!({
+							...revisedTask,
+							validationBaseline: revisedBaselineAfterFixingLegacy,
+						})
+					).verdict;
+					return {
+						state,
+						done: true,
+						dispatchedTaskIds: [],
+						completedTaskIds: [],
+						failedTaskIds: [],
+						blockedTaskIds: [],
+						progress: {
+							total: 2,
+							pending: 0,
+							running: 2,
+							done: 0,
+							failed: 0,
+							blocked: 0,
+							skipped: 0,
+						},
+					};
+				}
+			);
+			await pianolaOrchestrate('plan-1', { once: true, baseline: true });
+			expect(capturedVerdictWithFlag).toBe('verified');
+			// A second task on the same checkout must NOT reuse task-1's baseline
+			expect(secondTaskVerdictWithFlag).toBe('failed');
+			expect(capturedThirdBaseline).toMatchObject({
+				verdict: 'failed',
+				failureLines: ['FAIL src/legacy.test.ts ()'],
+			});
+			expect(runsById.has('pianola:plan-1:task-3')).toBe(false);
+			// validateTask no longer duplicates validationBaseline into AgentRun metadata
+			expect(runsById.get('captured-uuid-99')?.metadata?.validationBaseline).toBeUndefined();
+			// Un-recaptured revised baseline must not excuse failures
+			expect(revisedTaskVerdictBeforeRecapture).toBe('failed');
+			// Case A: rejected edits introduced in attempt 1 are NOT added to the baseline
+			expect(revisedBaselineWithRejectedEdits).toMatchObject({
+				verdict: 'failed',
+				failureLines: ['FAIL src/legacy.test.ts ()'],
+			});
+			expect(revisedBaselineWithRejectedEdits?.needsRecapture).toBeUndefined();
+			expect(revisedVerdictWithRejectedEdits).toBe('failed');
+			// Case B: failures fixed in attempt 1 are dropped from the baseline so reintroducing them fails
+			expect(revisedBaselineAfterFixingLegacy).toMatchObject({
+				verdict: 'verified',
+				failureLines: [],
+			});
+			expect(revisedVerdictReintroducingLegacy).toBe('failed');
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	}, 30_000);
+
+	it('binds independent review to validatedCommit and preserves merged runs in requestMerge and task-run upserts', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-review-bind-'));
+		const binDir = path.join(dir, 'bin');
+		fs.mkdirSync(binDir);
+		const fakeCodex = path.join(binDir, process.platform === 'win32' ? 'codex.cmd' : 'codex');
+		fs.writeFileSync(fakeCodex, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n', {
+			mode: 0o755,
+		});
+		const prevPath = process.env.PATH;
+		process.env.PATH = `${binDir}${path.delimiter}${prevPath ?? ''}`;
+		const runner = path.join(dir, 'runner.cjs');
+		const repoDir = path.join(dir, 'repo');
+		fs.mkdirSync(repoDir);
+		execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+		execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+			cwd: repoDir,
+			stdio: 'ignore',
+		});
+		execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir, stdio: 'ignore' });
+		fs.writeFileSync(path.join(repoDir, 'a.txt'), 'v1\n');
+		execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+		execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+		const sha1 = execFileSync('git', ['rev-parse', 'HEAD'], {
+			cwd: repoDir,
+			encoding: 'utf8',
+		}).trim();
+		fs.writeFileSync(
+			runner,
+			'console.log(JSON.stringify({observed:true,returncode:0,stdout:"ok",stderr:"",timedOut:false,error:null}))'
+		);
+		const runsById = new Map<string, AgentRun>();
+		const taskWithValidation: PianolaTask = {
+			id: 'task-1',
+			title: 'Task 1',
+			prompt: 'Safe small doc tweak',
+			dependsOn: [],
+			status: 'running',
+			agentType: 'claude-code',
+			cwd: repoDir,
+			validation: { command: ['true'], target: repoDir },
+		};
+		const testPlan: PianolaPlan = { ...PLAN, tasks: [taskWithValidation] };
+		try {
+			vi.mocked(readSettingValue).mockImplementation((key) => {
+				if (key === 'encoreFeatures') return { pianola: true };
+				if (key === 'pianolaAutoFixEnabled') return true;
+				return [process.execPath, runner];
+			});
+			vi.mocked(readPianolaPrograms).mockReturnValue([
+				{
+					id: 'prog-1',
+					title: 'Program',
+					root: repoDir,
+					status: 'active',
+					createdAt: 1000,
+					charter: { validationRequired: true, maxAttempts: 3, maxConcurrent: 2 },
+				} as never,
+			]);
+			vi.mocked(getPianolaPlan).mockReturnValue({ ...testPlan, programId: 'prog-1' });
+			getAgentRunMock.mockImplementation((id: string) => runsById.get(id));
+			upsertAgentRunMock.mockImplementation((next: AgentRun) => {
+				runsById.set(next.id, next);
+				return next;
+			});
+			connectMock.mockResolvedValue(undefined);
+			disconnectMock.mockReturnValue(undefined);
+
+			const riskSpy = vi.spyOn(pianolaRisk, 'rateRisk').mockReturnValueOnce('low');
+			let valRes: { verdict: string; reason: string } | undefined;
+			let afterValidate: AgentRun | undefined;
+			let reviewVerdictAfterDrift: string | undefined;
+			let reviewReasonAfterDrift: string | undefined;
+			let reviewVerdictNoCheckout: string | undefined;
+			let reviewReasonNoCheckout: string | undefined;
+			let ensuredAgentForNoCwd: Awaited<ReturnType<OrchestratorDeps['ensureAgent']>> | undefined;
+			let ensuredAgentForDefaultDir:
+				| Awaited<ReturnType<OrchestratorDeps['ensureAgent']>>
+				| undefined;
+			let createSessionCmdForNoCwd: unknown;
+			let mergeRes: { merged: boolean; error?: string } | undefined;
+			let mergeUpdateCalls: AgentRun[] = [];
+			sendCommandMock.mockImplementation(async (cmd: { type?: string }) => {
+				if (cmd.type === 'create_session') {
+					createSessionCmdForNoCwd ??= cmd;
+					return { success: true, sessionId: 'worker-for-program-task' };
+				}
+				if (cmd.type === 'list_desktop_sessions') {
+					return { sessions: [], agents: [] };
+				}
+				return { success: true };
+			});
+			runIterationMock.mockImplementationOnce(
+				async (state: OrchestratorState, deps: OrchestratorDeps) => {
+					// Step 0: ensureAgent for a program task omitting task.cwd creates the worker in validation.target and persists cwd
+					const programTaskNoCwd: PianolaTask = { ...taskWithValidation, cwd: undefined };
+					ensuredAgentForNoCwd = await deps.ensureAgent(programTaskNoCwd);
+
+					// Step 0b: ensureAgent for a default-directory task (neither cwd nor validation) persists process.cwd() so --review can locate it
+					ensuredAgentForDefaultDir = await deps.ensureAgent({
+						id: 'task-default-dir',
+						title: 'Default dir task',
+						prompt: 'Do work in default dir',
+						dependsOn: [],
+						status: 'pending',
+						agentType: 'claude-code',
+					});
+
+					// Step 1: validate runs on sha1 for a program task that omits task.cwd (falls back to validation.target)
+					valRes = await deps.validate!(programTaskNoCwd);
+					afterValidate = runsById.get('pianola:plan-1:task-1');
+
+					// Step 2: commit sha2 between validation and review
+					fs.writeFileSync(path.join(repoDir, 'b.txt'), 'unvalidated\n');
+					execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+					execFileSync('git', ['commit', '-m', 'unvalidated'], {
+						cwd: repoDir,
+						stdio: 'ignore',
+					});
+
+					// Step 3: independent review uses the same effective checkout and refuses because HEAD != validatedCommit
+					const revRes = await deps.review!(programTaskNoCwd);
+					reviewVerdictAfterDrift = revRes.verdict;
+					reviewReasonAfterDrift = revRes.reason;
+
+					// Step 3b: independent review with neither cwd nor validation.target must NOT fall back to process.cwd()
+					const revNoCheckout = await deps.review!({
+						...taskWithValidation,
+						cwd: undefined,
+						validation: undefined,
+					});
+					reviewVerdictNoCheckout = revNoCheckout.verdict;
+					reviewReasonNoCheckout = revNoCheckout.reason;
+
+					// Step 4: simulate a concurrent merge on the run; requestMerge reaches the guarded update
+					// (pianolaAutoFixEnabled=true) and must NOT overwrite status='merged' with 'skipped'
+					const mergedRun: AgentRun = {
+						...runsById.get('pianola:plan-1:task-1')!,
+						status: 'merged',
+						merge: { status: 'merged', commit: sha1 },
+					};
+					runsById.set('pianola:plan-1:task-1', mergedRun);
+					upsertAgentRunMock.mockClear();
+					mergeRes = await deps.requestMerge!(programTaskNoCwd, {
+						runId: 'pianola:plan-1:task-1',
+						checksPassed: true,
+						openFindings: 0,
+					});
+					mergeUpdateCalls = upsertAgentRunMock.mock.calls.map((c) => c[0] as AgentRun);
+
+					return {
+						state,
+						done: true,
+						dispatchedTaskIds: [],
+						completedTaskIds: ['task-1'],
+						failedTaskIds: [],
+						blockedTaskIds: [],
+						progress: {
+							total: 1,
+							pending: 0,
+							running: 0,
+							done: 1,
+							failed: 0,
+							blocked: 0,
+							skipped: 0,
+						},
+					};
+				}
+			);
+			try {
+				await pianolaOrchestrate('plan-1', { once: true, review: true, reviewers: 'codex' });
+			} finally {
+				riskSpy.mockRestore();
+			}
+			expect(createSessionCmdForNoCwd).toMatchObject({
+				type: 'create_session',
+				cwd: repoDir,
+			});
+			expect(ensuredAgentForNoCwd).toMatchObject({
+				agentId: 'worker-for-program-task',
+				cwd: repoDir,
+			});
+			expect(ensuredAgentForDefaultDir).toMatchObject({
+				agentId: 'worker-for-program-task',
+				cwd: process.cwd(),
+			});
+			expect(valRes?.verdict).toBe('verified');
+			expect(afterValidate?.metadata?.validatedCommit).toBe(sha1);
+			expect(afterValidate?.metadata?.reviewedCommit).toBeUndefined();
+			expect(reviewVerdictAfterDrift).toBe('unavailable');
+			expect(reviewReasonAfterDrift).toMatch(/does not match the commit verified by validation/i);
+			expect(reviewVerdictNoCheckout).toBe('unavailable');
+			expect(reviewReasonNoCheckout).toMatch(/clean git repository with a committed HEAD/i);
+			expect(mergeRes?.error).toMatch(/merge path not available/i);
+			expect(mergeUpdateCalls).toContainEqual(
+				expect.objectContaining({
+					id: 'pianola:plan-1:task-1',
+					status: 'merged',
+					merge: { status: 'merged', commit: sha1 },
+				})
+			);
+			// Both requestMerge and post-iteration recordPianolaAgentRunProgress must preserve merged status & outcome
+			expect(runsById.get('pianola:plan-1:task-1')?.status).toBe('merged');
+			// upsertPianolaTaskRun must omit `status` from the follow-up event so it cannot overwrite a concurrent merge
+			const completedEvent = appendAgentRunEventMock.mock.calls.find(
+				(call) =>
+					call[0]?.runId === 'pianola:plan-1:task-1' && call[0]?.type === 'pianola.completed'
+			)?.[0];
+			expect(completedEvent).toBeDefined();
+			expect(completedEvent).not.toHaveProperty('status');
+			expect(runsById.get('pianola:plan-1:task-1')?.merge?.status).toBe('merged');
+		} finally {
+			process.env.PATH = prevPath;
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	}, 30_000);
+
 	it('resolves root-relative artifacts to absolute sandbox paths before calling the runner', async () => {
 		// Leads list artifacts the way they appear in a repo; the runner compares absolute paths.
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-runner-'));
@@ -1515,7 +2145,7 @@ describe('sandbox launcher wall-clock ceiling', () => {
 			log.mockRestore();
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
-	});
+	}, 30_000);
 });
 
 /**
@@ -1698,6 +2328,7 @@ describe('pianolaOrchestrate with Grok tasks', () => {
 		await expect(deps.ensureAgent(task)).resolves.toEqual({
 			agentId: 'grok-new',
 			agentType: 'grok',
+			cwd: process.cwd(),
 		});
 		expect(sentOfType('create_session')[0][0]).toMatchObject({ toolType: 'grok' });
 		expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('creating a fresh grok session'));
@@ -1811,10 +2442,13 @@ describe('pianolaOrchestrate with Grok tasks', () => {
 			expect.objectContaining({
 				runId,
 				type: 'pianola.failed',
-				status: 'failed',
 				data: { planId: 'grok-plan', taskId: 'g1' },
 			})
 		);
+		const failedEvent = appendAgentRunEventMock.mock.calls.find(
+			(call) => call[0]?.runId === runId && call[0]?.type === 'pianola.failed'
+		)?.[0];
+		expect(failedEvent).not.toHaveProperty('status');
 	});
 
 	it('binds a Grok task to the run the desktop captured for its session', async () => {
@@ -1959,5 +2593,129 @@ describe('choosePianolaToolType with Grok in the pool', () => {
 		expect(choice.toolType).toBe(PIANOLA_COLD_START_TOOL_TYPE);
 		expect(choice.note).toContain('no candidate agents');
 		expect(choice.note).toContain(`defaulting to ${PIANOLA_COLD_START_TOOL_TYPE}`);
+	});
+});
+
+describe('worktree isolation, provider compatibility, and validation rebasing', () => {
+	it('detects same-iteration checkout claims for parallel pending tasks', () => {
+		const tasks: PianolaTask[] = [
+			{ id: 't1', title: 'T1', prompt: 'p1', dependsOn: [], status: 'pending', cwd: '/repo/app' },
+			{ id: 't2', title: 'T2', prompt: 'p2', dependsOn: [], status: 'pending', cwd: '/repo/app' },
+		];
+		const claimed = new Map<string, string>();
+		expect(siblingUsesCheckout(tasks, claimed, 't1', '/repo/app')).toBe(false);
+
+		// Once t1 claims /repo/app in the same iteration, t2 sees the collision immediately.
+		claimed.set(checkoutKey('/repo/app'), 't1');
+		expect(siblingUsesCheckout(tasks, claimed, 't2', '/repo/app')).toBe(true);
+		expect(siblingUsesCheckout(tasks, claimed, 't1', '/repo/app')).toBe(false);
+	});
+
+	it('only selects a worktree parent whose root provider matches the task toolType', () => {
+		const owners = [
+			{
+				id: 'claude-root',
+				cwd: '/repo/app',
+				parentSessionId: null,
+				isPianola: false,
+				remote: false,
+			},
+			{
+				id: 'codex-root',
+				cwd: '/repo/app',
+				parentSessionId: null,
+				isPianola: false,
+				remote: false,
+			},
+		];
+		const desktopSessions = [
+			{ agentId: 'claude-root', toolType: 'claude-code' },
+			{ agentId: 'codex-root', toolType: 'codex' },
+		];
+
+		expect(resolveWorktreeParentOwner(owners, desktopSessions, [], '/repo/app', 'codex')?.id).toBe(
+			'codex-root'
+		);
+		expect(
+			resolveWorktreeParentOwner(owners, desktopSessions, [], '/repo/app', 'grok')
+		).toBeUndefined();
+
+		// When a child session is passed, provider matching checks its root parent.
+		const nestedOwners = [
+			{
+				id: 'claude-root',
+				cwd: '/repo/other',
+				parentSessionId: null,
+				isPianola: false,
+				remote: false,
+			},
+			{
+				id: 'child-wt',
+				cwd: '/repo/app',
+				parentSessionId: 'claude-root',
+				isPianola: false,
+				remote: false,
+			},
+		];
+		expect(
+			resolveWorktreeParentOwner(
+				nestedOwners,
+				[
+					{ agentId: 'claude-root', toolType: 'claude-code' },
+					{ agentId: 'child-wt', toolType: 'codex' },
+				],
+				[],
+				'/repo/app',
+				'codex'
+			)
+		).toBeUndefined();
+	});
+
+	it('rebases validation target and absolute artifacts from original checkout into worktree', () => {
+		const original = path.resolve('/repo/app');
+		const worktree = path.resolve('/repo/worktrees/pianola-t2');
+		const rebased = rebaseTaskValidationForWorktree(
+			{
+				command: ['npm', 'test'],
+				target: path.join(original, 'packages', 'api'),
+				artifacts: [path.join(original, 'packages', 'api', 'report.json'), 'relative.log'],
+			},
+			original,
+			worktree
+		);
+		expect(rebased).toEqual({
+			command: ['npm', 'test'],
+			target: path.join(worktree, 'packages', 'api'),
+			artifacts: [path.join(worktree, 'packages', 'api', 'report.json'), 'relative.log'],
+		});
+	});
+
+	it('trusts a verified worktree child checkout for program validation while blocking forged cwds', () => {
+		const programRoot = path.resolve('/repo/app');
+		const worktreePath = path.resolve('/repo/worktrees/pianola-t2');
+		const programs = [{ id: 'prog-1', root: programRoot }];
+		const owners = [
+			{ id: 'parent-1', cwd: programRoot, parentSessionId: null },
+			{ id: 'wt-1', cwd: worktreePath, parentSessionId: 'parent-1' },
+		];
+
+		expect(
+			resolveValidationTrustedRoot(
+				{ programId: 'prog-1' },
+				{ agentId: 'wt-1', cwd: worktreePath },
+				programs,
+				owners
+			)
+		).toBe(worktreePath);
+
+		// A task claiming an arbitrary cwd without a verified parent in programRoot stays pinned to programRoot.
+		expect(
+			resolveValidationTrustedRoot(
+				{ programId: 'prog-1' },
+				{ agentId: 'rogue', cwd: path.resolve('/etc') },
+				programs,
+				owners
+			)
+		).toBe(programRoot);
 	});
 });

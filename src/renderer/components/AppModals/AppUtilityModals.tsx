@@ -15,6 +15,7 @@ import type {
 	ThinkingMode,
 	ModalSaveOutcome,
 	QueuedItemEditPatch,
+	UnifiedTabRef,
 } from '../../types';
 import type { FileNode } from '../../types/fileTree';
 import type { MainPanelHandle } from '../MainPanel/types';
@@ -371,6 +372,8 @@ export interface AppUtilityModalsProps {
 	onFileTabSelect?: (tabId: string) => void;
 	onTerminalTabSelect?: (tabId: string) => void;
 	onBrowserTabSelect?: (tabId: string) => void;
+	/** Close any kind of tab of the active agent, with its usual confirmations. */
+	onCloseTab?: (ref: UnifiedTabRef) => void;
 	onNamedSessionSelect: NamedSessionSelectHandler;
 	/** Whether colorblind-friendly colors should be used for extension badges */
 	colorBlindMode?: boolean;
@@ -624,6 +627,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	onFileTabSelect,
 	onTerminalTabSelect,
 	onBrowserTabSelect,
+	onCloseTab,
 	onNamedSessionSelect,
 	colorBlindMode,
 	// FileSearchModal
@@ -1153,6 +1157,8 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onTerminalTabSelect={onTerminalTabSelect}
 						onBrowserTabSelect={onBrowserTabSelect}
 						onNamedSessionSelect={onNamedSessionSelect}
+						onCloseTab={onCloseTab}
+						closeTabShortcut={tabShortcuts.closeTab}
 						onClose={onCloseTabSwitcher}
 						colorBlindMode={colorBlindMode}
 					/>

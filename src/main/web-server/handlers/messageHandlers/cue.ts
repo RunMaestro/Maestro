@@ -715,6 +715,7 @@ const CUE_PARITY_TYPES = [
 	'cue_engine_enable',
 	'cue_engine_disable',
 	'cue_run_list',
+	'cue_run_show',
 	'cue_run_stop',
 	'cue_run_stop_all',
 	'cue_backup_create',

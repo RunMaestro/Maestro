@@ -9,6 +9,7 @@ import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcom
 import type { CodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
 import type { CodexTransport } from '../../shared/codexTransport';
 import type { ModelRefusal, TurnRefusal } from '../../shared/modelRefusal';
+import type { RefusalSideStepRequest } from './refusal-hold';
 import type { RemoteSteeringChannel } from './steering-client';
 import type { CodexAppServerProcessHandle } from '../codex-app-server/protocol';
 import type { HarnessControlHandle } from '../../shared/harness-control/types';
@@ -200,6 +201,8 @@ export interface ProcessConfig extends BaseProcessConfig {
 	 * the turn opened no channel.
 	 */
 	steeringUnavailable?: string;
+	/** Asks a refused turn again under this process id. Only for a turn with no chat tab. */
+	refusalSideStep?: RefusalSideStepRequest;
 }
 
 /**

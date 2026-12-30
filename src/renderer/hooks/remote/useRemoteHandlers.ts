@@ -157,6 +157,7 @@ function remoteLaunchSettings(session: Session, tab: Session['aiTabs'][number]) 
 	const settings = captureQueuedTurnSettings(tab, session);
 	return {
 		codexTransport: session.codexTransport,
+		harnessControlMode: session.harnessControlMode,
 		cwd: session.cwd,
 		sessionCustomPath: session.customPath,
 		sessionCustomArgs: session.customArgs,

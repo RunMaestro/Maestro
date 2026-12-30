@@ -540,6 +540,21 @@ describe('Sessions Preload API', () => {
 			});
 		});
 
+		it('should route the hand-off row calls to their channels', async () => {
+			mockInvoke.mockResolvedValue([]);
+			const rows = [{ id: 'pill-1' }];
+
+			await api.saveHandoffRows('session-123', rows);
+			await api.removeHandoffRows('session-123', ['pill-1']);
+			await api.readHandoffRows('session-123');
+
+			expect(mockInvoke.mock.calls).toEqual([
+				['agentSessions:saveHandoffRows', 'session-123', rows],
+				['agentSessions:removeHandoffRows', 'session-123', ['pill-1']],
+				['agentSessions:readHandoffRows', 'session-123'],
+			]);
+		});
+
 		describe('setSessionStarred', () => {
 			it('should invoke agentSessions:setSessionStarred', async () => {
 				mockInvoke.mockResolvedValue(true);

@@ -22,6 +22,7 @@ import { useRef, useCallback, useEffect, useMemo } from 'react';
 import type { Session, SessionState, UsageStats, LogEntry } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { canAppendToLogEntry } from '../../utils/logEntries';
+import { updateChatTabs } from '../../utils/tabHelpers';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
 import { generateId } from '../../utils/ids';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
@@ -280,11 +281,7 @@ export function useBatchedSessionUpdates(
 						// stderr stays untagged - error frames aren't interactive output.
 						const isInteractive = updatedSession.claudeInteractive?.mode === 'interactive';
 
-						const openLogCount = updatedSession.aiTabs.length;
-						const loggedTabs = [
-							...updatedSession.aiTabs,
-							...(updatedSession.orphanedThinkingTabs ?? []),
-						].map((tab) => {
+						updatedSession = updateChatTabs(updatedSession, aiTabLogs, (tab) => {
 							const logChannels = aiTabLogs.get(tab.id);
 							if (!logChannels) return tab;
 							const hasStdout = logChannels.some((log) => !log.isStderr);
@@ -363,13 +360,6 @@ export function useBatchedSessionUpdates(
 							}
 							return { ...tab, logs: updatedLogs };
 						});
-						updatedSession = {
-							...updatedSession,
-							aiTabs: loggedTabs.slice(0, openLogCount),
-							...(updatedSession.orphanedThinkingTabs
-								? { orphanedThinkingTabs: loggedTabs.slice(openLogCount) }
-								: {}),
-						};
 					}
 
 					// Apply shell logs (legacy fallback - only when no terminal tabs present)
@@ -572,31 +562,26 @@ export function useBatchedSessionUpdates(
 
 				// Apply delivered markers
 				if (acc.deliveredTabs && acc.deliveredTabs.size > 0 && updatedSession.aiTabs) {
-					updatedSession = {
-						...updatedSession,
-						aiTabs: updatedSession.aiTabs.map((tab) => {
-							if (!acc.deliveredTabs?.has(tab.id)) return tab;
-
-							// Find the last undelivered user message and mark it delivered
-							let lastUserIndex = -1;
-							for (let i = tab.logs.length - 1; i >= 0; i--) {
-								const log = tab.logs[i];
-								if (log.source === 'user' && !log.delivered) {
-									lastUserIndex = i;
-									break;
-								}
+					updatedSession = updateChatTabs(updatedSession, acc.deliveredTabs, (tab) => {
+						// Find the last undelivered user message and mark it delivered
+						let lastUserIndex = -1;
+						for (let i = tab.logs.length - 1; i >= 0; i--) {
+							const log = tab.logs[i];
+							if (log.source === 'user' && !log.delivered) {
+								lastUserIndex = i;
+								break;
 							}
+						}
 
-							if (lastUserIndex === -1) return tab;
+						if (lastUserIndex === -1) return tab;
 
-							const nextLogs = tab.logs.slice();
-							nextLogs[lastUserIndex] = { ...tab.logs[lastUserIndex], delivered: true };
-							return {
-								...tab,
-								logs: nextLogs,
-							};
-						}),
-					};
+						const nextLogs = tab.logs.slice();
+						nextLogs[lastUserIndex] = { ...tab.logs[lastUserIndex], delivered: true };
+						return {
+							...tab,
+							logs: nextLogs,
+						};
+					});
 				}
 
 				// Apply cycle bytes

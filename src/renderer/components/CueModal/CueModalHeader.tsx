@@ -139,7 +139,7 @@ function CueModalHeaderInner({
 				</div>
 			</div>
 
-			{/* Tab row */}
+			{/* Tab row. Scrolls sideways when it is narrower than its tabs. */}
 			<div
 				role="tablist"
 				aria-label="Maestro Cue sections"

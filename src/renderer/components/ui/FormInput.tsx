@@ -163,7 +163,7 @@ export const FormInput = forwardRef<HTMLInputElement, FormInputProps>(
 						autoFocus={autoFocus}
 						maxLength={maxLength}
 						className={`
-              ${addon ? 'flex-1' : 'w-full'}
+              ${addon ? 'flex-1 min-w-0' : 'w-full'}
               ${density === 'compact' ? 'px-2 py-1.5 text-xs' : 'p-3'} rounded border bg-transparent outline-none
               ${monospace ? (density === 'compact' ? 'font-mono' : 'font-mono text-sm') : ''}
               ${heightClass}

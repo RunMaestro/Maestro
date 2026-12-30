@@ -330,6 +330,7 @@ export const PipelineCanvas = React.memo(function PipelineCanvas({
 		}),
 		[theme.colors.bgActivity, theme.colors.border, agentDrawerOpen]
 	);
+	const hideOnPhoneBehindDrawer = triggerDrawerOpen || agentDrawerOpen ? 'phone:hidden' : undefined;
 	const miniMapMaskColor = React.useMemo(() => `${theme.colors.bgMain}cc`, [theme.colors.bgMain]);
 	// Drag-preview line shown while connecting one handle to another. Without
 	// an explicit style, ReactFlow uses its default `stroke: #b1b1b7` at 1px
@@ -457,6 +458,7 @@ export const PipelineCanvas = React.memo(function PipelineCanvas({
 					pannable
 					zoomable
 					style={miniMapStyle}
+					className="phone:hidden"
 					maskColor={miniMapMaskColor}
 					nodeColor={miniMapNodeColor}
 				/>
@@ -480,10 +482,13 @@ export const PipelineCanvas = React.memo(function PipelineCanvas({
 				theme={theme}
 			/>
 
+			{/* On a phone an open drawer leaves no room beside it, so the canvas
+			    controls below step aside until it closes. */}
 			{/* Canvas interaction-mode toggle (hand pans, pointer box-selects).
 			    Shifts right when the trigger drawer is open so it stays visible
 			    next to the drawer's edge. */}
 			<div
+				className={hideOnPhoneBehindDrawer}
 				style={{
 					position: 'absolute',
 					top: 8,
@@ -552,6 +557,7 @@ export const PipelineCanvas = React.memo(function PipelineCanvas({
 			    while pipelines are loading. */}
 			{!isLoading && nodes.length > 0 && (selectedPipelineId !== null || onArrange) && (
 				<div
+					className={hideOnPhoneBehindDrawer}
 					style={{
 						position: 'absolute',
 						top: 8,

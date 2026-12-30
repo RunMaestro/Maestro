@@ -41,11 +41,12 @@ import {
 	isCueAssistSession,
 	isSynopsisSession,
 } from '../../../utils/sessionIdParser';
-import { getActiveTab } from '../../../utils/tabHelpers';
+import { getActiveTab, settleClosedTabCopy } from '../../../utils/tabHelpers';
 import { resolveTurnProvider } from '../../../utils/providerTabSessions';
 import { generateId } from '../../../utils/ids';
 import { logger } from '../../../utils/logger';
-import { removeHiddenProgressLog } from './helpers/exitTabCleanup';
+import { cleanupExitedTabLogs, removeHiddenProgressLog } from './helpers/exitTabCleanup';
+import { drainThinkingForTab } from './useAgentThinkingListener';
 import { getErrorTitleForType } from './helpers/errorTitles';
 import { isLimitError } from '../../../../shared/types';
 import { isValidAgentId } from '../../../../shared/agentIds';
@@ -371,7 +372,8 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 			if (!owningBatch) {
 				// Main sends a failed turn's last output ahead of its error, but the
 				// renderer still holds that output in the batch. Land it first, or the
-				// error card is appended above the text it ends.
+				// error card is appended above the text it ends. Thinking has its own batch.
+				if (tabIdFromSession) drainThinkingForTab(actualSessionId, tabIdFromSession);
 				deps.batchedUpdater.flushNow();
 				// The error of a tab closed mid-turn is kept nowhere, so an exit with code 0 would
 				// count as a success and lose the provider handoff the turn carried.
@@ -384,7 +386,8 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				updateSessionWith(actualSessionId, (s) => {
 					// If the error is for a tab the user closed mid-thinking, drop the
 					// orphan entry - there's no tab UI to surface the error on, and the
-					// pill should stop showing this thinking item.
+					// pill should stop showing this thinking item. What the turn wrote before
+					// it failed stays in the closed-tab history entry.
 					const isOrphanError =
 						!!tabIdFromSession &&
 						!!s.orphanedThinkingTabs?.some((tab) => tab.id === tabIdFromSession);
@@ -396,7 +399,9 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 						const stillThinking =
 							anyAiTabStillBusy || updatedOrphans.some((tab) => tab.state === 'busy');
 						return {
-							...s,
+							...settleClosedTabCopy(s, tabIdFromSession, (tab) =>
+								cleanupExitedTabLogs(tab.logs, tab.id, tab)
+							),
 							orphanedThinkingTabs: updatedOrphans.length > 0 ? updatedOrphans : undefined,
 							state:
 								stillThinking || (s.state === 'error' && s.agentError)

@@ -237,7 +237,7 @@ export function AgentEnvVarsSection({
 					BUILT_IN_ENV_VARS.map((envVar) => (
 						<div
 							key={envVar.key}
-							className="flex gap-2 items-center rounded px-2 py-1.5"
+							className="flex phone:flex-wrap gap-2 items-center rounded px-2 py-1.5"
 							style={{ backgroundColor: theme.colors.bgActivity }}
 						>
 							<div

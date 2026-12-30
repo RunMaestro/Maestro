@@ -3,23 +3,19 @@
  *
  * Desktop / tablet: the classic anchored dropdown below the menu button.
  *
- * Phones (xs breakpoint): a full-screen scrollable sheet with its own close
- * header. The sheet renders through a body portal because the left sidebar
- * floats as a CSS-transformed drawer on narrow viewports, and a transformed
- * ancestor turns `position: fixed` into "fixed inside the drawer" - the menu
- * could never cover the screen from in there. SessionList's outside-click
- * closer ignores clicks inside `[data-hamburger-sheet]` for the same reason.
+ * Phones: the shared <PhoneBottomSheet>, which keeps clear of the iOS status bar
+ * (a header drawn under it is dimmed and dead to taps), scrolls inside, and closes
+ * from its X, the scrim, or a swipe down on its grip.
  */
 
 import React from 'react';
-import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
 import type { Theme } from '../../types';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
 
 interface HamburgerDropdownProps {
 	theme: Theme;
-	/** Full-screen sheet (true, phones) vs anchored dropdown (false). */
+	/** Bottom sheet (true, phones) vs anchored dropdown (false). */
 	isPhone: boolean;
 	onClose: () => void;
 	dataTour?: string;
@@ -47,37 +43,18 @@ export function HamburgerDropdown({
 		);
 	}
 
-	return createPortal(
-		<div
-			className="fixed inset-0 z-[100] overflow-y-auto scrollbar-thin"
-			data-tour={dataTour}
-			data-hamburger-sheet
-			style={{ backgroundColor: theme.colors.bgSidebar }}
+	return (
+		<PhoneBottomSheet
+			open
+			onClose={onClose}
+			theme={theme}
+			ariaLabel="Menu"
+			title="Menu"
+			// Tall for a long menu, but short of full so there is scrim left to tap.
+			maxHeight="90dvh"
+			scrimArmMs={0}
 		>
-			<div
-				className="sticky top-0 z-10 flex items-center justify-between pl-4 pr-2 py-2"
-				style={{
-					backgroundColor: theme.colors.bgSidebar,
-					borderBottom: `1px solid ${theme.colors.border}`,
-				}}
-			>
-				<span
-					className="text-xs font-bold uppercase tracking-wider"
-					style={{ color: theme.colors.textDim }}
-				>
-					Menu
-				</span>
-				<button
-					onClick={onClose}
-					aria-label="Close menu"
-					className="p-2.5 rounded-lg hover:bg-white/5"
-					style={{ color: theme.colors.textDim }}
-				>
-					<X className="w-5 h-5" />
-				</button>
-			</div>
 			{children}
-		</div>,
-		document.body
+		</PhoneBottomSheet>
 	);
 }

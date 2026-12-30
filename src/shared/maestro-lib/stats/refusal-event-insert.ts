@@ -43,6 +43,9 @@ export const REFUSAL_EVENT_COLUMNS = [
 	'turn_started_at',
 ] as const;
 
+/** What became of a refusal, once it is known. */
+export const UPDATE_REFUSAL_OUTCOME_SQL = 'UPDATE refusal_events SET outcome = ? WHERE id = ?';
+
 /** OR IGNORE: a refusal already on record keeps the outcome it was given later. */
 export const INSERT_REFUSAL_EVENT_SQL = `
   INSERT OR IGNORE INTO refusal_events (${REFUSAL_EVENT_COLUMNS.join(', ')})

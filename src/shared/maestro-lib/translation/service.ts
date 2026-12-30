@@ -14,7 +14,11 @@ import { localTranslationFs } from './local-fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { AgentConfig } from '../providers/definitions';
-import { getProviderProfileConfig, resolveAgentAccountKey } from '../../providerProfiles';
+import {
+	getProviderProfileConfig,
+	resolveAgentAccountKey,
+	soleAccountKey,
+} from '../../providerProfiles';
 import { getAgentDisplayName } from '../../agentMetadata';
 import { buildAgentEnvironment } from '../launch/env';
 import { expandTilde, encodeClaudeProjectPath } from '../../pathUtils';
@@ -30,6 +34,8 @@ import {
 	projectGrokConversation,
 	readGrokSessionSnapshot,
 } from './adapters';
+import { createOpenCodeSessionPort } from './opencode-cli';
+import { openCodeSessionSnapshot, projectOpenCodeSession } from './opencode-records';
 import { providerOverridesFor, resolveTabProvider } from '../agents/providerSwap';
 import { TranslationArchive, type TranslationJournal } from './archive';
 import { planTranslation } from './registry';
@@ -49,8 +55,10 @@ import {
 	type TranslationTransactionHost,
 } from './transaction';
 import { openCodexTranslationConnection } from '../codex/connection';
+import type { execFileNoThrow } from '../launch/exec-file';
 import type { ToolType } from '../../types';
 import type {
+	OpenCodeSessionPort,
 	PortableConversation,
 	TranslationArtifact,
 	TranslationCheckpoint,
@@ -122,10 +130,12 @@ export interface TranslationServiceHost {
 		args: string[],
 		cwd: string
 	): Promise<{ exitCode: number | string; stdout: string; stderr: string }>;
-	execFile(
-		binary: string,
-		args: string[]
-	): Promise<{ exitCode: number | string; stdout: string; stderr: string }>;
+	execFile: typeof execFileNoThrow;
+	/**
+	 * One Antigravity conversation as `AntigravitySnapshot` bytes, or null when its store has no such
+	 * file. A host that cannot open SQLite leaves this out, and Antigravity is no source there.
+	 */
+	readAntigravityConversation?(sessionId: string): Promise<Buffer | null>;
 	contextWindow(provider: ToolType): number;
 	reportPlan?(plan: TranslationJournal['plan']): void;
 }
@@ -195,7 +205,17 @@ export class NativeTranslationService {
 				? checkpoint?.providerRoots[provider]?.accountRoot
 				: undefined;
 		const accountRoot =
-			selectedRoot ?? resolveAgentAccountKey(provider, env as Record<string, string>, os.homedir());
+			selectedRoot ??
+			resolveAgentAccountKey(provider, env as Record<string, string>, os.homedir()) ??
+			soleAccountKey(provider, os.homedir()) ??
+			(provider === 'opencode'
+				? this.paths.join(
+						env.XDG_DATA_HOME ||
+							process.env.XDG_DATA_HOME ||
+							this.paths.join(os.homedir(), '.local', 'share'),
+						'opencode'
+					)
+				: null);
 		if (!accountRoot && this.registry.get(provider))
 			throw new Error('Cannot resolve selected provider account');
 		let root = accountRoot ? this.paths.resolve(expandTilde(accountRoot)) : '';
@@ -261,10 +281,66 @@ export class NativeTranslationService {
 			userResourceRoots,
 		};
 	}
+	/** OpenCode's session commands with the binary and environment this agent runs OpenCode with. */
+	private async openCodePort(
+		session: TranslationServiceSession,
+		projectRoot: string
+	): Promise<OpenCodeSessionPort> {
+		const detected = await this.deps.getProvider('opencode');
+		const overrides = providerOverridesFor(
+			{ ...session, toolType: session.toolType as ToolType },
+			'opencode'
+		);
+		const binary = overrides.customPath || detected?.path;
+		if (!binary) throw new Error('OpenCode binary unavailable');
+		return createOpenCodeSessionPort({
+			binary,
+			cwd: projectRoot,
+			env: buildAgentEnvironment({
+				surface: 'desktop',
+				globalShellEnvVars: this.deps.globalEnv(),
+				defaultEnvVars: detected?.defaultEnvVars,
+				sessionCustomEnvVars: overrides.customEnvVars,
+				agentCustomEnvVars: this.deps.providerConfig('opencode').customEnvVars as
+					| Record<string, string>
+					| undefined,
+			}),
+			execFile: this.deps.execFile,
+		});
+	}
+	/**
+	 * The transcript of a provider that keeps no transcript file: undefined when `identity` is a
+	 * file-based provider, null when the provider says the session is gone.
+	 */
+	private async exportedTranscript(
+		session: TranslationServiceSession,
+		identity: TranslationIdentity,
+		sessionId: string
+	): Promise<Buffer | null | undefined> {
+		if (identity.provider === 'opencode') {
+			const port = await this.openCodePort(session, identity.projectRoot);
+			const exported = await port.exportSession(sessionId);
+			return exported && openCodeSessionSnapshot(exported);
+		}
+		if (identity.provider === 'antigravity')
+			return this.deps.readAntigravityConversation!(sessionId);
+		return undefined;
+	}
+	/** Why this host cannot read or write the provider's sessions, if it cannot. */
+	private hostGap(provider: ToolType): string | undefined {
+		const remote = this.nativeFs !== localTranslationFs;
+		if (provider === 'opencode' && remote)
+			return 'OpenCode conversations on an SSH host cannot be converted yet.';
+		if (provider === 'antigravity' && (remote || !this.deps.readAntigravityConversation))
+			return 'Antigravity conversations can only be read by the desktop app, on this computer.';
+		return undefined;
+	}
 	private async conversation(
 		identity: TranslationIdentity,
 		tabId: string,
-		sessionId: string | null
+		sessionId: string | null,
+		/** Needed for a provider that is read through its own commands (`exportedTranscript`). */
+		session: TranslationServiceSession
 	): Promise<PortableConversation> {
 		if (!sessionId)
 			return {
@@ -291,6 +367,16 @@ export class NativeTranslationService {
 						message: `No native reader for ${identity.provider}.`,
 					},
 				],
+			};
+		const gap = this.hostGap(identity.provider);
+		if (gap)
+			return {
+				tabId,
+				nativeSessionId: sessionId,
+				identity,
+				records: [],
+				artifacts: [],
+				limitations: [{ code: 'unsupported-provider', severity: 'block', tabId, message: gap }],
 			};
 		if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw new Error('Unsafe native session ID');
 		// A transcript the provider no longer has is a limitation of this tab, never a refusal of
@@ -325,6 +411,13 @@ export class NativeTranslationService {
 			}
 			const bundle = adapter.extract(identity, tabId, sessionId, snapshot.bytes);
 			bundle.artifacts[0].sourcePath = snapshot.transcriptPath;
+			return bundle;
+		}
+		const exported = await this.exportedTranscript(session, identity, sessionId);
+		if (exported === null) return missing();
+		if (exported) {
+			const bundle = adapter.extract(identity, tabId, sessionId, exported);
+			bundle.artifacts[0].metadata = { nativeSessionId: sessionId, provider: identity.provider };
 			return bundle;
 		}
 		let file: string | null;
@@ -493,7 +586,7 @@ export class NativeTranslationService {
 					sourceProvider === resolveTabProvider(tab, session)
 						? tab.agentSessionId
 						: (tab.providerSessions?.[sourceProvider]?.agentSessionId ?? null);
-				const native = await this.conversation(source, tab.id, sourceId);
+				const native = await this.conversation(source, tab.id, sourceId, session);
 				const stored = tab as ParkableTab;
 				const whole = sourceId ? undefined : (this.deps.wholeTab?.(stored) ?? stored);
 				if (
@@ -521,7 +614,7 @@ export class NativeTranslationService {
 						? tab.agentSessionId
 						: tab.providerSessions?.[destination.provider]?.agentSessionId;
 				if (parkedId) {
-					const parked = await this.conversation(destination, tab.id, parkedId);
+					const parked = await this.conversation(destination, tab.id, parkedId, session);
 					if (isTranscriptMissing(parked)) {
 						// The source conversation is still carried; the generic fresh-start text would be wrong here.
 						limitations.push({
@@ -729,6 +822,20 @@ export class NativeTranslationService {
 					'This project is not a git repository. Native resources will be installed without a local git exclude entry.',
 			});
 
+		const destinationGap = this.hostGap(destination.provider);
+		if (destinationGap && source.provider !== destination.provider)
+			limitations.push({
+				code: 'unsupported-provider',
+				severity: 'block',
+				message: destinationGap,
+			});
+		if (destination.provider === 'opencode')
+			limitations.push({
+				code: 'provider-owned-indexes',
+				severity: 'info',
+				message:
+					'Rollback leaves the imported session in OpenCode. Delete it there if you do not want it.',
+			});
 		if (destination.provider === 'codex')
 			limitations.push({
 				code: 'provider-owned-indexes',
@@ -761,6 +868,19 @@ export class NativeTranslationService {
 					'capacity-preview',
 					destination.version
 				).map((row) => row.item);
+			else if (destination.provider === 'opencode')
+				try {
+					projected = projectOpenCodeSession(conversation, destination.projectRoot).document
+						.messages;
+				} catch (error) {
+					// A block already on the conversation (an unfinished tool call) says why, too.
+					limitations.push({
+						code: 'opencode-projection-refused',
+						severity: 'block',
+						tabId: conversation.tabId,
+						message: `This conversation cannot be written as an OpenCode session: ${error instanceof Error ? error.message : String(error)}`,
+					});
+				}
 			else if (destination.provider === 'grok') {
 				const visible = conversation.records.some(
 					(r) => r.role === 'user' || r.role === 'assistant'
@@ -867,10 +987,12 @@ export class NativeTranslationService {
 			?.trim();
 	}
 	/** What the destination must be told about. Claude loads its own memory, so it is never told of it. */
-	private async projectKnowledge(journal: TranslationJournal) {
-		const { source, destination } = journal.plan;
-		const claude =
-			source.provider === 'claude-code' ? source : journal.checkpoint?.providerRoots['claude-code'];
+	private async projectKnowledge(
+		resources: readonly TranslationArtifact[],
+		destination: TranslationIdentity,
+		claude: TranslationIdentity | undefined,
+		projectResourcesIntoRepo?: boolean
+	) {
 		// A checkpoint can name an account on another host; its folders are not on this one.
 		const memory =
 			claude &&
@@ -879,12 +1001,39 @@ export class NativeTranslationService {
 				? await resolveProjectMemory(claude, this.nativeFs)
 				: undefined;
 		return buildProjectKnowledge({
-			resources: journal.resources,
+			resources,
 			destination: destination.provider,
 			memoryDirectory: memory?.directory,
 			subagentMemoryDirectories: memory?.subagentDirectories,
+			projectResourcesIntoRepo,
 			remoteHost: destination.remoteHost,
 		});
+	}
+	/**
+	 * The knowledge of a tab that continues without a conversion. Its conversation stays behind, but
+	 * the project's instructions, memory and skills do not depend on a converter.
+	 */
+	private async unconvertedKnowledge(
+		session: TranslationServiceSession,
+		request: TranslationRequest
+	) {
+		const checkpoint = await this.archive.checkpoint(session.id);
+		const destination = await this.identity(session, request.destination, false, checkpoint);
+		const usedClaude =
+			session.toolType === 'claude-code' ||
+			checkpoint?.providerRoots['claude-code'] !== undefined ||
+			translationSessionTabs(session).some(
+				(tab) => tab.providerSessions?.['claude-code']?.agentSessionId
+			);
+		const claude = usedClaude
+			? await this.identity(session, 'claude-code', true, checkpoint)
+			: undefined;
+		const { artifacts } = await collectTranslationResources(
+			claude ?? destination,
+			{ projectKnowledge: true, selectedUserResources: [], projectResourcesIntoRepo: false },
+			this.nativeFs
+		);
+		return this.projectKnowledge(artifacts, destination, claude);
 	}
 	private host(journal: TranslationJournal): TranslationTransactionHost {
 		const session = this.session(journal.plan.agentId);
@@ -954,8 +1103,23 @@ export class NativeTranslationService {
 						if (translationHash(bytes) !== artifact.sha256)
 							throw new Error('Selected resource changed since preflight');
 					}
-				for (const conversation of operation.conversations)
-					for (const artifact of conversation.artifacts) {
+				for (const { artifacts, nativeSessionId } of operation.conversations)
+					for (const artifact of artifacts) {
+						// Only the session this plan read: an earlier round's export is archived evidence.
+						if (
+							artifact.kind === 'transcript' &&
+							nativeSessionId &&
+							artifact.metadata?.provider === operation.plan.source.provider &&
+							artifact.metadata.nativeSessionId === nativeSessionId
+						) {
+							const current = await this.exportedTranscript(
+								session,
+								operation.plan.source,
+								nativeSessionId
+							);
+							if (!current || translationHash(current) !== artifact.sha256)
+								throw new Error('Native source changed since preflight');
+						}
 						if (
 							artifact.kind === 'transcript' &&
 							this.paths.isAbsolute(artifact.sourcePath) &&
@@ -1046,7 +1210,14 @@ export class NativeTranslationService {
 				(journal.plan.tabId !== undefined ||
 					this.session(journal.plan.agentId).toolType === journal.plan.destination.provider),
 			commit: async (operation) => {
-				const projectKnowledge = await this.projectKnowledge(operation);
+				const projectKnowledge = await this.projectKnowledge(
+					operation.resources,
+					operation.plan.destination,
+					operation.plan.source.provider === 'claude-code'
+						? operation.plan.source
+						: operation.checkpoint?.providerRoots['claude-code'],
+					operation.plan.scope.projectResourcesIntoRepo
+				);
 				await this.persist(operation.plan.agentId, (session) => {
 					const result = commitTranslationSession(
 						session,
@@ -1061,8 +1232,8 @@ export class NativeTranslationService {
 					// The destination account binds through its own variable (GROK_HOME for
 					// Grok), never another provider's.
 					const envKey = getProviderProfileConfig(operation.plan.destination.provider)?.envVar;
-					if (!envKey)
-						throw new Error(`No account variable for ${operation.plan.destination.provider}`);
+					// OpenCode has one login per computer, so there is no account to bind.
+					const accountEnv = envKey ? { [envKey]: operation.plan.destination.accountRoot } : {};
 					// An inline Grok credential is not carried onto the destination account.
 					const inheritedEnv: Record<string, string> = {
 						...((this.deps.providerConfig(operation.plan.destination.provider).customEnvVars as
@@ -1084,7 +1255,7 @@ export class NativeTranslationService {
 											...inheritedEnv,
 											...session.providerOverrides?.[operation.plan.destination.provider]
 												?.customEnvVars,
-											[envKey]: operation.plan.destination.accountRoot,
+											...accountEnv,
 										},
 									},
 								},
@@ -1100,12 +1271,11 @@ export class NativeTranslationService {
 								: {
 										...inheritedEnv,
 										...result.customEnvVars,
-										[envKey]: operation.plan.destination.accountRoot,
+										...accountEnv,
 									}),
 							...(operation.plan.tabId !== undefined &&
-								session.toolType === operation.plan.destination.provider && {
-									[envKey]: operation.plan.destination.accountRoot,
-								}),
+								session.toolType === operation.plan.destination.provider &&
+								accountEnv),
 						},
 					};
 				});
@@ -1117,7 +1287,7 @@ export class NativeTranslationService {
 			!request ||
 			typeof request.agentId !== 'string' ||
 			!(AGENT_IDS as readonly string[]).includes(request.destination) ||
-			!['plan', 'apply', 'status', 'recover', 'rollback'].includes(request.action) ||
+			!['plan', 'apply', 'status', 'recover', 'rollback', 'knowledge'].includes(request.action) ||
 			(request.tabId !== undefined &&
 				(typeof request.tabId !== 'string' || !request.tabId.trim())) ||
 			(request.projectResourcesIntoRepo !== undefined &&
@@ -1181,14 +1351,22 @@ export class NativeTranslationService {
 							},
 						};
 					await this.deps.assertCanApply?.(journal.plan.destination);
+					const host = this.host(journal);
+					if (journal.plan.destination.provider === 'opencode')
+						host.openCode = await this.openCodePort(session, journal.plan.destination.projectRoot);
 					const result = await recoverTranslation(
 						this.archive,
 						journal,
-						this.host(journal),
+						host,
 						request.action === 'rollback'
 					);
 					return { success: result.success, plan: journal.plan, result };
 				}
+				if (request.action === 'knowledge')
+					return {
+						success: true,
+						projectKnowledge: await this.unconvertedKnowledge(session, request),
+					};
 				const migration = this.session(request.agentId).providerMigration;
 				const previous =
 					request.action === 'apply' && request.planId
@@ -1258,6 +1436,8 @@ export class NativeTranslationService {
 				}
 				await this.deps.assertCanApply?.(journal.plan.destination);
 				const host = this.host(journal);
+				if (journal.plan.destination.provider === 'opencode')
+					host.openCode = await this.openCodePort(session, journal.plan.destination.projectRoot);
 				let connection: Awaited<ReturnType<typeof openCodexTranslationConnection>> | undefined;
 				try {
 					if (

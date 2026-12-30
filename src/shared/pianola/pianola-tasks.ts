@@ -34,6 +34,15 @@ export interface PianolaTaskValidation {
 	timeoutSeconds?: number;
 }
 
+export interface PianolaTaskValidationBaseline {
+	verdict: 'verified' | 'failed' | 'unknown';
+	failureLines: string[];
+	key?: string;
+	capturedAt?: number;
+	/** Set by revisePlanTask so the next dispatch recaptures and intersects against the prior baseline. */
+	needsRecapture?: boolean;
+}
+
 /** One unit of work in a plan, with its dependency edges and runtime binding. */
 export interface PianolaTask {
 	id: string;
@@ -73,6 +82,8 @@ export interface PianolaTask {
 	 * remain valid when a capped history tail would hide a length offset. */
 	dispatchedMessageId?: string | null;
 	validation?: PianolaTaskValidation;
+	/** Persisted pre-edit validation baseline captured when the task was dispatched with --baseline. */
+	validationBaseline?: PianolaTaskValidationBaseline;
 	/** Consecutive infrastructure-unknown verdicts for the current completed run. */
 	validationUnknownAttempts?: number;
 }
@@ -84,6 +95,8 @@ export interface PianolaPlan {
 	programId?: string;
 	/** Epoch ms the plan was created. */
 	createdAt: number;
+	/** Epoch ms the plan reached completion (all tasks terminal or blocked). */
+	completedAt?: number;
 	tasks: PianolaTask[];
 }
 
@@ -228,6 +241,21 @@ function validatePianolaTask(raw: unknown, index: number, errors: string[]): Pia
 			ok = false;
 		}
 	}
+	if (raw.validationBaseline !== undefined) {
+		const b = raw.validationBaseline;
+		if (
+			!isRecord(b) ||
+			(b.verdict !== 'verified' && b.verdict !== 'failed' && b.verdict !== 'unknown') ||
+			!isStringArray(b.failureLines) ||
+			(b.key !== undefined && typeof b.key !== 'string') ||
+			(b.capturedAt !== undefined &&
+				(typeof b.capturedAt !== 'number' || !Number.isFinite(b.capturedAt))) ||
+			(b.needsRecapture !== undefined && typeof b.needsRecapture !== 'boolean')
+		) {
+			errors.push('Task ' + label + ' has invalid validationBaseline.');
+			ok = false;
+		}
+	}
 	if (
 		raw.validationUnknownAttempts !== undefined &&
 		(!Number.isInteger(raw.validationUnknownAttempts) ||
@@ -289,6 +317,16 @@ function validatePianolaTask(raw: unknown, index: number, errors: string[]): Pia
 	if (isStringArray(raw.requiredChecks)) task.requiredChecks = [...raw.requiredChecks];
 	if (raw.validation !== undefined)
 		task.validation = raw.validation as unknown as PianolaTaskValidation;
+	if (raw.validationBaseline !== undefined) {
+		const b = raw.validationBaseline as Record<string, unknown>;
+		task.validationBaseline = {
+			verdict: b.verdict as PianolaTaskValidationBaseline['verdict'],
+			failureLines: [...(b.failureLines as string[])],
+			...(typeof b.key === 'string' ? { key: b.key } : {}),
+			...(typeof b.capturedAt === 'number' ? { capturedAt: b.capturedAt } : {}),
+			...(b.needsRecapture === true ? { needsRecapture: true } : {}),
+		};
+	}
 	if (raw.validationUnknownAttempts !== undefined)
 		task.validationUnknownAttempts = raw.validationUnknownAttempts as number;
 	if (typeof raw.runId === 'string') task.runId = raw.runId;
@@ -322,6 +360,12 @@ export function validatePlan(raw: unknown): { plan: PianolaPlan | null; errors: 
 	}
 	if (typeof raw.createdAt !== 'number' || !Number.isFinite(raw.createdAt)) {
 		errors.push('Plan createdAt must be a finite number.');
+	}
+	if (
+		raw.completedAt !== undefined &&
+		(typeof raw.completedAt !== 'number' || !Number.isFinite(raw.completedAt))
+	) {
+		errors.push('Plan completedAt must be a finite number when provided.');
 	}
 	if (raw.programId !== undefined && (typeof raw.programId !== 'string' || !raw.programId)) {
 		errors.push('Plan programId must be a non-empty string when provided.');
@@ -367,6 +411,7 @@ export function validatePlan(raw: unknown): { plan: PianolaPlan | null; errors: 
 		title: raw.title as string,
 		...(raw.programId !== undefined ? { programId: raw.programId as string } : {}),
 		createdAt: raw.createdAt as number,
+		...(raw.completedAt !== undefined ? { completedAt: raw.completedAt as number } : {}),
 		tasks,
 	};
 	return { plan, errors: [] };
@@ -401,13 +446,15 @@ export function markTaskStatus(
 			| 'tabId'
 			| 'agentId'
 			| 'agentType'
+			| 'cwd'
+			| 'validation'
+			| 'validationBaseline'
 			| 'error'
 			| 'runId'
 			| 'executionRunId'
 			| 'fixAttempts'
 			| 'completionCursor'
 			| 'holdReason'
-			| 'fixAttempts'
 			| 'dispatchedMessageCount'
 			| 'dispatchedMessageId'
 			| 'validationUnknownAttempts'
@@ -421,6 +468,9 @@ export function markTaskStatus(
 			if ('tabId' in patch) next.tabId = patch.tabId;
 			if (patch.agentId !== undefined) next.agentId = patch.agentId;
 			if (patch.agentType !== undefined) next.agentType = patch.agentType;
+			if (patch.cwd !== undefined) next.cwd = patch.cwd;
+			if (patch.validation !== undefined) next.validation = patch.validation;
+			if ('validationBaseline' in patch) next.validationBaseline = patch.validationBaseline;
 			if ('error' in patch) next.error = patch.error;
 			if ('holdReason' in patch) next.holdReason = patch.holdReason;
 			if ('runId' in patch) next.runId = patch.runId;
@@ -461,6 +511,14 @@ export function revisePlanTask(
 	if (attemptId === undefined) delete revised.runId;
 	delete revised.error;
 	delete revised.fixAttempts;
+	if (task.validationBaseline) {
+		revised.validationBaseline = {
+			...task.validationBaseline,
+			needsRecapture: true,
+		};
+	} else {
+		delete revised.validationBaseline;
+	}
 	delete revised.validationUnknownAttempts;
 	delete revised.dispatchedMessageCount;
 	delete revised.dispatchedMessageId;
@@ -487,7 +545,21 @@ export function revisePlanTask(
 			changed = true;
 		}
 	}
-	return { ...plan, tasks: plan.tasks.map((entry) => byId.get(entry.id)!) };
+	const { completedAt: _cleared, ...planWithoutCompletedAt } = plan;
+	return { ...planWithoutCompletedAt, tasks: plan.tasks.map((entry) => byId.get(entry.id)!) };
+}
+
+/**
+ * Record `completedAt` when every task in the plan is terminal or blocked, and
+ * clear it if the plan is reopened. Preserves an existing `completedAt` timestamp.
+ */
+export function syncPlanCompletedAt(plan: PianolaPlan, now = Date.now()): PianolaPlan {
+	if (planProgress(plan).complete) {
+		return plan.completedAt !== undefined ? plan : { ...plan, completedAt: now };
+	}
+	if (plan.completedAt === undefined) return plan;
+	const { completedAt: _cleared, ...rest } = plan;
+	return rest;
 }
 
 /**

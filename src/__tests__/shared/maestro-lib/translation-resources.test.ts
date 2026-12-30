@@ -550,7 +550,6 @@ describe('project resource translation', () => {
 			destination: 'codex',
 			memoryDirectory: path.resolve('/account/memory'),
 			resources: [
-				// One instruction body is projected onto AGENTS.md, so it is not named.
 				translationArtifact(
 					'instruction',
 					path.resolve('/project/CLAUDE.md'),
@@ -565,13 +564,47 @@ describe('project resource translation', () => {
 		});
 		expect(knowledge).toEqual({
 			memoryDirectory: path.resolve('/account/memory'),
-			resources: [{ kind: 'skill', path: path.resolve('/project/.claude/skills/deploy/SKILL.md') }],
+			resources: [
+				{ kind: 'instruction', path: path.resolve('/project/CLAUDE.md') },
+				{ kind: 'skill', path: path.resolve('/project/.claude/skills/deploy/SKILL.md') },
+			],
 		});
 		expect(projectKnowledgePrompt(knowledge)).toContain(
 			path.join(path.resolve('/account/memory'), 'MEMORY.md')
 		);
 		expect(buildProjectKnowledge({ destination: 'codex', resources: [] })).toBeUndefined();
 	});
+	it.each([
+		// A switch writes nothing into the repository by default, so the file has to be named.
+		['codex', ['CLAUDE.md'], false, ['CLAUDE.md']],
+		['antigravity', ['CLAUDE.md'], false, ['CLAUDE.md']],
+		['claude-code', ['AGENTS.md'], false, ['AGENTS.md']],
+		// The switch installed AGENTS.md -> CLAUDE.md, with consent.
+		['codex', ['CLAUDE.md'], true, []],
+		// OpenCode reads CLAUDE.md itself, but only without an AGENTS.md beside it.
+		['opencode', ['CLAUDE.md'], false, []],
+		['opencode', ['CLAUDE.md', 'AGENTS.md:other'], false, ['CLAUDE.md']],
+		// The same text under the destination's own name is already loaded.
+		['codex', ['CLAUDE.md', 'AGENTS.md'], false, []],
+	] as const)(
+		'tells %s about the instruction files it does not load: %j, into repo %s',
+		(destination, files, projectResourcesIntoRepo, named) => {
+			const knowledge = buildProjectKnowledge({
+				destination,
+				projectResourcesIntoRepo,
+				resources: files.map((entry) => {
+					const [name, body = 'rules'] = entry.split(':');
+					return translationArtifact(
+						'instruction',
+						path.resolve('/project', name),
+						name,
+						Buffer.from(body)
+					);
+				}),
+			});
+			expect((knowledge?.resources ?? []).map((r) => path.basename(r.path))).toEqual(named);
+		}
+	);
 	it('does not name subagent memory behind a linked .claude folder, or an index that links out', async () => {
 		const root = await fs.realpath(
 			await fs.mkdtemp(path.join(os.tmpdir(), 'project-memory-links-'))

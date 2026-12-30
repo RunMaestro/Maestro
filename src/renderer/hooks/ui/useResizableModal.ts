@@ -14,15 +14,19 @@ export type ModalResizeDirection = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 
  * both edges outward and a dragged corner only keeps up with the cursor if the
  * box grows by twice the cursor delta.
  *
- * `top-left` is a surface pinned by its top-left corner - a dropdown under its
- * trigger, a popover. There the dragged corner moves 1:1 with the cursor. Such
- * a surface should expose only the `s`, `e` and `se` handles: dragging `n` or
- * `w` would have to move the anchor, which this hook does not do.
- * `bottom-left` pins a menu above its trigger and exposes `n`, `e` and `ne`.
- * `bottom-right` pins a menu above a right-aligned trigger (it opens leftward,
- * toward the space it has) and exposes `n`, `w` and `nw`.
+ * A named corner is a surface pinned by that corner - a dropdown under its
+ * trigger (`top-left`), a menu that opens upward (`bottom-left`). There the
+ * dragged corner moves 1:1 with the cursor. Such a surface should expose only
+ * the handles away from the pin (`s`, `e` and `se` for `top-left`): the others
+ * would have to move the anchor, which this hook does not do. The caller holds
+ * the corner in place with the matching CSS edges (see `pinMenu`).
  */
-export type ModalResizeAnchor = 'center' | 'top-left' | 'bottom-left' | 'bottom-right';
+export type ModalResizeAnchor =
+	| 'center'
+	| 'top-left'
+	| 'top-right'
+	| 'bottom-left'
+	| 'bottom-right';
 
 export interface UseResizableModalOptions {
 	resizeKey: ModalResizeKey;
@@ -41,7 +45,7 @@ export interface UseResizableModalOptions {
 	 * grows, so each edge only moves half of what the pointer does and the delta
 	 * is doubled to keep the edge under the cursor.
 	 *
-	 * `top-left` is for a free-positioned window pinned by its top-left corner.
+	 * A corner is for a free-positioned window or menu pinned by that corner.
 	 * Its origin does not move, so the delta applies 1:1 - doubling it there
 	 * would make the frame race away from the pointer at twice its speed.
 	 * `bottom-left` uses the same 1:1 deltas for a menu above its trigger;
@@ -83,12 +87,12 @@ function nextSizeForDirection({
 	startSize: ModalSize;
 	deltaX: number;
 	deltaY: number;
-	/** 2 for a centered dialog (both edges move), 1 for a top-left-anchored one. */
+	/** 2 for a centered dialog (both edges move), 1 for a corner-pinned one. */
 	edgeScale: number;
 }): ModalSize {
 	// A centered surface moves both of its edges, so it has to grow by twice the
-	// cursor delta to keep the dragged corner under the pointer. A top-left
-	// anchored one only moves the dragged edge, so it tracks the cursor 1:1.
+	// cursor delta to keep the dragged corner under the pointer. A corner-
+	// pinned one only moves the dragged edge, so it tracks the cursor 1:1.
 	let width = startSize.width;
 	let height = startSize.height;
 

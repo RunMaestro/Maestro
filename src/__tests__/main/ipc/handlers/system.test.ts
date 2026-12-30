@@ -36,6 +36,7 @@ vi.mock('../../../../main/utils/shellDetector', () => ({
 // Mock CLI detection
 vi.mock('../../../../main/utils/cliDetection', () => ({
 	isCloudflaredInstalled: vi.fn(),
+	resolveSshPath: vi.fn(),
 }));
 
 // Mock execFile utility

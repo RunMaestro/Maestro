@@ -2411,4 +2411,97 @@ describe('cue-executor', () => {
 			expect(removeProof).not.toHaveBeenCalled();
 		});
 	});
+
+	describe('a refused run', () => {
+		const line = (record: Record<string, unknown>) => `${JSON.stringify(record)}\n`;
+		const refusedTurn =
+			line({
+				type: 'assistant',
+				session_id: 'sess-1',
+				message: { id: 'm1', model: 'claude-opus-5-6', stop_reason: 'refusal' },
+			}) + line({ type: 'result', is_error: true, result: 'refused', session_id: 'sess-1' });
+		const answer = line({
+			type: 'result',
+			subtype: 'success',
+			is_error: false,
+			result: 'Done.',
+			session_id: 'sess-2',
+		});
+		const recordOutcome = vi.fn();
+		const onRunTranscript = vi.fn();
+		const onTurnRefusal = vi.fn();
+
+		const start = (overrides: Partial<CueExecutionConfig> = {}) =>
+			executeCuePrompt(
+				createExecutionConfig({
+					customModel: 'claude-opus-5-6',
+					onRunTranscript,
+					onTurnRefusal,
+					sideStep: {
+						read: (key) =>
+							({
+								refusalSideStepEnabled: true,
+								modelMap: {
+									refusal: {
+										type: 'provider',
+										agentId: 'claude-code',
+										modelId: 'claude-sonnet-5-6',
+									},
+								},
+							})[key],
+						recordOutcome,
+						providerLaunch: vi.fn(),
+					},
+					...overrides,
+				})
+			);
+		async function finish(nth: number, output: string, code = 0) {
+			await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(nth));
+			await vi.advanceTimersByTimeAsync(0);
+			mockChild.stdout.emit('data', output);
+			mockChild.emit('close', code);
+		}
+		const modelOf = (nth: number) =>
+			(mockApplyOverrides.mock.calls[nth - 1][2] as { sessionCustomModel?: string })
+				.sessionCustomModel;
+
+		beforeEach(() => {
+			mockGetOutputParser.mockImplementation(() => new ClaudeOutputParser() as never);
+		});
+
+		it('is one run that ends on the answer of the Refusal model', async () => {
+			const pending = start();
+			await finish(1, refusedTurn, 1);
+			await finish(2, answer);
+
+			expect(await pending).toMatchObject({ status: 'completed', stdout: 'Done.' });
+			expect([modelOf(1), modelOf(2)]).toEqual(['claude-opus-5-6', 'claude-sonnet-5-6']);
+			expect(onRunTranscript).toHaveBeenCalledOnce();
+			// The outcome lands on the row the refusal was recorded under.
+			const { eventId } = onTurnRefusal.mock.calls[0][1].refusal;
+			expect(eventId).toBeTruthy();
+			expect(recordOutcome).toHaveBeenCalledExactlyOnceWith(eventId, 'side-stepped');
+		});
+
+		it('ends on its own model when the Refusal model fails', async () => {
+			const pending = start();
+			await finish(1, refusedTurn, 1);
+			await finish(2, '', 1);
+			await finish(3, answer);
+			expect(await pending).toMatchObject({ status: 'completed', stdout: 'Done.' });
+			expect(modelOf(3)).toBe('claude-opus-5-6');
+		});
+
+		it('gives every attempt together the one time budget of the run', async () => {
+			const pending = start({ timeoutMs: 30_000 });
+			await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(1));
+			await vi.advanceTimersByTimeAsync(20_000);
+			await finish(1, refusedTurn, 1);
+			await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(2));
+			await vi.advanceTimersByTimeAsync(11_000);
+			mockChild.emit('close', null);
+			expect((await pending).status).toBe('timeout');
+			expect(mockSpawn).toHaveBeenCalledTimes(2);
+		});
+	});
 });

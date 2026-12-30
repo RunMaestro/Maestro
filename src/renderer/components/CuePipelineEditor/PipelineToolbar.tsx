@@ -6,6 +6,7 @@
 import React from 'react';
 import { Zap, Bot, Save, RotateCcw, Check, AlertTriangle, X, ChevronLeft } from 'lucide-react';
 import type { Theme } from '../../types';
+import { isPhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import type { CuePipeline } from '../../../shared/cue-pipeline-types';
 import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import { PipelineSelector } from './PipelineSelector';
@@ -88,17 +89,30 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 	canApplyPolicySafeFix,
 	onReviewPolicyElevated,
 }: PipelineToolbarProps) {
+	// The two drawers together are wider than a phone, so there opening one
+	// closes the other; side by side, one covered the other's close button.
+	const toggleDrawer = (
+		isOpen: boolean,
+		setOpen: PipelineToolbarProps['setTriggerDrawerOpen'],
+		setOtherOpen: PipelineToolbarProps['setTriggerDrawerOpen']
+	) => {
+		if (isAllPipelinesView) return;
+		if (!isOpen && isPhoneLayout()) setOtherOpen(false);
+		setOpen((v) => !v);
+	};
 	const hasFloorBlock = policyViolations.some((v) => v.tier === 0) || Boolean(policyError);
 	return (
 		<>
 			{/* Toolbar */}
 			<div
-				className="flex items-center justify-between px-4 py-2 border-b shrink-0"
+				className="flex phone:flex-wrap items-center justify-between phone:gap-2 px-4 phone:px-2 py-2 border-b shrink-0 whitespace-nowrap"
 				style={{ borderColor: theme.colors.border }}
 			>
 				<div className="flex flex-1 min-w-0 items-center gap-2">
 					<button
-						onClick={() => !isAllPipelinesView && setTriggerDrawerOpen((v) => !v)}
+						onClick={() =>
+							toggleDrawer(triggerDrawerOpen, setTriggerDrawerOpen, setAgentDrawerOpen)
+						}
 						disabled={isAllPipelinesView}
 						className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium"
 						style={{
@@ -127,7 +141,7 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 						onReviewElevated={onReviewPolicyElevated}
 					/>
 				</div>
-				<div className="flex items-center gap-2">
+				<div className="flex items-center gap-2 min-w-0 phone:order-last phone:basis-full">
 					{/* Breadcrumb: a pipeline opened from an agent-narrowed view
 					    leads back to that view instead of to every pipeline. */}
 					{parentScope && onReturnToScope && (
@@ -181,7 +195,7 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 				</div>
 				<div className="flex flex-1 min-w-0 items-center justify-end gap-2">
 					<button
-						onClick={() => !isAllPipelinesView && setAgentDrawerOpen((v) => !v)}
+						onClick={() => toggleDrawer(agentDrawerOpen, setAgentDrawerOpen, setTriggerDrawerOpen)}
 						disabled={isAllPipelinesView}
 						className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium"
 						style={{
@@ -211,9 +225,10 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 								transition: 'all 0.15s',
 							}}
 							title="Discard changes and reload from YAML"
+							aria-label="Discard changes"
 						>
 							<RotateCcw size={12} />
-							Discard
+							<span className="phone:hidden">Discard</span>
 						</button>
 					)}
 

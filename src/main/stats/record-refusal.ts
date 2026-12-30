@@ -4,7 +4,7 @@
  * turn down with it" rule live in one place.
  */
 
-import type { RefusalEvent } from '../../shared/stats-types';
+import type { RefusalEvent, RefusalOutcome } from '../../shared/stats-types';
 import { captureException } from '../utils/sentry';
 import { getStatsDB } from './singleton';
 import { isStatsCollectionEnabled, type StatsSettingsStore } from './utils';
@@ -21,13 +21,33 @@ export function announceRefusals(): void {
 	onRecorded?.();
 }
 
-export function recordRefusal(event: RefusalEvent, settingsStore: StatsSettingsStore): void {
+/** Run a write that must not take the turn down with it. `write` says whether a row changed. */
+function writeRefusal(
+	operation: string,
+	settingsStore: StatsSettingsStore,
+	write: (db: ReturnType<typeof getStatsDB>) => boolean
+): void {
 	if (!isStatsCollectionEnabled(settingsStore)) return;
 	const db = getStatsDB();
 	if (!db.isReady()) return;
 	try {
-		if (db.recordRefusalEvent(event)) onRecorded?.();
+		if (write(db)) onRecorded?.();
 	} catch (error) {
-		void captureException(error, { operation: 'recordRefusal', surface: event.surface });
+		void captureException(error, { operation });
 	}
+}
+
+export function recordRefusal(event: RefusalEvent, settingsStore: StatsSettingsStore): void {
+	writeRefusal(`recordRefusal:${event.surface}`, settingsStore, (db) =>
+		db.recordRefusalEvent(event)
+	);
+}
+
+/** Record what became of a refusal that {@link recordRefusal} wrote. */
+export function settleRefusal(
+	id: string,
+	outcome: RefusalOutcome,
+	settingsStore: StatsSettingsStore
+): void {
+	writeRefusal('settleRefusal', settingsStore, (db) => db.setRefusalOutcome(id, outcome));
 }

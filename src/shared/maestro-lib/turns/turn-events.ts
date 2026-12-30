@@ -179,6 +179,24 @@ export function toolCallStatus(state: unknown): TurnToolCall['status'] {
 	return 'running';
 }
 
+/**
+ * A tool call in the desktop's own `process:tool-execution` state shape (`{ status, input }`).
+ * A provider's own state already has it; a call announced in an assistant message carries only its
+ * raw arguments, which go under `input` so the call's line still names its file or command.
+ */
+export function toolStateOf(tool: TurnToolCall): Record<string, unknown> {
+	const detail = tool.detail;
+	if (
+		typeof detail === 'object' &&
+		detail !== null &&
+		!Array.isArray(detail) &&
+		('status' in detail || 'input' in detail)
+	) {
+		return detail as Record<string, unknown>;
+	}
+	return { status: tool.status, ...(detail !== undefined ? { input: detail } : {}) };
+}
+
 function toolCall(
 	name: string,
 	id: string | undefined,

@@ -36,6 +36,9 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'pianola needs-me': ['maestro-cli pianola needs-me --json'],
 	'pianola dismiss': ['maestro-cli pianola dismiss <ask-id>'],
 	'pianola briefing': ['maestro-cli pianola briefing --json'],
+	'pianola sweep': ['maestro-cli pianola sweep --json'],
+	'pianola pr-status': ['maestro-cli pianola pr-status --json'],
+	'pianola merge-reviewed': ['maestro-cli pianola merge-reviewed <run-id> --json'],
 	'pianola keep-moving': [
 		'maestro-cli pianola keep-moving --agent <agent-id>',
 		'maestro-cli pianola keep-moving --only-watch',
@@ -574,6 +577,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli cue settings set --injection-second-opinion true',
 	],
 	'cue run list': ['maestro-cli cue run list --json'],
+	'cue run show': ['maestro-cli cue run show <run-id> --json'],
 	'cue run stop': ['maestro-cli cue run stop <run-id> --json'],
 	'cue run stop-all': ['maestro-cli cue run stop-all --json'],
 	'cue backup create': ['maestro-cli cue backup create --json'],
@@ -1298,6 +1302,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli live tunnel-config --clear',
 	],
 	'live stable-link': ['maestro-cli live stable-link on'],
+	'live https': ['maestro-cli live https on --port 8443'],
 };
 
 /** The command's path without the program name: `models server start`. */

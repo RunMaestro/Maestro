@@ -959,7 +959,7 @@ export function AgentConfigPanel({
 						</p>
 					</div>
 				)}
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-50 mt-2 break-words">
 					{`Path to the ${agent.binaryName} binary. Edit to override the auto-detected path.`}
 				</p>
 			</div>
@@ -999,7 +999,7 @@ export function AgentConfigPanel({
 						}}
 						theme={theme}
 					/>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						{CLAUDE_TOKEN_MODE_HINTS[displayClaudeTokenMode]}
 					</p>
 					{shownClaudeTokenModeRefusal && (
@@ -1048,7 +1048,7 @@ export function AgentConfigPanel({
 								className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono disabled:opacity-50"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 							/>
-							<p className="text-xs opacity-50 mt-2">{maestroPPathField.hint}</p>
+							<p className="text-xs opacity-50 mt-2 break-words">{maestroPPathField.hint}</p>
 						</div>
 					)}
 				</div>
@@ -1075,7 +1075,7 @@ export function AgentConfigPanel({
 						onChange={onCodexTransportChange}
 						theme={theme}
 					/>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						codex app-server is the default: it streams reasoning and runs interactive chat turns
 						(locally or over SSH) so a queued message can steer a turn that is already running.
 						codex exec is the explicit alternative and never shows reasoning. Image, Auto Run, and
@@ -1100,7 +1100,7 @@ export function AgentConfigPanel({
 						onChange={onHarnessControlModeChange}
 						theme={theme}
 					/>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						current is the default and preserves the existing CLI flow. native control opts into a
 						provider protocol with streaming events and native approval prompts where supported.
 						Steering semantics vary by provider. SSH turns are not supported in native mode.
@@ -1136,7 +1136,7 @@ export function AgentConfigPanel({
 						className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 					/>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						Runs as <span className="font-mono">{agent.command} run --agent &lt;name&gt;</span> so
 						this Maestro agent keeps that {getAgentDisplayName(agent.id)} agent&apos;s persona,
 						model, and instructions. Accepts plugin-provided agents (oh-my-opencode and friends),
@@ -1173,7 +1173,7 @@ export function AgentConfigPanel({
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 					/>
 				</div>
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-50 mt-2 break-words">
 					Additional CLI arguments appended to all calls to this agent
 				</p>
 			</div>
@@ -1261,7 +1261,10 @@ export function AgentConfigPanel({
 							</option>
 						))}
 					</select>
-					<p className="text-xs opacity-50 mt-2" data-testid="codex-cyber-access-description">
+					<p
+						className="text-xs opacity-50 mt-2 break-words"
+						data-testid="codex-cyber-access-description"
+					>
 						{CODEX_CYBER_ACCESS_DESCRIPTION}{' '}
 						{!program && codexModelAccess && (
 							<span data-testid="codex-cyber-access-default">
@@ -1321,7 +1324,7 @@ export function AgentConfigPanel({
 							Keep this agent&apos;s Codex login alive while it is idle
 						</span>
 					</label>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						On by default. Maestro checks the login once a day where the agent runs, asks Codex to
 						renew it when it is a week old, and tells you if it has ended. This uses none of your
 						plan. Agents that share the login keep it alive for each other.
@@ -1358,7 +1361,7 @@ export function AgentConfigPanel({
 							Redeem a reset credit when this agent hits its usage limit
 						</span>
 					</label>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						Off by default. Reset credits are granted by OpenAI, are limited, expire, and cannot be
 						refunded - so Maestro only spends one when the account is actually blocked and the reset
 						would take effect. Manage them under Usage Dashboard - Providers.
@@ -1653,7 +1656,7 @@ export function AgentConfigOptions({
 								{codexModelIssue}
 							</p>
 						)}
-						<p className="text-xs opacity-50 mt-2">{option.description}</p>
+						<p className="text-xs opacity-50 mt-2 break-words">{option.description}</p>
 						{option.key === 'model' && modelSourceDetails}
 					</fieldset>
 				);

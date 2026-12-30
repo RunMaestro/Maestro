@@ -19,6 +19,9 @@ const NATIVE_RESOURCE_ROOTS: Partial<Record<ToolType, readonly string[]>> = {
 	'claude-code': ['CLAUDE.md', '.claude/skills/', '.claude/agents/'],
 	codex: ['AGENTS.md', '.agents/skills/', '.codex/skills/', '.codex/agents/'],
 	grok: ['.agents/skills/', '.grok/skills/'],
+	// OpenCode reads CLAUDE.md too, but only in a project without AGENTS.md.
+	opencode: ['AGENTS.md', '.opencode/skills/', '.claude/skills/', '.agents/skills/'],
+	antigravity: ['AGENTS.md', '.agents/skills/'],
 };
 
 function isNativelyDiscovered(artifact: TranslationArtifact, provider: ToolType): boolean {
@@ -107,19 +110,32 @@ export function buildProjectKnowledge(input: {
 	subagentMemoryDirectories?: readonly string[];
 	/** Set when the files are on an SSH host: see `ProjectKnowledge.remoteHost`. */
 	remoteHost?: string;
+	/** This switch also wrote native project files, with the user's consent for the repository. */
+	projectResourcesIntoRepo?: boolean;
 }): ProjectKnowledge | undefined {
 	const instructions = input.resources.filter(
-		(a) => a.kind === 'instruction' && a.scope === 'project' && !a.metadata?.aliasOf
+		(a) => a.kind === 'instruction' && a.scope === 'project'
 	);
-	// A single project instruction body is projected onto the destination's own
-	// file name; Grok and distinct bodies keep their authored paths.
-	const projectedInstruction = instructions.length === 1 && input.destination !== 'grok';
+	const bodies = new Set(instructions.map((a) => a.sha256));
+	// Bodies the destination loads by itself: its own file name, a link or copy of the same text
+	// under that name, OpenCode's CLAUDE.md fallback, or the one file this switch installed for it.
+	const loadedBodies = new Set(
+		instructions
+			.filter(
+				(a) =>
+					isNativelyDiscovered(a, input.destination) ||
+					(input.projectResourcesIntoRepo && bodies.size === 1 && input.destination !== 'grok') ||
+					(input.destination === 'opencode' &&
+						!instructions.some((other) => other.relativePath === 'AGENTS.md'))
+			)
+			.map((a) => a.sha256)
+	);
 	const resources = input.resources
 		.filter((artifact) => {
 			if (artifact.metadata?.aliasOf || artifact.metadata?.directoryLink) return false;
 			if (isNativelyDiscovered(artifact, input.destination)) return false;
 			if (artifact.kind === 'instruction' && artifact.scope === 'project')
-				return !projectedInstruction;
+				return !loadedBodies.has(artifact.sha256);
 			// A skill is entered through SKILL.md, which names its other files.
 			if (artifact.kind === 'skill')
 				return path.posix.basename(artifact.relativePath) === 'SKILL.md';

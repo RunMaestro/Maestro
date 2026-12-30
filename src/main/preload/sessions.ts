@@ -321,6 +321,16 @@ export function createAgentSessionsApi() {
 		setSessionPins: (agentId: string, projectPath: string, sessionId: string, pins: unknown[]) =>
 			ipcRenderer.invoke('agentSessions:setSessionPins', agentId, projectPath, sessionId, pins),
 
+		/** Keep a conversation's delegation pills and @mention answers (`src/shared/handoffRows.ts`). */
+		saveHandoffRows: (agentSessionId: string, rows: unknown[]): Promise<void> =>
+			ipcRenderer.invoke('agentSessions:saveHandoffRows', agentSessionId, rows),
+
+		removeHandoffRows: (agentSessionId: string, ids: string[]): Promise<void> =>
+			ipcRenderer.invoke('agentSessions:removeHandoffRows', agentSessionId, ids),
+
+		readHandoffRows: (agentSessionId: string): Promise<unknown[]> =>
+			ipcRenderer.invoke('agentSessions:readHandoffRows', agentSessionId),
+
 		setSessionName: (
 			agentId: string,
 			projectPath: string,

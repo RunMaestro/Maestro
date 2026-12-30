@@ -1,5 +1,6 @@
 import { generateUUID } from '../../uuid';
 import { canonicalJson } from '../../canonicalJson';
+import { getAgentDisplayName } from '../../agentMetadata';
 import { formatCount } from '../../formatters';
 import { translationHash } from './identity';
 import { translationVersionLimitation } from './support';
@@ -238,7 +239,7 @@ export function planTranslation(options: {
 				...conversations.flatMap((c) => c.limitations),
 			];
 	if (!noop) {
-		if (destination.provider === 'codex' || destination.provider === 'grok')
+		if (['codex', 'grok', 'opencode'].includes(destination.provider))
 			for (const conversation of conversations) {
 				if (
 					conversation.records.some(
@@ -254,7 +255,7 @@ export function planTranslation(options: {
 						message:
 							destination.provider === 'codex'
 								? 'Assistant image output is preserved in the archive but is not projected into Codex assistant Responses messages.'
-								: 'Assistant image output is preserved in the archive but is not projected: Grok assistant messages have no image field.',
+								: `Assistant image output is preserved in the archive but is not projected: ${getAgentDisplayName(destination.provider)} assistant messages have no image field.`,
 					});
 			}
 		if (destination.provider === 'grok')

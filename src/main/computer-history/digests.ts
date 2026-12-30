@@ -59,6 +59,11 @@
  *
  * Length: writers overrun the bullet limit the prompt sets, so every digest
  * is held to it in code (capDigestBullets) before it is written.
+ *
+ * Template: a small writer sometimes pastes the prompt's template above its
+ * digest, or the whole prompt in place of one. The template is cut
+ * (stripEchoedDigestFormat); with no digest after it, the writer is asked once
+ * more, and nothing is written when that fails too.
  */
 
 import * as fs from 'fs/promises';
@@ -92,6 +97,7 @@ import {
 	digestRepeatsPrevious,
 	pruneCarriedThreads,
 	splitDigestBody,
+	stripEchoedDigestFormat,
 } from '../../shared/computer-history/digestBody';
 import { SCREEN_REDACTION_OPTIONS, redactSecrets } from '../../shared/redactSecrets';
 import type { DigestStatus } from '../../shared/computer-history/status';
@@ -122,6 +128,12 @@ export interface DigestSchedulerDeps {
 export type { DigestStatus };
 
 /** A writer's answer and who wrote it, for the digest's header line. */
+/** One digest to write: the question an agent gets, and the same request for the local model. */
+interface DigestRequest {
+	question: string;
+	local: HistoryDigestRequest;
+}
+
 interface DigestAnswer {
 	answer: string;
 	writtenBy: string;
@@ -464,7 +476,7 @@ export class DigestScheduler {
 	 */
 	private async ask(
 		digests: ComputerHistoryConfig['digests'],
-		job: { question: string; local: HistoryDigestRequest }
+		job: DigestRequest
 	): Promise<DigestAnswer | null> {
 		const fail = (error: string): null => {
 			this.lastError = error;
@@ -497,6 +509,28 @@ export class DigestScheduler {
 			return fail(result.error ?? 'The digest agent returned no answer');
 		}
 		return { answer: result.answer, writtenBy: `agent \`${digests.agentId}\`` };
+	}
+
+	/**
+	 * Ask for a digest and cut a pasted template off the answer. When nothing
+	 * else came back, ask once more with `retryJob`: a local model answers
+	 * the same question the same way, so callers pass a different one if they can.
+	 */
+	private async askForDigest(
+		digests: ComputerHistoryConfig['digests'],
+		job: DigestRequest,
+		retryJob = job
+	): Promise<DigestAnswer | null> {
+		for (const attempt of [job, retryJob]) {
+			const written = await this.ask(digests, attempt);
+			if (written === null) return null;
+			const digest = stripEchoedDigestFormat(written.answer);
+			if (digest !== null) return { ...written, answer: digest };
+			this.deps.log?.('info', 'Computer History digest answer repeated the prompt, with no digest');
+		}
+		this.lastError = 'The digest writer repeated its instructions instead of writing a digest';
+		this.deps.log?.('warn', `Computer History digest failed: ${this.lastError}`);
+		return null;
 	}
 
 	/**
@@ -534,9 +568,7 @@ export class DigestScheduler {
 		const segmentPath = resolveStorePath(this.deps.storeDir, entry.file);
 		// One request shape for both writers, so the retry below asks the
 		// local model and the agent the same way.
-		const request = (
-			previousDigestPath: string | null
-		): { question: string; local: HistoryDigestRequest } => ({
+		const request = (previousDigestPath: string | null): DigestRequest => ({
 			question: buildDigestPrompt({
 				segmentPath,
 				schemaPath: resolveStorePath(this.deps.storeDir, SCHEMA_FILE),
@@ -557,7 +589,7 @@ export class DigestScheduler {
 			entry.events >= MIN_EVENTS_FOR_PREVIOUS_DIGEST
 				? await this.previousDigestPath(startMs)
 				: null;
-		let written = await this.ask(digests, request(previousDigestPath));
+		let written = await this.askForDigest(digests, request(previousDigestPath), request(null));
 		const previous =
 			written !== null && previousDigestPath ? await readDigestSummary(previousDigestPath) : null;
 		if (written !== null && previous !== null) {
@@ -575,7 +607,7 @@ export class DigestScheduler {
 					'info',
 					`Computer History digest for ${windowStartIso} restated the previous digest; asking again without it`
 				);
-				written = await this.ask(digests, request(null));
+				written = await this.askForDigest(digests, request(null));
 			} else if (pruned.dropped.length > 0) {
 				this.deps.log?.(
 					'info',
@@ -621,7 +653,7 @@ export class DigestScheduler {
 		const startedAtSeq = this.cancelSeq;
 		const blockStartIso = new Date(blockStartMs).toISOString();
 		const blockEndIso = new Date(blockStartMs + ROLLUP_MS).toISOString();
-		const written = await this.ask(digests, {
+		const written = await this.askForDigest(digests, {
 			question: buildRollupPrompt({ digestPaths: inputs, blockStartIso, blockEndIso }),
 			local: { kind: '6h', digestPaths: inputs, blockStartIso, blockEndIso },
 		});

@@ -2094,7 +2094,7 @@ app
 				require('./cue/cue-engine-lease') as typeof import('./cue/cue-engine-lease');
 			const { executeCuePrompt, stopCueRun } =
 				require('./cue/cue-executor') as typeof import('./cue/cue-executor');
-			const { recordRefusal } =
+			const { recordRefusal, settleRefusal } =
 				require('./stats/record-refusal') as typeof import('./stats/record-refusal');
 			const { modelDeclinedEvent } =
 				require('../shared/maestro-lib/stats/refusal-event-insert') as typeof import('../shared/maestro-lib/stats/refusal-event-insert');
@@ -2288,6 +2288,10 @@ app
 						}),
 						store
 					),
+				sideStep: {
+					read: (key) => store.get(key as never),
+					recordOutcome: (id, outcome) => settleRefusal(id, outcome, store),
+				},
 				reportAuthFailure: async (result, toolType, sshRemoteId) => {
 					reportCueAuthFailure(mainWindow, result, toolType as ToolType, sshRemoteId);
 				},
@@ -3611,7 +3615,7 @@ app
 					require('./agent-run/store-watcher') as typeof import('./agent-run/store-watcher');
 				const { setupAgentRunRecovery } =
 					require('./agent-run/setup-recovery') as typeof import('./agent-run/setup-recovery');
-				const { recordCommandLineRuns } =
+				const { recordCommandLineRuns, startCotRetention } =
 					require('./cot-export/runtime') as typeof import('./cot-export/runtime');
 				setupAgentRunCapture(processManager);
 				const { watchDrivenTurns } =
@@ -3640,6 +3644,7 @@ app
 				// command line finished, including those that ended while the app
 				// was closed (the watcher reports once when it starts).
 				startAgentRunStoreWatcher({ onRunsChanged: recordCommandLineRuns });
+				startCotRetention();
 				// F1/ISC-1.10 crash recovery: settle runs left non-terminal by a previous
 				// crash. Runs once, before any new agent spawns; error-tolerant inside.
 				setupAgentRunRecovery(processManager);

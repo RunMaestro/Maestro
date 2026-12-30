@@ -161,8 +161,8 @@ export function SnoozedTabsModal({ theme, onClose, onJumpToTab }: SnoozedTabsMod
 											border: `1px solid ${theme.colors.border}`,
 										}}
 									>
-										<div className="flex items-start gap-3">
-											<div className="flex-1 min-w-0 select-text">
+										<div className="flex items-start gap-3 phone:flex-col phone:gap-1">
+											<div className="flex-1 min-w-0 select-text phone:w-full">
 												<div className="flex items-center gap-1.5 min-w-0">
 													<KindIcon
 														className="w-3.5 h-3.5 shrink-0"
@@ -209,7 +209,7 @@ export function SnoozedTabsModal({ theme, onClose, onJumpToTab }: SnoozedTabsMod
 														style={{ color: theme.colors.textDim }}
 													>
 														<StickyNote className="w-3 h-3 shrink-0 mt-0.5" />
-														<span className="italic">{entry.note}</span>
+														<span className="italic min-w-0 break-words">{entry.note}</span>
 													</div>
 												)}
 
@@ -223,13 +223,13 @@ export function SnoozedTabsModal({ theme, onClose, onJumpToTab }: SnoozedTabsMod
 														title="Sent to the agent when this tab comes back"
 													>
 														<Play className="w-3 h-3 shrink-0 mt-0.5" />
-														<span>{entry.wakePrompt}</span>
+														<span className="min-w-0 break-words">{entry.wakePrompt}</span>
 													</div>
 												)}
 											</div>
 
 											{/* Row actions */}
-											<div className="flex items-center gap-1 shrink-0">
+											<div className="flex items-center gap-1 shrink-0 phone:self-end">
 												<button
 													type="button"
 													onClick={() => handleUnsnooze(sessionId, entry.id)}

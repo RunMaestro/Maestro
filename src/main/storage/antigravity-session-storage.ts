@@ -41,6 +41,10 @@ import type {
 } from '../agents';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
 import { stripEmbeddedSystemPrompt } from '../../shared/embeddedSystemPrompt';
+import {
+	ANTIGRAVITY_SNAPSHOT_FORMAT,
+	type AntigravitySnapshot,
+} from '../../shared/maestro-lib/translation/antigravity-records';
 import { BaseSessionStorage } from './base-session-storage';
 import { fileFingerprint, getSessionInfoCache, type SessionFileRef } from './session-info-cache';
 import {
@@ -449,6 +453,51 @@ export function indexedWorkspaces(row: SummaryRow, lastFolders: Map<string, stri
 	if (indexed.length > 0) return indexed;
 	const last = lastFolders.get(row.conversation_id);
 	return last ? [last] : [];
+}
+
+/**
+ * One whole conversation for a provider switch, as `AntigravitySnapshot` bytes: every step with its
+ * original payload. Null when agy keeps no store for the ID. A store that exists but cannot be read
+ * throws, so a locked file is never mistaken for a deleted conversation.
+ */
+export async function readAntigravityConversation(
+	conversationId: string,
+	home = antigravityHome()
+): Promise<Buffer | null> {
+	if (!ANTIGRAVITY_CONVERSATION_ID.test(conversationId)) return null;
+	const file = antigravityConversationDbPath(conversationId, home);
+	if (!fs.existsSync(file)) return null;
+	const db = openAntigravityDb(file);
+	if (!db) throw new Error('The Antigravity conversation store cannot be opened');
+	try {
+		const steps = db
+			.prepare('SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx')
+			.all() as Array<{
+			idx: number;
+			step_type: number;
+			status: number;
+			step_payload: Uint8Array | null;
+		}>;
+		const meta = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get() as
+			| { data?: Uint8Array | null }
+			| undefined;
+		const uri = meta?.data ? utf8(fieldAt(new Uint8Array(meta.data), [1, 1])) : '';
+		const workspace = uri.startsWith('file://') ? fileURLToPath(uri) : null;
+		const snapshot: AntigravitySnapshot = {
+			format: ANTIGRAVITY_SNAPSHOT_FORMAT,
+			conversationId,
+			workspace: workspace && fs.existsSync(workspace) ? fs.realpathSync(workspace) : workspace,
+			steps: steps.map((step) => ({
+				idx: step.idx,
+				type: step.step_type,
+				status: step.status,
+				payloadBase64: Buffer.from(step.step_payload ?? []).toString('base64'),
+			})),
+		};
+		return Buffer.from(JSON.stringify(snapshot));
+	} finally {
+		db.close();
+	}
 }
 
 /** The `Cwd` of the conversation's first run_command, or null if it ran none. */

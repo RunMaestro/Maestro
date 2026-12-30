@@ -1,0 +1,26 @@
+/**
+ * `createUnattendedSideStep` over this process's settings, model sources and
+ * statistics, for a turn that runs in the desktop app and has no chat tab.
+ */
+
+import {
+	createUnattendedSideStep,
+	type UnattendedSideStep,
+	type UnattendedTurn,
+} from '../../shared/maestro-lib/refusal/unattended';
+import { settleRefusal } from '../stats/record-refusal';
+import { getSettingsStore } from '../stores/getters';
+import { reportedModelWindow } from './run-on';
+import { settingsReader } from './sources';
+
+export function createDesktopSideStep(
+	turn: Omit<UnattendedTurn, 'read' | 'reportedWindow' | 'recordOutcome'>,
+	settingsStore: ReturnType<typeof getSettingsStore> = getSettingsStore()
+): UnattendedSideStep | null {
+	return createUnattendedSideStep({
+		...turn,
+		read: settingsReader(settingsStore),
+		reportedWindow: reportedModelWindow,
+		recordOutcome: (id, outcome) => settleRefusal(id, outcome, settingsStore),
+	});
+}

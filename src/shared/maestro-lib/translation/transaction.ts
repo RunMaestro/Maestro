@@ -21,12 +21,14 @@ import { TranslationRegistry } from './registry';
 import type {
 	TranslationResult,
 	TranslationRpc,
+	OpenCodeSessionPort,
 	TranslationCheckpoint,
 	ProviderMigrationState,
 	OwnedTranslationWrite,
 } from './types';
 import { TranslationSourceBusyError } from './types';
 import { limitationsNeedingAcceptance } from './limitations';
+import { extractOpenCodeConversation, openCodeSessionSnapshot } from './opencode-records';
 import { assertTranslationKnowledgeDirectory } from './knowledge-binding';
 import { isPathAtOrUnderRoot } from '../../worktreePaths';
 
@@ -46,6 +48,7 @@ export interface TranslationTransactionHost {
 	commit(journal: TranslationJournal): Promise<void>;
 	isCommitted(operationId: string): Promise<boolean>;
 	codex?: TranslationRpc;
+	openCode?: OpenCodeSessionPort;
 	/**
 	 * The model a staged destination session names for one tab (a Grok summary
 	 * requires one). Never the source model; undefined when none is selected.
@@ -288,6 +291,7 @@ export async function applyTranslation(
 					operationId: plan.id,
 					destination: plan.destination,
 					codex: host.codex,
+					openCode: host.openCode,
 					nativeFs,
 					destinationModel: host.destinationModel?.(conversation.tabId),
 					recordIntent: async (mapping) => {
@@ -374,7 +378,8 @@ export async function applyTranslation(
 				host.knowledgeRoot,
 				false,
 				host.resolveProjectGit,
-				nativeFs
+				nativeFs,
+				host.openCode
 			);
 			journal.state = 'staged';
 			await archive.write(journal);
@@ -489,7 +494,8 @@ export async function verifyTranslationWrites(
 	knowledgeRoot: string,
 	allowLegacyKnowledge = false,
 	resolveProjectGit?: TranslationTransactionHost['resolveProjectGit'],
-	nativeFs: TranslationFs = localTranslationFs
+	nativeFs: TranslationFs = localTranslationFs,
+	openCode?: OpenCodeSessionPort
 ): Promise<void> {
 	assertTabScope(journal);
 	if (journal.mappings.length !== journal.conversations.length)
@@ -561,6 +567,22 @@ export async function verifyTranslationWrites(
 				] = record.semanticHash;
 		}
 	}
+	const { destination } = journal.plan;
+	if (destination.provider === 'opencode')
+		for (const { tabId, destinationSessionId } of journal.mappings) {
+			// A tab with no conversation starts fresh and has no session to read back.
+			if (!destinationSessionId) continue;
+			const exported = await openCode?.exportSession(destinationSessionId);
+			if (!exported) throw new Error('The imported OpenCode session cannot be read back');
+			for (const record of extractOpenCodeConversation(
+				destination,
+				tabId,
+				destinationSessionId,
+				openCodeSessionSnapshot(exported)
+			).records)
+				destinationObserved[nativeRecordKey(destination, destinationSessionId, record.nativeId)] =
+					record.semanticHash;
+		}
 	journal.destinationObserved = destinationObserved;
 }
 
@@ -797,7 +819,8 @@ export async function recoverTranslation(
 				host.knowledgeRoot,
 				true,
 				host.resolveProjectGit,
-				nativeFs
+				nativeFs,
+				host.openCode
 			);
 			await host.commit(journal);
 			await finalizeTranslation(archive, journal);

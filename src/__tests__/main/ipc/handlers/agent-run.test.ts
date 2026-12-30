@@ -85,8 +85,32 @@ describe('AgentRun IPC handlers', () => {
 
 		const result = await handler?.({}, { id: 'run-1' });
 
-		expect(storeMocks.upsertAgentRun).toHaveBeenCalledWith({ id: 'run-1' });
+		expect(storeMocks.upsertAgentRun).toHaveBeenCalledWith(
+			{ id: 'run-1' },
+			{ rejectPianolaManaged: true }
+		);
 		expect(result).toEqual({ success: true, run: { id: 'run-1' } });
+	});
+
+	it('rejects IPC tampering with Pianola-managed runs or reviewedCommit metadata', async () => {
+		const recordHandler = registeredHandlers.get('agentRun:record');
+		const eventHandler = registeredHandlers.get('agentRun:event');
+
+		const r1 = await recordHandler?.({}, { id: 'pianola:plan-1:task-1' });
+		expect(r1).toMatchObject({ success: false });
+		expect(storeMocks.upsertAgentRun).not.toHaveBeenCalled();
+
+		const r2 = await recordHandler?.(
+			{},
+			{ id: 'run-1', metadata: { reviewedCommit: 'a'.repeat(40) } }
+		);
+		expect(r2).toMatchObject({ success: false });
+		expect(storeMocks.upsertAgentRun).not.toHaveBeenCalled();
+
+		storeMocks.getAgentRun.mockReturnValueOnce({ id: 'uuid-1', source: 'pianola:plan-1' });
+		const r3 = await eventHandler?.({}, { id: 'evt-1', runId: 'uuid-1', status: 'completed' });
+		expect(r3).toMatchObject({ success: false });
+		expect(storeMocks.appendAgentRunEvent).not.toHaveBeenCalled();
 	});
 
 	it('shows a run when it exists', async () => {
@@ -124,7 +148,10 @@ describe('AgentRun IPC handlers', () => {
 
 		const result = await handler?.({}, { id: 'event-1' });
 
-		expect(storeMocks.appendAgentRunEvent).toHaveBeenCalledWith({ id: 'event-1' });
+		expect(storeMocks.appendAgentRunEvent).toHaveBeenCalledWith(
+			{ id: 'event-1' },
+			{ rejectPianolaManaged: true }
+		);
 		expect(result).toEqual({ success: true, event: { id: 'event-1' } });
 	});
 
@@ -180,5 +207,33 @@ describe('AgentRun IPC handlers', () => {
 			'[IPC:AgentRun]'
 		);
 		expect(result).toEqual({ success: false, error: 'read failed' });
+	});
+
+	it('guards agentRun:resolveFinding with rejectPianolaManaged and blocks stamped reviewedCommit runs', async () => {
+		const handler = registeredHandlers.get('agentRun:resolveFinding');
+		storeMocks.getAgentRun.mockReturnValueOnce({
+			id: 'run-normal',
+			reviews: [{ severity: 'high', message: 'bug', status: 'open' }],
+		});
+		storeMocks.upsertAgentRun.mockReturnValueOnce({
+			id: 'run-normal',
+			reviews: [{ severity: 'high', message: 'bug', status: 'fixed' }],
+		});
+		const okRes = await handler?.({}, 'run-normal', 0, 'fixed');
+		expect(okRes).toMatchObject({ success: true });
+		expect(storeMocks.upsertAgentRun).toHaveBeenCalledWith(
+			expect.objectContaining({ id: 'run-normal' }),
+			{ rejectPianolaManaged: true }
+		);
+
+		storeMocks.upsertAgentRun.mockClear();
+		storeMocks.getAgentRun.mockReturnValueOnce({
+			id: 'run-stamped',
+			reviews: [{ severity: 'high', message: 'bug', status: 'open' }],
+			metadata: { reviewedCommit: 'a'.repeat(40) },
+		});
+		const blockedRes = await handler?.({}, 'run-stamped', 0, 'fixed');
+		expect(blockedRes).toMatchObject({ success: false });
+		expect(storeMocks.upsertAgentRun).not.toHaveBeenCalled();
 	});
 });

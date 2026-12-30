@@ -28,6 +28,9 @@ import type {
 	PianolaAttentionChange,
 } from '../../shared/pianola/pianola-attention';
 import type { PianolaReaderSetting, PianolaReaderTestResult } from '../pianola/pianola-turn-reader';
+import type { PianolaSweepResult } from '../pianola/pianola-driver-host';
+import type { PianolaPrWatchResult } from '../pianola/pianola-pr-watch';
+import type { MergeReviewedResult } from '../../shared/pianola/pianola-merge-reviewed';
 import type { PianolaBriefingReport } from '../../shared/pianola/pianola-briefing';
 import type { PianolaInstructions } from '../../shared/pianola/turn/instructions';
 import type { PianolaScopeDeliveryResult } from '../../shared/pianola/pianola-scope-cycle';
@@ -127,6 +130,14 @@ export function createPianolaApi() {
 			ipcRenderer.invoke('pianola:set-reader', setting),
 		/** Probe the currently configured turn reader and report latency or error. */
 		testReader: (): Promise<PianolaReaderTestResult> => ipcRenderer.invoke('pianola:test-reader'),
+		/** Immediately sweep pre-existing idle waiting chats across active driving scopes. */
+		sweepWaiting: (): Promise<PianolaSweepResult> => ipcRenderer.invoke('pianola:sweep-waiting'),
+		/** Inspect open pull requests and CI checks for driven agents, optionally dispatching fixes. */
+		getPrStatus: (options?: { fix?: boolean }): Promise<PianolaPrWatchResult> =>
+			ipcRenderer.invoke('pianola:pr-status', options),
+		/** Locally merge the exact reviewed commit SHA of an eligible AgentRun (never pushes). */
+		mergeReviewed: (runId: string): Promise<MergeReviewedResult> =>
+			ipcRenderer.invoke('pianola:merge-reviewed', runId),
 		/** What the person dismissed, and when they were last here. */
 		getAttention: (): Promise<PianolaAttention> => ipcRenderer.invoke('pianola:get-attention'),
 		noteAttention: (change: PianolaAttentionChange): Promise<PianolaAttention> =>

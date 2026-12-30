@@ -12,6 +12,7 @@
 
 import { ipcRenderer } from 'electron';
 import { bindInvoke, subscribeIpc } from './ipc-helpers';
+import type { CueRunProgress, CueRunStory } from '../../shared/cue/run-story';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
 import type {
 	ClearableCueSettingKey,
@@ -91,6 +92,13 @@ export function createCueApi() {
 
 		// Get currently active Cue runs
 		getActiveRuns: invoke<[], CueRunResult[]>('getActiveRuns'),
+
+		// Where each active run is now: its latest statement, call, and usual run time
+		getActiveRunProgress: invoke<[], CueRunProgress[]>('getActiveRunProgress'),
+
+		// What an active run's agent has said and done. Null when it has no story.
+		getRunStory: (runId: string): Promise<CueRunStory | null> =>
+			ipcRenderer.invoke('cue:getRunStory', { runId }),
 
 		// Snapshot the in-flight stdout/stderr for an active Cue run (live logs).
 		// Returns null when the runId isn't currently active.

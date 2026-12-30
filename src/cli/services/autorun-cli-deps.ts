@@ -96,6 +96,7 @@ export function createCliAutoRunDeps(session: SessionInfo): AutoRunDeps {
 			},
 			() =>
 				spawnAgent(session.toolType, session.cwd, request.prompt, request.resumeSessionId, {
+					agent: session,
 					customModel: request.model,
 					customEffort: request.effort,
 					...options,

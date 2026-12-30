@@ -2,6 +2,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { buildExpandedPath, detectNodeVersionManagerBinPaths } from '../../pathUtils';
 import { isWindows } from '../../platformDetection';
+import { CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV } from '../../refusalSideStep';
 import { DEFAULT_QUERY_SOURCE, QUERY_SOURCE_ENV_VAR, type QuerySource } from '../../querySource';
 import { buildSpawnPath, STANDARD_UNIX_PATHS } from './spawn-path';
 import {
@@ -135,6 +136,17 @@ export function buildPtyTerminalEnv(shellEnvVars?: Record<string, string>): Node
 		}
 	}
 
+	return env;
+}
+
+/**
+ * This process's environment, without the refusal fallback switch when an agent's
+ * turn started the process: Maestro set it for that turn alone (`refusalSideStep.ts`).
+ * Set in the user's own shell, it stays.
+ */
+function inheritedEnv(): NodeJS.ProcessEnv {
+	const env = { ...process.env };
+	if (env[QUERY_SOURCE_ENV_VAR]) delete env[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV];
 	return env;
 }
 
@@ -314,7 +326,7 @@ export function buildChildProcessEnv(
 	extraPathDirs?: string[],
 	querySource?: QuerySource
 ): NodeJS.ProcessEnv {
-	const env = { ...process.env };
+	const env = inheritedEnv();
 
 	// Strip environment variables that could interfere with agent behaviour.
 	// Electron and IDE extension vars can cause agents to misidentify their
@@ -600,7 +612,7 @@ function buildDesktopAgentEnvironment(options: BuildAgentEnvironmentOptions): No
 function buildCliAgentEnvironment(options: BuildAgentEnvironmentOptions): NodeJS.ProcessEnv {
 	// The agent's declared secrets join what the shell exported (a secret file
 	// wins over the same name in the shell; see serverSecrets.ts).
-	const env: NodeJS.ProcessEnv = { ...process.env, ...(options.secretEnvVars ?? {}) };
+	const env: NodeJS.ProcessEnv = { ...inheritedEnv(), ...(options.secretEnvVars ?? {}) };
 	env.PATH = buildExpandedPath();
 	if (options.isResuming) {
 		env.MAESTRO_SESSION_RESUMED = '1';
@@ -647,7 +659,7 @@ function buildCliAgentEnvironment(options: BuildAgentEnvironmentOptions): NodeJS
 function buildCueAgentEnvironment(options: BuildAgentEnvironmentOptions): NodeJS.ProcessEnv {
 	const inherited = isServerModeActive(options.isServerMode)
 		? filterServerProcessEnv(process.env)
-		: { ...process.env };
+		: inheritedEnv();
 	delete inherited[CONSULT_CHAIN_ENV_VAR];
 	delete inherited[CONSULT_DEPTH_ENV_VAR];
 	return {

@@ -112,7 +112,10 @@ describe('WhenItRunsPanel', () => {
 
 	it('says nothing is scheduled when Cue is on but no time trigger fires in the next 8h', () => {
 		renderPanel(makeFleet({ upcomingFires: [] }));
-		expect(screen.getByText('next 8h: nothing scheduled')).toBeInTheDocument();
+		// Truncated with its full text in the title, so it never covers the hour labels.
+		const caption = screen.getByText('next 8h: nothing scheduled');
+		expect(caption).toHaveClass('truncate');
+		expect(caption).toHaveAttribute('title', 'next 8h: nothing scheduled');
 		expect(screen.queryByText('next 8h, from schedules')).not.toBeInTheDocument();
 	});
 

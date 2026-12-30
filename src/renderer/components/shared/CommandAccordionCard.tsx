@@ -108,7 +108,7 @@ export function CommandAccordionCard({
 				<>
 					<button
 						onClick={onToggleExpand}
-						className="w-full px-3 py-2.5 flex items-center justify-between gap-2 hover:bg-white/5 transition-colors"
+						className="w-full px-3 py-2.5 flex phone:flex-wrap items-center justify-between gap-x-2 hover:bg-white/5 transition-colors"
 					>
 						<div className="flex items-center gap-2 shrink-0 max-w-full">
 							{isExpanded ? (
@@ -131,7 +131,7 @@ export function CommandAccordionCard({
 							{badges}
 						</div>
 						<span
-							className="text-xs truncate min-w-0 max-w-[300px]"
+							className="text-xs text-left truncate min-w-0 max-w-[300px] phone:pl-5"
 							style={{ color: theme.colors.textDim }}
 						>
 							{descriptionLabel}

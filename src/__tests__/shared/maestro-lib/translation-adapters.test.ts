@@ -250,8 +250,10 @@ describe('destination native projections', () => {
 			);
 			expect(direction.verification).toBe('unverified');
 		}
-		expect(getDeclaredTranslationDirection('opencode', 'codex')).toBeUndefined();
-		expect(getDeclaredTranslationDirection('claude-code', 'opencode')).toBeUndefined();
+		// Antigravity can be read but has no way in; Copilot is not read at all.
+		expect(getDeclaredTranslationDirection('antigravity', 'claude-code')).toBeDefined();
+		expect(getDeclaredTranslationDirection('claude-code', 'antigravity')).toBeUndefined();
+		expect(getDeclaredTranslationDirection('copilot-cli', 'codex')).toBeUndefined();
 		expect(getDeclaredTranslationDirection('codex', 'codex')).toBeUndefined();
 		expect(getDeclaredTranslationDirection('unknown-provider', 'codex')).toBeUndefined();
 	});
@@ -260,6 +262,7 @@ describe('destination native projections', () => {
 		['claude-code', '2.1.296', undefined],
 		['claude-code', '2.1.302', undefined],
 		['claude-code', '2.1.351', undefined],
+		['claude-code', '2.1.358', undefined],
 		['claude-code', '2.1.297', 'warning'],
 		['claude-code', '2.1.301', 'warning'],
 		['claude-code', '3.0.0', 'warning'],
@@ -270,7 +273,12 @@ describe('destination native projections', () => {
 		['codex', '0.162.2', 'warning'],
 		['codex', '0.163.0', undefined],
 		['codex', '0.178.0', undefined],
+		['codex', '0.180.0', undefined],
 		['codex', 'garbage', 'block'],
+		['grok', '1.0.69', 'block'],
+		['grok', '1.0.70', undefined],
+		['grok', '1.0.71', 'block'],
+		['grok', '', 'block'],
 	] as const)('checks %s %s as source and destination', (provider, version, severity) => {
 		const registry = createTranslationRegistry();
 		const selected = { ...identity, provider, version };
@@ -786,7 +794,7 @@ describe('destination native projections', () => {
 		expect(rows[1].item.parentUuid).toBe(rows[0].id);
 		expect(rows.every((r) => r.item.sessionId === 'new-native')).toBe(true);
 		expect(rows.every((r) => r.item.version === '2.1.296')).toBe(true);
-		expect(createTranslationRegistry().get('opencode')).toBeUndefined();
+		expect(createTranslationRegistry().get('copilot-cli')).toBeUndefined();
 	});
 	it('refuses broad imports before sending RPC', async () => {
 		const rpc = { request: vi.fn(), onNotification: vi.fn() } as unknown as TranslationRpc;

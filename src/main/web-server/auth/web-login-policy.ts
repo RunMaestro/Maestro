@@ -8,7 +8,12 @@
 
 import type { FastifyRequest } from 'fastify';
 import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
-import { CLI_SECRET_HEADER, WEB_LOGIN_COOKIE, type WebActingUser } from '../../../shared/webLogin';
+import {
+	CLI_SECRET_HEADER,
+	WEB_LOGIN_COOKIE,
+	WEB_LOGIN_TLS_COOKIE,
+	type WebActingUser,
+} from '../../../shared/webLogin';
 import { getSettingsStore } from '../../stores/getters';
 import { isCliSecret } from './cli-secret';
 import { getWebUserStore } from './web-user-store';
@@ -59,9 +64,17 @@ export function parseCookies(header: string | undefined): Record<string, string>
 	return out;
 }
 
-export function readSessionCookie(request: Pick<FastifyRequest, 'headers'>): string | undefined {
+/** Every session the request carries, the HTTPS one first (see `WEB_LOGIN_TLS_COOKIE`). */
+export function readSessionCookies(request: Pick<FastifyRequest, 'headers'>): string[] {
 	const header = request.headers.cookie;
-	return parseCookies(Array.isArray(header) ? header.join('; ') : header)[WEB_LOGIN_COOKIE];
+	const cookies = parseCookies(Array.isArray(header) ? header.join('; ') : header);
+	return [cookies[WEB_LOGIN_TLS_COOKIE], cookies[WEB_LOGIN_COOKIE]].filter(
+		(value): value is string => !!value
+	);
+}
+
+export function readSessionCookie(request: Pick<FastifyRequest, 'headers'>): string | undefined {
+	return readSessionCookies(request)[0];
 }
 
 /**

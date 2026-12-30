@@ -68,6 +68,20 @@ beforeEach(() => {
 });
 
 describe('deleteTabMessage', () => {
+	it('forgets the stored hand-off rows of the turn it deletes, so a reopen cannot show them', async () => {
+		const forget = vi.mocked(window.maestro.agentSessions.removeHandoffRows);
+		forget.mockClear();
+		const pill = { ...entry('p1', 'system'), delegation: { kind: 'dispatch' } } as LogEntry;
+		useSessionStore.getState().updateAiTab('a1', 't1', (tab) => ({
+			...tab,
+			logs: [tab.logs[0], pill, ...tab.logs.slice(1)],
+		}));
+
+		await deleteTabMessage('a1', 't1', 'm1');
+
+		expect(forget).toHaveBeenCalledWith('sess-1', ['p1']);
+	});
+
 	it('deletes a local message from the provider session, then from the tab, and names what left', async () => {
 		expect(await deleteTabMessage('a1', 't1', 'm1')).toEqual({
 			ok: true,

@@ -94,14 +94,14 @@ export function DelegationSummaryCard({
 											agentName: agent.name,
 										})
 									}
-									className="inline-flex items-center gap-1 text-left font-semibold hover:underline outline-none focus-visible:ring-2 rounded"
+									className="inline-flex max-w-full min-w-0 items-center gap-1 text-left font-semibold hover:underline outline-none focus-visible:ring-2 rounded"
 									style={{ color: accent, ['--tw-ring-color' as string]: accent }}
 									title={`Open "${agent.name}"`}
 								>
 									<span className="shrink-0 leading-none" aria-hidden>
 										{getAgentIconForToolType(agent.toolType)}
 									</span>
-									<span className="break-words">{agent.name}</span>
+									<span className="truncate">{agent.name}</span>
 								</button>
 								{status?.badge && (
 									<span className="ml-1.5">

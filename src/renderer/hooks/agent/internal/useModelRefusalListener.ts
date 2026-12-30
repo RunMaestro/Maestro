@@ -6,7 +6,8 @@
  * the refusal stays in the transcript as the provider wrote it.
  *
  * A one-shot effect, so only the desktop renderer that owns the agent acts. Only
- * a chat tab's turn qualifies: an Auto Run task's process owns no tab.
+ * a chat tab's turn qualifies: a turn with no tab is side-stepped in the main process
+ * (`refusal-hold.ts`).
  */
 
 import { useEffect } from 'react';

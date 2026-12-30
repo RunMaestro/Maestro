@@ -4,9 +4,11 @@
  * Map's Refusal model the same question, and leaves the tab on its own model.
  *
  * This module decides WHERE the message is asked again. It is shared because two
- * processes must agree: the renderer arms the recovery
+ * processes must agree: the renderer arms the recovery of a chat tab
  * (`renderer/stores/retryStore.ts`) and main, for the same turns, tells Claude
- * Code not to pick a fallback model of its own (`handle-spawn.ts`).
+ * Code not to pick a fallback model of its own (`handle-spawn.ts`). A turn with no
+ * tab (Cue, Auto Run, the CLI, consults, group chats) is planned here too, by
+ * `maestro-lib/refusal/unattended.ts`.
  *
  * The answer is a set of per-turn settings. Nothing on the tab changes, so there
  * is nothing to switch back.
@@ -37,6 +39,9 @@ import { normalizeModelId, sameModel } from './modelPricing';
 /** The setting behind the toggle at the top of System Two. Off by default. */
 export const REFUSAL_SIDE_STEP_SETTING_KEY = 'refusalSideStepEnabled';
 
+/** The setting behind {@link RefusalContextMode}. */
+export const REFUSAL_CONTEXT_SETTING_KEY = 'refusalSideStepContext';
+
 /**
  * How much of the conversation goes with a message asked again:
  *
@@ -63,6 +68,13 @@ export function asRefusalContextMode(value: unknown): RefusalContextMode {
  */
 export const CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV = 'CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK';
 
+/** Add the variable that keeps Claude Code's fallback off. The user's own value wins. */
+export function withoutProviderFallback(
+	env: Record<string, string> | undefined
+): Record<string, string> {
+	return { [CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV]: '1', ...env };
+}
+
 /** What the refused turn ran on. */
 export interface RefusedTurn {
 	provider: string;
@@ -79,6 +91,23 @@ export interface RefusalTurnTarget {
 	/** Absent for the provider's default model, and for a model source, which names its own. */
 	model?: string;
 	runOn: RunOnTarget;
+}
+
+/**
+ * The launch settings that put a turn on `target`, in place of the turn's own. An
+ * effort belongs to its provider's models, so it does not go to a model source or
+ * to another provider.
+ */
+export function refusalLaunchSettings(
+	target: RefusalTurnTarget,
+	turn: { provider: string; effort?: string }
+): { customModel?: string; customEffort?: string; runOn: RunOnTarget } {
+	const keepsEffort = target.provider === turn.provider && target.runOn.type === 'provider';
+	return {
+		customModel: target.model,
+		customEffort: keepsEffort ? turn.effort : undefined,
+		runOn: target.runOn,
+	};
 }
 
 export type RefusalSideStepPlan =

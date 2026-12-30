@@ -26,6 +26,9 @@
  * `stable-link-get` / `stable-link-set` read and change the fixed link through
  * runmaestro.ai (`maestro-cli live stable-link`), the LIVE panel's Stable Link
  * row. The answer never carries the write key.
+ *
+ * `https-get` / `https-set` read and change HTTPS (`maestro-cli live https`), the
+ * LIVE panel's HTTPS row. It is a second listener, so the CLI's socket stays up.
  */
 
 import { logger } from '../../../utils/logger';
@@ -36,6 +39,7 @@ import {
 	type LiveCommandResult,
 } from '../../../../shared/liveMode';
 import type { StableLinkAction } from '../../../../shared/stableLink';
+import type { WebHttpsChange } from '../../../../shared/webHttps';
 import { LOG_CONTEXT } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
@@ -124,6 +128,27 @@ export function handleLiveCommand(
 			(error: unknown) =>
 				reply({ success: false, error: error instanceof Error ? error.message : String(error) })
 		);
+		return;
+	}
+
+	if (action === 'https-get') {
+		reply({ success: true, https: controller.getHttps(), status });
+		return;
+	}
+
+	if (action === 'https-set') {
+		const raw = (message as Record<string, unknown>).https;
+		const { enabled, port } = (raw && typeof raw === 'object' ? raw : {}) as WebHttpsChange;
+		controller
+			.setHttps({
+				...(typeof enabled === 'boolean' ? { enabled } : {}),
+				...(port !== undefined ? { port } : {}),
+			})
+			.then(
+				(result) => reply({ ...result, status: controller.getStatus() }),
+				(error: unknown) =>
+					reply({ success: false, error: error instanceof Error ? error.message : String(error) })
+			);
 		return;
 	}
 

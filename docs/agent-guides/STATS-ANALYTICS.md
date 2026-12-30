@@ -301,8 +301,8 @@ has no field for them.
   its own. A runtime with no desktop writes through `StatsRecorder.recordRefusal()`.
 - **A recovered refusal is a row and not a failure.** `model-refusal`, which the chat acts on, is
   still sent only for a refusal that stood.
-- **Only the renderer knows what a side-step came to**, so it updates the row
-  (`stats:set-refusal-outcome`). The insert is `OR IGNORE`, so a repeat never undoes that.
+- **Whoever side-steps a refusal updates its row**: the renderer for a chat tab
+  (`stats:set-refusal-outcome`), `settleRefusal()` for a turn with no tab. The insert is `OR IGNORE`, so a repeat never undoes that.
 - **The rate** divides refusals by turns on the surfaces whose turns are counted (chat, Auto Run,
   Cue), from `_meta.refusals_since` (the first whole local day after it: that day's earlier turns ran unwatched)
   on. Both sides use the time the turn started, so a turn that crosses midnight stays on one day. Group Chat, consults and Maestro's own work have counts only.
