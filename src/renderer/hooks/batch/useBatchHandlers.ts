@@ -48,6 +48,7 @@ import type { AgentSpawnResult, SpawnAgentOptions } from '../agent/useAgentExecu
 import { captureException } from '../../utils/sentry';
 import {
 	leaderboardProfileFields,
+	recordLeaderboardSubmission,
 	retireAutoRunTicks,
 	shipAutoRunCredit,
 } from '../../services/leaderboard';
@@ -253,7 +254,6 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 				firstAutoRunCompleted,
 				setFirstAutoRunCompleted,
 				recordAutoRunComplete: doRecordAutoRunComplete,
-				setLeaderboardRegistration: setLbReg,
 				autoRunStats: currentAutoRunStats,
 				activeThemeId,
 			} = settingsState;
@@ -379,16 +379,9 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 									);
 								}
 								if (result.success) {
-									// Update last submission timestamp, on the registration as it is
-									// after the request.
-									const latestReg = useSettingsStore.getState().leaderboardRegistration;
-									if (latestReg) {
-										setLbReg({
-											...latestReg,
-											lastSubmissionAt: Date.now(),
-											emailConfirmed: !result.requiresConfirmation,
-										});
-									}
+									recordLeaderboardSubmission(reg, {
+										emailConfirmed: !result.requiresConfirmation,
+									});
 
 									// Show ranking notification if available
 									if (result.ranking) {

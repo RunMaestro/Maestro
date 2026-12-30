@@ -2223,10 +2223,17 @@ describe('useBatchHandlers', () => {
 			expect(window.maestro.leaderboard.submit).not.toHaveBeenCalled();
 		});
 
-		it('does not register the user again when they opted out during the submission', async () => {
+		it.each([
+			['opted out', null],
+			// The answer is about the old email, so it must not confirm the new one.
+			[
+				'moved to another email',
+				{ ...REGISTRATION, email: 'other@example.com', emailConfirmed: false },
+			],
+		])('leaves the registration alone when the user %s meanwhile', async (_label, now) => {
 			const setLeaderboardRegistration = vi.fn();
 			vi.mocked(window.maestro.leaderboard.submit).mockImplementation(async () => {
-				useSettingsStore.setState({ leaderboardRegistration: null } as never);
+				useSettingsStore.setState({ leaderboardRegistration: now } as never);
 				return { success: true } as never;
 			});
 

@@ -111,7 +111,9 @@ export interface SubmitLeaderboardTimeDeltaArgs {
  *
  * All windows of the app share the ledgers and the server total, so they queue
  * for one lock, first come, first served. The chain stands in where the page has
- * no lock manager, which takes a secure context.
+ * no lock manager, which takes a secure context. A browser client shares the
+ * settings but not this lock, and needs neither: the desktop runs its Auto Runs
+ * and refuses its submissions, so it never writes a ledger.
  *
  * Work passed here must not call an exported function that takes the ledger
  * itself: it would wait for the link it is running in.
@@ -136,9 +138,13 @@ function onLedger<T>(work: () => Promise<T>): Promise<T> {
  */
 let tickedHereMs = 0;
 
+/** Ticks the disk refused to save. They belong to the counter until a save takes them. */
+let unsavedTickMs = 0;
+
 /** Test-only: forget the runs of earlier tests. */
 export function resetLeaderboardTicksForTests(): void {
 	tickedHereMs = 0;
+	unsavedTickMs = 0;
 }
 
 function isPendingDelta(value: unknown): value is PendingLeaderboardDelta {
@@ -175,7 +181,12 @@ function sumDeltaMs(entries: PendingLeaderboardDelta[]): number {
 
 async function readUncommittedMs(): Promise<number> {
 	const current = await window.maestro.settings.get(LEADERBOARD_UNCOMMITTED_KEY);
-	return typeof current === 'number' && current > 0 ? current : 0;
+	return (typeof current === 'number' && current > 0 ? current : 0) + unsavedTickMs;
+}
+
+async function saveUncommittedMs(ms: number): Promise<void> {
+	await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, ms);
+	unsavedTickMs = 0;
 }
 
 /**
@@ -217,13 +228,14 @@ export function noteAutoRunCreditAccrued(deltaMs: number): Promise<void> {
 	if (deltaMs <= 0) return Promise.resolve();
 	const isRegistered = selectIsLeaderboardRegistered(useSettingsStore.getState());
 	return onLedger(async () => {
-		// Before the save, which can fail: the run then ships too little, and a push
-		// makes that good. Left out, a push and then the run would both send it.
+		// Whether or not the save below succeeds. If a refused tick did not count, the
+		// run would ship it as time no counter holds, even after a push had sent it.
 		tickedHereMs += deltaMs;
 		// Nothing is owed for time earned before registering: the registration ships
 		// the total it is part of.
 		if (!isRegistered) return;
-		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, (await readUncommittedMs()) + deltaMs);
+		unsavedTickMs += deltaMs;
+		await saveUncommittedMs(await readUncommittedMs());
 	}).catch(() => undefined);
 }
 
@@ -236,7 +248,7 @@ export async function recoverUncommittedAutoRunCredit(): Promise<number> {
 	return onLedger(async () => {
 		const pending = await readUncommittedMs();
 		if (pending <= 0) return 0;
-		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, 0);
+		await saveUncommittedMs(0);
 		await appendToOutbox({ deltaMs: pending, source: 'auto-run' });
 		logger.warn(
 			`[Leaderboard] Recovered ${Math.round(pending / 60000)}m of Auto Run time from a previous session`
@@ -311,6 +323,23 @@ export function leaderboardProfileFields(
 }
 
 /**
+ * Note on the registration that the server took a submission sent under `sent`.
+ *
+ * It goes on the registration as it is now, because the user may have edited the
+ * profile during the request. When they opted out, or the email or token changed,
+ * the answer is about an account this install has left, so nothing is noted.
+ */
+export function recordLeaderboardSubmission(
+	sent: LeaderboardRegistration,
+	changes: Partial<LeaderboardRegistration> = {}
+): void {
+	const { leaderboardRegistration: latest, setLeaderboardRegistration } =
+		useSettingsStore.getState();
+	if (latest?.email !== sent.email || latest.authToken !== sent.authToken) return;
+	setLeaderboardRegistration({ ...latest, ...changes, lastSubmissionAt: Date.now() });
+}
+
+/**
  * POST one delta. Returns false for any outcome that did not reach the server's
  * totals, so the caller can queue it rather than lose it.
  */
@@ -339,11 +368,7 @@ async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promi
 		});
 
 		if (result.success) {
-			// The registration as it is now: the user may have edited it or opted out
-			// during the request.
-			const { leaderboardRegistration: latest, setLeaderboardRegistration } =
-				useSettingsStore.getState();
-			if (latest) setLeaderboardRegistration({ ...latest, lastSubmissionAt: Date.now() });
+			recordLeaderboardSubmission(registration);
 			return true;
 		}
 		logger.warn(`Leaderboard delta submission failed: ${result.error ?? result.message}`);
@@ -439,7 +464,7 @@ export function shipAutoRunCredit(
 		const untickedMs = Math.max(0, elapsedMs - tickedHereMs);
 		const owedMs = Math.min(elapsedMs, uncommitted + untickedMs);
 		tickedHereMs = Math.max(0, tickedHereMs - elapsedMs);
-		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, uncommitted + untickedMs - owedMs);
+		await saveUncommittedMs(uncommitted + untickedMs - owedMs);
 		// Never 0: the server only adds to its totals for a positive delta, and this
 		// submission also carries the run itself.
 		const deltaMs = Math.max(1, owedMs);
@@ -498,7 +523,7 @@ export function pushLocalTimeToLeaderboard(): Promise<number | null> {
 		// timed out may still have landed, and restoring would ship it again. The
 		// next push measures the gap afresh, so it is right in either case.
 		const uncommitted = await readUncommittedMs();
-		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, Math.max(0, uncommitted - gapMs));
+		await saveUncommittedMs(Math.max(0, uncommitted - gapMs));
 		const sent = await postLeaderboardDelta({ deltaMs: gapMs, source: 'auto-run' });
 		return sent && queuedMs === 0 ? drainedMs + gapMs : null;
 	}).catch((error) => {

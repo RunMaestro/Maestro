@@ -139,10 +139,26 @@ describe('submitLeaderboardTimeDelta', () => {
 		expect(outbox()).toHaveLength(0);
 	});
 
+	it('keeps a profile edit made during the request', async () => {
+		const edited = { ...REGISTRATION, displayName: 'New name' };
+		submit.mockImplementationOnce(async () => {
+			mockState.leaderboardRegistration = edited;
+			return { success: true, message: 'ok' };
+		});
+
+		await submitLeaderboardTimeDelta({ deltaMs: 60_000, source: 'cue' });
+
+		expect(mockState.setLeaderboardRegistration).toHaveBeenCalledExactlyOnceWith({
+			...edited,
+			lastSubmissionAt: expect.any(Number),
+		});
+	});
+
 	it.each([
-		['edited', { ...REGISTRATION, displayName: 'New name' }],
 		['cleared', null],
-	])('leaves a registration %s during the request as the user left it', async (_label, now) => {
+		['moved to another email', { ...REGISTRATION, email: 'other@example.com' }],
+		['given another token', { ...REGISTRATION, authToken: 'token456' }],
+	])('leaves a registration %s during the request alone', async (_label, now) => {
 		submit.mockImplementationOnce(async () => {
 			mockState.leaderboardRegistration = now;
 			return { success: true, message: 'ok' };
@@ -150,8 +166,8 @@ describe('submitLeaderboardTimeDelta', () => {
 
 		await submitLeaderboardTimeDelta({ deltaMs: 60_000, source: 'cue' });
 
-		const saved = (mockState.setLeaderboardRegistration as Mock).mock.calls;
-		expect(saved).toEqual(now ? [[{ ...now, lastSubmissionAt: expect.any(Number) }]] : []);
+		expect(outbox()).toEqual([]);
+		expect(mockState.setLeaderboardRegistration).not.toHaveBeenCalled();
 	});
 
 	it('stops at the first queued delta the server refuses and keeps the rest', async () => {
@@ -247,6 +263,23 @@ describe('a finished Auto Run', () => {
 		await shipAutoRunCredit(300_000, post);
 
 		expect(settings[LEADERBOARD_UNCOMMITTED_KEY]).toBe(300_000);
+	});
+
+	it('ships the ticks the disk refused to save', async () => {
+		diskFull = true;
+		await tick(60_000);
+		diskFull = false;
+		await tick(60_000);
+		// The next save took it along, so a crash from here on loses nothing.
+		expect(settings[LEADERBOARD_UNCOMMITTED_KEY]).toBe(120_000);
+
+		diskFull = true;
+		await tick(60_000);
+		diskFull = false;
+		await finish(180_000 + REST);
+
+		expect(serverMs).toBe(1000 * HOUR + 180_000 + REST);
+		expect(settings[LEADERBOARD_UNCOMMITTED_KEY]).toBe(0);
 	});
 
 	it('waits for the next launch when the disk refuses to record that it was sent', async () => {
