@@ -73,7 +73,12 @@ export interface AgentModelEffortOptions {
  */
 export function useAgentEffortOptions(
 	agentId: string | undefined,
-	model: string | undefined
+	model: string | undefined,
+	/**
+	 * Bumped by an explicit Refresh. A non-zero value re-reads the levels past the
+	 * main-process cache, so a partial or failed first read can be recovered.
+	 */
+	refreshNonce = 0
 ): { efforts: string[]; loaded: boolean } {
 	const effortModel = hasPerModelEffort(agentId) ? model || '' : '';
 	const key = `${agentId ?? ''}\n${effortModel}`;
@@ -85,10 +90,11 @@ export function useAgentEffortOptions(
 	useEffect(() => {
 		if (!agentId) return;
 		let stale = false;
+		const forceRefresh = refreshNonce > 0;
 		const read = (optionKey: string) =>
 			(effortModel
-				? window.maestro.agents.getConfigOptions(agentId, optionKey, false, effortModel)
-				: window.maestro.agents.getConfigOptions(agentId, optionKey)
+				? window.maestro.agents.getConfigOptions(agentId, optionKey, forceRefresh, effortModel)
+				: window.maestro.agents.getConfigOptions(agentId, optionKey, forceRefresh)
 			).catch(() => [] as string[]);
 		void Promise.all([read('effort'), read('reasoningEffort')]).then(
 			([effortOpts, reasoningOpts]) => {
@@ -99,7 +105,7 @@ export function useAgentEffortOptions(
 		return () => {
 			stale = true;
 		};
-	}, [agentId, effortModel, key]);
+	}, [agentId, effortModel, key, refreshNonce]);
 
 	return { efforts: result.efforts, loaded: result.key === key };
 }
@@ -134,7 +140,12 @@ export function useAgentModelEffortOptions(
 	const [defaultModel, setDefaultModel] = useState('');
 	const [defaultEffort, setDefaultEffort] = useState('');
 	const [agentLoaded, setAgentLoaded] = useState(false);
-	const effortOptions = useAgentEffortOptions(agentId, turn?.customModel || agent?.customModel);
+	const [effortRefreshNonce, setEffortRefreshNonce] = useState(0);
+	const effortOptions = useAgentEffortOptions(
+		agentId,
+		turn?.customModel || agent?.customModel,
+		effortRefreshNonce
+	);
 	const [refreshingModels, setRefreshingModels] = useState(false);
 
 	// Read after the refresh's await: the surface may have moved to another
@@ -204,6 +215,9 @@ export function useAgentModelEffortOptions(
 		if (!target) return;
 		const previous = modelsRef.current;
 		forcedModelsGenerationRef.current += 1;
+		// Re-read the effort levels too: a partial first read leaves the effort
+		// control empty, and the model list alone does not bring it back.
+		setEffortRefreshNonce((n) => n + 1);
 		setRefreshingModels(true);
 		try {
 			const next = await window.maestro.agents.getModels(target, true);
