@@ -10,6 +10,7 @@ import type { GoalRunConfig } from '../../../goalDriven/types';
 import type { Playbook } from '../../../types';
 import type { AutoRunDeps } from '../engine-types';
 import { CLI_AUTORUN_POLICY, DESKTOP_AUTORUN_POLICY } from '../policy';
+import { createRunController } from '../run-control';
 import { runGoal } from '../run-goal';
 import { runPlaybook } from '../run-playbook';
 import { collect, createFakeDeps, session, tickFirstTask, type FakeDeps } from './fake-deps';
@@ -87,6 +88,56 @@ describe('synopsis', () => {
 		expect(await summaryUnder(CLI_AUTORUN_POLICY)).toBe(
 			'Goal progress: 100% - Got the parser working. It handles nesting.'
 		);
+	});
+});
+
+describe('a looping playbook whose documents all reset', () => {
+	it.each([
+		['repeats to the loop limit under the runtime policy', runtimePolicy, 3],
+		['ends after one pass under the CLI policy', CLI_AUTORUN_POLICY, 1],
+	])('%s', async (_name, policy, passes) => {
+		const fake = createFakeDeps({ a: '- [ ] one' });
+		const looping = {
+			...playbook('a'),
+			documents: [{ filename: 'a', resetOnCompletion: true }],
+			loopEnabled: true,
+			maxLoops: 3,
+		};
+
+		await collect(
+			runPlaybook(session(), looping, '/docs', { skipSynopsis: true }, withPolicy(fake, policy))
+		);
+
+		expect(fake.requests.filter((request) => request.purpose === 'task')).toHaveLength(passes);
+	});
+});
+
+describe('a stop requested during the last task of a pass', () => {
+	it('ends the run there, with no row for a completed loop', async () => {
+		const fake = createFakeDeps({ a: '- [ ] one', b: '- [ ] two' });
+		const controller = createRunController({ clock: fake.deps.clock });
+		fake.onTurn = (request, f) => {
+			f.docs.set(request.document ?? '', '- [x] done');
+			if (request.document === 'b') {
+				// Work for a second pass, so only the stop can end the run.
+				f.docs.set('a', '- [x] one\n- [ ] three');
+				controller.requestStop();
+			}
+			return { success: true };
+		};
+
+		const events = await collect(
+			runPlaybook(
+				session(),
+				{ ...playbook('a', 'b'), loopEnabled: true },
+				'/docs',
+				{ skipSynopsis: true },
+				{ ...fake.deps, controller }
+			)
+		);
+
+		expect(events.at(-1)).toMatchObject({ type: 'complete', stopped: true, success: false });
+		expect(events.some((event) => event.type === 'loop_complete')).toBe(false);
 	});
 });
 
