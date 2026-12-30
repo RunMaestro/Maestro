@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 	settings: vi.fn(),
 }));
 vi.mock('../../../cli/services/storage', () => ({
+	readAgentConfig: () => ({}),
 	readSettingValue: (...args: unknown[]) => mocks.settings(...args),
 	resolveAgentId: (id: string) => id,
 	getSessionById: () => undefined,
@@ -46,6 +47,13 @@ vi.mock('../../../cli/services/agent-run-store', () => ({
 	getAgentRun: mocks.getRun,
 	readAgentRuns: mocks.readRuns,
 	upsertAgentRun: mocks.upsertRun,
+	updateAgentRun: vi.fn((runId: string, updater: (current: AgentRun) => AgentRun) => {
+		const current = mocks.getRun(runId) as AgentRun | undefined;
+		if (!current) return undefined;
+		const next = updater(current);
+		mocks.upsertRun(next);
+		return next;
+	}),
 	appendAgentRunEvent: mocks.appendEvent,
 	findActiveRunBySession: mocks.findActive,
 }));
