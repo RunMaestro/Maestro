@@ -324,7 +324,9 @@ export function MemorySetup({
 								className="pnl-mode-btn"
 								aria-pressed={reader === 'device'}
 								disabled={busy}
-								onClick={() => choose('local')}
+								onClick={() => {
+									if (reader !== 'device') choose('local');
+								}}
 							>
 								Local (Ollama)
 							</button>
@@ -333,7 +335,9 @@ export function MemorySetup({
 								className="pnl-mode-btn"
 								aria-pressed={reader === 'cli'}
 								disabled={busy || cliProviders.length === 0}
-								onClick={() => cliProviders.length > 0 && choose(cliProviders[0].id)}
+								onClick={() => {
+									if (reader !== 'cli' && cliProviders.length > 0) choose(cliProviders[0].id);
+								}}
 							>
 								Signed-in CLI
 							</button>
@@ -342,7 +346,9 @@ export function MemorySetup({
 								className="pnl-mode-btn"
 								aria-pressed={reader === 'api'}
 								disabled={busy}
-								onClick={() => choose('openai')}
+								onClick={() => {
+									if (reader !== 'api') choose('openai');
+								}}
 							>
 								API key
 							</button>

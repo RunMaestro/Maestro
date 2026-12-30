@@ -358,19 +358,32 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		state.kind !== 'stopped' &&
 		supervisor.canConfigure &&
 		overview.lists.length > 0;
-	const currentMode: 'autopilot' | 'watch' | 'paused' =
-		state.kind === 'paused' ? 'paused' : driving ? 'autopilot' : 'watch';
+	const currentMode: 'autopilot' | 'watch' | 'paused' | 'rules' =
+		state.kind === 'paused'
+			? 'paused'
+			: driving
+				? 'autopilot'
+				: held === 'only-watch'
+					? 'watch'
+					: 'rules';
 	const switchMode = (next: 'autopilot' | 'watch' | 'paused'): void => {
 		if (next === currentMode) return;
 		if (next === 'paused') {
 			void Promise.all(activeLists.map((list) => supervisor.setEnabled(list.target.id, false)));
 			return;
 		}
-		const resumePaused =
-			pausedLists.length > 0
+		const shouldResume = state.kind === 'paused' && pausedLists.length > 0;
+		const resumePaused = (): Promise<unknown> =>
+			shouldResume
 				? Promise.all(pausedLists.map((list) => supervisor.setEnabled(list.target.id, true)))
 				: Promise.resolve();
-		void resumePaused.then(() => supervisor.setDrive(next === 'autopilot'));
+		if (next === 'autopilot') {
+			void resumePaused().then(() => supervisor.setDrive(true));
+		} else {
+			void supervisor.setDrive(false).then((refusal) => {
+				if (!refusal) return resumePaused();
+			});
+		}
 	};
 
 	const showSweepBanner =
@@ -634,23 +647,33 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							/>
 							<Moving chats={chats} onOpen={onJumpToAgent} />
 							<Finished chats={chats} onOpen={onJumpToAgent} />
-							<details className="pnl-who">
-								<summary>
-									<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-									{included}
-								</summary>
-								<WatchList
-									theme={theme}
-									overview={overview}
-									coverage={coverage}
-									known={state.kind !== 'unknown' && !readError}
-									tasks={portfolio.stuckTasks}
-									needs={needs}
-									supervisor={supervisor}
-									onOpen={onJumpToAgent}
-									onEdit={(list) => setPicking({ list })}
-								/>
-							</details>
+							<div className="flex flex-wrap items-start justify-between gap-2">
+								<details className="pnl-who min-w-0 flex-1">
+									<summary>
+										<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+										{included}
+									</summary>
+									<WatchList
+										theme={theme}
+										overview={overview}
+										coverage={coverage}
+										known={state.kind !== 'unknown' && !readError}
+										tasks={portfolio.stuckTasks}
+										needs={needs}
+										supervisor={supervisor}
+										onOpen={onJumpToAgent}
+										onEdit={(list) => setPicking({ list })}
+									/>
+								</details>
+								{driving &&
+									supervisor.canConfigure &&
+									supervisor.sweepWaiting &&
+									!showSweepBanner && (
+										<PnlButton kind="quiet" disabled={sweeping} onClick={() => void runSweep()}>
+											{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
+										</PnlButton>
+									)}
+							</div>
 						</div>
 					)}
 					{current === 'rules' && ready && (
