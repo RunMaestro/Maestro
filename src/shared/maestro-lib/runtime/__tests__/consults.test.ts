@@ -135,6 +135,26 @@ describe('runtime consults', () => {
 	});
 
 	describe('an answer, inline (XM-2)', () => {
+		it.each([
+			['a consult', {}],
+			['a side question', { sideQuestion: true }],
+		])('refuses %s of an agent another host runs, and starts nothing', async (_name, extra) => {
+			const liftedTo = { peer: 'box', agentId: 'h1', at: 1 };
+			const runtime = await start(ANSWER, [
+				agentRecord('a1', 'Alpha', work),
+				{ ...(agentRecord('a2', 'Beta', work) as object), liftedTo },
+			]);
+			const answer = await runtime.consults.ask({
+				targetAgentId: 'a2',
+				question: 'How should we retry?',
+				fromAgentId: 'a1',
+				...extra,
+			});
+			expect(answer).toMatchObject({ ok: false, error: { code: 'rejected' } });
+			expect(!answer.ok && answer.error.message).toContain('box:h1');
+			expect(provider.callsFor('consult')).toEqual([]);
+		});
+
 		it('asks the target and returns what it said', async () => {
 			const runtime = await start();
 			const answer = value(

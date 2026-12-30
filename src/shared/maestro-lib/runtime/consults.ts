@@ -27,6 +27,7 @@
  * Design: `Plans/maestro-tui-group-chat.md` section 7.
  */
 
+import { liftedSendRefusal } from '../agents/lift-pointer';
 import {
 	CONSULT_SUMMARY_MAX_LENGTH,
 	deriveConsultSubject,
@@ -306,6 +307,9 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 		if (!question) return fail(method, 'invalid', 'The question is empty.');
 		const record = repository.getAgent(input.targetAgentId);
 		if (!record) return fail(method, 'not-found', `No agent ${input.targetAgentId}.`);
+		// Its host runs its turns: a consult here would start the provider over SSH from this machine.
+		const lifted = liftedSendRefusal(record);
+		if (lifted) return fail(method, 'rejected', lifted);
 		if (input.fromAgentId && input.fromAgentId === input.targetAgentId) {
 			return fail(method, 'invalid', 'An agent cannot consult itself.');
 		}
