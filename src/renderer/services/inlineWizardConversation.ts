@@ -804,6 +804,9 @@ export async function sendWizardMessage(
 
 		let providerSessionId = resumeSessionId;
 		let sessionLost = false;
+		// An answer can parse even though its turn failed. The user still sees it, but
+		// a session that ended that way is not continued.
+		let turnFailed = false;
 
 		// Spawn agent and collect output
 		const result = await new Promise<InlineWizardSendResult>((resolve) => {
@@ -883,6 +886,7 @@ export async function sendWizardMessage(
 
 			errorListenerCleanup = window.maestro.process.onAgentError((id, error) => {
 				if (id !== session.sessionId) return;
+				turnFailed = true;
 				if (error.type === 'session_not_found') sessionLost = true;
 				if (session.agentType === 'grok') {
 					providerError ??= error.message || 'Grok wizard turn failed.';
@@ -953,6 +957,7 @@ export async function sendWizardMessage(
 			exitListenerCleanup = window.maestro.process.onExit(
 				(receivedSessionId: string, code: number, signal?: number) => {
 					if (receivedSessionId === session.sessionId) {
+						if (code !== 0 || signal != null) turnFailed = true;
 						clearTimeout(timeoutId);
 						cleanupListeners();
 
@@ -1090,7 +1095,7 @@ export async function sendWizardMessage(
 
 		if (result.success) {
 			session.continuation = recordWizardTurn(
-				providerSessionId,
+				turnFailed ? undefined : providerSessionId,
 				launch,
 				conversationHistory,
 				userMessage

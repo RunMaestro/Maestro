@@ -103,7 +103,7 @@ export interface SendMessageResult {
 	rawOutput?: string;
 	/** Detected provider error (auth, rate limit, etc.) */
 	detectedError?: WizardError;
-	/** The provider session an answered message ran in */
+	/** The provider session an answered message ran in, unless its turn failed */
 	agentSessionId?: string;
 	/** The provider no longer has the session this message was to continue */
 	sessionLost?: boolean;
@@ -553,6 +553,9 @@ class ConversationManager {
 			let pendingExit: SendMessageResult | undefined;
 			let providerSessionId: string | undefined;
 			let sessionLost = false;
+			// An answer can parse even though its turn failed. The user still sees it,
+			// but a session that ended that way is not continued.
+			let turnFailed = false;
 			const resolve = (result: SendMessageResult) => {
 				if (settled) return;
 				settled = true;
@@ -560,7 +563,10 @@ class ConversationManager {
 				session.pendingResolve = undefined;
 				resolveResult(
 					result.success
-						? { ...result, agentSessionId: providerSessionId ?? resumeSessionId }
+						? {
+								...result,
+								agentSessionId: turnFailed ? undefined : (providerSessionId ?? resumeSessionId),
+							}
 						: { ...result, sessionLost }
 				);
 			};
@@ -620,6 +626,7 @@ class ConversationManager {
 				if (settled || !session.isActive || this.session !== session || id !== session.sessionId) {
 					return;
 				}
+				turnFailed = true;
 				if (error.type === 'session_not_found') sessionLost = true;
 				if (session.agentType === 'grok') {
 					providerError ??= error.message || 'Grok wizard turn failed.';
@@ -725,6 +732,7 @@ class ConversationManager {
 						sessionId === session.sessionId
 					) {
 						wizardDebugLogger.log('exit', 'Session ID matched, processing exit', { sessionId });
+						if (code !== 0 || signal != null) turnFailed = true;
 
 						if (session.agentType === 'grok') {
 							const response = this.parseAgentOutput();

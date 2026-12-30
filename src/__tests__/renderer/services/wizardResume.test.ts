@@ -17,6 +17,10 @@ type Turn = {
 	reply?: string;
 	fail?: string;
 	stderr?: boolean;
+	/** The turn answers, and still ends badly. */
+	error?: string;
+	code?: number;
+	signal?: number;
 	beforeExit?: () => void;
 };
 
@@ -119,8 +123,11 @@ describe.each<[string, () => Driver]>([
 					const type = /no rollout found/.test(turn.fail) ? 'session_not_found' : 'network_error';
 					emit('onAgentError', sessionId, { type, message: turn.fail });
 				} else emit('onData', sessionId, answer(turn.reply ?? 'ok'));
+				if (turn.error) {
+					emit('onAgentError', sessionId, { type: 'network_error', message: turn.error });
+				}
 				turn.beforeExit?.();
-				emit('onExit', sessionId, turn.fail ? 1 : 0);
+				emit('onExit', sessionId, turn.code ?? (turn.fail ? 1 : 0), turn.signal);
 			}, 0);
 			return { success: true };
 		});
@@ -288,6 +295,24 @@ describe.each<[string, () => Driver]>([
 		expect(spawns()).toHaveLength(2);
 		expect(spawns()[1].agentSessionId).toBeUndefined();
 		expect(spawns()[1].prompt).toContain('User: a');
+	});
+
+	it.each<[string, Partial<Turn>]>([
+		['the provider reported an error', { error: 'stream disconnected' }],
+		['it reported an error and exited with a failure', { error: 'stream disconnected', code: 1 }],
+		['it exited with a failure', { code: 1 }],
+		['a signal ended it', { signal: 15 }],
+	])('shows an answer but does not continue its session when %s', async (_how, ending) => {
+		turns = [{ id: 's1' }, { id: 's1', reply: 'r2', ...ending }, { id: 's2' }];
+		await wizard.send('a', []);
+		const history = [user('a'), assistant('ok')];
+		expect(await wizard.send('b', history)).toMatchObject({ success: true });
+		await wizard.send('c', [...history, user('b'), assistant('r2')]);
+
+		expect(spawns().map((s: any) => s.agentSessionId)).toEqual([undefined, 's1', undefined]);
+		for (const content of ['User: a', 'User: b', 'r2']) {
+			expect(spawns()[2].prompt).toContain(content);
+		}
 	});
 
 	it('does not run a failed turn twice, and sends the whole conversation next time', async () => {
