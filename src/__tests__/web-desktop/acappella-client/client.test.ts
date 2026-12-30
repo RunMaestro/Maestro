@@ -579,9 +579,14 @@ describe('ACappellaReferenceClient - voice controls', () => {
 
 	it('gives up with a sentence on a desktop that never answers (C-51)', async () => {
 		const h = await connected();
-		const reply = h.client.control(request);
-		await vi.advanceTimersByTimeAsync(CONTROL_TIMEOUT_MS);
-		await expect(reply).resolves.toEqual({ ok: false, reason: CONTROL_UNANSWERED_MESSAGE });
+		vi.useFakeTimers();
+		try {
+			const reply = h.client.control(request);
+			await vi.advanceTimersByTimeAsync(CONTROL_TIMEOUT_MS);
+			await expect(reply).resolves.toEqual({ ok: false, reason: CONTROL_UNANSWERED_MESSAGE });
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('fails at once when the connection closes or was never open (C-51)', async () => {
