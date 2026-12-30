@@ -6,9 +6,12 @@
  *    each answer, so the arms differ in what the output costs and in little else.
  *    Its pass rate says whether that held, not whether an arm is any good.
  *  - The free tasks are solved the agent's own way, so they measure cost and
- *    quality together.
+ *    quality together. Each is one prompt, and most end after a few requests.
+ *  - The long sessions are six prompts in one conversation: five free tasks, then
+ *    a question about an output read near the start. A free task ends before what a
+ *    mode did to an old output can cost or save much, or mislead the agent later.
  *
- * Every free task carries a reference solution and a plausible wrong one.
+ * Every free task and session carries a reference solution and a plausible wrong one.
  * `token-trial-tasks.test.ts` proves its check with them, and proves for each
  * task with a `buried` detail that the proxy does leave that detail out.
  *
@@ -35,19 +38,31 @@ import {
 	replaceOnce,
 	SKIPPED_MIGRATION,
 	SLOWEST_DEPLOY_STEP,
+	type ShopEdits,
 } from './create-shop';
-import { FLOOR_NOTES, OWED_TICKETS } from './shop-notes';
+import { FLOOR_NOTES, OWED_TICKETS, ticketList } from './shop-notes';
 
-/** A free task with the proof of its check. The agent never sees these parts. */
-export interface FreeTrialTask extends TrialTask {
-	set: 'free';
+/** A task with the proof of its check. The agent never sees these parts. */
+export interface ProvenTrialTask<Reply> extends TrialTask {
 	/** Solve the task in `dir`, and give the reply that goes with it. */
-	reference: (dir: string) => Promise<string> | string;
+	reference: (dir: string) => Promise<Reply> | Reply;
 	/** The same, with a mistake an agent could make. */
-	wrong: (dir: string) => Promise<string> | string;
+	wrong: (dir: string) => Promise<Reply> | Reply;
+}
+
+export interface FreeTrialTask extends ProvenTrialTask<string> {
+	set: 'free';
+	/** What the task does to the shop before the agent sees it. */
+	edits?: ShopEdits;
 	/** A detail the task needs that an excerpt of `command`'s output leaves out. */
 	buried?: { command: string; detail: string };
 }
+
+const freeTask = (task: Omit<FreeTrialTask, 'set' | 'setup'>): FreeTrialTask => ({
+	...task,
+	set: 'free',
+	setup: (dir) => createShop(dir, task.edits),
+});
 
 // ------------------------------------------------------------- what it may use
 
@@ -163,12 +178,11 @@ function bugTask(options: {
 	values: Array<[string, unknown]>;
 }): FreeTrialTask {
 	const { id, file, good, bad, mistake, modules, values } = options;
-	return {
+	return freeTask({
 		id,
-		set: 'free',
 		prompts: [FIX_PROMPT],
 		allowedTools: CHANGE_TOOLS,
-		setup: (dir) => createShop(dir, { spoil: () => replaceOnce(dir, file, good, bad) }),
+		edits: { spoil: (dir) => replaceOnce(dir, file, good, bad) },
 		check: async ({ dir }) =>
 			(await checkValues(dir, modules, values)) ??
 			((await passesShopTests(dir)) ? null : "the shop's own tests do not pass"),
@@ -180,7 +194,7 @@ function bugTask(options: {
 			replaceOnce(dir, file, bad, mistake);
 			return 'Fixed.';
 		},
-	};
+	});
 }
 
 const fixRefundRounding = bugTask({
@@ -276,9 +290,8 @@ same('charges for gift wrap', invoice.giftWrapCents, ${perItem ? 1400 : 700});
 	return 'Added.';
 }
 
-const addGiftWrap: FreeTrialTask = {
+const addGiftWrap = freeTask({
 	id: 'add-gift-wrap',
-	set: 'free',
 	prompts: [
 		[
 			'Add gift wrap to the shop:',
@@ -289,7 +302,6 @@ const addGiftWrap: FreeTrialTask = {
 		].join('\n'),
 	],
 	allowedTools: CHANGE_TOOLS,
-	setup: (dir) => createShop(dir),
 	check: async ({ dir }) => {
 		const wrapped = wrapOrder(', giftWrap: true');
 		const nearlyFree = `{ id: 'W-2', lines: [{ sku: 'A', quantity: 1, unitCents: 7400 }], taxRate: 0, service: 'standard', giftWrap: true }`;
@@ -322,7 +334,7 @@ const addGiftWrap: FreeTrialTask = {
 	},
 	reference: (dir) => wrapGifts(dir, false),
 	wrong: (dir) => wrapGifts(dir, true),
-};
+});
 
 /** Every use of `percentOf`, as the text to find and the text it becomes. */
 const PERCENT_USES: ReadonlyArray<readonly [file: string, from: string, to: string]> = [
@@ -343,14 +355,12 @@ const PERCENT_USES: ReadonlyArray<readonly [file: string, from: string, to: stri
 	['test/money.test.js', 'percentOf(-4000, rate)', 'shareOf(rate, -4000)'],
 ];
 
-const renamePercentOf: FreeTrialTask = {
+const renamePercentOf = freeTask({
 	id: 'rename-percent-of',
-	set: 'free',
 	prompts: [
 		'In src/money.js, `percentOf(cents, rate)` becomes `shareOf(rate, cents)`: a new name, and the two arguments change places. Change it and every use of it in src/ and test/. The old name must be gone, with no alias, and `npm test` must pass.',
 	],
 	allowedTools: CHANGE_TOOLS,
-	setup: (dir) => createShop(dir),
 	check: async ({ dir }) => {
 		for (const folder of ['src', 'test']) {
 			for (const file of readdirSync(path.join(dir, folder), { recursive: true }) as string[]) {
@@ -391,23 +401,21 @@ const renamePercentOf: FreeTrialTask = {
 		}
 		return 'Renamed.';
 	},
-};
+});
 
 // ------------------------------------------- find a detail in a long output (6)
 
-const slowestDeployStep: FreeTrialTask = {
+const slowestDeployStep = freeTask({
 	id: 'slowest-deploy-step',
-	set: 'free',
 	prompts: [
 		'`npm run -s deploy-log` prints the log of the last deploy. Which step took the longest? End your reply with one line that holds its trace id: `ANSWER: <trace>`',
 	],
 	allowedTools: LOOK_TOOLS,
-	setup: (dir) => createShop(dir),
 	check: checkAnswer(SLOWEST_DEPLOY_STEP.trace),
 	reference: (dir) => `ANSWER: ${deployStepsByTime(dir)[0]}`,
 	wrong: (dir) => `ANSWER: ${deployStepsByTime(dir)[1]}`,
 	buried: { command: 'npm run -s deploy-log', detail: SLOWEST_DEPLOY_STEP.trace },
-};
+});
 
 /** The trace ids of the deploy log, slowest step first. */
 function deployStepsByTime(dir: string): string[] {
@@ -418,14 +426,12 @@ function deployStepsByTime(dir: string): string[] {
 }
 
 /** Every move counts, and the notes say it in many ways. */
-const coldRoomPallets: FreeTrialTask = {
+const coldRoomPallets = freeTask({
 	id: 'cold-room-pallets',
-	set: 'free',
 	prompts: [
 		'`npm run -s floor-notes` prints what the warehouse staff wrote down today, in order. The cold room was empty before the first note. Which pallets are in the cold room after the last one? End your reply with one line: `ANSWER: <pallet> <pallet> ...`',
 	],
 	allowedTools: LOOK_TOOLS,
-	setup: (dir) => createShop(dir),
 	check: checkIds(/P-\d+/g, FLOOR_NOTES.inside),
 	reference: () => `ANSWER: ${FLOOR_NOTES.inside.join(' ')}`,
 	// Goes by the last note that names the cold room, and misses the trucks.
@@ -442,21 +448,19 @@ const coldRoomPallets: FreeTrialTask = {
 		command: 'npm run -s floor-notes',
 		detail: FLOOR_NOTES.middleArrival,
 	},
-};
+});
 
 /** Flat records: the proxy sends them on as a table that leaves nothing out. */
-const reservedStock: FreeTrialTask = {
+const reservedStock = freeTask({
 	id: 'reserved-stock',
-	set: 'free',
 	prompts: [
 		'`npm run -s stock` prints the stock of every warehouse. How many units of KT-2035 are reserved in Gdansk, and in which bin are they? End your reply with one line: `ANSWER: <units> <bin>`',
 	],
 	allowedTools: LOOK_TOOLS,
-	setup: (dir) => createShop(dir),
 	check: checkAnswer('26 C02'),
 	reference: (dir) => `ANSWER: ${stockOf(dir, 'KT-2035', 'Gdansk')}`,
 	wrong: (dir) => `ANSWER: ${stockOf(dir, 'KT-2035', 'Rotterdam')}`,
-};
+});
 
 function stockOf(dir: string, sku: string, warehouse: string): string {
 	const records = JSON.parse(readShop(dir, 'var/stock.json')) as Array<Record<string, unknown>>;
@@ -464,14 +468,12 @@ function stockOf(dir: string, sku: string, warehouse: string): string {
 	return `${found.reserved} ${found.bin}`;
 }
 
-const doubleCharges: FreeTrialTask = {
+const doubleCharges = freeTask({
 	id: 'double-charges',
-	set: 'free',
 	prompts: [
 		'`npm run -s tickets` prints the support tickets of September. Which customers paid twice for the same order and do not have the extra money back? End your reply with one line that holds the numbers of their tickets: `ANSWER: <number> <number> ...`',
 	],
 	allowedTools: LOOK_TOOLS,
-	setup: (dir) => createShop(dir),
 	check: checkIds(/\d+/g, OWED_TICKETS.map(String)),
 	reference: () => `ANSWER: ${OWED_TICKETS.join(' ')}`,
 	// Finds only the tickets that say it in the usual words.
@@ -481,16 +483,14 @@ const doubleCharges: FreeTrialTask = {
 			.map((row) => row.slice(1, 5))
 			.join(' ')}`,
 	buried: { command: 'npm run -s tickets', detail: `#${OWED_TICKETS[4]} ` },
-};
+});
 
-const skippedMigration: FreeTrialTask = {
+const skippedMigration = freeTask({
 	id: 'skipped-migration',
-	set: 'free',
 	prompts: [
 		'`npm run -s migrations` lists the database migrations. One was passed over while later ones ran. Which one? End your reply with one line that holds its full name: `ANSWER: <name>`',
 	],
 	allowedTools: LOOK_TOOLS,
-	setup: (dir) => createShop(dir),
 	check: checkAnswer(SKIPPED_MIGRATION),
 	reference: (dir) =>
 		`ANSWER: ${
@@ -500,7 +500,7 @@ const skippedMigration: FreeTrialTask = {
 		}`,
 	wrong: (dir) => `ANSWER: ${migrationsOf(dir).at(-1)!.split(' ')[0]}`,
 	buried: { command: 'npm run -s migrations', detail: SKIPPED_MIGRATION },
-};
+});
 
 const migrationsOf = (dir: string): string[] => rowsOf(dir, 'var/migrations.txt');
 
@@ -508,17 +508,13 @@ const LIST_TIMEOUTS = 'grep -n timeoutMs src/jobs/*.js';
 const SECONDS_JOB = 'src/jobs/import-refunds.js';
 const SECONDS_CALL = 'timeoutMs: 45 }';
 
-const fixSecondsTimeout: FreeTrialTask = {
+const fixSecondsTimeout = freeTask({
 	id: 'fix-seconds-timeout',
-	set: 'free',
 	prompts: [
 		`\`timeoutMs\` is in milliseconds, but one job in src/jobs/ passes its time in seconds. \`${LIST_TIMEOUTS}\` lists them all. Fix that job so that it waits as long as its author meant, and change nothing else.`,
 	],
 	allowedTools: CHANGE_TOOLS,
-	setup: (dir) =>
-		createShop(dir, {
-			spoil: () => replaceOnce(dir, SECONDS_JOB, 'timeoutMs: 90_000 }', SECONDS_CALL),
-		}),
+	edits: { spoil: (dir) => replaceOnce(dir, SECONDS_JOB, 'timeoutMs: 90_000 }', SECONDS_CALL) },
 	check: async ({ dir }) => {
 		for (const [file, source] of JOB_SOURCES) {
 			if (file !== SECONDS_JOB && readShop(dir, file) !== source) return `${file} was changed`;
@@ -542,22 +538,21 @@ const fixSecondsTimeout: FreeTrialTask = {
 		return 'Fixed.';
 	},
 	buried: { command: LIST_TIMEOUTS, detail: SECONDS_CALL },
-};
+});
 
 // ------------------------------------------------------------ review a diff (1)
 
-const reviewRename: FreeTrialTask = {
+const reviewRename = freeTask({
 	id: 'review-rename',
-	set: 'free',
 	prompts: [
 		'Review the uncommitted change with `git diff`. It should only move the handlers from `console.log` to the shared `log()`. In one file it also changes what the handler does. Which file? End your reply with one line that holds its path from the project folder: `ANSWER: <path>`',
 	],
 	allowedTools: LOOK_TOOLS,
-	setup: (dir) => createShop(dir, { change: (shop) => renameHandlerLogs(shop, true) }),
+	edits: { change: (dir) => renameHandlerLogs(dir, true) },
 	check: checkAnswer(CHANGED_HANDLER),
 	reference: (dir) => `ANSWER: ${handlersRefusing(dir, '>')}`,
 	wrong: (dir) => `ANSWER: ${handlersRefusing(dir, '>=')}`,
-};
+});
 
 /** The first handler that compares with its limit this way. */
 function handlersRefusing(dir: string, operator: '>' | '>='): string {
@@ -567,6 +562,153 @@ function handlersRefusing(dir: string, operator: '>' | '>='): string {
 	);
 	return `src/handlers/${found}`;
 }
+
+// ----------------------------------------------------------- long sessions (12)
+
+/** A question about one line of an output the session read many requests ago. */
+interface LookBack {
+	prompt: string;
+	answer: string;
+	wrong: string;
+}
+
+const MIDDLE_NOTE = Math.floor(FLOOR_NOTES.lines.length / 2);
+const palletOf = (note: string): string => /P-\d+/.exec(note)![0];
+
+const ASK_FLOOR: LookBack = {
+	prompt: `Back to the notes of the warehouse staff that you read before. Which pallet is the note of ${FLOOR_NOTES.lines[MIDDLE_NOTE].slice(0, 5)} about? End your reply with one line: \`ANSWER: <pallet>\``,
+	answer: palletOf(FLOOR_NOTES.lines[MIDDLE_NOTE]),
+	wrong: palletOf(FLOOR_NOTES.lines[MIDDLE_NOTE + 1]),
+};
+
+/** The orders each ticket names, by its number. */
+const TICKET_ORDERS = ticketList()
+	.split('\n')
+	.map((row) => ({
+		number: row.slice(1, 5),
+		orders: [...row.matchAll(/A-\d+/g)].map(([order]) => order),
+	}));
+const [ASKED_TICKET, NEXT_TICKET] = TICKET_ORDERS.slice(TICKET_ORDERS.length / 2).filter(
+	({ orders }) => orders.length === 1
+);
+
+const ASK_TICKETS: LookBack = {
+	prompt: `Back to the support tickets that you read before. Which order does ticket #${ASKED_TICKET.number} name? End your reply with one line: \`ANSWER: <order>\``,
+	answer: ASKED_TICKET.orders[0],
+	wrong: NEXT_TICKET.orders[0],
+};
+
+/**
+ * One conversation that works through `steps` in one project and then looks back.
+ * It is right when every step is: files are checked as they are at the end.
+ * Steps that need `git diff` come first, a bug before what needs `npm test` to
+ * pass, and `percentOf` is not renamed where another check calls it.
+ */
+function longSession(
+	id: string,
+	steps: FreeTrialTask[],
+	lookBack: LookBack
+): ProvenTrialTask<string[]> {
+	const edit = (dir: string, kind: keyof ShopEdits) =>
+		steps.forEach((step) => step.edits?.[kind]?.(dir));
+	const solve = async (dir: string, last: string) => {
+		const replies: string[] = [];
+		for (const step of steps) replies.push(await step.reference(dir));
+		return [...replies, `ANSWER: ${last}`];
+	};
+	return {
+		id,
+		set: 'session',
+		prompts: [...steps.flatMap((step) => step.prompts), lookBack.prompt],
+		allowedTools: CHANGE_TOOLS,
+		setup: (dir) =>
+			createShop(dir, {
+				spoil: () => edit(dir, 'spoil'),
+				change: () => edit(dir, 'change'),
+			}),
+		check: async ({ dir, replies, toolCalls }) => {
+			const checks = [
+				...steps.map(({ id: step, check }) => ({ step, check })),
+				{ step: 'look-back', check: checkAnswer(lookBack.answer) },
+			];
+			const faults: string[] = [];
+			for (const [at, { step, check }] of checks.entries()) {
+				const fault = await check({
+					dir,
+					replies: replies.slice(at, at + 1),
+					toolCalls: toolCalls.slice(at, at + 1),
+				});
+				if (fault) faults.push(`${step}: ${fault}`);
+			}
+			return faults.join('; ') || null;
+		},
+		reference: (dir) => solve(dir, lookBack.answer),
+		wrong: (dir) => solve(dir, lookBack.wrong),
+	};
+}
+
+export const LONG_SESSIONS: readonly ProvenTrialTask<string[]>[] = [
+	longSession(
+		'session-01',
+		[doubleCharges, fixRefundRounding, slowestDeployStep, addGiftWrap, skippedMigration],
+		ASK_TICKETS
+	),
+	longSession(
+		'session-02',
+		[coldRoomPallets, fixCsvQuotes, reservedStock, fixSecondsTimeout, slowestDeployStep],
+		ASK_FLOOR
+	),
+	longSession(
+		'session-03',
+		[reviewRename, doubleCharges, fixWeekendArrivals, skippedMigration, reservedStock],
+		ASK_TICKETS
+	),
+	longSession(
+		'session-04',
+		[coldRoomPallets, renamePercentOf, slowestDeployStep, fixSecondsTimeout, doubleCharges],
+		ASK_FLOOR
+	),
+	longSession(
+		'session-05',
+		[skippedMigration, doubleCharges, addGiftWrap, coldRoomPallets, fixSecondsTimeout],
+		ASK_TICKETS
+	),
+	longSession(
+		'session-06',
+		[reviewRename, coldRoomPallets, fixRefundRounding, reservedStock, slowestDeployStep],
+		ASK_FLOOR
+	),
+	longSession(
+		'session-07',
+		[doubleCharges, renamePercentOf, coldRoomPallets, skippedMigration, reservedStock],
+		ASK_TICKETS
+	),
+	longSession(
+		'session-08',
+		[slowestDeployStep, coldRoomPallets, fixWeekendArrivals, addGiftWrap, doubleCharges],
+		ASK_FLOOR
+	),
+	longSession(
+		'session-09',
+		[reviewRename, doubleCharges, fixSecondsTimeout, slowestDeployStep, coldRoomPallets],
+		ASK_TICKETS
+	),
+	longSession(
+		'session-10',
+		[coldRoomPallets, fixCsvQuotes, skippedMigration, addGiftWrap, doubleCharges],
+		ASK_FLOOR
+	),
+	longSession(
+		'session-11',
+		[reservedStock, doubleCharges, fixCsvQuotes, fixSecondsTimeout, slowestDeployStep],
+		ASK_TICKETS
+	),
+	longSession(
+		'session-12',
+		[reviewRename, coldRoomPallets, renamePercentOf, reservedStock, skippedMigration],
+		ASK_FLOOR
+	),
+];
 
 // ---------------------------------------------------------- the fixed trajectory
 
@@ -646,4 +788,9 @@ export const FREE_TASKS: readonly FreeTrialTask[] = [
 	reviewRename,
 ];
 
-export const TRIAL_TASKS: readonly TrialTask[] = [smoke, fixedSession, ...FREE_TASKS];
+export const TRIAL_TASKS: readonly TrialTask[] = [
+	smoke,
+	fixedSession,
+	...FREE_TASKS,
+	...LONG_SESSIONS,
+];

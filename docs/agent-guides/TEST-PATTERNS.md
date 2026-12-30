@@ -440,7 +440,7 @@ CLI at the proxy's `/agent/<id>/` URL (`tokenProxyLaunchGatewayUrl()`), and put 
 behind the proxy to read what the provider counted.
 
 The token savings trial (`token-savings-trial-e2e.test.ts`, `MAESTRO_TOKEN_TRIAL=1`) is built on these.
-Its header lists the settings. A new trial task goes in `src/__tests__/fixtures/token-trial/tasks.ts`, with a reference solution and a plausible mistake: `token-trial-tasks.test.ts` proves its check with both, without a provider.
+Its header lists the settings. A new trial task goes in `src/__tests__/fixtures/token-trial/tasks.ts`, with a reference solution and a plausible mistake: `token-trial-tasks.test.ts` proves its check with both, without a provider. The rules for a final run are in `docs/research/token-savings-trial-protocol.md`, and `scripts/analyze-token-trial.mjs <results.jsonl>` applies them.
 
 ### Starting the Model Server in an On-Device Suite (`scratchKeySeal`)
 

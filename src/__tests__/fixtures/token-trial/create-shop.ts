@@ -260,15 +260,15 @@ export function copyShopSource(dir: string): void {
 	cpSync(path.join(SHOP_DIR, 'src'), path.join(dir, 'src'), { recursive: true });
 }
 
-/**
- * Write the shop into an empty directory as a git repository with one commit.
- * `spoil` runs before the commit, so the agent cannot find it in a diff;
- * `change` runs after, so that is all a diff shows.
- */
-export function createShop(
-	dir: string,
-	edits: { spoil?: (dir: string) => void; change?: (dir: string) => void } = {}
-): void {
+export interface ShopEdits {
+	/** Runs before the commit, so the agent cannot find it in a diff. */
+	spoil?: (dir: string) => void;
+	/** Runs after the commit, so it is all a diff shows. */
+	change?: (dir: string) => void;
+}
+
+/** Write the shop into an empty directory as a git repository with one commit. */
+export function createShop(dir: string, edits: ShopEdits = {}): void {
 	cpSync(SHOP_DIR, dir, { recursive: true });
 	for (const folder of ['assets/icons', 'var', 'src/jobs', 'src/handlers']) {
 		mkdirSync(path.join(dir, folder), { recursive: true });

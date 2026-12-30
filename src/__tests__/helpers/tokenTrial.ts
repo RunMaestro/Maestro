@@ -47,7 +47,7 @@ export interface TrialCheckInput {
 export interface TrialTask {
 	id: string;
 	/** `smoke` proves the harness and is never part of a result. */
-	set: 'smoke' | 'fixed' | 'free';
+	set: 'smoke' | 'fixed' | 'free' | 'session';
 	/** One turn each, in one session. */
 	prompts: string[];
 	/**

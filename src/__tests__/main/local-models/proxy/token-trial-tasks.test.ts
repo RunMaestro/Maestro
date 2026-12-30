@@ -21,6 +21,7 @@ import {
 	answerOf,
 	FIXED_COMMANDS,
 	FREE_TASKS,
+	LONG_SESSIONS,
 	TRIAL_TASKS,
 } from '../../../fixtures/token-trial/tasks';
 import { runProviderCli } from '../../../helpers/providerCli';
@@ -67,8 +68,9 @@ describe.skipIf(process.platform === 'win32')('token trial tasks', () => {
 		return JSON.parse(result.body).messages[2].content[0].content;
 	}
 
-	it('has twelve free tasks, five or more with a buried detail, each under its own id', () => {
+	it('has twelve free tasks, five or more with a buried detail, and twelve sessions of them', () => {
 		expect(FREE_TASKS).toHaveLength(12);
+		expect(LONG_SESSIONS).toHaveLength(12);
 		expect(FREE_TASKS.filter((task) => task.buried).length).toBeGreaterThanOrEqual(5);
 		expect(new Set(TRIAL_TASKS.map((task) => task.id)).size).toBe(TRIAL_TASKS.length);
 		// `--allowedTools` gets them as one comma list.
@@ -106,6 +108,27 @@ describe.skipIf(process.platform === 'win32')('token trial tasks', () => {
 			const sent = await sentOn(command, stdout);
 			expect(sent).toMatch(/\[maestro: .*omitted\]/);
 			expect(sent).not.toContain(detail);
+		});
+	});
+
+	describe.each(LONG_SESSIONS.map((task) => [task.id, task] as const))('%s', (_id, task) => {
+		const check = (replies: string[]) =>
+			task.check({ dir, replies, toolCalls: replies.map(() => []) });
+
+		it('accepts every step done in turn, and names each one that is not', async () => {
+			task.setup(dir);
+			const untouched = await check(task.prompts.map(() => 'Done.'));
+			expect(untouched?.split('; ')).toHaveLength(task.prompts.length);
+
+			const replies = await task.reference(dir);
+			expect(replies).toHaveLength(task.prompts.length);
+			expect(await check(replies)).toBeNull();
+			expect(await check([...replies.slice(1), replies[0]])).toEqual(expect.any(String));
+		});
+
+		it('refuses a wrong answer about the output it read at the start', async () => {
+			task.setup(dir);
+			expect(await check(await task.wrong(dir))).toMatch(/^look-back: the answer is "[^;]*$/);
 		});
 	});
 
