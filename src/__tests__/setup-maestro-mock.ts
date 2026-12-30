@@ -1007,6 +1007,7 @@ export function createMockMaestro() {
 			getRecent: vi.fn().mockResolvedValue(null),
 			saveRecent: vi.fn(),
 			onSnapshot: vi.fn(() => () => {}),
+			onSnapshotChanged: vi.fn(() => () => {}),
 			onFocusInput: vi.fn(() => () => {}),
 			onCommand: vi.fn(() => () => {}),
 			pushSnapshot: vi.fn(),

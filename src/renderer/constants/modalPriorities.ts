@@ -309,6 +309,9 @@ export const MODAL_PRIORITIES = {
 	/** Quick actions command palette (Cmd+K) */
 	QUICK_ACTION: 700,
 
+	/** Quick Chat in a browser (the desktop has a window for it) */
+	QUICK_CHAT: 695,
+
 	/** Fuzzy file search modal (Cmd+G) */
 	FUZZY_FILE_SEARCH: 690,
 

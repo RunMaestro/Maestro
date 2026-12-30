@@ -440,8 +440,8 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'quickAction',
 	},
 	{
-		// Not a modal: Quick Chat is its own floating window, opened through the
-		// main process (see openUiSurface). Its hotkey is system-wide and lives in
+		// Its own floating window on the desktop, a modal in a browser (see
+		// services/openQuickChat). Its hotkey is system-wide and lives in
 		// the Quick Chat settings rather than DEFAULT_SHORTCUTS, so no shortcutId.
 		id: 'quick-chat',
 		label: 'Quick Chat',

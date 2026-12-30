@@ -46,6 +46,10 @@ Drag the grip at the top of the window (or the header, once a conversation is sh
 
 Before your first message the window is just the composer: it grows taller as your draft gets longer (up to a limit, then the draft scrolls), and you can drag only its width. Once a conversation is showing, you can make it taller or shorter too, and that height is kept for the next conversation. If the screen the window was on is no longer connected, it opens on your main screen instead.
 
+### On your phone, over Remote Control
+
+Quick Chat also opens in the browser: pick **Open Quick Chat** from the command palette, or **Quick Chat** from the menu. On a phone it fills the screen. It is the same chat as in the window on your computer, with the same settings, so a [daily tab](#daily-tab) you started at your desk continues on your phone. **Open in Maestro** shows the chat's tab in the browser and leaves the computer's screen alone. The hotkey, the pin, and the keyboard shortcuts belong to the window; the browser has none of them. Text size is kept per browser.
+
 ## How a chat finds its tab
 
 Every message you send from Quick Chat runs in a real AI tab on the agent you chose. It uses that agent's provider, working directory, SSH remote, and permissions, exactly like a tab you type into yourself. The model and effort are Quick Chat's own (see [Settings](#settings)). Which tab is decided once, for the chat's first message. Every later message goes to that same tab, even one whose words would fit another tab better, because a follow-up belongs to the conversation it follows. The exception is a message sent while that tab is still answering (see [Asking several questions at once](#asking-several-questions-at-once)). A new chat (`Cmd+N` / `Ctrl+N`, or the pencil) is how you start a new subject; its first message finds a tab again. If you close the chat's tab, the next message finds one again too.

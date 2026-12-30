@@ -73,6 +73,7 @@ import { SearchPaletteModal } from '../ui/SearchPaletteModal';
 import { buildAgentPanelCommands } from './commands/agentPanelCommands';
 import { buildAgentSwitcherCommands } from './commands/agentSwitcherCommands';
 import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
+import { openQuickChat } from '../../services/openQuickChat';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
 import { buildAgentModalCommands } from './commands/agentModalCommands';
 import { buildCurtainsCommands } from './commands/curtainsCommands';
@@ -391,9 +392,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			});
 	}, []);
 	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
-	// Quick Chat is on by default, and only the Electron app has its window.
-	const quickChatAvailable =
-		useSettingsStore((s) => s.encoreFeatures.quickChat !== false) && !isWebDesktop();
+	// Quick Chat is on by default.
+	const quickChatAvailable = useSettingsStore((s) => s.encoreFeatures.quickChat !== false);
 	const isLifecycleOwner = useIsLifecycleOwner();
 	const restartMode = useRestartPendingStore((s) => s.mode);
 	const restartCommitted = useRestartPendingStore((s) => s.committed);
@@ -843,8 +843,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			}),
 			...buildQuickChatCommands({
 				quickChatAvailable,
+				inBrowser: isWebDesktop(),
 				hotkey: quickChatHotkey,
-				openQuickChat: () => void window.maestro.quickChat.window('show'),
+				openQuickChat,
 				setQuickActionOpen,
 			}),
 			...buildAgentModalCommands({

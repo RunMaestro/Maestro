@@ -2435,9 +2435,13 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	:has(> [data-modal-resize-key]) {
 	/* Top-align full-screen mobile modals so shrinking height to visualViewport when
 	   the soft keyboard opens keeps the modal pinned to the top instead of vertically
-	   centered 150px down behind the keyboard. */
+	   centered 150px down behind the keyboard. iOS then pans the page to reveal a field
+	   near the bottom, and the modal follows (--maestro-viewport-top, 0 when not panned).
+	   Not keyed on data-keyboard-open: a panned iOS also shrinks innerHeight, which
+	   clears that flag. */
 	align-items: flex-start !important;
-	padding: var(--maestro-top-inset, 0px) 0 env(safe-area-inset-bottom, 0px) 0 !important;
+	padding: calc(var(--maestro-top-inset, 0px) + var(--maestro-viewport-top, 0px)) 0
+		env(safe-area-inset-bottom, 0px) 0 !important;
 }
 html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [data-phone='true'])
 	.modal-overlay,

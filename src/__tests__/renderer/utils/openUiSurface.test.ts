@@ -63,6 +63,16 @@ describe('openUiSurface - quick-chat', () => {
 		show.mockClear();
 		expect(openUiSurface('quick-chat')).toEqual({ ok: true });
 		expect(show).toHaveBeenCalledWith('show');
+		expect(selectModalOpen('quickChat')(useModalStore.getState())).toBe(false);
+	});
+
+	it('opens it in the page in a browser, and leaves the desktop window alone', () => {
+		vi.spyOn(runtimeContext, 'isWebDesktop').mockReturnValue(true);
+		const show = vi.mocked(window.maestro.quickChat.window);
+		show.mockClear();
+		expect(openUiSurface('quick-chat')).toEqual({ ok: true });
+		expect(show).not.toHaveBeenCalled();
+		expect(selectModalOpen('quickChat')(useModalStore.getState())).toBe(true);
 	});
 });
 
