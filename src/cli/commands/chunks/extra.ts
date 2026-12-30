@@ -20,6 +20,7 @@ export { duplicateAgent } from '../duplicate-agent';
 export { createGroup } from '../create-group';
 export { removeGroup } from '../remove-group';
 export { createWorktree } from '../create-worktree';
+export * as checkpointCmd from '../worktree-checkpoint';
 export { renameAgent } from '../rename-agent';
 export { renameGroup } from '../rename-group';
 export { updateGroup } from '../update-group';

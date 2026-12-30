@@ -223,6 +223,7 @@ const liveCmd = lazyNs('extra', 'liveCmd');
 const createGroup = lazyFn('extra', 'createGroup');
 const removeGroup = lazyFn('extra', 'removeGroup');
 const createWorktree = lazyFn('extra', 'createWorktree');
+const checkpointCmd = lazyNs('extra', 'checkpointCmd');
 const removeAgent = lazyFn('peer', 'removeAgent');
 const updateAgent = lazyFn('peer', 'updateAgent');
 const listSshRemotes = lazyFn('core', 'listSshRemotes');
@@ -2990,6 +2991,48 @@ registerSubcommands(
 		],
 	},
 	{ json: true }
+);
+
+// Worktree commands - snapshot an agent's working tree and roll it back.
+const checkpointAgentOpt = agentOpt(
+	'Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory)',
+	{ flags: '-a, --agent <id-or-name>' }
+);
+registerGroup(
+	program.command('worktree').description("Operate on an agent's git working tree"),
+	'checkpoint',
+	'Snapshot and roll back an agent working tree',
+	{
+		create: [
+			"Snapshot the agent's working tree (staged, unstaged, and untracked files)",
+			{
+				...checkpointAgentOpt,
+				'-m, --message <label>': 'Name for this checkpoint (defaults to a timestamp)',
+				'--include-ignored':
+					"Also capture .gitignore'd files (.env, build output). Larger snapshot; use it when ignored files are state rather than derivable output.",
+			},
+			checkpointCmd.worktreeCheckpointCreate,
+		],
+		list: [
+			"List the agent's checkpoints, newest first",
+			{
+				...checkpointAgentOpt,
+				'--all-worktrees': 'Include checkpoints taken in other worktrees of the same repository',
+			},
+			checkpointCmd.worktreeCheckpointList,
+		],
+		'restore <checkpoint-id>': [
+			'Roll the working tree back to a checkpoint. Your branch and commit history are untouched, and the pre-restore state is saved as a new checkpoint so this can be undone. Refused while another agent, an Auto Run or a Cue run is working in the same tree.',
+			checkpointAgentOpt,
+			checkpointCmd.worktreeCheckpointRestore,
+		],
+		'delete <checkpoint-id>': [
+			'Delete a checkpoint. Does not change the working tree.',
+			checkpointAgentOpt,
+			checkpointCmd.worktreeCheckpointDelete,
+		],
+	},
+	{ json: 'Output as JSON (for scripting)' }
 );
 
 // Live mode commands - the Left Bar LIVE pill and its Remote Control row

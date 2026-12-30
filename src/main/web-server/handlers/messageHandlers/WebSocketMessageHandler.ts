@@ -30,6 +30,7 @@ import type {
 import { AGENT_MODAL_HANDLERS } from './agentModals';
 import { AUTO_RUN_HANDLERS } from './autoRun';
 import { handleCadenza } from './cadenza';
+import { CHECKPOINT_HANDLERS } from './checkpoints';
 import { CLAUDE_CANARY_HANDLERS } from './claudeCanary';
 import { handleCodexVisualizationOpen } from './codexVisualization';
 import { COMMANDS_HANDLERS } from './commands';
@@ -171,6 +172,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	...SETTINGS_HANDLERS,
 	...TERMINAL_HANDLERS,
 	...GIT_HANDLERS,
+	...CHECKPOINT_HANDLERS,
 	...GROUPS_HANDLERS,
 	...GROUP_CHAT_HANDLERS,
 	...CONTEXT_OPS_HANDLERS,

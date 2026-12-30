@@ -19,6 +19,7 @@ import {
 	OMP_WORKBENCH_SETTINGS_KEY,
 	resolveOmpWorkbenchSettings,
 } from '../../../shared/ompWorkbench';
+import { TAB_NAMING_SESSION_PREFIX } from '../../constants';
 import { logger } from '../../utils/logger';
 import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
 import { buildAgentArgs, applyAgentConfigOverrides, filterYoloArgs } from '../../utils/agent-args';
@@ -185,7 +186,7 @@ export async function generateTabName(
 	const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 
 	// Generate a unique session ID for this ephemeral request
-	const sessionId = `tab-naming-${uuidv4()}`;
+	const sessionId = `${TAB_NAMING_SESSION_PREFIX}${uuidv4()}`;
 	let privatePrompt = config.agentType === 'grok';
 
 	logger.info('Starting tab naming request', LOG_CONTEXT, {

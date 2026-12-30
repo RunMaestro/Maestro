@@ -37,6 +37,9 @@ export const REGEX_AI_TAB_ID = /-ai-(.+?)(?:-fp-\d+)?$/;
 export const REGEX_BATCH_SESSION = /-batch-\d+$/;
 export const REGEX_SYNOPSIS_SESSION = /-synopsis-\d+$/;
 
+// The short turn that names a new tab. Format: tab-naming-{uuid}
+export const TAB_NAMING_SESSION_PREFIX = 'tab-naming-';
+
 // ============================================================================
 // Buffer Size Limits
 // ============================================================================

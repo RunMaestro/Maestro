@@ -449,6 +449,8 @@ function AppStandaloneModalsInner({
 	const gitRunnerOpen = useModalStore(selectModalOpen('gitCommandRunner'));
 	const gitRunnerData = useModalStore(selectModalData('gitCommandRunner'));
 	const branchSwitcherOpen = useModalStore(selectModalOpen('branchSwitcher'));
+	const checkpointsOpen = useModalStore(selectModalOpen('checkpoints'));
+	const gitPillModalOpen = gitRunnerOpen || branchSwitcherOpen || checkpointsOpen;
 	const hasCelebrationOverlay = useModalStore(
 		(s) =>
 			Boolean(selectModalData('standingOvation')(s)) ||
@@ -683,18 +685,19 @@ function AppStandaloneModalsInner({
 				)}
 			</LazyBoundary>
 
-			{/* --- GIT PILL: STREAMING PULL/PUSH CONSOLE + BRANCH SWITCHER --- */}
+			{/* --- GIT PILL: STREAMING PULL/PUSH CONSOLE + BRANCH SWITCHER + CHECKPOINTS --- */}
 			<LazyBoundary
 				errorFallback={
-					gitRunnerOpen || branchSwitcherOpen
+					gitPillModalOpen
 						? renderLazyModalErrorFallback(theme, 'Git dialog', () => {
 								useModalStore.getState().closeModal('gitCommandRunner');
 								useModalStore.getState().closeModal('branchSwitcher');
+								useModalStore.getState().closeModal('checkpoints');
 							})
 						: null
 				}
 			>
-				{(gitRunnerOpen || branchSwitcherOpen) && <GitPillModals theme={theme} />}
+				{gitPillModalOpen && <GitPillModals theme={theme} />}
 			</LazyBoundary>
 
 			{/* --- DEBUG: VIEW APPLICATION STATS --- */}

@@ -9,6 +9,9 @@ import type {
 	AgentError,
 } from '../../../types';
 import { gitService } from '../../../services/git';
+import { maybeCheckpointAfterTask } from './autoRunCheckpoint';
+import { untilAutoRunTurnAborted } from './autoRunTurnAbort';
+import { resolveGitRemoteCwd } from '../../git/useGitAgentActions';
 import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
 import {
@@ -1275,6 +1278,37 @@ export function useBatchRunner({
 								actHighlights.push(shortSummary);
 							}
 
+							// Task-boundary checkpoint, when the user has asked for one
+							// (off by default). Awaited so the snapshot describes the tree
+							// as the task left it rather than racing the next task's edits,
+							// and deliberately not guarded by `success`: a task that failed
+							// halfway is exactly the state worth being able to return to.
+							// Never throws - see autoRunCheckpoint.ts.
+							// The turn's end is read first: the stats row below dates the
+							// turn from it, and the checkpoint can take a while.
+							const turnEndedAt = Date.now();
+							if (tasksCompletedThisRun > 0) {
+								// In the run's abort scope: a force-stop does not wait for it, so this
+								// loop cannot carry on later beside a new run.
+								await untilAutoRunTurnAborted(
+									sessionId,
+									() =>
+										maybeCheckpointAfterTask({
+											cwd: effectiveCwd,
+											sshRemoteId,
+											// The agent's own remote path only applies to its own
+											// checkout; a worktree's cwd is already the remote path.
+											remoteCwd:
+												effectiveCwd === session.cwd ? resolveGitRemoteCwd(session) : undefined,
+											sessionName: session.name,
+											documentName: docEntry.filename,
+											taskNumber: totalCompletedTasks,
+											taskSummary: shortSummary || undefined,
+										}),
+									() => ({ taken: false })
+								);
+							}
+
 							// Record this agent TURN in the stats database (if stats tracking
 							// is active). Every invocation is recorded, including turns that
 							// ticked no checkbox, so the dashboard's turn durations and
@@ -1288,7 +1322,7 @@ export function useBatchRunner({
 										agentType: session.toolType,
 										taskIndex: agentTurnIndex++, // 0-indexed turn within the run
 										taskContent: shortSummary || undefined,
-										startTime: Date.now() - elapsedTimeMs,
+										startTime: turnEndedAt - elapsedTimeMs,
 										duration: elapsedTimeMs,
 										success: success,
 									});

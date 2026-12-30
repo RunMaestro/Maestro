@@ -28,6 +28,7 @@ import {
 	loadUsageDashboardTabData,
 } from '../components/UsageDashboard/availableTabs';
 import { isPromptLinksEnabled, openPromptLinks } from '../services/promptLinks';
+import { getGitShortcutActions } from '../services/gitShortcutActions';
 import type { SettingsTab, UsageDashboardViewMode } from '../types';
 
 export interface OpenUiSurfaceResult {
@@ -175,6 +176,16 @@ export function openUiSurface(
 			// Same entry point as the hotkey: the create form starts on the active agent.
 			openPromptLinks();
 			return { ok: true };
+		case 'checkpoints': {
+			// The modal needs the agent's repo paths, so it opens through the same
+			// action the branch pill and the hotkey fire, for the active agent.
+			const git = getGitShortcutActions();
+			if (!git?.isGitRepo) {
+				return { ok: false, error: 'Checkpoints need an active agent in a git repository' };
+			}
+			git.viewCheckpoints();
+			return { ok: true };
+		}
 		case 'quick-actions':
 			openModal('quickAction', { initialMode: 'main' });
 			return { ok: true };

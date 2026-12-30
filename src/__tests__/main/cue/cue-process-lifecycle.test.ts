@@ -129,6 +129,7 @@ function createSpec(overrides: Partial<SpawnSpec> = {}): SpawnSpec {
 function createOptions(overrides = {}) {
 	return {
 		toolType: 'claude-code',
+		agentId: 'agent-1',
 		timeoutMs: 30000,
 		onLog: vi.fn(),
 		...overrides,
@@ -2034,6 +2035,44 @@ describe('cue-process-lifecycle', () => {
 			expect(list[0].command).toBe('claude');
 			expect(Array.isArray(list[0].args)).toBe(true);
 			expect(typeof list[0].startTime).toBe('number');
+			expect(list[0].overSsh).toBe(false);
+
+			mockChild.emit('close', 0);
+			await resultPromise;
+		});
+
+		it('says a prompt-file run over SSH is remote, without showing its command', async () => {
+			const script = 'exec claude\n';
+			const resultPromise = runProcess(
+				'ssh-prompt-file',
+				createSpec({
+					command: '/usr/bin/ssh',
+					args: ['u@h', '/bin/bash', '--norc', '--noprofile', '-s'],
+					sshStdinScript: script,
+					sshRemoteCommand: 'claude --print',
+					sshRemoteUsed: { id: 'box', host: 'box.example' },
+					promptArtifact: {
+						owner: 'remote',
+						path: '/tmp/prompt',
+						sshRemoteId: 'box',
+						content: 'test prompt',
+						encoding: 'utf8',
+						mode: 0o600,
+						flag: 'wx',
+						cleanup: 'turn',
+					},
+				}),
+				createOptions({ sshRemoteEnabled: true, sshStdinScript: script })
+			);
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(getProcessList()).toEqual([
+				expect.objectContaining({
+					runId: 'ssh-prompt-file',
+					overSsh: true,
+					sshRemoteCommand: undefined,
+				}),
+			]);
 
 			mockChild.emit('close', 0);
 			await resultPromise;

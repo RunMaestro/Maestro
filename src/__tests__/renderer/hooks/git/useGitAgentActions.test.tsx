@@ -442,3 +442,22 @@ describe('useGitAgentActions', () => {
 		});
 	});
 });
+
+describe('viewCheckpoints on a paired machine', () => {
+	it('does not open the dialog on the same path here', () => {
+		mockOpenModal.mockClear();
+		const paired = createMockSession({
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'paired:station-1' },
+		});
+		const { result } = renderHook(() => useGitAgentActions(paired));
+		act(() => result.current.viewCheckpoints());
+		expect(mockOpenModal).not.toHaveBeenCalled();
+	});
+
+	it('opens it for an agent on this machine', () => {
+		mockOpenModal.mockClear();
+		const { result } = renderHook(() => useGitAgentActions(createMockSession()));
+		act(() => result.current.viewCheckpoints());
+		expect(mockOpenModal).toHaveBeenCalledWith('checkpoints', expect.any(Object));
+	});
+});

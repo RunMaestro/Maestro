@@ -16,6 +16,13 @@ import type {
 	GitStreamingOperation,
 } from '../../shared/gitUtils';
 import type { WorktreeRemovalStatus } from '../../shared/worktreeRemoval';
+import type {
+	CheckpointListResult,
+	CheckpointResult,
+	CreateCheckpointOptions,
+	DeleteCheckpointResult,
+	RestoreCheckpointResult,
+} from '../../shared/gitCheckpoints';
 
 /**
  * Git worktree information
@@ -316,6 +323,26 @@ export function createGitApi() {
 			[worktreePath: string, branchName: string, createIfMissing: boolean, sshRemoteId?: string],
 			GitWorktreeCheckoutResult
 		>('worktreeCheckout'),
+		// Worktree checkpoints. See src/shared/gitCheckpoints.ts for the model.
+		checkpointCreate: invoke<
+			[cwd: string, options?: CreateCheckpointOptions, sshRemoteId?: string, remoteCwd?: string],
+			CheckpointResult
+		>('checkpointCreate'),
+		/** Newest first. `allWorktrees` lists every worktree's: refs are shared repo-wide. */
+		checkpointList: invoke<
+			[cwd: string, options?: { allWorktrees?: boolean }, sshRemoteId?: string, remoteCwd?: string],
+			CheckpointListResult
+		>('checkpointList'),
+		/** Takes a safety checkpoint first and returns it. Leaves HEAD and the branch alone. */
+		checkpointRestore: invoke<
+			[cwd: string, checkpointId: string, sshRemoteId?: string, remoteCwd?: string],
+			RestoreCheckpointResult
+		>('checkpointRestore'),
+		/** Deletes the ref. Its objects are left to `git gc`. */
+		checkpointDelete: invoke<
+			[cwd: string, checkpointId: string, sshRemoteId?: string, remoteCwd?: string],
+			DeleteCheckpointResult
+		>('checkpointDelete'),
 		createPR: invoke<
 			[
 				worktreePath: string,

@@ -9,6 +9,7 @@ import {
 	AtSign,
 	Brain,
 	Bug,
+	Camera,
 	Clock,
 	Footprints,
 	Globe2,
@@ -222,6 +223,51 @@ const AUTORUN_PROGRAMME_SPEC: SettingsSectionSpec = {
 	],
 };
 
+const AUTORUN_CHECKPOINTS_SPEC: SettingsSectionSpec = {
+	kind: 'card',
+	icon: Camera,
+	heading: 'Auto Run Checkpoints',
+	description: (
+		<>
+			Snapshot the working tree after each Auto Run pass that completes a task, so a long playbook
+			can be rewound to the end of any such pass. Snapshots are git objects stored under
+			<span className="font-mono"> refs/maestro/checkpoints</span>, not copies of your files, and
+			they never move your branch. Browse and restore them from the branch pill&apos;s Checkpoints
+			view or with <span className="font-mono">maestro-cli worktree checkpoint</span>.
+		</>
+	),
+	rows: [
+		{
+			kind: 'toggle',
+			key: 'autoRunCheckpointsEnabled',
+			title: 'Checkpoint at task boundaries',
+			description: (s) =>
+				s.autoRunCheckpointsEnabled
+					? 'A checkpoint is taken after each Auto Run pass that completes a task. Tasks ticked in the same pass share one checkpoint. Useful for runs left unattended for hours.'
+					: 'Off. Take checkpoints by hand from the branch pill, or turn this on for long unattended runs.',
+			getValue: (s) => s.autoRunCheckpointsEnabled,
+			setValue: (s, v) => s.setAutoRunCheckpointsEnabled(v),
+			ariaLabel: 'Checkpoint at task boundaries',
+			clickableRow: true,
+		},
+		{
+			kind: 'toggle',
+			key: 'autoRunCheckpointsIncludeIgnored',
+			title: 'Include ignored files',
+			description: (s) =>
+				s.autoRunCheckpointsIncludeIgnored
+					? "Checkpoints also capture .gitignore'd files, so a restore brings back your .env and local state. In a repo that ignores large build output or dependencies, this snapshots all of it on every pass."
+					: "Checkpoints skip .gitignore'd files. A restore leaves them as they are now, except a file the checkpoint already holds, because it was not ignored then: that one goes back to its saved version.",
+			getValue: (s) => s.autoRunCheckpointsIncludeIgnored,
+			setValue: (s, v) => s.setAutoRunCheckpointsIncludeIgnored(v),
+			ariaLabel: 'Include ignored files in Auto Run checkpoints',
+			borderTop: true,
+			clickableRow: true,
+			visible: (s) => s.autoRunCheckpointsEnabled,
+		},
+	],
+};
+
 const READ_WRITE_OPTIONS = [
 	{ value: 'readonly' as const, label: 'Read-Only' },
 	{ value: 'readwrite' as const, label: 'Read/Write' },
@@ -288,6 +334,14 @@ function Privacy({ theme }: SettingsSectionProps) {
 		</>
 	);
 }
+
+const AutoRunCheckpoints = ({ theme }: SettingsSectionProps) => (
+	<DeclarativeSettingsSection
+		data-setting-id="general-autorun-checkpoints"
+		theme={theme}
+		spec={AUTORUN_CHECKPOINTS_SPEC}
+	/>
+);
 
 function AutoRunInactivity({ theme }: SettingsSectionProps) {
 	return (
@@ -658,6 +712,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 			'general-autorun-programme',
 		],
 		Component: AutoRunInactivity,
+	},
+	{
+		key: 'autoRunCheckpoints',
+		settingIds: ['general-autorun-checkpoints'],
+		Component: AutoRunCheckpoints,
 	},
 	{
 		key: 'autoResume',

@@ -92,6 +92,7 @@ import { createAgent } from '../../cli/commands/create-agent';
 import { duplicateAgent } from '../../cli/commands/duplicate-agent';
 import { createGroup } from '../../cli/commands/create-group';
 import { createWorktree } from '../../cli/commands/create-worktree';
+import { worktreeCheckpointList } from '../../cli/commands/worktree-checkpoint';
 import { cueEnable } from '../../cli/commands/cue-control';
 import { cueEngineDisable, cueEngineEnable } from '../../cli/commands/cue-engine';
 import { cueList } from '../../cli/commands/cue-list';
@@ -272,6 +273,10 @@ const rows: Row[] = [
 	{
 		name: 'create-worktree',
 		run: (json) => createWorktree({ agent: 'agent-1', branch: 'feature', json }),
+	},
+	{
+		name: 'worktree checkpoint list',
+		run: (json) => worktreeCheckpointList({ agent: 'agent-1', json }),
 	},
 	{
 		name: 'group-chat start',

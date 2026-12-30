@@ -660,6 +660,10 @@ const corePersistedSettings = createPersistedSettings({
 	// The finished-run programme opens by itself ("Don't show this again" turns it off).
 	autoRunProgrammeAutoOpen: persistedSetting(true, { hydrate: asBoolean }),
 	dotfilesToggleHidden: false,
+	// Off by default. A checkpoint per task is cheap but not free, and the value
+	// only shows up on a long unattended run, so it is opt-in.
+	autoRunCheckpointsEnabled: persistedSetting(false, { hydrate: asBoolean }),
+	autoRunCheckpointsIncludeIgnored: persistedSetting(false, { hydrate: asBoolean }),
 	autoRunInactivityTimeoutMin: persistedSetting(240, {
 		sanitize: (value) => {
 			const rounded = Math.round(value);

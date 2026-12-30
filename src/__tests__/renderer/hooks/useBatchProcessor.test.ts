@@ -31,6 +31,7 @@ import {
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { gitService } from '../../../renderer/services/git';
 import { estimateAutoRunEta } from '../../../shared/autorunProgress';
 import {
 	parseRestartEntries,
@@ -1262,6 +1263,64 @@ describe('useBatchProcessor hook', () => {
 			await new Promise((r) => setTimeout(r, 50));
 
 			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+		});
+
+		it('ends a run that is saving a checkpoint, and leaves the next run alone', async () => {
+			useSettingsStore.setState({ autoRunCheckpointsEnabled: true });
+			let finishCheckpoint: () => void = () => {};
+			const createCheckpoint = vi.spyOn(gitService, 'createCheckpoint').mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finishCheckpoint = () => resolve({ success: false, error: 'late' });
+					})
+			);
+			try {
+				let content = '# Tasks\n- [ ] Task 1\n- [ ] Task 2';
+				mockReadDoc.mockImplementation(async () => ({ success: true, content }));
+				mockOnSpawnAgent.mockImplementationOnce(async () => {
+					content = '# Tasks\n- [x] Task 1\n- [ ] Task 2';
+					return { success: true, agentSessionId: 'first-run' };
+				});
+				const { result } = setupProcessor();
+				const start = () =>
+					result.current.startBatchRun(
+						'test-session-id',
+						{
+							documents: [{ filename: 'tasks', resetOnCompletion: false }],
+							prompt: 'Test',
+							loopEnabled: false,
+						},
+						'/test/folder'
+					);
+				let firstRunEnded = false;
+				act(() => {
+					void start().then(() => {
+						firstRunEnded = true;
+					});
+				});
+				await waitFor(() => expect(createCheckpoint).toHaveBeenCalledTimes(1));
+
+				await act(async () => {
+					await result.current.killBatchRun('test-session-id');
+				});
+				await waitFor(() => expect(firstRunEnded).toBe(true));
+
+				mockOnSpawnAgent.mockReturnValue(new Promise(() => {}));
+				act(() => {
+					void start();
+				});
+				await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2));
+				await act(async () => {
+					finishCheckpoint();
+					await new Promise((resolve) => setTimeout(resolve, 50));
+				});
+
+				expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+				expect(result.current.getBatchState('test-session-id').isRunning).toBe(true);
+			} finally {
+				useSettingsStore.setState({ autoRunCheckpointsEnabled: false });
+				createCheckpoint.mockRestore();
+			}
 		});
 
 		it('ends a stopping document run whose turn never settles on a second stop', async () => {

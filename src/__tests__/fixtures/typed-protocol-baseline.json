@@ -246,6 +246,10 @@
 		"update_session_cwd",
 		"update_session_ssh",
 		"window_command",
+		"worktree_checkpoint_create",
+		"worktree_checkpoint_delete",
+		"worktree_checkpoint_list",
+		"worktree_checkpoint_restore",
 		"write_terminal_tab"
 	],
 	"frames": [

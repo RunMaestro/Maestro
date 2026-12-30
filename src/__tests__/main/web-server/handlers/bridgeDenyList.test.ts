@@ -24,6 +24,14 @@ describe('remote method inventory', () => {
 	it('allows remote clients to record seen discovery tips', () => {
 		expect(isRemoteMethodAllowed('settings:markDidYouKnowTipSeen')).toBe(true);
 	});
+	it.each([
+		'git:checkpointCreate',
+		'git:checkpointList',
+		'git:checkpointRestore',
+		'git:checkpointDelete',
+	])('allows worktree checkpoint channel %s', (channel) => {
+		expect(isRemoteMethodAllowed(channel)).toBe(true);
+	});
 	it('lets a browser client edit env vars by name while their values stay stripped (#2432)', () => {
 		expect(isRemoteMethodAllowed('sessions:getEnvVars')).toBe(true);
 		expect(isRemoteMethodAllowed('sessions:editEnvVars')).toBe(true);

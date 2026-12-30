@@ -3181,6 +3181,53 @@ Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's 
 | `--tab <tab-id>` | Stop only this tab (exact id, unique prefix, or "active") | -       |
 | `--json`         | Output as JSON (for scripting)                            | -       |
 
+## `maestro-cli worktree`
+
+Operate on an agent's git working tree
+
+## `maestro-cli worktree checkpoint`
+
+Snapshot and roll back an agent working tree
+
+## `maestro-cli worktree checkpoint create`
+
+Snapshot the agent's working tree (staged, unstaged, and untracked files)
+
+| Option                     | Description                                                                                                                              | Default |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory)             | -       |
+| `-m, --message <label>`    | Name for this checkpoint (defaults to a timestamp)                                                                                       | -       |
+| `--include-ignored`        | Also capture .gitignore'd files (.env, build output). Larger snapshot; use it when ignored files are state rather than derivable output. | -       |
+| `--json`                   | Output as JSON (for scripting)                                                                                                           | -       |
+
+## `maestro-cli worktree checkpoint list`
+
+List the agent's checkpoints, newest first
+
+| Option                     | Description                                                                                                                  | Default |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory) | -       |
+| `--all-worktrees`          | Include checkpoints taken in other worktrees of the same repository                                                          | -       |
+| `--json`                   | Output as JSON (for scripting)                                                                                               | -       |
+
+## `maestro-cli worktree checkpoint restore <checkpoint-id>`
+
+Roll the working tree back to a checkpoint. Your branch and commit history are untouched, and the pre-restore state is saved as a new checkpoint so this can be undone. Refused while another agent, an Auto Run or a Cue run is working in the same tree.
+
+| Option                     | Description                                                                                                                  | Default |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory) | -       |
+| `--json`                   | Output as JSON (for scripting)                                                                                               | -       |
+
+## `maestro-cli worktree checkpoint delete <checkpoint-id>`
+
+Delete a checkpoint. Does not change the working tree.
+
+| Option                     | Description                                                                                                                  | Default |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory) | -       |
+| `--json`                   | Output as JSON (for scripting)                                                                                               | -       |
+
 ## `maestro-cli live`
 
 Read or switch Live mode (the web interface other devices on the network can open)

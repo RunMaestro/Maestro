@@ -1869,6 +1869,7 @@ describe('cue-executor', () => {
 			expect(list[0].runId).toBe('list-test-run');
 			expect(list[0].pid).toBe(12345);
 			expect(list[0].toolType).toBe('claude-code');
+			expect(list[0].agentId).toBe(config.session.id);
 			expect(list[0].cwd).toBe('/projects/test');
 			expect(list[0].command).toBe('claude');
 			expect(Array.isArray(list[0].args)).toBe(true);

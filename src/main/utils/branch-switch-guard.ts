@@ -22,7 +22,8 @@
 
 import fs from 'fs/promises';
 import path from 'path';
-import { execGit } from './remote-git';
+import { execGit, READ_ONLY_GIT_TIMEOUT_MS } from './remote-git';
+import type { ExecResult } from './execFile';
 import type { SshRemoteConfig } from '../../shared/types';
 
 /** Minimal slice of a ManagedProcess this module reads. */
@@ -52,20 +53,41 @@ function workTreeKey(sshRemoteId: string | undefined, root: string): string {
 	return `${sshRemoteId ?? 'local'}:${root}`;
 }
 
+/** What `ssh` itself exits with when the connection fails, or when it is stopped. */
+const SSH_CONNECTION_FAILED = 255;
+
+/** Ask git for the top directory of the work tree that holds `dir`. */
+function askWorkTreeRoot(dir: string, sshRemote?: SshRemoteConfig | null, timeout?: number) {
+	return execGit(
+		['rev-parse', '--show-toplevel'],
+		dir,
+		sshRemote,
+		sshRemote ? dir : undefined,
+		timeout ? { timeout } : undefined
+	);
+}
+
+/**
+ * Whether git on the SSH host answered. A timeout, a signal, or an `ssh` that did
+ * not start (its exit code is a string) says nothing about the directory.
+ */
+function hostAnswered({ exitCode, signal }: ExecResult): boolean {
+	return typeof exitCode === 'number' && exitCode !== SSH_CONNECTION_FAILED && !signal;
+}
+
+/** The directory in git's answer, or null when `dir` is in no work tree. */
+function workTreeRootFrom(result: ExecResult): string | null {
+	if (result.exitCode !== 0) return null;
+	// Never `trim()`: a directory name may itself start or end with a space.
+	return result.stdout.replace(/\r?\n$/, '') || null;
+}
+
 /** Top directory of the git work tree that holds `dir`, or null if none. */
 async function resolveWorkTreeRoot(
 	dir: string,
 	sshRemote?: SshRemoteConfig | null
 ): Promise<string | null> {
-	const result = await execGit(
-		['rev-parse', '--show-toplevel'],
-		dir,
-		sshRemote,
-		sshRemote ? dir : undefined
-	);
-	if (result.exitCode !== 0) return null;
-	const root = result.stdout.trim();
-	return root || null;
+	return workTreeRootFrom(await askWorkTreeRoot(dir, sshRemote));
 }
 
 /**
@@ -98,7 +120,8 @@ export async function beginRemoteSync(
 
 function isWithin(child: string, parent: string, pathMod: typeof path.posix): boolean {
 	const rel = pathMod.relative(parent, child);
-	return rel === '' || (!rel.startsWith('..') && !pathMod.isAbsolute(rel));
+	// Compare the whole first segment: a directory may be named `..cache`.
+	return rel.split(pathMod.sep)[0] !== '..' && !pathMod.isAbsolute(rel);
 }
 
 async function realpathOrSelf(p: string): Promise<string> {
@@ -109,8 +132,84 @@ async function realpathOrSelf(p: string): Promise<string> {
 	}
 }
 
+/** A git work tree, and the questions a guard asks about it. */
+export interface GuardedWorkTree {
+	/** The push or pull Maestro is running here, or undefined. */
+	remoteSync: string | undefined;
+	/** Whether `dir` on that host (undefined for this machine) is in this work tree. */
+	holds(dir: string, sshRemoteId: string | undefined): Promise<boolean>;
+}
+
+/**
+ * The work tree that holds the directory, or null when it is not in a repo.
+ *
+ * When the SSH host does not answer, its work trees cannot be told apart, so
+ * everything Maestro runs on that host counts as being in this one.
+ */
+export async function openGuardedWorkTree(
+	cwd: string,
+	sshRemote?: SshRemoteConfig | null,
+	remoteCwd?: string
+): Promise<GuardedWorkTree | null> {
+	const answer = await askWorkTreeRoot(
+		sshRemote ? remoteCwd || cwd : cwd,
+		sshRemote,
+		sshRemote ? READ_ONLY_GIT_TIMEOUT_MS : undefined
+	);
+	const root = workTreeRootFrom(answer);
+	if (!root) return sshRemote && !hostAnswered(answer) ? unansweredWorkTree(sshRemote.id) : null;
+	const localRoot = sshRemote ? root : await realpathOrSelf(root);
+	let hostAnswers = true;
+	return {
+		remoteSync: remoteSyncsInFlight.get(workTreeKey(sshRemote?.id, root))?.operation,
+		holds: async (candidate, sshRemoteId) => {
+			if (sshRemoteId !== (sshRemote?.id ?? undefined)) return false;
+			if (sshRemote) {
+				if (candidate === root) return true;
+				// A host that stopped answering cannot say the directory is elsewhere, so
+				// the caller has to wait. Asking about the next one would stall as well.
+				if (!hostAnswers) return true;
+				// Git resolves the symlinks on the host, which a path comparison here cannot.
+				const found = await askWorkTreeRoot(candidate, sshRemote, READ_ONLY_GIT_TIMEOUT_MS);
+				hostAnswers = hostAnswered(found);
+				if (!hostAnswers) return true;
+				const candidateRoot = workTreeRootFrom(found);
+				return candidateRoot ? candidateRoot === root : isWithin(candidate, root, path.posix);
+			}
+			const dir = await realpathOrSelf(candidate);
+			if (!isWithin(dir, localRoot, path)) return false;
+			if (dir === localRoot) return true;
+			// A worktree nested inside the repo is its own work tree.
+			const ownRoot = await resolveWorkTreeRoot(dir);
+			return !ownRoot || (await realpathOrSelf(ownRoot)) === localRoot;
+		},
+	};
+}
+
+/** Stands for every work tree on a host that did not answer. */
+function unansweredWorkTree(hostId: string): GuardedWorkTree {
+	const onHost = workTreeKey(hostId, '');
+	return {
+		remoteSync: [...remoteSyncsInFlight].find(([key]) => key.startsWith(onHost))?.[1].operation,
+		holds: async (_dir, sshRemoteId) => sshRemoteId === hostId,
+	};
+}
+
+/** Agent names as a sentence subject: "A", "A and B", "A, B and C". */
+export function describeAgents(
+	agentIds: Iterable<string>,
+	getAgentName: BranchSwitchGuardDeps['getAgentName']
+): { who: string; plural: boolean } {
+	const unique = [...new Set([...agentIds].map((id) => getAgentName?.(id) || 'an agent'))];
+	const who =
+		unique.length === 1
+			? unique[0]
+			: `${unique.slice(0, -1).join(', ')} and ${unique[unique.length - 1]}`;
+	return { who: who.charAt(0).toUpperCase() + who.slice(1), plural: unique.length > 1 };
+}
+
 /** `{agentId}-ai-{tabId}`, `{agentId}-batch-...`, etc. -> `{agentId}`. */
-function agentIdFromProcessId(processId: string): string {
+export function agentIdFromProcessId(processId: string): string {
 	const match = /^(.+?)-(?:ai|batch|cue|synopsis)(?:-|$)/.exec(processId);
 	return match ? match[1] : processId;
 }
@@ -125,48 +224,27 @@ export async function branchSwitchBlocker(
 	sshRemote?: SshRemoteConfig | null,
 	remoteCwd?: string
 ): Promise<string | null> {
-	const targetDir = sshRemote ? remoteCwd || cwd : cwd;
-	const root = await resolveWorkTreeRoot(targetDir, sshRemote);
+	const tree = await openGuardedWorkTree(cwd, sshRemote, remoteCwd);
 	// Not a repo: git checkout will fail with its own message.
-	if (!root) return null;
-
-	const sync = remoteSyncsInFlight.get(workTreeKey(sshRemote?.id, root));
-	if (sync) {
-		return `A git ${sync.operation} is running in this working tree. Wait for it to finish before you change branch.`;
+	if (!tree) return null;
+	if (tree.remoteSync) {
+		return `A git ${tree.remoteSync} is running in this working tree. Wait for it to finish before you change branch.`;
 	}
 
 	const processes = deps.getProcessManager?.()?.getAll() ?? [];
-	const pathMod = sshRemote ? path.posix : path;
-	const localRoot = sshRemote ? root : await realpathOrSelf(root);
 	const busyAgentIds = new Set<string>();
 	for (const proc of processes) {
 		// Shell tabs stay open whether or not anything runs in them.
 		if (proc.isTerminal) continue;
-		if ((proc.sshRemoteId ?? undefined) !== (sshRemote?.id ?? undefined)) continue;
 		const agentDir = proc.projectPath || proc.cwd;
-		if (!agentDir) continue;
-		const dir = sshRemote ? agentDir : await realpathOrSelf(agentDir);
-		if (!isWithin(dir, localRoot, pathMod)) continue;
-		// A worktree nested inside the repo is its own work tree.
-		if (dir !== localRoot) {
-			const procRoot = await resolveWorkTreeRoot(dir, sshRemote);
-			if (procRoot && (sshRemote ? procRoot : await realpathOrSelf(procRoot)) !== localRoot) {
-				continue;
-			}
-		}
+		if (!agentDir || !(await tree.holds(agentDir, proc.sshRemoteId ?? undefined))) continue;
 		busyAgentIds.add(agentIdFromProcessId(proc.sessionId));
 	}
 	if (busyAgentIds.size === 0) return null;
 
-	const names = [...busyAgentIds].map((id) => deps.getAgentName?.(id) || 'an agent');
-	const unique = [...new Set(names)];
-	const who =
-		unique.length === 1
-			? unique[0]
-			: `${unique.slice(0, -1).join(', ')} and ${unique[unique.length - 1]}`;
-	const running = unique.length === 1 ? 'has a turn running' : 'have turns running';
-	const sentence = `${who} ${running} in this working tree. Wait for it to finish before you change branch.`;
-	return sentence.charAt(0).toUpperCase() + sentence.slice(1);
+	const { who, plural } = describeAgents(busyAgentIds, deps.getAgentName);
+	const running = plural ? 'have turns running' : 'has a turn running';
+	return `${who} ${running} in this working tree. Wait for it to finish before you change branch.`;
 }
 
 /** Test-only: forget every in-flight push/pull. */

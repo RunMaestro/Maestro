@@ -816,6 +816,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A CLI verb that needs the desktop app, when the app is absent:** `exitIfMaestroNotRunning(error, options)` / `failFromError()` in `src/cli/services/session-command.ts`, over `MaestroNotRunningError`
 - **An explicit data directory on a CLI verb (`--data-dir`):** `applyDataDirOption()`, `requireDataDirOrExit()` in `src/cli/services/data-dir-option.ts` (sets `MAESTRO_USER_DATA` so every reader agrees; never creates the folder)
 - **A maestro-cli verb that belongs to an Encore Feature:** `encoreCommand()`, `requireEncore()`, `requireEncoreForOptions()` in `src/cli/utils/encore-gate.ts`
+- **Snapshotting and restoring a working tree (`maestro-cli worktree checkpoint`):** `createCheckpoint()`, `listCheckpoints()`, `restoreCheckpoint()`, `deleteCheckpoint()` in `src/main/git/checkpoints.ts`, over `src/shared/gitCheckpoints.ts`
 
 #### Composer, queue, and transcript
 

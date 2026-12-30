@@ -254,6 +254,11 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getMainWindow: deps.getMainWindow,
 		getProcessManager: deps.getProcessManager,
 		getAgentName,
+		getCueRuns: () => {
+			// Shell and `maestro-cli` actions are listed as terminals. They are the
+			// user's own commands, like the ones typed in a terminal tab.
+			return getLoadedCueProcessList().filter((proc) => proc.toolType !== 'terminal');
+		},
 	});
 
 	// Auto Run operations - extracted to src/main/ipc/handlers/autorun.ts
