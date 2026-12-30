@@ -581,7 +581,10 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								supervisor.canConfigure &&
 								!readError && (
 									<div className="pnl-offer">
-										<p>Watching only. Switch to Autopilot to let Pianola keep agents moving.</p>
+										<p>
+											Answers only where your rules or judge allow. Switch to Autopilot to keep
+											agents moving.
+										</p>
 										<PnlButton onClick={() => setOffering(true)}>Turn on Autopilot</PnlButton>
 									</div>
 								)}

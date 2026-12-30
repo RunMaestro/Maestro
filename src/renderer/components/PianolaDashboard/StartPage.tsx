@@ -144,6 +144,9 @@ export function StartPage({
 							</PnlButton>
 						)}
 					</div>
+					<p className="pnl-meta mt-2">
+						Applies to all agents, chats, and worktrees. You can exclude any later.
+					</p>
 					{refusal && (
 						<div className="mt-3">
 							<FailureNotice what="Not started" error={refusal} action={blocking} />
