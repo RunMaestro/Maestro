@@ -172,6 +172,7 @@ function streamUsageFallback(
 		usage.outputTokens,
 		usage.cacheReadInputTokens,
 		usage.cacheCreationInputTokens,
+		usage.inputCacheWriteTokens,
 	];
 	if (counts.some((n) => n !== undefined && (!Number.isSafeInteger(n) || n < 0))) return null;
 	// Legacy Cue conversion used `costUsd || 0` and discarded accounting.
@@ -201,6 +202,7 @@ function streamUsageFallback(
 		outputTokens: usage.outputTokens ?? 0,
 		cacheReadTokens: usage.cacheReadInputTokens ?? 0,
 		cacheCreationTokens: usage.cacheCreationInputTokens ?? 0,
+		inputCacheWriteTokens: usage.inputCacheWriteTokens ?? 0,
 		costUsd: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null,
 		...(accounting ? { accounting } : {}),
 		windowStartMs: event.createdAt,

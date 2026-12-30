@@ -400,7 +400,7 @@ function buildChains(
 				status: event.status,
 				startedAtMs: event.createdAt,
 				durationMs: computeDuration(event),
-				inputTokens: tokens?.inputTokens ?? 0,
+				inputTokens: storedReportedInputTokens(tokens?.agentType, tokens),
 				outputTokens: tokens?.outputTokens ?? 0,
 				costUsd: tokens?.costUsd ?? null,
 			});

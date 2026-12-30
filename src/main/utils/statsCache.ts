@@ -318,6 +318,11 @@ export interface ObservedSessionStats {
 	 * reading from before they were taken out (`upgradeCopilotSighting`).
 	 */
 	freshInput?: true;
+	/**
+	 * Copilot only: `costUsd` counts cache tokens twice, and no reading since has
+	 * held every token it was the cost of. The first one that does replaces it.
+	 */
+	legacyCost?: true;
 	/** The conversation's last activity (the dashboard's `timestampMs`); 0 when unknown. */
 	lastActiveMs: number;
 	/** When this computer last saw these numbers. */

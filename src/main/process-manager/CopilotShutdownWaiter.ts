@@ -103,14 +103,14 @@ export interface CopilotFinalAnswer {
  * Token usage snapshot extracted from a Copilot CLI `session.shutdown` event.
  *
  * Field semantics:
- *  - `inputTokens` and `cacheCreationInputTokens` together are Copilot's
+ *  - `inputTokens` and `inputCacheWriteTokens` together are Copilot's
  *    `currentTokens` (live context-window occupancy: system + tools +
  *    conversation), not the per-API-call input. The combined-context formula
  *    adds the two, which yields a gauge that tracks "how full is the window
- *    right now". The cache writes are capped at the window.
- *  - `outputTokens`, `cacheReadInputTokens` and `reasoningTokens` come straight
- *    from `modelMetrics.<currentModel>.usage` and are cumulative across the
- *    session. They drive the tooltip lines.
+ *    right now".
+ *  - `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens` and
+ *    `reasoningTokens` come straight from `modelMetrics.<currentModel>.usage`
+ *    and are cumulative across the session. They drive the tooltip lines.
  *
  * Returning a single combined snapshot (rather than streaming per-turn deltas)
  * matches the cadence Copilot itself uses: it writes one shutdown per batch
@@ -481,8 +481,8 @@ export async function readCopilotShutdownUsage(
 		return null;
 	}
 
-	// The written tokens are part of the window too, so they come out of it here:
-	// the gauge adds them back.
+	// The writes the window holds come out of it here and the gauge adds them back.
+	// Those of the whole turn can be more than fit in the window.
 	const window = splitCopilotInput({
 		inputTokens: currentTokens,
 		cacheWriteTokens: cacheCreationInputTokens,
@@ -491,7 +491,7 @@ export async function readCopilotShutdownUsage(
 		inputTokens: window.inputTokens,
 		outputTokens,
 		cacheReadInputTokens,
-		cacheCreationInputTokens: window.cacheCreationTokens,
+		cacheCreationInputTokens,
 		...sumInputCacheWrites(window),
 		reasoningTokens,
 	};

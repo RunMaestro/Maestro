@@ -612,6 +612,7 @@ describe('CodexOutputParser', () => {
 						outputTokens: usage.outputTokens,
 						cacheReadInputTokens: usage.cacheReadTokens ?? 0,
 						cacheCreationInputTokens: usage.cacheCreationTokens ?? 0,
+						inputCacheWriteTokens: usage.inputCacheWriteTokens,
 					},
 					'codex'
 				)

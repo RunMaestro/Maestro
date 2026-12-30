@@ -355,8 +355,16 @@ describe('summarizeLifetimeUsage', () => {
 		it('keep the larger cost when the new reading holds less than the saved one', () => {
 			const ledger = cache();
 			mergeObservedSessions(ledger, [copilot(BEFORE)]);
-			mergeObservedSessions(ledger, [copilot({ ...AFTER, cacheReadTokens: 100, costUsd: 0.01 })]);
+			const partial = copilot({ ...AFTER, cacheReadTokens: 100, costUsd: 0.01 });
+			mergeObservedSessions(ledger, [partial]);
 			expect(totals(ledger)).toEqual([10_000, 60_000, 30_000, 0.15]);
+			// It stays marked, through any number of these, until a reading holds it all.
+			expect(mergeObservedSessions(ledger, [partial])).toBe(false);
+			expect(mergeObservedSessions(ledger, [copilot(AFTER)])).toBe(true);
+			expect(totals(ledger)).toEqual([10_000, 60_000, 30_000, 0.05]);
+			// Corrected once: from here on the larger cost stands again.
+			mergeObservedSessions(ledger, [partial]);
+			expect(totals(ledger)).toEqual([10_000, 60_000, 30_000, 0.05]);
 		});
 
 		it('are priced by the corrected split when the saved reading has one', () => {

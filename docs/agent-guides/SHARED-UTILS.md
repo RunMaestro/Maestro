@@ -995,7 +995,7 @@ Per-model token pricing is the single source of truth in `src/shared/modelPricin
 
 **Codex cache WRITES are not left inside the input.** Codex counts `cache_write_input_tokens` inside `input_tokens` as well, but everything that adds a usage record up (context size, throughput, pricing, dashboard totals) adds cache writes to the input. `splitCodexInput()` in `src/shared/codexTokenUsage.ts` therefore takes the writes out once, where Codex usage is read. An OpenAI model with no published write rate bills them at its input rate.
 
-**Copilot counts the way Codex does, whichever model it runs.** Its `inputTokens` holds cache reads and writes, also for a Claude model, so the pricing tier alone cannot tell. `splitCopilotInput()` in `src/shared/copilotTokenUsage.ts` takes the writes out, and `resolveAgentPricing(agentType, model)` bills the reads once. Its `cost` field is the premium-request multiplier, never dollars.
+**Copilot counts the way Codex does, whichever model it runs.** Its `inputTokens` holds cache reads and writes, also for a Claude model, so the pricing tier alone cannot tell. `splitCopilotInput()` in `src/shared/copilotTokenUsage.ts` takes the writes out, and `resolveAgentPricing(model, agentType)` bills the reads once. Its `cost` field is the premium-request multiplier, never dollars.
 
 ---
 

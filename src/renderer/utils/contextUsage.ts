@@ -7,6 +7,7 @@
 
 import type { AITab, Session, ToolType } from '../types';
 import { COMBINED_CONTEXT_AGENTS, getContextWindowForAgent } from '../../shared/agentConstants';
+import { reportedInputTokens } from '../../shared/modelUsage';
 import {
 	effectiveAgentCustomEnvVars,
 	REMOTE_ACCOUNT_HOME_DIR,
@@ -140,9 +141,8 @@ const MIN_PREV_CONTEXT_FRACTION = 0.05;
  *
  * - **Codex and Copilot** report `inputTokens` inclusive of cached input.
  *   `cacheReadInputTokens` is reported separately for display only and must
- *   NOT be double-counted (see codex-output-parser.ts). Their cache writes are
- *   split out of `inputTokens` (`splitCodexInput`, `splitCopilotInput`), so they
- *   are added back.
+ *   NOT be double-counted (see codex-output-parser.ts). The cache writes split
+ *   out of `inputTokens` are added back (`reportedInputTokens`).
  *
  * Use this for per-entry / per-tab "input tokens" displays. For the context
  * window percentage gauge, use `calculateContextTokens` / `calculateContextDisplay`
@@ -157,12 +157,13 @@ export function calculateDisplayInputTokens(
 		inputTokens?: number;
 		cacheReadInputTokens?: number;
 		cacheCreationInputTokens?: number;
+		inputCacheWriteTokens?: number;
 	},
 	agentId?: ToolType | string
 ): number {
 	// inputTokens already includes the cache reads.
 	if (agentId && COMBINED_CONTEXT_AGENTS.has(agentId as ToolType)) {
-		return (stats.inputTokens || 0) + (stats.cacheCreationInputTokens || 0);
+		return reportedInputTokens(stats);
 	}
 
 	// Claude (and unknown agents, as a safe default): inputTokens is uncached only,
@@ -199,14 +200,13 @@ export function calculateContextTokens(
 		outputTokens?: number;
 		cacheReadInputTokens?: number;
 		cacheCreationInputTokens?: number;
+		inputCacheWriteTokens?: number;
 	},
 	agentId?: ToolType | string
 ): number {
 	// OpenAI models have combined input+output context limits
 	if (agentId && COMBINED_CONTEXT_AGENTS.has(agentId as ToolType)) {
-		return (
-			(stats.inputTokens || 0) + (stats.cacheCreationInputTokens || 0) + (stats.outputTokens || 0)
-		);
+		return reportedInputTokens(stats) + (stats.outputTokens || 0);
 	}
 
 	// Claude models: total input = uncached + cache-hit + newly-cached
@@ -242,6 +242,7 @@ export function estimateContextUsage(
 		outputTokens?: number;
 		cacheReadInputTokens?: number;
 		cacheCreationInputTokens?: number;
+		inputCacheWriteTokens?: number;
 		contextWindow?: number;
 	},
 	agentId?: ToolType | string,
@@ -335,6 +336,7 @@ export function calculateContextDisplay(
 		outputTokens?: number;
 		cacheReadInputTokens?: number;
 		cacheCreationInputTokens?: number;
+		inputCacheWriteTokens?: number;
 	},
 	contextWindow: number,
 	agentId?: ToolType | string,

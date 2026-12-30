@@ -178,14 +178,19 @@ export function reportedInputTokens(
 }
 
 /**
- * {@link reportedInputTokens} for a stored session or a Cue run. Each belongs to
- * one provider, and that decides whether its cache writes were inside the input
- * ({@link CACHE_READ_INSIDE_INPUT_AGENTS}).
+ * {@link reportedInputTokens} for a stored session or a Cue run. A Cue run read
+ * from its own usage names the writes taken out of its input. Any other reading
+ * belongs to one provider, and that decides whether its cache writes were inside
+ * the input ({@link CACHE_READ_INSIDE_INPUT_AGENTS}).
  */
 export function storedReportedInputTokens(
 	agentType: string | null | undefined,
-	tokens: { inputTokens?: number; cacheCreationTokens?: number } | null | undefined
+	tokens:
+		| { inputTokens?: number; cacheCreationTokens?: number; inputCacheWriteTokens?: number }
+		| null
+		| undefined
 ): number {
+	if (tokens?.inputCacheWriteTokens !== undefined) return reportedInputTokens(tokens);
 	const inputTokens = tokens?.inputTokens || 0;
 	if (!agentType || !CACHE_READ_INSIDE_INPUT_AGENTS.has(agentType)) return inputTokens;
 	return inputTokens + (tokens?.cacheCreationTokens || 0);

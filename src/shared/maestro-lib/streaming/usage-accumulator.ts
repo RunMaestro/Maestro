@@ -366,6 +366,7 @@ export class UsageAccumulator {
 							outputTokens: totals.outputTokens,
 							cacheReadInputTokens: totals.cacheReadInputTokens,
 							cacheCreationInputTokens: totals.cacheCreationInputTokens,
+							...sumInputCacheWrites(totals),
 							reasoningTokens: totals.reasoningTokens,
 						},
 					}

@@ -176,7 +176,7 @@ export function upgradeCopilotSighting(observed: ObservedSessionStats): Observed
 	return {
 		...observed,
 		inputTokens: freshInput(observed),
-		...(byModel ? { byModel, costUsd: priceModelSplits(byModel) } : {}),
+		...(byModel ? { byModel, costUsd: priceModelSplits(byModel) } : { legacyCost: true as const }),
 		freshInput: true,
 	};
 }
@@ -694,13 +694,9 @@ export function mergeObservedSessions(
 		}
 		const upgraded = upgradeCopilotSighting(previous);
 		const merged = mergeObservedReadings(upgraded, record);
-		// A legacy reading with no split was priced with its cache tokens counted twice.
-		if (
-			isLegacyCopilotSighting(previous) &&
-			!merged.byModel &&
-			coversTokens(record, upgraded, record.provider)
-		) {
-			merged.costUsd = record.costUsd;
+		if (upgraded.legacyCost && !merged.byModel) {
+			if (coversTokens(record, upgraded, record.provider)) merged.costUsd = record.costUsd;
+			else merged.legacyCost = true;
 		}
 		if (sameObservedReading(previous, merged)) {
 			// Nothing new; still note when it was last seen, without a write.
@@ -750,6 +746,7 @@ function sameObservedReading(kept: ObservedSessionStats, merged: ObservedSession
 		Math.abs(merged.costUsd - kept.costUsd) <= 0.005 &&
 		merged.lastActiveMs === kept.lastActiveMs &&
 		merged.freshInput === kept.freshInput &&
+		merged.legacyCost === kept.legacyCost &&
 		canonicalJson(merged.byModel ?? null) === canonicalJson(kept.byModel ?? null) &&
 		canonicalJson(merged.cost ?? null) === canonicalJson(kept.cost ?? null)
 	);

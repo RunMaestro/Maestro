@@ -3414,6 +3414,7 @@ Review the agent responses above. Either:
 					outputTokens: occupancy.outputTokens ?? 0,
 					cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
 					cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
+					inputCacheWriteTokens: occupancy.inputCacheWriteTokens,
 				});
 				const windowKnown = effectiveWindow > 0;
 				const fits = windowKnown && totalContextTokens <= effectiveWindow;

@@ -588,7 +588,7 @@ export interface UsageStats {
 	cacheCreationInputTokens: number;
 	/**
 	 * The part of `cacheCreationInputTokens` the provider counted inside its input
-	 * and Maestro took out of `inputTokens` (Codex). Kept on the record, because a
+	 * and Maestro took out of `inputTokens` (Codex, Copilot). Kept on the record, because a
 	 * total can span providers. Read through `reportedInputTokens()`; add up with
 	 * `sumInputCacheWrites()`.
 	 */
@@ -666,6 +666,7 @@ export interface UsageStats {
 		outputTokens: number;
 		cacheReadInputTokens: number;
 		cacheCreationInputTokens: number;
+		inputCacheWriteTokens?: number;
 		reasoningTokens: number;
 	};
 }

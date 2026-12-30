@@ -1681,6 +1681,7 @@ describe('StdoutHandler', () => {
 					outputTokens: 900,
 					cacheReadTokens: 350,
 					cacheCreationTokens: 180,
+					inputCacheWriteTokens: 180,
 					costUsd: 0.09,
 					contextWindow: 200000,
 				},
@@ -1695,6 +1696,7 @@ describe('StdoutHandler', () => {
 				outputTokens: 900,
 				cacheReadInputTokens: 350,
 				cacheCreationInputTokens: 180,
+				inputCacheWriteTokens: 180,
 				reasoningTokens: 0,
 			});
 		});

@@ -573,7 +573,7 @@ describe('CopilotShutdownWaiter', () => {
 			expect(result).toBeNull();
 		});
 
-		it('never reports more cache writes than the window holds', async () => {
+		it('keeps every cache write of the turn, and counts in the gauge only those in the window', async () => {
 			// Writes add up over the whole run, so they can pass what is in the window now.
 			await fs.writeFile(
 				eventsPath,
@@ -590,7 +590,11 @@ describe('CopilotShutdownWaiter', () => {
 
 			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
 
-			expect(result).toMatchObject({ inputTokens: 0, cacheCreationInputTokens: 26_000 });
+			expect(result).toMatchObject({
+				inputTokens: 0,
+				cacheCreationInputTokens: 90_000,
+				inputCacheWriteTokens: 26_000,
+			});
 			// 26,000 of 200,000 in the window: 13%, where 90,000 more on top gave 58%.
 			expect(estimateContextUsage({ ...result, contextWindow: 200_000 }, 'copilot-cli')).toBe(13);
 		});
