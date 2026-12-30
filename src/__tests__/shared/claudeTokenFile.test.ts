@@ -8,7 +8,9 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildClaudeTokenCheck, buildClaudeTokenLine } from '../../shared/claudeTokenFile';
 import {
+	buildAccountListScript,
 	buildSignInCheckScript,
+	readAccountList,
 	readSignInCheck,
 	type SignInTarget,
 } from '../../shared/hostSignIn';
@@ -112,5 +114,22 @@ describe.skipIf(process.platform === 'win32')('on a host', () => {
 		write('.claude=tok-default\n');
 		const run = bash(`${buildClaudeTokenCheck('.claude')}; echo "$_mt_s:$_mt_t"`);
 		expect(run.stdout.trim()).toBe('token:');
+	});
+
+	it('lists account folders and token accounts, and never a token', () => {
+		for (const dir of ['.claude', '.codex-work', '.claudette']) fs.mkdirSync(path.join(home, dir));
+		fs.writeFileSync(path.join(home, '.claude-file'), '');
+		write('# mine\r\n.claude-token=tok-a\r\ntok-alone\ntok-b=.claude-swapped\n.claude-last tok-c');
+		const run = bash(buildAccountListScript());
+		expect(run.stdout + run.stderr).not.toContain('tok-');
+		expect(readAccountList(run.stdout)).toEqual(
+			new Set(['.claude', '.codex-work', '.claude-token', '.claude-last'])
+		);
+	});
+
+	it('lists nothing on a host with no accounts and no token file', () => {
+		const run = bash(buildAccountListScript());
+		expect(run.stderr).toBe('');
+		expect(readAccountList(run.stdout)).toEqual(new Set());
 	});
 });

@@ -403,7 +403,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'window move-group': ['maestro-cli window move-group <group-id> --to main'],
 	'account list': ['maestro-cli account list --agent <agent-id>'],
 	'account switch': ['maestro-cli account switch --agent <agent-id> --to <account-key>'],
-	'account hosts': ['maestro-cli account hosts --check'],
+	'account hosts': ['maestro-cli account hosts --check', 'maestro-cli account hosts --find'],
 	'account host-add': [
 		'maestro-cli account host-add --provider claude-code --account .claude-work --host devbox',
 	],

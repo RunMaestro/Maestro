@@ -161,10 +161,15 @@ ones have it and runs the logins that are missing. Open it from the main menu,
 from `Cmd+K` / `Ctrl+K`, or with a shortcut of your own (it ships unbound).
 
 The grid has a row per SSH host and a column per Claude Code, Codex or
-Antigravity account on this computer (Antigravity keeps one per computer). Every pair starts off, because a host may be shared: click
-**+** to turn an account on for a host. Maestro connects only to hosts where
-you turned something on, when you open the window, click **Check Again**, or
-run `maestro-cli account hosts --check`.
+Antigravity account on this computer (Antigravity keeps one per computer). Every pair starts off, because a host may be shared. Click
+**Find Logins** to ask every enabled host which of these accounts it is signed
+in to already, and to turn those on. A host lists its own account folders first,
+so it never learns the name of an account it does not have. Click **+** to turn
+on any other account for a host.
+
+Apart from Find Logins (`maestro-cli account hosts --find`), Maestro connects
+only to hosts where you turned something on, when you open the window, click
+**Check Again**, or run `maestro-cli account hosts --check`.
 
 | Status              | Means                                                                               |
 | ------------------- | ----------------------------------------------------------------------------------- |

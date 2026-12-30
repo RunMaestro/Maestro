@@ -100,3 +100,15 @@ export function buildClaudeTokenCheck(account: string): string {
 		`_mt_t=; fi`
 	);
 }
+
+/**
+ * Shell text that prints `<marker> <account>` for each Claude account the host's
+ * file names. Only a name of that shape is printed, so a line written wrong
+ * cannot print its token.
+ */
+export function buildClaudeTokenAccountList(marker: string): string {
+	return (
+		`if [ -r ${FILE} ]; then while IFS=$'= \\t\\r' read -r _mt_n _mt_v || [ -n "$_mt_n" ]; do ` +
+		`case "$_mt_n" in .claude|.claude-*) echo "${marker} $_mt_n";; esac; done < ${FILE}; fi`
+	);
+}

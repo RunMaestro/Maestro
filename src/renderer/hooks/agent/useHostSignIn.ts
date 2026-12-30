@@ -9,6 +9,7 @@ import {
 	signInTargetKey,
 	type HostSignInStatus,
 	type SignInOverview,
+	type SignInSearch,
 	type SignInTarget,
 } from '../../../shared/hostSignIn';
 import { ipcErrorMessage } from '../../../shared/serializeError';
@@ -24,6 +25,10 @@ export interface HostSignInView {
 	error: string | null;
 	/** Ask every turned-on pair, or only these. Returns what the hosts said. */
 	check: (only?: SignInTarget[]) => Promise<HostSignInStatus[]>;
+	/** True while every host is asked which accounts it has. */
+	finding: boolean;
+	/** Turn on every pair that is signed in already. Null when the search failed. */
+	find: () => Promise<SignInSearch | null>;
 	setTarget: (target: SignInTarget, included: boolean) => Promise<void>;
 }
 
@@ -31,6 +36,7 @@ export function useHostSignIn(): HostSignInView {
 	const [overview, setOverview] = useState<SignInOverview | null>(null);
 	const [statuses, setStatuses] = useState<ReadonlyMap<string, HostSignInStatus>>(new Map());
 	const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
+	const [finding, setFinding] = useState(false);
 	const [checkedOnce, setCheckedOnce] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const overviewRef = useRef<SignInOverview | null>(null);
@@ -40,31 +46,54 @@ export function useHostSignIn(): HostSignInView {
 		setOverview(next);
 	}, []);
 
-	const check = useCallback(async (only?: SignInTarget[]): Promise<HostSignInStatus[]> => {
-		const asked = only ?? overviewRef.current?.targets ?? [];
-		if (asked.length === 0) return [];
-		const keys = asked.map(signInTargetKey);
-		setChecking((current) => new Set([...current, ...keys]));
+	const showStatuses = useCallback((fresh: readonly HostSignInStatus[]) => {
+		setStatuses((current) => {
+			const next = new Map(current);
+			for (const status of fresh) next.set(signInTargetKey(status), status);
+			return next;
+		});
+	}, []);
+
+	const check = useCallback(
+		async (only?: SignInTarget[]): Promise<HostSignInStatus[]> => {
+			const asked = only ?? overviewRef.current?.targets ?? [];
+			if (asked.length === 0) return [];
+			const keys = asked.map(signInTargetKey);
+			setChecking((current) => new Set([...current, ...keys]));
+			try {
+				const report = await window.maestro.hostSignIn.check(asked);
+				setError(null);
+				showStatuses(report.statuses);
+				return report.statuses;
+			} catch (err) {
+				setError(ipcErrorMessage(err));
+				return [];
+			} finally {
+				setChecking((current) => {
+					const next = new Set(current);
+					for (const key of keys) next.delete(key);
+					return next;
+				});
+			}
+		},
+		[showStatuses]
+	);
+
+	const find = useCallback(async (): Promise<SignInSearch | null> => {
+		setFinding(true);
 		try {
-			const report = await window.maestro.hostSignIn.check(asked);
+			const search = await window.maestro.hostSignIn.find();
 			setError(null);
-			setStatuses((current) => {
-				const next = new Map(current);
-				for (const status of report.statuses) next.set(signInTargetKey(status), status);
-				return next;
-			});
-			return report.statuses;
+			showStatuses(search.statuses);
+			showOverview(search);
+			return search;
 		} catch (err) {
 			setError(ipcErrorMessage(err));
-			return [];
+			return null;
 		} finally {
-			setChecking((current) => {
-				const next = new Set(current);
-				for (const key of keys) next.delete(key);
-				return next;
-			});
+			setFinding(false);
 		}
-	}, []);
+	}, [showOverview, showStatuses]);
 
 	useEffect(() => {
 		let disposed = false;
@@ -98,5 +127,5 @@ export function useHostSignIn(): HostSignInView {
 		[check, showOverview]
 	);
 
-	return { overview, statuses, checking, checkedOnce, error, check, setTarget };
+	return { overview, statuses, checking, checkedOnce, error, check, finding, find, setTarget };
 }

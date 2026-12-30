@@ -4,12 +4,12 @@
  *
  * Each login is the provider's own, run on the host it is for. Nothing is copied
  * between computers, and a host is asked nothing until the user turns an account
- * on for it. Rules: `src/shared/hostSignIn.ts`. CLI: `maestro-cli account hosts`,
+ * on for it or asks for Find Logins. Rules: `src/shared/hostSignIn.ts`. CLI: `maestro-cli account hosts`,
  * `host-add`, `host-remove` and `sign-in`.
  */
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { ExternalLink, KeyRound, Plus, RefreshCw, X } from 'lucide-react';
+import { ExternalLink, KeyRound, Plus, RefreshCw, Search, X } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { selectModalData, selectModalOpen, useModalStore } from '../stores/modalStore';
@@ -22,13 +22,14 @@ import { HelpHoverIcon } from './ui/HelpHoverIcon';
 import { Spinner } from './ui/Spinner';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { providerProfileShortLabel } from '../../shared/providerProfiles';
-import { formatCalendarDay } from '../../shared/formatters';
+import { formatCalendarDay, formatCountNoun, formatNameList } from '../../shared/formatters';
 import { toLocalYmd } from '../../shared/localDay';
 import { CLAUDE_TOKEN_FILE } from '../../shared/claudeTokenFile';
 import {
 	HOST_SIGN_IN_LABELS,
 	buildHostLoginCommand,
 	canHostSignIn,
+	isHostLoginFound,
 	isHostSignedIn,
 	isProviderSignInUrl,
 	needsHostSignIn,
@@ -73,7 +74,7 @@ interface CellProps {
 	included: boolean;
 	status: HostSignInStatus | undefined;
 	checking: boolean;
-	/** A login is on screen, so no other may start. */
+	/** A login or a search is running, so no login may start. */
 	busy: boolean;
 	onInclude: () => void;
 	onExclude: () => void;
@@ -164,7 +165,9 @@ export function SignInEverywhereModal({
 	startRequest,
 	onClose,
 }: SignInEverywhereModalProps) {
-	const { overview, statuses, checking, checkedOnce, error, check, setTarget } = useHostSignIn();
+	const { overview, statuses, checking, checkedOnce, error, check, finding, find, setTarget } =
+		useHostSignIn();
+	const [findResult, setFindResult] = useState<string | null>(null);
 	const [queue, dispatch] = useReducer(signInQueueReducer, null);
 	const [loginUrl, setLoginUrl] = useState<string | null>(null);
 
@@ -176,6 +179,26 @@ export function SignInEverywhereModal({
 
 	const describe = (target: Pick<SignInTarget, 'toolType' | 'account' | 'remoteId'>) =>
 		`${accountLabel(target)} on ${hosts.find((h) => h.remoteId === target.remoteId)?.name ?? 'host'}`;
+
+	const handleFind = async () => {
+		setFindResult(null);
+		const search = await find();
+		if (!search) return;
+		const found = search.statuses.filter((status) => isHostLoginFound(status.state));
+		const silent = search.hosts
+			.filter((host) => search.unanswered.includes(host.remoteId))
+			.map((host) => host.name);
+		setFindResult(
+			[
+				found.length === 0
+					? 'No host that answered is signed in to one of these accounts.'
+					: `Found ${formatCountNoun(found.length, 'login')} on ${formatCountNoun(new Set(found.map((status) => status.remoteId)).size, 'host')}.`,
+				silent.length > 0 && `No answer from ${formatNameList(silent)}.`,
+			]
+				.filter(Boolean)
+				.join(' ')
+		);
+	};
 
 	// A start request waits for the first check, then runs once.
 	const handledStartRef = useRef<number | undefined>(undefined);
@@ -250,8 +273,23 @@ export function SignInEverywhereModal({
 			<button
 				type="button"
 				className={BUTTON_CLASS}
+				style={{
+					borderColor: targets.length === 0 ? theme.colors.accent : theme.colors.border,
+					color: theme.colors.textMain,
+				}}
+				disabled={finding || !!queue || hosts.length === 0 || accounts.length === 0}
+				onClick={() => void handleFind()}
+				title="Ask every host which of these accounts it is signed in to, and turn those on"
+				data-testid="sign-in-everywhere-find"
+			>
+				{finding ? <Spinner size={12} decorative /> : <Search className="w-3 h-3" />}
+				Find Logins
+			</button>
+			<button
+				type="button"
+				className={BUTTON_CLASS}
 				style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-				disabled={checking.size > 0 || targets.length === 0}
+				disabled={finding || checking.size > 0 || targets.length === 0}
 				onClick={() => void check()}
 			>
 				{checking.size > 0 ? <Spinner size={12} decorative /> : <RefreshCw className="w-3 h-3" />}
@@ -265,7 +303,7 @@ export function SignInEverywhereModal({
 					backgroundColor: theme.colors.accent,
 					color: theme.colors.accentForeground,
 				}}
-				disabled={!!queue || due.length === 0}
+				disabled={finding || !!queue || due.length === 0}
 				onClick={() => dispatch({ type: 'start', targets: due })}
 				data-testid="sign-in-everywhere-start"
 			>
@@ -285,7 +323,7 @@ export function SignInEverywhereModal({
 			onClose={onClose}
 			resizeKey="sign-in-everywhere"
 			defaultSize={{ width: 1040, height: 760 }}
-			minSize={{ width: 560, height: 420 }}
+			minSize={{ width: 660, height: 420 }}
 			contentClassName="flex-1 min-h-0 flex flex-col gap-3 p-4 select-none"
 			testId="sign-in-everywhere-modal"
 		>
@@ -294,9 +332,11 @@ export function SignInEverywhereModal({
 				style={{ color: theme.colors.textDim }}
 			>
 				<p>
-					Turn an account on for a host with +. Each host signs in for itself and keeps its own
-					login; nothing is copied between computers. Hosts linked without SSH sign in on their own
-					screen.
+					{overview && targets.length === 0
+						? 'No host has been asked yet. Find Logins asks each one which of these accounts it is signed in to, and turns those on. '
+						: 'Find Logins turns on the accounts that are signed in already. '}
+					Turn on any other with +. Each host signs in for itself and keeps its own login; nothing
+					is copied between computers. Hosts linked without SSH sign in on their own screen.
 				</p>
 				<HelpHoverIcon
 					theme={theme}
@@ -312,6 +352,15 @@ export function SignInEverywhereModal({
 					}
 				/>
 			</div>
+			{(finding || findResult) && (
+				<p
+					className="text-xs shrink-0 select-text"
+					style={{ color: theme.colors.textMain }}
+					role="status"
+				>
+					{finding ? `Asking ${formatCountNoun(hosts.length, 'host')}...` : findResult}
+				</p>
+			)}
 			{error && (
 				<p className="text-xs shrink-0 select-text" style={{ color: theme.colors.error }}>
 					{error}
@@ -382,7 +431,7 @@ export function SignInEverywhereModal({
 													included={included.has(key)}
 													status={statuses.get(key)}
 													checking={checking.has(key)}
-													busy={!!queue}
+													busy={!!queue || finding}
 													onInclude={() => void setTarget(target, true)}
 													onExclude={() => void setTarget(target, false)}
 													onSignIn={() => dispatch({ type: 'start', targets: [target] })}

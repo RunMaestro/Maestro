@@ -986,7 +986,11 @@ registerGroup(
 		],
 		hosts: [
 			'List the provider accounts turned on for each SSH host (Sign in Everywhere)',
-			{ '--check': 'Connect to those hosts and ask whether each account is signed in' },
+			{
+				'--check': 'Connect to those hosts and ask whether each account is signed in',
+				'--find':
+					'Connect to every enabled host, and turn on each account that is signed in there already',
+			},
 			accountHosts,
 		],
 		'host-add': [

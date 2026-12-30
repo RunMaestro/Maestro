@@ -9,12 +9,18 @@
 
 import { ipcMain } from 'electron';
 import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
-import { checkHostSignIns, getSignInOverview, setSignInTarget } from '../../host-sign-in';
+import {
+	checkHostSignIns,
+	findHostSignIns,
+	getSignInOverview,
+	setSignInTarget,
+} from '../../host-sign-in';
 import {
 	parseSignInTarget,
 	parseSignInTargets,
 	type SignInOverview,
 	type SignInReport,
+	type SignInSearch,
 } from '../../../shared/hostSignIn';
 
 const handlerOpts = createHandlerOpts('[HostSignIn]');
@@ -32,6 +38,13 @@ export function registerHostSignInHandlers(): void {
 		'hostSignIn:check',
 		withIpcErrorLogging(handlerOpts('check'), async (only?: unknown): Promise<SignInReport> => {
 			return checkHostSignIns(only === undefined ? undefined : parseSignInTargets(only));
+		})
+	);
+
+	ipcMain.handle(
+		'hostSignIn:find',
+		withIpcErrorLogging(handlerOpts('find'), async (): Promise<SignInSearch> => {
+			return findHostSignIns();
 		})
 	);
 

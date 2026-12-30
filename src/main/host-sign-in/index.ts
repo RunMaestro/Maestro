@@ -20,11 +20,15 @@ import {
 } from '../../shared/sshConnection';
 import {
 	HOST_SIGN_IN_CHECK_TIMEOUT_MS,
+	HOST_SIGN_IN_LIST_TIMEOUT_MS,
 	SIGN_IN_PROVIDERS,
+	buildAccountListScript,
 	buildSignInCheckScript,
 	cleanSignInEmail,
+	isHostLoginFound,
 	isSignInAccountName,
 	parseSignInTargets,
+	readAccountList,
 	readAntigravityEmail,
 	readSignInCheck,
 	signInTargetKey,
@@ -34,6 +38,7 @@ import {
 	type SignInOverview,
 	type SignInProvider,
 	type SignInReport,
+	type SignInSearch,
 	type SignInTarget,
 } from '../../shared/hostSignIn';
 import { getProviderProfileConfig } from '../../shared/providerProfiles';
@@ -180,18 +185,26 @@ export async function setSignInTarget(
 	return getSignInOverview();
 }
 
+async function runOnHost(remote: SshRemoteConfig, script: string, timeout: number) {
+	return execSshCommand(
+		remote,
+		{ command: await resolveSshPath(), args: buildRemoteScriptArgs(remote, script) },
+		{ timeout }
+	);
+}
+
 async function checkHost(
 	remote: SshRemoteConfig,
 	targets: SignInTarget[],
-	emails: Array<string | undefined>
+	accounts: SignInAccount[]
 ): Promise<HostSignInStatus[]> {
-	const result = await execSshCommand(
+	const emails = targets.map(
+		(t) => accounts.find((a) => a.toolType === t.toolType && a.account === t.account)?.email
+	);
+	const result = await runOnHost(
 		remote,
-		{
-			command: await resolveSshPath(),
-			args: buildRemoteScriptArgs(remote, buildSignInCheckScript(targets)),
-		},
-		{ timeout: HOST_SIGN_IN_CHECK_TIMEOUT_MS }
+		buildSignInCheckScript(targets),
+		HOST_SIGN_IN_CHECK_TIMEOUT_MS
 	);
 	if (isSshConnectionFailure(result.exitCode)) {
 		const detail = describeSshUnreachable(remote, result.stderr);
@@ -213,24 +226,66 @@ export async function checkHostSignIns(only?: SignInTarget[]): Promise<SignInRep
 	const remotes = enabledRemotes().filter((r) => targets.some((t) => t.remoteId === r.id));
 	const perHost = await mapWithConcurrency(remotes, MAX_PARALLEL_HOSTS, (remote) => {
 		const own = targets.filter((target) => target.remoteId === remote.id);
-		const emails = own.map(
-			(t) =>
-				overview.accounts.find((a) => a.toolType === t.toolType && a.account === t.account)?.email
-		);
-		return checkHost(remote, own, emails);
+		return checkHost(remote, own, overview.accounts);
 	});
 	return { ...overview, statuses: perHost.flat() };
+}
+
+/** What one host says about the accounts it shares with this computer, or null for no answer. */
+async function searchHost(
+	remote: SshRemoteConfig,
+	accounts: SignInAccount[]
+): Promise<HostSignInStatus[] | null> {
+	const listed = await runOnHost(remote, buildAccountListScript(), HOST_SIGN_IN_LIST_TIMEOUT_MS);
+	const names = readAccountList(listed.stdout);
+	if (!names) return null;
+	const shared = accounts
+		.filter(({ account }) => names.has(account))
+		.map(({ toolType, account }): SignInTarget => ({ toolType, account, remoteId: remote.id }));
+	if (shared.length === 0) return [];
+	const statuses = await checkHost(remote, shared, accounts);
+	return statuses.some((status) => status.state === 'unreachable') ? null : statuses;
+}
+
+/**
+ * Find Logins: ask every enabled host which accounts it is signed in to already,
+ * and turn those pairs on. The one call that dials a host with nothing turned on,
+ * so it runs only when the user asks. It turns nothing off.
+ */
+export async function findHostSignIns(): Promise<SignInSearch> {
+	const { accounts } = await getSignInOverview();
+	const remotes = enabledRemotes();
+	const perHost = await mapWithConcurrency(remotes, MAX_PARALLEL_HOSTS, (remote) =>
+		searchHost(remote, accounts)
+	);
+	const statuses = perHost.flatMap((answer) => answer ?? []);
+	const found = statuses
+		.filter((status) => isHostLoginFound(status.state))
+		.map(({ toolType, account, remoteId }): SignInTarget => ({ toolType, account, remoteId }));
+	await targetFile.update((store) => ({
+		store: { version: 1, targets: parseSignInTargets([...store.targets, ...found]) },
+		result: undefined,
+	}));
+	const overview = await getSignInOverview();
+	const on = new Set(overview.targets.map(signInTargetKey));
+	return {
+		...overview,
+		statuses: statuses.filter((status) => on.has(signInTargetKey(status))),
+		unanswered: remotes.filter((_, index) => !perHost[index]).map((remote) => remote.id),
+	};
 }
 
 /** Run one `maestro-cli account host*` request. */
 export async function runHostSignInCommand(
 	request: HostSignInCommandRequest
-): Promise<SignInOverview | SignInReport> {
+): Promise<SignInOverview | SignInReport | SignInSearch> {
 	switch (request.action) {
 		case 'status':
 			return getSignInOverview();
 		case 'check':
 			return checkHostSignIns();
+		case 'find':
+			return findHostSignIns();
 		case 'include':
 		case 'exclude':
 			return setSignInTarget(request.target, request.action === 'include');

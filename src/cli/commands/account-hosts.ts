@@ -1,5 +1,5 @@
 // Sign in Everywhere from the CLI: which provider accounts are signed in on
-// which SSH hosts (`account hosts`), which pairs Maestro may check (`host-add`,
+// which SSH hosts (`account hosts`, `--find` for logins not turned on yet), which pairs Maestro may check (`host-add`,
 // `host-remove`), and starting the logins (`sign-in`). A login needs a person
 // at the browser, so `sign-in` opens the window on the user's screen.
 
@@ -7,27 +7,32 @@ import { sendSimpleCommand, failCommand, type SimpleResult } from '../services/s
 import { resolveSshRemoteId } from '../services/storage';
 import { formatSuccess } from '../output/formatter';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { formatNameList } from '../../shared/formatters';
 import {
 	HOST_SIGN_IN_CHECK_TIMEOUT_MS,
 	HOST_SIGN_IN_COMMAND,
 	HOST_SIGN_IN_LABELS,
+	HOST_SIGN_IN_LIST_TIMEOUT_MS,
 	HOST_SIGN_IN_RESULT,
 	SIGN_IN_PROVIDERS,
 	isSignInAccountName,
 	isSignInProvider,
 	signInTargetKey,
 	type HostSignInCommandRequest,
-	type SignInReport,
+	type SignInSearch,
 	type SignInTarget,
 } from '../../shared/hostSignIn';
 
 /** Every host in turn, at worst, plus the bridge's own overhead. */
 const CHECK_REPLY_TIMEOUT_MS = HOST_SIGN_IN_CHECK_TIMEOUT_MS * 4 + 5_000;
+/** A search asks each host twice: for its accounts, then for their logins. */
+const FIND_REPLY_TIMEOUT_MS = CHECK_REPLY_TIMEOUT_MS + HOST_SIGN_IN_LIST_TIMEOUT_MS * 4;
 
-type HostSignInResponse = SimpleResult & Partial<SignInReport>;
+type HostSignInResponse = SimpleResult & Partial<SignInSearch>;
 
 export interface AccountHostsOptions {
 	check?: boolean;
+	find?: boolean;
 	json?: boolean;
 }
 
@@ -64,26 +69,46 @@ function sendHostSignIn(request: HostSignInCommandRequest, json?: boolean) {
 		{ ...request },
 		HOST_SIGN_IN_RESULT,
 		json,
-		request.action === 'check' ? CHECK_REPLY_TIMEOUT_MS : undefined
+		request.action === 'find'
+			? FIND_REPLY_TIMEOUT_MS
+			: request.action === 'check'
+				? CHECK_REPLY_TIMEOUT_MS
+				: undefined
 	);
 }
 
-/** `maestro-cli account hosts [--check]` */
+/** `maestro-cli account hosts [--check | --find]` */
 export async function accountHosts(options: AccountHostsOptions): Promise<void> {
-	const result = await sendHostSignIn({ action: options.check ? 'check' : 'status' }, options.json);
-	const { accounts = [], hosts = [], targets = [], statuses = [] } = result;
+	const action = options.find ? 'find' : options.check ? 'check' : 'status';
+	const result = await sendHostSignIn({ action }, options.json);
+	const { accounts = [], hosts = [], targets = [], statuses = [], unanswered = [] } = result;
 	if (options.json) {
 		console.log(
 			JSON.stringify(
-				{ success: true, accounts, hosts, targets, ...(options.check ? { statuses } : {}) },
+				{
+					success: true,
+					accounts,
+					hosts,
+					targets,
+					...(action === 'status' ? {} : { statuses }),
+					...(action === 'find' ? { unanswered } : {}),
+				},
 				null,
 				2
 			)
 		);
 		return;
 	}
+	const silent = hosts.filter((host) => unanswered.includes(host.remoteId));
+	if (silent.length > 0) {
+		console.log(`No answer from ${formatNameList(silent.map((host) => host.name))}.`);
+	}
 	if (targets.length === 0) {
-		console.log('No account is turned on for any host. Turn one on with `account host-add`.');
+		console.log(
+			action === 'find'
+				? 'No host that answered is signed in to an account of this computer.'
+				: 'No account is turned on for any host. Find the logins your hosts have with `account hosts --find`, or turn one on with `account host-add`.'
+		);
 		return;
 	}
 	const statusByKey = new Map(statuses.map((status) => [signInTargetKey(status), status]));

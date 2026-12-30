@@ -964,13 +964,15 @@ maestro-cli account switch --agent <agent-id> --to <account-key>
 
 List the provider accounts turned on for each SSH host (Sign in Everywhere)
 
-| Option    | Description                                                      | Default |
-| --------- | ---------------------------------------------------------------- | ------- |
-| `--check` | Connect to those hosts and ask whether each account is signed in | -       |
-| `--json`  | Output as JSON                                                   | -       |
+| Option    | Description                                                                             | Default |
+| --------- | --------------------------------------------------------------------------------------- | ------- |
+| `--check` | Connect to those hosts and ask whether each account is signed in                        | -       |
+| `--find`  | Connect to every enabled host, and turn on each account that is signed in there already | -       |
+| `--json`  | Output as JSON                                                                          | -       |
 
 ```bash
 maestro-cli account hosts --check
+maestro-cli account hosts --find
 ```
 
 ## `maestro-cli account host-add`
