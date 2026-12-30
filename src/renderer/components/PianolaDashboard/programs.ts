@@ -47,6 +47,8 @@ export interface AskRow {
 	tabId?: string;
 	/** Epoch ms the ask was opened. */
 	since: number;
+	/** The version shown, sent with the answer so it cannot settle a newer question. */
+	updatedAt: string;
 }
 
 /** A plan task that stopped and needs the user. */
@@ -259,6 +261,7 @@ export function derivePortfolio(
 				: {}),
 			programTitle: ask.programId ? (titleById.get(ask.programId) ?? ask.programId) : undefined,
 			since: Date.parse(ask.createdAt),
+			updatedAt: ask.updatedAt,
 		}))
 		.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || a.since - b.since);
 

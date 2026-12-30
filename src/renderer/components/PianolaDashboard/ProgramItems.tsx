@@ -92,7 +92,9 @@ export function AskCard({ ask, theme, onOpen }: { ask: AskRow; theme: Theme; onO
 	const submit = (answer = decision): void => {
 		const chosen = answer.trim();
 		if (chosen && !busy)
-			void run(() => window.maestro.pianola.resolveAsk(ask.id, chosen, note?.trim() || undefined));
+			void run(() =>
+				window.maestro.pianola.resolveAsk(ask.id, chosen, note?.trim() || undefined, ask.updatedAt)
+			);
 	};
 	return (
 		<article className="pnl-card" aria-labelledby={detailId}>
@@ -123,7 +125,7 @@ export function AskCard({ ask, theme, onOpen }: { ask: AskRow; theme: Theme; onO
 							kind={recommended && !urgent ? 'primary' : undefined}
 							disabled={busy}
 							aria-pressed={urgent ? decision === value : undefined}
-							title={urgent ? `Select, then press Decide: ${label}` : `Decide now: ${label}`}
+							title={`${label}\n${urgent ? 'Select, then press Decide. Records' : 'Records'}: ${value}`}
 							// An urgent decision takes a second click, like a high-risk reply in `NeedsYou`.
 							onClick={() => (urgent ? setDecision(value) : submit(value))}
 						>

@@ -97,6 +97,7 @@ describe('AskCard', () => {
 			{ label: 'Hold', value: 'hold' },
 		],
 		since: 1000,
+		updatedAt: '2026-10-01T00:00:00Z',
 	};
 	const show = (extra: Partial<AskRow> = {}) =>
 		render(<AskCard ask={{ ...ask, ...extra }} theme={mockTheme} onOpen={vi.fn()} />);
@@ -112,7 +113,12 @@ describe('AskCard', () => {
 		await act(async () => {
 			fireEvent.click(screen.getByRole('button', { name: /Deploy to staging/ }));
 		});
-		expect(resolveAsk()).toHaveBeenCalledExactlyOnceWith('ask-1', 'staging', 'after lunch');
+		expect(resolveAsk()).toHaveBeenCalledExactlyOnceWith(
+			'ask-1',
+			'staging',
+			'after lunch',
+			ask.updatedAt
+		);
 	});
 
 	it('only selects an option of an urgent ask until Decide is pressed', async () => {
@@ -122,7 +128,7 @@ describe('AskCard', () => {
 		await act(async () => {
 			fireEvent.click(screen.getByRole('button', { name: 'Decide' }));
 		});
-		expect(resolveAsk()).toHaveBeenCalledExactlyOnceWith('ask-1', 'hold', undefined);
+		expect(resolveAsk()).toHaveBeenCalledExactlyOnceWith('ask-1', 'hold', undefined, ask.updatedAt);
 	});
 
 	it('renders Markdown in the detail, follows a maestro link, and keeps bare tags readable', () => {
