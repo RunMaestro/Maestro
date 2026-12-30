@@ -148,6 +148,17 @@ async function build() {
 			path.join(distMainDir, 'plugin-confirmation.html')
 		);
 
+		// The hand-over window: what opens while a headless host has the data directory.
+		await esbuild.build({
+			entryPoints: [path.join(rootDir, 'src/main/preload/host-takeover.ts')],
+			outfile: path.join(distMainDir, 'host-takeover-preload.js'),
+			...sharedOptions,
+		});
+		fs.copyFileSync(
+			path.join(rootDir, 'src/main/host-takeover/host-takeover.html'),
+			path.join(distMainDir, 'host-takeover.html')
+		);
+
 		// Copy the static consent page next to its preload.
 		fs.mkdirSync(distMainDir, { recursive: true });
 		fs.copyFileSync(consentHtmlSrc, consentHtmlDest);

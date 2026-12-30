@@ -2667,7 +2667,7 @@ Prints the endpoint of the host serving the data directory, for [Federation](/fe
 
 ### `host stop`
 
-Asks the host to stop and waits for its process to exit. With work in flight (a chat turn, an Auto Run, a group chat round, a consult, or a Cue run) it refuses, names the work, and exits `1`, unless `--wait` or `--force` says otherwise. It does not stop the desktop app: while the app is the host, it says so and exits `1`.
+Asks the host to stop and waits for its process to exit. While `--wait` waits, the host starts nothing new: messages stay in its queue, Auto Runs are refused, and Cue pauses. If the wait ends without a stop, the host picks all of that up again within about 10 seconds. With work in flight (a chat turn, an Auto Run, a group chat round, a consult, or a Cue run) it refuses, names the work, and exits `1`, unless `--wait` or `--force` says otherwise. It does not stop the desktop app: while the app is the host, it says so and exits `1`.
 
 | Flag                | Description                                                                                                                                                        | Default                       |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
@@ -2820,7 +2820,13 @@ The desktop app runs the same steps: right-click a hosted agent and choose **Mov
 
 ### One Host Per Data Directory
 
-A data directory has one owner at a time: a lock file (`maestro-runtime.lock`) in the directory says who. `host start` refuses a directory the desktop app or another host already holds, and says which. The desktop app will not open on a directory a headless host holds: it shows a dialog naming the host and quits, because loading its stores on top of the host's would overwrite the host's writes. Stop the host with `maestro-cli host stop`, then open Maestro.
+A data directory has one owner at a time: a lock file (`maestro-runtime.lock`) in the directory says who. `host start` refuses a directory the desktop app or another host already holds, and says which. The desktop app never loads on top of a headless host, because its stores would overwrite the host's writes. It takes the directory over instead:
+
+- **The host is idle:** Maestro stops it and opens. There is nothing to answer.
+- **The host is busy:** a window lists the work in flight. **Take over when finished** waits and opens Maestro by itself, the same as `host stop --wait`. **Stop work and take over** ends the work now, the same as `host stop --force`. **Leave it running** closes the window and changes nothing.
+- **A TUI holds the directory:** the window says so, and Maestro opens once you quit the TUI.
+
+Messages still waiting in the host's queue move to the desktop and run there. For up to a minute while Maestro restarts, `host start` refuses the directory, so nothing takes it in between.
 
 The data directory is resolved the way the desktop app resolves it (under `~/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `%APPDATA%` on Windows). `--data-dir <path>` or the `MAESTRO_USER_DATA` environment variable points the host somewhere else, and every other `maestro-cli` command honors the same variable, so set it in the environment of the commands that should reach that host. A directory that settings sync through a custom sync path is refused: the lock cannot see another machine writing there.
 

@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';"
+		/>
+		<title>Maestro</title>
+		<style>
+			* {
+				box-sizing: border-box;
+			}
+			html,
+			body {
+				margin: 0;
+				overflow: hidden;
+			}
+			body {
+				background: var(--bg-main);
+				color: var(--text-main);
+				font:
+					14px/1.45 -apple-system,
+					BlinkMacSystemFont,
+					'Segoe UI',
+					Roboto,
+					Helvetica,
+					Arial,
+					sans-serif;
+				-webkit-app-region: drag;
+				user-select: none;
+				cursor: default;
+			}
+			#root {
+				padding: 26px 26px 24px;
+			}
+			.wordmark {
+				margin-bottom: 18px;
+				font-size: 13px;
+				line-height: 1;
+				color: var(--accent);
+			}
+			h1 {
+				margin: 0;
+				font-size: 18px;
+				font-weight: 650;
+				letter-spacing: -0.01em;
+			}
+			p {
+				margin: 6px 0 0;
+				color: var(--text-dim);
+				font-size: 13px;
+			}
+			.failure {
+				overflow-wrap: anywhere;
+				user-select: text;
+				-webkit-app-region: no-drag;
+			}
+			.card {
+				display: flex;
+				align-items: center;
+				gap: 18px;
+			}
+			.ring {
+				flex: none;
+				width: 34px;
+				height: 34px;
+				border: 3px solid var(--border);
+				border-top-color: var(--accent);
+				border-radius: 50%;
+				animation: spin 0.9s linear infinite;
+				will-change: transform;
+			}
+			@keyframes spin {
+				to {
+					transform: rotate(360deg);
+				}
+			}
+			.bar {
+				height: 5px;
+				margin-top: 16px;
+				overflow: hidden;
+				border-radius: 3px;
+				background: var(--border);
+			}
+			.bar div {
+				height: 100%;
+				border-radius: 3px;
+				background: var(--accent);
+				transition: width 0.3s ease;
+			}
+			ul {
+				max-height: 264px;
+				margin: 16px 0 0;
+				padding: 4px 0;
+				overflow-y: auto;
+				list-style: none;
+				border: 1px solid var(--border);
+				border-radius: 10px;
+				background: var(--bg-activity);
+				-webkit-app-region: no-drag;
+			}
+			li {
+				display: flex;
+				align-items: center;
+				gap: 11px;
+				padding: 8px 14px;
+			}
+			.dot {
+				flex: none;
+				width: 8px;
+				height: 8px;
+				border-radius: 50%;
+				background: var(--warning);
+			}
+			.done .dot {
+				background: var(--success);
+			}
+			.asks .dot {
+				background: var(--error);
+			}
+			.name {
+				flex: 1;
+				min-width: 0;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.detail {
+				flex: none;
+				color: var(--text-dim);
+				font-size: 12px;
+				white-space: nowrap;
+			}
+			.done .name {
+				color: var(--text-dim);
+			}
+			.actions {
+				display: grid;
+				grid-template-columns: 1fr 1fr;
+				gap: 10px;
+				margin-top: 18px;
+				-webkit-app-region: no-drag;
+			}
+			button {
+				height: 36px;
+				padding: 0 14px;
+				overflow: hidden;
+				border: 1px solid var(--border);
+				border-radius: 9px;
+				background: transparent;
+				color: var(--text-main);
+				font: inherit;
+				font-size: 13px;
+				font-weight: 550;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			button:hover {
+				background: var(--bg-activity);
+			}
+			button:focus-visible {
+				outline: 2px solid var(--accent);
+				outline-offset: 2px;
+			}
+			.primary {
+				grid-column: 1 / -1;
+				border-color: transparent;
+				background: var(--accent);
+				color: var(--accent-foreground);
+			}
+			.primary:hover {
+				background: var(--accent);
+				filter: brightness(1.08);
+			}
+			.danger {
+				border-color: var(--error);
+				color: var(--error);
+			}
+			.wide {
+				grid-column: 1 / -1;
+			}
+			@media (prefers-reduced-motion: reduce) {
+				.ring {
+					animation-duration: 3s;
+				}
+				.bar div {
+					transition: none;
+				}
+			}
+		</style>
+	</head>
+	<body>
+		<main id="root"></main>
+		<script>
+			(function () {
+				'use strict';
+				var bridge = window.hostTakeover;
+				var root = document.getElementById('root');
+				var wordmark = '';
+				var phase = null;
+
+				function el(tag, className, text) {
+					var node = document.createElement(tag);
+					if (className) node.className = className;
+					if (text != null) node.textContent = text;
+					return node;
+				}
+
+				function list(rows) {
+					var ul = el('ul');
+					rows.forEach(function (row) {
+						var li = el('li', row.done ? 'done' : row.needsAnswer ? 'asks' : '');
+						li.appendChild(el('span', 'dot'));
+						li.appendChild(el('span', 'name', row.label));
+						li.appendChild(el('span', 'detail', row.done ? 'Done' : row.detail));
+						ul.appendChild(li);
+					});
+					return ul;
+				}
+
+				function actions(buttons) {
+					var box = el('div', 'actions');
+					buttons.forEach(function (button) {
+						var node = el('button', button.className, button.label);
+						node.dataset.action = button.action;
+						if (button.escape) node.dataset.escape = 'true';
+						node.addEventListener('click', function () {
+							bridge.act(button.action);
+						});
+						box.appendChild(node);
+					});
+					return box;
+				}
+
+				var draw = {
+					'taking-over': function (parts) {
+						var card = el('div', 'card');
+						card.appendChild(el('div', 'ring'));
+						var text = el('div');
+						text.appendChild(el('h1', '', 'Taking over'));
+						text.appendChild(el('p', '', 'Closing the background host, then opening Maestro.'));
+						card.appendChild(text);
+						parts.push(card);
+					},
+					choose: function (parts, view) {
+						var idle = view.rows.length === 0;
+						parts.push(
+							el(
+								'h1',
+								'',
+								idle ? 'The background host is idle now' : 'Maestro is working in the background'
+							)
+						);
+						if (view.about) parts.push(el('p', '', view.about));
+						if (idle) {
+							parts.push(
+								actions([
+									{ action: 'when-finished', label: 'Take over', className: 'primary' },
+									{ action: 'quit', label: 'Leave it running', className: 'wide', escape: true },
+								])
+							);
+							return;
+						}
+						parts.push(list(view.rows));
+						parts.push(
+							actions([
+								{ action: 'when-finished', label: 'Take over when finished', className: 'primary' },
+								{ action: 'now', label: 'Stop work and take over', className: 'danger' },
+								{ action: 'quit', label: 'Leave it running', escape: true },
+							])
+						);
+					},
+					waiting: function (parts, view) {
+						var left = view.rows.filter(function (row) {
+							return !row.done;
+						});
+						var asks = left.some(function (row) {
+							return row.needsAnswer;
+						});
+						parts.push(
+							el(
+								'h1',
+								'',
+								left.length
+									? 'Waiting for ' + left.length + ' of ' + view.rows.length
+									: 'Almost there'
+							)
+						);
+						parts.push(
+							el(
+								'p',
+								'',
+								asks
+									? 'An Auto Run needs an answer, so it will not finish by itself.'
+									: 'Maestro opens by itself. New messages wait and run here.'
+							)
+						);
+						var bar = el('div', 'bar');
+						var fill = el('div');
+						var total = view.rows.length || 1;
+						fill.style.width = Math.round(((total - left.length) / total) * 100) + '%';
+						bar.appendChild(fill);
+						parts.push(bar);
+						parts.push(list(view.rows));
+						parts.push(
+							actions([
+								{ action: 'now', label: 'Stop work and take over', className: 'danger' },
+								{ action: 'back', label: 'Go back', escape: true },
+							])
+						);
+					},
+					tui: function (parts, view) {
+						parts.push(el('h1', '', 'Maestro is open in a terminal'));
+						parts.push(
+							el(
+								'p',
+								'',
+								'The Maestro TUI (pid ' +
+									view.pid +
+									(view.computer ? ' on ' + view.computer : '') +
+									') has this data. Quit it, and Maestro opens here by itself.'
+							)
+						);
+						parts.push(
+							actions([
+								{ action: 'quit', label: 'Leave it running', className: 'wide', escape: true },
+							])
+						);
+					},
+					failed: function (parts, view) {
+						parts.push(el('h1', '', 'The background host did not hand over'));
+						parts.push(el('p', 'failure', view.message));
+						parts.push(
+							actions([
+								{ action: 'retry', label: 'Try again', className: 'primary' },
+								{ action: 'quit', label: 'Close', className: 'wide', escape: true },
+							])
+						);
+					},
+				};
+
+				function render(view) {
+					var focused = document.activeElement && document.activeElement.dataset.action;
+					var oldList = root.querySelector('ul');
+					var scroll = oldList ? oldList.scrollTop : 0;
+					var mark = el('div', 'wordmark');
+					// Maestro's own outlines, from main: never text from a host.
+					mark.innerHTML = wordmark;
+					var parts = [mark];
+					draw[view.phase](parts, view);
+					root.replaceChildren.apply(root, parts);
+					var newList = root.querySelector('ul');
+					if (newList) newList.scrollTop = scroll;
+					// A redraw keeps the focus; a new question puts it on the first, safe choice. The wait's
+					// first button stops work, so Enter pressed twice must not land on it.
+					var target =
+						(phase === view.phase &&
+							focused &&
+							root.querySelector('[data-action="' + focused + '"]')) ||
+						root.querySelector('.primary') ||
+						root.querySelector('[data-escape]');
+					if (target) target.focus({ focusVisible: phase === view.phase });
+					phase = view.phase;
+					bridge.fit(root.offsetHeight);
+				}
+
+				document.addEventListener('keydown', function (event) {
+					if (event.key !== 'Escape') return;
+					var button = root.querySelector('[data-escape]');
+					if (button) button.click();
+				});
+
+				bridge.load().then(function (start) {
+					var colors = start.colors;
+					var names = {
+						'--bg-main': colors.bgMain,
+						'--bg-activity': colors.bgActivity,
+						'--border': colors.border,
+						'--text-main': colors.textMain,
+						'--text-dim': colors.textDim,
+						'--accent': colors.accent,
+						'--accent-foreground': colors.accentForeground,
+						'--success': colors.success,
+						'--warning': colors.warning,
+						'--error': colors.error,
+					};
+					Object.keys(names).forEach(function (name) {
+						document.documentElement.style.setProperty(name, names[name]);
+					});
+					wordmark = start.wordmark;
+					bridge.onView(render);
+					render(start.view);
+				});
+			})();
+		</script>
+	</body>
+</html>

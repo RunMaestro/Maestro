@@ -376,6 +376,7 @@ export async function startRuntimeHost(
 		activeRuns: () => 0,
 		drain: async () => undefined,
 		forceStop: () => undefined,
+		hold: () => undefined,
 		stop: async () => undefined,
 		answer: async () => undefined,
 	};
@@ -469,6 +470,7 @@ export async function startRuntimeHost(
 			cliSecret,
 			port: options.port,
 			onStopRequested: () => void stop(),
+			onHoldNewWork: (held) => cue.hold(held),
 			// `cue list`, `cue activity`, `cue enable|disable`: the host runs the engine they ask about.
 			// A peer's dashboard asks for the token usage of its agents' conversations kept here.
 			// Federated Crew peers ask for read-only Crew mirror snapshots (`<= 256 KB`).

@@ -27,7 +27,16 @@ if (process.argv.includes('--lite')) {
 			app.exit(1);
 		});
 } else {
-	void import('./index');
+	void import('./app-lifecycle/startup-data-dir').then(async ({ claimStartupDataDir }) => {
+		const { claim, userDataDir } = claimStartupDataDir();
+		if (claim.outcome !== 'blocked') {
+			await import('./index');
+			return;
+		}
+		// A headless host has the data directory: ask it to hand over before any store is opened.
+		const { runHostTakeover } = await import('./host-takeover');
+		await runHostTakeover(userDataDir, claim.holder);
+	});
 }
 
 export {};
