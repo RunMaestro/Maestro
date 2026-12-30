@@ -370,7 +370,7 @@ export async function* runPlaybook(
 				const historyEntries = await deps.history.readAll(session.id);
 				return mergeFinalSummaryTotals(
 					runtimeTotals,
-					aggregateAutoRunHistoryTotals(historyEntries, session.toolType)
+					aggregateAutoRunHistoryTotals(historyEntries)
 				);
 			} catch (historyError) {
 				log.warn('History reconciliation failed, using in-memory counters', session.name, {
@@ -809,7 +809,7 @@ export async function* runPlaybook(
 
 					// Track usage
 					if (result.usageStats) {
-						const inputTokens = reportedInputTokens(session.toolType, result.usageStats);
+						const inputTokens = reportedInputTokens(result.usageStats);
 						loopTotalInputTokens += inputTokens;
 						loopTotalOutputTokens += result.usageStats.outputTokens || 0;
 						loopTotalCost += result.usageStats.totalCostUsd || 0;

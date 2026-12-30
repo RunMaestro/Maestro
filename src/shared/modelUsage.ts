@@ -28,6 +28,7 @@ import {
 	type TokenCounts,
 } from './modelPricing';
 import type { ModelTokenUsage, SessionTokenBreakdown } from './tokenUsage';
+import type { UsageStats } from './types';
 
 interface ModelBucket {
 	inputTokens: number;
@@ -150,27 +151,31 @@ export function claudeModelUsage(byModel: ModelCost[]): ModelTokenUsage[] {
  */
 export const CACHE_READ_INSIDE_INPUT_AGENTS: ReadonlySet<string> = new Set(['codex']);
 
-/** The input and cache-write counts of a usage record or a stored session. */
-interface InputUsage {
-	inputTokens?: number;
-	cacheCreationInputTokens?: number;
-	cacheCreationTokens?: number;
+/**
+ * Input tokens as the provider reported them, for a figure that shows or adds
+ * input and output only. Cache writes a provider counts inside its input are
+ * stored beside it (`splitCodexInput`), so they are added back. The record says
+ * how many there are: a total can span providers after an agent switches. A sum
+ * that also adds the cache writes takes `inputTokens` as stored.
+ */
+export function reportedInputTokens(
+	usage: Pick<Partial<UsageStats>, 'inputTokens' | 'inputCacheWriteTokens'> | null | undefined
+): number {
+	return (usage?.inputTokens || 0) + (usage?.inputCacheWriteTokens || 0);
 }
 
 /**
- * Input tokens as the provider reported them, for a figure that shows or adds
- * input and output only. Agents in {@link CACHE_READ_INSIDE_INPUT_AGENTS} count
- * cache writes inside their input as well, and Maestro stores those beside it
- * (`splitCodexInput`), so they are added back. A sum that also adds the cache
- * writes takes `inputTokens` as stored.
+ * {@link reportedInputTokens} for a stored session or a Cue run. Each belongs to
+ * one provider, and that decides whether its cache writes were inside the input
+ * ({@link CACHE_READ_INSIDE_INPUT_AGENTS}).
  */
-export function reportedInputTokens(
+export function storedReportedInputTokens(
 	agentType: string | null | undefined,
-	usage: InputUsage | null | undefined
+	tokens: { inputTokens?: number; cacheCreationTokens?: number } | null | undefined
 ): number {
-	const inputTokens = usage?.inputTokens || 0;
+	const inputTokens = tokens?.inputTokens || 0;
 	if (!agentType || !CACHE_READ_INSIDE_INPUT_AGENTS.has(agentType)) return inputTokens;
-	return inputTokens + (usage?.cacheCreationInputTokens || usage?.cacheCreationTokens || 0);
+	return inputTokens + (tokens?.cacheCreationTokens || 0);
 }
 
 /**

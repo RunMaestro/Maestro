@@ -10,10 +10,8 @@ import {
 	takeAutoRunEndedOnAgentError,
 	useBatchStore,
 } from '../../../../renderer/stores/batchStore';
-import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import type { AgentError } from '../../../../renderer/types';
 import { logger } from '../../../../renderer/utils/logger';
-import { createMockSession } from '../../../helpers/mockSession';
 
 const endAutoRun = vi.fn(async () => undefined);
 const getActiveProcesses = vi.fn(async () => [] as Array<{ sessionId: string }>);
@@ -283,37 +281,6 @@ describe('useBatchKillAction', () => {
 			expect.objectContaining({ elapsedTimeMs: 12_345, carriedElapsedMs: 10_000 })
 		);
 	});
-
-	it.each([
-		['codex', 1000],
-		['claude-code', 700],
-	] as const)(
-		'counts the history of a %s run as that agent reports its input',
-		async (toolType, expected) => {
-			useSessionStore.setState({ sessions: [createMockSession({ id: 'sess', toolType })] });
-			getHistory.mockResolvedValue([
-				{
-					type: 'AUTO',
-					timestamp: 1000,
-					summary: 'task',
-					usageStats: { inputTokens: 700, outputTokens: 50, cacheCreationInputTokens: 300 },
-				},
-			]);
-			const { hook, onAddHistoryEntry } = setupHook({
-				flushAtStart: mkFlush({ getInputTokens: () => 10 }),
-			});
-
-			try {
-				await act(async () => {
-					await hook.result.current.killBatchRun('sess');
-				});
-			} finally {
-				useSessionStore.setState({ sessions: [] });
-			}
-
-			expect(onAddHistoryEntry.mock.calls[0][0].usageStats.inputTokens).toBe(expected);
-		}
-	);
 
 	it('uses persisted session history when it exceeds the in-memory kill snapshot', async () => {
 		getHistory.mockResolvedValue([

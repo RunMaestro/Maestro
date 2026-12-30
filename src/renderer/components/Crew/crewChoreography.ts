@@ -1392,8 +1392,7 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 				profile?.displayName ?? builtin?.displayName ?? op.displayName
 			);
 			const tabTokens = tab
-				? reportedInputTokens(tab.turnProvider ?? s.toolType, tab.usageStats) +
-					(tab.usageStats?.outputTokens ?? 0)
+				? reportedInputTokens(tab.usageStats) + (tab.usageStats?.outputTokens ?? 0)
 				: 0;
 			const isBusy = promptRun
 				? promptRun.isLive && Boolean(op.isWorking || tab?.state === 'busy')
@@ -1464,9 +1463,7 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 			);
 			const providerLabel = getAgentDisplayName(tab.turnProvider ?? s.toolType);
 			const modelLabel = tab.turnModel ?? tab.customModel ?? null;
-			const tabTokens =
-				reportedInputTokens(tab.turnProvider ?? s.toolType, tab.usageStats) +
-				(tab.usageStats?.outputTokens ?? 0);
+			const tabTokens = reportedInputTokens(tab.usageStats) + (tab.usageStats?.outputTokens ?? 0);
 
 			ensureParticipant(
 				`tab:${tab.id}`,

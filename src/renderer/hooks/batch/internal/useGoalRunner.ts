@@ -696,7 +696,7 @@ export function useGoalRunner({
 				}
 
 				const countUsage = () => {
-					totalInputTokens += reportedInputTokens(session.toolType, result.usageStats);
+					totalInputTokens += reportedInputTokens(result.usageStats);
 					totalOutputTokens += result.usageStats?.outputTokens || 0;
 					totalCost += result.usageStats?.totalCostUsd || 0;
 				};
@@ -1014,7 +1014,7 @@ export function useGoalRunner({
 							() => ({ success: false, response: '' })
 						);
 						if (handoff.usageStats) {
-							totalInputTokens += reportedInputTokens(session.toolType, handoff.usageStats);
+							totalInputTokens += reportedInputTokens(handoff.usageStats);
 							totalOutputTokens += handoff.usageStats.outputTokens || 0;
 							totalCost += handoff.usageStats.totalCostUsd || 0;
 						}

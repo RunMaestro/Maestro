@@ -1215,10 +1215,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 													className="font-mono tabular-nums"
 													style={{ color: theme.colors.textMain }}
 												>
-													{reportedInputTokens(
-														activeTab?.turnProvider ?? activeSession.toolType,
-														activeTabUsageStats
-													).toLocaleString()}
+													{reportedInputTokens(activeTabUsageStats).toLocaleString()}
 												</div>
 											</div>
 											<div>

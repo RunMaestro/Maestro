@@ -746,6 +746,7 @@ export class CodexOutputParser extends BaseOutputParser {
 					outputTokens,
 					cacheReadTokens: cachedTokens,
 					cacheCreationTokens: cacheWriteTokens,
+					...(cacheWriteTokens > 0 ? { inputCacheWriteTokens: cacheWriteTokens } : {}),
 					contextWindow: payload.info.model_context_window || this.contextWindow,
 					// Authoritative when this payload carried the window itself, or when an
 					// earlier turn_context reported the cached one. A config / static-table
@@ -1287,6 +1288,7 @@ export class CodexOutputParser extends BaseOutputParser {
 			// Codex counts cache writes inside input_tokens too, but these are split out of
 			// `inputTokens` (see `splitCodexInput`), so context calculations do add them.
 			cacheCreationTokens: cacheWriteTokens,
+			...(cacheWriteTokens > 0 ? { inputCacheWriteTokens: cacheWriteTokens } : {}),
 			// Note: costUsd omitted - Codex doesn't provide cost and pricing varies by model
 			// Context window from Codex config (~/.codex/config.toml) or model lookup
 			// table, unless a turn_context or token_count already replaced it with

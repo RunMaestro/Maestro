@@ -603,6 +603,7 @@ describe('CodexOutputParser', () => {
 				inputTokens: 300,
 				cacheReadTokens: 200,
 				cacheCreationTokens: 700,
+				inputCacheWriteTokens: 700,
 			});
 			expect(
 				calculateContextTokens(
@@ -2395,8 +2396,16 @@ describe('Codex token_count totals are measured from the start of the process', 
 		const first = parser.parseJsonLine(tokenCount(sum(prior, call1), call1));
 		const second = parser.parseJsonLine(tokenCount(sum(prior, call1, call2), call2));
 
-		expect(first?.usage).toMatchObject({ inputTokens: 12100, cacheCreationTokens: 900 });
-		expect(second?.usage).toMatchObject({ inputTokens: 25200, cacheCreationTokens: 1300 });
+		expect(first?.usage).toMatchObject({
+			inputTokens: 12100,
+			cacheCreationTokens: 900,
+			inputCacheWriteTokens: 900,
+		});
+		expect(second?.usage).toMatchObject({
+			inputTokens: 25200,
+			cacheCreationTokens: 1300,
+			inputCacheWriteTokens: 1300,
+		});
 	});
 
 	it('leaves a fresh session unchanged, since its first total is its first call', () => {

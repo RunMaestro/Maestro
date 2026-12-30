@@ -176,6 +176,8 @@ export function mirrorUsageStats(value: unknown): UsageStats | undefined {
 		totalCostUsd: tokenCount(raw.totalCostUsd) ?? 0,
 		contextWindow: tokenCount(raw.contextWindow) ?? 0,
 	};
+	const inputCacheWriteTokens = tokenCount(raw.inputCacheWriteTokens);
+	if (inputCacheWriteTokens) usage.inputCacheWriteTokens = inputCacheWriteTokens;
 	if (raw.contextWindowResolved === true) usage.contextWindowResolved = true;
 	if (typeof raw.contextWindowModel === 'string' && raw.contextWindowModel) {
 		usage.contextWindowModel = raw.contextWindowModel.slice(0, 200);

@@ -179,6 +179,28 @@ describe('buildFinalSummary', () => {
 		expect(result.details).toContain('- **todo.md**: watchdog timeout');
 	});
 
+	it('adds the input each provider of a run reported', () => {
+		const usageStats = {
+			inputTokens: 700,
+			outputTokens: 50,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 300,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		};
+		const totals = aggregateAutoRunHistoryTotals([
+			{ type: 'AUTO', timestamp: 1, summary: 'claude task', usageStats },
+			{
+				type: 'AUTO',
+				timestamp: 2,
+				summary: 'codex task',
+				usageStats: { ...usageStats, inputCacheWriteTokens: 300 },
+			},
+		]);
+
+		expect(totals?.totalInputTokens).toBe(1700);
+	});
+
 	it('aggregates persisted Auto Run task history after the previous final summary', () => {
 		const totals = aggregateAutoRunHistoryTotals([
 			{

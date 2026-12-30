@@ -35,6 +35,17 @@ export function sumUsageTokens(usage?: UsageStats | null): number {
 	);
 }
 
+/**
+ * `inputCacheWriteTokens` added up over usage records, as a field to spread into
+ * the sum. Empty when no record has it, so other providers' records stay as they are.
+ */
+export function sumInputCacheWrites(
+	...usages: Array<Pick<UsageStats, 'inputCacheWriteTokens'> | null | undefined>
+): Pick<UsageStats, 'inputCacheWriteTokens'> {
+	const total = usages.reduce((sum, usage) => sum + (usage?.inputCacheWriteTokens || 0), 0);
+	return total > 0 ? { inputCacheWriteTokens: total } : {};
+}
+
 /** True when a usage record carries any tokens at all. */
 export function hasUsage(usage?: UsageStats | null): boolean {
 	return sumUsageTokens(usage) > 0;

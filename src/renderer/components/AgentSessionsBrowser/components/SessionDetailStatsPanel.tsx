@@ -11,7 +11,7 @@ import {
 	HardDrive,
 } from 'lucide-react';
 import { FALLBACK_CONTEXT_WINDOW } from '../../../../shared/agentConstants';
-import { reportedInputTokens } from '../../../../shared/modelUsage';
+import { storedReportedInputTokens } from '../../../../shared/modelUsage';
 import type { Theme } from '../../../types';
 import type { AgentSession } from '../../../hooks/agent/useSessionViewer';
 import { formatNumber, formatSize } from '../../../utils/formatters';
@@ -34,7 +34,8 @@ export const SessionDetailStatsPanel = React.memo(function SessionDetailStatsPan
 	agentId,
 	theme,
 }: SessionDetailStatsPanelProps) {
-	const totalTokens = reportedInputTokens(agentId, viewingSession) + viewingSession.outputTokens;
+	const totalTokens =
+		storedReportedInputTokens(agentId, viewingSession) + viewingSession.outputTokens;
 	const usagePercent = (totalTokens / FALLBACK_CONTEXT_WINDOW) * 100;
 	const contextColor =
 		usagePercent >= 90

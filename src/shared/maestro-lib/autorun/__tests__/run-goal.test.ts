@@ -69,9 +69,9 @@ describe('runGoal (library engine)', () => {
 	});
 
 	it.each([
-		['codex', 3000],
-		['claude-code', 2100],
-	] as const)('adds the input a %s turn reported, handoff included', async (toolType, expected) => {
+		['codex', { inputCacheWriteTokens: 300 }, 3000],
+		['claude-code', {}, 2100],
+	])('adds the input a %s turn reported, handoff included', async (_provider, writes, expected) => {
 		const fake = createFakeDeps({});
 		fake.onTurn = (request, f) => ({
 			success: true,
@@ -85,12 +85,13 @@ describe('runGoal (library engine)', () => {
 				outputTokens: 0,
 				cacheReadInputTokens: 0,
 				cacheCreationInputTokens: 300,
+				...writes,
 				totalCostUsd: 0,
 				contextWindow: 0,
 			},
 		});
 
-		await collect(runGoal(session({ toolType }), goal(), {}, fake.deps));
+		await collect(runGoal(session(), goal(), {}, fake.deps));
 
 		expect(fake.requests).toHaveLength(3);
 		expect(fake.history.at(-1)?.usageStats?.inputTokens).toBe(expected);

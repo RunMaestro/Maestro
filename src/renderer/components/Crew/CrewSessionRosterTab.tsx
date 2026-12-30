@@ -377,8 +377,7 @@ export function buildSessionRosterMembers(args: {
 				: [];
 			const queuedItems = tab ? (s.executionQueue ?? []).filter((q) => q.tabId === tab.id) : [];
 			const tabTokens = tab
-				? reportedInputTokens(tab.turnProvider ?? s.toolType, tab.usageStats) +
-					(tab.usageStats?.outputTokens ?? 0)
+				? reportedInputTokens(tab.usageStats) + (tab.usageStats?.outputTokens ?? 0)
 				: 0;
 			const tokensTotal = Math.max(tabTokens, node?.tokensTotal ?? 0);
 			const isTabBusy = Boolean(op.isWorking || tab?.state === 'busy');
@@ -611,9 +610,7 @@ export function buildSessionRosterMembers(args: {
 			);
 			const providerLabel = getAgentDisplayName(tab.turnProvider ?? session.toolType);
 			const modelLabel = tab.turnModel ?? tab.customModel ?? null;
-			const tabTokens =
-				reportedInputTokens(tab.turnProvider ?? session.toolType, tab.usageStats) +
-				(tab.usageStats?.outputTokens ?? 0);
+			const tabTokens = reportedInputTokens(tab.usageStats) + (tab.usageStats?.outputTokens ?? 0);
 
 			if (hasFlashMobTeam) {
 				if (coordinatorMember) {

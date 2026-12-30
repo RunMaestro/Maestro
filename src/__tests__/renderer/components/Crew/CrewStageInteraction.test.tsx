@@ -432,14 +432,15 @@ describe('CrewStageInteraction (Live Sessions, Roster, Fault Diagnostics & Guard
 	});
 
 	it.each([
-		['codex', '1.1K tok'],
-		['claude-code', '750 tok'],
-	] as const)('counts a %s tab as that agent reports its input', (toolType, expected) => {
+		['codex', { inputCacheWriteTokens: 300 }, '1.1K tok'],
+		['claude-code', {}, '750 tok'],
+	])('counts usage from %s as that provider reported it', (_provider, writes, expected) => {
 		const usageStats = {
 			inputTokens: 700,
 			outputTokens: 50,
 			cacheReadInputTokens: 0,
 			cacheCreationInputTokens: 300,
+			...writes,
 			totalCostUsd: 0,
 			contextWindow: 0,
 		};
@@ -447,7 +448,6 @@ describe('CrewStageInteraction (Live Sessions, Roster, Fault Diagnostics & Guard
 		const session = createMockSessionWithTab(
 			{
 				id: 'sess-usage',
-				toolType,
 				state: 'busy',
 				usageStats,
 				aiTabs: [tab],
@@ -488,21 +488,21 @@ describe('CrewStageInteraction (Live Sessions, Roster, Fault Diagnostics & Guard
 		expect(roster.container.textContent).toContain(expected);
 	});
 
-	it('counts a tab by its own provider when that differs from the agent', () => {
+	it('counts codex usage on a tab whose agent now runs another provider', () => {
 		const usageStats = {
 			inputTokens: 700,
 			outputTokens: 50,
 			cacheReadInputTokens: 0,
 			cacheCreationInputTokens: 300,
+			inputCacheWriteTokens: 300,
 			totalCostUsd: 0,
 			contextWindow: 0,
 		};
-		const plain = makeTab({ id: 'tab-plain', state: 'busy', usageStats, turnProvider: 'codex' });
+		const plain = makeTab({ id: 'tab-plain', state: 'busy', usageStats });
 		const persona = makeTab({
 			id: 'tab-persona',
 			state: 'busy',
 			usageStats,
-			turnProvider: 'codex',
 			logs: [
 				{
 					id: 'draft',

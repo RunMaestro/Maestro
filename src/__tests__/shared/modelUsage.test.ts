@@ -10,6 +10,7 @@ import {
 	claudeModelUsage,
 	repriceableSplits,
 	reportedInputTokens,
+	storedReportedInputTokens,
 	withCurrentPrices,
 } from '../../shared/modelUsage';
 import type { ModelTokenUsage, SessionTokenBreakdown } from '../../shared/tokenUsage';
@@ -284,21 +285,34 @@ describe('repriceableSplits', () => {
 });
 
 describe('reportedInputTokens', () => {
-	it('puts the cache writes back for an agent that counts them in its input', () => {
-		expect(reportedInputTokens('codex', { inputTokens: 700, cacheCreationInputTokens: 300 })).toBe(
-			1000
-		);
-		expect(reportedInputTokens('codex', { inputTokens: 700, cacheCreationTokens: 300 })).toBe(1000);
+	it('puts back the cache writes the record says were taken out of its input', () => {
+		expect(reportedInputTokens({ inputTokens: 700, inputCacheWriteTokens: 300 })).toBe(1000);
 	});
 
-	it('returns the stored input for every other agent', () => {
+	it('returns the stored input for a record without them', () => {
 		const usage = { inputTokens: 700, cacheCreationInputTokens: 300 };
-		for (const agentType of ['claude-code', 'opencode', undefined, null]) {
-			expect(reportedInputTokens(agentType, usage)).toBe(700);
-		}
+		expect(reportedInputTokens(usage)).toBe(700);
 	});
 
 	it('is 0 without usage', () => {
-		expect(reportedInputTokens('codex', undefined)).toBe(0);
+		expect(reportedInputTokens(undefined)).toBe(0);
+	});
+});
+
+describe('storedReportedInputTokens', () => {
+	it.each([
+		['codex', 1000],
+		['claude-code', 700],
+		['opencode', 700],
+		[undefined, 700],
+		[null, 700],
+	])('reads the stored tokens of %s', (agentType, expected) => {
+		expect(
+			storedReportedInputTokens(agentType, { inputTokens: 700, cacheCreationTokens: 300 })
+		).toBe(expected);
+	});
+
+	it('is 0 without tokens', () => {
+		expect(storedReportedInputTokens('codex', undefined)).toBe(0);
 	});
 });

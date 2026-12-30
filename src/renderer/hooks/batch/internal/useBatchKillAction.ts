@@ -10,7 +10,6 @@ import {
 	takeAutoRunEndedOnAgentError,
 	useBatchStore,
 } from '../../../stores/batchStore';
-import { selectSessionById, useSessionStore } from '../../../stores/sessionStore';
 import type { BatchAction } from '../batchReducer';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
@@ -190,10 +189,7 @@ export function useBatchKillAction({
 						const historyEntries = await window.maestro.history.getAll(undefined, sessionId);
 						finalTotals = mergeFinalSummaryTotals(
 							finalTotals,
-							aggregateAutoRunHistoryTotals(
-								historyEntries,
-								selectSessionById(sessionId)(useSessionStore.getState())?.toolType
-							)
+							aggregateAutoRunHistoryTotals(historyEntries)
 						);
 					}
 				} catch (historyError) {

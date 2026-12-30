@@ -133,16 +133,16 @@ describe('MainPanelHeader context sheet on a phone', () => {
 	});
 
 	it.each([
-		['codex', 1000],
-		['claude-code', 700],
-	] as const)('shows the input a %s tab reported', (turnProvider, expected) => {
+		['codex', { inputCacheWriteTokens: 300 }, 1000],
+		['claude-code', {}, 700],
+	])('shows the input a %s tab reported', (_provider, writes, expected) => {
 		const { container } = renderHeader('rc', {
-			turnProvider,
 			usageStats: {
 				inputTokens: 700,
 				outputTokens: 50,
 				cacheReadInputTokens: 0,
 				cacheCreationInputTokens: 300,
+				...writes,
 				totalCostUsd: 0,
 				contextWindow: 200_000,
 			},

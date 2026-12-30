@@ -160,7 +160,7 @@ const buildModel = (overrides: Partial<Parameters<typeof buildCrewChoreographyMo
 	});
 
 describe('crewChoreography view-model & crewStore layout preference (TX-02-01)', () => {
-	it('counts a tab as its own provider reports input', () => {
+	it('counts the usage of each tab as its provider reported it', () => {
 		const usageStats = {
 			inputTokens: 700,
 			outputTokens: 50,
@@ -169,11 +169,12 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			totalCostUsd: 0,
 			contextWindow: 0,
 		};
+		const codexUsage = { ...usageStats, inputCacheWriteTokens: 300 };
 		const session = makeSession({
 			toolType: 'claude-code',
 			aiTabs: [
 				makeTab({ id: 'tab-claude', state: 'busy', usageStats }),
-				makeTab({ id: 'tab-codex', state: 'busy', usageStats, turnProvider: 'codex' }),
+				makeTab({ id: 'tab-codex', state: 'busy', usageStats: codexUsage }),
 			],
 			activeTabId: 'tab-claude',
 		});
@@ -186,8 +187,7 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 		const crewTab = makeTab({
 			id: 'tab-crew',
 			state: 'busy',
-			usageStats,
-			turnProvider: 'codex',
+			usageStats: codexUsage,
 			logs: [
 				{
 					id: 'draft',

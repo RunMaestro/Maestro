@@ -49,9 +49,9 @@ describe('runPlaybook (library engine)', () => {
 	});
 
 	it.each([
-		['codex', '2,100 (2,000 in / 100 out)'],
-		['claude-code', '1,500 (1,400 in / 100 out)'],
-	] as const)('adds the input a %s turn reported', async (toolType, expected) => {
+		['from history', true],
+		['from its own counters when history cannot be read', false],
+	])('counts each turn as its provider reported it, %s', async (_source, historyReadable) => {
 		const fake = createFakeDeps({ tasks: '- [ ] one\n- [ ] two\n' });
 		fake.onTurn = (_request, f) => {
 			f.docs.set('tasks', tickFirstTask(f.docs.get('tasks') ?? ''));
@@ -62,17 +62,24 @@ describe('runPlaybook (library engine)', () => {
 					outputTokens: 50,
 					cacheReadInputTokens: 0,
 					cacheCreationInputTokens: 300,
+					...(f.requests.length > 1 ? { inputCacheWriteTokens: 300 } : {}),
 					totalCostUsd: 0,
 					contextWindow: 0,
 				},
 			};
 		};
 
-		await collect(
-			runPlaybook(session({ toolType }), playbook(), '/p', { skipSynopsis: true }, fake.deps)
-		);
+		if (!historyReadable) {
+			fake.deps.history.readAll = () => {
+				throw new Error('unreadable');
+			};
+		}
 
-		expect(fake.history.at(-1)?.fullResponse).toContain(expected);
+		await collect(runPlaybook(session(), playbook(), '/p', { skipSynopsis: true }, fake.deps));
+
+		const [total, input, output] = [1800, 1700, 100].map((n) => n.toLocaleString());
+		expect(fake.requests).toHaveLength(2);
+		expect(fake.history.at(-1)?.fullResponse).toContain(`${total} (${input} in / ${output} out)`);
 	});
 
 	it('prepares once, after the preflight reads and before the first task', async () => {

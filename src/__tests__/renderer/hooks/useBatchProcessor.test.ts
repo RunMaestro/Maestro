@@ -3191,28 +3191,33 @@ describe('useBatchProcessor hook', () => {
 	});
 
 	describe('token totals of a run', () => {
-		it.each([
-			['codex', 1000],
-			['claude-code', 700],
-		] as const)('adds the input a %s turn reported', async (toolType, expected) => {
-			mockOnSpawnAgent.mockResolvedValue({
+		it('counts each turn as its own provider reported it when the agent switches mid-run', async () => {
+			const usageStats = {
+				inputTokens: 700,
+				outputTokens: 50,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 300,
+				totalCostUsd: 0,
+				contextWindow: 0,
+			};
+			const claudeTurn = { success: true, agentSessionId: 'claude-session', usageStats };
+			const codexTurn = {
 				success: true,
-				agentSessionId: 'test-session',
-				usageStats: {
-					inputTokens: 700,
-					outputTokens: 50,
-					cacheReadInputTokens: 0,
-					cacheCreationInputTokens: 300,
-					totalCostUsd: 0,
-					contextWindow: 0,
-				},
+				agentSessionId: 'codex-session',
+				usageStats: { ...usageStats, inputCacheWriteTokens: 300 },
+			};
+			mockOnSpawnAgent.mockResolvedValueOnce(claudeTurn).mockResolvedValueOnce(codexTurn);
+			// Each turn ticks one of the two tasks.
+			mockReadDoc.mockImplementation(async () => {
+				const done = mockOnSpawnAgent.mock.calls.length;
+				const tasks = ['one', 'two'].map((task, i) => `- [${i < done ? 'x' : ' '}] ${task}`);
+				return { success: true, content: tasks.join('\n') };
 			});
 
-			await runBatch({ singleTask: 3, session: { toolType } });
+			await runBatch({ session: { toolType: 'claude-code' } });
 
-			const turns = mockOnSpawnAgent.mock.calls.length;
-			expect(turns).toBeGreaterThan(0);
-			expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ inputTokens: expected * turns });
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+			expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ inputTokens: 1700 });
 		});
 	});
 

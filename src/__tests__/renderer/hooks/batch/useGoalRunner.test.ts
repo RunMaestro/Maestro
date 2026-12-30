@@ -1189,23 +1189,26 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 	});
 
 	it.each([
-		['codex', 1000],
-		['claude-code', 700],
-	] as const)('adds the input a %s turn reported, handoff included', async (toolType, perTurn) => {
+		['codex', { inputCacheWriteTokens: 300 }, 1000],
+		['claude-code', {}, 700],
+	])('adds the input a %s turn reported, handoff included', async (_provider, writes, perTurn) => {
+		const usageStats = {
+			inputTokens: 700,
+			outputTokens: 0,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 300,
+			...writes,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		};
 		mockOnSpawnAgent.mockImplementation(async () => ({
 			success: true,
 			agentSessionId: 'goal-agent',
-			response: progressResponse(mockOnSpawnAgent.mock.calls.length > 2 ? 100 : 40),
-			usageStats: {
-				inputTokens: 700,
-				outputTokens: 0,
-				cacheReadInputTokens: 0,
-				cacheCreationInputTokens: 300,
-				totalCostUsd: 0,
-				contextWindow: 0,
-			},
+			response: progressResponse(mockOnSpawnAgent.mock.calls.length > 1 ? 100 : 40),
+			usageStats,
 		}));
-		const { result } = renderProcessor([createMockSession({ toolType })], [createMockGroup()]);
+		mockSpawnBackgroundSynopsis.mockResolvedValue({ success: true, response: 'note', usageStats });
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
 
 		await act(async () => {
 			await result.current.startBatchRun(
@@ -1215,9 +1218,9 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			);
 		});
 
-		const turns = mockOnSpawnAgent.mock.calls.length;
-		expect(turns).toBeGreaterThan(2);
-		expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ inputTokens: perTurn * turns });
+		expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+		expect(mockSpawnBackgroundSynopsis).toHaveBeenCalledOnce();
+		expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ inputTokens: perTurn * 3 });
 	});
 
 	it.each([

@@ -161,8 +161,7 @@ export function runElapsedMs(run: AutoRunRun, now: number): number {
 	return Math.max(0, end - run.startedAt - run.pausedMs - openPause);
 }
 
-/** `agentType` is the agent the run belongs to: providers differ in what they count as input. */
-export function runUsageTotals(run: AutoRunRun, agentType?: string): AutoRunUsageTotals {
+export function runUsageTotals(run: AutoRunRun): AutoRunUsageTotals {
 	const totals: AutoRunUsageTotals = {
 		inputTokens: 0,
 		outputTokens: 0,
@@ -170,7 +169,7 @@ export function runUsageTotals(run: AutoRunRun, agentType?: string): AutoRunUsag
 		costUsd: 0,
 	};
 	for (const usage of Object.values(run.usageByProcess)) {
-		totals.inputTokens += reportedInputTokens(agentType, usage);
+		totals.inputTokens += reportedInputTokens(usage);
 		totals.outputTokens += usage.outputTokens || 0;
 		totals.cacheReadTokens += usage.cacheReadInputTokens || 0;
 		totals.costUsd += usage.totalCostUsd || 0;

@@ -1305,7 +1305,7 @@ export function useBatchRunner({
 
 							// Track token usage for loop summary and cumulative totals
 							if (usageStats) {
-								const inputTokens = reportedInputTokens(session.toolType, usageStats);
+								const inputTokens = reportedInputTokens(usageStats);
 								loopTotalInputTokens += inputTokens;
 								loopTotalOutputTokens += usageStats.outputTokens || 0;
 								loopTotalCost += usageStats.totalCostUsd || 0;
@@ -1925,7 +1925,7 @@ export function useBatchRunner({
 				const historyEntries = await window.maestro.history.getAll(undefined, sessionId);
 				finalTotals = mergeFinalSummaryTotals(
 					finalTotals,
-					aggregateAutoRunHistoryTotals(historyEntries, session.toolType)
+					aggregateAutoRunHistoryTotals(historyEntries)
 				);
 			} catch (historyError) {
 				logger.warn('[BatchProcessor] Failed to aggregate Auto Run history totals:', undefined, {

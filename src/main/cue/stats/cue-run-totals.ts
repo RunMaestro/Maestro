@@ -15,7 +15,7 @@ import type { CueStatsTotals } from '../../../shared/cue-stats-types';
 import type { CueStatsEventRecord } from '../cue-db';
 import type { UsageStats } from '../../../shared/types';
 import { canonicalJson } from '../../../shared/canonicalJson';
-import { reportedInputTokens } from '../../../shared/modelUsage';
+import { storedReportedInputTokens } from '../../../shared/modelUsage';
 import { usageCostUsd } from '../../../shared/maestro-lib/streaming/usage-totals';
 import type { CueRunAttribution } from './cue-run-attribution';
 import type { SessionTokenSummary } from './cue-token-accessor';
@@ -136,7 +136,7 @@ export function eventRunTotals(
 		failureCount: isFailure ? 1 : 0,
 		totalDurationMs: durationMs ?? 0,
 		timedRunCount: durationMs == null ? 0 : 1,
-		totalInputTokens: reportedInputTokens(tokens?.agentType, tokens),
+		totalInputTokens: storedReportedInputTokens(tokens?.agentType, tokens),
 		totalOutputTokens: tokens?.outputTokens ?? 0,
 		totalCacheReadTokens: tokens?.cacheReadTokens ?? 0,
 		totalCacheCreationTokens: tokens?.cacheCreationTokens ?? 0,

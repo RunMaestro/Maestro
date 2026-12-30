@@ -314,6 +314,19 @@ describe('UsageAccumulator', () => {
 			});
 		});
 
+		it('reports the cache writes a turn took out of the input, not the running total', () => {
+			const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+			const total = (turns: number) =>
+				usage({
+					inputTokens: 700 * turns,
+					cacheCreationInputTokens: 300 * turns,
+					inputCacheWriteTokens: 300 * turns,
+				});
+
+			expect(acc.normalize(total(1)).inputCacheWriteTokens).toBe(300);
+			expect(acc.normalize(total(3)).inputCacheWriteTokens).toBe(600);
+		});
+
 		it('returns a defensive copy from lastTotals - mutating the getter result does not affect internal state', () => {
 			const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
 			acc.normalize(usage({ inputTokens: 500, outputTokens: 100 }));
