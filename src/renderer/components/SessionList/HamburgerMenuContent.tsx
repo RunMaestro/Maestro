@@ -57,6 +57,7 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
+import { openCommandPalette } from '../../services/commandPalette';
 import { collectDraftMessages } from '../../services/draftMessages';
 import { openPianola } from '../../services/pianolaNavigation';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
@@ -457,7 +458,7 @@ export function HamburgerMenuContent({
 				icon={Command}
 				label="Command Palette"
 				description="Quick actions and navigation"
-				onSelect={select(() => openModal('quickAction', { initialMode: 'main' }))}
+				onSelect={select(() => openCommandPalette())}
 				shortcut={shortcuts.quickAction?.keys}
 			/>
 			<MenuRow

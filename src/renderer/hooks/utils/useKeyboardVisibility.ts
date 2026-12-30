@@ -25,10 +25,8 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
+import { softKeyboardHeight } from '../../utils/softKeyboard';
 import { useEventListener } from './useEventListener';
-
-/** Minimum offset (in pixels) to consider the keyboard visible. */
-const KEYBOARD_VISIBILITY_THRESHOLD = 50;
 
 /** Return value from useKeyboardVisibility. */
 export interface UseKeyboardVisibilityReturn {
@@ -43,8 +41,8 @@ export interface UseKeyboardVisibilityReturn {
  *
  * The Visual Viewport API reports the actual visible area of the viewport,
  * which shrinks when the keyboard appears. Comparing the visual viewport height
- * to `window.innerHeight` (and subtracting the viewport's `offsetTop`) yields
- * the space the keyboard occupies.
+ * to `window.innerHeight` yields the space the keyboard occupies
+ * (`softKeyboardHeight()`).
  *
  * @returns Keyboard visibility state and offset.
  */
@@ -55,23 +53,9 @@ export function useKeyboardVisibility(): UseKeyboardVisibilityReturn {
 	const viewport = typeof window !== 'undefined' ? (window.visualViewport ?? null) : null;
 
 	const calculateOffset = useCallback(() => {
-		if (typeof window === 'undefined') return;
-		const currentViewport = window.visualViewport;
-		if (!currentViewport) return;
-
-		// Measure height consumed by the on-screen keyboard directly from
-		// innerHeight - visualViewport.height (without subtracting offsetTop,
-		// because iOS pans visualViewport.offsetTop on input focus while the
-		// keyboard is still open, which otherwise drops offset below threshold).
-		const offset = Math.max(0, window.innerHeight - currentViewport.height);
-
-		if (offset > KEYBOARD_VISIBILITY_THRESHOLD) {
-			setKeyboardOffset(offset);
-			setIsKeyboardVisible(true);
-		} else {
-			setKeyboardOffset(0);
-			setIsKeyboardVisible(false);
-		}
+		const height = softKeyboardHeight();
+		setKeyboardOffset(height);
+		setIsKeyboardVisible(height > 0);
 	}, []);
 
 	useEffect(() => {

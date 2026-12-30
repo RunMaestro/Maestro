@@ -399,6 +399,13 @@ These rules keep the clients in sync:
   is the whole reason for focusing it. `useTabHandlers(inputRef)` threads the
   composer ref down for exactly this, and the textarea is not keyed on the tab,
   so it keeps focus through the switch that follows.
+- **A tap that opens a surface with a text field goes through
+  `openWithSoftKeyboard(open)`.** The same iOS rule, for a field that does not
+  exist yet: the tap focuses a stand-in, the surface opens when the keyboard is
+  up, and its own mount focus takes over. Moving focus before the keyboard is up
+  cancels it, and jsdom cannot show that: check a change here in iOS Safari. The
+  command palette does this, so open it with `openCommandPalette()`, never with
+  `openModal('quickAction')` from a button.
 
 ### Server-Injected Config
 
@@ -847,6 +854,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Bringing the Left Bar back from a top row:** `<SidebarOpenerButton>`, `useShowSidebarOpener()` in `src/renderer/components/ui/SidebarOpenerButton.tsx`
 - **Jumping to the next unread / draft tab from anywhere in the tree:** `requestNextUnreadTab()` in `src/renderer/services/unreadNavigation.ts`
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
+- **Opening a surface with its text field focused and the iOS keyboard up:** `openWithSoftKeyboard(open)`, `softKeyboardHeight()` in `src/renderer/utils/softKeyboard.ts`; the command palette through `openCommandPalette()` in `src/renderer/services/commandPalette.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)
 - **A finger on a surface the browser cannot scroll (tap or pan):** `createTouchPan()` in `src/renderer/utils/touchPan.ts`
 - **Whether a browser tab is in Design Mode (toggle, arming, hand-off of a pick):** `useBrowserDesignMode()` in `src/renderer/hooks/ui/useBrowserDesignMode.ts`
