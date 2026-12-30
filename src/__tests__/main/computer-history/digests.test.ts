@@ -160,8 +160,9 @@ describe('DigestScheduler', () => {
 		held = false;
 		// A later segment starts the queue again, as the tick does.
 		s.onSegmentClosed(entry, T0);
-		await vi.waitFor(() => expect(s.status().pending).toBe(0), { interval: 5 });
-		expect(local).toHaveBeenCalled();
+		// The job leaves the queue before the writer is called, so wait for the call.
+		await vi.waitFor(() => expect(local).toHaveBeenCalled(), { interval: 5 });
+		expect(s.status().pending).toBe(0);
 		expect(s.status().heldOnBattery).toBe(false);
 	});
 

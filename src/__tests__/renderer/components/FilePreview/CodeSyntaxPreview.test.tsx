@@ -6,6 +6,13 @@ import { useFilePreviewSearch } from '../../../../renderer/hooks/file/useFilePre
 import type { MarkdownEditorHandle } from '../../../../renderer/components/FilePreview/markdownEditor';
 import { __resetTokenCacheForTests } from '../../../../renderer/utils/shiki/tokenize';
 
+/** Shiki loads its grammar and theme on demand, which takes over a second on a busy CI runner. */
+const waitForShikiColors = (container: HTMLElement) =>
+	waitFor(
+		() => expect(container.querySelectorAll('code span[style*="color"]').length).toBeGreaterThan(0),
+		{ timeout: 8_000 }
+	);
+
 describe('CodeSyntaxPreview (Shiki core)', () => {
 	beforeEach(() => {
 		__resetTokenCacheForTests();
@@ -26,10 +33,7 @@ describe('CodeSyntaxPreview (Shiki core)', () => {
 		expect(container.querySelector('[data-source-line="1"]')).not.toBeNull();
 		expect(container.querySelector('[data-source-line="2"]')).not.toBeNull();
 
-		await waitFor(() => {
-			const colored = container.querySelectorAll('code span[style*="color"]');
-			expect(colored.length).toBeGreaterThan(0);
-		});
+		await waitForShikiColors(container);
 	});
 
 	it('falls back cleanly to plain lines for unknown languages', async () => {
@@ -151,9 +155,7 @@ describe('CodeSyntaxPreview (Shiki core)', () => {
 		expect(handle!.getCurrentMatchIndex()).toBe(1);
 
 		// Wait for Shiki token spans to replace the plain text nodes.
-		await waitFor(() => {
-			expect(container.querySelectorAll('code span[style*="color"]').length).toBeGreaterThan(0);
-		});
+		await waitForShikiColors(container);
 
 		// Highlights must be rebuilt onto live Shiki DOM nodes and keep match index 1.
 		await waitFor(() => {
@@ -192,9 +194,7 @@ describe('CodeSyntaxPreview (Shiki core)', () => {
 			<CodeSyntaxPreview content={content} language="typescript" themeMode="dark" fontSizePx={13} />
 		);
 
-		await waitFor(() => {
-			expect(container.querySelectorAll('code span[style*="color"]').length).toBeGreaterThan(0);
-		});
+		await waitForShikiColors(container);
 
 		const gutters = container.querySelectorAll('.react-syntax-highlighter-line-number');
 		expect(gutters).toHaveLength(120);
