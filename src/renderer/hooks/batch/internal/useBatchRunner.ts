@@ -1196,6 +1196,7 @@ export function useBatchRunner({
 								usageStats,
 								contextUsage,
 								elapsedTimeMs,
+								completedAt,
 								agentSessionId,
 								success,
 								errorKind,
@@ -1395,7 +1396,7 @@ export function useBatchRunner({
 							try {
 								await onAddHistoryEntry({
 									type: 'AUTO',
-									timestamp: Date.now(),
+									timestamp: completedAt,
 									summary: shortSummary,
 									fullResponse: fullSynopsis,
 									agentSessionId,

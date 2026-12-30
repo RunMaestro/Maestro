@@ -2688,84 +2688,109 @@ describe('useBatchProcessor hook', () => {
 			);
 		});
 
-		it('does not count the task a Kill interrupted in the run that follows', async () => {
-			const HOUR = 3_600_000;
-			let now = 1_700_000_000_000;
-			const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
-			const getHistory = vi.mocked(window.maestro.history.getAll);
-			const history: unknown[] = [];
-			getHistory.mockImplementation(async () => [...history] as never);
-			mockOnAddHistoryEntry.mockImplementation(async (entry: unknown) => {
-				history.push(entry);
-			});
-			let content = '- [ ] Task';
-			mockReadDoc.mockImplementation(async () => ({ success: true, content }));
+		const HOUR = 3_600_000;
 
-			try {
-				// A run is killed five hours into its task. Its process takes two seconds to go.
-				mockOnSpawnAgent.mockImplementationOnce(() => new Promise(() => {}));
-				vi.mocked(window.maestro.process.kill).mockImplementationOnce(async () => {
-					now += 2000;
-					return true;
+		it.each([
+			['', 5 * HOUR, 0],
+			[', even when reading its document took longer than it ran', 3000, 10_000],
+		])(
+			'does not count a task cut short by a Kill in the next run%s',
+			async (_case, ranMs, readMs) => {
+				let now = 1_700_000_000_000;
+				const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+				const getHistory = vi.mocked(window.maestro.history.getAll);
+				const history: unknown[] = [];
+				getHistory.mockImplementation(async () => [...history] as never);
+				mockOnAddHistoryEntry.mockImplementation(async (entry: unknown) => {
+					history.push(entry);
 				});
-				const { result } = setupProcessor();
-				let killedRun: Promise<void> = Promise.resolve();
-				act(() => {
-					killedRun = result.current.startBatchRun(
-						'test-session-id',
-						defaultBatchConfig(),
-						'/test/folder'
+				let content = '- [ ] Task';
+				let nextReadMs = 0;
+				mockReadDoc.mockImplementation(async () => {
+					now += nextReadMs;
+					nextReadMs = 0;
+					return { success: true, content };
+				});
+
+				try {
+					// A run is killed in the middle of its task. The process takes two seconds to
+					// go and reports what it used on its way out.
+					let endTurn: (result: unknown) => void = () => {};
+					mockOnSpawnAgent.mockImplementationOnce(
+						() =>
+							new Promise((resolve) => {
+								endTurn = resolve;
+							})
 					);
-				});
-				await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1));
-				now += 5 * HOUR;
-				await act(async () => {
-					await result.current.killBatchRun('test-session-id');
-					await killedRun;
-				});
-				expect(mockOnComplete).toHaveBeenLastCalledWith(
-					expect.objectContaining({ wasStopped: true, elapsedTimeMs: 5 * HOUR })
-				);
-				// The interrupted task writes its row behind the summary that closed its run.
-				expect(history).toEqual([
-					expect.objectContaining({
-						summary: expect.stringMatching(/^Auto Run killed:/),
-						elapsedTimeMs: 5 * HOUR,
-					}),
-					expect.objectContaining({ completedTaskCount: 0, elapsedTimeMs: 5 * HOUR + 2000 }),
-				]);
-
-				// The next run takes one hour.
-				mockOnSpawnAgent.mockImplementationOnce(async () => {
-					now += HOUR;
-					content = '- [x] Task';
-					return makeSpawnResult();
-				});
-				await act(async () => {
-					await result.current.startBatchRun(
-						'test-session-id',
-						defaultBatchConfig(),
-						'/test/folder'
+					vi.mocked(window.maestro.process.kill).mockImplementationOnce(async () => {
+						now += 2000;
+						nextReadMs = readMs;
+						endTurn(makeSpawnResult({ success: false }));
+						return true;
+					});
+					const { result } = setupProcessor();
+					let killedRun: Promise<void> = Promise.resolve();
+					act(() => {
+						killedRun = result.current.startBatchRun(
+							'test-session-id',
+							defaultBatchConfig(),
+							'/test/folder'
+						);
+					});
+					await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1));
+					now += ranMs;
+					await act(async () => {
+						await result.current.killBatchRun('test-session-id');
+						await killedRun;
+					});
+					expect(mockOnComplete).toHaveBeenLastCalledWith(
+						expect.objectContaining({ wasStopped: true, elapsedTimeMs: ranMs })
 					);
-				});
+					// The interrupted task writes its row behind the summary that closed its run.
+					expect(history).toEqual([
+						expect.objectContaining({
+							summary: expect.stringMatching(/^Auto Run killed:/),
+							elapsedTimeMs: ranMs,
+						}),
+						expect.objectContaining({
+							completedTaskCount: 0,
+							elapsedTimeMs: ranMs + 2000,
+							usageStats: DEFAULT_USAGE_STATS,
+						}),
+					]);
 
-				expect(mockOnComplete).toHaveBeenLastCalledWith(
-					expect.objectContaining({
-						wasStopped: false,
+					// The next run takes one hour.
+					mockOnSpawnAgent.mockImplementationOnce(async () => {
+						now += HOUR;
+						content = '- [x] Task';
+						return makeSpawnResult();
+					});
+					await act(async () => {
+						await result.current.startBatchRun(
+							'test-session-id',
+							defaultBatchConfig(),
+							'/test/folder'
+						);
+					});
+
+					expect(mockOnComplete).toHaveBeenLastCalledWith(
+						expect.objectContaining({
+							wasStopped: false,
+							elapsedTimeMs: HOUR,
+							inputTokens: DEFAULT_USAGE_STATS.inputTokens,
+							totalCostUsd: DEFAULT_USAGE_STATS.totalCostUsd,
+						})
+					);
+					expect(history.at(-1)).toMatchObject({
+						summary: expect.stringMatching(/^Auto Run completed: 1 task /),
 						elapsedTimeMs: HOUR,
-						inputTokens: DEFAULT_USAGE_STATS.inputTokens,
-						totalCostUsd: DEFAULT_USAGE_STATS.totalCostUsd,
-					})
-				);
-				expect(history.at(-1)).toMatchObject({
-					summary: expect.stringMatching(/^Auto Run completed: 1 task /),
-					elapsedTimeMs: HOUR,
-				});
-			} finally {
-				clock.mockRestore();
-				getHistory.mockReset().mockResolvedValue([]);
+					});
+				} finally {
+					clock.mockRestore();
+					getHistory.mockReset().mockResolvedValue([]);
+				}
 			}
-		});
+		);
 
 		it('keeps the stopping flag on every frame from a Kill to the end of the run', async () => {
 			mockSingleTaskDoc();
