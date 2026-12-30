@@ -191,20 +191,21 @@ export function PresetChips({
 }) {
 	const current = value.trim();
 	return (
-		<div className="pnl-actions flex-wrap mb-2" role="group" aria-label="Instruction presets">
+		<div className="pnl-presets mb-2" role="group" aria-label="Instruction presets">
 			{PIANOLA_INSTRUCTION_PRESETS.map((preset) => {
 				const active = current === preset.text.trim();
 				return (
-					<PnlButton
+					<button
 						key={preset.id}
-						kind={active ? 'primary' : 'quiet'}
+						type="button"
+						className="pnl-preset"
 						disabled={disabled}
 						title={preset.summary}
 						aria-pressed={active}
 						onClick={() => onSelect(preset.text)}
 					>
 						{preset.label}
-					</PnlButton>
+					</button>
 				);
 			})}
 		</div>

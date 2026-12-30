@@ -349,6 +349,16 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 			: []),
 	].join(', ');
 
+	const showSweepBanner =
+		current === 'now' &&
+		ready &&
+		!unwatched &&
+		!offering &&
+		driving &&
+		supervisor.canConfigure &&
+		!!supervisor.sweepWaiting &&
+		needs.earlier.length > 0;
+
 	return (
 		<div data-pianola-dashboard className="pnl flex-1 min-h-0">
 			<div className="pnl-page pnl-scroll scrollbar-thin">
@@ -414,11 +424,14 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 										Only watch
 									</PnlButton>
 								)}
-								{driving && supervisor.canConfigure && supervisor.sweepWaiting && (
-									<PnlButton kind="quiet" disabled={sweeping} onClick={() => void runSweep()}>
-										{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
-									</PnlButton>
-								)}
+								{driving &&
+									supervisor.canConfigure &&
+									supervisor.sweepWaiting &&
+									!showSweepBanner && (
+										<PnlButton kind="quiet" disabled={sweeping} onClick={() => void runSweep()}>
+											{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
+										</PnlButton>
+									)}
 								{coverage.mode !== 'everything' && supervisor.canConfigure && (
 									<PnlButton kind="primary" onClick={() => setOffering(true)}>
 										Monitor all
@@ -493,22 +506,19 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 						<div className="pnl-now">
 							{away && <Away away={away} onOpen={onJumpToAgent} />}
 							{driving && <ReaderProblem reader={supervisor.reader} />}
-							{driving &&
-								supervisor.canConfigure &&
-								supervisor.sweepWaiting &&
-								needs.earlier.length > 0 && (
-									<div className="pnl-offer" data-testid="pnl-sweep-banner">
-										<p>
-											{needs.earlier.length === 1
-												? '1 waiting chat started before Autopilot took over.'
-												: `${needs.earlier.length} waiting chats started before Autopilot took over.`}{' '}
-											Sweep them now so Pianola can answer or close them immediately.
-										</p>
-										<PnlButton kind="primary" disabled={sweeping} onClick={() => void runSweep()}>
-											{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
-										</PnlButton>
-									</div>
-								)}
+							{showSweepBanner && (
+								<div className="pnl-offer" data-testid="pnl-sweep-banner">
+									<p>
+										{needs.earlier.length === 1
+											? '1 waiting chat from before Autopilot.'
+											: `${needs.earlier.length} waiting chats from before Autopilot.`}{' '}
+										Sweep to handle {needs.earlier.length === 1 ? 'it' : 'them'} now.
+									</p>
+									<PnlButton kind="primary" disabled={sweeping} onClick={() => void runSweep()}>
+										{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
+									</PnlButton>
+								</div>
+							)}
 							{sweepMessage && (
 								<p className="pnl-meta" role="status">
 									{sweepMessage}
