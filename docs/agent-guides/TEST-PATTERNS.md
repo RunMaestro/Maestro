@@ -429,6 +429,19 @@ file and only some of them were applied where they mattered. When an agent
 definition gains a new `defaultEnvVars` key, add it to
 `SHELL_OVERRIDABLE_AGENT_ENV_KEYS`.
 
+### Driving the Real Claude Code CLI (`claudeTurn`)
+
+An opt-in suite that needs a real Claude Code turn uses `claudeTurn()` in
+`src/__tests__/helpers/claudeTurn.ts`: it starts the CLI with a clean environment, reads its
+`stream-json` output, and throws a `ClaudeTurnError` that still holds what the turn did. For an agent
+the token proxy compresses, `bindRetrievalLaunch()` and `startBridgeHost()` in
+`src/__tests__/helpers/retrievalLaunch.ts` give the launch its retrieve tool as a spawn does. Point the
+CLI at the proxy's `/agent/<id>/` URL (`tokenProxyLaunchGatewayUrl()`), and put a `recordingRelay`
+behind the proxy to read what the provider counted.
+
+The token savings trial (`token-savings-trial-e2e.test.ts`, `MAESTRO_TOKEN_TRIAL=1`) is built on these.
+Its header lists the settings. A new trial task goes in `src/__tests__/fixtures/token-trial/tasks.ts`.
+
 ### Starting the Model Server in an On-Device Suite (`scratchKeySeal`)
 
 The opt-in local-model suites (`*-e2e.test.ts` under `src/__tests__/main/local-models/`) share
