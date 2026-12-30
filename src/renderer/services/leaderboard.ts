@@ -138,13 +138,9 @@ function onLedger<T>(work: () => Promise<T>): Promise<T> {
  */
 let tickedHereMs = 0;
 
-/** Ticks the disk refused to save. They belong to the counter until a save takes them. */
-let unsavedTickMs = 0;
-
 /** Test-only: forget the runs of earlier tests. */
 export function resetLeaderboardTicksForTests(): void {
 	tickedHereMs = 0;
-	unsavedTickMs = 0;
 }
 
 function isPendingDelta(value: unknown): value is PendingLeaderboardDelta {
@@ -181,12 +177,7 @@ function sumDeltaMs(entries: PendingLeaderboardDelta[]): number {
 
 async function readUncommittedMs(): Promise<number> {
 	const current = await window.maestro.settings.get(LEADERBOARD_UNCOMMITTED_KEY);
-	return (typeof current === 'number' && current > 0 ? current : 0) + unsavedTickMs;
-}
-
-async function saveUncommittedMs(ms: number): Promise<void> {
-	await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, ms);
-	unsavedTickMs = 0;
+	return typeof current === 'number' && current > 0 ? current : 0;
 }
 
 /**
@@ -228,14 +219,14 @@ export function noteAutoRunCreditAccrued(deltaMs: number): Promise<void> {
 	if (deltaMs <= 0) return Promise.resolve();
 	const isRegistered = selectIsLeaderboardRegistered(useSettingsStore.getState());
 	return onLedger(async () => {
-		// Whether or not the save below succeeds. If a refused tick did not count, the
-		// run would ship it as time no counter holds, even after a push had sent it.
+		// Counted even when the disk refuses the save below. The run then ships without
+		// this tick and the next manual push makes up for it. Left uncounted, it would
+		// ship with the run even if a push had already sent it.
 		tickedHereMs += deltaMs;
 		// Nothing is owed for time earned before registering: the registration ships
 		// the total it is part of.
 		if (!isRegistered) return;
-		unsavedTickMs += deltaMs;
-		await saveUncommittedMs(await readUncommittedMs());
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, (await readUncommittedMs()) + deltaMs);
 	}).catch(() => undefined);
 }
 
@@ -248,7 +239,7 @@ export async function recoverUncommittedAutoRunCredit(): Promise<number> {
 	return onLedger(async () => {
 		const pending = await readUncommittedMs();
 		if (pending <= 0) return 0;
-		await saveUncommittedMs(0);
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, 0);
 		await appendToOutbox({ deltaMs: pending, source: 'auto-run' });
 		logger.warn(
 			`[Leaderboard] Recovered ${Math.round(pending / 60000)}m of Auto Run time from a previous session`
@@ -467,7 +458,7 @@ export function shipAutoRunCredit(
 		const untickedMs = Math.max(0, elapsedMs - tickedHereMs);
 		const owedMs = Math.min(elapsedMs, uncommitted + untickedMs);
 		tickedHereMs = Math.max(0, tickedHereMs - elapsedMs);
-		await saveUncommittedMs(uncommitted + untickedMs - owedMs);
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, uncommitted + untickedMs - owedMs);
 		// Never 0: the server only adds to its totals for a positive delta, and this
 		// submission also carries the run itself.
 		const deltaMs = Math.max(1, owedMs);
@@ -526,7 +517,7 @@ export function pushLocalTimeToLeaderboard(): Promise<number | null> {
 		// timed out may still have landed, and restoring would ship it again. The
 		// next push measures the gap afresh, so it is right in either case.
 		const uncommitted = await readUncommittedMs();
-		await saveUncommittedMs(Math.max(0, uncommitted - gapMs));
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, Math.max(0, uncommitted - gapMs));
 		const sent = await postLeaderboardDelta({ deltaMs: gapMs, source: 'auto-run' });
 		return sent && queuedMs === 0 ? drainedMs + gapMs : null;
 	}).catch((error) => {

@@ -277,21 +277,17 @@ describe('a finished Auto Run', () => {
 		expect(settings[LEADERBOARD_UNCOMMITTED_KEY]).toBe(300_000);
 	});
 
-	it('ships the ticks the disk refused to save', async () => {
+	it('leaves a tick the disk refused to save for the next push', async () => {
 		diskFull = true;
-		await tick(60_000);
+		await tick(1 * HOUR);
 		diskFull = false;
-		await tick(60_000);
-		// The next save took it along, so a crash from here on loses nothing.
-		expect(settings[LEADERBOARD_UNCOMMITTED_KEY]).toBe(120_000);
+		await tick(1 * HOUR);
 
-		diskFull = true;
-		await tick(60_000);
-		diskFull = false;
-		await finish(180_000 + REST);
+		await finish(2 * HOUR + REST);
+		expect(serverMs).toBe(1001 * HOUR + REST);
 
-		expect(serverMs).toBe(1000 * HOUR + 180_000 + REST);
-		expect(settings[LEADERBOARD_UNCOMMITTED_KEY]).toBe(0);
+		await pushLocalTimeToLeaderboard();
+		expect(serverMs).toBe(localMs());
 	});
 
 	it('waits for the next launch when the disk refuses to record that it was sent', async () => {
