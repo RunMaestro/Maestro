@@ -108,16 +108,17 @@ function HistoryRow({
 				/>
 				<span className="min-w-0">
 					<span className="block">{title}</span>
-					<span className="block pnl-meta">
-						{[
+					{(() => {
+						const meta = [
 							title === historyProviderName(root.provider)
 								? ''
 								: historyProviderName(root.provider),
 							contents,
 						]
 							.filter(Boolean)
-							.join(', ')}
-					</span>
+							.join(', ');
+						return meta ? <span className="block pnl-meta">{meta}</span> : null;
+					})()}
 					<span className="block pnl-meta pnl-truncate" title={root.path}>
 						{truncatePath(root.path, 46)}
 					</span>
@@ -262,7 +263,7 @@ export function MemorySetup({
 		>
 			<section aria-labelledby="pnl-memory-history">
 				<div className="flex flex-wrap items-center justify-between gap-2">
-					<h3 id="pnl-memory-history">1. Which history is yours?</h3>
+					<h3 id="pnl-memory-history">1. Chat history</h3>
 					{found.length > 1 && found.some((row) => !row.mine) && (
 						<PnlButton
 							kind="quiet"
@@ -283,14 +284,10 @@ export function MemorySetup({
 						</PnlButton>
 					)}
 				</div>
-				<p className="pnl-soft">
-					Tick only accounts you use yourself. Shared or automated history teaches Pianola somebody
-					else's habits.
-				</p>
 				{found.length > 0 ? (
-					<ul className="pnl-rows mt-2">{found.map(renderRow)}</ul>
+					<ul className="pnl-rows mt-1">{found.map(renderRow)}</ul>
 				) : (
-					<p className="mt-2">No chat history was found in the usual places on this device.</p>
+					<p className="pnl-meta mt-2">No local chat history found.</p>
 				)}
 				{missingRoots.length > 0 && (
 					<details className="pnl-more mt-1">
@@ -302,7 +299,7 @@ export function MemorySetup({
 
 			<section aria-labelledby="pnl-memory-reader">
 				<div className="flex flex-wrap items-center justify-between gap-2">
-					<h3 id="pnl-memory-reader">2. Who reads it?</h3>
+					<h3 id="pnl-memory-reader">2. Reader model</h3>
 					{matchingPianolaCli &&
 						!(reader === 'cli' && config.cliProvider === matchingPianolaCli.id) && (
 							<PnlButton kind="quiet" disabled={busy} onClick={() => choose(matchingPianolaCli.id)}>
@@ -310,27 +307,24 @@ export function MemorySetup({
 							</PnlButton>
 						)}
 				</div>
-				<p className="pnl-soft">
-					A model turns your chats into short facts. The facts stay on this device either way.
-				</p>
 				<div className="mt-1">
 					<ReaderChoice
 						value="device"
 						current={reader}
-						title="A model on this device"
-						detail="Nothing leaves this device. Needs Ollama running."
+						title="Local model (Ollama)"
+						detail="Runs on this device."
 						onSelect={() => choose('local')}
 					/>
 					<ReaderChoice
 						value="cli"
 						current={reader}
-						title="A CLI you are signed in to"
+						title="Signed-in CLI"
 						detail={
 							reader === 'cli' && !cliReady
-								? `${preset.label} was not found on this device${cliProviders.length > 0 ? '. Choose another one' : ', and no other one was'}.`
+								? `${preset.label} not found on this device.`
 								: cliProviders.length > 0
-									? 'Uses your existing account. Excerpts of your chats are sent to it.'
-									: 'None was found on this device.'
+									? 'Uses your existing CLI account.'
+									: 'No supported CLI found.'
 						}
 						disabled={cliProviders.length === 0}
 						onSelect={() => choose(cliProviders[0].id)}

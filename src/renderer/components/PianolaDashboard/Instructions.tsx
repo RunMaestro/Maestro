@@ -335,26 +335,27 @@ export function Instructions({
 	const drafts = canEdit ? draftLines(decisions, everywhere) : [];
 	return (
 		<>
-			<Section title="How you decide">
-				<p className="pnl-soft mb-3">
-					Pianola answers and continues your agents by these words. {THE_RULE}
-				</p>
+			<Section title="Instructions">
 				<SavedField
 					label="Instructions for all of Maestro"
 					saved={everywhere}
-					rows={8}
+					rows={5}
 					placeholder="If you recommend one, take it. Leave texts for customers to me."
 					disabled={!canEdit}
 					showPresets
 					onSave={(text) => save('everything', text)}
 					unsaved={saved.everywhere === null}
 					note={(text) => (
-						<AllowsNote
-							instructions={saved}
-							checking={checking}
-							words={text}
-							saved={saved.everywhere}
-						/>
+						<details className="pnl-more mt-2">
+							<summary>What these words allow</summary>
+							<p className="pnl-soft mt-2">{THE_RULE}</p>
+							<AllowsNote
+								instructions={saved}
+								checking={checking}
+								words={text}
+								saved={saved.everywhere}
+							/>
+						</details>
 					)}
 				/>
 				{error && (
@@ -375,8 +376,8 @@ export function Instructions({
 			)}
 			{drafts.length > 0 && (
 				<Section title="From your own answers">
-					<p className="pnl-soft mb-2">
-						Pianola already goes by these in the same project. Add one to use it everywhere.
+					<p className="pnl-meta mb-2">
+						Learned from your answers. Add any line to apply it everywhere.
 					</p>
 					<ul className="pnl-rows">
 						{drafts.map((line) => (

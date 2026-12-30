@@ -125,8 +125,8 @@ export function ProgramsPage({
 		<>
 			{held && (
 				<Notice tone="accent-color">
-					{held === 'paused' ? 'Pianola is paused' : 'Pianola only watches'}, so it starts no task
-					and sends nothing for a plan. They go on when it keeps your agents moving again.
+					{held === 'paused' ? 'Pianola is paused.' : 'Watch-only mode.'} Plans resume when
+					Autopilot is on.
 				</Notice>
 			)}
 			{portfolio.programs.length > 0 && (
@@ -143,42 +143,45 @@ export function ProgramsPage({
 					</ul>
 				</Section>
 			)}
-			<Section title="Tasks in progress">
-				{portfolio.running.length === 0 ? (
-					<p className="pnl-soft">No task is under way.</p>
-				) : (
-					<Groups groups={portfolio.running}>
-						{(task) => {
-							const { agentId } = task;
-							const body = (
-								<>
-									<Dot tone="busy" />
-									<span className="min-w-0">
-										<span className="block pnl-truncate">{task.title}</span>
-										<span className="block pnl-meta pnl-truncate">
-											{[task.agentName, task.planTitle, task.fixing ? 'fixing' : '']
-												.filter(Boolean)
-												.join(', ')}
+			{(portfolio.running.length > 0 ||
+				(portfolio.programs.length === 0 && portfolio.results.length === 0)) && (
+				<Section title="Tasks in progress">
+					{portfolio.running.length === 0 ? (
+						<p className="pnl-soft">No tasks running.</p>
+					) : (
+						<Groups groups={portfolio.running}>
+							{(task) => {
+								const { agentId } = task;
+								const body = (
+									<>
+										<Dot tone="busy" />
+										<span className="min-w-0">
+											<span className="block pnl-truncate">{task.title}</span>
+											<span className="block pnl-meta pnl-truncate">
+												{[task.agentName, task.planTitle, task.fixing ? 'fixing' : '']
+													.filter(Boolean)
+													.join(', ')}
+											</span>
 										</span>
-									</span>
-								</>
-							);
-							return agentId ? (
-								<button
-									type="button"
-									className="pnl-agent card-button"
-									title={`Open ${task.agentName}`}
-									onClick={() => onOpen(agentId, task.tabId)}
-								>
-									{body}
-								</button>
-							) : (
-								<div className="pnl-agent">{body}</div>
-							);
-						}}
-					</Groups>
-				)}
-			</Section>
+									</>
+								);
+								return agentId ? (
+									<button
+										type="button"
+										className="pnl-agent card-button"
+										title={`Open ${task.agentName}`}
+										onClick={() => onOpen(agentId, task.tabId)}
+									>
+										{body}
+									</button>
+								) : (
+									<div className="pnl-agent">{body}</div>
+								);
+							}}
+						</Groups>
+					)}
+				</Section>
+			)}
 			<Section title="Verified results">
 				{mergeError && <FailureNotice what="Reviewed merge could not finish" error={mergeError} />}
 				{mergeWarning && <Notice tone="warning">{mergeWarning}</Notice>}

@@ -528,9 +528,8 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								<div className="pnl-offer">
 									<p>
 										{held === 'only-watch'
-											? 'Pianola only watches. No rule and no judge answers. '
-											: 'Pianola watches, and answers only where a rule or a judge of yours does. '}
-										It can also keep your agents going until the work is done.
+											? 'Watch-only mode. No answers are sent.'
+											: 'Watching only. Turn on Autopilot to keep agents moving.'}
 									</p>
 									<PnlButton onClick={() => setOffering(true)}>Keep my agents moving</PnlButton>
 								</div>

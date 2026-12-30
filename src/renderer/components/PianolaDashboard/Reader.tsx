@@ -106,14 +106,15 @@ export function Reader({
 		}
 	};
 	return (
-		<Section title="Who reads the end of a turn">
-			<p className="pnl-soft mb-3">
-				Every ending is read by {reader.name ?? 'nobody right now'}.{' '}
+		<Section title="Turn reader">
+			<p className="pnl-meta mb-2">
+				{reader.name ?? 'No reader active'}
+				{' · '}
 				{turns === 0
-					? 'Nothing was read today.'
-					: `Today: ${read} of ${turns} turns read${
-							cost === null ? '' : cost === 0 ? ', at no cost' : `, about ${formatCost(cost)}`
-						}.`}
+					? '0 turns today'
+					: `${read}/${turns} turns today${
+							cost === null ? '' : cost === 0 ? ' · $0' : ` · ~${formatCost(cost)}`
+						}`}
 			</p>
 			<ReaderProblem reader={reader} />
 			<div className="pnl-actions flex-wrap">
@@ -148,14 +149,14 @@ export function Reader({
 				</p>
 			)}
 			{mode !== 'strong' && (
-				<p className="pnl-soft mt-2">
+				<p className="pnl-meta mt-2">
 					{mode === 'tiered'
-						? 'Uses the fast model on routine turns and automatically escalates to the strong model whenever a step is risky, has external effects, reports harm, or would ask you.'
+						? 'Fast model for routine turns; escalates to strong on risky or external steps.'
 						: mode === 'small'
-							? 'Fast and low-cost, best while supervising closely. Escalates less accurately than tiered or strong on subtle scripts.'
+							? 'Lowest cost; best under close supervision.'
 							: mode === 'custom'
-								? 'Uses any installed CLI provider and model id. Leave the model blank to use that provider default.'
-								: 'Runs against a loopback Ollama or OpenAI-compatible server on this device (127.0.0.1, localhost, or [::1]).'}
+								? 'Leave model blank to use the provider default.'
+								: 'Loopback Ollama or OpenAI-compatible server (127.0.0.1 / localhost).'}
 				</p>
 			)}
 			{mode === 'custom' && (

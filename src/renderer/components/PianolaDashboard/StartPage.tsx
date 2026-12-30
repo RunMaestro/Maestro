@@ -114,9 +114,6 @@ export function StartPage({
 						disabled={busy}
 						onChange={setWords}
 					/>
-					<p className="pnl-meta mt-2">
-						Pianola follows these words across all agents and asks you before irreversible steps.
-					</p>
 					<details className="pnl-more mt-2">
 						<summary>What these words allow</summary>
 						<p className="pnl-soft mt-2">
