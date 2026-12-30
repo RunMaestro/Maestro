@@ -19,9 +19,10 @@
  * is always the same, so a run cannot see that another one was there.
  *
  * It SPENDS REAL TOKENS on the account `claude` is logged in to. The model
- * may use the tools its task names, and nothing sandboxes it: the scratch
- * directory is where it starts, not a wall. The context-mode arms also allow that
- * plugin's own tools, one of which runs code. SKIPPED unless
+ * may use the tools its task names. Claude Code's own sandbox holds Bash, the
+ * same in every arm: a command writes only in the run's directories and has no
+ * network. It does not hold context-mode's tools, one of which runs code, nor
+ * keep a run from reading the rest of the disk. SKIPPED unless
  *   MAESTRO_TOKEN_TRIAL=1
  * Build the bridge first (`npm run build:cli`), then run with:
  *   MAESTRO_TOKEN_TRIAL=1 MAESTRO_TOKEN_TRIAL_CONTEXT_MODE_DIR=<plugin dir> npx vitest run src/__tests__/main/local-models/proxy/token-savings-trial-e2e.test.ts
@@ -166,6 +167,8 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 	let bridge: Awaited<ReturnType<typeof startBridgeHost>>;
 	let gatewayUrl: string;
 	let scratch: string;
+	/** Where each run's `$TMPDIR` goes. */
+	let shellTmp: string;
 	let cliVersion: string;
 	let launches = 0;
 
@@ -175,6 +178,9 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 		process.env.MAESTRO_USER_DATA = DATA_DIR;
 		// The real path, which is the one Claude Code reports for a directory.
 		scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'token-trial-')));
+		// Short on purpose: when this path is long, Claude Code uses one temporary
+		// directory for every session instead, and says nothing.
+		shellTmp = realpathSync(mkdtempSync('/tmp/tt-'));
 		cliVersion = execFileSync('claude', ['--version'], { encoding: 'utf-8' }).trim();
 		const upstreams = defaultTokenProxyUpstreams();
 		relay = await startRecordingRelay(upstreams.anthropic);
@@ -200,7 +206,9 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 		await resetTokenProxyForTests();
 		await bridge?.close();
 		await relay?.close();
-		if (scratch) rmSync(scratch, { recursive: true, force: true });
+		for (const dir of [scratch, shellTmp]) {
+			if (dir) rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	/** One session in one arm. A turn that fails ends it and is given back. */
@@ -215,6 +223,8 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 		const stateDir = path.join(scratch, `state-${launches}`);
 		mkdirSync(dir);
 		mkdirSync(stateDir);
+		const tmpDir = path.join(shellTmp, String(launches));
+		mkdirSync(tmpDir);
 		task.setup(dir);
 
 		const allowedTools = [...task.allowedTools];
@@ -224,19 +234,29 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 			ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
 			// One CLI version for the whole trial.
 			DISABLE_AUTOUPDATER: '1',
+			// Two runs that write the same scratch file must not meet.
+			CLAUDE_CODE_TMPDIR: tmpDir,
 		};
 		const rtkLog = path.join(stateDir, 'rtk.jsonl');
+		const settings: Record<string, unknown> = {
+			// The same wall in every arm: a command writes in the run's own directories
+			// and reaches no network, so all of Bash can be allowed.
+			sandbox: {
+				enabled: true,
+				failIfUnavailable: true,
+				autoAllowBashIfSandboxed: true,
+				allowUnsandboxedCommands: false,
+			},
+		};
 		if (arm.rtk) {
 			const command = `${shellEscape(RTK_HOOK)} | jq -c . | tee -a ${shellEscape(rtkLog)}`;
-			const settings = path.join(stateDir, 'settings.json');
-			writeFileSync(
-				settings,
-				JSON.stringify({
-					hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }] },
-				})
-			);
-			extraArgs.push('--settings', settings);
+			settings.hooks = {
+				PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }],
+			};
 		}
+		const settingsFile = path.join(stateDir, 'settings.json');
+		writeFileSync(settingsFile, JSON.stringify(settings));
+		extraArgs.push('--settings', settingsFile);
 		if (arm.contextMode) {
 			extraArgs.push('--plugin-dir', CONTEXT_MODE_DIR);
 			allowedTools.push(CONTEXT_MODE_TOOLS);
@@ -362,7 +382,11 @@ describe.skipIf(!RUN)('token savings trial (MAESTRO_TOKEN_TRIAL=1)', () => {
 			const fault = armFault(arm, measured);
 			if (fault) reason = `arm not in effect: ${fault}`;
 			else {
-				reason = await task.check({ dir, replies: turns.map((turn) => turn.reply) });
+				reason = await task.check({
+					dir,
+					replies: turns.map((turn) => turn.reply),
+					toolCalls: turns.map((turn) => turn.toolCalls),
+				});
 				outcome = reason === null ? 'pass' : 'fail';
 			}
 		}

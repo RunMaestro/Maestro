@@ -40,6 +40,8 @@ export interface TrialCheckInput {
 	dir: string;
 	/** The answer to each prompt. */
 	replies: string[];
+	/** What the agent called while it answered each prompt. */
+	toolCalls: ReadonlyArray<readonly Pick<ToolCall, 'name' | 'input'>[]>;
 }
 
 export interface TrialTask {
@@ -49,9 +51,10 @@ export interface TrialTask {
 	/** One turn each, in one session. */
 	prompts: string[];
 	/**
-	 * What the model may use without being asked, as `--allowedTools` rules. Nothing
-	 * sandboxes a run, so name the narrowest that does the task. RTK rewrites a
-	 * command before the rule is checked: allow the `rtk` form of it too.
+	 * What the model may use without being asked, as `--allowedTools` rules. The
+	 * harness runs Bash in a sandbox, so a task may allow all of it: a narrower
+	 * rule also refuses harmless forms of a command (`npm test; echo $?`), and each
+	 * refusal is a request the task did not need.
 	 */
 	allowedTools: string[];
 	/** Write the task's files into an empty directory. */
