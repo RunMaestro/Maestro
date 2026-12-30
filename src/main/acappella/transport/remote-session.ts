@@ -39,8 +39,12 @@
  */
 
 import {
+	DEVICE_CONTROL_ACCESS,
 	deviceChannelForMessage,
+	isDeviceControlRequest,
 	type DeviceCandidateType,
+	type DeviceControlMessage,
+	type DeviceControlRequest,
 	type DeviceListenAction,
 	type DeviceMessage,
 } from '../../../shared/acappella/device-protocol';
@@ -48,7 +52,12 @@ import type { VoiceEvent, VoiceOrigin, VoiceScope } from '../../../shared/acappe
 import type { VoiceSessionState } from '../../../shared/acappella/session-state';
 import type { PeerConnectionState } from '../../../shared/acappella/webrtc-host';
 import { isTerminalPeerState } from '../../../shared/acappella/webrtc-host';
+import {
+	parseVoiceControlRequest,
+	type VoiceControlReply,
+} from '../../../shared/acappella/voice-control';
 import { logger } from '../../utils/logger';
+import { captureException } from '../../utils/sentry';
 
 const LOG_CONTEXT = 'ACappella';
 
@@ -68,6 +77,8 @@ export interface RemoteVoiceSession {
 	stopSession(reason: 'user' | 'shutdown'): Promise<void>;
 	/** Gate the live session's microphone, as the HUD's own controls do. */
 	listen(action: DeviceListenAction): void;
+	/** Run one voice control request, as `maestro-cli voice` does. */
+	control(request: DeviceControlRequest): Promise<VoiceControlReply>;
 	getState(): VoiceSessionState;
 }
 
@@ -201,6 +212,9 @@ export class RemoteSessionCoordinator {
 				// Same rule: a device may only mute the microphone it is holding.
 				if (this.holder === deviceId) this.options.session.listen(message.action);
 				return;
+			case 'control':
+				void this.runControl(deviceId, message);
+				return;
 			case 'audio-level':
 			case 'hello':
 			case 'link-quality':
@@ -209,6 +223,54 @@ export class RemoteSessionCoordinator {
 			default:
 				return;
 		}
+	}
+
+	/**
+	 * Run one voice control request for a device and answer it.
+	 *
+	 * Queued with the floor changes, so a mode picked right after a press reaches
+	 * the session that press opens. Who holds the floor is read inside the queue
+	 * for the same reason. Every request gets an answer: a control that does
+	 * nothing in silence is the failure this message exists to end.
+	 */
+	private runControl(deviceId: string, message: DeviceControlMessage): Promise<void> {
+		return this.enqueue(async () => {
+			if (!this.connected.has(deviceId)) return;
+			const { requestId } = message;
+			const request = parseVoiceControlRequest(message.request);
+			let reply: VoiceControlReply;
+			if (!request) {
+				reply = { ok: false, reason: 'Unknown voice request.' };
+			} else if (!isDeviceControlRequest(request)) {
+				reply = { ok: false, reason: `A paired device cannot use "${request.action}".` };
+			} else {
+				const blocker = this.controlBlocker(deviceId, request);
+				try {
+					reply = blocker
+						? { ok: false, reason: blocker }
+						: await this.options.session.control(request);
+				} catch (error) {
+					void captureException(error, {
+						operation: 'acappella:device-control',
+						action: request.action,
+					});
+					logger.error(`Device control "${request.action}" failed: ${error}`, LOG_CONTEXT);
+					reply = { ok: false, reason: 'Maestro could not do that. The desktop log says why.' };
+				}
+			}
+			this.options.sink.send(deviceId, { type: 'control-reply', requestId, reply });
+		});
+	}
+
+	/** Why this device may not make `request` now, or null when it may. */
+	private controlBlocker(deviceId: string, request: DeviceControlRequest): string | null {
+		const access = DEVICE_CONTROL_ACCESS[request.action];
+		if (access === 'any' || this.holder === deviceId) return null;
+		if (!this.holder) {
+			return access === 'free-floor' ? null : 'No voice session is running on this device.';
+		}
+		const holder = this.holder === 'local' ? 'The desktop' : this.name(this.holder);
+		return `${holder} has the microphone. Press talk here to take it.`;
 	}
 
 	/**

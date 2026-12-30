@@ -7287,6 +7287,19 @@ maestro-cli voice listen-mode wake-word
 maestro-cli voice listen-mode open
 ```
 
+## `maestro-cli voice force-send <state>`
+
+Send each spoken request at once (on), or wait until the session is free (off): the HUD Force Send switch. Needs forced parallel execution in Settings
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli voice force-send on
+maestro-cli voice force-send off --json
+```
+
 ## `maestro-cli voice dictate <state>`
 
 Arm (on) or disarm (off) dictation mode, as saying "start dictating" or "stop dictating" does: what is said is typed into the box that has focus and nothing is sent to an agent

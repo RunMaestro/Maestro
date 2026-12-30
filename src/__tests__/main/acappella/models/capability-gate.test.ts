@@ -243,6 +243,21 @@ describe('capability-gate', () => {
 		});
 	});
 
+	it("ignores this computer's microphone for a talker on another device", async () => {
+		const settings = { stt: 'mock-stt', tts: 'mock-tts', brain: 'mock-brain' };
+		const readMicPermission = () => 'denied' as const;
+
+		const local = await resolveVoiceReadiness({ settings, readMicPermission });
+		const remote = await resolveVoiceReadiness({
+			settings,
+			readMicPermission,
+			remoteMicrophone: true,
+		});
+
+		expect(local.canStartSession).toBe(false);
+		expect(remote.canStartSession).toBe(true);
+	});
+
 	describe('every unsatisfied reason', () => {
 		it('reports model-not-installed with a download action', async () => {
 			const readiness = await resolveVoiceReadiness({

@@ -322,6 +322,30 @@ export async function voiceListenMode(mode: string, options: JsonOption): Promis
 }
 
 /**
+ * `voice force-send <on|off>` - the HUD's Force Send switch for the live session.
+ */
+export async function voiceForceSend(state: string, options: JsonOption): Promise<void> {
+	const word = state.trim().toLowerCase();
+	if (word !== 'on' && word !== 'off') {
+		failCommand(
+			`force-send expects on or off, got "${state}"`,
+			options.json,
+			ExitCode.InvalidUsage
+		);
+	}
+	const enabled = word === 'on';
+	const result = await sendVoiceControl({ action: 'force-send', enabled }, options.json);
+	if (!result.applied) {
+		failCommand(
+			'Force Send did not change: no voice session is live, or forced parallel execution is off in Settings.',
+			options.json
+		);
+	}
+	if (options.json) printJson({ ...result });
+	else console.log(formatSuccess(enabled ? 'Force Send is on.' : 'Force Send is off.'));
+}
+
+/**
  * `voice dictate <on|off>` - arm or disarm dictation mode, the same switch as
  * saying "start dictating" or "stop dictating": while it is on, what is said
  * is typed into the box that has focus and nothing is sent to an agent.

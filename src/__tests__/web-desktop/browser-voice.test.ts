@@ -56,6 +56,7 @@ function createFakeClient() {
 		disconnect: vi.fn(() => setState({ phase: 'terminal', ready: false })),
 		pressFloor: vi.fn<(scope?: VoiceScope) => void>(),
 		setListening: vi.fn(),
+		control: vi.fn(async (): Promise<unknown> => ({ ok: true, result: { applied: true } })),
 		requestBargeIn: vi.fn(),
 		requestStop: vi.fn(),
 		reportAudioLevel: vi.fn(),
@@ -185,6 +186,66 @@ describe('starting a session from the browser', () => {
 			text: 'Could not open the microphone: NotAllowedError',
 		});
 		await expect(started).rejects.toThrow('Could not open the microphone: NotAllowedError');
+	});
+});
+
+describe('switching the session from the browser', () => {
+	const agent: VoiceScope = { kind: 'agent', sessionId: 'agent-1' };
+	const tab: VoiceScope = { ...agent, tabId: 'tab-1' };
+
+	async function talking() {
+		const voice = create();
+		const started = voice.start();
+		await connectAndGrantFloor();
+		await started;
+		return voice;
+	}
+
+	it('re-binds the live session on the desktop', async () => {
+		const voice = await talking();
+		await expect(voice.setScope(tab)).resolves.toBe(true);
+		expect(fake.fake.control).toHaveBeenCalledWith({ action: 'scope', scope: tab });
+	});
+
+	it('throws the sentence the desktop refused with', async () => {
+		const voice = await talking();
+		fake.fake.control.mockResolvedValueOnce({ ok: false, reason: 'The desktop has it.' });
+		await expect(voice.setScope(agent)).rejects.toThrow('The desktop has it.');
+	});
+
+	it('asks, and shows the answer, when another microphone has the session', async () => {
+		const voice = await talking();
+		fake.setState({ floor: { holder: 'local', isSelf: false }, sending: false });
+		fake.fake.control.mockResolvedValueOnce({ ok: false, reason: 'The desktop has it.' });
+		await expect(voice.setScope(agent)).rejects.toThrow('The desktop has it.');
+	});
+
+	it('keeps the scope for the next press when no session is live', async () => {
+		const voice = create();
+		await expect(voice.setScope(agent)).resolves.toBe(false);
+		expect(fake.fake.control).not.toHaveBeenCalled();
+	});
+
+	it('re-binds instead of pressing again when it starts on another agent mid-session', async () => {
+		const voice = await talking();
+		await voice.start(agent);
+		expect(fake.fake.pressFloor).toHaveBeenCalledTimes(1);
+		expect(fake.fake.control).toHaveBeenCalledWith({ action: 'scope', scope: agent });
+		expect(fake.fake.setListening).toHaveBeenLastCalledWith('open');
+	});
+
+	it('sends the listen mode and Force Send to the desktop', async () => {
+		const voice = await talking();
+		await voice.setListenMode('push-to-talk');
+		await voice.setForceSend(true);
+		expect(fake.fake.control.mock.calls).toEqual([
+			[{ action: 'listen-mode', mode: 'push-to-talk' }],
+			[{ action: 'force-send', enabled: true }],
+		]);
+	});
+
+	it('throws a listen mode it could not send, so the caller stores it', async () => {
+		await expect(create().setListenMode('wake-word')).rejects.toThrow('not connected');
 	});
 });
 

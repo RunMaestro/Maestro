@@ -15,8 +15,8 @@
  * reference page already uses (`acappella-client/client.ts`), and feeds that
  * client's event stream to the renderer. The renderer's store, HUD, and buttons
  * run unchanged: a session event is the same object whether it arrived over IPC
- * or over a data channel. Settings-level methods (models, credentials, paired
- * devices) are left alone and stay desktop-only.
+ * or over a data channel. Settings-level methods (models, voices) are left alone
+ * and use the bridge, which refuses the desktop-only ones (keys, paired devices).
  *
  * The page registers itself with `owner-pair` the first time it presses talk;
  * there is no code and no approval sheet, because its socket is already the
@@ -24,6 +24,7 @@
  */
 
 import type { VoiceEvent, VoiceScope } from '../shared/acappella/protocol';
+import type { VoiceControlAction, VoiceControlReply } from '../shared/acappella/voice-control';
 import {
 	VAD_RMS_THRESHOLD,
 	createLocalStoragePairingStore,
@@ -33,6 +34,7 @@ import {
 } from './acappella-client/browser-adapters';
 import {
 	ACappellaReferenceClient,
+	CONTROL_DISCONNECTED_MESSAGE,
 	type ClientEvent,
 	type ClientState,
 	type PairingTarget,
@@ -50,6 +52,7 @@ export type BrowserVoiceClient = Pick<
 	| 'disconnect'
 	| 'pressFloor'
 	| 'setListening'
+	| 'control'
 	| 'requestBargeIn'
 	| 'requestStop'
 	| 'reportAudioLevel'
@@ -109,6 +112,12 @@ export const NO_MEDIA_PATH_MESSAGE =
 
 const CONDUCTOR_SCOPE: VoiceScope = { kind: 'conductor' };
 
+/** The result of a control request, or its refusal as an error to show. */
+function answered<A extends VoiceControlAction>(reply: VoiceControlReply<A>) {
+	if (!reply.ok) throw new Error(reply.reason);
+	return reply.result;
+}
+
 /**
  * The browser-backed session methods of `window.maestro.voice`.
  *
@@ -124,6 +133,9 @@ export type BrowserVoiceMethods = Pick<
 	| 'endUtterance'
 	| 'setListening'
 	| 'setScope'
+	| 'setListenMode'
+	| 'setForceSend'
+	| 'openMicSettings'
 	| 'setVolume'
 	| 'getState'
 	| 'getRoster'
@@ -318,6 +330,13 @@ export function createBrowserVoice(deps: BrowserVoiceDeps): BrowserVoice {
 			lastScope = scope ?? CONDUCTOR_SCOPE;
 			const target = ensureClient();
 			await connect(target);
+			// This page already holds a session. The desktop reads a second press as a
+			// repeat of the first and drops its scope, so the session is re-bound.
+			if (!options?.paused && target.snapshot().floor.isSelf) {
+				answered(await target.control({ action: 'scope', scope: lastScope }));
+				if (target.snapshot().floor.isSelf) target.setListening('open');
+				return { snapshot: null, substitutions: [] };
+			}
 			// Push-to-talk started by something other than a press: connected and
 			// ready, with the microphone shut until the talk button opens it.
 			if (!options?.paused) await press(target, lastScope);
@@ -354,11 +373,34 @@ export function createBrowserVoice(deps: BrowserVoiceDeps): BrowserVoice {
 			if (holding || hold) target.setListening(hold ? 'hold' : 'open');
 			return true;
 		},
-		// A live remote floor cannot be rebound; the next press carries the scope.
+		// Re-binds the session this page holds. With none, the next press carries
+		// the scope. A refusal is thrown, so the caller can show its sentence.
 		setScope: async (scope) => {
-			lastScope = scope;
-			return false;
+			const target = live();
+			// Another microphone's session is asked for too: the desktop says who has it.
+			if (!target?.snapshot().floor.holder) {
+				lastScope = scope;
+				return false;
+			}
+			const { applied } = answered(await target.control({ action: 'scope', scope }));
+			if (applied) lastScope = scope;
+			return applied;
 		},
+		// Throws with no connection: the caller then stores the mode in settings,
+		// which the next session reads.
+		setListenMode: async (mode) => {
+			const target = live();
+			if (!target) throw new Error(CONTROL_DISCONNECTED_MESSAGE);
+			return answered(await target.control({ action: 'listen-mode', mode })).applied;
+		},
+		setForceSend: async (enabled) => {
+			const target = live();
+			if (!target) return false;
+			return answered(await target.control({ action: 'force-send', enabled })).applied;
+		},
+		// This page's microphone permission is the browser's, and no page can open
+		// the browser's own settings.
+		openMicSettings: async () => false,
 		setVolume: async (next) => {
 			volume = Math.max(0, Math.min(1, next));
 			applyVolume();

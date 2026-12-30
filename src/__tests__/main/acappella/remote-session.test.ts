@@ -41,6 +41,7 @@ let session: RemoteVoiceSession & {
 	interrupt: ReturnType<typeof vi.fn>;
 	stopSession: ReturnType<typeof vi.fn>;
 	hardStop: ReturnType<typeof vi.fn>;
+	control: ReturnType<typeof vi.fn>;
 };
 let listeners: Array<(event: VoiceEvent) => void>;
 let sink: RemoteMessageSink & { sent: Array<{ deviceId: string; message: DeviceMessage }> };
@@ -83,6 +84,7 @@ beforeEach(() => {
 		stopSession: vi.fn(async () => {}),
 		hardStop: vi.fn(async () => {}),
 		listen: vi.fn(),
+		control: vi.fn(async () => ({ ok: true, result: { applied: true } })),
 		getState: () => 'listening',
 	} as unknown as typeof session;
 	sink = {
@@ -541,4 +543,74 @@ it('retains the remote owner when restarting emits the old stop before the new s
 	expect(coordinator.floorHolder).toBe('phone');
 	coordinator.handleDeviceMessage('phone', { type: 'interrupt', kind: 'barge-in' });
 	expect(session.interrupt).toHaveBeenCalledWith('client-button');
+});
+
+describe('voice controls from a device', () => {
+	const conductor = { action: 'scope', scope: { kind: 'conductor' } } as const;
+
+	async function control(deviceId: string, request: unknown): Promise<DeviceMessage | undefined> {
+		coordinator.handleDeviceMessage(deviceId, { type: 'control', requestId: 'r1', request });
+		await coordinator.whenSettled();
+		return sentTo(deviceId, 'control-reply').at(-1);
+	}
+
+	beforeEach(() => {
+		coordinator.handleConnected('phone');
+		coordinator.handleConnected('tablet');
+	});
+
+	it('re-binds the session for the device that holds the microphone, and answers it', async () => {
+		void coordinator.requestFloor('phone');
+		// Sent before the press has settled: it must reach the session the press opens.
+		const reply = await control('phone', conductor);
+
+		expect(session.control).toHaveBeenCalledWith(conductor);
+		expect(reply).toEqual({
+			type: 'control-reply',
+			requestId: 'r1',
+			reply: { ok: true, result: { applied: true } },
+		});
+	});
+
+	it('refuses a session control from a device without the microphone, naming who has it', async () => {
+		await coordinator.requestFloor('phone');
+		const reply = await control('tablet', conductor);
+
+		expect(session.control).not.toHaveBeenCalled();
+		expect(reply).toMatchObject({
+			reply: { ok: false, reason: expect.stringContaining('Device phone has the microphone') },
+		});
+	});
+
+	it('lets any device set the listen mode only while nobody has the microphone', async () => {
+		const request = { action: 'listen-mode', mode: 'push-to-talk' };
+		expect(await control('tablet', request)).toMatchObject({ reply: { ok: true } });
+
+		coordinator.takeLocalFloor();
+		expect(await control('tablet', request)).toMatchObject({
+			reply: { ok: false, reason: expect.stringContaining('The desktop has the microphone') },
+		});
+		expect(session.control).toHaveBeenCalledTimes(1);
+	});
+
+	it('answers a read for any device while another one is talking', async () => {
+		await coordinator.requestFloor('phone');
+		expect(await control('tablet', { action: 'roster' })).toMatchObject({ reply: { ok: true } });
+	});
+
+	it.each([
+		['a key write', { action: 'set-credential', service: 'openai', key: 'sk-x' }],
+		['device administration', { action: 'revoke-all-devices' }],
+		['something that is not a request', { action: 'launch' }],
+	])('refuses %s, even from the device holding the microphone', async (_name, request) => {
+		await coordinator.requestFloor('phone');
+		expect(await control('phone', request)).toMatchObject({ reply: { ok: false } });
+		expect(session.control).not.toHaveBeenCalled();
+	});
+
+	it('answers when the control itself throws', async () => {
+		await coordinator.requestFloor('phone');
+		session.control.mockRejectedValueOnce(new Error('boom'));
+		expect(await control('phone', conductor)).toMatchObject({ reply: { ok: false } });
+	});
 });

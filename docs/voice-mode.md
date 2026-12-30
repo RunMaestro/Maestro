@@ -33,7 +33,7 @@ While it is off, the `voice` command does not appear in `maestro-cli --help`, an
 	microphone button makes the browser the desktop's microphone and speaker: you talk into the
 	browser and hear the reply there, while speech to text, routing, and the voice stay on the
 	desktop. See [Voice in the web interface](#voice-in-the-web-interface). A Cappella cannot be
-	switched on, set up, or configured from a browser.
+	switched on from a browser.
 </Note>
 
 ![A Cappella settings and Voice Setup](./screenshots/acappella-voice-setup.png)
@@ -671,7 +671,9 @@ Two things the browser needs:
 - **A secure page.** Browsers only open the microphone on HTTPS or `localhost`. The Remote Control link (the Cloudflare tunnel) is HTTPS; a plain `http://` network address is not, and the button says so.
 - **A direct path for the audio.** The tunnel carries the web interface and the connection setup, but not the audio, which flows directly between the browser and the desktop. The same network or an overlay such as Tailscale works with no setup; a phone on cellular needs a TURN server. See [Whether it will actually connect](#whether-it-will-actually-connect). When no path opens, the press fails with that explanation rather than listening to nothing.
 
-The live controls (stop, talk over the reply, volume) work from the browser. Settings, models, voices, the wake word, force send, and paired devices stay desktop-only.
+The controls of a live session work from the browser as they do in the app: the **Tab / Agent / Conductor** switch, the listen mode, **Send now**, the send wait, **Force Send**, mute, stop, and talking over the reply. If another device takes the microphone, a control says so instead of changing that device's session.
+
+You can also pick models, providers, and voices, and download models. These stay in the desktop app: switching A Cappella on, voice **Preview** (it plays on the desktop), API keys, wake word training, the desktop's own microphone, and pairing or removing devices.
 
 ### On an iPad or iPhone (Safari)
 

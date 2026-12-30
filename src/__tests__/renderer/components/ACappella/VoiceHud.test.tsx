@@ -11,13 +11,14 @@
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, act, fireEvent, within } from '@testing-library/react';
+import { render, screen, cleanup, act, fireEvent, waitFor, within } from '@testing-library/react';
 import {
 	DEV_HARNESS_STORAGE_KEY,
 	VoiceHud,
 	VoiceDock,
 	VoiceDockButton,
 } from '../../../../renderer/components/ACappella';
+import { useCenterFlashStore } from '../../../../renderer/stores/centerFlashStore';
 import { useVoiceSessionStore } from '../../../../renderer/stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../../../renderer/stores/voiceUiStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
@@ -413,6 +414,21 @@ describe('VoiceHud rendering', () => {
 			sessionId: 'agent-1',
 			tabId: 'tab-1',
 		});
+	});
+
+	it('says why a mode did not change instead of doing nothing', async () => {
+		seedTwoAgents();
+		renderHud();
+		startSession();
+		vi.mocked(window.maestro.voice.setScope).mockRejectedValueOnce(
+			new Error('The desktop has the microphone.')
+		);
+
+		fireEvent.click(screen.getByTestId('voice-hud-mode-agent'));
+
+		await waitFor(() =>
+			expect(useCenterFlashStore.getState().active?.detail).toBe('The desktop has the microphone.')
+		);
 	});
 
 	it('binds Agent mode to the agent on screen', () => {

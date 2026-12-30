@@ -843,6 +843,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli voice listen-mode wake-word',
 		'maestro-cli voice listen-mode open',
 	],
+	'voice force-send': [
+		'maestro-cli voice force-send on',
+		'maestro-cli voice force-send off --json',
+	],
 	'voice dictate': ['maestro-cli voice dictate on', 'maestro-cli voice dictate off --json'],
 	'voice send': ['maestro-cli voice send'],
 	'voice stop-reply': ['maestro-cli voice stop-reply'],

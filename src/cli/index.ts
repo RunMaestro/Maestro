@@ -432,6 +432,7 @@ const voiceInputSet = lazyFn('models', 'voiceInputSet');
 const voiceLatency = lazyFn('models', 'voiceLatency');
 const voiceListen = lazyFn('models', 'voiceListen');
 const voiceListenMode = lazyFn('models', 'voiceListenMode');
+const voiceForceSend = lazyFn('models', 'voiceForceSend');
 const voiceDictate = lazyFn('models', 'voiceDictate');
 const voiceMute = lazyFn('models', 'voiceMute');
 const voiceScope = lazyFn('models', 'voiceScope');
@@ -5123,6 +5124,14 @@ voice
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceListenMode);
+
+voice
+	.command('force-send <state>')
+	.description(
+		'Send each spoken request at once (on), or wait until the session is free (off): the HUD Force Send switch. Needs forced parallel execution in Settings'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceForceSend);
 
 voice
 	.command('dictate <state>')

@@ -35,6 +35,30 @@ describe('context audit bridge availability', () => {
 	});
 });
 
+describe('voice bridge availability', () => {
+	it('opens voice settings, and no channel that runs a session, a key, or a device', () => {
+		for (const channel of ['get-send-wait', 'set-send-wait', 'apply-providers', 'list-voices']) {
+			expect(isRemoteMethodAllowed(`acappella:${channel}`)).toBe(true);
+		}
+		expect(isRemoteMethodAllowed('models:readiness')).toBe(true);
+		// A session channel here would act on the desktop's microphone.
+		for (const channel of [
+			'start-session',
+			'set-scope',
+			'set-listening',
+			'set-listen-mode',
+			'set-input-device',
+			'set-credential',
+			'set-turn-credential',
+			'start-pairing',
+			'approve-device',
+			'revoke-device',
+		]) {
+			expect(isRemoteMethodAllowed(`acappella:${channel}`)).toBe(false);
+		}
+	});
+});
+
 describe('isRemoteSecretField', () => {
 	it('keeps the name of the variable an endpoint reads its key from', () => {
 		expect(isRemoteSecretField('apiKeyEnvVar')).toBe(false);

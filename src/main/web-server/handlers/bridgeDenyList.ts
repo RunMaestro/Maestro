@@ -8,6 +8,13 @@ import { conductorEnvReport } from '../../../shared/agentEnvironment';
 import { canonicalJson } from '../../../shared/canonicalJson';
 
 const METHODS: Record<string, string> = {
+	// Voice settings and the send wait. A SESSION runs over the paired-device
+	// channel instead (`web-desktop/browser-voice.ts`), which knows whose microphone
+	// is open; the session channels here would act on the desktop's own. Pairing,
+	// device administration, stored keys and the host's microphone stay desktop-only.
+	// `list-credentials` answers whether a key is stored, never the key.
+	acappella:
+		'apply-providers get-send-wait hotkey-status last-turn list-credentials list-voices set-send-wait voice-studio-status',
 	agent: 'clearError retryAfterError',
 	agentRun: 'cancel event events list merge record resolveFinding retry show',
 	agentSessions:
@@ -104,6 +111,9 @@ const METHODS: Record<string, string> = {
 	memory: 'create delete getPath list orphans read search write',
 	// Main owns the inbox; a browser marks read or clears through the same delta.
 	notification: 'changeHistory',
+	// The voice view of the Local Models store: the same models, by voice slot.
+	models: 'cancel download footprint list pause readiness remove remove-all resume verify',
+	runtimes: 'footprint install list remove-all',
 	ompWorkbench:
 		'cancelJob cancelSubagent checkDeletePath closeWarmSession getBranchPr getConfig getSessionSyncState getSessionTree getSnapshot listRecentSessions listScratchpadFolders preloadCommands readRecentTranscript refreshExternalSession sendRpc',
 	openspec: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
@@ -173,6 +183,7 @@ const EVENTS: Record<string, string> = {
 		'pool:changed progress runtimes:progress semanticIndex:progress server:changed server:progress systemOne:changed userModels:changed',
 	logger: 'levelChanged',
 	marketplace: 'manifestChanged',
+	models: 'progress',
 	notification: 'commandCompleted historyChanged',
 	'omp-workbench': 'event',
 	parquet: 'fetchProgress',
@@ -183,6 +194,7 @@ const EVENTS: Record<string, string> = {
 	// is mirrored intentionally so host-created Concerto panels remain visible.
 	remote:
 		'movement cadenza cadenzaFlash cadenzaHidden notifyToast notifyCenterFlash autoRunStateMirror',
+	runtimes: 'progress',
 	sessions: 'lifecycleSync transcriptSync transcriptCommitted',
 	settings: 'externalChange',
 	// The SQLite viewer's Log refreshes when any client or the CLI writes.

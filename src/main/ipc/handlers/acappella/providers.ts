@@ -314,7 +314,8 @@ async function buildService(
 		// The capability gate. The service refuses to start when a required slot is
 		// unsatisfied and names the missing piece; it never asks for, and cannot be
 		// handed, a replacement provider.
-		checkReadiness: () => readVoiceReadiness(deps.settingsStore),
+		checkReadiness: (origin) =>
+			readVoiceReadiness(deps.settingsStore, { remoteMicrophone: origin.kind === 'remote' }),
 		// What is actually running, including any slot that could not be built. The
 		// service cannot derive this: it is handed a trio and never learns what was
 		// requested.

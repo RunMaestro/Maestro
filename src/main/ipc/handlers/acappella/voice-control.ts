@@ -26,6 +26,7 @@ import {
 	getACappellaTransport,
 	getVoiceSessionService,
 	initACappellaTransport,
+	readAgentRoster,
 	subscribeToVoiceSession,
 	whenAcappellaAudioHostReady,
 } from '../../../acappella';
@@ -49,6 +50,7 @@ import { formatTurnBreakdown, lastTurn } from '../../../acappella/telemetry/turn
 import { formatVoiceSelfTestReport, runVoiceSelfTest } from '../../../acappella/voice-self-test';
 import {
 	registerVoiceControlService,
+	runVoiceControlRequest,
 	VoiceControlRefusal,
 	type VoiceControlHandlers,
 } from '../../../acappella/voice-control-service';
@@ -152,6 +154,10 @@ export function initTransportAndDevices(
 					send: action === 'release',
 				});
 			},
+			control: (request) =>
+				runVoiceControlRequest(
+					request.action === 'status' ? { ...request, remoteMicrophone: true } : request
+				),
 		},
 		getServerToken: () => deps.getWebServer?.()?.getSecurityToken() ?? null,
 		getServerPort: () => deps.getWebServer?.()?.getPort() ?? null,
@@ -209,13 +215,13 @@ export function registerVoiceControl(
 		listCredentialStates().some((state) => state.service === service && state.configured);
 
 	const controlHandlers: VoiceControlHandlers = {
-		status: async () => {
+		status: async ({ remoteMicrophone }) => {
 			const enabled = isACappellaEnabled(settingsStore);
 			return {
 				enabled,
 				session: sessionView(),
 				// The gate is not asked while voice is off, as `models:readiness` is not.
-				readiness: enabled ? await readVoiceReadiness(settingsStore) : null,
+				readiness: enabled ? await readVoiceReadiness(settingsStore, { remoteMicrophone }) : null,
 				sendWait: readSendWait(deps),
 			};
 		},
@@ -264,6 +270,10 @@ export function registerVoiceControl(
 			actions.sendNow();
 			return { session: sessionView() };
 		},
+		'force-send': async ({ enabled }) => ({
+			applied: getVoiceSessionService()?.setForceSend(enabled) ?? false,
+			enabled,
+		}),
 		'stop-reply': async () => ({
 			interrupted: getVoiceSessionService()?.interrupt('client-button') ?? false,
 		}),
@@ -275,6 +285,7 @@ export function registerVoiceControl(
 			if (blocker) throw new VoiceControlRefusal(blocker);
 			return { applied: actions.setScope(scope), scope };
 		},
+		roster: async () => ({ agents: readAgentRoster() }),
 		wait: async ({ waitMs }) => actions.setSendWait(waitMs),
 		volume: async ({ volume }) => ({ applied: await actions.applyVolume(volume), volume }),
 		inputs: async () => actions.readInputDevices(),

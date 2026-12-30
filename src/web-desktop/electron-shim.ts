@@ -45,7 +45,10 @@ const UNCERTAIN_SUBMISSION_KEY = 'maestro:web-desktop:uncertain-submission:v3';
 // IPC queries follow the preload getter/list/read naming convention. The
 // non-prefixed query methods below are explicit exceptions, not error filters.
 const READ_ONLY_CHANNELS = new Set([
+	'acappella:hotkey-status',
 	'acappella:input-devices',
+	'acappella:last-turn',
+	'acappella:voice-studio-status',
 	'cross-agent:consultBudget',
 	'plugins:contributions',
 	'agentRun:events',
@@ -104,6 +107,9 @@ const READ_ONLY_CHANNELS = new Set([
 	'localModels:tiers:options',
 	'localModels:userModels',
 	'memory:orphans',
+	'models:footprint',
+	'models:readiness',
+	'runtimes:footprint',
 	'pianola:supervisor-list',
 	'feedback:drafts:list',
 	'feedback:gh-login-command',

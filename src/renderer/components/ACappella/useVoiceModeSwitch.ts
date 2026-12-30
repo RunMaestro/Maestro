@@ -23,6 +23,7 @@ import {
 	voiceScopeMode,
 	type SwitchableVoiceMode,
 } from '../../../shared/acappella/voice-mode';
+import type { VoiceScope } from '../../../shared/acappella/protocol';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
 import { useVoiceSessionStore } from '../../stores/voiceSessionStore';
@@ -43,6 +44,23 @@ export interface VoiceModeSwitch {
 	 * keyboard.
 	 */
 	cycle: (direction?: 1 | -1) => void;
+}
+
+/**
+ * Re-bind the session, and say so when it did not happen. The web interface asks
+ * the desktop over the network, so a refusal (another device took the
+ * microphone) and a dropped connection are both ordinary answers.
+ */
+async function rebind(target: VoiceScope): Promise<void> {
+	try {
+		await window.maestro.voice.setScope(target);
+	} catch (error) {
+		notifyCenterFlash({
+			message: 'Voice mode did not change',
+			detail: error instanceof Error ? error.message : String(error),
+			color: 'yellow',
+		});
+	}
 }
 
 export function useVoiceModeSwitch(): VoiceModeSwitch {
@@ -77,7 +95,7 @@ export function useVoiceModeSwitch(): VoiceModeSwitch {
 			// is sent when the binding already matches.
 			if (next === mode && !isDocument) {
 				const followed = scopeFollowingFocus(scope, readVoiceFocus());
-				if (followed) void window.maestro.voice.setScope(followed);
+				if (followed) void rebind(followed);
 				return;
 			}
 			// Leaving a document conversation for plain Tab mode is a real change even
@@ -91,7 +109,7 @@ export function useVoiceModeSwitch(): VoiceModeSwitch {
 				});
 				return;
 			}
-			void window.maestro.voice.setScope(target);
+			void rebind(target);
 		},
 		[isDocument, mode, scope, targetFor]
 	);
@@ -105,7 +123,7 @@ export function useVoiceModeSwitch(): VoiceModeSwitch {
 			}
 			if (next === mode) return;
 			const target = targetFor(next);
-			if (target) void window.maestro.voice.setScope(target);
+			if (target) void rebind(target);
 		},
 		[mode, targetFor]
 	);

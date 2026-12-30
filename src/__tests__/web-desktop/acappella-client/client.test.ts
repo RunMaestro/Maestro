@@ -20,6 +20,9 @@ import type { SignalingServerMessage } from '../../../shared/acappella/signaling
 import { DEFAULT_REMOTE_AUDIO_CONFIG } from '../../../shared/acappella/webrtc-host';
 import {
 	ACappellaReferenceClient,
+	CONTROL_DISCONNECTED_MESSAGE,
+	CONTROL_TIMEOUT_MS,
+	CONTROL_UNANSWERED_MESSAGE,
 	type ClientEvent,
 	type PairingStore,
 	type SignalingSocket,
@@ -462,7 +465,7 @@ describe('ACappellaReferenceClient - the floor', () => {
 			expect.objectContaining({ type: 'floor', scope: { kind: 'agent', sessionId: 'agent-7' } })
 		);
 		expect(live).toContainEqual(expect.objectContaining({ type: 'interrupt', kind: 'stop-word' }));
-		// Only the five device-originated types are ever sent.
+		// Only device-originated types are ever sent.
 		const everySent = [...h.peer().channel(RELIABLE_CHANNEL_LABEL).messages(), ...live].map(
 			(message) => message.type
 		);
@@ -539,6 +542,55 @@ describe('ACappellaReferenceClient - the floor', () => {
 			isSelf: false,
 			takenOverBy: "Pedram's iPhone",
 		});
+	});
+});
+
+describe('ACappellaReferenceClient - voice controls', () => {
+	const request = { action: 'scope', scope: { kind: 'agent', sessionId: 'agent-7' } } as const;
+
+	it('sends a control on the state channel and resolves with its own answer (C-51)', async () => {
+		const h = await connected();
+		const first = h.client.control(request);
+		const second = h.client.control({ action: 'roster' });
+		const sent = h
+			.peer()
+			.channel(RELIABLE_CHANNEL_LABEL)
+			.messages()
+			.filter((message) => message.type === 'control');
+		expect(sent.map((message) => message.request)).toEqual([request, { action: 'roster' }]);
+
+		// Answered out of order: the request id decides, not the position.
+		inbound(h.peer(), RELIABLE_CHANNEL_LABEL, {
+			type: 'control-reply',
+			requestId: sent[1].requestId as string,
+			reply: { ok: true, result: { agents: [] } },
+		});
+		inbound(h.peer(), RELIABLE_CHANNEL_LABEL, {
+			type: 'control-reply',
+			requestId: sent[0].requestId as string,
+			reply: { ok: false, reason: 'The desktop has the microphone.' },
+		});
+		await expect(second).resolves.toEqual({ ok: true, result: { agents: [] } });
+		await expect(first).resolves.toEqual({
+			ok: false,
+			reason: 'The desktop has the microphone.',
+		});
+	});
+
+	it('gives up with a sentence on a desktop that never answers (C-51)', async () => {
+		const h = await connected();
+		const reply = h.client.control(request);
+		await vi.advanceTimersByTimeAsync(CONTROL_TIMEOUT_MS);
+		await expect(reply).resolves.toEqual({ ok: false, reason: CONTROL_UNANSWERED_MESSAGE });
+	});
+
+	it('fails at once when the connection closes or was never open (C-51)', async () => {
+		const h = await connected();
+		const reply = h.client.control(request);
+		h.client.disconnect();
+		const refused = { ok: false, reason: CONTROL_DISCONNECTED_MESSAGE };
+		await expect(reply).resolves.toEqual(refused);
+		await expect(h.client.control(request)).resolves.toEqual(refused);
 	});
 });
 

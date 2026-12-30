@@ -219,8 +219,8 @@ acknowledgement, so a client cannot detect this by waiting for a complaint.
 
 ### Client to desktop
 
-Exactly six types. The desktop's `DEVICE_ORIGINATED_MESSAGES` list is
-`['hello', 'floor', 'interrupt', 'listen', 'audio-level', 'link-quality']`; anything else arriving from a device
+Exactly seven types. The desktop's `DEVICE_ORIGINATED_MESSAGES` list is
+`['hello', 'floor', 'interrupt', 'listen', 'control', 'audio-level', 'link-quality']`; anything else arriving from a device
 is not the client's to send.
 
 | Type           | Payload                                                             | Channel | When                                             |
@@ -229,11 +229,36 @@ is not the client's to send.
 | `floor`        | `{ action: 'press' \| 'release', scope?: VoiceScope }`              | `live`  | Push-to-talk, and a wake-word hit                |
 | `interrupt`    | `{ kind: 'barge-in' \| 'stop-word' }`                               | `live`  | Talking over the reply, or the stop word         |
 | `listen`       | `{ action: 'open' \| 'mute' \| 'hold' \| 'release' \| 'send-now' }` | `state` | Muting or push-to-talk inside a session it holds |
+| `control`      | `{ requestId: string, request }`                                    | `state` | Every other voice control, see below             |
 | `audio-level`  | `{ level: number, speech: boolean, transcribing?: boolean }`        | `live`  | ~20/s **while the floor is open, and only then** |
 | `link-quality` | `{ rttMs, jitterMs, packetLoss, candidateType }`                    | `live`  | Every ~2 s from a throttled `getStats()`         |
 
-`VoiceScope` is `{ kind: 'conductor' }` or `{ kind: 'agent', sessionId: string }`, where `sessionId`
-is an **agent** id from the roster, never a voice session id. Omitting `scope` means conductor.
+`VoiceScope` is `{ kind: 'conductor' }`, `{ kind: 'agent', sessionId: string }`, or
+`{ kind: 'agent', sessionId: string, tabId: string }`, where `sessionId` is an **agent** id from the
+roster, never a voice session id. They are the Conductor, Agent, and Tab modes. Omitting `scope`
+means conductor. A second `press` from the device that already holds the floor is ignored, with its
+`scope`: use the `scope` control to change the mode of a live session.
+
+**`control` carries every other voice control.** The `request` is the same `VoiceControlRequest`
+that `maestro-cli voice` sends (`src/shared/acappella/voice-control.ts`), limited to these actions
+(`DEVICE_CONTROL_ACCESS` in `src/shared/acappella/device-protocol.ts`):
+
+| `request`                                                                        | Who may send it                              | `result`                                    |
+| -------------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------- |
+| `{ action: 'status' }`                                                           | Any connected device                         | `{ enabled, session, readiness, sendWait }` |
+| `{ action: 'roster' }`                                                           | Any connected device                         | `{ agents }`, as in `agent-roster`          |
+| `{ action: 'scope', scope: VoiceScope }`                                         | The device holding the floor                 | `{ applied, scope }`                        |
+| `{ action: 'force-send', enabled: boolean }`                                     | The device holding the floor                 | `{ applied, enabled }`                      |
+| `{ action: 'dictate', on: boolean }`                                             | The device holding the floor                 | `{ applied, dictating }`                    |
+| `{ action: 'listen-mode', mode: 'hands-free' \| 'wake-word' \| 'push-to-talk' }` | The floor holder, or anyone while it is free | `{ applied, mode }`                         |
+| `{ action: 'wait', waitMs: number \| null }`                                     | The floor holder, or anyone while it is free | The send wait now in force                  |
+
+The desktop answers each request with one `control-reply` that has the same `requestId`. Its `reply`
+is `{ ok: true, result }` or `{ ok: false, reason }`, and `reason` is a sentence to show as written.
+A desktop older than this message drops it, so a client stops waiting after 15 s and says so.
+
+Send `roster` and `status` when the state channel opens. `agent-roster` events arrive only inside a
+session, and a client that joins during one missed its first events.
 
 **Push-to-talk deliberately rides the lossy channel.** A dropped release cannot leave a hot
 microphone: the desktop's floor has an idle timeout, the next press is idempotent, and the
@@ -252,6 +277,7 @@ the coordinator's switch. There is no error, so this fails as silence.
 | `version-rejected` | `{ reason, message, desktopVersion, minimumVersion }`                | `state`   |
 | `voice-event`      | `{ event: VoiceEvent }`                                              | see below |
 | `floor-state`      | `{ holder: string \| null, isSelf: boolean, takenOverBy?: string }`  | `state`   |
+| `control-reply`    | `{ requestId: string, reply }`                                       | `state`   |
 | `revoked`          | `{ message: string }`                                                | `state`   |
 | `link-quality`     | `{ rttMs, jitterMs, packetLoss, candidateType }`                     | `live`    |
 
@@ -270,12 +296,12 @@ the coordinator's switch. There is no error, so this fails as silence.
 The split is total and stated in one place, `deviceChannelForMessage()`. A client that guesses will
 eventually put a `revoked` on the lossy channel, which is a device that keeps its microphone.
 
-| Message                                                          | Channel      |
-| ---------------------------------------------------------------- | ------------ |
-| `hello`, `welcome`, `version-rejected`, `floor-state`, `revoked` | `reliable`   |
-| `floor`, `interrupt`, `audio-level`, `link-quality`              | `unreliable` |
-| `voice-event` with `audio-level` or `partial-transcript`         | `unreliable` |
-| `voice-event`, every other event type                            | `reliable`   |
+| Message                                                                                                | Channel      |
+| ------------------------------------------------------------------------------------------------------ | ------------ |
+| `hello`, `welcome`, `version-rejected`, `floor-state`, `listen`, `control`, `control-reply`, `revoked` | `reliable`   |
+| `floor`, `interrupt`, `audio-level`, `link-quality`                                                    | `unreliable` |
+| `voice-event` with `audio-level` or `partial-transcript`                                               | `unreliable` |
+| `voice-event`, every other event type                                                                  | `reliable`   |
 
 The desktop falls back to the reliable channel when a lossy message needs to go out before
 `acappella-live` is open. A client should do the same for the first `hello`-adjacent traffic and stop
@@ -538,22 +564,23 @@ client, because a limit a conforming client never reaches is a limit nobody has 
 
 ### Local behaviour
 
-| ID   | Requirement                                                                                         |
-| ---- | --------------------------------------------------------------------------------------------------- |
-| C-37 | No audio is captured, encoded, or transmitted before `floor-state.isSelf` is true.                  |
-| C-38 | `RTCAudioSession.useManualAudio` is true and the audio unit is started only for an open floor.      |
-| C-39 | `audio-level` is sent at roughly 20/s while the floor is open, and never while it is closed.        |
-| C-40 | `link-quality` is sent from a throttled `getStats()` at roughly 2 s intervals.                      |
-| C-41 | The wake word runs on the device and produces a plain `floor: press` with the selected scope.       |
-| C-42 | The stop word runs on the device and produces `interrupt: {kind:'stop-word'}`.                      |
-| C-43 | Wake phrases arm only while the session is cold; stop phrases arm in every active state.            |
-| C-44 | Local VAD ducks playback within 20 ms of detected speech, before the `interrupt` frame is sent.     |
-| C-45 | The duck lifts on `barge-in` or `speak-end`, or after 500 ms with the floor kept.                   |
-| C-46 | Barge-in keeps the floor and the microphone; only the stop word releases them.                      |
-| C-47 | `floor: press` is sent on touch-down, before tap-versus-hold is classified.                         |
-| C-48 | The button renders `floor-state`, not the local gesture, including `takenOverBy` after a takeover.  |
-| C-49 | The floor starts closed after every reconnect and waits for `floor-state`.                          |
-| C-50 | The microphone pill distinguishes "Mic off", "Listening for wake word", and "Sending" at all times. |
+| ID   | Requirement                                                                                                      |
+| ---- | ---------------------------------------------------------------------------------------------------------------- |
+| C-37 | No audio is captured, encoded, or transmitted before `floor-state.isSelf` is true.                               |
+| C-38 | `RTCAudioSession.useManualAudio` is true and the audio unit is started only for an open floor.                   |
+| C-39 | `audio-level` is sent at roughly 20/s while the floor is open, and never while it is closed.                     |
+| C-40 | `link-quality` is sent from a throttled `getStats()` at roughly 2 s intervals.                                   |
+| C-41 | The wake word runs on the device and produces a plain `floor: press` with the selected scope.                    |
+| C-42 | The stop word runs on the device and produces `interrupt: {kind:'stop-word'}`.                                   |
+| C-43 | Wake phrases arm only while the session is cold; stop phrases arm in every active state.                         |
+| C-44 | Local VAD ducks playback within 20 ms of detected speech, before the `interrupt` frame is sent.                  |
+| C-45 | The duck lifts on `barge-in` or `speak-end`, or after 500 ms with the floor kept.                                |
+| C-46 | Barge-in keeps the floor and the microphone; only the stop word releases them.                                   |
+| C-47 | `floor: press` is sent on touch-down, before tap-versus-hold is classified.                                      |
+| C-48 | The button renders `floor-state`, not the local gesture, including `takenOverBy` after a takeover.               |
+| C-49 | The floor starts closed after every reconnect and waits for `floor-state`.                                       |
+| C-50 | The microphone pill distinguishes "Mic off", "Listening for wake word", and "Sending" at all times.              |
+| C-51 | A `control` resolves by `requestId`, never by order; a refusal is shown, and no answer within 15 s is a failure. |
 
 ---
 
