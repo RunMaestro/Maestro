@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
 	noteBlockedTabDispatched,
+	releaseSwitchedAgent,
 	reportAuthFailure,
 	resolveAuthOutage,
 	providerKeyForSession,
@@ -247,6 +248,43 @@ describe('resolveAuthOutage', () => {
 	it('is a no-op for an outage that is already gone', () => {
 		expect(() => resolveAuthOutage('claude-code')).not.toThrow();
 		expect(replayAfterAuth).not.toHaveBeenCalled();
+	});
+});
+
+describe('releaseSwitchedAgent', () => {
+	it('resumes only the switched agent and keeps the outage for the rest', () => {
+		seed([agent({ id: 'a' }), agent({ id: 'b' })]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
+		reportAuthFailure({ sessionId: 'b', message: 'x', tabId: 't2' });
+
+		releaseSwitchedAgent('a');
+		vi.runAllTimers();
+
+		expect(clearAgentError.mock.calls).toEqual([['a']]);
+		expect(replayAfterAuth.mock.calls).toEqual([['a', ['t1']]]);
+		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toEqual([
+			{ sessionId: 'b', tabIds: ['t2'] },
+		]);
+	});
+
+	it('closes the outage when the last blocked agent switches', () => {
+		seed([agent({ id: 'a' })]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
+
+		releaseSwitchedAgent('a');
+
+		expect(useAuthOutageStore.getState().outages).toEqual({});
+	});
+
+	it('does not touch an agent that no outage is holding', () => {
+		seed([agent({ id: 'a' }), agent({ id: 'b' })]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
+
+		releaseSwitchedAgent('b');
+
+		expect(clearAgentError).not.toHaveBeenCalled();
+		expect(replayAfterAuth).not.toHaveBeenCalled();
+		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toHaveLength(1);
 	});
 });
 

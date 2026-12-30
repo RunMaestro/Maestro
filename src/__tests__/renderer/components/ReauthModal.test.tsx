@@ -25,6 +25,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ReauthModal } from '../../../renderer/components/ReauthModal';
 import type { AuthOutage } from '../../../renderer/stores/authOutageStore';
 import { providerAuthKey } from '../../../shared/providerAuthIdentity';
+import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
@@ -409,7 +410,8 @@ describe('ReauthModal', () => {
 		);
 		await flushSpawn();
 
-		expect(screen.getByText('Nightly Triage, Doc Sweep')).toBeInTheDocument();
+		expect(screen.getByText('Nightly Triage')).toBeInTheDocument();
+		expect(screen.getByText('Doc Sweep')).toBeInTheDocument();
 		expect(screen.getByText(/All 2 agents on this provider are stopped/)).toBeInTheDocument();
 		expect(screen.getByTestId('reauth-resume').textContent).toBe('Resume 2 Agents');
 	});
@@ -1016,5 +1018,65 @@ describe('ReauthModal on Windows', () => {
 		await emitShellOutput(mockSpawnTerminalTab.mock.calls[0][0].sessionId);
 
 		expect(mockWrite).toHaveBeenCalledWith(expect.any(String), 'claude /login\r');
+	});
+});
+
+describe('ReauthModal account switch', () => {
+	const switcherTarget = () => useModalStore.getState().getData('accountSwitcher')?.sessionId;
+
+	beforeEach(() => {
+		useModalStore.getState().closeModal('accountSwitcher');
+	});
+
+	it('opens the switcher for the blocked agent', async () => {
+		const session = createMockSession({ id: 'sess-1', toolType: 'claude-code' });
+		useSessionStore.setState({ sessions: [session] });
+		render(
+			<ReauthModal theme={mockTheme} outage={createOutage()} session={session} onClose={vi.fn()} />
+		);
+		await flushSpawn();
+
+		fireEvent.click(screen.getByTestId('reauth-switch-account'));
+		expect(switcherTarget()).toBe('sess-1');
+	});
+
+	it('opens the switcher for whichever blocked agent is clicked', async () => {
+		const first = createMockSession({ id: 'sess-1', toolType: 'claude-code' });
+		const second = createMockSession({ id: 'sess-2', name: 'Second', toolType: 'claude-code' });
+		useSessionStore.setState({ sessions: [first, second] });
+		const blocked = [first, second].map((s) => ({ sessionId: s.id, tabIds: [] }));
+		render(
+			<ReauthModal
+				theme={mockTheme}
+				outage={createOutage({ blocked })}
+				session={first}
+				onClose={vi.fn()}
+			/>
+		);
+		await flushSpawn();
+
+		fireEvent.click(screen.getByText('Second'));
+		expect(switcherTarget()).toBe('sess-2');
+	});
+
+	// Each of these would open a switcher that can only refuse.
+	it.each([
+		['an SSH agent', { sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } }],
+		['a provider with one credential store', { toolType: 'opencode' as const }],
+		['an API-key agent', { customEnvVars: { ANTHROPIC_API_KEY: 'k' } }],
+	])('offers no switch for %s', async (_label, overrides) => {
+		const session = createMockSession({ id: 'sess-1', toolType: 'claude-code', ...overrides });
+		useSessionStore.setState({ sessions: [session] });
+		render(
+			<ReauthModal
+				theme={mockTheme}
+				outage={createOutage({ toolType: session.toolType })}
+				session={session}
+				onClose={vi.fn()}
+			/>
+		);
+		await flushSpawn();
+
+		expect(screen.queryByTestId('reauth-switch-account')).not.toBeInTheDocument();
 	});
 });

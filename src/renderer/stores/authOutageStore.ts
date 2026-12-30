@@ -378,37 +378,64 @@ export function resolveAuthOutage(key: ProviderAuthKey, resume: boolean = true):
 		blockedAgents: outage.blocked.length,
 	});
 
-	outage.blocked.forEach(({ sessionId, tabIds }, index) => {
-		const start = () => {
-			// The agent may have been deleted, or the user may have already dealt
-			// with it by hand while the prompt was open.
-			const session = selectSessionById(sessionId)(useSessionStore.getState());
-			if (!session) return;
-
-			// Releases the held execution queue and drops the error banner. Whatever
-			// the user had queued behind the failed turn drains on its own once the
-			// replayed turn exits.
-			//
-			// Skipped for a healthy agent on a login the USER started: nothing is
-			// held there to release, and clearing forces the session to 'idle',
-			// which would report a turn still running in another tab as finished.
-			// A failure outage always clears - that is the whole point of it, and
-			// an agent whose error was cleared by hand still needs its queue freed.
-			const healthyManualLogin =
-				outage.initiatedBy === 'user' &&
-				!session.agentError &&
-				!session.aiTabs.some((tab) => tab.agentError);
-			if (!healthyManualLogin) {
-				useAgentStore.getState().clearAgentError(sessionId);
-			}
-
-			// Only the tabs that actually died are replayed. Every tab has a dispatch
-			// snapshot, so replaying indiscriminately would resend turns that already
-			// succeeded.
-			replayAfterAuth(sessionId, tabIds);
-		};
-
+	outage.blocked.forEach((agent, index) => {
+		const start = () => resumeBlockedAgent(agent, outage.initiatedBy);
 		if (index === 0) start();
 		else setTimeout(start, index * RESUME_STAGGER_MS);
 	});
+}
+
+/**
+ * Put one agent back to work because it now runs on another account.
+ *
+ * Called after an account switch lands (`switchAgentAccount()`). The switch
+ * repairs this agent only: everyone else on the roster still presents the
+ * credentials that were rejected, so the outage stays open for them and closes
+ * only when the last agent leaves. A no-op for an agent no outage is holding.
+ */
+export function releaseSwitchedAgent(sessionId: string): void {
+	const { outages, setOutage } = useAuthOutageStore.getState();
+	for (const [key, outage] of Object.entries(outages) as [ProviderAuthKey, AuthOutage][]) {
+		const agent = outage.blocked.find((b) => b.sessionId === sessionId);
+		if (!agent) continue;
+		const blocked = outage.blocked.filter((b) => b !== agent);
+		setOutage(key, blocked.length > 0 ? { ...outage, blocked } : null);
+		logger.info('[auth-outage] Agent switched accounts and left the outage', undefined, {
+			providerKey: key,
+			sessionId,
+			blockedAgents: blocked.length,
+		});
+		resumeBlockedAgent(agent, outage.initiatedBy);
+	}
+}
+
+/** Clear one blocked agent's error and replay the turns it lost. */
+function resumeBlockedAgent(
+	{ sessionId, tabIds }: BlockedAgent,
+	initiatedBy: AuthOutage['initiatedBy']
+): void {
+	// The agent may have been deleted, or the user may have already dealt
+	// with it by hand while the prompt was open.
+	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	if (!session) return;
+
+	// Releases the held execution queue and drops the error banner. Whatever
+	// the user had queued behind the failed turn drains on its own once the
+	// replayed turn exits.
+	//
+	// Skipped for a healthy agent on a login the USER started: nothing is
+	// held there to release, and clearing forces the session to 'idle',
+	// which would report a turn still running in another tab as finished.
+	// A failure outage always clears - that is the whole point of it, and
+	// an agent whose error was cleared by hand still needs its queue freed.
+	const healthyManualLogin =
+		initiatedBy === 'user' && !session.agentError && !session.aiTabs.some((tab) => tab.agentError);
+	if (!healthyManualLogin) {
+		useAgentStore.getState().clearAgentError(sessionId);
+	}
+
+	// Only the tabs that actually died are replayed. Every tab has a dispatch
+	// snapshot, so replaying indiscriminately would resend turns that already
+	// succeeded.
+	replayAfterAuth(sessionId, tabIds);
 }

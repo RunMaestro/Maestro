@@ -8,9 +8,9 @@
  * `src/shared/providerAccountSwitch.ts`; this module reads the live inputs the
  * spawner will use and applies the result.
  *
- * Two surfaces call it - the Switch Account modal and, through that modal, the
- * quota outage card - so the env they write and the conversations they carry
- * cannot drift apart.
+ * Every surface calls it - the Switch Account modal (also opened from the quota
+ * outage card and the login prompt) and `maestro-cli account switch` - so the
+ * env they write and the conversations they carry cannot drift apart.
  */
 
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
@@ -18,6 +18,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useClaudeUsageStore } from '../stores/claudeUsageStore';
 import { useCodexUsageStore } from '../stores/codexUsageStore';
 import { getRetryEntry } from '../stores/retryStore';
+import { releaseSwitchedAgent } from '../stores/authOutageStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
 import { collectSnoozedAiTabs, isSnoozedGroup } from '../utils/snoozeHelpers';
@@ -165,6 +166,9 @@ function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): S
  * The agent is held for the whole switch: scheduled retries wait (see
  * `accountSwitchInFlight.ts`), and the busy check runs again after the
  * transcript copies, right before the env is written.
+ *
+ * An agent stopped by rejected credentials resumes once it is on the new
+ * account, the same way it would after a login.
  */
 export async function switchAgentAccount(
 	sessionId: string,
@@ -173,11 +177,16 @@ export async function switchAgentAccount(
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) return { ok: false, error: 'That agent no longer exists.' };
 	const endSwitch = beginAccountSwitch(sessionId);
+	let result: SwitchAgentAccountResult;
 	try {
-		return await moveAgentToAccount(session, sessionId, targetAccountKey);
+		result = await moveAgentToAccount(session, sessionId, targetAccountKey);
 	} finally {
 		endSwitch();
 	}
+	// After the hold ends, so the replayed turn is not one the switch keeps back.
+	// `unchanged` stays blocked: it still presents the login that was rejected.
+	if (result.ok && !result.unchanged) releaseSwitchedAgent(sessionId);
+	return result;
 }
 
 async function moveAgentToAccount(

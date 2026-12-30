@@ -1,4 +1,4 @@
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useEffect } from 'react';
 import { selectModalData, useModalStore } from '../../stores/modalStore';
 import { selectAuthOutage, useAuthOutageStore } from '../../stores/authOutageStore';
 import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
@@ -172,6 +172,10 @@ export const AppAgentModals = memo(function AppAgentModals({
 	const reauthSession = reauthOutage
 		? (reauthData?.host ?? sessions.find((s) => s.id === reauthOutage.blocked[0]?.sessionId))
 		: undefined;
+	// An outage can end without the dialog: its last agent switched accounts.
+	useEffect(() => {
+		if (reauthData && !reauthOutage) closeReauthModal('reauth');
+	}, [reauthData, reauthOutage, closeReauthModal]);
 
 	// Self-sourced for the same reason: opened from the agent error dialog's
 	// Install action, which lives in useModalHandlers rather than App.tsx.
@@ -260,6 +264,9 @@ export const AppAgentModals = memo(function AppAgentModals({
 			{/* --- PROVIDER RE-AUTHENTICATION MODAL --- */}
 			{reauthOutage && reauthSession && (
 				<ReauthModal
+					// The login, its shell and its sign-in check belong to one agent. When
+					// that agent switches accounts, the next blocked one starts over.
+					key={reauthSession.id}
 					theme={theme}
 					outage={reauthOutage}
 					session={reauthSession}
