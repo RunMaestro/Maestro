@@ -54,7 +54,7 @@ import {
 	type GroupChatSteerResult,
 } from '../../groupChatSteering';
 import { getClaudeTokenMode } from '../../claudeTokenMode';
-import type { UsageStats } from '../../types';
+import type { ToolType, UsageStats } from '../../types';
 import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../launch/agent-args';
 import { groupChatNativeTurn } from './spawn';
 import { resolveAgentBinary } from '../launch/agent-binary';
@@ -3395,8 +3395,9 @@ Review the agent responses above. Either:
 				let effectiveWindow = usage.contextWindow;
 				const windowReported = Number.isFinite(effectiveWindow) && effectiveWindow > 0;
 				let providerId = turnProviderId;
-				// The provider decides the fallback window and whether the snapshot is one call's usage.
-				if (!providerId && (!windowReported || usage.absoluteUsage)) {
+				// The provider decides the fallback window, whether the snapshot is one call's usage, and
+				// whether cached reads are already part of the input.
+				if (!providerId) {
 					const chat = await loadGroupChat(groupChatId);
 					providerId = participant
 						? chat?.participants.find((p) => p.name === participant.participantName)?.agentId
@@ -3409,12 +3410,15 @@ Review the agent responses above. Either:
 						providerId === 'grok' ? getContextWindowForAgent(providerId) : FALLBACK_CONTEXT_WINDOW;
 				}
 				const occupancy = resolveGaugeTokenStats(usage, providerId);
-				const totalContextTokens = calculateContextTokens({
-					inputTokens: occupancy.inputTokens ?? 0,
-					outputTokens: occupancy.outputTokens ?? 0,
-					cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
-					cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
-				});
+				const totalContextTokens = calculateContextTokens(
+					{
+						inputTokens: occupancy.inputTokens ?? 0,
+						outputTokens: occupancy.outputTokens ?? 0,
+						cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
+						cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
+					},
+					providerId as ToolType
+				);
 				const windowKnown = effectiveWindow > 0;
 				const fits = windowKnown && totalContextTokens <= effectiveWindow;
 
