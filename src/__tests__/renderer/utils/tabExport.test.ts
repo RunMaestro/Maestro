@@ -500,7 +500,7 @@ describe('tabExport', () => {
 				});
 				const html = generateTabExportHtml(tab, mockSession, mockTheme);
 
-				expect(html).toContain('900 input');
+				expect(html).toContain(`${(900).toLocaleString()} input`);
 			});
 
 			it('formats cost with 4 decimal places', () => {

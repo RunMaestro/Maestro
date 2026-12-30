@@ -149,7 +149,7 @@ describe('MainPanelHeader context sheet on a phone', () => {
 		});
 		fireEvent.click(container.querySelector('[data-studio-mobile-context]')!);
 
-		expect(screen.getByText('Input tokens').parentElement).toHaveTextContent(
+		expect(screen.getByText('Input tokens').parentElement?.textContent).toBe(
 			`Input tokens${expected.toLocaleString()}`
 		);
 	});
