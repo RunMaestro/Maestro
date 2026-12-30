@@ -301,14 +301,6 @@ describe('runtime/pianola', () => {
 	});
 
 	it('uses choice.path and falls back to choice.fallback when the primary CLI model fails', async () => {
-		fs.writeFileSync(
-			paths.settingsFile,
-			JSON.stringify({
-				[HOST_PIANOLA_SETTING_KEY]: true,
-				pianolaReader: { mode: 'strong' },
-			}),
-			'utf-8'
-		);
 		const tab: AITabRecord = {
 			id: 'tab-1',
 			name: 'Work',

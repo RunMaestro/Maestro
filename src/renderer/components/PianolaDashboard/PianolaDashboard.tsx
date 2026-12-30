@@ -154,16 +154,23 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 				setOpenPrs(res.prs);
 			}
 			if (fix && fixGen === prFixGenRef.current) {
+				const parts: string[] = [];
 				if (res.dispatchedFixes.length > 0) {
-					setSweepMessage(
+					parts.push(
 						`Dispatched CI fix prompts for ${res.dispatchedFixes.map((f) => `PR #${f.prNumber}`).join(', ')}.`
 					);
-				} else if (res.skippedFixes && res.skippedFixes.length > 0) {
-					setSweepMessage(
+				}
+				if (res.skippedFixes && res.skippedFixes.length > 0) {
+					parts.push(
 						res.skippedFixes.map((s) => `PR #${s.prNumber} skipped: ${s.reason}.`).join(' ')
 					);
-				} else {
+				}
+				if (parts.length > 0) {
+					setSweepMessage(parts.join(' '));
+				} else if (!res.prs.some((pr) => pr.checksFailed > 0)) {
 					setSweepMessage('No failing PRs needed a CI fix dispatch.');
+				} else {
+					setSweepMessage('Could not dispatch CI fixes for failing PRs.');
 				}
 			}
 		} catch (err) {

@@ -1,13 +1,12 @@
 /** Standing programs and their plans. Only shown to people who have some. */
 
-import { useState } from 'react';
 import type { PianolaBriefProgram } from '../../../shared/pianola/pianola-programs';
 import { formatRelativeTime } from '../../../shared/formatters';
-import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { Dot, FailureNotice, Notice, PnlButton, Section, type Tone } from './controls';
 import { usePianolaAction } from './ProgramItems';
 import { programNeeds, type PortfolioData, type ProgramGroup } from './programs';
-import { refreshPianolaFeed, type PianolaStatus } from './usePianolaFeed';
+import { useMergeReviewed } from './useMergeReviewed';
+import type { PianolaStatus } from './usePianolaFeed';
 
 const tasks = (n: number): string => (n === 1 ? '1 task' : `${n} tasks`);
 
@@ -120,28 +119,8 @@ export function ProgramsPage({
 	onShowNeeds: () => void;
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
-	const [mergingId, setMergingId] = useState<string | null>(null);
-	const [mergeError, setMergeError] = useState<string | null>(null);
-	const [mergedIds, setMergedIds] = useState<Record<string, boolean>>({});
-
-	const handleMergeReviewed = async (runId: string): Promise<void> => {
-		if (!window.maestro.pianola.mergeReviewed || mergingId) return;
-		setMergingId(runId);
-		setMergeError(null);
-		try {
-			const res = await window.maestro.pianola.mergeReviewed(runId);
-			if (!res.ok) {
-				setMergeError(res.error ?? 'Reviewed merge did not complete.');
-			} else {
-				setMergedIds((prev) => ({ ...prev, [runId]: true }));
-				await refreshPianolaFeed();
-			}
-		} catch (err) {
-			setMergeError(ipcErrorMessage(err));
-		} finally {
-			setMergingId(null);
-		}
-	};
+	const { mergingId, busy, mergeError, mergeWarning, mergedIds, handleMergeReviewed } =
+		useMergeReviewed();
 	return (
 		<>
 			{held && (
@@ -202,6 +181,7 @@ export function ProgramsPage({
 			</Section>
 			<Section title="Verified results">
 				{mergeError && <FailureNotice what="Reviewed merge could not finish" error={mergeError} />}
+				{mergeWarning && <Notice tone="warning">{mergeWarning}</Notice>}
 				{portfolio.results.length === 0 ? (
 					<p className="pnl-soft">
 						None yet. A task counts once it is done and an independent check has passed.
@@ -227,21 +207,23 @@ export function ProgramsPage({
 												: ''}
 										</span>
 									</span>
-									{isMerged && (
-										<span className="pnl-pill" data-tone="on">
-											Merged
-										</span>
-									)}
-									{canMerge && (
-										<PnlButton
-											kind="primary"
-											disabled={mergingId === result.runId}
-											onClick={() => void handleMergeReviewed(result.runId!)}
-										>
-											{mergingId === result.runId ? 'Merging...' : 'Merge reviewed'}
-										</PnlButton>
-									)}
-									<span className="pnl-meta">{formatRelativeTime(result.completedAt)}</span>
+									<span className="pnl-actions shrink-0">
+										{isMerged && (
+											<span className="pnl-pill" data-tone="on">
+												Merged
+											</span>
+										)}
+										{canMerge && (
+											<PnlButton
+												kind="primary"
+												disabled={busy}
+												onClick={() => void handleMergeReviewed(result.runId!)}
+											>
+												{mergingId === result.runId ? 'Merging...' : 'Merge reviewed'}
+											</PnlButton>
+										)}
+										<span className="pnl-meta">{formatRelativeTime(result.completedAt)}</span>
+									</span>
 								</div>
 							);
 						}}

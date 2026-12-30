@@ -56,7 +56,7 @@
 html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) .pnl-row-pill::after {
 	content: '';
 	position: absolute;
-	inset: -13px -8px;
+	inset: -13px -8px -13px 0;
 }
 
 .pnl-row-pill:hover:not(:disabled) {

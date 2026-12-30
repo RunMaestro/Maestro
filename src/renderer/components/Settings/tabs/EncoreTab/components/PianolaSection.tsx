@@ -33,7 +33,7 @@ export function PianolaSection({ theme }: { theme: Theme }) {
 						theme={theme}
 						title="Allow automatic repairs"
 						ariaLabel="Allow automatic repairs"
-						description="Let Pianola dispatch failing PR CI check logs back to idle agent tabs (when your instructions allow it) and send up to two bounded repair attempts when a planned task fails verification. Nothing is merged automatically."
+						description="Let Pianola send failing PR check names to idle agent tabs so they can inspect logs and fix CI (when your instructions allow it), and send bounded repair attempts (default 2, overridable by program charter) when a planned task fails verification. Nothing is merged automatically."
 						checked={autoFixEnabled}
 						disabled={saving || !enabled}
 						onChange={(value) => {

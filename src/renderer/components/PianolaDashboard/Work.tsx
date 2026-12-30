@@ -18,8 +18,8 @@ import { awaySentences, type AwaySummary } from './away';
 import { ChangeAnswer } from './ChangeAnswer';
 import { Notice, PnlButton, Section } from './controls';
 import type { DecidedForYou, DrivingData, FinishedChat, MovingChat } from './driving';
-import { clearAway, refreshPianolaFeed } from './usePianolaFeed';
-import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { clearAway } from './usePianolaFeed';
+import { useMergeReviewed } from './useMergeReviewed';
 
 type Open = (agentId: string, tabId?: string) => void;
 
@@ -275,30 +275,10 @@ export function Goals({
 	sessions: readonly Session[];
 	onOpen: Open;
 }) {
-	const [mergingId, setMergingId] = useState<string | null>(null);
-	const [mergeError, setMergeError] = useState<string | null>(null);
-	const [mergedIds, setMergedIds] = useState<Record<string, boolean>>({});
+	const { mergingId, busy, mergeError, mergeWarning, mergedIds, handleMergeReviewed } =
+		useMergeReviewed();
 	if (goals.length === 0) return null;
 	const nameById = new Map(sessions.map((session) => [session.id, session.name]));
-
-	const handleMergeReviewed = async (runId: string): Promise<void> => {
-		if (!window.maestro.pianola.mergeReviewed || mergingId) return;
-		setMergingId(runId);
-		setMergeError(null);
-		try {
-			const res = await window.maestro.pianola.mergeReviewed(runId);
-			if (!res.ok) {
-				setMergeError(res.error ?? 'Reviewed merge did not complete.');
-			} else {
-				setMergedIds((prev) => ({ ...prev, [runId]: true }));
-				await refreshPianolaFeed();
-			}
-		} catch (err) {
-			setMergeError(ipcErrorMessage(err));
-		} finally {
-			setMergingId(null);
-		}
-	};
 
 	return (
 		<Section title="Goals">
@@ -307,6 +287,7 @@ export function Goals({
 					{mergeError}
 				</p>
 			)}
+			{mergeWarning && <Notice tone="warning">{mergeWarning}</Notice>}
 			<div className="pnl-stack">
 				{goals.map((goal) => {
 					const hasFailures = goal.tasks.some(
@@ -357,7 +338,7 @@ export function Goals({
 											{canMerge && (
 												<PnlButton
 													kind="primary"
-													disabled={mergingId === task.runId}
+													disabled={busy}
 													onClick={() => void handleMergeReviewed(task.runId!)}
 												>
 													{mergingId === task.runId ? 'Merging...' : 'Merge reviewed'}

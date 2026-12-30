@@ -456,7 +456,17 @@ async function runStewardPass(
 			liveOwnership?.kind === 'scope' &&
 			currentDrivingScopeIds.has(liveOwnership.scopeId);
 
-		if (!prStillDriven) continue;
+		if (!prStillDriven) {
+			if (options?.dispatchFixes && pr.checksFailed > 0) {
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: !pr.tabId
+						? 'no active agent tab'
+						: 'agent tab is paused or outside active driving scopes',
+				});
+			}
+			continue;
+		}
 
 		if (pr.readyToMerge) {
 			const readyKey = `${prPrefix}${pr.headRefOid ?? ''}`;
@@ -488,8 +498,11 @@ async function runStewardPass(
 		}
 
 		if (!options?.dispatchFixes || pr.checksFailed === 0 || !pr.tabId || !native.executeCommand) {
-			if (options?.dispatchFixes && pr.checksFailed > 0 && !pr.tabId) {
-				skippedFixes.push({ prNumber: pr.number, reason: 'no active agent tab' });
+			if (options?.dispatchFixes && pr.checksFailed > 0) {
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: !pr.tabId ? 'no active agent tab' : 'command runner unavailable',
+				});
 			}
 			continue;
 		}
@@ -525,15 +538,30 @@ async function runStewardPass(
 			}
 			// Re-verify consent, scope ownership, tab idle state, and unchanged instruction layers
 			// after the async reader call so revoked permission can never still dispatch.
-			if (!autoFixSettingEnabled()) continue;
+			if (!autoFixSettingEnabled()) {
+				skippedFixes.push({ prNumber: pr.number, reason: 'automatic repairs are disabled' });
+				continue;
+			}
 			const liveOwnersById = liveOwnersIfTabStillDriven(native, pr, true);
-			if (!liveOwnersById) continue;
+			if (!liveOwnersById) {
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: 'agent tab became busy, paused, or left the driving scope',
+				});
+				continue;
+			}
 			const currentLayers = instructionLayersFor(
 				readInstructions(store.pianolaDir()),
 				pr.agentId,
 				liveOwnersById
 			);
-			if (canonicalJson(currentLayers) !== canonicalJson(approvedLayers)) continue;
+			if (canonicalJson(currentLayers) !== canonicalJson(approvedLayers)) {
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: 'instructions changed during authorization',
+				});
+				continue;
+			}
 		}
 
 		addBounded(dispatchedFailureSigs, failureSig);
@@ -559,15 +587,26 @@ async function runStewardPass(
 					prNumber: pr.number,
 					checks: pr.failedChecks,
 				});
-			} else if (!manualRetry) {
-				dispatchedFailureSigs.delete(failureSig);
+			} else {
+				if (!manualRetry) {
+					dispatchedFailureSigs.delete(failureSig);
+				}
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: 'agent tab refused the CI fix prompt',
+				});
 			}
 		} catch (error) {
 			// Keep the failure signature recorded when delivery outcome is uncertain so
 			// background polling does not double-send a prompt that may have landed.
+			const detail = error instanceof Error ? error.message : String(error);
 			logger.warn('Failed to dispatch PR CI fix', LOG_CONTEXT, {
 				prNumber: pr.number,
-				reason: error instanceof Error ? error.message : String(error),
+				reason: detail,
+			});
+			skippedFixes.push({
+				prNumber: pr.number,
+				reason: `delivery outcome uncertain (${detail}); check agent tab before retrying`,
 			});
 		}
 	}

@@ -528,4 +528,88 @@ describe('pianola-pr-watch', () => {
 		expect(res.skippedFixes).toEqual([{ prNumber: 2506, reason: 'agent tab is currently busy' }]);
 		expect(native.executeCommand).not.toHaveBeenCalled();
 	});
+
+	it('records skip reasons when executeCommand refuses or throws (and keeps failure signature on throw)', async () => {
+		const native = setupDrivenAgent(false);
+		mocks.execFileNoThrow.mockResolvedValue({
+			exitCode: 0,
+			stdout: JSON.stringify({
+				number: 2515,
+				url: 'https://github.com/RunMaestro/Maestro/pull/2515',
+				state: 'OPEN',
+				headRefOid: 'ccc333',
+				statusCheckRollup: [{ name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }],
+			}),
+			stderr: '',
+		});
+
+		// Refused dispatch -> skipped with explicit reason
+		native.executeCommand.mockResolvedValueOnce({ accepted: false });
+		const refused = await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
+		});
+		expect(refused.dispatchedFixes).toEqual([]);
+		expect(refused.skippedFixes).toEqual([
+			{ prNumber: 2515, reason: 'agent tab refused the CI fix prompt' },
+		]);
+
+		// Thrown dispatch -> skipped as uncertain delivery AND retains failureSig so next background poll does not resend
+		native.executeCommand.mockRejectedValueOnce(new Error('ipc timeout'));
+		const thrown = await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
+		});
+		expect(thrown.dispatchedFixes).toEqual([]);
+		expect(thrown.skippedFixes?.[0]).toMatchObject({
+			prNumber: 2515,
+			reason: expect.stringMatching(/delivery outcome uncertain.*ipc timeout/i),
+		});
+
+		const afterThrow = await stewardDrivenPullRequests(native, {
+			dispatchFixes: true,
+			onlyIfAuthorized: true,
+			readerDeps: fakeReaderDeps,
+		});
+		expect(afterThrow.dispatchedFixes).toEqual([]);
+		expect(afterThrow.skippedFixes).toEqual([
+			{ prNumber: 2515, reason: 'fix already dispatched for this failure' },
+		]);
+		expect(native.executeCommand).toHaveBeenCalledTimes(2);
+	});
+
+	it('reports skipped reason when a failing PR tab is paused or outside active driving scopes', async () => {
+		const native = setupDrivenAgent(false);
+		const initialSnapshot = native.listDesktopSessions();
+		let calls = 0;
+		native.listDesktopSessions = () => {
+			calls += 1;
+			if (calls === 1) return initialSnapshot;
+			return {
+				...initialSnapshot,
+				sessions: initialSnapshot.sessions.map((entry) => ({
+					...entry,
+					supervision: { ...entry.supervision, paused: true },
+				})),
+			};
+		};
+		mocks.execFileNoThrow.mockResolvedValue({
+			exitCode: 0,
+			stdout: JSON.stringify({
+				number: 2516,
+				url: 'https://github.com/RunMaestro/Maestro/pull/2516',
+				state: 'OPEN',
+				statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' }],
+			}),
+			stderr: '',
+		});
+
+		const res = await stewardDrivenPullRequests(native, { dispatchFixes: true });
+		expect(res.dispatchedFixes).toEqual([]);
+		expect(res.skippedFixes).toEqual([
+			{ prNumber: 2516, reason: 'agent tab is paused or outside active driving scopes' },
+		]);
+	});
 });

@@ -16,9 +16,8 @@ describe('reader-setting', () => {
 	});
 
 	it('reads tiered, strong, small, custom CLI, and local settings safely', () => {
-		expect(readReaderSetting(undefined)).toEqual({ mode: 'tiered' });
+		expect(readReaderSetting(undefined)).toEqual({ mode: 'strong' });
 		expect(readReaderSetting({ mode: 'tiered' })).toEqual({ mode: 'tiered' });
-		expect(readReaderSetting({ mode: 'strong' })).toEqual({ mode: 'strong' });
 		expect(readReaderSetting({ mode: 'small' })).toEqual({ mode: 'small' });
 		expect(readReaderSetting({ mode: 'custom', provider: 'codex', model: ' gpt-5.4 ' })).toEqual({
 			mode: 'custom',
@@ -26,7 +25,7 @@ describe('reader-setting', () => {
 			model: 'gpt-5.4',
 		});
 		expect(readReaderSetting({ mode: 'custom', provider: 'not-a-provider', model: 'x' })).toEqual({
-			mode: 'tiered',
+			mode: 'strong',
 		});
 		expect(
 			readReaderSetting({

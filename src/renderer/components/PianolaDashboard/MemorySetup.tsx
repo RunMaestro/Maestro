@@ -268,11 +268,11 @@ export function MemorySetup({
 							kind="quiet"
 							disabled={busy}
 							onClick={() => {
-								const foundIndexes = new Set(found.map((row) => row.index));
+								const toSelect = new Set(found.filter((row) => !row.mine).map((row) => row.index));
 								onChange({
 									...config,
 									roots: config.roots.map((root, idx) =>
-										foundIndexes.has(idx)
+										toSelect.has(idx)
 											? { ...root, enabled: true, authorship: 'human', userId: config.userId }
 											: root
 									),

@@ -14,6 +14,7 @@ import { isDismissible } from '../../../shared/pianola/pianola-decision-lifecycl
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { ruleTitle } from './ruleText';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -637,19 +638,19 @@ export function NeedsYou({
 		);
 	};
 
-	useEffect(() => {
-		if (entries.length === 0) return;
-		const onWindowKeyDown = (event: globalThis.KeyboardEvent): void => {
+	useEventListener(
+		'keydown',
+		(rawEvent) => {
+			const event = rawEvent as globalThis.KeyboardEvent;
 			if (event.defaultPrevented) return;
 			// Only bind j/k/o globally (arrows should keep scrolling normally outside the list).
 			if (event.key !== 'j' && event.key !== 'k' && event.key !== 'o') return;
 			handleInboxKey(event.key, event.target, event.metaKey || event.ctrlKey || event.altKey, () =>
 				event.preventDefault()
 			);
-		};
-		window.addEventListener('keydown', onWindowKeyDown);
-		return () => window.removeEventListener('keydown', onWindowKeyDown);
-	});
+		},
+		{ enabled: entries.length > 0 }
+	);
 	const card = (entry: BriefingEntry): ReactNode => {
 		switch (entry.type) {
 			case 'question': {
