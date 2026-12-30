@@ -1888,15 +1888,16 @@ html[data-runtime='web-desktop'] body {
  * Lift the app shell above the on-screen keyboard. App.tsx sets
  * `--keyboard-offset` (from useKeyboardVisibility, Visual Viewport API) to the
  * pixel height the virtual keyboard eats. Because the shell is box-sizing:
- * border-box with height:100dvh, adding that to the bottom padding shrinks the
+ * border-box with height:100dvh, using that as the bottom padding shrinks the
  * content box so the flex column re-lays with the AI input and send controls
  * sitting just above the keyboard. Defaults to 0px (no keyboard visible, or the
  * Visual Viewport API is unavailable), so this is inert until a keyboard
- * appears. Scoped to web-desktop so the native Electron app keeps its plain
+ * appears. The offset is measured from the bottom of the screen, so it already
+ * covers the safe area: take the larger, never the sum. Scoped to web-desktop so the native Electron app keeps its plain
  * safe-area padding.
  */
 html[data-runtime='web-desktop'] .maestro-app-shell {
-	padding-bottom: calc(env(safe-area-inset-bottom) + var(--keyboard-offset, 0px));
+	padding-bottom: max(env(safe-area-inset-bottom), var(--keyboard-offset, 0px));
 }
 
 /*
