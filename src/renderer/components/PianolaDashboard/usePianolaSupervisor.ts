@@ -137,7 +137,7 @@ const NOTHING_WATCHED: PianolaSupervisorSnapshot = {
 	rulesChangedFor: [],
 	approvedRules: {},
 	judge: { allowed: true, everywhere: false, projects: [] },
-	reader: { name: null, setting: { mode: 'small' } },
+	reader: { name: null, setting: { mode: 'strong' } },
 };
 
 /** True when an IPC rejection is the gated 'PianolaDisabled' error (feature off). */

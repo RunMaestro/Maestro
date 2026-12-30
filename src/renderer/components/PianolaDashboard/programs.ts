@@ -91,6 +91,12 @@ export interface ResultRow {
 	checkName: string;
 	/** Epoch ms the proving check completed. */
 	completedAt: number;
+	runId?: string;
+	canMergeReviewed?: boolean;
+	merged?: boolean;
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
 }
 
 /** Rows of one program. `programTitle` is absent for rows outside any program. */
@@ -178,6 +184,12 @@ export function deriveResults(
 			planTitle: entry.planTitle,
 			checkName: entry.checkName,
 			completedAt: Date.parse(entry.completedAt),
+			...(entry.runId ? { runId: entry.runId } : {}),
+			...(entry.canMergeReviewed ? { canMergeReviewed: true } : {}),
+			...(entry.merged ? { merged: true } : {}),
+			...(entry.reviewedCommit ? { reviewedCommit: entry.reviewedCommit } : {}),
+			...(entry.branch ? { branch: entry.branch } : {}),
+			...(entry.baseBranch ? { baseBranch: entry.baseBranch } : {}),
 		},
 		programId: entry.programId,
 		programTitle: entry.programTitle,

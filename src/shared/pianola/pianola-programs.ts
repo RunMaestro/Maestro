@@ -101,6 +101,11 @@ export interface PianolaBriefVerified {
 	runId?: string;
 	checkName: string;
 	completedAt: string;
+	canMergeReviewed?: boolean;
+	merged?: boolean;
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
 }
 export interface PianolaBriefProgram {
 	id: string;
@@ -127,6 +132,12 @@ export interface PianolaBriefGoalTask {
 		| 'blocked';
 	agentId?: string;
 	tabId?: string;
+	runId?: string;
+	canMergeReviewed?: boolean;
+	merged?: boolean;
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
 }
 export interface PianolaBriefGoal {
 	id: string;
@@ -271,10 +282,27 @@ export interface PianolaBriefRun {
 	id: string;
 	completedAt?: string;
 	checks: readonly { name: string; status: string }[];
+	canMergeReviewed?: boolean;
+	merged?: boolean;
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
 }
 export function briefRunsForPlans(
 	plans: readonly PianolaPlan[],
-	agentRuns: readonly Pick<AgentRun, 'id' | 'checks' | 'updatedAt'>[],
+	agentRuns: readonly Pick<
+		AgentRun,
+		| 'id'
+		| 'checks'
+		| 'updatedAt'
+		| 'reviews'
+		| 'branch'
+		| 'baseBranch'
+		| 'repo'
+		| 'cwd'
+		| 'merge'
+		| 'metadata'
+	>[],
 	runIdForTask: (planId: string, taskId: string) => string
 ): Record<string, PianolaBriefRun> {
 	const byId = new Map(agentRuns.map((run) => [run.id, run]));
@@ -287,10 +315,37 @@ export function briefRunsForPlans(
 			const check = run.checks.find(
 				(entry) => entry.name === 'independent-validation' && entry.status === 'passed'
 			);
+			const reviewedCommit =
+				typeof run.metadata?.reviewedCommit === 'string' &&
+				/^[0-9a-f]{40}$/i.test(run.metadata.reviewedCommit.trim())
+					? run.metadata.reviewedCommit.trim()
+					: undefined;
+			const merged = run.merge?.status === 'merged';
+			const openFindings = (run.reviews ?? []).some((finding) => finding.status === 'open');
+			const allChecksPassed =
+				run.checks.length > 0 && run.checks.every((entry) => entry.status === 'passed');
+			const branch = run.branch?.trim();
+			const baseBranch = run.baseBranch?.trim();
+			const repoDir = (run.repo || run.cwd)?.trim();
+			const canMergeReviewed = Boolean(
+				!merged &&
+				reviewedCommit &&
+				allChecksPassed &&
+				!openFindings &&
+				branch &&
+				baseBranch &&
+				branch !== baseBranch &&
+				repoDir
+			);
 			result[plan.id + ':' + task.id] = {
 				id: run.id,
 				checks: run.checks,
 				completedAt: new Date(check?.completedAt ?? run.updatedAt).toISOString(),
+				...(canMergeReviewed ? { canMergeReviewed: true } : {}),
+				...(merged ? { merged: true } : {}),
+				...(reviewedCommit ? { reviewedCommit } : {}),
+				...(branch ? { branch } : {}),
+				...(baseBranch ? { baseBranch } : {}),
 			};
 		}
 	return result;
@@ -369,6 +424,11 @@ export function derivePianolaBrief(
 					runId: run.id,
 					checkName: 'independent-validation',
 					completedAt: run.completedAt ?? generatedAt,
+					...(run.canMergeReviewed ? { canMergeReviewed: true } : {}),
+					...(run.merged ? { merged: true } : {}),
+					...(run.reviewedCommit ? { reviewedCommit: run.reviewedCommit } : {}),
+					...(run.branch ? { branch: run.branch } : {}),
+					...(run.baseBranch ? { baseBranch: run.baseBranch } : {}),
 				});
 		}
 	const now = Date.parse(generatedAt);
@@ -423,13 +483,22 @@ export function derivePianolaBrief(
 				complete: progress.complete,
 				done: progress.done,
 				total: progress.total,
-				tasks: plan.tasks.map((task) => ({
-					id: task.id,
-					title: task.title,
-					status: task.status,
-					...(task.agentId ? { agentId: task.agentId } : {}),
-					...(task.tabId ? { tabId: task.tabId } : {}),
-				})),
+				tasks: plan.tasks.map((task) => {
+					const run = runs[`${plan.id}:${task.id}`];
+					return {
+						id: task.id,
+						title: task.title,
+						status: task.status,
+						...(task.agentId ? { agentId: task.agentId } : {}),
+						...(task.tabId ? { tabId: task.tabId } : {}),
+						...(run?.id ? { runId: run.id } : {}),
+						...(run?.canMergeReviewed ? { canMergeReviewed: true } : {}),
+						...(run?.merged ? { merged: true } : {}),
+						...(run?.reviewedCommit ? { reviewedCommit: run.reviewedCommit } : {}),
+						...(run?.branch ? { branch: run.branch } : {}),
+						...(run?.baseBranch ? { baseBranch: run.baseBranch } : {}),
+					};
+				}),
 			};
 		})
 		.filter((goal) => !goal.complete || (goal.completedAt ?? goal.createdAt) >= goalsCutoff)

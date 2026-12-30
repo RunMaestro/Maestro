@@ -2616,11 +2616,28 @@ export async function pianolaOrchestrate(
 					}
 				}
 				if (options.json) {
-					console.log(JSON.stringify({ success: true, done: true, progress: pr }));
+					console.log(
+						JSON.stringify({
+							success: true,
+							done: true,
+							progress: pr,
+							tasks: state.plan.tasks.map((task) => ({
+								id: task.id,
+								title: task.title,
+								status: task.status,
+								...(task.runId ? { runId: task.runId } : {}),
+							})),
+						})
+					);
 				} else {
 					console.log(
 						`[orchestrator] plan ${state.plan.id} complete: ${pr.done}/${pr.total} done, ${pr.failed} failed, ${pr.blocked} blocked.`
 					);
+					for (const task of state.plan.tasks) {
+						if (task.runId) {
+							console.log(`[orchestrator]   ${task.id} (${task.status}): runId=${task.runId}`);
+						}
+					}
 				}
 				break;
 			}

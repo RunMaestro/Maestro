@@ -5,6 +5,7 @@ import { formatRelativeTime } from '../../../shared/formatters';
 import { Dot, FailureNotice, Notice, PnlButton, Section, type Tone } from './controls';
 import { usePianolaAction } from './ProgramItems';
 import { programNeeds, type PortfolioData, type ProgramGroup } from './programs';
+import { useMergeReviewed } from './useMergeReviewed';
 import type { PianolaStatus } from './usePianolaFeed';
 
 const tasks = (n: number): string => (n === 1 ? '1 task' : `${n} tasks`);
@@ -118,6 +119,8 @@ export function ProgramsPage({
 	onShowNeeds: () => void;
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
+	const { mergingId, busy, mergeError, mergeWarning, mergedIds, handleMergeReviewed } =
+		useMergeReviewed();
 	return (
 		<>
 			{held && (
@@ -177,22 +180,53 @@ export function ProgramsPage({
 				)}
 			</Section>
 			<Section title="Verified results">
+				{mergeError && <FailureNotice what="Reviewed merge could not finish" error={mergeError} />}
+				{mergeWarning && <Notice tone="warning">{mergeWarning}</Notice>}
 				{portfolio.results.length === 0 ? (
 					<p className="pnl-soft">
 						None yet. A task counts once it is done and an independent check has passed.
 					</p>
 				) : (
 					<Groups groups={portfolio.results}>
-						{(result) => (
-							<div className="pnl-agent">
-								<Dot tone="on" />
-								<span className="min-w-0">
-									<span className="block pnl-truncate">{result.taskTitle}</span>
-									<span className="block pnl-meta pnl-truncate">{result.planTitle}</span>
-								</span>
-								<span className="pnl-meta">{formatRelativeTime(result.completedAt)}</span>
-							</div>
-						)}
+						{(result) => {
+							const isMerged = result.merged || (result.runId ? mergedIds[result.runId] : false);
+							const canMerge =
+								!isMerged &&
+								result.canMergeReviewed &&
+								!!result.runId &&
+								typeof window.maestro.pianola.mergeReviewed === 'function';
+							return (
+								<div className="pnl-agent">
+									<Dot tone="on" />
+									<span className="min-w-0">
+										<span className="block pnl-truncate">{result.taskTitle}</span>
+										<span className="block pnl-meta pnl-truncate">
+											{result.planTitle}
+											{result.branch && result.baseBranch
+												? ` (${result.branch} -> ${result.baseBranch})`
+												: ''}
+										</span>
+									</span>
+									<span className="pnl-actions shrink-0">
+										{isMerged && (
+											<span className="pnl-pill" data-tone="on">
+												Merged
+											</span>
+										)}
+										{canMerge && (
+											<PnlButton
+												kind="primary"
+												disabled={busy}
+												onClick={() => void handleMergeReviewed(result.runId!)}
+											>
+												{mergingId === result.runId ? 'Merging...' : 'Merge reviewed'}
+											</PnlButton>
+										)}
+										<span className="pnl-meta">{formatRelativeTime(result.completedAt)}</span>
+									</span>
+								</div>
+							);
+						}}
 					</Groups>
 				)}
 			</Section>
