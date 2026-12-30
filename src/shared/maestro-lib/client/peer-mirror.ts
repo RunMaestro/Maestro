@@ -98,7 +98,7 @@ export interface MirroredPeer {
 	/** High-level transport family (`ssh` or `paired`). */
 	transport?: 'ssh' | 'paired';
 	/** Specific transport mechanism used to reach this peer. */
-	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare' | 'local';
 	/** Paired host's stable Maestro instance ID. */
 	instanceId?: string;
 	/** True for ephemeral transports such as Cloudflare quick tunnels. */
@@ -133,7 +133,7 @@ export interface MirrorPeerSummary {
 	/** `MirroredPeer.transport`. */
 	transport?: 'ssh' | 'paired';
 	/** `MirroredPeer.transportKind`. */
-	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare' | 'local';
 	/** `MirroredPeer.instanceId`. */
 	instanceId?: string;
 	/** `MirroredPeer.temporary`. */
@@ -218,7 +218,7 @@ export function createMirroredPeer(input: {
 	remoteId: string;
 	name: string;
 	transport?: 'ssh' | 'paired';
-	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare' | 'local';
 	instanceId?: string;
 	temporary?: boolean;
 }): MirroredPeer {

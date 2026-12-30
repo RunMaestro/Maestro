@@ -266,8 +266,9 @@
 						parts.push(
 							actions([
 								{ action: 'when-finished', label: 'Take over when finished', className: 'primary' },
+								{ action: 'attach', label: 'Open alongside' },
 								{ action: 'now', label: 'Stop work and take over', className: 'danger' },
-								{ action: 'quit', label: 'Leave it running', escape: true },
+								{ action: 'quit', label: 'Leave it running', className: 'wide', escape: true },
 							])
 						);
 					},

@@ -171,6 +171,7 @@ import type { DebugPackageDependencies } from './debug-package';
 import { setupGlobalErrorHandlers } from './app-lifecycle/error-handlers';
 import { createWindowManager, type WindowShellHandle } from './app-lifecycle/window-manager';
 import { claimStartupDataDir } from './app-lifecycle/startup-data-dir';
+import { isLocalStation } from '../shared/federationCommands';
 import type { CliWatcher } from './app-lifecycle/cli-watcher';
 import type { SettingsWatcher } from './app-lifecycle/settings-watcher';
 import type { QuitHandler } from './app-lifecycle/quit-handler';
@@ -387,7 +388,7 @@ const IMAGE_SCHEME = 'maestro-image';
 
 // The data directory this launch uses, taken before any store is written: store setup below writes at
 // module load. `bootstrap.ts` asked first, and opened the hand-over window if a headless host has it.
-const { productionDataPath, claim: dataDirClaim } = claimStartupDataDir();
+const { productionDataPath, claim: dataDirClaim, attachedHostDir } = claimStartupDataDir();
 if (dataDirClaim.outcome === 'blocked') {
 	app.exit(0);
 	// app.exit() is not guaranteed to stop this module before the store setup below.
@@ -3484,16 +3485,23 @@ app
 				require('./web-server/host-identity') as typeof import('./web-server/host-identity');
 			const sharedDeviceCredentials = getFederationDeviceCredentials(app.getPath('userData'));
 			stopFederation = loadFederation().startFederationWhileHosting({
-				readRemotes: () => (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[],
+				// Beside a headless host this app shows that host alone: its other peers are the host's.
+				readRemotes: () =>
+					attachedHostDir ? [] : ((store.get('sshRemotes', []) ?? []) as SshRemoteConfig[]),
 				watchRemotes: (onChange) => watchSshRemotes(store, onChange),
-				readPairedStations: () => loadFederation().getPairedStationsStore().list(),
+				readPairedStations: () =>
+					attachedHostDir
+						? [loadFederation().localHostStation(attachedHostDir)]
+						: loadFederation().getPairedStationsStore().list(),
 				watchPairedStations: (onChange) =>
 					loadFederation().getPairedStationsStore().watch(onChange),
 				acquirePairedTransport: (station) =>
-					loadFederation().acquirePairedTransportLease(station, {
-						credentials: sharedDeviceCredentials,
-						selfInstanceId: () => getOrCreateHostInstanceId(bootstrapStore),
-					}),
+					isLocalStation(station)
+						? loadFederation().acquireLocalHostLease(station)
+						: loadFederation().acquirePairedTransportLease(station, {
+								credentials: sharedDeviceCredentials,
+								selfInstanceId: () => getOrCreateHostInstanceId(bootstrapStore),
+							}),
 				safeSend,
 				// A host nothing here is hosted on redials slowly while it stays down.
 				hostsAgents: hostsAgentsOn,

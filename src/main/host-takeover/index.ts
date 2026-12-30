@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 
+import { ATTACH_HOST_FLAG } from '../../shared/hostAttach';
 import {
 	TAKEOVER_ACTIONS,
 	type TakeoverAction,
@@ -20,6 +21,7 @@ import { requestHostStatus, requestHostStop } from '../../shared/maestro-lib/cli
 import { resolveMaestroPaths } from '../../shared/maestro-lib/paths/resolve';
 import {
 	acquireDataDirLock,
+	readLiveCliServer,
 	type DataDirLock,
 } from '../../shared/maestro-lib/runtime/data-dir-lock';
 import {
@@ -29,6 +31,7 @@ import {
 import { errorText } from '../../shared/serializeError';
 import { wordmarkSvg } from '../../shared/wordmark';
 import { resolveLinuxWindowIconPath } from '../app-lifecycle/app-icon';
+import { attachedProfileDir } from '../app-lifecycle/attached-profile';
 import type { DataDirHolder } from '../app-lifecycle/data-dir-guard';
 import { DEMO_SHOW_INACTIVE } from '../constants';
 import { getThemeById, THEMES, type ThemeColors } from '../themes';
@@ -60,17 +63,29 @@ function readThemeColors(settingsFile: string): ThemeColors {
 }
 
 /** Restart as the app proper. The new process starts once this one is gone. */
-function relaunch(): void {
+function relaunch(attach = false): void {
 	const execPath =
 		process.platform === 'win32'
 			? process.env.PORTABLE_EXECUTABLE_FILE
 			: (resolveAppImagePath() ?? undefined);
-	app.relaunch({ args: process.argv.slice(1), ...(execPath ? { execPath } : {}) });
+	const args = process.argv.slice(1).filter((arg) => arg !== ATTACH_HOST_FLAG);
+	if (attach) args.push(ATTACH_HOST_FLAG);
+	app.relaunch({ args, ...(execPath ? { execPath } : {}) });
 }
 
 export async function runHostTakeover(userDataDir: string, holder: DataDirHolder): Promise<void> {
 	if (!app.requestSingleInstanceLock()) {
 		// The window is already open, in another launch of the app: that one comes forward.
+		app.exit(0);
+		return;
+	}
+	// A desktop already runs beside this host: bring it forward (its own instance lock does that).
+	// An unpackaged build takes no such lock, so there this would only open a second one.
+	const attached = resolveMaestroPaths({
+		env: { MAESTRO_USER_DATA: attachedProfileDir(userDataDir) },
+	});
+	if (app.isPackaged && readLiveCliServer(attached)) {
+		relaunch(true);
 		app.exit(0);
 		return;
 	}
@@ -136,6 +151,11 @@ export async function runHostTakeover(userDataDir: string, holder: DataDirHolder
 		open: () => {
 			logger.info('The headless host handed the data directory over', LOG_CONTEXT);
 			relaunch();
+			leave();
+		},
+		attach: () => {
+			logger.info('Opening beside the headless host', LOG_CONTEXT);
+			relaunch(true);
 			leave();
 		},
 		quit: leave,

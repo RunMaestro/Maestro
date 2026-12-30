@@ -111,6 +111,7 @@ import {
 import { buildStarredSessionCommands } from './commands/starredSessionCommands';
 import { buildFederationCommands } from './commands/federationCommands';
 import { requestUnlinkStation } from '../LinkStationModal';
+import { isAttachedToHost, requestTakeOverFromHost } from '../../services/attachedHost';
 import { useFederationStationStore } from '../../services/federationStations';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import {
@@ -799,6 +800,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			linkStationShortcut: shortcuts.linkFederationStation,
 			linkedStations: linkedStations.map(({ remoteId, label }) => ({ remoteId, name: label })),
 			requestUnlinkStation,
+			...(!isWebDesktop() && isLifecycleOwner && isAttachedToHost()
+				? { takeOverFromHost: requestTakeOverFromHost }
+				: {}),
 			setQuickActionOpen,
 		});
 	}, [

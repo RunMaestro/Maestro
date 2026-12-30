@@ -64,6 +64,7 @@ describe('taking over from a headless host', () => {
 			}),
 			show: (view) => views.push(view),
 			open: vi.fn(),
+			attach: vi.fn(),
 			quit: vi.fn(),
 			sleep: (ms) =>
 				new Promise((resolve) => {
@@ -95,6 +96,20 @@ describe('taking over from a headless host', () => {
 		});
 		expect(deps.requestStop).toHaveBeenCalledTimes(1);
 		expect(deps.requestStop).toHaveBeenCalledWith({});
+		expect(reserved).toBe(false);
+	});
+
+	it('opens beside a busy host without stopping it or keeping its directory', async () => {
+		const controller = createTakeoverController({ kind: 'host', pid: 7 }, deps);
+		controller.start();
+		await flush();
+		controller.act('attach');
+		await flush();
+		expect(deps.attach).toHaveBeenCalledTimes(1);
+		expect(deps.open).not.toHaveBeenCalled();
+		// The one question asked at the start, never a stop or a hold.
+		expect(deps.requestStop).toHaveBeenCalledTimes(1);
+		expect(gone).toBe(false);
 		expect(reserved).toBe(false);
 	});
 

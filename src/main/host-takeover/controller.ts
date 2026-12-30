@@ -41,6 +41,8 @@ export interface TakeoverDeps {
 	show(view: TakeoverView): void;
 	/** The directory is this process's: open the app. */
 	open(): void;
+	/** Open the app beside the host, which goes on. */
+	attach(): void;
 	quit(): void;
 	sleep(ms: number): Promise<void>;
 	now(): number;
@@ -188,6 +190,12 @@ export function createTakeoverController(
 			}
 			if (action === 'retry') return start();
 			if (stopping || holder.kind === 'tui') return;
+			if (action === 'attach') {
+				flow += 1;
+				deps.unreserve();
+				deps.attach();
+				return;
+			}
 			if (action === 'when-finished') begin(whenFinished);
 			else if (action === 'now') begin(now);
 			else if (action === 'back') begin((current) => choose(current));

@@ -12,6 +12,8 @@ import { app } from 'electron';
 
 import { DEMO_DATA_PATH, DEMO_MODE, resolveSharedDataPath } from '../constants';
 import { logger } from '../utils/logger';
+import { ATTACH_HOST_FLAG } from '../../shared/hostAttach';
+import { prepareAttachedProfile } from './attached-profile';
 import { claimDataDirForDesktop, type DataDirClaim } from './data-dir-guard';
 
 export interface StartupDataDir {
@@ -23,6 +25,11 @@ export interface StartupDataDir {
 	 */
 	productionDataPath: string;
 	claim: DataDirClaim;
+	/**
+	 * The directory of the headless host this launch runs beside, when the person asked for that
+	 * (`src/shared/hostAttach.ts`). `userDataDir` is then the attached profile, not the host's.
+	 */
+	attachedHostDir?: string;
 }
 
 let current: StartupDataDir | undefined;
@@ -49,7 +56,7 @@ export function claimStartupDataDir(): StartupDataDir {
 		console.log(`[DEV MODE] Using production data directory: ${app.getPath('userData')}`);
 	}
 
-	const userDataDir = app.getPath('userData');
+	let userDataDir = app.getPath('userData');
 	// Publish the resolved userData path so shared/cli-server-discovery.ts (used by
 	// both this main process and the maestro-cli) writes/reads the discovery file
 	// in the same data directory the app actually uses. Without this, dev and prod
@@ -59,9 +66,30 @@ export function claimStartupDataDir(): StartupDataDir {
 	// Take the data directory before any store is written. A headless runtime (a TUI
 	// hosting in process, or a detached host) is the only writer while it runs; the
 	// desktop loading its stores on top of one would overwrite its changes (CO-5).
-	const claim = claimDataDirForDesktop(userDataDir, {
-		onLost: (reason) => logger.warn(`Data directory lock lost: ${reason}`, 'DataDirGuard'),
-	});
-	current = { userDataDir, productionDataPath, claim };
+	const claimDir = (dir: string): DataDirClaim =>
+		claimDataDirForDesktop(dir, {
+			onLost: (reason) => logger.warn(`Data directory lock lost: ${reason}`, 'DataDirGuard'),
+		});
+	let claim = claimDir(userDataDir);
+	let attachedHostDir: string | undefined;
+	// Asked again at every launch: with the host gone by now, the flag means nothing.
+	if (
+		claim.outcome === 'blocked' &&
+		claim.holder.kind === 'host' &&
+		process.argv.includes(ATTACH_HOST_FLAG)
+	) {
+		attachedHostDir = userDataDir;
+		userDataDir = prepareAttachedProfile(attachedHostDir);
+		app.setPath('userData', userDataDir);
+		process.env.MAESTRO_USER_DATA = userDataDir;
+		claim = claimDir(userDataDir);
+		logger.info(`Running beside the headless host on ${attachedHostDir}`, 'DataDirGuard');
+	}
+	current = {
+		userDataDir,
+		productionDataPath,
+		claim,
+		...(attachedHostDir ? { attachedHostDir } : {}),
+	};
 	return current;
 }

@@ -2823,10 +2823,18 @@ The desktop app runs the same steps: right-click a hosted agent and choose **Mov
 A data directory has one owner at a time: a lock file (`maestro-runtime.lock`) in the directory says who. `host start` refuses a directory the desktop app or another host already holds, and says which. The desktop app never loads on top of a headless host, because its stores would overwrite the host's writes. It takes the directory over instead:
 
 - **The host is idle:** Maestro stops it and opens. There is nothing to answer.
-- **The host is busy:** a window lists the work in flight. **Take over when finished** waits and opens Maestro by itself, the same as `host stop --wait`. **Stop work and take over** ends the work now, the same as `host stop --force`. **Leave it running** closes the window and changes nothing.
+- **The host is busy:** a window lists the work in flight. **Take over when finished** waits and opens Maestro by itself, the same as `host stop --wait`. **Stop work and take over** ends the work now, the same as `host stop --force`. **Open alongside** opens Maestro and leaves the host running (below). **Leave it running** closes the window and changes nothing.
 - **A TUI holds the directory:** the window says so, and Maestro opens once you quit the TUI.
 
 Messages still waiting in the host's queue move to the desktop and run there. For up to a minute while Maestro restarts, `host start` refuses the directory, so nothing takes it in between.
+
+**Open alongside** shows the host's agents in the desktop app as hosted agents, in a **Background Host** group. The host goes on running every turn, and an agent you create goes to the host. To ask for it without the window, start the app with `--attach-host`: on macOS, `open -a Maestro --args --attach-host`. The flag does nothing when no headless host is running.
+
+- **Its own profile:** the app keeps its state in `attached-desktop` inside the data directory. It copies your settings from the host each time it opens. A setting you change while it is open alongside stays in that copy and is replaced the next time.
+- **Off while alongside:** Cue, Pianola, Computer History, and the persistent web link. The host does its own work, and nothing runs twice.
+- **Not shown:** agents that the host has moved to another computer, and the host's group chats and usage statistics.
+- **`maestro-cli` talks to the host,** so commands that open something in the desktop app do not reach this window.
+- **Take over later:** choose **Take Over From Background Host** in the command palette or on the **Background Host** group. Maestro restarts and takes the directory over as described above. Messages you typed and did not send stay in the attached profile.
 
 The data directory is resolved the way the desktop app resolves it (under `~/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `%APPDATA%` on Windows). `--data-dir <path>` or the `MAESTRO_USER_DATA` environment variable points the host somewhere else, and every other `maestro-cli` command honors the same variable, so set it in the environment of the commands that should reach that host. A directory that settings sync through a custom sync path is refused: the lock cannot see another machine writing there.
 

@@ -28,11 +28,13 @@ export type TakeoverView =
 	| { phase: 'tui'; pid: number; computer?: string }
 	| { phase: 'failed'; message: string };
 
-export type TakeoverAction = 'when-finished' | 'now' | 'back' | 'retry' | 'quit';
+/** `attach`: open beside the host and leave it running (`hostAttach.ts`). */
+export type TakeoverAction = 'when-finished' | 'now' | 'attach' | 'back' | 'retry' | 'quit';
 
 export const TAKEOVER_ACTIONS: readonly TakeoverAction[] = [
 	'when-finished',
 	'now',
+	'attach',
 	'back',
 	'retry',
 	'quit',
