@@ -165,7 +165,7 @@ describe('ClaudeOutputParser', () => {
 		});
 	});
 
-	describe('extractNotice (cyber refusals)', () => {
+	describe('extractRefusal (cyber refusal notice)', () => {
 		const refusal = (id: string) => ({
 			type: 'assistant',
 			message: {
@@ -182,18 +182,40 @@ describe('ClaudeOutputParser', () => {
 			},
 		});
 
-		it('words a cyber refusal once per API message', () => {
+		const reply = {
+			type: 'assistant',
+			message: { id: 'msg_b', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [] },
+		};
+		const result = { type: 'result', stop_reason: 'end_turn' };
+
+		it('words a refusal the turn ended on', () => {
 			const p = new ClaudeOutputParser();
-			expect(p.extractNotice(refusal('msg_a'))).toMatch(/cyber safeguards refused the request/);
-			expect(p.extractNotice(refusal('msg_a'))).toBeNull();
-			expect(p.extractNotice(refusal('msg_b'))).not.toBeNull();
+			expect(p.extractRefusal(refusal('msg_a'))).toBeNull();
+			expect(p.extractRefusal({ ...result, stop_reason: 'refusal' })?.notice).toMatch(
+				/cyber safeguards refused the request/
+			);
 		});
 
-		it('has no notice for an ordinary assistant message', () => {
+		it('words a refusal whose turn never wrote its ending', () => {
 			const p = new ClaudeOutputParser();
-			expect(
-				p.extractNotice({ type: 'assistant', message: { id: 'm', stop_reason: 'end_turn' } })
-			).toBeNull();
+			p.extractRefusal(refusal('msg_a'));
+			expect(p.endRefusal()?.notice).toMatch(/cyber safeguards refused the request/);
+		});
+
+		// Claude Code: "safeguards stopped the response above · continuing once".
+		it('has no notice when Claude answered after the refusal', () => {
+			const p = new ClaudeOutputParser();
+			p.extractRefusal(refusal('msg_a'));
+			p.extractRefusal(reply);
+			const turn = p.extractRefusal(result);
+			expect(turn?.recovered).toBe(true);
+			expect(turn?.notice).toBeUndefined();
+		});
+
+		it("does not word a subagent's refusal", () => {
+			const p = new ClaudeOutputParser();
+			p.extractRefusal({ ...refusal('msg_a'), parent_tool_use_id: 'toolu_1' });
+			expect(p.extractRefusal(result)).toBeNull();
 		});
 	});
 

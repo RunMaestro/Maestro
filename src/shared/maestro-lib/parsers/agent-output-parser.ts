@@ -406,25 +406,12 @@ export interface AgentOutputParser {
 	extractCallTiming?(raw: unknown): CallTimingSignal | null;
 
 	/**
-	 * A nonfatal notice the user must see that rides on an event the parser
-	 * otherwise turns into something else (e.g. Claude's assistant message that
-	 * ended in a cyber-safeguard refusal: the event is still the assistant's
-	 * text, and the refusal would be silent). The main process shows it on the
-	 * same channel as a `warning` event. Runs before `parseJsonObject`.
-	 *
-	 * Optional. Return `null` for every event without a notice, and return a
-	 * given notice once (a provider can repeat one message across events).
-	 *
-	 * @param raw - The raw JSON object as the provider emitted it
-	 */
-	extractNotice?(raw: unknown): string | null;
-
-	/**
 	 * What the model's refusals came to in a turn, returned once, on the event that
 	 * ends the turn. Stateful: the host passes it every raw event exactly once,
 	 * before `detectErrorFromParsed`, because a provider can also report a refused
 	 * turn as a failed one. Check `recovered` before acting: a refusal the provider
-	 * recovered from by itself is reported too, for the statistics.
+	 * recovered from by itself is reported too, for the statistics. Set `notice` on one
+	 * that stands when the turn would otherwise end without a word about it.
 	 *
 	 * Optional. Implement it only from the provider's structured evidence.
 	 *

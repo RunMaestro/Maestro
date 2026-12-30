@@ -11,7 +11,11 @@
  * @see https://github.com/anthropics/claude-code
  */
 
-import { describeClaudeCyberRefusal, parseClaudeCyberRefusal } from '../../claudeCyberRefusal';
+import {
+	describeClaudeCyberRefusal,
+	parseClaudeCyberRefusal,
+	type ClaudeCyberRefusal,
+} from '../../claudeCyberRefusal';
 import { createClaudeRefusalTracker, type TurnRefusal } from '../../modelRefusal';
 import type { ToolType, AgentError, CallUsage } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
@@ -310,8 +314,8 @@ export class ClaudeOutputParser extends BaseOutputParser {
 
 	/** The model the main thread's last call ran on; prices an estimate. */
 	private lastMainModel: string | undefined;
-	/** Cyber refusals already reported: Claude repeats one message per content block. */
-	private readonly reportedCyberRefusals = new Set<string>();
+	/** The running turn's newest cyber refusal, with the account's verification status. */
+	private cyberRefusal: ClaudeCyberRefusal | null = null;
 	/** Whether the running turn's last word is a refusal. */
 	private readonly refusalTracker = createClaudeRefusalTracker();
 
@@ -355,32 +359,35 @@ export class ClaudeOutputParser extends BaseOutputParser {
 		return event;
 	}
 
-	/**
-	 * Transform a parsed Claude message into a normalized ParsedEvent
-	 */
-	/**
-	 * A turn that ends in a cyber-safeguard refusal is otherwise silent: the
-	 * assistant event still parses as (often empty) text. Word it, with the
-	 * account's Cyber Verification Program status as the API gave it.
-	 */
-	extractNotice(raw: unknown): string | null {
-		const refusal = parseClaudeCyberRefusal(raw);
-		if (!refusal) return null;
-		if (refusal.messageId) {
-			if (this.reportedCyberRefusals.has(refusal.messageId)) return null;
-			this.reportedCyberRefusals.add(refusal.messageId);
-		}
-		return describeClaudeCyberRefusal(refusal);
-	}
-
 	extractRefusal(raw: unknown): TurnRefusal | null {
-		return this.refusalTracker.observe(raw);
+		const event = raw as { type?: unknown; parent_tool_use_id?: unknown } | null;
+		// A subagent's refusal is its parent turn's business, as in the tracker.
+		if (!event?.parent_tool_use_id) {
+			this.cyberRefusal = parseClaudeCyberRefusal(raw) ?? this.cyberRefusal;
+		}
+		const turn = this.refusalTracker.observe(raw);
+		return event?.type === 'result' ? this.wordRefusal(turn) : turn;
 	}
 
 	endRefusal(): TurnRefusal | null {
-		return this.refusalTracker.end();
+		return this.wordRefusal(this.refusalTracker.end());
 	}
 
+	/**
+	 * The turn is over. One that ends in a cyber-safeguard refusal is otherwise silent
+	 * (it parses as often empty text), so word it. Never earlier: Claude Code can
+	 * answer after a refusal, and then nothing stopped the turn.
+	 */
+	private wordRefusal(turn: TurnRefusal | null): TurnRefusal | null {
+		const cyber = this.cyberRefusal;
+		this.cyberRefusal = null;
+		if (!turn || turn.recovered || !cyber || turn.refusal.category !== 'cyber') return turn;
+		return { ...turn, notice: describeClaudeCyberRefusal(cyber) };
+	}
+
+	/**
+	 * Transform a parsed Claude message into a normalized ParsedEvent
+	 */
 	private transformMessage(msg: ClaudeRawMessage): ParsedEvent {
 		// Handle system/init messages
 		if (msg.type === 'system' && msg.subtype === 'init') {

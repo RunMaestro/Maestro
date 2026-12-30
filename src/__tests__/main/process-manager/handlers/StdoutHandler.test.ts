@@ -1038,24 +1038,6 @@ describe('StdoutHandler', () => {
 			},
 		};
 
-		it('shows the refusal once on stderr, even when Claude repeats the message', () => {
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: new ClaudeOutputParser(),
-			});
-			const stderrSpy = vi.fn();
-			emitter.on('stderr', stderrSpy);
-
-			sendJsonLine(handler, sessionId, refusal);
-			sendJsonLine(handler, sessionId, refusal);
-
-			expect(stderrSpy).toHaveBeenCalledTimes(1);
-			const text = stderrSpy.mock.calls[0][1] as string;
-			expect(text).toMatch(/cyber safeguards refused the request/);
-			expect(text).toMatch(/did not report an active Cyber Verification Program grant/);
-		});
-
 		const refusedResult = {
 			type: 'result',
 			subtype: 'success',
@@ -1064,6 +1046,22 @@ describe('StdoutHandler', () => {
 			session_id: 'claude-session',
 			result: 'API Error: refused',
 		};
+
+		it('words a refusal that stands once, when the turn ends', () => {
+			const { handler, emitter, sessionId } = createClaudeContext();
+			const stderrSpy = vi.fn();
+			emitter.on('stderr', stderrSpy);
+
+			sendJsonLine(handler, sessionId, refusal);
+			sendJsonLine(handler, sessionId, refusal);
+			expect(stderrSpy).not.toHaveBeenCalled();
+			sendJsonLine(handler, sessionId, refusedResult);
+
+			expect(stderrSpy).toHaveBeenCalledTimes(1);
+			const text = stderrSpy.mock.calls[0][1] as string;
+			expect(text).toMatch(/cyber safeguards refused the request/);
+			expect(text).toMatch(/did not report an active Cyber Verification Program grant/);
+		});
 
 		it('reports the refused turn when it ends, ahead of any error it also ends on', () => {
 			const { handler, emitter, sessionId } = createClaudeContext();
@@ -1095,6 +1093,7 @@ describe('StdoutHandler', () => {
 			const chat = vi.fn();
 			const record = vi.fn();
 			emitter.on('model-refusal', chat);
+			emitter.on('stderr', chat);
 			emitter.on('turn-refused', record);
 
 			sendJsonLine(handler, sessionId, refusal);
@@ -1124,6 +1123,7 @@ describe('StdoutHandler', () => {
 			const refusalSpy = vi.fn();
 			const record = vi.fn();
 			emitter.on('model-refusal', refusalSpy);
+			emitter.on('stderr', refusalSpy);
 			emitter.on('turn-refused', record);
 
 			sendJsonLine(handler, sessionId, refusal);
