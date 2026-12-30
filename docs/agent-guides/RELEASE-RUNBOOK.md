@@ -155,6 +155,9 @@ Each owner, for their branch only:
 - Marketing copy that makes users want to update, not a changelog. Only changes
   a user saw. Cut refactors, type changes, tests, dependency bumps, docs syncs,
   and fixes nobody experienced. No source file paths or function names.
+- Never mention dormant, disabled, internal, or dev-only work, in any version.
+  A feature that ships switched off gets no entry until a release turns it on
+  for users. Release notes are for users, not for the maintainer and developers.
 - The audit runs both ways: also find user-visible features that shipped and
   never got written up, and promote them over weaker entries.
 - Significant prompt changes are user-facing, even though they are markdown.
