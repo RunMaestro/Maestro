@@ -6,7 +6,7 @@
  * it ends temporary HTTPS access, and leaves the other transports on.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Laptop } from 'lucide-react';
 import type { RemoteAccessState } from '../../../shared/remoteDesktopAccess';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
@@ -44,7 +44,9 @@ export function RemoteDesktopAccessModal({ theme }: { theme: Theme }) {
 	const [selectedId, setSelectedId] = useState<string>();
 	const handledFocusId = useRef<string>();
 
-	useEffect(() => {
+	// Before paint: a passive effect would show the access step, then swap it for
+	// the request, and a click could land on the step that is about to go.
+	useLayoutEffect(() => {
 		if (!state) return;
 		const next = selectRequest(state, selectedId, handledFocusId.current);
 		if (next.focusId) {

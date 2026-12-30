@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Ref } from 'react';
+import { useRef, useState, type Ref } from 'react';
 import type { RemoteAccessState } from '../../../shared/remoteDesktopAccess';
 import type { Theme } from '../../types';
 import { ThemedSelect } from '../shared/ThemedSelect';
@@ -48,11 +48,15 @@ export function AccessStep({
 	const locked = pending || state.enabled || !!activeTransport(state);
 
 	// Consent is to one exposure. It never carries to another transport or network,
-	// including one the computer changed by itself.
-	useEffect(() => {
+	// including one the computer changed by itself. Reset while rendering, not in an
+	// effect: an effect leaves a gap where the old consent answers for the new one.
+	const exposure = `${transport}:${network}`;
+	const [consentExposure, setConsentExposure] = useState(exposure);
+	if (consentExposure !== exposure) {
+		setConsentExposure(exposure);
 		setConsent(false);
 		setConsentMissing(false);
-	}, [transport, network]);
+	}
 
 	const enable = () => {
 		if (!consent) {
