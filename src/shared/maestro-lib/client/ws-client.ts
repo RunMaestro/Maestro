@@ -1132,6 +1132,7 @@ class WsMaestroClient implements MaestroClient {
 		const conn = new BridgeConnection({
 			...(endpoint ? { endpoint } : { userDataDir: this.options.userDataDir }),
 			strictReplies: true,
+			waitWhileReceiving: true,
 			query,
 			WebSocketImpl: this.options.WebSocketImpl,
 			onFrame: (frame) => this.onFrame(attempt, conn, frame),
@@ -1706,14 +1707,26 @@ class WsMaestroClient implements MaestroClient {
 		}
 	}
 
-	/** A ping per interval; silence after one means the host is gone. Any frame ends the wait. */
+	/** A ping per interval; silence after one means the host is gone. */
 	private heartbeat(): void {
 		if (!this.conn || this.state !== 'connected') return;
 		this.conn.send({ type: 'ping' });
-		if (this.silenceTimer) return;
+		if (!this.silenceTimer) this.awaitBytes(this.conn);
+	}
+
+	/**
+	 * Any frame ends the wait. So does part of one: on a slow link a large frame takes longer than
+	 * the timeout to arrive, and dropping the link would only start the same transfer again.
+	 */
+	private awaitBytes(conn: BridgeConnection): void {
+		const seenBytes = conn.bytesReceived;
 		this.silenceTimer = unref(
 			setTimeout(() => {
 				this.silenceTimer = undefined;
+				if (conn.bytesReceived > seenBytes) {
+					this.awaitBytes(conn);
+					return;
+				}
 				this.handleDrop('The Maestro desktop stopped answering.');
 			}, this.heartbeatTimeoutMs)
 		);
