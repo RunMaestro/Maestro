@@ -60,6 +60,28 @@ describe('the profile of a desktop beside a headless host', () => {
 		]);
 	});
 
+	it('reports as the install it belongs to, and leaves the time that install still owes', () => {
+		const hostFile = path.join(hostDir, 'checkin-id.json');
+		fs.writeFileSync(
+			settingsFile(),
+			JSON.stringify({
+				autoRunStats: { totalRuns: 4 },
+				leaderboardDeltaOutbox: [{ id: 'a', deltaMs: 60_000, deltaRuns: 1, queuedAt: 1 }],
+				leaderboardUncommittedAutoRunMs: 90_000,
+			})
+		);
+		// A host no desktop has opened yet has no id: that must not stop the launch.
+		prepareAttachedProfile(hostDir);
+		fs.writeFileSync(hostFile, JSON.stringify({ installId: 'the-host' }));
+		prepareAttachedProfile(hostDir);
+
+		expect(readProfile('checkin-id.json')).toEqual({ installId: 'the-host' });
+		const settings = readProfile('maestro-settings.json');
+		expect(settings.autoRunStats).toEqual({ totalRuns: 4 });
+		expect(settings).not.toHaveProperty('leaderboardDeltaOutbox');
+		expect(settings).not.toHaveProperty('leaderboardUncommittedAutoRunMs');
+	});
+
 	it('refuses settings it cannot read rather than opening with none', () => {
 		fs.writeFileSync(settingsFile(), '{ not json');
 		expect(() => prepareAttachedProfile(hostDir)).toThrow();

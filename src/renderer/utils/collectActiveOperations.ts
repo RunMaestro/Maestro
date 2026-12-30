@@ -8,6 +8,9 @@
  * Used both by the quit-confirmation check (decide whether to warn) and by the
  * "Quit when idle" watcher (decide when everything has finally gone quiet).
  *
+ * An agent on a Federation host is absent too: its turns and Auto Runs are the
+ * host's, and they go on when this app quits.
+ *
  * Feedback drafts are deliberately absent. They persist to disk and are
  * resumable, and every confirmed quit writes out the editor open in each window
  * first (`saveSessionsAndConfirmQuit`), so a draft is neither an operation to
@@ -19,6 +22,22 @@ import { useBatchStore, selectActiveBatchSessionIds } from '../stores/batchStore
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { getBusyGroupChatIds } from './groupChatStatus';
 import { getActiveShellCommandCount } from '../services/shellCommand';
+import { hostedTargetOf } from '../services/hostedTurns';
+import type { Session } from '../types';
+
+/** The agents thinking on this computer, whose work a quit interrupts. */
+export function busyAgentsHere(sessions: readonly Session[]): Session[] {
+	return sessions.filter(
+		(s) =>
+			s.state === 'busy' && s.busySource === 'ai' && s.toolType !== 'terminal' && !hostedTargetOf(s)
+	);
+}
+
+/** The Auto Runs working on this computer, out of `runIds`. */
+export function autoRunsHere(sessions: readonly Session[], runIds: readonly string[]): string[] {
+	const hosted = new Set(sessions.filter((s) => hostedTargetOf(s)).map((s) => s.id));
+	return runIds.filter((id) => !hosted.has(id));
+}
 
 export interface ActiveOperationsSnapshot {
 	/** Number of AI agents currently thinking (busySource 'ai', non-terminal). */
@@ -105,16 +124,14 @@ export async function collectActiveOperations(
 	const ignored = new Set(options.ignoreAutoRunSessionIds ?? []);
 
 	// Thinking AI agents (terminal-driven busy state doesn't count here).
-	const busyAgents = sessions.filter(
-		(s) =>
-			s.state === 'busy' && s.busySource === 'ai' && s.toolType !== 'terminal' && !ignored.has(s.id)
-	);
+	const busyAgents = busyAgentsHere(sessions).filter((s) => !ignored.has(s.id));
 
 	// Auto Run batches in progress (processor may sit between tasks with the
 	// agent momentarily idle, so this is tracked independently of busy state).
-	const activeBatchSessionIds = selectActiveBatchSessionIds(useBatchStore.getState()).filter(
-		(id) => !ignored.has(id)
-	);
+	const activeBatchSessionIds = autoRunsHere(
+		sessions,
+		selectActiveBatchSessionIds(useBatchStore.getState())
+	).filter((id) => !ignored.has(id));
 
 	// Running terminal child processes (long builds, test runs, etc.).
 	const activeTerminalTasks = await getActiveTerminalTasks(sessions);
