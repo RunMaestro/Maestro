@@ -9,9 +9,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RouteLogLike } from '../../../quickChatRouting';
 import type { NativeSessionBinding } from '../../agents/providerSwap';
 import type { ClosedConversation } from '../conversations';
+import { QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS } from '../follow-up';
 import {
 	createQuickChatRouter,
-	QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS,
 	QUICK_CHAT_MODEL_TIMEOUT_MS,
 	type RoutableAgent,
 	type RoutableTab,

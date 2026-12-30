@@ -32,15 +32,10 @@ import {
 } from '../agents/providerSwap';
 import type { ClosedConversation } from './conversations';
 
-export { mayFollowUp, type RouteCandidate } from '../../quickChatRouting';
+export { type RouteCandidate } from '../../quickChatRouting';
 
 /** How long the routing model gets. Past this the message is routed without it. */
 export const QUICK_CHAT_MODEL_TIMEOUT_MS = 20_000;
-/**
- * How long it gets to say which question a message follows up on. Shorter: the message only waits
- * to learn whether it may start now, and no answer means it may.
- */
-export const QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS = 8_000;
 
 /** The fields of an AI tab the router reads. */
 export interface RoutableTab extends ProviderSwitchTab {
@@ -103,8 +98,7 @@ export interface QuickChatRouter<A extends RoutableAgent> {
 	 * Ask the model alone which of `shortlist` a message belongs with: its index, `'new'` for none of
 	 * them, or null when it gave no usable answer in time.
 	 *
-	 * For a message sent while the chat is mid-reply, list the chat's latest questions and pass
-	 * {@link QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS}. `mayFollowUp` says whether that is worth asking.
+	 * `placeFollowUp()` in `follow-up.ts` asks it for a message sent while the chat is mid-reply.
 	 */
 	pick(
 		agent: A,

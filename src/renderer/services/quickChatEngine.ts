@@ -77,13 +77,14 @@ import { steerQueuedItem } from './chatSteering';
 import { leftBarAgentOrder } from '../utils/leftBarOrder';
 import { generateId } from '../utils/ids';
 import { buildQuickChatContext } from '../../shared/quickChatContext';
-import {
-	collectRouteText,
-	mayFollowUp,
-	ROUTE_SHORTLIST_SIZE,
-	type RouteCandidate,
-} from '../../shared/quickChatRouting';
 import { resolveQuickChatTurnSettings } from '../../shared/quickChatTurnSettings';
+import {
+	isQuickChatCommand,
+	needsFollowUpCheck,
+	placeFollowUp,
+	runsBesideChat,
+	type QuickChatQuestion,
+} from '../../shared/maestro-lib/quick-chat/follow-up';
 import { prependMergedContext } from '../../shared/maestro-lib/turns/prompt';
 import { isUserTurnStart } from '../../shared/maestro-lib/agents/rules';
 import { downscaleImageDataUrl } from '../utils/imageData';
@@ -100,7 +101,6 @@ import {
 } from './hostedTurns';
 import {
 	askRoutingModel,
-	FOLLOW_UP_MODEL_TIMEOUT_MS,
 	reopenClosedConversation,
 	routeQuickChatMessage,
 } from './quickChatRouter';
@@ -716,30 +716,17 @@ function isTabTaken(c: Chat, session: Session, tabId: string): boolean {
 	);
 }
 
-/** A slash command acts on the conversation it is typed into, exactly as typed. */
-function isSlashCommand(turn: Turn): boolean {
-	return turn.text.trimStart().startsWith('/');
-}
-
 /** Whether a turn is in a tab of its own beside the chat's tab, not (yet) moved into it. */
 function isBeside(turn: Turn): boolean {
 	return !!turn.besideTabId && turn.tabId !== turn.besideTabId;
 }
 
-/**
- * Whether a message bound for `tabId` runs beside it instead of waiting for it.
- *
- * Only a tab Quick Chat put on the agent is stepped around: it holds quick
- * questions. In a tab of the user's own work, a message sent mid-reply is about
- * that work, so it queues there and can be steered in. So does a slash command,
- * which acts on the conversation it is typed into.
- */
+/** Whether a message bound for `tabId` runs beside it instead of waiting for it. */
 function runsBeside(c: Chat, session: Session, turn: Turn, tabId: string): boolean {
-	return (
-		isQuickChatTab(findTab(session, tabId)) &&
-		!isSlashCommand(turn) &&
-		isTabTaken(c, session, tabId)
-	);
+	return runsBesideChat(turn.text, {
+		quickChat: isQuickChatTab(findTab(session, tabId)),
+		taken: isTabTaken(c, session, tabId),
+	});
 }
 
 /**
@@ -1449,46 +1436,33 @@ async function deliverBeside(
 	return true;
 }
 
-/** One of the chat's questions, and what a follow-up check is shown of it. */
-interface AskedTurn {
-	turn: Turn;
-	pending: boolean;
-	candidate: RouteCandidate;
-}
-
-/** The chat's latest questions before `turn`, in the chat's tab and beside it, oldest first. */
-function askedBefore(c: Chat, turn: Turn, session: Session, homeTabId: string): AskedTurn[] {
-	const asked = c.turns
-		.slice(0, c.turns.indexOf(turn))
-		.filter((t) => t.tabId === homeTabId || t.besideTabId === homeTabId)
-		.slice(-ROUTE_SHORTLIST_SIZE);
-	return asked.map((t, index) => {
+/** The chat's questions before `turn`, in the chat's tab and beside it, oldest first. */
+function askedBefore(
+	c: Chat,
+	turn: Turn,
+	session: Session,
+	homeTabId: string
+): QuickChatQuestion[] {
+	return c.turns.slice(0, c.turns.indexOf(turn)).flatMap((t) => {
+		if (!t.tabId || (t.tabId !== homeTabId && t.besideTabId !== homeTabId)) return [];
 		const { route, reply } = turnView(session, t);
-		const said = reply.filter((m) => m.role === 'assistant');
-		return {
-			turn: t,
-			pending: isActive(route.status),
-			candidate: {
-				key: t.id,
-				kind: 'open',
-				title: '',
-				text: collectRouteText([
-					{ source: 'user', text: t.text },
-					...said.map((m) => ({ source: 'ai', text: m.text })),
-				]),
-				lastActiveAt: said.at(-1)?.timestamp ?? t.timestamp,
-				current: index === asked.length - 1,
+		return [
+			{
+				id: t.id,
+				text: t.text,
+				askedAt: t.timestamp,
+				answers: reply.filter((m) => m.role === 'assistant'),
+				tabId: t.tabId,
+				pending: isActive(route.status),
 			},
-		};
+		];
 	});
 }
 
 /**
- * Place a message that may follow up on an answer still being written. The routing
- * model says which question it is about. When that one is unanswered, the message
- * waits for it, in its tab, where it can be steered in or sent off on its own. In
- * every other case (another subject, an answer already given, no word from the
- * model) it starts now.
+ * Deliver a message that may follow up on an answer still being written. The
+ * library says where it goes. One that waits is queued in the tab of the answer
+ * it is about, where it can be steered in or sent off on its own.
  */
 async function deliverFollowUp(
 	c: Chat,
@@ -1499,35 +1473,37 @@ async function deliverFollowUp(
 ): Promise<void> {
 	try {
 		const session = findSession(sessionId);
-		const asked = session ? askedBefore(c, turn, session, homeTabId) : [];
-		const answer =
-			session && turn.phase === 'searching' && asked.some((a) => a.pending)
-				? await askRoutingModel(
-						session,
-						turn.text,
-						asked.map((a) => a.candidate),
-						FOLLOW_UP_MODEL_TIMEOUT_MS
-					)
-				: null;
+		// Stop pressed, or the agent removed, while an earlier message was checked.
+		const wanted = session && turn.phase === 'searching';
+		const place = await placeFollowUp({
+			homeTabId,
+			questions: wanted ? askedBefore(c, turn, session, homeTabId) : [],
+			current: (id) => {
+				const live = findSession(sessionId);
+				const asked = c.turns.find((t) => t.id === id);
+				if (!live || !asked?.tabId) return undefined;
+				return { tabId: asked.tabId, pending: isActive(turnView(live, asked).route.status) };
+			},
+			runsBeside: () => {
+				const live = findSession(sessionId);
+				return !!live && runsBeside(c, live, turn, homeTabId);
+			},
+			pick: async (shortlist, timeoutMs) =>
+				session ? askRoutingModel(session, turn.text, shortlist, timeoutMs) : null,
+		});
 		// Stop pressed meanwhile.
 		if (turn.phase !== 'searching') return;
-		const live = findSession(sessionId);
-		if (!live) {
+		if (!findSession(sessionId)) {
 			fail(turn, 'The agent is no longer available');
 			return;
 		}
-		// Read again: answers may have finished while the model was asked.
-		if (runsBeside(c, live, turn, homeTabId)) {
-			const about = typeof answer === 'number' ? asked[answer]?.turn : undefined;
-			const waitsIn = about && isActive(turnView(live, about).route.status) ? about.tabId : null;
-			if (waitsIn && waitsIn !== homeTabId) {
-				turn.besideTabId = homeTabId;
-				followTab(c, turn, waitsIn);
-				deliverToTab(c, turn, sessionId, waitsIn, 'new');
-				return;
-			}
-			if (!waitsIn && (await deliverBeside(c, turn, sessionId, homeTabId))) return;
+		if (place.kind === 'wait') {
+			turn.besideTabId = homeTabId;
+			followTab(c, turn, place.tabId);
+			deliverToTab(c, turn, sessionId, place.tabId, 'new');
+			return;
 		}
+		if (place.kind === 'beside' && (await deliverBeside(c, turn, sessionId, homeTabId))) return;
 		followTab(c, turn, homeTabId);
 		deliverHome(c, turn, sessionId, homeTabId, origin);
 	} catch (error) {
@@ -1556,7 +1532,7 @@ function deliverHome(
 	// Answers that can move into this tab go first, so the message comes after them.
 	mergeFinishedTurns(c);
 	const session = findSession(sessionId);
-	const quiet = !session || isSlashCommand(turn) || isTabTaken(c, session, tabId);
+	const quiet = !session || isQuickChatCommand(turn.text) || isTabTaken(c, session, tabId);
 	const beside = quiet ? [] : c.turns.filter((t) => t.besideTabId === tabId && !t.caughtUp);
 	const told = beside.filter((t) => !isActive(turnView(session, t).route.status));
 	const context = session ? chatContext(session, beside) : undefined;
@@ -1686,23 +1662,14 @@ async function routeAndDeliver(
 			return homeTabId;
 		}
 		// These take their place in line behind a message still being checked.
-		if (c.followUpCheck && (choice?.kind === 'tab' || isSlashCommand(turn))) {
+		if (c.followUpCheck && (choice?.kind === 'tab' || isQuickChatCommand(turn.text))) {
 			await c.followUpCheck;
 			if (!stillWanted()) return homeTabId;
 		}
 		const target = findSession(sessionId);
 		if (choice?.kind !== 'tab' && target && runsBeside(c, target, turn, tabId)) {
-			const pending = askedBefore(c, turn, target, tabId).filter((a) => a.pending);
-			// Images alone say nothing a reader could place, and a tab busy with something
-			// else has no question of the chat's to follow up on.
-			const mayDepend =
-				!!turn.text.trim() &&
-				(!!c.followUpCheck || pending.length > 0) &&
-				mayFollowUp(
-					turn.text,
-					pending.map((a) => a.turn.text)
-				);
-			if (mayDepend) {
+			const asked = askedBefore(c, turn, target, tabId);
+			if (needsFollowUpCheck(turn.text, asked, !!c.followUpCheck)) {
 				const home = tabId;
 				const check = (c.followUpCheck ?? Promise.resolve()).then(() =>
 					deliverFollowUp(c, turn, sessionId, home, origin)
@@ -2064,7 +2031,7 @@ async function moveToNewTab(messageId: string | undefined): Promise<string | nul
 		withdrawn &&
 		!held &&
 		live &&
-		!isSlashCommand(turn) &&
+		!isQuickChatCommand(turn.text) &&
 		isQuickChatTab(findTab(live, homeTabId))
 	) {
 		turn.phase = 'searching';

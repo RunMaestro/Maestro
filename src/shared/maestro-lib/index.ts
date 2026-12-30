@@ -361,6 +361,7 @@ export * from './resilience/retry-engine';
 
 // Which conversation a Quick Chat message belongs in, and reopening it when its tab is closed
 export * from './quick-chat/conversations';
+export * from './quick-chat/follow-up';
 export * from './quick-chat/reopen';
 export * from './quick-chat/route';
 

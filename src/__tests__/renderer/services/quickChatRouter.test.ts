@@ -19,11 +19,11 @@ import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
 	askRoutingModel,
-	FOLLOW_UP_MODEL_TIMEOUT_MS,
 	reopenClosedConversation,
 	resetQuickChatRouterForTests,
 	routeQuickChatMessage,
 } from '../../../renderer/services/quickChatRouter';
+import { QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS } from '../../../shared/maestro-lib/quick-chat/follow-up';
 import {
 	QUICK_CHAT_MODEL_TIMEOUT_MS,
 	type QuickChatRouteContext,
@@ -545,15 +545,15 @@ describe('routeQuickChatMessage', () => {
 				lastActiveAt: 1,
 				current: true,
 			};
-			expect(await askRoutingModel(session, 'why?', [question], FOLLOW_UP_MODEL_TIMEOUT_MS)).toBe(
-				0
-			);
+			expect(
+				await askRoutingModel(session, 'why?', [question], QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS)
+			).toBe(0);
 			expect(groomContext.mock.calls[0][3]).toMatchObject({
 				cheapTurn: true,
 				disableTools: true,
-				timeoutMs: FOLLOW_UP_MODEL_TIMEOUT_MS,
+				timeoutMs: QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS,
 			});
-			expect(FOLLOW_UP_MODEL_TIMEOUT_MS).toBeLessThan(QUICK_CHAT_MODEL_TIMEOUT_MS);
+			expect(QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS).toBeLessThan(QUICK_CHAT_MODEL_TIMEOUT_MS);
 		});
 
 		it('follows the model to the conversation it names', async () => {

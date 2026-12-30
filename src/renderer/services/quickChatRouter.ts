@@ -62,8 +62,6 @@ import {
 	type ResumableSession,
 } from './resumableSession';
 
-export { QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS as FOLLOW_UP_MODEL_TIMEOUT_MS } from '../../shared/maestro-lib/quick-chat/route';
-
 /** How long one agent's closed conversations are reused across back-to-back sends. */
 const CLOSED_CACHE_TTL_MS = 30_000;
 
