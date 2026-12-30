@@ -127,6 +127,16 @@ describe.skipIf(process.platform === 'win32')('on a host', () => {
 		);
 	});
 
+	it('does not list a line that ran its token into the account name', () => {
+		const long = 'x'.repeat(80);
+		write(
+			`.claude-work:sk-ant-oat01-a\n.claude-work-sk-ant-oat01-b\n.claude-work,tok-c\n.claude-${long}\n.claude-ok=tok-d\n`
+		);
+		const run = bash(buildAccountListScript());
+		expect(run.stdout + run.stderr).not.toMatch(/sk-ant|tok-|xxxx/);
+		expect(readAccountList(run.stdout)).toEqual(new Set(['.claude-ok']));
+	});
+
 	it('lists nothing on a host with no accounts and no token file', () => {
 		const run = bash(buildAccountListScript());
 		expect(run.stderr).toBe('');

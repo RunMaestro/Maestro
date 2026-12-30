@@ -103,12 +103,14 @@ export function buildClaudeTokenCheck(account: string): string {
 
 /**
  * Shell text that prints `<marker> <account>` for each Claude account the host's
- * file names. Only a name of that shape is printed, so a line written wrong
- * cannot print its token.
+ * file names. The whole name must be a plain, short account name: a line written
+ * wrong (`.claude-work:sk-ant-...`) starts like one and holds the token.
  */
 export function buildClaudeTokenAccountList(marker: string): string {
 	return (
 		`if [ -r ${FILE} ]; then while IFS=$'= \\t\\r' read -r _mt_n _mt_v || [ -n "$_mt_n" ]; do ` +
-		`case "$_mt_n" in .claude|.claude-*) echo "${marker} $_mt_n";; esac; done < ${FILE}; fi`
+		`case "$_mt_n" in *[!A-Za-z0-9._-]*|*sk-ant*) ;; ` +
+		`.claude|.claude-*) if [ "\${#_mt_n}" -le 64 ]; then echo "${marker} $_mt_n"; fi;; ` +
+		`esac; done < ${FILE}; fi`
 	);
 }
