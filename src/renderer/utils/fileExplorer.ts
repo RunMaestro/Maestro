@@ -569,55 +569,28 @@ export function buildTreeFromPaths(directories: string[], files: string[]): File
 		return i >= 0 ? p.slice(0, i) : '';
 	};
 
-	// Sort dirs by depth (path with fewer slashes first) so parents exist before
-	// children try to attach.
-	const sortedDirs = [...directories].sort((a, b) => {
-		const da = a.split('/').length;
-		const db = b.split('/').length;
-		if (da !== db) return da - db;
-		return a.localeCompare(b);
-	});
-
-	for (const dirPath of sortedDirs) {
-		if (!dirPath) continue;
-		if (folderMap.has(dirPath)) continue;
-		const node: FileTreeNode = {
+	// Create every folder before attaching any, so input order does not matter and
+	// no global sort is needed. A depth sort here split both paths on every
+	// comparison and froze the renderer on each refresh of a large SSH tree.
+	for (const dirPath of directories) {
+		if (!dirPath || folderMap.has(dirPath)) continue;
+		folderMap.set(dirPath, {
 			name: basenameOf(dirPath).normalize('NFC'),
 			type: 'folder',
 			children: [],
-		};
-		folderMap.set(dirPath, node);
-
-		const parent = parentOf(dirPath);
-		if (parent === '') {
-			root.push(node);
-		} else {
-			const parentNode = folderMap.get(parent);
-			if (parentNode && parentNode.children) {
-				parentNode.children.push(node);
-			} else {
-				root.push(node);
-			}
-		}
+		});
 	}
+
+	const childrenOf = (path: string): FileTreeNode[] => {
+		const parent = parentOf(path);
+		return (parent === '' ? undefined : folderMap.get(parent)?.children) ?? root;
+	};
+
+	for (const [dirPath, node] of folderMap) childrenOf(dirPath).push(node);
 
 	for (const filePath of files) {
 		if (!filePath) continue;
-		const fileNode: FileTreeNode = {
-			name: basenameOf(filePath).normalize('NFC'),
-			type: 'file',
-		};
-		const parent = parentOf(filePath);
-		if (parent === '') {
-			root.push(fileNode);
-		} else {
-			const parentNode = folderMap.get(parent);
-			if (parentNode && parentNode.children) {
-				parentNode.children.push(fileNode);
-			} else {
-				root.push(fileNode);
-			}
-		}
+		childrenOf(filePath).push({ name: basenameOf(filePath).normalize('NFC'), type: 'file' });
 	}
 
 	const sortNodes = (nodes: FileTreeNode[]): FileTreeNode[] => {
