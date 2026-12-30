@@ -84,6 +84,12 @@ describe('portfolio storage validation', () => {
 		expect(
 			validatePianolaAsksFile({ asks: [ask, { ...ask, id: 'bad', updatedAt: 'not-a-date' }] }).asks
 		).toEqual([ask]);
+		const withOptions = { ...ask, options: [{ label: 'Go', value: 'go', recommended: true }] };
+		expect(
+			validatePianolaAsksFile({
+				asks: [withOptions, { ...ask, id: 'bad', options: [{ label: 'Go' }] }],
+			}).asks
+		).toEqual([withOptions]);
 	});
 });
 

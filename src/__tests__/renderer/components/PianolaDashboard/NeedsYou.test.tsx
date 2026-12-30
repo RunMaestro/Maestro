@@ -1,7 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { BriefingEntry } from '../../../../renderer/components/PianolaDashboard/briefing';
 import { NeedsYou } from '../../../../renderer/components/PianolaDashboard/NeedsYou';
+import { AskCard } from '../../../../renderer/components/PianolaDashboard/ProgramItems';
+import type { AskRow } from '../../../../renderer/components/PianolaDashboard/programs';
+import { subscribeToInAppDeepLinks } from '../../../../renderer/utils/openMaestroLink';
+import { mockTheme } from '../../../helpers/mockTheme';
 
 vi.mock('../../../../renderer/components/PianolaDashboard/usePianolaFeed', () => ({
 	changePianolaAttention: vi.fn().mockResolvedValue(undefined),
@@ -49,6 +53,7 @@ describe('NeedsYou keyboard triage', () => {
 		const onOpen = vi.fn();
 		const { container } = render(
 			<NeedsYou
+				theme={mockTheme}
 				entries={[entryA, entryB]}
 				approval={null}
 				decisions={[]}
@@ -78,5 +83,58 @@ describe('NeedsYou keyboard triage', () => {
 		expect(list.contains(document.activeElement)).toBe(true);
 		fireEvent.keyDown(document.activeElement!, { key: 'o' });
 		expect(onOpen).toHaveBeenCalledWith('agent-a', 'tab-a');
+	});
+});
+
+describe('AskCard', () => {
+	const ask: AskRow = {
+		id: 'ask-1',
+		title: 'Where should it go?',
+		detail: 'Plain text',
+		severity: 'medium',
+		options: [
+			{ label: 'Deploy to staging', value: 'staging', recommended: true },
+			{ label: 'Hold', value: 'hold' },
+		],
+		since: 1000,
+	};
+	const show = (extra: Partial<AskRow> = {}) =>
+		render(<AskCard ask={{ ...ask, ...extra }} theme={mockTheme} onOpen={vi.fn()} />);
+	const resolveAsk = () => vi.mocked(window.maestro.pianola.resolveAsk);
+	beforeEach(() => {
+		resolveAsk().mockClear();
+	});
+
+	it('records an option with the note on one click', async () => {
+		show();
+		fireEvent.click(screen.getByRole('button', { name: 'Add a note' }));
+		fireEvent.change(screen.getByPlaceholderText('Note'), { target: { value: 'after lunch' } });
+		await act(async () => {
+			fireEvent.click(screen.getByRole('button', { name: /Deploy to staging/ }));
+		});
+		expect(resolveAsk()).toHaveBeenCalledExactlyOnceWith('ask-1', 'staging', 'after lunch');
+	});
+
+	it('only selects an option of an urgent ask until Decide is pressed', async () => {
+		show({ severity: 'critical' });
+		fireEvent.click(screen.getByRole('button', { name: 'Hold' }));
+		expect(resolveAsk()).not.toHaveBeenCalled();
+		await act(async () => {
+			fireEvent.click(screen.getByRole('button', { name: 'Decide' }));
+		});
+		expect(resolveAsk()).toHaveBeenCalledExactlyOnceWith('ask-1', 'hold', undefined);
+	});
+
+	it('renders Markdown in the detail, follows a maestro link, and keeps bare tags readable', () => {
+		const followed = vi.fn();
+		const unsubscribe = subscribeToInAppDeepLinks(followed);
+		show({ detail: '**Blocked** on <name>, see [the chat](maestro://session/a1/tab/t1)' });
+		expect(screen.getByText('Blocked').tagName).toBe('STRONG');
+		expect(screen.getByText(/<name>/)).toBeInTheDocument();
+		fireEvent.click(screen.getByText('the chat'));
+		unsubscribe();
+		expect(followed).toHaveBeenCalledWith(
+			expect.objectContaining({ sessionId: 'a1', tabId: 't1' })
+		);
 	});
 });

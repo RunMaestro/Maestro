@@ -6,6 +6,7 @@
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
 import type {
 	PianolaAsk,
+	PianolaAskOption,
 	PianolaAskSeverity,
 	PianolaBrief,
 	PianolaBriefGoal,
@@ -36,6 +37,8 @@ export interface AskRow {
 	detail: string;
 	severity: PianolaAskSeverity;
 	requestedAction?: string;
+	/** Ready-made answers, in the order the agent gave them. */
+	options?: PianolaAskOption[];
 	programId?: string;
 	programTitle?: string;
 	halt?: ProgramHalt;
@@ -248,6 +251,7 @@ export function derivePortfolio(
 			detail: ask.detail,
 			severity: ask.severity,
 			requestedAction: ask.requestedAction,
+			options: ask.options,
 			programId: ask.programId,
 			halt: haltOf(brief?.programs, ask.programId),
 			...(ask.agentId && nameById.has(ask.agentId)

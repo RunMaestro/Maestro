@@ -23,6 +23,7 @@ import { enqueuePromptForTab } from '../../services/queuedPrompt';
 import { isImeComposing } from '../../utils/ime';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { ConfirmRow, FailureNotice, Kind, Notice, PnlButton, Section } from './controls';
+import type { Theme } from '../../types';
 import type { BriefingEntry } from './briefing';
 import type {
 	EarlierReply,
@@ -565,6 +566,7 @@ function PromptCard({
  * the whole list fits the eye.
  */
 export function NeedsYou({
+	theme,
 	entries,
 	approval,
 	decisions,
@@ -574,6 +576,7 @@ export function NeedsYou({
 	onMakeRule,
 	onEditRule,
 }: {
+	theme: Theme;
 	entries: readonly BriefingEntry[];
 	/** The card that asks for a new approval of changed rules. */
 	approval: ReactNode;
@@ -676,7 +679,7 @@ export function NeedsYou({
 			case 'stopped':
 				return <StoppedCard stoppage={entry.stoppage} onOpen={onOpen} />;
 			case 'ask':
-				return <AskCard ask={entry.ask} onOpen={onOpen} />;
+				return <AskCard theme={theme} ask={entry.ask} onOpen={onOpen} />;
 			case 'task':
 				return <StuckTaskCard task={entry.task} onOpen={onOpen} />;
 			case 'prompt':

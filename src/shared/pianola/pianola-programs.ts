@@ -37,6 +37,12 @@ export interface PianolaProgram {
 }
 export type PianolaAskSeverity = 'low' | 'medium' | 'high' | 'critical';
 export type PianolaAskStatus = 'open' | 'resolved' | 'dismissed';
+/** A ready-made answer to an ask. Choosing it records `value` as the resolution. */
+export interface PianolaAskOption {
+	label: string;
+	value: string;
+	recommended?: boolean;
+}
 export interface PianolaAsk {
 	id: string;
 	createdAt: string;
@@ -48,6 +54,7 @@ export interface PianolaAsk {
 	detail: string;
 	severity: PianolaAskSeverity;
 	requestedAction?: string;
+	options?: PianolaAskOption[];
 	dedupeKey: string;
 	status: PianolaAskStatus;
 	resolution?: { option: string; note?: string; resolvedAt: string };
@@ -60,6 +67,8 @@ export interface PianolaBriefItem {
 	title: string;
 	detail?: string;
 	severity?: PianolaAskSeverity;
+	/** Asks only: the ready-made answers. */
+	options?: PianolaAskOption[];
 	since: string;
 	planId?: string;
 	taskId?: string;
@@ -211,6 +220,13 @@ export function validatePianolaProgram(raw: unknown): PianolaProgram | null {
 	}
 	return raw as unknown as PianolaProgram;
 }
+const isAskOption = (raw: unknown): raw is PianolaAskOption =>
+	isRecord(raw) &&
+	typeof raw.label === 'string' &&
+	!!raw.label.trim() &&
+	typeof raw.value === 'string' &&
+	!!raw.value.trim() &&
+	(raw.recommended === undefined || typeof raw.recommended === 'boolean');
 export function validatePianolaAsk(raw: unknown): PianolaAsk | null {
 	if (
 		!isRecord(raw) ||
@@ -226,6 +242,8 @@ export function validatePianolaAsk(raw: unknown): PianolaAsk | null {
 		typeof raw.detail !== 'string' ||
 		!['low', 'medium', 'high', 'critical'].includes(raw.severity as string) ||
 		!optionalString(raw, 'requestedAction') ||
+		(raw.options !== undefined &&
+			!(Array.isArray(raw.options) && raw.options.every(isAskOption))) ||
 		typeof raw.dedupeKey !== 'string' ||
 		raw.dedupeKey !== `${raw.agentId ?? 'unknown'}:${raw.programId ?? 'global'}` ||
 		!['open', 'resolved', 'dismissed'].includes(raw.status as string)
@@ -257,6 +275,8 @@ export function dedupeAsk(
 		title: incoming.title,
 		detail: incoming.detail,
 		requestedAction: incoming.requestedAction,
+		// Never kept from the earlier question: they would answer this one wrongly.
+		options: incoming.options,
 		updatedAt: incoming.updatedAt,
 		severity:
 			levels[Math.max(levels.indexOf(previous.severity), levels.indexOf(incoming.severity))],
@@ -372,6 +392,7 @@ export function derivePianolaBrief(
 			title: a.title,
 			detail: a.detail,
 			severity: a.severity,
+			...(a.options?.length ? { options: a.options } : {}),
 			since: a.createdAt,
 		}));
 	const inFlight: PianolaBriefInFlight[] = [];

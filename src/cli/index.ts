@@ -3982,6 +3982,9 @@ registerSubcommands(pianola, {
 			'--tab <id>': undefined,
 			'--severity <level>': undefined,
 			'--requested-action <text>': undefined,
+			'+--option <label:value>':
+				'An answer button on the card (repeatable); choosing it resolves the ask with value',
+			'--recommended <value>': 'Mark the --option that has this value as recommended',
 			'--distinct': undefined,
 			'--json': undefined,
 		},
