@@ -1059,6 +1059,24 @@ describe('ReauthModal account switch', () => {
 		expect(switcherTarget()).toBe('sess-2');
 	});
 
+	it('links a lone blocked agent by name when it is not the login host', async () => {
+		const host = createMockSession({ id: 'sess-1', name: 'Host', toolType: 'claude-code' });
+		const other = createMockSession({ id: 'sess-2', name: 'Second', toolType: 'claude-code' });
+		useSessionStore.setState({ sessions: [host, other] });
+		render(
+			<ReauthModal
+				theme={mockTheme}
+				outage={createOutage({ blocked: [{ sessionId: other.id, tabIds: [] }] })}
+				session={host}
+				onClose={vi.fn()}
+			/>
+		);
+		await flushSpawn();
+
+		fireEvent.click(screen.getByText('Second'));
+		expect(switcherTarget()).toBe('sess-2');
+	});
+
 	// Each of these would open a switcher that can only refuse.
 	it.each([
 		['an SSH agent', { sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } }],

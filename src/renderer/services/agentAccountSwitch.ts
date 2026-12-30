@@ -170,22 +170,36 @@ function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): S
  * An agent stopped by rejected credentials resumes once it is on the new
  * account, the same way it would after a login.
  */
+/**
+ * Agents whose live account moved but whose record save then failed. The live
+ * session keeps the new account, so the retry finds it already live and takes
+ * the `unchanged` path; that retry must still release the agent.
+ */
+const unsavedAccountMoves = new Set<string>();
+
+/** `landed` is true only when the effective account changed, never for a same-account write. */
+type MoveResult = SwitchAgentAccountResult & { landed?: boolean };
+
 export async function switchAgentAccount(
 	sessionId: string,
 	targetAccountKey: string
 ): Promise<SwitchAgentAccountResult> {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) return { ok: false, error: 'That agent no longer exists.' };
+	const recovering = unsavedAccountMoves.has(sessionId);
 	const endSwitch = beginAccountSwitch(sessionId);
-	let result: SwitchAgentAccountResult;
+	let moved: MoveResult;
 	try {
-		result = await moveAgentToAccount(session, sessionId, targetAccountKey);
+		moved = await moveAgentToAccount(session, sessionId, targetAccountKey);
 	} finally {
 		endSwitch();
 	}
+	const { landed, ...result } = moved;
+	if (result.ok) unsavedAccountMoves.delete(sessionId);
 	// After the hold ends, so the replayed turn is not one the switch keeps back.
-	// `unchanged` stays blocked: it still presents the login that was rejected.
-	if (result.ok && !result.unchanged) releaseSwitchedAgent(sessionId);
+	// A same-account write (including the default account) still presents the login
+	// that was rejected, so it stays blocked.
+	if (result.ok && (landed || recovering)) releaseSwitchedAgent(sessionId);
 	return result;
 }
 
@@ -193,7 +207,7 @@ async function moveAgentToAccount(
 	session: Session,
 	sessionId: string,
 	targetAccountKey: string
-): Promise<SwitchAgentAccountResult> {
+): Promise<MoveResult> {
 	const config = getProviderProfileConfig(session.toolType);
 
 	const [providerEnv, homeDir] = await Promise.all([
@@ -315,8 +329,11 @@ async function moveAgentToAccount(
 	});
 
 	const saveError = await saveAgentRecord(sessionId);
-	if (saveError) return { ok: false, error: saveError };
-	return { ok: true, missingConversations: missing.size };
+	if (saveError) {
+		unsavedAccountMoves.add(sessionId);
+		return { ok: false, error: saveError };
+	}
+	return { ok: true, missingConversations: missing.size, landed: fromAccountKey !== target };
 }
 
 /**

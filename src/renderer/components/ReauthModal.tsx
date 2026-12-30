@@ -488,7 +488,9 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 						style={{ color: theme.colors.textDim }}
 					>
 						<Users className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-						{canSwitchAccount && blockedAgents.length > 1 ? (
+						{/* A lone blocked agent that hosts the login gets the Switch account
+						    button instead; any other lone agent needs its name as the link. */}
+						{canSwitchAccount && (blockedAgents.length > 1 || !hostIsBlockedAgent) ? (
 							<div className="min-w-0 flex flex-wrap gap-x-3 gap-y-1">
 								{blockedAgents.map((agent) => (
 									<button

@@ -188,6 +188,34 @@ describe('switchAgentAccount', () => {
 		expect(result).toEqual({ ok: false, error: expect.stringMatching(/could not be saved/) });
 	});
 
+	it('releases an agent whose save failed once the retry saves the same account', async () => {
+		seed();
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+
+		const failed = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(failed.ok).toBe(false);
+		expect(blocked()).toBe(1);
+
+		// The live env already names B, so the retry takes the unchanged path and saves.
+		const retried = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(retried).toMatchObject({ ok: true, unchanged: true });
+		expect(blocked()).toBe(0);
+	});
+
+	it('keeps an agent blocked when a default-account write changes nothing', async () => {
+		// The agent inherits the default dir, so selecting the default is a write that
+		// moves no account: the login that was rejected is still the one in use.
+		seed({ customEnvVars: undefined });
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+
+		const result = await switchAgentAccount('s1', `${HOME}/.claude`);
+		expect(result).toEqual({ ok: true, missingConversations: 0 });
+		expect(blocked()).toBe(1);
+	});
+
 	it('refuses an agent that bills an API key', async () => {
 		seed({ customEnvVars: { ANTHROPIC_API_KEY: 'sk-1' } });
 		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
