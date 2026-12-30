@@ -139,6 +139,31 @@ describe('a stop requested during the last task of a pass', () => {
 		expect(events.at(-1)).toMatchObject({ type: 'complete', stopped: true, success: false });
 		expect(events.some((event) => event.type === 'loop_complete')).toBe(false);
 	});
+
+	it.each([
+		['that does not loop', { loopEnabled: false }],
+		['on its last allowed loop', { loopEnabled: true, maxLoops: 1 }],
+	])('is not a completed run for a playbook %s', async (_name, looping) => {
+		const fake = createFakeDeps({ a: '- [ ] one' });
+		const controller = createRunController({ clock: fake.deps.clock });
+		fake.onTurn = (request, f) => {
+			f.docs.set(request.document ?? '', '- [x] one');
+			controller.requestStop();
+			return { success: true };
+		};
+
+		const events = await collect(
+			runPlaybook(
+				session(),
+				{ ...playbook('a'), ...looping },
+				'/docs',
+				{ skipSynopsis: true },
+				{ ...fake.deps, controller }
+			)
+		);
+
+		expect(events.at(-1)).toMatchObject({ type: 'complete', stopped: true, success: false });
+	});
 });
 
 describe('the document in the prompt', () => {

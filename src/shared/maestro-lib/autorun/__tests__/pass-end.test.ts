@@ -44,6 +44,15 @@ describe('decidePassEnd', () => {
 		expect(countOpenTasks).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		['without looping', { loopEnabled: false }],
+		['at the loop limit', { maxLoops: 1 }],
+	])('reports the stop, not a finished run, %s', async (_name, overrides) => {
+		expect(await decidePassEnd(pass({ ...overrides, stopRequested: true }))).toEqual(
+			stopped('stop-requested', 'Stopped by user')
+		);
+	});
+
 	it('is completed when only documents that reset have open tasks', async () => {
 		const open: Record<string, number> = { tasks: 0, review: 4 };
 		const end = await decidePassEnd(

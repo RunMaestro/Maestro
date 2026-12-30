@@ -39,11 +39,11 @@ const stop = (cause: PassEndCause, reason: string): PassEnd => ({ again: false, 
  */
 export async function decidePassEnd(pass: FinishedPass): Promise<PassEnd> {
 	const { maxLoops } = pass;
+	if (pass.stopRequested) return stop('stop-requested', 'Stopped by user');
 	if (!pass.loopEnabled) return stop('single-pass', 'Looping disabled');
 	if (maxLoops !== null && maxLoops !== undefined && pass.passNumber >= maxLoops) {
 		return stop('max-loops', `Reached max loop limit (${maxLoops})`);
 	}
-	if (pass.stopRequested) return stop('stop-requested', 'Stopped by user');
 
 	const lasting = pass.documents.filter((doc) => !doc.resetOnCompletion);
 	if (lasting.length === 0) {
