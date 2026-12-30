@@ -22,6 +22,7 @@ import {
 	type ExplicitHostEndpoint,
 	type PairedHostEndpoint,
 } from './discovery';
+import { FrameProgress } from './frame-progress';
 import { CLI_SECRET_HEADER } from '../../webLogin';
 import { MaestroNotRunningError } from './not-running';
 import {
@@ -188,8 +189,8 @@ export interface BridgeConnectionOptions {
 	 */
 	strictReplies?: boolean;
 	/**
-	 * Do not time a call out while a frame is part way in. On a slow link one large frame can take
-	 * longer than the timeout, and the reply is that frame or is queued behind it.
+	 * Do not time a call out while a message is part way in. On a slow link one large message can
+	 * take longer than the timeout, and the reply is that message or is queued behind it.
 	 */
 	waitWhileReceiving?: boolean;
 	/** Every parsed frame that is not the reply to a pending call. */
@@ -224,9 +225,9 @@ export class BridgeConnection {
 	/** What kind of peer the discovery file named, so an error can say who refused. */
 	private hostKind: CliServerInfo['hostKind'];
 	/** The TCP socket under `ws`, for its byte count. */
-	private transport: Pick<Socket, 'bytesRead'> | undefined;
-	/** `bytesReceived` when the last complete frame came in. */
-	private bytesAtLastFrame = 0;
+	private transport: Socket | undefined;
+	/** Where the incoming messages stand. Fed only with `waitWhileReceiving`. */
+	private progress = new FrameProgress();
 
 	constructor(private readonly options: BridgeConnectionOptions = {}) {}
 
@@ -416,6 +417,12 @@ export class BridgeConnection {
 					return;
 				}
 				this.ws = ws;
+				// Not in `upgrade`: a listener there starts the flow before `ws` has put back the bytes
+				// that came with the upgrade response, and `ws` would never see them.
+				if (this.options.waitWhileReceiving) {
+					const progress = (this.progress = new FrameProgress());
+					this.transport?.on('data', (chunk: Buffer) => progress.push(chunk));
+				}
 				this.setupMessageHandler();
 				resolve();
 			});
@@ -466,17 +473,12 @@ export class BridgeConnection {
 
 		return new Promise<T>((resolve, reject) => {
 			let extensions = 0;
-			let seenBytes = this.bytesReceived;
+			let seenBytes = this.progress.dataBytes;
 			const onTimeout = (): void => {
-				const received = this.bytesReceived;
-				if (
-					this.options.waitWhileReceiving &&
-					extensions < MAX_RECEIVING_EXTENSIONS &&
-					received > seenBytes &&
-					received > this.bytesAtLastFrame
-				) {
+				const { dataBytes, messagePartWay } = this.progress;
+				if (extensions < MAX_RECEIVING_EXTENSIONS && messagePartWay && dataBytes > seenBytes) {
 					extensions++;
-					seenBytes = received;
+					seenBytes = dataBytes;
 					pending.timeout = setTimeout(onTimeout, timeoutMs);
 					return;
 				}
@@ -556,7 +558,6 @@ export class BridgeConnection {
 		});
 
 		this.ws.on('message', (data) => {
-			this.bytesAtLastFrame = this.bytesReceived;
 			let msg: Record<string, unknown>;
 			try {
 				msg = JSON.parse(data.toString()) as Record<string, unknown>;
