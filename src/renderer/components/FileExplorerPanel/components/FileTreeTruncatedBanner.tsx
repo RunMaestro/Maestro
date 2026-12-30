@@ -1,5 +1,6 @@
-import { AlertTriangle, Loader2, X } from 'lucide-react';
+import { AlertTriangle, X } from 'lucide-react';
 import type { Theme } from '../../../types';
+import { Spinner } from '../../ui/Spinner';
 
 interface FileTreeTruncatedBannerProps {
 	theme: Theme;
@@ -105,7 +106,7 @@ export function FileTreeTruncatedBanner({
 							color: theme.colors.accentForeground,
 						}}
 					>
-						{pendingLoad === 'more' && <Loader2 className="w-3 h-3 animate-spin" />}
+						{pendingLoad === 'more' && <Spinner size={12} decorative />}
 						{pendingLoad === 'more' ? loadingMoreLabel : loadMoreLabel}
 					</button>
 					<button
@@ -119,7 +120,7 @@ export function FileTreeTruncatedBanner({
 							color: theme.colors.textMain,
 						}}
 					>
-						{pendingLoad === 'all' && <Loader2 className="w-3 h-3 animate-spin" />}
+						{pendingLoad === 'all' && <Spinner size={12} decorative />}
 						{pendingLoad === 'all' ? 'Loading all...' : 'Load all'}
 					</button>
 				</div>
