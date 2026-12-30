@@ -266,9 +266,20 @@ export class DigestScheduler {
 		}
 		const block = rollupBlockStartMs(this.now()) - ROLLUP_MS;
 		if (openSegmentStartMs !== null && openSegmentStartMs < block + ROLLUP_MS) return;
-		// Its digest goes first, so the roll-up includes it.
-		if (!this.awaitsOpenAtStart(block)) this.queueRollup(block);
+		// Its digest goes first, so the roll-up includes it. A block with no digests
+		// (nothing recorded in it) gets no roll-up.
+		if (!this.awaitsOpenAtStart(block) && (await this.blockHasInputs(block)) && this.enabled()) {
+			this.queueRollup(block);
+		}
 		void this.drain();
+	}
+
+	/** Whether a block has a written 15-minute digest, or one still queued. */
+	private async blockHasInputs(blockStartMs: number): Promise<boolean> {
+		return (
+			(await this.blockDigestPaths(blockStartMs)).length > 0 ||
+			this.queue.some((j) => j.kind === '15m' && rollupBlockStartMs(j.startMs) === blockStartMs)
+		);
 	}
 
 	/** Whether a block still waits for the digest of a window that was open at start. */
@@ -334,10 +345,7 @@ export class DigestScheduler {
 				if (await exists(resolveStorePath(this.deps.storeDir, rollupDigestRelativePath(block)))) {
 					continue;
 				}
-				const hasInputs =
-					(await this.blockDigestPaths(block)).length > 0 ||
-					this.queue.some((j) => j.kind === '15m' && rollupBlockStartMs(j.startMs) === block);
-				if (!hasInputs || this.awaitsOpenAtStart(block)) continue;
+				if (!(await this.blockHasInputs(block)) || this.awaitsOpenAtStart(block)) continue;
 				if (this.queueRollup(block)) queuedRollups++;
 			}
 		}

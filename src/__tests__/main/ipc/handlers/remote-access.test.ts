@@ -22,6 +22,7 @@ import {
 	REMOTE_ACCESS_CLOSE_CHANNEL,
 	REMOTE_ACCESS_DESKTOP_ONLY_CHANNELS,
 	REMOTE_ACCESS_OPEN_CHANNEL,
+	REMOTE_ACCESS_VISIBILITY_CHANNEL,
 } from '../../../../shared/remoteDesktopAccess';
 
 const server = {
@@ -53,6 +54,11 @@ describe('Remote Desktop Access handlers', () => {
 	it('keeps every channel off the web bridge', () => {
 		for (const channel of REMOTE_ACCESS_DESKTOP_ONLY_CHANNELS) {
 			expect(isDesktopOnlyChannel(channel), channel).toBe(true);
+		}
+	});
+	it('registers a handler for every invoke channel (the visibility channel is a push)', () => {
+		for (const channel of REMOTE_ACCESS_DESKTOP_ONLY_CHANNELS) {
+			if (channel === REMOTE_ACCESS_VISIBILITY_CHANNEL) continue;
 			expect(ipc.handlers.has(channel), channel).toBe(true);
 		}
 	});
@@ -83,7 +89,7 @@ describe('Remote Desktop Access handlers', () => {
 	])('refuses %s', async (_name, makeEvent) => {
 		const event = makeEvent();
 		for (const channel of REMOTE_ACCESS_DESKTOP_ONLY_CHANNELS) {
-			if (channel.endsWith('visibility')) continue;
+			if (channel === REMOTE_ACCESS_VISIBILITY_CHANNEL) continue;
 			await expect(call(channel, event, 'state')).rejects.toThrow('only in the desktop app');
 		}
 		expect(server.openRemoteAccess).not.toHaveBeenCalled();

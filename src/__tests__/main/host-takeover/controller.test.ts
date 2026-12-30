@@ -91,7 +91,7 @@ describe('taking over from a headless host', () => {
 		await flush();
 		expect(last()).toMatchObject({
 			phase: 'choose',
-			about: 'Headless host, up 1m, 1 client connected',
+			about: 'Headless host, up 1m 0s, 1 client connected',
 			rows: [{ label: 'Alpha', detail: 'Chat turn' }],
 		});
 		expect(deps.requestStop).toHaveBeenCalledTimes(1);

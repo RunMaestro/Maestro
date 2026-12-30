@@ -277,7 +277,7 @@ describe('pruneCarriedThreads', () => {
 		const thread =
 			'### Threads\n- **Remote Server Connection Troubleshooting:** Attempted to connect to a remote server (PedTome SSH) and saw failures.';
 		const docs =
-			'Remote Control, Deep Links, and SSH Execution\nTroubleshooting your server connection';
+			'Remote Control, Deep Links, and SSH Execution\nTroubleshooting your connection to servers';
 		expect(pruneCarriedThreads(thread, thread, docs).dropped).toHaveLength(1);
 		expect(pruneCarriedThreads(thread, thread, 'ssh pedtome').dropped).toEqual([]);
 	});
