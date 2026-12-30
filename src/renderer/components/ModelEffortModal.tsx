@@ -77,6 +77,7 @@ import { useTabStore } from '../stores/tabStore';
 import { useCodexDaybreak, useDaybreakSwitch } from '../hooks/agent/useCodexDaybreak';
 import { pickTabModel } from '../services/codexDaybreak';
 import { DaybreakModelMark, DaybreakSwitchRow } from './shared/CodexDaybreak';
+import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
 import { Keycap } from './ui/Keycap';
 import { ShortcutKeys } from './ui/ShortcutKeys';
 
@@ -179,6 +180,15 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	const tab = activeSession?.aiTabs.find((t) => t.id === tabId);
 	const agentId = activeSession?.toolType;
 
+	// State holds only what the USER picked; until they move, the selection IS
+	// the tab's current value. Seeding an index from an effect instead would
+	// leave a window right after open where the highlight sits on '(default)'
+	// because the option lists hadn't landed yet - and an Enter inside that
+	// window would clear the override the user came here to nudge.
+	const [pickedModel, setPickedModel] = useState<string | null>(null);
+	const [pickedEffort, setPickedEffort] = useState<string | null>(null);
+	const [pickedDaybreak, setPickedDaybreak] = useState<boolean | null>(null);
+
 	const {
 		models: offeredModels,
 		codexAccess,
@@ -188,7 +198,12 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		loaded,
 		refreshModels,
 		refreshingModels,
-	} = useAgentModelEffortOptions(agentId, activeSession);
+	} = useAgentModelEffortOptions(agentId, activeSession, {
+		// The highlighted model, so the levels follow it before it is applied.
+		customModel: pickedModel ?? tab?.customModel,
+		// A level kept from the old model must not follow the user to a new one.
+		customEffort: pickedModel === null ? tab?.customEffort : undefined,
+	});
 	const { model: currentModel, effort: currentEffort } = resolveModelEffort(tab, activeSession, {
 		defaultModel,
 		defaultEffort,
@@ -209,15 +224,6 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		if (efforts.length === 0) return [];
 		return efforts.includes('') ? efforts : ['', ...efforts];
 	}, [efforts]);
-
-	// State holds only what the USER picked; until they move, the selection IS
-	// the tab's current value. Seeding an index from an effect instead would
-	// leave a window right after open where the highlight sits on '(default)'
-	// because the option lists hadn't landed yet - and an Enter inside that
-	// window would clear the override the user came here to nudge.
-	const [pickedModel, setPickedModel] = useState<string | null>(null);
-	const [pickedEffort, setPickedEffort] = useState<string | null>(null);
-	const [pickedDaybreak, setPickedDaybreak] = useState<boolean | null>(null);
 
 	const selectedModel = pickedModel ?? currentModel;
 	const selectedEffort = pickedEffort ?? currentEffort;
@@ -300,9 +306,13 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	const handleConfirm = useCallback(
 		(overrides?: { model?: string; effort?: string }) => {
 			pickTabModel(tabId, overrides?.model ?? selectedModel, daybreak, draftDaybreak?.on);
-			if (effortOptions.length > 0) {
+			const perModel = hasPerModelEffort(agentId);
+			if (effortOptions.length > 0 || perModel) {
 				const { setTabEffort } = useTabStore.getState();
-				setTabEffort(tabId, (overrides?.effort ?? selectedEffort) || undefined);
+				const effort = overrides?.effort ?? selectedEffort;
+				// The provider refuses a level the chosen model does not list.
+				const refused = perModel && loaded && !effortOptions.includes(effort);
+				setTabEffort(tabId, refused ? undefined : effort || undefined);
 			}
 			onClose();
 		},

@@ -235,14 +235,16 @@ export function createAgentsApi() {
 			ipcRenderer.invoke('agents:checkCodexSignIn', options),
 
 		/**
-		 * Discover available values for a dynamic select config option
+		 * Discover available values for a dynamic select config option. `model` is
+		 * read only for a provider whose effort levels differ per model (OpenCode).
 		 */
 		getConfigOptions: (
 			agentId: string,
 			optionKey: string,
-			forceRefresh?: boolean
+			forceRefresh?: boolean,
+			model?: string
 		): Promise<string[]> =>
-			ipcRenderer.invoke('agents:getConfigOptions', agentId, optionKey, forceRefresh),
+			ipcRenderer.invoke('agents:getConfigOptions', agentId, optionKey, forceRefresh, model),
 
 		/**
 		 * Discover available slash commands for an agent.

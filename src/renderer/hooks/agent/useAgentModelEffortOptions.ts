@@ -10,10 +10,12 @@
  * lives here so there is a single request shape, a single stale-guard, and a
  * single fallback story.
  *
- * Effort options are agent-scoped, not model-scoped: agents expose the list
+ * Effort options are agent-scoped for most providers: agents expose the list
  * under either `effort` (Claude Code) or `reasoningEffort` (Codex, Copilot-CLI,
  * Factory Droid, Grok), so both keys are probed and whichever the agent defines
  * wins. That keeps this correct as agents are added without touching callers.
+ * OpenCode is the exception: its levels belong to the chosen model, so the list
+ * is read again when the model changes.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -24,6 +26,7 @@ import {
 	isCodexCyberAccessProgram,
 	type CodexAccountAccess,
 } from '../../../shared/codexCyberAccess';
+import { hasPerModelEffort } from '../../../shared/opencodeModelVariant';
 import { useCodexModelAccess } from './useCodexModelAccess';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { describeModelsRefresh, summarizeModelsRefresh } from '../../../shared/agentModelsRefresh';
@@ -63,6 +66,45 @@ export interface AgentModelEffortOptions {
 }
 
 /**
+ * Fetch the effort levels an agent offers at a given model.
+ *
+ * @param model - The model override in force; empty means the provider-level
+ *   configured model. Ignored unless the provider's levels differ per model.
+ */
+export function useAgentEffortOptions(
+	agentId: string | undefined,
+	model: string | undefined
+): { efforts: string[]; loaded: boolean } {
+	const effortModel = hasPerModelEffort(agentId) ? model || '' : '';
+	const key = `${agentId ?? ''}\n${effortModel}`;
+	const [result, setResult] = useState<{ key: string | null; efforts: string[] }>({
+		key: null,
+		efforts: [],
+	});
+
+	useEffect(() => {
+		if (!agentId) return;
+		let stale = false;
+		const read = (optionKey: string) =>
+			(effortModel
+				? window.maestro.agents.getConfigOptions(agentId, optionKey, false, effortModel)
+				: window.maestro.agents.getConfigOptions(agentId, optionKey)
+			).catch(() => [] as string[]);
+		void Promise.all([read('effort'), read('reasoningEffort')]).then(
+			([effortOpts, reasoningOpts]) => {
+				if (stale) return;
+				setResult({ key, efforts: effortOpts.length > 0 ? effortOpts : reasoningOpts });
+			}
+		);
+		return () => {
+			stale = true;
+		};
+	}, [agentId, effortModel, key]);
+
+	return { efforts: result.efforts, loaded: result.key === key };
+}
+
+/**
  * Fetch available models, effort levels, and agent-level defaults for an agent.
  *
  * Uses a stale flag so switching agents can't let a slow response (e.g. the
@@ -74,6 +116,8 @@ export interface AgentModelEffortOptions {
  *   agent with a Daybreak program is offered only the models its account's
  *   `models_cache.json` says accept that program: any other model fails every
  *   turn ("Daybreak is unavailable for model ...").
+ * @param turn - The tab's (or queued message's) own model and effort, which win
+ *   over the agent's. Read only for a provider whose levels differ per model.
  */
 export function useAgentModelEffortOptions(
 	agentId?: string,
@@ -81,13 +125,16 @@ export function useAgentModelEffortOptions(
 		cyberAccessProgram?: string;
 		customEnvVars?: Record<string, string>;
 		sessionSshRemoteConfig?: { enabled?: boolean } | null;
-	} | null
+		customModel?: string;
+		customEffort?: string;
+	} | null,
+	turn?: { customModel?: string; customEffort?: string } | null
 ): AgentModelEffortOptions {
 	const [models, setModels] = useState<string[]>([]);
-	const [efforts, setEfforts] = useState<string[]>([]);
 	const [defaultModel, setDefaultModel] = useState('');
 	const [defaultEffort, setDefaultEffort] = useState('');
-	const [loaded, setLoaded] = useState(false);
+	const [agentLoaded, setAgentLoaded] = useState(false);
+	const effortOptions = useAgentEffortOptions(agentId, turn?.customModel || agent?.customModel);
 	const [refreshingModels, setRefreshingModels] = useState(false);
 
 	// Read after the refresh's await: the surface may have moved to another
@@ -104,7 +151,7 @@ export function useAgentModelEffortOptions(
 	useEffect(() => {
 		if (!agentId) return;
 		let stale = false;
-		setLoaded(false);
+		setAgentLoaded(false);
 		const generation = forcedModelsGenerationRef.current;
 		const superseded = () => stale || forcedModelsGenerationRef.current !== generation;
 
@@ -115,20 +162,6 @@ export function useAgentModelEffortOptions(
 			})
 			.catch(() => {
 				if (!superseded()) setModels([]);
-			});
-
-		const effortsDone = Promise.all([
-			window.maestro.agents.getConfigOptions(agentId, 'effort').catch(() => [] as string[]),
-			window.maestro.agents
-				.getConfigOptions(agentId, 'reasoningEffort')
-				.catch(() => [] as string[]),
-		])
-			.then(([effortOpts, reasoningOpts]) => {
-				if (stale) return;
-				setEfforts(effortOpts.length > 0 ? effortOpts : reasoningOpts);
-			})
-			.catch(() => {
-				if (!stale) setEfforts([]);
 			});
 
 		const defaultsDone = window.maestro.agents
@@ -144,8 +177,8 @@ export function useAgentModelEffortOptions(
 				setDefaultEffort('');
 			});
 
-		Promise.all([modelsDone, effortsDone, defaultsDone]).then(() => {
-			if (!stale) setLoaded(true);
+		Promise.all([modelsDone, defaultsDone]).then(() => {
+			if (!stale) setAgentLoaded(true);
 		});
 
 		return () => {
@@ -218,6 +251,17 @@ export function useAgentModelEffortOptions(
 		};
 	}, [models, codexAccess, program]);
 
+	// An effort left over from another model stays in the list. The provider
+	// refuses it, so the user must be able to see it and clear it.
+	const currentEffort = turn?.customEffort || agent?.customEffort;
+	const efforts = useMemo(() => {
+		const offered = effortOptions.efforts;
+		if (!hasPerModelEffort(agentId) || !currentEffort || offered.includes(currentEffort)) {
+			return offered;
+		}
+		return [...(offered.length > 0 ? offered : ['']), currentEffort];
+	}, [agentId, effortOptions.efforts, currentEffort]);
+
 	return {
 		models: offeredModels,
 		hiddenModelsNote,
@@ -225,7 +269,7 @@ export function useAgentModelEffortOptions(
 		efforts,
 		defaultModel,
 		defaultEffort,
-		loaded,
+		loaded: agentLoaded && effortOptions.loaded,
 		refreshModels,
 		refreshingModels,
 	};

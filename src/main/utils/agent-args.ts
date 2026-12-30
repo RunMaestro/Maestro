@@ -13,6 +13,7 @@ type AgentConfigOverridable = Pick<
 	| 'readOnlyArgs'
 	| 'readOnlyEnvOverrides'
 	| 'cyberAccessProgramArgs'
+	| 'modelWithEffort'
 >;
 
 const LOG_CONTEXT = '[AgentArgs]';
@@ -398,6 +399,18 @@ export function applyAgentConfigOverrides(
 				} else {
 					value = option.default;
 					modelSource = 'default';
+				}
+				const effort = overrides.sessionCustomEffort || agentConfigValues.reasoningEffort;
+				if (agent.modelWithEffort && effort) {
+					if (typeof value === 'string' && value.trim()) {
+						value = agent.modelWithEffort(value.trim(), effort);
+					} else {
+						// The level is part of the model reference, so with no model named
+						// there is nothing to attach it to.
+						logger.warn('Effort ignored: this provider needs a model to be chosen', LOG_CONTEXT, {
+							effort,
+						});
+					}
 				}
 			} else if (
 				(option.key === 'effort' || option.key === 'reasoningEffort') &&

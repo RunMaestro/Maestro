@@ -32,6 +32,7 @@ import {
 	clampMaxAutoResumes,
 } from '../../shared/autorunAutoResume';
 import type { Theme, BatchDocumentEntry, BatchRunConfig, TaskSelectionMode } from '../types';
+import { useAgentEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { useBracketTabCycle } from '../hooks/utils/useBracketTabCycle';
@@ -175,9 +176,13 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	const [autoResumeAfterMin, setAutoResumeAfterMin] = useState(AUTO_RESUME_DEFAULT_MINUTES);
 	const [maxAutoResumes, setMaxAutoResumes] = useState(AUTO_RESUME_DEFAULT_MAX_ATTEMPTS);
 	const [availableModels, setAvailableModels] = useState<string[]>([]);
-	const [availableEfforts, setAvailableEfforts] = useState<string[]>([]);
+	// The levels the run's model takes: its own pick, else the agent's model.
+	const { efforts: availableEfforts } = useAgentEffortOptions(
+		activeSession?.toolType,
+		runModel || activeSession?.customModel
+	);
 
-	// Fetch the model and effort options for the agent behind this run. Uses a
+	// Fetch the model options for the agent behind this run. Uses a
 	// stale flag so a slow response (e.g. `opencode models` shelling out) for a
 	// previously selected agent can't overwrite the current agent's list. Same
 	// pattern as MainPanel's model pill.
@@ -185,7 +190,6 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		const agentId = activeSession?.toolType;
 		if (!agentId) {
 			setAvailableModels([]);
-			setAvailableEfforts([]);
 			return;
 		}
 		let stale = false;
@@ -196,22 +200,6 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 			})
 			.catch(() => {
 				if (!stale) setAvailableModels([]);
-			});
-		// Agents expose reasoning effort under either `effort` (Claude Code) or
-		// `reasoningEffort` (Codex, Copilot-CLI, Factory Droid) - probe both and
-		// use whichever the agent defines.
-		Promise.all([
-			window.maestro.agents.getConfigOptions(agentId, 'effort').catch(() => [] as string[]),
-			window.maestro.agents
-				.getConfigOptions(agentId, 'reasoningEffort')
-				.catch(() => [] as string[]),
-		])
-			.then(([effortOpts, reasoningOpts]) => {
-				if (stale) return;
-				setAvailableEfforts(effortOpts.length > 0 ? effortOpts : reasoningOpts);
-			})
-			.catch(() => {
-				if (!stale) setAvailableEfforts([]);
 			});
 		return () => {
 			stale = true;

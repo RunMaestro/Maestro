@@ -611,4 +611,30 @@ describe('ModelEffortModal', () => {
 			});
 		});
 	});
+
+	it('drops an OpenCode effort the newly chosen model does not list', async () => {
+		const levels: Record<string, string[]> = { 'a/ergo': ['', 'low', 'max'] };
+		vi.mocked(window.maestro.agents.getModels).mockResolvedValue(['a/ergo', 'b/plain']);
+		vi.mocked(window.maestro.agents.getConfigOptions).mockImplementation(
+			async (_agentId, key, _force, model) =>
+				key === 'reasoningEffort' ? (levels[model ?? ''] ?? []) : []
+		);
+		const tab = createMockAITab({ id: 'tab-1', customModel: 'a/ergo', customEffort: 'max' });
+		const session = createMockSession({
+			id: 'session-1',
+			toolType: 'opencode',
+			aiTabs: [tab],
+			activeTabId: 'tab-1',
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+		renderModal();
+		await screen.findByText('max');
+
+		fireEvent.keyDown(keyTarget(), { key: 'ArrowDown' });
+		await waitFor(() => expect(screen.queryByText('max')).toBeNull());
+		fireEvent.keyDown(keyTarget(), { key: 'Enter' });
+
+		expect(setTabModel).toHaveBeenCalledWith('tab-1', 'b/plain');
+		expect(setTabEffort).toHaveBeenCalledWith('tab-1', undefined);
+	});
 });

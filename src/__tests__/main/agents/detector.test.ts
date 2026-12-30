@@ -2194,6 +2194,64 @@ describe('agent-detector', () => {
 	});
 
 	describe('discoverConfigOptions', () => {
+		describe('OpenCode effort levels', () => {
+			const catalogue = JSON.stringify({
+				data: [
+					{ providerID: 'synthetic', id: 'ergo', variants: [{ id: 'low' }, { id: 'max' }] },
+					{ providerID: 'ollama', id: 'gemma4:latest', variants: [] },
+				],
+			});
+
+			const mockOpenCode = (version: string, readCatalogue: () => string) =>
+				mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
+					if (args[0] === 'opencode') {
+						return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
+					}
+					if (cmd === '/usr/bin/opencode' && args[0] === '--version') {
+						return { stdout: version, stderr: '', exitCode: 0 };
+					}
+					if (cmd === '/usr/bin/opencode' && args[0] === 'api') {
+						return { stdout: readCatalogue(), stderr: '', exitCode: 0 };
+					}
+					return { stdout: '', stderr: 'not found', exitCode: 1 };
+				});
+
+			it('offers the variants of the chosen model only', async () => {
+				mockOpenCode('opencode v2.5.1\n', () => catalogue);
+				const levels = (model?: string) =>
+					detector.discoverConfigOptions('opencode', 'reasoningEffort', false, model);
+
+				expect(await levels('synthetic/ergo')).toEqual(['', 'low', 'max']);
+				expect(await levels('synthetic/ergo#max')).toEqual(['', 'low', 'max']);
+				expect(await levels('ollama/gemma4:latest')).toEqual([]);
+				expect(await levels(undefined)).toEqual([]);
+			});
+
+			it('asks again when the catalogue did not list the model yet', async () => {
+				let answer = '{"data":[]}';
+				mockOpenCode('opencode v2.5.1\n', () => answer);
+				const levels = () =>
+					detector.discoverConfigOptions('opencode', 'reasoningEffort', false, 'synthetic/ergo');
+
+				expect(await levels()).toEqual([]);
+				answer = catalogue;
+				expect(await levels()).toEqual(['', 'low', 'max']);
+			});
+
+			it('offers nothing on 1.x, which does not know provider/model#variant', async () => {
+				mockOpenCode('1.17.13\n', () => catalogue);
+
+				expect(
+					await detector.discoverConfigOptions(
+						'opencode',
+						'reasoningEffort',
+						false,
+						'synthetic/ergo'
+					)
+				).toEqual([]);
+			});
+		});
+
 		it('should discover effort levels for Claude Code from --help output', async () => {
 			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
 				const binaryName = args[0];

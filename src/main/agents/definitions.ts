@@ -16,6 +16,7 @@ import {
 	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 	OPENCODE_READ_ONLY_CONFIG_CONTENT,
 } from '../../shared/opencodePermissions';
+import { withOpenCodeVariant } from '../../shared/opencodeModelVariant';
 import {
 	dirsWithAnyAccess,
 	dirsWithWriteAccess,
@@ -124,6 +125,12 @@ export interface AgentConfig extends BaseAgentConfig {
 	readOnlyArgs?: string[]; // Args for read-only/plan mode (e.g., ['--agent', 'plan'])
 	noToolsArgs?: string[]; // Args that disable ALL tool use, forcing a pure text response (e.g., ['--tools', ''] for Claude). Used by tab naming so a task-like first message produces a name instead of triggering a real agentic investigation.
 	modelArgs?: (modelId: string) => string[]; // Function to build model selection args (e.g., ['--model', modelId])
+	/**
+	 * Build the model value that carries an effort level, for a CLI that takes
+	 * effort as part of the model instead of as its own option (OpenCode's
+	 * `provider/model#variant`). `applyAgentConfigOverrides()` applies it.
+	 */
+	modelWithEffort?: (modelId: string, effort: string) => string;
 	/**
 	 * Build the args that request a Cyber access program (Codex Daybreak) for a
 	 * turn. Set only on providers whose CLI takes one; the session's typed
@@ -721,6 +728,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		readOnlyArgs: ['--agent', 'plan'], // Read-only/plan mode
 		readOnlyCliEnforced: true, // CLI enforces read-only via --agent plan and its deny rules in OPENCODE_CONFIG_CONTENT
 		modelArgs: (modelId: string) => ['--model', modelId], // Model selection (e.g., 'ollama/qwen3:8b')
+		modelWithEffort: withOpenCodeVariant, // Effort rides on the model: --model provider/model#high
 		imageArgs: (imagePath: string) => ['-f', imagePath], // Image/file attachment: opencode run -f /path/to/image.png -- "prompt"
 		// Use '--' separator before prompt to prevent yargs from misinterpreting
 		// leading '---' (YAML frontmatter in slash command prompts) as flags (#527)
