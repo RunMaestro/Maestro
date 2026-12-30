@@ -167,7 +167,7 @@ function QuestionCard({
 	};
 
 	const why = question.unrecorded
-		? 'It asked before Pianola could follow this chat. After your answer Pianola takes over.'
+		? 'Asked before Autopilot started.'
 		: (question.record.drive?.reason ??
 			explainDecision(question.record, rule && ruleTitle(rule)).why);
 	// An option that is a button below does not need its list line as well.
