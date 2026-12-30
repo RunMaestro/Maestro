@@ -3983,7 +3983,7 @@ registerSubcommands(pianola, {
 			'--severity <level>': undefined,
 			'--requested-action <text>': undefined,
 			'+--option <label:value>':
-				'An answer button on the card (repeatable); choosing it resolves the ask with value',
+				'An answer button on the card (repeatable); choosing it resolves the ask with value (on a high or critical ask it fills the answer, and Decide resolves it)',
 			'--recommended <value>': 'Mark the --option that has this value as recommended',
 			'--distinct': undefined,
 			'--json': undefined,

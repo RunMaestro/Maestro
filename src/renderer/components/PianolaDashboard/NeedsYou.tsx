@@ -15,6 +15,7 @@ import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { ruleTitle } from './ruleText';
 import { useEventListener } from '../../hooks/utils/useEventListener';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -682,7 +683,13 @@ export function NeedsYou({
 				const { id, title, detail, requestedAction, options } = entry.ask;
 				// A replaced question starts a fresh card, so an answer picked for the old one is
 				// never sent for the new one. Asking the same again keeps what was typed.
-				const question = JSON.stringify([id, title, detail, requestedAction, options]);
+				const question = canonicalJson([
+					id,
+					title,
+					detail,
+					requestedAction ?? null,
+					options ?? null,
+				]);
 				return <AskCard key={question} theme={theme} ask={entry.ask} onOpen={onOpen} />;
 			}
 			case 'task':

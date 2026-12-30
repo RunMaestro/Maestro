@@ -153,6 +153,12 @@ describe('AskCard', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Hold' }));
 		rerender(view({ updatedAt: '2026-10-01T00:01:00Z' }));
 		expect(screen.getByRole('textbox')).toHaveValue('hold');
+		// The same options with their fields in another order are still the same question.
+		const reordered = ask.options?.map(
+			(option) => Object.fromEntries(Object.entries(option).reverse()) as typeof option
+		);
+		rerender(view({ options: reordered, updatedAt: '2026-10-01T00:01:30Z' }));
+		expect(screen.getByRole('textbox')).toHaveValue('hold');
 		rerender(view({ title: 'Delete the backups?', updatedAt: '2026-10-01T00:02:00Z' }));
 		expect(screen.getByRole('textbox')).toHaveValue('');
 	});

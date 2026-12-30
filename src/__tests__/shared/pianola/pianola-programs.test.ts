@@ -114,6 +114,13 @@ describe('portfolio derivation', () => {
 		expect(dedupeAsk([ask], { ...incoming, severity: 'critical' }).ask.severity).toBe('critical');
 		expect(dedupeAsk([ask], incoming, true).asks.map((a) => a.id)).toEqual(['a', 'b']);
 	});
+	it('gives a replaced ask a later version even when both were raised in the same millisecond', () => {
+		const incoming = { ...ask, id: 'b', title: 'Another question' };
+		const once = dedupeAsk([ask], incoming).ask;
+		const twice = dedupeAsk([once], incoming).ask;
+		expect(Date.parse(once.updatedAt)).toBeGreaterThan(Date.parse(ask.updatedAt));
+		expect(Date.parse(twice.updatedAt)).toBeGreaterThan(Date.parse(once.updatedAt));
+	});
 	it('refuses another unfinished plan in a program but accepts a replacement or completed predecessor', () => {
 		expect(() => assertOneActivePlanPerProgram({ ...plan, id: 'other' }, [plan])).toThrow(
 			/already has an active plan/

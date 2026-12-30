@@ -277,7 +277,11 @@ export function dedupeAsk(
 		requestedAction: incoming.requestedAction,
 		// Never kept from the earlier question: they would answer this one wrongly.
 		options: incoming.options,
-		updatedAt: incoming.updatedAt,
+		// The version an answer is checked against, so a replaced question always gets a later one,
+		// even when both were raised in the same millisecond.
+		updatedAt: new Date(
+			Math.max(Date.parse(incoming.updatedAt), Date.parse(previous.updatedAt) + 1)
+		).toISOString(),
 		severity:
 			levels[Math.max(levels.indexOf(previous.severity), levels.indexOf(incoming.severity))],
 	};
