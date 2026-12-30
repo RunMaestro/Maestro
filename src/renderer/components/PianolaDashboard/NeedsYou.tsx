@@ -678,8 +678,13 @@ export function NeedsYou({
 				return <UnaccountedCard question={entry.question} onOpen={onOpen} />;
 			case 'stopped':
 				return <StoppedCard stoppage={entry.stoppage} onOpen={onOpen} />;
-			case 'ask':
-				return <AskCard theme={theme} ask={entry.ask} onOpen={onOpen} />;
+			case 'ask': {
+				const { id, title, detail, requestedAction, options } = entry.ask;
+				// A replaced question starts a fresh card, so an answer picked for the old one is
+				// never sent for the new one. Asking the same again keeps what was typed.
+				const question = JSON.stringify([id, title, detail, requestedAction, options]);
+				return <AskCard key={question} theme={theme} ask={entry.ask} onOpen={onOpen} />;
+			}
 			case 'task':
 				return <StuckTaskCard task={entry.task} onOpen={onOpen} />;
 			case 'prompt':

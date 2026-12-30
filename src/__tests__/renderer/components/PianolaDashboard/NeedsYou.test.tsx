@@ -131,6 +131,32 @@ describe('AskCard', () => {
 		expect(resolveAsk()).toHaveBeenCalledExactlyOnceWith('ask-1', 'hold', undefined, ask.updatedAt);
 	});
 
+	it('drops a picked answer when the question is replaced, and keeps it when only repeated', () => {
+		const view = (extra: Partial<AskRow>) => {
+			const row = { ...ask, severity: 'critical' as const, ...extra };
+			return (
+				<NeedsYou
+					theme={mockTheme}
+					entries={[
+						{ type: 'ask', key: 'ask:1', name: 'Pianola', line: row.title, since: 1, ask: row },
+					]}
+					approval={null}
+					decisions={[]}
+					rules={[]}
+					onOpen={vi.fn()}
+					onMakeRule={vi.fn()}
+					onEditRule={vi.fn()}
+				/>
+			);
+		};
+		const { rerender } = render(view({}));
+		fireEvent.click(screen.getByRole('button', { name: 'Hold' }));
+		rerender(view({ updatedAt: '2026-10-01T00:01:00Z' }));
+		expect(screen.getByRole('textbox')).toHaveValue('hold');
+		rerender(view({ title: 'Delete the backups?', updatedAt: '2026-10-01T00:02:00Z' }));
+		expect(screen.getByRole('textbox')).toHaveValue('');
+	});
+
 	it('renders Markdown in the detail, follows a maestro link, and keeps bare tags readable', () => {
 		const followed = vi.fn();
 		const unsubscribe = subscribeToInAppDeepLinks(followed);
