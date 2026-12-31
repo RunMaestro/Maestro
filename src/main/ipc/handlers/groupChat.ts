@@ -44,7 +44,13 @@ import {
 } from '../../../shared/group-chat-types';
 
 // Group chat log imports
-import { appendToLog, readLog, saveImage, GroupChatMessage } from '../../group-chat/group-chat-log';
+import {
+	appendToLog,
+	clearLogCache,
+	readLog,
+	saveImage,
+	GroupChatMessage,
+} from '../../group-chat/group-chat-log';
 import {
 	addToQueue,
 	editQueuedItem,
@@ -97,6 +103,8 @@ import {
 	steerRunningRound,
 	forgetWorkflow,
 	noteWorkflowParticipantRemoved,
+	resetGroupChatModeratorSessionState,
+	resetGroupChatParticipantWatermark,
 } from '../../group-chat/group-chat-router';
 import { runDesktopGroupChatWorkflowAction } from '../../group-chat/group-chat-workflow';
 import {
@@ -111,6 +119,7 @@ import { groomContext, GroomingAgentError } from '../../utils/context-groomer';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { getSessionsStore, getSettingsStore } from '../../stores';
 import { generateUUID as uuidv4 } from '../../../shared/uuid';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { hostedTurnRunner } from '../../utils/hosted-launch-guard';
 import { captureException } from '../../utils/sentry';
 import { cheapTurnSettings } from '../../../shared/modelTiers';
@@ -408,10 +417,13 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 			logger.info(`Deleting group chat: ${id}`, LOG_CONTEXT);
 
 			// Kill moderator and all participants first
+			const existingChat = await loadGroupChat(id);
 			const processManager = getProcessManager();
 			await killModerator(id, processManager ?? undefined);
 			await clearAllParticipantSessions(id, processManager ?? undefined);
 			clearPendingParticipants(id);
+			resetGroupChatModeratorSessionState(id);
+			if (existingChat) clearLogCache(existingChat.logPath);
 			await forgetWorkflow(id);
 
 			// Delete the group chat data
@@ -505,9 +517,13 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 					throw new Error(`Group chat not found: ${id}`);
 				}
 
-				// Check if moderator agent changed - if so, we need to restart it
+				// Check if moderator agent or provider config changed - if so, invalidate any stored
+				// provider session id so the next turn does not try to resume an incompatible session.
 				const moderatorChanged =
 					updates.moderatorAgentId && updates.moderatorAgentId !== chat.moderatorAgentId;
+				const moderatorConfigChanged =
+					updates.moderatorConfig !== undefined &&
+					canonicalJson(updates.moderatorConfig) !== canonicalJson(chat.moderatorConfig ?? null);
 
 				// Kill existing moderator if agent is changing
 				if (moderatorChanged && !areGroupChatProviderProcessesDisabled()) {
@@ -515,11 +531,18 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 					await killModerator(id, processManager ?? undefined);
 				}
 
+				if (moderatorChanged || moderatorConfigChanged) {
+					resetGroupChatModeratorSessionState(id);
+				}
+
 				// Update the group chat
 				const updated = await updateGroupChat(id, {
 					name: updates.name,
 					moderatorAgentId: updates.moderatorAgentId,
 					moderatorConfig: updates.moderatorConfig,
+					...(moderatorChanged || moderatorConfigChanged
+						? { moderatorAgentSessionId: undefined }
+						: {}),
 					// Only written when the caller actually stated it: `updateGroupChat`
 					// spreads its updates, so an explicit `undefined` would erase the
 					// stored choice and silently fall back to the default.
@@ -1075,6 +1098,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 					`Resetting context for participant ${participantName} in ${groupChatId}`,
 					LOG_CONTEXT
 				);
+				resetGroupChatParticipantWatermark(groupChatId, participantName);
 
 				const chat = await loadGroupChat(groupChatId);
 				if (!chat) {

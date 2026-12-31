@@ -21,6 +21,41 @@ import type { GroupChatMessage } from '../../group-chat-types';
 
 export type { GroupChatMessage };
 
+interface CachedChatLog {
+	mtimeMs: number;
+	size: number;
+	messages: GroupChatMessage[];
+}
+
+const MAX_CACHED_CHAT_LOGS = 64;
+const logCache = new Map<string, CachedChatLog>();
+
+function cacheKey(logPath: string): string {
+	return path.resolve(logPath);
+}
+
+function setCachedLog(key: string, entry: CachedChatLog): void {
+	// Refresh insertion order for simple LRU eviction.
+	logCache.delete(key);
+	logCache.set(key, entry);
+	if (logCache.size > MAX_CACHED_CHAT_LOGS) {
+		const oldest = logCache.keys().next().value;
+		if (oldest !== undefined) logCache.delete(oldest);
+	}
+}
+
+/**
+ * Drop cached parsed messages for one chat log (or all logs when omitted).
+ * Normal external edits are also auto-detected via stat (size + mtimeMs).
+ */
+export function clearLogCache(logPath?: string): void {
+	if (logPath) {
+		logCache.delete(cacheKey(logPath));
+	} else {
+		logCache.clear();
+	}
+}
+
 /**
  * Escapes content for storage in the pipe-delimited log format.
  * - Backslashes are escaped as \\\\
@@ -103,19 +138,61 @@ export async function appendToLog(
 
 	// Append to file
 	await fs.appendFile(logPath, line, 'utf-8');
+
+	// Update in-memory cache incrementally when it still tracks the exact pre-append file size.
+	// If another process appended or truncated concurrently, invalidate so the next read re-parses.
+	const key = cacheKey(logPath);
+	const cached = logCache.get(key);
+	if (cached) {
+		try {
+			const stat = await fs.stat(logPath);
+			const appendedBytes = Buffer.byteLength(line, 'utf-8');
+			if (stat.size === cached.size + appendedBytes) {
+				cached.messages.push({
+					timestamp,
+					from,
+					content,
+					...(readOnly && { readOnly: true }),
+					...(imageFilenames && imageFilenames.length > 0 && { images: imageFilenames }),
+					...(steeredTo && steeredTo.length > 0 && { steeredTo }),
+				});
+				setCachedLog(key, {
+					mtimeMs: stat.mtimeMs,
+					size: stat.size,
+					messages: cached.messages,
+				});
+			} else {
+				logCache.delete(key);
+			}
+		} catch {
+			logCache.delete(key);
+		}
+	}
 }
 
 /**
  * Reads and parses the chat log file.
+ * Uses a stat-validated (size + mtimeMs) in-memory cache so repeated reads inside
+ * active rounds avoid re-reading and re-parsing the entire file from byte 0.
  *
  * @param logPath - Path to the log file
  * @returns Array of parsed messages
  */
 export async function readLog(logPath: string): Promise<GroupChatMessage[]> {
+	const key = cacheKey(logPath);
 	try {
+		const stat = await fs.stat(logPath);
+		const cached = logCache.get(key);
+		if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+			// Refresh LRU position and return a shallow copy so callers cannot mutate the cache.
+			setCachedLog(key, cached);
+			return cached.messages.slice();
+		}
+
 		const content = await fs.readFile(logPath, 'utf-8');
 
 		if (!content.trim()) {
+			setCachedLog(key, { mtimeMs: stat.mtimeMs, size: stat.size, messages: [] });
 			return [];
 		}
 
@@ -188,9 +265,11 @@ export async function readLog(logPath: string): Promise<GroupChatMessage[]> {
 			}
 		}
 
-		return messages;
+		setCachedLog(key, { mtimeMs: stat.mtimeMs, size: stat.size, messages });
+		return messages.slice();
 	} catch (error: unknown) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+			logCache.delete(key);
 			return [];
 		}
 		throw error;

@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import {
+	buildResumedModeratorTurnPrompt,
+	buildResumedSynthesisTurnPrompt,
+	formatDeltaHistory,
+	sliceMessageForParticipant,
+	stripUnusedAutoRunBoilerplate,
+} from '../prompt-context';
+import type { GroupChatParticipant } from '../types';
+
+const makeParticipant = (name: string, sourceSessionId?: string): GroupChatParticipant => ({
+	name,
+	agentId: 'claude-code',
+	sessionId: `sess-${name}`,
+	addedAt: 1,
+	...(sourceSessionId ? { sourceSessionId } : {}),
+});
+
+describe('prompt-context helpers', () => {
+	describe('sliceMessageForParticipant', () => {
+		const participants = [
+			makeParticipant('Backend', '11111111-1111-4111-8111-111111111111'),
+			makeParticipant('Frontend', '22222222-2222-4222-8222-222222222222'),
+			makeParticipant('QA Bot', '33333333-3333-4333-8333-333333333333'),
+		];
+
+		it('drops blocks directed exclusively at other participants while keeping shared framing', () => {
+			const handoff = [
+				'We are preparing release 2.4. Keep changes minimal.',
+				'@Backend please fix the 500 error in /api/login.',
+				'@Frontend tighten the spacing on LoginButton.tsx.',
+				'@QA-Bot verify both fixes after merge.',
+			].join('\n\n');
+
+			const backendSlice = sliceMessageForParticipant(handoff, 'Backend', participants);
+			expect(backendSlice).toContain('We are preparing release 2.4.');
+			expect(backendSlice).toContain('@Backend please fix the 500 error');
+			expect(backendSlice).not.toContain('LoginButton.tsx');
+			expect(backendSlice).not.toContain('@QA-Bot');
+
+			const qaSlice = sliceMessageForParticipant(handoff, 'QA Bot', participants);
+			expect(qaSlice).toContain('We are preparing release 2.4.');
+			expect(qaSlice).toContain('@QA-Bot verify both fixes');
+			expect(qaSlice).not.toContain('/api/login');
+		});
+
+		it('splits bullet lists where each bullet starts with a distinct @mention', () => {
+			const handoff = [
+				'Parallel review tasks:',
+				'- @Backend check SQL migrations\n  Include rollback verification',
+				'- @Frontend audit dark mode contrast',
+			].join('\n');
+
+			const backendSlice = sliceMessageForParticipant(handoff, 'Backend', participants);
+			expect(backendSlice).toContain('Parallel review tasks:');
+			expect(backendSlice).toContain('check SQL migrations');
+			expect(backendSlice).toContain('Include rollback verification');
+			expect(backendSlice).not.toContain('dark mode contrast');
+		});
+
+		it('preserves joint single-paragraph instructions untouched', () => {
+			const handoff = '@Backend and @Frontend please review the shared OpenAPI schema together.';
+			expect(sliceMessageForParticipant(handoff, 'Backend', participants)).toBe(handoff);
+			expect(sliceMessageForParticipant(handoff, 'Frontend', participants)).toBe(handoff);
+		});
+
+		it('returns the message untouched when only one participant is mentioned', () => {
+			const handoff = 'Quick task:\n\n@Backend run unit tests.\n\nReport exact counts.';
+			expect(sliceMessageForParticipant(handoff, 'Backend', participants)).toBe(handoff);
+		});
+	});
+
+	describe('stripUnusedAutoRunBoilerplate', () => {
+		const continuationTemplate = [
+			'## Recent Chat History:',
+			'{{HISTORY_CONTEXT}}',
+			'',
+			'## Moderator Request:',
+			'{{MESSAGE}}',
+			'',
+			'## Auto Run Document Format',
+			'Checkbox rules here...',
+			'',
+			'## Running Auto Run Documents and Playbooks',
+			'CLI playbook instructions here...',
+		].join('\n');
+
+		it('strips Auto Run sections when no folder is configured and the message does not mention Auto Run', () => {
+			const result = stripUnusedAutoRunBoilerplate(continuationTemplate, {
+				hasAutoRunFolder: false,
+				message: 'Check why auth tests fail.',
+			});
+			expect(result).toContain('{{HISTORY_CONTEXT}}');
+			expect(result).toContain('{{MESSAGE}}');
+			expect(result).not.toContain('Auto Run Document Format');
+			expect(result).not.toContain('Running Auto Run Documents');
+		});
+
+		it('preserves Auto Run sections when the participant has an Auto Run folder', () => {
+			const result = stripUnusedAutoRunBoilerplate(continuationTemplate, {
+				hasAutoRunFolder: true,
+				message: 'Check why auth tests fail.',
+			});
+			expect(result).toContain('Auto Run Document Format');
+			expect(result).toContain('Running Auto Run Documents');
+		});
+
+		it('preserves Auto Run sections when the moderator message mentions playbooks or autorun', () => {
+			const result = stripUnusedAutoRunBoilerplate(continuationTemplate, {
+				hasAutoRunFolder: false,
+				message: 'Please run the release playbook next.',
+			});
+			expect(result).toContain('Auto Run Document Format');
+			expect(result).toContain('Running Auto Run Documents');
+		});
+	});
+
+	describe('resumed moderator delta prompts', () => {
+		it('formats only unseen messages past the watermark', () => {
+			const history = [
+				{ timestamp: '1', from: 'user', content: 'old 1' },
+				{ timestamp: '2', from: 'moderator', content: 'old 2' },
+				{ timestamp: '3', from: 'Backend', content: 'new reply' },
+			];
+			const delta = formatDeltaHistory(history, 2, 10);
+			expect(delta).toBe('[Backend]: new reply');
+		});
+
+		it('builds a compact resumed routing prompt preserving routing protocol without static system bloat', () => {
+			const prompt = buildResumedModeratorTurnPrompt({
+				activeWorkflowSection: '',
+				participantContext: '- @Backend (claude-code session)',
+				availableSessionsContext: '',
+				routingProtocol: '## Required Routing Protocol\nUse @AgentName.',
+				deltaHistory: '[user]: check logs',
+				moderatorRequest: 'check logs',
+				imageContext: '',
+				readOnly: false,
+			});
+			expect(prompt).toContain('## Required Routing Protocol');
+			expect(prompt).toContain('## New Messages Since Your Last Turn:');
+			expect(prompt).toContain('[user]: check logs');
+			expect(prompt).not.toContain('You are a Group Chat Moderator in Maestro');
+		});
+
+		it('builds a compact resumed synthesis prompt with delta responses and self-contained reminder', () => {
+			const prompt = buildResumedSynthesisTurnPrompt({
+				activeWorkflowSection: '## Active Stage 2',
+				participantContext: '- @Backend (claude-code session)',
+				routingProtocol: '## Required Routing Protocol',
+				deltaHistory: '[Backend]: All 42 checks passed.',
+			});
+			expect(prompt).toContain('## Active Stage 2');
+			expect(prompt).toContain('All 42 checks passed.');
+			expect(prompt).toContain('Do NOT include any !autorun directives');
+		});
+	});
+});

@@ -27,6 +27,8 @@ import { shortcutSuffix } from './ui/ShortcutHint';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { formatTimestamp } from '../../shared/formatters';
 import { isDirectModeratorMessage } from '../../shared/groupChatModeratorView';
+import { MODERATOR_LIVE_OUTPUT_NAME } from '../../shared/group-chat-types';
+import { useGroupChatStore } from '../stores/groupChatStore';
 import { useMessageGistStore } from '../stores/messageGistStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { isTextInputTarget } from '../utils/messageScrollNavigation';
@@ -279,6 +281,43 @@ export const GroupChatMessages = memo(
 			return participantColors[name] || generateParticipantColor(0, theme);
 		};
 
+		// Subscribe to live output Maps only while the room is active so idle chats never re-render.
+		const participantLiveOutput = useGroupChatStore((s) =>
+			state !== 'idle' && chatId ? s.participantLiveOutput : null
+		);
+		const liveParticipantStates = useGroupChatStore((s) =>
+			state === 'agent-working' && !moderatorOnly ? s.participantStates : null
+		);
+		const liveOutputPreview = useMemo(() => {
+			if (state === 'idle' || !chatId || !participantLiveOutput) return null;
+			if (state === 'moderator-thinking') {
+				const raw = participantLiveOutput.get(`${chatId}:${MODERATOR_LIVE_OUTPUT_NAME}`) ?? '';
+				const cleaned = raw.replace(/^.*!autorun\s+@[^\s@,;!?'"<>]+.*$/gm, '').trim();
+				if (!cleaned) return null;
+				const tail = cleaned.length > 600 ? `...${cleaned.slice(-600)}` : cleaned;
+				return { label: 'Moderator is thinking...', entries: [{ name: 'Moderator', text: tail }] };
+			}
+			// Agent-working state: hide participant stream details in moderator-only view.
+			if (moderatorOnly || !liveParticipantStates) return null;
+			const workingNames: string[] = [];
+			for (const [name, pState] of liveParticipantStates.entries()) {
+				if (pState === 'working') workingNames.push(name);
+			}
+			const entries: Array<{ name: string; text: string }> = [];
+			for (const name of workingNames) {
+				const raw = (participantLiveOutput.get(`${chatId}:${name}`) ?? '').trim();
+				if (!raw) continue;
+				const tail = raw.length > 320 ? `...${raw.slice(-320)}` : raw;
+				entries.push({ name, text: tail });
+			}
+			if (workingNames.length === 0 && entries.length === 0) return null;
+			const label =
+				workingNames.length > 0
+					? `Working: ${workingNames.map((n) => `@${n}`).join(', ')}...`
+					: 'Agent is working...';
+			return { label, entries };
+		}, [state, chatId, moderatorOnly, participantLiveOutput, liveParticipantStates]);
+
 		const typingIndicatorContent = state !== 'idle' && (
 			<>
 				{/* Matches the timestamp gutter, which only exists from `sm` up. */}
@@ -289,13 +328,41 @@ export const GroupChatMessages = memo(
 				>
 					<div className="flex items-center gap-2">
 						<div
-							className="w-2 h-2 rounded-full animate-pulse"
+							className="w-2 h-2 rounded-full animate-pulse shrink-0"
 							style={{ backgroundColor: theme.colors.warning }}
 						/>
 						<span className="text-sm" style={{ color: theme.colors.textDim }}>
-							{state === 'moderator-thinking' ? 'Moderator is thinking...' : 'Agent is working...'}
+							{liveOutputPreview?.label ??
+								(state === 'moderator-thinking'
+									? 'Moderator is thinking...'
+									: 'Agent is working...')}
 						</span>
 					</div>
+					{liveOutputPreview && liveOutputPreview.entries.length > 0 && (
+						<div
+							className="mt-2.5 pt-2 border-t space-y-1.5 max-h-36 overflow-y-auto scrollbar-thin"
+							style={{ borderColor: theme.colors.border }}
+						>
+							{liveOutputPreview.entries.map((entry) => (
+								<div key={entry.name} className="text-xs leading-relaxed">
+									{state === 'agent-working' && (
+										<span
+											className="font-semibold mr-1.5"
+											style={{ color: getParticipantColor(entry.name) }}
+										>
+											{entry.name}:
+										</span>
+									)}
+									<span
+										className="whitespace-pre-wrap break-words opacity-80"
+										style={{ color: theme.colors.textMain }}
+									>
+										{entry.text}
+									</span>
+								</div>
+							))}
+						</div>
+					)}
 				</div>
 			</>
 		);

@@ -27,7 +27,7 @@ const UUID_PATTERN = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{1
 
 export const REGEX_MODERATOR_SESSION = new RegExp(`^group-chat-(${UUID_PATTERN})-moderator-`, 'i');
 export const REGEX_MODERATOR_SESSION_TIMESTAMP = new RegExp(
-	`^group-chat-(${UUID_PATTERN})-moderator-\\d+$`,
+	`^group-chat-(${UUID_PATTERN})-moderator-(?:recovery-)?\\d+$`,
 	'i'
 );
 // Participant name capture is lazy ((.+?)) so the UUID/timestamp tail anchor

@@ -65,6 +65,7 @@ vi.mock('../../../../main/group-chat/group-chat-storage', () => ({
 // Mock group-chat-log
 vi.mock('../../../../main/group-chat/group-chat-log', () => ({
 	appendToLog: vi.fn(),
+	clearLogCache: vi.fn(),
 	readLog: vi.fn(),
 	saveImage: vi.fn(),
 }));
@@ -96,6 +97,8 @@ vi.mock('../../../../main/group-chat/group-chat-router', () => ({
 	steerRunningRound: vi.fn(),
 	forgetWorkflow: vi.fn().mockResolvedValue(undefined),
 	noteWorkflowParticipantRemoved: vi.fn().mockResolvedValue(undefined),
+	resetGroupChatModeratorSessionState: vi.fn(),
+	resetGroupChatParticipantWatermark: vi.fn(),
 }));
 
 vi.mock('../../../../main/group-chat/group-chat-workflow', () => ({

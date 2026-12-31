@@ -66,6 +66,24 @@ export function noteGroupChatActivity(sessionId: string): void {
 	engine.noteActivity(sessionId);
 }
 
+/** Wakes any delegation waiting for a busy agent to finish (replaces waiting out the 5s poll). */
+export function notifyGroupChatAgentIdle(): void {
+	engine.notifyAgentIdle();
+}
+
+/** Clears cached moderator delta/replay state when moderator settings or agent change. */
+export function resetGroupChatModeratorSessionState(groupChatId: string): void {
+	engine.resetModeratorSessionState(groupChatId);
+}
+
+/** Clears cached participant delta watermark when a participant's context is reset. */
+export function resetGroupChatParticipantWatermark(
+	groupChatId: string,
+	participantName: string
+): void {
+	engine.resetParticipantWatermark(groupChatId, participantName);
+}
+
 /** Puts a room back to rest: clears the running state and releases its power block. */
 export function settleGroupChatToIdle(groupChatId: string): void {
 	engine.settleGroupChatToIdle(groupChatId);
