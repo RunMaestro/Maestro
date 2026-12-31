@@ -529,10 +529,16 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 						canonicalJson(chat.moderatorConfig ?? null);
 				const moderatorNeedsRestart = Boolean(moderatorChanged || moderatorConfigChanged);
 
-				// Kill existing moderator if agent or config is changing
+				// Kill existing moderator if agent or config is changing. For config-only
+				// updates keep the moderator registered so any active participant round
+				// finishing during the metadata write still triggers synthesis cleanly.
 				if (moderatorNeedsRestart && !areGroupChatProviderProcessesDisabled()) {
 					const processManager = getProcessManager();
-					await killModerator(id, processManager ?? undefined);
+					if (moderatorChanged) {
+						await killModerator(id, processManager ?? undefined);
+					} else {
+						await killModerator(id, processManager ?? undefined, { keepRegistration: true });
+					}
 				}
 
 				if (moderatorNeedsRestart) {

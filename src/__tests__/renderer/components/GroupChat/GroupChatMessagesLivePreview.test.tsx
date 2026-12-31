@@ -282,4 +282,46 @@ describe('GroupChatMessages inline live stream preview', () => {
 		expect(screen.getByText(/Clean resumed progress\./)).toBeTruthy();
 		expect(screen.queryByText(/RESULT_FRAGMENT/)).toBeNull();
 	});
+
+	it('drops an incomplete stored JSONL prefix when its ending arrives while the chat is inactive', () => {
+		// Active chat receives only the opening prefix of a JSONL line
+		act(() => {
+			useGroupChatStore
+				.getState()
+				.appendParticipantLiveOutput('chat-1:Backend', '{"type":"assistant","message":');
+		});
+
+		// User switches away and the remainder arrives ending with a newline
+		noteSkippedParticipantLiveOutput(
+			'chat-1:Backend',
+			'{"content":[{"type":"text","text":"missed while away"}]}}\n'
+		);
+
+		// User switches back and a fresh JSONL record arrives
+		act(() => {
+			useGroupChatStore
+				.getState()
+				.appendParticipantLiveOutput(
+					'chat-1:Backend',
+					'{"type":"assistant","message":{"content":[{"type":"text","text":"Fresh progress after return."}]}}\n'
+				);
+			useGroupChatStore.setState({
+				participantStates: new Map([['Backend', 'working']]),
+			});
+		});
+
+		render(
+			<GroupChatMessages
+				theme={mockTheme}
+				chatId="chat-1"
+				messages={[]}
+				participants={[]}
+				state="agent-working"
+				moderatorName="Moderator"
+				moderatorAgentId="claude-code"
+			/>
+		);
+
+		expect(screen.getByText(/Fresh progress after return\./)).toBeTruthy();
+	});
 });

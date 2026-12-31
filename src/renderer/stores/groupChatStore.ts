@@ -413,13 +413,27 @@ export function selectActiveGroupChatStagedImages(state: GroupChatStoreState): s
 const oversizedJsonlDiscardKeys = new Set<string>();
 
 /**
- * Record when a live-output chunk arrived for an inactive chat. If the skipped chunk
- * ended mid-line (not on a newline), mark the stream to discard up through the next
- * newline once the user switches back into the chat so a partial JSONL tool_result
- * fragment can never be misread as plain text.
+ * Record when a live-output chunk arrived for an inactive chat. Strips any
+ * incomplete trailing line already buffered in `participantLiveOutput` (so a
+ * partial JSONL prefix left behind when leaving the room cannot corrupt later
+ * records on return), and if the skipped chunk ended mid-line, marks the stream
+ * to discard up through the next newline once the user returns.
  */
 export function noteSkippedParticipantLiveOutput(key: string, chunk: string): void {
 	if (!chunk) return;
+	const state = useGroupChatStore.getState();
+	const existing = state.participantLiveOutput.get(key);
+	if (existing && !existing.endsWith('\n')) {
+		const lastNl = existing.lastIndexOf('\n');
+		const cleaned = lastNl === -1 ? '' : existing.slice(0, lastNl + 1);
+		const next = new Map(state.participantLiveOutput);
+		if (cleaned) {
+			next.set(key, cleaned);
+		} else {
+			next.delete(key);
+		}
+		useGroupChatStore.setState({ participantLiveOutput: next });
+	}
 	if (chunk.endsWith('\n')) {
 		oversizedJsonlDiscardKeys.delete(key);
 	} else {

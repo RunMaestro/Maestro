@@ -45,6 +45,10 @@ export function stripUnusedAutoRunBoilerplate(
 }
 
 const LINE_STARTS_WITH_MENTION = /^(?:[-*+]\s+|\d+\.\s+|#{1,6}\s+)?(?:\*\*|__|`|_)?@/;
+const LIST_ITEM_LINE_RE = /^(?:[-*+]\s+|\d+\.\s+)/;
+const HEADING_LINE_RE = /^#{1,6}\s+/;
+const EXPLICIT_SHARED_LINE_RE =
+	/^(?:both\b|all\s+agents?\b|everyone\b|for\s+everyone\b|shared\b|note\s+for\s+all\b|global\b|important\s+for\s+(?:both|all)\b)/i;
 const FENCE_LINE_RE = /^[ \t]*(`{3,}|~{3,})/;
 
 /**
@@ -199,6 +203,7 @@ function splitIntoLogicalBlocks(message: string): string[] | null {
 		if (mentionStartLines >= 1) {
 			let current: string[] = [];
 			let currentIsMentionBlock = false;
+			let currentOpenedWithList = false;
 			inFenceChar = null;
 			inFenceLen = 0;
 
@@ -222,10 +227,15 @@ function splitIntoLogicalBlocks(message: string): string[] | null {
 					continue;
 				}
 
+				const trimmed = line.trim();
 				const lineIndent = line.match(/^[ \t]*/)?.[0].length ?? 0;
 				const isTopLevelMentionStart =
-					LINE_STARTS_WITH_MENTION.test(line.trim()) && lineIndent <= minMentionIndent;
+					LINE_STARTS_WITH_MENTION.test(trimmed) && lineIndent <= minMentionIndent;
 				const isIndentedContinuation = lineIndent > minMentionIndent;
+				// List items directly beneath a non-list mention header (e.g. `@Backend please:\n- ...`)
+				// belong to that header's assignment, never as unattributed shared prose.
+				const isHeaderListContinuation =
+					currentIsMentionBlock && !currentOpenedWithList && LIST_ITEM_LINE_RE.test(trimmed);
 
 				if (isTopLevelMentionStart) {
 					if (current.length > 0) {
@@ -233,14 +243,16 @@ function splitIntoLogicalBlocks(message: string): string[] | null {
 					}
 					current = [line];
 					currentIsMentionBlock = true;
-				} else if (currentIsMentionBlock && !isIndentedContinuation) {
-					// Unindented non-mention line after an assignment block: treat as
+					currentOpenedWithList = LIST_ITEM_LINE_RE.test(trimmed);
+				} else if (currentIsMentionBlock && !isIndentedContinuation && !isHeaderListContinuation) {
+					// Unindented non-mention prose after an assignment block: treat as
 					// separate shared prose so it is preserved for every participant.
 					if (current.length > 0) {
 						blocks.push(current.join('\n').trim());
 					}
 					current = [line];
 					currentIsMentionBlock = false;
+					currentOpenedWithList = false;
 				} else {
 					current.push(line);
 				}
@@ -282,8 +294,45 @@ export function sliceMessageForParticipant(
 	const allMentioned = mentionedParticipantsInBlock(message, participants, sessions, knownNames);
 	if (allMentioned.size < 2 || !allMentioned.has(targetName)) return message;
 
-	const blocks = splitIntoLogicalBlocks(message);
-	if (!blocks || blocks.length < 2) return message;
+	const rawBlocks = splitIntoLogicalBlocks(message);
+	if (!rawBlocks || rawBlocks.length < 2) return message;
+
+	// Merge blank-line-separated list blocks onto their preceding non-list mention
+	// header (e.g. `@Backend: do the following.\n\n1. Drop table X`), and refuse to
+	// slice when a heading-style mention block (`### @Backend`) is followed by
+	// ambiguous plain prose that could belong to that section.
+	const blocks: string[] = [];
+	for (const block of rawBlocks) {
+		const prev = blocks[blocks.length - 1];
+		if (prev) {
+			const prevFirst = prev.split('\n')[0]?.trim() ?? '';
+			const currFirst = block.split('\n')[0]?.trim() ?? '';
+			const prevIsNonListMentionHeader =
+				LINE_STARTS_WITH_MENTION.test(prevFirst) && !LIST_ITEM_LINE_RE.test(prevFirst);
+			const currStartsWithMention = LINE_STARTS_WITH_MENTION.test(currFirst);
+			if (prevIsNonListMentionHeader && !currStartsWithMention) {
+				const currMentions = mentionedParticipantsInBlock(
+					block,
+					participants,
+					sessions,
+					knownNames
+				);
+				if (LIST_ITEM_LINE_RE.test(currFirst) && currMentions.size === 0) {
+					blocks[blocks.length - 1] = `${prev}\n\n${block}`;
+					continue;
+				}
+				if (
+					HEADING_LINE_RE.test(prevFirst) &&
+					currMentions.size === 0 &&
+					!EXPLICIT_SHARED_LINE_RE.test(currFirst)
+				) {
+					return message;
+				}
+			}
+		}
+		blocks.push(block);
+	}
+	if (blocks.length < 2) return message;
 
 	const classified = blocks.map((text) => {
 		const firstLine = text.split('\n')[0]?.trim() ?? '';

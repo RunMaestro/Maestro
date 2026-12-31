@@ -2065,6 +2065,10 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 						routingRetry,
 					});
 					pendingModeratorWatermarks.set(startedProcessId, chatHistory.length);
+				} else if ((roundGeneration.get(groupChatId) ?? 0) === entryRoundGen) {
+					// Launch was aborted by a moderator configuration/agent reset (not Stop All):
+					// throw so the execution queue does not silently mark the item delivered.
+					throw new Error('Moderator configuration changed before the message could be sent');
 				}
 			} else {
 				logger.debug(`[GroupChat:Debug] WARNING: No session ID prefix found for moderator`);
@@ -3379,10 +3383,11 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		const entryModGen = moderatorSessionGeneration.get(groupChatId) ?? 0;
 		const entryModLaunchGen = moderatorLaunchGeneration.get(groupChatId) ?? 0;
 		const chat = await loadGroupChat(groupChatId);
-		if (
-			(roundGeneration.get(groupChatId) ?? 0) !== entryRoundGen ||
-			(moderatorLaunchGeneration.get(groupChatId) ?? 0) !== entryModLaunchGen
-		) {
+		if ((roundGeneration.get(groupChatId) ?? 0) !== entryRoundGen) {
+			return;
+		}
+		if ((moderatorLaunchGeneration.get(groupChatId) ?? 0) !== entryModLaunchGen) {
+			settleGroupChatToIdle(groupChatId);
 			return;
 		}
 		if (!chat) {
@@ -3409,10 +3414,11 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		}
 
 		const agent = await launcher.resolveAgent(chat.moderatorAgentId);
-		if (
-			(roundGeneration.get(groupChatId) ?? 0) !== entryRoundGen ||
-			(moderatorLaunchGeneration.get(groupChatId) ?? 0) !== entryModLaunchGen
-		) {
+		if ((roundGeneration.get(groupChatId) ?? 0) !== entryRoundGen) {
+			return;
+		}
+		if ((moderatorLaunchGeneration.get(groupChatId) ?? 0) !== entryModLaunchGen) {
+			settleGroupChatToIdle(groupChatId);
 			return;
 		}
 		if (!canSpawnGroupChatAgent(agent, chat.moderatorConfig?.sshRemoteConfig)) {
@@ -3530,6 +3536,10 @@ ${taskBlock}`;
 					template: synthesisTemplate,
 				});
 			}
+		} else if ((roundGeneration.get(groupChatId) ?? 0) === entryRoundGen) {
+			// Synthesis preparation was aborted by a moderator config/agent edit (not Stop All):
+			// ensure the room settles to idle instead of staying stranded on agent-working.
+			settleGroupChatToIdle(groupChatId);
 		}
 	}
 
@@ -3624,7 +3634,8 @@ ${taskBlock}`;
 	 */
 	async function killModerator(
 		groupChatId: string,
-		control?: Pick<GroupChatProcessControl, 'kill'>
+		control?: Pick<GroupChatProcessControl, 'kill'>,
+		opts?: { keepRegistration?: boolean }
 	): Promise<void> {
 		moderatorLaunchGeneration.set(
 			groupChatId,
@@ -3641,7 +3652,9 @@ ${taskBlock}`;
 			pendingSynthesisPromptKey.delete(running.processId);
 			killTimedOutSession(running.processId, running.runner, 'moderator');
 		}
-		await moderators.killModerator(groupChatId, control);
+		if (!opts?.keepRegistration) {
+			await moderators.killModerator(groupChatId, control);
+		}
 		// The stopped turn's exit is dropped, so nothing else will ever report this room idle.
 		// Without this a moderator changed, archived or stopped mid-turn left the room on
 		// `moderator-thinking`, and every later message queued behind a turn that no longer exists.
@@ -3912,39 +3925,47 @@ ${taskBlock}`;
 		const currentRoundGen = roundGeneration.get(groupChatId) ?? 0;
 		const activeProcessId = getParticipantSessionId(groupChatId, participantName);
 
-		// If a replacement turn is already active for this participant, ignore the
-		// delayed exit completely so it can never touch the replacement round.
-		if (activeProcessId !== undefined && activeProcessId !== end.processId) {
-			stoppedParticipantTurns.delete(end.processId);
-			return;
-		}
+		/**
+		 * Transcript-only logging for a stopped/superseded participant turn (preserves
+		 * B1 partial replies in the chat log and UI without touching workflow handoffs,
+		 * turn metrics, pending sets, watermarks, or recovery).
+		 */
+		const logStoppedParticipantOutput = async (): Promise<void> => {
+			const hasPartialOutput = Boolean(end.rawOutput) || Boolean(end.text);
+			if (!hasPartialOutput) return;
+			try {
+				const chat = await loadGroupChat(groupChatId);
+				if (!chat) return;
+				const providerId = chat.participants.find((p) => p.name === participantName)?.agentId;
+				const parsedText = end.text ?? end.readText?.(providerId) ?? '';
+				if (!parsedText.trim()) return;
+				await appendToLog(chat.logPath, participantName, parsedText);
+				events.message(groupChatId, {
+					timestamp: new Date().toISOString(),
+					from: participantName,
+					content: parsedText,
+				});
+			} catch (err) {
+				if (!isExpectedRoutingFailure(err)) {
+					logger.warn(
+						'[GroupChat] Failed to log partial output from stopped participant turn',
+						'ProcessListener',
+						{ error: String(err), groupChatId, participant: participantName }
+					);
+				}
+			}
+		};
 
-		// A stopped/cancelled turn with no replacement running still preserves B1
-		// (any partial text already streamed is logged once to the room), but must
-		// NOT touch UI state, pending sets, watermarks, recovery, or synthesis.
+		// If a replacement turn is already active OR this turn was stopped/cancelled,
+		// preserve any partial reply in the transcript only and return without touching
+		// UI state, active sessions, workflow handoffs, pending sets, or recovery.
+		const isSupersededByReplacement =
+			activeProcessId !== undefined && activeProcessId !== end.processId;
 		const wasStoppedOrCancelled =
 			stoppedParticipantTurns.delete(end.processId) ||
 			(pRoundGen !== undefined && pRoundGen !== currentRoundGen);
-		if (wasStoppedOrCancelled) {
-			const hasPartialOutput = Boolean(end.rawOutput) || Boolean(end.text);
-			if (hasPartialOutput) {
-				try {
-					const chat = await loadGroupChat(groupChatId);
-					const providerId = chat?.participants.find((p) => p.name === participantName)?.agentId;
-					const parsedText = end.text ?? end.readText?.(providerId) ?? '';
-					if (parsedText.trim()) {
-						await routeAgentResponse(groupChatId, participantName, parsedText);
-					}
-				} catch (err) {
-					if (!isExpectedRoutingFailure(err)) {
-						logger.warn(
-							'[GroupChat] Failed to log partial output from stopped participant turn',
-							'ProcessListener',
-							{ error: String(err), groupChatId, participant: participantName }
-						);
-					}
-				}
-			}
+		if (isSupersededByReplacement || wasStoppedOrCancelled) {
+			await logStoppedParticipantOutput();
 			return;
 		}
 
@@ -3983,12 +4004,12 @@ ${taskBlock}`;
 		if ((roundGeneration.get(groupChatId) ?? 0) !== currentRoundGen) return;
 
 		// A session_not_found error is recovered and retried - unless this IS already a
-		// recovery turn (no infinite loops). Require an actual error/failure (or legacy
-		// undefined exitCode on raw error output) so a healthy exit-0 reply discussing
+		// recovery turn (no infinite loops). Require an actual error/failure (exitCode != 0
+		// or null from hosted failures / undefined legacy) so healthy exit-0 prose discussing
 		// "session not found" never wipes a healthy participant session.
 		const isRecoverySession = end.processId.includes('-recovery-');
 		const isParticipantRecoveryError =
-			end.exitCode === undefined
+			end.exitCode == null
 				? hasStructuredRecoveryError ||
 					needsSessionRecovery(end.rawOutput ?? end.text ?? '', providerId)
 				: isModeratorSessionRecoveryFailure(end, providerId);

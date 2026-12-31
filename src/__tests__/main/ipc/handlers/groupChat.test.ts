@@ -665,7 +665,8 @@ describe('groupChat IPC handlers', () => {
 
 			expect(groupChatModerator.killModerator).toHaveBeenCalledWith(
 				'gc-config-change',
-				mockProcessManager
+				mockProcessManager,
+				{ keepRegistration: true }
 			);
 			expect(groupChatRouter.resetGroupChatModeratorSessionState).toHaveBeenCalledWith(
 				'gc-config-change'
@@ -710,7 +711,8 @@ describe('groupChat IPC handlers', () => {
 
 			expect(groupChatModerator.killModerator).toHaveBeenCalledWith(
 				'gc-config-clear',
-				mockProcessManager
+				mockProcessManager,
+				{ keepRegistration: true }
 			);
 			expect(groupChatRouter.resetGroupChatModeratorSessionState).toHaveBeenCalledWith(
 				'gc-config-clear'

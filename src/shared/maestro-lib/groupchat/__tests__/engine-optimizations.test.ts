@@ -889,4 +889,61 @@ describe('group chat engine performance optimizations', () => {
 		expect(backendReplies[0].content).toBe('1\n2\n3\n4');
 		expect(spawns.filter((s) => s.debugLabel?.includes('synthesis'))).toHaveLength(0);
 	});
+
+	it('recovers hosted participant turns that fail with exitCode null and plain session_not_found error text', async () => {
+		const { engine, launcher } = buildEngine();
+		await engine.spawnModerator(chat);
+
+		await engine.routeModeratorResponse(chat.id, '@Backend check build', launcher);
+		const firstProcId = spawns[0].processId;
+
+		await engine.turnEnded(
+			{
+				processId: firstProcId,
+				text: '[This turn did not finish: No conversation found with session ID: backend-sess-1]',
+				rawOutput: 'No conversation found with session ID: backend-sess-1',
+				exitCode: null,
+			},
+			launcher
+		);
+
+		expect(spawns).toHaveLength(2);
+		expect(spawns[1].processId).toContain('-recovery-');
+		expect(chat.participants.find((p) => p.name === 'Backend')?.agentSessionId).toBeUndefined();
+	});
+
+	it('settles room to idle when a moderator config edit cancels synthesis during async preparation', async () => {
+		const { engine, launcher, stateChanges } = buildEngine();
+		await engine.spawnModerator(chat);
+
+		let releaseResolve!: () => void;
+		const resolveGate = new Promise<void>((resolve) => {
+			releaseResolve = resolve;
+		});
+		let resolveEntered!: () => void;
+		const resolveEnteredPromise = new Promise<void>((resolve) => {
+			resolveEntered = resolve;
+		});
+
+		const slowLauncher: GroupChatLauncher = {
+			...launcher,
+			resolveAgent: async () => {
+				resolveEntered();
+				await resolveGate;
+				return claudeAgent;
+			},
+		};
+
+		const synthPromise = engine.spawnModeratorSynthesis(chat.id, slowLauncher);
+		await resolveEnteredPromise;
+
+		// User edits moderator config while synthesis is awaiting resolveAgent
+		await engine.killModerator(chat.id, undefined, { keepRegistration: true });
+		engine.resetModeratorSessionState(chat.id);
+		releaseResolve();
+		await synthPromise;
+
+		expect(spawns).toHaveLength(0);
+		expect(stateChanges[stateChanges.length - 1]?.state).toBe('idle');
+	});
 });

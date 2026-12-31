@@ -159,6 +159,56 @@ describe('prompt-context helpers', () => {
 			expect(backendSlice).toContain('Wait for that approval.');
 			expect(backendSlice).not.toContain('review the proposed schema.');
 		});
+
+		it('keeps task bullet lists attached to their non-list mention headers (adjacent and blank-line separated)', () => {
+			const adjacent = [
+				'@Backend please:',
+				'- Add the endpoint',
+				'- Delete the legacy table',
+				'',
+				'@Frontend please:',
+				'- Build the form',
+				'- Remove the old page',
+			].join('\n');
+
+			const backendAdj = sliceMessageForParticipant(adjacent, 'Backend', participants);
+			expect(backendAdj).toContain('Add the endpoint');
+			expect(backendAdj).toContain('Delete the legacy table');
+			expect(backendAdj).not.toContain('Build the form');
+			expect(backendAdj).not.toContain('Remove the old page');
+
+			const frontendAdj = sliceMessageForParticipant(adjacent, 'Frontend', participants);
+			expect(frontendAdj).toContain('Build the form');
+			expect(frontendAdj).toContain('Remove the old page');
+			expect(frontendAdj).not.toContain('Add the endpoint');
+			expect(frontendAdj).not.toContain('Delete the legacy table');
+
+			const blankSeparated = [
+				'@Backend: do the following.',
+				'',
+				'1. Drop table X',
+				'',
+				'@Frontend: update CSS.',
+			].join('\n');
+
+			const frontendBlank = sliceMessageForParticipant(blankSeparated, 'Frontend', participants);
+			expect(frontendBlank).toContain('update CSS.');
+			expect(frontendBlank).not.toContain('Drop table X');
+
+			const headingAmbiguous = [
+				'### @Backend',
+				'',
+				'Implement the endpoint and update the schema.',
+				'',
+				'### @Frontend',
+				'',
+				'Update the button.',
+			].join('\n');
+			// Ambiguous plain prose under headings falls back safely to full message
+			expect(sliceMessageForParticipant(headingAmbiguous, 'Frontend', participants)).toBe(
+				headingAmbiguous
+			);
+		});
 	});
 
 	describe('stripUnusedAutoRunBoilerplate', () => {
