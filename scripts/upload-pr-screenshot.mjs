@@ -17,11 +17,19 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 export const ALLOWED_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // GitHub Camo proxy limit (10 MiB)
 export const DEFAULT_WIDTH = 900;
+const MAX_PUSH_ATTEMPTS = 3;
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
+const GIF87A_MAGIC = Buffer.from('GIF87a', 'latin1');
+const GIF89A_MAGIC = Buffer.from('GIF89a', 'latin1');
+const RIFF_MAGIC = Buffer.from('RIFF', 'latin1');
+const WEBP_MAGIC = Buffer.from('WEBP', 'latin1');
 
 export function usageText() {
 	return [
@@ -33,7 +41,7 @@ export function usageText() {
 		'  --width <px>     Rendered <img> width attribute (default: 900)',
 		'  --alt <text>     Custom alt text (repeatable, matched by position)',
 		'  --comment        Post the rendered <img> tags as a comment on --pr <number>',
-		'  --repo <o/r>     Optional GitHub repo passed to gh pr comment (default: current repo)',
+		'  --repo <o/r>     Optional GitHub repo for gist scoping and gh pr comment',
 		'  --json           Print structured JSON output instead of Markdown/HTML',
 		'  -h, --help       Show this help text',
 	].join('\n');
@@ -123,29 +131,17 @@ export function parseArgs(argv) {
 export function hasValidImageMagic(buffer, ext) {
 	if (!Buffer.isBuffer(buffer) || buffer.length < 12) return false;
 	if (ext === '.png') {
-		return (
-			buffer[0] === 0x89 &&
-			buffer[1] === 0x50 &&
-			buffer[2] === 0x4e &&
-			buffer[3] === 0x47 &&
-			buffer[4] === 0x0d &&
-			buffer[5] === 0x0a &&
-			buffer[6] === 0x1a &&
-			buffer[7] === 0x0a
-		);
+		return buffer.subarray(0, 8).equals(PNG_MAGIC);
 	}
 	if (ext === '.jpg' || ext === '.jpeg') {
-		return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+		return buffer.subarray(0, 3).equals(JPEG_MAGIC);
 	}
 	if (ext === '.gif') {
-		const header = buffer.subarray(0, 6).toString('ascii');
-		return header === 'GIF87a' || header === 'GIF89a';
+		const header = buffer.subarray(0, 6);
+		return header.equals(GIF87A_MAGIC) || header.equals(GIF89A_MAGIC);
 	}
 	if (ext === '.webp') {
-		return (
-			buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-			buffer.subarray(8, 12).toString('ascii') === 'WEBP'
-		);
+		return buffer.subarray(0, 4).equals(RIFF_MAGIC) && buffer.subarray(8, 12).equals(WEBP_MAGIC);
 	}
 	return false;
 }
@@ -241,18 +237,39 @@ export function formatImgTag({ url, alt, width = DEFAULT_WIDTH }) {
 	return `<img width="${width}" alt="${escapeHtmlAttr(alt)}" src="${escapeHtmlAttr(url)}" />`;
 }
 
-export function buildGistDescription(prNumber) {
-	return prNumber !== null ? `Maestro PR #${prNumber} screenshots` : 'Maestro PR screenshots';
+export function buildGistDescription(prNumber, repo = null) {
+	const prefix = repo ? `${repo} ` : 'Maestro ';
+	return prNumber !== null ? `${prefix}PR #${prNumber} screenshots` : `${prefix}PR screenshots`;
 }
 
-export function findMatchingPrGist(gists, prNumber) {
+export function flattenSlurpedGists(parsed) {
+	if (!Array.isArray(parsed)) return [];
+	return parsed.flatMap((item) => (Array.isArray(item) ? item : [item]));
+}
+
+export function findMatchingPrGist(gists, prNumber, repo = null) {
 	if (prNumber === null || !Array.isArray(gists)) return null;
-	const expected = buildGistDescription(prNumber);
-	const match = gists.find(
+	const flat = flattenSlurpedGists(gists);
+	const expected = buildGistDescription(prNumber, repo);
+	const match = flat.find(
 		(gist) =>
 			gist && gist.public === false && gist.description === expected && typeof gist.id === 'string'
 	);
 	return match ? match.id : null;
+}
+
+export function withGistScopeHint(err) {
+	const msg = err?.message || String(err);
+	if (/scope|403|401|404|authentication|permission|denied|not found|gist/i.test(msg)) {
+		return new Error(
+			`${msg}\nYour gh token may be missing the "gist" scope (or lack access to the gist). Run: gh auth refresh -s gist (or paste images directly into a GitHub PR comment box in a signed-in browser).`
+		);
+	}
+	return err instanceof Error ? err : new Error(msg);
+}
+
+export function isNonFastForwardError(message) {
+	return /non-fast-forward|fetch first|rejected|failed to push some refs/i.test(String(message));
 }
 
 export function buildGitAuthEnv(token, baseEnv = process.env) {
@@ -284,19 +301,37 @@ function runCmd(cmd, args, options = {}) {
 	}
 }
 
-function resolveGistId({ pr, gist, tempDir }) {
+function resolveTargetRepo(explicitRepo) {
+	if (explicitRepo) return explicitRepo;
+	try {
+		const detected = runCmd('gh', [
+			'repo',
+			'view',
+			'--json',
+			'nameWithOwner',
+			'--jq',
+			'.nameWithOwner',
+		]);
+		return detected || null;
+	} catch {
+		return null;
+	}
+}
+
+function resolveGistId({ pr, repo, gist, tempDir }) {
 	if (gist) return gist;
 	if (pr !== null) {
+		let raw;
 		try {
-			const raw = runCmd('gh', ['api', 'gists?per_page=100']);
-			const existing = findMatchingPrGist(JSON.parse(raw), pr);
-			if (existing) return existing;
-		} catch {
-			// Fall through to creating a fresh secret gist.
+			raw = runCmd('gh', ['api', '--paginate', '--slurp', 'gists?per_page=100']);
+		} catch (err) {
+			throw withGistScopeHint(err);
 		}
+		const existing = findMatchingPrGist(JSON.parse(raw), pr, repo);
+		if (existing) return existing;
 	}
 	const seedPath = path.join(tempDir, 'README.md');
-	const desc = buildGistDescription(pr);
+	const desc = buildGistDescription(pr, repo);
 	fs.writeFileSync(seedPath, `# ${desc}\n`, 'utf8');
 	try {
 		const gistUrl = runCmd('gh', ['gist', 'create', '--desc', desc, seedPath]);
@@ -306,12 +341,7 @@ function resolveGistId({ pr, gist, tempDir }) {
 		}
 		return id;
 	} catch (err) {
-		if (/scope|403|404|gist/i.test(err.message)) {
-			throw new Error(
-				`${err.message}\nYour gh token may be missing the "gist" scope. Run: gh auth refresh -s gist (or paste images directly into a GitHub PR comment box in a signed-in browser).`
-			);
-		}
-		throw err;
+		throw withGistScopeHint(err);
 	}
 }
 
@@ -331,28 +361,36 @@ export function uploadScreenshots(opts) {
 		throw new Error('Could not read GitHub user or token from gh. Run "gh auth login".');
 	}
 
+	const targetRepo = resolveTargetRepo(opts.repo);
 	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-pr-shots-'));
 	try {
-		const gistId = resolveGistId({ pr: opts.pr, gist: opts.gist, tempDir });
+		const gistId = resolveGistId({ pr: opts.pr, repo: targetRepo, gist: opts.gist, tempDir });
 		const gitEnv = buildGitAuthEnv(token);
 		const cloneDir = path.join(tempDir, 'gist');
-		runCmd('git', ['clone', '--quiet', `https://gist.github.com/${gistId}.git`, cloneDir], {
-			env: gitEnv,
-		});
-
-		const existingFiles = new Set(fs.readdirSync(cloneDir).filter((name) => name !== '.git'));
-		const targetNames = dedupeFilenames(
-			validated.map((item) => item.resolved),
-			existingFiles
-		);
-
-		for (let i = 0; i < validated.length; i += 1) {
-			fs.copyFileSync(validated[i].resolved, path.join(cloneDir, targetNames[i]));
+		try {
+			runCmd('git', ['clone', '--quiet', `https://gist.github.com/${gistId}.git`, cloneDir], {
+				env: gitEnv,
+			});
+		} catch (err) {
+			throw withGistScopeHint(err);
 		}
 
-		runCmd('git', ['-C', cloneDir, 'add', '--', ...targetNames], { env: gitEnv });
-		const pending = runCmd('git', ['-C', cloneDir, 'status', '--porcelain'], { env: gitEnv });
-		if (pending.length > 0) {
+		let targetNames = [];
+		for (let attempt = 1; attempt <= MAX_PUSH_ATTEMPTS; attempt += 1) {
+			const existingFiles = new Set(fs.readdirSync(cloneDir).filter((name) => name !== '.git'));
+			targetNames = dedupeFilenames(
+				validated.map((item) => item.resolved),
+				existingFiles
+			);
+
+			for (let i = 0; i < validated.length; i += 1) {
+				fs.copyFileSync(validated[i].resolved, path.join(cloneDir, targetNames[i]));
+			}
+
+			runCmd('git', ['-C', cloneDir, 'add', '-f', '--', ...targetNames], { env: gitEnv });
+			const pending = runCmd('git', ['-C', cloneDir, 'status', '--porcelain'], { env: gitEnv });
+			if (pending.length === 0) break;
+
 			runCmd(
 				'git',
 				[
@@ -362,6 +400,10 @@ export function uploadScreenshots(opts) {
 					`user.name=${login}`,
 					'-c',
 					`user.email=${login}@users.noreply.github.com`,
+					'-c',
+					'commit.gpgsign=false',
+					'-c',
+					'tag.gpgsign=false',
 					'commit',
 					'-q',
 					'-m',
@@ -369,7 +411,21 @@ export function uploadScreenshots(opts) {
 				],
 				{ env: gitEnv }
 			);
-			runCmd('git', ['-C', cloneDir, 'push', '-q', 'origin', 'HEAD'], { env: gitEnv });
+
+			try {
+				runCmd('git', ['-C', cloneDir, 'push', '-q', 'origin', 'HEAD'], { env: gitEnv });
+				break;
+			} catch (err) {
+				if (attempt < MAX_PUSH_ATTEMPTS && isNonFastForwardError(err.message)) {
+					runCmd('git', ['-C', cloneDir, 'fetch', '--quiet', 'origin'], { env: gitEnv });
+					runCmd('git', ['-C', cloneDir, 'reset', '--hard', '--quiet', 'FETCH_HEAD'], {
+						env: gitEnv,
+					});
+					runCmd('git', ['-C', cloneDir, 'clean', '-fd', '--quiet'], { env: gitEnv });
+					continue;
+				}
+				throw withGistScopeHint(err);
+			}
 		}
 
 		const commitSha = runCmd('git', ['-C', cloneDir, 'rev-parse', 'HEAD'], { env: gitEnv });
@@ -392,7 +448,11 @@ export function uploadScreenshots(opts) {
 			const body = ['## Screenshots', '', ...uploads.map((u) => u.markdown)].join('\n');
 			const commentArgs = ['pr', 'comment', String(opts.pr), '--body', body];
 			if (opts.repo) commentArgs.push('--repo', opts.repo);
-			result.commentUrl = runCmd('gh', commentArgs);
+			try {
+				result.commentUrl = runCmd('gh', commentArgs);
+			} catch (err) {
+				result.commentError = err.message;
+			}
 		}
 
 		return result;
@@ -420,14 +480,30 @@ function main() {
 		} else {
 			console.log(result.uploads.map((u) => u.markdown).join('\n\n'));
 		}
+		if (result.commentError) {
+			console.error(
+				`Warning: screenshots uploaded to ${result.gistUrl}, but posting the PR comment failed: ${result.commentError}`
+			);
+			process.exit(1);
+		}
 	} catch (err) {
 		console.error(`Error: ${err.message}`);
 		process.exit(1);
 	}
 }
 
-const isEntrypoint =
-	process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (isEntrypoint) {
+function invokedDirectly() {
+	if (!process.argv[1]) return false;
+	try {
+		return (
+			fs.realpathSync(fileURLToPath(import.meta.url)) ===
+			fs.realpathSync(path.resolve(process.argv[1]))
+		);
+	} catch {
+		return false;
+	}
+}
+
+if (invokedDirectly()) {
 	main();
 }
