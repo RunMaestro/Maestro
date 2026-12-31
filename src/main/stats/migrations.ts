@@ -244,10 +244,7 @@ function getMigrations(): Migration[] {
 			description:
 				'Add effective mode, block counts and provider usage reportedness to proxy_requests',
 			up: (db) => migrateV24(db),
-			isApplied: (db) =>
-				ADD_PROXY_REQUEST_TELEMETRY_COLUMNS.every(({ name }) =>
-					hasColumn(db, 'proxy_requests', name)
-				),
+			isApplied: (db) => hasProxyRequestColumns(db, ADD_PROXY_REQUEST_TELEMETRY_COLUMNS),
 		},
 		{
 			// main ships this as v16 and rc as v17; this branch already used
@@ -283,19 +280,13 @@ function getMigrations(): Migration[] {
 			version: 29,
 			description: 'Add the conversation and holdout test columns to proxy_requests',
 			up: (db) => migrateV29(db),
-			isApplied: (db) =>
-				ADD_PROXY_REQUEST_HOLDOUT_COLUMNS.every(({ name }) =>
-					hasColumn(db, 'proxy_requests', name)
-				),
+			isApplied: (db) => hasProxyRequestColumns(db, ADD_PROXY_REQUEST_HOLDOUT_COLUMNS),
 		},
 		{
 			version: 30,
 			description: 'Add the answering model and the 1-hour cache write to proxy_requests',
 			up: (db) => migrateV30(db),
-			isApplied: (db) =>
-				ADD_PROXY_REQUEST_PRICING_COLUMNS.every(({ name }) =>
-					hasColumn(db, 'proxy_requests', name)
-				),
+			isApplied: (db) => hasProxyRequestColumns(db, ADD_PROXY_REQUEST_PRICING_COLUMNS),
 		},
 	];
 }
@@ -722,10 +713,7 @@ function migrateV23(db: Database.Database): void {
  * database another branch stamped past 23.
  */
 function migrateV24(db: Database.Database): void {
-	for (const { name, type } of ADD_PROXY_REQUEST_TELEMETRY_COLUMNS) {
-		if (hasColumn(db, 'proxy_requests', name)) continue;
-		db.prepare(`ALTER TABLE proxy_requests ADD COLUMN ${name} ${type}`).run();
-	}
+	addProxyRequestColumns(db, ADD_PROXY_REQUEST_TELEMETRY_COLUMNS);
 	logger.debug('Added telemetry columns to proxy_requests', LOG_CONTEXT);
 }
 
@@ -842,10 +830,7 @@ function migrateV28(db: Database.Database): void {
  * and no conversation is guessed for it.
  */
 function migrateV29(db: Database.Database): void {
-	for (const { name, type } of ADD_PROXY_REQUEST_HOLDOUT_COLUMNS) {
-		if (hasColumn(db, 'proxy_requests', name)) continue;
-		db.prepare(`ALTER TABLE proxy_requests ADD COLUMN ${name} ${type}`).run();
-	}
+	addProxyRequestColumns(db, ADD_PROXY_REQUEST_HOLDOUT_COLUMNS);
 	runStatements(db, CREATE_PROXY_REQUESTS_CONVERSATION_INDEX_SQL);
 	logger.debug('Added holdout columns to proxy_requests', LOG_CONTEXT);
 }
@@ -856,11 +841,24 @@ function migrateV29(db: Database.Database): void {
  * earlier row stays NULL, which the holdout test prices by fixed ratios and counts.
  */
 function migrateV30(db: Database.Database): void {
-	for (const { name, type } of ADD_PROXY_REQUEST_PRICING_COLUMNS) {
+	addProxyRequestColumns(db, ADD_PROXY_REQUEST_PRICING_COLUMNS);
+	logger.debug('Added pricing columns to proxy_requests', LOG_CONTEXT);
+}
+
+/** Columns a migration adds to `proxy_requests`, as the schema's lists hold them. */
+type ProxyRequestColumns = ReadonlyArray<{ name: string; type: string }>;
+
+/** Whether `proxy_requests` has every one of `columns`. */
+function hasProxyRequestColumns(db: Database.Database, columns: ProxyRequestColumns): boolean {
+	return columns.every(({ name }) => hasColumn(db, 'proxy_requests', name));
+}
+
+/** Add the ones of `columns` that `proxy_requests` lacks, bare: an earlier row stays NULL. */
+function addProxyRequestColumns(db: Database.Database, columns: ProxyRequestColumns): void {
+	for (const { name, type } of columns) {
 		if (hasColumn(db, 'proxy_requests', name)) continue;
 		db.prepare(`ALTER TABLE proxy_requests ADD COLUMN ${name} ${type}`).run();
 	}
-	logger.debug('Added pricing columns to proxy_requests', LOG_CONTEXT);
 }
 
 /**
