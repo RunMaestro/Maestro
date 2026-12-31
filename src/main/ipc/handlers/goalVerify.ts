@@ -12,6 +12,7 @@ import type { GoalVerifyResult, GoalVerifyRunRequest } from '../../../shared/goa
 import type { AgentConfigLookup } from '../../agents/agent-config-lookup';
 import type { MaestroSettings } from '../../stores/types';
 import { cancelGoalVerify, runGoalVerify } from '../../utils/goal-verify-runner';
+import { hostedTurnRunner } from '../../utils/hosted-launch-guard';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 
 export interface GoalVerifyHandlerDependencies {
@@ -27,12 +28,13 @@ export function registerGoalVerifyHandlers({
 	// throw should reach Sentry rather than read as one.
 	ipcMain.handle(
 		'autorun:runVerifyCommand',
-		(_event, request: GoalVerifyRunRequest): Promise<GoalVerifyResult | null> =>
+		async (_event, request: GoalVerifyRunRequest): Promise<GoalVerifyResult | null> =>
 			runGoalVerify({
 				...request,
 				providerEnvVars: getCustomEnvVarsForAgent(request.toolType),
 				globalShellEnvVars: settingsStore.get('shellEnvVars', {}) as Record<string, string>,
 				sshStore: createSshRemoteStoreAdapter(settingsStore),
+				runOnHost: request.agentId ? hostedTurnRunner(request.agentId) : undefined,
 			})
 	);
 

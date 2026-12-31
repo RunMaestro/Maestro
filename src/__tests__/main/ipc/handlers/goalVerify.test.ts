@@ -4,10 +4,11 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { handlers, mockRun, mockCancel } = vi.hoisted(() => ({
+const { handlers, mockRun, mockCancel, runOnHost } = vi.hoisted(() => ({
 	handlers: new Map<string, (...args: unknown[]) => unknown>(),
 	mockRun: vi.fn(),
 	mockCancel: vi.fn(),
+	runOnHost: vi.fn(),
 }));
 vi.mock('electron', () => ({
 	ipcMain: {
@@ -18,6 +19,10 @@ vi.mock('electron', () => ({
 vi.mock('../../../../main/utils/goal-verify-runner', () => ({
 	runGoalVerify: (...args: unknown[]) => mockRun(...args),
 	cancelGoalVerify: (...args: unknown[]) => mockCancel(...args),
+}));
+
+vi.mock('../../../../main/utils/hosted-launch-guard', () => ({
+	hostedTurnRunner: (agentId: string) => (agentId === 'hosted' ? runOnHost : undefined),
 }));
 
 import { registerGoalVerifyHandlers } from '../../../../main/ipc/handlers/goalVerify';
@@ -47,6 +52,14 @@ describe('goal verify IPC', () => {
 			providerEnvVars: { PROVIDER: 'codex' },
 		});
 		expect(passed.sshStore.getSshRemotes()).toEqual([{ id: 'r1' }]);
+	});
+
+	it("sends a hosted agent's command to its host, and no other agent's", async () => {
+		const request = { id: 'c1', command: 'npm test', toolType: 'codex', cwd: '/repo' };
+		const run = handlers.get('autorun:runVerifyCommand');
+		await run?.({}, { ...request, agentId: 'hosted' });
+		await run?.({}, { ...request, agentId: 'local' });
+		expect(mockRun.mock.calls.map(([passed]) => passed.runOnHost)).toEqual([runOnHost, undefined]);
 	});
 
 	it('cancels by id', () => {

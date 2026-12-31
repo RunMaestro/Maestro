@@ -27,7 +27,7 @@ export function goalRunVerifyKey(sessionId: string): string {
  */
 export async function runVerifyCommand(
 	key: string,
-	session: Pick<Session, 'toolType' | 'cwd' | 'customEnvVars' | 'sessionSshRemoteConfig'>,
+	session: Pick<Session, 'id' | 'toolType' | 'cwd' | 'customEnvVars' | 'sessionSshRemoteConfig'>,
 	command: string
 ): Promise<GoalVerifyResult | null> {
 	const id = generateId();
@@ -49,6 +49,7 @@ export async function runVerifyCommand(
 		const checked = window.maestro.autorun
 			.runVerifyCommand({
 				id,
+				agentId: session.id,
 				command,
 				toolType: session.toolType,
 				cwd: session.cwd,

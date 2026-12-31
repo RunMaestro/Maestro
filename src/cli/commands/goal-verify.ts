@@ -3,7 +3,7 @@
 // button in the Auto Run dialog.
 
 import { getSessionById } from '../services/storage';
-import { hostedRunRefusal } from '../services/headless-run';
+import { PeerResolveError, liftedPeerTarget, peerErrorCode } from '../services/peer-resolver';
 import { runSessionVerifyCommand } from '../services/goal-verify';
 import { emitError, emitJsonl } from '../output/jsonl';
 import { formatError, formatInfo, formatSuccess, formatWarning } from '../output/formatter';
@@ -43,16 +43,16 @@ export async function goalVerify(
 	const agent = getSessionById(agentId);
 	if (!agent) return fail(`Agent "${agentId}" not found.`, 'AGENT_NOT_FOUND');
 
-	// Its directory is on the host's disk, so a test here would check the wrong files.
-	const hosted = hostedRunRefusal(agent);
-	if (hosted) return fail(hosted, 'AGENT_HOSTED');
-
-	if (!useJson) console.log(formatInfo(`Running in ${agent.cwd}: ${command}`));
-
 	let result: Awaited<ReturnType<typeof runSessionVerifyCommand>>;
 	try {
+		if (!useJson) {
+			const host = liftedPeerTarget(agent);
+			const where = host ? `${agent.cwd} on ${host.peer}` : agent.cwd;
+			console.log(formatInfo(`Running in ${where}: ${command}`));
+		}
 		result = await runSessionVerifyCommand(agent, command);
 	} catch (error) {
+		if (error instanceof PeerResolveError) return fail(error.message, peerErrorCode(error.code));
 		const message = error instanceof Error ? error.message : String(error);
 		return fail(`Failed to run the verify command: ${message}`, 'EXECUTION_ERROR');
 	}

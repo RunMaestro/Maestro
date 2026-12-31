@@ -135,6 +135,54 @@ describe.skipIf(isWindows())('runGoalVerify', () => {
 		expect(result?.error).toContain('does not exist');
 	});
 
+	describe('for a hosted agent', () => {
+		type RunOnHost = NonNullable<Parameters<typeof runGoalVerify>[0]['runOnHost']>;
+		const ended = (shell: object): RunOnHost =>
+			vi.fn(async () => ({ status: 'completed', answer: '', shell }) as never);
+
+		it('runs on the host alone, and reads its exit code and output', async () => {
+			const runOnHost = ended({ exitCode: 3, stdout: 'one\n', stderr: 'two' });
+			const result = await runGoalVerify(
+				request('touch ran-here; exit 3', { runOnHost, customEnvVars: { A: '1' } })
+			);
+			expect(result).toMatchObject({ status: 'failed', exitCode: 3, output: 'one\ntwo' });
+			expect(runOnHost).toHaveBeenCalledWith(
+				expect.objectContaining({ prompt: 'touch ran-here; exit 3', shell: { env: { A: '1' } } })
+			);
+			expect(fs.existsSync(path.join(dir, 'ran-here'))).toBe(false);
+		});
+
+		it('passes only on exit code 0', async () => {
+			const check = (shell: object) => runGoalVerify(request('true', { runOnHost: ended(shell) }));
+			const quiet = { stdout: '', stderr: '' };
+			expect(await check({ exitCode: 0, ...quiet })).toMatchObject({ status: 'passed' });
+			expect(await check({ exitCode: null, ...quiet })).toMatchObject({ status: 'failed' });
+			expect(await check({ exitCode: null, ...quiet, timedOut: true })).toMatchObject({
+				status: 'timeout',
+			});
+		});
+
+		it('is a failed check when the host cannot run it, and nothing when it was stopped', async () => {
+			const lost: RunOnHost = async () => ({
+				status: 'failed',
+				error: 'Host down',
+				started: false,
+			});
+			expect(await runGoalVerify(request('true', { runOnHost: lost }))).toMatchObject({
+				status: 'spawn-error',
+				error: 'Host down',
+			});
+			const stopped: RunOnHost = ({ signal }) =>
+				new Promise((resolve) =>
+					signal?.addEventListener('abort', () => resolve({ status: 'stopped', started: true }))
+				);
+			const check = request('true', { runOnHost: stopped });
+			const running = runGoalVerify(check);
+			cancelGoalVerify(check.id);
+			expect(await running).toBeNull();
+		});
+	});
+
 	it('kills the whole process tree on timeout', async () => {
 		const running = runGoalVerify(
 			request('sleep 60 & echo $! > child.pid; wait', { timeoutMs: 400 })

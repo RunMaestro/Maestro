@@ -22,11 +22,14 @@ function renderPanel(persistHours: number | null) {
 			<GoalConfigPanel
 				theme={mockTheme}
 				goal="Ship it"
+				agent={undefined}
 				exitCriteria=""
+				verifyCommand=""
 				maxIterations={10}
 				persistHours={persistHours}
 				onGoalChange={vi.fn()}
 				onExitCriteriaChange={vi.fn()}
+				onVerifyCommandChange={vi.fn()}
 				onMaxIterationsChange={onMaxIterationsChange}
 				onPersistHoursChange={onPersistHoursChange}
 			/>

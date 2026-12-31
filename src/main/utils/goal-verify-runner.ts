@@ -26,6 +26,7 @@ import {
 import { buildChildProcessEnv } from '../process-manager/utils/envBuilder';
 import { unusableCwdReason } from '../process-manager/utils/spawnCwd';
 import { getShellPath } from '../runtime/getShellPath';
+import type { HostedTurnRunner } from './hosted-launch-guard';
 import { logger } from './logger';
 import { killProcessTreeNow } from './processTree';
 import {
@@ -85,6 +86,8 @@ export interface GoalVerifyRequest extends GoalVerifyRunRequest {
 	/** The user's global environment variables from Settings. */
 	globalShellEnvVars?: Record<string, string>;
 	sshStore: SshRemoteSettingsStore;
+	/** Set for a hosted agent: runs the command on the agent's host, where its files are. */
+	runOnHost?: HostedTurnRunner;
 	/** Test seam; every caller uses the shared limit. */
 	timeoutMs?: number;
 }
@@ -163,6 +166,25 @@ async function execute(
 	};
 	const couldNotRun = (error: string) => toResult({ status: 'spawn-error', exitCode: null, error });
 
+	const timeoutMs = request.timeoutMs ?? GOAL_VERIFY_TIMEOUT_MS;
+	if (request.runOnHost) {
+		const ran = await request.runOnHost({
+			prompt: command,
+			permissionMode: 'full',
+			// No cwd: the host knows its agent's directory better than this record does.
+			shell: { env: customEnvVars },
+			timeoutMs,
+			signal,
+		});
+		if (signal.aborted || ran.status === 'stopped') return null;
+		if (ran.status !== 'completed') return couldNotRun(ran.error);
+		if (!ran.shell) return couldNotRun('The host did not say how the command ended.');
+		const { exitCode, stdout, stderr, timedOut } = ran.shell;
+		output = [stdout.trimEnd(), stderr].filter(Boolean).join('\n');
+		if (timedOut) return toResult({ status: 'timeout', exitCode: null });
+		return toResult({ status: exitCode === 0 ? 'passed' : 'failed', exitCode });
+	}
+
 	const isRemote = sshConfig?.enabled === true;
 	if (!isRemote) {
 		// Node reports a missing cwd as "spawn /bin/sh ENOENT", which blames the shell.
@@ -210,7 +232,7 @@ async function execute(
 	let pid: number | undefined;
 	const run = (spawn: ShellSpawn) =>
 		runShellSpawn(spawn, {
-			timeoutMs: request.timeoutMs ?? GOAL_VERIFY_TIMEOUT_MS,
+			timeoutMs,
 			signal,
 			kill,
 			// Its own process group, so a kill also reaches a grandchild whose parent
