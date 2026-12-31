@@ -351,6 +351,7 @@ export * from './auto-drive/drive';
 export * from './auto-drive/evaluate';
 export * from './auto-drive/filters';
 export * from './refusal/check-reply';
+export * from './refusal/declined-step';
 export * from './refusal/side-step';
 
 // A turn that failed on something that passes

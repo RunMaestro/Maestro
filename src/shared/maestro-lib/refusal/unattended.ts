@@ -222,7 +222,7 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
  * only takes a limit as an instruction, or that bypasses approvals in every batch
  * turn, would give the second attempt more access than the user gave the turn.
  */
-function permissionProblem(
+export function permissionProblem(
 	provider: string,
 	mode: LaunchPermissionMode | undefined
 ): string | null {

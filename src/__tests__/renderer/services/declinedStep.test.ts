@@ -76,6 +76,7 @@ beforeEach(() => {
 	evaluate().mockReset().mockResolvedValue(VERDICT);
 	useSettingsStore.setState({
 		refusalSideStepEnabled: true,
+		refusalDeclinedStep: 'offer',
 		modelMap: { ...DEFAULT_MODEL_MAP, refusal: CLOUD },
 		localModelEndpoints: [
 			{
@@ -137,6 +138,30 @@ describe('checkFinishedTurnForDecline', () => {
 		useSettingsStore.setState({ refusalSideStepEnabled: false });
 		await checkFinishedTurnForDecline(S, seed());
 		expect(evaluate()).not.toHaveBeenCalled();
+	});
+});
+
+describe('a user who picked "ask at once"', () => {
+	beforeEach(() => useSettingsStore.setState({ refusalDeclinedStep: 'ask' }));
+
+	it('gets the step asked for once, as the preview would show it, with no click', async () => {
+		const made = await offer();
+		expect(made.declinedStep).toMatchObject({ status: 'sent' });
+		expect(queue()).toHaveLength(1);
+		expect(queue()[0]).toMatchObject({
+			text: expect.stringContaining(VERDICT.step),
+			detachedSession: true,
+			readOnlyMode: true,
+		});
+		expect(queue()[0].agentContext).not.toContain('hunter2');
+	});
+
+	it('gets the card when they wrote something since', async () => {
+		const ended = seed();
+		enqueuePromptForTab({ sessionId: S, tabId: T, text: 'I bought it myself' });
+		await checkFinishedTurnForDecline(S, ended);
+		expect(tab().logs.at(-1)!.declinedStep).toMatchObject({ status: 'offered' });
+		expect(queue()).toHaveLength(1);
 	});
 });
 

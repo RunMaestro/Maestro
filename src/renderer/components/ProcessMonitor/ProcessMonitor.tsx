@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, RefreshCw, X } from 'lucide-react';
+import { Activity, Pause, Play, X } from 'lucide-react';
 import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
@@ -15,7 +15,8 @@ import { ProcessDetailView } from './ProcessDetailView';
 import { KillConfirmDialog } from './KillConfirmDialog';
 import { KeycapLegend } from '../ui/Keycap';
 import { Modal } from '../ui/Modal';
-import { Spinner } from '../ui/Spinner';
+import { GhostIconButton } from '../ui/GhostIconButton';
+import { MiniBadge } from '../ui/MiniBadge';
 import { FilterInput } from '../ui/FilterInput';
 import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
 
@@ -27,7 +28,7 @@ const GROUPING_OPTIONS: ReadonlyArray<SegmentedOption<ProcessGrouping>> = [
 ];
 
 // Hook composition order:
-//   1. useProcessMonitorData owns polling and exposes refresh.
+//   1. useProcessMonitorData owns polling, the pause, and refresh.
 //   2. rows are memoised from raw inputs only; how they are viewed (filter, sort,
 //      grouping, folding) lives in useProcessTable.
 //   3. useProcessKill receives data.refresh + a settle callback that clears the kill prompt.
@@ -111,8 +112,9 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 		setSelectedId,
 		openDetail: openProcessDetail,
 		toggleBand: table.toggleBand,
-		refresh: data.refresh,
+		togglePaused: data.togglePaused,
 	});
+	const pauseLabel = data.isPaused ? 'Resume updates (P)' : 'Pause updates (P)';
 
 	// Escape: close detail view when open, then clear the filter, then close the modal. When a
 	// KillConfirmDialog is mounted it registers a higher-priority layer
@@ -164,6 +166,7 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 					<ProcessDetailView
 						theme={theme}
 						detail={detailView}
+						sampledAt={data.sampledAt}
 						onBack={() => setDetailView(null)}
 						onClose={onClose}
 					/>
@@ -179,24 +182,20 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 								<h2 className="text-lg font-semibold" style={{ color: theme.colors.textMain }}>
 									System Processes
 								</h2>
+								{data.isPaused && (
+									<MiniBadge label="Paused" theme={theme} color={theme.colors.warning} />
+								)}
 							</div>
 							<div className="flex items-center gap-1">
-								<button
-									onClick={() => data.refresh()}
-									className="p-1.5 rounded row-hover flex items-center gap-1"
-									style={{ color: theme.colors.textDim }}
-									onMouseEnter={(e) =>
-										(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
-									}
-									onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-									title="Refresh (R)"
+								<GhostIconButton
+									onClick={data.togglePaused}
+									title={pauseLabel}
+									padding="p-1.5"
+									color={data.isPaused ? theme.colors.warning : theme.colors.textDim}
+									testId="process-monitor-pause"
 								>
-									{data.isRefreshing ? (
-										<Spinner size={16} icon={RefreshCw} decorative />
-									) : (
-										<RefreshCw className="w-4 h-4" />
-									)}
-								</button>
+									{data.isPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+								</GhostIconButton>
 								<button
 									onClick={onClose}
 									className="p-1.5 rounded row-hover"
@@ -213,7 +212,9 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 						</div>
 
 						<div className="px-6 pt-4 pb-3 flex flex-col gap-3">
-							{rows.length > 0 && <ProcessStats theme={theme} totals={totals} />}
+							{rows.length > 0 && (
+								<ProcessStats theme={theme} totals={totals} sampledAt={data.sampledAt} />
+							)}
 							<div className="flex flex-wrap items-center justify-between gap-2">
 								<FilterInput
 									theme={theme}
@@ -250,6 +251,7 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 							theme={theme}
 							entries={table.entries}
 							peakMemoryBytes={table.peakMemoryBytes}
+							sampledAt={data.sampledAt}
 							isLoading={data.isLoading}
 							emptyMessage={
 								rows.length > 0 ? 'No processes match the filter' : 'No running processes'
@@ -283,7 +285,7 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 									{ keys: ['↑', '↓'], label: 'navigate' },
 									...(table.grouping === 'none' ? [] : [{ keys: ['←', '→'], label: 'fold' }]),
 									{ keys: ['↩'], label: 'view details' },
-									{ keys: ['R'], label: 'refresh' },
+									{ keys: ['P'], label: data.isPaused ? 'resume' : 'pause' },
 								]}
 							/>
 						</div>

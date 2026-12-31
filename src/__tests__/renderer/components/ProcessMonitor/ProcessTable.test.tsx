@@ -62,6 +62,7 @@ const makeProps = () => ({
 	theme,
 	entries: [rowEntry],
 	peakMemoryBytes: 4 * 1024 * 1024,
+	sampledAt: 0,
 	isLoading: false,
 	emptyMessage: 'No running processes',
 	sort: {

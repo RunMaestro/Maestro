@@ -394,9 +394,9 @@ If one was, a card under the reply names the step. Nothing is deleted and nothin
 
 - **The check runs only on your own computers.** It needs a downloaded model, here or on a computer in the [Maestro Pool](#maestro-pool), or a model your own Ollama or LM Studio runs here. With a cloud model, any other server on another machine, or no model at all, no card is shown. The reason is in the log.
 - **There is no length limit on the reply.** Declined steps turn up in long replies too. What the model reads is limited instead.
-- **It is a judgment, so some cards are wrong.** Dismiss those. Nothing happens until you click.
+- **It is a judgment, so some cards are wrong.** Dismiss those. With **Offer it on a card**, nothing happens until you click.
 - **The phrases are English.** A refusal in another language gets no card.
-- **Not covered:** agents hosted on another Maestro, Auto Run tasks, group chats, and Cue runs without a tab.
+- **Not covered:** agents hosted on another Maestro, Auto Run tasks, group chats, and Cue runs without a tab. A `maestro-cli send` is checked only with **Ask at once**.
 - Each check is logged under `Refusal` with the phrases that matched, the verdict and its reason, never the text of the reply.
 
 ```bash
@@ -404,6 +404,21 @@ maestro-cli tab refusals                 # the declined steps of the active tab
 maestro-cli tab refusals preview         # what would be sent; sends nothing
 maestro-cli tab refusals ask [step-id]   # send it
 maestro-cli tab refusals dismiss [step-id]
+```
+
+##### Ask at once
+
+A card helps only when you are in the app. If you write to an agent from somewhere else, such as a text message that a script passes to `maestro-cli`, set **When a reply declines one step** to **Ask at once**. Maestro then sends the step to the Refusal model with no click:
+
+- **In a chat tab**, the card says who was asked. If you sent or queued a newer message in the tab, nothing is sent and the card stays an offer.
+- **In a `maestro-cli send`**, the command waits for the Refusal model too and returns both replies as one. Maestro must be running, because the app checks the reply. The follow-up shares the run's time limit.
+
+The Refusal model gets the same message as from the card. It is told to check the current state first, to leave a payment alone when it cannot tell whether it was made, and to report the result where your request asked for it. It is asked once: if it declines too, that is the end.
+
+> **Warning:** This includes payments. The Refusal model works with the agent's own tools and permissions, and nobody sees the step before it runs. Card numbers and passwords are removed from what it gets, so a payment needs a card that the site or browser has saved.
+
+```bash
+maestro-cli settings set refusalDeclinedStep ask     # or offer, the default
 ```
 
 ### The tasks

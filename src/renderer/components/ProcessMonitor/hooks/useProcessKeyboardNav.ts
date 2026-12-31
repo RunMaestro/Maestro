@@ -9,19 +9,19 @@ export interface UseProcessKeyboardNavInput {
 	setSelectedId: (id: string | null) => void;
 	openDetail: (row: ProcessRow) => void;
 	toggleBand: (bandId: string) => void;
-	refresh: () => Promise<void> | void;
+	togglePaused: () => void;
 }
 
 export interface UseProcessKeyboardNavResult {
 	onKeyDown: (e: React.KeyboardEvent) => void;
 }
 
-// Translates keyboard events into selection / folding / detail / refresh actions.
+// Translates keyboard events into selection / folding / detail / pause actions.
 // Stateless - all state and mutators are passed in.
 export function useProcessKeyboardNav(
 	input: UseProcessKeyboardNavInput
 ): UseProcessKeyboardNavResult {
-	const { entries, selectedId, setSelectedId, openDetail, toggleBand, refresh } = input;
+	const { entries, selectedId, setSelectedId, openDetail, toggleBand, togglePaused } = input;
 
 	const onKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
@@ -66,14 +66,15 @@ export function useProcessKeyboardNav(
 					else if (selected) toggleBand(selected.id);
 					break;
 
-				case 'r':
-				case 'R':
+				case 'p':
+				case 'P':
 					e.preventDefault();
-					void refresh();
+					// Holding the key down must not flicker between the two states.
+					if (!e.repeat) togglePaused();
 					break;
 			}
 		},
-		[entries, selectedId, setSelectedId, openDetail, toggleBand, refresh]
+		[entries, selectedId, setSelectedId, openDetail, toggleBand, togglePaused]
 	);
 
 	return { onKeyDown };

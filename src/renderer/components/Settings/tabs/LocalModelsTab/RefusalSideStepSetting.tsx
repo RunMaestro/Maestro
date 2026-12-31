@@ -1,5 +1,5 @@
 import { isModelMapSlotSet } from '../../../../../shared/local-models/model-map';
-import { asRefusalContextMode } from '../../../../../shared/refusalSideStep';
+import { asDeclinedStepMode, asRefusalContextMode } from '../../../../../shared/refusalSideStep';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { LocalModelEndpoint } from '../../../../../shared/local-models/endpoints';
 import type { Theme } from '../../../../types';
@@ -8,6 +8,7 @@ import { modelMapOptionLabel } from './assignmentOptions';
 
 const SELECT_ID = 'local-models-refusal-side-step-source';
 const CONTEXT_SELECT_ID = 'local-models-refusal-side-step-context-mode';
+const DECLINED_SELECT_ID = 'local-models-refusal-side-step-declined-mode';
 
 /**
  * The Side-step refusals row of the System Two card, laid out like a task row:
@@ -15,7 +16,8 @@ const CONTEXT_SELECT_ID = 'local-models-refusal-side-step-context-mode';
  * runs on. The choice is `refusalSideStepEnabled`, the same switch `maestro-cli
  * settings set refusalSideStepEnabled` writes; the model itself is picked in the
  * Model Map above. While it is on, a second row picks how much of the
- * conversation goes with the message (`refusalSideStepContext`).
+ * conversation goes with the message (`refusalSideStepContext`), and a third what
+ * happens to a step a finished reply declined (`refusalDeclinedStep`).
  */
 export function RefusalSideStepSetting({
 	theme,
@@ -29,6 +31,8 @@ export function RefusalSideStepSetting({
 	const setEnabled = useSettingsStore((s) => s.setRefusalSideStepEnabled);
 	const contextMode = useSettingsStore((s) => s.refusalSideStepContext);
 	const setContextMode = useSettingsStore((s) => s.setRefusalSideStepContext);
+	const declinedMode = useSettingsStore((s) => s.refusalDeclinedStep);
+	const setDeclinedMode = useSettingsStore((s) => s.setRefusalDeclinedStep);
 	const modelMap = useSettingsStore((s) => s.modelMap);
 	const hasModel = isModelMapSlotSet('refusal', modelMap.refusal);
 	const refusalLabel = modelMapOptionLabel('refusal', modelMap, endpoints);
@@ -47,8 +51,7 @@ export function RefusalSideStepSetting({
 					<p className="text-xs opacity-70 mt-0.5">
 						When a model refuses a chat message, delete the message and the refusal, ask the Refusal
 						model the same thing, then continue on your own model. Auto Run, Cue, consults, group
-						chats and maestro-cli run the refused turn again. Works with Claude Code. If a finished
-						reply declines only one step, Maestro offers to ask the Refusal model for it.
+						chats and maestro-cli run the refused turn again. Works with Claude Code.
 					</p>
 				</div>
 				<select
@@ -86,6 +89,33 @@ export function RefusalSideStepSetting({
 					>
 						<option value="auto">Whole conversation if it fits</option>
 						<option value="relevant">Relevant part only</option>
+					</select>
+				</div>
+			)}
+			{enabled && (
+				<div className="flex items-start justify-between gap-3">
+					<div className="min-w-0">
+						<label
+							htmlFor={DECLINED_SELECT_ID}
+							className="text-xs font-medium block"
+							style={{ color: theme.colors.textMain }}
+						>
+							When a reply declines one step
+						</label>
+						<p className="text-xs opacity-70 mt-0.5">
+							Offer it on a card, or ask the Refusal model at once. At once includes payments, with
+							the agent's own tools and permissions, unless you sent a newer message.
+						</p>
+					</div>
+					<select
+						id={DECLINED_SELECT_ID}
+						value={declinedMode}
+						onChange={(e) => setDeclinedMode(asDeclinedStepMode(e.target.value))}
+						className={`${SOURCE_COLUMN_CLASS} p-1.5 rounded border bg-transparent outline-none text-xs`}
+						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+					>
+						<option value="offer">Offer it on a card</option>
+						<option value="ask">Ask at once</option>
 					</select>
 				</div>
 			)}

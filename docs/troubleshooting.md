@@ -82,7 +82,7 @@ CPU shows `-` until the second reading, a few seconds after you open the window.
 - Double-click a row, or select it and press `Enter`, to see its command, arguments, and session ID
 - `Up` / `Down` to move, `Left` / `Right` to fold and unfold a heading
 - Hover over a row to jump to its tab or kill the process
-- `R` to refresh the list, which also refreshes itself every two seconds
+- The list updates itself every two seconds. `P`, or the pause button at the top, freezes it so you can read or select a row; press it again to resume. Killing a process updates the list even while it is paused
 
 This is useful when an agent becomes unresponsive or you need to diagnose process-related issues.
 

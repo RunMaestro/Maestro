@@ -168,6 +168,7 @@
 		"local_models_proxy_block",
 		"local_models_proxy_cache",
 		"local_models_proxy_status",
+		"local_models_refusal_check",
 		"local_models_remove",
 		"local_models_run_on_test",
 		"local_models_run_task",

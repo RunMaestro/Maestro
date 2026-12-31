@@ -564,8 +564,8 @@ export interface LogEntry {
 	// components/RefusalSideStepCard.tsx.
 	refusalSideStep?: RefusalSideStepPill;
 	// A step the model above declined in prose, inside a turn that ended normally,
-	// with an offer to ask the Refusal model for that step alone. Nothing is sent
-	// until the user has seen what goes. Written by services/declinedStep.ts. See
+	// with an offer to ask the Refusal model for that step alone. It is sent when the
+	// user sends it, or at once with `refusalDeclinedStep: 'ask'`. Written by services/declinedStep.ts. See
 	// components/DeclinedStepCard.tsx.
 	declinedStep?: {
 		/** The step, as a short instruction. */

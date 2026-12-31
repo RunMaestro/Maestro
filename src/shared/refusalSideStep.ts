@@ -61,6 +61,25 @@ export function asRefusalContextMode(value: unknown): RefusalContextMode {
 	return REFUSAL_CONTEXT_MODES.find((mode) => mode === value) ?? DEFAULT_REFUSAL_CONTEXT_MODE;
 }
 
+/** The setting behind {@link DeclinedStepMode}. */
+export const DECLINED_STEP_SETTING_KEY = 'refusalDeclinedStep';
+
+/**
+ * What happens to a step the model declined in the words of a finished reply:
+ *
+ * - `offer`: a card under the reply, and the user sends it.
+ * - `ask`: the Refusal model is asked for the step at once. For a user who is not in
+ *   the app, such as one whose messages arrive through `maestro-cli`.
+ */
+export const DECLINED_STEP_MODES = ['offer', 'ask'] as const;
+
+export type DeclinedStepMode = (typeof DECLINED_STEP_MODES)[number];
+
+/** Read a stored mode. Anything unknown is `offer`, which sends nothing. */
+export function asDeclinedStepMode(value: unknown): DeclinedStepMode {
+	return DECLINED_STEP_MODES.find((mode) => mode === value) ?? 'offer';
+}
+
 /**
  * Claude Code's documented switch for its own refusal fallback. Set on a turn
  * Maestro will side-step, so the refusal reaches Maestro and the user's chosen

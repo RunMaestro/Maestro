@@ -34,7 +34,8 @@ export const REFUSAL_CHECK_TIMEOUT_MS = 90 * 1000;
 
 export interface RefusalCheckRequest {
 	agentId: string;
-	tabId: string;
+	/** Absent for a turn no chat tab owns. */
+	tabId?: string;
 	turn: RefusalCheckTurn;
 }
 

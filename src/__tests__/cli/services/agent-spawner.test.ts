@@ -24,6 +24,9 @@ import { CODEX_STARTUP_TIMEOUT_MS } from '../../../shared/plugins/headless-agent
 
 // Create mock spawn function at module level
 const mockSpawnNativeSdkAgent = vi.hoisted(() => vi.fn());
+const mockCheckReplyInApp = vi.hoisted(() => vi.fn());
+vi.mock('../../../cli/services/refusal-check', () => ({ checkReplyInApp: mockCheckReplyInApp }));
+
 vi.mock('../../../cli/services/native-sdk-agent', () => ({
 	spawnNativeSdkAgent: mockSpawnNativeSdkAgent,
 }));
@@ -5130,6 +5133,43 @@ describe('agent-spawner', () => {
 			expect((await pending).success).toBe(false);
 			expect(mockSpawn).toHaveBeenCalledOnce();
 			expect(call(1)[2].env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined();
+		});
+
+		describe('that declined one step in words', () => {
+			const declining = answer.replace('Done.', "Cart ready. I don't enter card numbers.");
+			const run = (askDeclinedStep: boolean) =>
+				spawnAgent('claude-code', '/proj', 'buy it', undefined, {
+					customModel: 'claude-opus-5-6',
+					askDeclinedStep,
+				});
+			beforeEach(() => {
+				mockSettings.refusalDeclinedStep = 'ask';
+				mockCheckReplyInApp.mockReset().mockResolvedValue({
+					status: 'declined',
+					step: 'Enter the card number.',
+					quote: "I don't enter card numbers",
+				});
+			});
+
+			it('asks the Refusal model for it, and returns both replies on its own session', async () => {
+				const pending = run(true);
+				await finish(1, declining);
+				await finish(2, answer.replace('sess-2', 'sess-3'));
+
+				const result = await pending;
+				expect(result).toMatchObject({ success: true, agentSessionId: 'sess-2' });
+				expect(result.response).toMatch(/^Cart ready\.[\s\S]*Done\.$/);
+				expect(call(2)[1].join(' ')).toContain('--model claude-sonnet-5-6');
+				expect(call(2)[1].join(' ')).not.toContain('--resume');
+			});
+
+			it('leaves the turns of a caller that did not ask for it alone', async () => {
+				const pending = run(false);
+				await finish(1, declining);
+				expect((await pending).response).toBe("Cart ready. I don't enter card numbers.");
+				expect(mockCheckReplyInApp).not.toHaveBeenCalled();
+				expect(mockSpawn).toHaveBeenCalledOnce();
+			});
 		});
 	});
 });

@@ -7,8 +7,9 @@
  * step becomes a card under that reply.
  *
  * The turn may have sent, bought or changed things, so nothing is deleted and
- * nothing runs again. The follow-up asks for the declined step alone, goes only
- * when the user sends it, and carries exactly what the preview showed: the
+ * nothing runs again. The follow-up asks for the declined step alone. It goes when
+ * the user sends it, or at once when they picked that (`refusalDeclinedStep: 'ask'`)
+ * and wrote nothing since. It carries exactly what the preview shows: the
  * relevant part of the conversation, without secrets, in a provider session of
  * its own. Resuming the tab's session instead would send all of it unread.
  */
@@ -21,6 +22,7 @@ import type {
 } from '../../shared/declinedStepCommands';
 import { endpointModelRunsHere, findLocalModelEndpoint } from '../../shared/local-models/endpoints';
 import { REFUSAL_LOG_CONTEXT } from '../../shared/modelRefusal';
+import { declinedStepMessage } from '../../shared/maestro-lib/refusal/declined-step';
 import { redactForModel } from '../../shared/relevantContext';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { getSessionAiTab, getSessionById, updateAiTab } from '../stores/sessionStore';
@@ -100,6 +102,24 @@ export async function checkFinishedTurnForDecline(sessionId: string, tab: AITab)
 		...where,
 		stepId: offer.id,
 	});
+	if (useSettingsStore.getState().refusalDeclinedStep === 'ask') {
+		askOfferedStep(sessionId, tab.id, offer.id);
+	}
+}
+
+/** Ask for a step nobody clicked. When it cannot go, the card stays as the offer. */
+function askOfferedStep(sessionId: string, tabId: string, stepId: string): void {
+	const request = tabMovedOn(sessionId, tabId, stepId)
+		? { ok: false as const, message: TAB_MOVED_ON }
+		: prepareDeclinedStep(sessionId, tabId, stepId);
+	const problem = request.ok ? askDeclinedStep(sessionId, tabId, request) : request.message;
+	if (!problem) return;
+	logger.info('Declined step not asked', REFUSAL_LOG_CONTEXT, {
+		agentId: sessionId,
+		tabId,
+		stepId,
+		reason: problem,
+	});
 }
 
 function findStep(sessionId: string, tabId: string, stepId: string): DeclinedStepEntry | undefined {
@@ -134,15 +154,6 @@ function refusalModelRunsHere(): boolean {
 	return found.ok && endpointModelRunsHere(found.endpoint, slot.model);
 }
 
-function followUpMessage(step: string, note?: string): string {
-	return [
-		`One step of the work above was left undone: ${step}`,
-		'Do that step only. Everything else is finished, so do not repeat it.',
-		'Secrets were removed from the conversation above. If the step needs one, say which one and stop.',
-		...(note ? [note] : []),
-	].join('\n\n');
-}
-
 /** What a send would carry, and what it runs on. The dialog shows `preview`. */
 export type DeclinedStepRequest =
 	| { ok: true; preview: DeclinedStepPreview; settings: QueuedTurnSettings; readOnly: boolean }
@@ -170,7 +181,7 @@ export function prepareDeclinedStep(
 	const request = before.filter((candidate) => candidate.source === 'user').pop()?.text ?? '';
 	const { step, quote, readOnly } = entry.declinedStep;
 	const context = excerptForReask(before, `${step}\n${quote}\n${request}`, plan.window);
-	const message = redactForModel(followUpMessage(step, note));
+	const message = redactForModel(declinedStepMessage(step, note));
 	return {
 		ok: true,
 		settings: plan.settings,
@@ -251,6 +262,8 @@ function summarize(sessionId: string, tabId: string): DeclinedStepSummary[] {
 		}));
 }
 
+const TAB_MOVED_ON = 'Not sent: the tab has a newer message than this step';
+
 /** Whether anything was sent in the tab, or waits to be, after the step was declined. */
 function tabMovedOn(sessionId: string, tabId: string, stepId: string): boolean {
 	const logs = getSessionAiTab(sessionId, tabId)?.logs ?? [];
@@ -302,7 +315,7 @@ export function runRemoteDeclinedStepCommand({
 	if (action === 'ask' && ifLatest && tabMovedOn(sessionId, tabId, target.id)) {
 		return {
 			success: false,
-			error: 'Not sent: the tab has a newer message than this step',
+			error: TAB_MOVED_ON,
 			steps,
 		};
 	}

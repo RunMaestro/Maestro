@@ -42,6 +42,13 @@ export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: 'auto',
 		category: 'advanced',
 	},
+	refusalDeclinedStep: {
+		description:
+			"What happens when a finished reply declines one step in words, with refusalSideStepEnabled on. 'offer' puts a card under the reply and sends nothing until you do. 'ask' sends that step to the Refusal model at once, in a chat tab with no newer message and in a `maestro-cli send`, payments included. The Refusal model works with the agent's own tools and permissions.",
+		type: 'string',
+		default: 'offer',
+		category: 'advanced',
+	},
 	// --- Model Map ---
 	// The Agent and Housekeeping models System Two tasks point at. Null reads
 	// the old utilitySource / utilityAgentId / utilityModelId into the

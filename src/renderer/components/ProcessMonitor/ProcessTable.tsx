@@ -73,6 +73,8 @@ export interface ProcessTableProps {
 	entries: ProcessTableEntry[];
 	/** The memory that fills a meter: the largest process, listed or not. */
 	peakMemoryBytes: number;
+	/** When the processes were read. */
+	sampledAt: number;
 	isLoading: boolean;
 	/** Shown in place of the table when there is nothing to list. */
 	emptyMessage: string;
@@ -201,6 +203,7 @@ export function ProcessTable(props: ProcessTableProps) {
 											row={entry.row}
 											column={column.key}
 											peakMemoryBytes={props.peakMemoryBytes}
+											sampledAt={props.sampledAt}
 											showTaskUnderAgent={!hasTaskColumn}
 										/>
 									</td>
@@ -296,6 +299,7 @@ interface ProcessCellProps {
 	row: ProcessRow;
 	column: ProcessSortKey;
 	peakMemoryBytes: number;
+	sampledAt: number;
 	/** The table is too narrow for a Tab column, so the Agent cell names the tab. */
 	showTaskUnderAgent: boolean;
 }
@@ -305,6 +309,7 @@ function ProcessCell({
 	row,
 	column,
 	peakMemoryBytes,
+	sampledAt,
 	showTaskUnderAgent,
 }: ProcessCellProps) {
 	const { process } = row;
@@ -369,7 +374,7 @@ function ProcessCell({
 		case 'pid':
 			return <span style={{ color: theme.colors.textDim }}>{process.pid}</span>;
 		case 'uptime':
-			return <>{process.startTime ? formatRuntime(process.startTime) : NO_FIGURE}</>;
+			return <>{process.startTime ? formatRuntime(process.startTime, sampledAt) : NO_FIGURE}</>;
 	}
 }
 

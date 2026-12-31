@@ -78,7 +78,14 @@ import { projectTabProvider } from '../../shared/maestro-lib/agents/providerSwap
 import {
 	createUnattendedSideStep,
 	runSideSteppedTurn,
+	type UnattendedTurn,
 } from '../../shared/maestro-lib/refusal/unattended';
+import {
+	joinDeclinedStepReply,
+	planDeclinedStep,
+} from '../../shared/maestro-lib/refusal/declined-step';
+import type { RefusalTurnTarget } from '../../shared/refusalSideStep';
+import { checkReplyInApp } from './refusal-check';
 import { runOnHarnessMode, type ResolvedRunOn } from '../../shared/local-models/run-on';
 import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
 import { generateUUID } from '../../shared/uuid';
@@ -2065,6 +2072,12 @@ export interface SpawnAgentOptions {
 	 * another provider only when its settings for that provider are known.
 	 */
 	agent?: SessionInfo;
+	/**
+	 * Ask the Refusal model for a step the reply declines in words, when the user picked
+	 * that (`refusalDeclinedStep: 'ask'`). Set by `send`. Auto Run and synopsis turns
+	 * leave it off: what follows them reads the reply.
+	 */
+	askDeclinedStep?: boolean;
 	/** Keep the provider's own fallback model from answering a refusal. Set by `spawnAgent`. */
 	disableRefusalFallback?: boolean;
 	/** Called when the model refused in this attempt, recovered or not. Set by `spawnAgent`. */
@@ -2231,7 +2244,9 @@ function optionsOnProvider(agent: SessionInfo, provider: ToolType): SpawnAgentOp
  *
  * A turn whose model refuses it is asked again on the Refusal model when the user
  * turned that on (`refusal/unattended.ts`), inside the same call and the same
- * `timeoutMs`. The caller gets the result of the last attempt.
+ * `timeoutMs`. The caller gets the result of the last attempt. A step the reply
+ * declines in words can be asked there too (`refusal/declined-step.ts`), and then the
+ * caller gets both replies as one.
  */
 export async function spawnAgent(
 	toolType: ToolType,
@@ -2242,10 +2257,9 @@ export async function spawnAgent(
 ): Promise<AgentResult> {
 	// Every attempt and its launch planning share one absolute ceiling.
 	const deadlineAt = options?.timeoutMs ? Date.now() + options.timeoutMs : undefined;
-	const sideStep = createUnattendedSideStep({
+	const turn: Omit<UnattendedTurn, 'prompt'> = {
 		read: readSettingValue,
 		turn: { provider: toolType, model: options?.customModel, runOn: options?.runOn },
-		prompt,
 		resumeSessionId: agentSessionId,
 		where: { surface: 'cli', cwd },
 		reportedWindow: reportedCliModelWindow,
@@ -2255,7 +2269,23 @@ export async function spawnAgent(
 				? null
 				: `This turn can run on ${getAgentDisplayName(toolType)} only.`,
 		notify: (message) => console.error(`[maestro] ${message}`),
+	};
+	const sideStep = createUnattendedSideStep({ ...turn, prompt });
+	/** The turn's options on the Refusal model. */
+	const optionsOnTarget = (target: RefusalTurnTarget): SpawnAgentOptions => ({
+		...options,
+		...(target.provider !== toolType && options?.agent
+			? optionsOnProvider(options.agent, target.provider)
+			: {}),
+		...refusalLaunchSettings(target, { provider: toolType, effort: options?.customEffort }),
+		// The native transport cannot run on a model source.
+		...(target.runOn.type === 'source' ? { harnessControlMode: undefined } : {}),
 	});
+	const stopped = (ended: AgentResult): boolean =>
+		ended.outcome === 'interrupted' ||
+		options?.signal?.aborted === true ||
+		(deadlineAt !== undefined && Date.now() >= deadlineAt);
+	let onRefusalModel = false;
 
 	const { result } = await runSideSteppedTurn(
 		sideStep,
@@ -2274,6 +2304,7 @@ export async function spawnAgent(
 			}
 			const provider = step.target?.provider ?? toolType;
 			const foreign = provider !== toolType;
+			onRefusalModel = step.target !== undefined;
 			let refusal: TurnRefusal | undefined;
 			const spawned = await spawnWithEffortRetry(
 				provider,
@@ -2281,16 +2312,7 @@ export async function spawnAgent(
 				step.prompt,
 				step.resumeSessionId,
 				{
-					...options,
-					...(foreign && options?.agent ? optionsOnProvider(options.agent, provider) : {}),
-					...(step.target
-						? refusalLaunchSettings(step.target, {
-								provider: toolType,
-								effort: options?.customEffort,
-							})
-						: {}),
-					// The native transport cannot run on a model source.
-					...(step.target?.runOn.type === 'source' ? { harnessControlMode: undefined } : {}),
+					...(step.target ? optionsOnTarget(step.target) : options),
 					disableRefusalFallback: step.disableProviderFallback,
 					onTurnRefusal: (turn) => {
 						refusal = turn;
@@ -2307,14 +2329,40 @@ export async function spawnAgent(
 		({ result: ended, refusal }: { result: AgentResult; refusal?: TurnRefusal }) => ({
 			refusal,
 			succeeded: ended.success,
-			stopped:
-				ended.outcome === 'interrupted' ||
-				options?.signal?.aborted === true ||
-				(deadlineAt !== undefined && Date.now() >= deadlineAt),
+			stopped: stopped(ended),
 			sessionId: ended.agentSessionId,
 		})
 	);
-	return result;
+
+	// The Refusal model's own answer has nobody else to go to.
+	if (!options?.askDeclinedStep || onRefusalModel) return result;
+	if (!result.success || !result.response || stopped(result)) return result;
+	const reply = result.response;
+	const followUp = await planDeclinedStep({
+		...turn,
+		request: prompt,
+		reply,
+		judge: (judged) => checkReplyInApp({ agentId: options.agent?.id ?? toolType, turn: judged }),
+	});
+	// The check can take a while, so the user may have stopped the turn during it.
+	if (!followUp || stopped(result)) return result;
+	const asked = await spawnWithEffortRetry(
+		followUp.target.provider,
+		cwd,
+		followUp.prompt,
+		undefined,
+		optionsOnTarget(followUp.target),
+		deadlineAt
+	);
+	// The conversation goes on in the agent's own session, whose work succeeded.
+	return {
+		...result,
+		response: joinDeclinedStepReply(reply, followUp, {
+			succeeded: asked.success,
+			reply: asked.response,
+			error: asked.error,
+		}),
+	};
 }
 
 async function spawnAgentOnce(

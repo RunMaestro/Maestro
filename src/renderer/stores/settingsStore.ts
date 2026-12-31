@@ -60,8 +60,10 @@ import {
 	type ModelMap,
 } from '../../shared/local-models/model-map';
 import {
+	asDeclinedStepMode,
 	asRefusalContextMode,
 	DEFAULT_REFUSAL_CONTEXT_MODE,
+	type DeclinedStepMode,
 	type RefusalContextMode,
 } from '../../shared/refusalSideStep';
 import { parseHarnessTierDefaults, type HarnessTierDefaults } from '../../shared/modelTiers';
@@ -715,6 +717,10 @@ const corePersistedSettings = createPersistedSettings({
 	/** How much of the conversation goes with it (`shared/refusalSideStep.ts`). */
 	refusalSideStepContext: persistedSetting<RefusalContextMode>(DEFAULT_REFUSAL_CONTEXT_MODE, {
 		sanitize: asRefusalContextMode,
+	}),
+	/** Offer a step a reply declined, or ask for it at once (`shared/refusalSideStep.ts`). */
+	refusalDeclinedStep: persistedSetting<DeclinedStepMode>('offer', {
+		sanitize: asDeclinedStepMode,
 	}),
 	/** Model Map: the Agent and Housekeeping models System Two tasks point at, and the Refusal model. */
 	modelMap: persistedSetting<ModelMap>(DEFAULT_MODEL_MAP, {

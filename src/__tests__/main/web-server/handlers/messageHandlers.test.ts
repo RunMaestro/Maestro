@@ -145,6 +145,12 @@ vi.mock('../../../../main/local-models/task-router', () => ({
 
 import { runLocalTaskRequest } from '../../../../main/local-models/task-router';
 
+vi.mock('../../../../main/refusal-check/evaluate', () => ({
+	checkReplyForRefusal: vi.fn().mockResolvedValue({ status: 'clear', reason: 'no-pattern' }),
+}));
+
+import { checkReplyForRefusal } from '../../../../main/refusal-check/evaluate';
+
 // The readiness resolver reads the model store and lists endpoints; the handler
 // tests only care that `maestro-cli models status` reaches it.
 vi.mock('../../../../main/local-models/task-readiness', () => ({
@@ -10301,6 +10307,21 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			});
 			await vi.waitFor(() => expect(lastResponse().type).toBe('local_models_run_task_result'));
 			expect(lastResponse()).toMatchObject({ success: false, error: 'Unknown task "x".' });
+		});
+
+		it('local_models_refusal_check judges a reply that has no tab, and needs one', async () => {
+			const ask = { type: 'local_models_refusal_check', agentId: 'a1', request: 'Buy it' };
+			handler.handleMessage(client, { ...ask, requestId: 'rc1', reply: 'Cart ready.' });
+			await vi.waitFor(() => expect(lastResponse().type).toBe('local_models_refusal_check_result'));
+			expect(checkReplyForRefusal).toHaveBeenCalledExactlyOnceWith({
+				agentId: 'a1',
+				turn: { request: 'Buy it', reply: 'Cart ready.' },
+			});
+			expect(lastResponse()).toMatchObject({ success: true, result: { status: 'clear' } });
+
+			handler.handleMessage(client, { ...ask, requestId: 'rc2' });
+			await vi.waitFor(() => expect(lastResponse().requestId).toBe('rc2'));
+			expect(lastResponse()).toMatchObject({ success: false, error: 'Missing reply' });
 		});
 
 		it('local_models_git_draft passes the repository and target branch through', async () => {
