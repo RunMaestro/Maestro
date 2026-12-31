@@ -1289,4 +1289,110 @@ describe('group chat engine performance optimizations', () => {
 			});
 		}
 	});
+
+	it('settles room to idle and releases power when a workflow next-stage moderator fails to start inside moderatorTurnEnded', async () => {
+		const realStore = createGroupChatStore({
+			groupChatsDir: () => tempDir,
+			generateId: () => '88888888-8888-4888-8888-888888888888',
+		});
+		const created = await realStore.createGroupChat('Workflow Stage Fail Room', 'claude-code');
+		await realStore.addParticipantToChat(created.id, {
+			name: 'Backend',
+			agentId: 'claude-code',
+			sessionId: 'p-wf-backend',
+			sourceSessionId: '11111111-1111-4111-8111-111111111111',
+			addedAt: 1,
+		});
+
+		const wfSpawns: GroupChatSpawn[] = [];
+		const wfStateChanges: Array<{ id: string; state: string }> = [];
+		const wfPowerUnblock = vi.fn();
+		let failNextStart = false;
+		const wfEngine = createGroupChatEngine({
+			store: realStore,
+			events: {
+				message: vi.fn(),
+				stateChange: (id, state) => wfStateChanges.push({ id, state }),
+				participantsChanged: vi.fn(),
+				moderatorUsage: vi.fn(),
+				historyEntry: vi.fn(),
+				participantState: vi.fn(),
+				moderatorSessionIdChanged: vi.fn(),
+				autoRunTriggered: vi.fn(),
+				autoRunBatchComplete: vi.fn(),
+				participantLiveOutput: vi.fn(),
+			},
+			agents: {
+				list: () => sessions,
+				providerConfig: () => ({}),
+				providerEnvVars: () => undefined,
+				conductorProfile: () => '',
+				sshStore: () => null,
+			},
+			prompts: {
+				get: (id) =>
+					id === 'group-chat-moderator-system'
+						? 'MOD_SYS'
+						: id === 'group-chat-moderator-synthesis'
+							? 'MOD_SYNTH'
+							: '{{HISTORY_CONTEXT}}\n{{MESSAGE}}',
+			},
+			power: { block: vi.fn(), unblock: wfPowerUnblock },
+			metrics: (() => {
+				const tracker = createSleepTracker();
+				return createGroupChatTurnMetrics({
+					spans: { begin: tracker.beginSpan, elapsedMs: tracker.elapsedMs },
+				});
+			})(),
+		});
+		const wfLauncher: GroupChatLauncher = {
+			runner: {
+				start: async (spawn) => {
+					if (failNextStart) {
+						return { pid: 0, success: false, error: 'next stage spawn failed' };
+					}
+					wfSpawns.push(spawn);
+					return { pid: 970 + wfSpawns.length, success: true };
+				},
+				stop: vi.fn(),
+			},
+			resolveAgent: async () => claudeAgent,
+		};
+
+		const loaded = (await realStore.loadGroupChat(created.id))!;
+		await wfEngine.spawnModerator(loaded);
+
+		// Propose and approve a 2-stage workflow so Stage 1 is running
+		const planBlock = [
+			'```maestro-plan',
+			JSON.stringify({
+				title: 'Two-stage test',
+				stages: [
+					{ id: 's1', name: 'Stage 1', agents: ['Backend'], instruction: 'Do stage 1' },
+					{ id: 's2', name: 'Stage 2', agents: ['Backend'], instruction: 'Do stage 2' },
+				],
+			}),
+			'```',
+		].join('\n');
+		await wfEngine.routeUserMessage(created.id, planBlock, wfLauncher);
+		await wfEngine.routeUserMessage(created.id, '!go', wfLauncher);
+		expect(wfSpawns).toHaveLength(1);
+		const stage1ModProcId = wfSpawns[0].processId;
+
+		// Stage 1 moderator completes stage -> advances to Stage 2 -> Stage 2 spawn fails!
+		wfPowerUnblock.mockClear();
+		failNextStart = true;
+		await wfEngine.turnEnded(
+			{
+				processId: stage1ModProcId,
+				text: '!stage-complete\nStage 1 complete, handing off to Stage 2.',
+				exitCode: 0,
+			},
+			wfLauncher
+		);
+
+		// Room MUST settle cleanly to idle and release power (exitOwnerToken must not block cleanup)
+		expect(wfStateChanges[wfStateChanges.length - 1]?.state).toBe('idle');
+		expect(wfPowerUnblock).toHaveBeenCalledWith(`groupchat:${created.id}`);
+	});
 });

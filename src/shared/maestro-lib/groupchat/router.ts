@@ -2630,7 +2630,11 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		message: string,
 		launcher?: GroupChatLauncher,
 		readOnly?: boolean,
-		routingOpts?: { expectedRoundGen?: number; isSynthesis?: boolean }
+		routingOpts?: {
+			expectedRoundGen?: number;
+			isSynthesis?: boolean;
+			releaseExitOwner?: () => void;
+		}
 	): Promise<void> {
 		logger.debug(`[GroupChat:Debug] ========== ROUTE MODERATOR RESPONSE ==========`);
 		logger.debug(`[GroupChat:Debug] Group Chat ID: ${groupChatId}`);
@@ -2674,6 +2678,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		if (workflowStep.kind !== 'continue') {
 			pendingExplicitParticipantHandoffs.delete(groupChatId);
 			if (workflowStep.kind === 'next-stage' && launcher) {
+				routingOpts?.releaseExitOwner?.();
 				await spawnModeratorSynthesis(groupChatId, launcher);
 			} else {
 				settleGroupChatToIdle(groupChatId);
@@ -2758,6 +2763,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 				);
 
 				try {
+					routingOpts?.releaseExitOwner?.();
 					await routeUserMessage(
 						groupChatId,
 						pendingExplicitHandoff.message,
@@ -3275,12 +3281,13 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 			launcher
 		) {
 			synthesisStartedByFanout = true;
+			routingOpts?.releaseExitOwner?.();
 			await spawnModeratorSynthesis(groupChatId, launcher).catch((err) => {
 				logger.error('Failed to spawn moderator synthesis after fan-out', LOG_CONTEXT, {
 					error: err,
 					groupChatId,
 				});
-				settleGroupChatToIdle(groupChatId);
+				settleRoomIfUnowned(groupChatId);
 				captureException(err, {
 					operation: 'groupChat:spawnSynthesisAfterPartialFanOut',
 					groupChatId,
@@ -3313,6 +3320,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 					})
 				: ({ kind: 'none' } as const);
 		if (idleStep.kind === 'retry' && launcher) {
+			routingOpts?.releaseExitOwner?.();
 			await spawnModeratorSynthesis(groupChatId, launcher, idleStep.correction);
 		} else if (
 			!synthesisStartedByFanout &&
@@ -3958,6 +3966,7 @@ ${taskBlock}`;
 						await store.updateGroupChat(groupChatId, { moderatorAgentSessionId: undefined });
 						resetModeratorSessionState(groupChatId);
 						if ((roundGeneration.get(groupChatId) ?? 0) !== entryRoundGen) return;
+						endModeratorLaunch(groupChatId, exitOwnerToken);
 						if (replay.kind === 'synthesis') {
 							if (replay.savedImageFilenames && replay.savedImageFilenames.length > 0) {
 								lastUserSavedImageFilenames.set(groupChatId, [...replay.savedImageFilenames]);
@@ -3984,7 +3993,7 @@ ${taskBlock}`;
 						groupChatId,
 						`⚠️ Moderator exited without producing output. You can send another message to retry.`
 					);
-					settleGroupChatToIdle(groupChatId);
+					settleRoomIfUnowned(groupChatId, exitOwnerToken);
 					return;
 				}
 
@@ -4022,7 +4031,11 @@ ${taskBlock}`;
 						text,
 						launcher,
 						getGroupChatReadOnlyState(groupChatId),
-						{ expectedRoundGen: entryRoundGen, isSynthesis }
+						{
+							expectedRoundGen: entryRoundGen,
+							isSynthesis,
+							releaseExitOwner: () => endModeratorLaunch(groupChatId, exitOwnerToken),
+						}
 					);
 				} else {
 					logger.warn('[GroupChat] Moderator output parsed to empty string', 'ProcessListener', {
