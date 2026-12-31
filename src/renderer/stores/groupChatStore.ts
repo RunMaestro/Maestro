@@ -582,17 +582,26 @@ export const useGroupChatStore = create<GroupChatStore>()((set) => ({
 			const combined = existing + incoming;
 			let bounded = combined;
 			if (combined.length > 50000) {
-				const tail = combined.slice(-50000);
-				const newlineIdx = tail.indexOf('\n');
-				if (newlineIdx !== -1) {
-					bounded = tail.slice(newlineIdx + 1);
-				} else if (combined.trimStart().startsWith('{')) {
-					// Single oversized JSONL record with no newline yet: discard until the
-					// record terminates instead of exposing raw mid-JSON payload fragments.
-					oversizedJsonlDiscardKeys.add(participantName);
-					bounded = '';
-				} else {
+				const startIdx = combined.length - 50000;
+				const tail = combined.slice(startIdx);
+				if (combined[startIdx - 1] === '\n') {
+					// Exact newline boundary immediately before `tail`: preserve the full record.
 					bounded = tail;
+				} else {
+					const newlineIdx = tail.indexOf('\n');
+					if (newlineIdx !== -1) {
+						bounded = tail.slice(newlineIdx + 1);
+					} else {
+						const recordStart = combined.lastIndexOf('\n', startIdx - 1) + 1;
+						if (combined.slice(recordStart).trimStart().startsWith('{')) {
+							// Single oversized JSONL record with no newline yet: discard until the
+							// record terminates instead of exposing raw mid-JSON payload fragments.
+							oversizedJsonlDiscardKeys.add(participantName);
+							bounded = '';
+						} else {
+							bounded = tail;
+						}
+					}
 				}
 			}
 			next.set(participantName, bounded);

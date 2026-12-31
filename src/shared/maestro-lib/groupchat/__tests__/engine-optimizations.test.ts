@@ -3,7 +3,10 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGroupChatEngine } from '../router';
+import { createGroupChatStore } from '../storage';
 import { appendToLog, clearLogCache, readLog } from '../log';
+import { setMaestroLibErrorReporter } from '../../host';
+import { createKeyedWriteQueue } from '../../../keyedWriteQueue';
 import type {
 	GroupChat,
 	GroupChatLauncher,
@@ -37,6 +40,7 @@ describe('group chat engine performance optimizations', () => {
 	let historyWriteOverride:
 		| ((entry: { participantName: string; type: string }) => Promise<void>)
 		| null;
+	let loadOverride: ((id: string) => Promise<GroupChat | null>) | null;
 
 	function buildEngine() {
 		const emittedSessionChanges: Array<{ id: string; sid: string }> = [];
@@ -44,7 +48,10 @@ describe('group chat engine performance optimizations', () => {
 		const powerUnblock = vi.fn();
 		const engine = createGroupChatEngine({
 			store: {
-				loadGroupChat: async (id) => (id === chat.id ? structuredClone(chat) : null),
+				loadGroupChat: async (id) => {
+					if (loadOverride) return loadOverride(id);
+					return id === chat.id ? structuredClone(chat) : null;
+				},
 				updateGroupChat: async (_id, updates) => {
 					chat = { ...chat, ...updates };
 					return structuredClone(chat);
@@ -146,6 +153,7 @@ describe('group chat engine performance optimizations', () => {
 		spawns = [];
 		startOverride = null;
 		historyWriteOverride = null;
+		loadOverride = null;
 		const pA: GroupChatParticipant = {
 			name: 'Backend',
 			agentId: 'claude-code',
@@ -984,5 +992,301 @@ describe('group chat engine performance optimizations', () => {
 		// Log now has 36 entries (1..35 + cold-restart-routing); last 30 starts at history-entry-7
 		expect(spawns[0].prompt).toContain('history-entry-7');
 		expect(spawns[0].prompt).not.toContain('history-entry-6');
+	});
+
+	it('does not release the room when a cancelled synthesis unwinds after a replacement turn has started', async () => {
+		const { engine, launcher, stateChanges, powerUnblock } = buildEngine();
+		await engine.spawnModerator(chat);
+
+		let releaseSynthStart!: () => void;
+		const synthStartGate = new Promise<void>((resolve) => {
+			releaseSynthStart = resolve;
+		});
+		let synthStartEntered!: () => void;
+		const synthStartEnteredPromise = new Promise<void>((resolve) => {
+			synthStartEntered = resolve;
+		});
+		let holdFirstStart = true;
+		startOverride = async () => {
+			if (holdFirstStart) {
+				holdFirstStart = false;
+				synthStartEntered();
+				await synthStartGate;
+			}
+			return { pid: 800 + spawns.length, success: true };
+		};
+
+		// 1. Synthesis begins and blocks inside runner.start()
+		const synthPromise = engine.spawnModeratorSynthesis(chat.id, launcher);
+		await synthStartEnteredPromise;
+		const cancelledSynthProcId = spawns[0].processId;
+
+		// 2. Moderator settings change while synthesis awaits runner.start() -> killModerator settles room
+		await engine.killModerator(chat.id, undefined, { keepRegistration: true });
+		engine.resetModeratorSessionState(chat.id);
+		powerUnblock.mockClear();
+
+		// 3. Replacement user message enters async preparation (hold its loadGroupChat so it is NOT in runningModeratorTurns yet)
+		let releaseReplacementLoad!: () => void;
+		const replacementLoadGate = new Promise<void>((resolve) => {
+			releaseReplacementLoad = resolve;
+		});
+		let replacementLoadEntered!: () => void;
+		const replacementLoadEnteredPromise = new Promise<void>((resolve) => {
+			replacementLoadEntered = resolve;
+		});
+		loadOverride = async (id) => {
+			replacementLoadEntered();
+			await replacementLoadGate;
+			return id === chat.id ? structuredClone(chat) : null;
+		};
+		const replacementPromise = engine.routeUserMessage(chat.id, 'Replacement request', launcher);
+		await replacementLoadEnteredPromise;
+		const stateCountBeforeUnwind = stateChanges.length;
+
+		// 4. First synthesis's runner.start() resolves -> stops stale process, must NOT settle replacement's room
+		releaseSynthStart();
+		await synthPromise;
+
+		expect(launcher.runner.stop).toHaveBeenCalledWith(cancelledSynthProcId);
+		expect(stateChanges.slice(stateCountBeforeUnwind)).toEqual([]);
+		expect(powerUnblock).not.toHaveBeenCalled();
+
+		// 5. Replacement finishes launching cleanly and owns the room
+		loadOverride = null;
+		releaseReplacementLoad();
+		await replacementPromise;
+		expect(spawns).toHaveLength(2);
+		expect(stateChanges[stateChanges.length - 1]?.state).toBe('moderator-thinking');
+	});
+
+	it('settles the room to idle when a moderator config edit lands during moderatorTurnEnded metadata load', async () => {
+		const { engine, launcher, stateChanges } = buildEngine();
+		await engine.spawnModerator(chat);
+
+		await engine.routeUserMessage(chat.id, 'First question', launcher);
+		const modProcId = spawns[0].processId;
+
+		let releaseLoad!: () => void;
+		const loadGate = new Promise<void>((resolve) => {
+			releaseLoad = resolve;
+		});
+		let loadEntered!: () => void;
+		const loadEnteredPromise = new Promise<void>((resolve) => {
+			loadEntered = resolve;
+		});
+		loadOverride = async (id) => {
+			loadEntered();
+			await loadGate;
+			return id === chat.id ? structuredClone(chat) : null;
+		};
+
+		// Moderator exits: runningModeratorTurns is cleared before loadGroupChat awaits
+		const exitPromise = engine.turnEnded(
+			{ processId: modProcId, text: 'Some answer', exitCode: 0 },
+			launcher
+		);
+		await loadEnteredPromise;
+
+		// Config edit arrives while moderatorTurnEnded awaits loadGroupChat (killModerator sees no running turn)
+		await engine.killModerator(chat.id, undefined, { keepRegistration: true });
+		engine.resetModeratorSessionState(chat.id);
+		expect(stateChanges[stateChanges.length - 1]?.state).toBe('moderator-thinking');
+
+		loadOverride = null;
+		releaseLoad();
+		await exitPromise;
+
+		expect(stateChanges[stateChanges.length - 1]?.state).toBe('idle');
+	});
+
+	it('serializes synthesis metadata load behind a pending config commit so old session IDs are never resumed or restored', async () => {
+		const realStore = createGroupChatStore({
+			groupChatsDir: () => tempDir,
+			generateId: () => '99999999-9999-4999-8999-999999999999',
+		});
+		const created = await realStore.createGroupChat('Config Race Room', 'claude-code', {
+			customModel: 'old-model',
+			customArgs: '--old-config-flag',
+		});
+		await realStore.updateGroupChat(created.id, { moderatorAgentSessionId: 'old-mod-sess' });
+		await realStore.addParticipantToChat(created.id, {
+			name: 'Backend',
+			agentId: 'claude-code',
+			sessionId: 'p-backend-race',
+			sourceSessionId: '11111111-1111-4111-8111-111111111111',
+			addedAt: 1,
+		});
+
+		// Wrap realStore's write queue with a gate on the config-edit commit so the commit is
+		// guaranteed to be pending when the participant exits and triggers synthesis.
+		const gatedQueue = createKeyedWriteQueue();
+		let holdNextCommit = false;
+		let releaseCommit!: () => void;
+		const commitGate = new Promise<void>((resolve) => {
+			releaseCommit = resolve;
+		});
+		let commitStarted!: () => void;
+		const commitStartedPromise = new Promise<void>((resolve) => {
+			commitStarted = resolve;
+		});
+		let consistentReadStarted = false;
+		let consistentReadCompletedBeforeCommit = false;
+
+		const gatedStore = {
+			...realStore,
+			updateGroupChat: (id: string, updates: Parameters<typeof realStore.updateGroupChat>[1]) => {
+				const shouldHold = holdNextCommit;
+				holdNextCommit = false;
+				return gatedQueue.enqueue(id, async () => {
+					if (shouldHold) {
+						commitStarted();
+						await commitGate;
+					}
+					return realStore.updateGroupChat(id, updates);
+				});
+			},
+			loadGroupChatConsistent: (id: string) => {
+				consistentReadStarted = true;
+				return gatedQueue.enqueue(id, async () => {
+					const loaded = await realStore.loadGroupChatConsistent(id);
+					if (loaded?.moderatorAgentSessionId === 'old-mod-sess') {
+						consistentReadCompletedBeforeCommit = true;
+					}
+					return loaded;
+				});
+			},
+		};
+		const gatedSpawns: GroupChatSpawn[] = [];
+		const gatedEngine = createGroupChatEngine({
+			store: gatedStore,
+			events: {
+				message: vi.fn(),
+				stateChange: vi.fn(),
+				participantsChanged: vi.fn(),
+				moderatorUsage: vi.fn(),
+				historyEntry: vi.fn(),
+				participantState: vi.fn(),
+				moderatorSessionIdChanged: vi.fn(),
+				autoRunTriggered: vi.fn(),
+				autoRunBatchComplete: vi.fn(),
+				participantLiveOutput: vi.fn(),
+			},
+			agents: {
+				list: () => sessions,
+				providerConfig: () => ({}),
+				providerEnvVars: () => undefined,
+				conductorProfile: () => '',
+				sshStore: () => null,
+			},
+			prompts: {
+				get: (id) =>
+					id === 'group-chat-moderator-system'
+						? 'MOD_SYS'
+						: id === 'group-chat-moderator-synthesis'
+							? 'MOD_SYNTH'
+							: '{{HISTORY_CONTEXT}}\n{{MESSAGE}}',
+			},
+			power: { block: vi.fn(), unblock: vi.fn() },
+			metrics: (() => {
+				const tracker = createSleepTracker();
+				return createGroupChatTurnMetrics({
+					spans: { begin: tracker.beginSpan, elapsedMs: tracker.elapsedMs },
+				});
+			})(),
+		});
+		const gatedLauncher: GroupChatLauncher = {
+			runner: {
+				start: async (spawn) => {
+					gatedSpawns.push(spawn);
+					return { pid: 950 + gatedSpawns.length, success: true };
+				},
+				stop: vi.fn(),
+			},
+			resolveAgent: async () => claudeAgent,
+		};
+
+		const initial = (await realStore.loadGroupChat(created.id))!;
+		await gatedEngine.spawnModerator(initial);
+		await gatedEngine.routeModeratorResponse(created.id, '@Backend check config', gatedLauncher);
+		const gatedBackendProcId = gatedSpawns[0].processId;
+
+		// Config-only edit keeps registration, resets moderator session state, then queues held commit
+		await gatedEngine.killModerator(created.id, undefined, { keepRegistration: true });
+		gatedEngine.resetModeratorSessionState(created.id);
+		holdNextCommit = true;
+		const commitPromise = gatedStore.updateGroupChat(created.id, {
+			moderatorConfig: { customModel: 'new-model', customArgs: '--new-config-flag' },
+			moderatorAgentSessionId: undefined,
+		});
+		await commitStartedPromise;
+
+		// While the metadata commit is HELD open, Backend exits with no output -> triggers synthesis
+		const exitPromise = gatedEngine.turnEnded(
+			{ processId: gatedBackendProcId, text: '', rawOutput: '', exitCode: 0 },
+			gatedLauncher
+		);
+		await vi.waitFor(() => {
+			expect(consistentReadStarted).toBe(true);
+		});
+		// Synthesis MUST still be blocked behind the pending commit (zero synthesis spawns yet)
+		expect(gatedSpawns.filter((s) => s.debugLabel?.includes('synthesis'))).toHaveLength(0);
+
+		// Release the held commit -> commit writes new config + clears session, THEN synthesis reads it
+		releaseCommit();
+		await Promise.all([commitPromise, exitPromise]);
+
+		expect(consistentReadCompletedBeforeCommit).toBe(false);
+		const synthSpawn = gatedSpawns.find((s) => s.debugLabel?.includes('synthesis'));
+		expect(synthSpawn).toBeDefined();
+		expect(synthSpawn!.isResume).toBeUndefined();
+		expect(synthSpawn!.args).not.toContain('old-mod-sess');
+		expect(synthSpawn!.args).not.toContain('--old-config-flag');
+		expect(synthSpawn!.args).toContain('--new-config-flag');
+
+		// Persisted session remains cleared after commit (and never overwritten with old-mod-sess)
+		const after = await realStore.loadGroupChatConsistent(created.id);
+		expect(after?.moderatorAgentSessionId).toBeUndefined();
+		expect(after?.moderatorConfig?.customModel).toBe('new-model');
+	});
+
+	it('reports unexpected errors via captureException when logging partial output of a stopped participant turn', async () => {
+		const captureExceptionMock = vi.fn();
+		setMaestroLibErrorReporter({
+			captureException: captureExceptionMock,
+			captureMessage: vi.fn(),
+		});
+		try {
+			const { engine, launcher } = buildEngine();
+			await engine.spawnModerator(chat);
+
+			await engine.routeModeratorResponse(chat.id, '@Backend stream numbers', launcher);
+			const procId = spawns[0].processId;
+
+			engine.clearActiveParticipantTaskSession(chat.id, 'Backend');
+			engine.clearPendingParticipants(chat.id);
+
+			loadOverride = async () => {
+				throw new Error('Unexpected disk I/O error');
+			};
+			await engine.turnEnded(
+				{ processId: procId, text: 'partial 1 2 3', rawOutput: 'partial 1 2 3', exitCode: null },
+				launcher
+			);
+
+			expect(captureExceptionMock).toHaveBeenCalledWith(
+				expect.objectContaining({ message: 'Unexpected disk I/O error' }),
+				expect.objectContaining({
+					operation: 'groupChat:logStoppedParticipantOutput',
+					groupChatId: chat.id,
+					participantName: 'Backend',
+				})
+			);
+		} finally {
+			setMaestroLibErrorReporter({
+				captureException: () => {},
+				captureMessage: () => {},
+			});
+		}
 	});
 });

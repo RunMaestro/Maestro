@@ -137,6 +137,10 @@ const desktopEvents: GroupChatEventSink = {
 export const desktopGroupChatEngine = createGroupChatEngine({
 	store: {
 		loadGroupChat: (id) => storage.loadGroupChat(id),
+		loadGroupChatConsistent: (id) =>
+			storage.loadGroupChatConsistent
+				? storage.loadGroupChatConsistent(id)
+				: storage.loadGroupChat(id),
 		updateGroupChat: (id, updates) => storage.updateGroupChat(id, updates),
 		updateParticipant: (id, name, updates) => storage.updateParticipant(id, name, updates),
 		addParticipantToChat: (id, participant) => storage.addParticipantToChat(id, participant),

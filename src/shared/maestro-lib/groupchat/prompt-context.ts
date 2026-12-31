@@ -76,8 +76,11 @@ function stripNonMentionSyntax(text: string): string {
 	}
 
 	const withoutFences = keptLines.join('\n');
-	// Remove inline code spans unless the span is a bare `@mention` token (which the router supports)
-	const withoutInlineCode = withoutFences.replace(/`(?!@[^\s`]+`)[^`\n]+`/g, '');
+	// Match each complete inline-code span; keep bare `@mention` spans (supported by the router)
+	// and strip all other inline code so same-line spans never pair across closing/opening ticks.
+	const withoutInlineCode = withoutFences.replace(/`([^`\n]+)`/g, (span, inner: string) =>
+		/^@[^\s`]+$/.test(inner) ? span : ''
+	);
 	// Mask `@` immediately preceded by alphanumeric/path/email chars (e.g. support@Backend or /@Backend),
 	// excluding `_` so markdown italic/bold `_@Backend_` and `__@Backend__` stay intact.
 	return withoutInlineCode.replace(/([A-Za-z0-9./-])@/g, '$1 ');

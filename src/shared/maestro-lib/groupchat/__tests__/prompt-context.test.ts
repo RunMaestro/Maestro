@@ -150,6 +150,32 @@ describe('prompt-context helpers', () => {
 				true
 			);
 		});
+
+		it('handles same-line backtick mentions and wrapped mentions followed by ordinary inline code', () => {
+			const sameLine = '`@Backend` update SQL. `@Frontend` update UI.';
+			expect(
+				scopeMessageForParticipant(sameLine, 'Backend', participants).startsWith(
+					'Focus on the request addressed to @Backend below'
+				)
+			).toBe(true);
+			expect(
+				scopeMessageForParticipant(sameLine, 'Frontend', participants).startsWith(
+					'Focus on the request addressed to @Frontend below'
+				)
+			).toBe(true);
+
+			const withCode = '`@Backend` check `auth.ts` and `@Frontend` check `login.tsx`.';
+			expect(
+				scopeMessageForParticipant(withCode, 'Backend', participants).startsWith(
+					'Focus on the request addressed to @Backend below'
+				)
+			).toBe(true);
+			expect(
+				scopeMessageForParticipant(withCode, 'Frontend', participants).startsWith(
+					'Focus on the request addressed to @Frontend below'
+				)
+			).toBe(true);
+		});
 	});
 
 	describe('stripUnusedAutoRunBoilerplate', () => {
