@@ -184,6 +184,11 @@ function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): S
 interface UnsavedAccountMove {
 	accountKey: string;
 	outageStartedAt: number;
+	/**
+	 * The account whose login the outage rejected. Later failed moves keep this value,
+	 * so a move back to it, without a repaired login, never releases the agent.
+	 */
+	rejectedAccountKey: string | null;
 }
 const unsavedAccountMoves = new Map<string, UnsavedAccountMove>();
 
@@ -217,17 +222,16 @@ export async function switchAgentAccount(
 	}
 	const { landed, accountKey, ...result } = moved;
 	if (result.ok) unsavedAccountMoves.delete(sessionId);
-	// A pending recovery counts only for the account it was saved for, and only while
-	// the outage it was saved in still holds this agent. Otherwise it would release a
-	// later failure that the switch never repaired.
-	const recovering =
-		!!pending &&
-		pending.accountKey === accountKey &&
-		outageHolding(sessionId)?.startedAt === pending.outageStartedAt;
+	// A pending recovery counts only while the outage it was saved in still holds this
+	// agent. Otherwise it would release a later failure that the switch never repaired.
+	const held = !!pending && outageHolding(sessionId)?.startedAt === pending.outageStartedAt;
+	const recovering = held && pending?.accountKey === accountKey;
+	// Landing on the rejected account repairs nothing: its login is still the rejected one.
+	const backOnRejected = held && pending?.rejectedAccountKey === accountKey;
 	// After the hold ends, so the replayed turn is not one the switch keeps back.
 	// A same-account write (including the default account) still presents the login
 	// that was rejected, so it stays blocked.
-	if (result.ok && (landed || recovering)) releaseSwitchedAgent(sessionId);
+	if (result.ok && (landed || recovering) && !backOnRejected) releaseSwitchedAgent(sessionId);
 	return result;
 }
 
@@ -362,7 +366,15 @@ async function moveAgentToAccount(
 		// repair; a default-account write that moved nothing keeps the rejected one.
 		const outage = fromAccountKey !== target ? outageHolding(sessionId) : null;
 		if (outage) {
-			unsavedAccountMoves.set(sessionId, { accountKey: target, outageStartedAt: outage.startedAt });
+			// The first failed move in an outage saw the rejected account live. A later
+			// failed move in the same outage must not replace it.
+			const prior = unsavedAccountMoves.get(sessionId);
+			const sameOutage = prior?.outageStartedAt === outage.startedAt;
+			unsavedAccountMoves.set(sessionId, {
+				accountKey: target,
+				outageStartedAt: outage.startedAt,
+				rejectedAccountKey: sameOutage ? prior.rejectedAccountKey : fromAccountKey,
+			});
 		}
 		return { ok: false, error: saveError };
 	}

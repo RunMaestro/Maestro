@@ -253,6 +253,43 @@ describe('switchAgentAccount', () => {
 		now.mockRestore();
 	});
 
+	it('keeps the rejected account blocked when a later failed move returns to it', async () => {
+		// A is rejected. A -> B fails to save, then B -> A fails to save. The retry to A
+		// repairs nothing, so the agent must stay blocked.
+		seed({ customEnvVars: { CLAUDE_CONFIG_DIR: `${HOME}/.claude-a` } });
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		vi.mocked(window.maestro.sessions.setMany)
+			.mockResolvedValueOnce(false)
+			.mockResolvedValueOnce(false);
+
+		expect((await switchAgentAccount('s1', `${HOME}/.claude-b`)).ok).toBe(false);
+		expect((await switchAgentAccount('s1', `${HOME}/.claude-a`)).ok).toBe(false);
+		expect(blocked()).toBe(1);
+
+		const retried = await switchAgentAccount('s1', `${HOME}/.claude-a`);
+		expect(retried).toMatchObject({ ok: true, unchanged: true });
+		expect(blocked()).toBe(1);
+	});
+
+	it('still releases the agent when the retry lands on the account it moved to', async () => {
+		seed({ customEnvVars: { CLAUDE_CONFIG_DIR: `${HOME}/.claude-a` } });
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		vi.mocked(window.maestro.sessions.setMany)
+			.mockResolvedValueOnce(false)
+			.mockResolvedValueOnce(false);
+
+		expect((await switchAgentAccount('s1', `${HOME}/.claude-b`)).ok).toBe(false);
+		expect((await switchAgentAccount('s1', `${HOME}/.claude-z`)).ok).toBe(false);
+		expect(blocked()).toBe(1);
+
+		// Z is not the rejected account, so the retry to the live Z login releases the agent.
+		const retried = await switchAgentAccount('s1', `${HOME}/.claude-z`);
+		expect(retried).toMatchObject({ ok: true, unchanged: true });
+		expect(blocked()).toBe(0);
+	});
+
 	it('does not let a save failure from an earlier outage release a later one', async () => {
 		seed();
 		const now = vi.spyOn(Date, 'now');
