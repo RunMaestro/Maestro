@@ -13,7 +13,7 @@ import type {
 	ModelUsageSource,
 } from '../../shared/local-models/model-usage';
 import { emptyPercentiles, type DurationPercentiles } from '../../shared/percentiles';
-import { busyProxyEffectiveness } from './proxyTelemetryFixtures';
+import { busyProxyEffectiveness, proxyNetSavings } from './proxyTelemetryFixtures';
 
 /** A distribution with the two figures the surfaces print, and plausible others. */
 export function modelUsageLatency(p50: number, p95: number, count = 10): DurationPercentiles {
@@ -388,6 +388,7 @@ export function currentProxyUsage(): ModelUsageProxy {
 				day('2026-11-12', 35, 25, 40_000, 32_000, 70),
 			],
 		},
+		netSavings: proxyNetSavings(),
 	};
 }
 

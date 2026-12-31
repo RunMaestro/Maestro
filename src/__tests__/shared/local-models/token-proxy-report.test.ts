@@ -29,11 +29,14 @@ import {
 	describeProxyHandling,
 	describeProxyLatency,
 	describeProxyMode,
+	describeProxyNetSavings,
+	describeProxyNetSavingsFigure,
 	describeProxyOpportunities,
 	describeProxyRecovery,
 	describeProxyRoute,
 	describeProxyTrend,
 	PROXY_TREND_TEXT_DAYS,
+	TOKEN_PROXY_NET_SAVINGS_NOTE,
 	TOKEN_PROXY_PROVIDER_STORED_SUMS_NOTE,
 	TOKEN_PROXY_PROVIDER_USAGE_NOTE,
 	TOKEN_PROXY_RECOVERY_HEADING,
@@ -52,6 +55,9 @@ import {
 import {
 	busyProxyEffectiveness,
 	emptyProxyEffectiveness,
+	proxyNetLoss,
+	proxyNetSavings,
+	proxyNetUnmeasured,
 	readOpportunities,
 	recoveryObservations,
 } from '../../helpers/proxyTelemetryFixtures';
@@ -86,6 +92,71 @@ const DASHES = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
 function everyString(lines: ProxyReportLine[]): string[] {
 	return lines.flatMap((line) => [line.label, line.text]);
 }
+
+describe('describeProxyNetSavings', () => {
+	it('says a gain with what it is a share of, its two sides and what it leaves out', () => {
+		const lines = describeProxyNetSavings(proxyNetSavings());
+		expect(lines).toEqual([
+			{
+				label: 'Net savings',
+				text: '$4.95 (0.4%) of $1,230.00 at list price without shortening, over 100 measured requests',
+			},
+			{
+				label: 'Text left out',
+				text: 'worth $5.55: $3.10 at the first request without it, $2.45 at later ones',
+			},
+			{
+				label: 'Cache rewrites',
+				text: 'cost $0.60 extra: 1 request paid again for 160.0K cached tokens',
+			},
+			{
+				label: 'No model',
+				text: '8 of 100 measured requests, recorded without a model and priced by fixed ratios',
+			},
+			{
+				label: 'Not measured',
+				text: '12 shortened requests not measured, with about 3.4K tokens left out: their saving or loss is unknown, and it is not in the net',
+			},
+		]);
+	});
+
+	it('says a loss with its sign, however small', () => {
+		expect(textOf(describeProxyNetSavings(proxyNetLoss()), 'Net savings')).toContain(
+			'-$19.45 (-1.6%) of $1,205.60'
+		);
+		expect(describeProxyNetSavingsFigure(proxyNetSavings({ netUsd: -0.004 }))).toBe(
+			'-<$0.01 (-<0.1%)'
+		);
+	});
+
+	it('says unknown, never $0, when no request was measured, and still counts them', () => {
+		const lines = describeProxyNetSavings(proxyNetUnmeasured());
+		expect(lines.map((line) => line.label)).toEqual(['Net savings', 'Not measured']);
+		expect(lines[0].text).toMatch(/^unknown: /);
+		expect(lines[0].text).not.toContain('$');
+	});
+
+	it('says a measured zero as zero, and nothing for an older desktop', () => {
+		const idle = proxyNetSavings({
+			netUsd: 0,
+			firstSendUsd: 0,
+			laterReadsUsd: 0,
+			rewriteCostUsd: 0,
+			rewrites: 0,
+			unpricedRequests: 0,
+			notMeasured: { requests: 0, tokensNotSent: 0 },
+		});
+		const lines = describeProxyNetSavings(idle);
+		expect(lines.map((line) => line.label)).toEqual([
+			'Net savings',
+			'Text left out',
+			'Cache rewrites',
+		]);
+		expect(lines[0].text).toMatch(/^\$0\.00 \(0%\) of /);
+		expect(lines[2].text).toBe('none caused by shortening');
+		expect(describeProxyNetSavings(undefined)).toEqual([]);
+	});
+});
 
 describe('describeAddedLatency', () => {
 	it('says a dash where the proxy read no request body', () => {
@@ -684,7 +755,7 @@ describe('describeProxyRecovery', () => {
 			'Retrieve tool',
 			'Other reads',
 			'Not known',
-			'Net saving',
+			'Not subtracted',
 		]);
 		expect(textOf(lines, 'Retrieve tool')).toBe(
 			'3 calls: 2 returned original text (18.0 KB, about 4.6K tokens, an estimate); 1 found the original no longer stored'
@@ -700,8 +771,8 @@ describe('describeProxyRecovery', () => {
 		expect(textOf(lines, 'Not known')).toBe(
 			'whether a model read a returned original; retrievals made outside this app or before it started'
 		);
-		expect(textOf(lines, 'Net saving')).toBe(
-			'not evaluated. A return is not subtracted from the tokens saved: that figure counts a shortened block each time a later request sends it again, and a return counts the text once'
+		expect(textOf(lines, 'Not subtracted')).toBe(
+			'a return lowers neither the tokens saved nor the net savings. Tokens saved counts a shortened block each time a later request sends it again, and a return counts the text once'
 		);
 		const text = everyString(lines).join('\n');
 		expect(text).not.toMatch(/\bhuman\b|\bperson\b|\buser\b/i);
@@ -986,6 +1057,10 @@ describe('every sentence the report says', () => {
 			TOKEN_PROXY_PROVIDER_USAGE_NOTE,
 			TOKEN_PROXY_PROVIDER_STORED_SUMS_NOTE,
 			TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
+			TOKEN_PROXY_NET_SAVINGS_NOTE,
+			...[proxyNetSavings(), proxyNetLoss(), proxyNetUnmeasured()].flatMap((net) =>
+				everyString(describeProxyNetSavings(net))
+			),
 			TOKEN_PROXY_RECOVERY_HEADING,
 			TOKEN_PROXY_TREND_NOTE,
 			...everyString(
@@ -1013,12 +1088,16 @@ describe('every sentence the report says', () => {
 		for (const text of all()) expect(text).not.toMatch(DASHES);
 	});
 
-	it('says no dollar or quality result exists, and shows no dollar figure', () => {
+	it('says no quality result exists, and puts dollars in the net savings only', () => {
 		expect(TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE).toContain('not evaluated');
-		expect(TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE).toContain('dollar');
 		expect(TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE).toContain('quality');
+		const net = new Set(
+			[proxyNetSavings(), proxyNetLoss()].flatMap((entry) =>
+				describeProxyNetSavings(entry).map((line) => line.text)
+			)
+		);
 		for (const text of all()) {
-			if (text === TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE) continue;
+			if (net.has(text)) continue;
 			expect(text).not.toMatch(/\$\s?\d/);
 		}
 		// The estimates are said not to be taken from the provider's own counts.

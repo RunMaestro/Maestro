@@ -99,11 +99,13 @@ import {
 	describeProviderUsageNote,
 	describeProxyEffectiveness,
 	describeProxyMode,
+	describeProxyNetSavings,
 	describeProxyOpportunities,
 	describeProxyRecovery,
 	describeProxyRoute,
 	describeProxyTrend,
 	TOKEN_PROXY_RECOVERY_HEADING,
+	TOKEN_PROXY_NET_SAVINGS_NOTE,
 	TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
 	TOKEN_PROXY_TREND_NOTE,
 	type ProxyReportLine,
@@ -1594,16 +1596,25 @@ function proxyRangeLines<A extends ProxyAgentTotals>(
 }
 
 /**
- * What stands under the totals of a range: the estimate note, what the proxy did
- * with the requests (counts and their coverage), the provider's own counts, and
- * what is not evaluated. Each kind of figure is printed apart and none is added
- * to another. An older desktop answers without the effectiveness: its totals
- * print as before, with the same note that no money or quality result exists.
+ * What stands under the totals of a range: the net savings in money, the estimate
+ * note, what the proxy did with the requests (counts and their coverage), the
+ * provider's own counts, and what is not evaluated. Each kind of figure is printed
+ * apart. An older desktop answers without the net savings and the effectiveness: its
+ * totals print as before.
  */
 function proxyEffectivenessLines(
-	usage: Pick<ProxyRequestUsage, 'totals' | 'effectiveness'>
+	usage: Pick<ProxyRequestUsage, 'totals' | 'effectiveness' | 'netSavings'>
 ): string[] {
 	const lines: string[] = [];
+	const netSavings = describeProxyNetSavings(usage.netSavings);
+	if (netSavings.length > 0) {
+		lines.push(
+			'',
+			`  ${bold('Net savings')}  ${dim(TOKEN_PROXY_NET_SAVINGS_NOTE)}`,
+			...proxyReportRows(netSavings, '    '),
+			''
+		);
+	}
 	if (usage.totals.compressRequests > 0) lines.push(dim(`  ${TOKEN_PROXY_ESTIMATE_NOTE}`));
 	if (usage.effectiveness) {
 		lines.push(

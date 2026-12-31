@@ -7,8 +7,8 @@
  *   - `ModelTasksTable`      - what ran where, by task (sortable);
  *   - `RunOnAgentTiles`      - the agents that launched turns on another model;
  *   - `SystemOneSection`     - how decisions ended, and Auto's tier split;
- *   - `ProxySavingsSection`  - what the token proxy saved, as an estimate, and how well
- *                              the range is covered by what it read.
+ *   - `ProxySavingsSection`  - what the token proxy saved, in money and in payload, as an
+ *                              estimate, and how well the range is covered by what it read.
  *
  * Every block is presentational: it takes a slice of one `ModelUsage` record
  * and draws it. `ModelUsageStats` owns the fetch and the loading, error and
@@ -64,6 +64,7 @@ import {
 	describeTokensSaved,
 } from '../../../../shared/local-models/token-proxy';
 import {
+	TOKEN_PROXY_NET_SAVINGS_NOTE,
 	TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
 	TOKEN_PROXY_TOTALS_ONLY_NOTE,
 	TOKEN_PROXY_TREND_NOTE,
@@ -72,6 +73,10 @@ import {
 	describeProxyAlgorithmCohort,
 	describeProxyHandling,
 	describeProxyLatency,
+	describeProxyNetSavings,
+	describeProxyNetSavingsFigure,
+	describeProxyNetSavingsGap,
+	describeProxyNetSavingsScope,
 } from '../../../../shared/local-models/token-proxy-report';
 import type { DurationPercentiles } from '../../../../shared/percentiles';
 import type { ProxyTrendDay } from '../../../../shared/stats-types';
@@ -987,14 +992,18 @@ function formatTrendTokens(value: number): string {
 }
 
 /**
- * The three figures to read first: the estimated reduction with what it is a share
- * of, how many of the carried requests the proxy read, and what reading them cost.
- * Each is said by the same description the table below uses, and says what it is
- * out of. A figure the proxy did not measure is `-` or `unknown`, never 0.
+ * The figures to read first: the net savings in money, the estimated reduction with
+ * what it is a share of, how many of the carried requests the proxy read, and what
+ * reading them cost. Each is said by the same description the report below uses, and
+ * says what it is out of. A figure the proxy did not measure is `-` or `unknown`,
+ * never 0, and an older desktop sent no net savings, so it has no card for them.
  */
-function proxyHeadlineCards({ totals, effectiveness }: ModelUsageProxy): StatCardDatum[] {
+function proxyHeadlineCards(
+	{ totals, effectiveness, netSavings }: ModelUsageProxy,
+	theme: Theme
+): StatCardDatum[] {
 	const read = totals.compressRequests;
-	return [
+	const cards: StatCardDatum[] = [
 		{
 			label: 'Payload reduction (est.)',
 			icon: Minimize2,
@@ -1020,6 +1029,36 @@ function proxyHeadlineCards({ totals, effectiveness }: ModelUsageProxy): StatCar
 			caption: effectiveness ? describeProxyLatency(effectiveness.latency) : undefined,
 		},
 	];
+	if (netSavings) {
+		const net = netSavings.netUsd ?? 0;
+		cards.unshift({
+			label: 'Net savings (est.)',
+			icon: Coins,
+			value: net,
+			displayValue: describeProxyNetSavingsFigure(netSavings),
+			color: net < 0 ? theme.colors.error : undefined,
+			caption: [describeProxyNetSavingsScope(netSavings), describeProxyNetSavingsGap(netSavings)]
+				.filter(Boolean)
+				.join('; '),
+		});
+	}
+	return cards;
+}
+
+/** What the net savings are made of, and the requests they say nothing about. */
+function ProxyNetSavingsBreakdown({ theme, proxy }: { theme: Theme; proxy: ModelUsageProxy }) {
+	const lines = useMemo(() => describeProxyNetSavings(proxy.netSavings), [proxy]);
+	if (lines.length === 0) return null;
+	return (
+		<TitledBlock theme={theme} title="Net savings" testId="model-usage-proxy-net">
+			<div style={{ color: theme.colors.textMain }}>
+				<ProxyReportLines lines={lines} testId="model-usage-proxy-net-lines" />
+			</div>
+			<SectionNote theme={theme} testId="model-usage-proxy-net-note">
+				{TOKEN_PROXY_NET_SAVINGS_NOTE}
+			</SectionNote>
+		</TitledBlock>
+	);
 }
 
 /**
@@ -1259,7 +1298,7 @@ export const ProxySavingsSection = memo(function ProxySavingsSection({
 	inspection?: ReactNode;
 }) {
 	const { effectiveness } = proxy;
-	const cards = useMemo(() => proxyHeadlineCards(proxy), [proxy]);
+	const cards = useMemo(() => proxyHeadlineCards(proxy, theme), [proxy, theme]);
 	const handling = useMemo(
 		() => (effectiveness ? describeProxyHandling(effectiveness) : []),
 		[effectiveness]
@@ -1295,6 +1334,7 @@ export const ProxySavingsSection = memo(function ProxySavingsSection({
 				<div data-testid="model-usage-proxy-headline">
 					<StatCardGrid theme={theme} cards={cards} minColumnWidth={220} />
 				</div>
+				<ProxyNetSavingsBreakdown theme={theme} proxy={proxy} />
 				{effectiveness && (
 					<TitledBlock
 						theme={theme}

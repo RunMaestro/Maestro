@@ -459,7 +459,7 @@ describe('recovery and read opportunities since the app started', () => {
 		expect(lines).toHaveTextContent('Retrieve tool3 calls: 2 returned original text');
 		expect(lines).toHaveTextContent('Other reads2 reads: 1 returned original text');
 		expect(lines).toHaveTextContent('the actor is unknown');
-		expect(lines).toHaveTextContent('Net savingnot evaluated');
+		expect(lines).toHaveTextContent('Not subtracteda return lowers neither');
 		expect(screen.getByTestId('token-proxy-observations-disclosure')).toHaveTextContent(
 			'counts as one of the other reads'
 		);

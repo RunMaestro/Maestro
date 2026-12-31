@@ -28,6 +28,7 @@ import type {
 import { TOKEN_PROXY_OPPORTUNITY_NOTE } from '../../../shared/local-models/token-proxy';
 import { compareProxyHoldout } from '../../../shared/local-models/token-proxy-holdout';
 import {
+	TOKEN_PROXY_ESTIMATE_NOTE,
 	TOKEN_PROXY_EVIDENCE_SEPARATION_NOTE,
 	TOKEN_PROXY_UNKNOWN_LABELS,
 } from '../../../shared/local-models/token-proxy';
@@ -35,14 +36,18 @@ import {
 	TOKEN_PROXY_PROVIDER_STORED_SUMS_NOTE,
 	TOKEN_PROXY_PROVIDER_USAGE_NOTE,
 	TOKEN_PROXY_RECOVERY_HEADING,
+	TOKEN_PROXY_NET_SAVINGS_NOTE,
 	TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
 	TOKEN_PROXY_TREND_NOTE,
 } from '../../../shared/local-models/token-proxy-report';
+import type { ProxyNetSavings } from '../../../shared/local-models/token-proxy-savings';
 import { formatError, formatTokenProxyOpportunities } from '../../../cli/output/formatter';
 import {
 	busyProxyEffectiveness,
 	readOpportunities,
 	recoveryObservations,
+	proxyNetLoss,
+	proxyNetSavings,
 } from '../../helpers/proxyTelemetryFixtures';
 
 function mockSend(reply: Record<string, unknown>) {
@@ -713,7 +718,23 @@ describe('models proxy status command', () => {
 			expect(output).not.toContain('Provider counted');
 		});
 
-		it('says no dollar or quality result exists, whatever the desktop sent', async () => {
+		it('prints the net savings under the totals, a loss as a loss', async () => {
+			const withNet = (netSavings: ProxyNetSavings): TokenProxyReport => ({
+				...BUSY,
+				usage: { ...BUSY.usage!, netSavings },
+			});
+			const gain = await printed(withNet(proxyNetSavings()));
+			expect(gain).toContain(TOKEN_PROXY_NET_SAVINGS_NOTE);
+			expect(gain).toMatch(/Net savings\s+\$4\.95 \(0\.4%\) of \$1,230\.00 at list price/);
+			expect(gain.indexOf(TOKEN_PROXY_NET_SAVINGS_NOTE)).toBeLessThan(
+				gain.indexOf(TOKEN_PROXY_ESTIMATE_NOTE)
+			);
+			expect(await printed(withNet(proxyNetLoss()))).toMatch(/Net savings\s+-\$19\.45 \(-1\.6%\)/);
+			// An older desktop sent none, and none is made up.
+			expect(await printed(RUNNING)).not.toContain('Net savings  ');
+		});
+
+		it('says no quality result exists, whatever the desktop sent', async () => {
 			expect(await printed(BUSY)).toContain(TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE);
 			expect(await printed(RUNNING)).toContain(TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE);
 		});
@@ -811,7 +832,7 @@ describe('models proxy status command', () => {
 			);
 			expect(recovery).toMatch(/Not known\s+whether a model read a returned original/);
 			expect(recovery).toMatch(
-				/Net saving\s+not evaluated\. A return is not subtracted from the tokens saved/
+				/Not subtracted\s+a return lowers neither the tokens saved nor the net savings/
 			);
 			// The range above says nothing of it, and the saving there is as it was.
 			expect(range).not.toContain('18.0 KB');

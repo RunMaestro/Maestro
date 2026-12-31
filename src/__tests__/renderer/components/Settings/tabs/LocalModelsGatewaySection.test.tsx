@@ -22,6 +22,7 @@ import {
 import {
 	TOKEN_PROXY_PROVIDER_STORED_SUMS_NOTE,
 	TOKEN_PROXY_PROVIDER_USAGE_NOTE,
+	TOKEN_PROXY_NET_SAVINGS_NOTE,
 	TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
 } from '../../../../../shared/local-models/token-proxy-report';
 import {
@@ -30,7 +31,11 @@ import {
 	TOKEN_PROXY_HOLDOUT_WAITING,
 	type ProxyHoldoutResult,
 } from '../../../../../shared/local-models/token-proxy-holdout';
-import { emptyProxyEffectiveness, proxyReport } from '../../../../helpers/proxyTelemetryFixtures';
+import {
+	emptyProxyEffectiveness,
+	proxyNetLoss,
+	proxyReport,
+} from '../../../../helpers/proxyTelemetryFixtures';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 
@@ -1055,6 +1060,7 @@ describe('the Maestro proxy usage', () => {
 					totals: { ...totals, timedRequests: 5, provider: { requests: 12 } },
 					byAgent: [],
 					effectiveness,
+					netSavings: proxyNetLoss(),
 				},
 			})
 		);
@@ -1071,7 +1077,11 @@ describe('the Maestro proxy usage', () => {
 		expect(provider).toHaveTextContent('1 recorded before reporting was tracked (unknown)');
 		expect(provider).toHaveTextContent('Output900 tokens on 12 of 12 requests');
 		expect(provider).toHaveTextContent('Cache readunknown:');
-		// No dollar or quality figure exists, and the panel says so.
+		// The money is said in the words of the CLI, a loss as a loss.
+		const net = screen.getByTestId('token-proxy-net-savings');
+		expect(net).toHaveTextContent('Net savings-$19.45 (-1.6%) of $1,205.60 at list price');
+		expect(net).toHaveTextContent(TOKEN_PROXY_NET_SAVINGS_NOTE);
+		// No quality figure exists, and the panel says so.
 		expect(screen.getByTestId('token-proxy-results-note')).toHaveTextContent(
 			TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE
 		);

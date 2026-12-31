@@ -360,10 +360,12 @@ export const TOKEN_PROXY_ESTIMATE_NOTE =
 
 /**
  * A share as a percentage. Under 10% it keeps a decimal, and a share too small
- * for one is `<0.1%`: `0%` means nothing was saved, never "a little".
+ * for one is `<0.1%`: `0%` means nothing was saved, never "a little". A loss keeps
+ * its sign.
  */
-function describeShare(part: number, whole: number): string {
+export function describeShare(part: number, whole: number): string {
 	if (part === 0 || whole <= 0) return '0%';
+	if (part < 0) return `-${describeShare(-part, whole)}`;
 	const percent = (part / whole) * 100;
 	if (percent > 0 && percent < 0.1) return '<0.1%';
 	return `${Number(percent.toFixed(Math.abs(percent) < 10 ? 1 : 0))}%`;
@@ -986,7 +988,7 @@ export const TOKEN_PROXY_EVIDENCE_NOTES: Record<ProxyEvidenceKind, string> = {
 
 /** Said wherever figures of more than one kind are shown together. */
 export const TOKEN_PROXY_EVIDENCE_SEPARATION_NOTE =
-	'Measured counts, estimates and opportunities are different kinds of figure. They are shown apart and never added into one savings number.';
+	'Measured counts, estimates and opportunities are different kinds of figure. They are shown apart and never added into one savings number, except in net savings, which takes the cost of the cache rewrites the provider counted from the estimated value of the text left out.';
 
 export const TOKEN_PROXY_UNKNOWN_LABELS: Record<ProxyUnknownReason, string> = {
 	'not-recorded': 'not recorded (the request predates this measure)',

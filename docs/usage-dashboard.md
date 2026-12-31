@@ -334,7 +334,7 @@ A few things to know when reading it:
 - **Provider-bound text estimates, by day** draws the estimated tokens as they arrived (solid) and as they were sent (dashed), one slot for each local calendar day from the start of the range. A gap is a day on which the proxy read nothing: its figures are unknown, not zero. The first day of a rolling range holds only the requests after the range started.
 - **Request mode** and **Provider route** split the requests carried, each request in one slice. A request recorded before the mode was tracked is **not recorded**. **Algorithm contributions** count the blocks each algorithm helped shorten. A block can be counted under more than one algorithm, so the bars do not add up, and the note under them says how many requests recorded their algorithms.
 - **Provider usage** is what the provider counted, class by class, with the number of requests each class covers. It is separate from the estimates above and from Maestro's own cache: the verdicts reused under **How the proxy handled these requests** come from Maestro's compression cache, not the provider's prompt cache.
-- Net dollar savings and answer quality are not evaluated, and no grade is given.
+- Answer quality is not evaluated, and no grade is given.
 
 **Inspect start context, opportunities, inventory and continuity** opens a read-only detail view.
 Its proxy observations cover the app's lifetime across agents, independently of the dashboard

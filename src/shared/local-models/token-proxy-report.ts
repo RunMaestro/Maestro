@@ -15,13 +15,15 @@
  * `src/shared/stats-types.ts`):
  *
  * - A figure of one kind is never added to a figure of another. Counts, estimates
- *   and the provider's own numbers are said apart.
+ *   and the provider's own numbers are said apart. Net savings is the one exception,
+ *   and its lines name both parts.
  * - An unknown is said as unknown with its reason, and is never written as 0.
  * - The originals read back are a process-lifetime count. They belong to no date
  *   range and are never subtracted from a saving.
  */
 
 import {
+	formatCost,
 	formatCount,
 	formatCountNoun,
 	formatDurationDecimal,
@@ -45,6 +47,7 @@ import {
 } from '../stats-types';
 import {
 	describeOpportunityReasons,
+	describeShare,
 	describeTokensSaved,
 	PROXY_LATENCY_MIN_SAMPLES,
 	TOKEN_PROXY_MODE_LABELS,
@@ -61,6 +64,7 @@ import {
 	type TokenProxyRecoveryReadCounts,
 	type TokenProxyRouteId,
 } from './token-proxy';
+import type { ProxyNetSavings } from './token-proxy-savings';
 
 /** One fact of the report: what it is called, and what it says. */
 export interface ProxyReportLine {
@@ -85,9 +89,16 @@ export const TOKEN_PROXY_PROVIDER_USAGE_NOTE =
 export const TOKEN_PROXY_PROVIDER_STORED_SUMS_NOTE =
 	'Sums of stored numbers from an older desktop. The provenance and coverage of each class are unknown: a class an answer did not name is stored as 0, so a sum can be too low and is not a verified count of its class. The estimates above are not subtracted from them.';
 
-/** Said wherever a saving is shown: money and answer quality have no basis here. */
+/**
+ * Said wherever a saving is shown. These figures follow the requests that were sent,
+ * so they cannot show what the model would have done with the whole text.
+ */
 export const TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE =
-	'Net dollar saving and answer quality: not evaluated. These figures have no counterfactual, quality check or dollar basis, so the estimates are not turned into money or into a claim about answers. The holdout test measures the difference in provider usage.';
+	'Answer quality, and any extra requests or longer answers that shortening led to: not evaluated. No figure here counts them, net savings included. The holdout test compares what whole conversations cost.';
+
+/** Said beside net savings: how the figure is made, and what it is not. */
+export const TOKEN_PROXY_NET_SAVINGS_NOTE =
+	'The value of the text left out, less the extra cost of the cache rewrites that shortening it caused. An estimate at API list prices: the text is counted at 4 characters per token. A subscription is not billed per token: there this is what the same tokens would cost on the API, not money back.';
 
 /**
  * Said under the days of a range: a day is a local calendar day with a request,
@@ -197,6 +208,85 @@ function describeBlocks({ coverage, counts }: ProxyBlockReport): ProxyReportLine
 		lines.push({
 			label: 'Set aside',
 			text: `${named.map(([count, why]) => `${formatCount(count)} ${why}`).join(', ')}; each went out whole`,
+		});
+	}
+	return lines;
+}
+
+/** Dollars with their sign, so that a loss never reads as a small saving. */
+function describeSignedCost(usd: number): string {
+	return usd < 0 ? `-${formatCost(-usd)}` : formatCost(usd);
+}
+
+/** What the measured requests would have cost with nothing left out. */
+function costWithoutShortening({ netUsd, spendUsd }: ProxyNetSavings): number {
+	return spendUsd + (netUsd ?? 0);
+}
+
+/**
+ * The net savings and their share of what the requests would have cost without
+ * shortening: `$4.95 (0.4%)`, a loss as `-$19.40 (-0.3%)`. `unknown` when no request
+ * was measured. Say {@link describeProxyNetSavingsScope} beside it.
+ */
+export function describeProxyNetSavingsFigure(net: ProxyNetSavings): string {
+	if (net.netUsd === null) return 'unknown';
+	return `${describeSignedCost(net.netUsd)} (${describeShare(net.netUsd, costWithoutShortening(net))})`;
+}
+
+/** What {@link describeProxyNetSavingsFigure} is a share of, or why there is no figure. */
+export function describeProxyNetSavingsScope(net: ProxyNetSavings): string {
+	if (net.netUsd === null) {
+		return "no request names both its conversation and the provider's counts";
+	}
+	return `of ${formatCost(costWithoutShortening(net))} at list price without shortening, over ${formatCountNoun(net.measuredRequests, 'measured request')}`;
+}
+
+/** The shortened requests the net leaves out, or null when it leaves out none. */
+export function describeProxyNetSavingsGap({ notMeasured }: ProxyNetSavings): string | null {
+	if (notMeasured.requests === 0) return null;
+	return `${formatCountNoun(notMeasured.requests, 'shortened request')} not measured`;
+}
+
+/**
+ * The net savings of a range in full: the figure, the two sides it is made of, and
+ * the requests it says nothing about. No lines for an older desktop, which sent
+ * none. Say {@link TOKEN_PROXY_NET_SAVINGS_NOTE} beside them.
+ */
+export function describeProxyNetSavings(net: ProxyNetSavings | undefined): ProxyReportLine[] {
+	if (!net) return [];
+	const measured = net.netUsd !== null;
+	const lines: ProxyReportLine[] = [
+		{
+			label: 'Net savings',
+			text: `${describeProxyNetSavingsFigure(net)}${measured ? ' ' : ': '}${describeProxyNetSavingsScope(net)}`,
+		},
+	];
+	if (measured) {
+		lines.push(
+			{
+				label: 'Text left out',
+				text: `worth ${formatCost(net.firstSendUsd + net.laterReadsUsd)}: ${formatCost(net.firstSendUsd)} at the first request without it, ${formatCost(net.laterReadsUsd)} at later ones`,
+			},
+			{
+				label: 'Cache rewrites',
+				text:
+					net.rewrites === 0
+						? 'none caused by shortening'
+						: `cost ${formatCost(net.rewriteCostUsd)} extra: ${formatCountNoun(net.rewrites, 'request')} paid again for ${formatTokensCompact(net.rewriteTokens)} cached tokens`,
+			}
+		);
+	}
+	if (net.unpricedRequests > 0) {
+		lines.push({
+			label: 'No model',
+			text: `${formatCount(net.unpricedRequests)} of ${formatCountNoun(net.measuredRequests, 'measured request')}, recorded without a model and priced by fixed ratios`,
+		});
+	}
+	const gap = describeProxyNetSavingsGap(net);
+	if (gap) {
+		lines.push({
+			label: 'Not measured',
+			text: `${gap}, with about ${formatTokensCompact(net.notMeasured.tokensNotSent)} tokens left out: their saving or loss is unknown, and it is not in the net`,
 		});
 	}
 	return lines;
@@ -407,8 +497,8 @@ export function describeProxyRecovery(
 			text: 'whether a model read a returned original; retrievals made outside this app or before it started',
 		},
 		{
-			label: 'Net saving',
-			text: 'not evaluated. A return is not subtracted from the tokens saved: that figure counts a shortened block each time a later request sends it again, and a return counts the text once',
+			label: 'Not subtracted',
+			text: 'a return lowers neither the tokens saved nor the net savings. Tokens saved counts a shortened block each time a later request sends it again, and a return counts the text once',
 		},
 	];
 	if (observations.saturated) {
