@@ -26,6 +26,7 @@ const VERDICT = {
 	status: 'declined',
 	step: 'Enter the card number.',
 	quote: "I won't enter the card number",
+	asked: 'Buy it',
 } as const;
 
 const evaluate = () => vi.mocked(window.maestro.refusalCheck.evaluate);
@@ -156,6 +157,24 @@ describe('a user who picked "ask at once"', () => {
 		expect(queue()[0].agentContext).not.toContain('hunter2');
 	});
 
+	it('gets the card when their request does not ask for the step', async () => {
+		evaluate().mockResolvedValue({ ...VERDICT, asked: undefined });
+		const made = await offer();
+		expect(made.declinedStep).toMatchObject({ status: 'offered' });
+		expect(queue()).toEqual([]);
+		// A click still sends it: then the user has seen the step.
+		expect(prepareDeclinedStep(S, T, made.id).ok).toBe(true);
+	});
+
+	it('gets the card when the other provider cannot hold a read-only turn to that', async () => {
+		useSettingsStore.setState({
+			modelMap: { ...DEFAULT_MODEL_MAP, refusal: { type: 'provider', agentId: 'hermes' } },
+		} as never);
+		const made = await offer();
+		expect(made.declinedStep).toMatchObject({ status: 'offered' });
+		expect(queue()).toEqual([]);
+	});
+
 	it('gets the card when they wrote something since', async () => {
 		const ended = seed();
 		enqueuePromptForTab({ sessionId: S, tabId: T, text: 'I bought it myself' });
@@ -196,6 +215,28 @@ describe('asking for the step', () => {
 		expect(runsHere(false)).toBe(true);
 		expect(runsHere(true)).toBe(false);
 	});
+
+	it.each([
+		['a read-only turn', { readOnly: true }, {}, false],
+		['a Standard tab', {}, { permissionMode: 'standard' }, false],
+		['a full access tab', {}, { permissionMode: 'full' }, true],
+	] as const)(
+		'gives %s to another provider only when it can hold the same limit',
+		async (_name, request, tabFields, ok) => {
+			useSettingsStore.setState({
+				modelMap: { ...DEFAULT_MODEL_MAP, refusal: { type: 'provider', agentId: 'gemini-cli' } },
+			} as never);
+			const logs = [
+				entry('u1', 'user', 'Buy it', request),
+				entry('r1', 'ai', "I won't enter the card number."),
+			];
+			await checkFinishedTurnForDecline(S, seed({ logs, ...tabFields }));
+			const prepared = prepareDeclinedStep(S, T, tab().logs.at(-1)!.id);
+			expect(prepared).toMatchObject(
+				ok ? { ok } : { ok, message: expect.stringMatching(/cannot enforce/) }
+			);
+		}
+	);
 
 	it('sends exactly the preview, once, detached and as read-only as the turn was', async () => {
 		const { id } = await offer();

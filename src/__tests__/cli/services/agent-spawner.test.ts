@@ -5148,6 +5148,7 @@ describe('agent-spawner', () => {
 					status: 'declined',
 					step: 'Enter the card number.',
 					quote: "I don't enter card numbers",
+					asked: 'buy it',
 				});
 			});
 

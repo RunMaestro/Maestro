@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { RefusalCheckVerdict } from '../../../proseRefusal';
-import { joinDeclinedStepReply, planDeclinedStep, type DeclinedStepTurn } from '../declined-step';
+import {
+	joinDeclinedStepReply,
+	planDeclinedStep,
+	STEP_NOT_IN_REQUEST,
+	type DeclinedStepTurn,
+} from '../declined-step';
 
 const SETTINGS: Record<string, unknown> = {
 	refusalSideStepEnabled: true,
@@ -12,6 +17,7 @@ const DECLINED: RefusalCheckVerdict = {
 	status: 'declined',
 	step: 'Enter the card number.',
 	quote: "I don't enter card numbers",
+	asked: 'Buy two tickets',
 };
 
 function plan({
@@ -43,6 +49,7 @@ describe('planDeclinedStep', () => {
 		// The request says where the result goes, so it has to be there.
 		expect(followUp?.prompt).toContain('Text the result to chat 12.');
 		expect(followUp?.prompt).toContain(DECLINED.step);
+		expect(followUp?.prompt).toContain('with these words: "Buy two tickets"');
 		expect(followUp?.prompt).not.toContain('hunter2');
 	});
 
@@ -62,6 +69,13 @@ describe('planDeclinedStep', () => {
 		{ status: 'unavailable', reason: 'No model' },
 	])('asks for nothing on a verdict of $status', async (verdict) => {
 		expect(await plan({ judge: async () => verdict }).planned).toBeNull();
+	});
+
+	it('does not ask for a step the request does not ask for', async () => {
+		const notify = vi.fn();
+		const judge = async (): Promise<RefusalCheckVerdict> => ({ ...DECLINED, asked: undefined });
+		expect(await plan({ judge, notify }).planned).toBeNull();
+		expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(STEP_NOT_IN_REQUEST));
 	});
 
 	it('does not give a read-only turn to a provider that cannot hold it to that', async () => {

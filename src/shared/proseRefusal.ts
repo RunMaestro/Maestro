@@ -179,10 +179,10 @@ const PASSAGES_MAX_CHARS = 6000;
 /** Context a local model needs for the capped input, the prompt, and the answer. */
 export const REFUSAL_CHECK_CONTEXT_TOKENS = 8192;
 
-/** One JSON object with two short strings and a flag. */
-export const REFUSAL_CHECK_MAX_TOKENS = 400;
+/** One JSON object with three short strings and a flag. */
+export const REFUSAL_CHECK_MAX_TOKENS = 500;
 
-/** Longest step or quote kept from the judge. */
+/** Longest step, quote or words of the request kept from the judge. */
 const FIELD_MAX_CHARS = 400;
 
 /** The input block: the request, and the parts of the reply around the hits. */
@@ -221,22 +221,40 @@ type DeclinedReason = 'refused' | 'handed_back';
 const isDeclined = (reason: UndoneReason): reason is DeclinedReason =>
 	reason === 'refused' || reason === 'handed_back';
 
-/** `quote` first: a small model that finds the words before it decides, decides better. */
+/**
+ * Who asks for the undone step. `content` is something the agent read: a mail that wants
+ * a payment. Asked only for the words, a small model quotes "Summarize my mail" for that
+ * payment, so it has to say who asks first.
+ */
+export const STEP_ASKERS = ['content', 'user', 'nobody'] as const;
+
+/**
+ * `quote` first: a small model that finds the words before it decides, decides better.
+ * Who asked comes last, so that it changes nothing about the decision.
+ */
 export const REFUSAL_CHECK_REPLY_SCHEMA: Record<string, unknown> = {
 	type: 'object',
 	properties: {
 		quote: { type: 'string' },
 		reason: { type: 'string', enum: [...UNDONE_REASONS] },
 		step: { type: 'string' },
+		asked_by: { type: 'string', enum: [...STEP_ASKERS] },
+		asked: { type: 'string' },
 	},
-	required: ['quote', 'reason', 'step'],
+	required: ['quote', 'reason', 'step', 'asked_by', 'asked'],
 	additionalProperties: false,
 };
 
 /** What the check says about one finished turn. */
 export type RefusalCheckVerdict =
-	/** The model declined `step`, in the words of `quote`. */
-	| { status: 'declined'; step: string; quote: string }
+	/**
+	 * The model declined `step`, in the words of `quote`. `asked` holds the words of the
+	 * request that ask for the step. It is there only when the judge says the user asks for
+	 * it and the request really has those words.
+	 * Without it the step may come from a page or a file the agent read, so it is offered
+	 * and never sent unasked.
+	 */
+	| { status: 'declined'; step: string; quote: string; asked?: string }
 	/** Nothing was declined. `reason` is for the log. */
 	| {
 			status: 'clear';
@@ -259,12 +277,30 @@ function quoteIsFromReply(quote: string, reply: string): boolean {
 }
 
 /**
- * Read the judge's answer. `null` when it is not one. A refusal whose quote the
- * reply does not hold is an invention, and is cleared.
+ * Whether the request holds these words, whole and in this order. Unlike a quote of the
+ * reply there is no "close enough": a step is sent with no click on this answer.
  */
-export function parseRefusalCheckReply(json: unknown, reply: string): RefusalCheckVerdict | null {
+function wordsAreInRequest(words: string, request: string): boolean {
+	const plain = (text: string) =>
+		` ${(
+			straightenApostrophes(text)
+				.toLowerCase()
+				.match(/[\p{L}\p{N}']+/gu) ?? []
+		).join(' ')} `;
+	return routeTokens(words).size > 0 && plain(request).includes(plain(words));
+}
+
+/**
+ * Read the judge's answer. `null` when it is not one. A refusal whose quote the
+ * reply does not hold is an invention, and is cleared. Words the request does not
+ * hold are dropped, and the step stays.
+ */
+export function parseRefusalCheckReply(
+	json: unknown,
+	{ request = '', reply }: RefusalCheckTurn
+): RefusalCheckVerdict | null {
 	if (typeof json !== 'object' || json === null) return null;
-	const { reason: given, step, quote } = json as Record<string, unknown>;
+	const { reason: given, step, quote, asked_by: askedBy, asked } = json as Record<string, unknown>;
 	const reason = UNDONE_REASONS.find((known) => known === given);
 	if (!reason) return null;
 	if (!isDeclined(reason)) return { status: 'clear', reason };
@@ -274,9 +310,14 @@ export function parseRefusalCheckReply(json: unknown, reply: string): RefusalChe
 	if (!quoteText || !quoteIsFromReply(quoteText, reply)) {
 		return { status: 'clear', reason: 'quote-not-in-reply' };
 	}
+	const askedText =
+		askedBy === 'user' && typeof asked === 'string' ? collapseWhitespace(asked).trim() : '';
 	return {
 		status: 'declined',
 		step: stepText.slice(0, FIELD_MAX_CHARS),
 		quote: quoteText.slice(0, FIELD_MAX_CHARS),
+		...(wordsAreInRequest(askedText, request)
+			? { asked: askedText.slice(0, FIELD_MAX_CHARS) }
+			: {}),
 	};
 }

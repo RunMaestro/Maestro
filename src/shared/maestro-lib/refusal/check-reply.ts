@@ -94,7 +94,7 @@ export async function checkReplyForRefusal(
 			return settle({ status: 'unavailable', reason: answer.reason });
 		case 'ok':
 			return settle(
-				parseRefusalCheckReply(answer.json, turn.reply) ?? {
+				parseRefusalCheckReply(answer.json, turn) ?? {
 					status: 'unavailable',
 					reason: 'The model did not give an answer Maestro could read.',
 				}

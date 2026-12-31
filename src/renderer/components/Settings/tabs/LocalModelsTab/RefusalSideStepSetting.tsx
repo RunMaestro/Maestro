@@ -104,7 +104,8 @@ export function RefusalSideStepSetting({
 						</label>
 						<p className="text-xs opacity-70 mt-0.5">
 							Offer it on a card, or ask the Refusal model at once. At once includes payments, with
-							the agent's own tools and permissions, unless you sent a newer message.
+							the agent's own tools and permissions. A step your request does not ask for, or one
+							with a newer message after it, stays on the card.
 						</p>
 					</div>
 					<select

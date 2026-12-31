@@ -572,6 +572,8 @@ export interface LogEntry {
 		step: string;
 		/** The reply's own words that declined it. */
 		quote: string;
+		/** The request's own words that ask for it. Absent: never sent without a click. */
+		asked?: string;
 		status: 'offered' | 'sent' | 'dismissed';
 		/** The model that declined, and once sent, the one asked instead. In words. */
 		fromModel?: string;

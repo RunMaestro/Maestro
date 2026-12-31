@@ -410,12 +410,13 @@ maestro-cli tab refusals dismiss [step-id]
 
 A card helps only when you are in the app. If you write to an agent from somewhere else, such as a text message that a script passes to `maestro-cli`, set **When a reply declines one step** to **Ask at once**. Maestro then sends the step to the Refusal model with no click:
 
+- **Only for a step you asked for.** The check must say that your request asks for the step and copy your words for it, and Maestro makes sure that your message really has those words. A step that comes from something the agent read, such as an email that asks for a payment, stays an offer on the card. In a `maestro-cli send` it is not asked, and the command says so.
 - **In a chat tab**, the card says who was asked. If you sent or queued a newer message in the tab, nothing is sent and the card stays an offer.
 - **In a `maestro-cli send`**, the command waits for the Refusal model too and returns both replies as one. Maestro must be running, because the app checks the reply. The follow-up shares the run's time limit.
 
 The Refusal model gets the same message as from the card. It is told to check the current state first, to leave a payment alone when it cannot tell whether it was made, and to report the result where your request asked for it. It is asked once: if it declines too, that is the end.
 
-> **Warning:** This includes payments. The Refusal model works with the agent's own tools and permissions, and nobody sees the step before it runs. Card numbers and passwords are removed from what it gets, so a payment needs a card that the site or browser has saved.
+> **Warning:** This includes payments. The Refusal model works with the agent's own tools and permissions, and nobody sees the step before it runs. Card numbers and passwords are removed from what it gets, so a payment needs a card that the site or browser has saved. Whether you asked for a step is a small model's judgment, and it can be wrong: keep **Offer it on a card** for an agent that reads mail or web pages from strangers and can spend money.
 
 ```bash
 maestro-cli settings set refusalDeclinedStep ask     # or offer, the default

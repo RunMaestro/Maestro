@@ -8,8 +8,8 @@
  *
  * The turn may have sent, bought or changed things, so nothing is deleted and
  * nothing runs again. The follow-up asks for the declined step alone. It goes when
- * the user sends it, or at once when they picked that (`refusalDeclinedStep: 'ask'`)
- * and wrote nothing since. It carries exactly what the preview shows: the
+ * the user sends it, or at once when they picked that (`refusalDeclinedStep: 'ask'`),
+ * their own request asks for the step, and they wrote nothing since. It carries exactly what the preview shows: the
  * relevant part of the conversation, without secrets, in a provider session of
  * its own. Resuming the tab's session instead would send all of it unread.
  */
@@ -22,7 +22,12 @@ import type {
 } from '../../shared/declinedStepCommands';
 import { endpointModelRunsHere, findLocalModelEndpoint } from '../../shared/local-models/endpoints';
 import { REFUSAL_LOG_CONTEXT } from '../../shared/modelRefusal';
-import { declinedStepMessage } from '../../shared/maestro-lib/refusal/declined-step';
+import { resolveTabPermissionMode } from '../../shared/agentMetadata';
+import {
+	declinedStepMessage,
+	STEP_NOT_IN_REQUEST,
+} from '../../shared/maestro-lib/refusal/declined-step';
+import { permissionProblem } from '../../shared/maestro-lib/refusal/unattended';
 import { redactForModel } from '../../shared/relevantContext';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { getSessionAiTab, getSessionById, updateAiTab } from '../stores/sessionStore';
@@ -31,6 +36,7 @@ import type { AITab, LogEntry, QueuedTurnSettings } from '../types';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 import { formatModelDisplayName } from '../utils/modelFamily';
+import { resolveTurnProvider } from '../utils/providerTabSessions';
 import { readFinishedTurn } from './finishedTurn';
 import { hostedTargetOf } from './hostedTurns';
 import { enqueuePromptForTab } from './queuedPrompt';
@@ -74,7 +80,7 @@ export async function checkFinishedTurnForDecline(sessionId: string, tab: AITab)
 	}
 	if (verdict.status !== 'declined') return;
 
-	const { step, quote } = verdict;
+	const { step, quote, asked } = verdict;
 	const offer: DeclinedStepEntry = {
 		id: generateId(),
 		timestamp: Date.now(),
@@ -84,6 +90,7 @@ export async function checkFinishedTurnForDecline(sessionId: string, tab: AITab)
 		declinedStep: {
 			step,
 			quote,
+			...(asked ? { asked } : {}),
 			status: 'offered',
 			...(tab.turnModel ? { fromModel: formatModelDisplayName(tab.turnModel) } : {}),
 			...(turn.request.readOnly ? { readOnly: true } : {}),
@@ -109,8 +116,13 @@ export async function checkFinishedTurnForDecline(sessionId: string, tab: AITab)
 
 /** Ask for a step nobody clicked. When it cannot go, the card stays as the offer. */
 function askOfferedStep(sessionId: string, tabId: string, stepId: string): void {
-	const request = tabMovedOn(sessionId, tabId, stepId)
-		? { ok: false as const, message: TAB_MOVED_ON }
+	const stays = !findStep(sessionId, tabId, stepId)?.declinedStep.asked
+		? STEP_NOT_IN_REQUEST
+		: tabMovedOn(sessionId, tabId, stepId)
+			? TAB_MOVED_ON
+			: null;
+	const request = stays
+		? { ok: false as const, message: stays }
 		: prepareDeclinedStep(sessionId, tabId, stepId);
 	const problem = request.ok ? askDeclinedStep(sessionId, tabId, request) : request.message;
 	if (!problem) return;
@@ -176,12 +188,19 @@ export function prepareDeclinedStep(
 	}
 	const plan = planTabReask(session, tab);
 	if (!plan.ok) return { ok: false, message: plan.message };
+	const { step, quote, asked, readOnly } = entry.declinedStep;
+	// Another provider may not be able to hold the turn to the limit it had.
+	const { provider } = plan.settings;
+	const problem =
+		!provider || provider === resolveTurnProvider(tab, session)
+			? null
+			: permissionProblem(provider, readOnly ? 'readonly' : resolveTabPermissionMode(tab));
+	if (problem) return { ok: false, message: problem };
 
 	const before = tab.logs.slice(0, tab.logs.indexOf(entry));
 	const request = before.filter((candidate) => candidate.source === 'user').pop()?.text ?? '';
-	const { step, quote, readOnly } = entry.declinedStep;
 	const context = excerptForReask(before, `${step}\n${quote}\n${request}`, plan.window);
-	const message = redactForModel(declinedStepMessage(step, note));
+	const message = redactForModel(declinedStepMessage(step, { asked, note }));
 	return {
 		ok: true,
 		settings: plan.settings,
