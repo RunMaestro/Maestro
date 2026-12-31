@@ -238,6 +238,7 @@ beforeEach(() => {
 	idCounter = 0;
 	runtime.web = false;
 
+	useSettingsStore.setState({ settingsLoaded: true, defaultSaveToHistory: true });
 	useSessionStore.setState({
 		sessions: [],
 		groups: [],
@@ -721,6 +722,39 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(restored.state).toBe('error');
 	});
 
+	it.each([true, false])(
+		'gives the recovered tab the History default (%s)',
+		async (defaultSaveToHistory) => {
+			useSettingsStore.setState({ defaultSaveToHistory });
+			const session = createMockSession({ aiTabs: [], activeTabId: null });
+			const { result } = renderHook(() => useSessionRestoration());
+
+			let restored: Session;
+			await act(async () => {
+				restored = await result.current.restoreSession(session);
+			});
+
+			expect(restored!.aiTabs[0].saveToHistory).toBe(defaultSaveToHistory);
+		}
+	);
+
+	// Sessions and settings load in parallel at startup. A tab minted before the
+	// settings land would take the store's initial value, not the user's.
+	it('waits for settings to load before it reads the History default', async () => {
+		useSettingsStore.setState({ settingsLoaded: false });
+		const session = createMockSession({ aiTabs: [], activeTabId: null });
+		const { result } = renderHook(() => useSessionRestoration());
+
+		let restored: Session;
+		await act(async () => {
+			const pending = result.current.restoreSession(session);
+			useSettingsStore.setState({ settingsLoaded: true, defaultSaveToHistory: false });
+			restored = await pending;
+		});
+
+		expect(restored!.aiTabs[0].saveToHistory).toBe(false);
+	});
+
 	it('includes corruption warning log in recovered tab', async () => {
 		const restored = await runRestore({ aiTabs: [], activeTabId: null as any });
 
@@ -795,6 +829,7 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(restored.aiTabs).toHaveLength(2);
 		const fresh = restored.aiTabs.find((t) => t.id !== 'consult-1')!;
 		expect(fresh.hidden).toBeFalsy();
+		expect(fresh.saveToHistory).toBe(true);
 		expect(restored.activeTabId).toBe(fresh.id);
 		expect(restored.state).not.toBe('error');
 	});

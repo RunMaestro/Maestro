@@ -1947,6 +1947,22 @@ export async function loadAllSettings(): Promise<void> {
 }
 
 /**
+ * Resolves once the first settings load has finished (at once if it already
+ * has). For startup code that runs in parallel with {@link loadAllSettings} and
+ * must not act on the store's initial values. A failed load also settles it.
+ */
+export function whenSettingsLoaded(): Promise<void> {
+	if (useSettingsStore.getState().settingsLoaded) return Promise.resolve();
+	return new Promise((resolve) => {
+		const unsubscribe = useSettingsStore.subscribe((state) => {
+			if (!state.settingsLoaded) return;
+			unsubscribe();
+			resolve();
+		});
+	});
+}
+
+/**
  * One-time backfill of `autoRunStats.cueTimeMs`.
  *
  * Cue and Auto Run time were credited through one identical code path before
