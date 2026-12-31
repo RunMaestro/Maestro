@@ -14,6 +14,7 @@ This file is short so Codex can load it in full. `CLAUDE.md` holds the detailed 
 
 - Every new UI action needs a `maestro-cli` path that uses the same implementation and reports a verifiable result. Record coverage in `docs/agent-guides/CLI-UI-PARITY.md`.
 - A new modal, panel, or dashboard needs the entry and exit paths described in `docs/agent-guides/UI-PATTERNS.md`. Read that guide before building the surface.
+- Any UI/UX change requires rendered screenshots embedded in the PR description or comment; upload them with `node scripts/upload-pr-screenshot.mjs --pr <number> <images...>` (see `CLAUDE.md`).
 - Do not edit `docs/releases.md` by hand; release tooling owns it.
 
 ## Branch and validation rules

@@ -1,4 +1,36 @@
-# Capturing the Screenshot Set
+# Capturing & Uploading Screenshots
+
+## Uploading PR review screenshots (any agent, CLI, SSH, or fork)
+
+GitHub has no public `gh` API for `user-attachments` image uploads. Keep PR-only
+review screenshots out of git history and upload them with:
+
+```bash
+node scripts/upload-pr-screenshot.mjs --pr <number> wide.png narrow.png
+# Or via npm:
+npm run pr:upload-screenshot -- --pr <number> --comment wide.png narrow.png
+```
+
+How it works:
+
+- Uploads binary images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, up to 10 MiB)
+  to a **secret GitHub Gist** under your authenticated `gh` account (reusing one
+  gist per PR when `--pr <number>` is given). Zero bytes are added to Maestro's
+  git history, no signed-in browser is needed, and external fork contributors
+  need no write access to `RunMaestro/Maestro`.
+- Prints ready-to-paste `<img width="900" alt="..." src="https://gist.githubusercontent.com/..." />`
+  tags pinned to the exact commit SHA (`--json` returns structured URLs;
+  `--comment` posts them straight to the PR; `--alt` sets custom alt text).
+- If `gh` reports a missing `gist` scope, run `gh auth refresh -s gist`. As a
+  browser fallback, you can also paste screenshots into a GitHub PR comment box
+  in a signed-in browser and copy the `user-attachments` URLs.
+
+For permanent documentation screenshots committed to `docs/screenshots/`, use
+the Showcase Mode capture pipeline below.
+
+---
+
+## Capturing the Documentation Screenshot Set
 
 How every screenshot in `docs/` and on runmaestro.ai gets made: Showcase Mode
 seeds a fake workspace, and `capture.js` drives the running app over Chrome

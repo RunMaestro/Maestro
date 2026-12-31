@@ -17,13 +17,17 @@
  * permanent and additive. Two ledgers in settings close that hole:
  *
  *   - `leaderboardDeltaOutbox` holds deltas whose submission failed (offline,
- *     server error, no auth token yet). Flushed on the next launch and after
- *     each successful submit, in queue order.
+ *     server error, no auth token yet). Flushed on the next launch, on a manual
+ *     push, and after each successful Cue submit, in queue order.
  *   - `leaderboardUncommittedAutoRunMs` holds Auto Run time already credited
- *     locally by the 60s timer but not yet shipped, because Auto Run submits
- *     its whole elapsed time once at completion. A quit, crash, or kill between
- *     the two loses the run's entire time; on the next launch whatever is left
- *     in the counter is queued instead.
+ *     locally by the 60s timer but not yet shipped, because an Auto Run submits
+ *     once, at completion. It is the authority on how much Auto Run time is
+ *     still owed: a run that quit or crashed is recovered from it on the next
+ *     launch, and a run whose time was already pushed by hand ships only the
+ *     rest when it finishes.
+ *
+ * The rule for both: they may under-report, never invent. Missing time can be
+ * pushed again by hand; time counted twice cannot be taken back.
  *
  * Both only accrue while the user is registered - an unregistered install ships
  * its local cumulative total at registration time, so queueing deltas earned
@@ -101,14 +105,42 @@ export interface SubmitLeaderboardTimeDeltaArgs {
  * Serializes every read-modify-write of the two ledgers. They live in settings
  * rather than the store, so two concurrent callers (a 60s tick landing while a
  * flush runs) would otherwise read the same value and one write would win.
+ *
+ * Submissions run inside a link too, so a manual push never measures the server
+ * total while another delta is on its way there and sends that time again.
+ *
+ * All windows of the app share the ledgers and the server total, so they queue
+ * for one lock, first come, first served. The chain stands in where the page has
+ * no lock manager, which takes a secure context. A browser client shares the
+ * settings but not this lock, and needs neither: the desktop runs its Auto Runs
+ * and refuses its submissions, so it never writes a ledger.
+ *
+ * Work passed here must not call an exported function that takes the ledger
+ * itself: it would wait for the link it is running in.
  */
+const LEDGER_LOCK = 'maestro-leaderboard-ledger';
 let ledgerChain: Promise<unknown> = Promise.resolve();
 
 function onLedger<T>(work: () => Promise<T>): Promise<T> {
+	if (navigator.locks) return navigator.locks.request(LEDGER_LOCK, work);
 	const next = ledgerChain.then(work, work);
 	// Keep the chain alive even when a link rejects.
 	ledgerChain = next.catch(() => undefined);
 	return next;
+}
+
+/**
+ * Auto Run time this window has credited for runs that have not finished yet. The
+ * uncommitted counter, shared by every window, falls short of this by whatever
+ * was shipped early, by a manual push or by registering in the middle of a run,
+ * and that is how a finishing run knows. In memory, because a run does not
+ * outlive its window.
+ */
+let tickedHereMs = 0;
+
+/** Test-only: forget the runs of earlier tests. */
+export function resetLeaderboardTicksForTests(): void {
+	tickedHereMs = 0;
 }
 
 function isPendingDelta(value: unknown): value is PendingLeaderboardDelta {
@@ -128,8 +160,24 @@ async function readOutbox(): Promise<PendingLeaderboardDelta[]> {
 	return raw.filter(isPendingDelta);
 }
 
-async function writeOutbox(entries: PendingLeaderboardDelta[]): Promise<void> {
-	await window.maestro.settings.set(LEADERBOARD_OUTBOX_KEY, entries);
+/**
+ * Save one of the ledgers. Main answers false when the disk refuses the write.
+ * Carrying on as if it were saved loses time or sends it twice, so stop the link.
+ */
+async function saveLedger(key: string, value: unknown): Promise<void> {
+	if ((await window.maestro.settings.set(key, value)) === false) {
+		throw new Error(`Could not save ${key}`);
+	}
+}
+
+/** Time held by queued deltas. */
+function sumDeltaMs(entries: PendingLeaderboardDelta[]): number {
+	return entries.reduce((sum, entry) => sum + entry.deltaMs, 0);
+}
+
+async function readUncommittedMs(): Promise<number> {
+	const current = await window.maestro.settings.get(LEADERBOARD_UNCOMMITTED_KEY);
+	return typeof current === 'number' && current > 0 ? current : 0;
 }
 
 /**
@@ -143,7 +191,7 @@ function capOutbox(entries: PendingLeaderboardDelta[]): PendingLeaderboardDelta[
 	const collapsed = entries.slice(0, overflow);
 	const aggregate: PendingLeaderboardDelta = {
 		id: generateId(),
-		deltaMs: collapsed.reduce((sum, e) => sum + e.deltaMs, 0),
+		deltaMs: sumDeltaMs(collapsed),
 		deltaRuns: collapsed.reduce((sum, e) => sum + e.deltaRuns, 0),
 		source: collapsed.some((e) => e.source !== 'cue') ? 'auto-run' : 'cue',
 		queuedAt: collapsed[0]?.queuedAt ?? Date.now(),
@@ -151,24 +199,15 @@ function capOutbox(entries: PendingLeaderboardDelta[]): PendingLeaderboardDelta[
 	return [aggregate, ...entries.slice(overflow)];
 }
 
-/**
- * Append a delta to the persisted outbox. Callers fire and forget; the returned
- * promise exists so a caller that needs the write to have landed (a test, a
- * shutdown path) can await it.
- */
-export function queueLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promise<void> {
+/** Append a delta to the persisted outbox. Call it from inside a ledger link. */
+async function appendToOutbox(args: SubmitLeaderboardTimeDeltaArgs): Promise<void> {
 	const { deltaMs, deltaRuns = 0, source } = args;
-	if (deltaMs <= 0) return Promise.resolve();
-	return onLedger(async () => {
-		const entries = await readOutbox();
-		entries.push({ id: generateId(), deltaMs, deltaRuns, source, queuedAt: Date.now() });
-		await writeOutbox(capOutbox(entries));
-		logger.warn(
-			`[Leaderboard] Queued ${Math.round(deltaMs / 1000)}s of unsubmitted time (${entries.length} pending)`
-		);
-	}).catch((error) => {
-		captureException(error, { extra: { operation: 'leaderboard-outbox-queue', deltaMs } });
-	});
+	const entries = await readOutbox();
+	entries.push({ id: generateId(), deltaMs, deltaRuns, source, queuedAt: Date.now() });
+	await saveLedger(LEADERBOARD_OUTBOX_KEY, capOutbox(entries));
+	logger.warn(
+		`[Leaderboard] Queued ${Math.round(deltaMs / 1000)}s of unsubmitted time (${entries.length} pending)`
+	);
 }
 
 /**
@@ -178,29 +217,16 @@ export function queueLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Pro
  */
 export function noteAutoRunCreditAccrued(deltaMs: number): Promise<void> {
 	if (deltaMs <= 0) return Promise.resolve();
-	if (!selectIsLeaderboardRegistered(useSettingsStore.getState())) return Promise.resolve();
+	const isRegistered = selectIsLeaderboardRegistered(useSettingsStore.getState());
 	return onLedger(async () => {
-		const current = await window.maestro.settings.get(LEADERBOARD_UNCOMMITTED_KEY);
-		const previous = typeof current === 'number' && current > 0 ? current : 0;
-		await window.maestro.settings.set(LEADERBOARD_UNCOMMITTED_KEY, previous + deltaMs);
-	}).catch(() => undefined);
-}
-
-/**
- * Retire uncommitted time once a run's delta has been sent or queued. Clamps at
- * zero: with concurrent runs the completing run subtracts its full elapsed time
- * while another run's ticks are still in the counter, so the counter can only
- * ever under-report, never invent time.
- */
-export function noteAutoRunCreditSettled(elapsedMs: number): Promise<void> {
-	if (elapsedMs <= 0) return Promise.resolve();
-	return onLedger(async () => {
-		const current = await window.maestro.settings.get(LEADERBOARD_UNCOMMITTED_KEY);
-		const previous = typeof current === 'number' && current > 0 ? current : 0;
-		await window.maestro.settings.set(
-			LEADERBOARD_UNCOMMITTED_KEY,
-			Math.max(0, previous - elapsedMs)
-		);
+		// Counted even when the disk refuses the save below. The run then ships without
+		// this tick and the next manual push makes up for it. Left uncounted, it would
+		// ship with the run even if a push had already sent it.
+		tickedHereMs += deltaMs;
+		// Nothing is owed for time earned before registering: the registration ships
+		// the total it is part of.
+		if (!isRegistered) return;
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, (await readUncommittedMs()) + deltaMs);
 	}).catch(() => undefined);
 }
 
@@ -211,19 +237,10 @@ export function noteAutoRunCreditSettled(elapsedMs: number): Promise<void> {
  */
 export async function recoverUncommittedAutoRunCredit(): Promise<number> {
 	return onLedger(async () => {
-		const current = await window.maestro.settings.get(LEADERBOARD_UNCOMMITTED_KEY);
-		const pending = typeof current === 'number' && current > 0 ? current : 0;
+		const pending = await readUncommittedMs();
 		if (pending <= 0) return 0;
-		await window.maestro.settings.set(LEADERBOARD_UNCOMMITTED_KEY, 0);
-		const entries = await readOutbox();
-		entries.push({
-			id: generateId(),
-			deltaMs: pending,
-			deltaRuns: 0,
-			source: 'auto-run',
-			queuedAt: Date.now(),
-		});
-		await writeOutbox(capOutbox(entries));
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, 0);
+		await appendToOutbox({ deltaMs: pending, source: 'auto-run' });
 		logger.warn(
 			`[Leaderboard] Recovered ${Math.round(pending / 60000)}m of Auto Run time from a previous session`
 		);
@@ -297,6 +314,23 @@ export function leaderboardProfileFields(
 }
 
 /**
+ * Note on the registration that the server took a submission sent under `sent`.
+ *
+ * It goes on the registration as it is now, because the user may have edited the
+ * profile during the request. When they opted out, or the email or token changed,
+ * the answer is about an account this install has left, so nothing is noted.
+ */
+export function recordLeaderboardSubmission(
+	sent: LeaderboardRegistration,
+	changes: Partial<LeaderboardRegistration> = {}
+): void {
+	const { leaderboardRegistration: latest, setLeaderboardRegistration } =
+		useSettingsStore.getState();
+	if (latest?.email !== sent.email || latest.authToken !== sent.authToken) return;
+	setLeaderboardRegistration({ ...latest, ...changes, lastSubmissionAt: Date.now() });
+}
+
+/**
  * POST one delta. Returns false for any outcome that did not reach the server's
  * totals, so the caller can queue it rather than lose it.
  */
@@ -325,10 +359,7 @@ async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promi
 		});
 
 		if (result.success) {
-			useSettingsStore.getState().setLeaderboardRegistration({
-				...registration,
-				lastSubmissionAt: Date.now(),
-			});
+			recordLeaderboardSubmission(registration);
 			return true;
 		}
 		logger.warn(`Leaderboard delta submission failed: ${result.error ?? result.message}`);
@@ -349,42 +380,180 @@ async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promi
 	}
 }
 
+/** The account submissions go to. The server knows it by email; its token can still arrive. */
+function currentAccount(): string | undefined {
+	const email = useSettingsStore.getState().leaderboardRegistration?.email;
+	return email && normalizeLeaderboardEmail(email);
+}
+
+/**
+ * Send a delta that was earned for `account`, or queue it when the server does not
+ * take it. Answers whether it was sent. Call it from inside a ledger link.
+ *
+ * Waiting for the ledger and the request take time, in which the user can opt out
+ * or register another email. The delta is dropped then: registering sends the
+ * local total, which it is already part of.
+ */
+async function sendOrQueue(
+	account: string | undefined,
+	delta: SubmitLeaderboardTimeDeltaArgs,
+	send: () => Promise<boolean>
+): Promise<boolean> {
+	if (currentAccount() !== account) return false;
+	if (await send()) return true;
+	if (currentAccount() === account) await appendToOutbox(delta);
+	return false;
+}
+
+/**
+ * Send queued deltas in order. Stops at the first failure so a server that is
+ * down does not burn the whole queue. Call it from inside a ledger link.
+ */
+async function drainOutbox(): Promise<{ sent: number; pending: number }> {
+	let entries = await readOutbox();
+	let sent = 0;
+	while (entries.length > 0) {
+		// Nothing changes yet: this finds out whether the disk takes writes. If it does
+		// not, a sent entry could not be taken off the queue and would go out again.
+		await saveLedger(LEADERBOARD_OUTBOX_KEY, entries);
+		const entry = entries[0];
+		const ok = await postLeaderboardDelta({
+			deltaMs: entry.deltaMs,
+			deltaRuns: entry.deltaRuns,
+			source: entry.source,
+		});
+		if (!ok) break;
+		entries = entries.slice(1);
+		sent++;
+		await saveLedger(LEADERBOARD_OUTBOX_KEY, entries);
+	}
+
+	if (sent > 0) {
+		logger.info(`[Leaderboard] Flushed ${sent} queued delta(s), ${entries.length} still pending`);
+	}
+	return { sent, pending: entries.length };
+}
+
 /**
  * Submit a time delta for the registered user. No-ops when the user is not
  * registered or has not confirmed their email; anything that fails after that
- * point is queued for the next flush instead of being dropped.
+ * point (a missing auth token included, since it only arrives once the user
+ * confirms) is queued for the next flush instead of being dropped.
  *
  * Call this AFTER the delta has been applied locally, so the accompanying
  * `cumulativeTimeMs` / `clientTotalTimeMs` reflect the same total the local
  * badge is showing and the server's discrepancy check stays quiet.
+ *
+ * Only the lifecycle owner may call this: every window hears about the same Cue
+ * credit, so a second caller would send it twice.
  */
-export async function submitLeaderboardTimeDelta(
-	args: SubmitLeaderboardTimeDeltaArgs
-): Promise<void> {
-	const { deltaMs, deltaRuns = 0, source } = args;
-	if (deltaMs <= 0) return;
+export function submitLeaderboardTimeDelta(args: SubmitLeaderboardTimeDeltaArgs): Promise<void> {
+	if (args.deltaMs <= 0) return Promise.resolve();
+	if (!selectIsLeaderboardRegistered(useSettingsStore.getState())) return Promise.resolve();
+	const account = currentAccount();
 
-	const state = useSettingsStore.getState();
-	if (!selectIsLeaderboardRegistered(state)) return;
-
-	const registration = state.leaderboardRegistration;
-	if (!registration) return;
-	if (!registration.authToken) {
-		// The token arrives when the user confirms their email. Queue rather
-		// than warn-and-drop: the time is already on the local badge.
-		logger.warn('Leaderboard delta queued: no auth token yet');
-		await queueLeaderboardDelta({ deltaMs, deltaRuns, source });
-		return;
-	}
-
-	const sent = await postLeaderboardDelta({ deltaMs, deltaRuns, source });
-	if (!sent) await queueLeaderboardDelta({ deltaMs, deltaRuns, source });
+	return onLedger(async () => {
+		if (await sendOrQueue(account, args, () => postLeaderboardDelta(args))) await drainOutbox();
+	}).catch((error) => {
+		captureException(error, {
+			extra: { operation: 'leaderboard-delta-ledger', deltaMs: args.deltaMs },
+		});
+	});
 }
 
 /**
- * Drain the outbox in queue order. Stops at the first failure so a server that
- * is down does not burn the whole queue, and keeps the rest for the next
- * attempt. Safe to call when the queue is empty.
+ * Ship a finished Auto Run. `post` sends the submission with the delta it is
+ * given and answers whether the server took it; on false the delta is queued.
+ *
+ * The delta is the run's elapsed time, less whatever was shipped while it was
+ * still going (`tickedHereMs`). With concurrent runs the first to finish may ship
+ * another run's ticks; the sum over all of them still comes out right.
+ */
+export function shipAutoRunCredit(
+	elapsedMs: number,
+	post: (deltaMs: number) => Promise<boolean>
+): Promise<void> {
+	const account = currentAccount();
+	return onLedger(async () => {
+		const uncommitted = await readUncommittedMs();
+		// Time the timer never credited, so no counter holds it: the minute the run
+		// ended in, or longer when other runs starting and ending kept resetting it.
+		const untickedMs = Math.max(0, elapsedMs - tickedHereMs);
+		const owedMs = Math.min(elapsedMs, uncommitted + untickedMs);
+		tickedHereMs = Math.max(0, tickedHereMs - elapsedMs);
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, uncommitted + untickedMs - owedMs);
+		// Never 0: the server only adds to its totals for a positive delta, and this
+		// submission also carries the run itself.
+		const deltaMs = Math.max(1, owedMs);
+		await sendOrQueue(account, { deltaMs, deltaRuns: 1, source: 'auto-run' }, () => post(deltaMs));
+	}).catch((error) => {
+		captureException(error, { extra: { operation: 'leaderboard-auto-run-ship', elapsedMs } });
+	});
+}
+
+/**
+ * Drop the ticks of a run that finished without being shipped, because the user is
+ * not registered. Left behind, they would pass for ticks of the next run and hide
+ * time that run still owes.
+ */
+export function retireAutoRunTicks(elapsedMs: number): Promise<void> {
+	return onLedger(async () => {
+		tickedHereMs = Math.max(0, tickedHereMs - elapsedMs);
+	});
+}
+
+/**
+ * Bring the leaderboard up to this machine's total, on the user's request. The
+ * server ignores a total sent without a delta, so this measures the gap and
+ * sends it as one, time from Auto Runs that are still going included.
+ *
+ * Returns the ms sent, queued deltas included (0 when the server already had
+ * everything), or null when some of the time did not get through.
+ */
+export function pushLocalTimeToLeaderboard(): Promise<number | null> {
+	const { autoRunStats, leaderboardRegistration } = useSettingsStore.getState();
+	const { email, authToken } = leaderboardRegistration ?? {};
+	if (!email || !authToken) return Promise.resolve(null);
+	const account = currentAccount();
+
+	// Read before queueing: every credit in this total has already queued its own
+	// ledger link ahead of ours, and none after it has, so the total and the
+	// ledgers describe the same moment once our turn comes.
+	const localMs = autoRunStats.cumulativeTimeMs;
+
+	return onLedger(async () => {
+		const queuedBeforeMs = sumDeltaMs(await readOutbox());
+		await drainOutbox();
+		// Whatever the server would not take stays the queue's to ship. It is part
+		// of the gap too, so leave it out or it is sent twice.
+		const queuedMs = sumDeltaMs(await readOutbox());
+		const drainedMs = queuedBeforeMs - queuedMs;
+
+		const server = await window.maestro.leaderboard.sync({ email, authToken });
+		if (!server.success || !server.found || !server.data) return null;
+
+		const gapMs = localMs - server.data.cumulativeTimeMs - queuedMs;
+		if (gapMs <= LEADERBOARD_DRIFT_TOLERANCE_MS) return queuedMs > 0 ? null : drainedMs;
+
+		// Retired before the POST and not restored when it fails: a submission that
+		// timed out may still have landed, and restoring would ship it again. The
+		// next push measures the gap afresh, so it is right in either case.
+		const uncommitted = await readUncommittedMs();
+		// The gap was measured for this account, and the user can leave it at any await.
+		if (currentAccount() !== account) return null;
+		await saveLedger(LEADERBOARD_UNCOMMITTED_KEY, Math.max(0, uncommitted - gapMs));
+		if (currentAccount() !== account) return null;
+		const sent = await postLeaderboardDelta({ deltaMs: gapMs, source: 'auto-run' });
+		return sent && queuedMs === 0 ? drainedMs + gapMs : null;
+	}).catch((error) => {
+		captureException(error, { extra: { operation: 'leaderboard-manual-push' } });
+		return null;
+	});
+}
+
+/**
+ * Drain the outbox in queue order, keeping whatever could not be sent for the
+ * next attempt. Safe to call when the queue is empty.
  */
 export async function flushLeaderboardOutbox(): Promise<{ sent: number; pending: number }> {
 	const state = useSettingsStore.getState();
@@ -393,29 +562,7 @@ export async function flushLeaderboardOutbox(): Promise<{ sent: number; pending:
 		return { sent: 0, pending: pending.length };
 	}
 
-	return onLedger(async () => {
-		let entries = await readOutbox();
-		if (entries.length === 0) return { sent: 0, pending: 0 };
-
-		let sent = 0;
-		while (entries.length > 0) {
-			const entry = entries[0];
-			const ok = await postLeaderboardDelta({
-				deltaMs: entry.deltaMs,
-				deltaRuns: entry.deltaRuns,
-				source: entry.source,
-			});
-			if (!ok) break;
-			entries = entries.slice(1);
-			sent++;
-			await writeOutbox(entries);
-		}
-
-		if (sent > 0) {
-			logger.info(`[Leaderboard] Flushed ${sent} queued delta(s), ${entries.length} still pending`);
-		}
-		return { sent, pending: entries.length };
-	}).catch((error) => {
+	return onLedger(drainOutbox).catch((error) => {
 		captureException(error, { extra: { operation: 'leaderboard-outbox-flush' } });
 		return { sent: 0, pending: -1 };
 	});
@@ -465,7 +612,7 @@ export async function reportLeaderboardDrift(localMs: number, serverMs: number):
 		title: 'Leaderboard is behind your local time',
 		message:
 			`${formatDurationCompact(gap)} of your Conductor time never reached the leaderboard. ` +
-			`Open Achievements > Leaderboard and use "Push Difference" to send it.`,
+			`Open Achievements > Leaderboard and use "Push Up" to send it.`,
 		dismissible: true,
 	});
 }
