@@ -103,6 +103,11 @@ describe('QueuedItemEditModal model + effort override', () => {
 				effort: [],
 				reasoning: ['low', 'high'],
 			},
+			opencode: {
+				models: ['synthetic/ergo'],
+				effort: [],
+				reasoning: ['', 'low'],
+			},
 		};
 
 	/** What the Codex account's models cache reports; null means it cannot be judged. */
@@ -131,13 +136,14 @@ describe('QueuedItemEditModal model + effort override', () => {
 
 	function renderWithSession(
 		toolType: string,
-		item: Partial<QueuedItem> = {}
+		item: Partial<QueuedItem> = {},
+		agent: { customModel?: string; customEffort?: string } = {}
 	): { onSave: ReturnType<typeof vi.fn> } {
 		mockAgentsApi();
 		useSessionStore.setState({
 			sessions: [
 				{
-					...createMockSession({ id: 'agent-1', toolType: toolType as never }),
+					...createMockSession({ id: 'agent-1', toolType: toolType as never, ...agent }),
 					aiTabs: [{ ...createMockAITab({ id: 'tab-1' }) }],
 					executionQueue: [],
 				} as never,
@@ -219,6 +225,25 @@ describe('QueuedItemEditModal model + effort override', () => {
 		expect(onSave).toHaveBeenCalledWith(
 			expect.objectContaining({ turnSettings: { model: 'opus', effort: 'ultrathink' } })
 		);
+	});
+
+	it('keeps the live agent model and effort out of an OpenCode message', async () => {
+		renderWithSession(
+			'opencode',
+			{ turnSettings: { model: 'synthetic/ergo' } },
+			{ customModel: 'ollama/live', customEffort: 'max' }
+		);
+		fireEvent.click(await screen.findByTitle('Change effort level'));
+		expect(await screen.findByText('low')).toBeInTheDocument();
+		expect(screen.queryByText('max')).toBeNull();
+	});
+
+	it('reads the provider default levels when an OpenCode message names no model', async () => {
+		renderWithSession('opencode', { turnSettings: {} }, { customModel: 'ollama/live' });
+		await screen.findByTitle('Change model');
+		const asked = vi.mocked(window.maestro.agents.getConfigOptions).mock.calls;
+		expect(asked.length).toBeGreaterThan(0);
+		expect(asked.every(([, , , model]) => model === undefined)).toBe(true);
 	});
 
 	it('clears an override back to the agent default', async () => {

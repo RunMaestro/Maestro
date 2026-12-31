@@ -20,6 +20,7 @@ import { capabilitySnapshots } from '../../agents/capability-snapshot';
 import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
 import { readCodexAccountAccess } from '../../agents/codex-model-access';
 import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
+import { hasPerModelEffort } from '../../../shared/opencodeModelVariant';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { probeClaudeSlashCommands } from '../../agents/claude-slash-command-probe';
@@ -1594,9 +1595,19 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		'agents:getConfigOptions',
 		withIpcErrorLogging(
 			handlerOpts('getConfigOptions'),
-			async (agentId: string, optionKey: string, forceRefresh?: boolean) => {
+			async (agentId: string, optionKey: string, forceRefresh?: boolean, model?: string) => {
 				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
-				return agentDetector.discoverConfigOptions(agentId, optionKey, forceRefresh ?? false);
+				if (!hasPerModelEffort(agentId)) {
+					return agentDetector.discoverConfigOptions(agentId, optionKey, forceRefresh ?? false);
+				}
+				// No model named: the turn would run the provider-level configured one.
+				const configured = agentConfigsStore.get('configs', {})[agentId]?.model;
+				return agentDetector.discoverConfigOptions(
+					agentId,
+					optionKey,
+					forceRefresh ?? false,
+					model || (typeof configured === 'string' ? configured : undefined)
+				);
 			}
 		)
 	);

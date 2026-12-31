@@ -2000,7 +2000,8 @@ interface MaestroAPI {
 		getConfigOptions: (
 			agentId: string,
 			optionKey: string,
-			forceRefresh?: boolean
+			forceRefresh?: boolean,
+			model?: string
 		) => Promise<string[]>;
 		discoverSlashCommands: (
 			agentId: string,

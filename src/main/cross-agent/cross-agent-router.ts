@@ -46,6 +46,7 @@ import type {
 import { CROSS_AGENT_SESSION_PREFIX } from '../../shared/crossAgentTypes';
 import { spawnGroupChatAgent } from '../group-chat/spawnGroupChatAgent';
 import { extractTextFromStreamJson } from '../group-chat/output-parser';
+import { withEffortSupport } from '../agents/opencode-effort';
 import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../utils/agent-args';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
@@ -606,6 +607,22 @@ async function runConsult(
 			? { ...baseAgentConfig, contextWindow: target.customContextWindow }
 			: baseAgentConfig;
 
+	// Resolved once: a retry on a fresh session runs the same model and effort.
+	const overrides = await withEffortSupport(
+		agent.id,
+		{ command, remote: !!target.sshRemoteConfig?.enabled },
+		{
+			agentConfigValues,
+			sessionCustomModel: target.customModel,
+			sessionCustomEffort: target.customEffort,
+			sessionCustomArgs: target.customArgs,
+			sessionCustomEnvVars: target.customEnvVars,
+			sessionCyberAccessProgram: target.cyberAccessProgram,
+			readOnlyMode: !writable,
+			inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
+		}
+	);
+
 	// Build args exactly like Group Chat: base args -> batch/json/cwd args ->
 	// custom-config overrides. Read-only (readOnlyMode: true), matching the Group
 	// Chat moderator: a consult answers a question, it does not edit the user's
@@ -639,16 +656,7 @@ async function runConsult(
 			permissionMode: writable ? 'full' : 'readonly',
 			agentSessionId: resumeAgentSessionId,
 		});
-		return applyAgentConfigOverrides(agent, baseArgs, {
-			agentConfigValues,
-			sessionCustomModel: target.customModel,
-			sessionCustomEffort: target.customEffort,
-			sessionCustomArgs: target.customArgs,
-			sessionCustomEnvVars: target.customEnvVars,
-			sessionCyberAccessProgram: target.cyberAccessProgram,
-			readOnlyMode: !writable,
-			inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
-		});
+		return applyAgentConfigOverrides(agent, baseArgs, overrides);
 	};
 
 	const sessionId = `${CROSS_AGENT_SESSION_PREFIX}${request.requestId}`;

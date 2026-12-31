@@ -18,6 +18,7 @@ import { getAgentDefinition } from '../../main/agents/definitions';
 import { hasCapability } from '../../main/agents/capabilities';
 import { checkCustomPath } from '../../main/agents/path-prober';
 import { withOpenCodeUserDenyRules } from '../../main/agents/opencode-config';
+import { withEffortSupport } from '../../main/agents/opencode-effort';
 import { resolveCueAgentBinary } from '../../main/cue/cue-agent-binary';
 import { getAgentCustomPath, readAgentConfig, readSshRemotes } from './storage';
 import { generateUUID } from '../../shared/uuid';
@@ -185,25 +186,35 @@ const SYSTEM_PROMPT_TMPFILE_CLEANUP_MS = 30_000;
  * `buildSshEnvForRemote()` with "shell wins" semantics, and treating them as
  * user overrides would clobber explicit shell env.
  */
-function resolveAgentOverrides(
+async function resolveAgentOverrides(
 	toolType: ToolType,
 	def: ReturnType<typeof getAgentDefinition>,
 	baseArgs: string[],
 	overrides: SpawnOverrides,
 	readOnlyMode: boolean | undefined,
-	remote: boolean
-): { args: string[]; userCustomEnvVars?: Record<string, string> } {
+	remote: boolean,
+	/** The binary the turn runs. It decides how, and whether, an OpenCode effort is sent. */
+	command: string
+): Promise<{ args: string[]; userCustomEnvVars?: Record<string, string> }> {
 	const agentConfigValues = readAgentConfig(toolType);
-	const result = applyAgentConfigOverrides(def ?? null, baseArgs, {
-		agentConfigValues,
-		sessionCustomModel: overrides.customModel,
-		sessionCustomEffort: overrides.customEffort,
-		sessionCustomArgs: overrides.customArgs,
-		sessionCustomEnvVars: overrides.customEnvVars,
-		sessionCyberAccessProgram: overrides.cyberAccessProgram,
-		readOnlyMode,
-		inheritedEnv: inheritedSpawnEnv({ remote }),
-	});
+	const result = applyAgentConfigOverrides(
+		def ?? null,
+		baseArgs,
+		await withEffortSupport(
+			toolType,
+			{ command, remote },
+			{
+				agentConfigValues,
+				sessionCustomModel: overrides.customModel,
+				sessionCustomEffort: overrides.customEffort,
+				sessionCustomArgs: overrides.customArgs,
+				sessionCustomEnvVars: overrides.customEnvVars,
+				sessionCyberAccessProgram: overrides.cyberAccessProgram,
+				readOnlyMode,
+				inheritedEnv: inheritedSpawnEnv({ remote }),
+			}
+		)
+	);
 	const userCustomEnvVars =
 		overrides.customEnvVars ??
 		(agentConfigValues.customEnvVars as Record<string, string> | undefined);
@@ -520,15 +531,22 @@ async function spawnClaudeAgent(
 		preOverrideArgs.push('--session-id', generateUUID());
 	}
 
+	// A local spawn needs a REAL path (see resolveLocalAgentCommand). An SSH run
+	// keeps the bare name so the remote's own PATH resolves it.
+	const claudeCommand = sshRemoteConfig?.enabled
+		? getAgentCommand('claude-code')
+		: (overrides.sessionCustomPath ?? (await resolveLocalAgentCommand('claude-code')));
+
 	// Layer agent-level + session-level overrides (model, effort, customArgs)
 	// and extract the user-configured env vars (agent + session customEnvVars).
-	const { args: resolvedArgs, userCustomEnvVars } = resolveAgentOverrides(
+	const { args: resolvedArgs, userCustomEnvVars } = await resolveAgentOverrides(
 		'claude-code',
 		def,
 		preOverrideArgs,
 		overrides,
 		readOnlyMode,
-		!!sshRemoteConfig?.enabled
+		!!sshRemoteConfig?.enabled,
+		claudeCommand
 	);
 
 	// Inject the Maestro system prompt via `--append-system-prompt(-file)`. The
@@ -561,11 +579,6 @@ async function spawnClaudeAgent(
 	);
 	env[QUERY_SOURCE_ENV_VAR] = overrides.querySource ?? DEFAULT_QUERY_SOURCE;
 
-	// A local spawn needs a REAL path (see resolveLocalAgentCommand). An SSH run
-	// keeps the bare name so the remote's own PATH resolves it.
-	const claudeCommand = sshRemoteConfig?.enabled
-		? getAgentCommand('claude-code')
-		: (overrides.sessionCustomPath ?? (await resolveLocalAgentCommand('claude-code')));
 	const sshEnabled = !!sshRemoteConfig?.enabled;
 	// maestro-p drives the binary the turn runs: the agent's own when it has one.
 	const agentCustomPath = overrides.sessionCustomPath ?? getAgentCustomPath('claude-code');
@@ -988,15 +1001,22 @@ async function spawnJsonLineAgent(
 		preOverrideArgs.push(...def.resumeArgs(agentSessionId));
 	}
 
+	// A local spawn needs a REAL path (see resolveLocalAgentCommand). An SSH run
+	// keeps the bare name so the remote's own PATH resolves it.
+	const agentCommand = sshRemoteConfig?.enabled
+		? getAgentCommand(toolType)
+		: (overrides.sessionCustomPath ?? (await resolveLocalAgentCommand(toolType)));
+
 	// Layer agent-level + session-level overrides (model, effort, customArgs)
 	// and extract the user-configured env vars (agent + session customEnvVars).
-	const { args: resolvedArgs, userCustomEnvVars } = resolveAgentOverrides(
+	const { args: resolvedArgs, userCustomEnvVars } = await resolveAgentOverrides(
 		toolType,
 		def,
 		preOverrideArgs,
 		overrides,
 		readOnlyMode,
-		!!sshRemoteConfig?.enabled
+		!!sshRemoteConfig?.enabled,
+		agentCommand
 	);
 
 	// Pass only the user-level env (no agent defaults) so shell-provided values
@@ -1055,12 +1075,6 @@ async function spawnJsonLineAgent(
 		: noPromptSeparator
 			? [...baseArgs, effectivePrompt]
 			: [...baseArgs, '--', effectivePrompt];
-
-	// A local spawn needs a REAL path (see resolveLocalAgentCommand). An SSH run
-	// keeps the bare name so the remote's own PATH resolves it.
-	const agentCommand = sshRemoteConfig?.enabled
-		? getAgentCommand(toolType)
-		: (overrides.sessionCustomPath ?? (await resolveLocalAgentCommand(toolType)));
 
 	// See the note in spawnClaudeAgent: CLI runs are invisible to the desktop
 	// WakaTime listener, so they beat from their own output stream.
