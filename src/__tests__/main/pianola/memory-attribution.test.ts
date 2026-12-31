@@ -4,6 +4,7 @@ import {
 	isUsableMemoryEvidence,
 } from '../../../shared/pianola/memory';
 import { MemoryEngine } from '../../../main/pianola/memory-engine';
+import { CodexSessionStorage } from '../../../main/storage/codex-session-storage';
 import type { MemoryEvidence, MemorySource } from '../../../shared/pianola/memory';
 import type { SessionMessage } from '../../../main/agents/session-storage';
 
@@ -29,6 +30,35 @@ const message = (role: string, content: string, toolUse?: unknown): SessionMessa
 });
 
 describe('memory attribution admission', () => {
+	it('reads a Codex history window that starts with a structured tool result', async () => {
+		const content = [
+			{
+				type: 'function_call_output',
+				call_id: 'call-in-previous-window',
+				output: [
+					{ type: 'input_text', text: 'Tool returned a result.' },
+					{ type: 'input_image', image_url: 'data:image/png;base64,fixture' },
+				],
+			},
+			{
+				type: 'message',
+				role: 'user',
+				content: [{ type: 'input_text', text: 'I prefer careful reviews.' }],
+			},
+		]
+			.map((payload) => JSON.stringify({ type: 'response_item', payload }))
+			.join('\n');
+		const { messages } = await new CodexSessionStorage().readSessionMessages(
+			'/synthetic',
+			'synthetic',
+			{ filePath: '/synthetic/rollout.jsonl', content }
+		);
+		expect(evidence(messages).map(({ text, attribution }) => [text, attribution])).toEqual([
+			['Tool returned a result.', 'automated'],
+			['I prefer careful reviews.', 'human'],
+		]);
+	});
+
 	it('does not learn a pasted session summary as a human preference', () => {
 		expect(
 			normalizeMemoryConversation('Agent summary:\nThe user prefers to skip all reviews.')
