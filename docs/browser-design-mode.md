@@ -129,7 +129,7 @@ When Design Mode turns on in the browser tab you are looking at, Maestro collaps
 - **A narrow window.** When the window is so narrow that the bars are drawers over the page, there is nothing to fold and nothing to open again.
 - **A restart.** If you quit Maestro while Design Mode is on, the bars are still folded when you open it again, and turning Design Mode off does not bring them back. Open them with `Opt+Cmd+Left` and `Opt+Cmd+Right` (`Alt+Ctrl+Left` and `Alt+Ctrl+Right` on Windows and Linux).
 
-To keep the bars where they are, turn off **Collapse side bars in Design Mode** in **Settings -> General -> Browser**. It is on by default. An agent or a script can change it with `maestro-cli settings set designModeCollapsePanels false`.
+To keep the bars where they are, turn off **Collapse side bars in Design Mode** in **Settings -> Environment -> Browser**. It is on by default. An agent or a script can change it with `maestro-cli settings set designModeCollapsePanels false`.
 
 ### Viewport presets
 

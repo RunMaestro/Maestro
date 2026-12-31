@@ -3,7 +3,7 @@ import { Check, ChevronDown, Terminal } from 'lucide-react';
 import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
 import type { SettingsSectionProps } from '../../../settingsSections';
-import { useShellSettingsState } from '../hooks';
+import { useShellSettingsState } from '../hooks/useShellSettingsState';
 
 export function ShellSettingsSection({ theme }: SettingsSectionProps) {
 	const {

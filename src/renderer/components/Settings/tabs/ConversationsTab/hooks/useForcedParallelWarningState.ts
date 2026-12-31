@@ -1,5 +1,11 @@
 import { useCallback, useState } from 'react';
-import type { ForcedParallelWarningState } from '../types';
+
+export interface ForcedParallelWarningState {
+	showWarning: boolean;
+	handleToggle: () => void;
+	handleConfirm: () => void;
+	handleCancel: () => void;
+}
 
 interface UseForcedParallelWarningStateArgs {
 	forcedParallelExecution: boolean;

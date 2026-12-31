@@ -9,7 +9,7 @@ import {
 	ToggleSettingRow,
 } from '../../../primitives';
 import type { SettingsSectionProps } from '../../../settingsSections';
-import { DEFAULT_BROWSER_HOME_URL } from '../utils';
+import { DEFAULT_BROWSER_HOME_URL } from '../utils/browserDefaults';
 
 export function BrowserSection({ theme }: SettingsSectionProps) {
 	const {

@@ -139,6 +139,8 @@ export type UsageDashboardViewMode =
 export type SettingsTab =
 	| 'about'
 	| 'general'
+	| 'conversations'
+	| 'automation'
 	| 'display'
 	| 'shortcuts'
 	| 'theme'

@@ -47,7 +47,7 @@ not completion evidence. A later message clears completion and reveals the same
 tab. Relay must only invoke this method from a verified task completion source
 (for example an authorized user's explicit `/done`), never from assistant prose.
 
-Settings → General → Relay conversation archive controls the inactivity period
+Settings → Plugins → Relay → Hide finished Discord chats controls the inactivity period
 (`relayArchiveHours`, default 24, 0 disables). The owning desktop hides a tab only
 after explicit task completion and inactivity, protecting running/queued work,
 bookmarks, stars, saved selection, unread messages, drafts and tiled tabs. Hiding

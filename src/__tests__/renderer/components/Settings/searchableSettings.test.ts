@@ -12,8 +12,10 @@ import {
 	settingSubTab,
 	ALL_SEARCHABLE_SETTINGS,
 	encoreTileForSetting,
+	extensionKeyForSetting,
 	MIN_SUBSTRING_QUERY_LENGTH,
 } from '../../../../renderer/components/Settings/searchableSettings';
+import { RELAY_PLUGIN_ID } from '../../../../shared/plugins/relay-identity';
 import {
 	modelsSettingsPlaceLabel,
 	parseModelsSettingsSubTab,
@@ -139,6 +141,8 @@ describe('searchableSettings', () => {
 		it('should contain entries from all tabs', () => {
 			const tabs = new Set(ALL_SEARCHABLE_SETTINGS.map((s) => s.tab));
 			expect(tabs).toContain('general');
+			expect(tabs).toContain('conversations');
+			expect(tabs).toContain('automation');
 			expect(tabs).toContain('display');
 			expect(tabs).toContain('shortcuts');
 			expect(tabs).toContain('theme');
@@ -163,21 +167,25 @@ describe('searchableSettings', () => {
 		});
 	});
 
-	it.each(['drafts', 'unread', 'starred', 'provider context'])(
-		'finds Relay archive for visible %s only while plugins is enabled',
+	it.each(['drafts', 'unread', 'starred', 'provider context', 'finished discord chats'])(
+		'finds the Relay setting for visible %s only while Relay is installed',
 		(query) => {
-			expect(
-				searchSettings(query, [], { plugins: true }).some(
+			const finds = (plugins: boolean, installed: string[]) =>
+				searchSettings(query, [], { plugins }, new Set(installed)).some(
 					(entry) => entry.id === 'general-relay-archive'
-				)
-			).toBe(true);
-			expect(
-				searchSettings(query, [], { plugins: false }).some(
-					(entry) => entry.id === 'general-relay-archive'
-				)
-			).toBe(false);
+				);
+			expect(finds(true, [RELAY_PLUGIN_ID])).toBe(true);
+			expect(finds(true, ['some.other.plugin'])).toBe(false);
+			expect(finds(false, [RELAY_PLUGIN_ID])).toBe(false);
 		}
 	);
+
+	it('jumps to the page of the feature or plugin that holds the setting', () => {
+		expect(extensionKeyForSetting('general-relay-archive')).toBe(`plugin:${RELAY_PLUGIN_ID}`);
+		expect(extensionKeyForSetting('encore-cue')).toBe('builtin:maestroCue');
+		expect(extensionKeyForSetting('general-primary-agent')).toBeUndefined();
+	});
+
 	describe('searchSettings', () => {
 		it('should return empty array for empty query', () => {
 			expect(searchSettings('')).toEqual([]);

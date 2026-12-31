@@ -656,7 +656,7 @@ While the agent is working, clicking **Send** opens a small menu instead of send
 
 A row that cannot run right now is dimmed and says why in one line. Force Send while Forced Parallel Execution is off jumps to that setting when you click it. The `?` next to Steer explains how to get steering on this agent: switch a Claude Code agent to the TUI token source, or a Codex agent to the app-server transport. For any other provider, it links a pre-filled feature request.
 
-When the agent is idle, or the input is empty, a click just sends. To make every click send at once, turn off **Show this menu on click** in the menu itself, or **Send Button Menu** in **Settings → General**. Your agent can also change it (`maestro-cli settings set sendButtonMenu false`). Only the click changes; the keyboard works the same either way.
+When the agent is idle, or the input is empty, a click just sends. To make every click send at once, turn off **Show this menu on click** in the menu itself, or **Send Button Menu** in **Settings → Conversations**. Your agent can also change it (`maestro-cli settings set sendButtonMenu false`). Only the click changes; the keyboard works the same either way.
 
 On a touch screen (a tablet, or a phone), a tap on **Send** always sends at once, the same as `Enter`, whatever this setting says. Long-press **Send** to open the menu.
 
@@ -973,7 +973,7 @@ Configure a command to run automatically every time a terminal tab's shell is st
 
 ## Opening Links
 
-Clicking a web link in the AI Terminal, a Command Terminal, a file preview, or a user message opens it in the browser chosen under **Settings -> General -> Default Browser**: an in-app Maestro browser tab, or your system browser.
+Clicking a web link in the AI Terminal, a Command Terminal, a file preview, or a user message opens it in the browser chosen under **Settings -> Environment -> Default Browser**: an in-app Maestro browser tab, or your system browser.
 
 | Gesture                    | Result                                                           |
 | -------------------------- | ---------------------------------------------------------------- |
@@ -1369,7 +1369,7 @@ Each one creates the tab and places it in a single step, so you never have to op
 
 If a pane needs a moment to appear (a browser starting up, a file editor loading for the first time), Maestro waits for it and puts the caret in as soon as it is ready.
 
-The same rule holds for a plain new tab, not just a tiled one. A new file tab (`Opt+N` / `Alt+N`) opens a blank Untitled file with the caret already in the editor, and a new browser tab (`Cmd+B` / `Ctrl+B`) opens blank with the caret in the address bar, so you can type where you are going straight away. If you would rather a new browser tab land on a page, set one under **Settings -> General -> Browser Home URL**.
+The same rule holds for a plain new tab, not just a tiled one. A new file tab (`Opt+N` / `Alt+N`) opens a blank Untitled file with the caret already in the editor, and a new browser tab (`Cmd+B` / `Ctrl+B`) opens blank with the caret in the address bar, so you can type where you are going straight away. If you would rather a new browser tab land on a page, set one under **Settings -> Environment -> Browser Home URL**.
 
 If a tile is already on screen, the split happens inside the pane you are working in rather than under the whole grid. That is what lets you build a layout one command at a time: tile a terminal under your chat, click into the terminal, then tile a browser under that.
 

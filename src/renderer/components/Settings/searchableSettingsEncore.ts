@@ -6,6 +6,7 @@
  * settingsAnnotatorSlice.ts for that pattern).
  */
 
+import { RELAY_PLUGIN_ID } from '../../../shared/plugins/relay-identity';
 import type { SearchableSetting } from './searchableSettings';
 
 export const ENCORE_SETTINGS: SearchableSetting[] = [
@@ -1960,6 +1961,36 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 			'install',
 			'uninstall',
 			'alpha',
+		],
+	},
+	{
+		id: 'general-relay-archive',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Hide finished Discord chats',
+		description:
+			'Hours after a Relay task is marked done before its tab is hidden (24 by default, 0 never hides)',
+		requiresEncore: 'plugins',
+		requiresPlugin: RELAY_PLUGIN_ID,
+		keywords: [
+			'relay',
+			'discord',
+			'archive',
+			'conversation',
+			'inactivity',
+			'24 hours',
+			'drafts',
+			'unread',
+			'starred',
+			'selected',
+			'queued',
+			'running',
+			'history',
+			'provider context',
+			'relay conversation archive',
+			'marked done',
+			'hide',
+			'thread',
 		],
 	},
 ];

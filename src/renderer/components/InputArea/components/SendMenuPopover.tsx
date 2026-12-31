@@ -34,7 +34,7 @@ import {
 	type SendMenuRow,
 } from '../../../utils/sendMenu';
 
-/** `data-setting-id` of the Forced Parallel Execution toggle in Settings > General. */
+/** `data-setting-id` of the Forced Parallel Execution toggle in Settings > Conversations. */
 const FORCED_PARALLEL_SETTING_ID = 'general-forced-parallel';
 
 const ROW_META: Record<SendMenuAction, { label: string; icon: LucideIcon }> = {
@@ -141,7 +141,7 @@ export const SendMenuPopover = memo(function SendMenuPopover({
 				onClose();
 				useModalStore
 					.getState()
-					.openModal('settings', { tab: 'general', settingId: FORCED_PARALLEL_SETTING_ID });
+					.openModal('settings', { tab: 'conversations', settingId: FORCED_PARALLEL_SETTING_ID });
 			}
 			return;
 		}

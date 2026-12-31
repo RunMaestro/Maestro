@@ -6,15 +6,16 @@ import type {
 	CueSusFactorFailMode,
 } from '../../../../../shared/cue';
 import type { CuePresetState } from '../../../../../main/cue/policy/cue-policy-service';
-import type { AgentConfig, EncoreFeatureFlags, Theme, ToolType } from '../../../../types';
+import type { AgentConfig, Theme, ToolType } from '../../../../types';
 import type { CueBoundaryNumberKey, CueBoundaryStringMap } from './utils/cueSettings';
 
 /**
- * A request to open one built-in tile's details pane (a deep link or search
+ * A request to open one tile's details pane (a deep link or search
  * jump). A new object per request, so jumping to the same tile twice reopens it.
  */
 export interface EncoreTileRequest {
-	flag: keyof EncoreFeatureFlags;
+	/** The tile's `UnifiedExtension.key` (`builtinExtensionKey()` / `pluginExtensionKey()`). */
+	extensionKey: string;
 }
 
 export interface EncoreTabProps {

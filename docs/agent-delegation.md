@@ -14,7 +14,7 @@ The feature has four parts. Each has its own section below.
 | ----------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------- |
 | [Roster](#where-peers-come-from)                | Who one agent may reach, and how                                   | The **Peers** tab of Edit Agent                   |
 | [Group defaults](#a-roster-for-new-agents)      | The roster a new agent in a group starts with                      | The **Peers** tab of Group Settings               |
-| [Consultation budget](#the-consultation-budget) | The most agent turns one of your messages can set in motion        | **Settings > General**                            |
+| [Consultation budget](#the-consultation-budget) | The most agent turns one of your messages can set in motion        | **Settings > Automation**                         |
 | [Delegation Graph](#the-delegation-graph)       | Every roster drawn as one picture, which you can also edit by hand | Quick Actions, or an agent or group's right-click |
 
 Agent Delegation is part of every install. It is not an [Encore Feature](./encore-features), so there is nothing to switch on, and it works the same in the [web interface](./remote-control).
@@ -219,7 +219,7 @@ The **consultation budget** is one number: the most consults and delegations tha
 | `0`          | Peer consults and delegations are switched off entirely.            |
 | `1` to `500` | A tighter or looser bound. There is no unlimited.                   |
 
-Change it in **Settings > General > Consultation Budget**, in the field **Peer consults and delegations per message**, or from the CLI:
+Change it in **Settings > Automation > Consultation Budget**, in the field **Peer consults and delegations per message**, or from the CLI:
 
 ```bash
 maestro-cli settings set maxConsultationsPerTurn 10

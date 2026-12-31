@@ -53,7 +53,7 @@ When you reach a new rank, the Standing Ovation takes the stage: the new level's
 
 | Setting                                                                  | Default | What it does                                                          |
 | ------------------------------------------------------------------------ | ------- | --------------------------------------------------------------------- |
-| **Settings > General > Rendering Options > Disable confetti animations** | Off     | Skips the confetti.                                                   |
+| **Settings > Display > Rendering Options > Disable confetti animations** | Off     | Skips the confetti.                                                   |
 | **Settings > General > Applause > Applause on level-up**                 | Off     | Plays a short recording of real applause, once, as the ovation opens. |
 
 With **Reduce motion** turned on in your operating system, the roses are not thrown and the house stands still.

@@ -25,6 +25,8 @@ import {
 	Wand2,
 	Info,
 	HardDrive,
+	MessagesSquare,
+	Workflow,
 } from 'lucide-react';
 import { useSettings } from '../../hooks/settings/useSettings';
 import { handleTablistKeyDown } from '../../utils/tablistKeys';
@@ -52,7 +54,10 @@ import { DisplayTab } from './tabs/DisplayTab';
 import { EncoreTab } from './tabs/EncoreTab';
 import { ShortcutsTab } from './tabs/ShortcutsTab';
 import { ThemeTab } from './tabs/ThemeTab';
-import { EnvironmentTab } from './tabs/EnvironmentTab';
+import { SettingsSectionList } from './SettingsSectionList';
+import { CONVERSATIONS_SECTIONS } from './tabs/ConversationsTab/sections';
+import { AUTOMATION_SECTIONS } from './tabs/AutomationTab/sections';
+import { ENVIRONMENT_SECTIONS } from './tabs/EnvironmentTab/sections';
 import { AboutTab } from './tabs/AboutTab';
 import {
 	MODELS_SETTINGS_NAV_ITEMS,
@@ -63,7 +68,11 @@ import { useSettingsSearch, SettingsSearchInput, SettingsSearchResults } from '.
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import { pluginSettingsId } from '../../../shared/plugins/panel-host';
 import { PluginSettingsCard } from './PluginSettingsCard';
-import { encoreTileForSetting, settingSubTab, type SearchableSetting } from './searchableSettings';
+import {
+	extensionKeyForSetting,
+	settingSubTab,
+	type SearchableSetting,
+} from './searchableSettings';
 import type { EncoreTileRequest } from './tabs/EncoreTab/types';
 import type { SettingsModalData } from '../../stores/modalStore';
 import { LOCAL_MODEL_LIBRARY_SECTION_IDS } from '../../../shared/local-models/library';
@@ -103,6 +112,8 @@ interface SettingsNavItem extends SettingsNavEntry {
 const TAB_ITEMS: SettingsNavItem[] = [
 	{ id: 'about', label: 'About', icon: Info },
 	{ id: 'aicommands', label: 'AI Commands', icon: Cpu },
+	{ id: 'automation', label: 'Automation', icon: Workflow },
+	{ id: 'conversations', label: 'Conversations', icon: MessagesSquare },
 	{ id: 'display', label: 'Display', icon: Monitor },
 	{ id: 'environment', label: 'Environment', icon: Globe },
 	{ id: 'general', label: 'General', icon: Settings },
@@ -387,8 +398,8 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	// pick drops the request so returning to Plugins shows the grid again.
 	const [encoreTileRequest, setEncoreTileRequest] = useState<EncoreTileRequest | null>(null);
 	const requestEncoreTileFor = useCallback((settingId: string) => {
-		const flag = encoreTileForSetting(settingId);
-		setEncoreTileRequest(flag ? { flag } : null);
+		const extensionKey = extensionKeyForSetting(settingId);
+		setEncoreTileRequest(extensionKey ? { extensionKey } : null);
 	}, []);
 	const selectTab = useCallback((tab: SettingsTabId) => {
 		pendingPluginSettingIdRef.current = null;
@@ -826,6 +837,18 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 					>
 						{activeTab === 'general' && <GeneralTab theme={theme} isOpen={isOpen} />}
 
+						{activeTab === 'conversations' && (
+							<SettingsSectionList
+								sections={CONVERSATIONS_SECTIONS}
+								theme={theme}
+								isOpen={isOpen}
+							/>
+						)}
+
+						{activeTab === 'automation' && (
+							<SettingsSectionList sections={AUTOMATION_SECTIONS} theme={theme} isOpen={isOpen} />
+						)}
+
 						{activeTab === 'display' && <DisplayTab theme={theme} isOpen={isOpen} />}
 
 						{activeTab === 'shortcuts' && (
@@ -950,7 +973,9 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							</div>
 						)}
 
-						{activeTab === 'environment' && <EnvironmentTab theme={theme} />}
+						{activeTab === 'environment' && (
+							<SettingsSectionList sections={ENVIRONMENT_SECTIONS} theme={theme} isOpen={isOpen} />
+						)}
 
 						{activeTab === 'models' && <ModelsSettingsTab theme={theme} nav={modelsNav} />}
 

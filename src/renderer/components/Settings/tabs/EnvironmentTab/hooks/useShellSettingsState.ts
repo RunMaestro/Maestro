@@ -2,7 +2,16 @@ import { useCallback, useState } from 'react';
 import type { ShellInfo } from '../../../../../types';
 import { logger } from '../../../../../utils/logger';
 import { captureException } from '../../../../../utils/sentry';
-import type { ShellSettingsState } from '../types';
+
+export interface ShellSettingsState {
+	shells: ShellInfo[];
+	shellsLoading: boolean;
+	shellsLoaded: boolean;
+	shellConfigExpanded: boolean;
+	setShellConfigExpanded: (expanded: boolean) => void;
+	handleShellInteraction: () => void;
+	selectShell: (shell: ShellInfo) => void;
+}
 
 interface UseShellSettingsStateArgs {
 	setDefaultShell: (shellId: string) => void;

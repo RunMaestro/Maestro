@@ -27,6 +27,9 @@ const RENDERER_COMPONENTS = resolve(__dirname, '../../../../renderer/components'
  */
 const MIGRATED_HEADING_SCOPES = [
 	join(SETTINGS_ROOT, 'tabs/GeneralTab'),
+	join(SETTINGS_ROOT, 'tabs/ConversationsTab'),
+	join(SETTINGS_ROOT, 'tabs/AutomationTab'),
+	join(SETTINGS_ROOT, 'tabs/EnvironmentTab'),
 	join(SETTINGS_ROOT, 'tabs/ThemeTab.tsx'),
 	join(SETTINGS_ROOT, 'tabs/ShortcutsTab.tsx'),
 	join(SETTINGS_ROOT, 'tabs/LocalModelsTab'),
@@ -216,7 +219,8 @@ describe('Settings style guide', () => {
 			['ThemeTab', 'tabs/ThemeTab.tsx'],
 			['ShortcutsTab', 'tabs/ShortcutsTab.tsx'],
 			['EncoreTab', 'tabs/EncoreTab/EncoreTab.tsx'],
-			['EnvironmentTab', 'tabs/EnvironmentTab.tsx'],
+			// Conversations, Automation and Environment are this list and nothing else.
+			['SettingsSectionList', 'SettingsSectionList.tsx'],
 			['ModelsSettingsTab', 'tabs/LocalModelsTab/ModelsSettingsTab.tsx'],
 		];
 

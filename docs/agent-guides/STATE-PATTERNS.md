@@ -715,7 +715,7 @@ request/status wiring alone does not prove these outcomes.
 
 When an agent pauses on a provider limit (a rate / token / credit limit - `isLimitError(err)` in `src/shared/types.ts`, true for `rate_limited` and `token_exhaustion`), Maestro can auto-resume it once the window reopens. The coordinator is a renderer singleton, `useAutoResumeCoordinator` (`src/renderer/hooks/agent/useAutoResumeCoordinator.ts`), mounted once in `App.tsx` beside the other agent listeners.
 
-**Settings** (General tab → "Auto-Resume on Limit"; metadata in `settingsMetadata.ts`, defaults in `main/stores/defaults.ts`):
+**Settings** (Automation tab → "Auto-Resume on Limit"; metadata in `settingsMetadata.ts`, defaults in `main/stores/defaults.ts`):
 
 | Setting                        | Default | Meaning                                                      |
 | ------------------------------ | ------- | ------------------------------------------------------------ |
@@ -749,7 +749,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **What a duplicated agent inherits:** `buildDuplicateAgentInput(source, overrides?)`, `defaultDuplicateAgentName()`, `duplicateAgentBlocker()` in `src/shared/newAgentRecord.ts`
 - **The Primary Agent (app-level default receiver of the user's input):** `PRIMARY_AGENT_SETTING_KEY`, `pickPrimaryAgentSeed()` in `src/shared/primaryAgent.ts`; `readPrimaryAgentId()` in `src/cli/services/storage.ts`
 - **Which agent this client is looking at:** `persistActiveSessionId()`, `readPersistedActiveSessionId()`, `takeRequestedActiveTabId()` in `src/renderer/utils/activeSessionPersistence.ts` (never `sessions.getActiveSessionId()` directly)
-- **Whether a plugin is installed on this machine (renderer):** `usePluginInstalled(pluginId)` in `src/renderer/hooks/usePluginInstalled.ts`; `useVisibleHistoryEntryTypes(relayCount)` in `src/renderer/hooks/history/useVisibleHistoryEntryTypes.ts`
+- **Whether a plugin is installed on this machine (renderer):** `usePluginInstalled(pluginId)`, `useInstalledPluginIds()` in `src/renderer/hooks/usePluginInstalled.ts`; `useVisibleHistoryEntryTypes(relayCount)` in `src/renderer/hooks/history/useVisibleHistoryEntryTypes.ts`
 - **Which client this page is, across a reload:** `getClientInstanceId()` / `isReloadedClientInstance()` in `src/renderer/utils/clientInstance.ts`
 - **Telling the other clients an agent appeared or went away:** `sessions:lifecycleSync`, emitted in `src/main/ipc/handlers/persistence.ts`, applied by `useSessionLifecycleSync` in `src/renderer/hooks/session/useSessionLifecycleSync.ts`
 - **Moving an agent to another directory:** `withWorkingDirectory()`, `workingDirectoryChangeBlocker()` in `src/renderer/utils/agentWorkingDirectory.ts`; `isSameDirectory()` in `src/shared/sameDirectory.ts`

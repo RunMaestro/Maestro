@@ -90,7 +90,7 @@ export interface ConsultBudgetRefusal {
 }
 
 /** Where the user changes the budget, named in every refusal. */
-const CONSULT_BUDGET_SETTING_HINT = `the ${MAX_CONSULTATIONS_PER_TURN_SETTING} setting (Settings > General > Consultation Budget, or \`maestro-cli settings set ${MAX_CONSULTATIONS_PER_TURN_SETTING} <n>\`)`;
+const CONSULT_BUDGET_SETTING_HINT = `the ${MAX_CONSULTATIONS_PER_TURN_SETTING} setting (Settings > Automation > Consultation Budget, or \`maestro-cli settings set ${MAX_CONSULTATIONS_PER_TURN_SETTING} <n>\`)`;
 
 /**
  * The text of a refused consult or delegation.

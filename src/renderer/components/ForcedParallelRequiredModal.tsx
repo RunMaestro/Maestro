@@ -5,7 +5,7 @@ import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useModalStore } from '../stores/modalStore';
 import { Modal, ModalFooter } from './ui/Modal';
 
-/** `data-setting-id` of the Forced Parallel Execution toggle in Settings > General. */
+/** `data-setting-id` of the Forced Parallel Execution toggle in Settings > Conversations. */
 const FORCED_PARALLEL_SETTING_ID = 'general-forced-parallel';
 
 interface ForcedParallelRequiredModalProps {
@@ -37,7 +37,7 @@ export function ForcedParallelRequiredModal({
 		onBeforeOpenSetting?.();
 		useModalStore
 			.getState()
-			.openModal('settings', { tab: 'general', settingId: FORCED_PARALLEL_SETTING_ID });
+			.openModal('settings', { tab: 'conversations', settingId: FORCED_PARALLEL_SETTING_ID });
 	};
 
 	return (
@@ -73,7 +73,7 @@ export function ForcedParallelRequiredModal({
 					className="underline hover:opacity-80"
 					style={{ color: theme.colors.accent }}
 				>
-					Settings &gt; General &gt; Forced Parallel Execution
+					Settings &gt; Conversations &gt; Forced Parallel Execution
 				</button>
 				.
 			</p>

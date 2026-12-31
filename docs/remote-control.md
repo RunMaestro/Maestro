@@ -192,7 +192,7 @@ On Windows, OMP prompts use UTF-8 file attachments instead of the command line;
 the temporary attachment is removed when the turn exits or fails to start.
 
 Tool activity is recorded independently of thinking mode. To display recorded
-tool badges and their input/output, enable **Settings → General → Show tool calls
+tool badges and their input/output, enable **Settings → Conversations → Show tool calls
 in responses**. Turning it off hides the rows without deleting them.
 
 Accepted agents, queues, terminals and automation stay on the host when a client
@@ -403,7 +403,7 @@ Everything else is the desktop app: the same agents, tabs, transcripts (includin
 
 **Models:** the whole **Settings -> Models** tab works from a browser. Downloads, endpoints, the model server, System One (all but its keys), model sources, tiers and every housekeeping task (tab naming, AI command mode, PR drafts, tab cleanup, semantic search, dictation) run on the computer running Maestro, whichever screen you press the button on. A long download or model call is not cut off by the browser connection. See [Local Models](./local-models#models).
 
-**Links and files:** with **Use system browser for links** on (**Settings -> General -> Default Browser**, off by default), a link opens in a new tab of your own browser; otherwise it opens in a Maestro browser tab, which the computer running Maestro loads and your browser displays. A link to a `localhost` preview on that computer always opens in a Maestro browser tab, because your device cannot reach that address. With no agent selected it says "Select an agent to open a host preview", and a tab that cannot be created says "Could not create host browser tab". Folder and save pickers browse the files of the computer running Maestro, not your device's. Copy and paste use your device's clipboard.
+**Links and files:** with **Use system browser for links** on (**Settings -> Environment -> Default Browser**, off by default), a link opens in a new tab of your own browser; otherwise it opens in a Maestro browser tab, which the computer running Maestro loads and your browser displays. A link to a `localhost` preview on that computer always opens in a Maestro browser tab, because your device cannot reach that address. With no agent selected it says "Select an agent to open a host preview", and a tab that cannot be created says "Could not create host browser tab". Folder and save pickers browse the files of the computer running Maestro, not your device's. Copy and paste use your device's clipboard.
 
 **Browser tab title:** when agents are waiting for your input, the browser tab title shows how many, for example `(2) Maestro`. The count covers every agent, in every desktop window, so a background tab tells you when to come back.
 
@@ -631,7 +631,7 @@ Native Lite also supervises its transport and renderer. SSH exits, temporary con
 
 ## Related
 
-- [Configuration](/configuration) - the General tab, with **Turn on web interface at launch** and **Use system browser for links**
+- [Configuration](/configuration) - the General tab, with **Turn on web interface at launch**, and the Environment tab, with **Use system browser for links**
 - [Encore Features](/encore-features) - Web Login, and switching features on and off, which only the desktop app and `maestro-cli encore` can do
 - [CLI: Live Mode](/cli#live-mode-live) - `maestro-cli live status`, `live on`, `live off` and `live tunnel`
 - [SSH Remote Execution](/ssh-remote-execution) - Running Maestro on remote servers

@@ -557,7 +557,7 @@ function AutoOpenControl() {
 		>
 			{!autoOpen && (
 				<span style={{ fontSize: 14 }}>
-					Opens only when you ask. Change this in Settings &gt; General.
+					Opens only when you ask. Change this in Settings &gt; Automation.
 				</span>
 			)}
 			<TextButton

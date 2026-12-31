@@ -12,8 +12,10 @@ import {
 	ListFilter,
 	Maximize2,
 	MessagesSquare,
+	Monitor,
 	Palette,
 	PanelTop,
+	PartyPopper,
 	Sparkles,
 	Tags,
 	Theater,
@@ -532,6 +534,50 @@ const DocumentGraph = ({ theme }: SettingsSectionProps) => (
 	/>
 );
 
+const RENDERING_SPEC: SettingsSectionSpec = {
+	kind: 'card',
+	icon: Monitor,
+	heading: 'Rendering Options',
+	rows: [
+		{
+			kind: 'toggle',
+			key: 'disableGpuAcceleration',
+			title: 'Disable GPU acceleration',
+			titleClassName: 'font-medium',
+			description: 'Use software rendering instead of GPU. Requires restart to take effect.',
+			getValue: (s) => s.disableGpuAcceleration,
+			setValue: (s, v) => s.setDisableGpuAcceleration(v),
+			ariaLabel: 'Disable GPU acceleration',
+			clickableRow: true,
+		},
+		{
+			kind: 'toggle',
+			key: 'disableConfetti',
+			title: (
+				<span className="flex items-center gap-2">
+					<PartyPopper className="w-4 h-4" />
+					Disable confetti animations
+				</span>
+			),
+			titleClassName: 'font-medium',
+			description: 'Skip celebratory confetti effects on achievements and milestones',
+			getValue: (s) => s.disableConfetti,
+			setValue: (s, v) => s.setDisableConfetti(v),
+			ariaLabel: 'Disable confetti animations',
+			borderTop: true,
+			clickableRow: true,
+		},
+	],
+};
+
+const Rendering = ({ theme }: SettingsSectionProps) => (
+	<DeclarativeSettingsSection
+		data-setting-id="general-rendering"
+		theme={theme}
+		spec={RENDERING_SPEC}
+	/>
+);
+
 export const DISPLAY_SECTIONS: readonly SettingsSectionDef[] = [
 	{
 		key: 'typographyReset',
@@ -596,5 +642,6 @@ export const DISPLAY_SECTIONS: readonly SettingsSectionDef[] = [
 		settingIds: ['display-colorblind-mode', 'display-bionify-reading-mode'],
 		Component: AccessibilitySection,
 	},
+	{ key: 'rendering', settingIds: ['general-rendering'], Component: Rendering },
 	{ key: 'fileIndexing', settingIds: ['display-file-indexing'], Component: FileIndexingSection },
 ];

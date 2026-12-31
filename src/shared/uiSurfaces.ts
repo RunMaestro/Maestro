@@ -286,6 +286,8 @@ export const UI_SURFACES: UiSurface[] = [
 		description: 'Application settings, themes, shortcuts, and Maestro Prompts.',
 		tabs: [
 			{ id: 'general', label: 'General' },
+			{ id: 'conversations', label: 'Conversations' },
+			{ id: 'automation', label: 'Automation' },
 			{ id: 'display', label: 'Display' },
 			{ id: 'environment', label: 'Environment' },
 			{ id: 'shortcuts', label: 'Shortcuts' },

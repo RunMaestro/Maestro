@@ -58,6 +58,7 @@ import { shortcutSuffix } from '../ui/ShortcutHint';
 import { isImeComposing } from '../../utils/ime';
 import { splitOnMatches } from '../../utils/highlightMatches';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useInstalledPluginIds } from '../../hooks/usePluginInstalled';
 
 export interface SettingsSearchProps {
 	theme: Theme;
@@ -96,11 +97,12 @@ export function useSettingsSearch({
 	const inputRef = useRef<HTMLInputElement>(null);
 	const resultsRef = useRef<HTMLDivElement>(null);
 	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
-	// Section availability reads the store; regroup only when the query or the
-	// Encore flags change, not on every settings write a section makes.
+	const installedPlugins = useInstalledPluginIds();
+	// Section availability reads the store; regroup only when the query, the
+	// Encore flags, or the installed plugins change, not on every settings write a section makes.
 	const results = useMemo(
-		() => searchSettings(query, additionalSettings, encoreFeatures),
-		[query, additionalSettings, encoreFeatures]
+		() => searchSettings(query, additionalSettings, encoreFeatures, installedPlugins),
+		[query, additionalSettings, encoreFeatures, installedPlugins]
 	);
 	const groups = useMemo(() => groupSearchResults(results, useSettingsStore.getState()), [results]);
 	const isActive = query.length > 0;

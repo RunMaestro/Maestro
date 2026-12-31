@@ -10,7 +10,7 @@ import { ToggleButtonGroup } from '../../../../ToggleButtonGroup';
 import { ToggleSwitch } from '../../../../ui/ToggleSwitch';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
 import type { SettingsSectionProps } from '../../../settingsSections';
-import { useForcedParallelWarningState } from '../hooks';
+import { useForcedParallelWarningState } from '../hooks/useForcedParallelWarningState';
 
 export function InputBehaviorSection({ theme }: SettingsSectionProps) {
 	const {

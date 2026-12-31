@@ -215,7 +215,7 @@ const STRIPPED_ENV_VARS = [
  *    - Intended for temporary overrides
  *    - Example: Override API_KEY for a specific test session
  *
- * 2. **Global shell env vars** (from Settings → General → Shell Configuration)
+ * 2. **Global shell env vars** (from Settings → Environment)
  *    - Set once by user, applies to all agents and terminals
  *    - Persisted in electron-store
  *    - Example: ANTHROPIC_API_KEY, PROXY_URL
@@ -240,8 +240,7 @@ const STRIPPED_ENV_VARS = [
  *        Optional, defaults to false.
  *
  * @param {Record<string, string>} [globalShellEnvVars] - Global environment variables from
- *        Settings that should apply to all agents. These come from Settings → General → Shell
- *        Configuration. Supports `~/` path expansion. Optional - if not provided, no global
+ *        Settings that should apply to all agents. These come from Settings → Environment. Supports `~/` path expansion. Optional - if not provided, no global
  *        vars are applied.
  *
  * @returns {NodeJS.ProcessEnv} The complete environment object ready to pass to spawn/exec.

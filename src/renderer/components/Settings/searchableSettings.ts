@@ -14,18 +14,21 @@
 
 import type { SettingsTab } from '../../types';
 import { GENERAL_SETTINGS } from './searchableSettingsGeneral';
+import { CONVERSATIONS_SETTINGS } from './searchableSettingsConversations';
+import { AUTOMATION_SETTINGS } from './searchableSettingsAutomation';
+import { ENVIRONMENT_SETTINGS } from './searchableSettingsEnvironment';
 import { DISPLAY_SETTINGS } from './searchableSettingsDisplay';
 import {
 	SHORTCUTS_SETTINGS,
 	THEME_SETTINGS,
 	SSH_SETTINGS,
-	ENVIRONMENT_SETTINGS,
 	PROMPTS_SETTINGS,
 	ABOUT_SETTINGS,
 } from './searchableSettingsMisc';
 import { NOTIFICATION_SETTINGS, AI_COMMANDS_SETTINGS } from './searchableSettingsNotifications';
 import { ENCORE_SETTINGS } from './searchableSettingsEncore';
 import { LOCAL_MODELS_SETTINGS } from './searchableSettingsLocalModels';
+import { builtinExtensionKey, pluginExtensionKey } from './Extensions/extensionModel';
 import type { EncoreFeatureFlags } from '../../types';
 
 export interface SearchableSetting {
@@ -78,6 +81,12 @@ export interface SearchableSetting {
 	 * this the jump would land on the grid and give up.
 	 */
 	encoreTile?: keyof EncoreFeatureFlags;
+	/**
+	 * Id of the plugin whose page holds this setting. The entry is left out of
+	 * search while that plugin is not installed, because its page is not there
+	 * to jump to.
+	 */
+	requiresPlugin?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -86,6 +95,8 @@ export interface SearchableSetting {
 export const ALL_SEARCHABLE_SETTINGS: SearchableSetting[] = [
 	...ABOUT_SETTINGS,
 	...GENERAL_SETTINGS,
+	...CONVERSATIONS_SETTINGS,
+	...AUTOMATION_SETTINGS,
 	...DISPLAY_SETTINGS,
 	...SHORTCUTS_SETTINGS,
 	...THEME_SETTINGS,
@@ -119,6 +130,14 @@ export function encoreTileForSetting(settingId: string): keyof EncoreFeatureFlag
 	const entry = findSearchableSetting(settingId);
 	if (entry?.tab !== 'encore') return undefined;
 	return entry.encoreTile ?? entry.requiresEncore;
+}
+
+/** The `UnifiedExtension.key` of the Plugins tile a jump to `settingId` has to open, if any. */
+export function extensionKeyForSetting(settingId: string): string | undefined {
+	const pluginId = findSearchableSetting(settingId)?.requiresPlugin;
+	if (pluginId) return pluginExtensionKey(pluginId);
+	const flag = encoreTileForSetting(settingId);
+	return flag && builtinExtensionKey(flag);
 }
 
 /** The entry's `encoreKeywords` whose feature is on (all of them when no flags are given). */
@@ -187,11 +206,14 @@ function searchShortQuery(
  * Search settings by query string. Matches against label, description, tab label, and keywords.
  * Returns matching settings sorted by relevance (label match first, then description, then keywords).
  * A query under `MIN_SUBSTRING_QUERY_LENGTH` characters matches whole words only.
+ * Settings of a feature that is off or a plugin that is not installed are left out when
+ * `encoreFeatures` / `installedPlugins` are given.
  */
 export function searchSettings(
 	query: string,
 	additional: SearchableSetting[] = [],
-	encoreFeatures?: Partial<EncoreFeatureFlags>
+	encoreFeatures?: Partial<EncoreFeatureFlags>,
+	installedPlugins?: ReadonlySet<string>
 ): SearchableSetting[] {
 	if (!query.trim()) return [];
 	const q = query.toLowerCase().trim();
@@ -199,7 +221,10 @@ export function searchSettings(
 
 	const candidates = [...ALL_SEARCHABLE_SETTINGS, ...additional].filter(
 		(setting) =>
-			!encoreFeatures || !setting.requiresEncore || encoreFeatures[setting.requiresEncore] === true
+			(!encoreFeatures ||
+				!setting.requiresEncore ||
+				encoreFeatures[setting.requiresEncore] === true) &&
+			(!installedPlugins || !setting.requiresPlugin || installedPlugins.has(setting.requiresPlugin))
 	);
 	if (q.length < MIN_SUBSTRING_QUERY_LENGTH) {
 		return searchShortQuery(terms, candidates, encoreFeatures);

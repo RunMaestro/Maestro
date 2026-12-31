@@ -464,7 +464,7 @@ In the programme:
 
 ### Turning the automatic programme off or on
 
-**Settings > General > Auto Run Programme** holds the switch, **Show the programme when an Auto Run finishes**. It is on by default, and **Don't show this again** in the programme turns it off. While it is off, a finished run does not open the programme, join the review queue, or put the unread dot on its agent. The ways above still open any run's programme, and any programme you open has the **Turn back on** button.
+**Settings > Automation > Auto Run Programme** holds the switch, **Show the programme when an Auto Run finishes**. It is on by default, and **Don't show this again** in the programme turns it off. While it is off, a finished run does not open the programme, join the review queue, or put the unread dot on its agent. The ways above still open any run's programme, and any programme you open has the **Turn back on** button.
 
 ### When several runs finish together
 
@@ -688,7 +688,7 @@ To stop every run instead, clear **Resume Auto Runs on next launch** in the quit
 
 ## Auto-Resume on Limit
 
-If an agent pauses mid-run because it hit a provider limit (a rate, token, or credit limit), Maestro can pick the run back up on its own once the window reopens - so you can queue a batch of work, walk away, and come back to it finished. Enable it in **Settings → General → Auto-Resume on Limit**. Three settings drive it:
+If an agent pauses mid-run because it hit a provider limit (a rate, token, or credit limit), Maestro can pick the run back up on its own once the window reopens - so you can queue a batch of work, walk away, and come back to it finished. Enable it in **Settings → Automation → Auto-Resume on Limit**. Three settings drive it:
 
 - **Auto-Resume on Limit** (on by default) - the master toggle.
 - **Check interval** (default 2 hours) - how often Maestro re-checks each paused agent.

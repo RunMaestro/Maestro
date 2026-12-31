@@ -91,7 +91,7 @@ const toolbarTogglesContent = (
 			for temporary, again for sticky (persistent across messages), and once more to turn off.
 		</div>
 		<div className="opacity-70">
-			Defaults for these toggles can be changed in Settings → General.
+			Defaults for these toggles can be changed in Settings → Conversations.
 		</div>
 	</div>
 );
@@ -163,9 +163,9 @@ export const tourSteps: TourStepConfig[] = [
 		id: 'history-tab',
 		title: 'History & Tracking',
 		description:
-			'The History tab tracks all AI interactions in your session. Auto Run entries are tracked automatically, and separate from manual interactions. You can toggle history per-message using the "History" bubble (with the clock icon) in the input area. Configure the default value under Settings → General.\n\nSwitch between the list view and the details view to drill into any entry. From the details view you can also resume the session where that entry took place.\n\nHistory also serves as memory for all Maestro agents - they know how to locate and parse the history file, giving them context about prior work. Press {{goToHistory}} to jump here.',
+			'The History tab tracks all AI interactions in your session. Auto Run entries are tracked automatically, and separate from manual interactions. You can toggle history per-message using the "History" bubble (with the clock icon) in the input area. Configure the default value under Settings → Conversations.\n\nSwitch between the list view and the details view to drill into any entry. From the details view you can also resume the session where that entry took place.\n\nHistory also serves as memory for all Maestro agents - they know how to locate and parse the history file, giving them context about prior work. Press {{goToHistory}} to jump here.',
 		descriptionGeneric:
-			'The History tab tracks all AI interactions in your session. Auto Run entries are tracked automatically, and separate from manual interactions. You can toggle history per-message using the "History" bubble (with the clock icon) in the input area. Configure the default value under Settings → General.\n\nSwitch between the list view and the details view to drill into any entry. From the details view you can also resume the session where that entry took place.\n\nHistory also serves as memory for all Maestro agents - they know how to locate and parse the history file, giving them context about prior work. Press {{goToHistory}} to jump here.',
+			'The History tab tracks all AI interactions in your session. Auto Run entries are tracked automatically, and separate from manual interactions. You can toggle history per-message using the "History" bubble (with the clock icon) in the input area. Configure the default value under Settings → Conversations.\n\nSwitch between the list view and the details view to drill into any entry. From the details view you can also resume the session where that entry took place.\n\nHistory also serves as memory for all Maestro agents - they know how to locate and parse the history file, giving them context about prior work. Press {{goToHistory}} to jump here.',
 		wide: true,
 		selector: '[data-tour="history-tab"]',
 		position: 'left',

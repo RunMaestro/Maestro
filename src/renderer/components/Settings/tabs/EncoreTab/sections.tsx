@@ -6,6 +6,7 @@
  */
 
 import { lazy, Suspense } from 'react';
+import { RELAY_PLUGIN_ID } from '../../../../../shared/plugins/relay-identity';
 import type { EncoreFeatureFlags } from '../../../../types';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import { CoworkingSetup } from '../../CoworkingSetup';
@@ -21,6 +22,7 @@ import {
 	OmpWorkbenchSection,
 	PianolaSection,
 	QuickChatSection,
+	RelaySection,
 	SketchBookSection,
 	SymphonyRegistrySection,
 	ThroughputGaugeSection,
@@ -178,4 +180,20 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 		OmpWorkbenchSection
 	),
 	encoreSection('aCappella', A_CAPPELLA_SETTING_IDS, ACappella),
+];
+
+export interface PluginSettingsSectionDef extends SettingsSectionDef {
+	/** The installed plugin whose details pane shows this section. */
+	pluginId: string;
+}
+
+/** Settings Maestro itself owns for one installed plugin, shown on that plugin's page. */
+export const PLUGIN_SECTIONS: readonly PluginSettingsSectionDef[] = [
+	{
+		key: 'relay',
+		pluginId: RELAY_PLUGIN_ID,
+		settingIds: ['general-relay-archive'],
+		Component: RelaySection,
+		isAvailable: (settings) => Boolean(settings.encoreFeatures.plugins),
+	},
 ];
