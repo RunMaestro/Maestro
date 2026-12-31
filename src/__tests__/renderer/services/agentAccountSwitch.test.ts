@@ -220,8 +220,7 @@ describe('switchAgentAccount', () => {
 		seed({ customEnvVars: undefined });
 		// A blank override resolves to the default dir, as the main process does.
 		vi.mocked(window.maestro.agents.resolveAccountDir).mockImplementation(
-			async (input) =>
-				resolveAgentAccountDir(input, { globalShellEnvVars: {}, env: {}, homeDir: HOME }) ?? null
+			async ({ customEnvVars }) => customEnvVars?.CLAUDE_CONFIG_DIR || `${HOME}/.claude`
 		);
 		reportAuthFailure({ sessionId: 's1', message: 'expired' });
 		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
