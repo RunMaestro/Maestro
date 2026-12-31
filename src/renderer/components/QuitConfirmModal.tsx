@@ -11,7 +11,7 @@ import { AlertTriangle, Hourglass, Play } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { useBatchStore } from '../stores/batchStore';
+import { useBatchStore, selectActiveBatchSessionIds } from '../stores/batchStore';
 import { selectResumableAutoRunIds } from '../services/autoRunRestartResume';
 import { Modal } from './ui/Modal';
 import { Checkbox } from './ui/Checkbox';
@@ -98,9 +98,15 @@ export function QuitConfirmModal({
 
 	// Auto Runs are saved when the quit is confirmed and continue on the next
 	// launch (services/autoRunRestartResume.ts), so they are not lost work.
-	const resumableCount = useBatchStore(
+	const resumableIds = useBatchStore(
 		useShallow((s) => selectResumableAutoRunIds(s.batchRunStates))
-	).length;
+	);
+	const resumableCount = resumableIds.length;
+	// Offered only while a run is working. A run parked on an error is not in the
+	// lists above, so the option would name a run the dialog never mentions; it is
+	// saved all the same, because the choice defaults to on.
+	const activeRunIds = useBatchStore(useShallow(selectActiveBatchSessionIds));
+	const offerResume = resumableIds.some((id) => activeRunIds.includes(id));
 
 	return (
 		<Modal
@@ -323,7 +329,7 @@ export function QuitConfirmModal({
 			    decides whether the app waits for the runs: checked saves them
 			    and quits once the other work finishes, unchecked waits for
 			    every run to finish. */}
-			{resumableCount > 0 && (
+			{offerResume && (
 				<label
 					className="mt-3 flex items-start gap-2 cursor-pointer select-none"
 					style={{ color: theme.colors.textMain }}

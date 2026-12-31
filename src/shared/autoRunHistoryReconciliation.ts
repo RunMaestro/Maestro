@@ -9,8 +9,9 @@
 // restarts, and merges them with the live counters via Math.max so neither
 // source can undercount the other.
 //
-// This is shared verbatim between the renderer and the CLI so both surfaces
-// report identical cumulative stats.
+// This is shared between the renderer and the CLI so both surfaces report the
+// same cumulative stats. One difference: the desktop's clock carries over a
+// restart by itself, so the desktop keeps its own time (`reconcileFinalTotals`).
 
 import { reportedInputTokens } from './modelUsage';
 import type { HistoryEntry } from './types';
@@ -39,7 +40,7 @@ export interface AutoRunHistoryTotals extends FinalSummaryTotals {
 // state missing from this list makes the next run absorb this run's task rows.
 // Adding a new terminal outcome means adding it here in the same change.
 const FINAL_AUTORUN_SUMMARY_RE =
-	/^Auto Run (completed|completed with stalls|stalled|stopped|killed|halted):/;
+	/^Auto Run (completed|completed with stalls|stalled|stopped|killed|failed|halted):/;
 const LOOP_SUMMARY_RE = /^Loop \d+(?: \(final\))? completed:/;
 // The CLI and desktop word some goal-run control entries differently; both
 // are listed on purpose so neither runner's summaries inflate task counts.
@@ -58,6 +59,9 @@ const CONTROL_SUMMARY_PREFIXES = [
 	'Goal run reached its iteration limit',
 	'Goal run stalled',
 	'Goal run stopped',
+	'Goal run failed verification',
+	'Verify command passed (',
+	'Verify command failed (',
 ];
 
 function isFinalAutoRunSummary(entry: AutoRunHistoryEntry): boolean {
@@ -86,12 +90,17 @@ function isAutoRunControlEntry(entry: AutoRunHistoryEntry): boolean {
  * final summary, so aggregate entries after the previous final summary and
  * exclude summary/control rows that would double-count task work.
  *
+ * A row written after the boundary can still belong to the run that ended there:
+ * Force Kill writes the summary first, and the task it interrupted settles, and
+ * writes its row, once the process is gone. Such a task began before the boundary.
+ *
  * Known limitation: the run boundary is the last persisted final-summary row.
  * If a prior run crashed or was force-quit before writing its final summary,
  * its task rows fall inside this window and inflate the totals. Because callers
  * merge with `Math.max`, that inflation wins over the live counter. Filtering by
  * a per-run start timestamp would close this gap; until every run writes a start
- * marker, treat the aggregate as an upper bound rather than an exact count.
+ * marker, treat the aggregate as an upper bound rather than an exact count. The
+ * desktop does not take a run's time from here at all (`reconcileFinalTotals`).
  */
 export function aggregateAutoRunHistoryTotals(
 	entries: ReadonlyArray<AutoRunHistoryEntry>
@@ -106,8 +115,13 @@ export function aggregateAutoRunHistoryTotals(
 			break;
 		}
 	}
+	const previousRunEnd = orderedEntries[previousFinalSummaryIndex]?.timestamp ?? -Infinity;
 	const currentRunEntries = orderedEntries.slice(previousFinalSummaryIndex + 1);
-	const taskEntries = currentRunEntries.filter((entry) => !isAutoRunControlEntry(entry));
+	const taskEntries = currentRunEntries.filter(
+		(entry) =>
+			!isAutoRunControlEntry(entry) &&
+			entry.timestamp - (entry.elapsedTimeMs ?? 0) >= previousRunEnd
+	);
 
 	if (taskEntries.length === 0) return null;
 
@@ -163,7 +177,7 @@ export function finishedAutoRunFromHistory(
 	return {
 		completedTasks: totals?.totalCompletedTasks ?? 0,
 		elapsedTimeMs: run[end].elapsedTimeMs ?? totals?.totalElapsedMs ?? 0,
-		wasStopped: /^Auto Run (stopped|killed|halted):/.test(run[end].summary),
+		wasStopped: /^Auto Run (stopped|killed|failed|halted):/.test(run[end].summary),
 	};
 }
 

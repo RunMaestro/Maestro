@@ -23,7 +23,7 @@ import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStor
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { ThroughputGaugeDockedPill } from '../ThroughputGauge/ThroughputGaugeDockedPill';
 import { useUIStore } from '../../stores/uiStore';
-import { useModalStore } from '../../stores/modalStore';
+import { openCommandPalette } from '../../services/commandPalette';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import {
 	useContextTimelineStore,
@@ -1328,9 +1328,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						closeOnClick
 					>
 						<button
-							onClick={() =>
-								useModalStore.getState().openModal('quickAction', { initialMode: 'main' })
-							}
+							onClick={() => openCommandPalette()}
 							className="p-2 rounded hover:bg-white/5"
 							aria-label="Quick Actions"
 						>

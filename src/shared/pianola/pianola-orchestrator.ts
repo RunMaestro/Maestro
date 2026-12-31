@@ -44,7 +44,7 @@ import type { PianolaProgramCharter } from './pianola-programs';
 export type { AgentRunState } from './pianola-completion-detector';
 
 /** Bounded auto-fix attempts before a needs_review task escalates (F8 / ISC-8.8). */
-const MAX_FIX_ATTEMPTS = 3;
+const MAX_FIX_ATTEMPTS = 2;
 
 /**
  * The carried state of an orchestration run: the live plan plus the last observed
@@ -79,6 +79,8 @@ export interface PianolaTaskLedger {
 	checksPending?: boolean;
 	openCriticalOrHighFindings?: number;
 	openFindings?: number;
+	/** Concrete summary of failing checks and/or open blocking review findings for escalation and repair. */
+	failureSummary?: string;
 	pullRequestUrl?: string;
 	merged?: boolean;
 }
@@ -110,11 +112,18 @@ export interface OrchestratorDeps {
 		  }
 		| { error: string; agentId?: string; holdForReconciliation?: boolean }
 	>;
+	/** Capture the pre-edit validation baseline before persisting the running claim and sending the prompt. */
+	captureBaseline?: (task: PianolaTask) => Promise<PianolaTask['validationBaseline'] | undefined>;
 	/** Send the task's prompt to the bound agent, returning success and the tab it landed in. */
 	dispatch: (
 		task: PianolaTask,
 		agentId: string
-	) => Promise<{ success: boolean; tabId?: string; deliveryUncertain?: boolean; error?: string }>;
+	) => Promise<{
+		success: boolean;
+		tabId?: string;
+		deliveryUncertain?: boolean;
+		error?: string;
+	}>;
 	/** Persist claims/receipts across delivery boundaries and the final plan each iteration. */
 	persist: (plan: PianolaPlan) => void;
 	/** Human-readable progress line. */
@@ -136,6 +145,10 @@ export interface OrchestratorDeps {
 	validate?: (
 		task: PianolaTask
 	) => Promise<{ verdict: 'verified' | 'failed' | 'unknown'; reason: string }>;
+	/** Optional independent cross-family review-by-execution after validation passes. */
+	review?: (
+		task: PianolaTask
+	) => Promise<{ verdict: 'accept' | 'fix' | 'unavailable'; reason: string }>;
 	/**
 	 * F8 reactive loop (optional, gated by the CLI on encore/autopilot): dispatch
 	 * a bounded fix agent for a task whose run needs review. Returns success.
@@ -293,21 +306,49 @@ export async function runOrchestratorIteration(
 					continue;
 				}
 			}
+			const unknownAttempts = task.validationUnknownAttempts ?? 0;
+			let ranVerification = false;
 			if (task.validation && deps.validate) {
+				ranVerification = true;
 				const validation = await deps.validate(task);
 				if (validation.verdict === 'unknown') {
-					const attempts = (task.validationUnknownAttempts ?? 0) + 1;
+					const attempts = unknownAttempts + 1;
 					plan = markTaskStatus(plan, task.id, attempts >= 2 ? 'needs_review' : 'running', {
 						validationUnknownAttempts: attempts,
-						...(attempts >= 2 ? { error: validation.reason } : {}),
+						...(attempts >= 2 ? { holdReason: undefined, error: validation.reason } : {}),
 					});
 					continue;
 				}
-				plan = markTaskStatus(plan, task.id, task.status, { validationUnknownAttempts: 0 });
 				if (validation.verdict === 'failed') {
 					failedValidationTaskIds.add(task.id);
-					plan = markTaskStatus(plan, task.id, 'needs_review', { error: validation.reason });
+					plan = markTaskStatus(plan, task.id, 'needs_review', {
+						validationUnknownAttempts: 0,
+						error: validation.reason,
+					});
 				}
+			}
+			if (!failedValidationTaskIds.has(task.id) && deps.review) {
+				ranVerification = true;
+				const reviewed = await deps.review(task);
+				if (reviewed.verdict === 'unavailable') {
+					const attempts = unknownAttempts + 1;
+					plan = markTaskStatus(plan, task.id, attempts >= 2 ? 'needs_review' : 'running', {
+						validationUnknownAttempts: attempts,
+						...(attempts >= 2 ? { holdReason: undefined, error: reviewed.reason } : {}),
+					});
+					continue;
+				}
+				if (reviewed.verdict === 'fix') {
+					failedValidationTaskIds.add(task.id);
+					plan = markTaskStatus(plan, task.id, 'needs_review', {
+						validationUnknownAttempts: 0,
+						holdReason: 'acceptance',
+						error: reviewed.reason,
+					});
+				}
+			}
+			if (ranVerification && !failedValidationTaskIds.has(task.id)) {
+				plan = markTaskStatus(plan, task.id, task.status, { validationUnknownAttempts: 0 });
 			}
 			// F8 (ISC-8.4): settle on the ledger, not busy-to-idle alone. Open
 			// critical/high findings route the task to needs_review instead of done.
@@ -401,6 +442,8 @@ export async function runOrchestratorIteration(
 			} else if (
 				task.status === 'needs_review' &&
 				task.holdReason === 'acceptance' &&
+				(task.validationUnknownAttempts ?? 0) < 2 &&
+				!failedValidationTaskIds.has(task.id) &&
 				!blocked &&
 				ledger &&
 				(!task.requiredChecks?.length || ledger.checksPassed === true) &&
@@ -436,8 +479,9 @@ export async function runOrchestratorIteration(
 				});
 				continue;
 			}
-			// Infrastructure failures are not candidate failures and must not trigger a fix or merge.
-			if (task.validation && (task.validationUnknownAttempts ?? 0) >= 2) continue;
+			// Infrastructure failures (validation unknown or reviewer unavailable) are not
+			// candidate failures and must not trigger a fix or merge.
+			if ((task.validationUnknownAttempts ?? 0) >= 2) continue;
 			const ledger = deps.getRunLedger ? await deps.getRunLedger(task) : undefined;
 			if (ledger?.executionComplete === false) continue;
 			// Fully green (zero open findings of ANY severity AND checks passed): the
@@ -473,8 +517,11 @@ export async function runOrchestratorIteration(
 			// Still needs work: dispatch a bounded fix, or escalate when capped.
 			const attempts = task.fixAttempts ?? 0;
 			if (attempts >= maxFixAttempts) {
+				const remaining = (ledger?.failureSummary || task.error || '').trim().slice(0, 800);
 				plan = markTaskStatus(plan, task.id, 'failed', {
-					error: `fix loop exhausted after ${attempts} attempts; escalated to user`,
+					error: remaining
+						? `fix loop exhausted after ${attempts} attempts; escalated to user: ${remaining}`
+						: `fix loop exhausted after ${attempts} attempts; escalated to user`,
 				});
 				failedTaskIds.push(task.id);
 				await safeNotify(deps, plan.tasks.find((t) => t.id === task.id) ?? task);
@@ -496,6 +543,7 @@ export async function runOrchestratorIteration(
 				plan = markTaskStatus(plan, task.id, 'fixing', {
 					tabId: undefined,
 					executionRunId: undefined,
+					holdReason: undefined,
 					completionCursor: '',
 					fixAttempts: attempts + 1,
 				});
@@ -515,6 +563,7 @@ export async function runOrchestratorIteration(
 						runId: ledger.runId,
 						tabId: fix.tabId,
 						executionRunId: undefined,
+						holdReason: undefined,
 						completionCursor: '',
 						fixAttempts: attempts + 1,
 						validationUnknownAttempts: 0,
@@ -526,6 +575,7 @@ export async function runOrchestratorIteration(
 					plan = markTaskStatus(plan, task.id, 'needs_review', {
 						tabId: task.tabId,
 						executionRunId: task.executionRunId,
+						holdReason: task.holdReason,
 						fixAttempts: attempts,
 					});
 					deps.log(
@@ -602,9 +652,28 @@ export async function runOrchestratorIteration(
 			});
 			break;
 		}
-		// Persist a claim before crossing the delivery boundary. If the controller
-		// crashes or loses the reply, recovery waits for reconciliation instead of
-		// dispatching the same task again without knowing whether it landed.
+		let baselinePatch: Partial<Pick<PianolaTask, 'validationBaseline'>> = {};
+		if (deps.captureBaseline) {
+			const capturedBaseline = await deps.captureBaseline(dispatchedTask);
+			if (capturedBaseline !== undefined) {
+				dispatchedTask.validationBaseline = capturedBaseline;
+				baselinePatch = { validationBaseline: capturedBaseline };
+			}
+			// Charter edits during baseline capture must still take effect before this send.
+			if (runningCount >= dispatchLimit()) {
+				plan = markTaskStatus(plan, task.id, 'pending', {
+					agentId: agentResult.agentId,
+					agentType: agentResult.agentType,
+					tabId: dispatchedTask.tabId,
+					...checkoutPatch,
+					...baselinePatch,
+				});
+				break;
+			}
+		}
+		// Persist a claim (including any pre-edit validation baseline) before crossing
+		// the delivery boundary. If the controller crashes or loses the reply, recovery
+		// waits for reconciliation with the baseline intact instead of dispatching again.
 		plan = markTaskStatus(plan, task.id, 'running', {
 			agentId: agentResult.agentId,
 			agentType: agentResult.agentType,
@@ -615,6 +684,7 @@ export async function runOrchestratorIteration(
 			holdReason: undefined,
 			error: undefined,
 			...checkoutPatch,
+			...baselinePatch,
 		});
 		deps.persist(plan);
 		const res = await deps.dispatch(dispatchedTask, agentResult.agentId);
@@ -623,6 +693,7 @@ export async function runOrchestratorIteration(
 				holdReason: 'delivery_uncertain',
 				error: 'Dispatch outcome unknown without a confirmed worker tab; reconcile before retry',
 				...checkoutPatch,
+				...baselinePatch,
 			});
 			deps.persist(plan);
 			runningCount += 1;
@@ -639,6 +710,7 @@ export async function runOrchestratorIteration(
 				agentType: agentResult.agentType,
 				tabId: dispatchedTask.tabId,
 				...checkoutPatch,
+				...baselinePatch,
 			});
 			deps.log(
 				`[orchestrator] task "${task.id}" pending (dispatch failed: ${res.error ?? 'unknown error'})`
@@ -653,6 +725,7 @@ export async function runOrchestratorIteration(
 				holdReason: 'delivery_uncertain',
 				error: 'Dispatch delivered without a confirmed worker tab; manual reconciliation required',
 				...checkoutPatch,
+				...baselinePatch,
 			});
 			deps.log(`[orchestrator] task "${task.id}" needs_review (missing dispatch tab identity)`);
 			runningCount += 1;
@@ -667,6 +740,7 @@ export async function runOrchestratorIteration(
 			validationUnknownAttempts: 0,
 			tabId: dispatchedTask.tabId ?? res.tabId,
 			...checkoutPatch,
+			...baselinePatch,
 		});
 		// A dispatch receipt proves delivery only; wait for a real run observation.
 		// Checkpoint accepted work before another await or task can begin. A supervisor

@@ -14,7 +14,7 @@ import { registerContextCompactionSpawner } from '../../../../../renderer/servic
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { useNotificationStore } from '../../../../../renderer/stores/notificationStore';
 import { DEFAULT_BATCH_STATE } from '../../../../../renderer/hooks/batch/batchReducer';
-import type { BatchRunState } from '../../../../../renderer/types';
+import type { BatchRunState, Session } from '../../../../../renderer/types';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
 import {
@@ -22,6 +22,12 @@ import {
 	closeTab,
 	reopenUnifiedClosedTab,
 } from '../../../../../renderer/utils/tabHelpers';
+import {
+	snoozeTab,
+	snoozeTabGroup,
+	wakeSnoozedTab,
+	wakeSnoozedTabGroup,
+} from '../../../../../renderer/utils/snoozeHelpers';
 import { loadReopenedTabContent } from '../../../../../renderer/services/reopenedTabContent';
 import { useAgentThinkingListener } from '../../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
 import { useAgentToolExecutionListener } from '../../../../../renderer/hooks/agent/internal/useAgentToolExecutionListener';
@@ -431,6 +437,80 @@ describe('useAgentExitListener', () => {
 		expect(processQueuedItem.mock.calls[0][1].id).toBe('item-B');
 	});
 
+	it('idles the open copy as well when the exiting tab is also parked', async () => {
+		const busy = { id: 'tab-A', state: 'busy' as const, thinkingStartTime: 1 };
+		const session = createMockSession({
+			id: 'sess-1',
+			aiTabs: [createMockAITab(busy)],
+			orphanedThinkingTabs: [createMockAITab(busy)],
+			activeTabId: 'tab-A',
+			state: 'busy',
+			busySource: 'ai',
+			executionQueue: [],
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentExitListener(makeDeps()));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-A', 0);
+			await new Promise((r) => setTimeout(r, 0));
+		});
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.orphanedThinkingTabs).toBeUndefined();
+		expect(updated.aiTabs.map((t) => [t.id, t.state])).toEqual([['tab-A', 'idle']]);
+		expect(updated.state).toBe('idle');
+	});
+
+	it('keeps an orphan follow-up queued when another tab owns a blocking session error', async () => {
+		// Regression: C (open tab) owns a non-retryable session error, so
+		// chooseNextQueuedItem selects no dispatch. The orphan A has a queued
+		// follow-up. The runNextOnOrphan branch must not dequeue it or mark A busy
+		// when nothing is going to spawn it.
+		const orphanA = createMockAITab({ id: 'tab-A', state: 'busy', thinkingStartTime: 0 });
+		const tabC = createMockAITab({
+			id: 'tab-C',
+			state: 'idle',
+			agentError: { type: 'auth_error', message: 'boom' } as any,
+		});
+		const itemA = {
+			id: 'item-A',
+			timestamp: 1,
+			tabId: 'tab-A',
+			type: 'message' as const,
+			text: 'ALPHA',
+			readOnlyMode: true,
+		};
+		const session = createMockSession({
+			id: 'sess-1',
+			aiTabs: [tabC],
+			orphanedThinkingTabs: [orphanA],
+			activeTabId: 'tab-C',
+			state: 'error',
+			agentError: { type: 'auth_error', message: 'boom' } as any,
+			agentErrorTabId: 'tab-C',
+			busySource: 'ai',
+			executionQueue: [itemA] as any,
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		const processQueuedItem = vi.fn().mockResolvedValue(undefined);
+		const deps = makeDeps();
+		deps.processQueuedItemRef.current = processQueuedItem as any;
+
+		renderHook(() => useAgentExitListener(deps));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-A', 0);
+			await new Promise((r) => setTimeout(r, 0));
+		});
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		expect(updated.executionQueue.map((i) => i.id)).toEqual(['item-A']);
+		expect(updated.orphanedThinkingTabs?.[0].state).not.toBe('busy');
+		expect(updated.agentErrorTabId).toBe('tab-C');
+	});
+
 	it('retires a finished orphan with no queued work and goes idle', async () => {
 		const orphanA = createMockAITab({ id: 'tab-A', state: 'busy', thinkingStartTime: 0 });
 		const session = createMockSession({
@@ -458,6 +538,98 @@ describe('useAgentExitListener', () => {
 		expect(updated.orphanedThinkingTabs).toBeUndefined();
 		expect(updated.state).toBe('idle');
 		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	describe('a tab snoozed mid-turn, woken after the turn ended', () => {
+		const question = { id: 'q', timestamp: 1, source: 'user' as const, text: 'when?' };
+		const HOUR = 60 * 60 * 1000;
+		const pane = (id: string) => ({
+			kind: 'leaf' as const,
+			id: `leaf-${id}`,
+			tab: { type: 'ai' as const, id },
+		});
+		const tiled = {
+			activeGroupId: 'g1',
+			tabGroups: [
+				{
+					id: 'g1',
+					name: 'Review',
+					createdAt: 1,
+					focusedPaneId: 'leaf-tab-A',
+					layout: {
+						kind: 'split' as const,
+						id: 'split-1',
+						direction: 'row' as const,
+						children: [pane('tab-A'), pane('tab-B')],
+						sizes: [0.5, 0.5],
+					},
+				},
+			],
+			unifiedTabOrder: [
+				{ type: 'group' as const, id: 'g1' },
+				{ type: 'ai' as const, id: 'tab-C' },
+			],
+		};
+
+		it.each([
+			['on its own', {}, (s: Session) => snoozeTab(s, 'tab-A', Date.now() + HOUR), wakeSnoozedTab],
+			[
+				'in a group',
+				tiled,
+				(s: Session) => snoozeTabGroup(s, 'g1', Date.now() + HOUR),
+				wakeSnoozedTabGroup,
+			],
+		])('comes back idle with the reply, snoozed %s', async (_label, layout, snooze, wake) => {
+			const open = createMockSession({
+				id: 'sess-1',
+				toolType: 'claude-code',
+				aiTabs: [
+					createMockAITab({
+						id: 'tab-A',
+						state: 'busy',
+						thinkingStartTime: 5,
+						agentSessionId: null,
+						logs: [question],
+					}),
+					createMockAITab({ id: 'tab-B' }),
+					createMockAITab({ id: 'tab-C' }),
+				],
+				activeTabId: 'tab-A',
+				unifiedTabOrder: ['tab-A', 'tab-B', 'tab-C'].map((id) => ({ type: 'ai' as const, id })),
+				state: 'busy',
+				busySource: 'ai',
+				executionQueue: [],
+				...layout,
+			});
+			const { session: snoozed, entry } = snooze(open)!;
+			// The provider names a new conversation only once its turn is under way.
+			const named = {
+				...snoozed,
+				orphanedThinkingTabs: snoozed.orphanedThinkingTabs!.map((tab) => ({
+					...tab,
+					agentSessionId: 'conv-1',
+				})),
+			};
+			useSessionStore.setState({ sessions: [named] } as any);
+
+			const { result: updater } = renderHook(() => useBatchedSessionUpdates());
+			renderHook(() =>
+				useAgentExitListener({ ...makeDeps(), batchedUpdater: updater.current } as any)
+			);
+			await act(async () => {
+				updater.current.appendLog('sess-1', 'tab-A', true, 'At noon.');
+				await handler!('sess-1-ai-tab-A', 0);
+			});
+
+			const ended = useSessionStore.getState().sessions[0];
+			expect(ended.orphanedThinkingTabs).toBeUndefined();
+			const woken = wake(ended, entry.id)!.session.aiTabs.find((t) => t.id === 'tab-A')!;
+			expect(woken).toMatchObject({ state: 'idle', agentSessionId: 'conv-1' });
+			expect(woken.logs.filter((log) => !log.snoozeReturn).map((log) => log.text)).toEqual([
+				'when?',
+				'At noon.',
+			]);
+		});
 	});
 
 	describe('a tab closed mid-turn, reopened after the turn ended', () => {
@@ -832,6 +1004,44 @@ describe('useAgentExitListener', () => {
 		const updated = useSessionStore.getState().sessions[0];
 		expect(updated.executionQueue.map((i) => i.id)).toEqual(['item-1']);
 		expect(updated.aiTabs[0].state).toBe('idle');
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	// The same hold for a tab closed mid-turn. The held item is that tab's own
+	// next item, so without the hold the reducer takes it off the queue and marks
+	// the tab busy with no process behind it.
+	it('parks a closed tab idle, its message still queued, while a retry is counting down', async () => {
+		const held = { id: 'item-1', timestamp: 1, tabId: 'tab-A', type: 'message', text: 'HELD' };
+		const session = createMockSession({
+			id: 'sess-1',
+			aiTabs: [createMockAITab({ id: 'tab-C', state: 'idle' })],
+			orphanedThinkingTabs: [createMockAITab({ id: 'tab-A', state: 'busy', thinkingStartTime: 0 })],
+			activeTabId: 'tab-C',
+			state: 'busy',
+			busySource: 'ai',
+			executionQueue: [held] as any,
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+		useRetryStore.setState({
+			retries: {
+				'sess-1:tab-A': { sessionId: 'sess-1', tabId: 'tab-A', status: 'scheduled' },
+			},
+		} as any);
+
+		const processQueuedItem = vi.fn().mockResolvedValue(undefined);
+		const deps = makeDeps();
+		deps.processQueuedItemRef.current = processQueuedItem as any;
+
+		renderHook(() => useAgentExitListener(deps));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-A', 1);
+			await new Promise((r) => setTimeout(r, 0));
+		});
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.executionQueue.map((i) => i.id)).toEqual(['item-1']);
+		expect(updated.orphanedThinkingTabs?.map((t) => [t.id, t.state])).toEqual([['tab-A', 'idle']]);
+		expect(updated.state).toBe('idle');
 		expect(processQueuedItem).not.toHaveBeenCalled();
 	});
 

@@ -33,6 +33,7 @@ import {
 	Link2,
 	Network,
 	PanelLeftClose,
+	MonitorDown,
 	Unlink2,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
@@ -89,6 +90,7 @@ import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
 import { modalOpener, useModalStore } from '../../stores/modalStore';
+import { openCommandPalette } from '../../services/commandPalette';
 import { SessionContextMenu } from './SessionContextMenu';
 import { StudioSessionMenu, type StudioSessionMenuProps } from './StudioSessionMenu';
 import { StudioStatusMark, StudioStatusSummary } from './StudioStatus';
@@ -116,6 +118,8 @@ import { AgentModalButton } from '../AgentModal/AgentModalButton';
 import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { HamburgerMenuContent } from './HamburgerMenuContent';
 import { requestUnlinkStation } from '../LinkStationModal';
+import { isLocalHostStationId } from '../../../shared/hostAttach';
+import { requestTakeOverFromHost, TAKE_OVER_FROM_HOST_LABEL } from '../../services/attachedHost';
 import {
 	setStationGroupCollapsed,
 	stationRemoteOfGroup,
@@ -172,6 +176,7 @@ import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { StarredItem } from '../../hooks/session/useStarredItems';
+import type { MirroredPeer } from '../../../shared/maestro-lib/client/peer-mirror';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
@@ -453,7 +458,7 @@ function SessionListInner(props: SessionListProps) {
 				{
 					connection: string;
 					transport?: 'ssh' | 'paired';
-					transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+					transportKind?: MirroredPeer['transportKind'];
 					temporary?: boolean;
 				}
 			>();
@@ -999,6 +1004,8 @@ function SessionListInner(props: SessionListProps) {
 		saveNamedTunnel,
 		stableLink,
 		changeStableLink,
+		https,
+		changeHttps,
 		copyFlash,
 		setCopyFlash,
 		handleTunnelToggle,
@@ -2559,6 +2566,8 @@ function SessionListInner(props: SessionListProps) {
 						saveNamedTunnel={saveNamedTunnel}
 						stableLink={stableLink}
 						changeStableLink={changeStableLink}
+						https={https}
+						changeHttps={changeHttps}
 					/>
 				</Suspense>
 			)}
@@ -2671,7 +2680,7 @@ function SessionListInner(props: SessionListProps) {
 								type="button"
 								onClick={() => {
 									if (sessions.length > 0) {
-										useModalStore.getState().openModal('quickAction', { initialMode: 'agents' });
+										openCommandPalette('agents');
 									}
 								}}
 								className="flex items-center justify-center rounded hover:bg-white/10 transition-colors p-0.5 -m-0.5"
@@ -3301,15 +3310,29 @@ function SessionListInner(props: SessionListProps) {
 														<Plus className="w-3.5 h-3.5" />
 													</GhostIconButton>
 												)}
-												<GhostIconButton
-													id={`sidebar-unlink:${group.id}`}
-													title="Unlink Station"
-													ariaLabel={`Unlink Station: ${group.name}`}
-													color={theme.colors.textDim}
-													onClick={() => requestUnlinkStation(station.remoteId, group.name)}
-												>
-													<Unlink2 className="w-3.5 h-3.5" />
-												</GhostIconButton>
+												{!isLocalHostStationId(station.remoteId) ? (
+													<GhostIconButton
+														id={`sidebar-unlink:${group.id}`}
+														title="Unlink Station"
+														ariaLabel={`Unlink Station: ${group.name}`}
+														color={theme.colors.textDim}
+														onClick={() => requestUnlinkStation(station.remoteId, group.name)}
+													>
+														<Unlink2 className="w-3.5 h-3.5" />
+													</GhostIconButton>
+												) : (
+													!isWebDesktop() && (
+														<GhostIconButton
+															id={`sidebar-take-over:${group.id}`}
+															title={TAKE_OVER_FROM_HOST_LABEL}
+															ariaLabel={TAKE_OVER_FROM_HOST_LABEL}
+															color={theme.colors.textDim}
+															onClick={requestTakeOverFromHost}
+														>
+															<MonitorDown className="w-3.5 h-3.5" />
+														</GhostIconButton>
+													)
+												)}
 											</div>
 											{rows}
 										</div>

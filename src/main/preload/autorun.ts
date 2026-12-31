@@ -12,6 +12,7 @@ import { subscribeIpc } from './ipc-helpers';
 import type { PlaybookStatus } from '../../shared/types';
 import { AUTORUN_DELEGATION_CHANNEL } from '../../shared/autoRunDelegation';
 import type { AutoRunRestartEntry } from '../../shared/autorunRestartResume';
+import type { GoalVerifyResult, GoalVerifyRunRequest } from '../../shared/goalDriven/types';
 
 /**
  * Playbook document configuration
@@ -175,6 +176,14 @@ export function createAutorunApi() {
 			ipcRenderer.invoke('autorun:commitRestartResume', attemptId, activeRunIds),
 		discardRestartResume: (attemptId: string): Promise<void> =>
 			ipcRenderer.invoke('autorun:discardRestartResume', attemptId),
+
+		// Runs a goal run's verify command as the agent would, on the agent's own
+		// host. Resolves with null when `cancelVerifyCommand` stopped it.
+		runVerifyCommand: (request: GoalVerifyRunRequest): Promise<GoalVerifyResult | null> =>
+			ipcRenderer.invoke('autorun:runVerifyCommand', request),
+
+		cancelVerifyCommand: (id: string): Promise<boolean> =>
+			ipcRenderer.invoke('autorun:cancelVerifyCommand', id),
 
 		onStatusChanged: (
 			handler: (data: { projectPath: string; status: PlaybookStatus | null }) => void

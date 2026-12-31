@@ -18,7 +18,7 @@
  *   - `PhoneSheetSwitchRow` - a plain on/off setting. A boolean has nothing to
  *     list, so it stays a switch rather than becoming a section.
  *   - `PhoneSheetButtonRow` - a few buttons side by side, for jumps that leave the
- *     sheet. It goes at the top, apart from the settings beneath it.
+ *     sheet. It goes in the shell's `headerActions`, beside the close button.
  *
  * All of them are sized for a thumb rather than a cursor: 52px for a top-level row
  * and 44px for a nested option, Apple's 44pt minimum. The sizes are set HERE
@@ -229,7 +229,7 @@ export function PhoneSheetSwitchRow({
 
 export interface PhoneSheetButton {
 	icon: LucideIcon;
-	/** Kept short: the label is one line in half the width of a phone. */
+	/** Kept short: the label is one line, and the buttons share the sheet's header. */
 	label: string;
 	onSelect: () => void;
 	testId?: string;
@@ -243,7 +243,7 @@ export function PhoneSheetButtonRow({
 	theme: Theme;
 }) {
 	return (
-		<div className="flex gap-2 px-4 py-2 border-b" style={{ borderColor: theme.colors.border }}>
+		<div className="flex flex-1 min-w-0 gap-2">
 			{buttons.map(({ icon: Icon, label, onSelect, testId }) => (
 				<button
 					key={label}

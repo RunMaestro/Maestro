@@ -6,11 +6,8 @@
  * from the bottom of the layout viewport. Callers use that offset to lift fixed
  * bottom controls (the AI input + send buttons) above the keyboard.
  *
- * Ported verbatim (behavior-preserving) from the legacy mobile app at
- * `src/web/hooks/useKeyboardVisibility.ts`. It is pure Visual Viewport API with
- * zero app coupling, so it is a no-op on the Electron desktop app and anywhere
- * the Visual Viewport API is unavailable (both return `{ keyboardOffset: 0,
- * isKeyboardVisible: false }`).
+ * It is a no-op on the Electron desktop app and anywhere the Visual Viewport API
+ * is unavailable (both return `{ keyboardOffset: 0, isKeyboardVisible: false }`).
  *
  * @example
  * ```tsx
@@ -24,11 +21,8 @@
  * ```
  */
 
-import { useState, useEffect, useCallback } from 'react';
-import { useEventListener } from './useEventListener';
-
-/** Minimum offset (in pixels) to consider the keyboard visible. */
-const KEYBOARD_VISIBILITY_THRESHOLD = 50;
+import { useState, useEffect } from 'react';
+import { isPinchZoomed, softKeyboardHeight } from '../../utils/softKeyboard';
 
 /** Return value from useKeyboardVisibility. */
 export interface UseKeyboardVisibilityReturn {
@@ -39,57 +33,78 @@ export interface UseKeyboardVisibilityReturn {
 }
 
 /**
+ * True when the focused field sits in a dialog, sheet, or drawer: a fixed layer
+ * the shell padding does not lift, so the iOS pan is what brings it into view.
+ * Stops at `body`, which is itself fixed on iOS.
+ */
+function isFocusInFixedLayer(): boolean {
+	let el = document.activeElement;
+	while (el && el !== document.body && el !== document.documentElement) {
+		if (getComputedStyle(el).position === 'fixed') return true;
+		el = el.parentElement;
+	}
+	return false;
+}
+
+/**
  * Hook for detecting virtual-keyboard visibility.
  *
  * The Visual Viewport API reports the actual visible area of the viewport,
- * which shrinks when the keyboard appears. Comparing the visual viewport height
- * to `window.innerHeight` (and subtracting the viewport's `offsetTop`) yields
- * the space the keyboard occupies.
+ * which shrinks when the keyboard appears. The shell height minus that is the
+ * space the keyboard occupies (`softKeyboardHeight()`).
+ *
+ * iOS also pans the page up by about the keyboard's height on focus. The caller
+ * already lifts the input by the offset, so keeping the pan as well moves
+ * everything twice: the input leaves the top of the screen and only blank
+ * padding shows. While the keyboard is up the hook scrolls the page back to 0,
+ * except when the focused field is in a dialog, which nothing else lifts.
  *
  * @returns Keyboard visibility state and offset.
  */
 export function useKeyboardVisibility(): UseKeyboardVisibilityReturn {
 	const [keyboardOffset, setKeyboardOffset] = useState(0);
-	const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
-
-	const viewport = typeof window !== 'undefined' ? (window.visualViewport ?? null) : null;
-
-	const calculateOffset = useCallback(() => {
-		if (typeof window === 'undefined') return;
-		const currentViewport = window.visualViewport;
-		if (!currentViewport) return;
-
-		// Measure height consumed by the on-screen keyboard directly from
-		// innerHeight - visualViewport.height (without subtracting offsetTop,
-		// because iOS pans visualViewport.offsetTop on input focus while the
-		// keyboard is still open, which otherwise drops offset below threshold).
-		const offset = Math.max(0, window.innerHeight - currentViewport.height);
-
-		if (offset > KEYBOARD_VISIBILITY_THRESHOLD) {
-			setKeyboardOffset(offset);
-			setIsKeyboardVisible(true);
-		} else {
-			setKeyboardOffset(0);
-			setIsKeyboardVisible(false);
-		}
-	}, []);
 
 	useEffect(() => {
-		calculateOffset();
-	}, [calculateOffset]);
+		const viewport = window.visualViewport;
+		if (!viewport) return;
 
-	useEventListener('resize', calculateOffset, { target: viewport });
-	useEventListener(
-		'scroll',
-		() => {
-			if (isKeyboardVisible) calculateOffset();
-		},
-		{ target: viewport }
-	);
+		// Both events measure: iOS can report the final geometry on either one.
+		const update = () => setKeyboardOffset(softKeyboardHeight());
+
+		viewport.addEventListener('resize', update);
+		viewport.addEventListener('scroll', update);
+		update();
+
+		return () => {
+			viewport.removeEventListener('resize', update);
+			viewport.removeEventListener('scroll', update);
+		};
+	}, []);
+
+	// Runs after the lifted layout is committed, so the input is already on
+	// screen and the browser has no reason to pan again.
+	useEffect(() => {
+		const viewport = window.visualViewport;
+		if (!viewport || keyboardOffset === 0) return;
+
+		const undoPan = () => {
+			if (isPinchZoomed(viewport) || isFocusInFixedLayer()) return;
+			if (window.scrollY > 0 || viewport.offsetTop > 0) window.scrollTo(0, 0);
+		};
+
+		undoPan();
+		viewport.addEventListener('scroll', undoPan);
+		// Focus can go from a dialog back to the input with the keyboard still up.
+		document.addEventListener('focusin', undoPan);
+		return () => {
+			viewport.removeEventListener('scroll', undoPan);
+			document.removeEventListener('focusin', undoPan);
+		};
+	}, [keyboardOffset]);
 
 	return {
 		keyboardOffset,
-		isKeyboardVisible,
+		isKeyboardVisible: keyboardOffset > 0,
 	};
 }
 

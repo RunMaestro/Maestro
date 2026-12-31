@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fillDaySeries, localDaysBetween } from '../../shared/daySeries';
+import { fillDaySeries, localDaysBetween, longestDayStreak } from '../../shared/daySeries';
 
 describe('localDaysBetween', () => {
 	it('lists every day inclusive, across a month boundary', () => {
@@ -13,6 +13,15 @@ describe('localDaysBetween', () => {
 
 	it('is empty for an inverted window', () => {
 		expect(localDaysBetween('2026-11-02', '2026-11-01')).toEqual([]);
+	});
+});
+
+describe('longestDayStreak', () => {
+	it('finds the longest unbroken run, across a month boundary', () => {
+		expect(
+			longestDayStreak(['2026-01-05', '2026-01-30', '2026-01-31', '2026-02-01', '2026-02-03'])
+		).toBe(3);
+		expect(longestDayStreak([])).toBe(0);
 	});
 });
 

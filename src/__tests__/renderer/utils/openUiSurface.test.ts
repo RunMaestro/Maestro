@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as runtimeContext from '../../../renderer/utils/runtimeContext';
 import { resetStore } from '../../helpers/resetStores';
 import { openUiSurface, openUiSurfaceAndConfirm } from '../../../renderer/utils/openUiSurface';
 import { registerLayerIdReader } from '../../../renderer/services/layerPresence';
@@ -40,12 +41,38 @@ describe('openUiSurface - feedback', () => {
 	});
 });
 
+describe('openUiSurface - remote-desktop-access', () => {
+	beforeEach(() => useModalStore.getState().closeModal('remoteDesktopAccess'));
+	afterEach(() => vi.restoreAllMocks());
+
+	it('opens the modal in the desktop app', () => {
+		expect(openUiSurface('remote-desktop-access')).toEqual({ ok: true });
+		expect(selectModalOpen('remoteDesktopAccess')(useModalStore.getState())).toBe(true);
+	});
+
+	it('refuses in a browser, where nobody may approve a device', () => {
+		vi.spyOn(runtimeContext, 'isWebDesktop').mockReturnValue(true);
+		expect(openUiSurface('remote-desktop-access')).toMatchObject({ ok: false });
+		expect(selectModalOpen('remoteDesktopAccess')(useModalStore.getState())).toBe(false);
+	});
+});
+
 describe('openUiSurface - quick-chat', () => {
 	it('shows the Quick Chat window through the main process, not as a modal', () => {
 		const show = vi.mocked(window.maestro.quickChat.window);
 		show.mockClear();
 		expect(openUiSurface('quick-chat')).toEqual({ ok: true });
 		expect(show).toHaveBeenCalledWith('show');
+		expect(selectModalOpen('quickChat')(useModalStore.getState())).toBe(false);
+	});
+
+	it('opens it in the page in a browser, and leaves the desktop window alone', () => {
+		vi.spyOn(runtimeContext, 'isWebDesktop').mockReturnValue(true);
+		const show = vi.mocked(window.maestro.quickChat.window);
+		show.mockClear();
+		expect(openUiSurface('quick-chat')).toEqual({ ok: true });
+		expect(show).not.toHaveBeenCalled();
+		expect(selectModalOpen('quickChat')(useModalStore.getState())).toBe(true);
 	});
 });
 

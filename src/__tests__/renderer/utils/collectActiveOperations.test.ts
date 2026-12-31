@@ -115,6 +115,26 @@ describe('collectActiveOperations', () => {
 		expect(autoRunOnly.hasActiveOperations).toBe(false);
 	});
 
+	it('leaves out the turns and Auto Runs of agents on a Federation host', async () => {
+		const onHost = {
+			liftedTo: { peer: 'host', agentId: 'h', at: 1, stationRemoteId: 'local:host' },
+		};
+		const busy = { state: 'busy', busySource: 'ai', toolType: 'claude-code' } as const;
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'hosted', ...busy, ...onHost }),
+				createMockSession({ id: 'hosted-run', toolType: 'claude-code', ...onHost }),
+			],
+		});
+		useBatchStore.setState({ batchRunStates: { 'hosted-run': runningBatch() } });
+		expect((await collectActiveOperations()).hasActiveOperations).toBe(false);
+
+		useSessionStore.setState((s) => ({
+			sessions: [...s.sessions, createMockSession({ id: 'here', ...busy })],
+		}));
+		expect((await collectActiveOperations()).busyAgentCount).toBe(1);
+	});
+
 	it('formats running terminal tasks as "agent: command"', async () => {
 		useSessionStore.setState({
 			sessions: [createMockSession({ id: 'sess', name: 'rc' })],

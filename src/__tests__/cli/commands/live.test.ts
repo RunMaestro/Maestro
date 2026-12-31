@@ -1,6 +1,6 @@
 /**
  * @file live.test.ts
- * @description Tests for `maestro-cli live status|on|off|tunnel|tunnel-config|stable-link`, the CLI half of the Left Bar LIVE pill.
+ * @description Tests for `maestro-cli live status|on|off|tunnel|tunnel-config|stable-link|https`, the CLI half of the Left Bar LIVE pill.
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
@@ -21,6 +21,7 @@ import {
 	liveTunnel,
 	liveTunnelConfig,
 	liveStableLink,
+	liveHttps,
 	describeTunnelHealth,
 	LIVE_POLL_INTERVAL_MS,
 	LIVE_SWITCH_TIMEOUT_MS,
@@ -538,6 +539,56 @@ describe('live command', () => {
 			]);
 			await expect(liveStableLink('off', { json: true })).rejects.toThrow('__exit__1');
 			expect(String(lastJson().error)).toContain('runmaestro.ai');
+		});
+	});
+
+	describe('https', () => {
+		const HTTPS = {
+			enabled: true,
+			port: 8443,
+			url: 'https://192.168.1.5:8443/token',
+			fingerprint: 'AA:BB',
+			certificatePath: '/data/web-https-cert.pem',
+		};
+
+		it('reads HTTPS with no argument: address, certificate and where to download it', async () => {
+			const sent = mockDesktop([{ success: true, https: HTTPS, status: ON }]);
+			await liveHttps(undefined, {});
+			expect(sent[0].payload).toEqual({ type: 'live_command', action: 'https-get' });
+			expect(printed()).toContain(HTTPS.url);
+			expect(printed()).toContain('https://192.168.1.5:8443/token/maestro.crt');
+			expect(printed()).toContain('AA:BB');
+		});
+
+		it.each([
+			['ON', {}, { enabled: true }],
+			['off', {}, { enabled: false }],
+			['on', { port: '9443' }, { enabled: true, port: 9443 }],
+			[undefined, { port: '9443' }, { port: 9443 }],
+		])('sends %s %o as a change', async (state, options, https) => {
+			const sent = mockDesktop([{ success: true, https: HTTPS, status: ON }]);
+			await liveHttps(state, { ...options, json: true });
+			expect(sent[0].payload).toEqual({ type: 'live_command', action: 'https-set', https });
+			expect(lastJson()).toEqual({ success: true, https: HTTPS });
+		});
+
+		it('refuses a bad word or port before connecting', async () => {
+			await expect(liveHttps('maybe', { json: true })).rejects.toThrow('__exit__1');
+			await expect(liveHttps('on', { port: '99999', json: true })).rejects.toThrow('__exit__1');
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it('relays a port in use', async () => {
+			mockDesktop([
+				{
+					success: false,
+					error: 'Port 8443 is in use.',
+					https: { ...HTTPS, url: null },
+					status: ON,
+				},
+			]);
+			await expect(liveHttps('on', { json: true })).rejects.toThrow('__exit__1');
+			expect(lastJson()).toMatchObject({ success: false, error: 'Port 8443 is in use.' });
 		});
 	});
 });

@@ -56,6 +56,7 @@ export {
 	type PairedStationTransport,
 	type PairedStationTransportKind,
 } from './paired-stations-store';
+export { acquireLocalHostLease, localHostStation } from './local-host-transport';
 export {
 	acquirePairedTransportLease,
 	CLOUDFLARE_TUNNEL_CHANGED_MESSAGE,

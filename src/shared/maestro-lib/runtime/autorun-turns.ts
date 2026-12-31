@@ -47,7 +47,7 @@ import type { MaestroPaths } from '../paths/resolve';
 import { readSettingsStore } from '../store/read-stores';
 import { sshRecordOf } from '../agents/rules';
 import { assembleAutoRunTurn, assembleSideQuestionTurn } from '../turns/assemble';
-import { loadTurnContext } from '../turns/context';
+import { loadTurnContext, readTurnEffortSupport } from '../turns/context';
 import { describeCrash } from '../turns/record-turn';
 import { toTurnAgent } from '../turns/records';
 import { effortRefusalOf, runAgentTurn } from '../turns/run-agent-turn';
@@ -191,6 +191,10 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 			model: request.model,
 			effort: request.effort,
 		};
+		const context = {
+			...loaded.context,
+			...(await readTurnEffortSupport(agent, loaded.context, input)),
+		};
 		const assembled = options.sideQuestion
 			? assembleSideQuestionTurn(
 					agent,
@@ -199,12 +203,12 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 						cyberAccessProgram: request.cyberAccessProgram,
 						question: request.prompt,
 					},
-					loaded.context
+					context
 				)
 			: assembleAutoRunTurn(
 					agent,
 					{ ...input, ...options.agentRun, prompt: request.prompt },
-					loaded.context
+					context
 				);
 		if (!assembled.ok) return attempt(failure(assembled.message));
 		const turn = assembled.turn;

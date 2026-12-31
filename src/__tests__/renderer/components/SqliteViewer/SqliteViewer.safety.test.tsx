@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { SqliteViewer } from '../../../../renderer/components/SqliteViewer';
 import { SQLITE_QUERY_WRITE_UNDO_MESSAGE } from '../../../../shared/sqlite/undo';
 import type {
@@ -7,7 +7,6 @@ import type {
 	SqliteCellUpdateRequest,
 	SqliteColumnCatalog,
 	SqliteDatabaseInfo,
-	SqliteDatabaseSummary,
 	SqliteEditability,
 	SqliteIntegrityResult,
 	SqliteObjectList,
@@ -76,17 +75,6 @@ const LIST: SqliteObjectList = {
 const STATS: Record<string, SqliteObjectStats> = {
 	users: { name: 'users', rowCount: 1204, rowCountCapped: false, sizeBytes: 8192 },
 	events: { name: 'events', rowCount: 100000, rowCountCapped: true, sizeBytes: 1048576 },
-};
-
-const SUMMARY: SqliteDatabaseSummary = {
-	pageSize: 4096,
-	pageCount: 16,
-	freelistCount: 0,
-	encoding: 'UTF-8',
-	journalMode: 'wal',
-	userVersion: 3,
-	applicationId: 0,
-	sqliteVersion: '3.53.2',
 };
 
 const EVENTS_EDITABILITY: SqliteEditability = {
@@ -206,7 +194,6 @@ let readRows: ReturnType<typeof vi.fn>;
 let countRows: ReturnType<typeof vi.fn>;
 let saveBlob: ReturnType<typeof vi.fn>;
 let saveFile: ReturnType<typeof vi.fn>;
-let readSummary: ReturnType<typeof vi.fn>;
 let checkIntegrity: ReturnType<typeof vi.fn>;
 let runQuery: ReturnType<typeof vi.fn>;
 let cancelQuery: ReturnType<typeof vi.fn>;
@@ -241,7 +228,6 @@ beforeEach(() => {
 		rowid: request.rowid ?? null,
 	}));
 	saveFile = vi.fn().mockResolvedValue('/tmp/payload.bin');
-	readSummary = vi.fn().mockResolvedValue(SUMMARY);
 	checkIntegrity = vi.fn(() => new Promise<SqliteIntegrityResult>(() => {}));
 	runQuery = vi.fn(async (request: SqliteQueryRequest) => queryWindow(request));
 	cancelQuery = vi.fn().mockResolvedValue(true);
@@ -329,7 +315,6 @@ beforeEach(() => {
 	(window as unknown as { maestro: unknown }).maestro = {
 		sqlite: {
 			open,
-			readSummary,
 			checkIntegrity,
 			listObjects,
 			readObjectStats,
@@ -411,6 +396,18 @@ describe('SqliteViewer editing unlock and grant-release safety', () => {
 			resolveGrant({ handle: 'h2', editToken: 'late' });
 		});
 		expect(disableEditing).toHaveBeenCalledWith('h2', 'late');
+	});
+});
+
+describe('SqliteViewer summary strip controls', () => {
+	it('offers Data / Schema beside Browse / Query, and only while browsing', async () => {
+		renderViewer();
+		const strip = await screen.findByTestId('sqlite-summary-strip');
+		expect(within(strip).getByTestId('sqlite-object-view')).toBeInTheDocument();
+
+		fireEvent.click(within(strip).getByRole('radio', { name: 'Query' }));
+		expect(within(strip).queryByTestId('sqlite-object-view')).toBeNull();
+		expect(within(strip).getByTestId('sqlite-viewer-mode')).toBeInTheDocument();
 	});
 });
 

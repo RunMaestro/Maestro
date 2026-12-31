@@ -12,6 +12,7 @@
 
 import { isDeepStrictEqual } from 'util';
 import type Store from 'electron-store';
+import { getStoreReadOnly } from '../stores/cached-reads';
 import type {
 	ClaudeSessionOrigin,
 	ClaudeSessionOriginInfo,
@@ -57,13 +58,14 @@ export function setClaudeSessionOrigin(
 	agentSessionId: string,
 	patch: Partial<ClaudeSessionOriginInfo>
 ): StoredClaudeSessionOrigin {
-	const origins = store.get('origins', {});
+	// Read-only: `get()` would deep-clone every record of every project on each
+	// turn, usually to find nothing changed. So copy on write, never mutate.
+	const origins = getStoreReadOnly<ClaudeSessionOriginsData['origins']>(store, 'origins', {});
 	const project = origins[projectPath] ?? {};
 	const existing = project[agentSessionId];
 	const next = mergeClaudeSessionOrigin(existing, patch);
 	if (isDeepStrictEqual(next, existing)) return next;
-	origins[projectPath] = { ...project, [agentSessionId]: next };
-	store.set('origins', origins);
+	store.set('origins', { ...origins, [projectPath]: { ...project, [agentSessionId]: next } });
 	return next;
 }
 

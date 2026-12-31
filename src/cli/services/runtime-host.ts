@@ -19,6 +19,7 @@ import {
 	type RuntimeRefusal,
 } from '../../shared/maestro-lib/runtime/index';
 import { resolveRuntimeTurnOptions } from '../../shared/maestro-lib/runtime/turn-options';
+import { runGoalVerifyUntil } from './goal-verify';
 import { startRuntimeServer, type RuntimeServer } from '../../shared/maestro-lib/runtime/server';
 import { createPromptLoaderFor } from '../../shared/maestro-lib/prompts/load';
 import {
@@ -359,7 +360,10 @@ export async function startRuntimeHost(
 		dataDir: paths.userDataDir,
 		productionDataDir: paths.productionDataDir,
 		mode: 'host',
-		turns: resolveRuntimeTurnOptions(options.moduleDirectory),
+		turns: {
+			...resolveRuntimeTurnOptions(options.moduleDirectory),
+			runGoalVerify: runGoalVerifyUntil,
+		},
 		// The host takes part in each project's shared History under its own file, so the people
 		// working the project from a desktop see its work, and its clients see theirs.
 		sharedHistory: { label: hostSharedHistoryLabel(os.hostname()), hostname: os.hostname() },
@@ -376,6 +380,7 @@ export async function startRuntimeHost(
 		activeRuns: () => 0,
 		drain: async () => undefined,
 		forceStop: () => undefined,
+		hold: () => undefined,
 		stop: async () => undefined,
 		answer: async () => undefined,
 	};
@@ -469,6 +474,7 @@ export async function startRuntimeHost(
 			cliSecret,
 			port: options.port,
 			onStopRequested: () => void stop(),
+			onHoldNewWork: (held) => cue.hold(held),
 			// `cue list`, `cue activity`, `cue enable|disable`: the host runs the engine they ask about.
 			// A peer's dashboard asks for the token usage of its agents' conversations kept here.
 			// Federated Crew peers ask for read-only Crew mirror snapshots (`<= 256 KB`).

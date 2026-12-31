@@ -11,7 +11,14 @@
  * CLI's synchronous file helpers and the runtime's async writers fit one shape.
  */
 
-import type { AgentError, HistoryEntry, TaskSelectionMode, UsageStats } from '../../types';
+import type {
+	AgentError,
+	HistoryEntry,
+	SessionInfo,
+	TaskSelectionMode,
+	UsageStats,
+} from '../../types';
+import type { GoalVerifyResult } from '../../goalDriven/types';
 import type { AutoRunKind } from '../../stats-types';
 import type { PromptId } from '../../promptDefinitions';
 import type { TurnOutcome } from '../streaming/turn-outcome';
@@ -151,6 +158,19 @@ export interface AutoRunDeps {
 		/** Once per run, after the preflight, where the CLI builds its system prompt today. */
 		prepare?(): Promise<void>;
 		run(request: AutoRunTurnRequest): Promise<AutoRunTurnResult>;
+	};
+	/**
+	 * Runs a goal run's verify command as the agent, on the agent's host. Resolves with `null` when
+	 * it was stopped, through `signal` or by the port itself. A goal run that carries a verify
+	 * command refuses to start without this port: ignoring the check would report unverified work
+	 * as done.
+	 */
+	verify?: {
+		run(
+			agent: SessionInfo,
+			command: string,
+			options: { signal?: AbortSignal }
+		): Promise<GoalVerifyResult | null>;
 	};
 	documents: {
 		/** `name` has no extension; a missing or unreadable document answers empty content and 0. */

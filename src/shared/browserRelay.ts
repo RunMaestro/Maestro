@@ -62,6 +62,18 @@ export interface BrowserRelayFrame {
 	canGoBack: boolean;
 	canGoForward: boolean;
 	isLoading: boolean;
+	/** What a client needs to script the page. Missing from a host that predates it. */
+	page?: BrowserRelayPageFacts;
+}
+
+/** The page behind a frame, as Design Mode needs to know it (see RemoteBrowserTabView). */
+export interface BrowserRelayPageFacts {
+	/** Frame pixels per page CSS pixel: a retina or zoomed page has more than one. */
+	scale: number;
+	/** The main document is loading. A script sent now waits for it, and so do the frames. */
+	loading: boolean;
+	/** Finished page loads so far. A change means a new document is showing. */
+	loads: number;
 }
 
 /** Private host-renderer request; never broadcast to remote clients. */

@@ -399,6 +399,7 @@ describe('every registered action has a handler', () => {
 		'toggleChatRawText',
 		'curtains',
 		'agentModals',
+		'remoteDesktopAccess',
 	];
 
 	it('registers each unbound id with empty keys', () => {

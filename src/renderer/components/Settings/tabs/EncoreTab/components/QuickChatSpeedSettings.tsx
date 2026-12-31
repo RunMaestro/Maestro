@@ -40,7 +40,11 @@ export function QuickChatSpeedSettings({
 	onChange,
 }: QuickChatSpeedSettingsProps) {
 	const provider = agent?.toolType;
-	const options = useAgentModelEffortOptions(provider, undefined, agent);
+	const options = useAgentModelEffortOptions(provider, undefined, agent, {
+		// The model these turns run, so a per-model effort list is that model's.
+		model:
+			(provider && resolveQuickChatTurnSettings(provider, settings).model) || agent?.customModel,
+	});
 	if (!agent || !provider) return null;
 
 	const choice = quickChatTurnChoice(provider, settings);

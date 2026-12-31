@@ -1,9 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
-	aggregateAutoRunHistoryTotals,
 	buildFinalSummary,
-	mergeFinalSummaryTotals,
+	reconcileFinalTotals,
 } from '../../../../renderer/hooks/batch/internal/batchFinalSummary';
+import {
+	aggregateAutoRunHistoryTotals,
+	finishedAutoRunFromHistory,
+	mergeFinalSummaryTotals,
+	type AutoRunHistoryEntry,
+} from '../../../../shared/autoRunHistoryReconciliation';
 
 const docs = (...names: string[]) => names.map((filename) => ({ filename }));
 
@@ -205,7 +210,7 @@ describe('buildFinalSummary', () => {
 		const totals = aggregateAutoRunHistoryTotals([
 			{
 				type: 'AUTO',
-				timestamp: 1,
+				timestamp: 1000,
 				summary: 'first old task',
 				elapsedTimeMs: 100,
 				usageStats: {
@@ -219,12 +224,12 @@ describe('buildFinalSummary', () => {
 			},
 			{
 				type: 'AUTO',
-				timestamp: 2,
+				timestamp: 2000,
 				summary: 'Auto Run completed: 1 task in 0:00',
 			},
 			{
 				type: 'AUTO',
-				timestamp: 3,
+				timestamp: 3000,
 				summary: 'Loop 1 completed: 2 tasks accomplished',
 				elapsedTimeMs: 1000,
 				usageStats: {
@@ -238,7 +243,7 @@ describe('buildFinalSummary', () => {
 			},
 			{
 				type: 'AUTO',
-				timestamp: 4,
+				timestamp: 4000,
 				summary: 'current task one',
 				elapsedTimeMs: 200,
 				usageStats: {
@@ -252,7 +257,7 @@ describe('buildFinalSummary', () => {
 			},
 			{
 				type: 'AUTO',
-				timestamp: 5,
+				timestamp: 5000,
 				summary: 'current task two',
 				completedTaskCount: 3,
 				elapsedTimeMs: 300,
@@ -432,20 +437,20 @@ describe('buildFinalSummary', () => {
 		const totals = aggregateAutoRunHistoryTotals([
 			{
 				type: 'AUTO',
-				timestamp: 1,
+				timestamp: 1000,
 				summary: 'first task',
 				completedTaskCount: 1,
 				elapsedTimeMs: 100,
 			},
 			{
 				type: 'AUTO',
-				timestamp: 2,
+				timestamp: 2000,
 				summary: 'Auto Run stopped: by operator',
 				elapsedTimeMs: 200,
 			},
 			{
 				type: 'AUTO',
-				timestamp: 3,
+				timestamp: 3000,
 				summary: 'second task',
 				completedTaskCount: 2,
 				elapsedTimeMs: 150,
@@ -454,6 +459,74 @@ describe('buildFinalSummary', () => {
 
 		expect(totals?.totalCompletedTasks).toBe(2);
 		expect(totals?.entryCount).toBe(1);
+	});
+
+	it.each([
+		'completed',
+		'completed with stalls',
+		'stalled',
+		'stopped',
+		'killed',
+		'failed',
+		'halted',
+	])('closes a run that ended as "%s", so the next one starts from zero', (outcome) => {
+		const totals = aggregateAutoRunHistoryTotals([
+			{ type: 'AUTO', timestamp: 1000, summary: 'old task', completedTaskCount: 4 },
+			{
+				type: 'AUTO',
+				timestamp: 2000,
+				summary: `Auto Run ${outcome}: 4 tasks in 1h`,
+				elapsedTimeMs: 3_600_000,
+			},
+			{ type: 'AUTO', timestamp: 3000, summary: 'new task', completedTaskCount: 1 },
+		]);
+
+		expect(totals).toMatchObject({ totalCompletedTasks: 1, totalElapsedMs: 0, entryCount: 1 });
+	});
+
+	it('leaves out the task a Force Kill interrupted, which reports after the final summary', () => {
+		const usage = (totalCostUsd: number) => ({
+			inputTokens: 10,
+			outputTokens: 5,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd,
+			contextWindow: 0,
+		});
+
+		const totals = aggregateAutoRunHistoryTotals([
+			{
+				type: 'AUTO',
+				timestamp: 600_000,
+				summary: 'Auto Run killed: 0 tasks in 10m',
+				elapsedTimeMs: 600_000,
+			},
+			{
+				type: 'AUTO',
+				timestamp: 602_000,
+				summary: 'the interrupted task',
+				completedTaskCount: 0,
+				elapsedTimeMs: 601_000,
+				usageStats: usage(9),
+			},
+			{
+				type: 'AUTO',
+				timestamp: 700_000,
+				summary: 'a task of the next run',
+				completedTaskCount: 1,
+				elapsedTimeMs: 60_000,
+				usageStats: usage(0.5),
+			},
+		]);
+
+		expect(totals).toEqual({
+			totalCompletedTasks: 1,
+			totalElapsedMs: 60_000,
+			totalInputTokens: 10,
+			totalOutputTokens: 5,
+			totalCost: 0.5,
+			entryCount: 1,
+		});
 	});
 
 	it('excludes the CLI goal-run final summaries from task totals', () => {
@@ -507,5 +580,67 @@ describe('buildFinalSummary', () => {
 			totalOutputTokens: 50,
 			totalCost: 0.2,
 		});
+	});
+
+	it('fills in the counters of a desktop run from History, but never its time', () => {
+		const runTotals = {
+			totalCompletedTasks: 1,
+			totalElapsedMs: 60_000,
+			totalInputTokens: 10,
+			totalOutputTokens: 5,
+			totalCost: 0.01,
+		};
+		// Two rows of a run that crashed before it could write a final summary.
+		const history: AutoRunHistoryEntry[] = [1, 2].map((n) => ({
+			type: 'AUTO',
+			timestamp: n * 7_200_000,
+			summary: `task ${n}`,
+			completedTaskCount: 2,
+			elapsedTimeMs: 3_600_000,
+		}));
+
+		expect(reconcileFinalTotals(runTotals, history)).toEqual({
+			...runTotals,
+			totalCompletedTasks: 4,
+		});
+		expect(reconcileFinalTotals(runTotals, [])).toEqual(runTotals);
+	});
+});
+
+describe('finishedAutoRunFromHistory', () => {
+	it('reads a run that failed as stopped, not as completed', () => {
+		const end = finishedAutoRunFromHistory(
+			[
+				{ type: 'AUTO', timestamp: 2000, summary: 'task', completedTaskCount: 1 },
+				{
+					type: 'AUTO',
+					timestamp: 3000,
+					summary: 'Auto Run failed: 1 task in 0:02',
+					elapsedTimeMs: 2000,
+				},
+			],
+			1000
+		);
+
+		expect(end).toEqual({ completedTasks: 1, elapsedTimeMs: 2000, wasStopped: true });
+	});
+});
+
+describe('goal runs in the history totals', () => {
+	it('counts neither a verify check nor a failed-verification summary as a task', () => {
+		const entry = (timestamp: number, summary: string) => ({
+			type: 'AUTO' as const,
+			timestamp,
+			summary,
+			elapsedTimeMs: 100,
+		});
+		const work = [entry(1, 'Goal progress: 99% - done')];
+		const withChecks = [
+			...work,
+			entry(2, 'Verify command failed (exit 1): npm test'),
+			entry(3, 'Verify command passed (exit 0): npm test'),
+			entry(4, 'Goal run failed verification (99%)'),
+		];
+		expect(aggregateAutoRunHistoryTotals(withChecks)).toEqual(aggregateAutoRunHistoryTotals(work));
 	});
 });

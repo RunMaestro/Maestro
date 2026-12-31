@@ -6,6 +6,7 @@ import { readFileSync } from 'fs';
 import {
 	CADENZA_COLORS,
 	CADENZA_VIEW_TYPES,
+	parseDecisionOptions,
 	type CadenzaColor,
 	type CadenzaViewType,
 	type CadenzaPayload,
@@ -30,17 +31,6 @@ interface ViewOpenOptions {
 	option?: string[];
 	agent?: string;
 	json?: boolean;
-}
-
-/** Parse repeatable `--option "Label:value"` into decision buttons. Bare strings
- *  (no colon) use the text as both label and reply value. */
-function parseDecisionOptions(raw: string[] | undefined): CadenzaDecisionOption[] {
-	if (!raw) return [];
-	return raw.map((entry) => {
-		const idx = entry.indexOf(':');
-		if (idx === -1) return { label: entry, value: entry };
-		return { label: entry.slice(0, idx), value: entry.slice(idx + 1) };
-	});
 }
 
 /** Map a file extension to a syntax-highlighter language id (best-effort). */

@@ -12,9 +12,11 @@
 
 import type { EncoreFeatureFlags, Shortcut } from '../types';
 import { canOpenComputerHistory } from './computerHistoryAvailability';
+import { canOpenSeasonReview } from './seasonReviewAvailability';
 
 export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureFlags>> = {
 	usageDashboard: 'usageStats',
+	seasonReview: 'usageStats',
 	openSymphony: 'symphony',
 	directorNotes: 'directorNotes',
 	searchDirectorNotes: 'directorNotes',
@@ -36,13 +38,15 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 
 type EncoreFlagsInput = Partial<EncoreFeatureFlags> | null | undefined;
 
-/** False only for a shortcut whose Encore Feature is switched off. */
+/** False only for a shortcut whose Encore Feature is switched off, or that is out of season. */
 export function isShortcutAvailable(shortcutId: string, encoreFeatures: EncoreFlagsInput): boolean {
 	const flag = SHORTCUT_ENCORE_FLAGS[shortcutId];
 	if (!flag) return true;
 	// Same predicate the hotkey, palette and menu use: the viewer is also
 	// withheld on the web-desktop build.
 	if (flag === 'computerHistory') return canOpenComputerHistory(encoreFeatures);
+	// Offered from December 1 to January 15 only.
+	if (shortcutId === 'seasonReview') return canOpenSeasonReview(encoreFeatures);
 	return encoreFeatures?.[flag] === true;
 }
 

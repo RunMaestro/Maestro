@@ -20,6 +20,8 @@ const controller = {
 	setNamedTunnel: vi.fn(),
 	getStableLink: vi.fn(),
 	setStableLink: vi.fn(),
+	getHttps: vi.fn(),
+	setHttps: vi.fn(),
 };
 let activeController: typeof controller | null = controller;
 
@@ -442,6 +444,45 @@ describe('live_command handler', () => {
 
 			expect(reply(send)).toMatchObject({ success: false });
 			expect(controller.setNamedTunnel).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('HTTPS', () => {
+		const HTTPS = {
+			enabled: true,
+			port: 8443,
+			url: 'https://192.168.1.5:8443/token',
+			fingerprint: 'AA:BB',
+			certificatePath: '/data/cert.pem',
+		};
+
+		it('reads and changes it, dropping fields it does not know', async () => {
+			controller.getHttps.mockReturnValue(HTTPS);
+			controller.setHttps.mockResolvedValue({ success: true, https: HTTPS });
+			const { client, send } = createMockClient();
+
+			handler.handleMessage(client, { type: 'live_command', action: 'https-get' });
+			expect(reply(send)).toMatchObject({ success: true, https: HTTPS });
+
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'https-set',
+				https: { enabled: true, port: 8443, key: 'x' },
+			});
+			await flush();
+			expect(controller.setHttps).toHaveBeenCalledWith({ enabled: true, port: 8443 });
+			expect(reply(send)).toMatchObject({ success: true, https: HTTPS });
+		});
+
+		it('refuses a client that is not the CLI', () => {
+			const { client, send } = createMockClient(false);
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'https-set',
+				https: { enabled: true },
+			});
+			expect(reply(send)).toMatchObject({ success: false });
+			expect(controller.setHttps).not.toHaveBeenCalled();
 		});
 	});
 });

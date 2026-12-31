@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
 	capDigestBullets,
+	digestOpenItems,
+	digestThreads,
 	digestRepeatsPrevious,
 	pruneCarriedThreads,
 	splitDigestBody,
@@ -11,6 +13,30 @@ import {
 	DIGEST_ACCURACY_RULES,
 	digestFormatInstructions,
 } from '../../../shared/computer-history/digestFormat';
+
+describe('digestThreads and digestOpenItems', () => {
+	const summary = [
+		'### Threads',
+		'- **Quarterly report:** drafted the intro',
+		'  and the summary.',
+		'- **Other:** checked the weather.',
+		'- no bold name',
+		'',
+		'### Open items',
+		'- Send the draft to Sam.',
+	].join('\n');
+
+	it('names each thread, joins its lines, and leaves out "Other"', () => {
+		expect(digestThreads(summary)).toEqual([
+			{ name: 'Quarterly report', text: 'drafted the intro and the summary.' },
+		]);
+	});
+
+	it('lists open items, and none for the placeholder', () => {
+		expect(digestOpenItems(summary)).toEqual(['Send the draft to Sam.']);
+		expect(digestOpenItems('### Open items\n- None seen.')).toEqual([]);
+	});
+});
 
 describe('splitDigestBody', () => {
 	it('separates the header and provenance line from the summary', () => {
@@ -271,6 +297,23 @@ describe('pruneCarriedThreads', () => {
 		const threads = '### Threads\n- **Invoice:** paid it.\n- **Corva:** read the report.';
 		const result = pruneCarriedThreads(threads, threads, "Invoices - Gmail\nCorva's findings");
 		expect(result.dropped).toEqual([]);
+	});
+
+	it('drops a thread that names an identifier when the window holds only its common words', () => {
+		const thread =
+			'### Threads\n- **Remote Server Connection Troubleshooting:** Attempted to connect to a remote server (PedTome SSH) and saw failures.';
+		const docs =
+			'Remote Control, Deep Links, and SSH Execution\nTroubleshooting your connection to servers';
+		expect(pruneCarriedThreads(thread, thread, docs).dropped).toHaveLength(1);
+		expect(pruneCarriedThreads(thread, thread, 'ssh pedtome').dropped).toEqual([]);
+	});
+
+	it('keeps a thread that names an identifier when the window shows its work another way', () => {
+		const thread =
+			'### Threads\n- **OpenRCE shirt order:** Drafted an email to Caryn with the quantities.';
+		expect(pruneCarriedThreads(thread, thread, 'Caryn Smith').dropped).toEqual([]);
+		expect(pruneCarriedThreads(thread, thread, 'Re: your shirt order').dropped).toEqual([]);
+		expect(pruneCarriedThreads(thread, thread, 'buy this shirt').dropped).toHaveLength(1);
 	});
 
 	it('reports no threads left when every thread was carried over', () => {

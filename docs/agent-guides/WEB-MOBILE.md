@@ -129,6 +129,15 @@ remote input/capture lease without destroying the page; actual owner-window
 destruction ends its workload. Live bootstrap includes incognito tabs without
 persisting their browsing state to disk.
 
+`RemoteBrowserTabView` draws the page as frames and sends input back through one
+serial queue per lease, which frames, input and scripts share. A script that does
+not answer stops the picture, so Design Mode does not run the Space watch over the
+relay and does not probe while the main document loads (`frame.page.loading`).
+`frame.page` also carries the frame pixels per page CSS pixel, which crops and
+finger scrolling need, and the count of finished loads. A host that does not send
+it gets no Design Mode. The Design Mode layer sits beside the input surface, not
+inside it, or its keys would reach the page.
+
 The bridge has explicit remote method/event inventories in
 `src/main/web-server/handlers/bridgeDenyList.ts`; registering an IPC handler does
 not expose it remotely. Host administration, credentials, and trusted native
@@ -322,6 +331,14 @@ These rules keep the clients in sync:
   `tabs_changed`, which is an inventory snapshot and never a navigation request.
   With several operators connected, the desktop user switching agents used to
   yank every phone along with it.
+- **A client can open the page on one tab.** Before the page loads, set
+  `maestro:web-desktop:activeSessionId` to the agent id and
+  `maestro:web-desktop:activeTabId` to the AI tab id, both in the same storage
+  (`sessionStorage` wins over `localStorage`). This is how a
+  `maestro://session/<agent>/tab/<tab>` link reaches its tab on a phone. The
+  tab key is used once: `takeRequestedActiveTabId()` clears it on load, so a
+  later reload does not pull the user back. A tab id that is not one of the
+  agent's AI tabs is ignored.
 - **One-shot turn side effects and queue consumption belong to the host.**
   `useOwnedSideEffectGate()`
   (`src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`) is false on
@@ -390,6 +407,25 @@ These rules keep the clients in sync:
   is the whole reason for focusing it. `useTabHandlers(inputRef)` threads the
   composer ref down for exactly this, and the textarea is not keyed on the tab,
   so it keeps focus through the switch that follows.
+- **A tap that opens a surface with a text field goes through
+  `openWithSoftKeyboard(open)`.** The same iOS rule, for a field that does not
+  exist yet: the tap focuses a stand-in, the surface opens when the keyboard is
+  up, and its own mount focus takes over. Moving focus before the keyboard is up
+  cancels it, and jsdom cannot show that: check a change here in iOS Safari. The
+  command palette does this, so open it with `openCommandPalette()`, never with
+  `openModal('quickAction')` from a button.
+- **A full-screen phone modal follows the iOS pan.** iOS pans the page to where a
+  field was and only then shrinks the viewport, so a modal that stayed at the top
+  of the page would take a field near its bottom off the screen.
+  `--maestro-viewport-top` (in `standaloneStatusBar.ts`) carries the pan, and
+  every `[data-modal-resize-key]` modal is padded by it. Do not key such a rule on
+  `data-keyboard-open`: while panned, iOS shrinks `innerHeight` too and that flag
+  drops.
+- **Quick Chat in a browser is the desktop's chat, not a second one.**
+  `openQuickChat()` opens the window in Electron and `<QuickChatModal>` in a
+  browser. Both draw `<QuickChatView>`, and what differs is a `QuickChatChrome`.
+  The desktop pushes only `quickChat:snapshotChanged`; the open modal reads the
+  snapshot itself, one read at a time.
 
 ### Server-Injected Config
 
@@ -494,7 +530,7 @@ It is viewport-driven on purpose, not pointer-driven: space is the constraint, a
 | Auto Run toolbar and editor bar, Files toolbar | Icon + label                                                                                                                                                  | Icon only; the label lives on as the tooltip / accessible name                                                                                                                                                                                                                                            |
 | Auto Run document row                          | Dropdown + new / refresh / folder buttons                                                                                                                     | Dropdown only ("Change Folder..." stays in its footer)                                                                                                                                                                                                                                                    |
 | Composer (`InputArea`, `GroupChatInput`)       | Always shown                                                                                                                                                  | Folds behind `PhoneComposerHandle` (default folded, remembered per surface in `phone.composer.collapsed` and `phone.groupChatComposer.collapsed`); tap or swipe reveals it                                                                                                                                |
-| Composer toolbar (`ToolbarControls`)           | Prompt composer, attach, mic, model + effort pills, History / Access / Thinking / Enter-to-send toggles, and a send + notification-bell column beside the box | Attach, mic, send (centre), and a "..." on one row. The pencil and the bell are dropped, everything else moves into `ComposerOptionsSheet` - a bottom sheet with Switch Agent and Next Unread buttons above expandable sections                                                                           |
+| Composer toolbar (`ToolbarControls`)           | Prompt composer, attach, mic, model + effort pills, History / Access / Thinking / Enter-to-send toggles, and a send + notification-bell column beside the box | Attach, mic, send (centre), and a "..." on one row. The pencil and the bell are dropped, everything else moves into `ComposerOptionsSheet` - a bottom sheet with Switch Agent and Next Unread in its header, over expandable sections                                                                     |
 | Modals                                         | Escape / close pill                                                                                                                                           | Same, plus a swipe down from the top band closes the top layer (`useLayerSwipeDismiss`)                                                                                                                                                                                                                   |
 | Resizable modals (`data-modal-resize-key`)     | Remembered size, clamped inside a padded overlay, resize grips                                                                                                | Full screen, no grips, no overlay padding (one CSS rule in the "Phone layout" block)                                                                                                                                                                                                                      |
 | Turn setting pills (`data-turn-setting-pill`)  | Model and effort badges in the message footer and on every queued-item row                                                                                    | Hidden by one CSS rule. Readouts, not controls: the queued card's footer is a three-column grid whose Force Send button and four-icon cluster cannot yield width, so at 390px they overflowed into the centered pills and all three groups painted on top of each other                                   |
@@ -828,6 +864,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Phone and touch (web-desktop)
 
+- **HTTPS on the web interface (its setting, address, and certificate):** `WebHttpsStatus`, `readWebHttpsConfig()`, `toHttpsUrl()` in `src/shared/webHttps.ts`; `loadWebCertificate()` in `src/main/web-server/https-certificate.ts`; `createSelfSignedCertificate()` in `src/main/utils/self-signed-cert.ts`
+- **A second port, address or TLS on a Fastify server that already runs:** `openForwardingListener()` in `src/main/utils/forwarding-listener.ts`
+- **A port number the user types in the LIVE panel:** `<PortField>` in `src/renderer/components/SessionList/PortField.tsx`
 - **A desktop wizard on the web interface (whose it is, and acting on it):** `isMirroredWizard()`, `ownWizardState()` in `src/renderer/utils/wizardMirror.ts`; `controlMirroredWizard()`, `toggleWizardThinking()` in `src/renderer/services/wizardControl.ts`; `WizardRemoteAction` in `src/shared/wizardRemote.ts`
 - **The typed WebSocket protocol's version and push frames (`host_capabilities`):** `TYPED_PROTOCOL_VERSION`, `PUSH_FRAME_TYPES`, `PushFrame` in `src/shared/typedProtocol.ts`; `pushFramesFor(client)` in `src/main/web-server/services/broadcastService.ts`
 - **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.
@@ -838,7 +877,13 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Bringing the Left Bar back from a top row:** `<SidebarOpenerButton>`, `useShowSidebarOpener()` in `src/renderer/components/ui/SidebarOpenerButton.tsx`
 - **Jumping to the next unread / draft tab from anywhere in the tree:** `requestNextUnreadTab()` in `src/renderer/services/unreadNavigation.ts`
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
+- **Opening a surface with its text field focused and the iOS keyboard up:** `openWithSoftKeyboard(open)`, `softKeyboardHeight()` in `src/renderer/utils/softKeyboard.ts`; the command palette through `openCommandPalette()` in `src/renderer/services/commandPalette.ts`
+- **Opening Quick Chat (window or browser), and showing a tab that may be hidden:** `openQuickChat()` in `src/renderer/services/openQuickChat.ts`, `showAgentTab(agentId, tabId)` in `src/renderer/services/showAgentTab.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)
+- **A finger on a surface the browser cannot scroll (tap or pan):** `createTouchPan()` in `src/renderer/utils/touchPan.ts`
+- **Whether a browser tab is in Design Mode (toggle, arming, hand-off of a pick):** `useBrowserDesignMode()` in `src/renderer/hooks/ui/useBrowserDesignMode.ts`
+- **Placing a streamed frame in a tab of another shape:** `computeStreamedFrameBox()` in `src/renderer/utils/browserViewport.ts`
+- **Scroll steps over a slow link (added up while one is in flight):** `createScrollBatcher()` in `src/renderer/utils/scrollBatcher.ts`
 - **Editing an agent's env vars from a browser:** `listAgentEnvVars()`, `diffAgentEnvVarDraft()`, `applyAgentEnvVarChanges()` in `src/shared/agentEnvVarEdit.ts`
 - **A bottom sheet on a phone:** `<PhoneBottomSheet>` in `src/renderer/components/ui/PhoneBottomSheet.tsx`
 - **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetSwitchRow`, `PhoneSheetButtonRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`

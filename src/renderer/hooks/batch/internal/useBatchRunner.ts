@@ -33,11 +33,7 @@ import { historySummaryLine } from '../../../../shared/history';
 import { clearAutoResume } from '../../../stores/autoRunResumeStore';
 import { DEFAULT_BATCH_STATE, type BatchAction } from '../batchReducer';
 import { createLoopSummaryEntry } from './batchLoopSummary';
-import {
-	aggregateAutoRunHistoryTotals,
-	buildFinalSummary,
-	mergeFinalSummaryTotals,
-} from './batchFinalSummary';
+import { buildFinalSummary, reconcileFinalTotals } from './batchFinalSummary';
 import {
 	MAX_CONSECUTIVE_NO_CHANGES,
 	describeStall,
@@ -1201,6 +1197,7 @@ export function useBatchRunner({
 								usageStats,
 								contextUsage,
 								elapsedTimeMs,
+								completedAt,
 								agentSessionId,
 								success,
 								errorKind,
@@ -1401,7 +1398,7 @@ export function useBatchRunner({
 							try {
 								await onAddHistoryEntry({
 									type: 'AUTO',
-									timestamp: Date.now(),
+									timestamp: completedAt,
 									summary: shortSummary,
 									fullResponse: fullSynopsis,
 									agentSessionId,
@@ -1923,10 +1920,7 @@ export function useBatchRunner({
 
 			try {
 				const historyEntries = await window.maestro.history.getAll(undefined, sessionId);
-				finalTotals = mergeFinalSummaryTotals(
-					finalTotals,
-					aggregateAutoRunHistoryTotals(historyEntries)
-				);
+				finalTotals = reconcileFinalTotals(finalTotals, historyEntries);
 			} catch (historyError) {
 				logger.warn('[BatchProcessor] Failed to aggregate Auto Run history totals:', undefined, {
 					sessionId,

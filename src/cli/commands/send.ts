@@ -844,6 +844,7 @@ async function sendToPeer(
 						tabId,
 						text: message,
 						...(overrides ? { overrides } : {}),
+						automated: true,
 					},
 					// The host stamps the turn's History entry with this machine.
 					{ originHost: os.hostname() }

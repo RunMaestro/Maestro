@@ -6,7 +6,7 @@ The guiding principles that shape every decision in Maestro's development.
 
 ## Core Philosophy
 
-**Maestro exists to transform fractured attention into focused productivity.**
+**Maestro exists to maximize agentic output.**
 
 In a world where AI agents multiply and conversations splinter, Maestro is the conductor's podium - the single point of control from which you orchestrate an entire symphony of autonomous work.
 
