@@ -73,7 +73,7 @@ import {
 } from '../../services/hostedTurns';
 import { queuedItemHostText } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
-import { tabRunsUserEntry } from '../../../shared/maestro-lib/agents/rules';
+import { tabRunsUserEntry, userEntryAnswered } from '../../../shared/maestro-lib/agents/rules';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { runRemoteSnoozeCommand } from '../../services/snoozeActions';
 import {
@@ -2077,7 +2077,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								(queued) =>
 									queued.tabId === resolvedTabId &&
 									queued.entryId === entryId &&
-									queuedItemHostText(queued) === command
+									queuedItemHostText(queued) === command &&
+									(queued.images?.length ?? 0) === (images?.length ?? 0)
 							)
 						: -1;
 					if (waitingAt !== -1) {
@@ -2092,17 +2093,24 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						return;
 					}
 					// The line drained that copy after the main process read the transcript for it: it
-					// runs now. Its own images are named, since this tab keeps them as store refs.
-					const running = entryId
+					// runs now, or ran. Its own images are named, since this tab keeps them as store
+					// refs. A turn that failed or was cut is neither, and runs again.
+					const drained = entryId
 						? targetTab.logs.find((entry) => entry.id === entryId && entry.source === 'user')
 						: undefined;
+					const drainedEntry = drained && {
+						id: drained.id,
+						text: command,
+						images: drained.images,
+					};
 					if (
-						running &&
-						tabRunsUserEntry(
-							targetTab.logs,
-							{ id: running.id, text: command, images: running.images },
-							{ busy: targetTab.state === 'busy', startedAt: targetTab.thinkingStartTime }
-						)
+						drainedEntry &&
+						(drainedEntry.images?.length ?? 0) === (images?.length ?? 0) &&
+						(userEntryAnswered(targetTab.logs, drainedEntry, 'desktop') ||
+							tabRunsUserEntry(targetTab.logs, drainedEntry, {
+								busy: targetTab.state === 'busy',
+								startedAt: targetTab.thinkingStartTime,
+							}))
 					) {
 						reply({ success: true, tabId: resolvedTabId, queued: false });
 						return;

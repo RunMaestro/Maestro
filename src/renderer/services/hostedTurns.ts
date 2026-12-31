@@ -888,6 +888,12 @@ const unconfirmedSends = new Map<string, UnconfirmedSend[]>();
 /** How long the same words sent again are taken as that message, not as a new one. */
 export const UNCONFIRMED_SEND_MS = 10 * 60_000;
 
+/** Whether `sent` is the message with this text and these images. */
+const isSameSend = (sent: UnconfirmedSend, text: string, images: readonly string[]): boolean =>
+	sent.text === text &&
+	sent.images.length === images.length &&
+	sent.images.every((image, index) => image === images[index]);
+
 /** Forget the unconfirmed messages of a tab that `settled` names. */
 function settleUnconfirmed(key: string, settled: (sent: UnconfirmedSend) => boolean): void {
 	const left = (unconfirmedSends.get(key) ?? []).filter((sent) => !settled(sent));
@@ -918,14 +924,7 @@ export function unconfirmedEntryId(
 	);
 	const now = Date.now();
 	settleUnconfirmed(key, (sent) => now - sent.at > UNCONFIRMED_SEND_MS || shown.has(sent.entryId));
-	return unconfirmedSends
-		.get(key)
-		?.find(
-			(sent) =>
-				sent.text === text &&
-				sent.images.length === images.length &&
-				sent.images.every((image, index) => image === images[index])
-		)?.entryId;
+	return unconfirmedSends.get(key)?.find((sent) => isSameSend(sent, text, images))?.entryId;
 }
 
 /**
@@ -1135,6 +1134,12 @@ export async function sendHostedTurn(
 					opts.originHost,
 					unconfirmedEntryId(session, hostTabId as string, text, images)
 				);
+	// A kept message edited since its first copy was lost is another message: under that copy's id
+	// the host would take it for the one it has, and the edit would be dropped.
+	const editedSince = (unconfirmedSends.get(sendKey) ?? []).some(
+		(sent) => sent.entryId === opts.entryId && !isSameSend(sent, text, images)
+	);
+	const entryId = editedSince ? generateId() : (opts.entryId ?? sentBubbleId);
 	// Merge context, Send to Agent, and session recovery leave context for the tab's next turn. A
 	// local send prepends it to the prompt (`takePendingMergedContext()`); the host does the same
 	// from its own tab, so it goes there first and the transcript shows only the typed message.
@@ -1171,7 +1176,7 @@ export async function sendHostedTurn(
 		{
 			...(opts.agentContext ? { agentContext: opts.agentContext } : {}),
 			...(opts.agentNotes ? { agentNotes: opts.agentNotes } : {}),
-			...(opts.entryId || sentBubbleId ? { entryId: opts.entryId ?? sentBubbleId } : {}),
+			...(entryId ? { entryId } : {}),
 			...(opts.originHost ? { originHost: opts.originHost } : {}),
 			...(opts.automated ? { automated: true } : {}),
 		},
@@ -1188,7 +1193,7 @@ export async function sendHostedTurn(
 		}
 	);
 	if (receipt) {
-		settleUnconfirmed(sendKey, (sent) => sent.entryId === (opts.entryId ?? sentBubbleId));
+		settleUnconfirmed(sendKey, (sent) => sent.entryId === entryId);
 	}
 	// Only a turn that started keeps the bubble: the host writes the message under its id, and that
 	// copy takes its place. A message the host already had (its first receipt was lost) is there too. Queued, the host's queue card shows it, as a local queued message is a

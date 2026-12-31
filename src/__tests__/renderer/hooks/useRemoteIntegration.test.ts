@@ -3490,6 +3490,28 @@ describe('useRemoteIntegration', () => {
 				);
 			});
 
+			it.each([
+				['answered', { source: 'ai', text: 'Done.', turnEnded: true }, 0],
+				['failed', { source: 'error', text: 'Overloaded', turnEnded: true }, 1],
+			] as const)(
+				'takes a resend whose first copy just %s as the host rule says',
+				(_fate, end, queued) => {
+					mountQueuedSession(
+						{ state: 'busy' },
+						{
+							state: 'busy',
+							thinkingStartTime: Date.now() + 60_000,
+							logs: [
+								{ id: 'kept-1', timestamp: 1, source: 'user', text: 'continue' },
+								{ id: 'end-1', timestamp: 2, ...end },
+							],
+						}
+					);
+					enqueue('chan-ended-copy');
+					expect(getSession()?.executionQueue).toHaveLength(queued);
+				}
+			);
+
 			it('marks a dispatch from the other computer, and still names that computer', () => {
 				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
 				enqueue('chan-dispatched-busy', true);

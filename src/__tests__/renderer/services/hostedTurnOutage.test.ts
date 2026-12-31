@@ -486,14 +486,45 @@ describe('a message sent while the link is down is kept for a retry', () => {
 		expect(useNotificationStore.getState().toasts[0]?.message).toContain('may have taken it');
 	});
 
-	it('keeps a message under the id of its first copy when that receipt was lost', async () => {
-		const session = seed('hosted');
-		act$.mockResolvedValue({ ok: false, code: 'timeout', unknown: true, error: 'No answer.' });
-		await sendHostedTurn(session, 't1', 'sent before the drop', []);
-		const { entryId } = act$.mock.calls[0][2] as { entryId: string };
+	describe('a message kept after its first receipt was lost', () => {
+		/** Send it, lose the receipt, keep it while the host is away, and let the retry fire. */
+		async function keepAfterLostReceipt(text: string) {
+			const session = seed('hosted');
+			act$.mockResolvedValueOnce({ ok: false, code: 'timeout', unknown: true, error: 'No.' });
+			await sendHostedTurn(session, 't1', text, []);
+			keepTurnForHost(session.id, message('m1', text), UNAVAILABLE.error);
+			const entry = getRetryEntry(session.id, 't1')!;
+			useRetryStore.getState().setEntry(entry.key, { ...entry, status: 'in-flight' });
+			act$.mockResolvedValue({
+				ok: true,
+				result: { kind: 'send', receipt: { status: 'started' } },
+			});
+			return session;
+		}
+		const sentIds = () =>
+			act$.mock.calls
+				.filter(([, , action]) => action?.kind === 'send')
+				.map(([, , action]) => action.entryId as string);
 
-		keepTurnForHost(session.id, message('m1', 'sent before the drop'), UNAVAILABLE.error);
-		expect(queue()[0]).toMatchObject({ id: 'm1', keptEntryId: entryId });
+		it('goes again after the reconnect under the id of its first copy', async () => {
+			const session = await keepAfterLostReceipt('sent before the drop');
+			await sendTakenItemToHost(session.id, queue()[0]);
+			await flush();
+			expect(sentIds()).toHaveLength(2);
+			expect(sentIds()[1]).toBe(sentIds()[0]);
+		});
+
+		it('goes under an id of its own once its images were edited, so the host keeps the edit', async () => {
+			const session = await keepAfterLostReceipt('look at this one');
+			await sendTakenItemToHost(session.id, {
+				...queue()[0],
+				images: ['data:image/png;base64,AA'],
+			});
+			await flush();
+			expect(sentIds()).toHaveLength(2);
+			expect(sentIds()[1]).toEqual(expect.any(String));
+			expect(sentIds()[1]).not.toBe(sentIds()[0]);
+		});
 	});
 
 	it('a second message of the same tab waits behind the kept one, in order, and is not sent', async () => {
