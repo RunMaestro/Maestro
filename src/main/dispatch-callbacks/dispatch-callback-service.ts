@@ -146,9 +146,13 @@ async function deliverCallback(
 	// the batch summary is already in History when the batch reports done.
 	const captured = fire.output?.trim() ? fire.output : undefined;
 	let output: string | undefined = fire.awaitedAutoRun ? undefined : captured;
-	if (output === undefined) {
+	// A queued message that never started has no result, and what its tab wrote to
+	// History before it started belongs to the messages ahead of it.
+	const neverStarted = entry.queueItemId !== undefined && entry.startedAt === undefined;
+	if (output === undefined && !neverStarted) {
+		const since = entry.startedAt ?? entry.createdAt;
 		try {
-			output = await deps.getTargetOutput?.(entry.targetAgentId, entry.createdAt, {
+			output = await deps.getTargetOutput?.(entry.targetAgentId, since, {
 				tabId: entry.targetTabId,
 				autoRun: fire.awaitedAutoRun === true,
 			});

@@ -109,6 +109,37 @@ describe('dispatch callback service', () => {
 		expect(enqueue.mock.calls[0][1]).toContain('the review verdict');
 	});
 
+	it('reads history from the start of a queued turn, not from the dispatch', async () => {
+		disposeDispatchCallbacks();
+		const getTargetOutput = vi.fn(async () => undefined);
+		initDispatchCallbacks({ enqueue, getTargetOutput });
+		const registry = getDispatchCallbackRegistry()!;
+		const entry = armOne();
+		registry.bindQueuedItem(entry.callbackId, 'item-ours');
+
+		await vi.advanceTimersByTimeAsync(20_000);
+		const startedAt = Date.now();
+		registry.noteSpawn(KEY, 'item-ours');
+		registry.noteExit(KEY, 1);
+		await vi.advanceTimersByTimeAsync(5000);
+		await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+		expect(getTargetOutput).toHaveBeenCalledWith('target', startedAt, expect.anything());
+	});
+
+	it('reports no output for a queued message that never started', async () => {
+		disposeDispatchCallbacks();
+		const getTargetOutput = vi.fn(async () => 'the answer to another message');
+		initDispatchCallbacks({ enqueue, getTargetOutput, isItemQueued: () => false });
+		const registry = getDispatchCallbackRegistry()!;
+		const entry = armOne();
+		registry.bindQueuedItem(entry.callbackId, 'item-ours');
+
+		await vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000);
+		await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+		expect(getTargetOutput).not.toHaveBeenCalled();
+		expect(enqueue.mock.calls[0][1]).not.toContain('the answer to another message');
+	});
+
 	it('prefers the output the dispatched process emitted over the history reader (#2066)', async () => {
 		disposeDispatchCallbacks();
 		const getTargetOutput = vi.fn(async () => 'stale history entry');
