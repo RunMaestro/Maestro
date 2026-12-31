@@ -291,6 +291,18 @@ describe('automatic refusal side-stepping', () => {
 		expect(dispatched).toHaveLength(1);
 	});
 
+	it('passes over another provider that cannot hold a read-only turn to that', async () => {
+		const refusal = [{ type: 'provider', agentId: 'hermes' } as const, SONNET];
+		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal } });
+		refuse(queuedItem({ readOnlyMode: true }));
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(dispatched[0]).toMatchObject({
+			readOnlyMode: true,
+			turnSettings: { provider: 'claude-code', model: 'sonnet' },
+		});
+	});
+
 	it('asks once with one model: a second refusal is left standing', () => {
 		expect(refuse(queuedItem({ refusalReask: true }))).toBe(false);
 		expect(hasPendingRetry(SESSION, TAB)).toBe(false);

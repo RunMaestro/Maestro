@@ -35,7 +35,7 @@ import {
 	declinedStepMessage,
 	STEP_NOT_IN_REQUEST,
 } from '../../shared/maestro-lib/refusal/declined-step';
-import { permissionProblem } from '../../shared/maestro-lib/refusal/unattended';
+import { provesNoTool } from '../../shared/maestro-lib/refusal/unattended';
 import { redactForModel } from '../../shared/relevantContext';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { getSessionAiTab, getSessionById, updateAiTab } from '../stores/sessionStore';
@@ -44,15 +44,11 @@ import type { AITab, LogEntry, QueuedTurnSettings } from '../types';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 import { formatModelDisplayName } from '../utils/modelFamily';
+import { resolveTurnProvider } from '../utils/providerTabSessions';
 import { readFinishedTurn } from './finishedTurn';
 import { hostedTargetOf } from './hostedTurns';
 import { enqueuePromptForTab } from './queuedPrompt';
-import {
-	excerptForReask,
-	planTabReask,
-	refusalModelProblem,
-	type RefusalReaskModel,
-} from './refusalSideStep';
+import { excerptForReask, planTabReask, refusalModelProblem } from './refusalSideStep';
 
 type DeclinedStepEntry = LogEntry & { declinedStep: NonNullable<LogEntry['declinedStep']> };
 
@@ -70,7 +66,8 @@ export async function checkFinishedTurnForDecline(sessionId: string, tab: AITab)
 	const where = { agentId: sessionId, tabId: tab.id };
 	// A turn of its own that no refusal started. A Refusal model's answer has a chain, and its plan is the next model.
 	if (tab.turnDetached && !tab.turnRefusalChain) return;
-	const plan = planTabReask(session, tab);
+	// The card is worth showing either way; `prepareDeclinedStep` holds a send to the turn's mode.
+	const plan = planTabReask(session, tab, 'full');
 	if (!plan.ok) {
 		logger.info('Reply not checked', REFUSAL_LOG_CONTEXT, { ...where, reason: plan.reason });
 		return;
@@ -124,7 +121,8 @@ export async function checkFinishedTurnForDecline(sessionId: string, tab: AITab)
 		...where,
 		stepId: offer.id,
 	});
-	const nothingDone = !!tab.turnRefusalChain && !tab.turnUsedTools;
+	const nothingDone =
+		!!tab.turnRefusalChain && provesNoTool(resolveTurnProvider(tab, session), !!tab.turnUsedTools);
 	if (nothingDone || useSettingsStore.getState().refusalDeclinedStep === 'ask') {
 		await askOfferedStep(sessionId, tab.id, offer.id);
 	}
@@ -152,24 +150,25 @@ async function sendOfferedStep(
 	stepId: string
 ): Promise<string | null> {
 	const failed = new Map<string, string>();
+	let ready: string | undefined;
 	for (;;) {
-		// Read on every pass: a check takes a while, and the user may write meanwhile.
-		if (!findStep(sessionId, tabId, stepId)?.declinedStep.asked) return STEP_NOT_IN_REQUEST;
+		// All read again after a check, which takes a while: meanwhile the user may dismiss
+		// the step, write a message, or change the settings or the tab's permission mode.
+		const step = findStep(sessionId, tabId, stepId)?.declinedStep;
+		if (step?.status !== 'offered') return STEP_NOT_OPEN;
+		if (!useSettingsStore.getState().refusalSideStepEnabled) return 'Side-step refusals is off.';
+		if (!step.asked) return STEP_NOT_IN_REQUEST;
 		if (tabMovedOn(sessionId, tabId, stepId)) return TAB_MOVED_ON;
 		const request = prepareDeclinedStep(sessionId, tabId, stepId, undefined, [...failed.keys()]);
-		if (!request.ok) return [...failed.values(), request.message].join(' ');
-		if (request.alternatives > 0 || failed.size > 0) {
-			const last = request.alternatives === 0;
-			const problem = await refusalModelProblem(sessionId, tabId, request, last);
-			if (problem) {
-				const answer = `${request.preview.toModel} cannot answer now. ${problem}`;
-				if (last) return [...failed.values(), answer].join(' ');
-				failed.set(formatModelMapSlotSpec(request.slot), answer);
-				continue;
-			}
-			if (tabMovedOn(sessionId, tabId, stepId)) return TAB_MOVED_ON;
+		if (!request.ok) return failed.size > 0 ? [...failed.values()].join(' ') : request.message;
+		const last = request.alternatives === 0;
+		const spec = formatModelMapSlotSpec(request.slot);
+		if (spec === ready || (last && failed.size === 0)) {
+			return askDeclinedStep(sessionId, tabId, request);
 		}
-		return askDeclinedStep(sessionId, tabId, request);
+		const problem = await refusalModelProblem(sessionId, tabId, request, last);
+		if (problem) failed.set(spec, `${request.preview.toModel} cannot answer now. ${problem}`);
+		else ready = spec;
 	}
 }
 
@@ -239,19 +238,13 @@ export function prepareDeclinedStep(
 		return { ok: false, message: `${entry.declinedStep.toModel} was already asked for this step.` };
 	}
 	const { step, quote, asked, readOnly } = entry.declinedStep;
-	const plan = planTabReask(session, tab, undefined, entry.declinedStep.chain);
+	const mode = readOnly ? 'readonly' : resolveTabPermissionMode(tab);
+	const plan = planTabReask(session, tab, mode, undefined, entry.declinedStep.chain);
 	if (!plan.ok) return { ok: false, message: plan.message };
-	const ownProvider = plan.chain.turn.provider;
-	// Another provider may not be able to hold the turn to the limit it had.
-	const permission = readOnly ? 'readonly' : resolveTabPermissionMode(tab);
-	const problemOf = ({ settings: { provider } }: RefusalReaskModel): string | null =>
-		!provider || provider === ownProvider ? null : permissionProblem(provider, permission);
-	const left = plan.models.filter(({ slot }) => !without.includes(formatModelMapSlotSpec(slot)));
-	const [model, ...others] = left.filter((candidate) => !problemOf(candidate));
-	if (!model) {
-		const message = left.map(problemOf).find(Boolean) ?? 'No other Refusal model can take it.';
-		return { ok: false, message };
-	}
+	const [model, ...others] = plan.models.filter(
+		({ slot }) => !without.includes(formatModelMapSlotSpec(slot))
+	);
+	if (!model) return { ok: false, message: 'No other Refusal model can take it.' };
 
 	const before = tab.logs.slice(0, tab.logs.indexOf(entry));
 	const request = before.filter((candidate) => candidate.source === 'user').pop()?.text ?? '';
@@ -345,6 +338,7 @@ function summarize(sessionId: string, tabId: string): DeclinedStepSummary[] {
 		}));
 }
 
+const STEP_NOT_OPEN = 'This step was already asked for or dismissed, or is gone.';
 const TAB_MOVED_ON = 'Not sent: the tab has a newer message than this step';
 
 /** Whether anything was sent in the tab, or waits to be, after the step was declined. */

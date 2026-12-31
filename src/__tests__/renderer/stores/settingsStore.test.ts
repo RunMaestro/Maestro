@@ -1981,7 +1981,7 @@ describe('settingsStore', () => {
 				const modelMap = {
 					agent: { type: 'provider', agentId: 'codex', modelId: 'gpt-5' },
 					housekeeping: { type: 'endpoint', endpointId: 'ep-1', model: 'qwen3' },
-					refusal: { type: 'provider', agentId: 'codex' },
+					refusal: [{ type: 'provider', agentId: 'codex' }],
 				} as const;
 				vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
 					modelMap,

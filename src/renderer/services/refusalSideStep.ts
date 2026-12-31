@@ -42,6 +42,9 @@ import { readTabContextUsage } from '../utils/contextUsage';
 import { helperTurnLaunch } from '../utils/helperTurnLaunch';
 import { generateId } from '../utils/ids';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
+import { resolveTabPermissionMode } from '../../shared/agentMetadata';
+import type { LaunchPermissionMode } from '../../shared/maestro-lib/launch/env';
+import { permissionProblem } from '../../shared/maestro-lib/refusal/unattended';
 import { isAnswerEntry } from '../utils/logEntries';
 import { logger } from '../utils/logger';
 import { formatModelDisplayName } from '../utils/modelFamily';
@@ -63,11 +66,13 @@ export type RefusedExchangeRemoval = LibRefusedExchangeRemoval<LogEntry>;
 /**
  * The Refusal models the tab's latest turn can be asked again on, each with its window.
  * `reportedModel` is the model that answered, when the caller was told it. `chain` is for
- * a turn that is no longer the latest.
+ * a turn that is no longer the latest. A model of another provider that cannot hold the
+ * turn to `mode` is left out: it would have more access than the user gave the turn.
  */
 export function planTabReask(
 	session: Session,
 	tab: AITab,
+	mode: LaunchPermissionMode,
 	reportedModel = tab.lastReportedModel,
 	chain = chainOfTurn(session, tab, reportedModel)
 ): RefusalReaskPlan {
@@ -92,7 +97,13 @@ export function planTabReask(
 			),
 		};
 	};
-	const [first, ...rest] = answeringFirst(plan.candidates);
+	const problemOf = ({ target }: RefusalCandidate) =>
+		target.provider === turn.provider ? null : permissionProblem(target.provider, mode);
+	const [first, ...rest] = answeringFirst(plan.candidates).filter((one) => !problemOf(one));
+	if (!first) {
+		const message = plan.candidates.map(problemOf).find(Boolean) ?? '';
+		return { ok: false, reason: 'unsupported', message };
+	}
 	return { ok: true, models: [toModel(first), ...rest.map(toModel)], chain };
 }
 
@@ -164,6 +175,10 @@ export function decideRefusalSideStep(
 	// A hosted agent's turn and its recovery belong to its host.
 	if (hostedTargetOf(session)) return ignore('The agent is hosted; its host handles the refusal');
 
+	const readOnly =
+		sent?.readOnlyMode || tab.logs.filter((entry) => entry.source === 'user').pop()?.readOnly;
+	const mode = readOnly ? 'readonly' : resolveTabPermissionMode(tab);
+
 	return decideOnTurn<QueuedItem, LogEntry>(
 		{
 			where: { sessionId, tabId },
@@ -173,7 +188,7 @@ export function decideRefusalSideStep(
 			chain: tab.turnRefusalChain,
 			detached: !!tab.turnDetached,
 			relevantOnly: settings.refusalSideStepContext === 'relevant',
-			plan: (reportedModel) => planTabReask(session, tab, reportedModel),
+			plan: (reportedModel) => planTabReask(session, tab, mode, reportedModel),
 			contextUsage: () => readTabContextUsage(tab.usageStats, resolveTurnProvider(tab, session)),
 			buildItem: (message) =>
 				buildQueuedMessageItem({

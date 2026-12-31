@@ -129,6 +129,8 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
 	};
 	let current = first;
 	let refused: { refusal: TurnRefusal; sessionId?: string } | undefined;
+	/** What the Refusal models did before they were passed on from. */
+	const since: WorkSince = { calls: [], unlisted: false };
 	/** The Refusal models that were tried or passed over, and why each could not take the turn. */
 	const asked: string[] = [];
 	const passedOver: string[] = [];
@@ -143,7 +145,7 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
 	};
 
 	/** The request again on the agent's own model, as if side-stepping were off. */
-	const ownFallback = (reason: string, reaskStarted: boolean): SideStepAttempt | null => {
+	const ownFallback = (reason: string): SideStepAttempt | null => {
 		settle('side-step-failed');
 		const runOn = parseRunOnTarget(input.turn.runOn);
 		if (!runOn.ok || runOn.target.type !== 'provider') {
@@ -153,7 +155,7 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
 		say(`Refusal not side-stepped: ${reason} Asking the agent's own model with its own fallback.`);
 		return {
 			kind: 'own-fallback',
-			...continuation(input, refused, { resume: true, reaskStarted }),
+			...continuation(input, refused, since, { resume: true }),
 			disableProviderFallback: false,
 		};
 	};
@@ -166,9 +168,8 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
 		refusal: TurnRefusal,
 		reason?: string
 	): Promise<SideStepAttempt | null> => {
-		const reaskStarted = current.kind === 'refusal-model';
 		const giveUp = (why: string) =>
-			ownFallback([reason, ...passedOver, why].filter(Boolean).join(' '), reaskStarted);
+			ownFallback([reason, ...passedOver, why].filter(Boolean).join(' '));
 		const runOn = parseRunOnTarget(input.turn.runOn);
 		// `wouldSideStepRefusal` read the same value, so a malformed one never gets here.
 		const turn: RefusedTurn = {
@@ -216,7 +217,7 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
 			});
 			return {
 				kind: 'refusal-model',
-				...continuation(input, refused, { resume: !notWhole, reaskStarted }),
+				...continuation(input, refused, since, { resume: !notWhole }),
 				target,
 				disableProviderFallback: false,
 			};
@@ -226,7 +227,7 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
 
 	/** Whether the Refusal model's reply declines the request, while another model is left. */
 	const declinedInProse = async (ended: EndedAttempt): Promise<boolean> => {
-		if (!input.judge || !ended.reply || ended.usedTools !== false) return false;
+		if (!input.judge || !ended.reply || !ranNoTool(current, ended)) return false;
 		if (!refusalModelsLeft(readModelMap(input.read).refusal, asked).ok) return false;
 		const verdict = await input.judge({ request: input.prompt, reply: ended.reply });
 		return verdict.status === 'declined';
@@ -241,8 +242,13 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
 			return nextModel(refusal);
 		}
 		if (current.kind === 'refusal-model' && refused) {
-			if (refusal) return nextModel(refused.refusal, 'The Refusal model refused too.');
+			if (refusal) {
+				since.calls.push(...(refusal.toolCalls ?? []));
+				return nextModel(refused.refusal, 'The Refusal model refused too.');
+			}
 			if (!ended.succeeded) {
+				// A turn that failed has no list of its steps.
+				if (!ranNoTool(current, ended)) since.unlisted = true;
 				return nextModel(refused.refusal, 'The Refusal model did not finish the turn.');
 			}
 			if (await declinedInProse(ended)) {
@@ -262,6 +268,15 @@ export function createUnattendedSideStep(input: UnattendedTurn): UnattendedSideS
 			return attempt;
 		},
 	};
+}
+
+/** Whether it is certain that a turn on `provider` ran no tool. Not known counts as no. */
+export function provesNoTool(provider: string, usedTools: boolean | undefined): boolean {
+	return usedTools === false && getAgentDefinition(provider)?.toolCallsUnreported !== true;
+}
+
+function ranNoTool({ target }: SideStepAttempt, { usedTools }: EndedAttempt): boolean {
+	return !!target && provesNoTool(target.provider, usedTools);
 }
 
 /** Why this caller's turn cannot run on `target`, or null when it can. */
@@ -312,20 +327,31 @@ function wholeSessionProblem(
 	);
 }
 
+/** What was done after the refused turn, by the models asked since. */
+interface WorkSince {
+	calls: RefusedTurnToolCall[];
+	/** One of them may have done something that is not in `calls`. */
+	unlisted: boolean;
+}
+
 /** The request for an attempt that follows a refused one, and the session it goes to. */
 function continuation(
 	input: UnattendedTurn,
 	refused: { refusal: TurnRefusal; sessionId?: string } | undefined,
-	{ resume, reaskStarted }: { resume: boolean; reaskStarted: boolean }
+	since: WorkSince,
+	{ resume }: { resume: boolean }
 ): Pick<SideStepAttempt, 'prompt' | 'resumeSessionId'> {
 	const calls = refused?.refusal.toolCalls ?? [];
-	const worked = calls.length > 0 || reaskStarted;
+	const worked = calls.length > 0 || since.calls.length > 0 || since.unlisted;
 	// Nothing was done and nothing came before, so a clean session is the same turn again.
 	if (!worked && !input.resumeSessionId) return { prompt: input.prompt };
 
 	const sessionId = resume ? (refused?.sessionId ?? input.resumeSessionId) : undefined;
 	return {
-		prompt: worked ? `${input.prompt}\n\n${continueNote(calls, !!sessionId)}` : input.prompt,
+		// The session holds the refused turn's steps, and none of another session's.
+		prompt: worked
+			? `${input.prompt}\n\n${continueNote([...(sessionId ? [] : calls), ...since.calls], since.unlisted)}`
+			: input.prompt,
 		...(sessionId ? { resumeSessionId: sessionId } : {}),
 	};
 }
@@ -334,9 +360,9 @@ function continuation(
  * After the request and not before it: a request can be a slash command, which a
  * provider reads only at the start.
  */
-function continueNote(calls: readonly RefusedTurnToolCall[], inSession: boolean): string {
+function continueNote(calls: readonly RefusedTurnToolCall[], unlisted: boolean): string {
 	const done =
-		inSession || calls.length === 0
+		calls.length === 0
 			? ['An earlier attempt at this request was cut off before it finished.']
 			: [
 					'An earlier attempt at this request was cut off before it finished. These steps ran:',
@@ -347,6 +373,7 @@ function continueNote(calls: readonly RefusedTurnToolCall[], inSession: boolean)
 	return [
 		'---',
 		...done,
+		...(unlisted ? ['It may have run steps that are not listed here.'] : []),
 		'What it changed is still in place. Continue from there: check the current state first, and do not repeat a step that changed or sent something.',
 	].join('\n');
 }

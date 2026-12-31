@@ -7,6 +7,7 @@ import {
 	type EndedAttempt,
 	type SideStepAttempt,
 	type UnattendedTurn,
+	provesNoTool,
 } from '../unattended';
 
 const SETTINGS: Record<string, unknown> = {
@@ -189,6 +190,47 @@ describe('createUnattendedSideStep', () => {
 			await steps.next(refused());
 			expect(await steps.next({ ...answered, usedTools: false })).toBeNull();
 		});
+	});
+
+	describe('a Refusal model that did something before it was passed on from', () => {
+		const settings = {
+			modelMap: {
+				refusal: [
+					{ type: 'provider', agentId: 'claude-code', modelId: 'claude-sonnet-5-6' },
+					{ type: 'provider', agentId: 'claude-code', modelId: 'claude-haiku-5-5' },
+				],
+			},
+		};
+
+		it('has its steps listed for the next one', async () => {
+			const steps = plan({ settings })!;
+			await steps.next(refused());
+			const next = await steps.next(
+				refused({ toolCalls: [{ name: 'Bash', input: { command: 'git push origin main' } }] })
+			);
+			expect(next).toMatchObject({ target: { model: 'claude-haiku-5-5' } });
+			expect(next?.prompt).toContain('git push origin main');
+		});
+
+		it('is said to have done more than is listed when that is not known', async () => {
+			const steps = plan({ settings })!;
+			await steps.next(refused());
+			const next = await steps.next({ succeeded: false, stopped: false });
+			expect(next?.prompt).toContain('steps that are not listed');
+		});
+
+		it('adds nothing when it ran no tool', async () => {
+			const steps = plan({ settings })!;
+			await steps.next(refused());
+			const next = await steps.next({ succeeded: false, stopped: false, usedTools: false });
+			expect(next?.prompt).toBe('scan the host');
+		});
+	});
+
+	it('takes no word for it that a provider which reports no tools ran none', () => {
+		expect(provesNoTool('claude-code', false)).toBe(true);
+		expect(provesNoTool('claude-code', undefined)).toBe(false);
+		expect(provesNoTool('factory-droid', false)).toBe(false);
 	});
 
 	it('says why a target the caller cannot run was passed over', async () => {

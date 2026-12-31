@@ -1199,7 +1199,7 @@ describe('useAgentErrorListener', () => {
 			refusalSideStepEnabled: true,
 			modelMap: {
 				...DEFAULT_MODEL_MAP,
-				refusal: { type: 'provider', agentId: 'codex' },
+				refusal: [{ type: 'provider', agentId: 'codex' }],
 			},
 		});
 		const tab = createMockAITab({

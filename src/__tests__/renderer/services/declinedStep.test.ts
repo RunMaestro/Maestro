@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+	dismissDeclinedStep,
 	askDeclinedStep,
 	checkFinishedTurnForDecline,
 	prepareDeclinedStep,
@@ -224,6 +225,39 @@ describe('a Refusal model that declines in its reply', () => {
 	it('leaves the step on a card when the turn ran a tool', async () => {
 		await checkFinishedTurnForDecline(S, seed({ ...reask, turnUsedTools: true }));
 		expect(tab().logs.at(-1)!.declinedStep).toMatchObject({ status: 'offered' });
+		expect(queue()).toEqual([]);
+	});
+
+	it('leaves the step on a card when the provider does not report its tools', async () => {
+		await checkFinishedTurnForDecline(
+			S,
+			seed({
+				...reask,
+				turnProvider: 'factory-droid',
+				turnRefusalChain: { ...reask.turnRefusalChain!, asked: ['provider:factory-droid'] },
+			})
+		);
+		expect(tab().logs.at(-1)!.declinedStep).toMatchObject({ status: 'offered' });
+		expect(queue()).toEqual([]);
+	});
+
+	it.each([
+		['the step is dismissed', () => dismissDeclinedStep(S, T, tab().logs.at(-1)!.id)],
+		[
+			'side-stepping is turned off',
+			() => useSettingsStore.setState({ refusalSideStepEnabled: false }),
+		],
+	])('sends nothing when %s during the check', async (_when, change) => {
+		const third = { ...NEXT, modelId: 'haiku' };
+		useSettingsStore.setState({
+			modelMap: { ...DEFAULT_MODEL_MAP, refusal: [CLOUD, NEXT, third] },
+		});
+		ready.mockImplementation(async () => {
+			change();
+			return 'ready';
+		});
+		await checkFinishedTurnForDecline(S, seed(reask));
+		expect(ready).toHaveBeenCalledOnce();
 		expect(queue()).toEqual([]);
 	});
 
