@@ -38,7 +38,11 @@ const QUESTION_INTENT_RE =
 
 /** Explicit request to pick. Counts anywhere in the text. */
 const CHOICE_REQUEST_RE =
-	/\b((?:choose|pick|select) (?:one|between|from|either|an? option|an? number)|(?:reply|respond|answer) (?:with )?\d|let me know which|do you prefer|prefer me to)\b|\boptions:/i;
+	/\b((?:choose|pick|select)\s+(?:one|between|from|either|an?\s+option|an?\s+number)|(?:reply|respond|answer)\s+(?:with\s+)?\d|let\s+me\s+know\s+which|do\s+you\s+prefer|prefer\s+me\s+to)\b|\boptions:/i;
+
+/** A sentence that opens with a command to pick and ends in a colon: "Choose a strategy:". */
+const CHOICE_COMMAND_RE =
+	/(?:^|[.!?]\s)[ \t*_]*(?:please\s+)?(?:choose|pick|select)\b[^\n:.!?]{0,80}:/im;
 
 /**
  * Words that signal a choice, but only inside a question. "or", "option" and
@@ -74,6 +78,7 @@ export function looksLikeAsking(content: string): boolean {
 		content.trim().endsWith('?') ||
 		QUESTION_INTENT_RE.test(content) ||
 		CHOICE_REQUEST_RE.test(content) ||
+		CHOICE_COMMAND_RE.test(content) ||
 		asksWithChoiceWord(content)
 	);
 }
