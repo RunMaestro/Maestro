@@ -21,16 +21,19 @@ const TIMEOUT = 60_000;
 /**
  * Stands in for npm. `run <script>` logs start and end, and in between waits for
  * `<JOB>.go` to exist. validate:push:run calls lint through the lock, as the real
- * one does.
+ * one does. With WORKER it starts a process of its own, as vitest does.
  */
 const FAKE_NPM = `
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-const { JOB, ROOT, HEAVY_CHECK, FAIL, TOUCH } = process.env;
+const { JOB, ROOT, HEAVY_CHECK, FAIL, TOUCH, WORKER } = process.env;
 const [, script, ...args] = process.argv.slice(2);
 const log = (what) => fs.appendFileSync(ROOT + '/log', what + ' ' + JOB + ' ' + script + '\\n');
 log('start');
 if (args.length) fs.writeFileSync(ROOT + '/args', JSON.stringify(args));
+if (WORKER && script !== 'worker') {
+	spawn(process.execPath, [process.argv[1], 'run', 'worker'], { stdio: 'inherit' });
+}
 while (!fs.existsSync(ROOT + '/' + JOB + '.go')) await new Promise((r) => setTimeout(r, 20));
 if (TOUCH) fs.writeFileSync(TOUCH, 'edited during the run');
 if (script === 'validate:push:run') {
@@ -174,6 +177,27 @@ describe('the machine-wide lock', () => {
 			await until(() => expect(b.output).toContain('is waiting for'));
 
 			a.child.kill('SIGKILL');
+			expect(await b.exit).toBe(0);
+			expect(log()).toContain('end b test:run');
+		},
+		TIMEOUT
+	);
+
+	it(
+		'stops the work of a wrapper that was killed, and still goes to the next in line',
+		async () => {
+			const a = start('a', ['test:run'], { WORKER: '1' });
+			await until(() => expect(log()).toContain('start a worker'));
+			const b = start('b', ['test:run']);
+			await until(() => expect(b.output).toContain('is waiting for'));
+
+			a.child.kill('SIGKILL');
+			// Its npm and the worker share its output, so this settles when all three are gone.
+			// Nothing has told them to finish.
+			await a.exit;
+			expect(log().filter((line) => line.startsWith('end a'))).toEqual([]);
+
+			go('b');
 			expect(await b.exit).toBe(0);
 			expect(log()).toContain('end b test:run');
 		},
