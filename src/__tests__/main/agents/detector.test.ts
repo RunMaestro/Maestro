@@ -92,6 +92,7 @@ vi.mock('fs', async () => {
 
 // Get mocked modules
 import { execFileNoThrow } from '../../../main/utils/execFile';
+import { clearOpenCodeEffortCache } from '../../../main/agents/opencode-effort';
 import { logger } from '../../../main/utils/logger';
 import { primeOmpModelCatalog, computeOmpCatalogKey } from '../../../main/agents/omp-model-catalog';
 import * as fs from 'fs';
@@ -2195,6 +2196,8 @@ describe('agent-detector', () => {
 
 	describe('discoverConfigOptions', () => {
 		describe('OpenCode effort levels', () => {
+			beforeEach(() => clearOpenCodeEffortCache());
+
 			const catalogue = JSON.stringify({
 				data: [
 					{ providerID: 'synthetic', id: 'ergo', variants: [{ id: 'low' }, { id: 'max' }] },
@@ -2210,7 +2213,7 @@ describe('agent-detector', () => {
 					if (cmd === '/usr/bin/opencode' && args[0] === '--version') {
 						return { stdout: version, stderr: '', exitCode: 0 };
 					}
-					if (cmd === '/usr/bin/opencode' && args[0] === 'api') {
+					if (cmd === '/usr/bin/opencode' && (args[0] === 'api' || args[1] === '--verbose')) {
 						return { stdout: readCatalogue(), stderr: '', exitCode: 0 };
 					}
 					return { stdout: '', stderr: 'not found', exitCode: 1 };
@@ -2238,9 +2241,23 @@ describe('agent-detector', () => {
 				expect(await levels()).toEqual(['', 'low', 'max']);
 			});
 
-			it('offers nothing on 1.x, which does not know provider/model#variant', async () => {
-				mockOpenCode('1.17.13\n', () => catalogue);
+			it('offers the variants a 1.x install lists', async () => {
+				mockOpenCode(
+					'1.17.13\n',
+					() => `synthetic/ergo\n${JSON.stringify({ variants: { low: {}, max: {} } }, null, 2)}\n`
+				);
+				expect(
+					await detector.discoverConfigOptions(
+						'opencode',
+						'reasoningEffort',
+						false,
+						'synthetic/ergo'
+					)
+				).toEqual(['', 'low', 'max']);
+			});
 
+			it('offers nothing before 1.1.1, which has no way to take a level', async () => {
+				mockOpenCode('1.1.0\n', () => catalogue);
 				expect(
 					await detector.discoverConfigOptions(
 						'opencode',
@@ -2249,6 +2266,20 @@ describe('agent-detector', () => {
 						'synthetic/ergo'
 					)
 				).toEqual([]);
+			});
+
+			it('re-reads the levels after a forced model discovery', async () => {
+				let answer = catalogue;
+				mockOpenCode('opencode v2.5.1\n', () => answer);
+				const levels = () =>
+					detector.discoverConfigOptions('opencode', 'reasoningEffort', false, 'synthetic/ergo');
+
+				expect(await levels()).toEqual(['', 'low', 'max']);
+				answer = catalogue.replace('"max"', '"high"');
+				await detector.discoverModels('opencode');
+				expect(await levels()).toEqual(['', 'low', 'max']);
+				await detector.discoverModels('opencode', true);
+				expect(await levels()).toEqual(['', 'low', 'high']);
 			});
 		});
 

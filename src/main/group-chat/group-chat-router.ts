@@ -63,6 +63,7 @@ import { isAgentOwnWorkingDirectory } from '../agents/claudeSpawnCore';
 import { powerManager } from '../power-manager';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
+import { withEffortSupport } from '../agents/opencode-effort';
 import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../utils/agent-args';
 import { getPrompt } from '../prompt-manager';
 import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
@@ -1361,16 +1362,24 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 				cwd: moderatorWorkingDir,
 				readOnlyMode: true,
 			});
-			const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
-				agentConfigValues,
-				sessionCustomModel: chat.moderatorConfig?.customModel,
-				sessionCustomArgs: chat.moderatorConfig?.customArgs,
-				sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
-				readOnlyMode: true,
-				inheritedEnv: inheritedSpawnEnv({
-					remote: !!chat.moderatorConfig?.sshRemoteConfig?.enabled,
-				}),
-			});
+			const configResolution = applyAgentConfigOverrides(
+				agent,
+				baseArgs,
+				await withEffortSupport(
+					agent.id,
+					{ command, remote: !!chat.moderatorConfig?.sshRemoteConfig?.enabled },
+					{
+						agentConfigValues,
+						sessionCustomModel: chat.moderatorConfig?.customModel,
+						sessionCustomArgs: chat.moderatorConfig?.customArgs,
+						sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
+						readOnlyMode: true,
+						inheritedEnv: inheritedSpawnEnv({
+							remote: !!chat.moderatorConfig?.sshRemoteConfig?.enabled,
+						}),
+					}
+				)
+			);
 
 			// For Gemini CLI: only disable workspace sandbox when read-only mode is
 			// CLI-enforced. Without hard read-only enforcement, removing the sandbox
@@ -2226,17 +2235,26 @@ export async function routeModeratorResponse(
 				permissionMode: readOnly ? 'readonly' : 'full',
 				agentSessionId: participant.agentSessionId,
 			});
-			const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
-				agentConfigValues,
-				sessionCustomModel: matchingSession?.customModel,
-				sessionCustomArgs: matchingSession?.customArgs,
-				sessionCustomEnvVars: matchingSession?.customEnvVars,
-				sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
-				readOnlyMode: readOnly ?? false,
-				inheritedEnv: inheritedSpawnEnv({
-					remote: !!matchingSession?.sshRemoteConfig?.enabled,
-				}),
-			});
+			const spawnCommand = await participantBinary(agent, matchingSession);
+			const configResolution = applyAgentConfigOverrides(
+				agent,
+				baseArgs,
+				await withEffortSupport(
+					agent.id,
+					{ command: spawnCommand, remote: !!matchingSession?.sshRemoteConfig?.enabled },
+					{
+						agentConfigValues,
+						sessionCustomModel: matchingSession?.customModel,
+						sessionCustomArgs: matchingSession?.customArgs,
+						sessionCustomEnvVars: matchingSession?.customEnvVars,
+						sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
+						readOnlyMode: readOnly ?? false,
+						inheritedEnv: inheritedSpawnEnv({
+							remote: !!matchingSession?.sshRemoteConfig?.enabled,
+						}),
+					}
+				)
+			);
 
 			try {
 				// Emit participant state change to show this participant is working
@@ -2244,7 +2262,6 @@ export async function routeModeratorResponse(
 				logger.debug(`[GroupChat:Debug] Emitted participant state: working`);
 
 				// Log spawn details for debugging
-				const spawnCommand = await participantBinary(agent, matchingSession);
 				const spawnArgs = configResolution.args;
 				logger.debug(`[GroupChat:Debug] Spawn command: ${spawnCommand}`);
 				logger.debug(`[GroupChat:Debug] Spawn args: ${JSON.stringify(spawnArgs)}`);
@@ -2689,16 +2706,24 @@ Review the agent responses above. Either:
 		cwd: moderatorCwd(moderatorSsh),
 		readOnlyMode: true,
 	});
-	const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
-		agentConfigValues,
-		sessionCustomModel: chat.moderatorConfig?.customModel,
-		sessionCustomArgs: chat.moderatorConfig?.customArgs,
-		sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
-		readOnlyMode: true,
-		inheritedEnv: inheritedSpawnEnv({
-			remote: !!chat.moderatorConfig?.sshRemoteConfig?.enabled,
-		}),
-	});
+	const configResolution = applyAgentConfigOverrides(
+		agent,
+		baseArgs,
+		await withEffortSupport(
+			agent.id,
+			{ command, remote: !!chat.moderatorConfig?.sshRemoteConfig?.enabled },
+			{
+				agentConfigValues,
+				sessionCustomModel: chat.moderatorConfig?.customModel,
+				sessionCustomArgs: chat.moderatorConfig?.customArgs,
+				sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
+				readOnlyMode: true,
+				inheritedEnv: inheritedSpawnEnv({
+					remote: !!chat.moderatorConfig?.sshRemoteConfig?.enabled,
+				}),
+			}
+		)
+	);
 
 	// For Gemini CLI: only disable workspace sandbox when read-only mode is
 	// CLI-enforced (same rationale as moderator spawn above)
@@ -2881,23 +2906,31 @@ export async function respawnParticipantWithRecovery(
 		// No agentSessionId - we're starting fresh after session recovery
 	});
 
-	const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
-		agentConfigValues,
-		sessionCustomModel: matchingSession?.customModel,
-		sessionCustomArgs: matchingSession?.customArgs,
-		sessionCustomEnvVars: matchingSession?.customEnvVars,
-		sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
-		readOnlyMode: readOnly ?? false,
-		inheritedEnv: inheritedSpawnEnv({
-			remote: !!matchingSession?.sshRemoteConfig?.enabled,
-		}),
-	});
+	const recoveryCommand = await participantBinary(agent, matchingSession);
+	const configResolution = applyAgentConfigOverrides(
+		agent,
+		baseArgs,
+		await withEffortSupport(
+			agent.id,
+			{ command: recoveryCommand, remote: !!matchingSession?.sshRemoteConfig?.enabled },
+			{
+				agentConfigValues,
+				sessionCustomModel: matchingSession?.customModel,
+				sessionCustomArgs: matchingSession?.customArgs,
+				sessionCustomEnvVars: matchingSession?.customEnvVars,
+				sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
+				readOnlyMode: readOnly ?? false,
+				inheritedEnv: inheritedSpawnEnv({
+					remote: !!matchingSession?.sshRemoteConfig?.enabled,
+				}),
+			}
+		)
+	);
 
 	// Emit participant state change to show this participant is working
 	groupChatEmitters.emitParticipantState?.(groupChatId, participantName, 'working');
 
 	// Spawn the recovery process - with SSH wrapping if configured
-	const recoveryCommand = await participantBinary(agent, matchingSession);
 	logger.debug(`[GroupChat:Debug] Recovery spawn command: ${recoveryCommand}`);
 	logger.debug(`[GroupChat:Debug] Recovery spawn args count: ${configResolution.args.length}`);
 

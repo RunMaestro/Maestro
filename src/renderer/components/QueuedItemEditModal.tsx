@@ -75,8 +75,10 @@ export function QueuedItemEditModal({
 	// Options come from the agent's own provider, never a hardcoded list: Claude
 	// Code's thinking levels and Codex's reasoning efforts are different sets.
 	const providerOptions = useAgentModelEffortOptions(session?.toolType, session, {
-		customModel: turnSettings.model,
-		customEffort: turnSettings.effort,
+		// Only this message's own capture. A field it leaves out means the provider
+		// default, not whatever the live agent is set to now.
+		model: turnSettings.model,
+		effort: turnSettings.effort,
 	});
 	const inheritedModel = providerOptions.defaultModel;
 	const agentProgram = session?.cyberAccessProgram;

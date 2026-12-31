@@ -31,6 +31,9 @@ import { useCodexModelAccess } from './useCodexModelAccess';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { describeModelsRefresh, summarizeModelsRefresh } from '../../../shared/agentModelsRefresh';
 
+/** Stable identity, so an empty answer does not re-render its readers. */
+const NO_EFFORTS: string[] = [];
+
 export interface AgentModelEffortOptions {
 	/** Model ids the agent offers. Empty when the agent has no model selection. */
 	models: string[];
@@ -70,27 +73,43 @@ export interface AgentModelEffortOptions {
  *
  * @param model - The model override in force; empty means the provider-level
  *   configured model. Ignored unless the provider's levels differ per model.
+ * @returns `efforts` is empty until the levels of THIS agent and model arrive:
+ *   the previous model's list would offer levels the new one may not have.
  */
 export function useAgentEffortOptions(
 	agentId: string | undefined,
 	model: string | undefined,
-	/**
-	 * Bumped by an explicit Refresh. A non-zero value re-reads the levels past the
-	 * main-process cache, so a partial or failed first read can be recovered.
-	 */
-	refreshNonce = 0
+	options: {
+		/**
+		 * The agent runs on an SSH host. Per-model levels are read on this machine
+		 * and a remote turn is sent without one, so none are offered there.
+		 */
+		remote?: boolean;
+		/**
+		 * Bumped by an explicit Refresh. Each new value re-reads the levels once
+		 * past the main-process cache, so a partial or failed first read can be
+		 * recovered.
+		 */
+		refreshNonce?: number;
+	} = {}
 ): { efforts: string[]; loaded: boolean } {
-	const effortModel = hasPerModelEffort(agentId) ? model || '' : '';
+	const { remote = false, refreshNonce = 0 } = options;
+	const perModel = hasPerModelEffort(agentId);
+	const unavailable = perModel && remote;
+	const effortModel = perModel ? model || '' : '';
 	const key = `${agentId ?? ''}\n${effortModel}`;
 	const [result, setResult] = useState<{ key: string | null; efforts: string[] }>({
 		key: null,
 		efforts: [],
 	});
 
+	const handledNonceRef = useRef(refreshNonce);
+
 	useEffect(() => {
-		if (!agentId) return;
+		if (!agentId || unavailable) return;
 		let stale = false;
-		const forceRefresh = refreshNonce > 0;
+		const forceRefresh = refreshNonce !== handledNonceRef.current;
+		handledNonceRef.current = refreshNonce;
 		const read = (optionKey: string) =>
 			(effortModel
 				? window.maestro.agents.getConfigOptions(agentId, optionKey, forceRefresh, effortModel)
@@ -105,9 +124,11 @@ export function useAgentEffortOptions(
 		return () => {
 			stale = true;
 		};
-	}, [agentId, effortModel, key, refreshNonce]);
+	}, [agentId, effortModel, key, refreshNonce, unavailable]);
 
-	return { efforts: result.efforts, loaded: result.key === key };
+	if (unavailable) return { efforts: NO_EFFORTS, loaded: true };
+	const loaded = result.key === key;
+	return { efforts: loaded ? result.efforts : NO_EFFORTS, loaded };
 }
 
 /**
@@ -122,8 +143,10 @@ export function useAgentEffortOptions(
  *   agent with a Daybreak program is offered only the models its account's
  *   `models_cache.json` says accept that program: any other model fails every
  *   turn ("Daybreak is unavailable for model ...").
- * @param turn - The tab's (or queued message's) own model and effort, which win
- *   over the agent's. Read only for a provider whose levels differ per model.
+ * @param inForce - The model and effort this surface edits, already resolved by
+ *   the caller: a tab falls back to its agent, a queued message does not. An
+ *   empty one means the provider-level configured value. Read only for a provider
+ *   whose levels differ per model.
  */
 export function useAgentModelEffortOptions(
 	agentId?: string,
@@ -131,21 +154,18 @@ export function useAgentModelEffortOptions(
 		cyberAccessProgram?: string;
 		customEnvVars?: Record<string, string>;
 		sessionSshRemoteConfig?: { enabled?: boolean } | null;
-		customModel?: string;
-		customEffort?: string;
 	} | null,
-	turn?: { customModel?: string; customEffort?: string } | null
+	inForce?: { model?: string; effort?: string }
 ): AgentModelEffortOptions {
 	const [models, setModels] = useState<string[]>([]);
 	const [defaultModel, setDefaultModel] = useState('');
 	const [defaultEffort, setDefaultEffort] = useState('');
 	const [agentLoaded, setAgentLoaded] = useState(false);
 	const [effortRefreshNonce, setEffortRefreshNonce] = useState(0);
-	const effortOptions = useAgentEffortOptions(
-		agentId,
-		turn?.customModel || agent?.customModel,
-		effortRefreshNonce
-	);
+	const effortOptions = useAgentEffortOptions(agentId, inForce?.model, {
+		remote: !!agent?.sessionSshRemoteConfig?.enabled,
+		refreshNonce: effortRefreshNonce,
+	});
 	const [refreshingModels, setRefreshingModels] = useState(false);
 
 	// Read after the refresh's await: the surface may have moved to another
@@ -265,9 +285,10 @@ export function useAgentModelEffortOptions(
 		};
 	}, [models, codexAccess, program]);
 
-	// An effort left over from another model stays in the list. The provider
-	// refuses it, so the user must be able to see it and clear it.
-	const currentEffort = turn?.customEffort || agent?.customEffort;
+	// An effort left over from another model stays in the list. Turns leave it off
+	// while the model does not list it, but it is still saved, so the user must be
+	// able to see it and clear it.
+	const currentEffort = inForce?.effort;
 	const efforts = useMemo(() => {
 		const offered = effortOptions.efforts;
 		if (!hasPerModelEffort(agentId) || !currentEffort || offered.includes(currentEffort)) {

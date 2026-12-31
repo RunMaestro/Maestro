@@ -177,9 +177,10 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	const [maxAutoResumes, setMaxAutoResumes] = useState(AUTO_RESUME_DEFAULT_MAX_ATTEMPTS);
 	const [availableModels, setAvailableModels] = useState<string[]>([]);
 	// The levels the run's model takes: its own pick, else the agent's model.
-	const { efforts: availableEfforts } = useAgentEffortOptions(
+	const { efforts: availableEfforts, loaded: effortsLoaded } = useAgentEffortOptions(
 		activeSession?.toolType,
-		runModel || activeSession?.customModel
+		runModel || activeSession?.customModel,
+		{ remote: !!activeSession?.sessionSshRemoteConfig?.enabled }
 	);
 
 	// Fetch the model options for the agent behind this run. Uses a
@@ -212,8 +213,9 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		if (runModel && !availableModels.includes(runModel)) setRunModel('');
 	}, [availableModels, runModel]);
 	useEffect(() => {
-		if (runEffort && !availableEfforts.includes(runEffort)) setRunEffort('');
-	}, [availableEfforts, runEffort]);
+		// The list is empty while it loads, which says nothing about the pick.
+		if (effortsLoaded && runEffort && !availableEfforts.includes(runEffort)) setRunEffort('');
+	}, [availableEfforts, effortsLoaded, runEffort]);
 
 	// Spec-Driven Auto Run: documents, task counts, loop mode.
 	const {

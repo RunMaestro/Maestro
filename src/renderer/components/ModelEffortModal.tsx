@@ -200,9 +200,9 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		refreshingModels,
 	} = useAgentModelEffortOptions(agentId, activeSession, {
 		// The highlighted model, so the levels follow it before it is applied.
-		customModel: pickedModel ?? tab?.customModel,
+		model: (pickedModel ?? tab?.customModel) || activeSession?.customModel,
 		// A level kept from the old model must not follow the user to a new one.
-		customEffort: pickedModel === null ? tab?.customEffort : undefined,
+		effort: pickedModel === null ? tab?.customEffort || activeSession?.customEffort : undefined,
 	});
 	const { model: currentModel, effort: currentEffort } = resolveModelEffort(tab, activeSession, {
 		defaultModel,
@@ -305,18 +305,36 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	 */
 	const handleConfirm = useCallback(
 		(overrides?: { model?: string; effort?: string }) => {
-			pickTabModel(tabId, overrides?.model ?? selectedModel, daybreak, draftDaybreak?.on);
-			const perModel = hasPerModelEffort(agentId);
-			if (effortOptions.length > 0 || perModel) {
-				const { setTabEffort } = useTabStore.getState();
-				const effort = overrides?.effort ?? selectedEffort;
-				// The provider refuses a level the chosen model does not list.
-				const refused = perModel && loaded && !effortOptions.includes(effort);
-				setTabEffort(tabId, refused ? undefined : effort || undefined);
+			const model = overrides?.model ?? selectedModel;
+			pickTabModel(tabId, model, daybreak, draftDaybreak?.on);
+			const { setTabEffort } = useTabStore.getState();
+			if (hasPerModelEffort(agentId)) {
+				// Write only a level the user picked here and the committed model is
+				// known to list ('' clears, which fits any model). Otherwise the saved
+				// level stays: turns leave it off while the model does not list it, and
+				// it applies again when the user goes back to a model that does.
+				const picked = overrides?.effort ?? pickedEffort;
+				const listed = loaded && model === selectedModel && effortOptions.includes(picked ?? '');
+				if (picked === '' || (picked !== null && listed)) {
+					setTabEffort(tabId, picked || undefined);
+				}
+			} else if (effortOptions.length > 0) {
+				setTabEffort(tabId, (overrides?.effort ?? selectedEffort) || undefined);
 			}
 			onClose();
 		},
-		[tabId, selectedModel, selectedEffort, effortOptions.length, daybreak, draftDaybreak, onClose]
+		[
+			agentId,
+			tabId,
+			selectedModel,
+			selectedEffort,
+			pickedEffort,
+			effortOptions,
+			loaded,
+			daybreak,
+			draftDaybreak,
+			onClose,
+		]
 	);
 
 	const handleKeyDown = useCallback(

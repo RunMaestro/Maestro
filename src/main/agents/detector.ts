@@ -32,7 +32,8 @@ import {
 import { AGENT_DEFINITIONS, type AgentConfig } from './definitions';
 import { resolveConfigDirKeyFromEnv } from './claudeSpawnCore';
 import { discoverModelsFromLocalConfigs } from './opencode-config';
-import { hasPerModelEffort, readOpenCodeModelVariants } from '../../shared/opencodeModelVariant';
+import { clearOpenCodeEffortCache, getOpenCodeEffortSupport } from './opencode-effort';
+import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
 import { isWindows } from '../../shared/platformDetection';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import { capabilitySnapshots } from './capability-snapshot';
@@ -326,9 +327,6 @@ function readClaudeStatsCacheModelIds(): string[] {
 /** Default cache TTL: 5 minutes (model lists don't change frequently) */
 const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 
-/** Bound on each OpenCode call that reads a model's variants. */
-const OPENCODE_VARIANTS_TIMEOUT_MS = 15_000;
-
 export class AgentDetector {
 	private cachedAgents: AgentConfig[] | null = null;
 	private detectionInProgress: Promise<AgentConfig[]> | null = null;
@@ -341,8 +339,6 @@ export class AgentDetector {
 	private modelCache: Map<string, { models: string[]; timestamp: number }> = new Map();
 	// Cache for config option discovery: "agentId:optionKey" -> { options, timestamp }
 	private configOptionCache: Map<string, { options: string[]; timestamp: number }> = new Map();
-	/** OpenCode's model catalogue; the promise is kept so callers share one read. */
-	private openCodeCatalogue: { catalogue: Promise<unknown>; timestamp: number } | null = null;
 	// Configurable cache TTL (useful for testing or different environments)
 	private readonly modelCacheTtlMs: number;
 
@@ -597,7 +593,7 @@ export class AgentDetector {
 	 * Clear the model cache for a specific agent or all agents
 	 */
 	clearModelCache(agentId?: string): void {
-		if (!agentId || agentId === 'opencode') this.openCodeCatalogue = null;
+		if (!agentId || hasPerModelEffort(agentId)) clearOpenCodeEffortCache();
 		if (agentId) {
 			this.modelCache.delete(agentId);
 			// Also clear config option caches for this agent
@@ -633,6 +629,9 @@ export class AgentDetector {
 			logger.debug(`Agent ${agentId} does not support model selection`, LOG_CONTEXT);
 			return [];
 		}
+
+		// A forced model list with the old effort levels would disagree with itself.
+		if (forceRefresh && hasPerModelEffort(agentId)) clearOpenCodeEffortCache();
 
 		// Check cache unless force refresh
 		if (!forceRefresh) {
@@ -968,7 +967,7 @@ export class AgentDetector {
 			return [];
 		}
 
-		// One catalogue answers for every model, so that is what is cached here.
+		// One read answers for every model, so opencode-effort.ts caches that instead.
 		if (hasPerModelEffort(agentId)) {
 			return optionKey === 'reasoningEffort' && model
 				? this.discoverOpenCodeEfforts(agent.path || agent.command, model, forceRefresh)
@@ -995,40 +994,12 @@ export class AgentDetector {
 		model: string,
 		forceRefresh: boolean
 	): Promise<string[]> {
-		let cached = this.openCodeCatalogue;
-		if (forceRefresh || !cached || Date.now() - cached.timestamp >= this.modelCacheTtlMs) {
-			cached = { catalogue: this.readOpenCodeCatalogue(command), timestamp: Date.now() };
-			this.openCodeCatalogue = cached;
-		}
-		const variants = readOpenCodeModelVariants(await cached.catalogue, model);
-		if (variants === undefined && this.openCodeCatalogue === cached) {
-			// A failed read, or a service still loading its providers: ask again next time.
-			this.openCodeCatalogue = null;
-		}
-		return variants?.length ? ['', ...variants] : []; // Empty string = use default
-	}
-
-	/** OpenCode's model catalogue, or null when this install cannot give one. */
-	private async readOpenCodeCatalogue(command: string): Promise<unknown> {
-		const opts = { env: getExpandedEnv(), timeout: OPENCODE_VARIANTS_TIMEOUT_MS };
-		try {
-			// `provider/model#variant` and the `api` command are both 2.x. On 1.x the
-			// suffix would name a model that does not exist, so offer nothing.
-			const version = await execFileNoThrow(command, ['--version'], undefined, opts);
-			const major = Number(version.stdout.match(/(\d+)\.\d+\.\d+/)?.[1] ?? 0);
-			if (version.exitCode !== 0 || major < 2) return null;
-
-			const result = await execFileNoThrow(command, ['api', 'GET', '/api/model'], undefined, opts);
-			if (result.exitCode === 0) return parseJsonWithBom(result.stdout);
-			logger.warn('OpenCode variant discovery failed', LOG_CONTEXT, {
-				exitCode: result.exitCode,
-				stderr: result.stderr,
-			});
-		} catch (error) {
-			void captureException(error, { operation: 'agent:variantDiscovery', agentId: 'opencode' });
-			logger.warn('Could not read the OpenCode model catalogue', LOG_CONTEXT, { error });
-		}
-		return null;
+		const support = await getOpenCodeEffortSupport(command, model, {
+			forceRefresh,
+			ttlMs: this.modelCacheTtlMs,
+		});
+		const levels = support?.levelsFor(model);
+		return levels?.length ? ['', ...levels] : []; // Empty string = use default
 	}
 
 	/**

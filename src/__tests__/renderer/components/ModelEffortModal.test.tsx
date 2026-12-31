@@ -612,29 +612,75 @@ describe('ModelEffortModal', () => {
 		});
 	});
 
-	it('drops an OpenCode effort the newly chosen model does not list', async () => {
-		const levels: Record<string, string[]> = { 'a/ergo': ['', 'low', 'max'] };
-		vi.mocked(window.maestro.agents.getModels).mockResolvedValue(['a/ergo', 'b/plain']);
-		vi.mocked(window.maestro.agents.getConfigOptions).mockImplementation(
-			async (_agentId, key, _force, model) =>
-				key === 'reasoningEffort' ? (levels[model ?? ''] ?? []) : []
-		);
-		const tab = createMockAITab({ id: 'tab-1', customModel: 'a/ergo', customEffort: 'max' });
-		const session = createMockSession({
-			id: 'session-1',
-			toolType: 'opencode',
-			aiTabs: [tab],
-			activeTabId: 'tab-1',
+	describe('OpenCode, whose levels belong to the model', () => {
+		const LEVELS: Record<string, string[]> = {
+			'a/ergo': ['', 'low', 'max'],
+			'b/plain': [],
+			'c/nano': ['', 'high'],
+		};
+
+		/** Open on `a/ergo` at `max`; `answers` holds back the levels of a model until released. */
+		async function openOnErgo(answers: Record<string, Promise<void>> = {}) {
+			vi.mocked(window.maestro.agents.getModels).mockResolvedValue(Object.keys(LEVELS));
+			vi.mocked(window.maestro.agents.getConfigOptions).mockImplementation(
+				async (_agentId, key, _force, model = '') => {
+					await answers[model];
+					return key === 'reasoningEffort' ? (LEVELS[model] ?? []) : [];
+				}
+			);
+			const tab = createMockAITab({ id: 'tab-1', customModel: 'a/ergo', customEffort: 'max' });
+			const session = createMockSession({
+				id: 'session-1',
+				toolType: 'opencode',
+				aiTabs: [tab],
+				activeTabId: 'tab-1',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			renderModal();
+			await screen.findByText('low');
+		}
+		const press = (key: string) => fireEvent.keyDown(keyTarget(), { key });
+
+		it('keeps the saved effort when the newly chosen model does not list it', async () => {
+			await openOnErgo();
+			press('ArrowDown');
+			await waitFor(() => expect(screen.queryByText('max')).toBeNull());
+			press('Enter');
+
+			expect(setTabModel).toHaveBeenCalledWith('tab-1', 'b/plain');
+			expect(setTabEffort).not.toHaveBeenCalled();
 		});
-		useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
-		renderModal();
-		await screen.findByText('max');
 
-		fireEvent.keyDown(keyTarget(), { key: 'ArrowDown' });
-		await waitFor(() => expect(screen.queryByText('max')).toBeNull());
-		fireEvent.keyDown(keyTarget(), { key: 'Enter' });
+		it('saves a level picked for the chosen model, and clears on default', async () => {
+			await openOnErgo();
+			press('ArrowLeft');
+			press('Enter');
+			expect(setTabEffort).toHaveBeenLastCalledWith('tab-1', 'low');
 
-		expect(setTabModel).toHaveBeenCalledWith('tab-1', 'b/plain');
-		expect(setTabEffort).toHaveBeenCalledWith('tab-1', undefined);
+			press('ArrowLeft');
+			press('Enter');
+			expect(setTabEffort).toHaveBeenLastCalledWith('tab-1', undefined);
+		});
+
+		it('does not save a picked level while the new model is still loading', async () => {
+			await openOnErgo({ 'b/plain': new Promise(() => {}) });
+			press('ArrowLeft'); // low, picked for a/ergo
+			press('ArrowDown'); // b/plain, whose levels never arrive
+			press('Enter');
+
+			expect(setTabModel).toHaveBeenCalledWith('tab-1', 'b/plain');
+			expect(setTabEffort).not.toHaveBeenCalled();
+		});
+
+		it('checks a picked level against the list that arrived last', async () => {
+			// Same number of levels, so a callback keyed on the count would go stale.
+			LEVELS['b/plain'] = ['', 'high', 'xhigh'];
+			await openOnErgo();
+			press('ArrowDown');
+			await screen.findByText('xhigh');
+			press('ArrowRight');
+			press('Enter');
+			expect(setTabEffort).toHaveBeenCalledWith('tab-1', 'high');
+		});
 	});
 });
