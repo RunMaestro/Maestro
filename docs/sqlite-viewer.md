@@ -46,14 +46,16 @@ From left to right, the strip shows:
 - **Undo**, while editing is on. See [Undo](#undo).
 - **Transaction open**, while a transaction is open in Query mode. Click it to go back to Query mode.
 - The integrity result. See [Integrity check](#integrity-check).
-- Facts from the database header: pages and page size, free space (when the free list is not empty), text encoding, journal mode, and `user_version` and `application_id` (each when it is not 0). A fact that does not fit on the row is left out. Hover a fact to see what it means.
 
 On the right of the strip:
 
 - **Log** opens a rail of every change made to this database through Maestro. See [The change log](#the-change-log).
+- **Data / Schema** switches between the rows of the selected table or view and its structure. It shows only in Browse mode, and only for a table or a view.
 - **Browse / Query** switches between looking at objects and writing SQL.
 
-Maestro remembers the mode and the Log toggle.
+Maestro remembers both switches and the Log toggle.
+
+For the facts in the database header (page size, encoding, journal mode, and so on), run `maestro-cli sqlite info`.
 
 ### The object rail
 
@@ -65,12 +67,13 @@ The rail lists every table, view, index, and trigger, grouped by kind. Each tabl
 - Tags such as `STRICT` or `WITHOUT ROWID` show as badges. A tag that every object in a group shares shows once, in the group header.
 - Objects that SQLite or a module made for itself (`sqlite_sequence`, autoindexes, FTS shadow tables) are hidden. Click **Show N internal objects** at the bottom of the rail to see them.
 - Use `Up` and `Down` (and `Home` and `End`) to move through the rail.
+- Drag the right edge of the rail to make it wider or narrower. Maestro remembers the width. Double-click the edge to reset it.
 
 Click an object in Query mode and the viewer goes back to Browse to show it.
 
 ## Browsing rows
 
-Select a table or view, then pick **Data** in the switch at the right of the object header. (**Schema** shows its structure instead. An index or trigger has no rows, so it always shows its schema.)
+Select a table or view, then pick **Data** in the switch at the right of the summary strip. (**Schema** shows its structure instead. An index or trigger has no rows, so it always shows its schema.)
 
 - **Scroll** to load more rows. The viewer reads rows in windows from SQLite, so a large table opens fast.
 - **Click a column header** to sort. Click again to reverse, and a third time to clear. SQLite does the sort, so it covers the whole table, not only the loaded rows.
