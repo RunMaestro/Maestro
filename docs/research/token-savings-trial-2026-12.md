@@ -207,6 +207,22 @@ The savings are estimated at 4 characters a token, which was up to 1.9 times low
 `compress` still loses. The table does not count extra requests or output, which is where `compress-early` lost its
 gain in the trial.
 
+## What was changed because of this result
+
+**Claude:** nothing. The cost interval of `compress` includes no change (0.996 to 1.020), so the text where a user picks the mode stays as it is, and no agent's mode was changed.
+
+**OpenAI route:** this trial does not cover it, so the result above says nothing about it. Two facts from a separate check:
+
+- OpenAI does bill cache writes on newer models. GPT-5.6 and later pay 1.25 times the input price for a 30-minute
+  write ([OpenAI, prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)). GPT-5.5 and earlier
+  pay nothing extra. The proxy does not read `cache_write_tokens` from an OpenAI answer and records a write as 0, so
+  its cost figures for those models are too low when a write is billed. Codex on a subscription reported 0 write
+  tokens in all 3,584 usage records of 4 days on this machine.
+- In production, the 116 `compress` requests that newly shortened something had 80.3% of their input in the cache. The
+  other 3,769 had 95.6% (requests over 20,000 input tokens). This agrees with a cache loss like the one on Claude, but
+  it is not a controlled comparison: the rows name no model and most name no conversation. `compress-early` newly
+  shortened something in only 3 such requests, too few to judge.
+
 ## What this trial does not show
 
 - **Other places.** One machine, one CLI version (Claude Code 2.1.358), one provider. No Codex and no OpenAI route.
