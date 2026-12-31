@@ -11,14 +11,19 @@ import {
 	type AgentRunAsk,
 	type AgentRunLedger,
 } from '../../shared/maestro-lib/runtime/agent-run-ledger';
+import { goalVerifyAnswer } from '../../shared/maestro-lib/runtime/goal-verify';
 import { fail, ok } from '../../shared/maestro-lib/runtime/result';
+import type { ToolType } from '../../shared/types';
 import { parseWireAskerKey } from '../../shared/crossAgentTypes';
 import { runShellAsk } from '../../shared/maestro-lib/runtime/shell-process';
 import { LIVE_OUTPUT_TAIL_MAX_BYTES } from '../../shared/boundedRingBuffer';
 import { liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
 import { trackCueProcess } from '../cue/cue-process-lifecycle';
 import { getHeadlessAgentRunner } from '../plugins/plugin-manager-singleton';
-import { getLiveSessions } from '../stores';
+import { createAgentConfigLookup } from '../agents/agent-config-lookup';
+import { getAgentConfigsStore, getLiveSessions, getSettingsStore } from '../stores';
+import { runGoalVerifyUntil } from '../utils/goal-verify-runner';
+import { createSshRemoteStoreAdapter } from '../utils/ssh-remote-resolver';
 
 const METHOD = 'consults.ask' as const;
 
@@ -36,6 +41,24 @@ function hostRuns(): AgentRunLedger {
 			if (moved) return fail(METHOD, 'rejected', moved);
 			if (ask.shell) {
 				const { prompt: command, shell, querySource } = ask;
+				if (shell.goalVerify) {
+					const settings = getSettingsStore();
+					const { getCustomEnvVarsForAgent } = createAgentConfigLookup(getAgentConfigsStore());
+					const result = await runGoalVerifyUntil(
+						{
+							command,
+							toolType: agent.toolType as ToolType,
+							cwd: agent.cwd,
+							customEnvVars: agent.customEnvVars,
+							providerEnvVars: getCustomEnvVarsForAgent(agent.toolType),
+							globalShellEnvVars: settings.get('shellEnvVars', {}) as Record<string, string>,
+							sshConfig: agent.sessionSshRemoteConfig,
+							sshStore: createSshRemoteStoreAdapter(settings),
+						},
+						signal
+					);
+					return goalVerifyAnswer(result, agent.name);
+				}
 				// In Cue's process registry, so the Process Monitor lists it and quitting ends it.
 				let untrack = (): void => undefined;
 				try {

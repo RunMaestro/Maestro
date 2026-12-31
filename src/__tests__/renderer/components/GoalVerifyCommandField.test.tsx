@@ -72,7 +72,7 @@ describe('GoalVerifyCommandField', () => {
 		await press();
 		expect(run).toHaveBeenCalledWith({
 			id: expect.any(String),
-			agentId: expect.any(String),
+			ownerAgentId: expect.any(String),
 			command: 'npm test',
 			toolType: 'claude-code',
 			cwd: '/srv/app',

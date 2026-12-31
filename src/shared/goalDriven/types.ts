@@ -120,7 +120,7 @@ export interface GoalVerifyRunRequest {
 	/** Names this check so it can be cancelled. */
 	id: string;
 	/** The agent it is for: a hosted one's command runs on its host. */
-	agentId?: string;
+	ownerAgentId?: string;
 	command: string;
 	/** The agent's provider, whose environment applies when the agent sets none. */
 	toolType: ToolType;

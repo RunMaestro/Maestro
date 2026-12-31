@@ -3364,6 +3364,13 @@ class WsMaestroClient implements MaestroClient {
 			if (input.agentRun.shell && !capabilities.value.includes('shell-command')) {
 				return this.fail(method, 'unsupported', SHELL_COMMAND_UNSUPPORTED);
 			}
+			if (input.agentRun.shell?.goalVerify && !capabilities.value.includes('goal-verify')) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host is too old to run a verify command. Update Maestro on it.'
+				);
+			}
 		}
 		const timeoutMs = input.agentRun
 			? clampAgentRunTimeout(input.timeoutMs, input.agentRun.shell !== undefined)

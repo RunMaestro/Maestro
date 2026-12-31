@@ -34,7 +34,7 @@ export function registerGoalVerifyHandlers({
 				providerEnvVars: getCustomEnvVarsForAgent(request.toolType),
 				globalShellEnvVars: settingsStore.get('shellEnvVars', {}) as Record<string, string>,
 				sshStore: createSshRemoteStoreAdapter(settingsStore),
-				runOnHost: request.agentId ? hostedTurnRunner(request.agentId) : undefined,
+				runOnHost: request.ownerAgentId ? hostedTurnRunner(request.ownerAgentId) : undefined,
 			})
 	);
 
