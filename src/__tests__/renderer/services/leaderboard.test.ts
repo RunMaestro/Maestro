@@ -17,10 +17,12 @@ import {
 	retireAutoRunTicks,
 	shipAutoRunCredit,
 	submitLeaderboardTimeDelta,
-	LEADERBOARD_OUTBOX_KEY,
-	LEADERBOARD_UNCOMMITTED_KEY,
 	type PendingLeaderboardDelta,
 } from '../../../renderer/services/leaderboard';
+import {
+	LEADERBOARD_OUTBOX_KEY,
+	LEADERBOARD_UNCOMMITTED_KEY,
+} from '../../../shared/leaderboardLedger';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 
 const mockState: Record<string, unknown> = {};
