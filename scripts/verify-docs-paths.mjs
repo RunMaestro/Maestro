@@ -35,13 +35,20 @@ export const INDEX_HEADING = '### Commonly-reimplemented functions';
 /** Room for a title, a handful of symbols, and two paths. Not for a paragraph. */
 export const MAX_INDEX_LINE = 320;
 /**
- * Claude Code loads CLAUDE.md in full only up to 150k characters. The budget
- * fails CI with room to spare. Counted with LF line endings, so a CRLF checkout
- * measures the same.
+ * Keep CLAUDE.md lean so every agent session loads quickly without paying tens
+ * of thousands of tokens for domain-specific utility catalogs. Counted with LF
+ * line endings so Windows and Unix checkouts measure identically.
  */
-export const MAX_INDEX_DOC_CHARS = 145_000;
+export const MAX_INDEX_DOC_CHARS = 35_000;
 /** Guides that hold a domain's index lines, so CLAUDE.md stays under budget. */
 export const SPILL_DOCS = [
+	'docs/agent-guides/SHARED-UTILS.md',
+	'docs/agent-guides/MAIN-LIFECYCLE.md',
+	'docs/agent-guides/PROCESS-SYSTEM.md',
+	'docs/agent-guides/STATE-PATTERNS.md',
+	'docs/agent-guides/REMAINING-SYSTEMS.md',
+	'docs/agent-guides/UI-PATTERNS.md',
+	'docs/agent-guides/WIDGET-LIBRARY.md',
 	'docs/agent-guides/FEDERATION.md',
 	'docs/agent-guides/SQLITE-VIEWER.md',
 	'docs/agent-guides/STATS-ANALYTICS.md',
