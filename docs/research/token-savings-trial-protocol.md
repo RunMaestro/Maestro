@@ -247,4 +247,15 @@ needs what was cut.
 
 ## Deviations
 
-None yet.
+No change to the design, the tasks, the arms, or the analysis.
+
+- **2026-12-31, 01:06 UTC, cleanup of the first start.** All 3,000 runs of the first start were done and
+  written. Then the `afterAll` hook of the harness, which stops the proxy and deletes the temporary folders,
+  went past its 10 second limit, so the start ended as a failure. The folders were gone and no process was
+  left. The first start was repeated as it is, found nothing to run, and the second start followed. No run
+  was touched, so none was run again and the harness was not changed. The second start ended normally at
+  02:30 UTC.
+
+All 3,720 planned cells are filled, each at its first try, and none is listed as not comparable. The per-run
+record is [`data/token-savings-trial-2026-12.jsonl`](data/token-savings-trial-2026-12.jsonl). The full
+file is larger than 5 MB and stays out of the repository. The analysis gives the same output from both.
