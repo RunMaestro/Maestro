@@ -515,6 +515,25 @@ describe('deferStoreWrites', () => {
 			await vi.advanceTimersByTimeAsync(10_000);
 			expect(writer.hasPendingWrite()).toBe(false);
 		});
+
+		it('holds settled() until it lets go of the folder, though nothing else waits for it', async () => {
+			const writer = deferStoreWrites(makeStore({ sessions: [] }), 'sessions');
+			const releases = hangWrites(1);
+			writer.store.set('sessions', [{ id: 'a' }]);
+			const flush = writer.flushAsync();
+			await vi.advanceTimersByTimeAsync(300 + WRITE_STALL_MS);
+			await flush;
+			writer.flushSync();
+
+			const onSettled = vi.fn();
+			const settled = writer.settled().then(onSettled);
+			await vi.advanceTimersByTimeAsync(WRITE_STALL_MS);
+			expect(onSettled).not.toHaveBeenCalled();
+
+			void releases[0]();
+			await settled;
+			expect(fs.readdirSync(dir)).toEqual(['maestro-sessions.json']);
+		});
 	});
 
 	it('reflects writes in subsequent reads before they reach disk', () => {
