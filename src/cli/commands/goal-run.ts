@@ -286,7 +286,7 @@ async function runVisibleGoalRun(
 		failJsonl(
 			'The running Maestro app does not support --verify, so nothing would check the result. ' +
 				(stopped
-					? 'The goal run was stopped. '
+					? 'The goal run was asked to stop; its current turn may still finish. '
 					: `The goal run is still going. Stop it with: maestro-cli stop-auto-run -a ${agent.id}. `) +
 				'Restart Maestro to finish its update.',
 			'VERIFY_UNSUPPORTED',
@@ -380,6 +380,7 @@ export async function goalRun(
 			console.log('');
 		}
 
+		let completed = false;
 		await streamHeadlessRun(
 			(signal) =>
 				runGoal(agent, goalConfig, {
@@ -389,8 +390,25 @@ export async function goalRun(
 					effort: options.effort?.trim() || undefined,
 					signal,
 				}),
-			{ useJson, debug: false, exitOnAbort: true }
+			{
+				useJson,
+				debug: false,
+				exitOnAbort: true,
+				onEvent: (event) => {
+					if (event.type === 'goal_complete') completed = event.exitReason === 'completed';
+				},
+			}
 		);
+
+		// A script that passes --verify reads the exit code as the check's answer, so
+		// a run that persisted for its whole window without a passing last check fails
+		// here, although its `success` is true. Without the flag every ending exits 0,
+		// which existing scripts rely on. Set the code instead of calling
+		// process.exit(), which would cut off output still queued for a pipe, and keep
+		// the code a stop signal already set.
+		if (goalConfig.verifyCommand && !completed) {
+			process.exitCode ||= ExitCode.GeneralError;
+		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';
 		failJsonl(`Failed to run goal: ${message}`, 'EXECUTION_ERROR', useJson);

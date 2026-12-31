@@ -317,6 +317,9 @@ export function handleEnqueueCommand(
 		enqueueCommand(...enqueueArgs)
 			.then((result) => {
 				if (!result.success) cancelArmedCallback();
+				else if (enqueueCallbackId && result.queued && result.itemId) {
+					getDispatchCallbackRegistry()?.bindQueuedItem(enqueueCallbackId, result.itemId);
+				}
 				ctx.send(client, {
 					type: 'enqueue_command_result',
 					success: result.success,

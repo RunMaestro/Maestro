@@ -8,9 +8,9 @@
  * `src/shared/providerAccountSwitch.ts`; this module reads the live inputs the
  * spawner will use and applies the result.
  *
- * Two surfaces call it - the Switch Account modal and, through that modal, the
- * quota outage card - so the env they write and the conversations they carry
- * cannot drift apart.
+ * Every surface calls it - the Switch Account modal (also opened from the quota
+ * outage card and the login prompt) and `maestro-cli account switch` - so the
+ * env they write and the conversations they carry cannot drift apart.
  */
 
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
@@ -18,6 +18,12 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useClaudeUsageStore } from '../stores/claudeUsageStore';
 import { useCodexUsageStore } from '../stores/codexUsageStore';
 import { getRetryEntry } from '../stores/retryStore';
+import {
+	providerKeyForSession,
+	releaseSwitchedAgent,
+	useAuthOutageStore,
+	type AuthOutage,
+} from '../stores/authOutageStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
 import { mapSnoozedAiTabs } from '../utils/snoozedAiTabs';
@@ -143,12 +149,41 @@ function forgetMissingConversation(tab: AITab, missing: Set<string>): AITab {
 }
 
 /**
+ * A save that failed after the live account moved to `accountKey` while the
+ * agent was blocked by the outage that started at `outageStartedAt`. The live
+ * session keeps the new account, so the retry finds it already live and takes
+ * the `unchanged` path; that retry releases the agent only for that same outage.
+ */
+interface UnsavedAccountMove {
+	accountKey: string;
+	outageStartedAt: number;
+}
+const unsavedAccountMoves = new Map<string, UnsavedAccountMove>();
+
+/** The auth outage that currently holds this agent, or null. */
+function outageHolding(sessionId: string): AuthOutage | null {
+	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	if (!session) return null;
+	const outage = useAuthOutageStore.getState().outages[providerKeyForSession(session)];
+	return outage?.blocked.some((b) => b.sessionId === sessionId) ? outage : null;
+}
+
+/**
+ * `landed` is true only when the effective account changed, never for a same-account write.
+ * `accountKey` is the account the agent ends on, set only for a successful move.
+ */
+type MoveResult = SwitchAgentAccountResult & { landed?: boolean; accountKey?: string };
+
+/**
  * Point `sessionId` at `targetAccountKey`. The next turn on every tab runs on
  * the new account and resumes the conversation it was in.
  *
  * The agent is held for the whole switch: scheduled retries wait (see
  * `accountSwitchInFlight.ts`), and the busy check runs again after the
  * transcript copies, right before the env is written.
+ *
+ * An agent stopped by rejected credentials resumes once it is on the new
+ * account, the same way it would after a login.
  */
 export async function switchAgentAccount(
 	sessionId: string,
@@ -156,19 +191,35 @@ export async function switchAgentAccount(
 ): Promise<SwitchAgentAccountResult> {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) return { ok: false, error: 'That agent no longer exists.' };
+	const pending = unsavedAccountMoves.get(sessionId);
 	const endSwitch = beginAccountSwitch(sessionId);
+	let moved: MoveResult;
 	try {
-		return await moveAgentToAccount(session, sessionId, targetAccountKey);
+		moved = await moveAgentToAccount(session, sessionId, targetAccountKey);
 	} finally {
 		endSwitch();
 	}
+	const { landed, accountKey, ...result } = moved;
+	if (result.ok) unsavedAccountMoves.delete(sessionId);
+	// A pending recovery counts only for the account it was saved for, and only while
+	// the outage it was saved in still holds this agent. Otherwise it would release a
+	// later failure that the switch never repaired.
+	const recovering =
+		!!pending &&
+		pending.accountKey === accountKey &&
+		outageHolding(sessionId)?.startedAt === pending.outageStartedAt;
+	// After the hold ends, so the replayed turn is not one the switch keeps back.
+	// A same-account write (including the default account) still presents the login
+	// that was rejected, so it stays blocked.
+	if (result.ok && (landed || recovering)) releaseSwitchedAgent(sessionId);
+	return result;
 }
 
 async function moveAgentToAccount(
 	session: Session,
 	sessionId: string,
 	targetAccountKey: string
-): Promise<SwitchAgentAccountResult> {
+): Promise<MoveResult> {
 	const config = getProviderProfileConfig(session.toolType);
 
 	const [providerEnv, homeDir] = await Promise.all([
@@ -196,7 +247,7 @@ async function moveAgentToAccount(
 		}));
 		const saveError = await saveAgentRecord(sessionId);
 		if (saveError) return { ok: false, error: saveError };
-		return { ok: true, unchanged: true, missingConversations: 0 };
+		return { ok: true, unchanged: true, missingConversations: 0, accountKey: target };
 	}
 	// Only a directory Maestro lists is a switch target. Anything else would point
 	// the agent at a dir with no login, and the next turn would fail to sign in.
@@ -292,8 +343,21 @@ async function moveAgentToAccount(
 	});
 
 	const saveError = await saveAgentRecord(sessionId);
-	if (saveError) return { ok: false, error: saveError };
-	return { ok: true, missingConversations: missing.size };
+	if (saveError) {
+		// Only a move that changed the account leaves a live login the retry must
+		// repair; a default-account write that moved nothing keeps the rejected one.
+		const outage = fromAccountKey !== target ? outageHolding(sessionId) : null;
+		if (outage) {
+			unsavedAccountMoves.set(sessionId, { accountKey: target, outageStartedAt: outage.startedAt });
+		}
+		return { ok: false, error: saveError };
+	}
+	return {
+		ok: true,
+		missingConversations: missing.size,
+		landed: fromAccountKey !== target,
+		accountKey: target,
+	};
 }
 
 /**

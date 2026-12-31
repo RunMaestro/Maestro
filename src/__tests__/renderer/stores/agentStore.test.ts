@@ -1221,6 +1221,7 @@ describe('agentStore', () => {
 			expect(mockSpawn).toHaveBeenCalledWith(
 				expect.objectContaining({
 					sessionId: 'session-1-ai-tab-1',
+					queueItemId: item.id,
 					transcriptBoundaryId: 'submitted',
 					toolType: 'claude-code',
 					prompt: 'Build the feature',

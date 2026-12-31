@@ -176,6 +176,9 @@ export function consultHoldReleasedText(replies: ConsultHoldReply[], deferred = 
  * read-only, save to History). The hold of its consult carries them, and so does the turn the
  * hold releases into, so a message queued read-only or on a model runs that way when the replies
  * are in, whatever the tab is set to by then.
+ *
+ * A message whose consult runs FIRST is that same message parked again, so its hold keeps `id`
+ * too: its turn is still recognised as the queued message's when it starts.
  */
 export type ConsultHoldSettings = Pick<
 	QueuedTurnOverrideFields,
@@ -197,15 +200,15 @@ export function buildConsultHoldItem(opts: {
 }): QueuedItem {
 	const { session, tab, targets, deferred, settings } = opts;
 	return {
-		id: generateId(),
+		id: (deferred && settings?.id) || generateId(),
 		timestamp: Date.now(),
 		tabId: tab.id,
 		type: 'message',
 		text: consultHoldWaitingText(targets, !!deferred),
 		tabName: getTabDisplayName(tab, session.agentSessionId),
 		readOnlyMode: queuedItemRunsReadOnly(settings, tab),
-		// The hold has an id of its own, so the provider-translation rule is applied here, by the
-		// queued message's id: settings frozen on a provider the agent left give way to the tab's.
+		// The provider-translation rule is applied here, by the queued message's id: settings
+		// frozen on a provider the agent left give way to the tab's.
 		turnSettings:
 			settings?.turnSettings && !queuedSettingsFromOtherProvider(settings, session)
 				? settings.turnSettings
@@ -345,6 +348,22 @@ export function resolveConsultTargets(targetSessionIds: string[]): ConsultHoldTa
 }
 
 /**
+ * Make a queued message's transcript card permanent. The parked message keeps its
+ * queue id, and a dispatch that fails removes every card stamped with that id:
+ * without this, a failed resume would take the user's question out of the
+ * transcript along with its own card.
+ */
+function keepQueuedCard<T extends Pick<AITab, 'logs'>>(tab: T, queueItemId: string): T {
+	if (!tab.logs.some((log) => log.queuedItemId === queueItemId)) return tab;
+	return {
+		...tab,
+		logs: tab.logs.map((log) =>
+			log.queuedItemId === queueItemId ? { ...log, queuedItemId: undefined } : log
+		),
+	};
+}
+
+/**
  * Put a hold for `tabId` at the head of the agent's queue. Called as the turn
  * dispatches, so everything already in the queue was queued AFTER this turn and
  * belongs behind its conclusion.
@@ -361,7 +380,11 @@ export function holdTurnForConsults(
 		const tab = session.aiTabs.find((t) => t.id === tabId);
 		if (!tab) return session;
 		const hold = buildConsultHoldItem({ session, tab, targets, deferred, settings });
-		return { ...session, executionQueue: [hold, ...(session.executionQueue ?? [])] };
+		return {
+			...session,
+			aiTabs: session.aiTabs.map((t) => (t.id === tabId ? keepQueuedCard(t, hold.id) : t)),
+			executionQueue: [hold, ...(session.executionQueue ?? [])],
+		};
 	});
 }
 

@@ -668,7 +668,7 @@ describe('consults that share a consult tab', () => {
 	it('drops a request whose caller stopped waiting, and keeps the order behind it', async () => {
 		const { chunks, ask, finish } = thread();
 		void ask('a');
-		void ask('b', { startWithinMs: 60_000 });
+		void ask('b', { startBefore: Date.now() + 60_000 });
 		void ask('c');
 		await flush();
 		await vi.advanceTimersByTimeAsync(60_000);
@@ -681,9 +681,22 @@ describe('consults that share a consult tab', () => {
 		expect(spawned().map((s) => s.id)).toEqual(['a', 'c']);
 	});
 
+	it('drops an expired request even when its turn comes before the timer has run', async () => {
+		const { chunks, ask, finish } = thread();
+		void ask('a');
+		void ask('b', { startBefore: Date.now() + 60_000 });
+		await flush();
+		// The clock passes the deadline without running the timer, as on a busy event loop.
+		vi.setSystemTime(Date.now() + 60_001);
+		await finish('a');
+
+		expect(spawned().map((s) => s.id)).toEqual(['a']);
+		expect(chunks.find((c) => c.requestId === 'b')?.error).toContain('was not asked');
+	});
+
 	it('does not apply the wait limit to a consult that already started', async () => {
 		const { chunks, ask, finish } = thread();
-		void ask('a', { startWithinMs: 60_000 });
+		void ask('a', { startBefore: Date.now() + 60_000 });
 		await flush();
 		await vi.advanceTimersByTimeAsync(120_000);
 		expect(chunks).toEqual([]);

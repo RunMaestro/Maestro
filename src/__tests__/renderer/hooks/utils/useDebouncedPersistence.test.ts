@@ -2389,6 +2389,202 @@ describe('useDebouncedPersistence', () => {
 		}
 	});
 
+	// The store is one file, so every save rewrites all of it (issue #2520).
+	describe('scroll-only changes', () => {
+		const logs = [makeLog('1')];
+		const patchTab = (updates: Partial<AITab>) =>
+			act(() => {
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((session) => ({
+						...session,
+						aiTabs: session.aiTabs.map((tab) => ({ ...tab, ...updates })),
+					})),
+				}));
+			});
+		const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+		const savedTab = () =>
+			vi.mocked(window.maestro.sessions.setMany).mock.calls.at(-1)?.[0][0].aiTabs[0];
+
+		/** Mount with a saved baseline, so later flushes ship only what changed. */
+		const mountWithBaseline = async () => {
+			seedSessions([makeSession({ id: 's1', aiTabs: [makeTab({ id: 't1', logs })] })]);
+			const hook = renderPersistence(makeInitialLoadRef(true));
+			patchTab({ inputValue: 'baseline' });
+			await wait(DEFAULT_DEBOUNCE_DELAY);
+			vi.mocked(window.maestro.sessions.setAll).mockClear();
+			vi.mocked(window.maestro.sessions.setMany).mockClear();
+			return hook;
+		};
+
+		it('does not save, then rides along with the next real change', async () => {
+			await mountWithBaseline();
+
+			patchTab({ scrollTop: 420, isAtBottom: false });
+			await wait(DEFAULT_DEBOUNCE_DELAY * 10);
+			expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+			expect(window.maestro.sessions.setAll).not.toHaveBeenCalled();
+
+			patchTab({ inputValue: 'draft' });
+			await wait(DEFAULT_DEBOUNCE_DELAY);
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+			expect(savedTab()).toMatchObject({ scrollTop: 420, inputValue: 'draft' });
+		});
+
+		// That save sends every agent, so it must not wait and go out with old copies.
+		it('still starts the first save after startup', async () => {
+			useSessionStore.setState({ sessionsReadOk: false });
+			const initialLoadRef = makeInitialLoadRef(false);
+			renderPersistence(initialLoadRef);
+			act(() => {
+				seedSessions([makeSession({ id: 's1', aiTabs: [makeTab({ id: 't1', logs })] })]);
+				useSessionStore.setState({ sessionsReadOk: true });
+			});
+			initialLoadRef.current = true;
+
+			patchTab({ scrollTop: 420 });
+			await wait(DEFAULT_DEBOUNCE_DELAY);
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+
+			patchTab({ scrollTop: 840 });
+			await wait(DEFAULT_DEBOUNCE_DELAY);
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not push back a save that a real change already armed', async () => {
+			await mountWithBaseline();
+
+			patchTab({ inputValue: 'draft' });
+			await wait(DEFAULT_DEBOUNCE_DELAY - 100);
+			patchTab({ scrollTop: 420 });
+			await wait(100);
+
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+			expect(savedTab()).toMatchObject({ scrollTop: 420, inputValue: 'draft' });
+		});
+
+		it('does not save when the app closes', async () => {
+			await mountWithBaseline();
+
+			patchTab({ scrollTop: 420 });
+			await act(async () => void window.dispatchEvent(new Event('beforeunload')));
+
+			expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+			expect(window.maestro.sessions.setAll).not.toHaveBeenCalled();
+		});
+
+		// A later scroll no longer saves these, so the slow save must not drop them.
+		describe('a real change made while a save is still running', () => {
+			/** Start a save that stays open until the returned function is called. */
+			const startSlowSave = async () => {
+				let finish!: (ok: boolean) => void;
+				vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(
+					() => new Promise<boolean>((resolve) => (finish = resolve))
+				);
+				patchTab({ inputValue: 'first' });
+				await wait(DEFAULT_DEBOUNCE_DELAY);
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+				return async () => {
+					finish(true);
+					await wait(0);
+				};
+			};
+
+			it('is saved right after, when its own timer already fired', async () => {
+				const hook = await mountWithBaseline();
+				const finishSave = await startSlowSave();
+
+				patchTab({ inputValue: 'second' });
+				await wait(DEFAULT_DEBOUNCE_DELAY);
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+
+				await finishSave();
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
+				expect(savedTab()).toMatchObject({ inputValue: 'second' });
+				expect(hook.result.current.isPending).toBe(false);
+			});
+
+			it('stays pending until its own timer fires', async () => {
+				const hook = await mountWithBaseline();
+				const finishSave = await startSlowSave();
+
+				patchTab({ inputValue: 'second' });
+				await finishSave();
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+				expect(hook.result.current.isPending).toBe(true);
+
+				await wait(DEFAULT_DEBOUNCE_DELAY);
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
+				expect(savedTab()).toMatchObject({ inputValue: 'second' });
+				expect(hook.result.current.isPending).toBe(false);
+			});
+
+			it('is sent once when the hook unmounts before that save ends', async () => {
+				const hook = await mountWithBaseline();
+				const finishSave = await startSlowSave();
+
+				patchTab({ inputValue: 'second' });
+				await act(async () => hook.unmount());
+				// The unmount save waits for the running one, so the two cannot cross.
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+
+				await finishSave();
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
+				expect(savedTab()).toMatchObject({ inputValue: 'second' });
+			});
+
+			it('does not save again when the change was only a scroll', async () => {
+				const hook = await mountWithBaseline();
+				const finishSave = await startSlowSave();
+
+				patchTab({ scrollTop: 420 });
+				await finishSave();
+
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+				expect(hook.result.current.isPending).toBe(false);
+			});
+		});
+
+		// The scrolled agent may now belong to another window, which holds newer data. The save
+		// carries this window's baseline, so only the offset is applied to what is stored.
+		it.each(['debounce', 'close', 'unmount', 'flushNow'])(
+			"goes out with a save of another agent without undoing another window's change (%s)",
+			async (trigger) => {
+				seedSessions([
+					makeSession({ id: 's1', name: 'Old', aiTabs: [makeTab({ id: 't1', logs })] }),
+					makeSession({ id: 's2', aiTabs: [makeTab({ id: 't2', logs })] }),
+				]);
+				const hook = renderPersistence(makeInitialLoadRef(true));
+				patchTab({ inputValue: 'baseline' });
+				await wait(DEFAULT_DEBOUNCE_DELAY);
+				vi.mocked(window.maestro.sessions.setMany).mockClear();
+
+				patchTab({ scrollTop: 420 });
+				act(() => {
+					useSessionStore.setState((state) => ({
+						sessions: state.sessions.map((session) =>
+							session.id === 's2' ? { ...session, name: 'Renamed' } : session
+						),
+					}));
+				});
+				if (trigger === 'debounce') await wait(DEFAULT_DEBOUNCE_DELAY);
+				if (trigger === 'close')
+					await act(async () => void window.dispatchEvent(new Event('beforeunload')));
+				if (trigger === 'unmount') await act(async () => hook.unmount());
+				if (trigger === 'flushNow') await act(async () => void hook.result.current.flushNow());
+
+				const calls = vi.mocked(window.maestro.sessions.setMany).mock.calls;
+				expect(calls).toHaveLength(1);
+				const [updates, , baselines] = calls[0];
+				const scrolled = updates.find((session) => session.id === 's1')!;
+				const baseline = baselines!.find((session) => session.id === 's1')!;
+				const stored = { ...baseline, name: 'Renamed in another window' };
+				const merged = mergeSessionPersistenceChanges(scrolled, stored, baseline);
+				expect(merged.name).toBe('Renamed in another window');
+				expect(merged.aiTabs[0].scrollTop).toBe(420);
+			}
+		);
+	});
+
 	it('accepts the recovered host baseline without replaying an ambiguous save or its queued flush', async () => {
 		let host = makeSession({ id: 'recovery', name: 'Before', cwd: '/original' });
 		useSessionStore.setState({ sessions: [host], sessionsReadOk: true, initialLoadComplete: true });
@@ -2400,6 +2596,7 @@ describe('useDebouncedPersistence', () => {
 				rejectOld = reject;
 			});
 		});
+
 		const view = renderPersistence(makeInitialLoadRef(true));
 		try {
 			await act(async () => {

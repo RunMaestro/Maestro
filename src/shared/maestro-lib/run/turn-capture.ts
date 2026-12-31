@@ -83,15 +83,12 @@ export class TurnCapture {
 	) {
 		this.classifiesInBandErrors = options.classifyInBandErrors !== false;
 		this.scopedUsage = new UsageAccumulator({
-			attachesAbsoluteUsage: false,
 			identity: options.usageIdentity,
 			processSessionBaseline: options.processSessionBaseline,
 		});
 		this.usageReporting = usageReportingFor(agentId);
 		this.usageAccumulator =
-			this.usageReporting === 'running-total'
-				? new UsageAccumulator({ attachesAbsoluteUsage: true })
-				: undefined;
+			this.usageReporting === 'running-total' ? new UsageAccumulator() : undefined;
 	}
 
 	handleEvent(event: ParsedEvent): void {

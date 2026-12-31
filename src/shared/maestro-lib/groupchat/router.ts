@@ -54,7 +54,7 @@ import {
 	type GroupChatSteerResult,
 } from '../../groupChatSteering';
 import { getClaudeTokenMode } from '../../claudeTokenMode';
-import type { UsageStats } from '../../types';
+import type { ToolType, UsageStats } from '../../types';
 import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../launch/agent-args';
 import { withEffortSupport } from '../launch/opencode-effort';
 import { groupChatNativeTurn } from './spawn';
@@ -3404,7 +3404,7 @@ Review the agent responses above. Either:
 				let effectiveWindow = usage.contextWindow;
 				const windowReported = Number.isFinite(effectiveWindow) && effectiveWindow > 0;
 				let providerId = turnProviderId;
-				// The provider decides the fallback window and whether the snapshot is one call's usage.
+				// The provider decides the fallback window and how the snapshot's tokens add up.
 				if (!providerId && (!windowReported || usage.absoluteUsage)) {
 					const chat = await loadGroupChat(groupChatId);
 					providerId = participant
@@ -3417,14 +3417,18 @@ Review the agent responses above. Either:
 					effectiveWindow =
 						providerId === 'grok' ? getContextWindowForAgent(providerId) : FALLBACK_CONTEXT_WINDOW;
 				}
-				const occupancy = resolveGaugeTokenStats(usage, providerId);
-				const totalContextTokens = calculateContextTokens({
-					inputTokens: occupancy.inputTokens ?? 0,
-					outputTokens: occupancy.outputTokens ?? 0,
-					cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
-					cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
-					inputCacheWriteTokens: occupancy.inputCacheWriteTokens,
-				});
+				const occupancy = resolveGaugeTokenStats(usage);
+				// The provider decides whether cached input is on top of the input or inside it.
+				const totalContextTokens = calculateContextTokens(
+					{
+						inputTokens: occupancy.inputTokens ?? 0,
+						outputTokens: occupancy.outputTokens ?? 0,
+						cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
+						cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
+						inputCacheWriteTokens: occupancy.inputCacheWriteTokens,
+					},
+					providerId as ToolType | undefined
+				);
 				const windowKnown = effectiveWindow > 0;
 				const fits = windowKnown && totalContextTokens <= effectiveWindow;
 

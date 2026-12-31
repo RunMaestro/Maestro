@@ -79,6 +79,8 @@ export interface DispatchCallbackServiceDeps {
 		since: number,
 		scope: DispatchTargetOutputScope
 	) => Promise<string | undefined> | string | undefined;
+	/** Whether a queued message has not started yet (see DispatchCallbackRegistryDeps). */
+	isItemQueued?: (agentId: string, queueItemId: string) => boolean;
 	/**
 	 * Report an Auto Run delegation's lifecycle to the renderer that owns the run
 	 * (entries armed with `autoRunId`). Those never wake a tab: the run itself
@@ -114,6 +116,7 @@ export function initDispatchCallbacks(deps: DispatchCallbackServiceDeps): Dispat
 
 	registry = new DispatchCallbackRegistry({
 		autoRunRunningSince: (agentId) => tracker.getRunningSince(agentId),
+		isItemQueued: deps.isItemQueued,
 		onFire: (fire) => {
 			void deliverCallback(fire, deps);
 		},
@@ -197,9 +200,14 @@ async function deliverCallback(
 	// the batch summary is already in History when the batch reports done.
 	const captured = fire.output?.trim() ? fire.output : undefined;
 	let output: string | undefined = fire.awaitedAutoRun ? undefined : captured;
-	if (output === undefined) {
+	// A tab's History cannot be trusted for a queued message: other messages ran
+	// there first, and a synopsis of one of them can be saved after this turn began.
+	// An Auto Run entry is the batch's own summary, so that one is still read.
+	const historyIsAmbiguous = entry.queueItemId !== undefined && !fire.awaitedAutoRun;
+	if (output === undefined && !historyIsAmbiguous) {
+		const since = entry.startedAt ?? entry.createdAt;
 		try {
-			output = await deps.getTargetOutput?.(entry.targetAgentId, entry.createdAt, {
+			output = await deps.getTargetOutput?.(entry.targetAgentId, since, {
 				tabId: entry.targetTabId,
 				autoRun: fire.awaitedAutoRun === true,
 			});

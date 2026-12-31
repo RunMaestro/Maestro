@@ -9,6 +9,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setupUsageListener } from '../usage-listener';
 import type { ProcessManager } from '../../process-manager';
 import type { UsageStats } from '../types';
+import { getGroupChatTurnAgentType } from '../../group-chat/group-chat-turn-metrics';
+
+vi.mock('../../group-chat/group-chat-turn-metrics', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../group-chat/group-chat-turn-metrics')>()),
+	getGroupChatTurnAgentType: vi.fn(),
+}));
 
 describe('Usage Listener', () => {
 	let mockProcessManager: ProcessManager;
