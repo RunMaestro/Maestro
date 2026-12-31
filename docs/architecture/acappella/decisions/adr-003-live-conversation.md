@@ -365,8 +365,9 @@ What the gate cannot see: a language that borrows most of its words from English
 
 **How the router reads Farsi** is measured with `npm run acappella:eval -- --brain openai --lines farsi`,
 and `--lines latin` for the same lines in Latin letters. The 14 cases and what is expected of them are
-those of the English set, so the numbers compare. The lines were written by an agent and need a native
-speaker's eye. Not run yet.
+those of the English set, so the numbers compare: 33 of 42 in Farsi and 30 of 42 in Latin letters,
+against 32 of 42 in English. That is provisional, because no native speaker has read the lines. Details
+and the rules that came from it are in [[routing-evaluation]].
 
 **Step 2, a check that reads meaning, to open the conversation to Farsi. A proposal, the maintainer's to
 decide.** Before a sentence in another

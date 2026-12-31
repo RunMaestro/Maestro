@@ -46,7 +46,12 @@ import {
 	type LiveEffort,
 	type LiveResponseOptions,
 } from '../src/main/acappella/session/live-conversation';
-import { CONNECTING_LINE, CONNECTION_LOST_LINE } from '../src/main/acappella/session/live-session';
+import {
+	CONNECTING_LINE,
+	CONNECTION_LOST_LINE,
+	STILL_CONNECTING_LINE,
+	THINKING_LINE,
+} from '../src/main/acappella/session/live-session';
 import { FARSI_LINES } from './acappella-farsi-lines';
 import { describeLiveContext, liveToolsFor } from '../src/main/acappella/session/live-tools';
 import { VoiceSessionService } from '../src/main/acappella/voice-session-service';
@@ -129,6 +134,8 @@ class CuttableSockets {
 	cutOnAsk = false;
 	/** Cut it at the first text of the next answer, or when that answer is complete. */
 	cutOnText: 'first' | 'complete' | null = null;
+	/** The whole text of the last answer, as the connection delivered it. */
+	delivered = '';
 	/** Hold the next connections back this long, as a slow network would. */
 	slowOpenMs = 0;
 
@@ -165,6 +172,9 @@ class CuttableSockets {
 				} else if (event === 'message') {
 					inner.on('message', (data) => {
 						if (dead) return;
+						const event = JSON.parse(data) as { type: string; delta?: string };
+						if (event.type === 'response.created') this.delivered = '';
+						if (event.type === 'response.output_text.delta') this.delivered += event.delta ?? '';
 						(handler as unknown as (text: string) => void)(data);
 						const end = this.cutOnText === 'first' ? 'response.output_text.delta' : 'response.done';
 						if (!this.cutOnText || !data.includes(`"${end}"`)) return;
@@ -533,6 +543,13 @@ async function latency(model: LiveModeConfig['model']): Promise<void> {
 
 type RecordCheck = (check: string, ok: boolean, detail: string) => void;
 
+/** What Maestro says by itself while an answer is on its way. */
+const FILLERS = [CONNECTING_LINE, STILL_CONNECTING_LINE, THINKING_LINE];
+const withoutFillers = (text: string): string =>
+	FILLERS.reduce((rest, line) => rest.replaceAll(line, ''), text);
+/** The voice drops marks and joins spaces, so only the letters are compared. */
+const lettersOf = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
 const STEPS = ['build', 'test', 'sign', 'upload', 'announce'];
 const HEARD_TRIES = 3;
 
@@ -658,10 +675,14 @@ async function thread(
 			await begin(talk);
 			talk.sockets.cutOnText = 'complete';
 			const whole = await talk.say(LIST);
+			// Read before the next question, whose answer replaces it.
+			const delivered = lettersOf(talk.sockets.delivered);
+			const spoken = lettersOf(withoutFillers(whole.text));
 			const { text } = await talk.say(QUESTION);
 			return [
-				whole.pieces >= 4 && !whole.text.includes(CONNECTION_LOST_LINE) && knows(text),
-				`said ${whole.pieces} pieces to the end "...${whole.text.slice(-50)}", then "${text}"`,
+				spoken.length > 0 && spoken === delivered && knows(text),
+				`${delivered.length} letters delivered, ${spoken.length} spoken, ` +
+					`${spoken === delivered ? 'the same' : `NOT the same: "${whole.text}"`}, then "${text}"`,
 			];
 		} finally {
 			await talk.service.dispose();

@@ -490,6 +490,66 @@ describe('createConductorRouter - closed tab recall', () => {
 		expect(result.tabAction).toBe('recall');
 	});
 
+	it('gives new work a new tab when the model picks an old one for a shared word', async () => {
+		const agents = roster();
+		agents[0].tabs[0] = { ...agents[0].tabs[0], state: 'snoozed' };
+		const { router } = makeRouter(
+			fakeBrain(decision({ tabAction: 'recall', tabId: 'tab-auth', confidence: 0.95 })),
+			{ agents }
+		);
+
+		const result = await router.route('add auth to the export route', context({ roster: agents }));
+		expect(result).toMatchObject({ tabAction: 'new', prompt: 'add auth to the export route' });
+		expect(result.tabId).toBeUndefined();
+		expect(result.clarify).toBeUndefined();
+
+		// The same tab, asked for.
+		const back = await router.route('pick the auth work up again', context({ roster: agents }));
+		expect(back).toMatchObject({ tabAction: 'recall', tabId: 'tab-auth' });
+	});
+
+	it('still picks an open tab by its topic alone', async () => {
+		const { router } = makeRouter(
+			fakeBrain(decision({ tabAction: 'recall', tabId: 'tab-auth', confidence: 0.95 }))
+		);
+		const result = await router.route('tighten the token checks', context());
+		expect(result).toMatchObject({ tabAction: 'recall', tabId: 'tab-auth' });
+	});
+
+	it('asks which one, however sure the model is, and takes the answer', async () => {
+		const agents = roster();
+		agents[1].tabs.push({ id: 'tab-old', name: 'Old Auth Spike', lastActiveAt: 1, state: 'open' });
+		const { router } = makeRouter(
+			fakeBrain(decision({ prompt: 'Do the auth.', confidence: 0.99 })),
+			{
+				agents,
+			}
+		);
+		const asked = await router.route('do the auth one', context({ roster: agents }));
+		expect(asked.clarify).toBe('Auth Refactor on Backend, or Old Auth Spike on API?');
+
+		const answered = await router.route(
+			'the backend one',
+			context({
+				roster: agents,
+				clarification: { question: asked.clarify!, utterance: 'do the auth one' },
+			})
+		);
+		expect(answered.clarify).toBeUndefined();
+		expect(answered.prompt).toBe('do the auth one');
+	});
+
+	it('sends the words of the user and not those of the model', async () => {
+		const { router } = makeRouter(fakeBrain(decision({ prompt: 'Run the tests.' })));
+		expect((await router.route('test ha ro ejra kon', context())).prompt).toBe(
+			'test ha ro ejra kon'
+		);
+		// Talked through first, no one sentence is the request.
+		expect((await router.route('yes, do that', context({ conversational: true }))).prompt).toBe(
+			'Run the tests.'
+		);
+	});
+
 	it('acts on the second pass, once the offer has been answered', async () => {
 		const agents = withClosedAuthTab();
 		const { router } = makeRouter(

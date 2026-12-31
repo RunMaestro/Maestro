@@ -64,6 +64,7 @@ npm run acappella:eval                          # the Conductor-agent Brain
 npm run acappella:eval -- --brain anthropic     # ANTHROPIC_API_KEY
 npm run acappella:eval -- --brain openai        # OPENAI_API_KEY
 npm run acappella:eval -- --brain openai --model gpt-6-luna   # any other model of that Brain
+npm run acappella:eval -- --brain openai --lines farsi        # or latin: Farsi in Latin letters
 npm run acappella:eval -- --brain local --model-path /path/to/model.gguf
 ```
 
@@ -224,6 +225,41 @@ A caveat that belongs on every row: the Conductor-agent Brain is not determinist
 a sample rather than a score. Three runs moved between 77% and 85% on fourteen utterances with no code
 change between them. Read a one-row difference as noise; read a reproducible per-utterance miss, like
 the rate-limiter one above, as a finding.
+
+### Farsi, and three rules in code, 2026-12-31
+
+`gpt-6-luna`, 14 routed lines, three runs of each set, on `6e9c6e9bfa`. **Provisional:** the Farsi lines
+were written by an agent, and no native speaker has read them.
+
+| Lines                  | Matched, before | Replayed with the rules below | Measured with them |
+| ---------------------- | --------------- | ----------------------------- | ------------------ |
+| English                | 32/42           | 36/42                         | not yet            |
+| Farsi                  | 33/42           | 39/42                         | not yet            |
+| Farsi in Latin letters | 30/42           | 36/42                         | not yet            |
+
+The three sets are within the noise of runs this small. The replay puts the decisions the model made in
+those nine runs through the new rules. It is an estimate: the model was not asked again.
+
+The misses that repeated are not left to the prompt any more. `src/main/acappella/router/own-words.ts`
+reads English, Farsi and Farsi in Latin letters:
+
+- **The agent gets the user's own words.** The model translated ("test ha ro ejra kon" became "Run the
+  tests."), and wrote other sentences. It still picks the target. The request is now a piece of what the
+  user said, with only the address taken off ("tell infra to"). Where the address ends is not always
+  clear, and then it stays on. The request of a talked-through discussion, of a document conversation, and
+  a command for Maestro are the model's words, as before.
+- **An old tab comes back only when it is asked for.** Old means snoozed or closed. "Add a rate limiter"
+  shares a word with Rate Limit Spike and gets a new tab. "Pick up that rate limit spike again" gets the
+  old one. An open tab is still picked by its topic alone.
+- **"Do the auth one" asks** when two tabs have that name, however sure the model is. It does not ask when
+  the user goes back to something ("back to the auth thing" means the last of them), names the agent, or
+  answers the tab in front, which just offered "the auth one".
+
+Not changed: "make the dark mode toggle stick" often goes to the right agent in the wrong tab (8 of 9),
+and "az agent frontend ... bepors" went to the conductor in 2 of 3 runs.
+
+A cost of the first rule: fillers ("um", "you know") now reach the agent too, where the model used to
+clean them away.
 
 ## Tuning
 

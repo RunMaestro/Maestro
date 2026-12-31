@@ -26,6 +26,7 @@
  * subsystem is built to prevent, wearing a different hat.
  */
 
+import { isDocumentScope } from '../../../shared/acappella/document-scope';
 import { prioritizeRoster } from '../../../shared/acappella/roster-priority';
 import type { RosterAgent, VoiceScope } from '../../../shared/acappella/protocol';
 import type {
@@ -40,6 +41,7 @@ import { liveDefaultVoiceAgentId } from '../../../shared/acappella/voice-setting
 import { generateUUID } from '../../../shared/uuid';
 import { logger } from '../../utils/logger';
 import { validateRouteDecision } from './grammar';
+import { asksForOldTab, requestInOwnWords, vagueMatches, type NamedTab } from './own-words';
 import { getRoutingContext, type RoutingContext } from './routing-context';
 import { recordRoutingTurn } from './routing-log';
 import {
@@ -126,7 +128,10 @@ export function createConductorRouter(options: ConductorRouterOptions): Conducto
 				logger.warn(`Route decision rejected twice: ${validation.errors.join('; ')}`, LOG_CONTEXT);
 				decision = fallbackClarification(input, roster, enriched.candidates, defaultAgentId);
 			} else {
+				decision = applyOwnWordsPolicy(decision, input, roster, context);
+				decision = applyOldTabPolicy(decision, input, roster, context);
 				decision = applyRecallPolicy(decision, roster, context);
+				decision = applyVaguePolicy(decision, input, roster, context);
 				decision = applyConfidencePolicy(
 					decision,
 					roster,
@@ -247,6 +252,85 @@ async function enrichContext(
 // ---------------------------------------------------------------------------
 // Policy
 // ---------------------------------------------------------------------------
+
+/**
+ * Send what the user said, not what the model made of it.
+ *
+ * Left alone: a command for Maestro and a navigation, which are not requests; a
+ * document, whose request has to name what in it is meant; and a talked-through
+ * request, which nobody said in one sentence.
+ */
+function applyOwnWordsPolicy(
+	decision: RouteDecision,
+	utterance: string,
+	roster: readonly RosterAgent[],
+	context: VoiceRouteContext
+): RouteDecision {
+	if (decision.intent === 'operate' || decision.intent === 'navigate') return decision;
+	if (context.conversational || isDocumentScope(context.scope)) return decision;
+	const targetId = routeTargetSessionId(decision.target);
+	return {
+		...decision,
+		prompt: requestInOwnWords(utterance, {
+			agent: roster.find((agent) => agent.sessionId === targetId) ?? null,
+			modelPrompt: decision.prompt,
+			asked: context.clarification?.utterance,
+			recentUtterances: context.recentUtterances,
+		}),
+	};
+}
+
+/**
+ * Keep new work out of an old tab.
+ *
+ * A tab that was snoozed or closed was put away. It comes back when the user asks
+ * for it, and not because a new request shares a word with its name. An open tab
+ * is another matter: picking one by its topic is what a recall is for.
+ */
+function applyOldTabPolicy(
+	decision: RouteDecision,
+	utterance: string,
+	roster: readonly RosterAgent[],
+	context: VoiceRouteContext
+): RouteDecision {
+	if (decision.tabAction !== 'recall' || decision.intent === 'navigate') return decision;
+	// The user has been asked about it, and this is their answer.
+	if (context.clarification) return decision;
+	const targetId = routeTargetSessionId(decision.target);
+	const tab = roster
+		.find((agent) => agent.sessionId === targetId)
+		?.tabs.find((candidate) => candidate.id === decision.tabId);
+	if (!tab || (tab.state ?? 'open') === 'open' || asksForOldTab(utterance, tab)) return decision;
+
+	logger.info('Nothing said points back to that old tab; the request gets a new one', LOG_CONTEXT);
+	const { tabId: _tabId, clarify: _clarify, ...rest } = decision;
+	return { ...rest, tabAction: 'new' };
+}
+
+/**
+ * Ask when "the auth one" can be two things, however sure the model is.
+ *
+ * The confidence threshold cannot do this: the model picks one of the two and is
+ * sure of it.
+ */
+function applyVaguePolicy(
+	decision: RouteDecision,
+	utterance: string,
+	roster: readonly RosterAgent[],
+	context: VoiceRouteContext
+): RouteDecision {
+	if (isClarification(decision) || context.clarification) return decision;
+	if (decision.intent === 'operate') return decision;
+	const { scope } = context;
+	const reach = isAgentModeScope(scope)
+		? roster.filter((agent) => agent.sessionId === scope.sessionId)
+		: roster;
+	const [first, second] = vagueMatches(utterance, reach, context.frontTab?.recent.at(-1)?.text);
+	if (!first || !second) return decision;
+	const label = ({ agent, tab }: NamedTab): string =>
+		first.agent === second.agent ? `${tab.name}` : `${tab.name} on ${agent.name}`;
+	return { ...decision, clarify: `${label(first)}, or ${label(second)}?` };
+}
 
 /**
  * Turn a recall of a closed tab into an offer.

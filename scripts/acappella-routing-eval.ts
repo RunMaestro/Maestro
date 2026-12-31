@@ -834,11 +834,13 @@ function describeExpectation(expected: Expectation): string {
 	return parts.join(' / ');
 }
 
+const SENDS = 'sends: ';
+
 /** What the agent would get, or what the user would hear. */
 function wordsOf(decision: RouteDecision): string {
 	if (decision.clarify) return `asks: ${decision.clarify}`;
 	if (decision.reply) return `says: ${decision.reply}`;
-	return `sends: ${decision.prompt}`;
+	return `${SENDS}${decision.prompt}`;
 }
 
 function describeDecision(decision: RouteDecision): string {
@@ -896,7 +898,7 @@ function report(
 		);
 	}
 
-	if (options.lines !== 'english') {
+	{
 		// The agent gets these words, and the user hears the questions. A person has
 		// to read them: a right target with a wrong request is not a hit.
 		console.log('');
@@ -904,6 +906,14 @@ function report(
 		for (const result of results) {
 			if (result.words) console.log(`  ${result.n}. ${result.utterance}\n     -> ${result.words}`);
 		}
+		const sent = results.filter(
+			// An answer to a question sends the request it was about.
+			(result) => !result.note && result.words?.startsWith(SENDS)
+		);
+		const own = sent.filter((result) =>
+			result.utterance.includes(result.words!.slice(SENDS.length))
+		);
+		console.log(`In the user's own words: ${own.length}/${sent.length} requests sent.`);
 	}
 
 	const scored = results.filter((result) => !result.note);
