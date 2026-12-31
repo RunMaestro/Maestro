@@ -432,6 +432,7 @@ async function buildService(
 		duckPlayback: (gain, ms) => sharedState.audioBridge?.duckPlayback(gain, ms),
 		flushPlayback: () => sharedState.audioBridge?.flushPlayback(),
 		isPlaybackActive: () => sharedState.audioBridge?.isPlaybackActive() ?? false,
+		getPlaybackQueuedMs: () => sharedState.audioBridge?.getPlaybackQueuedMs() ?? null,
 		acknowledgesDispatches: true,
 		// Read per call rather than captured, so switching it in Settings takes
 		// effect on the next completion instead of on the next app start. Through

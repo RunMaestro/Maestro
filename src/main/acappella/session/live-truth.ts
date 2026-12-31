@@ -65,6 +65,11 @@ export class LiveTruth {
 		return true;
 	}
 
+	/** The record in words, for a connection that was not there when it happened. */
+	describe(): string[] {
+		return [...this.receipts.keys()].map((id) => this.record({ kind: 'sent', agents: [id] }));
+	}
+
 	/** Whether a piece of an answer says something about work that only Maestro may say. */
 	isClaim(piece: string, roster: readonly RosterAgent[], read: ReadonlySet<string>): boolean {
 		return this.claimIn(piece, roster, read) !== null;

@@ -15,6 +15,11 @@
  * Every tool call is printed with its arguments, and any words written with it.
  * A check that fails does not stop the ones after it.
  *
+ * `--thread` runs the phase 3 checks instead: what the user heard after cutting
+ * in, the move to a new connection, and a connection that is lost. The speaker is
+ * simulated and plays silent clips in real time. The move comes after seconds, not
+ * after 57 minutes, and the connections are cut on purpose.
+ *
  * `--latency` runs no checks. It starts from the exact request of phase 0, which
  * measured 482 ms to the first word, and adds one thing live mode does at a time.
  * The setups take turns line by line, so a slow minute at OpenAI hits them all.
@@ -23,6 +28,7 @@
  *
  *   OPENAI_API_KEY=... npm run acappella:live
  *   npm run acappella:live -- --effort low
+ *   npm run acappella:live -- --thread
  *   npm run acappella:live -- --latency
  */
 
@@ -30,6 +36,7 @@ import {
 	defaultRealtimeSocketFactory,
 	realtimeUrl,
 	type RealtimeSocket,
+	type RealtimeSocketFactory,
 } from '../src/main/acappella/providers/realtime/realtime-session';
 import { MockSttProvider } from '../src/main/acappella/providers/mock/mock-stt';
 import {
@@ -38,6 +45,7 @@ import {
 	type LiveEffort,
 	type LiveResponseOptions,
 } from '../src/main/acappella/session/live-conversation';
+import { CONNECTION_LOST_LINE } from '../src/main/acappella/session/live-session';
 import { describeLiveContext, liveToolsFor } from '../src/main/acappella/session/live-tools';
 import { VoiceSessionService } from '../src/main/acappella/voice-session-service';
 import {
@@ -95,8 +103,57 @@ async function until(done: () => boolean, what: string): Promise<void> {
 	}
 }
 
+/** A speaker with nothing in it: it takes as long as speech would, and can be stopped. */
+class SilentSpeaker {
+	private endsAt = 0;
+	/** A clip as long as a voice needs for the words. */
+	clip(text: string): Uint8Array {
+		const ms = text.length * 60;
+		this.endsAt = Math.max(Date.now(), this.endsAt) + ms;
+		return new Uint8Array(ms * 2);
+	}
+	get queuedMs(): number {
+		return Math.max(0, this.endsAt - Date.now());
+	}
+	flush(): void {
+		this.endsAt = 0;
+	}
+}
+
+/** Real connections that the check can cut. */
+class CuttableSockets {
+	readonly opened: RealtimeSocket[] = [];
+	/** Cut the connection as soon as the next answer is asked for. */
+	cutOnAsk = false;
+	readonly factory: RealtimeSocketFactory = (url, headers) => {
+		const inner = defaultRealtimeSocketFactory(url, headers);
+		this.opened.push(inner);
+		return {
+			send: (data) => {
+				inner.send(data);
+				if (!this.cutOnAsk || !data.includes('"response.create"')) return;
+				this.cutOnAsk = false;
+				inner.close();
+			},
+			close: () => inner.close(),
+			on: inner.on,
+		};
+	};
+	cut(): void {
+		this.opened.at(-1)?.close();
+	}
+}
+
 /** The live driver, with what the model asked for printed: an error alone does not name the tool. */
 class PrintedConversation extends LiveConversation {
+	/** What the last answer was made to say, when the user did not hear all of it. */
+	heard: string | null = null;
+
+	override rewriteAnswer(words: string, options: { cutOff?: boolean } = {}): void {
+		this.heard = words;
+		super.rewriteAnswer(words, options);
+	}
+
 	override async *respond(options: LiveResponseOptions = {}): AsyncGenerator<string> {
 		let words = '';
 		for await (const delta of super.respond(options)) {
@@ -114,8 +171,14 @@ class PrintedConversation extends LiveConversation {
 async function openSession(
 	live: LiveModeConfig,
 	effort: LiveEffort,
-	scope: VoiceScope = { kind: 'conductor' }
+	scope: VoiceScope = { kind: 'conductor' },
+	options: { speaker?: SilentSpeaker; synthesisMs?: number; swapAfterMs?: number } = {}
 ) {
+	const { speaker, synthesisMs = 0, swapAfterMs } = options;
+	const sockets = new CuttableSockets();
+	/** The voice's run. A cancel starts another. */
+	let run = 0;
+	let conversation: PrintedConversation | null = null;
 	const spoken: Array<{ text: string; at: number }> = [];
 	const failures: string[] = [];
 	let commands = 0;
@@ -134,17 +197,24 @@ async function openSession(
 			tier: 'mock',
 			sampleRate: 16_000,
 			async *speak(text: string, options: { utteranceId: string }) {
+				const mine = run;
+				if (synthesisMs > 0) await new Promise((resolve) => setTimeout(resolve, synthesisMs));
+				// Cancelled while it was being made, as a real voice would be.
+				if (mine !== run) return;
 				spoken.push({ text, at: Date.now() });
+				const audio = speaker?.clip(text) ?? null;
 				yield {
 					utteranceId: options.utteranceId,
 					index: 0,
 					text,
-					format: 'none',
-					audio: new ArrayBuffer(0),
-					sampleRate: 16_000,
+					format: audio ? 'pcm16' : 'none',
+					audio,
+					sampleRate: 1_000,
 				};
 			},
-			cancel: () => {},
+			cancel: () => {
+				run += 1;
+			},
 		},
 		brain: {
 			id: 'recorder',
@@ -197,8 +267,14 @@ async function openSession(
 			};
 		},
 		getLiveMode: () => live,
-		createLiveConversation: (model) =>
-			new PrintedConversation({ model, effort, readCredential: apiKey }),
+		createLiveConversation: (model, facts) =>
+			(conversation = new PrintedConversation(
+				{ model, effort, readCredential: apiKey, socketFactory: sockets.factory, swapAfterMs },
+				facts
+			)),
+		isPlaybackActive: () => (speaker?.queuedMs ?? 0) > 0,
+		getPlaybackQueuedMs: () => speaker?.queuedMs ?? null,
+		flushPlayback: () => speaker?.flush(),
 		operate: async (action) => {
 			if (action.kind === 'report-working') {
 				return { ok: true, spoken: 'Backend is still working.', answer: true };
@@ -223,6 +299,8 @@ async function openSession(
 		},
 		sends,
 		moves,
+		sockets,
+		heard: () => conversation?.heard ?? null,
 		get reads() {
 			return reads;
 		},
@@ -416,6 +494,134 @@ async function latency(model: LiveModeConfig['model']): Promise<void> {
 	}
 }
 
+type RecordCheck = (check: string, ok: boolean, detail: string) => void;
+
+const STEPS = ['build', 'test', 'sign', 'upload', 'announce'];
+const HEARD_TRIES = 3;
+
+/** Phase 3: the thread outlives an interruption, a swap and a lost connection. */
+async function thread(
+	live: LiveModeConfig,
+	effort: LiveEffort,
+	record: RecordCheck
+): Promise<void> {
+	const open = (options: Parameters<typeof openSession>[3]) =>
+		openSession(live, effort, undefined, options);
+	const attempt = async (check: string, run: () => Promise<[boolean, string]>): Promise<void> => {
+		try {
+			record(check, ...(await run()));
+		} catch (error) {
+			record(check, false, (error as Error).message);
+		}
+	};
+	const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+	/** Cut an answer off, then ask what the last step was that got said. */
+	const cutIn = async (during: 'it is written' | 'its end plays', n: number): Promise<void> =>
+		attempt(`Heard ${n}, cut while ${during}`, async () => {
+			const written = during === 'it is written';
+			const speaker = new SilentSpeaker();
+			const talk = await open({ speaker, synthesisMs: written ? 1_500 : 0 });
+			try {
+				const list = `Say the release steps in this order: ${STEPS.join(', ')}. `;
+				if (written) {
+					talk.service.submitUtterance(`${list}One very short sentence for each step.`);
+					await until(() => talk.spoken.length > 1, 'the second sentence');
+					// Two or three sentences in, with the rest still being made.
+					await wait(700 + n * 400);
+					talk.service.interrupt('client-button');
+				} else {
+					await talk.say(`${list}All in one sentence.`);
+					// The whole answer is with the speaker by now. A little over half of it sounds.
+					await wait(speaker.queuedMs * (0.45 + n * 0.1));
+				}
+				const { text } = await talk.say(
+					'I cut you off. What was the last step you got to say out loud? One word.'
+				);
+				const heard = talk.heard() ?? 'all of it';
+				const last = STEPS.filter((step) => heard.toLowerCase().includes(step)).at(-1);
+				return [
+					last !== undefined && text.toLowerCase().includes(last),
+					`heard "${heard}", so the last step is ${last ?? 'none'}; it said "${text}"`,
+				];
+			} finally {
+				await talk.service.dispose();
+			}
+		});
+
+	const QUESTION = 'Which branch was the login fix on, and which agent did I give the tests to?';
+	const knows = (text: string): boolean => /cobalt/i.test(text) && /backend/i.test(text);
+	const begin = async (talk: Awaited<ReturnType<typeof open>>): Promise<void> => {
+		await talk.say('The login fix is on the cobalt branch, just so you know.');
+		await talk.hand('Could you get Backend to run the whole test suite for me?');
+	};
+
+	const swapped = attempt('Swap', async () => {
+		const talk = await open({ swapAfterMs: 8_000 });
+		try {
+			await begin(talk);
+			const before = talk.sockets.opened.length;
+			await until(() => talk.sockets.opened.length > before, 'the next connection');
+			await wait(1_000);
+			const { text, firstWordMs } = await talk.say(QUESTION);
+			return [
+				knows(text) && talk.sends.length === 1,
+				`"${text}", first words at ${firstWordMs} ms on connection ${talk.sockets.opened.length}`,
+			];
+		} finally {
+			await talk.service.dispose();
+		}
+	});
+
+	const lostIdle = attempt('Lost while idle', async () => {
+		const talk = await open({});
+		try {
+			await begin(talk);
+			talk.sockets.cut();
+			await wait(200);
+			const { text } = await talk.say(QUESTION);
+			return [knows(text) && talk.sockets.opened.length === 2, `"${text}"`];
+		} finally {
+			await talk.service.dispose();
+		}
+	});
+
+	const lostAsked = attempt('Lost before the first word', async () => {
+		const talk = await open({});
+		try {
+			await begin(talk);
+			talk.sockets.cutOnAsk = true;
+			const { text } = await talk.say(QUESTION);
+			return [knows(text) && talk.sockets.opened.length === 2, `the same line got "${text}"`];
+		} finally {
+			await talk.service.dispose();
+		}
+	});
+
+	const lostHalfway = attempt('Lost halfway', async () => {
+		const talk = await open({});
+		try {
+			await begin(talk);
+			const from = talk.spoken.length;
+			talk.service.submitUtterance('In five full sentences, tell me what a checklist is for.');
+			await until(() => talk.spoken.length > from, 'the first words');
+			talk.sockets.cut();
+			await until(() => talk.service.getState() === 'listening', 'the floor');
+			const said = talk.spoken.at(-1)?.text ?? '';
+			const { text } = await talk.say(QUESTION);
+			return [said === CONNECTION_LOST_LINE && knows(text), `said "${said}", then "${text}"`];
+		} finally {
+			await talk.service.dispose();
+		}
+	});
+	// Side by side: none of them measures time.
+	await Promise.all([swapped, lostIdle, lostAsked, lostHalfway]);
+
+	for (let n = 1; n <= HEARD_TRIES; n++) {
+		await Promise.all([cutIn('it is written', n), cutIn('its end plays', n)]);
+	}
+}
+
 async function main(): Promise<void> {
 	apiKey();
 	const asked = flag('model');
@@ -439,6 +645,16 @@ async function main(): Promise<void> {
 		results.push(ok);
 		console.log(`${ok ? 'PASS' : 'FAIL'}  ${check}: ${detail}`);
 	};
+	const finish = (): never => {
+		const passed = results.filter(Boolean).length;
+		console.log(`\n${passed}/${results.length} passed.`);
+		process.exit(passed < results.length ? 1 : 0);
+	};
+	if (process.argv.includes('--thread')) {
+		console.log(`The thread of a live conversation, on ${model}, effort ${effort}\n`);
+		await thread({ model, limitUsd }, effort, record);
+		finish();
+	}
 	console.log(`Live mode check on ${model}, effort ${effort}\n`);
 
 	/** Run one check. A failure is a result, and never the end of the run. */
@@ -581,9 +797,7 @@ async function main(): Promise<void> {
 		}
 	});
 
-	const passed = results.filter(Boolean).length;
-	console.log(`\n${passed}/${results.length} passed.`);
-	process.exit(passed < results.length ? 1 : 0);
+	finish();
 }
 
 main().catch((error: Error) => {

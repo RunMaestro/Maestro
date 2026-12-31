@@ -534,7 +534,10 @@ export interface VoiceSessionServiceOptions {
 	 */
 	getLiveMode?: () => LiveModeConfig | null;
 	/** Builds the conversation. Swapped in tests for one with a fake socket. */
-	createLiveConversation?: (model: LiveModeConfig['model']) => LiveConversation;
+	createLiveConversation?: (
+		model: LiveModeConfig['model'],
+		facts: () => string[]
+	) => LiveConversation;
 	/**
 	 * Whether a quiet interface command that landed plays the command sound
 	 * (`controls.commandSounds`). Read at every command, so switching it applies
@@ -633,6 +636,8 @@ export interface VoiceSessionServiceOptions {
 	flushPlayback?: () => void;
 	/** Speech handed to the host is still being heard. Absent means unknown. */
 	isPlaybackActive?: () => boolean;
+	/** Speech the speaker still holds, in milliseconds. Null when it cannot say. */
+	getPlaybackQueuedMs?: () => number | null;
 	/**
 	 * Say who has a request the moment they have it, in a Conductor session: there
 	 * Maestro chose the agent, so the user has not been told. A session bound to
@@ -835,6 +840,7 @@ export class VoiceSessionService {
 	private readonly bargeIn: BargeInController;
 	private readonly speechOutput: SpeechOutputCoordinator;
 	private readonly flushPlayback?: () => void;
+	private readonly isPlaybackActive: () => boolean;
 
 	private readonly listeners = new Set<VoiceEventListener>();
 
@@ -867,7 +873,9 @@ export class VoiceSessionService {
 	private readonly getEarlyCommands: () => boolean;
 	private readonly getCommandsInEveryMode: () => boolean;
 	private readonly getLiveMode: () => LiveModeConfig | null;
-	private readonly createLiveConversation: (model: LiveModeConfig['model']) => LiveConversation;
+	private readonly createLiveConversation: NonNullable<
+		VoiceSessionServiceOptions['createLiveConversation']
+	>;
 	/** This session's live conversation. Null until a line first needs it. */
 	private live: LiveSession | null = null;
 	/** The turn that went through it last, and so may fail without ending the session. */
@@ -1026,7 +1034,7 @@ export class VoiceSessionService {
 			options.getCommandsInEveryMode ?? (() => DEFAULT_COMMANDS_IN_EVERY_MODE);
 		this.getLiveMode = options.getLiveMode ?? (() => null);
 		this.createLiveConversation =
-			options.createLiveConversation ?? ((model) => new LiveConversation({ model }));
+			options.createLiveConversation ?? ((model, facts) => new LiveConversation({ model }, facts));
 		this.getCommandSounds = options.getCommandSounds ?? (() => DEFAULT_COMMAND_SOUNDS);
 		this.playCommandSound = options.playCommandSound;
 		this.getListenMode = options.getListenMode ?? (() => DEFAULT_VOICE_LISTEN_MODE);
@@ -1053,6 +1061,7 @@ export class VoiceSessionService {
 		this.onSpeechChunk = options.onSpeechChunk;
 		this.acknowledgesDispatches = options.acknowledgesDispatches === true;
 		this.flushPlayback = options.flushPlayback;
+		this.isPlaybackActive = options.isPlaybackActive ?? (() => false);
 		this.checkReadiness = options.checkReadiness;
 		this.getProviderState = options.getProviderState;
 		this.pipelineShape = options.pipelineShape ?? 'cascade';
@@ -1185,6 +1194,7 @@ export class VoiceSessionService {
 			onUnexpectedError: (error, context) => this.closeFloorOnUnexpectedError(error, context),
 			onFloorQuiet: () => this.deliverBackgroundAnnouncement(),
 			isPlaybackActive: options.isPlaybackActive,
+			getPlaybackQueuedMs: options.getPlaybackQueuedMs,
 			// A Conductor session runs a fleet: it hears a slow answer later instead of
 			// waiting on it. The background-completions setting decides whether it is
 			// heard at all; where it would not be, the session waits for the answer.
@@ -1634,6 +1644,13 @@ export class VoiceSessionService {
 		return true;
 	}
 
+	/** The user talks over the end of a reply. What it had left to say was not heard. */
+	noteTalkOver(): void {
+		if (!this.live) return;
+		this.speechOutput.stopHearing();
+		this.live.heard(this.speechOutput.heardWords(), true);
+	}
+
 	/** Take the floor back from a delivered request. Its answer stays in its tab. */
 	private stopWaiting(): void {
 		this.turn += 1;
@@ -1650,6 +1667,8 @@ export class VoiceSessionService {
 	 * has to hand the floor back.
 	 */
 	private finishBargeIn(): void {
+		// Now, and not when the old turn unwinds: the next line may be here before that.
+		this.live?.heard(this.speechOutput.heardWords(), true);
 		this.speechOutput.stopStreaming();
 		if (this.state !== 'speaking') return;
 		this.transition('interrupted');
@@ -1667,6 +1686,11 @@ export class VoiceSessionService {
 	 * @returns `false` when the session cannot take an utterance right now.
 	 */
 	submitUtterance(text: string): boolean {
+		if (this.state === 'listening' && this.isPlaybackActive()) {
+			// The turn is over and its last words still sound. A line over them ends them.
+			this.noteTalkOver();
+			this.flushPlayback?.();
+		}
 		if (this.state === 'speaking') {
 			// An utterance arriving over active speech IS the user talking over it.
 			this.interrupt('voice');
@@ -2578,7 +2602,7 @@ export class VoiceSessionService {
 				if (live) {
 					// The tab in front by its id. What it says is read only when he asks.
 					const front = context.frontTab ?? this.frontTabRef;
-					const next = await this.routeLive(
+					const next = await this.tryLive(
 						live,
 						{
 							utterance,
@@ -3398,7 +3422,7 @@ export class VoiceSessionService {
 	private liveSession({ model, limitUsd }: LiveModeConfig): LiveSession {
 		this.liveLimitUsd = limitUsd;
 		if (this.live) return this.live;
-		this.live = new LiveSession(this.createLiveConversation(model), {
+		this.live = new LiveSession((facts) => this.createLiveConversation(model, facts), {
 			getRoster: () => this.publishRoster(),
 			readTab: (tab) => this.readTabBriefing(tab),
 			planCommand: (command, roster) => {
@@ -3407,6 +3431,25 @@ export class VoiceSessionService {
 			},
 		});
 		return this.live;
+	}
+
+	/**
+	 * {@link routeLive}, where a failure is said aloud and ends the turn, not the
+	 * session: ending it would empty the speaker of the sentence that says why. The
+	 * next line tries again, and no other provider steps in.
+	 */
+	private async tryLive(
+		...[config, line, turn]: Parameters<VoiceSessionService['routeLive']>
+	): Promise<{ decision: RouteDecision; roster?: RosterAgent[] } | null> {
+		try {
+			return await this.routeLive(config, line, turn);
+		} catch (error) {
+			if (!isVoiceProviderError(error) || error.providerId !== LIVE_CONVERSATION_ID) throw error;
+			if (!this.isCurrentTurn(turn)) return null;
+			logger.warn(`Live mode failed: ${error.message}`, LOG_CONTEXT);
+			await this.speakLine(error.message, turn, 'acappella.tryLive');
+			return null;
+		}
 	}
 
 	/**
@@ -3425,6 +3468,8 @@ export class VoiceSessionService {
 		const live = this.liveSession(config);
 		const { limitUsd } = config;
 		this.liveTurn = turn;
+		// Whatever is left of the last answer was not talked over, and has sounded.
+		live.heard(this.speechOutput.heardWords(), false);
 
 		if (isAgentModeScope(line.scope)) {
 			this.routeAbort?.abort();
@@ -3448,7 +3493,9 @@ export class VoiceSessionService {
 			LOG_CONTEXT
 		);
 		if (said && this.conversationalMode()) this.conversation.add('conductor', said);
+		// What was heard of it was settled when it was cut: see `finishBargeIn()`.
 		if (cutOff) return null;
+		live.saidWhole(said);
 
 		// Assigned inside the generator, where the compiler does not follow it.
 		const next = action as LiveAction | null;

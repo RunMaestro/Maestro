@@ -16,7 +16,7 @@ import { splitIntoSpokenSentences, streamSpokenPieces } from '../../../shared/ac
 import { serializeTabBriefing, type TabBriefing } from '../../../shared/acappella/tab-briefing';
 import { isAgentModeScope } from '../../../shared/acappella/voice-mode';
 import { logger } from '../../utils/logger';
-import type { LiveConversation } from './live-conversation';
+import { LiveConnectionLost, type LiveConversation } from './live-conversation';
 import {
 	checkLiveCall,
 	describeLiveContext,
@@ -32,6 +32,9 @@ const LOG_CONTEXT = 'ACappella';
 
 /** Answers one line may take: the first, one after a tool result, and the last in words. */
 const MAX_ROUNDS = 3;
+
+/** Said when an answer broke off halfway. */
+export const CONNECTION_LOST_LINE = 'I lost the connection for a moment. Ask me that again.';
 
 export const SAY_IT_AGAIN = 'Sorry, I lost that. Say it again.';
 
@@ -66,10 +69,16 @@ export class LiveSession {
 	/** The user has been told that live mode spent its limit. */
 	limitTold = false;
 
-	constructor(
-		private readonly conversation: LiveConversation,
-		private readonly deps: LiveDeps
-	) {}
+	private readonly conversation: LiveConversation;
+	private readonly deps: LiveDeps;
+	/** The last answer as it went to the voice, until it is known what was heard of it. */
+	private sounding: { text: string; whole: boolean } | null = null;
+
+	/** @param open Builds the conversation, given what a new connection has to be told. */
+	constructor(open: (facts: () => string[]) => LiveConversation, deps: LiveDeps) {
+		this.conversation = open(() => this.truth.describe());
+		this.deps = deps;
+	}
 
 	get model(): string {
 		return this.conversation.model;
@@ -90,6 +99,31 @@ export class LiveSession {
 	/** Connect now, so the first line does not wait for it. Nothing the user said is sent. */
 	warm(): void {
 		this.conversation.warm();
+	}
+
+	/**
+	 * What the user heard of the last answer, once it can no longer grow: they cut
+	 * in, or say the next line. The conversation is made to say that and no more.
+	 *
+	 * @param cutOff The sound was stopped by the user.
+	 */
+	heard(words: string, cutOff: boolean): void {
+		const answer = this.sounding;
+		this.sounding = null;
+		if (!answer) return;
+		// Whole and heard whole, or stopped by nobody: it stands as it was written.
+		if (answer.whole ? words === answer.text : !cutOff) return;
+		this.conversation.rewriteAnswer(words, { cutOff });
+	}
+
+	/** An answer went to the voice whole. Whether it was heard whole shows later. */
+	saidWhole(words: string): void {
+		this.sounding = { text: words, whole: true };
+	}
+
+	private noteSaid(words: string): void {
+		const before = this.sounding?.text;
+		this.sounding = { text: before ? `${before} ${words}` : words, whole: false };
 	}
 
 	/** A tool call is waiting to hear how it went. */
@@ -121,18 +155,29 @@ export class LiveSession {
 			// answer is whole: a call may follow, and then Maestro says what happened.
 			const held: string[] = [];
 			let junk = false;
-			for await (const piece of pieces) {
-				// The first piece can hold two short sentences, and each is judged alone:
-				// a question behind a claim must not carry it through.
-				for (const sentence of splitIntoSpokenSentences(piece)) {
-					if (isToolJunk(sentence)) junk = true;
-					if (junk || held.length > 0 || this.truth.isClaim(sentence, roster, read)) {
-						if (!isToolJunk(sentence)) held.push(sentence);
-					} else {
-						yield sentence;
-						said = true;
+			try {
+				for await (const piece of pieces) {
+					// The first piece can hold two short sentences, and each is judged alone:
+					// a question behind a claim must not carry it through.
+					for (const sentence of splitIntoSpokenSentences(piece)) {
+						if (isToolJunk(sentence)) junk = true;
+						if (junk || held.length > 0 || this.truth.isClaim(sentence, roster, read)) {
+							if (!isToolJunk(sentence)) held.push(sentence);
+						} else {
+							yield sentence;
+							said = true;
+							this.noteSaid(sentence);
+						}
 					}
 				}
+			} catch (error) {
+				if (!(error instanceof LiveConnectionLost) || signal.aborted) throw error;
+				// Its first words are out, so it cannot be asked again as if nothing was said.
+				logger.warn('Live answer broke off with its connection', LOG_CONTEXT);
+				this.conversation.rewriteAnswer(this.sounding?.text ?? '');
+				this.conversation.warm();
+				yield CONNECTION_LOST_LINE;
+				return null;
 			}
 			if (signal.aborted) return null;
 			this.logTiming(round);
@@ -145,6 +190,11 @@ export class LiveSession {
 						`Live answer held back: ${junk ? 'a leaked tool call' : 'a claim about work'}`,
 						LOG_CONTEXT
 					);
+				}
+				// What is spoken is not what the model wrote, and it must not think it was.
+				if (held.length > 0 || junk) {
+					for (const sentence of kept) this.noteSaid(sentence);
+					this.conversation.rewriteAnswer(this.sounding?.text ?? '');
 				}
 				yield* kept;
 				// All of it was junk, and silence would look like a session that did not hear.
@@ -214,12 +264,17 @@ export class LiveSession {
 		if (!isAgentModeScope(scope)) return null;
 		this.hear(line);
 		const tools = liveToolsFor(scope);
-		for await (const _word of this.conversation.respond({
-			signal,
-			tools,
-			toolChoice: 'required',
-		})) {
-			// Agent mode: the agent answers, never the model.
+		try {
+			for await (const _word of this.conversation.respond({
+				signal,
+				tools,
+				toolChoice: 'required',
+			})) {
+				// Agent mode: the agent answers, never the model.
+			}
+		} catch (error) {
+			// The request does not need the model. It goes as it was said.
+			if (!(error instanceof LiveConnectionLost)) throw error;
 		}
 		if (signal.aborted) return null;
 		this.logTiming(1);
@@ -261,15 +316,15 @@ export class LiveSession {
 	report(result: string): void {
 		const call = this.openCall;
 		this.openCall = null;
-		if (call) this.conversation.answerCall(call, result);
-		else this.conversation.tell(`From Maestro: ${result}`);
+		if (call) this.conversation.answerCall(call, result, { fact: true });
+		else this.conversation.tell(result);
 	}
 
 	/** An agent ended its turn. Only that it did: what it wrote stays in its tab. */
 	finished(agentSessionId: string, agentName: string, failed: boolean): void {
 		if (!this.truth.finished(agentSessionId, failed)) return;
 		this.conversation.tell(
-			`From Maestro: ${agentName} ${failed ? 'stopped with an error' : 'finished its turn'}.`
+			`${agentName} ${failed ? 'stopped with an error' : 'finished its turn'}.`
 		);
 	}
 
@@ -281,6 +336,7 @@ export class LiveSession {
 	private hear({ utterance, scope, roster, front }: LiveLine): void {
 		// A call left open was cut off before its result came, and is answered as not done.
 		this.openCall = null;
+		this.sounding = { text: '', whole: false };
 		this.conversation.setContext(describeLiveContext(scope, roster, front));
 		this.conversation.hear(utterance);
 	}

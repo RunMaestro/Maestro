@@ -14,7 +14,11 @@ vi.mock('../../../../main/utils/logger', () => ({
 }));
 
 import type { RealtimeSocket } from '../../../../main/acappella/providers/realtime/realtime-session';
-import { LiveConversation } from '../../../../main/acappella/session/live-conversation';
+import {
+	CUT_IN_NOTE,
+	LiveConversation,
+} from '../../../../main/acappella/session/live-conversation';
+import { CONNECTION_LOST_LINE } from '../../../../main/acappella/session/live-session';
 import {
 	VoiceDispatchBusyError,
 	VoiceDispatchError,
@@ -39,8 +43,20 @@ class FakeServer implements RealtimeSocket {
 	closed = false;
 	private handlers: Record<string, Array<(...args: never[]) => void>> = {};
 
+	private log: Array<{ id?: string; who?: string; text?: string; deleted?: string }> = [];
+	private writing = '';
+	private answers = 0;
+
 	send(data: string): void {
-		this.sent.push(JSON.parse(data) as Sent);
+		const event = JSON.parse(data) as Sent;
+		this.sent.push(event);
+		if (event.type === 'conversation.item.delete') {
+			this.log.push({ deleted: event.item_id as string });
+		}
+		const item = event.item as { id?: string; role?: string; content?: Array<{ text: string }> };
+		if (item?.role === 'user' || item?.role === 'assistant') {
+			this.log.push({ id: item.id, who: item.role, text: item.content![0].text });
+		}
 	}
 
 	close(): void {
@@ -64,10 +80,22 @@ class FakeServer implements RealtimeSocket {
 	}
 
 	write(delta: string): void {
+		if (!this.writing) {
+			this.answers += 1;
+			this.push({
+				type: 'response.output_item.added',
+				item: { id: `answer-${this.answers}`, type: 'message' },
+			});
+		}
+		this.writing += delta;
 		this.push({ type: 'response.output_text.delta', delta });
 	}
 
 	finish(usage: { input?: number; cached?: number; output?: number } = {}, status = 'completed') {
+		if (this.writing) {
+			this.log.push({ id: `answer-${this.answers}`, who: 'assistant', text: this.writing });
+			this.writing = '';
+		}
 		this.push({
 			type: 'response.done',
 			response: {
@@ -108,6 +136,29 @@ class FakeServer implements RealtimeSocket {
 		return (request.response as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name);
 	}
 
+	/** What a new connection was told of the last one. */
+	get seed(): string {
+		return (
+			this.sent
+				.map((event) => event.item as { role?: string; content?: Array<{ text: string }> })
+				.filter((item) => item?.role === 'system')
+				.map((item) => item.content![0].text)
+				.find((text) => text.startsWith('This conversation continues')) ?? ''
+		);
+	}
+
+	/** The conversation as the server holds it: what was said, less what was taken out. */
+	get conversation(): string[] {
+		const kept: Array<{ id?: string; who: string; text: string }> = [];
+		for (const event of this.log) {
+			if (event.deleted) {
+				const at = kept.findIndex((item) => item.id === event.deleted);
+				if (at >= 0) kept.splice(at, 1);
+			} else if (event.text) kept.push({ id: event.id, who: event.who!, text: event.text });
+		}
+		return kept.map((item) => `${item.who}: ${item.text}`);
+	}
+
 	/** Everything the model was given to read, as one text. */
 	get everything(): string {
 		return JSON.stringify(this.sent);
@@ -133,19 +184,32 @@ function makeConversation(
 ) {
 	const servers: FakeServer[] = [];
 	const urls: string[] = [];
-	const live = new LiveConversation({
-		model: 'gpt-realtime-2.1',
-		readCredential: () => 'key',
-		socketFactory: (url) => {
-			const server = new FakeServer();
-			servers.push(server);
-			urls.push(url);
-			queueMicrotask(() => server.emit('open'));
-			return server;
+	const built: { facts: () => string[] } = { facts: () => [] };
+	const live = new LiveConversation(
+		{
+			model: 'gpt-realtime-2.1',
+			readCredential: () => 'key',
+			socketFactory: (url) => {
+				const server = new FakeServer();
+				servers.push(server);
+				urls.push(url);
+				queueMicrotask(() => server.emit('open'));
+				return server;
+			},
+			...options,
 		},
-		...options,
-	});
-	return { live, servers, urls, server: () => servers.at(-1)! };
+		() => built.facts()
+	);
+	return {
+		live,
+		servers,
+		urls,
+		server: () => servers.at(-1)!,
+		withFacts: (facts: () => string[]) => {
+			built.facts = facts;
+			return live;
+		},
+	};
 }
 
 /** Wait until the newest connection has been asked for its `count`th answer. */
@@ -275,18 +339,60 @@ describe('LiveConversation', () => {
 		await second;
 	});
 
-	it('names a lost connection, and starts a new conversation on the next line', async () => {
+	it('asks again over a new connection when one is lost before the first word', async () => {
 		const { live, servers, server } = makeConversation();
-		const first = ask(live, 'One');
+		const answer = ask(live, 'One');
 		await asked(server);
+		server().close();
+		await vi.waitFor(() => expect(servers).toHaveLength(2), { interval: 5 });
+		await asked(server);
+		expect(server().lines).toEqual(['One']);
+		server().write('Two.');
+		server().finish();
+		expect(await answer).toBe('Two.');
+	});
+
+	it('names the loss when words are already out, and keeps the thread', async () => {
+		const { live, servers, server } = makeConversation();
+		const first = ask(live, 'Which branch?');
+		await asked(server);
+		server().write('It is the cobalt');
+		// Read before the connection goes, as a voice would have.
+		await new Promise((resolve) => setTimeout(resolve, 5));
 		server().close();
 		await expect(first).rejects.toThrow('lost its connection');
 
-		const second = ask(live, 'Two');
+		const second = ask(live, 'Go on');
 		await vi.waitFor(() => expect(servers).toHaveLength(2), { interval: 5 });
 		await asked(server);
+		expect(server().seed).toContain('User: Which branch?\nYou: It is the cobalt');
+		expect(server().lines).toEqual(['Go on']);
 		server().finish();
 		await second;
+	});
+
+	it('gives up after two failures in a row, and tries again for the next line', async () => {
+		let up = false;
+		const opened: FakeServer[] = [];
+		const { live } = makeConversation({
+			socketFactory: () => {
+				const server = new FakeServer();
+				opened.push(server);
+				queueMicrotask(() =>
+					up ? server.emit('open') : server.emit('error', new Error('no route'))
+				);
+				return server;
+			},
+		});
+		await expect(ask(live, 'One')).rejects.toThrow('failed to connect: no route');
+		expect(opened).toHaveLength(2);
+
+		up = true;
+		const second = ask(live, 'Two');
+		await asked(() => opened.at(-1));
+		opened.at(-1)!.finish();
+		await second;
+		expect(opened).toHaveLength(3);
 	});
 
 	it('fails by name on silence, on a server error, and without a key', async () => {
@@ -401,7 +507,7 @@ function makeSession(
 		bargeInGuardMs: 0,
 		acknowledgesDispatches: true,
 		getLiveMode: () => setting.live,
-		createLiveConversation: () => conversation.live,
+		createLiveConversation: (_model, facts) => conversation.withFacts(facts),
 		...options,
 	});
 	const events: VoiceEvent[] = [];
@@ -413,6 +519,7 @@ function makeSession(
 		spoken,
 		events,
 		executeRoute,
+		tts: providers.tts,
 		route: providers.brain.route as ReturnType<typeof vi.fn>,
 		servers: conversation.servers,
 		server: conversation.server,
@@ -553,19 +660,15 @@ describe('live mode in a session', () => {
 		expect(session.service.getSnapshot().live).toBeNull();
 	});
 
-	it('fails by name and never falls back to another provider', async () => {
+	it('says a failure aloud, goes on, and never falls back to another provider', async () => {
 		const session = makeSession(LIVE);
 		await session.start();
 		session.service.submitUtterance('What should I work on first today?');
 		await asked(session.server);
-		session.server().close();
-		await vi.waitFor(
-			() =>
-				expect(session.events.find((event) => event.type === 'session-error')).toMatchObject({
-					message: expect.stringContaining('live conversation'),
-				}),
-			{ interval: 5 }
-		);
+		session.server().push({ type: 'error', error: { message: 'The live model is overloaded.' } });
+		await session.listening();
+		expect(session.spoken).toEqual(['The live model is overloaded.']);
+		expect(session.events.some((event) => event.type === 'session-error')).toBe(false);
 		expect(session.route).not.toHaveBeenCalled();
 	});
 });
@@ -950,5 +1053,258 @@ describe('live tools in a session', () => {
 			expect(session.server().count('response.create')).toBe(0);
 			await session.service.stopSession('user');
 		});
+	});
+});
+
+describe('after an interruption', () => {
+	const STEPS = 'The steps are build, test, sign, upload, announce.';
+	const LINE = 'Which steps does a release have again?';
+
+	/** A voice whose clips have a length: 2 ms a letter, so a test does not wait. */
+	function audible(options: { queuedMs: () => number | null; playing: () => boolean }) {
+		const session = makeSession(LIVE, {
+			getPlaybackQueuedMs: options.queuedMs,
+			isPlaybackActive: options.playing,
+			flushPlayback: () => {},
+		});
+		session.tts.speak = async function* (text: string, opts: { utteranceId: string }) {
+			yield {
+				utteranceId: opts.utteranceId,
+				index: 0,
+				text,
+				format: 'pcm16',
+				audio: new Uint8Array(text.length * 4),
+				sampleRate: 1_000,
+			};
+		} as VoiceProviderTrio['tts']['speak'];
+		return session;
+	}
+
+	it('makes the answer say what was heard when the user talks over its end', async () => {
+		let playing = false;
+		// Half of the clip is still in the speaker, and the clock is past all of it.
+		const session = audible({ queuedMs: () => STEPS.length, playing: () => playing });
+		await session.start();
+		session.service.submitUtterance(LINE);
+		await asked(session.server);
+		session.server().write(STEPS);
+		session.server().finish();
+		// The turn is over: the whole answer is with the speaker, which still plays it.
+		await session.listening();
+		playing = true;
+		await new Promise((resolve) => setTimeout(resolve, STEPS.length * 2 + 20));
+
+		session.service.submitUtterance('Wait, which one comes after that?');
+		await asked(session.server, 2);
+		expect(session.server().conversation).toEqual([
+			`user: ${LINE}`,
+			`assistant: The steps are build, ${CUT_IN_NOTE}`,
+			'user: Wait, which one comes after that?',
+		]);
+		session.server().finish();
+	});
+
+	it('leaves an answer alone that was heard to the end', async () => {
+		const session = audible({ queuedMs: () => 0, playing: () => false });
+		await session.start();
+		session.service.submitUtterance(LINE);
+		await asked(session.server);
+		session.server().write(STEPS);
+		session.server().finish();
+		await session.listening();
+		await new Promise((resolve) => setTimeout(resolve, STEPS.length * 2 + 20));
+		session.service.submitUtterance('Thanks for the list, that helps');
+		await asked(session.server, 2);
+		expect(session.server().conversation[1]).toBe(`assistant: ${STEPS}`);
+		expect(session.server().count('conversation.item.delete')).toBe(0);
+		session.server().finish();
+	});
+
+	it('corrects an answer cut off while it was written, before the next line', async () => {
+		const session = audible({ queuedMs: () => null, playing: () => false });
+		await session.start();
+		session.service.submitUtterance(LINE);
+		await asked(session.server);
+		session.server().write('First comes the build. Then the');
+		await vi.waitFor(() => expect(session.service.getState()).toBe('speaking'), { interval: 5 });
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		session.service.interrupt('client-button');
+		// He is quicker than the server, which has not ended the first answer yet.
+		session.service.submitUtterance('And what comes second then?');
+		await vi.waitFor(() => expect(session.server().count('response.cancel')).toBe(1), {
+			interval: 5,
+		});
+		session.server().write(' tests, and the rest of it.');
+		session.server().finish({}, 'cancelled');
+		await asked(session.server, 2);
+		expect(session.server().conversation).toEqual([
+			`user: ${LINE}`,
+			`assistant: First comes the build. ${CUT_IN_NOTE}`,
+			'user: And what comes second then?',
+		]);
+		session.server().finish();
+	});
+
+	it('corrects an answer to what was spoken when a claim was taken out', async () => {
+		const session = makeSession(LIVE);
+		await session.start();
+		session.service.submitUtterance(LINE);
+		await asked(session.server);
+		session.server().write("Good point. I've sent that to Backend.");
+		session.server().finish();
+		await session.listening();
+		expect(session.server().conversation).toEqual([
+			`user: ${LINE}`,
+			'assistant: Good point. Nothing has been sent.',
+		]);
+	});
+
+	it('does not fail when the server never kept the answer', async () => {
+		const { live, server } = makeConversation();
+		const first = ask(live, 'One');
+		await asked(server);
+		server().write('Hello there.');
+		server().finish();
+		await first;
+		live.rewriteAnswer('Hello', { cutOff: true });
+		const deletion = server().sent.find((event) => event.type === 'conversation.item.delete')!;
+		const second = ask(live, 'Two');
+		await asked(server, 2);
+		server().push({
+			type: 'error',
+			error: { message: 'No such item', event_id: deletion.event_id },
+		});
+		server().write('Fine.');
+		server().finish();
+		expect(await second).toBe('Fine.');
+	});
+});
+
+describe('a conversation longer than its connection', () => {
+	/** One finished exchange. */
+	async function exchange(
+		talk: ReturnType<typeof makeConversation>,
+		line: string,
+		reply: string,
+		count = 1
+	) {
+		const answer = ask(talk.live, line);
+		await asked(talk.server, count);
+		talk.server().write(reply);
+		talk.server().finish();
+		await answer;
+	}
+
+	it('moves to a new connection before the end, and tells it what was said', async () => {
+		const talk = makeConversation({ swapAfterMs: 40 });
+		talk.live.setContext('Agents: Backend');
+		await exchange(talk, 'My branch is cobalt.', 'Got it.');
+		talk.live.tell('Backend finished its turn.');
+		await vi.waitFor(() => expect(talk.servers).toHaveLength(2), { interval: 5 });
+		await vi.waitFor(() => expect(talk.servers[0].closed).toBe(true), { interval: 5 });
+
+		const [, next] = talk.servers;
+		expect(next.count('session.update')).toBe(1);
+		expect(next.everything).toContain('Agents: Backend');
+		expect(next.seed.split('\n').slice(1, 4)).toEqual([
+			'User: My branch is cobalt.',
+			'You: Got it.',
+			'Maestro: Backend finished its turn.',
+		]);
+		talk.live.close();
+	});
+
+	it('waits with the move until an answer is written, and loses none of it', async () => {
+		const talk = makeConversation({ swapAfterMs: 20 });
+		const answer = ask(talk.live, 'Which branch?');
+		await asked(talk.server);
+		const [first] = talk.servers;
+		first.write('It is ');
+		await vi.waitFor(() => expect(talk.servers).toHaveLength(2), { interval: 5 });
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		expect(first.closed).toBe(false);
+		first.write('cobalt.');
+		first.finish();
+		expect(await answer).toBe('It is cobalt.');
+		await vi.waitFor(() => expect(first.closed).toBe(true), { interval: 5 });
+		expect(talk.servers[1].seed).toContain('You: It is cobalt.');
+		talk.live.close();
+	});
+
+	it('tells the new connection what was heard, not what was written', async () => {
+		const talk = makeConversation();
+		await exchange(talk, 'Which steps?', 'Build, test and announce.');
+		talk.live.rewriteAnswer('Build,', { cutOff: true });
+		talk.server().close();
+		const next = ask(talk.live, 'Go on');
+		await vi.waitFor(() => expect(talk.servers).toHaveLength(2), { interval: 5 });
+		await asked(talk.server);
+		expect(talk.server().seed).toContain(`You: Build, ${CUT_IN_NOTE}`);
+		expect(talk.server().seed).not.toContain('announce');
+		talk.server().finish();
+		await next;
+	});
+
+	it('turns the result of a call from a lost connection into a fact', async () => {
+		const talk = makeConversation();
+		const answer = ask(talk.live, 'Send it');
+		await asked(talk.server);
+		talk.server().call('send_to_agent', {}, 'call-1');
+		await answer;
+		talk.server().close();
+		talk.live.answerCall('call-1', 'Delivered to Backend.', { fact: true });
+		const next = ask(talk.live, 'Did it arrive?');
+		await vi.waitFor(() => expect(talk.servers).toHaveLength(2), { interval: 5 });
+		await asked(talk.server);
+		expect(talk.server().seed).toContain('Maestro: Delivered to Backend.');
+		expect(talk.server().results()).toEqual([]);
+		talk.server().finish();
+		await next;
+	});
+
+	it('keeps the text of a tab out of what a new connection is told', async () => {
+		const talk = makeConversation();
+		const answer = ask(talk.live, 'What does the tab say?');
+		await asked(talk.server);
+		talk.server().call('read_tab', {}, 'call-1');
+		await answer;
+		talk.live.answerCall('call-1', 'SECRET-WORDS');
+		talk.server().close();
+		const next = ask(talk.live, 'Thanks');
+		await vi.waitFor(() => expect(talk.servers).toHaveLength(2), { interval: 5 });
+		await asked(talk.server);
+		expect(talk.server().everything).not.toContain('SECRET-WORDS');
+		talk.server().finish();
+		await next;
+	});
+
+	it('opens no connection after it was closed', async () => {
+		const talk = makeConversation({ swapAfterMs: 20 });
+		await exchange(talk, 'One', 'Two.');
+		talk.live.close();
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		expect(talk.servers).toHaveLength(1);
+	});
+
+	it('goes on in the session when an answer breaks off, and says so', async () => {
+		const session = makeSession(LIVE);
+		await session.start();
+		session.service.submitUtterance('Tell me about release day.');
+		await asked(session.server);
+		session.server().write('First comes the build. Then');
+		await vi.waitFor(() => expect(session.spoken).toHaveLength(1), { interval: 5 });
+		session.server().close();
+		await session.listening();
+		expect(session.spoken).toEqual(['First comes the build.', CONNECTION_LOST_LINE]);
+
+		session.service.submitUtterance('What comes after the build then?');
+		await vi.waitFor(() => expect(session.servers.length).toBeGreaterThan(1), { interval: 5 });
+		await asked(session.server);
+		expect(session.server().seed).toContain('You: First comes the build.');
+		expect(session.server().seed).not.toContain('Then');
+		session.server().write('The tests.');
+		session.server().finish();
+		await session.listening();
+		expect(session.spoken.at(-1)).toBe('The tests.');
 	});
 });

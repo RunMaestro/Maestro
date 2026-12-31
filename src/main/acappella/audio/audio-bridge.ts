@@ -254,6 +254,11 @@ export class VoiceAudioBridge {
 		return this.pipeline.isPlaybackActive;
 	}
 
+	/** Speech in the host that has not sounded yet, or null when it never reported. */
+	getPlaybackQueuedMs(): number | null {
+		return this.pipeline.playbackQueuedMs;
+	}
+
 	/** Discard audio already queued in the host. Audio the user talked over. */
 	flushPlayback(): void {
 		this.send({ kind: 'flush' });

@@ -16,7 +16,8 @@ related:
 
 # ADR-003: Live mode, one ongoing Realtime conversation
 
-**Status:** Accepted. Phases 0, 1 and 2 are built. Phase 3, and speech in, wait for the maintainer's go.
+**Status:** Accepted. Phases 0 to 3 are built, for typed text. Speech in is closed until the maintainer
+decides, and needs the language rule below first.
 **Date:** 2026-12-31
 
 ## Context
@@ -155,8 +156,8 @@ saying "the user heard only: ..." worked 3 times in 5.
 - At 57 minutes, at the first quiet moment, open a second socket, configure it, seed it, then swap.
 - The seed is a system item: the last 20 lines of the conversation, who is working on what, and the
   open question if there is one. The main process already holds all three.
-- A dropped socket does the same at once. Two failures in a row end the session by name, spoken, and
-  never fall back to another provider.
+- A dropped socket does the same at once. Two failures in a row are said aloud, and never fall back to
+  another provider.
 - A tool call in flight finishes in Maestro and its result goes to the new conversation.
 
 ## Cost
@@ -284,24 +285,80 @@ it. "Voice navigation is not available in this session" did not prove that the m
 the check script had no Operator, and `list_working` fails with the same words. The script now has one,
 and prints every tool call.
 
+On `6bd1619eea` it passed 16 of 16, three runs of three. A status question calls `list_working` and moves
+nothing, so the first reading of that error was wrong and the tool choice was right all along.
+
 ### The first words
 
-| Setup                 | First word, median of 6 |
-| --------------------- | ----------------------- |
-| `minimal`, no tools   | 923 ms                  |
-| `minimal`, with tools | 1099 ms                 |
-| `low`, no tools       | 1121 ms                 |
-| `low`, with tools     | 1130 ms                 |
+Measured alone, median of 5 or 6 answers, on `gpt-realtime-2.1`:
 
-- Effort explains little of it. The wait for a first pause is 34 to 81 ms.
-- Of the 1550 ms in phase 1, 270 ms was the script, whose typed-text recogniser pretended to type.
-- **Connecting takes 2.3 to 2.5 s,** and the first line paid for it. The connection now opens when a
-  voice session starts, or switches, into Conductor or Agent mode. Only the instructions and the names
-  of agents and tabs can be sent ahead of a line, and today only the instructions are.
-- **482 ms in phase 0 is not explained yet.** It was timed the same way, from the user's line to the
-  first word, on an open connection. The request differed in four ways: other instructions, no
-  truncation, no effort, and no tools named with each answer. The measurements above also ran beside
-  other checks. `--latency` now starts from the phase 0 request and adds one of these at a time.
+| Setup                               | First word |
+| ----------------------------------- | ---------- |
+| The phase 0 request                 | 481 ms     |
+| The same, with our instructions     | 550 ms     |
+| The same, with truncation           | 569 ms     |
+| The same, with minimal effort       | 419 ms     |
+| The same, with tools in the session | 647 ms     |
+| The same, with tools in each answer | 738 ms     |
+| Live mode, all of it                | 586 ms     |
+
+Live mode costs about 0.1 s over phase 0. The higher numbers before came from checks that ran beside
+each other. Single answers spread from 398 to 1133 ms, so no difference in this table is worth tuning
+for. Connecting takes 0.3 to 0.4 s, and happens when the voice session starts.
+
+## Phase 3, as built, 2026-12-31
+
+Still typed text only, and off by default.
+
+- **What was heard** is worked out by `HeardSpeech` (`speech/heard-speech.ts`) from the length of every
+  clip, the time it could start, and the audio the speaker still has queued. The lower figure wins, and
+  a word cut in half was not heard.
+- **Most cuts come after the turn.** Speech is handed over faster than it plays, so the session is often
+  listening again while the answer sounds. Talking over that end silenced it before, but the session
+  was not told. It is now (`noteTalkOver()`).
+- **The correction happens at the cut.** The answer is taken out of the conversation and put back as it
+  was heard, with "[the user cut in here]". A line said before the server has ended the old answer waits
+  behind that correction.
+- **The same path** corrects an answer that Maestro did not speak as it was written, because a claim or a
+  leaked tool call was taken out.
+- **The thread is kept in Maestro,** as it was heard: the last 20 lines, and what the delivery record
+  holds. A new connection is told that, in the form phase 0 proved. The text of a tab is not part of it.
+- **The swap** opens the next connection at 57 minutes beside the old one, and moves between two answers,
+  when no tool call waits for its result.
+- **A lost connection** is replaced. Before the first word the line is asked again and the user notices
+  nothing. After it, Maestro says "I lost the connection for a moment. Ask me that again."
+- **Two failures in a row** are said aloud and end the turn, not the session. That differs from the
+  design above: ending the session empties the speaker, and with it the sentence that says why. The next
+  line tries again, and no other provider steps in.
+
+`npm run acappella:live -- --thread` checks each of these against the real API, with a simulated speaker
+that plays silent clips in real time. Not run against the real API yet.
+
+## Languages other than English: a proposal
+
+Three checks read English words: `LiveTruth` (claims about work), `asksToOperate()` and `asksAbout()`. In
+Farsi the last two fail safe: nothing matches, so nothing is opened and no tab is read. **The claim check
+fails open:** a Farsi "I have sent it" matches no pattern and is spoken. Farsi in Latin letters does the
+same.
+
+**Step 1, a gate, before any speech in.** A line that is not English goes to the router, as every line
+does without live mode. The router's answer is structured in any language, and Maestro speaks its own
+receipts. How well the router reads Farsi is not measured: `acappella:eval` needs Farsi lines first. An answer that is not English is not spoken either, unless step 2 has passed. "Not English"
+is decided in code, on the safe side: any letter outside the Latin script, or too few common English
+words for the length of the line. The cost is that Farsi gets commands and no conversation.
+
+**Step 2, a check that reads meaning, to open the conversation to Farsi.** Before a sentence in another
+language is spoken, a small model answers one question about it: does it say that work was sent, started
+or finished? Yes, no answer in time, or any doubt holds the sentence back, and Maestro speaks its record.
+The same model answers "did the user ask to go, open or change something" and "did the user ask about
+this tab". This adds a short wait to every sentence, in those languages only.
+
+**What decides it:** 40 Farsi and 40 English sentences, half of them claims, in both scripts and mixed
+the way he really speaks, written or approved by the maintainer. No claim may pass. A harmless sentence
+that is held back is a nuisance and may happen in 1 of 10.
+
+Recommended: build step 1 now, whatever is decided about speech, because typed Farsi has the same hole.
+Build step 2 only if he wants to talk with live mode in Farsi.
 
 ## Phase 0 results, 2026-12-31
 

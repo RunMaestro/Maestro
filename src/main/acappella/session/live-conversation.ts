@@ -7,8 +7,9 @@
  * `VoiceSessionService`. A request nobody answered is answered here as not done,
  * so the model is never left to assume that it was.
  *
- * The connection opens with the first question, never before it: a session with
- * live mode on that asks nothing sends nothing.
+ * The thread is kept here too, as the user heard it, because a connection does
+ * not last: the API ends one at 60 minutes, and a network can drop it. The next
+ * connection is told what was said and goes on.
  */
 
 import {
@@ -21,6 +22,7 @@ import {
 	VoiceProviderError,
 	type VoiceProviderFailureKind,
 } from '../../../shared/acappella/provider-errors';
+import { generateUUID } from '../../../shared/uuid';
 import { logger } from '../../utils/logger';
 import type { LiveCall, LiveTool } from './live-tools';
 import { getCredential } from '../providers/credentials';
@@ -38,6 +40,16 @@ const LOG_CONTEXT = 'ACappella';
 export const LIVE_CONVERSATION_ID = 'openai-realtime-live';
 
 const CONNECT_TIMEOUT_MS = 10_000;
+/** The API ends a session at 60 minutes. The next connection takes over before that. */
+const SWAP_AFTER_MS = 57 * 60_000;
+/** After a next connection that could not be opened. Two more tries fit before the end. */
+const SWAP_RETRY_MS = 60_000;
+/** How often a swap looks whether an answer is still being written. */
+const QUIET_CHECK_MS = 50;
+/** A connection that died sooner is not replaced until a line needs it, or a refusal would loop. */
+const MIN_RECONNECT_AGE_MS = 60_000;
+/** What a new connection is told of the conversation: the end of it. */
+const THREAD_LINES = 20;
 /** Silence from the server while an answer is owed. */
 const ANSWER_TIMEOUT_MS = 20_000;
 /** How long a cancelled answer may take to end before its connection is given up. */
@@ -57,10 +69,17 @@ export const LIVE_INSTRUCTIONS = [
 interface ServerEvent {
 	type: string;
 	delta?: string;
-	error?: { code?: string; message?: string };
+	item?: { id?: string; type?: string };
+	error?: { code?: string; message?: string; event_id?: string };
 	response?: {
 		status?: string;
-		output?: Array<{ type?: string; name?: string; call_id?: string; arguments?: string }>;
+		output?: Array<{
+			id?: string;
+			type?: string;
+			name?: string;
+			call_id?: string;
+			arguments?: string;
+		}>;
 		status_details?: { error?: { message?: string } } | null;
 		usage?: {
 			input_tokens?: number;
@@ -90,6 +109,16 @@ export interface LiveConversationOptions {
 	cancelTimeoutMs?: number;
 	/** How long the model may think before it writes. */
 	effort?: LiveEffort;
+	/** Shorter in a check, which cannot wait an hour for a swap. */
+	swapAfterMs?: number;
+}
+
+/** The connection went away under an answer. The thread is still here. */
+export class LiveConnectionLost extends VoiceProviderError {}
+
+interface ThreadLine {
+	who: 'User' | 'You' | 'Maestro';
+	text: string;
 }
 
 /** The API's reasoning levels a spoken answer can afford. Its own default is `low`. */
@@ -112,6 +141,10 @@ export interface LiveTiming {
 	doneMs: number;
 }
 
+/** Stands in the conversation where the user stopped an answer. Proven in phase 0. */
+export const CUT_IN_NOTE = '[the user cut in here]';
+const REWRITE_EVENT = 'maestro-rewrite';
+
 /** What an unanswered tool call is answered with. */
 const NOT_DONE = 'Not done. Do not say that it was.';
 
@@ -122,24 +155,41 @@ export class LiveConversation {
 	private readonly answerTimeoutMs: number;
 	private readonly cancelTimeoutMs: number;
 
+	/** Set once it is open and configured. */
 	private socket: RealtimeSocket | null = null;
+	private closed = false;
+	private adoptedAt = 0;
+	private swapTimer: ReturnType<typeof setTimeout> | null = null;
+	private readonly swapAfterMs: number;
+	/** The conversation as the user heard it, oldest first. */
+	private thread: ThreadLine[] = [];
+	/** The answer to the last line, over all its parts. */
+	private written: ThreadLine | null = null;
+	/** The server's items of that answer. */
+	private writtenItems: string[] = [];
+	/** What the answer should have said, waiting for the server to end it. */
+	private rewrite: { text: string; items: string[] } | null = null;
+	/** What Maestro knows that a new connection must know too. */
+	private readonly facts: () => string[];
 	private opening: Promise<void> | null = null;
 	private answer: Answer | null = null;
 	private spent = 0;
 	private answers = 0;
-	/** Items said while there was no connection to say them on. */
+	/** Items that must come after the {@link rewrite}. */
 	private waiting: Array<Record<string, unknown>> = [];
+	/** Calls of a connection that is gone. Their results are facts now. */
+	private lostCalls = new Set<string>();
 	/** Tool calls the server is owed a result for. */
 	private openCalls = new Set<string>();
 	/** The context the server has, on this connection. */
 	private context: string | null = null;
-	/** The connection is open and configured, so items can go out as they come. */
-	private ready = false;
 	private lastTiming: LiveTiming | null = null;
 	private readonly effort: LiveEffort;
 
-	constructor(options: LiveConversationOptions) {
+	constructor(options: LiveConversationOptions, facts: () => string[] = () => []) {
 		this.model = options.model;
+		this.facts = facts;
+		this.swapAfterMs = options.swapAfterMs ?? SWAP_AFTER_MS;
 		this.effort = options.effort ?? 'minimal';
 		this.readCredential = options.readCredential ?? getCredential;
 		this.socketFactory = options.socketFactory ?? defaultRealtimeSocketFactory;
@@ -177,25 +227,59 @@ export class LiveConversation {
 
 	/** What the user said. The next answer is to this. */
 	hear(text: string): void {
-		this.add({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+		this.written = null;
+		this.writtenItems = [];
+		this.remember({ who: 'User', text });
+		this.add(message('user', text));
 	}
 
 	/** A fact from Maestro, for the model to know and not to answer. */
-	tell(text: string): void {
-		this.add({ type: 'message', role: 'system', content: [{ type: 'input_text', text }] });
+	tell(fact: string): void {
+		this.remember({ who: 'Maestro', text: fact });
+		this.add(message('system', `From Maestro: ${fact}`));
 	}
 
 	/** What is around the user now. Sent when it changed, or when the connection is new. */
 	setContext(text: string): void {
 		if (this.context === text) return;
 		this.context = text;
-		if (this.ready) this.tell(text);
+		this.add(message('system', text));
 	}
 
-	/** The result of a tool call. A call answered twice keeps its first result. */
-	answerCall(callId: string, output: string): void {
-		if (!this.openCalls.delete(callId)) return;
+	/**
+	 * The result of a tool call. A call answered twice keeps its first result.
+	 *
+	 * @param options.fact Something that happened, which a new connection has to
+	 *   know. What a tab says is not one: it is read again when it is asked again.
+	 */
+	answerCall(callId: string, output: string, options: { fact?: boolean } = {}): void {
+		const lost = this.lostCalls.delete(callId);
+		if (!this.openCalls.delete(callId) && !lost) return;
+		if (lost) {
+			if (options.fact) this.tell(output);
+			return;
+		}
+		if (options.fact) this.remember({ who: 'Maestro', text: output });
 		this.add({ type: 'function_call_output', call_id: callId, output });
+	}
+
+	/**
+	 * Make the last answer say what the user heard, when that is not what the model
+	 * wrote: they cut in, or Maestro did not speak all of it. Left alone, the model
+	 * believes that every word it wrote was heard (phase 0 of ADR-003).
+	 *
+	 * The API can only shorten an answer it spoke itself. Ours are text, so the
+	 * answer is taken out and put back as it was heard.
+	 */
+	rewriteAnswer(heard: string, options: { cutOff?: boolean } = {}): void {
+		if (!this.written) return;
+		const text = options.cutOff ? `${heard} ${CUT_IN_NOTE}`.trim() : heard;
+		this.written.text = text;
+		if (!this.socket) return;
+		// The answer is still being ended. What the user says next has to follow it.
+		const rewrite = { text, items: this.writtenItems };
+		if (this.answer && !this.answer.ended) this.rewrite = rewrite;
+		else this.sendRewrite(rewrite);
 	}
 
 	/** The tools the last answer asked for. */
@@ -208,23 +292,40 @@ export class LiveConversation {
 	 * asked for once the stream ends.
 	 *
 	 * Leaving the loop early, or aborting, cancels the answer on the server too,
-	 * so nobody pays for words nobody will hear.
+	 * so nobody pays for words nobody will hear. A connection lost before the
+	 * first word is replaced and asked again; after it, the answer cannot be
+	 * finished and {@link LiveConnectionLost} says so.
 	 */
 	async *respond(options: LiveResponseOptions = {}): AsyncGenerator<string> {
-		const { signal, tools = [], toolChoice = 'auto' } = options;
+		const { signal } = options;
 		await this.cancelledAnswerEnded();
 		if (signal?.aborted) return;
-		const connectAt = Date.now();
-		await this.connect();
-		if (signal?.aborted) return;
-		for (const callId of [...this.openCalls]) this.answerCall(callId, NOT_DONE);
+		for (let attempt = 1; ; attempt++) {
+			const connectAt = Date.now();
+			await this.connect();
+			if (signal?.aborted) return;
+			for (const callId of [...this.openCalls]) this.answerCall(callId, NOT_DONE);
 
+			let wrote = false;
+			try {
+				for await (const delta of this.write(options, Date.now() - connectAt)) {
+					wrote = true;
+					yield delta;
+				}
+				return;
+			} catch (error) {
+				if (!(error instanceof LiveConnectionLost) || wrote || attempt > 1) throw error;
+				logger.info('The live connection was lost before an answer; asking again', LOG_CONTEXT);
+			}
+		}
+	}
+
+	private async *write(
+		{ signal, tools = [], toolChoice = 'auto' }: LiveResponseOptions,
+		connectMs: number
+	): AsyncGenerator<string> {
 		const startedAt = Date.now();
-		const timing: LiveTiming = {
-			connectMs: startedAt - connectAt,
-			firstDeltaMs: null,
-			doneMs: 0,
-		};
+		const timing: LiveTiming = { connectMs, firstDeltaMs: null, doneMs: 0 };
 		this.lastTiming = timing;
 		const answer: Answer = {
 			deltas: [],
@@ -248,6 +349,7 @@ export class LiveConversation {
 				const delta = answer.deltas.shift();
 				if (delta !== undefined) {
 					timing.firstDeltaMs ??= Date.now() - startedAt;
+					this.rememberWritten(delta);
 					yield delta;
 					continue;
 				}
@@ -268,21 +370,41 @@ export class LiveConversation {
 
 	/** End the conversation. The spending so far stays readable. */
 	close(): void {
+		this.closed = true;
 		this.drop();
 	}
 
 	// -- Connection ----------------------------------------------------------
 
-	/** One connection for the whole conversation. A lost one starts a new conversation. */
+	/** One connection at a time. A new one is told what was said on the last. */
 	private connect(): Promise<void> {
-		this.opening ??= this.open().catch((error: Error) => {
-			this.drop();
-			throw error;
+		if (this.socket) return Promise.resolve();
+		this.opening ??= this.reach().finally(() => {
+			this.opening = null;
 		});
 		return this.opening;
 	}
 
-	private async open(): Promise<void> {
+	/** Two failures in a row are the end of it. No other provider steps in. */
+	private async reach(): Promise<void> {
+		for (let attempt = 1; ; attempt++) {
+			try {
+				const socket = await this.openSocket();
+				if (this.closed) return socket.close();
+				return this.adopt(socket);
+			} catch (error) {
+				// A missing key is as missing the second time.
+				if (attempt > 1 || (error as VoiceProviderError).kind === 'unavailable') throw error;
+				logger.warn(
+					`Live mode did not connect, trying again: ${(error as Error).message}`,
+					LOG_CONTEXT
+				);
+			}
+		}
+	}
+
+	/** Open a connection and nothing more: {@link adopt} is what makes it the conversation. */
+	private async openSocket(): Promise<RealtimeSocket> {
 		const key = this.readCredential('openai');
 		if (!key) {
 			throw liveError(
@@ -291,29 +413,45 @@ export class LiveConversation {
 			);
 		}
 		const socket = this.socketFactory(realtimeUrl(this.model), { Authorization: `Bearer ${key}` });
-		this.socket = socket;
-
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		await new Promise<void>((resolve, reject) => {
-			timer = setTimeout(
-				() => reject(liveError('The live conversation did not connect in time.', 'timeout')),
-				CONNECT_TIMEOUT_MS
-			);
-			socket.on('open', resolve);
-			socket.on('error', (error) =>
-				reject(
-					liveError(`The live conversation failed to connect: ${error.message}.`, 'network', error)
-				)
-			);
-			socket.on('close', () => {
-				reject(liveError('The live conversation closed before it opened.', 'network'));
-				if (this.socket === socket) this.lost();
+		try {
+			await new Promise<void>((resolve, reject) => {
+				timer = setTimeout(
+					() => reject(liveError('The live conversation did not connect in time.', 'timeout')),
+					CONNECT_TIMEOUT_MS
+				);
+				socket.on('open', resolve);
+				socket.on('error', (error) =>
+					reject(
+						liveError(
+							`The live conversation failed to connect: ${error.message}.`,
+							'network',
+							error
+						)
+					)
+				);
+				socket.on('close', () => {
+					reject(liveError('The live conversation closed before it opened.', 'network'));
+					if (this.socket === socket) this.lost();
+				});
+				socket.on('message', (data) => {
+					if (this.socket === socket) this.receive(data);
+				});
 			});
-			socket.on('message', (data) => {
-				if (this.socket === socket) this.receive(data);
-			});
-		}).finally(() => clearTimeout(timer));
+			return socket;
+		} catch (error) {
+			socket.close();
+			throw error;
+		} finally {
+			clearTimeout(timer);
+		}
+	}
 
+	/** Make an open connection the conversation: configured, and told what was said. */
+	private adopt(socket: RealtimeSocket): void {
+		this.forgetConnection();
+		this.socket = socket;
+		this.adoptedAt = Date.now();
 		this.send({
 			type: 'session.update',
 			session: {
@@ -325,36 +463,95 @@ export class LiveConversation {
 				reasoning: { effort: this.effort },
 			},
 		});
-		this.ready = true;
-		// Known before the first word, and after a lost connection known again.
-		if (this.context) this.tell(this.context);
-		for (const item of this.waiting.splice(0)) this.add(item);
+		if (this.context) this.add(message('system', this.context));
+
+		const lines = [...this.thread];
+		// A line that is not answered yet is still the user's to say.
+		const unanswered = lines.at(-1)?.who === 'User' ? lines.pop() : undefined;
+		if (lines.length > 0) {
+			logger.info(`Live conversation goes on, told of ${lines.length} lines`, LOG_CONTEXT);
+			this.add(message('system', continuation(lines, this.facts())));
+		}
+		if (unanswered) this.add(message('user', unanswered.text));
+
+		this.swapTimer = setTimeout(() => void this.swap(), this.swapAfterMs);
+		this.swapTimer.unref?.();
 	}
 
-	/** The server hung up. A half-written answer cannot be finished. */
+	/**
+	 * Go on over a new connection before the server ends this one. The new one is
+	 * opened beside it, and takes over between two answers, so nobody waits.
+	 */
+	private async swap(): Promise<void> {
+		const old = this.socket;
+		let next: RealtimeSocket;
+		try {
+			next = await this.openSocket();
+		} catch (error) {
+			logger.warn(
+				`Live mode could not open its next connection: ${(error as Error).message}`,
+				LOG_CONTEXT
+			);
+			if (this.closed || this.socket !== old) return;
+			this.swapTimer = setTimeout(
+				() => void this.swap(),
+				Math.min(SWAP_RETRY_MS, this.swapAfterMs)
+			);
+			this.swapTimer.unref?.();
+			return;
+		}
+		// A call without its result, or an answer half written, belongs to the old one.
+		while (
+			this.socket === old &&
+			((this.answer && !this.answer.ended) || this.openCalls.size > 0)
+		) {
+			await new Promise((resolve) => setTimeout(resolve, QUIET_CHECK_MS));
+		}
+		// It was closed, or lost and replaced, while the next one was opening.
+		if (this.closed || this.socket !== old || !old) return next.close();
+		this.adopt(next);
+		old.close();
+		logger.info('Live conversation moved to a new connection', LOG_CONTEXT);
+	}
+
+	/** The server hung up. A half-written answer cannot be finished; the thread goes on. */
 	private lost(): void {
-		logger.info('The live conversation closed; the next line starts a new one', LOG_CONTEXT);
 		const answer = this.answer;
+		const lived = Date.now() - this.adoptedAt;
+		logger.info(`The live connection was lost after ${Math.round(lived / 1000)} s`, LOG_CONTEXT);
 		if (answer && !answer.ended) {
-			answer.error ??= liveError('The live conversation lost its connection.', 'network');
+			answer.error ??= new LiveConnectionLost('The live conversation lost its connection.', {
+				kind: 'network',
+				providerId: LIVE_CONVERSATION_ID,
+			});
 		}
 		this.drop();
+		// Nobody is waiting: have it ready for the next line.
+		if (!answer?.error && lived >= MIN_RECONNECT_AGE_MS) this.warm();
 	}
 
 	private drop(): void {
 		const socket = this.socket;
 		// Cleared first, so the close this causes is not reported as a loss.
-		this.socket = null;
-		this.ready = false;
-		this.opening = null;
-		// The next connection never made these calls, and has no use for their results.
-		this.openCalls.clear();
+		this.forgetConnection();
 		if (this.answer) {
 			this.answer.ended = true;
 			this.answer.wake();
 			this.answer = null;
 		}
 		socket?.close();
+	}
+
+	/** Everything that was true only of the connection. The thread is not. */
+	private forgetConnection(): void {
+		if (this.swapTimer) clearTimeout(this.swapTimer);
+		this.swapTimer = null;
+		this.socket = null;
+		this.writtenItems = [];
+		this.rewrite = null;
+		this.waiting = [];
+		for (const callId of this.openCalls) this.lostCalls.add(callId);
+		this.openCalls.clear();
 	}
 
 	/** The API refuses a second response while one is being written, even a cancelled one. */
@@ -372,8 +569,41 @@ export class LiveConversation {
 
 	/** Put an item in the conversation, in order, whether or not it is open yet. */
 	private add(item: Record<string, unknown>): void {
-		if (this.ready) this.send({ type: 'conversation.item.create', item });
-		else this.waiting.push(item);
+		// With no connection it is in the thread, which the next one is told.
+		if (!this.socket) return;
+		if (this.rewrite !== null) this.waiting.push(item);
+		else this.send({ type: 'conversation.item.create', item });
+	}
+
+	private sendRewrite({ text, items }: { text: string; items: string[] }): void {
+		this.rewrite = null;
+		for (const itemId of items) {
+			// Named, so that a refusal is known for what it is: see `receive()`.
+			this.send({ type: 'conversation.item.delete', item_id: itemId, event_id: REWRITE_EVENT });
+		}
+		// The next line may be here already, and has an answer of its own.
+		const isLast = this.writtenItems === items;
+		if (isLast) this.writtenItems = [];
+		if (text) {
+			const id = `live_${generateUUID().replace(/-/g, '').slice(0, 24)}`;
+			if (isLast) this.writtenItems = [id];
+			this.add({ id, ...message('assistant', text) });
+		}
+		for (const item of this.waiting.splice(0)) this.add(item);
+	}
+
+	private remember(line: ThreadLine): void {
+		this.thread.push(line);
+		if (this.thread.length > THREAD_LINES) this.thread.shift();
+	}
+
+	private rememberWritten(delta: string): void {
+		if (this.written) {
+			this.written.text += delta;
+			return;
+		}
+		this.written = { who: 'You', text: delta };
+		this.remember(this.written);
 	}
 
 	private send(payload: Record<string, unknown>): void {
@@ -387,8 +617,14 @@ export class LiveConversation {
 			case 'response.output_text.delta':
 				if (event.delta) answer?.deltas.push(event.delta);
 				break;
+			case 'response.output_item.added':
+				if (event.item?.type === 'message' && event.item.id) this.noteWritten(event.item.id);
+				return;
 			case 'response.done': {
 				this.bill(event.response?.usage);
+				for (const item of event.response?.output ?? []) {
+					if (item.type === 'message' && item.id) this.noteWritten(item.id);
+				}
 				if (!answer) return;
 				if (event.response?.status === 'failed') {
 					answer.error = liveError(
@@ -398,10 +634,16 @@ export class LiveConversation {
 				}
 				this.noteCalls(answer, event.response);
 				answer.ended = true;
+				if (this.rewrite !== null) this.sendRewrite(this.rewrite);
 				break;
 			}
 			case 'error': {
 				if (HARMLESS_ERROR_CODES.has(event.error?.code ?? '')) return;
+				if (event.error?.event_id === REWRITE_EVENT) {
+					// The answer was never kept, so there was nothing to take out.
+					logger.info(`Live answer not taken out: ${event.error.message}`, LOG_CONTEXT);
+					return;
+				}
 				const message = event.error?.message ?? 'The live conversation reported an error.';
 				logger.warn(`Live conversation error: ${message}`, LOG_CONTEXT);
 				if (answer) answer.error = liveError(message, 'server');
@@ -411,6 +653,12 @@ export class LiveConversation {
 				return;
 		}
 		answer?.wake();
+	}
+
+	private noteWritten(itemId: string): void {
+		// While one waits to be rewritten, no other answer is being written.
+		const items = this.rewrite?.items ?? this.writtenItems;
+		if (!items.includes(itemId)) items.push(itemId);
 	}
 
 	/** Every call is owed a result. Only those of a finished answer may be run. */
@@ -439,6 +687,21 @@ export class LiveConversation {
 			output: usage.output_tokens ?? 0,
 		});
 	}
+}
+
+function message(role: 'user' | 'assistant' | 'system', text: string): Record<string, unknown> {
+	const type = role === 'assistant' ? 'output_text' : 'input_text';
+	return { type: 'message', role, content: [{ type, text }] };
+}
+
+/** What a new connection is told, in the form phase 0 proved to work. */
+function continuation(lines: readonly ThreadLine[], facts: readonly string[]): string {
+	return [
+		'This conversation continues from an earlier connection. What was said, oldest first:',
+		...lines.filter((line) => line.text.trim()).map((line) => `${line.who}: ${line.text.trim()}`),
+		...facts.map((fact) => `Maestro: ${fact}`),
+		'Go on from here. Do not greet the user and do not mention the connection.',
+	].join('\n');
 }
 
 /** Resolve `true` at the answer's next change, `false` when none comes in time. */

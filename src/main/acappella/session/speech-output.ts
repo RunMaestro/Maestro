@@ -4,6 +4,7 @@
  * teardown of in-flight speech.
  */
 
+import { HeardSpeech } from '../speech/heard-speech';
 import type { SpeakEndReason } from '../../../shared/acappella/protocol';
 import { endsAtPause } from '../../../shared/acappella/sentences';
 import type { TtsChunk, TtsProvider } from '../../../shared/acappella/providers';
@@ -104,6 +105,8 @@ export interface SpeechOutputCoordinatorDeps {
 	onFloorQuiet: () => void;
 	/** Audio handed to the host is still being heard. Delivery runs ahead of it. */
 	isPlaybackActive?: () => boolean;
+	/** Speech the host still holds, in milliseconds. Null when it cannot say. */
+	getPlaybackQueuedMs?: () => number | null;
 	/**
 	 * Whether the session may take the next request while a reply is still being
 	 * written, and hear that reply when it is done. True in a Conductor session.
@@ -121,6 +124,10 @@ export class SpeechOutputCoordinator {
 	private speechTeardown = false;
 	private speechError: Error | null = null;
 	private translationAbort: AbortController | null = null;
+	/** How much of the last {@link speakStream} answer has sounded. */
+	private readonly heard = new HeardSpeech();
+	/** The run that answer is spoken in. */
+	private heardUtteranceId: string | null = null;
 	/** Set while an answer that may end in something to do is on its last words. */
 	private keepsFloor: (() => boolean) | null = null;
 
@@ -308,33 +315,49 @@ export class SpeechOutputCoordinator {
 	): Promise<{ said: string; cutOff: boolean }> {
 		if (!this.parkStream()) this.stopStreaming();
 		this.streamSpoken = 0;
+		this.heard.begin();
 		const abort = new AbortController();
 		this.translationAbort = abort;
 		const over = (): boolean => abort.signal.aborted || !this.deps.isCurrentTurn(turn);
 
 		let scheduler: SpeechScheduler | null = null;
 		const said: string[] = [];
+		let failure: unknown = null;
 		try {
 			for await (const piece of write(abort.signal)) {
 				if (over()) break;
 				if (!scheduler) {
 					this.deps.transition('speaking');
 					scheduler = this.beginSpeechRun({ streaming: true, turn });
+					this.heard.begin();
+					this.heardUtteranceId = this.activeUtteranceId;
 				}
 				scheduler.pushSentence(piece);
 				said.push(piece);
 			}
 		} catch (error) {
 			// The failure of an answer nobody waits for is not the next turn's failure.
-			if (!over()) throw error;
+			if (!over()) failure = error;
 		}
 		if (scheduler && !over()) {
-			this.keepsFloor = keepsFloor;
+			// What it did say is finished first, and the caller says why there is no more.
+			this.keepsFloor = () => failure !== null || keepsFloor();
 			scheduler.close();
 			await scheduler.drained();
 			this.keepsFloor = null;
 		}
+		if (failure !== null && !over()) throw failure;
 		return { said: said.join(' '), cutOff: over() };
+	}
+
+	/** The sound of the last live answer stops here: the user talked over it. */
+	stopHearing(): void {
+		this.heard.stop(Date.now(), this.deps.getPlaybackQueuedMs?.() ?? null);
+	}
+
+	/** The words of the last live answer that have sounded so far. */
+	heardWords(): string {
+		return this.heard.text(Date.now(), this.deps.getPlaybackQueuedMs?.() ?? null);
 	}
 
 	/**
@@ -499,7 +522,12 @@ export class SpeechOutputCoordinator {
 				if (stage) this.deps.markTimer(stage);
 				this.deps.emitSpeakSentence(event);
 			},
-			onChunk: (chunk) => this.deps.onSpeechChunk?.(chunk),
+			onChunk: (chunk) => {
+				if (chunk.utteranceId === this.heardUtteranceId) {
+					this.heard.add(chunk, Date.now(), this.deps.getSpeechOptions?.().rate);
+				}
+				this.deps.onSpeechChunk?.(chunk);
+			},
 			onDry: () => this.armGapTimer(),
 			onError: (error) => {
 				this.speechError = error;
@@ -512,6 +540,7 @@ export class SpeechOutputCoordinator {
 			},
 		});
 
+		this.heard.follow();
 		this.scheduler = scheduler;
 		this.deps.bargeIn.noteSpeechStarted();
 		scheduler.begin(utteranceId, params.seed);
@@ -519,6 +548,9 @@ export class SpeechOutputCoordinator {
 	}
 
 	private completeSpeechRun(result: SpeechRunResult, turn: number): void {
+		if (result.reason === 'interrupted' && result.utteranceId === this.heardUtteranceId) {
+			this.stopHearing();
+		}
 		this.scheduler = null;
 		this.activeUtteranceId = null;
 		this.speakingReplyOf = null;

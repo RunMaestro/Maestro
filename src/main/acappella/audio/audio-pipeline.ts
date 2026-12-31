@@ -133,6 +133,8 @@ export interface AudioPipelineSession {
 	 * waiting for its phrase: the room is not talking to it. Absent means yes.
 	 */
 	acceptsVoiceBargeIn?(): boolean;
+	/** The user talks over the end of a reply that is still sounding after its turn ended. */
+	noteTalkOver?(): void;
 	/** Whether frames go to the recogniser during a turn too: Tab mode takes the next line at once. */
 	keepsListening?(): boolean;
 }
@@ -322,6 +324,8 @@ export class AudioPipeline {
 	private framesSinceOpen = 0;
 	/** The host is playing something, whatever the session is doing. */
 	private playbackActive = false;
+	/** The audio the host had queued at its last report, and when that was. */
+	private playbackQueue: { ms: number; at: number } | null = null;
 	private stats = emptyStats();
 
 	constructor(options: AudioPipelineOptions) {
@@ -347,6 +351,12 @@ export class AudioPipeline {
 	/** Speech handed to the host is still being heard. */
 	get isPlaybackActive(): boolean {
 		return this.playbackActive;
+	}
+
+	/** Speech in the host that has not sounded yet, or null when it never reported. */
+	get playbackQueuedMs(): number | null {
+		if (!this.playbackQueue) return null;
+		return Math.max(0, this.playbackQueue.ms - (Date.now() - this.playbackQueue.at));
 	}
 
 	getStats(): AudioPipelineStats {
@@ -444,6 +454,7 @@ export class AudioPipeline {
 				break;
 			case 'playback-state':
 				this.playbackActive = status.playing;
+				this.playbackQueue = { ms: status.queuedMs, at: Date.now() };
 				break;
 			case 'capture-stop':
 			case 'mic-error':
@@ -520,6 +531,7 @@ export class AudioPipeline {
 		// over that end silences it; the floor is already the user's.
 		if (this.lastState === 'listening' && this.playbackActive) {
 			if (result.event?.type === 'speech-start') {
+				this.options.session.noteTalkOver?.();
 				this.options.sendCommand({ kind: 'flush' });
 				this.ducked = false;
 			} else if (this.ducked) this.setDuck(false);

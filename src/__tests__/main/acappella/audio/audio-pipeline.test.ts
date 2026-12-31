@@ -100,6 +100,11 @@ class FakeStt implements SttProvider {
 class FakeSession implements AudioPipelineSession {
 	state: VoiceSessionState = 'idle';
 	interrupts = 0;
+	talkedOver = 0;
+
+	noteTalkOver(): void {
+		this.talkedOver += 1;
+	}
 
 	getState(): VoiceSessionState {
 		return this.state;
@@ -671,9 +676,12 @@ describe('barge-in', () => {
 			queuedMs: 900,
 		});
 		expect(h.pipeline.isPlaybackActive).toBe(true);
+		expect(h.pipeline.playbackQueuedMs).toBeGreaterThan(800);
 
 		h.push(tone(), 10);
 		expect(commandsOfKind(h.commands, 'flush')).toHaveLength(1);
+		// Told once, because what was left in the speaker was never heard.
+		expect(h.session.talkedOver).toBe(1);
 		// The floor is already the user's, so there is nothing to interrupt.
 		expect(h.session.interrupts).toBe(0);
 	});
