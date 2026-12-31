@@ -33,6 +33,7 @@ const { openBrowserPartition } = vi.hoisted(() => ({
 }));
 const tunnelIcons = vi.hoisted(() => ({
 	isBrowserPartitionTunneled: vi.fn(() => false),
+	browserPartitionAttachProblem: vi.fn((): string | null => null),
 	fetchBrowserPartitionIcon: vi.fn(async (): Promise<string | null> => null),
 }));
 vi.mock('../../../main/browser-tunnel', () => ({ openBrowserPartition, ...tunnelIcons }));
@@ -346,6 +347,14 @@ describe('shared host browser page', () => {
 		await expect(
 			invoke('browser:pageOpen', native, target, 'host-view', nativeSize)
 		).rejects.toThrow('The browser tunnel to Build box is down: ssh exited');
+		expect(ipc.windows).toHaveLength(0);
+	});
+
+	it('opens no page when its route changed after the tunnel answered', async () => {
+		tunnelIcons.browserPartitionAttachProblem.mockReturnValueOnce('its route is not in place');
+		await expect(
+			invoke('browser:pageOpen', { sender: owner.webContents }, target, 'v', nativeSize)
+		).rejects.toThrow('not in place');
 		expect(ipc.windows).toHaveLength(0);
 	});
 

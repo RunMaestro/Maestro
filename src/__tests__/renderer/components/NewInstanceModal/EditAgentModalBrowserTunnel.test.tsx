@@ -29,7 +29,7 @@ beforeEach(() => {
 
 function open(overrides: Partial<Session>) {
 	const session = createMockSession({ id: 'a1', name: 'Agent', ...overrides });
-	render(
+	const modal = (live: Session) => (
 		<LayerStackProvider>
 			<EditAgentModal
 				isOpen
@@ -37,10 +37,13 @@ function open(overrides: Partial<Session>) {
 				onSave={onSave}
 				theme={mockTheme}
 				session={session}
-				existingSessions={[session]}
+				existingSessions={[live]}
 			/>
 		</LayerStackProvider>
 	);
+	const { rerender } = render(modal(session));
+	/** Another client changes the agent while the modal stays open. */
+	return (change: Partial<Session>) => rerender(modal({ ...session, ...change }));
 }
 
 async function savedTunnel() {
@@ -58,6 +61,19 @@ it('is on for a remote agent saved without it, and stores nothing until it is sw
 it('stores off, and opens on what is stored', async () => {
 	open({ ...ssh, remoteBrowserTunnel: false });
 	const box = await screen.findByLabelText(LABEL);
+	expect(box).not.toBeChecked();
+	expect(await savedTunnel()).toBe(false);
+});
+
+it('follows another client until the user touches the switch, and keeps the choice after that', async () => {
+	const changeElsewhere = open(ssh);
+	const box = await screen.findByLabelText(LABEL);
+	changeElsewhere({ remoteBrowserTunnel: false });
+	expect(box).not.toBeChecked();
+
+	fireEvent.click(box);
+	fireEvent.click(box);
+	changeElsewhere({});
 	expect(box).not.toBeChecked();
 	expect(await savedTunnel()).toBe(false);
 });

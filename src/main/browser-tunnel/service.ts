@@ -75,6 +75,11 @@ interface MachineEntry {
 	machine: TunnelMachine;
 	proxy: LocalProxy;
 	tunnel?: RemoteTunnel;
+	/**
+	 * Partitions that still hold what the computer behind this remote served before the remote was
+	 * edited. All of them share the tunnel, so none may reach the new computer until all are clear.
+	 */
+	stale: Set<string>;
 	lastUsedAt: number;
 }
 
@@ -126,7 +131,11 @@ export class BrowserTunnelService {
 		const deadline = Date.now() + timeoutMs;
 		while (status.route === 'remote' && status.state === 'connecting' && Date.now() < deadline) {
 			await new Promise((resolve) => setTimeout(resolve, 50));
-			status = this.status(partition);
+			// The agent can move to another machine meanwhile, and that one's state says nothing about
+			// a partition that is not on it yet.
+			status = this.attachProblem(partition)
+				? await this.prepare(partition)
+				: this.status(partition);
 		}
 		return status;
 	}
@@ -183,16 +192,26 @@ export class BrowserTunnelService {
 			// this one is dialed: its partitions take their route again below, as if it were new.
 			const key = browserRouteKey({ kind: 'remote', remoteId: entry.remoteId });
 			for (const [partition, route] of this.applied) {
-				if (route === key) this.applied.set(partition, CHANGING);
+				if (route !== key) continue;
+				this.applied.set(partition, CHANGING);
+				entry.stale.add(partition);
 			}
 			this.publish(entry.remoteId);
 		}
 		const moved = [...this.applied].filter(
 			([partition, key]) => browserRouteKey(this.routeOf(partition).route) !== key
 		);
+		const failures: unknown[] = [];
 		for (const [partition] of moved) {
-			this.deps.onStatus({ partition, status: await this.prepare(partition) });
+			try {
+				await this.prepare(partition);
+			} catch (error) {
+				// It stays refused. The others still move.
+				failures.push(error);
+			}
+			this.deps.onStatus({ partition, status: this.status(partition) });
 		}
+		if (failures.length) throw failures[0];
 	}
 
 	/** Whether a partition is on this route, or on its way there. */
@@ -266,6 +285,11 @@ export class BrowserTunnelService {
 			// It also runs on the first use in each launch: the setting may have been different
 			// in the last one.
 			await this.dropFetched(partition);
+			for (const other of this.ready.values()) {
+				if (!other.stale.delete(partition) || other.stale.size || other === entry) continue;
+				// This one was the last to be cleared, and went elsewhere: the rest can go on.
+				if (!other.tunnel && this.isRouteInUse(`remote:${other.remoteId}`)) this.openTunnel(other);
+			}
 		}
 		// Recorded for an untouched one too, so that a later move to a remote finds it.
 		this.applied.set(partition, key);
@@ -324,7 +348,13 @@ export class BrowserTunnelService {
 				if (tunnel) tunnel.handle(client);
 				else client.destroy();
 			}).then((proxy) => {
-				const entry = { remoteId, machine: this.machineOf(route), proxy, lastUsedAt: Date.now() };
+				const entry: MachineEntry = {
+					remoteId,
+					machine: this.machineOf(route),
+					proxy,
+					stale: new Set(),
+					lastUsedAt: Date.now(),
+				};
 				this.ready.set(remoteId, entry);
 				return entry;
 			});
@@ -339,7 +369,7 @@ export class BrowserTunnelService {
 	}
 
 	private openTunnel(entry: MachineEntry): void {
-		if (entry.machine.problem || this.disposed) return;
+		if (entry.machine.problem || entry.stale.size || this.disposed) return;
 		const tunnel = entry.machine.open();
 		entry.tunnel = tunnel;
 		tunnel.onChange(() => {

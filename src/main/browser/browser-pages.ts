@@ -22,6 +22,7 @@ import type {
 import { isAllowedBrowserTabPartition } from '../../shared/browserTabPartition';
 import { loadsOverNetwork, browserTunnelDownMessage } from '../../shared/browserTunnel';
 import {
+	browserPartitionAttachProblem,
 	fetchBrowserPartitionIcon,
 	isBrowserPartitionTunneled,
 	openBrowserPartition,
@@ -235,6 +236,9 @@ export class HostBrowserPages {
 			const route = await openBrowserPartition(resolved.partition);
 			if (route.route === 'remote' && route.state !== 'up')
 				throw new Error(browserTunnelDownMessage(route));
+			// The agent can change after that answer. The same gate a visible tab attaches through.
+			const problem = browserPartitionAttachProblem(resolved.partition);
+			if (problem) throw new Error(`The page did not open: ${problem}. Try again.`);
 			if (resolved.owner.isDestroyed() || resolved.owner.webContents.isDestroyed())
 				throw new Error('Host browser owner closed while opening the tab');
 			const nativeGuest =

@@ -172,8 +172,8 @@ export function EditAgentModal({
 	const [harnessControlMode, setHarnessControlMode] = useState<HarnessControlMode>('current');
 	// Codex Daybreak program. '' is Off.
 	const [cyberAccessProgram, setCyberAccessProgram] = useState<CodexCyberAccessProgram | ''>('');
-	// Browser tabs through the machine the agent runs on. On unless it was switched off.
-	const [browserTunnel, setBrowserTunnel] = useState(true);
+	// Browser tabs through the machine the agent runs on. Unset until the user touches the switch.
+	const [browserTunnelDraft, setBrowserTunnelDraft] = useState<boolean>();
 	const [editDynamicOptions, setEditDynamicOptions] = useState<Record<string, string[]>>({});
 	const [editLoadingDynamicOptions, setEditLoadingDynamicOptions] = useState(false);
 	const [refreshingAgent, setRefreshingAgent] = useState(false);
@@ -525,14 +525,13 @@ export function EditAgentModal({
 	// own effect so that a retry keeps the rows the user typed after a failed load.
 	const sessionId = session?.id;
 	const sessionToolType = session?.toolType;
-	// Not with the provider's settings: a provider switch keeps what the user just chose.
-	// From the live agent: `session` is the one the modal opened on, and this save writes the field.
-	const savedBrowserTunnel = isRemoteBrowserTunnelOn(
-		existingSessions.find((agent) => agent.id === sessionId) ?? session ?? {}
-	);
-	useEffect(() => {
-		if (isOpen) setBrowserTunnel(savedBrowserTunnel);
-	}, [isOpen, sessionId, savedBrowserTunnel]);
+	// From the live agent: `session` is the one the modal opened on, and every save writes the field.
+	const browserTunnel =
+		browserTunnelDraft ??
+		isRemoteBrowserTunnelOn(
+			existingSessions.find((agent) => agent.id === sessionId) ?? session ?? {}
+		);
+	useEffect(() => setBrowserTunnelDraft(undefined), [isOpen, sessionId]);
 	useEffect(() => {
 		if (!hostManagesEnv || !isOpen || !sessionId) return;
 		setCustomEnvVars({});
@@ -1583,7 +1582,7 @@ export function EditAgentModal({
 						<BrowserTunnelSection
 							theme={theme}
 							enabled={browserTunnel}
-							onChange={setBrowserTunnel}
+							onChange={setBrowserTunnelDraft}
 						/>
 					)}
 			</div>

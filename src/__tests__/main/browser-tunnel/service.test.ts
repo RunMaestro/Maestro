@@ -311,10 +311,42 @@ describe('BrowserTunnelService', () => {
 		expect(proxyOf(A)).toMatchObject({ mode: 'fixed_servers', proxyRules });
 	});
 
+	it('dials an edited remote only when every agent on it is clear of the old computer', async () => {
+		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r1')];
+		await service.prepare(A);
+		await service.prepare(B);
+		configKeys.r1 = '2';
+		// A is clear and B is not: B still holds a service worker of the old computer.
+		sessions.get(B)!.clearCache.mockRejectedValueOnce(new Error('disk'));
+		await expect(service.reconcile()).rejects.toThrow('disk');
+		expect(service.attachProblem(A)).toBeNull();
+		expect(service.attachProblem(B)).toContain('not in place');
+		expect(tunnels.r1).toHaveLength(1);
+		expect(service.status(A)).toMatchObject({ state: 'down' });
+
+		// It goes on when B leaves the remote, or when its Retry clears it.
+		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r2')];
+		await service.prepare(B);
+		expect(tunnels.r1).toHaveLength(2);
+	});
+
 	it('is down with the reason when the remote no longer exists', async () => {
 		agents = [remoteAgent('a', 'gone')];
 		expect(await service.open(A)).toMatchObject({ state: 'down', error: 'No such remote.' });
 		expect(tunnels).toEqual({});
+	});
+
+	it('puts the new route in place when the agent moves while a page waits for the old one', async () => {
+		agents = [remoteAgent('b', 'r2')];
+		await service.prepare(B);
+		tunnels.r2[0].become({ state: 'up' });
+		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r2')];
+		const opened = service.open(A);
+		await vi.waitFor(() => expect(tunnels.r1).toHaveLength(1), { interval: 5 });
+		agents = [remoteAgent('a', 'r2'), remoteAgent('b', 'r2')];
+		expect(await opened).toMatchObject({ routeKey: 'remote:r2', state: 'up' });
+		expect(service.attachProblem(A)).toBeNull();
+		expect(proxyOf(A).proxyRules).toBe(proxyOf(B).proxyRules);
 	});
 
 	it('waits for a page that cannot show a connecting state', async () => {
