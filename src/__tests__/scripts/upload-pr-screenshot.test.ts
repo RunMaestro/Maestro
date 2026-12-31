@@ -15,6 +15,7 @@ import {
 	humanizeAlt,
 	isNonFastForwardError,
 	parseArgs,
+	parseGistListing,
 	sanitizeFilename,
 	validateImageFile,
 	withGistScopeHint,
@@ -131,6 +132,15 @@ describe('upload-pr-screenshot helpers', () => {
 		expect(findMatchingPrGist(pages, 2532, 'RunMaestro/Maestro')).toBe('sec333');
 		expect(findMatchingPrGist(pages, 2532, 'OtherOrg/OtherRepo')).toBe('other222');
 		expect(findMatchingPrGist(pages, 2532, 'Unmatched/Repo')).toBeNull();
+
+		// NDJSON output from `gh api --paginate gists?per_page=100 --jq '.[] | {id, public, description}'`
+		const ndjson = [
+			JSON.stringify({ id: 'pub111', public: true, description: maestroDesc }),
+			JSON.stringify({ id: 'sec333', public: false, description: maestroDesc }),
+		].join('\n');
+		expect(parseGistListing(ndjson)).toHaveLength(2);
+		expect(findMatchingPrGist(ndjson, 2532, 'RunMaestro/Maestro')).toBe('sec333');
+		expect(parseGistListing('')).toEqual([]);
 	});
 
 	it('builds immutable commit-pinned raw URLs and escapes HTML alt attributes', () => {

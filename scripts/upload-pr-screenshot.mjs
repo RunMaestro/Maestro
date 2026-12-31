@@ -247,11 +247,23 @@ export function flattenSlurpedGists(parsed) {
 	return parsed.flatMap((item) => (Array.isArray(item) ? item : [item]));
 }
 
+export function parseGistListing(raw) {
+	const trimmed = String(raw ?? '').trim();
+	if (!trimmed) return [];
+	if (trimmed.startsWith('[')) {
+		return flattenSlurpedGists(JSON.parse(trimmed));
+	}
+	return trimmed
+		.split(/\r?\n/)
+		.filter((line) => line.trim().length > 0)
+		.map((line) => JSON.parse(line));
+}
+
 export function findMatchingPrGist(gists, prNumber, repo = null) {
-	if (prNumber === null || !Array.isArray(gists)) return null;
-	const flat = flattenSlurpedGists(gists);
+	if (prNumber === null) return null;
+	const list = typeof gists === 'string' ? parseGistListing(gists) : flattenSlurpedGists(gists);
 	const expected = buildGistDescription(prNumber, repo);
-	const match = flat.find(
+	const match = list.find(
 		(gist) =>
 			gist && gist.public === false && gist.description === expected && typeof gist.id === 'string'
 	);
@@ -289,6 +301,7 @@ function runCmd(cmd, args, options = {}) {
 	try {
 		return execFileSync(cmd, args, {
 			encoding: 'utf8',
+			maxBuffer: 50 * 1024 * 1024,
 			stdio: ['ignore', 'pipe', 'pipe'],
 			...options,
 		}).trim();
@@ -323,11 +336,17 @@ function resolveGistId({ pr, repo, gist, tempDir }) {
 	if (pr !== null) {
 		let raw;
 		try {
-			raw = runCmd('gh', ['api', '--paginate', '--slurp', 'gists?per_page=100']);
+			raw = runCmd('gh', [
+				'api',
+				'--paginate',
+				'gists?per_page=100',
+				'--jq',
+				'.[] | {id, public, description}',
+			]);
 		} catch (err) {
 			throw withGistScopeHint(err);
 		}
-		const existing = findMatchingPrGist(JSON.parse(raw), pr, repo);
+		const existing = findMatchingPrGist(raw, pr, repo);
 		if (existing) return existing;
 	}
 	const seedPath = path.join(tempDir, 'README.md');
