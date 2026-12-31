@@ -29,6 +29,9 @@
  * - Flush-on-unmount to prevent data loss
  * - isPending state for UI feedback
  * - flushNow() for immediate persistence at critical moments
+ * - After the first save, a scroll-only change never saves its agent: the offset
+ *   goes out with the next real change to that agent, and is lost if the app
+ *   closes first
  */
 
 import { useEffect, useRef, useCallback, useState } from 'react';
@@ -38,6 +41,7 @@ import {
 	isEphemeralBrowserTab,
 	sanitizeBrowserTabForPersistence,
 } from '../../utils/browserTabPersistence';
+import { isScrollOnlyChange } from '../../utils/scrollOnlyChange';
 import { useSessionStore } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
@@ -352,7 +356,9 @@ function diffSessions(
 	for (const session of curr) {
 		currIds.add(session.id);
 		const prevSession = prevById.get(session.id);
-		if (!prevSession || prevSession !== session) {
+		// An agent that only scrolled is not worth a write, and this window's copy
+		// can be older than the one another window saved.
+		if (!prevSession || !isScrollOnlyChange([prevSession], [session])) {
 			dirty.push(session);
 		}
 	}
@@ -395,6 +401,13 @@ export function useDebouncedPersistence(
 
 	// Track if flush is in progress to prevent double-flushing
 	const flushingRef = useRef(false);
+
+	// The last save failed, so real changes wait for any store write to retry them.
+	const saveFailedRef = useRef(false);
+
+	// The unmount flush sends the last copy, so a save still running then must not
+	// send another: it could land after a newer save from elsewhere.
+	const unmountedRef = useRef(false);
 
 	// Snapshot of the sessions array as it existed at the previous flush.
 	// Captured from the successful initial load. If this hook did not observe
@@ -483,9 +496,9 @@ export function useDebouncedPersistence(
 	/**
 	 * Wrapper invoked by the debounce timer and flushNow. Awaits
 	 * persistInternal and ONLY clears `isPending` when the persist
-	 * actually succeeded - otherwise the beforeunload listener (which
-	 * gates its sync flush on `isPending`) would never get the chance to
-	 * retry.
+	 * actually succeeded and no real change arrived while it ran -
+	 * otherwise the beforeunload listener (which gates its sync flush on
+	 * `isPending`) would never get the chance to retry.
 	 *
 	 * Failures are logged + reported to Sentry but not rethrown to the
 	 * timer callback - there's no caller above that could meaningfully
@@ -496,10 +509,25 @@ export function useDebouncedPersistence(
 
 		flushingRef.current = true;
 		try {
-			await persistInternal();
-			isPendingRef.current = false;
-			setIsPending(false);
+			// A change made while a save runs is not in that save. If its own timer
+			// already fired, it was turned away above, so save again here. If its
+			// timer is still armed, leave the save to that timer.
+			let hasUnsavedChanges: boolean;
+			do {
+				await persistInternal();
+				saveFailedRef.current = false;
+				const saved = previouslyPersistedRef.current;
+				const latest = sessionsRef.current;
+				const { dirty, tombstones } =
+					saved && saved !== latest ? diffSessions(saved, latest) : { dirty: [], tombstones: [] };
+				hasUnsavedChanges = dirty.length > 0 || tombstones.length > 0;
+			} while (hasUnsavedChanges && timerRef.current === null && !unmountedRef.current);
+			if (!hasUnsavedChanges) {
+				isPendingRef.current = false;
+				setIsPending(false);
+			}
 		} catch (err) {
+			saveFailedRef.current = true;
 			logger.warn(
 				'[Persistence] flush failed; isPending preserved for next-mutation/beforeunload retry',
 				undefined,
@@ -604,6 +632,22 @@ export function useDebouncedPersistence(
 				return;
 			}
 			if (state.sessions === prevState.sessions) return;
+			// Any save rewrites the whole sessions file, so a scroll does not start
+			// one, and does not push back one already armed. `sessionsRef` holds the
+			// new offset, so the next real change to that agent carries it. Closing the
+			// app before then loses only the offset.
+			// After a failed save every change retries it, a scroll included. The first
+			// save after startup sends every agent, so a scroll starts that one too:
+			// the longer it waits, the older the copies it would write.
+			const firstSaveDone =
+				previouslyPersistedRef.current !== null && !startupBaselineNeedsFullFlushRef.current;
+			if (
+				firstSaveDone &&
+				!saveFailedRef.current &&
+				isScrollOnlyChange(prevState.sessions, state.sessions)
+			) {
+				return;
+			}
 			schedulePersist();
 		});
 
@@ -617,7 +661,9 @@ export function useDebouncedPersistence(
 
 	// Flush on unmount to prevent data loss
 	useEffect(() => {
+		unmountedRef.current = false;
 		return () => {
+			unmountedRef.current = true;
 			// On unmount, if there are pending changes, persist immediately
 			if (timerRef.current) {
 				clearTimeout(timerRef.current);
