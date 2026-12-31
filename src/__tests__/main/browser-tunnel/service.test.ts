@@ -233,6 +233,25 @@ describe('BrowserTunnelService', () => {
 		expect(tunnels.r1[0].release).toHaveBeenCalledOnce();
 	});
 
+	it('has a tunnel even when another agent closed it while this route was put in place', async () => {
+		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r1')];
+		await service.prepare(A);
+		await service.prepare(B);
+		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r2')];
+		await service.prepare(B);
+		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r1')];
+		sessions.get(B)!.setProxy.mockImplementationOnce(async () => {
+			// B looks like it is going elsewhere for a moment, just as A leaves the machine.
+			agents = [{ id: 'a' }, remoteAgent('b', 'r2')];
+			await service.prepare(A);
+			agents = [{ id: 'a' }, remoteAgent('b', 'r1')];
+		});
+		await service.prepare(B);
+		expect(tunnels.r1[0].release).toHaveBeenCalledOnce();
+		expect(tunnels.r1).toHaveLength(2);
+		expect(service.status(B)).toMatchObject({ route: 'remote', state: 'connecting' });
+	});
+
 	it('comes back by itself when a remote is switched off and on again', async () => {
 		agents = [remoteAgent('a', 'r1')];
 		await service.prepare(A);

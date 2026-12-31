@@ -240,7 +240,6 @@ export class BrowserTunnelService {
 		if (route.kind === 'remote') {
 			entry = await this.entryOf(route);
 			entry.lastUsedAt = Date.now();
-			if (!entry.tunnel) this.openTunnel(entry);
 		}
 		// An agent that never left this machine keeps the session it always had, untouched.
 		const untouched = !remote && !this.applied.has(partition);
@@ -268,6 +267,9 @@ export class BrowserTunnelService {
 		// idle. Here and not in `reconcile`: the tab itself often asks for its new route first.
 		const leftEntry = left && left !== key ? this.entryOfKey(left) : undefined;
 		if (left && leftEntry && !this.isRouteInUse(left)) this.closeTunnel(leftEntry);
+		// Last, so that nothing is dialed before the old machine's pages are gone, and a tunnel
+		// another partition's move closed meanwhile is open again.
+		if (entry && !entry.tunnel) this.openTunnel(entry);
 		return key;
 	}
 
