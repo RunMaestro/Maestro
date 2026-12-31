@@ -132,6 +132,28 @@ type MediaCommands = Pick<MediaPlaybackState, MediaCommandAction>;
 const noop = () => {};
 
 /**
+ * How many arguments each COMMAND takes, checked against the store's own
+ * signatures. Only these are forwarded: a control wired as `onClick={restore}`
+ * also hands over React's click event, which IPC cannot clone, so the send
+ * threw and the button did nothing (#2518).
+ */
+const COMMAND_ARG_COUNT: {
+	[A in MediaCommandAction]: Required<Parameters<MediaCommands[A]>>['length'];
+} = {
+	openMedia: 1,
+	enqueueMedia: 1,
+	setActiveItem: 2,
+	requestToggle: 0,
+	closeItem: 1,
+	clearQueue: 0,
+	removeHistoryItem: 1,
+	clearHistory: 0,
+	dismiss: 0,
+	restore: 0,
+	openPlayer: 0,
+};
+
+/**
  * The mirrored snapshot (map section (c)). The authority publishes it from its
  * store, and the replica applies it through the same pick, so a stray field in
  * a relayed payload never reaches the replica's store.
@@ -176,7 +198,8 @@ export function installMediaPlaybackReplica(): () => void {
 	const forwarded = {} as Record<MediaCommandAction, unknown>;
 	for (const action of MEDIA_COMMAND_ACTIONS) {
 		originals[action] = state[action];
-		forwarded[action] = (...args: unknown[]) => {
+		forwarded[action] = (...received: unknown[]) => {
+			const args = received.slice(0, COMMAND_ARG_COUNT[action]);
 			const command: MediaPlayerWidgetCommand = { type: 'action', action, args };
 			sendWidgetCommand(WIDGET_ID, command);
 			return forwardedResult(action, args);
