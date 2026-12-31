@@ -25,7 +25,7 @@
 
 import { formatSize } from '../../shared/formatters';
 import { getFileExtension } from '../../shared/fileCategories';
-import { markdownFenceFor } from './quoteSelection';
+import { markdownFenceFor } from '../../shared/stringUtils';
 
 /** Largest text file inlined into a prompt. Every later turn replays it. */
 export const MAX_INLINE_ATTACHMENT_BYTES = 100 * 1024;

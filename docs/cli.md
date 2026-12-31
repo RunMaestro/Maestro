@@ -958,9 +958,15 @@ Spec-Driven runs (the `playbook` command above) work through a checklist of docu
 # Run until the goal is reached or a deadlock is detected (infinite iterations)
 maestro-cli goal-run <agent-id> "Migrate the settings store from Redux to Zustand and keep all tests green"
 
-# Spell out what "done" looks like (guides the agent; not matched automatically)
-maestro-cli goal-run <agent-id> "Improve test coverage" \
-  --exit-criteria "Done when coverage is above 90% and all tests pass"
+# Make Maestro check the agent's claim: only exit code 0 completes the run
+maestro-cli goal-run <agent-id> "Fix the failing auth tests" --verify "npm run lint && npm test"
+
+# Try that command first. It should fail, because the work is not done yet
+maestro-cli goal-verify <agent-id> "npm run lint && npm test"
+
+# Describe what "done" looks like (guides the agent; Maestro does not enforce it)
+maestro-cli goal-run <agent-id> "Simplify the settings docs" \
+  --exit-criteria "Done when every setting has one short paragraph and an example"
 
 # Cap the number of iterations
 maestro-cli goal-run <agent-id> "Refactor the auth module" --max-iterations 10
@@ -984,21 +990,26 @@ maestro-cli goal-run <agent-id> "Migrate the settings store" --visible
 maestro-cli goal-run <agent-id> "Migrate the settings store" --visible --wait --json
 ```
 
-| Option                   | Description                                                                       | Default       |
-| ------------------------ | --------------------------------------------------------------------------------- | ------------- |
-| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                             | _(none)_      |
-| `--max-iterations <n>`   | Cap the number of iterations                                                      | Infinite      |
-| `--no-history`           | Do not write history entries                                                      | Writes        |
-| `--json`                 | Output as JSON lines (for scripting)                                              | Human text    |
-| `--verbose`              | Show the full prompt sent to the agent on each iteration                          | Off           |
-| `--visible`              | Run inside the desktop app as a visible Auto Run instead of headlessly            | Headless      |
-| `--wait`                 | With `--visible`, wait for a busy agent instead of failing (requires `--visible`) | Fail if busy  |
-| `--model <model>`        | Model to use for this run only, overriding the agent's configured default         | Agent default |
-| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default     | Agent default |
+| Option                   | Description                                                                             | Default       |
+| ------------------------ | --------------------------------------------------------------------------------------- | ------------- |
+| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock (guides the agent; not enforced)  | _(none)_      |
+| `--verify <command>`     | Command Maestro runs when the agent says it is done; only exit code 0 completes the run | _(none)_      |
+| `--max-iterations <n>`   | Cap the number of iterations                                                            | Infinite      |
+| `--no-history`           | Do not write history entries                                                            | Writes        |
+| `--json`                 | Output as JSON lines (for scripting)                                                    | Human text    |
+| `--verbose`              | Show the full prompt sent to the agent on each iteration                                | Off           |
+| `--visible`              | Run inside the desktop app as a visible Auto Run instead of headlessly                  | Headless      |
+| `--wait`                 | With `--visible`, wait for a busy agent instead of failing (requires `--visible`)       | Fail if busy  |
+| `--model <model>`        | Model to use for this run only, overriding the agent's configured default               | Agent default |
+| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default           | Agent default |
 
-The run writes an immediate "started" history entry (recording the goal and exit criteria), one entry per iteration, and a final summary with the stop reason and final progress. Goal-Driven runs honor the same per-agent SSH remote and model/effort/args overrides as `playbook`, and refuse to start if the agent is already busy in the desktop app or another CLI instance.
+**Exit criteria guide the agent. The verify command is what Maestro enforces.** Without `--verify`, the run ends when the agent says it is done. With it, Maestro runs the command in the agent's working directory (on the remote host for an SSH agent) each time the agent claims completion. A nonzero exit, a timeout (30 minutes), or a command that cannot start rejects the claim, and the next iteration gets the command, how it failed, and the end of its output. The same failure twice in a row stops the run with the exit reason `verification-failed`. Chain checks with `&&`; the command must be a single line.
 
-**JSON event stream:** `goal_start`, `goal_iteration_start`, `goal_iteration_complete` (carries `progress`, `rationale`, `complete`, `deadlock`), and `goal_complete` (carries `success`, `exitReason`, `finalProgress`, `iterations`).
+`goal-verify <agent-id> <command>` runs a command the same way without starting a run. It exits 0 whenever the check was made, pass or fail; with `--json` it prints one `goal_verify_test` line, and `passed` holds the answer.
+
+The run writes an immediate "started" history entry (recording the goal, exit criteria, and verify command), one entry per iteration, one per check, and a final summary with the stop reason and final progress. Goal-Driven runs honor the same per-agent SSH remote and model/effort/args overrides as `playbook`, and refuse to start if the agent is already busy in the desktop app or another CLI instance.
+
+**JSON event stream:** `goal_start`, `goal_iteration_start`, `goal_iteration_complete` (carries `progress`, `rationale`, `complete`, `deadlock`), and `goal_complete` (carries `success`, `exitReason`, `exitDetail`, `finalProgress`, `iterations`). With `--verify`, each completion claim adds `goal_verify_start` (carries `iteration`, `command`) and `goal_verify_complete` (carries `iteration`, `command`, `passed`, `status`, `exitCode`, `durationMs`, `output`). `status` is `passed`, `failed`, `timeout`, or `spawn-error`.
 
 #### Visible runs (`--visible`)
 
@@ -1021,8 +1032,9 @@ use the headless default for CI and scripting.
 fallback is invisible in exactly the surface you were pointing at. Other stable
 failure codes: `AGENT_BUSY` (the agent already has an Auto Run going - pass
 `--wait` to queue instead), `AUTO_RUN_DISABLED`, `SESSION_NOT_FOUND`,
-`LAUNCH_TIMEOUT`, and `UNSUPPORTED_COMMAND` (the desktop app is an older build
-than the CLI - rebuild and restart it).
+`LAUNCH_TIMEOUT`, `UNSUPPORTED_COMMAND` (the desktop app is an older build
+than the CLI - rebuild and restart it), and `VERIFY_UNSUPPORTED` (that older
+build ignores `--verify`, so the CLI stops the run it started).
 
 With `--json`, a successful launch emits a single `visible_launch` event:
 

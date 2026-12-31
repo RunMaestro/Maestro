@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
+import { createMockSession } from '../../helpers/mockSession';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import React from 'react';
 
@@ -1108,6 +1109,86 @@ describe('BatchRunnerModal', () => {
 			expect(screen.getByPlaceholderText(GOAL_PLACEHOLDER)).toBeInTheDocument();
 			expect(screen.getByPlaceholderText(EXIT_PLACEHOLDER)).toBeInTheDocument();
 			expect(screen.getByText('Iteration Limit')).toBeInTheDocument();
+		});
+
+		it('launches with the verify command, placed right after the exit criteria', async () => {
+			const props = createDefaultProps();
+			render(<BatchRunnerModal {...props} />);
+			fireEvent.click(screen.getByRole('button', { name: 'Goal-Driven' }));
+
+			const exit = await screen.findByPlaceholderText(EXIT_PLACEHOLDER);
+			const verify = screen.getByLabelText('Verify Command');
+			expect(exit.compareDocumentPosition(verify)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+			fireEvent.change(screen.getByPlaceholderText(GOAL_PLACEHOLDER), {
+				target: { value: 'Ship it' },
+			});
+			fireEvent.change(verify, { target: { value: ' npm test ' } });
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: /^Go$/ }));
+			});
+			expect(vi.mocked(props.onGo).mock.calls[0][0].goalConfig).toEqual({
+				goal: 'Ship it',
+				exitCriteria: '',
+				verifyCommand: 'npm test',
+				maxIterations: null,
+			});
+		});
+
+		it('tests the verify command in the worktree agent the run will go to', async () => {
+			const { useSessionStore } = await import('../../../renderer/stores/sessionStore');
+			const parent = createMockSession({
+				id: 'session-123',
+				cwd: '/project',
+				isGitRepo: true,
+				worktreeConfig: { basePath: '/worktrees', watchEnabled: false },
+			});
+			const child = createMockSession({
+				id: 'child',
+				name: 'feat/x',
+				cwd: '/worktrees/x',
+				isGitRepo: true,
+				parentSessionId: 'session-123',
+				worktreeBranch: 'feat/x',
+			});
+			useSessionStore.setState({ sessions: [parent, child], activeSessionId: 'session-123' });
+			(window.maestro.git as Record<string, unknown>).scanWorktreeDirectory = vi
+				.fn()
+				.mockResolvedValue({ gitSubdirs: [] });
+			const runVerifyCommand = vi.fn().mockResolvedValue({
+				command: 'npm test',
+				status: 'failed',
+				exitCode: 1,
+				durationMs: 1,
+				output: '',
+				fingerprint: 'a',
+			});
+			Object.assign(window.maestro.autorun, { runVerifyCommand });
+			const press = async () => {
+				await act(async () => {
+					fireEvent.click(screen.getByRole('button', { name: 'Test' }));
+				});
+			};
+
+			render(<BatchRunnerModal {...createDefaultProps()} />);
+			fireEvent.click(screen.getByRole('button', { name: 'Goal-Driven' }));
+			fireEvent.change(await screen.findByLabelText('Verify Command'), {
+				target: { value: 'npm test' },
+			});
+			await press();
+			expect(runVerifyCommand.mock.calls[0][0].cwd).toBe('/project');
+			expect(screen.getByText('Fails now (exit 1), as expected.')).toBeInTheDocument();
+
+			await act(async () => {
+				fireEvent.click(screen.getByText('Dispatch to a separate worktree'));
+			});
+			fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'child' } });
+			// The verdict was about another checkout.
+			expect(screen.queryByText('Fails now (exit 1), as expected.')).not.toBeInTheDocument();
+			await press();
+			expect(runVerifyCommand.mock.calls[1][0].cwd).toBe('/worktrees/x');
+
+			useSessionStore.setState({ sessions: [], activeSessionId: '' });
 		});
 
 		it('restores the documents panel when switching back to Spec-Driven', async () => {

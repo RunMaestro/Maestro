@@ -28,11 +28,23 @@ import {
 	formatPredecessorHandoff,
 	sanitizeHandoffBlurb,
 } from '../../shared/goalDriven/goalHandoff';
+import {
+	capUnverifiedProgress,
+	formatGoalVerification,
+	goalClaimNeedsCheck,
+	goalVerifyCommand,
+	goalVerifyCommandField,
+	goalVerifyHistoryEntry,
+	goalVerifyHistoryLines,
+	goalVerifyPassed,
+	withGoalVerificationPlaceholder,
+} from '../../shared/goalDriven/goalVerification';
 import { hasCapability } from '../../main/agents/capabilities';
 import { substituteTemplateVariables, TemplateContext } from '../../shared/templateVariables';
 import { prependNewSessionMessage } from '../../shared/newSessionMessage';
 import { spawnAgent } from './agent-spawner';
 import { captureCliRun } from './agent-run-capture';
+import { runSessionVerifyCommand } from './goal-verify';
 import { addHistoryEntry, readGroups } from './storage';
 import { getCliPrompt } from './prompt-loader';
 import { PROMPT_IDS } from '../../shared/promptDefinitions';
@@ -70,6 +82,8 @@ function exitReasonLabel(reason: GoalExitReason): string {
 			return 'Goal run stalled';
 		case 'stopped-by-user':
 			return 'Goal run stopped';
+		case 'verification-failed':
+			return 'Goal run failed verification';
 	}
 }
 
@@ -158,7 +172,10 @@ export async function* runGoal(
 	});
 
 	try {
-		const goalPromptTemplate = await getCliPrompt(PROMPT_IDS.AUTORUN_GOAL);
+		const goalPromptTemplate = withGoalVerificationPlaceholder(
+			await getCliPrompt(PROMPT_IDS.AUTORUN_GOAL),
+			goalConfig
+		);
 		const appendSystemPrompt = await prepareMaestroSystemPromptCli(session);
 
 		yield {
@@ -166,6 +183,7 @@ export async function* runGoal(
 			timestamp: runStartTime,
 			goal: goalConfig.goal,
 			exitCriteria: goalConfig.exitCriteria,
+			...goalVerifyCommandField(goalConfig.verifyCommand),
 			maxIterations: goalConfig.maxIterations,
 			session: { id: session.id, name: session.name, cwd: session.cwd },
 		};
@@ -184,6 +202,7 @@ export async function* runGoal(
 					``,
 					`- **Goal:** ${goalConfig.goal}`,
 					`- **Exit Criteria:** ${trimmedExit || '_(none specified)_'}`,
+					...goalVerifyHistoryLines(goalConfig),
 					`- **Iteration Limit:** ${goalConfig.maxIterations ?? 'Infinite'}`,
 					`- **Started:** ${new Date(runStartTime).toLocaleString()}`,
 				].join('\n'),
@@ -224,6 +243,7 @@ export async function* runGoal(
 				goal: goalConfig.goal,
 				goalExitCriteria: goalConfig.exitCriteria,
 				predecessorHandoff: formatPredecessorHandoff(predecessorBlurb),
+				goalVerification: formatGoalVerification(goalConfig, history),
 			};
 			// Each goal iteration spawns a fresh provider session, so prefix the
 			// agent's New Session Message onto every spawn (matches interactive behavior).
@@ -274,21 +294,24 @@ export async function* runGoal(
 			// at full precision so neither a single dip nor a sub-1% gain reads as a
 			// stall.
 			const markers = parseGoalMarkers(result.response ?? '');
-			const { reported: reportedProgress, display: displayProgress } = resolveGoalIterationProgress(
+			const { reported: reportedProgress, display: claimedProgress } = resolveGoalIterationProgress(
 				markers,
 				history,
 				finalProgress
 			);
+			// With a verify command, 100 waits for the check to pass.
+			const displayProgress = capUnverifiedProgress(claimedProgress, goalConfig);
 			finalProgress = displayProgress;
 
-			history.push({
+			const record: GoalIterationRecord = {
 				iteration,
-				progress: reportedProgress,
+				progress: capUnverifiedProgress(reportedProgress, goalConfig),
 				rationale: markers.rationale,
 				complete: markers.complete,
 				deadlock: markers.deadlock,
 				deadlockReason: markers.deadlockReason,
-			});
+			};
+			history.push(record);
 
 			const synopsis = result.success
 				? iterationSynopsis(result.response, iteration)
@@ -333,7 +356,58 @@ export async function* runGoal(
 				usageStats: result.usageStats,
 			};
 
-			// Pure decision: completion / deadlock / max-iterations / stall.
+			// The agent says it is done: check it.
+			const verifyCommand = goalVerifyCommand(goalConfig);
+			if (verifyCommand && goalClaimNeedsCheck(markers, goalConfig)) {
+				yield {
+					type: 'goal_verify_start',
+					timestamp: Date.now(),
+					iteration,
+					command: verifyCommand,
+				};
+
+				const verification = await runSessionVerifyCommand(session, verifyCommand);
+				if (!verification) {
+					exitReason = 'stopped-by-user';
+					exitDetail = 'Stopped while the verify command was running.';
+					break;
+				}
+
+				record.verification = verification;
+				if (goalVerifyPassed(verification)) {
+					record.progress = reportedProgress;
+					finalProgress = claimedProgress;
+				}
+
+				const entry = goalVerifyHistoryEntry(verification);
+				if (writeHistory) {
+					addHistoryEntry({
+						id: generateUUID(),
+						type: 'AUTO',
+						timestamp: Date.now(),
+						...entry,
+						projectPath: session.cwd,
+						sessionId: session.id,
+						elapsedTimeMs: verification.durationMs,
+					});
+				}
+
+				yield {
+					type: 'goal_verify_complete',
+					timestamp: Date.now(),
+					iteration,
+					command: verifyCommand,
+					passed: goalVerifyPassed(verification),
+					status: verification.status,
+					exitCode: verification.exitCode,
+					durationMs: verification.durationMs,
+					output: verification.output,
+					error: verification.error,
+					summary: entry.summary,
+				};
+			}
+
+			// Pure decision: completion / verification / deadlock / max-iterations / stall.
 			const decision = evaluateGoalExit(history, goalConfig);
 			if (decision.action === 'stop') {
 				exitReason = decision.reason;
@@ -392,6 +466,7 @@ export async function* runGoal(
 			`- **Iterations:** ${iteration}`,
 			`- **Total Duration:** ${formatElapsedTime(totalElapsedMs)}`,
 			`- **Goal:** ${goalConfig.goal}`,
+			...goalVerifyHistoryLines(goalConfig),
 		].join('\n');
 
 		const usageStats: UsageStats | undefined =

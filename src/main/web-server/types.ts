@@ -1022,6 +1022,7 @@ export type LaunchGoalRunCallback = (
 	config: {
 		goal: string;
 		exitCriteria?: string;
+		verifyCommand?: string;
 		maxIterations?: number | null;
 		/** Per-run model/effort override - wins over the session model for this run only. */
 		model?: string;

@@ -35,6 +35,17 @@ describe('Autorun Preload API', () => {
 			api = createAutorunApi();
 		});
 
+		it('runs and cancels a goal verify command by id', async () => {
+			mockInvoke.mockResolvedValueOnce(null).mockResolvedValueOnce(true);
+			const request = { id: 'c1', command: 'npm test', toolType: 'codex' as const, cwd: '/repo' };
+			expect(await api.runVerifyCommand(request)).toBeNull();
+			expect(await api.cancelVerifyCommand('c1')).toBe(true);
+			expect(mockInvoke.mock.calls).toEqual([
+				['autorun:runVerifyCommand', request],
+				['autorun:cancelVerifyCommand', 'c1'],
+			]);
+		});
+
 		describe('listDocs', () => {
 			it('should invoke autorun:listDocs', async () => {
 				mockInvoke.mockResolvedValue(['doc1.md', 'doc2.md']);

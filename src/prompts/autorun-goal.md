@@ -29,7 +29,7 @@ The synopsis is displayed in the History panel and must describe the actual work
 
 ### What "done" looks like (exit criteria)
 
-{{GOAL_EXIT_CRITERIA}}
+{{GOAL_EXIT_CRITERIA}}{{GOAL_VERIFICATION}}
 
 {{PREDECESSOR_HANDOFF}}
 

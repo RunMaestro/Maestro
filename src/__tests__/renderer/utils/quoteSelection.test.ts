@@ -5,7 +5,6 @@ import {
 	formatFileLineReference,
 	formatFileSelection,
 	formatMarkdownQuote,
-	markdownFenceFor,
 } from '../../../renderer/utils/quoteSelection';
 
 describe('formatMarkdownQuote', () => {
@@ -112,12 +111,5 @@ describe('appendBlockToDraft', () => {
 
 	it('leaves the draft alone for a blank block', () => {
 		expect(appendBlockToDraft('keep', '  \n ')).toBe('keep');
-	});
-});
-
-describe('markdownFenceFor', () => {
-	it('is three backticks unless the body has a longer run', () => {
-		expect(markdownFenceFor('plain')).toBe('```');
-		expect(markdownFenceFor('a ```` b')).toBe('`````');
 	});
 });
