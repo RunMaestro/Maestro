@@ -269,7 +269,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		<>
 			{onModelChange &&
 				(availableModels.length > 0 || showModelPillWhenEmpty || (studio && !!displayedModel)) && (
-					<div className="relative" ref={modelMenuRef} data-tour="model-selector">
+					<div className="relative min-w-0" ref={modelMenuRef} data-tour="model-selector">
 						<button
 							ref={modelTriggerRef}
 							type="button"
@@ -279,7 +279,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							}}
 							aria-haspopup="menu"
 							aria-expanded={modelMenuOpen}
-							className="flex items-center gap-1 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
+							className="flex max-w-full items-center gap-1 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
 							style={{
 								backgroundColor: `${theme.colors.accent}10`,
 								color: theme.colors.accent,
