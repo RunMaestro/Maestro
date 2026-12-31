@@ -4,7 +4,6 @@ import type { Session, Theme } from '../types';
 import type { GoalVerifyResult } from '../../shared/goalDriven/types';
 import { describeGoalVerifyTest } from '../../shared/goalDriven/goalVerification';
 import { cancelVerifyCommand, runVerifyCommand } from '../services/goalVerify';
-import { hostedTargetOf } from '../services/hostedTurns';
 import { FormInput } from './ui/FormInput';
 import { Spinner } from './ui/Spinner';
 
@@ -36,8 +35,6 @@ export function GoalVerifyCommandField({
 	const [showOutput, setShowOutput] = useState(false);
 	const testKey = `test:${agent?.id}`;
 	const command = value.trim();
-	// Its directory is on the host's disk, so a test from here would check the wrong files.
-	const isHosted = !!agent && !!hostedTargetOf(agent);
 
 	// Closing the dialog, or pressing Go, ends a test that is still running.
 	useEffect(() => () => cancelVerifyCommand(testKey), [testKey]);
@@ -49,7 +46,7 @@ export function GoalVerifyCommandField({
 	};
 
 	const handleTest = async () => {
-		if (!agent || !command || testing || isHosted) return;
+		if (!agent || !command || testing) return;
 		setTesting(true);
 		setResult(null);
 		setShowOutput(false);
@@ -94,16 +91,10 @@ export function GoalVerifyCommandField({
 					<button
 						type="button"
 						onClick={testing ? () => cancelVerifyCommand(testKey) : handleTest}
-						disabled={!agent || !command || isHosted}
+						disabled={!agent || !command}
 						className="flex items-center gap-1.5 px-3 rounded border text-xs font-medium whitespace-nowrap transition-colors hover:bg-white/5 disabled:opacity-50 disabled:cursor-not-allowed"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-						title={
-							isHosted
-								? 'This agent runs on its host. Test the command there: maestro-cli goal-verify'
-								: testing
-									? 'Stop the test'
-									: 'Run the command now, before launch'
-						}
+						title={testing ? 'Stop the test' : 'Run the command now, before launch'}
 					>
 						{testing && <Spinner size={12} />}
 						{testing ? 'Cancel' : 'Test'}

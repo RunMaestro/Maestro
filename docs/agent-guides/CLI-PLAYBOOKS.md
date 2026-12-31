@@ -246,7 +246,7 @@ Implemented by `services/goal-runner.ts` (`runGoal`), a thin adapter over the li
 
 ### `goal-verify <agent-id> <command>`
 
-Run a verify command once, the way a goal run would, and say what the result means before a run exists. The CLI side of the dialog's **Test** button. Exits 0 whenever the check was made; `--json` prints one `goal_verify_test` line.
+Run a verify command once, the way a goal run would, and say what the result means before a run exists. The CLI side of the dialog's **Test** button. Exits 0 whenever the check was made; `--json` prints one `goal_verify_test` line. A hosted agent's command runs on its host as an `agent-run` shell ask, from the CLI and from the button (`runOnHost` in `goal-verify-runner.ts`).
 
 ### `run-doc <docs...>`
 
