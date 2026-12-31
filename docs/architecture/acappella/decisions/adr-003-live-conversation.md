@@ -16,7 +16,7 @@ related:
 
 # ADR-003: Live mode, one ongoing Realtime conversation
 
-**Status:** Proposed. Nothing here is built.
+**Status:** Proposed. Phase 0 is done; nothing else is built.
 **Date:** 2026-12-31
 
 ## Context
@@ -145,9 +145,9 @@ The model must not say work started or finished before Maestro knows.
    text, so it does not apply. Delete the assistant item and create one that holds the heard words
    and a note that the user cut in.
 
-Step 3 is the least certain part. OpenAI documents delete and create, but not this use of them. It is
-the first thing to prove (phase 0). If it fails, a system item saying "the user heard only: ..." does
-the same job for a few more tokens.
+Step 3 depends on the model. OpenAI documents delete and create, but not this use of them. In phase 0
+it worked every time on `gpt-realtime-2.1` and never on `gpt-realtime-2.1-mini`, where a system item
+saying "the user heard only: ..." worked 3 times in 5.
 
 ## The 60-minute limit
 
@@ -208,9 +208,32 @@ machine, because Maestro sends only the utterances its own detector heard.
 ## Decided by the maintainer, 2026-12-31
 
 - **Phase 0 first, and only that.** The full build is decided on its result.
-- **Default model:** `gpt-realtime-2.1-mini`, with `gpt-realtime-2.1` as an option. Phase 0 runs both.
+- **Default model:** open again. It was `gpt-realtime-2.1-mini`, with `gpt-realtime-2.1` as an option,
+  until mini failed the interruption test below. `gpt-realtime-2.1` is recommended.
 - **Spending limit:** $20 a session by default.
 - **Tab text:** the model reads a tab only when the user asks about it.
 
-Phase 0 is `npm run acappella:realtime` (`scripts/acappella-realtime-probe.ts`, needs
-`OPENAI_API_KEY`). It has not been run yet, so the three unknowns above are still open.
+## Phase 0 results, 2026-12-31
+
+`npm run acappella:realtime` (`scripts/acappella-realtime-probe.ts`, needs `OPENAI_API_KEY`), once per
+model, against the real API. Typed text, no microphone. Five tries a question, eight sentences read.
+
+| Question                                              | `gpt-realtime-2.1-mini` | `gpt-realtime-2.1` |
+| ----------------------------------------------------- | ----------------------- | ------------------ |
+| Remembers an earlier turn                             | 5/5                     | 5/5                |
+| First word, median                                    | 439 ms                  | 482 ms             |
+| Knows what was heard, answer replaced                 | 0/5                     | 5/5                |
+| Knows what was heard, system note                     | 3/5                     | 5/5                |
+| Knows what was heard, nothing done (control)          | 0/5                     | 0/5                |
+| A new connection picks up the thread                  | 5/5                     | 5/5                |
+| Input billed at the cached rate, after the first turn | 99%                     | 98%                |
+| Text cost of a turn, 4,500 tokens of context          | $0.00035                | $0.00273           |
+| Reads a sentence word for word                        | 8/8                     | 8/8                |
+| Time to audio when reading, median                    | 1098 ms                 | 1817 ms            |
+
+- **Interruption decides the model.** Left alone, both models believe the user heard the whole answer.
+  Only `gpt-realtime-2.1` takes the correction every time.
+- **Seeding works on both**, so the swap at 57 minutes can keep the thread.
+- **Caching holds in text**, which puts the cost near the left column above. Audio input was not
+  measured.
+- **Reading aloud stays on mini** (`openai-tts.ts`): as exact, and 0.7 s sooner.

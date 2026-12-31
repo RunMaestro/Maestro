@@ -144,6 +144,12 @@ real model would have produced those decisions.
 | 2026-08-15 | `conductor-agent` | 10/14 | 3           | 2              | 77%      | 5854 ms      |
 | 2026-10-12 | Qwen3.5 4B, local | 8/14  | 5           | 1              | 62%      | 1333 ms      |
 | 2026-10-12 | Qwen3 1.7B, local | 0/14  | 14          | 1              | 0%       | 676 ms       |
+| 2026-12-31 | `gpt-4o-mini`     | 8/14  | 5           | 2              | 62%      | 1474 ms      |
+| 2026-12-31 | `gpt-4o-mini`     | 9/14  | 4           | 2              | 69%      | 1260 ms      |
+| 2026-12-31 | `gpt-4o-mini`     | 8/14  | 5           | 1              | 62%      | 1416 ms      |
+| 2026-12-31 | `gpt-6-luna`      | 9/14  | 4           | 1              | 69%      | 922 ms       |
+| 2026-12-31 | `gpt-6-luna`      | 9/14  | 4           | 1              | 69%      | 1048 ms      |
+| 2026-12-31 | `gpt-6-luna`      | 8/14  | 5           | 1              | 62%      | 1031 ms      |
 
 Three runs of the Conductor-agent Brain (Claude Code, `--output-format json`, read-only). "Hits" is
 `dispatched` from the routing log; the script matched 11, 12 and 11 of its fourteen expectations, and
@@ -170,7 +176,7 @@ third run and 0.90 on the other two, so it asked once for an utterance that name
 of magnitude outside the routing budget in [[latency-baseline]], and it is the expected cost of this
 tier: a full agent run is being paid for a classification. The Conductor-agent Brain is for people who
 want routing that reasons about their projects and will accept the wait for it. Voice-paced routing is
-the local and hosted tiers, and their numbers belong in the table above before any claim about
+the local and hosted tiers, and Anthropic's numbers belong in the table above before any claim about
 A Cappella's felt latency is made.
 
 **The local tier, 2026-10-12** (Apple M5 Max, 128 GB, the in-process llama runtime, temperature 0,
@@ -188,16 +194,22 @@ runtime, and `--model-path` at the GGUF:
   `llama-housekeeping-e2e.test.ts` it sends a named agent's request to the Conductor instead. Either
   way no utterance reaches an agent, and it stays unoffered.
 
-**Not yet measured: the hosted tier, and shape parity between the tiers.** A hosted Brain fails
-closed here and says so:
+**The hosted OpenAI tier, 2026-12-31.** OpenAI ends `gpt-4o-mini` on 2027-01-14 and names `gpt-6-luna`
+as its replacement. Three runs of each, and `gpt-6-luna` is the default since:
 
-```
-Routing evaluation failed: Anthropic (hosted) is not usable here:
-  No Anthropic API key is configured.
-```
+- **Accuracy is level.** The script matched 9, 10 and 9 of 14 for `gpt-4o-mini`, and 10, 10 and 9 for
+  `gpt-6-luna`.
+- **`gpt-6-luna` is faster.** A decision takes 1000 ms on average against 1383 ms, and the first word
+  of a spoken reply takes 417 to 434 ms against 457 to 482 ms.
+- **They miss differently.** `gpt-4o-mini` asked a question where it should have acted ("how many
+  agents do I have running", "which one is busy right now", every run). `gpt-6-luna` gets those right,
+  and acts where it should not: "add a rate limiter to the public endpoints" recalls
+  the snoozed `Rate Limit Spike` tab every run, at 0.83 or 0.84, and "do the auth one" picks a tab
+  every run instead of asking (`gpt-4o-mini`: one run in three). Of its 13 misses, 11 were acted on; for `gpt-4o-mini`, 7 of 14. The
+  rate-limiter miss is the one the Conductor-agent Brain has, and it is still a prompt fix.
 
-Filling that row in needs one API key; the harness needs nothing else, and each run is about ninety
-seconds. What to look for when it is run:
+**Not yet measured: Anthropic's hosted Brain, and shape parity between the tiers.** The Anthropic row
+needs an API key. What to look for when it is run:
 
 1. **Shape parity.** The local grammar-constrained Brain and a hosted Brain must produce the same
    decision SHAPE for the same input - the same `target`, `tabAction`, and `tabId` - even where their

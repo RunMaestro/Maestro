@@ -42,8 +42,8 @@ import {
 
 const CHAT_URL = 'https://api.openai.com/v1/chat/completions';
 
-/** Cheap, fast, and good enough to pick an agent out of a list. */
-const DEFAULT_MODEL = 'gpt-4o-mini';
+/** Cheap, fast, and as good at picking an agent as the `gpt-4o-mini` it replaces (routing-evaluation.md). */
+const DEFAULT_MODEL = 'gpt-6-luna';
 
 /**
  * Routing is on the critical path between a finished sentence and any visible

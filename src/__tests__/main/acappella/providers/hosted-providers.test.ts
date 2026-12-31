@@ -533,8 +533,9 @@ describe('hosted Brain providers', () => {
 	});
 
 	it.each([
-		['gpt-6-luna', { reasoning_effort: 'none' }, 'temperature'],
-		['gpt-4o-mini', { temperature: 0 }, 'reasoning_effort'],
+		// The default. OpenAI ends `gpt-4o-mini`, the one before it, on 2027-01-14.
+		[undefined, { model: 'gpt-6-luna', reasoning_effort: 'none' }, 'temperature'],
+		['gpt-4o-mini', { model: 'gpt-4o-mini', temperature: 0 }, 'reasoning_effort'],
 	])('OpenAI asks %s only for what it takes', async (model, settings, refused) => {
 		let body: Record<string, unknown> = {};
 		const provider = new OpenAiBrainProvider({
@@ -553,7 +554,7 @@ describe('hosted Brain providers', () => {
 			scope: { kind: 'conductor' },
 		});
 
-		expect(body).toMatchObject({ model, ...settings });
+		expect(body).toMatchObject(settings);
 		expect(body).not.toHaveProperty(refused);
 		expect(body).not.toHaveProperty('max_tokens');
 	});
