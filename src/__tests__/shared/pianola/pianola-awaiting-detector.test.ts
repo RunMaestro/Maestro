@@ -93,7 +93,10 @@ describe('detectAwaitingInput - false-positive hardening', () => {
 		'Both fixes are pushed.\n\n1. Fixed the tooltip clipping\n2. Updated the tests for macOS or Linux\n\nCI is green.',
 		'Done:\n1. Added the option to Settings\n2. The run can now proceed after a restart',
 		'What changed?\n\n1. Fixed the tooltip\n2. Updated the tests',
-		'Files the user can select:\n1. Themes\n2. Fonts',
+		'Works on macOS or Linux. Changes:\n1. Fixed the tooltip\n2. Updated the tests',
+		'Changes:\n1. Fixed the tooltip\n2. Runs on macOS or Linux (arm/x64)',
+		'Sent the reply\n1. Fixed the tooltip\n2. Updated the tests',
+		'Done:\n1. Added themes\n2. Added fonts\n\nPick a theme in Settings to try it.',
 	])('does not treat a completion report with a numbered list as a choice: %j', (report) => {
 		expect(detectAwaitingInput(report)).toBeNull();
 	});
@@ -105,6 +108,13 @@ describe('detectAwaitingInput - false-positive hardening', () => {
 		['a question that wraps', 'Approve or cancel\nfor this branch?\n1. approve\n2. cancel'],
 		['a bare command', 'Choose:\n1. approve\n2. cancel'],
 		['a command with an object', 'Done. Select a next step:\n1. approve\n2. cancel'],
+		['a command that ends in a period', 'Select a next step.\n1. approve\n2. cancel'],
+		['a lead-in without punctuation', 'Which next step\n\n1. approve\n2. cancel'],
+		['a heading', '## Options\n\n1. approve\n2. cancel'],
+		['a statement above the list', 'There are two options.\n1. approve\n2. cancel'],
+		['a pair without a question mark', 'Proceed: [approve/cancel]'],
+		['a closing request', '1. approve\n2. cancel\n\nPlease choose.'],
+		['a wrapped reply request', '1. approve\n2. cancel\n\nReply\nwith 1 or 2.'],
 		['a wrapped request', 'Pick\none:\n1. approve\n2. cancel'],
 		['text after the options', 'Approve or cancel?\n1. approve\n2. cancel\n\nI recommend 1.'],
 	])('still reads %s as a choice', (_format, ask) => {
