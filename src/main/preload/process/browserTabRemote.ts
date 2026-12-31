@@ -234,14 +234,16 @@ export function createBrowserTabRemoteApi() {
 		 * Subscribe to remote "new AI tab with prompt" from CLI/web interface.
 		 * Renderer must ack success via sendRemoteNewAITabWithPromptResponse.
 		 * Ack false before rethrowing synchronous callback errors so the CLI
-		 * doesn't wait for the 5s response timeout.
+		 * doesn't wait for the 5s response timeout. `fromSessionId` is the agent
+		 * that dispatched the prompt, when one did.
 		 */
 		onRemoteNewAITabWithPrompt: (
 			callback: (
 				sessionId: string,
 				prompt: string,
 				responseChannel: string,
-				background?: boolean
+				background?: boolean,
+				fromSessionId?: string
 			) => void
 		): (() => void) => {
 			const handler = (
@@ -249,10 +251,11 @@ export function createBrowserTabRemoteApi() {
 				sessionId: string,
 				prompt: string,
 				responseChannel: string,
-				background?: boolean
+				background?: boolean,
+				fromSessionId?: string
 			) => {
 				try {
-					callback(sessionId, prompt, responseChannel, background);
+					callback(sessionId, prompt, responseChannel, background, fromSessionId);
 				} catch (error) {
 					ipcRenderer.send(responseChannel, false);
 					throw error;

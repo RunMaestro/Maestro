@@ -10,6 +10,7 @@
  */
 
 import { spawn } from 'child_process';
+import { randomUUID } from 'crypto';
 import { SshRemoteConfig } from '../../shared/types';
 import { execFileNoThrow, ExecResult } from './execFile';
 import { shellEscape, shellEscapeRemotePath } from './shell-escape';
@@ -18,6 +19,7 @@ import { logger } from './logger';
 import { resolveSshPath } from './cliDetection';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../shared/sshConnection';
 import { noteSshExit } from '../ssh-reachability';
+import { runInSshHostSlot } from './ssh-host-limiter';
 
 /**
  * File or directory entry returned from readDir operations.
@@ -127,75 +129,8 @@ const DEFAULT_RETRY_CONFIG = {
  */
 const SSH_COMMAND_TIMEOUT_MS = 30000;
 
-/**
- * Maximum concurrent SSH commands per remote host.
- *
- * SSH-via-cloudflared (and similar tunneled transports) rate-limit aggressive
- * connection bursts. A naive recursive file walk over a large tree can spawn
- * hundreds of fresh SSH connections in seconds, saturating the tunnel and
- * starving unrelated SSH traffic - agent spawn, terminal start, git ops.
- *
- * 4 in-flight per host steady-state is well below cloudflared's burst threshold
- * while still keeping a multi-thousand-directory walk progressing acceptably
- * (each ls call is short). Excess calls queue rather than spawn new processes.
- */
-const MAX_CONCURRENT_SSH_PER_HOST = 4;
-
-/**
- * Per-host async semaphore. Caps in-flight SSH commands so a runaway scan on
- * one host can't exhaust the SSH transport for unrelated callers (agents,
- * terminals, git).
- */
-class HostLimiter {
-	private inFlight = 0;
-	private readonly waiters: Array<() => void> = [];
-
-	constructor(private readonly max: number) {}
-
-	async acquire(): Promise<void> {
-		if (this.inFlight < this.max) {
-			this.inFlight++;
-			return;
-		}
-		await new Promise<void>((resolve) => {
-			this.waiters.push(resolve);
-		});
-		this.inFlight++;
-	}
-
-	release(): void {
-		this.inFlight--;
-		const next = this.waiters.shift();
-		if (next) next();
-	}
-}
-
-/** Limiters keyed by stable host identifier - see {@link sshHostKey}. */
-const hostLimiters = new Map<string, HostLimiter>();
-
-/** Stable key for per-host limiting. Different users/ports on the same host get separate limiters. */
-function sshHostKey(config: SshRemoteConfig): string {
-	const user = config.username?.trim() || '';
-	return `${user}@${config.host}:${config.port}`;
-}
-
-function getHostLimiter(config: SshRemoteConfig): HostLimiter {
-	const key = sshHostKey(config);
-	let limiter = hostLimiters.get(key);
-	if (!limiter) {
-		limiter = new HostLimiter(MAX_CONCURRENT_SSH_PER_HOST);
-		hostLimiters.set(key, limiter);
-	}
-	return limiter;
-}
-
-/**
- * Test-only: reset the per-host limiter map. Avoids cross-test state leakage
- * when tests exercise the limiter behavior with custom hosts.
- */
-export function __resetHostLimitersForTest(): void {
-	hostLimiters.clear();
-}
+/** `ExecResult.exitCode` when Node killed a command for printing too much. */
+const MAX_BUFFER_EXIT_CODE = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
 
 /**
  * Sleep for a specified duration with jitter.
@@ -236,13 +171,17 @@ function withConnectionFailureMessage(result: ExecResult, config: SshRemoteConfi
  * @param config SSH remote configuration
  * @param remoteCommand The shell command to execute on the remote
  * @param deps Optional dependencies for testing
+ * @param input Optional stdin for the remote command
+ * @param keepPartialOutput Return a timed-out attempt as it is instead of
+ *   retrying, for a caller that can use the output so far and resume after it
  * @returns ExecResult with stdout, stderr, and exitCode
  */
 async function execRemoteCommand(
 	config: SshRemoteConfig,
 	remoteCommand: string,
 	deps: RemoteFsDeps = defaultDeps,
-	input?: string
+	input?: string,
+	keepPartialOutput = false
 ): Promise<ExecResult> {
 	const { maxRetries, baseDelayMs, maxDelayMs } = DEFAULT_RETRY_CONFIG;
 	let lastResult: ExecResult | null = null;
@@ -250,49 +189,47 @@ async function execRemoteCommand(
 	// Resolve SSH binary path (critical for Windows where spawn() doesn't search PATH)
 	const sshPath = await resolveSshPath();
 
-	// Cap concurrent SSH commands per host. Tunneled transports (e.g.,
-	// cloudflared) drop connections under burst load; throttling here prevents
-	// a recursive file scan from starving unrelated SSH consumers (agent spawn,
-	// terminal, git). Acquired once for the whole retry loop so retries don't
-	// double-count against the cap.
-	const limiter = getHostLimiter(config);
-	await limiter.acquire();
+	for (let attempt = 0; attempt <= maxRetries; attempt++) {
+		const sshArgs = deps.buildSshArgs(config);
+		sshArgs.push(remoteCommand);
 
-	try {
-		for (let attempt = 0; attempt <= maxRetries; attempt++) {
-			const sshArgs = deps.buildSshArgs(config);
-			sshArgs.push(remoteCommand);
+		// One slot per attempt, so the backoff below does not hold one.
+		const result = await runInSshHostSlot(config, () => deps.execSsh(sshPath, sshArgs, input));
+		lastResult = result;
 
-			const result = await deps.execSsh(sshPath, sshArgs, input);
-			lastResult = result;
-
-			// Success - return immediately
-			if (result.exitCode === 0) {
-				noteSshExit(config, 0);
-				return result;
-			}
-
-			// Check if this is a recoverable error
-			const combinedOutput = `${result.stderr} ${result.stdout}`;
-			const isNodeTimeout = result.exitCode === 'ETIMEDOUT';
-			if ((isRecoverableSshError(combinedOutput) || isNodeTimeout) && attempt < maxRetries) {
-				const delay = getBackoffDelay(attempt, baseDelayMs, maxDelayMs);
-				logger.debug(
-					`[remote-fs] SSH transient error (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${delay}ms: ${result.stderr.slice(0, 100)}`
-				);
-				await sleep(delay);
-				continue;
-			}
-
-			// Non-recoverable error or max retries reached - return the result
-			return withConnectionFailureMessage(result, config);
+		// Success - return immediately
+		if (result.exitCode === 0) {
+			noteSshExit(config, 0);
+			return result;
 		}
 
-		// Should never reach here, but return last result as fallback
-		return withConnectionFailureMessage(lastResult!, config);
-	} finally {
-		limiter.release();
+		// The output is too big and will be again. Returned before the pattern
+		// match below, which would otherwise search file contents.
+		if (result.exitCode === MAX_BUFFER_EXIT_CODE) return result;
+
+		if (keepPartialOutput && result.timedOut) {
+			// Output proves the host answered, so only silence counts against it.
+			return result.stdout ? result : withConnectionFailureMessage(result, config);
+		}
+
+		// Check if this is a recoverable error
+		const combinedOutput = `${result.stderr} ${result.stdout}`;
+		const isNodeTimeout = result.exitCode === 'ETIMEDOUT';
+		if ((isRecoverableSshError(combinedOutput) || isNodeTimeout) && attempt < maxRetries) {
+			const delay = getBackoffDelay(attempt, baseDelayMs, maxDelayMs);
+			logger.debug(
+				`[remote-fs] SSH transient error (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${delay}ms: ${result.stderr.slice(0, 100)}`
+			);
+			await sleep(delay);
+			continue;
+		}
+
+		// Non-recoverable error or max retries reached - return the result
+		return withConnectionFailureMessage(result, config);
 	}
+
+	// Should never reach here, but return last result as fallback
+	return withConnectionFailureMessage(lastResult!, config);
 }
 
 /**
@@ -619,6 +556,115 @@ export async function readFileRemote(
 	};
 }
 
+/** Most files one {@link readManyFilesRemote} command reads. */
+const REMOTE_READ_MAX_FILES_PER_COMMAND = 100;
+
+/**
+ * Commands in a row that may time out without finishing a single file before
+ * {@link readManyFilesRemote} stops asking. One slow or hanging file must not
+ * cost the files after it, and a dead host must not cost a timeout per file.
+ */
+const REMOTE_READ_MAX_STALLS = 3;
+
+/**
+ * Read many text files from a remote host in as few commands as possible.
+ *
+ * {@link readFileRemote} runs one ssh command per file, so a folder of 70
+ * documents took 70 commands on every refresh. This passes the whole set to one
+ * `cat` loop per batch.
+ *
+ * After each file the remote prints a line with a random marker and `cat`'s
+ * exit status, so contents come back exactly as stored (with or without a final
+ * newline) and an unreadable file fails alone.
+ *
+ * The files of a batch share one output buffer and one timeout. When either
+ * cuts a command short, the finished files are kept and the next command
+ * starts at the first unfinished one. If a command could not finish even its
+ * first file, that file fails and the rest go on, so every command moves
+ * forward. When the connection itself fails, the files left in that batch fail
+ * with it: retrying them one by one would be the burst this exists to prevent.
+ *
+ * Results go to `onFile` as each command returns, so the caller decides what to
+ * keep and a large folder is never in memory all at once.
+ *
+ * @param filePaths Paths to read
+ * @param sshRemote SSH remote configuration
+ * @param onFile Called once per input path, in input order, with its index
+ * @param deps Optional dependencies for testing
+ */
+export async function readManyFilesRemote(
+	filePaths: string[],
+	sshRemote: SshRemoteConfig,
+	onFile: (result: RemoteFsResult<string>, index: number) => void,
+	deps: RemoteFsDeps = defaultDeps
+): Promise<void> {
+	const marker = `__MAESTRO_EOF_${randomUUID()}__`;
+	// `sh -c` with the paths as arguments, because the login shell that parses
+	// this line may not be a POSIX one.
+	const script = `for f do cat "$f" 2>/dev/null; printf "\\n${marker}%s\\n" "$?"; done`;
+	const commandPrefix = `sh -c '${script}' sh `;
+	const prefixBytes = Buffer.byteLength(commandPrefix, 'utf8');
+	const escapedPaths = filePaths.map((p) => shellEscapeRemotePath(p));
+
+	let next = 0;
+	const fail = (error?: string) => {
+		onFile({ success: false, error: error || `Failed to read file: ${filePaths[next]}` }, next);
+		next++;
+	};
+
+	let stalls = 0;
+	while (next < filePaths.length) {
+		const [batch] = chunkEscapedPaths(
+			escapedPaths.slice(next, next + REMOTE_READ_MAX_FILES_PER_COMMAND),
+			prefixBytes
+		);
+		const batchStart = next;
+		const batchEnd = next + batch.length;
+		const { stdout, stderr, exitCode, timedOut } = await execRemoteCommand(
+			sshRemote,
+			commandPrefix + batch.join(' '),
+			deps,
+			undefined,
+			true
+		);
+
+		let cursor = 0;
+		while (next < batchEnd) {
+			const contentEnd = stdout.indexOf(`\n${marker}`, cursor);
+			if (contentEnd < 0) break;
+			const statusStart = contentEnd + 1 + marker.length;
+			const statusEnd = stdout.indexOf('\n', statusStart);
+			if (statusEnd < 0) break;
+			if (stdout.slice(statusStart, statusEnd) === '0') {
+				onFile({ success: true, data: stdout.slice(cursor, contentEnd) }, next);
+				next++;
+			} else {
+				fail();
+			}
+			cursor = statusEnd + 1;
+		}
+		if (next > batchStart) stalls = 0;
+		if (next === batchEnd) continue;
+
+		if (exitCode === MAX_BUFFER_EXIT_CODE) {
+			if (next === batchStart) fail(`File is too large to read: ${filePaths[next]}`);
+		} else if (timedOut) {
+			if (next > batchStart) continue;
+			stalls++;
+			if (stalls === REMOTE_READ_MAX_STALLS) {
+				while (next < filePaths.length) fail(`Timed out reading file: ${filePaths[next]}`);
+			} else if (stdout || stalls > 1) {
+				fail(`Timed out reading file: ${filePaths[next]}`);
+			}
+			// Else nothing came back at all, which a stale connection also looks
+			// like: ask for the same file once more.
+		} else {
+			// The connection failed, or the remote shell ended early.
+			while (next < batchEnd) fail(exitCode !== 0 ? stderr : undefined);
+		}
+	}
+}
+
 /**
  * Read a remote binary file (image, PDF, archive, etc.) as base64 via SSH.
  *
@@ -796,7 +842,9 @@ export async function readFileTailRemote(
  * Unlike readFileRemote (which buffers via execFile), this spawns ssh+cat
  * directly so we can SIGTERM the child process when the AbortSignal fires.
  * No retries: a user-driven open that fails should surface the error, not
- * silently retry while the user waits.
+ * silently retry while the user waits. No timeout either, since a large file on
+ * a slow link is still wanted; a read that stalls gives its host slot back when
+ * the slot's lease ends.
  */
 export async function readFileRemoteAbortable(
 	filePath: string,
@@ -814,11 +862,12 @@ export async function readFileRemoteAbortable(
 	const sshArgs = sshRemoteManager.buildSshArgs(sshRemote);
 	sshArgs.push(remoteCommand);
 
-	const limiter = getHostLimiter(sshRemote);
-	await limiter.acquire();
-
-	try {
-		return await new Promise<RemoteFsResult<string>>((resolve) => {
+	return runInSshHostSlot(sshRemote, () => {
+		// Cancelled while waiting for a slot: the abort event has already fired.
+		if (signal.aborted) {
+			return Promise.resolve({ success: false, error: 'Aborted' });
+		}
+		return new Promise<RemoteFsResult<string>>((resolve) => {
 			const child = spawn(sshPath, sshArgs, {
 				stdio: ['ignore', 'pipe', 'pipe'],
 			});
@@ -878,9 +927,7 @@ export async function readFileRemoteAbortable(
 				resolve({ success: true, data: stdout });
 			});
 		});
-	} finally {
-		limiter.release();
-	}
+	});
 }
 
 /**
@@ -1225,7 +1272,8 @@ export async function deleteRemote(
 }
 
 /**
- * Conservative cap on the byte length of a single batched `rm` command line.
+ * Conservative cap on the byte length of a single batched `rm` or `cat` command
+ * line.
  *
  * The command is executed by the remote login shell, so what actually bounds it
  * is the remote host's `ARG_MAX` (256 KB on macOS, typically 2 MB on Linux),
@@ -1233,11 +1281,11 @@ export async function deleteRemote(
  * we might land on, and still fits well over a thousand ordinary paths per
  * round trip, so the chunking never becomes the bottleneck.
  */
-const REMOTE_DELETE_COMMAND_MAX_BYTES = 32 * 1024;
+const REMOTE_BATCH_COMMAND_MAX_BYTES = 32 * 1024;
 
 /**
  * Split escaped paths into chunks whose joined command line stays under
- * `REMOTE_DELETE_COMMAND_MAX_BYTES`. A single path longer than the cap still
+ * `REMOTE_BATCH_COMMAND_MAX_BYTES`. A single path longer than the cap still
  * gets its own chunk rather than being dropped: the remote shell is then the
  * one to reject it, with a real error, instead of us silently skipping it.
  */
@@ -1249,7 +1297,7 @@ function chunkEscapedPaths(escapedPaths: string[], prefixBytes: number): string[
 	for (const escaped of escapedPaths) {
 		// +1 for the space separating this argument from the previous one.
 		const cost = Buffer.byteLength(escaped, 'utf8') + 1;
-		if (current.length > 0 && currentBytes + cost > REMOTE_DELETE_COMMAND_MAX_BYTES) {
+		if (current.length > 0 && currentBytes + cost > REMOTE_BATCH_COMMAND_MAX_BYTES) {
 			chunks.push(current);
 			current = [];
 			currentBytes = prefixBytes;

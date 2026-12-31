@@ -19,13 +19,20 @@ import type { Session, SessionState, ToolType, LogEntry } from '../../types';
 import { isLimitError } from '../../../shared/types';
 import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
+import { whenSettingsLoaded } from '../../stores/settingsStore';
 import { gitService } from '../../services/git';
 import { generateId } from '../../utils/ids';
 import { isEphemeralBrowserTab, rehydrateBrowserTab } from '../../utils/browserTabPersistence';
 import { applyLiveAiTurns } from '../../utils/liveTurnReattach';
 import { fetchLiveAiTurns } from '../../services/process';
 import { useOwnedSessionGate } from '../agent/internal/useOwnedSessionGate';
-import { ensureAgentHasVisibleTab, getRepairedUnifiedTabOrder } from '../../utils/tabHelpers';
+import {
+	agentHasVisibleTab,
+	createBlankAiTab,
+	ensureAgentHasVisibleTab,
+	focusAiTabInSession,
+	getRepairedUnifiedTabOrder,
+} from '../../utils/tabHelpers';
 import {
 	collectLeafTabRefs,
 	normalizeTabGroups,
@@ -36,7 +43,10 @@ import { collectTerminalScrollbackKeys } from '../../utils/terminalTabHelpers';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { logger } from '../../utils/logger';
-import { readPersistedActiveSessionId } from '../../utils/activeSessionPersistence';
+import {
+	readPersistedActiveSessionId,
+	takeRequestedActiveTabId,
+} from '../../utils/activeSessionPersistence';
 import { useSessionLifecycleSync } from './useSessionLifecycleSync';
 import { useEventListener } from '../utils/useEventListener';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
@@ -479,6 +489,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					undefined,
 					session.id
 				);
+				// The new tab copies the user's defaults, and settings load in parallel.
+				await whenSettingsLoaded();
 				const defaultTabId = generateId();
 				return {
 					...session,
@@ -488,11 +500,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					isLive: false,
 					liveUrl: undefined,
 					aiTabs: [
-						{
+						createBlankAiTab({
 							id: defaultTabId,
-							agentSessionId: null,
-							name: null,
-							state: 'idle' as const,
 							logs: [
 								{
 									id: generateId(),
@@ -501,11 +510,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 									text: '⚠️ Session data was corrupted and has been recovered with a new tab.',
 								},
 							],
-							starred: false,
-							inputValue: '',
-							stagedImages: [],
-							createdAt: Date.now(),
-						},
+						}),
 					],
 					activeTabId: defaultTabId,
 					filePreviewTabs: [],
@@ -762,43 +767,44 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// round-trips untouched. An agent saved with only hidden consult tabs (an
 			// older build let the last file/terminal/browser close strand it there)
 			// comes back with a blank AI chat instead of a chipless conversation.
-			return ensureAgentHasVisibleTab(
-				normalizeTabGroups({
-					...restoredSession,
-					aiPid: 0,
-					terminalPid: 0,
-					state: isLimitPause ? ('error' as SessionState) : ('idle' as SessionState),
-					busySource: undefined,
-					thinkingStartTime: undefined,
-					currentCycleTokens: undefined,
-					currentCycleBytes: undefined,
-					statusMessage: undefined,
-					isGitRepo,
-					gitBranches,
-					gitTags,
-					gitRefsCacheTime,
-					isLive: false,
-					liveUrl: undefined,
-					aiLogs: [],
-					aiTabs: resetAiTabs,
-					shellLogs: correctedSession.shellLogs,
-					// A cold desktop start kills every consult process, so a turn still
-					// waiting on one would hold its tab forever: release it with an
-					// "interrupted" reply. A web-desktop reload is different - main kept
-					// running and the consult with it, so the hold settles normally.
-					executionQueue: isWebDesktop()
-						? correctedSession.executionQueue || []
-						: interruptConsultHolds(correctedSession.executionQueue || []),
-					activeTimeMs: correctedSession.activeTimeMs || 0,
-					// Keep a limit pause live so auto-resume re-attaches; clear anything else.
-					// `agentErrorTabId` rides through the spread above (persistence only keeps
-					// it for limit pauses, so it's already undefined for everything else).
-					agentError: isLimitPause ? correctedSession.agentError : undefined,
-					agentErrorPaused: isLimitPause ? true : false,
-					closedTabHistory: [],
-					unifiedTabOrder: repairedUnifiedTabOrder,
-				})
-			);
+			const normalizedSession = normalizeTabGroups({
+				...restoredSession,
+				aiPid: 0,
+				terminalPid: 0,
+				state: isLimitPause ? ('error' as SessionState) : ('idle' as SessionState),
+				busySource: undefined,
+				thinkingStartTime: undefined,
+				currentCycleTokens: undefined,
+				currentCycleBytes: undefined,
+				statusMessage: undefined,
+				isGitRepo,
+				gitBranches,
+				gitTags,
+				gitRefsCacheTime,
+				isLive: false,
+				liveUrl: undefined,
+				aiLogs: [],
+				aiTabs: resetAiTabs,
+				shellLogs: correctedSession.shellLogs,
+				// A cold desktop start kills every consult process, so a turn still
+				// waiting on one would hold its tab forever: release it with an
+				// "interrupted" reply. A web-desktop reload is different - main kept
+				// running and the consult with it, so the hold settles normally.
+				executionQueue: isWebDesktop()
+					? correctedSession.executionQueue || []
+					: interruptConsultHolds(correctedSession.executionQueue || []),
+				activeTimeMs: correctedSession.activeTimeMs || 0,
+				// Keep a limit pause live so auto-resume re-attaches; clear anything else.
+				// `agentErrorTabId` rides through the spread above (persistence only keeps
+				// it for limit pauses, so it's already undefined for everything else).
+				agentError: isLimitPause ? correctedSession.agentError : undefined,
+				agentErrorPaused: isLimitPause ? true : false,
+				closedTabHistory: [],
+				unifiedTabOrder: repairedUnifiedTabOrder,
+			});
+			// The blank chat copies the user's defaults, and settings load in parallel.
+			if (!agentHasVisibleTab(normalizedSession)) await whenSettingsLoaded();
+			return ensureAgentHasVisibleTab(normalizedSession);
 		} catch (error) {
 			logger.error(`Error restoring session ${session.id}:`, undefined, error);
 			return {
@@ -853,7 +859,17 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					// focused agent, so a browser refresh returns to what the user was
 					// working in rather than to whatever the desktop has focused.
 					const savedActiveSessionId = await readPersistedActiveSessionId().catch(() => '');
+					const requestedTabId = takeRequestedActiveTabId();
 					if (savedActiveSessionId && restoredSessions.find((s) => s.id === savedActiveSessionId)) {
+						// A deep link can name the tab too. Focus it before the agent, so the
+						// deferred load fetches that conversation and not the stored tab's.
+						if (requestedTabId) {
+							updateSessionWith(savedActiveSessionId, (s) =>
+								s.aiTabs.some((tab) => tab.id === requestedTabId)
+									? focusAiTabInSession(s, requestedTabId)
+									: s
+							);
+						}
 						// Saved ID is valid - hydrate locally without writing back to disk
 						hydrateActiveSessionId(savedActiveSessionId);
 					} else if (restoredSessions[0]?.id) {

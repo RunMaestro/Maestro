@@ -103,6 +103,12 @@ describe('probeRemoteMaestroP', () => {
 		expect(r).toBeNull();
 		expect(getRemoteMaestroPAvailable('remote-1')).toBeUndefined();
 	});
+
+	it('returns null and leaves the cache unknown when the probe times out', async () => {
+		execFileNoThrow.mockResolvedValue({ exitCode: 255, stdout: '', stderr: '', timedOut: true });
+		expect(await probeRemoteMaestroP(remote)).toBeNull();
+		expect(getRemoteMaestroPAvailable('remote-1')).toBeUndefined();
+	});
 });
 
 describe('ensureRemoteMaestroPProbed', () => {

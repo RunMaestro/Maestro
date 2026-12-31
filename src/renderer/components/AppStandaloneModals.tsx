@@ -6,6 +6,7 @@ import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useTabStore } from '../stores/tabStore';
 import { useMessageGistStore } from '../stores/messageGistStore';
 import { useActiveSession } from '../hooks/session/useActiveSession';
+import { OneTimeAnnouncementModal } from './OneTimeAnnouncementModal';
 import { useSessionStore } from '../stores/sessionStore';
 import { notifyToast } from '../stores/notificationStore';
 import { safeClipboardWrite } from '../utils/clipboard';
@@ -318,6 +319,7 @@ function AppStandaloneModalsInner({
 		<>
 			<NotificationCenterHost theme={theme} />
 			<DraftMessagesModalHost theme={theme} />
+			<OneTimeAnnouncementModal theme={theme} />
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			<DebugPackageModal
 				theme={theme}

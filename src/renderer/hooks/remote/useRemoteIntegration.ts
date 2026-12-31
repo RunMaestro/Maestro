@@ -50,6 +50,9 @@ import { runRemoteChatShellCommand } from '../../services/remoteShellCommand';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
 import type { SteeringCommandResult } from '../../../shared/autoRunSteeringCommands';
 import { recordAgentDelegation } from '../../services/agentDelegation';
+import { requestConsultTabAutoName } from '../../services/tabAutoNaming';
+import { deriveConsultSubject } from '../../../shared/crossAgentContext';
+import { buildConsultTabName } from '../agent/useCrossAgentDispatch';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
 import {
 	persistSessionStarred,
@@ -732,7 +735,13 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		// success when a tab was actually created - and reports the REASON when it
 		// was not, rather than leaving the CLI to infer one from a missing tab id.
 		const unsubscribeNewTabWithPrompt = window.maestro.process.onRemoteNewAITabWithPrompt(
-			(sessionId: string, prompt: string, responseChannel: string, background?: boolean) => {
+			(
+				sessionId: string,
+				prompt: string,
+				responseChannel: string,
+				background?: boolean,
+				fromSessionId?: string
+			) => {
 				const ack = (result: {
 					success: boolean;
 					tabId?: string;
@@ -754,9 +763,22 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// longer a reason to queue either: busy is an agent-level state, but
 				// the turn runs in the fresh tab, which owns no process.
 				let createdTabId: string | undefined;
+				// Work another agent handed over: name the tab after that agent, the
+				// way its consult tab is named. With no sender (a person at a shell) or
+				// an agent opening a tab on itself, the tab stays unnamed here and the
+				// send path names it like any other. Named BEFORE the prompt goes out,
+				// so the send path's own namer leaves it alone.
+				const sourceAgentName =
+					fromSessionId && fromSessionId !== sessionId
+						? sessionsRef.current.find((s) => s.id === fromSessionId)?.name
+						: undefined;
+				const createdName = sourceAgentName
+					? buildConsultTabName(sourceAgentName, deriveConsultSubject(prompt))
+					: undefined;
 				flushSync(() => {
 					updateSessionWith(sessionId, (s) => {
 						const result = createTab(s, {
+							name: createdName,
 							saveToHistory: defaultSaveToHistory,
 							showThinking: defaultShowThinking,
 							// Background dispatch is the default (`--focus` opts into the
@@ -794,6 +816,16 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					})
 				);
 				ack({ success: true, tabId: createdTabId });
+				if (sourceAgentName && createdName) {
+					requestConsultTabAutoName({
+						sessionId,
+						tabId: createdTabId,
+						prefix: `${buildConsultTabName(sourceAgentName)} `,
+						createdName,
+						question: prompt,
+						label: 'dispatch',
+					});
+				}
 			}
 		);
 

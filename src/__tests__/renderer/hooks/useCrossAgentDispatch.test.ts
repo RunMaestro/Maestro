@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
 import {
 	accumulateCrossAgentChunk,
 	buildCrossAgentLogEntry,
@@ -6,16 +7,20 @@ import {
 	ensureConsultTab,
 	buildConsultHistoryEntry,
 	sendCrossAgentRequest,
+	useCrossAgentDispatch,
 } from '../../../renderer/hooks/agent/useCrossAgentDispatch';
 import { useCrossAgentInFlightStore } from '../../../renderer/stores/crossAgentInFlightStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
 	buildUnifiedTabs,
 	getNavigableTabs,
 	revealAiTab,
 } from '../../../renderer/utils/tabHelpers';
+import { switchTabProvider } from '../../../renderer/utils/providerTabSessions';
 import { createMockSession } from '../../helpers/mockSession';
 import type { CrossAgentResponseChunk } from '../../../shared/crossAgentTypes';
+import type { ToolType } from '../../../shared/types';
 
 /**
  * Isolated tests for the pure chunk-accumulation logic behind
@@ -155,6 +160,10 @@ describe('buildConsultTabName', () => {
 	it('labels the consult tab with an inbound marker and the caller name', () => {
 		expect(buildConsultTabName('Scratch')).toBe('↩ Scratch');
 	});
+
+	it('puts the subject after the caller name', () => {
+		expect(buildConsultTabName('Scratch', 'export timeout')).toBe('↩ Scratch export timeout');
+	});
 });
 
 describe('ensureConsultTab', () => {
@@ -206,10 +215,45 @@ describe('ensureConsultTab', () => {
 			sourceSessionId: 'scratch',
 			sourceTabId: 'scratch-tab-1',
 		});
-		expect(consult.name).toBe('↩ Scratch');
+		expect(consult.name).toBe('↩ Scratch what is the status?');
 		expect(consult.logs.map((l) => l.text)).toEqual(['what is the status?']);
 		// First mention has no session to resume yet.
 		expect(result!.resumeAgentSessionId).toBeUndefined();
+	});
+
+	const createConsult = (question: string) => {
+		const result = ensureConsultTab({
+			targetSessionId: 'target',
+			sourceSessionId: 'scratch',
+			sourceTabId: 'scratch-tab-1',
+			sourceAgentName: 'Scratch',
+			question,
+		})!;
+		const target = useSessionStore.getState().sessions.find((s) => s.id === 'target')!;
+		return { result, name: target.aiTabs.find((t) => t.id === result.targetTabId)!.name };
+	};
+
+	it('describes the tab with a short subject and leaves the mention out', () => {
+		seedTarget();
+		const { result, name } = createConsult(
+			'@Maestro why does the nightly export time out when the archive holds more than ten thousand rows?'
+		);
+		expect(name).toMatch(/^↩ Scratch why does the nightly export time out .*…$/);
+		expect(name!.length).toBeLessThanOrEqual('↩ Scratch '.length + 61);
+		expect(result.createdName).toBe(name);
+	});
+
+	it('names the tab after the caller alone when the question has no subject', () => {
+		seedTarget();
+		expect(createConsult('@Maestro').name).toBe('↩ Scratch');
+	});
+
+	it('keeps the first description when the tab is reused', () => {
+		seedTarget();
+		createConsult('first question');
+		const { result, name } = createConsult('second question');
+		expect(name).toBe('↩ Scratch first question');
+		expect(result.createdName).toBeUndefined();
 	});
 
 	it('creates the consult tab hidden, so a mention never opens a tab on the target', () => {
@@ -517,5 +561,206 @@ describe('sendCrossAgentRequest in-flight registration', () => {
 			expect(onComplete).toHaveBeenCalledTimes(1);
 		});
 		expect(onComplete.mock.calls[0][0]).toMatchObject({ text: '', error: 'bridge down' });
+	});
+});
+
+describe('sendCrossAgentRequest consult tab naming', () => {
+	const generateTabName = vi.fn<(config: unknown) => Promise<string | null>>();
+
+	beforeEach(() => {
+		generateTabName.mockReset();
+		generateTabName.mockResolvedValue('Refusal Side-Step on Cue');
+		useSettingsStore.setState({ automaticTabNamingEnabled: true } as never);
+		useCrossAgentInFlightStore.setState({ requests: {} });
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'target', name: 'Maestro' }),
+				createMockSession({ id: 'src', name: 'Pedsidian' }),
+			],
+		} as never);
+		(globalThis as unknown as { window: Record<string, unknown> }).window.maestro = {
+			crossAgent: { send: vi.fn().mockResolvedValue({ requestId: 'req-name' }) },
+			tabNaming: { generateTabName },
+			logger: { log: vi.fn() },
+		} as never;
+	});
+
+	const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+	const consultTab = () =>
+		useSessionStore
+			.getState()
+			.sessions.find((s) => s.id === 'target')!
+			.aiTabs.find((t) => t.consultOrigin)!;
+	const ask = (userPrompt: string) =>
+		sendCrossAgentRequest({
+			sourceSessionId: 'src',
+			sourceAgentName: 'Pedsidian',
+			sourceTabId: 'src-tab',
+			sourceLogs: [],
+			targetSessionId: 'target',
+			userPrompt,
+		});
+
+	it('replaces only the description with the generated name', async () => {
+		ask('@Maestro how do we stop the refusal on the overnight run?');
+		expect(consultTab().name).toBe('↩ Pedsidian how do we stop the refusal on the overnight run?');
+		await flush();
+
+		expect(consultTab().name).toBe('↩ Pedsidian Refusal Side-Step on Cue');
+		expect(consultTab().isGeneratingName).toBe(false);
+		// The mention names the agent being asked, not the topic.
+		expect(generateTabName.mock.calls[0][0]).toMatchObject({
+			userMessage: 'how do we stop the refusal on the overnight run?',
+		});
+	});
+
+	it('keeps the derived subject when automatic naming is off', async () => {
+		useSettingsStore.setState({ automaticTabNamingEnabled: false } as never);
+		ask('how does the gate work?');
+		await flush();
+
+		expect(generateTabName).not.toHaveBeenCalled();
+		expect(consultTab().name).toBe('↩ Pedsidian how does the gate work?');
+	});
+
+	it('names the tab once, not on every later consult', async () => {
+		ask('first question');
+		await flush();
+		generateTabName.mockResolvedValue('Something Else');
+		ask('second question');
+		await flush();
+
+		expect(generateTabName).toHaveBeenCalledTimes(1);
+		expect(consultTab().name).toBe('↩ Pedsidian Refusal Side-Step on Cue');
+	});
+
+	it('leaves a name the user typed while the namer ran', async () => {
+		ask('first question');
+		useSessionStore.setState({
+			sessions: useSessionStore.getState().sessions.map((s) => ({
+				...s,
+				aiTabs: s.aiTabs.map((t) => (t.consultOrigin ? { ...t, name: 'Typed By User' } : t)),
+			})),
+		} as never);
+		await flush();
+		ask('second question');
+		await flush();
+
+		expect(consultTab().name).toBe('Typed By User');
+		expect(consultTab().isGeneratingName).toBe(false);
+	});
+});
+
+describe('useCrossAgentDispatch consult session id across a provider switch', () => {
+	let deliver: (chunk: CrossAgentResponseChunk) => void;
+	let requestCount: number;
+	const send = vi.fn();
+
+	beforeEach(() => {
+		requestCount = 0;
+		send.mockReset();
+		// A distinct id per request: finished ids are remembered module-wide.
+		send.mockImplementation(async () => ({ requestId: `req-switch-${++requestCount}` }));
+		useSettingsStore.setState({ automaticTabNamingEnabled: false } as never);
+		useCrossAgentInFlightStore.setState({ requests: {} });
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'target', name: 'Maestro', toolType: 'claude-code' }),
+				createMockSession({ id: 'src', name: 'Scratch' }),
+			],
+		} as never);
+		(globalThis as unknown as { window: Record<string, unknown> }).window.maestro = {
+			crossAgent: {
+				send,
+				onChunk: (callback: typeof deliver) => {
+					deliver = callback;
+					return () => {};
+				},
+			},
+			history: { add: vi.fn().mockResolvedValue(true) },
+			logger: { log: vi.fn() },
+		} as never;
+		renderHook(() => useCrossAgentDispatch());
+	});
+
+	const target = () => useSessionStore.getState().sessions.find((s) => s.id === 'target')!;
+	const consultTab = () => target().aiTabs.find((t) => t.consultOrigin)!;
+
+	/** Send a consult and return the session id it asked the target to resume. */
+	const ask = async (): Promise<string | undefined> => {
+		await act(async () => {
+			sendCrossAgentRequest({
+				sourceSessionId: 'src',
+				sourceAgentName: 'Scratch',
+				sourceTabId: 'src-tab',
+				sourceLogs: [],
+				targetSessionId: 'target',
+				userPrompt: 'what is the status?',
+			});
+		});
+		return send.mock.lastCall![0].resumeAgentSessionId;
+	};
+
+	const answer = (targetToolType: ToolType, targetAgentSessionId: string) =>
+		act(() =>
+			deliver(
+				chunk({
+					requestId: `req-switch-${requestCount}`,
+					sourceSessionId: 'src',
+					sourceTabId: 'src-tab',
+					targetSessionId: 'target',
+					targetTabId: consultTab().id,
+					targetToolType,
+					targetAgentSessionId,
+					chunk: 'All green.',
+					done: true,
+				})
+			)
+		);
+
+	/** What useSessionLifecycle does to the agent when its provider changes. */
+	const switchProvider = (toolType: ToolType) =>
+		act(() =>
+			useSessionStore.setState({
+				sessions: useSessionStore.getState().sessions.map((s) =>
+					s.id === 'target'
+						? {
+								...s,
+								toolType,
+								aiTabs: s.aiTabs.map((t) => switchTabProvider(t, s.toolType, toolType)),
+							}
+						: s
+				),
+			} as never)
+		);
+
+	it('stores the id on the provider that ran the consult when the target switched mid-consult', async () => {
+		await ask();
+		switchProvider('antigravity');
+		answer('claude-code', 'claude-session');
+
+		expect(consultTab().logs.at(-1)!.text).toBe('All green.');
+		expect(consultTab().agentSessionId).toBeNull();
+		expect(consultTab().providerSessions?.['claude-code']?.agentSessionId).toBe('claude-session');
+
+		// The new provider starts fresh, and its own id does not displace the parked one.
+		expect(await ask()).toBeUndefined();
+		answer('antigravity', 'antigravity-session');
+		expect(await ask()).toBe('antigravity-session');
+
+		switchProvider('claude-code');
+		expect(await ask()).toBe('claude-session');
+	});
+
+	it('starts the repeat consult fresh when the target switched while idle', async () => {
+		await ask();
+		answer('claude-code', 'claude-session');
+		expect(consultTab().agentSessionId).toBe('claude-session');
+
+		switchProvider('antigravity');
+		expect(await ask()).toBeUndefined();
+
+		switchProvider('claude-code');
+		expect(await ask()).toBe('claude-session');
 	});
 });

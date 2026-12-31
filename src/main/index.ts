@@ -95,6 +95,7 @@ import {
 } from './plugins/first-party-bridge';
 import { FIRST_PARTY_PLUGINS, type FirstPartyEncoreFlag } from '../shared/plugins/first-party';
 import { pluginIdentity } from './plugins/plugin-identity';
+import { createPluginAiTab } from './plugins/plugin-ai-tab';
 import { PLUGIN_ID_PATTERN } from '../shared/plugins/plugin-manifest';
 import { ConsentNonceRegistry, ConsentMinter } from './plugins/consent-minter';
 import {
@@ -2128,6 +2129,10 @@ app
 			}
 			return out;
 		};
+		const pluginNewTabSettings = () => ({
+			defaultSaveToHistory: store.get('defaultSaveToHistory', true),
+			defaultShowThinking: store.get('defaultShowThinking', 'off'),
+		});
 		const pluginTabsCreate = async (
 			params: Record<string, unknown>
 		): Promise<PluginTabMetadata | null> => {
@@ -2143,17 +2148,12 @@ app
 			const now = Date.now();
 			const tabId = crypto.randomUUID();
 			const name = typeof params.title === 'string' ? params.title : null;
-			const tab = {
+			const tab = createPluginAiTab({
 				id: tabId,
-				agentSessionId: null,
 				name,
-				starred: false,
-				logs: [],
-				inputValue: '',
-				stagedImages: [],
 				createdAt: now,
-				state: 'idle',
-			};
+				settings: pluginNewTabSettings(),
+			});
 			const nextSession = {
 				...session,
 				aiTabs: [...(Array.isArray(session.aiTabs) ? session.aiTabs : []), tab],
@@ -2373,17 +2373,7 @@ app
 				executionQueue: [],
 				activeTimeMs: 0,
 				aiTabs: [
-					{
-						id: tabId,
-						agentSessionId: null,
-						name: null,
-						starred: false,
-						logs: [],
-						inputValue: '',
-						stagedImages: [],
-						createdAt: now,
-						state: 'idle',
-					},
+					createPluginAiTab({ id: tabId, createdAt: now, settings: pluginNewTabSettings() }),
 				],
 				activeTabId: tabId,
 				closedTabHistory: [],

@@ -3297,7 +3297,8 @@ describe('WebSocketMessageHandler', () => {
 				expect(callbacks.newAITabWithPrompt).toHaveBeenCalledWith(
 					'session-1',
 					'Summarize the repo',
-					false
+					false,
+					undefined
 				);
 			});
 
@@ -3322,7 +3323,28 @@ describe('WebSocketMessageHandler', () => {
 				expect(callbacks.newAITabWithPrompt).toHaveBeenCalledWith(
 					'session-1',
 					'Summarize the repo',
-					true
+					true,
+					undefined
+				);
+			});
+		});
+
+		it('passes the dispatching agent on, so the new tab can be named after it', async () => {
+			handler.handleMessage(client, {
+				type: 'new_ai_tab_with_prompt',
+				sessionId: 'session-1',
+				prompt: 'Summarize the repo',
+				background: true,
+				fromSessionId: 'caller-1',
+				fromTabId: 'caller-tab',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.newAITabWithPrompt).toHaveBeenCalledWith(
+					'session-1',
+					'Summarize the repo',
+					true,
+					'caller-1'
 				);
 			});
 		});
