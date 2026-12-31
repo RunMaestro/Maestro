@@ -56,6 +56,7 @@ import {
 import { getLiveDraft } from '../liveDraftStore';
 import { hostedTabHoldsLine } from '../hostedTabLine';
 import { migrationHoldsTurns } from '../../../shared/maestro-lib/translation/session';
+import { mapSnoozedAiTabs } from '../snoozedAiTabs';
 import { getStuckTabIds } from '../stuckTabs';
 import { codifyQueuedTurnSettings } from '../providerTabSessions';
 import {
@@ -1861,14 +1862,15 @@ export function updateChatTabs(
 }
 
 /**
- * Bring the closed-tab history up to date when a turn on a closed tab ends.
+ * Bring the stored copies of a closed or snoozed tab up to date when its turn ends.
  *
- * The history entry is a copy made at the close, so it is still busy and lacks everything the
- * turn wrote after it. The parked tab in `orphanedThinkingTabs` kept receiving the output (see
- * {@link updateChatTabs}), so the entry takes its messages over: the ones it had, local rows
- * the provider never saw (`!` output, system notes) included, plus the reply. Nothing is read
- * back from the provider, so nothing can fail or come twice. Call it BEFORE the parked tab is
- * retired. `endLogs` is the caller's turn-end cleanup, applied to the parked tab as well.
+ * A closed-tab history entry, or a snooze, is a copy made as the tab left the strip, so it lacks
+ * everything the turn wrote after it, and the conversation id when this is the first turn. The
+ * parked tab in `orphanedThinkingTabs` kept receiving the output (see {@link updateChatTabs}), so
+ * the copy takes its messages over: the ones it had, local rows the provider never saw (`!` output,
+ * system notes) included, plus the reply. Nothing is read back from the provider, so nothing can
+ * fail or come twice. Call it BEFORE the parked tab is retired. `endLogs` is the caller's turn-end
+ * cleanup, applied to the parked tab as well.
  *
  * Returns the session itself when no parked tab has this id.
  */
@@ -1898,6 +1900,9 @@ export function settleClosedTabCopy(
 		),
 		unifiedClosedTabHistory: session.unifiedClosedTabHistory?.map((entry) =>
 			entry.type === 'ai' && entry.tab.id === tabId ? { ...entry, tab: settle(entry.tab) } : entry
+		),
+		snoozedTabs: session.snoozedTabs?.map((entry) =>
+			mapSnoozedAiTabs(entry, (tab) => (tab.id === tabId ? settle(tab) : tab))
 		),
 	};
 }
