@@ -3,8 +3,8 @@
  *
  * Several surfaces want the same behavior and used to hand-roll it: the send
  * paths (`useInputProcessing`, the queue drain, remote dispatch), the manual
- * "Auto" rename in the rename modal (`useSessionLifecycle`), and the inline
- * wizard. Each copy repeated the
+ * "Auto" rename in the rename modal (`useSessionLifecycle`), the inline wizard,
+ * and consult tabs. Each copy repeated the
  * same four steps - build a capped prompt from the user's own messages, try the
  * cheap client-side pattern match, spawn the ephemeral namer, then write the
  * result back only if the tab has not been renamed in the meantime - and the
@@ -16,6 +16,7 @@
  */
 
 import { getClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
+import { deriveConsultSubject } from '../../shared/crossAgentContext';
 import {
 	useSessionStore,
 	getSessionById,
@@ -268,6 +269,30 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 }
 
 /**
+ * Run a naming request that must never throw into a send path. A failure is
+ * reported to Sentry and the send carries on.
+ */
+function nameWithoutThrowing(
+	sessionId: string,
+	tabId: string,
+	label: string,
+	request: () => void
+): void {
+	// Whether a namer was already running when we got here. If the request throws
+	// after flagging the tab, the flag is ours to clear - left set, it would
+	// block every later attempt and the tab would never be named.
+	const wasGenerating = !!getSessionAiTab(sessionId, tabId)?.isGeneratingName;
+	try {
+		request();
+	} catch (error) {
+		if (!wasGenerating && getSessionAiTab(sessionId, tabId)?.isGeneratingName) {
+			setGeneratingName(sessionId, tabId, false);
+		}
+		captureException(error, { extra: { operation: 'tab-auto-name', label, tabId } });
+	}
+}
+
+/**
  * Name an AI tab from a message that is about to run in it, whatever produced
  * that message: the composer, a queue drain, or a remote dispatch
  * (`maestro-cli dispatch`, `send --live`, `dispatch --new-tab`, a web client).
@@ -288,9 +313,9 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
  * started by another send during that gap is invisible to the snapshot - which
  * would spawn a second, paid naming job for the same tab. `session` is only the
  * fallback for a caller whose agent is not in the store. A cross-agent consult
- * tab (`consultOrigin`) is never named: it already carries `↩ <Agent>`, and the
- * text it receives was written by the agent that asked, not by the user. Other
- * hidden tabs ARE named - a hand-off from `dispatch --new-tab` runs hidden by
+ * tab (`consultOrigin`) is skipped here: it is named once, when it is created, by
+ * `requestConsultTabAutoName`, which keeps the `↩ <Agent>` prefix this path knows
+ * nothing about. Other hidden tabs ARE named - a hand-off from `dispatch --new-tab` runs hidden by
  * default, and its name is what the completion toast, History, and the chip
  * read once the user opens it.
  *
@@ -305,11 +330,7 @@ export function requestTabAutoNameForMessage(
 	message: string,
 	label = 'auto'
 ): void {
-	// Whether a namer was already running when we got here. If this call throws
-	// after flagging the tab, the flag is ours to clear - left set, it would
-	// block every later attempt and the tab would never be named.
-	let wasGenerating = true;
-	try {
+	nameWithoutThrowing(session.id, tabId, label, () => {
 		const text = message.trim();
 		if (!text) return;
 		const liveSession = getSessionById(session.id) ?? session;
@@ -322,7 +343,6 @@ export function requestTabAutoNameForMessage(
 			});
 			return;
 		}
-		wasGenerating = !!tab.isGeneratingName;
 
 		const prior = tab.logs.filter((entry) => entry.source === 'user').map((entry) => entry.text);
 		if (prior.length > 0 && prior[prior.length - 1]?.trim() === text) prior.pop();
@@ -333,12 +353,51 @@ export function requestTabAutoNameForMessage(
 			prompt: collectNamingPrompt(prior, message),
 			label,
 		});
-	} catch (error) {
-		if (!wasGenerating && getSessionAiTab(session.id, tabId)?.isGeneratingName) {
-			setGeneratingName(session.id, tabId, false);
-		}
-		captureException(error, { extra: { operation: 'tab-auto-name', label, tabId } });
-	}
+	});
+}
+
+export interface RequestConsultTabAutoNameOptions {
+	/** The consulted (or dispatched-to) agent, which owns the tab and runs the namer. */
+	sessionId: string;
+	/** The tab that was just created. */
+	tabId: string;
+	/** Kept in front of the generated description, e.g. `↩ Pedsidian `. */
+	prefix: string;
+	/** The name the tab was created with. Any other name means someone renamed it. */
+	createdName: string;
+	/** The question or dispatched prompt the tab was created for. */
+	question: string;
+	/** Distinguishes this trigger in the TabNaming logs. Defaults to `consult`. */
+	label?: string;
+}
+
+/**
+ * Replace the description part of a new consult tab's name with a generated one,
+ * as `↩ <Agent> <name>`. The tab is created with a subject cut from the question,
+ * which is often half a sentence. Tabs that `maestro-cli dispatch --new-tab` opens
+ * for another agent are named the same way, through this function.
+ *
+ * Call it only for a tab that was just created. The tab is reused by every later
+ * consult from the same source tab, and its first description must stay. A name
+ * the user typed no longer equals `createdName` and is left alone. With the
+ * setting off, the tab keeps the derived subject. Never throws: a naming bug must
+ * not cost the caller its consult.
+ */
+export function requestConsultTabAutoName(options: RequestConsultTabAutoNameOptions): void {
+	const { sessionId, tabId, prefix, createdName, question, label = 'consult' } = options;
+	nameWithoutThrowing(sessionId, tabId, label, () => {
+		const session = getSessionById(sessionId);
+		if (!session) return;
+		requestTabAutoName({
+			session,
+			tabId,
+			// Without the `@mention`: it names the agent being asked, not the topic.
+			prompt: deriveConsultSubject(question, NAMING_PROMPT_MAX_CHARS),
+			prefix,
+			canApply: (tab) => tab.name === createdName,
+			label,
+		});
+	});
 }
 
 /**

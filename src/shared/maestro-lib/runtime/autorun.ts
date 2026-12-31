@@ -116,6 +116,10 @@ export interface ActiveAutoRun {
 	paused: boolean;
 }
 
+/** A refused launch while the host hands its data directory to the desktop. */
+export const HANDING_OVER_MESSAGE =
+	'This host is handing over to Maestro Desktop, so it starts no new Auto Run. Launch it again once Maestro Desktop is open.';
+
 export interface RuntimeAutoRunOptions {
 	paths: MaestroPaths;
 	repository: AgentRepository;
@@ -124,6 +128,8 @@ export interface RuntimeAutoRunOptions {
 	fence(): DataDirVerdict;
 	options?: RuntimeTurnOptions;
 	deps?: Partial<RuntimeTurnDeps>;
+	/** The host is handing its data directory over (`MaestroRuntime.holdNewWork`): no run starts. */
+	holdsAll?(): boolean;
 	/** A run ended: whatever it held back (queued chat messages) may start now. */
 	onRunEnded?(agentId: string): void;
 	/**
@@ -618,6 +624,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 		method: ClientMethod,
 		agentId: string
 	): { session: SessionInfo } | ClientResult<never> {
+		if (options.holdsAll?.()) return fail(method, 'rejected', HANDING_OVER_MESSAGE);
 		const settings = readSettingsStore(paths.settingsFile);
 		if (settings.status === 'ok' && settings.data.autoRunDisabled === true) {
 			return fail(method, 'rejected', 'Auto Run is turned off in Settings.');

@@ -9,7 +9,6 @@ import {
 	Circle,
 	UploadCloud,
 	ListChecks,
-	Loader2,
 	Plus,
 	Send,
 	Trash2,
@@ -25,6 +24,7 @@ import {
 import { getActiveTab } from '../utils/tabHelpers';
 import { useSessionStore } from '../stores/sessionStore';
 import { AgentTaskItems } from './AgentTaskItems';
+import { Spinner } from './ui/Spinner';
 import { isImeComposing } from '../utils/ime';
 import { usePersistedToggle } from '../hooks/ui/usePersistedToggle';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
@@ -394,10 +394,7 @@ export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 										{item.status === 'completed' ? (
 											<Check className="w-3.5 h-3.5" style={{ color: theme.colors.success }} />
 										) : item.status === 'in_progress' ? (
-											<Loader2
-												className="w-3.5 h-3.5 animate-spin"
-												style={{ color: theme.colors.warning }}
-											/>
+											<Spinner size={14} color={theme.colors.warning} decorative />
 										) : (
 											<Circle className="w-3.5 h-3.5 opacity-50" />
 										)}

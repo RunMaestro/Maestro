@@ -51,6 +51,7 @@ import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../..
 import {
 	agentEnvOverRemote,
 	buildSshCommand,
+	execSshProbe,
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
 import { createTtlPromiseCache } from '../../utils/ttl-promise-cache';
@@ -58,7 +59,6 @@ import { shellEscapeRemotePath } from '../../utils/shell-escape';
 import {
 	discoverAgentModels,
 	discoverModelsRemote,
-	execSshWithTimeout,
 	SSH_MODEL_TIMEOUT_MS,
 } from '../../agents/model-discovery';
 import { SshRemoteConfig } from '../../../shared/types';
@@ -592,7 +592,7 @@ async function discoverCodexDiskRemote(
 
 	try {
 		const sshCommand = await buildSshCommand(effectiveRemote, remoteOptions);
-		const result = await execSshWithTimeout(
+		const result = await execSshProbe(
 			effectiveRemote,
 			sshCommand,
 			SSH_MODEL_TIMEOUT_MS,
@@ -857,7 +857,7 @@ async function discoverOpenCodeSlashCommandsRemote(
 
 	try {
 		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		const result = await execSshWithTimeout(
+		const result = await execSshProbe(
 			sshRemote,
 			sshCommand,
 			SSH_MODEL_TIMEOUT_MS,

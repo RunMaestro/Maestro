@@ -109,6 +109,11 @@ export interface ExecutionQueueOptions<T extends QueueItem> {
 	 * hold clears.
 	 */
 	holdsTree?(): boolean;
+	/**
+	 * Nothing starts at all, whatever its mode: the host is handing its data directory to the
+	 * desktop, which runs what waits here. The owner calls `drain()` when the hold clears.
+	 */
+	holdsAll?(): boolean;
 	onEvent?(event: QueueEvent<T>): void;
 	/**
 	 * How long to wait before trying again after an item's first collision. Each further
@@ -137,6 +142,8 @@ export interface QueueView<T extends QueueItem> {
 	retryScope?(tabId: string): RetryHoldScope | undefined;
 	/** An Auto Run holds the working tree. */
 	holdsTree?: boolean;
+	/** `ExecutionQueueOptions.holdsAll`. */
+	holdsAll?: boolean;
 }
 
 /** Does something hold this tab: a retry, or its own hold (a synopsis on its session)? */
@@ -280,7 +287,7 @@ function canWriteBypassQueue<T extends QueueItem>(item: T, view: QueueView<T>): 
  */
 export function decideSubmit<T extends QueueItem>(item: T, view: QueueView<T>): 'run' | 'queue' {
 	// Queue Held: a message submitted paused waits, even on an idle tab, until someone resumes it.
-	if (item.paused) return 'queue';
+	if (item.paused || view.holdsAll) return 'queue';
 	// A retry counting down holds the tab even though the tab reads idle: sending now burns
 	// against the same wall. This outranks force-parallel, which only skips tab serialization.
 	if (tabHeld(item.tabId, view)) return 'queue';
@@ -310,6 +317,7 @@ export function chooseNext<T extends QueueItem>(
 ): NextDecision<T> {
 	const head = headOf(view);
 	if (!head) return { action: 'none' };
+	if (view.holdsAll) return { action: 'wait', item: head };
 	// The exiting tab's retry means the provider is refusing work now; the head's own tab may
 	// be in a different retry, and dispatching there would discard its prompt. A retry that never
 	// reached the provider says nothing about the other tabs.
@@ -334,7 +342,7 @@ export function chooseNext<T extends QueueItem>(
  * message waits that way.
  */
 export function handOverItem<T extends QueueItem>(view: QueueView<T>): T | undefined {
-	if (view.busy.length > 0) return undefined;
+	if (view.busy.length > 0 || view.holdsAll) return undefined;
 	const head = headOf(view);
 	if (!head || blockedByTreeHold(head, view) || view.retryScope?.(head.tabId)) return undefined;
 	return head;
@@ -485,6 +493,7 @@ export function createExecutionQueue<T extends QueueItem>(
 		isRetryHeld: options.isRetryHeld,
 		retryScope: options.retryScope,
 		holdsTree: options.holdsTree?.() ?? false,
+		holdsAll: options.holdsAll?.() ?? false,
 	});
 
 	const notifyIfSettled = (): void => {
@@ -750,7 +759,7 @@ export function createExecutionQueue<T extends QueueItem>(
 			const entry = entries.find((e) => e.state === 'queued' && e.item.id === id);
 			if (!entry) return false;
 			if (active.has(entry.item.tabId) || starting.has(entry.item.tabId)) return false;
-			if (blockedByTreeHold(entry.item, view())) return false;
+			if (options.holdsAll?.() || blockedByTreeHold(entry.item, view())) return false;
 			if (busyTurns().length > 0) entry.item = { ...entry.item, forceParallel: true };
 			void dispatch(entry, true);
 			return true;

@@ -8,7 +8,9 @@
 
 <a href="https://trendshift.io/repositories/21112" target="_blank"><img src="https://trendshift.io/api/badge/repositories/21112" alt="RunMaestro%2FMaestro | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
-"Maestro hones fractured attention into focused intent."
+**Don't pick an AI. Conduct them all.**
+
+Run Claude Code, Codex, OpenCode, and more side by side, from one keyboard-first app.
 
 </div>
 

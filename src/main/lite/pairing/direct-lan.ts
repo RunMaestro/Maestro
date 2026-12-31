@@ -11,7 +11,8 @@ import {
 import { MdnsAdvertiser } from '../discovery/advertiser';
 import { PairingHost } from './host';
 import type { PairedDevices } from './paired-devices';
-import type { DirectAccessState, TailnetListener } from './direct-tailnet';
+import type { LanAccessState } from '../../../shared/remoteDesktopAccess';
+import type { TailnetListener } from './direct-tailnet';
 import { createPrivateJsonStore, type PrivateJsonStore } from '../private-json-store';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { logger } from '../../utils/logger';
@@ -37,7 +38,7 @@ interface Consent {
 }
 /** Persistent host consent for one existing private interface; never provisions network settings. */
 export class DirectLanHost {
-	state: DirectAccessState & { interfaceAddress?: string } = {
+	state: LanAccessState = {
 		enabled: false,
 		ready: false,
 		checking: false,

@@ -9,7 +9,6 @@ import React, {
 	memo,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Loader2 } from 'lucide-react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import type { AITab, LogEntry } from '../../types';
 import type { TerminalOutputProps } from './types';
@@ -1630,7 +1629,7 @@ export const TerminalOutput = memo(
 										className="flex items-center justify-center gap-2 py-3 text-xs"
 										style={{ color: theme.colors.textDim }}
 									>
-										<Loader2 className="w-3.5 h-3.5 animate-spin" />
+										<Spinner size={14} decorative />
 										Loading earlier messages...
 									</div>
 								)}

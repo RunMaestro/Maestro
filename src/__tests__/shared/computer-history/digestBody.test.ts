@@ -273,6 +273,23 @@ describe('pruneCarriedThreads', () => {
 		expect(result.dropped).toEqual([]);
 	});
 
+	it('drops a thread that names an identifier when the window holds only its common words', () => {
+		const thread =
+			'### Threads\n- **Remote Server Connection Troubleshooting:** Attempted to connect to a remote server (PedTome SSH) and saw failures.';
+		const docs =
+			'Remote Control, Deep Links, and SSH Execution\nTroubleshooting your connection to servers';
+		expect(pruneCarriedThreads(thread, thread, docs).dropped).toHaveLength(1);
+		expect(pruneCarriedThreads(thread, thread, 'ssh pedtome').dropped).toEqual([]);
+	});
+
+	it('keeps a thread that names an identifier when the window shows its work another way', () => {
+		const thread =
+			'### Threads\n- **OpenRCE shirt order:** Drafted an email to Caryn with the quantities.';
+		expect(pruneCarriedThreads(thread, thread, 'Caryn Smith').dropped).toEqual([]);
+		expect(pruneCarriedThreads(thread, thread, 'Re: your shirt order').dropped).toEqual([]);
+		expect(pruneCarriedThreads(thread, thread, 'buy this shirt').dropped).toHaveLength(1);
+	});
+
 	it('reports no threads left when every thread was carried over', () => {
 		const carried = [
 			'### Threads',

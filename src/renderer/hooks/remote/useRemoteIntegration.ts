@@ -15,7 +15,8 @@ import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import type { Session, Theme, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
-import type { MentionRouting } from '../../../shared/crossAgentContext';
+import { deriveConsultSubject, type MentionRouting } from '../../../shared/crossAgentContext';
+import { buildConsultTabName } from '../../../shared/maestro-lib/agents/consult-prompt';
 import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
@@ -66,6 +67,7 @@ import {
 	hostedTargetOf,
 	openHostedTab,
 	openHostedTabOrHere,
+	renameHostedTab,
 	renameHostedTabSettled,
 	sendHostedTurn,
 } from '../../services/hostedTurns';
@@ -82,6 +84,7 @@ import { readTabTranscript } from '../../services/parkedTranscripts';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteSessionRefresh } from '../../services/ompSessionImporter';
+import { runRemoteClearAgentErrors } from '../../services/agentErrors';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { programmeStock } from '../../components/AutoRunProgramme/programmeStyle';
@@ -96,6 +99,7 @@ import { TAB_CONTEXT_OP_EVENT, type TabContextOpEventDetail } from '../../servic
 import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
 import { runRemoteChatShellCommand } from '../../services/remoteShellCommand';
 import { recordAgentDelegation } from '../../services/agentDelegation';
+import { requestConsultTabAutoName } from '../../services/tabAutoNaming';
 import { persistHandoffRows } from '../../services/handoffRows';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
 import { setTabStarredAndConfirm } from '../../services/tabStar';
@@ -1216,7 +1220,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				hidden?: boolean,
 				mentionRouting?: MentionRouting,
 				control?: PianolaNewTabControl,
-				quietCompletion?: boolean
+				quietCompletion?: boolean,
+				fromSessionId?: string
 			) => {
 				// Main's own background tab (a dispatch callback with no tab to return to):
 				// hidden, no completion toast, and always saved to History, which is
@@ -1244,6 +1249,30 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						ack({ success: false, error: 'A terminal agent cannot receive a new AI tab prompt' });
 						return;
 					}
+					// Work another agent handed over: name the tab after that agent, the
+					// way its consult tab is named. With no sender (a person at a shell) or
+					// an agent opening a tab on itself, the tab stays unnamed here and the
+					// send path names it like any other. Named BEFORE the prompt goes out,
+					// so the send path's own namer leaves it alone. A managed Pianola tab
+					// is created before its prompt is known, so it keeps that namer too.
+					const sourceAgentName =
+						!control && fromSessionId && fromSessionId !== sessionId
+							? selectSessionById(fromSessionId)(useSessionStore.getState())?.name
+							: undefined;
+					const createdName = sourceAgentName
+						? buildConsultTabName(sourceAgentName, deriveConsultSubject(prompt))
+						: undefined;
+					const describeDispatchedTab = (tabId: string) => {
+						if (!sourceAgentName || !createdName) return;
+						requestConsultTabAutoName({
+							sessionId,
+							tabId,
+							prefix: `${buildConsultTabName(sourceAgentName)} `,
+							createdName,
+							question: prompt,
+							label: 'dispatch',
+						});
+					};
 					// A hosted agent's tabs and turns are its host's: the new tab opens there, placed
 					// and shown (or hidden) as a local one is, and the prompt runs there as typed (the
 					// host expands a slash command). A managed Pianola admission stays with its owner.
@@ -1253,6 +1282,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								saveToHistory: defaultSaveToHistory,
 								showThinking: defaultShowThinking,
 								...(background && hidden === true ? { hidden: true } : {}),
+								...(createdName ? { name: createdName } : {}),
 							},
 							...(background ? { background: true } : {}),
 						});
@@ -1260,6 +1290,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							ack({ success: false, error: 'The host did not open a new tab' });
 							return;
 						}
+						if (createdName) renameHostedTab(targetSession, hostTabId, createdName);
 						if (!background) {
 							setActiveSessionId(sessionId);
 							noteDesktopAiTabSelection(sessionId, hostTabId);
@@ -1276,6 +1307,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								? { success: true, tabId: hostTabId, queued: receipt.status === 'queued' }
 								: { success: false, tabId: hostTabId, error: refusal ?? HOST_DID_NOT_TAKE_IT }
 						);
+						if (receipt) describeDispatchedTab(hostTabId);
 						return;
 					}
 					const commandName = prompt.trim().split(/\s/, 1)[0];
@@ -1351,6 +1383,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								}
 								const result = createTab(s, {
 									...(control ? { id: control.tabId } : {}),
+									name: createdName,
 									saveToHistory: quiet || defaultSaveToHistory,
 									showThinking: defaultShowThinking,
 									// Background dispatch is the default (`--focus` opts into the
@@ -1446,6 +1479,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							return;
 						}
 						ack({ success: true, tabId: createdTabId, queued: true });
+						describeDispatchedTab(createdTabId);
 						return;
 					}
 					// The command handler refuses a managed dispatch while the agent is coming home
@@ -1475,6 +1509,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						})
 					);
 					ack({ success: true, tabId: createdTabId });
+					describeDispatchedTab(createdTabId);
 				} catch (error) {
 					ack({ success: false, error: 'Remote new-tab preparation failed' });
 					void captureException(error, { tags: { operation: 'remote-new-tab' } });
@@ -1844,6 +1879,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				proc.sendRemoteRefreshSessionResponse,
 				(request) => runRemoteSessionRefresh(request),
 				logRpcFailure('Session refresh failed')
+			),
+			bindRemoteRpc(
+				proc.onRemoteClearAgentErrors,
+				proc.sendRemoteClearAgentErrorsResponse,
+				(request) => runRemoteClearAgentErrors(request),
+				logRpcFailure('Clear-error failed')
 			),
 			proc.onRemoteSummarizeContext(forwardTabContextOp(proc.sendRemoteSummarizeContextResponse)),
 			proc.onRemoteMergeContext(forwardTabContextOp(proc.sendRemoteMergeContextResponse)),

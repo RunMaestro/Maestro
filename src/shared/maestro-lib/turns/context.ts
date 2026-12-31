@@ -39,6 +39,7 @@ import {
 	buildPluginSectionsSystemPrompt,
 	type SystemPromptContext,
 	type TurnCommand,
+	readCustomCommands,
 } from './prompt';
 
 const LOG_CONTEXT = '[TurnContext]';
@@ -311,22 +312,7 @@ export async function loadTurnContext(
 		capabilities,
 	};
 
-	const commands: TurnCommand[] = Array.isArray(settingsData.customAICommands)
-		? (settingsData.customAICommands as unknown[]).flatMap((entry) => {
-				const record = asRecord(entry) ?? {};
-				return typeof record.command === 'string' && typeof record.prompt === 'string'
-					? [
-							{
-								command: record.command,
-								prompt: record.prompt,
-								...(typeof record.description === 'string'
-									? { description: record.description }
-									: {}),
-							},
-						]
-					: [];
-			})
-		: [];
+	const commands = readCustomCommands(settingsData.customAICommands);
 
 	const copilotPreamble =
 		agent.toolType === 'copilot-cli' ? loader?.get(PROMPT_IDS.COPILOT_PREAMBLE) : undefined;

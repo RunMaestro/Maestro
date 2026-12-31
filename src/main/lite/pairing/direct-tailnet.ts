@@ -1,5 +1,6 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { DirectAccessState } from '../../../shared/remoteDesktopAccess';
 import { invalidateTailnetCache, readTailnet, type TailnetState } from '../tailnet';
 import { isTailnetPort, TAILNET_PORT, TAILNET_PORTS, tailnetIPv4 } from '../tailnet-origin';
 import { PairingHost } from './host';
@@ -19,13 +20,6 @@ interface Consent {
 	tailnet: string;
 	address: string;
 	port?: number;
-}
-export interface DirectAccessState {
-	enabled: boolean;
-	ready: boolean;
-	checking: boolean;
-	message: string;
-	origin?: string;
 }
 export type TailnetListener = (address: string, port?: number) => Promise<() => Promise<void>>;
 

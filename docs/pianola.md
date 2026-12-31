@@ -18,7 +18,7 @@ Open **Settings -> Plugins**, find **Pianola**, and turn it on. That pins one Pi
 
 The page then shows which of your agents stand still right now, the words Pianola would decide by, and one button: **Keep my agents moving**. That is the whole setup. It covers every agent, chat, worktree and group, now and later. **Pick agents** covers only some, and **Only watch** sees everything and answers nothing.
 
-**For one agent only**, you do not need the page. Open **Edit Agent**, switch **Pianola** on, and write what counts for this agent alone. When Pianola was off, saving switches it on for this agent and no other: what it did before you switched it off stays on hold until you start it on its page. If Pianola has no agent of its own yet, it gets one on the provider and model of the agent you switched it on for, so it also works when that is the only provider you are signed in to. Once Pianola is on, the agent's right-click menu has the switch too, as **Keep Moving with Pianola**, and `maestro-cli pianola keep-moving --agent <agent>` does the same. Local, SSH, and Federation hosted agents can all be selected either individually or as part of all of Maestro.
+**For one agent only**, you do not need the page. With Pianola on, open **Edit Agent**, switch **Pianola** on there, and write what counts for this agent alone. While Pianola is off, **Edit Agent** does not show it. The agent's right-click menu has the switch too, as **Keep Moving with Pianola**, and `maestro-cli pianola keep-moving --agent <agent>` does the same. Local, SSH, and Federation hosted agents can all be selected either individually or as part of all of Maestro.
 
 ## Keeping agents moving
 

@@ -19,6 +19,7 @@ import {
 import type { DeviceCredentials } from '../lite/device-credentials';
 import { CONNECT_PATH } from '../lite/pairing/protocol';
 import { openLanRelay, openTailnetRelay, type RelayTunnel } from '../lite/tailnet-relay';
+import type { DirectStationConfig } from '../../shared/federationCommands';
 import type { PairedStationConfig } from './paired-stations-store';
 
 export const CLOUDFLARE_TUNNEL_CHANGED_MESSAGE =
@@ -49,7 +50,7 @@ interface Waiter {
  * into a clear actionable message while preserving non-retryable revocation classification.
  */
 export function formatPairedConnectError(
-	station: PairedStationConfig,
+	station: DirectStationConfig,
 	peer: string,
 	error: unknown
 ): PeerConnectError {

@@ -32,6 +32,7 @@ import type {
 	MessagePinCommandCallback,
 	MessageDeleteCallback,
 	SessionRefreshCallback,
+	AgentErrorClearCallback,
 	DraftCommandCallback,
 	AccountCommandCallback,
 	ChatShellCommandCallback,
@@ -203,6 +204,7 @@ export interface WebServerCallbacks {
 	messagePinCommand: MessagePinCommandCallback | null;
 	deleteMessage: MessageDeleteCallback | null;
 	refreshSession: SessionRefreshCallback | null;
+	clearAgentErrors: AgentErrorClearCallback | null;
 	draftCommand: DraftCommandCallback | null;
 	accountCommand: AccountCommandCallback | null;
 	chatShellCommand: ChatShellCommandCallback | null;
@@ -452,6 +454,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	chatShellCommand: () => notConfigured('Chat shell commands are not configured'),
 	deleteMessage: () => notConfigured('Deleting messages is not configured'),
 	refreshSession: () => notConfigured('Refreshing sessions is not configured'),
+	clearAgentErrors: () => notConfigured('Clearing agent errors is not configured'),
 	autoRunSteeringCommand: () => notConfigured('Auto Run steering is not configured'),
 	autoRunProgrammeCommand: () => notConfigured('Auto Run programmes are not configured'),
 	achievementCardCommand: () => notConfigured('The achievement card is not configured'),

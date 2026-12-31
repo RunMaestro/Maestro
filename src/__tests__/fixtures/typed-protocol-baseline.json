@@ -18,6 +18,7 @@
 		"chat_shell_command",
 		"claude_canary_run",
 		"claude_canary_status",
+		"clear_agent_errors",
 		"close_browser_tab",
 		"close_tab",
 		"closed_tab_command",
