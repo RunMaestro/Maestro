@@ -203,7 +203,7 @@ The singleton is lazy-initialized on first call to `getStatsDB()`. The `StatsDB`
 3. WAL mode enablement
 4. Migration execution
 5. Daily backup creation (keeps 7 days)
-6. Weekly VACUUM scheduling (only if DB exceeds 100MB)
+6. Weekly VACUUM scheduling (only if DB exceeds 100MB with free space to give back)
 
 ## Migration System
 
@@ -490,7 +490,8 @@ On startup, the database runs `PRAGMA integrity_check`. If corruption is detecte
 ### VACUUM
 
 - Runs weekly (tracked via `_meta` table `last_vacuum_at` key)
-- Only triggers if database exceeds 100MB
+- Only triggers if database exceeds 100MB and at least a quarter of it is free pages
+  (`VACUUM` rewrites the whole file on the main thread, about a second per 200MB)
 - Logs before/after size and bytes freed
 
 ## Usage Dashboard Components
