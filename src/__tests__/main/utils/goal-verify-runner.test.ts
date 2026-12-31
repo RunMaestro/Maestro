@@ -142,12 +142,10 @@ describe.skipIf(isWindows())('runGoalVerify', () => {
 
 		it('runs on the host alone, and reads its exit code and output', async () => {
 			const runOnHost = ended({ exitCode: 3, stdout: 'one\n', stderr: 'two' });
-			const result = await runGoalVerify(
-				request('touch ran-here; exit 3', { runOnHost, customEnvVars: { A: '1' } })
-			);
+			const result = await runGoalVerify(request('touch ran-here; exit 3', { runOnHost }));
 			expect(result).toMatchObject({ status: 'failed', exitCode: 3, output: 'one\ntwo' });
 			expect(runOnHost).toHaveBeenCalledWith(
-				expect.objectContaining({ prompt: 'touch ran-here; exit 3', shell: { env: { A: '1' } } })
+				expect.objectContaining({ prompt: 'touch ran-here; exit 3', shell: { goalVerify: true } })
 			);
 			expect(fs.existsSync(path.join(dir, 'ran-here'))).toBe(false);
 		});
@@ -181,6 +179,11 @@ describe.skipIf(isWindows())('runGoalVerify', () => {
 			cancelGoalVerify(check.id);
 			expect(await running).toBeNull();
 		});
+	});
+
+	it('is a failure when the agent has no directory, never a run in this one', async () => {
+		const result = await runGoalVerify(request('true', { cwd: '' }));
+		expect(result).toMatchObject({ status: 'spawn-error', exitCode: null });
 	});
 
 	it('kills the whole process tree on timeout', async () => {

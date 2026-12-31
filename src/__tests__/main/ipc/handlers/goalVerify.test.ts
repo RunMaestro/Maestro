@@ -57,8 +57,8 @@ describe('goal verify IPC', () => {
 	it("sends a hosted agent's command to its host, and no other agent's", async () => {
 		const request = { id: 'c1', command: 'npm test', toolType: 'codex', cwd: '/repo' };
 		const run = handlers.get('autorun:runVerifyCommand');
-		await run?.({}, { ...request, agentId: 'hosted' });
-		await run?.({}, { ...request, agentId: 'local' });
+		await run?.({}, { ...request, ownerAgentId: 'hosted' });
+		await run?.({}, { ...request, ownerAgentId: 'local' });
 		expect(mockRun.mock.calls.map(([passed]) => passed.runOnHost)).toEqual([runOnHost, undefined]);
 	});
 

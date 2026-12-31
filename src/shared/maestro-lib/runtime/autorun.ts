@@ -80,14 +80,13 @@ import { runPlaybook } from '../autorun/run-playbook';
 import { buildTaskSelectionBlock } from '../autorun/task-selection';
 import type { EventBus } from '../client/event-bus';
 import { errorText } from '../../serializeError';
-import { asRecord } from '../../typeGuards';
 import type { AutoRunApi, AutoRunOutcome, ClientMethod, ClientResult } from '../client/types';
 import { logger } from '../host';
 import type { MaestroPaths } from '../paths/resolve';
 import { createPromptLoaderFor } from '../prompts/load';
 import { readHistory } from '../store/read-history';
-import { readAgentConfigsStore, readSettingsStore } from '../store/read-stores';
-import { stringMap, toTurnAgent } from '../turns/records';
+import { readSettingsStore } from '../store/read-stores';
+import { toTurnAgent } from '../turns/records';
 import { createHistoryWriter, type HistoryWriter } from '../turns/history';
 import {
 	createStatsRecorder,
@@ -100,8 +99,8 @@ import type { DataDirVerdict } from './data-dir-lock';
 import { commitAll, isGitRepository, readGitBranch } from './git';
 import { createLocalDocuments } from './local-documents';
 import type { ProcessRegistry } from './processes';
+import { goalVerifyRequest } from './goal-verify';
 import { fail, ok } from './result';
-import { createSshRemoteStore } from './ssh-store';
 import type { RuntimeTurnDeps, RuntimeTurnOptions } from './turns';
 
 const LOG_CONTEXT = '[RuntimeAutoRun]';
@@ -497,25 +496,12 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			{ signal }
 		) => {
 			if (!host.runGoalVerify) throw new Error(VERIFY_UNSUPPORTED);
-			const settings = readSettingsStore(paths.settingsFile);
-			const configs = readAgentConfigsStore(paths.agentConfigsFile);
-			const providers = configs.status === 'ok' ? asRecord(configs.data.configs) : undefined;
 			const run = runs.get(agentId);
 			const check = new AbortController();
 			if (run) run.check = check;
 			try {
 				return await host.runGoalVerify(
-					{
-						command,
-						toolType: session.toolType,
-						cwd: session.cwd,
-						customEnvVars: session.customEnvVars,
-						providerEnvVars: stringMap(asRecord(providers?.[session.toolType])?.customEnvVars),
-						globalShellEnvVars:
-							settings.status === 'ok' ? stringMap(settings.data.shellEnvVars) : undefined,
-						sshConfig: session.sessionSshRemoteConfig,
-						sshStore: createSshRemoteStore(paths),
-					},
+					goalVerifyRequest(paths, session, command),
 					signal ? AbortSignal.any([check.signal, signal]) : check.signal
 				);
 			} finally {

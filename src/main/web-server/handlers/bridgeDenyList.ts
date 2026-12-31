@@ -22,7 +22,7 @@ const METHODS: Record<string, string> = {
 	app: 'getDiagnostics getHostName getStartedAt',
 	attachments: 'delete getPath list load save',
 	autorun:
-		'countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
+		'cancelVerifyCommand countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup runVerifyCommand saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
 	bmad: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	browser: 'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen',
 	campaign: 'list record show',

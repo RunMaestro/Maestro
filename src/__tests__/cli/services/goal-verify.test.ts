@@ -28,7 +28,6 @@ const AGENT = {
 	id: 'here',
 	toolType: 'claude-code' as const,
 	cwd: '/only/on/the/host',
-	customEnvVars: { A: '1' },
 };
 
 describe('runSessionVerifyCommand for a hosted agent', () => {
@@ -52,7 +51,7 @@ describe('runSessionVerifyCommand for a hosted agent', () => {
 			expect.objectContaining({
 				targetAgentId: 'on-host',
 				question: 'npm test',
-				agentRun: { permissionMode: 'full', shell: { env: { A: '1' } } },
+				agentRun: { permissionMode: 'full', shell: { goalVerify: true } },
 			})
 		);
 	});

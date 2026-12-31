@@ -24,16 +24,8 @@ export async function runGoalVerifyUntil(
 	signal: AbortSignal
 ): Promise<GoalVerifyResult | null> {
 	// Loaded on demand so the SSH chain stays out of CLI startup.
-	const { cancelGoalVerify, runGoalVerify } = await import('../../main/utils/goal-verify-runner');
-	if (signal.aborted) return null;
-	const id = generateUUID();
-	const cancel = () => void cancelGoalVerify(id);
-	signal.addEventListener('abort', cancel, { once: true });
-	try {
-		return await runGoalVerify({ ...request, id });
-	} finally {
-		signal.removeEventListener('abort', cancel);
-	}
+	const runner = await import('../../main/utils/goal-verify-runner');
+	return runner.runGoalVerifyUntil(request, signal);
 }
 
 /** Run a hosted agent's command on its host, as one agent run that `signal` stops there too. */

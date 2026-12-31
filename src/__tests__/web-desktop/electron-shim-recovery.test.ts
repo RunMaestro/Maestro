@@ -322,6 +322,17 @@ describe('bounded bridge requests and failed application recovery', () => {
 		expect(socket.sent.filter((packet) => packet.type === 'bridge.invoke')).toEqual([]);
 	});
 
+	it('waits for a verify command longer than for other requests', async () => {
+		const { ipcRenderer } = await import('../../web-desktop/electron-shim');
+		const socket = Socket.instances.at(-1)!;
+		socket.open();
+		const check = ipcRenderer.invoke('autorun:runVerifyCommand', { id: 'c' });
+		await aliveFor(socket, 5 * 60_000);
+		const { requestId } = socket.sent.find((p) => p.channel === 'autorun:runVerifyCommand')!;
+		socket.frame({ type: 'bridge.response', requestId, ok: true, result: { status: 'passed' } });
+		await expect(check).resolves.toEqual({ status: 'passed' });
+	});
+
 	it('times out an unanswered read despite healthy heartbeats and permits a fresh read', async () => {
 		const { ipcRenderer } = await import('../../web-desktop/electron-shim');
 		const socket = Socket.instances.at(-1)!;

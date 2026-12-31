@@ -49,7 +49,7 @@ export async function runVerifyCommand(
 		const checked = window.maestro.autorun
 			.runVerifyCommand({
 				id,
-				agentId: session.id,
+				ownerAgentId: session.id,
 				command,
 				toolType: session.toolType,
 				cwd: session.cwd,

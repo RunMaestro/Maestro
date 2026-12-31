@@ -92,6 +92,8 @@ export interface GoalVerifyRequest extends GoalVerifyRunRequest {
 	timeoutMs?: number;
 }
 
+const HOST_ANSWER_GRACE_MS = 30_000;
+
 /** Checks in progress, so a Stop or an app quit can reach them. */
 const active = new Map<string, AbortController>();
 
@@ -121,6 +123,22 @@ export async function runGoalVerify(request: GoalVerifyRequest): Promise<GoalVer
 		return await execute(request, controller.signal);
 	} finally {
 		active.delete(request.id);
+	}
+}
+
+/** {@link runGoalVerify} for a caller that holds a signal instead of an id. */
+export async function runGoalVerifyUntil(
+	request: Omit<GoalVerifyRequest, 'id'>,
+	signal: AbortSignal
+): Promise<GoalVerifyResult | null> {
+	if (signal.aborted) return null;
+	const id = randomUUID();
+	const cancel = () => void cancelGoalVerify(id);
+	signal.addEventListener('abort', cancel, { once: true });
+	try {
+		return await runGoalVerify({ ...request, id });
+	} finally {
+		signal.removeEventListener('abort', cancel);
 	}
 }
 
@@ -171,9 +189,10 @@ async function execute(
 		const ran = await request.runOnHost({
 			prompt: command,
 			permissionMode: 'full',
-			// No cwd: the host knows its agent's directory better than this record does.
-			shell: { env: customEnvVars },
-			timeoutMs,
+			// The host adds the agent's directory and environment: this record may lack some.
+			shell: { goalVerify: true },
+			// The host's own limit ends the check, so its answer has to have time to come back.
+			timeoutMs: timeoutMs + HOST_ANSWER_GRACE_MS,
 			signal,
 		});
 		if (signal.aborted || ran.status === 'stopped') return null;
@@ -185,6 +204,8 @@ async function execute(
 		return toResult({ status: exitCode === 0 ? 'passed' : 'failed', exitCode });
 	}
 
+	// Never this process's own directory in place of one the agent does not have.
+	if (!cwd) return couldNotRun('The agent has no working directory to run in.');
 	const isRemote = sshConfig?.enabled === true;
 	if (!isRemote) {
 		// Node reports a missing cwd as "spawn /bin/sh ENOENT", which blames the shell.

@@ -3689,6 +3689,19 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('cross_agent_ask')).toHaveLength(0);
 		});
 
+		it('asks only a host that runs verify commands for one, never as a plain shell run', async () => {
+			const ask = () =>
+				client.consults.ask({
+					targetAgentId: 'a2',
+					question: 'npm test',
+					agentRun: { permissionMode: 'full', shell: { goalVerify: true } },
+				});
+			setReply('cross_agent_ask', { answer: '', shell: { exitCode: 0, stdout: '', stderr: '' } });
+			setReply('host_capabilities', { capabilities: ['agent-run', 'shell-command'] });
+			expect(await ask()).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+			expect(bridge.sent('cross_agent_ask')).toEqual([]);
+		});
+
 		it('reads the provider session and usage an agent run answers with', async () => {
 			const usage = {
 				inputTokens: 1,
