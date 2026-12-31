@@ -91,11 +91,16 @@ export function atomicWriteJsonSync(filePath: string, data: unknown): void {
  * validation: unlike `atomicWriteJson` there is no parse-back gate, because the
  * content is not a single parseable value. Never hand this an empty string when
  * the target holds data you care about.
+ *
+ * `shouldCommit` is for a slow write that a later synchronous write to the same
+ * path can overtake. It is asked right before the new file replaces the target,
+ * and `false` drops this write. The question and the rename run in one tick, so
+ * nothing lands between them. That rename is not retried.
  */
 export async function atomicWriteFile(
 	filePath: string,
 	contents: string | Buffer,
-	options?: { mode?: number; durable?: boolean }
+	options?: { mode?: number; durable?: boolean; shouldCommit?: () => boolean }
 ): Promise<void> {
 	const tmp = uniqueTempPath(filePath);
 	try {
@@ -106,6 +111,11 @@ export async function atomicWriteFile(
 				? { encoding: 'utf-8', mode: options.mode, flush: options.durable ?? false }
 				: 'utf-8'
 		);
+		if (options?.shouldCommit) {
+			if (options.shouldCommit()) renameSync(tmp, filePath);
+			else await fs.unlink(tmp);
+			return;
+		}
 		for (let attempt = 0; attempt <= RENAME_MAX_RETRIES; attempt++) {
 			try {
 				await renames.enqueue(filePath, () => fs.rename(tmp, filePath));
