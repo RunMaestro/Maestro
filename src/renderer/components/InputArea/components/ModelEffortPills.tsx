@@ -168,11 +168,18 @@ interface ModelEffortPillsProps {
 	 * Models source model (Ollama, LM Studio, the Maestro server) under the
 	 * provider's own, as Edit Agent > Models does, and writes a pick where the
 	 * binding says (the composer: this tab's own target). Picking a provider
-	 * model while a source is in force runs the tab on its provider again. Omit
-	 * it (the queued-message editor) and the menu names the source and points at
-	 * Edit Agent instead.
+	 * model while a source is in force runs the tab on its provider again. The
+	 * queued-message editor binds it to that one message. Omit it and the menu
+	 * names the source and points at Edit Agent instead.
 	 */
 	modelSources?: ModelSourceMenuBinding;
+	/**
+	 * `onModelChange` takes the turn off its source by itself, so the menu must
+	 * not say the source wins, even where no source can be offered.
+	 */
+	modelPickLeavesSource?: boolean;
+	/** What Auto came to for a message already routed. Omit it and Auto reads `Auto`. */
+	autoLabel?: string;
 	currentEffort?: string;
 	provider?: string;
 	lastReportedModel?: string;
@@ -241,6 +248,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	currentModel,
 	runOn,
 	modelSources,
+	modelPickLeavesSource = false,
+	autoLabel,
 	currentEffort,
 	provider,
 	lastReportedModel,
@@ -304,6 +313,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const displayedEffort = currentEffort || cliDefaultEffort;
 	const modelLabel =
 		runOn ??
+		(isAutoModel(currentModel) ? autoLabel : undefined) ??
 		(studio
 			? displayedModel
 				? studioResolvedModelName(currentModel, inheritedModel)
@@ -328,7 +338,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	};
 	// Source pills say where the model runs; with no way to change it here, the
 	// tooltip and the menu point at Edit Agent.
-	const sourceFixedHere = runOn && !modelSources;
+	const sourceFixedHere = runOn && !modelSources && !modelPickLeavesSource;
 	// Studio names a model by its family, so the tooltip holds the full ID and who chose it.
 	const modelOrigin = !studio
 		? undefined

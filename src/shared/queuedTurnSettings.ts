@@ -2,6 +2,8 @@
 import type { AgentRecord, AITabRecord } from './maestro-lib/store/records';
 import type { QueuedTurnSettingsWire, TurnOverrides } from './maestro-lib/client/types';
 import type { CodexCyberAccessProgram } from './codexCyberAccess';
+import type { RunOnTarget } from './local-models/run-on';
+import type { TierRouting } from './modelTiers';
 
 /** The settings a tab overrides and an agent supplies, in that order. */
 type TurnSettingFields = Pick<
@@ -65,6 +67,49 @@ export function queuedCyberAccessProgram(
 	return settings?.cyberAccessProgram === undefined
 		? live
 		: (settings.cyberAccessProgram ?? undefined);
+}
+
+/** The part of a queued message's settings that decides where it runs. */
+interface QueuedTurnPlace {
+	runOn?: RunOnTarget;
+	routing?: TierRouting;
+}
+
+/**
+ * A queued message's settings with a new place to run. A named model alone does not move it: the
+ * launch replaces the model with the frozen source's, so a provider model picked for a message
+ * frozen on a source needs `{ type: 'provider' }` here too. Auto reads its place from `routing`.
+ */
+export function withQueuedTurnTarget<T extends QueuedTurnPlace>(
+	settings: T,
+	target: RunOnTarget
+): T {
+	return {
+		...settings,
+		runOn: target,
+		...(settings.routing ? { routing: { ...settings.routing, runOn: target } } : {}),
+	};
+}
+
+/**
+ * Lay an edit that came over the wire (`maestro-cli queue edit`, a mirror's Edit) onto the settings
+ * the message froze. The wire's own fields replace the item's whole, so one left out is the
+ * default. What the wire does not carry (provider, routing, the router's answer) stays, and so does
+ * the model source unless the edit names a place.
+ */
+export function withWireTurnSettings<T extends QueuedTurnSettingsWire & QueuedTurnPlace>(
+	current: T | undefined,
+	edit: QueuedTurnSettingsWire & Pick<QueuedTurnPlace, 'runOn'>
+): T {
+	const { runOn, ...named } = edit;
+	const next = {
+		...current,
+		model: undefined,
+		effort: undefined,
+		cyberAccessProgram: undefined,
+		...named,
+	} as T;
+	return runOn ? withQueuedTurnTarget(next, runOn) : next;
 }
 
 /** The queued-item fields a sender's own chips (`TurnOverrides`, Federation) set. */

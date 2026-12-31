@@ -2,6 +2,7 @@ import { isAutoModel } from '../../autoModel';
 import { resolveAutoTurn } from '../../autoTurn';
 import { resolveCommandTurnSettings } from '../../customCommandLevels';
 import { parseRunOnTarget } from '../../local-models/run-on';
+import { withWireTurnSettings } from '../../queuedTurnSettings';
 import { prepareTabForSend, TranslationSendHeldError } from '../translation/send';
 import type { TranslationServiceSession, NativeTranslationService } from '../translation/service';
 import { projectTabProvider, type ProviderSwitchAgent } from '../agents/providerSwap';
@@ -1703,7 +1704,9 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 						const next: TurnItem = {
 							...asPersonsMessage(item),
 							text: edit.text,
-							...(edit.turnSettings ? { turnSettings: { ...edit.turnSettings } } : {}),
+							...(edit.turnSettings
+								? { turnSettings: withWireTurnSettings(item.turnSettings, edit.turnSettings) }
+								: {}),
 						};
 						if (images !== undefined) {
 							if (images.length > 0) {

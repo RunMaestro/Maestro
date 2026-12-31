@@ -12,7 +12,10 @@ import {
 	queuedItemRunsReadOnly,
 	queuedTurnOverrides,
 	withQueuedTurnOverrides,
+	withQueuedTurnTarget,
+	withWireTurnSettings,
 } from '../../shared/queuedTurnSettings';
+import { parseQueuedTurnEdit } from '../../shared/maestro-lib/client/types';
 
 const item = {
 	id: 'q1',
@@ -118,5 +121,54 @@ describe('queuedItemRunsReadOnly', () => {
 		);
 		expect(queuedItemRunsReadOnly({ turnReadOnly: false }, planTab)).toBe(false);
 		expect(queuedItemRunsReadOnly({ turnReadOnly: true }, openTab)).toBe(true);
+	});
+});
+
+describe('an edit to a message frozen on a Local Models source', () => {
+	const source = { type: 'source' as const, endpointId: 'ep-ollama', model: 'qwen3:latest' };
+	const frozen = {
+		provider: 'claude-code' as const,
+		model: 'opus',
+		effort: 'low',
+		runOn: source,
+		routing: { runOn: source },
+	};
+
+	it('moves the message and the place Auto reads together', () => {
+		expect(withQueuedTurnTarget(frozen, { type: 'provider' })).toEqual({
+			...frozen,
+			runOn: { type: 'provider' },
+			routing: { runOn: { type: 'provider' } },
+		});
+	});
+
+	it('keeps what the wire does not carry when the edit names no place', () => {
+		expect(withWireTurnSettings(frozen, { model: 'opus', effort: 'low' })).toEqual(frozen);
+		// A field left out is the default; the source still holds.
+		expect(withWireTurnSettings(frozen, { effort: 'high' })).toEqual({
+			...frozen,
+			model: undefined,
+			effort: 'high',
+		});
+	});
+
+	it('takes the provider off the wire as a place, and never a source', () => {
+		const parsed = (runOn: unknown) =>
+			parseQueuedTurnEdit({ text: 'x', turnSettings: { model: 'sonnet', runOn } });
+		expect(parsed({ type: 'provider' })).toEqual({
+			edit: { text: 'x', turnSettings: { model: 'sonnet', runOn: { type: 'provider' } } },
+		});
+		expect(parsed(source)).toEqual({ edit: { text: 'x', turnSettings: { model: 'sonnet' } } });
+	});
+
+	it('leaves the source when the edit names the provider', () => {
+		expect(
+			withWireTurnSettings(frozen, { model: 'sonnet', runOn: { type: 'provider' } })
+		).toMatchObject({
+			provider: 'claude-code',
+			model: 'sonnet',
+			runOn: { type: 'provider' },
+			routing: { runOn: { type: 'provider' } },
+		});
 	});
 });

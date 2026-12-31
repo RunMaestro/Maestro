@@ -1337,6 +1337,34 @@ describe('settled queue actions (maestro-cli queue, a hosted card reaching its h
 		expect(moveMirrorQueuedItem).toHaveBeenCalledWith('box', 'h1', 'q3', 0, undefined);
 	});
 
+	it('keeps the source a message froze through a wire edit, until the edit names the provider', async () => {
+		seedMode('local');
+		const source = { type: 'source' as const, endpointId: 'ep-ollama', model: 'qwen3:latest' };
+		const frozen = { provider: 'claude-code' as const, model: 'opus', runOn: source };
+		useSessionStore.setState((state) => ({
+			sessions: state.sessions.map((s) => ({
+				...s,
+				executionQueue: s.executionQueue.map((i) => ({ ...i, turnSettings: frozen })),
+			})),
+		}));
+
+		await editQueuedItemSettled('session-1', 'q1', {
+			text: 'edited',
+			turnSettings: { model: 'opus' },
+		});
+		expect(currentQueue()[0]).toMatchObject({ text: 'edited', turnSettings: frozen });
+
+		await editQueuedItemSettled('session-1', 'q1', {
+			text: 'edited',
+			turnSettings: { model: 'sonnet', runOn: { type: 'provider' } },
+		});
+		expect(currentQueue()[0].turnSettings).toMatchObject({
+			provider: 'claude-code',
+			model: 'sonnet',
+			runOn: { type: 'provider' },
+		});
+	});
+
 	it("reports a hosted host's refusal instead of a false success", async () => {
 		seedMode('hosted');
 		for (const mock of hostMocks) {

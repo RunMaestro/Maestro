@@ -440,7 +440,9 @@ export async function queueMerge(itemId: string, options: QueueMergeOptions): Pr
  * `maestro-cli queue edit <item-id> --agent <id> --text <text> [--model <m>] [--effort <e>]` -
  * rewrite a queued message in place, like the Edit button on its queued card. It keeps its place,
  * hold, and images. `--model` / `--effort` replace the item's own pair (one left out means the
- * agent's default); with neither, the item keeps them. Fails with ITEM_NOT_FOUND when it no
+ * agent's default); with neither, the item keeps them. `--model` also takes a message queued on a
+ * Local Models source off it, as a pick in the card's Edit does: the source's model would replace
+ * the one named here. Fails with ITEM_NOT_FOUND when it no
  * longer waits.
  */
 export async function queueEdit(itemId: string, options: QueueEditOptions): Promise<void> {
@@ -455,6 +457,7 @@ export async function queueEdit(itemId: string, options: QueueEditOptions): Prom
 			? {
 					...(options.model ? { model: options.model } : {}),
 					...(options.effort ? { effort: options.effort } : {}),
+					...(options.model !== undefined ? { runOn: { type: 'provider' as const } } : {}),
 				}
 			: undefined;
 	const edit: QueuedTurnEdit = { text: options.text, ...(turnSettings ? { turnSettings } : {}) };
