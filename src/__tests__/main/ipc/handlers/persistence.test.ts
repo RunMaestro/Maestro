@@ -7497,6 +7497,7 @@ describe('persistence IPC handlers', () => {
 					getActiveSessionId: () => disk.get('activeSessionId'),
 					setActiveSessionId: (id) => disk.set('activeSessionId', id),
 					getSupervisor: () => supervisor,
+					getNewTabSettings: () => ({}),
 				});
 				const owner = makeWindow(42) as unknown as BrowserWindow;
 				registerPersistenceHandlers({

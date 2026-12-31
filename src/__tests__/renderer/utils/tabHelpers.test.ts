@@ -1074,6 +1074,38 @@ describe('tabHelpers', () => {
 			expect(result!.session.unifiedTabOrder).toEqual([{ type: 'ai', id: 'mock-generated-id' }]);
 		});
 
+		describe('replacement tab defaults', () => {
+			afterEach(() => {
+				useSettingsStore.setState({ defaultSaveToHistory: true, defaultShowThinking: 'off' });
+			});
+
+			const closeLastTab = (closing: Partial<AITab> = {}) => {
+				const tab = createMockTab({ id: 'tab-1', ...closing });
+				const session = createMockSession({
+					aiTabs: [tab],
+					activeTabId: 'tab-1',
+					unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
+				});
+				return closeTab(session, 'tab-1')!;
+			};
+
+			it.each([true, false])('honors defaultSaveToHistory = %s', (defaultSaveToHistory) => {
+				useSettingsStore.setState({ defaultSaveToHistory });
+				expect(closeLastTab().session.aiTabs[0].saveToHistory).toBe(defaultSaveToHistory);
+			});
+
+			it('honors defaultShowThinking', () => {
+				useSettingsStore.setState({ defaultShowThinking: 'sticky' });
+				expect(closeLastTab().session.aiTabs[0].showThinking).toBe('sticky');
+			});
+
+			it('leaves an explicit History off on the closed tab alone', () => {
+				useSettingsStore.setState({ defaultSaveToHistory: true });
+				const { session } = closeLastTab({ saveToHistory: false });
+				expect(session.closedTabHistory[0].tab.saveToHistory).toBe(false);
+			});
+		});
+
 		it('maintains max 25 items in closed tab history', () => {
 			const existingHistory: ClosedTab[] = Array.from({ length: 25 }, (_, i) => ({
 				tab: createMockTab({ id: `old-tab-${i}` }),
