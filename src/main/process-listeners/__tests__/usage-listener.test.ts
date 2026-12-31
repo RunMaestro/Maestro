@@ -7,6 +7,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setupUsageListener } from '../usage-listener';
 import type { ProcessManager } from '../../process-manager';
 import type { UsageStats } from '../types';
+import { getGroupChatTurnAgentType } from '../../group-chat/group-chat-turn-metrics';
+
+vi.mock('../../group-chat/group-chat-turn-metrics', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../group-chat/group-chat-turn-metrics')>()),
+	getGroupChatTurnAgentType: vi.fn(),
+}));
 
 describe('Usage Listener', () => {
 	let mockProcessManager: ProcessManager;
@@ -211,6 +217,20 @@ describe('Usage Listener', () => {
 					expect.objectContaining({ contextUsage: 25, tokenCount: 250_000 })
 				);
 			});
+		});
+
+		it('counts context the way the participant provider does', async () => {
+			const calculate = vi.fn(() => 16_699);
+			mockDeps.usageAggregator.calculateContextTokens = calculate;
+			vi.mocked(getGroupChatTurnAgentType).mockReturnValueOnce('codex');
+			setupListener();
+
+			eventHandlers.get('usage')?.(
+				'group-chat-test-chat-123-participant-TestAgent-abc123',
+				createMockUsageStats()
+			);
+
+			expect(calculate).toHaveBeenCalledWith(expect.anything(), 'codex');
 		});
 
 		it('should emit participants changed after update', async () => {

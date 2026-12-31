@@ -6,6 +6,7 @@
 import type { ProcessManager } from '../process-manager';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies, type UsageStats } from './types';
 import { FALLBACK_CONTEXT_WINDOW } from '../../shared/agentConstants';
+import type { ToolType } from '../../shared/types';
 import { appendUsageCapture } from './context-timeline-log';
 import { resolveGaugeTokenStats } from '../../shared/contextOccupancy';
 import {
@@ -47,20 +48,24 @@ export function setupUsageListener(
 	/**
 	 * How full the context window is after this event, or null when the event
 	 * cannot say. Claude's top-level fields sum every API call of the turn, so the
-	 * reading comes from the last call's snapshot, as it does for a normal tab.
+	 * reading comes from the last call's snapshot, as it does for a normal tab. The
+	 * agent type decides whether cached input is on top of the input or inside it.
 	 * Without a snapshot a sum larger than the window is not a measurement.
 	 */
 	const readContext = (
 		sessionId: string,
 		usageStats: UsageStats
 	): { contextUsage: number; tokenCount: number } | null => {
-		const occupancy = resolveGaugeTokenStats(usageStats, getGroupChatTurnAgentType(sessionId));
-		const tokenCount = usageAggregator.calculateContextTokens({
-			inputTokens: occupancy.inputTokens ?? 0,
-			outputTokens: occupancy.outputTokens ?? 0,
-			cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
-			cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
-		});
+		const occupancy = resolveGaugeTokenStats(usageStats);
+		const tokenCount = usageAggregator.calculateContextTokens(
+			{
+				inputTokens: occupancy.inputTokens ?? 0,
+				outputTokens: occupancy.outputTokens ?? 0,
+				cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
+				cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
+			},
+			getGroupChatTurnAgentType(sessionId) as ToolType | undefined
+		);
 		const window =
 			usageStats.contextWindow > 0 ? usageStats.contextWindow : FALLBACK_CONTEXT_WINDOW;
 		if (tokenCount > window) return null;

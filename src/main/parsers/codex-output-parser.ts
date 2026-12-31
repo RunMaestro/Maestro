@@ -24,6 +24,7 @@
  */
 
 import { describeCodexModelReroute } from '../../shared/codexCyberAccess';
+import { codexCallOccupancy, type CodexUsageRecord } from '../../shared/codexTokenUsage';
 import type { ToolType, AgentError } from '../../shared/types';
 import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
 import { captureException } from '../utils/sentry';
@@ -223,6 +224,7 @@ interface CodexPayload {
 			reasoning_output_tokens?: number;
 			total_tokens?: number;
 		};
+		last_token_usage?: CodexUsageRecord | null;
 		model_context_window?: number;
 	};
 
@@ -604,6 +606,8 @@ export class CodexOutputParser implements AgentOutputParser {
 				this.contextWindowReported = true;
 			}
 
+			const lastCall = codexCallOccupancy(payload.info.last_token_usage);
+
 			return {
 				type: 'usage',
 				usage: {
@@ -619,6 +623,7 @@ export class CodexOutputParser implements AgentOutputParser {
 						? true
 						: this.contextWindowReported,
 					reasoningTokens: reasoningOutputTokens,
+					...(lastCall ? { absoluteUsage: lastCall } : {}),
 				},
 				raw: msg,
 			};

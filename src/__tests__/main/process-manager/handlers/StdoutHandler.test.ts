@@ -17,6 +17,10 @@ import { EventEmitter } from 'events';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
+vi.mock('../../../../main/process-manager/utils/codexLastCallUsage', () => ({
+	readCodexLastCallUsage: vi.fn(() => null),
+}));
+
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: {
 		info: vi.fn(),
@@ -64,6 +68,7 @@ import {
 } from '../../../../main/parsers/error-patterns';
 import { ClaudeOutputParser } from '../../../../main/parsers/claude-output-parser';
 import { CodexOutputParser } from '../../../../main/parsers/codex-output-parser';
+import { readCodexLastCallUsage } from '../../../../main/process-manager/utils/codexLastCallUsage';
 import { CopilotOutputParser } from '../../../../main/parsers/copilot-output-parser';
 import { OmpOutputParser } from '../../../../main/parsers/omp-output-parser';
 import { PiOutputParser } from '../../../../main/parsers/pi-output-parser';
@@ -1753,7 +1758,7 @@ describe('StdoutHandler', () => {
 			expect(proc.usageIsCumulative).toBe(true);
 		});
 
-		it('attaches absoluteUsage on the delta event for Codex (combined-context cumulative provider)', () => {
+		it('never presents the running Codex total as context occupancy', () => {
 			let callCount = 0;
 			const usageSequence = [
 				{
@@ -1787,21 +1792,61 @@ describe('StdoutHandler', () => {
 			emitter.on('usage', usageSpy);
 
 			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
-			// First event is raw (already absolute), so no snapshot rides along.
 			expect(usageSpy.mock.calls[0][1].absoluteUsage).toBeUndefined();
 
 			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
 			const delta = usageSpy.mock.calls[1][1];
 			// Top-level fields are the per-turn delta...
 			expect(delta.inputTokens).toBe(800);
-			// ...while absoluteUsage carries the pre-normalization cumulative totals so
-			// the Context Timeline can plot true window occupancy.
-			expect(delta.absoluteUsage).toEqual({
-				inputTokens: 1800,
-				outputTokens: 900,
-				cacheReadInputTokens: 350,
-				cacheCreationInputTokens: 180,
+			// ...and the total itself is spend: each call resends the conversation.
+			expect(delta.absoluteUsage).toBeUndefined();
+		});
+
+		describe('Codex last-call snapshot', () => {
+			const lastCall = {
+				inputTokens: 16_694,
+				outputTokens: 5,
+				cacheReadInputTokens: 16_520,
+				cacheCreationInputTokens: 0,
 				reasoningTokens: 0,
+			};
+
+			function runTurn(extra: Record<string, unknown>) {
+				const { handler, emitter, sessionId } = createTestContext({
+					isStreamJsonMode: true,
+					toolType: 'codex',
+					outputParser: new CodexOutputParser(),
+					...extra,
+				});
+				const usageSpy = vi.fn();
+				emitter.on('usage', usageSpy);
+				sendJsonLine(handler, sessionId, { type: 'thread.started', thread_id: 'thread-1' });
+				sendJsonLine(handler, sessionId, {
+					type: 'turn.completed',
+					usage: { input_tokens: 66_412, cached_input_tokens: 52_000, output_tokens: 260 },
+				});
+				return usageSpy.mock.calls[0][1];
+			}
+
+			beforeEach(() => {
+				vi.mocked(readCodexLastCallUsage).mockReset().mockReturnValue(lastCall);
+			});
+
+			it('rides along with the turn total, read for this thread and account', () => {
+				const usage = runTurn({ codexHome: '/accounts/work' });
+				expect(readCodexLastCallUsage).toHaveBeenCalledWith('thread-1', '/accounts/work');
+				expect(usage).toMatchObject({ inputTokens: 66_412, absoluteUsage: lastCall });
+			});
+
+			it('is left out for an SSH agent, whose log is on the other host', () => {
+				const usage = runTurn({ sshRemoteId: 'remote-1' });
+				expect(readCodexLastCallUsage).not.toHaveBeenCalled();
+				expect(usage.absoluteUsage).toBeUndefined();
+			});
+
+			it('is left out when the log cannot say', () => {
+				vi.mocked(readCodexLastCallUsage).mockReturnValue(null);
+				expect(runTurn({}).absoluteUsage).toBeUndefined();
 			});
 		});
 

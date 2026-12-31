@@ -261,6 +261,17 @@ describe('ChildProcessSpawner', () => {
 			expect(proc?.isStreamJsonMode).toBe(true);
 		});
 
+		it('records the CODEX_HOME a Codex process uses, resolved against its cwd', () => {
+			const { processes, spawner } = createTestContext();
+			vi.mocked(buildChildProcessEnv).mockReturnValueOnce({ CODEX_HOME: '.codex-work' });
+
+			spawner.spawn(createBaseConfig({ toolType: 'codex', cwd: '/project' }));
+
+			expect(processes.get('test-session')?.codexHome).toBe(
+				nodePath.resolve('/project', '.codex-work')
+			);
+		});
+
 		it('should NOT enable stream-json mode when sendPromptViaStdinRaw is true (no parser)', () => {
 			const { processes, spawner } = createTestContext();
 
