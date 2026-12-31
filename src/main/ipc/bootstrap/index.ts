@@ -144,7 +144,10 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	registerAutoRunRestartResumeHandlers(deps.app.getPath('userData'));
 
 	// Goal-run verify command - src/main/ipc/handlers/goalVerify.ts
-	registerGoalVerifyHandlers({ settingsStore: deps.settingsStore });
+	registerGoalVerifyHandlers({
+		settingsStore: deps.settingsStore,
+		getCustomEnvVarsForAgent: deps.getCustomEnvVarsForAgent,
+	});
 
 	// Playbook operations - extracted to src/main/ipc/handlers/playbooks.ts
 	registerPlaybooksHandlers({

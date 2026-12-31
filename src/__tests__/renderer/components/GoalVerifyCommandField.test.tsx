@@ -73,6 +73,7 @@ describe('GoalVerifyCommandField', () => {
 		expect(run).toHaveBeenCalledWith({
 			id: expect.any(String),
 			command: 'npm test',
+			toolType: 'claude-code',
 			cwd: '/srv/app',
 			customEnvVars: { CI: '1' },
 			sshConfig,

@@ -52,6 +52,7 @@ describe.skipIf(process.platform === 'win32')('runGoalVerify', () => {
 	const request = (command: string, extra: Partial<GoalVerifyRequest> = {}): GoalVerifyRequest => ({
 		id: `check-${nextId++}`,
 		command,
+		toolType: 'claude-code',
 		cwd: dir,
 		sshStore: { getSshRemotes: () => [] },
 		...extra,
@@ -108,6 +109,16 @@ describe.skipIf(process.platform === 'win32')('runGoalVerify', () => {
 			})
 		);
 		expect(result?.output).toBe('global agent');
+	});
+
+	it("falls back to the provider's environment, as the agent's own turns do", async () => {
+		const providerEnvVars = { A: 'provider' };
+		const fallback = await runGoalVerify(request('echo "$A"', { providerEnvVars }));
+		expect(fallback?.output).toBe('provider');
+		const replaced = await runGoalVerify(
+			request('echo "[$A] $B"', { providerEnvVars, customEnvVars: { B: 'agent' } })
+		);
+		expect(replaced?.output).toBe('[] agent');
 	});
 
 	it('is a failure, not an error, when the directory is gone', async () => {

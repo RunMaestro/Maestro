@@ -32,15 +32,20 @@ describe('goal verify IPC', () => {
 		mockRun.mockReset().mockResolvedValue(null);
 		mockCancel.mockReset().mockReturnValue(true);
 		registerGoalVerifyHandlers({
+			getCustomEnvVarsForAgent: (id) => ({ PROVIDER: id }),
 			settingsStore: { get: (key: string, fallback: unknown) => values[key] ?? fallback } as never,
 		});
 	});
 
-	it('adds the global environment and the SSH remotes, which the renderer does not hold', async () => {
-		const request = { id: 'c1', command: 'npm test', cwd: '/repo' };
+	it('adds the global and provider environments and the SSH remotes, which the renderer does not hold', async () => {
+		const request = { id: 'c1', command: 'npm test', toolType: 'codex', cwd: '/repo' };
 		await handlers.get('autorun:runVerifyCommand')?.({}, request);
 		const passed = mockRun.mock.calls[0][0];
-		expect(passed).toMatchObject({ ...request, globalShellEnvVars: { GLOBAL: '1' } });
+		expect(passed).toMatchObject({
+			...request,
+			globalShellEnvVars: { GLOBAL: '1' },
+			providerEnvVars: { PROVIDER: 'codex' },
+		});
 		expect(passed.sshStore.getSshRemotes()).toEqual([{ id: 'r1' }]);
 	});
 

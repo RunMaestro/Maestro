@@ -12,7 +12,7 @@
  * consumed by later phases (the engine, the modal, the progress UI).
  */
 
-import type { AgentSshRemoteConfig } from '../types';
+import type { AgentSshRemoteConfig, ToolType } from '../types';
 
 /** User-authored configuration for a goal-driven run. */
 export interface GoalRunConfig {
@@ -106,6 +106,8 @@ export interface GoalVerifyRunRequest {
 	/** Names this check so it can be cancelled. */
 	id: string;
 	command: string;
+	/** The agent's provider, whose environment applies when the agent sets none. */
+	toolType: ToolType;
 	/** The agent's working directory, on the agent's own host. */
 	cwd: string;
 	/** The agent's own environment overrides. */

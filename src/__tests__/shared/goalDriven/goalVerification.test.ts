@@ -194,6 +194,14 @@ describe('normalizeGoalVerifyOutput', () => {
 		different('src/a.ts:10:3 error', 'src/a.ts:12:3 error');
 		different('expected 200, got 500', 'expected 200, got 404');
 	});
+
+	it('keeps a duration that is the asserted value, not one that is run time', () => {
+		different('expected 100ms, got 500ms', 'expected 100ms, got 200ms');
+		different('AssertionError: 500ms > 100ms', 'AssertionError: 200ms > 100ms');
+		different('render took 40 ms, budget is 16 ms', 'render took 20 ms, budget is 16 ms');
+		same('✖ returns the expected value (0.58ms)', '✖ returns the expected value (1.91ms)');
+		same(' × rejects more than 5 items 12ms', ' × rejects more than 5 items 9ms');
+	});
 });
 
 describe('goalVerifyFailureKey', () => {

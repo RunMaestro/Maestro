@@ -12,7 +12,7 @@ import { cancelVerifyCommand, runVerifyCommand } from '../../../renderer/service
 describe('goalVerify service', () => {
 	const run = vi.fn();
 	const cancel = vi.fn();
-	const agent = { cwd: '/repo' };
+	const agent = { toolType: 'claude-code' as const, cwd: '/repo' };
 
 	beforeEach(() => {
 		run.mockReset();

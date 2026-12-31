@@ -27,7 +27,7 @@ export function goalRunVerifyKey(sessionId: string): string {
  */
 export async function runVerifyCommand(
 	key: string,
-	session: Pick<Session, 'cwd' | 'customEnvVars' | 'sessionSshRemoteConfig'>,
+	session: Pick<Session, 'toolType' | 'cwd' | 'customEnvVars' | 'sessionSshRemoteConfig'>,
 	command: string
 ): Promise<GoalVerifyResult | null> {
 	const id = generateId();
@@ -50,6 +50,7 @@ export async function runVerifyCommand(
 			.runVerifyCommand({
 				id,
 				command,
+				toolType: session.toolType,
 				cwd: session.cwd,
 				customEnvVars: session.customEnvVars,
 				sshConfig: session.sessionSshRemoteConfig,

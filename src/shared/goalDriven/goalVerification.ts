@@ -152,13 +152,21 @@ const VOLATILE_PATTERNS: Array<[RegExp, string]> = [
 	[/\bseed[ =:]+\d+/gi, 'seed'],
 	// `duration_ms 12.3` (node:test, TAP) carries its unit in the key.
 	[/\bduration_ms[ =:]+\d+(?:\.\d+)?/gi, 'duration'],
-	[
-		/\b\d+(?:\.\d+)?\s?(?:ns|[µu]s|ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b/gi,
-		'<duration>',
-	],
-	// Jest prints its estimate on some runs and not on others.
-	[/, estimated <duration>/g, ''],
 ];
+
+/** How long something took: `12ms`, `1.02 s`, `3 minutes`. */
+const DURATION =
+	/\b\d+(?:\.\d+)?\s?(?:ns|[µu]s|ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b/gi;
+
+/**
+ * A line that compares values. A duration in it is the failure itself:
+ * "expected 100ms, got 200ms" after "got 500ms" is progress.
+ */
+const ASSERTION_LINE =
+	/\b(?:assert\w*|expect\w*|received|actual|got|want(?:ed)?|to be|than|at (?:most|least)|exceed\w*|limit|budget|threshold)\b|[<>]=?\s*\d/i;
+
+/** A failed test's own title line. Its duration is run time, whatever its name says. */
+const FAILED_TITLE_LINE = /^\s*(?:[✗✘✖✕×●]|FAIL(?:ED)?\b|--- FAIL\b|not ok\b)/;
 
 /**
  * Lines that report a test that PASSED. They never describe the failure, and
@@ -175,7 +183,7 @@ const PASSING_LINE = /^(?:✓|✔|√|PASS\b|ok\b|--- PASS\b)|(?:\bPASSED|\.\.\.
  * de-duplicated and sorted, because parallel test runners print files in a
  * different order on every run.
  *
- * Counts, names, line numbers and messages are kept on purpose. "3 failed"
+ * Counts, names, line numbers and asserted values are kept on purpose. "3 failed"
  * after "5 failed" is progress, and calling it the same failure would stop a
  * run that is working. A false "different" only costs one more iteration, which
  * the iteration limit and stall detection still bound.
@@ -186,6 +194,10 @@ export function normalizeGoalVerifyOutput(output: string): string {
 		let line = raw;
 		for (const [pattern, replacement] of VOLATILE_PATTERNS) {
 			line = line.replace(pattern, replacement);
+		}
+		if (FAILED_TITLE_LINE.test(line) || !ASSERTION_LINE.test(line)) {
+			// Jest prints its estimate on some runs and not on others.
+			line = line.replace(DURATION, '<duration>').replace(/, estimated <duration>/g, '');
 		}
 		line = line.replace(/\s+/g, ' ').trim();
 		if (line && !PASSING_LINE.test(line)) lines.add(line);

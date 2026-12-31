@@ -16,6 +16,7 @@ import {
 	goalVerifyOutputTail,
 } from '../../shared/goalDriven/goalVerification';
 import { isWindows } from '../../shared/platformDetection';
+import { effectiveAgentCustomEnvVars } from '../../shared/providerProfiles';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../shared/sshConnection';
 import { tailLines } from '../../shared/stringUtils';
 import { buildChildProcessEnv } from '../process-manager/utils/envBuilder';
@@ -42,6 +43,8 @@ const COMPARED_LINES_WHEN_CUT = 200;
 const STREAM_GRACE_MS = 2000;
 
 export interface GoalVerifyRequest extends GoalVerifyRunRequest {
+	/** The provider's environment from its settings, used when the agent sets none. */
+	providerEnvVars?: Record<string, string>;
 	/** The user's global environment variables from Settings. */
 	globalShellEnvVars?: Record<string, string>;
 	sshStore: SshRemoteSettingsStore;
@@ -85,7 +88,9 @@ async function execute(
 	request: GoalVerifyRequest,
 	signal: AbortSignal
 ): Promise<GoalVerifyResult | null> {
-	const { id, command, cwd, customEnvVars, globalShellEnvVars, sshConfig, sshStore } = request;
+	const { id, command, cwd, globalShellEnvVars, sshConfig, sshStore } = request;
+	// What the agent's own turns get: its variables replace the provider's set.
+	const customEnvVars = effectiveAgentCustomEnvVars(request.customEnvVars, request.providerEnvVars);
 	const startTime = Date.now();
 	let output = '';
 	let outputWasCut = false;
