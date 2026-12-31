@@ -35,6 +35,15 @@ const LOOKS =
 	/^\s*(?:cat|ls|grep|rg|find|head|tail|sed|awk|echo|git\s+(?:log|show|diff|status|add|commit)|cd\s+\S+\s*$)\b/i;
 const FAILED =
 	/\b(?!0\b)\d+\s+(?:failed|failing|failures?|errors?)\b|\bFAIL(?:ED)?\b|\berror TS\d|\bnpm ERR!|exit(?:ed)?(?: with)?(?: code)?[: ]+[1-9]/;
+const PASSING_TEST_LINE = /^\s*(?:[✓✔√]|PASS\b|ok\s+\d+\b)/;
+
+function hasFailureOutput(output: string): boolean {
+	for (const line of output.split(/\r?\n/)) {
+		if (PASSING_TEST_LINE.test(line)) continue;
+		if (FAILED.test(line)) return true;
+	}
+	return false;
+}
 
 function toolState(row: PianolaMessage): Record<string, unknown> | null {
 	if (!row.structured) return null;
@@ -83,7 +92,7 @@ export function turnEvidence(turn: readonly PianolaMessage[]): TurnEvidence {
 		});
 		if (typeof command === 'string') {
 			if (!CHECK.test(command) || LOOKS.test(command)) continue;
-			checks.push({ command, passed: !broke && !FAILED.test(text(state.output)) });
+			checks.push({ command, passed: !broke && !hasFailureOutput(text(state.output)) });
 			editedAfterCheck = false;
 		} else if (!broke && EDITS.test(row.content)) {
 			if (typeof path === 'string') files.add(path.replace(/\\/g, '/'));

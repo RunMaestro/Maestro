@@ -17,6 +17,16 @@ import type {
 import type { BatchRunConfig } from '../../shared/types';
 import type { QueueSteerResult } from '../../shared/chatSteering';
 import type { LiveModeSetResult, LiveModeStateEvent, LiveModeStatus } from '../../shared/liveMode';
+import {
+	REMOTE_ACCESS_ACTION_CHANNEL,
+	REMOTE_ACCESS_CLOSE_CHANNEL,
+	REMOTE_ACCESS_OPEN_CHANNEL,
+	REMOTE_ACCESS_VISIBILITY_CHANNEL,
+	type RemoteAccessAction,
+	type RemoteAccessPayload,
+	type RemoteAccessState,
+} from '../../shared/remoteDesktopAccess';
+import type { WebHttpsChange, WebHttpsStatus } from '../../shared/webHttps';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
 import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
 
@@ -167,11 +177,31 @@ export function createWebApi() {
  */
 export function createWebserverApi() {
 	return {
-		openLitePairing: () => ipcRenderer.invoke('webserver:openLitePairing') as Promise<void>,
 		getUrl: () => ipcRenderer.invoke('webserver:getUrl'),
 		getConnectedClients: () => ipcRenderer.invoke('webserver:getConnectedClients'),
 		hasNonBridgeClients: () =>
 			ipcRenderer.invoke('webserver:hasNonBridgeClients') as Promise<boolean>,
+	};
+}
+
+/**
+ * Creates the Remote Desktop Access API object for preload exposure. Desktop
+ * only: main refuses these channels to every caller but a desktop window.
+ */
+export function createRemoteAccessApi() {
+	return {
+		/** Attach this window's controls. Pair every call with `close`. */
+		open: () => ipcRenderer.invoke(REMOTE_ACCESS_OPEN_CHANNEL) as Promise<RemoteAccessState>,
+		action: (action: RemoteAccessAction, payload?: RemoteAccessPayload) =>
+			ipcRenderer.invoke(
+				REMOTE_ACCESS_ACTION_CHANNEL,
+				action,
+				payload
+			) as Promise<RemoteAccessState>,
+		close: () => ipcRenderer.invoke(REMOTE_ACCESS_CLOSE_CHANNEL) as Promise<void>,
+		/** Main asks for the controls to show (a code is ready) or to go (the server stopped). */
+		onVisibility: (callback: (visible: boolean) => void) =>
+			subscribeIpc<[boolean]>(REMOTE_ACCESS_VISIBILITY_CHANNEL, callback),
 	};
 }
 
@@ -187,6 +217,13 @@ export function createLiveApi() {
 		/** Turn Live mode on or off. Idempotent; the same switch `maestro-cli live` runs. */
 		set: (live: boolean, options?: { restoreRemoteControl?: boolean }) =>
 			ipcRenderer.invoke('live:set', live, options) as Promise<LiveModeSetResult>,
+		/** Turn HTTPS on or off, or move it to another port. Saved on this machine. */
+		setHttps: (change: WebHttpsChange) =>
+			ipcRenderer.invoke('live:setHttps', change) as Promise<{
+				success: boolean;
+				error?: string;
+				https: WebHttpsStatus;
+			}>,
 		startServer: () => ipcRenderer.invoke('live:startServer'),
 		stopServer: () => ipcRenderer.invoke('live:stopServer'),
 		persistCurrentToken: () => ipcRenderer.invoke('live:persistCurrentToken'),

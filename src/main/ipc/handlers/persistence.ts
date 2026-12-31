@@ -68,7 +68,7 @@ import { mergeKeyboardMasteryStats } from '../../../shared/keyboardMasteryMerge'
 import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
-import { withRestingAiTabs } from '../../../shared/aiTabTurnState';
+import { withRestingAgent } from '../../../shared/aiTabTurnState';
 import { withShellCardsClosed } from '../../../shared/chatShellCommands';
 import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
@@ -1052,6 +1052,11 @@ export function registerPersistenceHandlers(
 			if (id !== undefined) transcriptSubscriberWindows.delete(id);
 			syncTranscriptSubscribers();
 		});
+		syncTranscriptSubscribers();
+	});
+	// External writes (such as `maestro-cli encore enable pianola`) change `encoreFeatures`
+	// outside the renderer IPC path; keep transcript subscribers in sync automatically.
+	settingsStore.onDidChange?.('encoreFeatures', () => {
 		syncTranscriptSubscribers();
 	});
 
@@ -2158,13 +2163,13 @@ export function registerPersistenceHandlers(
 				}
 				// Normalize after the merge, never before: a peer baseline can hold a
 				// stack in a form the stored side would not, and normalizing only one
-				// side would turn that into a conflict. A tab's turn state never rests
-				// on disk: a save that skipped the renderer's persistence reset (a raw
-				// write of the live agent mid-turn) left a tab busy forever, and the
-				// tracked saves after it read that field as unchanged.
+				// side would turn that into a conflict. The turn state of a tab or its
+				// agent never rests on disk: a save that skipped the renderer's persistence
+				// reset (a raw write of the live agent mid-turn) left it busy forever, and
+				// the tracked saves after it read that field as unchanged.
 				const sessionsToPersist = merged.map((session) =>
 					touchedIds.has(session.id)
-						? withRestingAiTabs(
+						? withRestingAgent(
 								withoutFileTreeCache(
 									compactSessionToolOutputs(normalizeStoredClosedTabs(session)).session
 								)
@@ -2195,18 +2200,21 @@ export function registerPersistenceHandlers(
 
 				const webServer = getWebServer();
 				if (hasNonBridgeWebClients(webServer)) {
+					// What rests on disk is not what runs now: a client hears the live state.
+					const liveStates = new Map(merged.map((session) => [session.id, session.state]));
 					for (const session of sessionsToPersist) {
 						if (!touchedIds.has(session.id)) continue;
+						const state = liveStates.get(session.id) ?? session.state;
 						const prev = previousMap.get(session.id);
 						if (prev) {
 							if (
-								prev.state !== session.state ||
+								prev.state !== state ||
 								prev.inputMode !== session.inputMode ||
 								prev.name !== session.name ||
 								prev.cwd !== session.cwd ||
 								cliActivityChanged(prev.cliActivity, session.cliActivity)
 							) {
-								webServer!.broadcastSessionStateChange(session.id, session.state, {
+								webServer!.broadcastSessionStateChange(session.id, state, {
 									name: session.name,
 									toolType: session.toolType,
 									inputMode: session.inputMode,
@@ -2219,7 +2227,7 @@ export function registerPersistenceHandlers(
 								id: session.id,
 								name: session.name,
 								toolType: session.toolType,
-								state: session.state,
+								state,
 								inputMode: session.inputMode,
 								cwd: session.cwd,
 								groupId: session.groupId || null,

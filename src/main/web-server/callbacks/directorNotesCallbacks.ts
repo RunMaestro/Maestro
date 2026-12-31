@@ -11,7 +11,11 @@ export function registerDirectorNotesCallbacks(
 	const { getProcessManager, sessionsStore, settingsStore } = deps;
 
 	server.registerCallbacks({
-		generateDirectorNotesSynopsis: async (lookbackDays: number, provider: string) => {
+		generateDirectorNotesSynopsis: async (
+			lookbackDays: number,
+			provider: string,
+			remoteCaller: boolean
+		) => {
 			// Same refusal the desktop IPC handler makes: a switched-off feature
 			// spawns no synopsis agent, whoever asks.
 			if (!isEncoreFeatureEnabled(settingsStore, 'directorNotes')) {
@@ -33,7 +37,7 @@ export function registerDirectorNotesCallbacks(
 
 			const { AgentDetector } = await import('../../agents');
 			const { getAgentConfigsStore } = await import('../../stores');
-			const { generateDirectorNotesSynopsis, readConfiguredIdealEndState } =
+			const { generateDirectorNotesSynopsis, readConfiguredIdealEndState, readSynopsisDigests } =
 				await import('../../utils/director-notes-synopsis');
 
 			// Build session name map, excluding dormant agents (Pianola with its flag off).
@@ -63,6 +67,11 @@ export function registerDirectorNotesCallbacks(
 				sessionNameMap,
 				excludeSessionIds: dormantIds,
 				idealEndState: readConfiguredIdealEndState(settingsStore),
+				computerHistoryDigests: await readSynopsisDigests({
+					settingsStore,
+					lookbackDays,
+					remoteCaller,
+				}),
 				parseNarrative: false,
 				emptyResponseError: 'Agent returned an empty response.',
 				log: false,

@@ -91,13 +91,14 @@ export class ConcurrencyLimiter {
 		await new Promise<void>((resolve) => {
 			this.waiters.push(resolve);
 		});
-		this.inFlight++;
 	}
 
 	release(): void {
-		this.inFlight--;
+		// Hand the slot straight to the next waiter. Freeing it first would let a
+		// caller that arrives before the waiter resumes take it too, one over `max`.
 		const next = this.waiters.shift();
 		if (next) next();
+		else this.inFlight--;
 	}
 
 	/** Run `task` once a slot is free, and free the slot when it settles. */
@@ -118,4 +119,20 @@ export class ConcurrencyLimiter {
  */
 export function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * Let callers that ask for the same thing at the same time share one run.
+ * Nothing is cached: the entry goes when the run settles, and the next caller
+ * starts a new one.
+ */
+export function createSingleFlight<T>(): (key: string, start: () => Promise<T>) => Promise<T> {
+	const running = new Map<string, Promise<T>>();
+	return (key, start) => {
+		const current = running.get(key);
+		if (current) return current;
+		const run = start().finally(() => running.delete(key));
+		running.set(key, run);
+		return run;
+	};
 }

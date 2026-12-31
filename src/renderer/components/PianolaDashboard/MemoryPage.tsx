@@ -161,15 +161,6 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 	if (!on || settings)
 		return (
 			<>
-				{!on && (
-					<p className="pnl-soft mb-5 max-w-2xl">
-						Memory lets Pianola recall what you prefer and what you already decided. It reads chat
-						history you choose and keeps short facts on this device. It is background for judging an
-						ask, never permission to answer one.
-						{progress.memories > 0 &&
-							` The ${progress.memories} things it learned before are still there.`}
-					</p>
-				)}
 				{error && (
 					<div className="mb-4">
 						<FailureNotice what="That did not work" error={error} />

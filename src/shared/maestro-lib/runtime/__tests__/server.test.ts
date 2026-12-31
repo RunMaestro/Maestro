@@ -15,7 +15,7 @@ import { CLI_SECRET_HEADER } from '../../../webLogin';
 import { DEFAULT_TAB_DEFAULTS } from '../../agents/rules';
 import { BridgeConnection, UnsupportedCommandError } from '../../client/bridge-connection';
 import { writeCliServerInfoTo } from '../../client/discovery';
-import { requestHostStatus, requestHostStop } from '../../client/host-control';
+import { HAND_OVER_HOLD_MS, requestHostStatus, requestHostStop } from '../../client/host-control';
 import type { ClientResult, MaestroClient, MaestroEvent } from '../../client/types';
 import { createWsMaestroClient } from '../../client/ws-client';
 import { createMaestroRuntime, type MaestroRuntime, type RuntimeDeps } from '../index';
@@ -49,6 +49,8 @@ describe('runtime server', () => {
 	let server: RuntimeServer;
 	let client: MaestroClient;
 	let stopRequests: number;
+	/** What the host process was told about holding new work back. */
+	let holds: boolean[];
 	let inFlight: { turns: number };
 	/** Cue runs the host process says are in flight; undefined for a host that reports none. */
 	let cueRuns: number | undefined;
@@ -121,6 +123,7 @@ describe('runtime server', () => {
 				key === 'turnsInFlight' ? () => inFlight.turns : Reflect.get(target, key),
 		});
 		stopRequests = 0;
+		holds = [];
 		cueRuns = undefined;
 		hostAnswer = () => undefined;
 		server = await startRuntimeServer({
@@ -130,6 +133,7 @@ describe('runtime server', () => {
 			onStopRequested: () => {
 				stopRequests += 1;
 			},
+			onHoldNewWork: (held) => holds.push(held),
 			describe: () => ({
 				cue: { state: 'disabled' },
 				version: '9.9.9',
@@ -479,6 +483,27 @@ describe('runtime server', () => {
 			const forced = await requestHostStop(dir, { force: true });
 			expect(forced).toEqual({ stopping: true });
 			await vi.waitFor(() => expect(stopRequests).toBe(1));
+		});
+
+		it('starts nothing new while a caller waits to take over, and goes on once it stops asking', async () => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			try {
+				inFlight.turns = 1;
+				await requestHostStop(dir, {});
+				expect(holds).toEqual([]);
+
+				await requestHostStop(dir, { hold: true });
+				vi.advanceTimersByTime(HAND_OVER_HOLD_MS - 1);
+				await requestHostStop(dir, { hold: true });
+				vi.advanceTimersByTime(HAND_OVER_HOLD_MS - 1);
+				expect(holds).toEqual([true]);
+
+				vi.advanceTimersByTime(1);
+				expect(holds).toEqual([true, false]);
+				expect(stopRequests).toBe(0);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('counts a Cue run as work: it shows in status and a plain stop is refused', async () => {

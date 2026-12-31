@@ -217,6 +217,16 @@ describe('classifyMessages - choice and question-mark precision', () => {
 		]);
 		expect(c.kind).toBe('none');
 	});
+
+	it('does not false-trigger blocked on "I needed" or stock "let me know what you think" sign-offs', () => {
+		expect(
+			classifyMessages([msg('assistant', 'I needed to update two tests. All green.')]).kind
+		).toBe('none');
+		expect(
+			classifyMessages([msg('assistant', 'Refactored the sidebar. Let me know what you think.')])
+				.kind
+		).toBe('none');
+	});
 });
 
 describe('classifyMessages - structured risk uses full message (security regression)', () => {

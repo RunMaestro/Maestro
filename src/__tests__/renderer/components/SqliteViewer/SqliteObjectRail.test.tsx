@@ -4,12 +4,13 @@
  * the count, size, and owner columns keep their test ids.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 
 import { SqliteObjectRail } from '../../../../renderer/components/SqliteViewer/SqliteObjectRail';
 import { formatSqliteRowCount } from '../../../../shared/sqlite/objects';
 import type { SqliteObjectStats, SqliteObjectSummary } from '../../../../shared/sqlite/types';
+import { installLocalStorageMock } from '../../../helpers/mockLocalStorage';
 import { mockTheme } from '../../../helpers/mockTheme';
 
 function object(overrides: Partial<SqliteObjectSummary>): SqliteObjectSummary {
@@ -45,6 +46,21 @@ function renderRail(objects: SqliteObjectSummary[], measured: SqliteObjectStats[
 }
 
 describe('SqliteObjectRail', () => {
+	beforeEach(() => {
+		installLocalStorageMock();
+	});
+
+	it('restores the width the user dragged it to, and a double-click resets it', () => {
+		localStorage.setItem('sqlite-object-rail-width', '420');
+		renderRail([object({ name: 'a' })]);
+		const rail = screen.getByTestId('sqlite-object-rail');
+		expect(rail).toHaveStyle({ width: '420px' });
+
+		fireEvent.doubleClick(screen.getByTestId('sqlite-object-rail-resize'));
+		expect(rail).toHaveStyle({ width: '280px' });
+		expect(localStorage.getItem('sqlite-object-rail-width')).toBeNull();
+	});
+
 	it('says a tag every table shares once, in the section header, and badges the rest per row', () => {
 		renderRail([
 			object({ name: 'a', strict: true }),

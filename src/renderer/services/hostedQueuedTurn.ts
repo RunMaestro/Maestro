@@ -52,6 +52,7 @@ import {
 	getRetryEntry,
 	noteDirectDispatch,
 	raiseAgentError,
+	settleAnsweredRetryOnHost,
 	settleRetryOnHost,
 	useRetryStore,
 	HOST_HAD_MESSAGE_TEXT,
@@ -360,7 +361,8 @@ export function queuedItemHostOverrides(item: QueuedItem): TurnOverrides | undef
 
 /**
  * The host already had a message this machine kept (a turn its link or a restart lost track of):
- * nothing is sent or held. The resend's own retry ends saying so (`settleRetryOnHost()`); one a
+ * nothing is sent or held. The resend's own retry ends, and its card goes with it
+ * (`settleAnsweredRetryOnHost()`): the turn itself is drawn in the tab. A retry a
  * later message started after a Stop is that message's, and is left alone. A send no retry owns
  * (Force Send of a copy parked by Stop) says it with a toast, so it never vanishes unexplained.
  *
@@ -378,11 +380,15 @@ function notHostedAgain(
 ): void {
 	const owned =
 		retryOutage !== undefined && getRetryEntry(sessionId, item.tabId)?.outageId === retryOutage;
-	if (owned) settleRetryOnHost(sessionId, item.tabId, notOnHost);
+	if (owned) {
+		if (notOnHost) settleRetryOnHost(sessionId, item.tabId, notOnHost);
+		else settleAnsweredRetryOnHost(sessionId, item.tabId);
+	}
 	// The host's own retry holds it (`host-retries`): it is the host's to send, as one it had.
 	const held = notOnHost === 'host-retries' ? undefined : notOnHost;
 	if (held) holdRefusedItem(sessionId, { ...item, hostEntryId: undefined }, index);
-	// Its retry's card says it (settled here, or already by the cut's own read): told once.
+	// Settled with its retry (here, or already by the cut's own read): its card or the turn drawn
+	// in the tab says it, so no toast.
 	if (owned || (retryOutage && useRetryStore.getState().outages[retryOutage]?.settledByHost)) {
 		return;
 	}
@@ -492,6 +498,7 @@ function forwardToHost(
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
 			...(agentNotes ? { agentNotes } : {}),
 			...(item.originHost ? { originHost: item.originHost } : {}),
+			...(item.automated ? { automated: true } : {}),
 			// The entry the message already is: the host writes no second one. On a host of its own
 			// (`entryId`), the id its sender named rides on to the next host.
 			...(item.hostEntryId || item.keptEntryId || item.entryId

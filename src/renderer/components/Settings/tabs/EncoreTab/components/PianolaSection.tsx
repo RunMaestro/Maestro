@@ -24,16 +24,16 @@ export function PianolaSection({ theme }: { theme: Theme }) {
 			<div data-setting-id="encore-pianola-auto-fix">
 				<SettingsSectionHeading
 					icon={Wrench}
-					description="Only matters if you run task plans. Watching and answering agents does not use it."
+					description="Applies to automatic PR CI check fixes and bounded task plan repairs."
 				>
-					Task plans
+					Automatic repairs
 				</SettingsSectionHeading>
 				<SectionCard theme={theme}>
 					<ToggleSettingRow
 						theme={theme}
 						title="Allow automatic repairs"
 						ariaLabel="Allow automatic repairs"
-						description="When a planned task fails its check, Pianola may send up to three repair attempts. They can change files the agent can already change. Nothing is merged."
+						description="Let Pianola send failing PR check names to idle agent tabs so they can inspect logs and fix CI (when your instructions allow it), and send bounded repair attempts (default 2, overridable by program charter) when a planned task fails verification. Nothing is merged automatically."
 						checked={autoFixEnabled}
 						disabled={saving || !enabled}
 						onChange={(value) => {

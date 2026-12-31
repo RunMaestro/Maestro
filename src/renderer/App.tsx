@@ -241,6 +241,7 @@ import type {
 import { useResolvedTheme } from './hooks/ui/useResolvedTheme';
 import { getActiveOutputSearchKey } from './utils/outputSearch';
 import { saveQueuedItemEdit } from './services/queuedPrompt';
+import { isAttachedToHost, openNewAgentOnHost } from './services/attachedHost';
 import { getContextColor } from './utils/theme';
 import { computeGroupChatCosts } from '../shared/groupChatActivity';
 // safeClipboardWrite moved to AppStandaloneModals (GistPublishModal handler)
@@ -521,6 +522,11 @@ function MaestroConsoleInner() {
 
 	// Wrapper for openWizard that checks for resume state
 	const openWizardModal = useCallback(async () => {
+		// The wizard makes an agent of this window's own; beside a headless host they are the host's.
+		if (isAttachedToHost()) {
+			openNewAgentOnHost();
+			return;
+		}
 		try {
 			const saved = await window.maestro.settings.get('wizardResumeState');
 			// Validate saved state has a resumable step before casting

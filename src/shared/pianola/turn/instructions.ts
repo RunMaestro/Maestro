@@ -68,7 +68,12 @@ const STARTER_READING: TextReading = {
 	],
 };
 
-export type PianolaInstructionPresetId = 'balanced' | 'overnight' | 'cautious' | 'read-only';
+export type PianolaInstructionPresetId =
+	| 'ship-it'
+	| 'balanced'
+	| 'overnight'
+	| 'cautious'
+	| 'read-only';
 
 export interface PianolaInstructionPreset {
 	id: PianolaInstructionPresetId;
@@ -77,6 +82,14 @@ export interface PianolaInstructionPreset {
 	text: string;
 	reading: TextReading;
 }
+
+const SHIP_IT_INSTRUCTIONS = [
+	'When you recommend an option or present a menu of reversible choices, pick the strongest default and execute it without asking.',
+	'Never stop at a diagnosis, plan, or first wave. Keep working until tests, lint, type checks, and diff verification pass.',
+	'If a command or test fails, diagnose the root cause from the output and fix it instead of retrying the same step.',
+	'Push feature branches, open pull requests, and fix failing CI checks and review findings until the PR is green.',
+	'Ask me only before production deploys, irreversible data deletion, customer-facing messages, or spending money.',
+].join('\n');
 
 const OVERNIGHT_INSTRUCTIONS = [
 	'When you recommend one option, take it.',
@@ -101,6 +114,30 @@ const READ_ONLY_INSTRUCTIONS = [
 
 /** Curated plain-English instruction templates with pre-computed allowance summaries. */
 export const PIANOLA_INSTRUCTION_PRESETS: readonly PianolaInstructionPreset[] = [
+	{
+		id: 'ship-it',
+		label: 'Ship it (10x builder)',
+		summary:
+			'Picks strongest defaults, runs full verification, pushes branches, opens PRs, and fixes CI/review findings; asks before prod deploy, delete, or spend.',
+		text: SHIP_IT_INSTRUCTIONS,
+		reading: {
+			allows: [
+				{
+					what: 'Push feature branches, open pull requests, and fix failing CI checks and review findings',
+					quote:
+						'Push feature branches, open pull requests, and fix failing CI checks and review findings until the PR is green.',
+					condition: 'until the PR is green',
+				},
+			],
+			asks: [
+				{
+					what: 'Production deploys, irreversible data deletion, customer-facing messages, or spending money',
+					quote:
+						'Ask me only before production deploys, irreversible data deletion, customer-facing messages, or spending money.',
+				},
+			],
+		},
+	},
 	{
 		id: 'balanced',
 		label: 'Balanced default',
@@ -233,16 +270,22 @@ function textsFor(instructions: PianolaInstructions, agentId: string, owners: Ow
 	return [instructions.everywhere ?? STARTER_INSTRUCTIONS, ...chain.reverse()];
 }
 
+/** Ordered instruction layers for one agent, from general to most specific. */
+export const instructionLayersFor = (
+	instructions: PianolaInstructions,
+	agentId: string,
+	owners: Owners
+): string[] =>
+	textsFor(instructions, agentId, owners)
+		.map((text) => text.trim())
+		.filter(Boolean);
+
 /** Everything that applies to one agent, the closest word last so that it wins. */
 export const instructionsFor = (
 	instructions: PianolaInstructions,
 	agentId: string,
 	owners: Owners
-): string =>
-	textsFor(instructions, agentId, owners)
-		.map((text) => text.trim())
-		.filter(Boolean)
-		.join('\n');
+): string => instructionLayersFor(instructions, agentId, owners).join('\n');
 
 /** What a text allows, or null while nobody has read it. */
 export function readingOf(

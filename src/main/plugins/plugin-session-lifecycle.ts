@@ -2,6 +2,8 @@
 import { nativeCurrentTurns } from '../pianola/current-turn';
 import * as crypto from 'node:crypto';
 import * as os from 'node:os';
+import { createPluginAiTab } from './plugin-ai-tab';
+import type { NewTabDefaultSettings } from '../../shared/newTabDefaults';
 import type { PluginSessionMetadata } from './plugin-host-handlers';
 import type { PianolaSupervisor, AutoWatchSession } from '../pianola/pianola-supervisor';
 import { logger } from '../utils/logger';
@@ -14,6 +16,7 @@ export function createPluginSessionLifecycle(deps: {
 	getActiveSessionId: () => string;
 	setActiveSessionId: (id: string) => void;
 	getSupervisor: () => Pick<PianolaSupervisor, 'autoWatchNewSessions'> | null | undefined;
+	getNewTabSettings: () => NewTabDefaultSettings;
 }) {
 	/**
 	 * Create and flush a new plugin session without overwriting an existing ID. Stage native
@@ -72,17 +75,7 @@ export function createPluginSessionLifecycle(deps: {
 			executionQueue: [],
 			activeTimeMs: 0,
 			aiTabs: [
-				{
-					id: tabId,
-					agentSessionId: null,
-					name: null,
-					starred: false,
-					logs: [],
-					inputValue: '',
-					stagedImages: [],
-					createdAt: now,
-					state: 'idle',
-				},
+				createPluginAiTab({ id: tabId, createdAt: now, settings: deps.getNewTabSettings() }),
 			],
 			activeTabId: tabId,
 			closedTabHistory: [],

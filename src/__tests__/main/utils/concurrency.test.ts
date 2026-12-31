@@ -2,8 +2,12 @@
  * Tests for the bounded-concurrency helpers.
  */
 
-import { describe, it, expect } from 'vitest';
-import { ConcurrencyLimiter, mapWithConcurrency } from '../../../main/utils/concurrency';
+import { describe, it, expect, vi } from 'vitest';
+import {
+	ConcurrencyLimiter,
+	createSingleFlight,
+	mapWithConcurrency,
+} from '../../../main/utils/concurrency';
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -70,5 +74,31 @@ describe('mapWithConcurrency', () => {
 			return ms;
 		});
 		expect(result).toEqual([30, 10, 20]);
+	});
+});
+
+describe('createSingleFlight', () => {
+	it('shares a running call per key and starts a new one after it settles', async () => {
+		const share = createSingleFlight<string>();
+		const start = vi.fn(async () => 'done');
+
+		await expect(
+			Promise.all([share('a', start), share('a', start), share('b', start)])
+		).resolves.toEqual(['done', 'done', 'done']);
+		expect(start).toHaveBeenCalledTimes(2);
+
+		await share('a', start);
+		expect(start).toHaveBeenCalledTimes(3);
+	});
+
+	it('rejects every sharer and does not remember the failure', async () => {
+		const share = createSingleFlight<string>();
+		const fail = vi.fn(async (): Promise<string> => {
+			throw new Error('down');
+		});
+
+		const settled = await Promise.allSettled([share('a', fail), share('a', fail)]);
+		expect(settled.map((s) => s.status)).toEqual(['rejected', 'rejected']);
+		await expect(share('a', async () => 'up')).resolves.toBe('up');
 	});
 });

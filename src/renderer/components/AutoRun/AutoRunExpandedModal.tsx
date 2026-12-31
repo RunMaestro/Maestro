@@ -586,6 +586,7 @@ export function AutoRunExpandedModal({
 							theme={theme}
 							batchState={batchRunState}
 							errorPaused={playbookView.errorPaused}
+							layout="row"
 						/>
 						<div className="flex items-center gap-4 min-w-0">
 							<div className="flex-1 min-w-0">

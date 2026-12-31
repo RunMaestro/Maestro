@@ -155,11 +155,6 @@ done
 # Drop them before anything else runs; git rediscovers the repository from the cwd.
 unset $(git rev-parse --local-env-vars)
 
-# Preflight: on macOS the real-watcher suites need fseventsd to deliver events in
-# seconds. A stalled service fails ~10 suites after a 13-minute run and reads as
-# a regression; name the cause up front instead. See the script for details.
-node scripts/check-fsevents-latency.mjs || exit 1
-
 # Validate the PUSHED COMMITS, not the working tree. Several agents share one
 # checkout, so the working tree carries other agents' uncommitted files; checked
 # in place, those failed pushes that never contained them, and agents pushed with
@@ -171,6 +166,7 @@ node scripts/check-fsevents-latency.mjs || exit 1
 # commit out into a temporary detached worktree that shares this node_modules,
 # validate there, and remove it on exit, pass or fail.
 validate_shas=""
+already_passed=0
 while read -r local_ref local_sha remote_ref remote_sha; do
 	[ -z "$local_ref$remote_ref" ] && continue
 	case "$local_sha" in "$z40" | "") continue ;; esac
@@ -182,8 +178,25 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 			;;
 	esac
 	case " $validate_shas " in *" $commit "*) continue ;; esac
+	# The same files already passed all of validate:push here, with the same
+	# lockfile, installed packages and Node. Only a full pass of a clean checkout
+	# is recorded (scripts/lib/push-pass.mjs); any other answer runs the checks.
+	if node scripts/heavy-check.mjs --passed "$commit"; then
+		echo "[pre-push] $commit already passed validate:push; skipping it."
+		already_passed=1
+		continue
+	fi
 	validate_shas="$validate_shas $commit"
 done <"$refs_file"
+
+if [ -z "$validate_shas" ] && [ "$already_passed" -eq 1 ]; then
+	exit 0
+fi
+
+# Preflight: on macOS the real-watcher suites need fseventsd to deliver events in
+# seconds. A stalled service fails ~10 suites after a 13-minute run and reads as
+# a regression; name the cause up front instead. See the script for details.
+node scripts/check-fsevents-latency.mjs || exit 1
 
 repo_root=$(git rev-parse --show-toplevel)
 head_sha=$(git rev-parse --verify --quiet HEAD)

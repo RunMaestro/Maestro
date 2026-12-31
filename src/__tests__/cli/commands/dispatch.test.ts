@@ -239,6 +239,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'send_command',
+					automated: true,
 					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Hello world',
@@ -400,6 +401,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'new_ai_tab_with_prompt',
+					automated: true,
 					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					prompt: 'Open a new conversation',
@@ -516,6 +518,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'send_command',
+					automated: true,
 					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Hello world',
@@ -542,6 +545,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'new_ai_tab_with_prompt',
+					automated: true,
 					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					prompt: 'Open a new conversation',
@@ -567,6 +571,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'new_ai_tab_with_prompt',
+					automated: true,
 					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					prompt: 'Open a new conversation',
@@ -600,6 +605,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'send_command',
+					automated: true,
 					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Follow up',
@@ -643,6 +649,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'send_command',
+					automated: true,
 					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Follow up',
@@ -777,6 +784,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'send_command',
+					automated: true,
 					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Concurrent message',
@@ -869,6 +877,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'enqueue_command',
+					automated: true,
 					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Second task',
@@ -1279,6 +1288,19 @@ describe('dispatch command', () => {
 			});
 		});
 
+		// No person typed a dispatch, so the host keeps the agent's Nudge Message off it.
+		it.each([
+			['send_command', {}],
+			['enqueue_command', { queue: true }],
+			['new_ai_tab_with_prompt', { newTab: true }],
+		])('marks the message as automated on %s', async (type, options) => {
+			const sendCommand = stubClient({ success: true, tabId: 'tab-1', queued: true, itemId: 'q1' });
+
+			await runDispatch('agent-abc', 'look', options);
+
+			expect(sendCommand.mock.calls[0][0]).toMatchObject({ type, automated: true });
+		});
+
 		it('sends no mentionRouting without the flag, so the wording decides', async () => {
 			const sendCommand = stubClient({ success: true });
 
@@ -1346,6 +1368,7 @@ describe('dispatch command', () => {
 				expect(dispatchId).toEqual(expect.any(String));
 				expect(sent).toEqual({
 					type: 'new_ai_tab_with_prompt',
+					automated: true,
 					sessionId: 'agent-abc-123',
 					prompt: 'look at this, @Backend',
 					background: true,

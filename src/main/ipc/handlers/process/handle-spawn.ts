@@ -16,6 +16,7 @@ import { RESTART_COMMITTED_SPAWN_ERROR } from '../../../process-manager/constant
 import { AgentDetector } from '../../../agents';
 import { checkBinaryExists, checkCustomPath } from '../../../agents/path-prober';
 import { withOpenCodeUserDenyRules } from '../../../agents/opencode-config';
+import { withEffortSupport } from '../../../agents/opencode-effort';
 import { resolveMaestroCliScriptPath } from '../../../cue/cue-cli-executor';
 import { hostCallerRuns } from '../../../agent-run/caller-identity';
 import { getAutoRunStateTracker } from '../../../autorun/autorun-state-tracker';
@@ -264,7 +265,6 @@ export async function handleProcessSpawn(
 		config.pianolaQueueItemId,
 		config.transcriptBoundaryId
 	);
-	config = prepareDrivenTurn(config);
 	const proofCleanup: { release?: () => void; privatePrompt?: boolean; notStarted: boolean } = {
 		notStarted: true,
 	};
@@ -663,6 +663,9 @@ async function handleProcessSpawnImpl(
 	if (agent?.id === 'antigravity' && isReadOnly) {
 		harnessControlMode = 'current';
 	}
+	config = prepareDrivenTurn(config, { native: harnessControlMode === 'native' });
+	const drivenEffectivePermissionMode =
+		config.permissionMode ?? (config.readOnlyMode === true ? 'readonly' : undefined);
 	const ompWorkbenchWarmRpc =
 		isLocalWorkbenchNative &&
 		ompWorkbenchSettings?.warmRpc === true &&
@@ -690,16 +693,26 @@ async function handleProcessSpawnImpl(
 	// Agent config options and session overrides (session-level wins). Read once:
 	// a quota replay may run minutes later and has to be the turn the user sent,
 	// not one built from settings they changed since.
-	const overrideInput = {
-		agentConfigValues,
-		sessionCustomModel: config.sessionCustomModel,
-		sessionCustomEffort: config.sessionCustomEffort,
-		sessionCustomArgs: config.sessionCustomArgs,
-		sessionCustomEnvVars: config.sessionCustomEnvVars,
-		sessionCyberAccessProgram: config.sessionCyberAccessProgram,
-		readOnlyMode: isReadOnly,
-		inheritedEnv: inheritedSpawnEnv({ remote: isSshEnabled, globalShellEnvVars }),
-	};
+	// `agentBinary` is the binary before any TUI, shell or SSH transform further down.
+	const agentBinary =
+		config.sessionCustomPath ||
+		(invalidLocalCustomPath ? agent?.path : undefined) ||
+		config.command;
+	const overrideInput = await withEffortSupport(
+		config.toolType,
+		{ command: agentBinary, remote: isSshEnabled },
+		{
+			agentConfigValues,
+			sessionCustomModel: config.sessionCustomModel,
+			sessionCustomEffort: config.sessionCustomEffort,
+			sessionCustomArgs: config.sessionCustomArgs,
+			sessionCustomEnvVars: config.sessionCustomEnvVars,
+			sessionCyberAccessProgram: config.sessionCyberAccessProgram,
+			readOnlyMode: isReadOnly,
+			inheritedEnv: inheritedSpawnEnv({ remote: isSshEnabled, globalShellEnvVars }),
+		}
+	);
+	signal.throwIfAborted();
 	const configResolution = applyAgentConfigOverrides(
 		agent,
 		buildAgentArgs(agent, buildArgsInput),
@@ -714,11 +727,11 @@ async function handleProcessSpawnImpl(
 		!isSshEnabled;
 	const nativeAcpBaseArgs = useAntigravityAcp
 		? buildAntigravityAcpArgs(
-				effectivePermissionMode,
+				drivenEffectivePermissionMode,
 				config.sessionAdditionalDirectories?.map((dir) => dir.path)
 			)
 		: harnessControlMode === 'native' && agent
-			? buildNativeAcpBaseArgs(agent, effectivePermissionMode)
+			? buildNativeAcpBaseArgs(agent, drivenEffectivePermissionMode)
 			: null;
 	// Antigravity ACP negotiates model & effort over ACP protocol methods, not CLI flags.
 	const nativeAcpArgs = nativeAcpBaseArgs
@@ -729,8 +742,10 @@ async function handleProcessSpawnImpl(
 	const nativeRpcProtocolId =
 		(harnessControlMode === 'native' && agent ? nativeRpcProtocol(agent.id) : null) ?? undefined;
 	const nativeRpcBaseArgs =
-		nativeRpcProtocolId && agent ? buildNativeRpcBaseArgs(agent, effectivePermissionMode) : null;
-	const nativeRpcArgs = nativeRpcBaseArgs
+		nativeRpcProtocolId && agent
+			? buildNativeRpcBaseArgs(agent, drivenEffectivePermissionMode)
+			: null;
+	let nativeRpcArgs = nativeRpcBaseArgs
 		? applyAgentConfigOverrides(agent, nativeRpcBaseArgs, overrideInput).args
 		: undefined;
 
@@ -1165,14 +1180,15 @@ async function handleProcessSpawnImpl(
 	// A turn of Pianola's on Oh My Pi asks Maestro before each call, or it does not start.
 	if (config.toolType === 'omp' && isGuardedTurn(config.sessionId)) {
 		try {
-			finalArgs = [
-				...finalArgs,
-				...(await prepareToolGuardArgs({
-					sessionId: config.sessionId,
-					tabId: config.tabId,
-					userDataDir: app.getPath('userData'),
-				})),
-			];
+			const guardArgs = await prepareToolGuardArgs({
+				sessionId: config.sessionId,
+				tabId: config.tabId,
+				userDataDir: app.getPath('userData'),
+			});
+			finalArgs = [...finalArgs, ...guardArgs];
+			if (nativeRpcArgs) {
+				nativeRpcArgs = [...nativeRpcArgs, ...guardArgs];
+			}
 		} catch (e) {
 			return refuseSpawn('Pianola could not guard this turn, so it was not started.', {
 				cleanup: true,
@@ -1423,10 +1439,7 @@ async function handleProcessSpawnImpl(
 	// so PATH and other environment variables are available. This ensures cross-platform
 	// compatibility and correct agent behavior.
 	// ========================================================================
-	let commandToSpawn =
-		config.sessionCustomPath ||
-		(invalidLocalCustomPath ? agent?.path : undefined) ||
-		config.command;
+	let commandToSpawn = agentBinary;
 	let argsToSpawn = finalArgs;
 	let useShell = false;
 	let sshRemoteUsed: SshRemoteConfig | null = null;

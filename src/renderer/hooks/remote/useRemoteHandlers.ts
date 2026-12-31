@@ -150,6 +150,7 @@ function remoteLaunchSettings(session: Session, tab: Session['aiTabs'][number]) 
 	const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(tab, session);
 	return {
 		codexTransport: session.codexTransport,
+		harnessControlMode: session.harnessControlMode,
 		cwd: session.cwd,
 		sessionCustomPath: session.customPath,
 		sessionCustomArgs: session.customArgs,
@@ -513,6 +514,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			const sendToHost = async (namesTab = false) => {
 				let refusal: string | undefined;
 				const receipt = await sendHostedTurn(session, writeTabId, command, images ?? [], {
+					automated: true,
 					...(namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}),
 					onRefused: (message) => {
 						refusal = message;

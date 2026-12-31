@@ -254,6 +254,30 @@ describe('QuitConfirmModal', () => {
 			expect(onQuitWhenIdle).toHaveBeenCalledWith({ resumeAutoRuns: false });
 		});
 
+		it('shows no option when the only Auto Run is paused on an error, and still saves it', () => {
+			startResumableRun();
+			useBatchStore.setState({
+				batchRunStates: {
+					'agent-a': { ...DEFAULT_BATCH_STATE, isRunning: true, errorPaused: true },
+				},
+			});
+			const onConfirmQuit = vi.fn();
+			renderWithLayerStack(
+				<QuitConfirmModal
+					theme={testTheme}
+					busyAgentCount={0}
+					busyAgentNames={[]}
+					activeCueRunCount={2}
+					onConfirmQuit={onConfirmQuit}
+					onCancel={vi.fn()}
+				/>
+			);
+			expect(screen.queryByTestId('quit-autorun-resume-option')).not.toBeInTheDocument();
+
+			fireEvent.click(screen.getByRole('button', { name: 'Quit Anyway' }));
+			expect(onConfirmQuit).toHaveBeenCalledWith({ resumeAutoRuns: true });
+		});
+
 		it('shows no option when no Auto Run can resume', () => {
 			renderWithLayerStack(
 				<QuitConfirmModal

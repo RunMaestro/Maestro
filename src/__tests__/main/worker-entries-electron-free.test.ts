@@ -15,7 +15,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { transformSync } from 'esbuild';
+import { transform } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 
 const SRC = path.resolve(__dirname, '../..');
@@ -36,32 +36,6 @@ const WORKER_ENTRIES = [
 /** Packages that load `electron` the moment they are required. */
 const ELECTRON_BOUND = /^(electron|electron-store|electron-updater|@sentry\/electron)(\/|$)/;
 
-/** The worker graphs overlap, so each file is transpiled once for the whole suite. */
-const requiresByFile = new Map<string, string[]>();
-
-/**
- * Module specifiers a file requires at load time, as the CommonJS build emits it.
- * esbuild, not `ts.transpileModule`: that one builds a whole program per file,
- * which took 7 to 10 s for the largest graph on Windows CI.
- */
-function loadTimeRequires(file: string): string[] {
-	const known = requiresByFile.get(file);
-	if (known) return known;
-	const { code } = transformSync(fs.readFileSync(file, 'utf8'), {
-		sourcefile: file,
-		loader: file.endsWith('x') ? 'tsx' : 'ts',
-		format: 'cjs',
-		target: 'es2020',
-		// Emit `import()` as a `require`, as tsc does, so one at the top level counts.
-		supported: { 'dynamic-import': false },
-	});
-	// A load-time require sits in a statement at column 0; a lazy one is
-	// indented inside a function body.
-	const requires = [...code.matchAll(/^\S.*?\brequire\("([^"]+)"\)/gm)].map((match) => match[1]);
-	requiresByFile.set(file, requires);
-	return requires;
-}
-
 /** A file the walker transpiles. A data module (`.json`) requires nothing, so it is a leaf. */
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
 
@@ -74,39 +48,94 @@ function resolveRelative(fromFile: string, specifier: string): string | null {
 	return null;
 }
 
+interface LoadTimeImport {
+	specifier: string;
+	/** The code file a relative specifier names; null for a package or a data module. */
+	file: string | null;
+}
+
+/** The worker graphs overlap, so each file is transpiled once for the whole suite. */
+const importsByFile = new Map<string, Promise<LoadTimeImport[]>>();
+
+/** What a file requires at load time, as the CommonJS build emits it. */
+function loadTimeImports(file: string): Promise<LoadTimeImport[]> {
+	let imports = importsByFile.get(file);
+	if (!imports) {
+		imports = readLoadTimeImports(file);
+		importsByFile.set(file, imports);
+	}
+	return imports;
+}
+
+async function readLoadTimeImports(file: string): Promise<LoadTimeImport[]> {
+	const { code } = await transform(await fs.promises.readFile(file, 'utf8'), {
+		sourcefile: file,
+		loader: file.endsWith('x') ? 'tsx' : 'ts',
+		format: 'cjs',
+		target: 'es2020',
+		// Emit `import()` as a `require`, as tsc does, so one at the top level counts.
+		supported: { 'dynamic-import': false },
+	});
+	// A load-time require sits in a statement at column 0; a lazy one is
+	// indented inside a function body.
+	return [...code.matchAll(/^\S.*?\brequire\("([^"]+)"\)/gm)].map(([, specifier]) => ({
+		specifier,
+		file: specifier.startsWith('.') ? resolveRelative(file, specifier) : null,
+	}));
+}
+
+/**
+ * Every file `entry` loads, with its imports. Files are transpiled in parallel: one
+ * blocking `transformSync` after another took 1.5 to 11 s for the largest graph
+ * (180 files) on Windows CI, past the test timeout on a busy runner.
+ */
+async function loadGraph(entry: string): Promise<Map<string, LoadTimeImport[]>> {
+	const graph = new Map<string, LoadTimeImport[]>();
+	const load = async (file: string): Promise<void> => {
+		if (graph.has(file)) return;
+		graph.set(file, []);
+		const imports = await loadTimeImports(file);
+		graph.set(file, imports);
+		await Promise.all(imports.map((imported) => imported.file && load(imported.file)));
+	};
+	await load(entry);
+	return graph;
+}
+
 /**
  * Each import chain from `entry` that ends in an Electron-bound package.
  * `entry` is relative to `src/`, or absolute. `path.resolve` keeps an absolute
  * entry as given: `path.join` would glue a temp dir on another drive (C: vs
  * the D: checkout on Windows CI) under `src/`.
  */
-function electronChains(entry: string): string[] {
+async function electronChains(entry: string): Promise<string[]> {
+	const root = path.resolve(SRC, entry);
+	const graph = await loadGraph(root);
 	const chains: string[] = [];
 	const seen = new Set<string>();
 	const visit = (file: string, chain: string[]) => {
 		if (seen.has(file)) return;
 		seen.add(file);
 		const here = [...chain, path.relative(SRC, file)];
-		for (const specifier of loadTimeRequires(file)) {
-			if (ELECTRON_BOUND.test(specifier)) {
-				chains.push([...here, specifier].join(' -> '));
-			} else if (specifier.startsWith('.')) {
-				const resolved = resolveRelative(file, specifier);
-				if (resolved) visit(resolved, here);
+		for (const imported of graph.get(file) ?? []) {
+			if (ELECTRON_BOUND.test(imported.specifier)) {
+				chains.push([...here, imported.specifier].join(' -> '));
+			} else if (imported.file) {
+				visit(imported.file, here);
 			}
 		}
 	};
-	visit(path.resolve(SRC, entry), []);
+	visit(root, []);
 	return chains;
 }
 
 describe('worker thread entries never load electron', () => {
-	it.each(WORKER_ENTRIES)('%s', (entry) => {
+	it.each(WORKER_ENTRIES)('%s', async (entry) => {
 		expect(fs.existsSync(path.join(SRC, entry))).toBe(true);
-		expect(electronChains(entry)).toEqual([]);
+		expect(await electronChains(entry)).toEqual([]);
 	});
 
-	it('flags a load-time electron import but not a lazy one', () => {
+	it('flags a load-time electron import but not a lazy one', async () => {
 		const dir = fs.mkdtempSync(path.join(fs.realpathSync(require('os').tmpdir()), 'worker-graph-'));
 		try {
 			fs.writeFileSync(
@@ -127,7 +156,7 @@ describe('worker thread entries never load electron', () => {
 				path.join(dir, 'entry.ts'),
 				"import { f } from './lazy';\nimport { s } from './typeonly';\nimport { p } from './eager';\nimport prices from './prices.json';\nexport default [f, s, p, prices];\n"
 			);
-			const chains = electronChains(path.join(dir, 'entry.ts'));
+			const chains = await electronChains(path.join(dir, 'entry.ts'));
 			expect(chains).toHaveLength(1);
 			expect(chains[0]).toMatch(/eager\.ts -> electron$/);
 		} finally {

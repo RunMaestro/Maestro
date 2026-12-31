@@ -134,7 +134,15 @@ export function mergeMemoryDuplicate(
  * Null when the order or the authority is unclear; then neither may pass for current.
  */
 export function outdatedOf(a: ContextualMemory, b: ContextualMemory): ContextualMemory | null {
-	if (a.validFrom === null || b.validFrom === null || a.validFrom === b.validFrom) return null;
+	if (a.validFrom === null && b.validFrom === null) return null;
+	if (a.validFrom === null || b.validFrom === null) {
+		const [undated, dated] = a.validFrom === null ? [a, b] : [b, a];
+		if (!undated.pinned && dated.support === 'explicit' && hasCorrectionEvidence(dated)) {
+			return undated;
+		}
+		return null;
+	}
+	if (a.validFrom === b.validFrom) return null;
 	const [older, newer] = a.validFrom < b.validFrom ? [a, b] : [b, a];
 	const stands =
 		!older.pinned &&

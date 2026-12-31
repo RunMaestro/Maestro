@@ -84,6 +84,12 @@ describe('portfolio storage validation', () => {
 		expect(
 			validatePianolaAsksFile({ asks: [ask, { ...ask, id: 'bad', updatedAt: 'not-a-date' }] }).asks
 		).toEqual([ask]);
+		const withOptions = { ...ask, options: [{ label: 'Go', value: 'go', recommended: true }] };
+		expect(
+			validatePianolaAsksFile({
+				asks: [withOptions, { ...ask, id: 'bad', options: [{ label: 'Go' }] }],
+			}).asks
+		).toEqual([withOptions]);
 	});
 });
 
@@ -107,6 +113,13 @@ describe('portfolio derivation', () => {
 		expect(merged.asks).toHaveLength(1);
 		expect(dedupeAsk([ask], { ...incoming, severity: 'critical' }).ask.severity).toBe('critical');
 		expect(dedupeAsk([ask], incoming, true).asks.map((a) => a.id)).toEqual(['a', 'b']);
+	});
+	it('gives a replaced ask a later version even when both were raised in the same millisecond', () => {
+		const incoming = { ...ask, id: 'b', title: 'Another question' };
+		const once = dedupeAsk([ask], incoming).ask;
+		const twice = dedupeAsk([once], incoming).ask;
+		expect(Date.parse(once.updatedAt)).toBeGreaterThan(Date.parse(ask.updatedAt));
+		expect(Date.parse(twice.updatedAt)).toBeGreaterThan(Date.parse(once.updatedAt));
 	});
 	it('refuses another unfinished plan in a program but accepts a replacement or completed predecessor', () => {
 		expect(() => assertOneActivePlanPerProgram({ ...plan, id: 'other' }, [plan])).toThrow(
@@ -285,5 +298,47 @@ describe('portfolio derivation', () => {
 			'watch-paused',
 			'rule-answer-refused',
 		]);
+	});
+
+	it('keeps goals completed within 24h even when created earlier, and drops older completions', () => {
+		const nowIso = '2026-10-20T12:00:00.000Z';
+		const nowMs = Date.parse(nowIso);
+		const recentFinished = {
+			id: 'plan-recent',
+			title: 'Started 3 days ago, finished 2h ago',
+			createdAt: nowMs - 3 * 86_400_000,
+			completedAt: nowMs - 2 * 3_600_000,
+			tasks: [{ id: 't1', title: 'Done', prompt: 'p', dependsOn: [], status: 'done' as const }],
+		};
+		const legacyFinished = {
+			id: 'plan-legacy',
+			title: 'Legacy plan with run completion timestamp',
+			createdAt: nowMs - 4 * 86_400_000,
+			tasks: [{ id: 't1', title: 'Done', prompt: 'p', dependsOn: [], status: 'done' as const }],
+		};
+		const staleFinished = {
+			id: 'plan-stale',
+			title: 'Finished 26h ago',
+			createdAt: nowMs - 3 * 86_400_000,
+			completedAt: nowMs - 26 * 3_600_000,
+			tasks: [{ id: 't1', title: 'Done', prompt: 'p', dependsOn: [], status: 'done' as const }],
+		};
+		const brief = derivePianolaBrief(
+			[],
+			[recentFinished, legacyFinished, staleFinished],
+			[],
+			[],
+			{
+				'plan-legacy:t1': {
+					id: 'run-legacy',
+					completedAt: new Date(nowMs - 4 * 3_600_000).toISOString(),
+					checks: [],
+				},
+			},
+			nowIso
+		);
+		expect(brief.goals?.map((goal) => goal.id)).toEqual(['plan-recent', 'plan-legacy']);
+		expect(brief.goals?.[0].completedAt).toBe(nowMs - 2 * 3_600_000);
+		expect(brief.goals?.[1].completedAt).toBe(nowMs - 4 * 3_600_000);
 	});
 });

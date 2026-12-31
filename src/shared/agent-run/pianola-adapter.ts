@@ -112,6 +112,34 @@ export function pianolaTaskAgentRunId(planId: string, taskId: string): string {
 	return `pianola:${planId}:${taskId}`;
 }
 
+/**
+ * True when an AgentRun (incoming payload or persisted record) is owned by
+ * Pianola orchestration (explicit `pianola:` id, `pianola:` source, or
+ * `metadata.pianola` tag). Workers must never forge or overwrite these runs.
+ */
+export function isPianolaManagedRun(
+	run: { id?: unknown; source?: unknown; metadata?: unknown } | null | undefined
+): boolean {
+	if (!run) return false;
+	if (typeof run.id === 'string' && run.id.trim().toLowerCase().startsWith('pianola:')) {
+		return true;
+	}
+	if (typeof run.source === 'string' && run.source.trim().toLowerCase().startsWith('pianola:')) {
+		return true;
+	}
+	return isRecord(run.metadata) && Boolean(run.metadata.pianola);
+}
+
+/**
+ * True when a caller attempts to stamp `metadata.reviewedCommit` through an
+ * untrusted CLI/IPC record path instead of Pianola's independent verifier.
+ */
+export function hasUntrustedReviewedCommit(
+	run: { metadata?: unknown } | null | undefined
+): boolean {
+	return isRecord(run?.metadata) && run.metadata.reviewedCommit !== undefined;
+}
+
 function inferCampaignStatus(tasks: readonly PianolaTaskLike[]): CampaignStatus {
 	if (tasks.some((task) => task.status === 'failed' || task.status === 'blocked')) return 'blocked';
 	if (tasks.some((task) => task.status === 'running')) return 'running';

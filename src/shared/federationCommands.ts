@@ -34,6 +34,19 @@ export interface PairedStationConfig {
 	createdAt: number;
 }
 
+/** The headless host on this computer as a station (`hostAttach.ts`): never paired, never stored. */
+export interface LocalStationConfig extends Omit<PairedStationConfig, 'transport'> {
+	/** `origin` is the host's data directory. */
+	transport: { kind: 'local'; origin: string };
+}
+
+/** A station the mirror reaches without SSH. */
+export type DirectStationConfig = PairedStationConfig | LocalStationConfig;
+
+export function isLocalStation(station: DirectStationConfig): station is LocalStationConfig {
+	return station.transport.kind === 'local';
+}
+
 /**
  * The answer while the main-process peer mirror is not running: before boot started it, or after
  * quit stopped it. Federation itself is always on.

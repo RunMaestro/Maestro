@@ -492,4 +492,29 @@ describe('RecallModal', () => {
 		fireEvent.click(screen.getByTestId('recall-timeline-clear'));
 		expect(screen.getAllByTestId('recall-hit')).toHaveLength(2);
 	});
+
+	it('places the time strip beside the search box aligned with the preview when wide, and stacks it when squeezed', () => {
+		// Shared setup reports offsetWidth = 1000px: default preview is 480px, leaving 520px for search.
+		renderModal();
+		typeQuery('needle');
+		const searchBar = screen.getByTestId('recall-search-bar');
+		const timeline = screen.getByTestId('recall-timeline');
+		expect(searchBar.contains(timeline)).toBe(true);
+		expect(timeline.getAttribute('data-layout')).toBe('inline');
+		expect(timeline.style.width).toBe(`${Math.round(1000 * RECALL_PREVIEW_SHARE)}px`);
+		expect(screen.getByTestId('recall-timeline-readout').textContent).not.toContain('2 messages');
+		expect(fireEvent.mouseDown(timeline)).toBe(false);
+
+		// A narrow preview (< 360px) drops the strip back to full-width stacked mode.
+		cleanup();
+		localStorage.setItem(RECALL_PREVIEW_WIDTH_KEY, '300');
+		renderModal();
+		typeQuery('needle');
+		const stackedSearchBar = screen.getByTestId('recall-search-bar');
+		const stackedTimeline = screen.getByTestId('recall-timeline');
+		expect(stackedSearchBar.contains(stackedTimeline)).toBe(false);
+		expect(stackedTimeline.getAttribute('data-layout')).toBe('stacked');
+		expect(stackedTimeline.style.width).toBe('');
+		expect(screen.getByTestId('recall-timeline-readout').textContent).toContain('2 messages');
+	});
 });

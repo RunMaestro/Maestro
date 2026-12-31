@@ -310,6 +310,7 @@ describe('settingsStore', () => {
 				autoSelectProvider: true,
 				defaultLookbackDays: 7,
 				defaultMode: 'rich',
+				includeComputerHistory: false,
 			});
 			expect(state.wakatimeApiKey).toBe('');
 			expect(state.wakatimeEnabled).toBe(false);

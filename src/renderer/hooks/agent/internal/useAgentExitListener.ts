@@ -45,6 +45,7 @@ import {
 	resolveQueuedItemTarget,
 	settleClosedTabCopy,
 } from '../../../utils/tabHelpers';
+import { foldParkedIntoOpenTabs } from '../../../../shared/aiTabTurnState';
 import { summarizeAnswer } from '../../../../shared/maestro-lib/turns/summary';
 import { historyEntryTabName } from '../../../../shared/maestro-lib/store/tab-display';
 import { generateId } from '../../../utils/ids';
@@ -95,6 +96,45 @@ export interface UseAgentExitListenerDeps {
 	activeHiddenToolRef: React.RefObject<
 		Map<string, { toolName: string; toolState?: ToolProgressState }>
 	>;
+}
+
+/**
+ * Dequeue the item the post-reducer dispatch will spawn (`queuedItemToProcess`) and
+ * mark its target tab busy, in lockstep with that spawn. Without this the item stays
+ * queued and the deferred dispatch sends it again. `orphans` is the parked list as the
+ * caller leaves it after this exit, `held` the tabs whose items may not run yet. Returns
+ * undefined when that dispatch is not this state's to make.
+ */
+function dispatchSelectedQueueItem(
+	s: Session,
+	orphans: AITab[],
+	selectedItemId: string | undefined,
+	held: Parameters<typeof takeNextRunnableQueueItem>[1]
+): Session | undefined {
+	const { item: next, remaining } = takeNextRunnableQueueItem(s.executionQueue, held);
+	if (!selectedItemId || !next || next.id !== selectedItemId) return undefined;
+	const target = resolveQueuedItemTarget(
+		{ ...s, orphanedThinkingTabs: orphans.length > 0 ? orphans : undefined },
+		next
+	);
+	if (!target) return undefined;
+	return {
+		...s,
+		aiTabs: mapSessionTab(s.aiTabs, target.tabId, (tab) => markTabRunningQueuedItem(tab, next, s)),
+		orphanedThinkingTabs:
+			orphans.length > 0
+				? mapSessionTab(orphans, target.tabId, (tab) => ({
+						...markTabRunningQueuedItem(tab, next, s),
+						agentError: undefined,
+					}))
+				: undefined,
+		executionQueue: remaining,
+		state: 'busy' as SessionState,
+		busySource: 'ai',
+		thinkingStartTime: Date.now(),
+		currentCycleTokens: 0,
+		currentCycleBytes: 0,
+	};
 }
 
 /**
@@ -478,7 +518,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				const turnSucceeded = code === 0 && !turnRaisedError(exitingTab);
 
 				// Update state (pure function - no side effects)
-				updateSessionWith(actualSessionId, (current) => {
+				updateSessionWith(actualSessionId, (live) => {
+					const current = foldParkedIntoOpenTabs(live);
 					// A tab closed mid-turn: its history entry takes over what the turn wrote.
 					const s =
 						isFromAi && tabIdFromSession
@@ -507,8 +548,11 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							exitHeld(s)
 						);
 						const otherTabsBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
+						// Dequeue only when the post-reducer dispatch will spawn this exact item.
+						// A blocking error on another tab makes chooseNextQueuedItem select none.
 						const runNextOnOrphan =
 							!!nextItem &&
+							queuedItemToProcess?.item.id === nextItem.id &&
 							nextItem.tabId === tabIdFromSession &&
 							(nextItem.forceParallel || nextItem.readOnlyMode || !otherTabsBusy);
 
@@ -519,10 +563,14 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							// against this same orphan tab id.
 							const updatedOrphans = s.orphanedThinkingTabs.map((tab, i) => {
 								if (i !== orphanIndex) return tab;
+								// The follow-up starts a new turn, so the error the closed tab was
+								// left with no longer describes it. Nothing else clears it: the
+								// data listener only reaches tabs in aiTabs.
 								const refreshed = {
 									...tab,
 									state: 'busy' as const,
 									thinkingStartTime: Date.now(),
+									agentError: undefined,
 								};
 								// Record the queued user message on the orphan's own log so a
 								// later restore shows the background conversation. The streamed
@@ -555,8 +603,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						}
 
 						// Items queued for this orphan that can't run yet (another tab is
-						// busy): keep the orphan parked so it survives to drain once the
-						// others finish. The idle-recovery path in useQueueProcessing then
+						// busy, or a retry is counting down): keep the orphan parked so it
+						// survives to drain once the others finish. The idle-recovery path in useQueueProcessing then
 						// dispatches it when the session next goes idle.
 						const orphanHasPendingItems = s.executionQueue.some(
 							(item) => item.tabId === tabIdFromSession
@@ -567,6 +615,16 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 									? { ...tab, state: 'idle' as const, thinkingStartTime: undefined }
 									: tab
 							);
+							// The item the post-reducer dispatch spawns can belong to another tab queued
+							// behind this one. Dequeue it here, as the retire path below does, or it is
+							// sent twice.
+							const dispatched = dispatchSelectedQueueItem(
+								s,
+								updatedOrphans,
+								queuedItemToProcess?.item.id,
+								exitHeld(s)
+							);
+							if (dispatched) return dispatched;
 							const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
 							return {
 								...s,
@@ -590,45 +648,13 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						// (an invisible turn whose reply never routes to a tab). Gating on
 						// queuedItemToProcess keeps the reducer and the spawn perfectly in sync.
 						const orphansWithoutExited = s.orphanedThinkingTabs.filter((_, i) => i !== orphanIndex);
-						const { item: nextRunnable, remaining: remainingAfterNext } = takeNextRunnableQueueItem(
-							s.executionQueue,
+						const dispatched = dispatchSelectedQueueItem(
+							s,
+							orphansWithoutExited,
+							queuedItemToProcess?.item.id,
 							exitHeld(s)
 						);
-						const dispatchesNext =
-							!!queuedItemToProcess &&
-							!!nextRunnable &&
-							queuedItemToProcess.item.id === nextRunnable.id;
-
-						if (dispatchesNext && nextRunnable) {
-							// Resolve against the session WITHOUT the just-retired orphan so the
-							// target is the item's real owner (another aiTab or another
-							// still-draining orphan); we already know it isn't this orphan.
-							const sessionAfterRetire: Session = {
-								...s,
-								orphanedThinkingTabs: orphansWithoutExited,
-							};
-							const target = resolveQueuedItemTarget(sessionAfterRetire, nextRunnable);
-							if (target) {
-								return {
-									...s,
-									aiTabs: mapSessionTab(s.aiTabs, target.tabId, (tab) =>
-										markTabRunningQueuedItem(tab, nextRunnable, s)
-									),
-									orphanedThinkingTabs:
-										orphansWithoutExited.length > 0
-											? mapSessionTab(orphansWithoutExited, target.tabId, (tab) =>
-													markTabRunningQueuedItem(tab, nextRunnable, s)
-												)
-											: undefined,
-									executionQueue: remainingAfterNext,
-									state: 'busy' as SessionState,
-									busySource: 'ai',
-									thinkingStartTime: Date.now(),
-									currentCycleTokens: 0,
-									currentCycleBytes: 0,
-								};
-							}
-						}
+						if (dispatched) return dispatched;
 
 						// Nothing to dispatch - retire the orphan and recompute thinking state.
 						const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
@@ -962,13 +988,17 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						const completedSession = getSessions().find((s) => s.id === actualSessionId);
 						const completedAiTab = completedSession?.aiTabs?.find((t) => t.id === tabIdFromSession);
 						const isQuickChatReply = isQuickChatTab(completedAiTab);
+						// Pianola driven turns and internal judge handoffs are managed by Pianola's
+						// own completion notices; skipping Notification Center entries avoids unread
+						// spam on every intermediate turn.
+						const isPianolaManagedTurn =
+							!!toastData!.prompt?.startsWith(JUDGE_HANDOFF_OPENING) ||
+							isDrivenByPianola(actualSessionId);
+						if (isPianolaManagedTurn) return;
 						// A hidden tab main opened for unwatched work (a dispatch callback with
 						// no caller tab) finishes quietly: the entry still goes to the
 						// Notification Center, but nothing pops and no cue plays.
-						const isQuietReply =
-							isQuietCompletionTab(completedAiTab) ||
-							!!toastData!.prompt?.startsWith(JUDGE_HANDOFF_OPENING) ||
-							isDrivenByPianola(actualSessionId);
+						const isQuietReply = isQuietCompletionTab(completedAiTab);
 						const isViewingCompletedTab =
 							isQuickChatReply ||
 							(currentActiveSession?.id === actualSessionId &&

@@ -27,8 +27,6 @@ vi.mock('../../../renderer/services/sessionPersistenceFlush', () => ({
 
 let targets: PianolaSupervisedTarget[];
 let words: Record<string, string>;
-/** Lists that ran the moment Pianola came on. */
-let resumed: string[];
 let originalMaestro: typeof window.maestro;
 
 const shop = createMockSession({
@@ -55,29 +53,18 @@ const manager = (): Session | undefined =>
 beforeEach(() => {
 	targets = [];
 	words = {};
-	resumed = [];
-	setPianola(false);
+	setPianola(true);
 	useSessionStore.setState({ sessions: [shop, calc] });
 	originalMaestro = window.maestro;
 	window.maestro = {
 		...originalMaestro,
 		sync: { ...originalMaestro.sync, getDefaultPath: async () => '/data' },
 		fs: { ...originalMaestro.fs, mkdir: async () => undefined },
-		plugins: {
-			...originalMaestro.plugins,
-			setFirstPartyEnabled: async () => {
-				resumed = targets.filter(({ enabled }) => enabled).map(({ id }) => id);
-				return { enabled: true };
-			},
-		},
 		pianola: {
 			...originalMaestro.pianola,
 			savedInstructions: async () => ({ everywhere: null, agents: words, groups: {} }),
 			setInstructions: async ({ agentId }: { agentId: string }, text: string) => {
 				words = { ...words, [agentId]: text };
-			},
-			holdSavedWork: async () => {
-				targets = targets.map((target) => ({ ...target, enabled: false }));
 			},
 			keepAgent: async (agentId: string) => {
 				targets = [list({ id: 'one', selection: selectionOfOne(agentId, undefined, []) })];
@@ -111,13 +98,7 @@ describe('Pianola for one agent', () => {
 		});
 	});
 
-	it('holds what Pianola did for others before it comes on, not after', async () => {
-		targets = [list({})];
-		await switchAgentPianola(shop, true);
-		expect(resumed).toEqual([]);
-	});
-
-	it('shows the words saved for an agent also while Pianola is off, and can clear them', async () => {
+	it('shows the words saved for an agent it does not cover, and can clear them', async () => {
 		words = { shop: 'Deploy whenever you like.' };
 		const was = await readAgentPianola(shop);
 		expect(was).toEqual({ on: false, words: 'Deploy whenever you like.' });
@@ -126,7 +107,6 @@ describe('Pianola for one agent', () => {
 	});
 
 	it('keeps the words when the menu switches an agent off', async () => {
-		setPianola(true);
 		words = { shop: 'Leave prices to me.' };
 		targets = [list({})];
 		await switchAgentPianola(shop, false);
@@ -134,25 +114,14 @@ describe('Pianola for one agent', () => {
 		expect((await readAgentPianola(calc)).on).toBe(true);
 	});
 
-	it('covers the agent again when Pianola was switched off while the form was open', async () => {
-		setPianola(true);
-		targets = [list({})];
+	it('never switches Pianola itself on', async () => {
 		const was = await readAgentPianola(shop);
 		setPianola(false);
-		await saveAgentPianola(shop, was, was);
-		expect((await readAgentPianola(shop)).on).toBe(true);
-	});
-
-	it('saves nothing when it is switched on, edited and switched off again in the form', async () => {
-		const was = await readAgentPianola(shop);
-		await saveAgentPianola(shop, was, { on: false, words: 'Never mind.' });
-		expect(await readAgentPianola(shop)).toEqual(was);
-	});
-
-	it('leaves Pianola off when nothing was switched on', async () => {
-		const was = await readAgentPianola(shop);
-		await saveAgentPianola(shop, was, was);
+		await expect(saveAgentPianola(shop, was, { on: true, words: 'Go.' })).rejects.toThrow(
+			/switched off/
+		);
 		expect(useSettingsStore.getState().encoreFeatures.pianola).toBe(false);
 		expect(manager()).toBeUndefined();
+		expect(words).toEqual({});
 	});
 });

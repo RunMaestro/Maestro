@@ -15,7 +15,7 @@ import { tmpdir } from 'os';
 import { WebServer } from '../../../main/web-server/WebServer';
 import { DISCOVERY_PATH } from '../../../main/lite/discovery/types';
 import { PairingHost } from '../../../main/lite/pairing/host';
-import { HostPairingWindow } from '../../../main/lite/pairing/host-window';
+import { HostAccess } from '../../../main/lite/pairing/host-access';
 import { PairedDevices } from '../../../main/lite/pairing/paired-devices';
 import { CONNECT_PATH, PAIR_PATH } from '../../../main/lite/pairing/protocol';
 import { TUNNEL_PROBE_PATH } from '../../../main/tunnel-health';
@@ -194,7 +194,7 @@ describe('remote desktop paths', () => {
 	});
 
 	const access = (value: PairingHost | undefined) =>
-		vi.spyOn(HostPairingWindow.prototype, 'host', 'get').mockReturnValue(value);
+		vi.spyOn(HostAccess.prototype, 'host', 'get').mockReturnValue(value);
 
 	function get(
 		requestPath: string,
@@ -296,7 +296,7 @@ describe('remote desktop paths', () => {
 
 	it('tells a paired device to retry, not to go away, during a transport outage', async () => {
 		access(undefined);
-		vi.spyOn(HostPairingWindow.prototype, 'isTemporarilyUnavailable').mockReturnValue(true);
+		vi.spyOn(HostAccess.prototype, 'isTemporarilyUnavailable').mockReturnValue(true);
 		const answer = await get(CONNECT_PATH);
 		expect(answer.status).toBe(503);
 		expect(JSON.parse(answer.body).error).toBe('host-transport-unavailable');

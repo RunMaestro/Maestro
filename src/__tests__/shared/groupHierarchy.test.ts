@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Group } from '../../shared/types';
+import { UNGROUPED_ID } from '../../shared/statsGroupRollup';
 import {
+	agentIdsInGroups,
 	canCreateGroupInside,
 	canSetGroupParent,
 	normalizeGroupHierarchy,
@@ -170,5 +172,26 @@ describe('group hierarchy', () => {
 
 		expect(setGroupCollapsed(groups, 'project', true)).toBe(groups);
 		expect(setGroupCollapsed(groups, 'missing', false)).toBe(groups);
+	});
+});
+
+describe('agentIdsInGroups', () => {
+	const groups = [{ id: 'parent' }, { id: 'child', parentGroupId: 'parent' }, { id: 'other' }];
+	const agents = [
+		{ id: 'a-parent', groupId: 'parent' },
+		{ id: 'a-child', groupId: 'child' },
+		{ id: 'a-other', groupId: 'other' },
+		{ id: 'a-loose' },
+		{ id: 'a-dangling', groupId: 'deleted' },
+	];
+
+	it.each([
+		['a parent brings its nested groups', ['parent'], ['a-parent', 'a-child']],
+		['a nested group stands alone', ['child'], ['a-child']],
+		['several groups are a union', ['child', 'other'], ['a-child', 'a-other']],
+		['ungrouped includes a deleted group', [UNGROUPED_ID], ['a-loose', 'a-dangling']],
+		['no selection matches nothing', [], []],
+	])('%s', (_name, selected, expected) => {
+		expect(agentIdsInGroups(selected, groups, agents)).toEqual(expected);
 	});
 });

@@ -44,6 +44,73 @@ export function autoRunProgressPercent(state: AutoRunProgressInput): number {
 	return total > 0 ? clampPercent((completed / total) * 100) : 0;
 }
 
+/**
+ * The most documents the progress bar splits into segments. Past this a segment
+ * is a few pixels wide and the gaps outweigh it, so the bar is drawn whole.
+ */
+export const AUTO_RUN_MAX_SEGMENTS = 15;
+
+/** One document's share of the segmented progress bar. */
+export interface AutoRunDocumentSegment {
+	document: string;
+	/** The document's task count, used as the segment's relative width. Never 0. */
+	weight: number;
+	/** How much of the segment is filled, 0-100. */
+	percent: number;
+	/** The document's own counts, or null when they are not known. */
+	tasks: { completed: number; total: number } | null;
+	isCurrent: boolean;
+}
+
+/** The run-state fields the segments are derived from (a structural subset of `BatchRunState`). */
+export interface AutoRunSegmentsInput {
+	documents: string[];
+	currentDocumentIndex: number;
+	currentDocTasksTotal: number;
+	currentDocTasksCompleted: number;
+}
+
+/**
+ * A run's documents as segments of one bar, each as wide as its task count.
+ *
+ * `counts` is the document list's per-document task counts. They include tasks
+ * checked before the run and move while a task is in flight, but they read a
+ * reset-on-completion document's untouched original, so:
+ * - the current document takes whichever source has more tasks done;
+ * - a document the run has moved past is full, whatever its counts say.
+ * A document with no counts gets the average width, so it stays visible.
+ */
+export function autoRunDocumentSegments(
+	state: AutoRunSegmentsInput,
+	counts?: ReadonlyMap<string, { completed: number; total: number }>
+): AutoRunDocumentSegment[] {
+	const tasksPerDocument = state.documents.map((document, index) => {
+		const listed = counts?.get(document);
+		const known = listed && listed.total > 0 ? listed : null;
+		if (index !== state.currentDocumentIndex || state.currentDocTasksTotal <= 0) return known;
+		if (known && known.completed >= state.currentDocTasksCompleted) return known;
+		return { completed: state.currentDocTasksCompleted, total: state.currentDocTasksTotal };
+	});
+
+	const knownTotals = tasksPerDocument.flatMap((tasks) => (tasks ? [tasks.total] : []));
+	const averageTotal =
+		knownTotals.length > 0
+			? knownTotals.reduce((sum, total) => sum + total, 0) / knownTotals.length
+			: 1;
+
+	return state.documents.map((document, index) => {
+		const tasks = tasksPerDocument[index];
+		const isPast = index < state.currentDocumentIndex;
+		return {
+			document,
+			weight: tasks?.total ?? averageTotal,
+			percent: isPast ? 100 : tasks ? clampPercent((tasks.completed / tasks.total) * 100) : 0,
+			tasks,
+			isCurrent: index === state.currentDocumentIndex,
+		};
+	});
+}
+
 function clampPercent(value: number): number {
 	if (!Number.isFinite(value)) return 0;
 	return Math.min(100, Math.max(0, value));
