@@ -148,6 +148,15 @@ function plain(text: string): string {
 	return collapseWhitespace(stripMarkdown(text, { htmlTags: 'strip' }));
 }
 
+/** A word without the ending a sentence gave it: "reviews", "reviewed" and "reviewing" are "review". */
+function rootWord(word: string): string {
+	return word.replace(/^(.{4,}?)(?:ing|ed|(?<!s)s)$/u, '$1');
+}
+
+function subjectRoots(text: string): Set<string> {
+	return new Set([...subjectWords(text)].map(rootWord));
+}
+
 /** Share of the shorter subject's words that must be in the other one. */
 const SAME_SUBJECT_SHARE = 0.75;
 
@@ -183,7 +192,7 @@ function mergeThreads(digests: readonly ParsedDigest[]): ThreadGroup[] {
 			const name = plain(thread.name);
 			if (!name) continue;
 			const key = name.toLowerCase();
-			const words = subjectWords(name);
+			const words = subjectRoots(name);
 			// Compared with the name a group was opened under, so merges never chain.
 			let group = groups.find((g) => g.key === key || sameSubject(g.words, words));
 			if (!group) {
@@ -235,7 +244,7 @@ function collectOpenItems(days: readonly ParsedDigest[][]): OverviewOpenItem[] {
 	for (const digest of days.slice(0, OPEN_ITEM_DAYS).flatMap(openItemDigests)) {
 		for (const item of digest.open) {
 			const text = plain(item);
-			const words = subjectWords(text);
+			const words = subjectRoots(text);
 			if (!text || out.some((o) => o.text === text || sameSubject(o.words, words))) continue;
 			out.push({ text, day: digest.day, words });
 		}

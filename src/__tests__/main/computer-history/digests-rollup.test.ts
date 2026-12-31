@@ -376,6 +376,8 @@ describe('daily digest', () => {
 	});
 
 	it('catch-up covers the last days that have digests and no daily one', async () => {
+		// Past the grace in which yesterday's last window may still be closing.
+		now = NEXT_DAY + HOUR;
 		const daysAgo = (n: number) => new Date(2026, 9, 6 - n).getTime();
 		writeDigest(daysAgo(1) + 9 * HOUR);
 		writeDigest(daysAgo(3) + 9 * HOUR);
