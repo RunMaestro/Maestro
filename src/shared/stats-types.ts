@@ -10,6 +10,7 @@ import type {
 	TokenProxySkipReason,
 } from './local-models/token-proxy';
 import type { ProxyHoldoutArm, ProxyHoldoutResult } from './local-models/token-proxy-holdout';
+import type { ProxyNetSavings } from './local-models/token-proxy-savings';
 import type { DurationPercentiles } from './percentiles';
 import type { ModelTier } from './tierLevels';
 import type { PromptCadence } from './promptCadence';
@@ -1116,6 +1117,8 @@ export interface ProxyRequestUsage {
 	effectiveness?: ProxyEffectiveness;
 	/** The holdout test, one result per route and mode; empty when no conversation is in it. Absent from an older desktop. */
 	holdout?: ProxyHoldoutResult[];
+	/** What shortening saved in money, less the cache rewrites it caused. Absent from an older desktop. */
+	netSavings?: ProxyNetSavings;
 }
 
 /** One row of the "Recent compressions" list. */

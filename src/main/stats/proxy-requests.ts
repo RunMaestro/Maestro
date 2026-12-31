@@ -23,6 +23,7 @@ import type {
 } from '../../shared/stats-types';
 import { getProxyEffectiveness } from './proxy-effectiveness';
 import { getProxyHoldout } from './proxy-holdout';
+import { getProxyNetSavings } from './proxy-net-savings';
 import {
 	ADD_PROXY_REQUEST_HOLDOUT_COLUMNS,
 	ADD_PROXY_REQUEST_PRICING_COLUMNS,
@@ -248,7 +249,7 @@ const MODE_ORDER: ReadonlyArray<ProxyEffectiveMode | null> = [
 /**
  * What the proxy carried within the time range: in total, per agent, per
  * effective mode, per route, and its effectiveness (blocks, skips, timing, algorithms,
- * provider classes, the days) and the holdout test. Tokens and latency cover only the requests whose
+ * provider classes, the days), the holdout test and the net savings. Tokens and latency cover only the requests whose
  * body the proxy read: a passthrough request counts as a request and nothing
  * else.
  *
@@ -314,6 +315,7 @@ export function getProxyRequestUsage(
 		byRoute,
 		effectiveness: getProxyEffectiveness(db, startTime),
 		holdout: getProxyHoldout(db, startTime),
+		netSavings: getProxyNetSavings(db, startTime),
 	};
 }
 

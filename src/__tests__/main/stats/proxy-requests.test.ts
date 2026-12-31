@@ -27,7 +27,8 @@ vi.mock('../../../main/stats/utils', async (importOriginal) => ({
 
 const mockStatement = {
 	run: vi.fn(() => ({ changes: 1 })),
-	get: vi.fn(),
+	// The one single-row read of a usage answer: the shortened requests nothing measured.
+	get: vi.fn(() => ({ requests: 0, tokens_not_sent: 0 })),
 	all: vi.fn(() => [] as unknown[]),
 };
 
