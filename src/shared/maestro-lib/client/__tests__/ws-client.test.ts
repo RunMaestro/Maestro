@@ -1117,12 +1117,21 @@ describe('createWsMaestroClient', () => {
 
 		it('sends the origin host on enqueue_command, trimmed, and leaves out one that is not a hostname', async () => {
 			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
-			await client.turns.send(A1, A1_TAB, { text: 'one', originHost: '  laptop.local ' });
+			await client.turns.send(A1, A1_TAB, {
+				text: 'one',
+				originHost: '  laptop.local ',
+				automated: true,
+			});
 			await client.turns.send(A1, A1_TAB, { text: 'two', originHost: 'bad\nhost' });
 			await client.turns.send(A1, A1_TAB, { text: 'three' });
 			const sent = bridge.sent('enqueue_command');
-			expect(sent[0]).toMatchObject({ command: 'one', originHost: 'laptop.local' });
+			expect(sent[0]).toMatchObject({
+				command: 'one',
+				originHost: 'laptop.local',
+				automated: true,
+			});
 			expect(sent[1]).not.toHaveProperty('originHost');
+			expect(sent[1]).not.toHaveProperty('automated');
 			expect(sent[2]).not.toHaveProperty('originHost');
 		});
 

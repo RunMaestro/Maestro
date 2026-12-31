@@ -723,6 +723,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			...(item.overrides?.readOnly !== undefined ? { tabReadOnly: item.overrides.readOnly } : {}),
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
 			...(item.agentNotes ? { agentNotes: item.agentNotes } : {}),
+			...(item.automated ? { automated: true } : {}),
 		};
 		const assembled = assembleTurn(agent, tab, message, {
 			...loaded.context,
@@ -1402,6 +1403,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		};
 		// Queue Held: queued paused, even on an idle tab, until someone resumes it.
 		if (input.held === true) item.paused = true;
+		if (input.automated === true) item.automated = true;
 		const originHost = normalizeOriginHost(input.originHost);
 		if (originHost) item.originHost = originHost;
 		if (overrides) item.overrides = overrides;
@@ -1508,6 +1510,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 						return {
 							...rest,
 							text: joinMergedQueueText(upper.text, lower.text),
+							...(upper.automated || lower.automated ? { automated: true as const } : {}),
 							...(images
 								? { images, imageBytes: (upper.imageBytes ?? 0) + (lower.imageBytes ?? 0) }
 								: {}),

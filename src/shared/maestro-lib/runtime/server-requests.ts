@@ -557,6 +557,11 @@ function originHostOf(message: Request): { originHost?: string } {
 	return originHost ? { originHost } : {};
 }
 
+/** The mark of a message no person typed (`TurnInput.automated`), which `maestro-cli dispatch` sets. */
+function automatedOf(message: Request): { automated?: true } {
+	return message.automated === true ? { automated: true } : {};
+}
+
 /** The sender's own tab choices for this one turn (`TurnInput.overrides`), when the message carries any. */
 function turnOverridesOf(message: Request): { overrides?: TurnOverrides } {
 	const overrides = normalizeTurnOverrides(message.turnOverrides);
@@ -820,6 +825,7 @@ export function createRequestHandler(
 					text: typeof message.command === 'string' ? message.command : '',
 					...(images ? { images } : {}),
 					...originHostOf(message),
+					...automatedOf(message),
 					...turnOverridesOf(message),
 					// Queue Held (`dispatch --queue --held`): queued paused, even on an idle agent.
 					...(message.held === true ? { held: true } : {}),
@@ -851,6 +857,7 @@ export function createRequestHandler(
 					text: typeof message.command === 'string' ? message.command : '',
 					...(images ? { images } : {}),
 					...originHostOf(message),
+					...automatedOf(message),
 					...turnOverridesOf(message),
 				});
 				if (!result.ok) return sendFailure(type, agentId, target.tabId, result);
@@ -884,6 +891,7 @@ export function createRequestHandler(
 				const result = await client.turns.send(agentId, tabId, {
 					text: prompt,
 					...originHostOf(message),
+					...automatedOf(message),
 				});
 				// The tab exists by now, so a prompt that could not start is reported with it.
 				if (!result.ok) return refusal(type, errorText(result), { sessionId: agentId, tabId });

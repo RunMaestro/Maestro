@@ -126,6 +126,8 @@ export interface TurnMessage {
 	 * consult that is running or an answer that is handed off. The transcript never shows them.
 	 */
 	agentNotes?: string;
+	/** No person typed it (`TurnInput.automated`): the nudge stays off, as on a desktop dispatch. */
+	automated?: boolean;
 }
 
 export interface TurnContext {
@@ -339,7 +341,7 @@ export function assembleTurn(
 		};
 	} else {
 		const layered = buildMessagePrompt({
-			text: appendNudgeMessage(message.text, agent.nudgeMessage),
+			text: appendNudgeMessage(message.text, message.automated ? undefined : agent.nudgeMessage),
 			hasImages,
 			imageOnlyDefault: context.prompts.imageOnlyDefault,
 			agentSessionId: tab.agentSessionId,

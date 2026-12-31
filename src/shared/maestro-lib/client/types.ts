@@ -564,6 +564,11 @@ export interface TurnInput {
 	 * profile, nudge, and template variables (CH-2).
 	 */
 	text: string;
+	/**
+	 * No person typed it (`maestro-cli dispatch`): the host leaves the agent's Nudge Message off.
+	 * A host that does not know the field ignores it, and adds the nudge.
+	 */
+	automated?: boolean;
 	/** P2 (CH-8): images as data URLs. */
 	images?: string[];
 	/**
