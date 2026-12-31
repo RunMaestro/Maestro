@@ -61,7 +61,7 @@ const DIRECT_QUESTION_RE =
  * still read as questions.
  */
 const SIGN_OFF_RE =
-	/(?:^|[.!?\n])\s*(?:please )?let me know if (?:you(?:['’]d| would)? (?:need|want|have|like)|there(?:['’]s| is)) (?:anything else|any (?:(?:other|further|more) )?questions)[.!]*\s*$/;
+	/(?:^|[.!?\n])\s*(?:please )?let me know (?:if (?:you(?:['’]d| would)? (?:need|want|have|like)|there(?:['’]s| is)) (?:anything else|any (?:(?:other|further|more) )?(?:questions|changes))|what you think)[.!]*\s*$/;
 
 /**
  * Drop a stock sign-off, so that finished work does not escalate. When anything
@@ -87,7 +87,12 @@ const BLOCKED_PHRASES = [
 	'needs approval',
 ];
 
+const BLOCKED_PATTERNS = BLOCKED_PHRASES.map(
+	(phrase) => new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`)
+);
+
 function containsAny(haystack: string, needles: readonly string[]): boolean {
+	if (needles === BLOCKED_PHRASES) return BLOCKED_PATTERNS.some((re) => re.test(haystack));
 	return needles.some((n) => haystack.includes(n));
 }
 

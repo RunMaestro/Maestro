@@ -16,18 +16,33 @@
  * be picked is the same information in a form a finger can use. History is a
  * plain boolean, so it stays a switch.
  *
+ * Two jumps sit in the header, where a title would be: the agent switcher and the next unread tab.
+ * Both are keyboard shortcuts on the desktop, and a phone has no keyboard for them.
+ *
  * The rows themselves are the shared `PhoneSheetRows` vocabulary, so this sheet
  * and the file-preview actions sheet cannot drift on tap-target heights.
  */
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Brain, Eye, Gauge, History, Search, Sparkles, Terminal, Upload } from 'lucide-react';
+import {
+	Brain,
+	Eye,
+	Gauge,
+	History,
+	Mail,
+	Search,
+	Sparkles,
+	Terminal,
+	Upload,
+	Wand2,
+} from 'lucide-react';
 import type { Theme, ThinkingMode, ToolType } from '../../../types';
 import { getAgentDisplayName, getPermissionModeLabel } from '../../../../shared/agentMetadata';
 import { THINKING_MODES } from '../../../../shared/types';
 import { PhoneBottomSheet } from '../../ui/PhoneBottomSheet';
 import {
 	PhoneSheetActionRow,
+	PhoneSheetButtonRow,
 	PhoneSheetOptionRow,
 	PhoneSheetSection,
 	PhoneSheetSwitchRow,
@@ -44,6 +59,8 @@ import {
 	studioModelName,
 	studioResolvedModelName,
 } from '../../../utils/modelFamily';
+import { requestNextUnreadTab } from '../../../services/unreadNavigation';
+import { openCommandPalette } from '../../../services/commandPalette';
 import { ACCESS_EXPLANATIONS, ACCESS_ICONS } from './accessExplanations';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
@@ -199,29 +216,42 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 		return head;
 	}, [filteredModels, currentModel]);
 
-	const sheetTitle =
-		expanded === 'cli'
-			? 'Switch CLI'
-			: expanded === 'model'
-				? 'Select Model'
-				: expanded === 'access'
-					? 'Access Mode'
-					: expanded === 'thinking'
-						? 'Thinking'
-						: expanded === 'effort'
-							? 'Effort Level'
-							: 'Composer Options';
-
 	return (
 		<PhoneBottomSheet
 			open={open}
 			onClose={onClose}
 			theme={theme}
 			ariaLabel="Composer options"
-			title={sheetTitle}
+			// No title: every row names itself, so the header line carries the jumps.
+			headerActions={
+				<PhoneSheetButtonRow
+					theme={theme}
+					buttons={[
+						{
+							icon: Wand2,
+							label: 'Switch Agent',
+							onSelect: () => {
+								onClose();
+								openCommandPalette('agents');
+							},
+							testId: 'composer-options-switch-agent',
+						},
+						{
+							icon: Mail,
+							label: 'Next Unread',
+							onSelect: () => {
+								onClose();
+								requestNextUnreadTab();
+							},
+							testId: 'composer-options-next-unread',
+						},
+					]}
+				/>
+			}
 			// Give model search generous vertical space (82dvh) and keep effort/CLI
-			// sheets tall enough (72dvh) so all options stay reachable without clipping.
-			maxHeight={expanded === 'model' ? '82dvh' : expanded ? '74dvh' : provider ? '68dvh' : '58dvh'}
+			// sheets tall enough (74dvh) so all options stay reachable without clipping.
+			// Collapsed, it fits the jump buttons and every setting without a scroll.
+			maxHeight={expanded === 'model' ? '82dvh' : expanded || provider ? '74dvh' : '68dvh'}
 			// Opened by a plain tap, so no synthesized click trails the gesture and
 			// the scrim can be live immediately.
 			scrimArmMs={0}

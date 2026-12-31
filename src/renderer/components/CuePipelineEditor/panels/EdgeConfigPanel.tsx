@@ -123,7 +123,7 @@ function EdgeConfigPanelInner({
 			}
 		>
 			{/* Mode selector */}
-			<div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+			<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
 				{MODES.map(({ mode, label, icon: Icon, comingSoon }) => {
 					const isActive = currentMode === mode;
 					return (
@@ -142,6 +142,7 @@ function EdgeConfigPanelInner({
 								alignItems: 'center',
 								gap: 6,
 								padding: '6px 14px',
+								whiteSpace: 'nowrap',
 								fontSize: 12,
 								fontWeight: 500,
 								color: isActive ? pipelineColor : theme.colors.textDim,

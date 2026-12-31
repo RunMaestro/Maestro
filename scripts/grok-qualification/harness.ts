@@ -307,7 +307,10 @@ import { reconcileConversation } from '../../src/shared/maestro-lib/translation/
 import { nativeRecordKey, recordKey } from '../../src/shared/maestro-lib/translation/identity';
 import { collectTranslationResources } from '../../src/shared/maestro-lib/translation/resources';
 import { planResourceProjections } from '../../src/shared/maestro-lib/translation/resource-projections';
-import { bindTranslationKnowledge } from '../../src/shared/maestro-lib/translation/knowledge-binding';
+import {
+	bindProjectKnowledge,
+	buildProjectKnowledge,
+} from '../../src/shared/maestro-lib/translation/knowledge-binding';
 import { openCodexTranslationConnection } from '../../src/shared/maestro-lib/codex/connection';
 import { buildPromptArgv } from '../../src/shared/maestro-lib/launch/prompt-delivery';
 import {
@@ -2271,7 +2274,10 @@ function preflightPeer(
 	const b = decl.binary ?? { path: null, sha256: null, version: null };
 	out.binary.version = b.version;
 	if (!b.path || !b.sha256 || !b.version) add('peer-binary-unpinned', 'binary.path/sha256/version');
-	if (b.version && !(TRANSLATION_PROVIDER_VERSIONS[peer] as readonly string[]).includes(b.version))
+	if (
+		b.version &&
+		!(TRANSLATION_PROVIDER_VERSIONS[peer].testedVersions as readonly string[]).includes(b.version)
+	)
 		add('peer-version-undeclared', b.version);
 	if (b.sha256 && !/^[0-9a-f]{64}$/.test(b.sha256))
 		add('peer-binary-sha256-invalid', 'binary.sha256');
@@ -2308,7 +2314,8 @@ export function preflightCrossProvider(
 	const peers = [...new Set(specs.map((d) => d.peer))].map((p) => preflightPeer(p, c, config, ctx));
 	const grokVersion = config.binary.version;
 	const grokReasons =
-		grokVersion && (TRANSLATION_PROVIDER_VERSIONS.grok as readonly string[]).includes(grokVersion)
+		grokVersion &&
+		(TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions as readonly string[]).includes(grokVersion)
 			? []
 			: [preflightReason('grok-version-undeclared', grokVersion ?? 'binary.version')];
 	const directions = specs.map((d): DirectionPreflight => {
@@ -15335,13 +15342,14 @@ async function runTranslateResumeLeg(
 		check
 	);
 	const projectedFiles = new Set(projections.projections.map((p) => p.path));
+	const knowledge = buildProjectKnowledge({ resources, destination: dest.provider });
 	r.resources = {
 		kinds: [...new Set(resources.map((a) => a.kind))].sort(),
 		projected: journal.resourceWrites
 			.filter((x) => projectedFiles.has(x.path))
 			.map((x) => path.relative(project, x.path))
 			.sort(),
-		knowledgeBound: Boolean(journal.knowledgeDirectory),
+		knowledgeBound: Boolean(knowledge),
 	};
 	const stagedId = staged.stagedId;
 	if (!stagedId || staged.result.state !== 'committed') {
@@ -15352,14 +15360,12 @@ async function runTranslateResumeLeg(
 	const sessionsBefore = destinationSessions(dest);
 	// The memory sentinel reaches the destination only through the bound knowledge
 	// index, delivered on the continuation as production launches deliver it.
-	const turn: PaidFixtureTurn = journal.knowledgeDirectory
-		? {
-				...TRANSLATION_RESUME_TURN,
-				prompt:
-					bindTranslationKnowledge(TRANSLATION_RESUME_TURN.prompt, journal.knowledgeDirectory) ??
-					TRANSLATION_RESUME_TURN.prompt,
-			}
-		: TRANSLATION_RESUME_TURN;
+	const turn: PaidFixtureTurn = {
+		...TRANSLATION_RESUME_TURN,
+		prompt:
+			bindProjectKnowledge(TRANSLATION_RESUME_TURN.prompt, knowledge) ??
+			TRANSLATION_RESUME_TURN.prompt,
+	};
 	const { sent, toolEvents } = await resumeTranslatedSession(
 		w,
 		r,
@@ -15418,8 +15424,8 @@ async function runTranslateResumeLeg(
 	);
 	check(
 		'memory-recalled',
-		Boolean(journal.knowledgeDirectory) && cited(R.memory),
-		`knowledge index ${journal.knowledgeDirectory ? 'bound' : 'absent'}; ${cited(R.memory) ? 'recalled' : 'not recalled'}`
+		Boolean(knowledge) && cited(R.memory),
+		`knowledge index ${knowledge ? 'bound' : 'absent'}; ${cited(R.memory) ? 'recalled' : 'not recalled'}`
 	);
 	check(
 		'carried-tool-not-executed',
@@ -15754,7 +15760,7 @@ function recoveryHost(sourceUnchanged: () => boolean) {
  * One E11 fault leg, on its own seeded source, translation agent
  * and archive, with no resources (the staged session is the destination
  * history under test; project knowledge stays in scope, as production
- * requires, so the apply also writes its empty knowledge index):
+ * requires):
  * - `interrupt-rollback`: the apply stops after the journal reached staged (the
  *   staged session on disk, nothing committed); the journal is read back from
  *   the archive, as a restarted host would, and rolled back by production

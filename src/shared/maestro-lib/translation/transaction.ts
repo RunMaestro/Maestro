@@ -1,6 +1,5 @@
 import { atomicWriteFile } from '../storage/atomic-json-store';
 import { assertTranslationTarget } from './resource-projections';
-import { translationKnowledgePrompt } from './resources';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
@@ -206,45 +205,6 @@ export async function applyTranslation(
 					journal,
 					projection,
 					Buffer.from(projection.bytesBase64, 'base64')
-				);
-			}
-			if (journal.plan.scope.projectKnowledge) {
-				const directory = path.join(
-					plan.destination.projectRoot,
-					'.maestro',
-					'provider-knowledge',
-					translationHash(plan.agentId),
-					plan.id
-				);
-				journal.knowledgeDirectory = directory;
-				for (const artifact of journal.resources) {
-					const relative = path.normalize(artifact.relativePath);
-					if (
-						path.isAbsolute(relative) ||
-						relative === '..' ||
-						relative.startsWith('..' + path.sep)
-					)
-						throw new Error('Unsafe resource projection path');
-					const file = path.join(directory, relative);
-					const bytes = Buffer.from(artifact.bytesBase64, 'base64');
-					await stageResourceWrite(
-						archive,
-						journal,
-						{ path: file, sha256: artifact.sha256, created: true, mode: artifact.mode },
-						bytes
-					);
-				}
-				const indexPath = path.join(directory, 'knowledge-index.md');
-				const index = translationKnowledgePrompt(
-					directory,
-					journal.resources,
-					plan.destination.projectRoot
-				);
-				await stageResourceWrite(
-					archive,
-					journal,
-					{ path: indexPath, sha256: translationHash(index), created: true },
-					Buffer.from(index)
 				);
 			}
 			await verifyTranslationWrites(journal);

@@ -271,6 +271,32 @@ export function parseRouteAnswer(response: string, count: number): number | 'new
 	return index >= 0 && index < count ? index : null;
 }
 
+/**
+ * Words that point at something already said. English only, like the stopwords: in
+ * another language a follow-up is told apart by having no subject of its own, or by
+ * the words it shares with the question it follows.
+ */
+const REFERRING_WORDS =
+	/\b(it|its|that|those|this|these|they|them|their|he|him|his|she|her|one|ones|same|other|others|another|else|instead|too|again|above|previous|earlier)\b/i;
+/** Openings that carry on from the message before. */
+const FOLLOW_UP_OPENING = /^\W*(and|but|or|so|then|also|plus|because|what about|how about)\b/i;
+
+/**
+ * Whether a message sent while `pending` questions are being answered might follow
+ * up on one of them, and so needs a reader to tell. False means it plainly stands
+ * on its own: it names a subject, points at nothing, and shares no informative word
+ * with a question still being answered. That one can start at once.
+ *
+ * Errs toward true: a needless check costs seconds, and a follow-up answered
+ * without the answer it is about is a wrong answer.
+ */
+export function mayFollowUp(message: string, pending: readonly string[]): boolean {
+	const subject = routeTokens(message);
+	if (subject.size === 0) return true;
+	if (REFERRING_WORDS.test(message) || FOLLOW_UP_OPENING.test(message)) return true;
+	return pending.some((question) => [...routeTokens(question)].some((word) => subject.has(word)));
+}
+
 /** The subset of a transcript entry {@link collectRouteText} reads. */
 export interface RouteLogLike {
 	source: string;

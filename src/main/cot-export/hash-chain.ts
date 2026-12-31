@@ -88,6 +88,8 @@ export interface CotChainLink {
 	chainSeq: number;
 	prevHash: string;
 	hash: string;
+	/** The record's own time, in epoch milliseconds. NaN when it holds none. */
+	at: number;
 	/**
 	 * Whether the stored `hash` is the hash the record's content gives. False
 	 * means the record was changed after it was sealed.
@@ -108,7 +110,7 @@ export function readChainLink(line: string): CotChainLink | null {
 		return null;
 	}
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-	const { chainSeq, prevHash, hash } = value as Partial<CotRecordBase>;
+	const { chainSeq, prevHash, hash, ts } = value as Partial<CotRecordBase>;
 	if (typeof chainSeq !== 'number' || !Number.isInteger(chainSeq)) return null;
 	if (typeof prevHash !== 'string' || typeof hash !== 'string') return null;
 	let intact = false;
@@ -118,5 +120,6 @@ export function readChainLink(line: string): CotChainLink | null {
 		// Canonical JSON refused the value (a number too large to be finite, for
 		// example). Maestro never sealed such a record, so it is not intact.
 	}
-	return { chainSeq, prevHash, hash, intact };
+	const at = typeof ts === 'string' ? Date.parse(ts) : NaN;
+	return { chainSeq, prevHash, hash, at, intact };
 }

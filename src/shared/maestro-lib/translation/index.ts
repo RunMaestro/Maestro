@@ -4,6 +4,7 @@ export {
 	TRANSLATION_DIRECTIONS,
 	TRANSLATION_PROVIDER_VERSIONS,
 	getDeclaredTranslationDirection,
+	translationVersionLimitation,
 } from './support';
 export { TranslationRegistry, planTranslation } from './registry';
 export {
@@ -24,8 +25,13 @@ export { reconcileConversation, reconcileResource } from './reconcile';
 export {
 	collectTranslationResources,
 	projectResourceDefinition,
-	translationKnowledgePrompt,
+	resolveProjectMemory,
 } from './resources';
+export {
+	bindProjectKnowledge,
+	buildProjectKnowledge,
+	projectKnowledgePrompt,
+} from './knowledge-binding';
 export { planResourceProjections } from './resource-projections';
 export { discoverClaudeMemoryPath, resolveClaudeMemoryPath, analyzeMemoryLinks } from './memory';
 export {

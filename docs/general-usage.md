@@ -133,8 +133,9 @@ depends on whether you are browsing or aiming:
   follows the document as you scroll, so an open outline always shows where you
   are standing. Click the heading count in the panel header to list fewer
   levels: each click drops the deepest one, and after the top level the full
-  list comes back. Your choice is remembered. Use the outline to see the shape
-  of a file you do not know yet.
+  list comes back. The `#` marks beside the count show the deepest level listed
+  (`####` is H4). Your choice is remembered. Use the outline to see the shape of
+  a file you do not know yet.
 - **Jump to Heading** (`#`) opens a search box over the same list. Type a few
   characters of a section name, move with `Up`/`Down` (`PgUp`/`PgDn` to skip
   further), and press `Enter` to land there. The matched characters are
@@ -952,6 +953,10 @@ Changing the **Agent Provider** here is a plain switch by default. Tabs, transcr
 
 Where a converter exists (marked **Carry Over**), you can also check **Convert memory and session history** to carry conversations and project memory across. Conversion is opt-in: it opens a native translation preflight that lists any limits, and saving accepts them. Native resume and round-trip conversion remain unverified until live acceptance checks pass. A running turn defers the migration until its final native events are recorded. If the conversion is blocked or fails, a notice says so and saving switches providers without converting.
 
+### Clearing Errors
+
+When an agent shows an **ERR** badge, right-click it and select **Clear Error** (**Clear Errors** when several tabs failed). The item appears only while the agent has an error. It clears the error on every tab, and messages that waited behind the error are sent. An Auto Run paused on an error stays paused until you resume, skip, or abort it.
+
 ### Deleting Agents
 
 Right-click an agent and select **Remove Agent** to delete it. This removes the agent from Maestro but does not delete any files or AI session data.
@@ -1092,6 +1097,8 @@ When you send your first message to a new tab, Maestro automatically generates a
 
 **Wizard tabs:** a tab started with `/wizard` opens as `Wizard`, because it exists before anyone knows what you are planning. It renames itself to `wizard: <topic>` as soon as you say what you want (from the `/wizard <topic>` argument, or from your first message), and to the generated playbook folder once the wizard finishes. Rename it yourself at any point and Maestro leaves your name alone.
 
+**Tabs another agent opens:** when an agent hands work to another agent in a new tab (`maestro-cli dispatch --new-tab`), the tab is named after the agent that sent it and what it asked for, such as `↩ Research Checkout Bug Fix`. With automatic tab naming off, the start of the prompt takes the place of the generated name.
+
 <Note>
 Automatic tab naming uses the same AI agent as your session, including SSH remote configurations. The naming request runs in parallel with your main prompt, so there's no delay to your workflow.
 </Note>
@@ -1131,6 +1138,8 @@ Nothing is written until you press Enter, so browsing costs nothing.
 - The effort bars under the stops rise with the level, so you can read where you are on the scale without reading the labels. `(default)` sits apart from the scale and has no bar - it means "let the agent decide" rather than naming a level.
 
 **Picking up a new model.** The model list is read once and then cached. After you add a model to the provider (for example `ollama pull` for an OpenCode agent backed by Ollama), press `Cmd+R` / `Ctrl+R` in the console, click the refresh icon beside **Model**, or click **Refresh** at the top of the model pill's dropdown. A flash reports how many models were found and how many are new. A refresh from any of these places, from **Settings -> Agents**, or from `maestro-cli list models <provider> --refresh` updates every model picker on screen.
+
+**Sizing the model menu.** Drag an edge or the corner of the model pill's dropdown to make it wider or taller. Maestro remembers the size. Double-click the edge to go back to the default.
 
 You can also reach it from Quick Actions (`Cmd+K` / `Ctrl+K`) as **Change Tabs Model and Effort**. It applies to AI tabs only.
 

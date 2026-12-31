@@ -1201,9 +1201,10 @@ export const QUICK_CHAT_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	usage: {
 		overview: [
 			'Press the Quick Chat hotkey (Option+Space on macOS, Alt+Space on Windows and Linux, by default) anywhere on your computer. A small window opens on top of whatever you are doing, ready to type. Press the hotkey again, or Escape, to put it away. Your conversation is still there the next time you open it.',
-			"Every message runs in a real AI tab on the agent you choose, so it uses that agent's provider, model, working directory, and history rules. Pick the agent below, or switch it from the window itself.",
+			"Every message runs in a real AI tab on the agent you choose, so it uses that agent's provider, working directory, and history rules. It answers on a light model at low effort, so replies come back fast; pick another below. Pick the agent below, or switch it from the window itself.",
 			'Each message finds its own tab. One about a subject an open tab already holds goes to that tab, one that picks up a conversation you closed in the last two weeks reopens it, and a new subject starts a new tab. A pill under the message names the tab; click it to open that tab in Maestro. You can send the next message before the last is answered.',
-			'A message for a tab that is mid-reply waits in the queue and shows Queued. Click "Send to a new tab" beside it to run it in a new tab now instead.',
+			'You do not have to wait for an answer to ask the next question. A message sent while the chat is mid-reply runs in parallel, and each answer appears under its own question, then joins the tab the chat is in, so the conversation stays in one place. A follow-up on an answer still being written waits for that answer.',
+			'When the chat is in a tab you already had open, a message sent mid-reply waits there instead and shows Queued. Click "Send to a new tab" beside it to run it in a new tab now.',
 			'A tab the chat creates is ephemeral by default: hidden, and deleted when you start a new chat. A kept chat leaves its tabs on the agent after you move on. Flip between the two with the bookmark in the window; the setting below picks the default. Tabs you already had are never hidden or deleted.',
 		],
 		access: [

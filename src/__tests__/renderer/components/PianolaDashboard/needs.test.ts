@@ -6,6 +6,11 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	applyPianolaAttention,
+	NO_ATTENTION,
+	readPianolaAttentionChange,
+} from '../../../../shared/pianola/pianola-attention';
+import {
 	choicesFor,
 	countNeeds,
 	deriveNeeds,
@@ -380,5 +385,116 @@ describe('deriveNeeds', () => {
 		});
 		expect(open).toEqual([]);
 		expect(earlier.map((chat) => chat.agentId)).toEqual(['watched']);
+	});
+
+	it('excludes unwatched waiting_input agents and clears unknown delivery once the user replies', () => {
+		const unwatched = session({ id: 'unwatched', state: 'waiting_input', aiTabs: [origin] });
+		const watched = session({ id: 'watched', state: 'waiting_input', aiTabs: [origin] });
+		const needs = deriveNeeds([unwatched, watched], [], {
+			watchedAgentIds: new Set(['watched']),
+			now: at(4),
+		});
+		expect(needs.prompts.map((p) => p.agentId)).toEqual(['watched']);
+
+		const unknownDelivery = recorded({
+			lifecycle: lifecycle({
+				phase: 'answer',
+				delivery: 'unknown',
+				status: 'blocked',
+				nextActor: 'human',
+			}),
+		});
+		const repliedTab = { ...origin, logs: [ask, reply] };
+		const afterReply = deriveNeeds(
+			[session({ id: 'lead', aiTabs: [repliedTab] })],
+			[unknownDelivery],
+			{ watchedAgentIds: new Set(['lead']), now: at(5) }
+		);
+		expect(afterReply.questions).toEqual([]);
+	});
+
+	it('scopes prompt dismissal keys by turn/request identity and supports undismissal', () => {
+		const firstWait = session({
+			id: 'watched',
+			state: 'waiting_input',
+			thinkingStartTime: at(1),
+			aiTabs: [
+				createMockAITab({
+					id: 'tab-1',
+					state: 'busy',
+					thinkingStartTime: at(1),
+					logs: [
+						{
+							id: 'tool-1',
+							timestamp: at(1),
+							source: 'tool',
+							text: 'Bash',
+							metadata: { toolState: { status: 'running' } },
+						} as LogEntry,
+					],
+				}),
+			],
+		});
+		const secondRequestSameTurn = session({
+			...firstWait,
+			aiTabs: [
+				{
+					...firstWait.aiTabs[0],
+					logs: [
+						...firstWait.aiTabs[0].logs,
+						{
+							id: 'tool-2',
+							timestamp: at(2),
+							source: 'tool',
+							text: 'Edit',
+							metadata: { toolState: { status: 'running' } },
+						} as LogEntry,
+					],
+				},
+			],
+		});
+		const nextTurn = session({
+			...firstWait,
+			thinkingStartTime: at(5),
+			aiTabs: [{ ...firstWait.aiTabs[0], thinkingStartTime: at(5), logs: [] }],
+		});
+		const [p1] = deriveNeeds([firstWait], [], { watchedAgentIds: new Set(['watched']) }).prompts;
+		const [p2] = deriveNeeds([secondRequestSameTurn], [], {
+			watchedAgentIds: new Set(['watched']),
+		}).prompts;
+		const [p3] = deriveNeeds([nextTurn], [], { watchedAgentIds: new Set(['watched']) }).prompts;
+		expect(p1.key).not.toBe(p2.key);
+		expect(p1.key).not.toBe(p3.key);
+		expect(p2.key).not.toBe(p3.key);
+
+		const dismissed = applyPianolaAttention(NO_ATTENTION, { dismiss: p1.key }, at(2));
+		expect(dismissed.dismissed[p1.key]).toBe(at(2));
+		expect(dismissed.dismissed[p2.key]).toBeUndefined();
+		const undismissChange = readPianolaAttentionChange({ undismiss: [p1.key] });
+		expect(undismissChange).toEqual({ undismiss: [p1.key] });
+		const cleared = applyPianolaAttention(dismissed, undismissChange!, at(3));
+		expect(cleared.dismissed[p1.key]).toBeUndefined();
+	});
+
+	it('uses pending permission request tabId and avoids guessing when multiple tabs are busy', () => {
+		const tabA = createMockAITab({ id: 'tab-a', state: 'busy', thinkingStartTime: at(1) });
+		const tabB = createMockAITab({ id: 'tab-b', state: 'busy', thinkingStartTime: at(2) });
+		const multiBusy = session({
+			id: 'watched',
+			state: 'waiting_input',
+			activeTabId: 'tab-b',
+			aiTabs: [tabA, tabB],
+		});
+		const [withRequest] = deriveNeeds([multiBusy], [], {
+			watchedAgentIds: new Set(['watched']),
+			pendingRequests: [{ requestId: 'req-42', sessionId: 'watched-ai-tab-b' }],
+		}).prompts;
+		expect(withRequest.tabId).toBe('tab-b');
+		expect(withRequest.key).toBe('prompt:watched:tab-b:req-42');
+
+		const [withoutRequest] = deriveNeeds([multiBusy], [], {
+			watchedAgentIds: new Set(['watched']),
+		}).prompts;
+		expect(withoutRequest.tabId).toBeUndefined();
 	});
 });

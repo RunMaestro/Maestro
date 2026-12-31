@@ -252,10 +252,16 @@ export const YearInPixelsStrip = memo(function YearInPixelsStrip({
 				{/* Month-marker labels under the strip, each at its first-of-month
 				    cell's horizontal position as a percent of the row. */}
 				<div className="relative h-4 mt-1" aria-hidden="true">
-					{monthMarkers.map((marker) => (
+					{monthMarkers.map((marker, i) => (
 						<span
 							key={`${marker.label}-${marker.index}`}
-							className="absolute text-2xs"
+							// A month with only a day or two in range sits under the next
+							// month's label at phone width, so it gives way there.
+							className={`absolute text-2xs ${
+								(monthMarkers[i + 1]?.index ?? Infinity) - marker.index < totalDays * 0.08
+									? 'phone:hidden'
+									: ''
+							}`}
 							style={{
 								color: theme.colors.textDim,
 								left: `${(marker.index / totalDays) * 100}%`,

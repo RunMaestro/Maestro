@@ -17,6 +17,7 @@ import {
 	stopProcess,
 	getProcessList,
 	getActiveProcessOutput,
+	getActiveProcessStory,
 	getActiveProcessMap,
 	type ProcessRunOptions,
 } from '../../../main/cue/cue-process-lifecycle';
@@ -211,6 +212,8 @@ describe('runProcess against a real process', () => {
 		await waitFor(() => (getActiveProcessOutput(runId)?.stdout ?? '').includes('Paris'));
 
 		expect(getProcessList().map((entry) => entry.runId)).toContain(runId);
+		await waitFor(() => (getActiveProcessStory(runId)?.chapters.length ?? 0) > 0);
+		expect(getActiveProcessStory(runId)?.chapters.at(-1)?.text).toContain('Paris');
 
 		expect(stopProcess(runId)).toBe(true);
 		const result = await running;
@@ -218,6 +221,7 @@ describe('runProcess against a real process', () => {
 		expect(result.status).toBe('stopped');
 		expect(result.stdout).toBe('The capital of France is Paris.');
 		expect(getProcessList().map((entry) => entry.runId)).not.toContain(runId);
+		expect(getActiveProcessStory(runId)).toBeNull();
 	});
 
 	it('times out a run that does not finish', async () => {

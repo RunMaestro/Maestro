@@ -21,6 +21,7 @@ import {
 import type { Theme } from '../../types';
 import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
 import { EscCloseButton } from '../ui/EscCloseButton';
+import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 
 /** Tab ids. Kept in sync with the `cue` entry in `shared/uiSurfaces.ts`, which
@@ -76,6 +77,7 @@ function CueModalHeaderInner({
 	onOpenHelp,
 	onClose,
 }: CueModalHeaderProps) {
+	const tabStripRef = useRevealActiveItem<HTMLDivElement>(activeTab);
 	return (
 		<div className="shrink-0">
 			{/* Title row */}
@@ -128,9 +130,10 @@ function CueModalHeaderInner({
 				</div>
 			</div>
 
-			{/* Tab row */}
+			{/* Tab row. Scrolls sideways when it is narrower than its tabs. */}
 			<div
-				className="flex items-center gap-1 px-4 py-2 border-b"
+				ref={tabStripRef}
+				className="flex items-center gap-1 px-4 py-2 border-b overflow-x-auto no-scrollbar"
 				style={{ borderColor: theme.colors.border }}
 			>
 				{TABS.map(({ id, label, icon: Icon }) => {
@@ -138,8 +141,9 @@ function CueModalHeaderInner({
 					return (
 						<button
 							key={id}
+							{...revealActiveProps(isActive)}
 							onClick={() => setActiveTab(id)}
-							className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors ${
+							className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors whitespace-nowrap shrink-0 ${
 								isActive ? 'font-semibold' : ''
 							}`}
 							style={{

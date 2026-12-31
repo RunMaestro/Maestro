@@ -24,12 +24,12 @@ import { logger } from '../../utils/logger';
 import { getThemeById } from '../../themes';
 import type { Theme } from '../../../shared/themes';
 import { getSettingsStore } from '../../stores/getters';
-import { WEB_LOGIN_COOKIE, WEB_LOGIN_PATHS } from '../../../shared/webLogin';
+import { WEB_LOGIN_COOKIE, WEB_LOGIN_PATHS, WEB_LOGIN_TLS_COOKIE } from '../../../shared/webLogin';
 import { getWebUserStore, WEB_SESSION_TTL_MS } from '../auth/web-user-store';
 import {
 	isWebLoginEnabled,
 	isWebRequestAuthorized,
-	readSessionCookie,
+	readSessionCookies,
 	resolveWebRequestAuth,
 } from '../auth/web-login-policy';
 import { renderLoginPage } from '../auth/login-page';
@@ -51,12 +51,11 @@ export const LOGIN_RATE_LIMIT: Pick<RateLimitConfig, 'max' | 'timeWindow'> = {
 /**
  * `Secure` is set ONLY for a request that arrived over https.
  *
- * The local server speaks plain HTTP on the LAN, and a `Secure` cookie is
- * simply dropped there - the browser would accept the login and then arrive at
- * the next request with no cookie, which reads as the password being wrong.
- * The cloudflared tunnel terminates TLS in front of us and says so with
- * `x-forwarded-proto`, which is the only case where the flag both applies and
- * can be honored.
+ * On the plain HTTP address a `Secure` cookie is simply dropped - the browser
+ * would accept the login and then arrive at the next request with no cookie,
+ * which reads as the password being wrong. The flag applies on Maestro's own
+ * HTTPS listener, and behind the cloudflared tunnel, which terminates TLS in
+ * front of us and says so with `x-forwarded-proto`.
  */
 export function isSecureRequest(request: Pick<FastifyRequest, 'headers' | 'protocol'>): boolean {
 	const forwarded = request.headers['x-forwarded-proto'];
@@ -81,10 +80,12 @@ export function buildSessionCookie(options: {
 	sessionId: string;
 	secure: boolean;
 	maxAgeSeconds?: number;
+	/** Defaults to the one every address but Maestro's own HTTPS one uses. */
+	name?: string;
 }): string {
 	const maxAge = options.maxAgeSeconds ?? Math.floor(WEB_SESSION_TTL_MS / 1000);
 	const parts = [
-		`${WEB_LOGIN_COOKIE}=${encodeURIComponent(options.sessionId)}`,
+		`${options.name ?? WEB_LOGIN_COOKIE}=${encodeURIComponent(options.sessionId)}`,
 		`Path=/${options.token}`,
 		'HttpOnly',
 		'SameSite=Strict',
@@ -95,8 +96,13 @@ export function buildSessionCookie(options: {
 }
 
 /** The header that ends a session in the browser. */
-export function buildClearedSessionCookie(token: string, secure: boolean): string {
-	return buildSessionCookie({ token, sessionId: '', secure, maxAgeSeconds: 0 });
+export function buildClearedSessionCookie(token: string, secure: boolean, name?: string): string {
+	return buildSessionCookie({ token, sessionId: '', secure, maxAgeSeconds: 0, name });
+}
+
+/** Whether the request came in over Maestro's own HTTPS listener, not through a proxy. */
+function isDirectTls(request: Pick<FastifyRequest, 'protocol'>): boolean {
+	return request.protocol === 'https';
 }
 
 /** The user's active theme, or the bundled default when nothing resolves. */
@@ -176,6 +182,7 @@ export class AuthRoutes {
 							token,
 							sessionId: result.sessionId,
 							secure: isSecureRequest(request),
+							...(isDirectTls(request) ? { name: WEB_LOGIN_TLS_COOKIE } : {}),
 						})
 					)
 					.send({ ok: true, user: result.user });
@@ -183,9 +190,20 @@ export class AuthRoutes {
 		);
 
 		server.post(`/${token}/${WEB_LOGIN_PATHS.logout}`, async (request, reply) => {
-			await getWebUserStore().logout(readSessionCookie(request));
+			// Over HTTPS the browser also sends the HTTP address's cookie, which would
+			// keep the user signed in here: end both.
+			const secure = isSecureRequest(request);
+			for (const sessionId of readSessionCookies(request)) {
+				await getWebUserStore().logout(sessionId);
+			}
+			const cleared = buildClearedSessionCookie(token, secure);
 			return reply
-				.header('set-cookie', buildClearedSessionCookie(token, isSecureRequest(request)))
+				.header(
+					'set-cookie',
+					isDirectTls(request)
+						? [buildClearedSessionCookie(token, secure, WEB_LOGIN_TLS_COOKIE), cleared]
+						: cleared
+				)
 				.send({ ok: true });
 		});
 

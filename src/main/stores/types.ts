@@ -14,6 +14,7 @@ import type { ThroughputGaugeSettings } from '../../shared/throughputGauge';
 import type { OmpWorkbenchSettings } from '../../shared/ompWorkbench';
 import type { MessagePin } from '../../shared/messagePins';
 import type { NamedTunnelConfig } from '../../shared/liveMode';
+import type { WebHttpsConfig } from '../../shared/webHttps';
 
 // ============================================================================
 // Stored Session Type (minimal interface for main process storage)
@@ -55,6 +56,9 @@ export interface BootstrapSettings {
 	// here for the same reason, and because the token is a secret and one tunnel
 	// run from two machines would split its traffic between them.
 	remoteControlNamedTunnel?: NamedTunnelConfig | null;
+	// HTTPS for the web interface on this machine: it opens a port here, and the
+	// certificate behind it is this machine's own.
+	webInterfaceHttps?: WebHttpsConfig;
 }
 
 // ============================================================================

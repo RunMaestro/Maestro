@@ -58,6 +58,11 @@ describe('parseCookies / readSessionCookie', () => {
 		expect(readSessionCookie(req({ cookie: 'x=1; maestro_web_session=sid' }))).toBe('sid');
 		expect(readSessionCookie(req({}))).toBeUndefined();
 	});
+
+	it('prefers the HTTPS session when the HTTP one on the same host comes along', () => {
+		const cookie = 'maestro_web_session=http; maestro_web_session_tls=tls';
+		expect(readSessionCookie(req({ cookie }))).toBe('tls');
+	});
 });
 
 describe('isCliRequest', () => {

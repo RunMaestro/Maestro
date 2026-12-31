@@ -82,6 +82,7 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-director-notes-provider',
 			'encore-director-notes-default-mode',
 			'encore-director-notes-ideal-end-state',
+			'encore-director-notes-computer-history',
 		],
 		DirectorNotesSection
 	),
@@ -104,6 +105,7 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-quick-chat-default-tab',
 			'encore-quick-chat-ephemeral-history',
 			'encore-quick-chat-hotkey',
+			'encore-quick-chat-model',
 			'encore-quick-chat-persistent',
 		],
 		QuickChatSection

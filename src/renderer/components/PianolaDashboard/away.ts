@@ -107,7 +107,7 @@ export function awaySentences(summary: AwaySummary): AwaySentence[] {
 	};
 	const answered = [
 		byRules > 0 ? `${byRules} by your rules` : '',
-		judged > 0 ? `${judged} from your decision profile` : '',
+		judged > 0 ? `${judged} by Pianola` : '',
 	].filter(Boolean);
 	return [
 		...about(finished, 'finished.'),

@@ -105,6 +105,7 @@ describe('what a saved text allows, as it is shown beside it', () => {
 
 	it('ships built-in instruction presets with valid verbatim readings and case-insensitive lookup', () => {
 		expect(PIANOLA_INSTRUCTION_PRESETS.map((p) => p.id)).toEqual([
+			'ship-it',
 			'balanced',
 			'overnight',
 			'cautious',

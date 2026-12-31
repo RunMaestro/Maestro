@@ -240,6 +240,7 @@ export class BridgeConnection {
 		let url: string;
 		const headers: Record<string, string> = {};
 		const secretToRedact = paired?.credential;
+		let proofUnavailable = false;
 
 		if (paired) {
 			this.hostKind = paired.hostKind;
@@ -312,8 +313,6 @@ export class BridgeConnection {
 			// Keep the original IPv4 loopback URL when no override is configured.
 			const hasPort = host.startsWith('[') ? host.includes(']:') : host.includes(':');
 			const authority = hasPort ? host : `${host}:${info.port}`;
-			url = `ws://${authority}/${info.token}/ws${query}`;
-			if (info.cliSecret) headers[CLI_SECRET_HEADER] = info.cliSecret;
 			const proofFile = process.env[CALLER_RUN_PROOF_FILE_ENV_VAR];
 			if (proofFile && info.cliSecret && !remoteHost && !forwarded) {
 				try {
@@ -321,9 +320,18 @@ export class BridgeConnection {
 					if (!/^[0-9a-f]{64}$/.test(proof)) throw new Error('Invalid proof');
 					headers[CALLER_RUN_PROOF_HEADER] = proof;
 				} catch {
-					// Never expose the delivery path, file contents or OS error.
-					throw new CallerRunUnavailableError();
+					// Refused once the app answers, below: a crashed app leaves its discovery file, and
+					// the pid in it can belong to another process by now.
+					proofUnavailable = true;
 				}
+			}
+			if (proofUnavailable) {
+				// This dial only tells whether the port is open. It carries no credentials, because
+				// the listener may not be Maestro.
+				url = `ws://${authority}`;
+			} else {
+				url = `ws://${authority}/${info.token}/ws${query}`;
+				if (info.cliSecret) headers[CLI_SECRET_HEADER] = info.cliSecret;
 			}
 		}
 
@@ -331,6 +339,10 @@ export class BridgeConnection {
 
 		return new Promise<void>((resolve, reject) => {
 			let settled = false;
+			// Without the proof an app that answers is refused, whatever it answers. The error never
+			// exposes the proof's path, contents or OS error.
+			const rejectAnswered = (error: Error) =>
+				reject(proofUnavailable ? new CallerRunUnavailableError() : error);
 
 			// The per-boot secret is what admits the CLI when Web Login is on; the
 			// server never exempts a caller by address (the tunnel is loopback too).
@@ -340,7 +352,7 @@ export class BridgeConnection {
 				if (!settled) {
 					settled = true;
 					ws.close();
-					reject(new MaestroNotRunningError('connect-timeout'));
+					rejectAnswered(new MaestroNotRunningError('connect-timeout'));
 				}
 			}, CONNECT_TIMEOUT_MS);
 
@@ -369,7 +381,7 @@ export class BridgeConnection {
 						return;
 					}
 				}
-				reject(
+				rejectAnswered(
 					new Error(
 						`Failed to connect to Maestro: unexpected server response: ${statusCode ?? 'unknown'}`
 					)
@@ -383,6 +395,11 @@ export class BridgeConnection {
 				}
 				settled = true;
 				clearTimeout(timeout);
+				if (proofUnavailable) {
+					ws.close();
+					reject(new CallerRunUnavailableError());
+					return;
+				}
 				this.ws = ws;
 				this.setupMessageHandler();
 				resolve();
@@ -396,10 +413,13 @@ export class BridgeConnection {
 				// A socket-level failure carries an errno (ECONNREFUSED, ...): nothing
 				// is listening. An HTTP rejection of the upgrade has none - the app
 				// answered and said no, so it is running and keeps its own error.
-				if ((err as NodeJS.ErrnoException).code) {
+				// Without the proof only a refused connection counts: any other code can
+				// come from a listener that accepted the socket.
+				const { code } = err as NodeJS.ErrnoException;
+				if (proofUnavailable ? code === 'ECONNREFUSED' : code) {
 					reject(new MaestroNotRunningError('connect-failed', safeMessage));
 				} else {
-					reject(new Error(`Failed to connect to Maestro: ${safeMessage}`));
+					rejectAnswered(new Error(`Failed to connect to Maestro: ${safeMessage}`));
 				}
 			});
 		});

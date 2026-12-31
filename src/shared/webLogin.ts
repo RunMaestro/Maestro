@@ -40,6 +40,14 @@ export interface WebActingUser {
 /** Name of the session cookie. Scoped to `/<token>` by the login route. */
 export const WEB_LOGIN_COOKIE = 'maestro_web_session';
 
+/**
+ * The session cookie on Maestro's own HTTPS address. Cookies ignore the port, so
+ * the HTTP address on the same host shares them, and a browser refuses to let
+ * HTTP replace a `Secure` cookie: with one name, signing in over HTTPS would
+ * make every later sign-in over HTTP fail.
+ */
+export const WEB_LOGIN_TLS_COOKIE = 'maestro_web_session_tls';
+
 /** Path segments under `/<token>/`. */
 export const WEB_LOGIN_PATHS = {
 	/** The served login page (GET). */

@@ -3,7 +3,9 @@
 import { useId, useState } from 'react';
 import { ClipboardCheck, Flag, XCircle } from 'lucide-react';
 import { formatRelativeTime } from '../../../shared/formatters';
+import type { Theme } from '../../types';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { Markdown } from '../Markdown';
 import { ConfirmRow, FailureNotice, Kind, PnlButton } from './controls';
 import type { AskRow, StuckTaskRow } from './programs';
 import { refreshPianolaFeed } from './usePianolaFeed';
@@ -68,8 +70,17 @@ function HaltedProgram({ row }: { row: Pick<AskRow, 'halt' | 'programId'> }) {
 	);
 }
 
+/** Agent text as Markdown. Raw HTML stays off, so a plain `<name>` is still shown. */
+function AskText({ text, theme }: { text: string; theme: Theme }) {
+	return (
+		<div className="pnl-quote mt-1">
+			<Markdown preset="chat" theme={theme} content={text} chatLineBreaks allowRawHtml={false} />
+		</div>
+	);
+}
+
 /** An open request from a program: decide it, with an optional note, or dismiss it. */
-export function AskCard({ ask, onOpen }: { ask: AskRow; onOpen: Open }) {
+export function AskCard({ ask, theme, onOpen }: { ask: AskRow; theme: Theme; onOpen: Open }) {
 	const [decision, setDecision] = useState('');
 	const [note, setNote] = useState<string | null>(null);
 	const [dismissing, setDismissing] = useState(false);
@@ -77,10 +88,13 @@ export function AskCard({ ask, onOpen }: { ask: AskRow; onOpen: Open }) {
 	const detailId = useId();
 	const urgent = ask.severity === 'critical' || ask.severity === 'high';
 	const { agentId } = ask;
-	const submit = (): void => {
-		const chosen = decision.trim();
+	const options = ask.options ?? [];
+	const submit = (answer = decision): void => {
+		const chosen = answer.trim();
 		if (chosen && !busy)
-			void run(() => window.maestro.pianola.resolveAsk(ask.id, chosen, note?.trim() || undefined));
+			void run(() =>
+				window.maestro.pianola.resolveAsk(ask.id, chosen, note?.trim() || undefined, ask.updatedAt)
+			);
 	};
 	return (
 		<article className="pnl-card" aria-labelledby={detailId}>
@@ -94,10 +108,33 @@ export function AskCard({ ask, onOpen }: { ask: AskRow; onOpen: Open }) {
 			</div>
 			<div id={detailId}>
 				<div className="font-medium">{ask.title}</div>
-				{ask.detail && <div className="pnl-quote mt-1">{ask.detail}</div>}
-				{ask.requestedAction && <p className="pnl-soft mt-1">Suggested: {ask.requestedAction}</p>}
+				{ask.detail && <AskText text={ask.detail} theme={theme} />}
+				{ask.requestedAction && (
+					<div className="mt-1">
+						<span className="pnl-soft">Suggested:</span>
+						<AskText text={ask.requestedAction} theme={theme} />
+					</div>
+				)}
 			</div>
 			<HaltedProgram row={ask} />
+			{options.length > 0 && (
+				<div className="pnl-options" role="group" aria-label={`Answers to ${ask.title}`}>
+					{options.map(({ label, value, recommended }) => (
+						<PnlButton
+							key={value}
+							kind={recommended && !urgent ? 'primary' : undefined}
+							disabled={busy}
+							aria-pressed={urgent ? decision === value : undefined}
+							title={`${label}\n${urgent ? 'Select, then press Decide. Records' : 'Records'}: ${value}`}
+							// An urgent decision takes a second click, like a high-risk reply in `NeedsYou`.
+							onClick={() => (urgent ? setDecision(value) : submit(value))}
+						>
+							<span className="pnl-truncate">{label}</span>
+							{recommended && <span className="flex-none">(Recommended)</span>}
+						</PnlButton>
+					))}
+				</div>
+			)}
 			<form
 				className="pnl-reply"
 				onSubmit={(event) => {
@@ -111,7 +148,7 @@ export function AskCard({ ask, onOpen }: { ask: AskRow; onOpen: Open }) {
 						value={decision}
 						disabled={busy}
 						aria-label={`Your decision on ${ask.title}`}
-						placeholder="Your decision"
+						placeholder={options.length > 0 ? 'Or type another decision' : 'Your decision'}
 						onChange={(event) => setDecision(event.target.value)}
 					/>
 					{note !== null && (

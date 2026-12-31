@@ -33,7 +33,7 @@ Files are at `<sync dir>/parked-transcripts/<agent id>/<tab id>.<hash>.json`, mo
 
 A crash before step 4 leaves the rows in the store and an unused file on disk. There is no moment when neither copy exists.
 
-A tab parks only when it is hidden, idle for 10 minutes, and not selected, tiled, queued, drafting, handing off, in error, retrying, in a consult, or holding an open row (a running shell command, a pending delegation). Consult and Quick Chat tabs, moved agents, and Pianola never park. A feature that reads a hidden tab in place adds its marker to `isTranscriptReadInPlace()`; a tab of that kind that is already parked loads back.
+A tab parks only when it is hidden, idle for 10 minutes, and not selected, tiled, queued, drafting, handing off, in error, retrying, in a consult, or holding an open row (a running shell command, a pending delegation). Consult and Quick Chat tabs, moved agents, and Pianola never park, except a Quick Chat daily tab older than yesterday. A feature that reads a hidden tab in place adds its marker to `isTranscriptReadInPlace()`; a tab of that kind that is already parked loads back.
 
 **Migration.** Nothing runs at boot. The first sweep starts 3 minutes after launch and parks up to 25 tabs a minute, so 1,900 tabs take about 80 minutes of uptime.
 
@@ -96,4 +96,5 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Main process: stores, persistence, platform
 
 - **Reading a tab's transcript when its rows may be on disk:** `tabHasTranscript()`, `isTranscriptParked()`, `tabLastLogAt()` in `src/shared/parkedTranscript.ts`; `ensureTabTranscript()`, `withTabTranscript()` in `src/renderer/services/parkedTranscripts.ts`
+- **Rows only Maestro has, kept for a reopened conversation (delegation pills, @mention answers):** `mergeHandoffRows()` in `src/shared/handoffRows.ts`; `persistHandoffRows()`, `forgetHandoffRows()`, `readHandoffRows()` in `src/renderer/services/handoffRows.ts`
 - **Merging browser-deferred conversations:** `projectWebSession()`, `readDeferredContent()`, `mergeDeferredSessionContent()`, `keepHostTabLogs()` in `src/main/stores/deferred-session-content.ts`, over `mergeDeferredItems()`, `mergeDeferredLogs()`, `trimPersistedLogs()` in `src/shared/deferredSessionContent.ts`

@@ -16,6 +16,7 @@ import {
 	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 	OPENCODE_READ_ONLY_CONFIG_CONTENT,
 } from '../../opencodePermissions';
+import { openCodeModelEffortArgs, type OpenCodeEffortForm } from '../../opencodeModelVariant';
 import { dirsWithAnyAccess, dirsWithWriteAccess, repeatDirFlag } from '../../additionalDirectories';
 export type { AgentCapabilities } from '../../types';
 
@@ -155,6 +156,13 @@ export interface AgentConfig extends BaseAgentConfig {
 	readOnlyArgs?: string[]; // Args for read-only/plan mode (e.g., ['--agent', 'plan'])
 	noToolsArgs?: string[]; // Args that disable ALL tool use, forcing a pure text response (e.g., ['--tools', ''] for Claude). Used by tab naming so a task-like first message produces a name instead of triggering a real agentic investigation.
 	modelArgs?: (modelId: string) => string[]; // Function to build model selection args (e.g., ['--model', modelId])
+	/**
+	 * Build the model args that also carry an effort level, for a CLI whose
+	 * levels belong to the model (OpenCode's variants). `form` is the one the
+	 * installed version reads. `applyAgentConfigOverrides()` applies it, and only
+	 * for a level the chosen model lists.
+	 */
+	modelEffortArgs?: (modelId: string, effort: string, form: OpenCodeEffortForm) => string[];
 	/**
 	 * Build the args that request a Cyber access program (Codex Daybreak) for a
 	 * turn. Set only on providers whose CLI takes one; the session's typed
@@ -359,6 +367,7 @@ const OPENCODE_DEFINITION: AgentDefinition = {
 	readOnlyArgs: ['--agent', 'plan'], // Read-only/plan mode
 	readOnlyCliEnforced: true, // CLI enforces read-only via --agent plan and its deny rules in OPENCODE_CONFIG_CONTENT
 	modelArgs: (modelId: string) => ['--model', modelId], // Model selection (e.g., 'ollama/qwen3:8b')
+	modelEffortArgs: openCodeModelEffortArgs, // 2.x: --model provider/model#high, 1.x: --model provider/model --variant high
 	imageArgs: (imagePath: string) => ['-f', imagePath], // Image/file attachment: opencode run -f /path/to/image.png -- "prompt"
 	// Use '--' separator before prompt to prevent yargs from misinterpreting
 	// leading '---' (YAML frontmatter in slash command prompts) as flags (#527)
@@ -870,6 +879,8 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 			KILO_CONFIG_CONTENT: OPENCODE_READ_ONLY_CONFIG_CONTENT,
 		},
 		configOptions: OPENCODE_DEFINITION.configOptions?.map((opt) => ({ ...opt })),
+		// Its models' levels are not read (`hasPerModelEffort()` is OpenCode only).
+		modelEffortArgs: undefined,
 	},
 	{
 		id: 'factory-droid',

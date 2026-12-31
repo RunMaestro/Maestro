@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
 import { AgentModePill } from '../SessionList/AgentModePill';
-// Menu + Command are rc-only: the narrow-viewport sidebar opener and the Quick
-// Actions button, neither of which exists on main's header.
 import {
 	Wand2,
 	Columns,
@@ -10,7 +8,6 @@ import {
 	List,
 	Bookmark,
 	Brain,
-	Menu,
 	MessageSquare,
 	Command,
 } from 'lucide-react';
@@ -18,6 +15,7 @@ import { Spinner } from '../ui/Spinner';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { GitStatusWidget } from '../GitStatusWidget';
 import { GitPillMenu } from '../GitPillMenu';
+import { SidebarOpenerButton, useShowSidebarOpener } from '../ui/SidebarOpenerButton';
 import { HoverTooltip } from '../ui/HoverTooltip';
 import { useHoverTooltip } from '../../hooks/ui/useHoverTooltip';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
@@ -25,7 +23,7 @@ import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStor
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { ThroughputGaugeDockedPill } from '../ThroughputGauge/ThroughputGaugeDockedPill';
 import { useUIStore } from '../../stores/uiStore';
-import { useModalStore } from '../../stores/modalStore';
+import { openCommandPalette } from '../../services/commandPalette';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import {
 	useContextTimelineStore,
@@ -161,8 +159,6 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	const showSessionIdPill = useSettingsStore((s) => s.showSessionIdPill);
 	const showSessionCostPill = useSettingsStore((s) => s.showSessionCostPill);
 	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
-	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
-	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
 	const studio = useSettingsStore(selectStudioEnabled);
 	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures.ompWorkbench));
 	// Narrowly subscribe to live tab usageStats & session contextUsage so
@@ -219,12 +215,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	const { isNarrow } = useViewportBreakpoint();
 	const isPhone = usePhoneLayout();
 	const [mobileContextSheetOpen, setMobileContextSheetOpen] = useState(false);
-	// On web-desktop phones the collapsed 64px strip is hidden entirely (see
-	// index.css), so the collapsed sidebar has no visible affordance to reopen
-	// it. Surface the inline hamburger in that case too - not just when the
-	// sidebar is fully hidden. On the Electron desktop app isWebDesktop() is
-	// false, so this reduces to the original leftSidebarHidden-only behavior.
-	const showSidebarOpener = leftSidebarHidden || (isPhone && !leftSidebarOpen);
+	const showSidebarOpener = useShowSidebarOpener();
 
 	// Claude Max plan usage (5-hour / weekly windows). Shown for any Claude
 	// Code session - the source account is always derivable from session env
@@ -467,27 +458,13 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 			}}
 			data-tour="header-controls"
 		>
-			<div className="flex items-center gap-4 min-w-0 overflow-hidden">
+			<div className="flex items-center gap-4 phone:gap-2 min-w-0 overflow-hidden">
 				{/* Inline hamburger - appears when the left sidebar is fully hidden,
 				    or (on web-desktop phones) when it is collapsed, since the 64px
 				    collapsed strip is hidden there. Renders INSIDE the header row
 				    so it shifts content rightward instead of floating over the
 				    session name. */}
-				{showSidebarOpener && (
-					<button
-						type="button"
-						onClick={() => {
-							useUIStore.getState().setLeftSidebarHidden(false);
-							useUIStore.getState().setLeftSidebarOpen(true);
-						}}
-						className="shrink-0 p-1 rounded hover:bg-white/5 transition-colors"
-						style={{ color: theme.colors.textDim }}
-						aria-label="Show agents sidebar"
-						title="Show sidebar"
-					>
-						<Menu className="w-4 h-4" />
-					</button>
-				)}
+				<SidebarOpenerButton theme={theme} />
 				{/* The minimized player's last resort.
 				    With the Left Bar hidden there is no header to park it in, so
 				    minimizing took the widget off screen and left nothing behind -
@@ -1350,9 +1327,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						closeOnClick
 					>
 						<button
-							onClick={() =>
-								useModalStore.getState().openModal('quickAction', { initialMode: 'main' })
-							}
+							onClick={() => openCommandPalette()}
 							className="p-2 rounded hover:bg-white/5"
 							aria-label="Quick Actions"
 						>

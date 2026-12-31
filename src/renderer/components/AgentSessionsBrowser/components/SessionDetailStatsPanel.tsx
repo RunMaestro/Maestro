@@ -91,7 +91,7 @@ export const SessionDetailStatsPanel = React.memo(function SessionDetailStatsPan
 							Total Tokens
 						</span>
 					</div>
-					<div className="flex items-baseline gap-2">
+					<div className="flex phone:flex-wrap items-baseline gap-2 phone:gap-y-0">
 						<span
 							className="text-lg font-mono font-semibold"
 							style={{ color: theme.colors.textMain }}

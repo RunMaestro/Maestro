@@ -21,6 +21,7 @@ import { resolveTabPermissionMode } from '../../agentMetadata';
 import { prependNewSessionMessageOnFirstTurn } from '../../newSessionMessage';
 import { buildSideQuestionPrompt, sideQuestionForkRefusal } from '../../sideQuestion';
 import { substituteTemplateVariables } from '../../templateVariables';
+import type { OpenCodeEffortSupport } from '../../opencodeModelVariant';
 import type { AdditionalDirectory, AgentSshRemoteConfig } from '../../types';
 import { filterYoloArgs, getContextWindowValue, inheritedSpawnEnv } from '../launch/agent-args';
 import type { AgentLaunchInput } from '../launch/launch-plan';
@@ -39,6 +40,7 @@ import {
 import { queuedCyberAccessProgram } from '../../queuedTurnSettings';
 import type { QueuedTurnSettingsWire } from '../client/types';
 import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
+import type { ProjectKnowledge } from '../translation/types';
 import type { QuerySource } from '../../querySource';
 
 /** The environment variable that names the data directory a process should use. */
@@ -70,6 +72,8 @@ export interface TurnAgent {
 	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
+	/** Live project files this provider does not load by itself, set by a provider switch. */
+	projectKnowledge?: ProjectKnowledge;
 	customModel?: string;
 	customEffort?: string;
 	cyberAccessProgram?: CodexCyberAccessProgram;
@@ -123,6 +127,8 @@ export interface TurnMessage {
 	 * consult that is running or an answer that is handed off. The transcript never shows them.
 	 */
 	agentNotes?: string;
+	/** No person typed it (`TurnInput.automated`): the nudge stays off, as on a desktop dispatch. */
+	automated?: boolean;
 }
 
 export interface TurnContext {
@@ -132,6 +138,8 @@ export interface TurnContext {
 	command: string;
 	/** `maestro-agent-configs.json` `configs[toolType]`. */
 	providerConfig: Readonly<Record<string, unknown>>;
+	/** What `command` can do with this turn's effort (`readTurnEffortSupport()`). */
+	effortSupport?: OpenCodeEffortSupport;
 	/** Settings -> Environment (`shellEnvVars`). */
 	globalEnvVars?: Readonly<Record<string, string>>;
 	/** This machine's environment, which a local agent inherits. */
@@ -238,6 +246,23 @@ function stringRecord(value: unknown): Record<string, string> | undefined {
 }
 
 /**
+ * The model and effort of a turn: frozen at queue time when the message carries them, even where
+ * a field inside is undefined (the agent default was chosen then); else the live tab, then the
+ * agent.
+ */
+export function turnModelEffort(
+	agent: Pick<TurnAgent, 'customModel' | 'customEffort'>,
+	tab: Pick<TurnTab, 'customModel' | 'customEffort'>,
+	frozen?: { model?: string; effort?: string }
+): { model?: string; effort?: string } {
+	if (frozen) return { model: frozen.model, effort: frozen.effort };
+	return {
+		model: tab.customModel ?? agent.customModel,
+		effort: tab.customEffort ?? agent.customEffort,
+	};
+}
+
+/**
  * Assemble one turn. Refuses a provider that cannot run a single turn without a terminal,
  * and a message with nothing in it (no text, no image, no command).
  */
@@ -276,14 +301,7 @@ export function assembleTurn(
 		(context.autoRunHoldsTree === true && context.forceParallel !== true);
 	const permissionMode = readOnly ? 'readonly' : resolveTabPermissionMode(chipTab);
 
-	// Model and effort: frozen at queue time when the message carries them, even where a field
-	// inside is undefined (the agent default was chosen then); else the live tab, then the agent.
-	const model = message.turnSettings
-		? message.turnSettings.model
-		: (tab.customModel ?? agent.customModel);
-	const effort = message.turnSettings
-		? message.turnSettings.effort
-		: (tab.customEffort ?? agent.customEffort);
+	const { model, effort } = turnModelEffort(agent, tab, message.turnSettings);
 	const cyberAccessProgram = queuedCyberAccessProgram(
 		message.turnSettings,
 		tab.cyberAccessProgram ?? agent.cyberAccessProgram
@@ -336,7 +354,7 @@ export function assembleTurn(
 		};
 	} else {
 		const layered = buildMessagePrompt({
-			text: appendNudgeMessage(message.text, agent.nudgeMessage),
+			text: appendNudgeMessage(message.text, message.automated ? undefined : agent.nudgeMessage),
 			hasImages,
 			imageOnlyDefault: context.prompts.imageOnlyDefault,
 			agentSessionId: tab.agentSessionId,
@@ -380,6 +398,7 @@ export function assembleTurn(
 		providerConfig: context.providerConfig,
 		sessionCustomModel: model,
 		sessionCustomEffort: effort,
+		effortSupport: context.effortSupport,
 		sessionCyberAccessProgram: cyberAccessProgram,
 		sessionCustomArgs: agent.customArgs,
 		sessionCustomEnvVars: agent.customEnvVars,
@@ -442,6 +461,7 @@ export function assembleTurn(
 				cwd: agent.cwd,
 				// Keep the selected grants with this turn even if the session is edited later.
 				additionalDirectories: agent.additionalDirectories?.map((directory) => ({ ...directory })),
+				projectKnowledge: agent.projectKnowledge,
 				prompt: finalPrompt,
 				hasImages,
 				globalShellEnvVars: context.globalEnvVars ? { ...context.globalEnvVars } : undefined,

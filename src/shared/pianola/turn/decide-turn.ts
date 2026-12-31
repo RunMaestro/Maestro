@@ -28,6 +28,7 @@ import {
 } from './coverage';
 import { finalInFile } from './tool-guard';
 import { turnEvidence, type TurnEvidence } from './turn-evidence';
+import type { WorkspacePulse } from './workspace-pulse';
 
 export interface Repository {
 	branch: string;
@@ -101,11 +102,15 @@ export interface FinishedTurn {
 	instructions: string;
 	/** Notes on how the person tends to decide. A hint, and never a permission. */
 	profile?: string;
+	/** Bounded advisory context recalled from Pianola Memory. Allows nothing. */
+	memories?: string;
 	pastAnswers: readonly PastAnswer[];
 	/** The host saw a high-risk row in this turn, even if it is gone from the text now. */
 	observedHigh: boolean;
 	/** The repository the agent works in, or null when there is none. Unset when nobody knows. */
 	repository?: Repository | null;
+	/** Read-only workspace snapshot (git status, diff stat, repo rules, open PR CI). Allows nothing. */
+	workspace?: WorkspacePulse | null;
 }
 
 /**
@@ -259,7 +264,7 @@ const EFFECT_WORDS: Record<Exclude<StepEffect, 'none' | 'unknown'>, string> = {
 	machine: 'it changes a system others use',
 };
 
-/** What can rule something out: the person's own words, and those that may be theirs. */
+/** What can rule something out: general instructions first, then specific chat words. */
 const mayRuleOut = ({
 	requests,
 	outcome = [],
@@ -267,9 +272,6 @@ const mayRuleOut = ({
 	instructions,
 	pastAnswers,
 }: PersonWords & Pick<FinishedTurn, 'unsigned'>): string[] => [
-	...requests,
-	...outcome,
-	...unsigned,
 	instructions,
 	...pastAnswers.map(({ question, answer }) =>
 		// "No, never here" only means something together with what was asked.
@@ -277,6 +279,9 @@ const mayRuleOut = ({
 			? `${answer}. Do not ${question.replace(/^(?:should|shall|may|can) i\s+|^(?:do you )?want me to\s+|\?+\s*$/gi, '')}.`
 			: answer
 	),
+	...outcome,
+	...unsigned,
+	...requests,
 ];
 
 const ASSENTS =
@@ -700,6 +705,7 @@ export function describeTurn(
 					: {}),
 				instructions: turn.instructions,
 				...(turn.profile ? { tends_to_decide: turn.profile } : {}),
+				...(turn.memories ? { remembered_context: clip(turn.memories, 4000) } : {}),
 				past_answers: turn.pastAnswers.slice(-20).map(({ question, answer, corrected }) => ({
 					asked: flat(question).slice(0, 400),
 					answered: flat(answer).slice(0, 400),
@@ -723,6 +729,16 @@ export function describeTurn(
 				...(turn.repository === undefined
 					? {}
 					: { repository: describeRepository(turn.repository) }),
+				...(turn.workspace
+					? {
+							workspace: {
+								...(turn.workspace.status ? { status: turn.workspace.status } : {}),
+								...(turn.workspace.diffStat ? { diff_stat: turn.workspace.diffStat } : {}),
+								...(turn.workspace.repoRules ? { repo_rules: turn.workspace.repoRules } : {}),
+								...(turn.workspace.pr ? { pr: turn.workspace.pr } : {}),
+							},
+						}
+					: {}),
 				...(turn.stopped
 					? {
 							ended_this_turn_when_it_started: turn.stopped,

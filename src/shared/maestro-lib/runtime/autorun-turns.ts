@@ -43,17 +43,16 @@ import { logger } from '../host';
 import { toolActivityState } from '../../toolActivityLabel';
 import { createOutputParser } from '../parsers/parser-factory';
 import type { AgentRunRequest } from '../client/agent-run';
-import type { TurnToolCall } from '../client/types';
 import type { MaestroPaths } from '../paths/resolve';
 import { readSettingsStore } from '../store/read-stores';
 import { sshRecordOf } from '../agents/rules';
 import { assembleAutoRunTurn, assembleSideQuestionTurn } from '../turns/assemble';
-import { loadTurnContext } from '../turns/context';
+import { loadTurnContext, readTurnEffortSupport } from '../turns/context';
 import { describeCrash } from '../turns/record-turn';
 import { toTurnAgent } from '../turns/records';
 import { effortRefusalOf, runAgentTurn } from '../turns/run-agent-turn';
 import type { StatsRecorder } from '../turns/stats';
-import { createTurnEventMapper } from '../turns/turn-events';
+import { createTurnEventMapper, toolStateOf } from '../turns/turn-events';
 import type { ProcessRegistry } from './processes';
 import { createSshRemoteStore } from './ssh-store';
 import type { RuntimeTurnDeps, RuntimeTurnOptions } from './turns';
@@ -84,24 +83,6 @@ export type AutoRunStreamEvent =
 			state?: unknown;
 			toolCallId?: string;
 	  };
-
-/**
- * A tool call in the desktop's own `process:tool-execution` state shape (`{ status, input }`).
- * A provider's own state already has it; a call announced in an assistant message carries only its
- * raw arguments, which go under `input` so the call's line still names its file or command.
- */
-export function toolStateOf(tool: TurnToolCall): Record<string, unknown> {
-	const detail = tool.detail;
-	if (
-		typeof detail === 'object' &&
-		detail !== null &&
-		!Array.isArray(detail) &&
-		('status' in detail || 'input' in detail)
-	) {
-		return detail as Record<string, unknown>;
-	}
-	return { status: tool.status, ...(detail !== undefined ? { input: detail } : {}) };
-}
 
 export interface AutoRunTurnRunnerOptions {
 	agentId: string;
@@ -210,6 +191,10 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 			model: request.model,
 			effort: request.effort,
 		};
+		const context = {
+			...loaded.context,
+			...(await readTurnEffortSupport(agent, loaded.context, input)),
+		};
 		const assembled = options.sideQuestion
 			? assembleSideQuestionTurn(
 					agent,
@@ -218,12 +203,12 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 						cyberAccessProgram: request.cyberAccessProgram,
 						question: request.prompt,
 					},
-					loaded.context
+					context
 				)
 			: assembleAutoRunTurn(
 					agent,
 					{ ...input, ...options.agentRun, prompt: request.prompt },
-					loaded.context
+					context
 				);
 		if (!assembled.ok) return attempt(failure(assembled.message));
 		const turn = assembled.turn;

@@ -7,6 +7,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import { mockTheme } from '../../../helpers/mockTheme';
 import { LiveOverlayPanel } from '../../../../renderer/components/SessionList/LiveOverlayPanel';
 import { useLiveOverlay } from '../../../../renderer/hooks/remote/useLiveOverlay';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
 import type { NamedTunnelSummary } from '../../../../shared/liveMode';
 import type { StableLinkSummary } from '../../../../shared/stableLink';
 
@@ -48,6 +49,8 @@ function renderPanel(overrides: Partial<PanelProps> = {}) {
 				saveNamedTunnel={vi.fn().mockResolvedValue(null)}
 				stableLink={null}
 				changeStableLink={vi.fn().mockResolvedValue(null)}
+				https={null}
+				changeHttps={vi.fn().mockResolvedValue(null)}
 				{...overrides}
 			/>
 		</div>
@@ -55,52 +58,21 @@ function renderPanel(overrides: Partial<PanelProps> = {}) {
 }
 
 describe('LiveOverlayPanel', () => {
-	const openLitePairing = vi.fn<() => Promise<void>>();
-
 	beforeEach(() => {
 		webDesktopMode = false;
-		openLitePairing.mockReset().mockResolvedValue(undefined);
-		(
-			window as unknown as { maestro: { webserver: { openLitePairing: typeof openLitePairing } } }
-		).maestro = {
-			webserver: { openLitePairing },
-		};
+		useModalStore.getState().closeModal('remoteDesktopAccess');
 	});
 
 	afterEach(() => {
 		vi.clearAllMocks();
 	});
 
-	it('invokes openLitePairing, disables while pending, and surfaces errors', async () => {
-		let rejectPairing!: (error: Error) => void;
-		openLitePairing.mockImplementationOnce(
-			() =>
-				new Promise<void>((_resolve, reject) => {
-					rejectPairing = reject;
-				})
-		);
-
-		renderPanel();
-
-		const pairBtn = screen.getByRole('button', {
-			name: 'Pair for Remote Desktop Access',
-		}) as HTMLButtonElement;
-		fireEvent.click(pairBtn);
-
-		expect(openLitePairing).toHaveBeenCalledTimes(1);
-		expect(pairBtn.disabled).toBe(true);
-
-		rejectPairing(new Error('Existing Maestro server is not running'));
-
-		await waitFor(
-			() => {
-				expect(screen.getByRole('alert').textContent).toBe(
-					'Existing Maestro server is not running'
-				);
-				expect(pairBtn.disabled).toBe(false);
-			},
-			{ interval: 5 }
-		);
+	it('opens the Remote Desktop Access modal and closes itself', () => {
+		const setLiveOverlayOpen = vi.fn();
+		renderPanel({ setLiveOverlayOpen });
+		fireEvent.click(screen.getByRole('button', { name: 'Pair for Remote Desktop Access' }));
+		expect(useModalStore.getState().isOpen('remoteDesktopAccess')).toBe(true);
+		expect(setLiveOverlayOpen).toHaveBeenCalledWith(false);
 	});
 
 	it('keeps Open in Browser and Turn Off adjacent, with Remote Desktop Access last', () => {
@@ -123,6 +95,73 @@ describe('LiveOverlayPanel', () => {
 
 		expect(screen.queryByRole('button', { name: 'Pair for Remote Desktop Access' })).toBeNull();
 		expect(screen.queryByText('Remote Desktop Access')).toBeNull();
+	});
+
+	it('restarts for a custom port only when the port changed', () => {
+		vi.useFakeTimers();
+		try {
+			const setWebInterfaceCustomPort = vi.fn();
+			const restartWebServer = vi.fn().mockResolvedValue(null);
+			renderPanel({ webInterfaceUseCustomPort: true, setWebInterfaceCustomPort, restartWebServer });
+			const field = screen.getByLabelText('Custom port number');
+
+			fireEvent.blur(field);
+			act(() => void vi.runAllTimers());
+			expect(restartWebServer).not.toHaveBeenCalled();
+
+			fireEvent.change(field, { target: { value: '80' } });
+			fireEvent.blur(field);
+			act(() => void vi.runAllTimers());
+			expect(setWebInterfaceCustomPort).toHaveBeenCalledExactlyOnceWith(1024);
+			expect(restartWebServer).toHaveBeenCalledOnce();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	describe('HTTPS', () => {
+		const HTTPS = {
+			enabled: true,
+			port: 8443,
+			url: 'https://192.168.1.99:8443/token',
+			fingerprint: 'AA:BB',
+			certificatePath: '/data/cert.pem',
+		};
+
+		it('is hidden until main has answered', () => {
+			renderPanel();
+			expect(screen.queryByRole('switch', { name: 'HTTPS' })).toBeNull();
+		});
+
+		it('shows the HTTPS address at the current network address once it is served', () => {
+			renderPanel({ https: HTTPS });
+			expect(screen.getByText('https://192.168.1.10:8443/token')).toBeTruthy();
+		});
+
+		it('keeps the HTTP address and shows the reason when the port is in use', () => {
+			renderPanel({
+				https: { ...HTTPS, url: null, error: 'Port 8443 is in use. Choose another HTTPS port.' },
+			});
+			expect(screen.getByText('192.168.1.10:54321/token')).toBeTruthy();
+			expect(screen.getByRole('alert').textContent).toContain('Port 8443 is in use');
+			expect(screen.queryByText('Copy certificate link')).toBeNull();
+		});
+
+		it('switches, and moves to a new port on Enter', async () => {
+			const changeHttps = vi.fn().mockResolvedValue(null);
+			renderPanel({ https: HTTPS, changeHttps });
+
+			const field = screen.getByLabelText('HTTPS port');
+			field.focus();
+			fireEvent.change(field, { target: { value: '9443' } });
+			fireEvent.keyDown(field, { key: 'Enter' });
+			await waitFor(() => expect(changeHttps).toHaveBeenCalledExactlyOnceWith({ port: 9443 }));
+
+			const toggle = screen.getByRole('switch', { name: 'HTTPS' });
+			await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
+			fireEvent.click(toggle);
+			await waitFor(() => expect(changeHttps).toHaveBeenLastCalledWith({ enabled: false }));
+		});
 	});
 
 	describe('stable link', () => {

@@ -30,8 +30,7 @@ import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getBadgeForTime } from '../constants/conductorBadges';
 import {
 	flushLeaderboardOutbox,
-	submitLeaderboardTimeDelta,
-	LEADERBOARD_DRIFT_TOLERANCE_MS,
+	pushLocalTimeToLeaderboard,
 	authStatusMatchesEmail,
 	normalizeLeaderboardEmail,
 } from '../services/leaderboard';
@@ -203,10 +202,8 @@ export function LeaderboardRegistrationModal({
 	const [syncMessage, setSyncMessage] = useState('');
 	/**
 	 * How far this machine's total sits ABOVE the server's, as measured by the
-	 * last Pull Down. Non-zero means deltas were dropped: the server aggregates
-	 * every device, so it can never legitimately be behind one of them. Nothing
-	 * closes that gap on its own, because a `cumulativeTimeMs` sent without a
-	 * `deltaMs` is ignored for an existing user - hence the explicit push below.
+	 * last Pull Down: time from Auto Runs that are still going, plus any delta
+	 * that was dropped. Non-zero offers "Push Difference".
 	 */
 	const [driftMs, setDriftMs] = useState(0);
 	const [isPushingDifference, setIsPushingDifference] = useState(false);
@@ -368,6 +365,30 @@ export function LeaderboardRegistrationModal({
 		[pollForAuthToken]
 	);
 
+	/**
+	 * The server accepted the profile: now send the time it is missing. The
+	 * profile submission cannot do that itself, because the server ignores its
+	 * totals for an existing user and only adds up `deltaMs`.
+	 */
+	const pushTimeAndReport = useCallback(async (accepted: string) => {
+		const pushedMs = await pushLocalTimeToLeaderboard();
+		if (pushedMs === null) {
+			setSubmitState('error');
+			setErrorMessage(
+				'Your profile was saved, but not all of your time reached the leaderboard. Use "Push Up" to try again.'
+			);
+			return;
+		}
+		setDriftMs(0);
+		setSyncMessage('');
+		setSubmitState('success');
+		setSuccessMessage(
+			pushedMs > 0
+				? `${accepted} Pushed ${formatDurationCompact(pushedMs)} to the leaderboard.`
+				: `${accepted} The leaderboard is already level with this machine or ahead of it. Use "Pull Down" to sync from other devices.`
+		);
+	}, []);
+
 	// Handle form submission
 	const handleSubmit = useCallback(async () => {
 		if (!isFormValid) return;
@@ -393,10 +414,9 @@ export function LeaderboardRegistrationModal({
 				longestRunDate = new Date(autoRunStats.longestRunTimestamp).toISOString().split('T')[0];
 			}
 
-			// IMPORTANT: For multi-device support, we use delta mode for stats updates.
-			// Profile-only submissions (when user has no new stats to report) should send
-			// cumulative fields for initial registration, but the server handles updates
-			// via delta mode when Auto Runs complete in App.tsx.
+			// This submission carries the profile. Its totals only count for a new
+			// registration, so an existing user's time follows as a delta in
+			// pushTimeAndReport.
 			//
 			// API behavior:
 			// - If deltaMs > 0 is present: Delta mode - adds to server totals
@@ -456,12 +476,12 @@ export function LeaderboardRegistrationModal({
 					setSuccessMessage('Please check your email to confirm your registration.');
 					// Start polling for confirmation
 					startPolling(submitClientToken);
+				} else if (registration.authToken) {
+					await pushTimeAndReport('Profile submitted!');
 				} else {
+					// A new registration: the server took its totals as the starting point.
 					setSubmitState('success');
-					// Profile submitted - stats sync via delta mode from Auto Runs or Pull Down
-					setSuccessMessage(
-						'Profile submitted! Stats are synced via Auto Runs. Use "Pull Down" to sync from other devices.'
-					);
+					setSuccessMessage('Profile submitted!');
 				}
 			} else if (result.authTokenRequired) {
 				// Email is confirmed but auth token is missing/invalid - try to recover it automatically
@@ -537,9 +557,8 @@ export function LeaderboardRegistrationModal({
 							});
 
 							if (retryResult.success) {
-								setSubmitState('success');
-								setSuccessMessage('Auth token recovered and stats submitted successfully!');
 								recovered = true;
+								await pushTimeAndReport('Auth token recovered!');
 							} else {
 								setErrorMessage(retryResult.error || 'Submission failed after token recovery');
 							}
@@ -580,6 +599,7 @@ export function LeaderboardRegistrationModal({
 		clientToken,
 		startPolling,
 		rebindInstall,
+		pushTimeAndReport,
 		keyboardMasteryLevel,
 		keyboardMasteryTitle,
 		keyboardCoveragePercent,
@@ -648,10 +668,7 @@ export function LeaderboardRegistrationModal({
 			});
 
 			if (result.success) {
-				setSubmitState('success');
-				setSuccessMessage(
-					'Your profile has been updated! Use "Pull Down" to sync stats from the server.'
-				);
+				await pushTimeAndReport('Your profile has been updated!');
 			} else {
 				setSubmitState('error');
 				setErrorMessage(
@@ -674,6 +691,7 @@ export function LeaderboardRegistrationModal({
 		existingRegistration,
 		clientToken,
 		onSave,
+		pushTimeAndReport,
 		autoRunStats,
 		badgeLevel,
 		badgeName,
@@ -772,17 +790,14 @@ export function LeaderboardRegistrationModal({
 				} else if (serverTime === localTime) {
 					setSyncMessage('Already in sync! Local and server stats match.');
 				} else {
-					// Local is ahead. The server totals every device, so it cannot be
-					// behind this one unless deltas were dropped (offline, a crash
-					// mid-run, a missing auth token). Nothing fixes that by itself: a
-					// later submission only adds ITS OWN delta, so the gap survives
-					// every future run. Say so, and offer the explicit push.
+					// Local is ahead: Auto Runs that are still going have not submitted
+					// yet, or deltas were dropped (offline, a crash mid-run, a missing
+					// auth token). Offer the explicit push for either.
 					const gap = localTime - serverTime;
 					setDriftMs(gap);
 					setSyncMessage(
 						`Local is ${formatDurationCompact(gap)} ahead of the leaderboard ` +
 							`(${formatDurationCompact(localTime)} here, ${formatDurationCompact(serverTime)} on the server). ` +
-							`That time never reached the server and future runs will not backfill it. ` +
 							`Use "Push Difference" to add it.`
 					);
 				}
@@ -819,46 +834,27 @@ export function LeaderboardRegistrationModal({
 	/**
 	 * Ship the measured gap to the server as one explicit delta. User-initiated
 	 * on purpose: it changes a leaderboard total, so it must never happen behind
-	 * the user's back. Re-reads the server total immediately before submitting so
-	 * a delta that landed between the Pull Down and this click cannot be counted
-	 * twice.
+	 * the user's back.
 	 */
 	const handlePushDifference = useCallback(async () => {
-		if (!existingRegistration?.authToken || !email.trim()) return;
-
 		setIsPushingDifference(true);
 		setErrorMessage('');
+		// Errors are not drawn over a success state left by an earlier Push Up.
+		setSubmitState((state) => (state === 'success' ? 'idle' : state));
 
-		try {
-			await flushLeaderboardOutbox();
-
-			const fresh = await window.maestro.leaderboard.sync({
-				email: email.trim(),
-				authToken: existingRegistration.authToken,
-			});
-			if (!fresh.success || !fresh.found || !fresh.data) {
-				setErrorMessage('Could not read the server total. Try again in a moment.');
-				return;
-			}
-
-			const gap = autoRunStats.cumulativeTimeMs - fresh.data.cumulativeTimeMs;
-			if (gap <= LEADERBOARD_DRIFT_TOLERANCE_MS) {
-				setDriftMs(0);
-				setSyncMessage('Already in sync! Local and server stats match.');
-				return;
-			}
-
-			await submitLeaderboardTimeDelta({ deltaMs: gap, deltaRuns: 0, source: 'auto-run' });
+		const pushedMs = await pushLocalTimeToLeaderboard();
+		if (pushedMs === null) {
+			setErrorMessage('Could not push the difference. Try again in a moment.');
+		} else {
 			setDriftMs(0);
 			setSyncMessage(
-				`Pushed ${formatDurationCompact(gap)} to the leaderboard. Pull Down to confirm the new total.`
+				pushedMs > 0
+					? `Pushed ${formatDurationCompact(pushedMs)} to the leaderboard. Pull Down to confirm the new total.`
+					: 'Already in sync! Local and server stats match.'
 			);
-		} catch (error) {
-			setErrorMessage(error instanceof Error ? error.message : 'Failed to push the difference');
-		} finally {
-			setIsPushingDifference(false);
 		}
-	}, [existingRegistration?.authToken, email, autoRunStats.cumulativeTimeMs]);
+		setIsPushingDifference(false);
+	}, []);
 
 	// Cleanup polling on unmount
 	useEffect(() => {

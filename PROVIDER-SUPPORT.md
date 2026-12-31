@@ -786,7 +786,17 @@ Implement translation in `src/shared/maestro-lib/`, with thin desktop and CLI ca
 
 CLI migration uses the dedicated WebSocket request/result `provider_translation` / `provider_translation_result`, forwarded to the existing migration callback. Older desktops reject that verb; there is no fallback to a legacy destructive `toolType` settings patch. `--migration-plan <id>` carries a reviewed operation ID through apply, status, recovery or rollback, preserving preflight fingerprint checks. Cue invokes the command through an existing shell Command node, with JSON output and nonzero refusal/failure status; see [Starting Translation from Cue](docs/provider-notes.md#starting-translation-from-cue). This switches the active provider and does not claim independent two-agent or non-switching replica synchronization.
 
-The registered versions are **Claude Code 2.1.296/2.1.302 ↔ Codex 0.162.1/0.163.0**, both directions **unverified**. Unknown versions/providers block. Neither `supportsResume` nor `supportsSessionStorage` certifies translation. Registry certification requires native-resume, repeated-round-trip, resource-discovery evidence and covered payload classes; selected unsupported classes keep warnings even for a certified pair. Isolated live QA on 2.1.302/0.163.0 verified conversation recall in both providers and access to carried project resource definitions; execution continuity and repeated incremental synchronization remain uncertified. See the [evidence ledger](Plans/provider-translation-layer.md).
+The registered directions are Claude Code ↔ Codex, Claude Code ↔ Grok and Codex ↔ Grok, all **unverified**. Version support comes from `TRANSLATION_PROVIDER_VERSIONS` in `translation/support.ts`:
+
+| Provider    | Minimum version (`minVersion`) | Tested versions (`testedVersions`)         |
+| ----------- | ------------------------------ | ------------------------------------------ |
+| Claude Code | `2.1.296`                      | `2.1.296`, `2.1.302`, `2.1.351`, `2.1.358` |
+| Codex       | `0.162.1`                      | `0.162.1`, `0.163.0`, `0.178.0`, `0.180.0` |
+| Grok        | `1.0.70`, exact versions only  | `1.0.70`                                   |
+
+Unparseable versions and versions below the minimum block with `unknown-version`; providers without an adapter also block. Valid semver versions at or above the minimum are eligible for preflight. Any version absent from `testedVersions` adds an `untested-version` warning naming the installed and tested versions, and keeps the plan unverified even if the direction is certified for its tested versions. Native record/schema checks still block malformed or unsupported content. A provider with `exactVersionsOnly` (Grok, whose schema is pinned to one source revision) blocks every version outside `testedVersions` instead of warning.
+
+Neither `supportsResume` nor `supportsSessionStorage` certifies translation. Tested versions identify schema coverage, not native certification. Registry certification requires native-resume, repeated-round-trip, resource-discovery evidence and covered payload classes; selected unsupported classes keep warnings even for a certified pair. Isolated live QA on 2.1.302/0.163.0 and on 2.1.358/0.180.0 verified conversation recall in both providers and access to carried project knowledge; execution continuity and repeated incremental synchronization remain uncertified. See the [evidence ledger](Plans/provider-translation-layer.md).
 
 The renderer-safe declarations in `src/shared/maestro-lib/translation/support.ts` are shared by native registration and the Edit Agent provider picker. Destinations with a declared direction from the agent's current provider show `→ Memory + history (preview)` while unverified. This is an adapter discovery hint; preflight still checks the installed versions and actual contents before allowing a switch. Adding a provider requires updating these declarations and registering its native adapter, rather than maintaining a separate UI support list.
 
@@ -795,14 +805,19 @@ To switch, select the destination in Edit Agent, review the automatically read c
 Minimal adapter registration, using the actual contract (replace `grok` and its schema reader/writer with the provider being integrated):
 
 ```typescript
-import { TranslationRegistry, type TranslationAdapter } from './src/shared/maestro-lib/translation';
+import {
+	TRANSLATION_PROVIDER_VERSIONS,
+	TranslationRegistry,
+	type TranslationAdapter,
+} from './src/shared/maestro-lib/translation';
 
 // These provider-specific functions must implement the declared native mapping.
 declare const readGrokNative: TranslationAdapter['extract'];
 declare const stageGrokNative: TranslationAdapter['stage'];
 const grok: TranslationAdapter = {
 	provider: 'grok',
-	versions: ['documented-schema-version'],
+	minVersion: '1.0.0', // Replace with the provider's minimum mapped semver version.
+	testedVersions: ['1.0.0'], // Replace with versions exercised by schema tests.
 	extract: readGrokNative,
 	stage: stageGrokNative,
 };
@@ -811,8 +826,10 @@ registry.register(grok);
 registry.declareDirection({
 	source: 'claude-code',
 	destination: 'grok',
-	sourceVersions: ['2.1.296'],
-	destinationVersions: grok.versions,
+	sourceMinVersion: TRANSLATION_PROVIDER_VERSIONS['claude-code'].minVersion,
+	destinationMinVersion: grok.minVersion,
+	sourceTestedVersions: TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions,
+	destinationTestedVersions: grok.testedVersions,
 	verification: 'unverified',
 });
 // Register the source adapter too before calling planTranslation.
@@ -835,17 +852,21 @@ registry.declareDirection({
 - Share portable instruction and skill bodies where discovery rules permit it. Preserve existing symlinks and relative resources; project instructions must not be loaded twice.
 - Translate provider-specific skill/subagent metadata into the destination's supported format. Record unsupported hooks, tool restrictions, runtime dependencies, and model settings; symlinking different definition formats does not provide equivalent behavior.
 
-The current bridge archives project instruction bodies, project memories (including linked topics and subagent memory), skill scripts/assets and custom subagent definitions, plus exact selected user-level resources. Effective `CLAUDE_CONFIG_DIR`/`CODEX_HOME`, settings overrides and Git repository/worktree memory identity are resolved by the host. Account-global generated summaries, credentials, hooks, MCP and account-wide databases are excluded. A shared account-level memory directory requires an explicit resource selection.
+The current bridge archives project instruction bodies, skill scripts/assets and custom subagent definitions, plus exact selected user-level resources. Effective `CLAUDE_CONFIG_DIR`/`CODEX_HOME`, settings overrides and Git repository/worktree memory identity are resolved by the host. Account-global generated summaries, credentials, hooks, MCP and account-wide databases are excluded. A shared account-level memory directory requires an explicit resource selection. Project memory is not archived, because it is never moved.
 
-Imported knowledge lives under `.maestro/provider-knowledge/<agent-hash>/<operation-id>/`; its discovery index is bound on every shared launch, including native resume, through `MAESTRO_TRANSLATION_KNOWLEDGE`. Claude also receives per-launch `--settings` for the managed memory directory. The existing Memory Viewer resolves the stored agent binding and remains unavailable for an unbridged unsupported provider. Discovery bindings are implemented; actual recall remains unverified.
+Claude's project memory folder is the one store. A switch never copies it: `resolveProjectMemory()` finds the folder, and the commit writes it to the agent record as `projectKnowledge.memoryDirectory`, together with the live paths of the instructions, skills and subagents the destination does not load by itself (`buildProjectKnowledge()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`). A switch back has no memory to merge, since both providers wrote to the same files. A Claude destination gets no memory pointer, because Claude loads its own.
 
-Single project instructions share an existing body through a relative alias when safe. When both project entry points exist, each retains its authored filename and the launch binding names both project paths, preserving relative references and asking the provider not to reload instructions already discovered. Distinct bodies carry an `instruction-semantics-unverified` warning through the existing limitation review gate: byte reconciliation cannot prove that natural-language rules agree or assign precedence. A different body at the same destination path still blocks without overwriting it. Portable skills use `.agents/skills` for Codex or `.claude/skills` for Claude. Supported subagents become `.codex/agents/*.toml` or `.claude/agents/*.md`; YAML/TOML are parsed, not split with regex. Preserve original metadata and bytes; unsupported execution/model/tool/memory/hook settings prevent native installation of that definition and its skill assets. Owner execute bits are retained for scripts. Symlink directory contents require explicit selection, and target escapes/conflicts block.
+Every local launch names those paths, native resume included: `buildAgentLaunchPlan()` through its `projectKnowledge` input for the CLI, Cue and the runtime, and `handle-spawn.ts` for the desktop. There is no environment variable. A new launch surface must pass `projectKnowledge` from the agent record. The paths are this machine's, so an SSH launch never carries them. The Memory Viewer shows the shared folder for a switched agent. Actual recall remains unverified.
+
+Older builds copied memory to `provider-knowledge/<agent-hash>/<operation-id>/` and bound the copy with `MAESTRO_TRANSLATION_KNOWLEDGE`. `src/main/stores/migrations/provider-knowledge-binding.ts` merges each bound copy into the real folder at startup and removes the variable. The copies stay on disk.
+
+Single project instructions share an existing body through a relative alias when safe. When both project entry points exist, each retains its authored filename and the launch names the one the destination does not load by itself, preserving relative references. Distinct bodies carry an `instruction-semantics-unverified` warning through the existing limitation review gate: byte reconciliation cannot prove that natural-language rules agree or assign precedence. A different body at the same destination path still blocks without overwriting it. Portable skills use `.agents/skills` for Codex or `.claude/skills` for Claude. Supported subagents become `.codex/agents/*.toml` or `.claude/agents/*.md`; YAML/TOML are parsed, not split with regex. Preserve original metadata and bytes; unsupported execution/model/tool/memory/hook settings prevent native installation of that definition and its skill assets. Owner execute bits are retained for scripts. Symlink directory contents require explicit selection, and target escapes/conflicts block.
 
 #### Switching, recovery, and certification
 
 Nested file links outside the project or selected resource subtree retain link evidence with a limitation; their unselected bodies are not imported. Explicit user-resource selections must resolve inside the approved resource category, so a skill alias cannot import account credentials. Missing explicit resources block rather than silently disappearing from the selected payload.
 
-Native transcript reads and their pre-commit rechecks use `assertTranslationTarget` against the selected source, parked destination or checkpoint account root. Matching bytes do not authorize a link outside that account. Return-trip knowledge directories must remain inside the project; managed resource reads stay inside that directory, and owned native projections stay inside the project. Managed memory links cannot import unselected account knowledge, and collection limitations remain in the return-trip plan.
+Native transcript reads and their pre-commit rechecks use `assertTranslationTarget` against the selected source, parked destination or checkpoint account root. Matching bytes do not authorize a link outside that account. Owned native projections stay inside the project, and collection limitations remain in the return-trip plan.
 
 - Stage all selected tabs/resources, read back the destination, and commit provider/session mappings only after successful migration. `commitTranslationSession` rechecks each tab's native source ID against its staged mapping, including closed tabs and the saved inventory; changed IDs refuse the commit. Already applied destination mappings remain idempotent for lifecycle/IPC delivery. Keep the source active on failure and retain a recoverable operation journal.
 - Defer migration commit until active source turns settle. The shared renderer client resumes saved deferrals after reload, retaining the original warning acceptance and verification state. Store complete accepted limitations using `canonicalJson`, including tab, artifact, severity and message; a matching warning code alone does not authorize changed evidence. Legacy code/artifact-only acceptance requires renewed review when warnings remain. Clean plans require no acceptance flag; newly discovered limitations require another review before apply. Preserve final events, queued messages, tab IDs, closed histories, drafts, and file tabs; never delete them to avoid an invalid resume ID.

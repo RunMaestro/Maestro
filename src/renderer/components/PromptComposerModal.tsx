@@ -768,11 +768,11 @@ export function PromptComposerModal({
 
 			{/* Footer */}
 			<div
-				className="flex items-center justify-between px-4 py-3 border-t"
+				className="flex items-center justify-between px-4 py-3 border-t whitespace-nowrap phone:flex-wrap phone:gap-2"
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 			>
 				{/* Left side: stats and image button */}
-				<div className="flex items-center gap-3">
+				<div className="flex items-center gap-3 phone:flex-1">
 					{/* Image attachment button */}
 					{setStagedImages && (
 						<>
@@ -799,13 +799,14 @@ export function PromptComposerModal({
 					</div>
 				</div>
 
-				{/* Right side: toggles and send button */}
-				<div className="flex items-center gap-2">
+				{/* Right side: toggles and send button. On a phone this group dissolves:
+					    Send joins the stats row and the toggles drop to a row of their own. */}
+				<div className="flex items-center gap-2 phone:contents">
 					{/* Save to History toggle */}
 					{onToggleTabSaveToHistory && (
 						<button
 							onClick={onToggleTabSaveToHistory}
-							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
+							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all phone:order-last ${
 								tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'
 							}`}
 							style={{
@@ -826,7 +827,7 @@ export function PromptComposerModal({
 					{onToggleTabReadOnlyMode && (
 						<button
 							onClick={onToggleTabReadOnlyMode}
-							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
+							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all phone:order-last ${
 								tabReadOnlyMode ? '' : 'opacity-40 hover:opacity-70'
 							}`}
 							style={{
@@ -851,7 +852,7 @@ export function PromptComposerModal({
 					{supportsThinking && onToggleTabShowThinking && (
 						<button
 							onClick={onToggleTabShowThinking}
-							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
+							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all phone:order-last ${
 								tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
 							}`}
 							style={{
@@ -907,6 +908,7 @@ export function PromptComposerModal({
 							onClick={onToggleEnterToSend}
 							className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5"
 							title={formatEnterToSendTooltip(enterToSend)}
+							data-shortcut-hint
 						>
 							<Keyboard className="w-3 h-3" style={{ color: theme.colors.textDim }} />
 							<span style={{ color: theme.colors.textDim }}>{formatEnterToSend(enterToSend)}</span>

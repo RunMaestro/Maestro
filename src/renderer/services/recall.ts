@@ -31,7 +31,6 @@ import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { clearRecentSearches, readRecentSearches } from '../utils/recentSearches';
 import { captureException } from '../utils/sentry';
-import { visibleAiTabs } from '../utils/unifiedTabOrderUtils';
 import {
 	RECALL_LOCAL_HOST,
 	RECALL_SPEAKER_LABELS,
@@ -39,13 +38,14 @@ import {
 	recentRecallTabs,
 	resolveRecallWireFilters,
 	searchRecall,
+	searchableAiTabs,
 	type RecallCorpusAgent,
 	type RecallHit,
 	type RecallHostInfo,
 	type RecallRecentTab,
 	type RecallTabHit,
 } from '../utils/recallSearch';
-import { jumpToAgent } from './agentNavigation';
+import { showAgentTab } from './showAgentTab';
 import { runRemoteClosedTabCommand } from './closedTabCommands';
 import { ipcCache } from './ipcWrapper';
 import { getSessionResumer } from './sessionResumer';
@@ -113,7 +113,7 @@ export async function loadDeferredRecallSessions(options?: {
 		const deferredTabIds = session.deferredContent?.tabIds;
 		if (!deferredTabIds?.length) continue;
 		const deferredSet = new Set(deferredTabIds);
-		for (const tab of visibleAiTabs(session.aiTabs)) {
+		for (const tab of searchableAiTabs(session.aiTabs)) {
 			if (deferredSet.has(tab.id)) {
 				targets.push({ sessionId: session.id, tabId: tab.id });
 			}
@@ -273,7 +273,7 @@ export async function jumpToRecallHit(target: RecallJumpTarget): Promise<RecallJ
 		reopened = true;
 	}
 
-	if (!jumpToAgent(target.agentId, { tabId })) {
+	if (!showAgentTab(target.agentId, tabId)) {
 		return { ok: false, error: `Agent not found: ${target.agentId}` };
 	}
 	if (!isWebDesktop()) noteDesktopAiTabSelection(target.agentId, tabId);
@@ -311,8 +311,7 @@ export async function openRecallTab(target: {
 	if (!session) return { ok: false, error: `Agent not found: ${agentId}` };
 
 	const goTo = (tabId: string, via: RecallOpenTabOutcome['via']): RecallOpenTabResult => {
-		if (!jumpToAgent(agentId, { tabId }))
-			return { ok: false, error: `Agent not found: ${agentId}` };
+		if (!showAgentTab(agentId, tabId)) return { ok: false, error: `Agent not found: ${agentId}` };
 		if (!isWebDesktop()) noteDesktopAiTabSelection(agentId, tabId);
 		useUIStore.getState().setActiveFocus('main');
 		return { ok: true, agentId, tabId, via };

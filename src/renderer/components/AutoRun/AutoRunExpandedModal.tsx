@@ -386,7 +386,7 @@ export function AutoRunExpandedModal({
 
 				{/* Header with controls */}
 				<div
-					className="flex items-center justify-between px-4 py-3 border-b shrink-0"
+					className="flex items-center justify-between px-4 py-3 border-b shrink-0 whitespace-nowrap phone:flex-wrap phone:gap-2 phone:px-3 phone:py-2"
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgActivity }}
 				>
 					{/* Left side - Title */}
@@ -394,8 +394,8 @@ export function AutoRunExpandedModal({
 						{playbookView ? 'Playbook' : 'Auto Run'}
 					</h2>
 
-					{/* Center - Mode controls */}
-					<div className="flex items-center gap-2">
+					{/* Center - Mode controls. A phone gives them a row under the title. */}
+					<div className="flex items-center gap-2 phone:order-last phone:basis-full phone:flex-wrap">
 						{/* A goal run has no document to edit or preview. */}
 						{!goalRun && (
 							<>
@@ -558,7 +558,7 @@ export function AutoRunExpandedModal({
 					<div className="flex items-center gap-2">
 						<button
 							onClick={handleClose}
-							className="flex items-center gap-1.5 px-2 py-1.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
+							className="flex phone:hidden items-center gap-1.5 px-2 py-1.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
 							style={{
 								color: theme.colors.accent,
 								border: `1px solid ${theme.colors.accent}40`,
@@ -586,6 +586,7 @@ export function AutoRunExpandedModal({
 							theme={theme}
 							batchState={batchRunState}
 							errorPaused={playbookView.errorPaused}
+							layout="row"
 						/>
 						<div className="flex items-center gap-4 min-w-0">
 							<div className="flex-1 min-w-0">

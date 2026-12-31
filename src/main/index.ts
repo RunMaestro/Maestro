@@ -11,7 +11,6 @@ import {
 	safeStorage,
 	systemPreferences,
 	ipcMain,
-	dialog,
 	type IpcMainInvokeEvent,
 } from 'electron';
 import { isMacOS } from '../shared/platformDetection';
@@ -125,6 +124,7 @@ import {
 	getEarlySettings,
 	getSettingsStore,
 	getSessionsStore,
+	flushPendingSessionWritesSync,
 	getGroupsStore,
 	getAgentConfigsStore,
 	getAgentCapabilitiesStore,
@@ -135,6 +135,8 @@ import {
 	getLiveSessions,
 } from './stores';
 import { createReadOnlyStoreView } from './stores/cached-reads';
+import { importHostQueue } from './stores/host-queue-import';
+import { readCustomCommands } from '../shared/maestro-lib/turns/prompt';
 import { runSettingsMigrations } from './stores/migrations';
 import { watchStoreValue } from './stores/store-watch';
 import {
@@ -151,7 +153,7 @@ import {
 import { configureParkedTranscripts } from './storage/parked-transcript-store';
 import { CONCERTO_HTML_SCHEME } from '../shared/concerto-html';
 import { MEDIA_SCHEME } from '../shared/mediaTypes';
-import { DEMO_MODE, DEMO_DATA_PATH, DEMO_SHOW_INACTIVE, resolveSharedDataPath } from './constants';
+import { DEMO_MODE, DEMO_DATA_PATH, DEMO_SHOW_INACTIVE } from './constants';
 import { setupDeepLinkHandling, flushPendingDeepLink } from './deep-links';
 import {
 	createSafeSend,
@@ -168,7 +170,8 @@ import type { DebugPackageDependencies } from './debug-package';
 // BrowserWindow shell creation.
 import { setupGlobalErrorHandlers } from './app-lifecycle/error-handlers';
 import { createWindowManager, type WindowShellHandle } from './app-lifecycle/window-manager';
-import { claimDataDirForDesktop } from './app-lifecycle/data-dir-guard';
+import { claimStartupDataDir } from './app-lifecycle/startup-data-dir';
+import { isLocalStation } from '../shared/federationCommands';
 import type { CliWatcher } from './app-lifecycle/cli-watcher';
 import type { SettingsWatcher } from './app-lifecycle/settings-watcher';
 import type { QuitHandler } from './app-lifecycle/quit-handler';
@@ -383,44 +386,10 @@ const IMAGE_SCHEME = 'maestro-image';
 	protocol.registerSchemesAsPrivileged(privilegedSchemes);
 }
 
-// Capture the production data path before any modification
-// Used for stores that should be shared between dev and prod (e.g., agent configs).
-// A demo profile shares nothing: see resolveSharedDataPath.
-const productionDataPath = resolveSharedDataPath(app.getPath('userData'));
-
-// Demo mode: use a separate data directory for fresh demos
-if (DEMO_MODE) {
-	app.setPath('userData', DEMO_DATA_PATH);
-	console.log(`[DEMO MODE] Using data directory: ${DEMO_DATA_PATH}`);
-}
-
-// Development mode: use a separate data directory to allow running alongside production
-// This prevents database lock conflicts (e.g., Service Worker storage)
-// Set USE_PROD_DATA=1 to use the production data directory instead (requires closing production app)
-if (isDevelopment && !DEMO_MODE && !process.env.USE_PROD_DATA) {
-	const devDataPath = path.join(app.getPath('userData'), '..', 'maestro-dev');
-	app.setPath('userData', devDataPath);
-	console.log(`[DEV MODE] Using data directory: ${devDataPath}`);
-} else if (isDevelopment && process.env.USE_PROD_DATA) {
-	console.log(`[DEV MODE] Using production data directory: ${app.getPath('userData')}`);
-}
-
-// Publish the resolved userData path so shared/cli-server-discovery.ts (used by
-// both this main process and the maestro-cli) writes/reads the discovery file
-// in the same data directory the app actually uses. Without this, dev and prod
-// would clobber each other's cli-server.json at the hardcoded platform default.
-process.env.MAESTRO_USER_DATA = app.getPath('userData');
-
-// Take the data directory before any store is written. A headless runtime (a TUI
-// hosting in process, or a detached host) is the only writer while it runs; the
-// desktop loading its stores on top of one would overwrite its changes (CO-5).
-// Store setup below writes at module load, so this has to come first.
-const dataDirClaim = claimDataDirForDesktop(app.getPath('userData'), {
-	onLost: (reason) => logger.warn(`Data directory lock lost: ${reason}`, 'DataDirGuard'),
-});
+// The data directory this launch uses, taken before any store is written: store setup below writes at
+// module load. `bootstrap.ts` asked first, and opened the hand-over window if a headless host has it.
+const { productionDataPath, claim: dataDirClaim, attachedHostDir } = claimStartupDataDir();
 if (dataDirClaim.outcome === 'blocked') {
-	// showErrorBox is safe before the app is ready.
-	dialog.showErrorBox(dataDirClaim.title, dataDirClaim.message);
 	app.exit(0);
 	// app.exit() is not guaranteed to stop this module before the store setup below.
 	process.exit(0);
@@ -458,6 +427,20 @@ const { crashReportingEnabled, disableGpuAcceleration, useNativeTitleBar, autoHi
 if (disableGpuAcceleration) {
 	app.disableHardwareAcceleration();
 	console.log('[STARTUP] GPU hardware acceleration disabled');
+}
+
+// Messages a headless host left waiting move into the agents' own queues before any window reads them.
+if (dataDirClaim.outcome === 'claimed') {
+	importHostQueue({
+		userDataDir: app.getPath('userData'),
+		readSessions: () => getSessionsStore().get('sessions', []),
+		writeSessions: (sessions) => {
+			getSessionsStore().set('sessions', sessions);
+			flushPendingSessionWritesSync();
+		},
+		customCommands: readCustomCommands(store.get('customAICommands' as never)),
+		log: (level, message) => logger[level](message, 'HostQueueImport'),
+	});
 }
 
 // Generate installation ID on first run (one-time generation)
@@ -1280,6 +1263,12 @@ app
 		// Yield one event-loop turn so Chromium/OS presents the dark window shell
 		// before synchronous core-service and IPC handler module loads run.
 		await new Promise<void>((resolve) => setImmediate(resolve));
+
+		// Before any window, Cue run or CLI turn reads an agent: agents an older
+		// build pointed at a copied memory folder go back to the real one.
+		const { migrateProviderKnowledgeBindings } =
+			require('./stores/migrations/provider-knowledge-binding') as typeof import('./stores/migrations/provider-knowledge-binding');
+		await migrateProviderKnowledgeBindings();
 
 		// ================================================================
 		// Phase 2: Quit handler, core services, and boot-critical IPC
@@ -3282,7 +3271,7 @@ app
 					require('./agent-run/store-watcher') as typeof import('./agent-run/store-watcher');
 				const { setupAgentRunRecovery } =
 					require('./agent-run/setup-recovery') as typeof import('./agent-run/setup-recovery');
-				const { recordCommandLineRuns } =
+				const { recordCommandLineRuns, startCotRetention } =
 					require('./cot-export/runtime') as typeof import('./cot-export/runtime');
 				setupAgentRunCapture(processManager);
 				const { watchDrivenTurns } =
@@ -3311,6 +3300,7 @@ app
 				// command line finished, including those that ended while the app
 				// was closed (the watcher reports once when it starts).
 				startAgentRunStoreWatcher({ onRunsChanged: recordCommandLineRuns });
+				startCotRetention();
 				// F1/ISC-1.10 crash recovery: settle runs left non-terminal by a previous
 				// crash. Runs once, before any new agent spawns; error-tolerant inside.
 				setupAgentRunRecovery(processManager);
@@ -3495,16 +3485,23 @@ app
 				require('./web-server/host-identity') as typeof import('./web-server/host-identity');
 			const sharedDeviceCredentials = getFederationDeviceCredentials(app.getPath('userData'));
 			stopFederation = loadFederation().startFederationWhileHosting({
-				readRemotes: () => (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[],
+				// Beside a headless host this app shows that host alone: its other peers are the host's.
+				readRemotes: () =>
+					attachedHostDir ? [] : ((store.get('sshRemotes', []) ?? []) as SshRemoteConfig[]),
 				watchRemotes: (onChange) => watchSshRemotes(store, onChange),
-				readPairedStations: () => loadFederation().getPairedStationsStore().list(),
+				readPairedStations: () =>
+					attachedHostDir
+						? [loadFederation().localHostStation(attachedHostDir)]
+						: loadFederation().getPairedStationsStore().list(),
 				watchPairedStations: (onChange) =>
 					loadFederation().getPairedStationsStore().watch(onChange),
 				acquirePairedTransport: (station) =>
-					loadFederation().acquirePairedTransportLease(station, {
-						credentials: sharedDeviceCredentials,
-						selfInstanceId: () => getOrCreateHostInstanceId(bootstrapStore),
-					}),
+					isLocalStation(station)
+						? loadFederation().acquireLocalHostLease(station)
+						: loadFederation().acquirePairedTransportLease(station, {
+								credentials: sharedDeviceCredentials,
+								selfInstanceId: () => getOrCreateHostInstanceId(bootstrapStore),
+							}),
 				safeSend,
 				// A host nothing here is hosted on redials slowly while it stays down.
 				hostsAgents: hostsAgentsOn,

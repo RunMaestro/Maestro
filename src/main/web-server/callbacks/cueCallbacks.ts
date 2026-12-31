@@ -207,7 +207,23 @@ export function registerCueCallbacks(
 					return { enabled: engine.isEnabled() };
 				}
 				case 'cue_run_list': {
-					return requireEngine().getActiveRuns();
+					const engine = requireEngine();
+					const progress = new Map(engine.getActiveRunProgress().map((p) => [p.runId, p]));
+					return engine
+						.getActiveRuns()
+						.map((run) => ({ ...run, progress: progress.get(run.runId) ?? null }));
+				}
+				case 'cue_run_show': {
+					const runId = typeof payload.runId === 'string' ? payload.runId.trim() : '';
+					if (!runId) throw new Error('Missing runId');
+					const engine = requireEngine();
+					const run = engine.getActiveRuns().find((candidate) => candidate.runId === runId);
+					if (!run) return null;
+					return {
+						run,
+						progress: engine.getActiveRunProgress().find((p) => p.runId === runId) ?? null,
+						story: engine.getRunStory(runId),
+					};
 				}
 				case 'cue_run_stop': {
 					const runId = typeof payload.runId === 'string' ? payload.runId.trim() : '';

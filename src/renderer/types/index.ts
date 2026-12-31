@@ -3,6 +3,7 @@ import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConf
 import type {
 	ProviderMigrationState,
 	HistoryTranslationMapping,
+	ProjectKnowledge,
 } from '../../shared/maestro-lib/translation/types';
 import type { ParkedTranscript } from '../../shared/parkedTranscript';
 import type { BrowserTab } from '../../shared/browserPage';
@@ -811,9 +812,10 @@ export interface BatchRunState {
 	// Overall progress (grows as reset docs add tasks back)
 	totalTasksAcrossAllDocs: number;
 	completedTasksAcrossAllDocs: number;
-	// Checked tasks the documents already held at START_BATCH. They count toward
-	// percent complete but took no time in this run, so the ETA subtracts them
-	// before computing pace (see `estimateAutoRunEta`).
+	// Checked tasks the documents already held when the run first started, before
+	// any restart it was resumed after. They count toward percent complete but took
+	// no time in this run, so the ETA subtracts them before computing pace (see
+	// `estimateAutoRunEta`). Unset when a resumed run's saved entry had no count.
 	initialCompletedTasks?: number;
 
 	// Loop mode
@@ -1090,8 +1092,9 @@ export interface AITab {
 	pendingHostTab?: boolean;
 	/**
 	 * Set on a tab Quick Chat created (the hotkey-summoned floating chat window,
-	 * see src/shared/quickChat.ts). An ephemeral Quick Chat tab is also `hidden`
-	 * and is deleted when the next chat starts; a kept one is an ordinary tab.
+	 * see src/shared/quickChat.ts), or reopened. It is also `hidden` until the
+	 * user keeps or opens it. A hidden one is deleted when the next chat starts,
+	 * except a day's tab (src/shared/quickChatDaily.ts); a kept one is ordinary.
 	 * Replies on these tabs never raise a completion toast: the user is reading
 	 * them in the Quick Chat window.
 	 */
@@ -1561,7 +1564,7 @@ export interface Session {
 	providerMigration?: ProviderMigrationState;
 	providerTranslationQueuedOrigins?: Record<string, ToolType>;
 	providerTranslationHistoryMappings?: HistoryTranslationMapping[];
-	providerTranslationKnowledgeDirectory?: string;
+	projectKnowledge?: ProjectKnowledge;
 	providerTranslationTabInventory?: Array<
 		Pick<AITab, 'id' | 'agentSessionId' | 'nativeSessionBinding' | 'providerSessions'>
 	>;
@@ -2089,6 +2092,14 @@ export interface DirectorNotesSettings {
 	 * `progress` narrative section measuring distance to the target.
 	 */
 	idealEndState?: string;
+	/**
+	 * Let the synopsis provider read the Computer History digests of the window,
+	 * so every section draws on them. Undefined counts as off, and it has
+	 * no effect while Computer History itself is off. Only the desktop app or the
+	 * CLI can change it or get such a synopsis: screen history never reaches a
+	 * browser.
+	 */
+	includeComputerHistory?: boolean;
 	/** Custom path to the agent binary */
 	customPath?: string;
 	/** Custom arguments for the agent */

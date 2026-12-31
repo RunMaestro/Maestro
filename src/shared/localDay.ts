@@ -25,6 +25,12 @@ export function startOfLocalDay(value: number | Date): number {
 	return d.getTime();
 }
 
+/** Local midnight (ms) that ends the calendar day a timestamp (ms) or Date falls on. */
+export function startOfNextLocalDay(value: number | Date): number {
+	const d = new Date(value);
+	return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+}
+
 /** Parse a local `YYYY-MM-DD` into a local-midnight Date, or null if malformed. */
 export function parseLocalYmd(value: string): Date | null {
 	const parts = value.split('-').map(Number);

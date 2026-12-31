@@ -1,11 +1,12 @@
 import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { createMockTheme } from '../../../helpers/mockTheme';
 import {
 	AutoFollowToggle,
 	AutoRunDocumentProgress,
 	AutoRunOverallProgress,
 } from '../../../../renderer/components/AutoRun/AutoRunRunProgress';
+import { useBatchStore } from '../../../../renderer/stores/batchStore';
 import type { BatchRunState } from '../../../../renderer/types';
 
 const theme = createMockTheme() as any;
@@ -26,51 +27,79 @@ const runState = (overrides: Partial<BatchRunState> = {}): BatchRunState =>
 		...overrides,
 	}) as BatchRunState;
 
-/** The overall bar is the only `h-1.5` track; its fill carries the percent. */
-const overallFill = (container: HTMLElement) =>
-	container.querySelector('.h-1\\.5 > div') as HTMLElement;
+/** The fill of each segment of the run's bar, in document order. */
+const segmentFills = () =>
+	Array.from(screen.getByTestId('autorun-progress-bar').children).map(
+		(segment) => segment.firstElementChild as HTMLElement
+	);
+
+beforeEach(() => useBatchStore.setState({ documentTaskCounts: new Map() }));
 
 describe('AutoRunOverallProgress', () => {
-	it('draws the progress strip and an overall bar at the run percent', () => {
-		const { container } = render(
-			<AutoRunOverallProgress theme={theme} batchState={runState()} errorPaused={false} />
+	it('draws the progress strip and one bar segment per document', () => {
+		render(
+			<AutoRunOverallProgress
+				theme={theme}
+				batchState={runState()}
+				errorPaused={false}
+				layout="card"
+			/>
 		);
 
 		expect(screen.getByText('Progress')).toBeInTheDocument();
-		expect(overallFill(container).style.width).toBe('30%');
-		expect(overallFill(container).style.backgroundColor).toBeTruthy();
+		expect(segmentFills().map((fill) => fill.style.width)).toEqual(['100%', '25%', '0%']);
 	});
+
+	it.each([
+		['a goal run', { goalMode: true, goalProgress: 30 }],
+		['a single document', { documents: ['readme'], currentDocumentIndex: 0 }],
+		['too many documents', { documents: Array.from({ length: 16 }, (_, i) => `doc-${i}`) }],
+	])('draws one plain bar at the run percent for %s', (_label, overrides) => {
+		render(
+			<AutoRunOverallProgress
+				theme={theme}
+				batchState={runState(overrides)}
+				errorPaused={false}
+				layout="row"
+			/>
+		);
+		expect(segmentFills().map((fill) => fill.style.width)).toEqual(['30%']);
+	});
+
 	it('paints the overall bar with the error color while error-paused', () => {
-		const { container } = render(
+		render(
 			<AutoRunOverallProgress
 				theme={{ ...theme, colors: { ...theme.colors, error: '#ff0000', warning: '#00ff00' } }}
 				batchState={runState()}
 				errorPaused={true}
+				layout="card"
 			/>
 		);
-		expect(overallFill(container).style.backgroundColor).toBe('rgb(255, 0, 0)');
+		expect(segmentFills()[0].style.backgroundColor).toBe('rgb(255, 0, 0)');
 	});
 
 	it('paints the overall bar with the warning color while running', () => {
-		const { container } = render(
+		render(
 			<AutoRunOverallProgress
 				theme={{ ...theme, colors: { ...theme.colors, error: '#ff0000', warning: '#00ff00' } }}
 				batchState={runState()}
 				errorPaused={false}
+				layout="card"
 			/>
 		);
-		expect(overallFill(container).style.backgroundColor).toBe('rgb(0, 255, 0)');
+		expect(segmentFills()[0].style.backgroundColor).toBe('rgb(0, 255, 0)');
 	});
 
 	it('paints the overall bar with the error color while stopping', () => {
-		const { container } = render(
+		render(
 			<AutoRunOverallProgress
 				theme={{ ...theme, colors: { ...theme.colors, error: '#ff0000', warning: '#00ff00' } }}
 				batchState={runState({ isStopping: true })}
 				errorPaused={false}
+				layout="card"
 			/>
 		);
-		expect(overallFill(container).style.backgroundColor).toBe('rgb(255, 0, 0)');
+		expect(segmentFills()[0].style.backgroundColor).toBe('rgb(255, 0, 0)');
 	});
 });
 
@@ -82,32 +111,33 @@ describe('AutoRunDocumentProgress', () => {
 		expect(container).toBeEmptyDOMElement();
 	});
 
-	it('shows the single document name with a .md suffix and no bar', () => {
-		const { container } = render(
+	it('shows the single document name with a .md suffix', () => {
+		render(
 			<AutoRunDocumentProgress
 				theme={theme}
 				batchState={runState({ documents: ['readme'], currentDocumentIndex: 0 })}
 			/>
 		);
 		expect(screen.getByText('readme.md')).toBeInTheDocument();
-		expect(container.querySelector('.h-1')).toBeNull();
 	});
 
-	it('shows "Document i/n: name" with the current document own bar', () => {
-		const { container } = render(<AutoRunDocumentProgress theme={theme} batchState={runState()} />);
+	it('shows "Document i/n: name" with the live task count of that document', () => {
+		useBatchStore.setState({
+			documentTaskCounts: new Map([['plan/02-build', { completed: 2, total: 5 }]]),
+		});
+		render(<AutoRunDocumentProgress theme={theme} batchState={runState()} />);
 		expect(screen.getByText(/Document 2\/3: plan\/02-build/)).toBeInTheDocument();
-		const bar = container.querySelector('.h-1 > div') as HTMLElement;
-		expect(bar.style.width).toBe('25%');
+		expect(screen.getByText('2 of 5 tasks')).toBeInTheDocument();
 	});
 
-	it('draws an empty document bar when the document has no tasks', () => {
-		const { container } = render(
+	it('shows no count when the document has no tasks', () => {
+		render(
 			<AutoRunDocumentProgress
 				theme={theme}
 				batchState={runState({ currentDocTasksTotal: 0, currentDocTasksCompleted: 0 })}
 			/>
 		);
-		expect((container.querySelector('.h-1 > div') as HTMLElement).style.width).toBe('0%');
+		expect(screen.queryByText(/ of \d+ task/)).toBeNull();
 	});
 });
 

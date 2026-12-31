@@ -220,7 +220,13 @@ export function reconcilePianolaDecision(
 	const after = messages.slice(askIndex + 1);
 	const reply = after.find((message) => message.role === 'user');
 	const advanced = after.some((message) => message.role === 'assistant');
-	if (reply || advanced) {
+	const sameTurnHighRiskFollowUp =
+		!reply &&
+		advanced &&
+		!turnPassed &&
+		record.classification.risk === 'high' &&
+		record.decision.action === 'escalate';
+	if (reply || (advanced && !sameTurnHighRiskFollowUp)) {
 		const attributable =
 			life.phase === 'answer' &&
 			record.decision.action === 'auto_answer' &&

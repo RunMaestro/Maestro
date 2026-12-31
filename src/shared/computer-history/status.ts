@@ -52,6 +52,9 @@ export interface DigestStatus {
 	/** Store-relative path and ISO write time of the last 6-hour roll-up. */
 	lastRollupFile: string | null;
 	lastRollupAt: string | null;
+	/** Store-relative path of the last daily digest written since the app started. */
+	lastDailyFile: string | null;
+	lastDailyAt: string | null;
 	lastError: string | null;
 }
 

@@ -74,7 +74,7 @@ import {
 import { noteBlockedTabDispatched, sharesProviderAccount } from './authOutageStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
-import type { AgentError, LogEntry, QueuedItem, Session } from '../types';
+import type { AgentError, AITab, LogEntry, QueuedItem, Session } from '../types';
 import { failedHostedTurnItem } from '../services/hostedLinkLoss';
 import { hostedTargetOf } from '../services/hostedTurns';
 import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
@@ -946,7 +946,11 @@ function replayItem(entry: RetryEntry, item: QueuedItem): QueuedItem {
 	const resumed = entry.continueAfterSleep ? withSleepContinuation(item) : item;
 	const session = getSessionById(entry.sessionId);
 	if (!session) return resumed;
-	const tab = session.aiTabs?.find((t) => t.id === entry.tabId);
+	// A tab closed mid-turn is parked in orphanedThinkingTabs and keeps its own
+	// model and effort there.
+	const tab =
+		session.aiTabs?.find((t) => t.id === entry.tabId) ??
+		session.orphanedThinkingTabs?.find((t) => t.id === entry.tabId);
 	return { ...resumed, turnSettings: captureQueuedTurnSettings(tab, session) };
 }
 
@@ -1795,6 +1799,22 @@ export function settleRetryOnHost(
 	return true;
 }
 
+/**
+ * End this tab's outage because the host had the kept message all along (its turn still runs there,
+ * or its answer is in the transcript), and take the outage's card out of the transcript. Nothing was
+ * lost or sent, so the card has nothing to tell, and a link that drops often (a sleeping laptop's
+ * dark wakes) would otherwise leave one behind per drop (#2498).
+ */
+export function settleAnsweredRetryOnHost(sessionId: string, tabId: string): void {
+	const outageId = getRetryEntry(sessionId, tabId)?.outageId;
+	if (!outageId || !settleRetryOnHost(sessionId, tabId)) return;
+	updateAiTab(sessionId, tabId, (tab) =>
+		tab.logs.some((entry) => entry.retryOutageId === outageId)
+			? { ...tab, logs: tab.logs.filter((entry) => entry.retryOutageId !== outageId) }
+			: tab
+	);
+}
+
 /** End an `'in-flight'` retry as `'failed'` when the resend fails with a non-retryable error. */
 export function failInFlightRetry(sessionId: string, tabId: string, message: string): void {
 	const entry = getRetry(keyFor(sessionId, tabId));
@@ -1832,13 +1852,33 @@ function dropRecoveredFailureText(sessionId: string, tabId: string, outageId: st
 
 /** Drop the tab's `agentError` after a retry succeeds, if it still matches `retriedMessage`. */
 function clearTabAgentError(sessionId: string, tabId: string, retriedMessage: string): void {
-	const tab = getSessionAiTab(sessionId, tabId);
-	if (!tab?.agentError || tab.agentError.message !== retriedMessage) return;
+	const session = getSessionById(sessionId);
+	const tab =
+		session?.aiTabs?.find((t) => t.id === tabId) ??
+		session?.orphanedThinkingTabs?.find((t) => t.id === tabId);
+	if (!tab?.agentError) return;
 
+	// agent-error fires BEFORE process-exit, so if the resend failed with a
+	// non-retryable error the tab already carries that NEW error by the time we
+	// get here. Clearing it would swallow the failure the user still has to deal
+	// with. A repeat of the same retryable error reschedules instead of settling,
+	// so a mismatch here means a genuinely different failure - leave it alone.
+	if (tab.agentError.message !== retriedMessage) return;
+
+	const withoutError = (t: AITab): AITab => (t.id === tabId ? { ...t, agentError: undefined } : t);
 	updateSessionWith(sessionId, (s) => ({
 		...s,
-		...(s.state === 'error' ? { state: 'idle' as const, agentError: undefined } : {}),
-		aiTabs: mapSessionTab(s.aiTabs, tabId, { agentError: undefined }),
+		// The blocking session-level error state belongs to the modal path; a
+		// recovered outage never entered it, but clear it defensively so a stale
+		// banner can't outlive the outage that raised it. Only when this tab owns
+		// it: a parked tab's recovery must not clear another tab's error.
+		...(s.state === 'error' && s.agentErrorTabId === tabId
+			? { state: 'idle' as const, agentError: undefined }
+			: {}),
+		aiTabs: s.aiTabs.map(withoutError),
+		...(s.orphanedThinkingTabs && {
+			orphanedThinkingTabs: s.orphanedThinkingTabs.map(withoutError),
+		}),
 	}));
 }
 

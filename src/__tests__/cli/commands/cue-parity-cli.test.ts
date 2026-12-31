@@ -19,7 +19,7 @@ import { ExitCode } from '../../../cli/exit-codes';
 import { writeSessionsStoreFile } from '../../../main/stores/sessions-store-file';
 import { cueSettingsGet, cueSettingsSet } from '../../../cli/commands/cue-settings';
 import { cueEngineDisable, cueEngineEnable } from '../../../cli/commands/cue-engine';
-import { cueRunList, cueRunStop, cueRunStopAll } from '../../../cli/commands/cue-run';
+import { cueRunList, cueRunShow, cueRunStop, cueRunStopAll } from '../../../cli/commands/cue-run';
 import {
 	cueBackupCreate,
 	cueBackupDelete,
@@ -371,6 +371,86 @@ describe('maestro-cli cue run list|stop|stop-all', () => {
 		clearOutput();
 		await cueRunStopAll({ json: true });
 		expect(stdoutJson()).toEqual({ ok: true, stoppedCount: 0 });
+	});
+});
+
+describe('maestro-cli cue run show', () => {
+	const run = {
+		runId: 'run-123',
+		sessionId: 'agent-a',
+		sessionName: 'Alpha',
+		subscriptionName: 'nightly-check',
+		startedAt: new Date().toISOString(),
+	};
+	const story = {
+		droppedChapters: 0,
+		chapters: [
+			{
+				id: 1,
+				text: 'Fetching the packets.',
+				startedAt: Date.now(),
+				stepCount: 3,
+				failedCount: 1,
+				steps: [
+					{
+						id: 'a',
+						text: 'Ran',
+						code: 'bin/fetch.sh',
+						status: 'failed',
+						startedAt: 1,
+						endedAt: 2,
+					},
+					{ id: 'b', text: 'Retry the fetch', status: 'running', startedAt: 3 },
+				],
+			},
+		],
+	};
+	const progress = {
+		runId: 'run-123',
+		headline: 'Fetching the packets.',
+		step: story.chapters[0].steps[1],
+		typical: { medianMs: 450_000, runs: 9 },
+	};
+
+	function answer(...data: unknown[]) {
+		const sendCommand = vi.fn();
+		for (const value of data) {
+			sendCommand.mockResolvedValueOnce({ type: 'cue_run_show_result', ok: true, data: value });
+		}
+		vi.spyOn(maestroClientMod, 'withMaestroClient').mockImplementation(async (fn) =>
+			fn({ sendCommand } as unknown as maestroClientMod.MaestroClient)
+		);
+	}
+
+	it('prints each statement with its steps, and the usual run time', async () => {
+		answer({ run, progress, story }, { run, progress, story });
+
+		await cueRunShow('run-123', {});
+		expect(stdoutText()).toContain('usually 7m 30s');
+		expect(stdoutText()).toContain('Fetching the packets.');
+		expect(stdoutText()).toContain('(1 earlier steps not kept)');
+		expect(stdoutText()).toContain('✗ Ran: bin/fetch.sh');
+		expect(stdoutText()).toContain('● Retry the fetch');
+
+		clearOutput();
+		await cueRunShow('run-123', { json: true });
+		expect(stdoutJson()).toMatchObject({ ok: true, run: { runId: 'run-123' }, story });
+	});
+
+	it('prints an escape sequence the agent quoted as harmless text', async () => {
+		const hostile = structuredClone(story);
+		hostile.chapters[0].text = 'Reading \x1b]0;owned\x07the page';
+		hostile.chapters[0].steps[0].code = 'cat x\x1b[2J';
+		answer({ run: { ...run, sessionName: 'Al\x1b[31mpha' }, progress, story: hostile });
+
+		await cueRunShow('run-123', {});
+		expect(stdoutText()).not.toMatch(/[\x1b\x07]/);
+		expect(stdoutText()).toContain('Reading the page');
+	});
+
+	it('fails when the run is not active', async () => {
+		answer(null);
+		await expectExitCode(() => cueRunShow('gone', { json: true }), ExitCode.GeneralError);
 	});
 });
 

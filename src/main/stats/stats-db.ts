@@ -71,7 +71,11 @@ import {
 	type QuerySourceTotals,
 	type QuerySourceDay,
 } from './delegation';
-import { insertImageAnnotation, countImageAnnotations } from './image-annotations';
+import {
+	insertImageAnnotation,
+	countImageAnnotations,
+	countImageAnnotationsSince,
+} from './image-annotations';
 import {
 	incrementShortcutUsage,
 	getShortcutUsageByDay,
@@ -1203,6 +1207,10 @@ export class StatsDB {
 
 	countImageAnnotations(range: StatsTimeRange): number {
 		return countImageAnnotations(this.database, range);
+	}
+
+	countImageAnnotationsSince(startTime: number): number {
+		return countImageAnnotationsSince(this.database, startTime);
 	}
 
 	// ============================================================================

@@ -6,6 +6,9 @@
  * Left Bar's starred list), hands it to a hosted agent's host (`starHostedTab()`), and writes the
  * tab here. A hosted tab is drawn from its host's record, so a star held only in this window is
  * gone on the next sync. For a local or SSH agent the host step is a no-op.
+ *
+ * In the browser the desktop makes all three writes: the star goes through `starTabThroughDesktop()`,
+ * whose request ends in {@link setTabStarredAndConfirm} there.
  */
 
 import { selectSessionById, updateAiTab, useSessionStore } from '../stores/sessionStore';
@@ -16,7 +19,9 @@ import {
 	tabStarredRef,
 } from '../utils/starredSessions';
 import { logger } from '../utils/logger';
+import { isWebDesktop } from '../utils/runtimeContext';
 import type { StarTabResult } from '../../shared/starTab';
+import { starTabThroughDesktop } from './desktopTabEdit';
 import { starHostedTab } from './hostedTurns';
 
 /**
@@ -28,6 +33,10 @@ export function setTabStarred(sessionId: string, tabId: string, starred: boolean
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	const tab = session?.aiTabs.find((candidate) => candidate.id === tabId);
 	if (!session || !tab) return false;
+	if (isWebDesktop()) {
+		void starTabThroughDesktop(sessionId, tabId, starred);
+		return true;
+	}
 	persistTabStarred(session, tab, starred);
 	starHostedTab(session, tabId, starred);
 	updateAiTab(sessionId, tabId, (current) => ({ ...current, starred }));

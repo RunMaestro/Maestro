@@ -1016,6 +1016,7 @@ export const RightPanel = memo(
 							theme={theme}
 							batchState={currentSessionBatchState}
 							errorPaused={errorPaused}
+							layout="card"
 							tickActive={rightPanelOpen}
 						/>
 
@@ -1073,7 +1074,7 @@ export const RightPanel = memo(
 							</div>
 						)}
 
-						{/* The document the run is on (with its own bar for multi-document runs) */}
+						{/* The document the run is on (with its task count for multi-document runs) */}
 						<AutoRunDocumentProgress theme={theme} batchState={currentSessionBatchState} />
 
 						{/* Status line on its own row so it can use the full card width and

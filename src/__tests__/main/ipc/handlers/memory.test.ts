@@ -61,7 +61,7 @@ describe('memory IPC selected provider scope', () => {
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
-		root = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-memory-ipc-'));
+		root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-memory-ipc-')));
 		project = path.join(root, 'project');
 		await fs.mkdir(project);
 		sessions = ['a', 'b'].map((account) =>
@@ -123,7 +123,7 @@ describe('memory IPC selected provider scope', () => {
 	it.each(['wrong project', 'configured SSH', 'observed SSH'])(
 		'rejects %s even with bound knowledge',
 		async (scope) => {
-			sessions[0].providerTranslationKnowledgeDirectory = path.join(project, 'knowledge-a');
+			sessions[0].projectKnowledge = { memoryDirectory: path.join(project, 'knowledge-a') };
 			if (scope === 'configured SSH')
 				sessions[0].sessionSshRemoteConfig = { enabled: true, remoteId: 'remote-a' };
 			if (scope === 'observed SSH') sessions[0].sshRemoteId = 'remote-a';
@@ -163,7 +163,7 @@ describe('memory IPC selected provider scope', () => {
 	it.each(['read', 'write', 'create', 'delete'])(
 		'does not echo a secret-bearing %s filename in errors or logs',
 		async (operation) => {
-			sessions[0].providerTranslationKnowledgeDirectory = path.join(project, 'knowledge-a');
+			sessions[0].projectKnowledge = { memoryDirectory: path.join(project, 'knowledge-a') };
 			const filename = 'password=fixture-private-value.txt';
 			const result = await call(
 				operation,
@@ -184,10 +184,10 @@ describe('memory IPC selected provider scope', () => {
 		}
 	);
 
-	it('keeps explicitly bound Grok knowledge local to each selected account and rejects an outside-project binding', async () => {
+	it('keeps the memory of one Grok agent separate from that of another', async () => {
 		for (const [index, session] of sessions.entries()) {
-			session.providerTranslationKnowledgeDirectory = path.join(project, `knowledge-${index}`);
-			const directory = path.join(session.providerTranslationKnowledgeDirectory, 'memory');
+			const directory = path.join(root, `claude-${index}`, 'memory');
+			session.projectKnowledge = { memoryDirectory: directory };
 			await fs.mkdir(directory, { recursive: true });
 			await fs.writeFile(path.join(directory, 'note.md'), `account-${index} marker`);
 			await expect(call('getPath', [], session.id)).resolves.toEqual({
@@ -208,11 +208,6 @@ describe('memory IPC selected provider scope', () => {
 			success: true,
 			content: 'account-1 marker',
 			version: expect.any(String),
-		});
-		sessions[0].providerTranslationKnowledgeDirectory = path.join(root, 'outside');
-		await expect(call('write', ['note.md', 'escaped'], sessions[0].id)).resolves.toEqual({
-			success: false,
-			error: 'Error: Unsafe translation target',
 		});
 	});
 

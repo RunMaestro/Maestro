@@ -2685,8 +2685,8 @@ export const FilePreview = React.memo(
 						isDataViewer
 							? 'flex-1 min-h-0 overflow-hidden'
 							: isTablePane
-								? 'flex-1 min-h-0 flex flex-col overflow-hidden px-6 pt-3 pb-6'
-								: 'flex-1 overflow-y-auto px-6 pt-3 scrollbar-thin'
+								? 'flex-1 min-h-0 flex flex-col overflow-hidden px-6 phone:px-2 pt-3 pb-6'
+								: 'flex-1 overflow-y-auto px-6 phone:px-2 pt-3 scrollbar-thin'
 					}
 					style={
 						{
@@ -2965,7 +2965,7 @@ export const FilePreview = React.memo(
 										{SYNTAX_EXAMPLES.map(({ expr, desc }) => (
 											<button
 												key={expr}
-												className="w-full flex items-center gap-3 px-3 py-1.5 text-left hover:bg-white/5 transition-colors"
+												className="w-full flex phone:flex-col phone:items-start phone:gap-0.5 items-center gap-3 px-3 py-1.5 text-left hover:bg-white/5 transition-colors"
 												onClick={() => {
 													setSearchQuery(expr);
 													setShowJqHelp(false);
@@ -2983,7 +2983,10 @@ export const FilePreview = React.memo(
 												>
 													{expr}
 												</code>
-												<span className="text-xs truncate" style={{ color: theme.colors.textDim }}>
+												<span
+													className="text-xs truncate phone:whitespace-normal"
+													style={{ color: theme.colors.textDim }}
+												>
 													{desc}
 												</span>
 											</button>

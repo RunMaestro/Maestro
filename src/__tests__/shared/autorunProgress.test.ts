@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	AUTO_RUN_ETA_MIN_TASKS,
+	autoRunDocumentSegments,
 	autoRunProgressPercent,
 	autoRunTaskCounts,
 	estimateAutoRunEta,
@@ -136,5 +137,41 @@ describe('estimateAutoRunEta', () => {
 			activeElapsedMs: 25 * MIN,
 		});
 		expect(eta.available && eta.remainingMs).toBe(0);
+	});
+});
+
+describe('autoRunDocumentSegments', () => {
+	const state = {
+		documents: ['a', 'b', 'c'],
+		currentDocumentIndex: 1,
+		currentDocTasksTotal: 3,
+		currentDocTasksCompleted: 1,
+	};
+
+	it('sizes each document by its task count and fills only past and current ones', () => {
+		const counts = new Map([
+			['a', { completed: 2, total: 2 }],
+			['b', { completed: 2, total: 4 }],
+			['c', { completed: 0, total: 6 }],
+		]);
+		const segments = autoRunDocumentSegments(state, counts);
+		expect(segments.map((s) => s.weight)).toEqual([2, 4, 6]);
+		expect(segments.map((s) => s.percent)).toEqual([100, 50, 0]);
+		expect(segments.map((s) => s.isCurrent)).toEqual([false, true, false]);
+	});
+
+	it('trusts the run over the untouched original of a reset-on-completion document', () => {
+		const counts = new Map([
+			['a', { completed: 0, total: 2 }],
+			['b', { completed: 0, total: 3 }],
+		]);
+		const [past, current] = autoRunDocumentSegments(state, counts);
+		expect(past.percent).toBe(100);
+		expect(current.tasks).toEqual({ completed: 1, total: 3 });
+	});
+
+	it('gives a document with no counts the average width', () => {
+		const segments = autoRunDocumentSegments(state, new Map([['a', { completed: 5, total: 5 }]]));
+		expect(segments[2]).toMatchObject({ weight: 4, percent: 0, tasks: null });
 	});
 });

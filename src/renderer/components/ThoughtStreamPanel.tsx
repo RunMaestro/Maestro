@@ -35,7 +35,6 @@ import {
 	ChevronRight,
 	Compass,
 	CornerDownRight,
-	Loader2,
 	Search,
 	SendHorizonal,
 	Trash2,
@@ -73,7 +72,9 @@ import { isImeComposing } from '../utils/ime';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
+import { Spinner } from './ui/Spinner';
 import { usePersistedToggle } from '../hooks/ui/usePersistedToggle';
+import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { useAutosizeTextarea } from '../hooks/ui/useAutosizeTextarea';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { GhostIconButton } from './ui/GhostIconButton';
@@ -191,7 +192,7 @@ function ToolActivityRow({
 				</span>
 				<span className="flex items-center" style={{ color }}>
 					{status === 'running' ? (
-						<Loader2 className="w-3 h-3 animate-spin" aria-label="running" />
+						<Spinner size={12} ariaLabel="running" />
 					) : status === 'failed' ? (
 						<AlertTriangle className="w-3 h-3" aria-label="failed" />
 					) : (
@@ -363,7 +364,7 @@ function SteeringReply({
 			>
 				{runInFlight ? (
 					<>
-						<Loader2 className="w-3 h-3 shrink-0 animate-spin" />
+						<Spinner size={12} decorative />
 						The task that took this is still working
 					</>
 				) : (
@@ -437,6 +438,7 @@ export function ThoughtStreamPanel({ theme }: ThoughtStreamPanelProps) {
 	// than the panel, horizontally centered in it, and growing/shrinking with it.
 	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
 	const rightPanelWidth = useSettingsStore((s) => s.rightPanelWidth);
+	const isPhone = usePhoneLayout();
 
 	const [query, setQuery] = useState('');
 	const scrollRef = useRef<HTMLDivElement>(null);
@@ -704,8 +706,10 @@ export function ThoughtStreamPanel({ theme }: ThoughtStreamPanelProps) {
 	// narrower than the panel and centers it (the Right Panel hugs the viewport's
 	// right edge, so an equal `right` offset and width reduction = centered). The
 	// gutter scales with panel width so it tracks resize.
-	const gutter = Math.round(Math.min(40, Math.max(12, rightPanelWidth * 0.06)));
-	const panelWidth = Math.max(280, rightPanelWidth - gutter * 2);
+	// On a phone the Right Panel is the screen, whatever width was dragged for it.
+	const hostWidth = isPhone ? window.innerWidth : rightPanelWidth;
+	const gutter = Math.round(Math.min(40, Math.max(12, hostWidth * 0.06)));
+	const panelWidth = Math.max(280, hostWidth - gutter * 2);
 	const steerButtonTitle = pendingNotes.length
 		? `Steer the Auto Run (${pendingNotes.length} note${pendingNotes.length === 1 ? '' : 's'} waiting for the next task)`
 		: 'Steer the Auto Run - send a note that opens the next task';
@@ -718,7 +722,8 @@ export function ThoughtStreamPanel({ theme }: ThoughtStreamPanelProps) {
 				style={{
 					right: gutter,
 					width: panelWidth,
-					maxWidth: 'calc(100vw - 2rem)',
+					maxWidth: isPhone ? undefined : 'calc(100vw - 2rem)',
+					marginBottom: 'env(safe-area-inset-bottom, 0px)',
 					height: '70vh',
 					maxHeight: 640,
 					backgroundColor: theme.colors.bgSidebar,

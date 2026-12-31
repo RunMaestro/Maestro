@@ -29,6 +29,7 @@ import {
 } from '../stores/sessionStore';
 import type { AITab, Session } from '../types';
 import { logger } from '../utils/logger';
+import { forgetHandoffRows } from './handoffRows';
 import { hostedTargetOf, isHostTab } from './hostedTurns';
 import { actOnMirroredAgentQuietly, callMirroredAgentAction } from './peerMirror';
 import { ensureTabTranscript, TRANSCRIPT_NOT_LOADED } from './parkedTranscripts';
@@ -246,6 +247,7 @@ export async function deleteTabMessage(
 		};
 	}
 	removeFromTab(sessionId, tabId, spanIds, log.text);
+	forgetHandoffRows(tab, spanEntries);
 	// The tab record names the removed ids either way: a client that misses this drops them later.
 	announceTranscriptChanged({ sessionId, tabId });
 	return { ok: true, removedIds: spanIds };

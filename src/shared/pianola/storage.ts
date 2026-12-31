@@ -258,6 +258,14 @@ export interface PianolaDriveRecord {
 	changed?: string;
 	/** What reading the turn cost in US dollars, when the provider said so. */
 	cost?: number;
+	/** Compact git diff summary captured when this turn settled (e.g. "3 files changed, 40 insertions(+)"). */
+	diffSummary?: string;
+	/** Open PR URL detected on this agent's branch when this turn settled. */
+	prUrl?: string;
+	/** Open PR number detected on this agent's branch when this turn settled. */
+	prNumber?: number;
+	/** Summarized CI check status of the open PR when this turn settled. */
+	prChecks?: 'pass' | 'fail' | 'pending';
 }
 
 function validateMatch(raw: unknown): PianolaRule['match'] | null {
@@ -472,10 +480,22 @@ function isValidDrive(raw: unknown): raw is PianolaDriveRecord {
 		(raw.kind === undefined || DRIVE_KINDS.includes(raw.kind as DriveKind)) &&
 		(raw.terms === undefined || isTurnTerms(raw.terms)) &&
 		typeof raw.reason === 'string' &&
-		['proof', 'stop', 'harm', 'failing', 'passed', 'decided', 'changed', 'stopped'].every(
-			(key) => raw[key] === undefined || typeof raw[key] === 'string'
-		) &&
-		(raw.cost === undefined || Number.isFinite(raw.cost))
+		[
+			'proof',
+			'stop',
+			'harm',
+			'failing',
+			'passed',
+			'decided',
+			'changed',
+			'stopped',
+			'diffSummary',
+			'prUrl',
+		].every((key) => raw[key] === undefined || typeof raw[key] === 'string') &&
+		(raw.cost === undefined || Number.isFinite(raw.cost)) &&
+		(raw.prNumber === undefined ||
+			(typeof raw.prNumber === 'number' && Number.isInteger(raw.prNumber))) &&
+		(raw.prChecks === undefined || ['pass', 'fail', 'pending'].includes(raw.prChecks as string))
 	);
 }
 

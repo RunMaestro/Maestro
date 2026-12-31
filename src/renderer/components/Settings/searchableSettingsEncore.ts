@@ -357,6 +357,17 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-director-notes-computer-history',
+		requiresEncore: 'computerHistory',
+		encoreTile: 'directorNotes',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: "Use Computer History in the AI Overview (Director's Notes)",
+		description:
+			'Let the synopsis provider read your Computer History digests for a more informed AI Overview (off by default)',
+		keywords: ['computer history', 'digests', 'outside maestro', 'director', 'notes', 'privacy'],
+	},
+	{
 		id: 'encore-pianola',
 		tab: 'encore',
 		tabLabel: 'Plugins',
@@ -548,6 +559,16 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		label: 'Quick Chat Agent',
 		description: 'The agent every new Quick Chat talks to',
 		keywords: ['quick chat', 'agent', 'primary agent', 'default agent'],
+	},
+	{
+		id: 'encore-quick-chat-model',
+		requiresEncore: 'quickChat',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Quick Chat Model and Effort',
+		description:
+			"The model and effort Quick Chat answers at: fast by default, the agent's own, or one you pick",
+		keywords: ['quick chat', 'model', 'effort', 'fast', 'light', 'speed', 'haiku', 'thinking'],
 	},
 	{
 		id: 'encore-quick-chat-default-tab',

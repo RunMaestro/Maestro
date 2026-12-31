@@ -562,6 +562,32 @@ describe('cot-export IPC handlers', () => {
 			).toEqual({ ok: false, reason: 'Choose a folder before you turn the audit log on.' });
 		});
 
+		it('saves an age limit, leaves it alone when it is not named, and clears it on null', async () => {
+			const logs = logFolder('logs');
+			const set = (retentionDays?: number | null) =>
+				fromWindow<CotSetResult>(COT_EXPORT_CHANNELS.set, AGENT, {
+					enabled: true,
+					folder: logs,
+					...(retentionDays !== undefined && { retentionDays }),
+				});
+
+			expect(await set(30)).toMatchObject({ ok: true, status: { retentionDays: 30 } });
+			expect(await set()).toMatchObject({ ok: true, status: { retentionDays: 30 } });
+			const cleared = await set(null);
+			expect(cleared).toMatchObject({ ok: true });
+			expect(cleared).not.toHaveProperty('status.retentionDays');
+		});
+
+		it.each([0, -1, 1.5, '30', Infinity])('refuses %s as an age limit', async (retentionDays) => {
+			const logs = logFolder('logs');
+			await turnOn(AGENT, logs);
+
+			await expect(
+				fromWindow(COT_EXPORT_CHANNELS.set, AGENT, { enabled: true, folder: logs, retentionDays })
+			).rejects.toThrow('`retentionDays` must be a whole number of days, or null.');
+			expect(getCotConfigStore().getAgentConfig(AGENT).retentionDays).toBeUndefined();
+		});
+
 		it('turns export off and keeps the folder', async () => {
 			const logs = logFolder('logs');
 			await turnOn(AGENT, logs);

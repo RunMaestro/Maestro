@@ -206,6 +206,7 @@ export function CommandConfigPanel({
 				<div
 					style={{
 						display: 'flex',
+						flexWrap: 'wrap',
 						alignItems: 'center',
 						gap: 8,
 						padding: '6px 10px',

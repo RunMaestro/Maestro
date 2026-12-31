@@ -369,6 +369,8 @@ export interface SessionInfo {
 	 * Set on parent agents from the Git menu's Configure Worktrees dialog.
 	 */
 	worktreeConfig?: SessionWorktreeConfig;
+	/** Links a worktree child session back to its parent agent session. */
+	parentSessionId?: string;
 	/** Left Bar bookmark - pins the agent to the Bookmarks section at the top. */
 	bookmarked?: boolean;
 	/** Studio session kind: omitted or `'agent'` = long-lasting configured agent; `'conversation'` = lightweight project thread. */
@@ -402,6 +404,12 @@ export interface SessionInfo {
 	 * and never reads it; bundle export writes it back into `env.required`.
 	 */
 	requiredSecrets?: string[];
+	/**
+	 * Live project files the agent's provider does not load by itself, chiefly
+	 * Claude's project memory for a Codex agent. Written by a provider switch and
+	 * named in the prompt of a local launch; the paths are this machine's.
+	 */
+	projectKnowledge?: import('./maestro-lib/translation/types').ProjectKnowledge;
 	/** Prefixed to the first message of every new session (not shown in chat). */
 	newSessionMessage?: string;
 	/** Appended to every message sent to the agent (not shown in chat). */
@@ -955,9 +963,10 @@ export interface BatchRunConfig {
 	resumeFrom?: import('./autorunRestartResume').AutoRunResumePoint;
 	/**
 	 * Set only on a launch that continues a run the app quit in the middle of,
-	 * document or goal: the active time already spent and the Usage Dashboard
-	 * row to keep recording into, so the quit leaves no seam in the run's clock
-	 * or its longest-run record. Never set by a launch modal.
+	 * document or goal: the active time already spent, the checked-task count it
+	 * is measured from, and the Usage Dashboard row to keep recording into, so
+	 * the quit leaves no seam in the run's clock or its longest-run record. Never
+	 * set by a launch modal.
 	 */
 	carryOver?: import('./autorunRestartResume').AutoRunCarryOver;
 	/**

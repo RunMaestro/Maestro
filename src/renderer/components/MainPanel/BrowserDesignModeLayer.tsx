@@ -44,6 +44,11 @@
  * when Space is released. Space in the note or on a focused control is an
  * ordinary key. How the release is heard is explained above `startPassthrough`.
  *
+ * With a finger, a tap picks the element under it and a drag scrolls the page:
+ * there is no wheel, and what the user wants is often off a phone's screen. A
+ * region needs a mouse or a pen, and using the page needs a keyboard's Space, so
+ * the banner does not offer either on a touch device.
+ *
  * The hover label is the outlined element's path, as crumbs
  * (`body > main > section.footer > div`). Clicking a crumb outlines that
  * ancestor, as ArrowUp would, and holds it while the pointer stays near the
@@ -70,7 +75,7 @@
  * all. The in-page find bar handles its Escape the same way.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BoxSelect, Hand, ImageOff, MousePointerClick } from 'lucide-react';
 import type { Theme } from '../../types';
 import { EscCloseButton } from '../ui/EscCloseButton';
@@ -84,6 +89,9 @@ import { captureException } from '../../utils/sentry';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { isImeComposing } from '../../utils/ime';
 import { aiTabTargetOptions } from '../../utils/aiTabTargets';
+import { createScrollBatcher } from '../../utils/scrollBatcher';
+import { isCoarsePointer } from '../../utils/touch';
+import { createTouchPan } from '../../utils/touchPan';
 import {
 	captureDesignPick,
 	captureDesignRegion,
@@ -1065,6 +1073,45 @@ export function BrowserDesignModeLayer({
 		if (isOwnWindowBlur(event)) cancelPress();
 	});
 
+	// Scrolls the page under the layer (the wheel, a finger), then outlines what
+	// came under the pointer.
+	const pageScroll = useMemo(
+		() =>
+			createScrollBatcher<Point>((point, dx, dy) =>
+				accessRef.current
+					.run({ type: 'scroll', x: point.x, y: point.y, dx, dy, frame: layerFrame() })
+					.catch(() => null)
+					.then(() => {
+						void probe();
+					})
+			),
+		[layerFrame, probe]
+	);
+	const scrollPage = (point: Point | null, dx: number, dy: number) => {
+		if (!point) return;
+		// The page moves under a held ancestor, and its crumbs with it.
+		releaseHold();
+		pointRef.current = point;
+		pageScroll.push(point, dx, dy);
+	};
+
+	const touchPan = useMemo(() => createTouchPan(), []);
+
+	// A click or a tap on the page.
+	const pickAt = (point: Point | null) => {
+		// A held ancestor is what the outline shows, so the click picks it,
+		// walked from the point its crumbs were drawn for.
+		if (holdingRef.current) {
+			void pick();
+			return;
+		}
+		if (!point) return;
+		// Resolve the element at the click itself: the pointer may have
+		// moved, or the page re-rendered, since the last outline.
+		pointRef.current = point;
+		void pick();
+	};
+
 	// The dropdown hands focus back to the note, so Enter after choosing a tab
 	// adds the pick rather than reopening the dropdown.
 	const focusNote = useCallback(() => noteRef.current?.focus({ preventScroll: true }), []);
@@ -1226,6 +1273,7 @@ export function BrowserDesignModeLayer({
 	// region its dashed box. Otherwise a drag draws its box, or the outline
 	// follows the pointer, except while the user holds Space: the page is in use.
 	const usingPage = passthrough !== 'off';
+	const touchDevice = isCoarsePointer();
 	const pickedElement = card && 'pick' in card.capture ? card.capture.pick : null;
 	const pickedRegion = card && 'region' in card.capture ? card.capture.region : null;
 	let outline: DesignModeRect | null = null;
@@ -1268,6 +1316,8 @@ export function BrowserDesignModeLayer({
 			style={{
 				cursor: card ? 'default' : 'crosshair',
 				pointerEvents: passthrough === 'page' ? 'none' : undefined,
+				// A finger's drag comes here as pointer moves, not to the browser.
+				touchAction: 'none',
 			}}
 			data-browser-design-mode=""
 			data-testid="browser-tab-design-mode-layer"
@@ -1326,40 +1376,40 @@ export function BrowserDesignModeLayer({
 					return;
 				}
 				if (card || passthroughRef.current !== 'off' || event.button !== 0) return;
-				// A held ancestor is what the outline shows, so the click picks it,
-				// walked from the point its crumbs were drawn for.
-				if (holdingRef.current) {
-					void pick();
-					return;
-				}
-				const point = pointFromEvent(event);
-				if (!point) return;
-				// Resolve the element at the click itself: the pointer may have
-				// moved, or the page re-rendered, since the last outline.
-				pointRef.current = point;
-				void pick();
+				pickAt(pointFromEvent(event));
 			}}
+			onPointerDown={(event) => {
+				// Only a touch on the page itself: one on the card, the banner or the
+				// crumbs is a tap on that control, and a mouse has its own handlers.
+				if (event.pointerType !== 'touch' || event.target !== event.currentTarget) return;
+				if (card || passthroughRef.current !== 'off') return;
+				// No mouse events for this touch: iOS drops the click of a tap whose
+				// mouse move changed the page, as the outline does.
+				event.preventDefault();
+				focusLayer();
+				touchPan.down(event);
+			}}
+			onPointerMove={(event) => {
+				touchPan.move(event, {
+					onPan: ({ x, y }, dx, dy) => scrollPage(layerPointAt(x, y), dx, dy),
+				});
+			}}
+			onPointerUp={(event) => {
+				touchPan.up(event, {
+					onTap: ({ x, y }) => {
+						// The tap still makes a click, which must not pick again.
+						swallowClickRef.current = true;
+						depthRef.current = holdingRef.current ? depthRef.current : 0;
+						pickAt(layerPointAt(x, y));
+					},
+				});
+			}}
+			onPointerCancel={touchPan.cancel}
 			onContextMenu={(event) => event.preventDefault()}
 			onWheel={(event) => {
 				// Mid-drag the page holds still under the box being framed.
 				if (card || passthroughRef.current !== 'off' || pressRef.current?.dragging) return;
-				const point = pointFromEvent(event);
-				if (!point) return;
-				const frame = layerFrame();
-				// The page moves under a held ancestor, and its crumbs with it.
-				releaseHold();
-				pointRef.current = point;
-				void accessRef.current
-					.run({
-						type: 'scroll',
-						x: point.x,
-						y: point.y,
-						dx: event.deltaX,
-						dy: event.deltaY,
-						frame,
-					})
-					.catch(() => null)
-					.then(() => probe());
+				scrollPage(pointFromEvent(event), event.deltaX, event.deltaY);
 			}}
 		>
 			{outline ? (
@@ -1448,10 +1498,16 @@ export function BrowserDesignModeLayer({
 						'Using the page - release Space to pick'
 					) : (
 						<>
-							{missed ? 'Nothing to pick there.' : 'Design Mode: click an element.'}
+							{missed
+								? 'Nothing to pick there.'
+								: touchDevice
+									? 'Design Mode: tap an element.'
+									: 'Design Mode: click an element.'}
 							<span style={{ color: theme.colors.textDim }}>
 								{' '}
-								Space: use the page. Drag: region. Arrows: parent / child.
+								{touchDevice
+									? 'Drag: scroll.'
+									: 'Space: use the page. Drag: region. Arrows: parent / child.'}
 							</span>
 						</>
 					)}
