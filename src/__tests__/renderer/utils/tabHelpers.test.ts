@@ -4024,6 +4024,19 @@ describe('tabHelpers', () => {
 			expect(tab.turnEffort).toBeUndefined();
 		});
 
+		it('does not bring back a row the user deleted from either copy', () => {
+			const session = both();
+			session.aiTabs[1] = {
+				...session.aiTabs[1],
+				logs: [row('canceled')],
+				deletedEntryIds: ['asked'],
+			};
+			session.orphanedThinkingTabs![0].deletedEntryIds = ['canceled'];
+			const { tab } = restoreOrphanedTab(session, 'dup')!;
+			expect(tab.logs.map((log) => log.id)).toEqual(['reply']);
+			expect(tab.deletedEntryIds).toEqual(['canceled', 'asked']);
+		});
+
 		it('settling the turn leaves one idle tab', () => {
 			const queued = { id: 'q', timestamp: 1, tabId: 'dup', type: 'message', text: 'next' };
 			const settled = settleTabThinkingState(both({ executionQueue: [queued] as never }), 'dup');

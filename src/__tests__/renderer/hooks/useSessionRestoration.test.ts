@@ -752,9 +752,17 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(restored.unifiedTabOrder).toEqual([]);
 	});
 
-	it('creates default tab when aiTabs is undefined', async () => {
-		const restored = await runRestore({ aiTabs: undefined as any, activeTabId: null as any });
+	it.each([
+		['no parked tabs', undefined],
+		['a parked tab and an invalid one', [null, createMockAITab({ id: 'parked', state: 'busy' })]],
+	])('creates default tab when aiTabs is undefined, with %s', async (_label, parked) => {
+		const restored = await runRestore({
+			aiTabs: undefined as any,
+			activeTabId: null as any,
+			orphanedThinkingTabs: parked as any,
+		});
 
+		expect(restored.orphanedThinkingTabs).toBeUndefined();
 		expect(restored.aiTabs).toHaveLength(1);
 		expect(restored.state).toBe('error');
 	});
