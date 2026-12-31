@@ -3427,7 +3427,7 @@ registerSubcommands(
 				'--model-source-context <tokens>':
 					"Context size the harness is told the model source has (at least 40960). Alone, it changes the context of the agent's current model source",
 				'--proxy-mode <mode>':
-					'Maestro token proxy for this agent: off | passthrough | compress | compress-early. Any mode but off points the gateway at the proxy; off clears it. compress shortens a tool result after the model has read it once; compress-early shortens it before, which is cheaper and means the model works from the shortened output (requires the desktop app)',
+					'Maestro token proxy for this agent: off | passthrough | compress | compress-early. Any mode but off points the gateway at the proxy; off clears it. compress shortens a tool result after the model has read it once; compress-early shortens it before, so the model works from the shortened output (requires the desktop app)',
 				'--proxy-retrieval <on|off>':
 					'Whether the model of this agent may ask the Maestro token proxy for the original lines of a tool result it shortened (the retrieve_compressed_original tool). On by default, and used only while the proxy mode is compress or compress-early: compress-early then cuts long command output to an excerpt. Read it with show agent (requires the desktop app)',
 				'+--tier <tier=target>':

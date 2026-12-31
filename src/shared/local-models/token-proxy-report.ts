@@ -98,7 +98,7 @@ export const TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE =
 
 /** Said beside net savings: how the figure is made, and what it is not. */
 export const TOKEN_PROXY_NET_SAVINGS_NOTE =
-	'The value of the text left out, less the extra cost of the cache rewrites that shortening it caused. An estimate at API list prices: the text is counted at 4 characters per token. A subscription is not billed per token: there this is what the same tokens would cost on the API, not money back.';
+	'The value of the text left out, less the extra cost of the cache rewrites that shortening it caused. An estimate at API list prices: the text is counted at 4 characters per token. It leaves out extra requests and longer answers, which used up the gain in our test. A subscription is not billed per token: there this is what the same tokens would cost on the API, not money back.';
 
 /**
  * Said under the days of a range: a day is a local calendar day with a request,
