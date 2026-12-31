@@ -42,6 +42,7 @@ import { PlaybookNameModal } from './PlaybookNameModal';
 import { AgentPromptComposerModal } from './AgentPromptComposerModal';
 import { DocumentsPanel } from './DocumentsPanel';
 import { GoalConfigPanel } from './GoalConfigPanel';
+import { goalVerifyCommandField } from '../../shared/goalDriven/goalVerification';
 import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
 import { AutoRunnerHelpModal } from './AutoRun/AutoRunnerHelpModal';
@@ -257,8 +258,8 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	const [taskSelectionMode, setTaskSelectionMode] = useState<TaskSelectionMode>('task');
 	const initialTaskSelectionModeRef = useRef<TaskSelectionMode>('task');
 
-	// Goal-Driven Auto Run: tab, goal, exit criteria, max iterations, and
-	// debounced persistence back onto the session.
+	// Goal-Driven Auto Run: tab, goal, exit criteria, verify command, max
+	// iterations, and debounced persistence back onto the session.
 	const {
 		autoRunMode,
 		setAutoRunMode,
@@ -266,6 +267,8 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		setGoal,
 		exitCriteria,
 		setExitCriteria,
+		verifyCommand,
+		setVerifyCommand,
 		maxIterations,
 		setMaxIterations,
 		flushGoalConfig,
@@ -528,7 +531,12 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 						prompt,
 						loopEnabled: false,
 						maxLoops: null,
-						goalConfig: { goal: goal.trim(), exitCriteria: exitCriteria.trim(), maxIterations },
+						goalConfig: {
+							goal: goal.trim(),
+							exitCriteria: exitCriteria.trim(),
+							...goalVerifyCommandField(verifyCommand),
+							maxIterations,
+						},
 						...(worktreeTarget && { worktreeTarget }),
 						...(runModel && { model: runModel }),
 						...(runEffort && { effort: runEffort }),
@@ -900,11 +908,14 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 					{goalMode ? (
 						<GoalConfigPanel
 							theme={theme}
+							agent={activeSession}
 							goal={goal}
 							exitCriteria={exitCriteria}
+							verifyCommand={verifyCommand}
 							maxIterations={maxIterations}
 							onGoalChange={setGoal}
 							onExitCriteriaChange={setExitCriteria}
+							onVerifyCommandChange={setVerifyCommand}
 							onMaxIterationsChange={setMaxIterations}
 						/>
 					) : (

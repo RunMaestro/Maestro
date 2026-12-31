@@ -66,6 +66,7 @@ import {
 } from '../../../shared/groupAppearance';
 import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
+import { goalVerifyCommandField } from '../../../shared/goalDriven/goalVerification';
 
 /**
  * True when `autorun:listDocs` failed because the folder itself is missing,
@@ -1015,6 +1016,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			config: {
 				goal: string;
 				exitCriteria?: string;
+				verifyCommand?: string;
 				maxIterations?: number | null;
 				model?: string;
 				effort?: string;
@@ -1074,6 +1076,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				goalConfig: {
 					goal,
 					exitCriteria: config.exitCriteria?.trim() ?? '',
+					...goalVerifyCommandField(config.verifyCommand),
 					maxIterations: config.maxIterations ?? null,
 				},
 				...(config.model && { model: config.model }),

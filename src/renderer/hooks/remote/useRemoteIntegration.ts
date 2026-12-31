@@ -1903,6 +1903,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				config: {
 					goal: string;
 					exitCriteria?: string;
+					verifyCommand?: string;
 					maxIterations?: number | null;
 					model?: string;
 					effort?: string;

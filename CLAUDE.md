@@ -98,6 +98,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Running a one-shot command on an SSH host (per-host cap, deadline, sharing a run, many files):** `execSshCommand()` / `execSshProbe()` in `src/main/utils/ssh-command-builder.ts` over `src/main/utils/ssh-host-limiter.ts`, `createSingleFlight()` in `src/main/utils/concurrency.ts`, `readManyFilesRemote()` in `src/main/utils/remote-fs.ts`.
 - **Strip ANSI / collapse progress overwrites:** `stripAnsiCodes()`, `processCarriageReturns()` in `src/shared/stringUtils.ts`
 - **Pasting text without the blank lines around it:** `stripBlankLineEdges()` in `src/shared/stringUtils.ts`, `pasteTextWithoutBlankLineEdges()` in `src/renderer/utils/pasteText.ts`.
+- **Fencing text that may hold a code fence of its own:** `markdownFenceFor(content)` in `src/shared/stringUtils.ts`.
 - **Reading what a TUI painted from a raw capture:** `replayTerminalScreen()`, `capturedAlternateScreen()` in `src/maestro-p/screen-replay.ts`, with `TerminalScreen` beside them for a live stream.
 - **Whether an Enter typed into claude's TUI is safe:** `readKeyboardOwner()`, `editorIsAcceptingInput()` in `src/maestro-p/steering-screen.ts`; every Enter goes through `TuiDriver.pressEnter()`.
 - **Shell escape:** `shellEscape()`, `shellEscapeArgs()`, `shellEscapeForDoubleQuotes()` in `src/main/utils/shell-escape.ts`
@@ -106,6 +107,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **SSH connection options (`ssh -o`):** `resolveSshOptions()` / `buildSshOptionArgs()` / `validateSshOption()` in `src/shared/sshOptions.ts`.
 - **HTTP request from the main process:** `fetchWithTimeout(url, options?, timeoutMs?)` and `fetchWithBodyTimeout(url, consume, options?, timeoutMs?)` in `src/main/utils/fetchWithTimeout.ts`, with `isFetchTimeoutError()` and `DEFAULT_FETCH_TIMEOUT_MS`.
 - **Timing out a supervised agent process:** `createIdleWatchdog({ idleMs, maxMs?, onIdle, onMax? })` in `src/main/utils/idle-watchdog.ts`, fed by the event list in `src/main/utils/agent-liveness.ts`.
+- **Running one shell command string, here or on an agent's SSH host:** `resolveShellSpawn()`, `runShellSpawn()` in `src/main/utils/shell-command-runner.ts` (Cue shell actions and goal verify commands both run through it).
 - **A git query the UI polls in the background:** `execGitReadOnly()`, `isGitTimeout()`, `READ_ONLY_GIT_TIMEOUT_MS` in `src/main/utils/remote-git.ts`
 - **Whether a working directory can be spawned into:** `unusableCwdReason()` in `src/main/process-manager/utils/spawnCwd.ts`.
 - **Encore Feature flags and their defaults:** `ENCORE_FEATURE_DEFAULTS`, `resolveEncoreFeatures()` in `src/shared/encoreFeatureDefaults.ts`
@@ -426,6 +428,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **When an automatic update may restart (wait vs. resume):** `decideAutoUpdateRestart()`, `projectAutoRunRemaining()` in `src/shared/autoUpdatePolicy.ts`, live inputs from `evaluateAutoUpdateRestart()` in `src/renderer/services/autoUpdate.ts`.
 - **Auto Run percent complete and ETA:** `autoRunProgressPercent()`, `estimateAutoRunEta()` in `src/shared/autorunProgress.ts`, drawn by `<AutoRunProgressStats>`; the card and the Run Book share `<AutoRunOverallProgress>`, `<AutoRunDocumentProgress>`, `<AutoFollowToggle>` in `src/renderer/components/AutoRun/AutoRunRunProgress.tsx` and tick Elapsed with `useAutoRunElapsedMs()` in `src/renderer/hooks/batch/useTimeTracking.ts`.
 - **Auto Run steering notes (mid-run course correction):** `formatSteeringNotesBlock()`, `MAX_PENDING_STEERING_NOTES` in `src/shared/autorunSteering.ts`.
+- **Whether a goal run's completion claim is accepted (verify command):** `goalClaimNeedsCheck()`, `isRepeatedGoalVerifyFailure()`, `formatGoalVerification()`, `describeGoalVerifyTest()` in `src/shared/goalDriven/goalVerification.ts`; run it with `runGoalVerify()` / `cancelGoalVerify()` in `src/main/utils/goal-verify-runner.ts` (renderer: `runVerifyCommand()` in `src/renderer/services/goalVerify.ts`).
 - **Whether a new quick tunnel's address works yet:** `waitForTunnelAddress(origin, { onPending, isCancelled })` in `src/main/web-server/tunnel-address.ts`.
 - **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.
 - **Turning the web interface or its tunnel on or off:** `startLiveServer()`, `stopLiveServer()`, `disableAllLive()`, `turnLiveModeOff()`, `startTunnel()`, `stopTunnel()`, `getLiveModeState()`, `ensureCliServer()` in `src/main/web-server/live-mode.ts`.

@@ -3,6 +3,7 @@ import type { MutableRefObject } from 'react';
 import type { AgentError, BatchRunState } from '../../../types';
 import { isMirroredBatchRun, useBatchStore } from '../../../stores/batchStore';
 import { cancelPendingAutoResume, clearAutoResume } from '../../../stores/autoRunResumeStore';
+import { cancelVerifyCommand, goalRunVerifyKey } from '../../../services/goalVerify';
 import type { BatchAction } from '../batchReducer';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
 
@@ -75,6 +76,9 @@ export function useBatchControlActions({
 			// the attempt count has served its purpose.
 			clearAutoResume(sessionId);
 			stopRequestedRefs.current[sessionId] = true;
+			// A goal run's verify command can take many minutes, and its result no
+			// longer matters. Set the flag first: the loop reads it when this ends.
+			cancelVerifyCommand(goalRunVerifyKey(sessionId));
 			const errorResolution = errorResolutionRefs.current[sessionId];
 			if (errorResolution) {
 				errorResolution.resolve('abort');

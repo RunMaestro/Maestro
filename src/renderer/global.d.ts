@@ -941,6 +941,7 @@ interface MaestroAPI {
 				config: {
 					goal: string;
 					exitCriteria?: string;
+					verifyCommand?: string;
 					maxIterations?: number | null;
 					model?: string;
 					effort?: string;
@@ -3032,6 +3033,12 @@ interface MaestroAPI {
 		takeRestartResume: () => Promise<
 			import('../shared/autorunRestartResume').AutoRunRestartEntry[]
 		>;
+		// Runs a goal run's verify command as the agent would, on the agent's own
+		// host. Resolves with null when `cancelVerifyCommand` stopped it.
+		runVerifyCommand: (
+			request: import('../shared/goalDriven/types').GoalVerifyRunRequest
+		) => Promise<import('../shared/goalDriven/types').GoalVerifyResult | null>;
+		cancelVerifyCommand: (id: string) => Promise<boolean>;
 		onStatusChanged: (
 			handler: (data: {
 				projectPath: string;

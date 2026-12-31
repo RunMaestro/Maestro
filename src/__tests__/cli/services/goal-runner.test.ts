@@ -12,10 +12,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { SessionInfo } from '../../../shared/types';
 import type { JsonlEvent } from '../../../cli/output/jsonl';
-import type { GoalRunConfig } from '../../../shared/goalDriven/types';
+import type { GoalRunConfig, GoalVerifyResult } from '../../../shared/goalDriven/types';
 
 vi.mock('../../../cli/services/agent-spawner', () => ({
 	spawnAgent: vi.fn(),
+}));
+
+vi.mock('../../../cli/services/goal-verify', () => ({
+	runSessionVerifyCommand: vi.fn(),
 }));
 
 vi.mock('../../../cli/services/system-prompt', () => ({
@@ -59,6 +63,7 @@ vi.mock('../../../main/utils/logger', () => ({
 import { runGoal } from '../../../cli/services/goal-runner';
 import { GOAL_SYNOPSIS_REQUEST_PROMPT } from '../../../shared/goalDriven/goalHandoff';
 import { spawnAgent } from '../../../cli/services/agent-spawner';
+import { runSessionVerifyCommand } from '../../../cli/services/goal-verify';
 import { prepareMaestroSystemPromptCli } from '../../../cli/services/system-prompt';
 import { addHistoryEntry, readGroups } from '../../../cli/services/storage';
 import { registerCliActivity, unregisterCliActivity } from '../../../shared/cli-activity';
@@ -366,6 +371,99 @@ describe('goal-runner (runGoal)', () => {
 			// iteration it summarizes actually ran on.
 			const handoffOpts = vi.mocked(spawnAgent).mock.calls[1][4];
 			expect(handoffOpts).toMatchObject({ customModel: 'sonnet' });
+		});
+	});
+
+	describe('verify command', () => {
+		const verifyCommand = 'npm test';
+		const failed: GoalVerifyResult = {
+			command: verifyCommand,
+			status: 'failed',
+			exitCode: 2,
+			durationMs: 40,
+			output: 'FAIL a.test',
+			fingerprint: 'a',
+		};
+		const passed: GoalVerifyResult = {
+			...failed,
+			status: 'passed',
+			exitCode: 0,
+			output: 'ok',
+			fingerprint: '',
+		};
+		const types = (events: JsonlEvent[]) =>
+			events.map((e) => e.type).filter((type) => type !== 'verbose');
+
+		it('emits no verification events for a run without a command', async () => {
+			const events = await collectEvents(runGoal(mockSession(), goalConfig()));
+			expect(runSessionVerifyCommand).not.toHaveBeenCalled();
+			expect(events.some((e) => String(e.type).startsWith('goal_verify'))).toBe(false);
+			expect(events[0]).not.toHaveProperty('verifyCommand');
+		});
+
+		it('rejects a false claim, then completes on a verified one', async () => {
+			vi.mocked(runSessionVerifyCommand)
+				.mockResolvedValueOnce(failed)
+				.mockResolvedValueOnce(passed);
+			const session = mockSession();
+			const events = await collectEvents(runGoal(session, goalConfig({ verifyCommand })));
+
+			expect(types(events)).toEqual([
+				'goal_start',
+				'goal_iteration_start',
+				'goal_iteration_complete',
+				'goal_verify_start',
+				'goal_verify_complete',
+				'goal_iteration_start',
+				'goal_iteration_complete',
+				'goal_verify_start',
+				'goal_verify_complete',
+				'goal_complete',
+			]);
+			expect(events[0].verifyCommand).toBe(verifyCommand);
+			expect(runSessionVerifyCommand).toHaveBeenCalledWith(session, verifyCommand);
+
+			const checks = events.filter((e) => e.type === 'goal_verify_complete');
+			expect(checks[0]).toMatchObject({
+				iteration: 1,
+				passed: false,
+				status: 'failed',
+				exitCode: 2,
+			});
+			expect(checks[1]).toMatchObject({ iteration: 2, passed: true, exitCode: 0 });
+
+			// Call 0 is iteration 1, call 1 its handoff note, call 2 iteration 2.
+			const secondPrompt = vi.mocked(spawnAgent).mock.calls[2][2];
+			expect(secondPrompt).toContain('was rejected');
+			expect(secondPrompt).toContain('FAIL a.test');
+
+			expect(events.at(-1)).toMatchObject({
+				success: true,
+				exitReason: 'completed',
+				finalProgress: 100,
+				exitDetail: expect.stringContaining('not self-reported'),
+			});
+			const summaries = vi.mocked(addHistoryEntry).mock.calls.map((call) => call[0].summary);
+			expect(summaries).toContain('Verify command failed (exit 2): npm test');
+			expect(summaries).toContain('Verify command passed (exit 0): npm test');
+		});
+
+		it('stops on the same failure twice, without ever showing 100%', async () => {
+			vi.mocked(runSessionVerifyCommand).mockResolvedValue(failed);
+			const events = await collectEvents(runGoal(mockSession(), goalConfig({ verifyCommand })));
+			expect(events.at(-1)).toMatchObject({
+				success: false,
+				exitReason: 'verification-failed',
+				finalProgress: 99,
+				iterations: 2,
+			});
+		});
+
+		it('ends as stopped when a signal ended the check', async () => {
+			vi.mocked(runSessionVerifyCommand).mockResolvedValue(null);
+			const events = await collectEvents(runGoal(mockSession(), goalConfig({ verifyCommand })));
+			expect(events.at(-1)).toMatchObject({ success: false, exitReason: 'stopped-by-user' });
+			expect(unregisterCliActivity).toHaveBeenCalledWith('session-123');
 		});
 	});
 });

@@ -9,6 +9,7 @@ import {
 	safeDecodeURIComponent,
 	stripAnsiCodes,
 	stripBlankLineEdges,
+	markdownFenceFor,
 } from '../../shared/stringUtils';
 
 describe('stripBlankLineEdges', () => {
@@ -287,5 +288,12 @@ describe('safeDecodeURIComponent', () => {
 		} finally {
 			spy.mockRestore();
 		}
+	});
+});
+
+describe('markdownFenceFor', () => {
+	it('is three backticks unless the body has a longer run', () => {
+		expect(markdownFenceFor('plain')).toBe('```');
+		expect(markdownFenceFor('a ```` b')).toBe('`````');
 	});
 });

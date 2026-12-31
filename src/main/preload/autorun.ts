@@ -10,6 +10,7 @@
 import { ipcRenderer } from 'electron';
 import type { PlaybookStatus } from '../../shared/types';
 import type { AutoRunRestartEntry } from '../../shared/autorunRestartResume';
+import type { GoalVerifyResult, GoalVerifyRunRequest } from '../../shared/goalDriven/types';
 
 /**
  * Playbook document configuration
@@ -170,6 +171,14 @@ export function createAutorunApi() {
 
 		takeRestartResume: (): Promise<AutoRunRestartEntry[]> =>
 			ipcRenderer.invoke('autorun:takeRestartResume'),
+
+		// Runs a goal run's verify command as the agent would, on the agent's own
+		// host. Resolves with null when `cancelVerifyCommand` stopped it.
+		runVerifyCommand: (request: GoalVerifyRunRequest): Promise<GoalVerifyResult | null> =>
+			ipcRenderer.invoke('autorun:runVerifyCommand', request),
+
+		cancelVerifyCommand: (id: string): Promise<boolean> =>
+			ipcRenderer.invoke('autorun:cancelVerifyCommand', id),
 
 		onStatusChanged: (
 			handler: (data: { projectPath: string; status: PlaybookStatus | null }) => void

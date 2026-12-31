@@ -17,6 +17,7 @@ import type { HistoryManager } from '../history-manager';
 import { isWebContentsAvailable } from '../utils/safe-send';
 import { deleteCliServerInfo } from '../../shared/cli-server-discovery';
 import { stopAllCueRuns } from '../cue/cue-executor';
+import { cancelAllGoalVerify } from '../utils/goal-verify-runner';
 import { flushTelemetry } from '../cue/cue-telemetry';
 import { captureException } from '../utils/sentry';
 import { powerManager as powerManagerInstance } from '../power-manager';
@@ -492,6 +493,9 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// Kill all active Cue processes (tracked separately from ProcessManager)
 		logger.info('Killing active Cue processes', 'Shutdown');
 		stopAllCueRuns();
+
+		// A goal run's verify command is not a ProcessManager process either
+		cancelAllGoalVerify();
 
 		// Flush Cue telemetry outbox before quit so events captured between the
 		// last autorun and shutdown aren't deferred to the next launch (or lost

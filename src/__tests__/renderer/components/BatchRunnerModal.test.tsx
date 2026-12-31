@@ -1110,6 +1110,30 @@ describe('BatchRunnerModal', () => {
 			expect(screen.getByText('Iteration Limit')).toBeInTheDocument();
 		});
 
+		it('launches with the verify command, placed right after the exit criteria', async () => {
+			const props = createDefaultProps();
+			render(<BatchRunnerModal {...props} />);
+			fireEvent.click(screen.getByRole('button', { name: 'Goal-Driven' }));
+
+			const exit = await screen.findByPlaceholderText(EXIT_PLACEHOLDER);
+			const verify = screen.getByLabelText('Verify Command');
+			expect(exit.compareDocumentPosition(verify)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+			fireEvent.change(screen.getByPlaceholderText(GOAL_PLACEHOLDER), {
+				target: { value: 'Ship it' },
+			});
+			fireEvent.change(verify, { target: { value: ' npm test ' } });
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: /^Go$/ }));
+			});
+			expect(vi.mocked(props.onGo).mock.calls[0][0].goalConfig).toEqual({
+				goal: 'Ship it',
+				exitCriteria: '',
+				verifyCommand: 'npm test',
+				maxIterations: null,
+			});
+		});
+
 		it('restores the documents panel when switching back to Spec-Driven', async () => {
 			render(<BatchRunnerModal {...createDefaultProps()} />);
 

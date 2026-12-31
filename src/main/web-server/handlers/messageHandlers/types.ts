@@ -275,6 +275,7 @@ export interface MessageHandlerCallbacks {
 		config: {
 			goal: string;
 			exitCriteria?: string;
+			verifyCommand?: string;
 			maxIterations?: number | null;
 			model?: string;
 			effort?: string;
