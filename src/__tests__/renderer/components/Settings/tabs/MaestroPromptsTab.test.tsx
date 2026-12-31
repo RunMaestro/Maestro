@@ -345,6 +345,49 @@ describe('MaestroPromptsTab selection precedence', () => {
 		confirm.mockRestore();
 	});
 
+	it('repaints the preview when a reset discards an unsaved draft', async () => {
+		// The saved text already equals the default, so only the draft goes away.
+		(window as any).maestro.prompts.getAll = vi.fn(async () => ({
+			success: true,
+			prompts: [{ ...PROMPTS[1], isModified: true }],
+		}));
+		(window as any).maestro.prompts.reset = vi.fn(async () => ({
+			success: true,
+			content: PROMPTS[1].content,
+		}));
+		const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+		render(<MaestroPromptsTab theme={mockTheme} />);
+		await waitFor(() => screen.getByRole('heading', { name: /^maestro-system-prompt/ }));
+
+		fireEvent.change(await switchToEdit(), { target: { value: '# discarded' } });
+		fireEvent.click(screen.getByRole('radio', { name: 'Preview' }));
+		const preview = await screen.findByTestId('prompt-preview');
+		await waitFor(() => expect(preview.textContent).toContain('discarded'));
+
+		fireEvent.click(screen.getByRole('button', { name: /reset to default/i }));
+
+		await waitFor(() => expect(preview.textContent).toContain('system'));
+		expect(preview.textContent).not.toContain('discarded');
+		confirm.mockRestore();
+	});
+
+	it('rebuilds the preview when the active agent is renamed', async () => {
+		const session = { id: 'agent-1', name: 'Before', cwd: '/repo', isGitRepo: false };
+		mockActiveSession = session;
+		(window as any).maestro.prompts.getAll = vi.fn(async () => ({
+			success: true,
+			prompts: [{ ...PROMPTS[1], content: 'I am {{AGENT_NAME}}' }],
+		}));
+		const { rerender } = render(<MaestroPromptsTab theme={mockTheme} />);
+		const preview = await screen.findByTestId('prompt-preview');
+		await waitFor(() => expect(preview.textContent).toContain('I am Before'));
+
+		mockActiveSession = { ...session, name: 'After' };
+		rerender(<MaestroPromptsTab theme={mockTheme} />);
+
+		await waitFor(() => expect(preview.textContent).toContain('I am After'));
+	});
+
 	it("never renders a plugin's prompt, whose images could leak resolved variables", async () => {
 		mockActiveSession = { id: 'agent-1', name: 'Agent', cwd: '/repo', isGitRepo: false };
 		const content = '![x](https://example.com/?p={{CONDUCTOR_PROFILE}})';

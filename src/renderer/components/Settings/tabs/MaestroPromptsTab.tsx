@@ -561,9 +561,11 @@ export function MaestroPromptsTab({
 	 *
 	 * The draft is read through a ref rather than a dependency: it changes per
 	 * keystroke only in Edit mode, where nobody is looking at the preview. The
-	 * saved content IS a dependency, so Reset to Default repaints the preview.
+	 * saved content and the unsaved flag ARE dependencies, so a reset or a
+	 * discarded draft repaints the preview.
 	 *
-	 * The agent is read through a ref too, keyed on its id: a streaming agent is
+	 * The agent is read through a ref too, keyed on the fields that can change
+	 * under an open preview (its id, name, provider session): a streaming agent is
 	 * a new object several times a second, and restarting on each one would run
 	 * git every time and could cancel every build before it finished.
 	 */
@@ -630,7 +632,10 @@ export function MaestroPromptsTab({
 		selectedPrompt?.id,
 		selectedPrompt?.content,
 		isSelectedPluginPrompt,
+		hasUnsavedChanges,
 		activeSession?.id,
+		activeSession?.name,
+		activeSession?.agentSessionId,
 		conductorProfile,
 	]);
 
