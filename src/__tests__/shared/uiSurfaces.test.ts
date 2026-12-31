@@ -6,10 +6,11 @@
  * the main-process validator, and the renderer dispatcher agreeing.
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
 	UI_SURFACES,
 	describeSurfaceAccess,
+	isSurfaceInSeason,
 	resolveUiSurface,
 	resolveUiSurfaceTab,
 	surfaceTabIds,
@@ -151,6 +152,23 @@ describe('uiSurfaceRefusal', () => {
 		for (const old of ['anthropic-usage', 'codex-usage', 'antigravity-usage']) {
 			expect(resolveUiSurfaceTab(dashboard, old)?.id).toBe('provider-usage');
 		}
+	});
+
+	describe('a seasonal surface', () => {
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it('is refused out of season even with its feature on, and unlisted', () => {
+			const film = resolveUiSurface('season-review')!;
+			vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 1) });
+			expect(isSurfaceInSeason(film)).toBe(true);
+			expect(uiSurfaceRefusal(film, null, { usageStats: true })).toBeNull();
+			expect(uiSurfaceRefusal(film, null, { usageStats: false })).toContain('Settings → Plugins');
+			vi.setSystemTime(new Date(2026, 6, 1));
+			expect(isSurfaceInSeason(film)).toBe(false);
+			expect(uiSurfaceRefusal(film, null, { usageStats: true })).toContain('December 1');
+		});
 	});
 
 	it('never refuses an ungated surface', () => {

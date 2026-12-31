@@ -34,12 +34,17 @@
  *   ariaLabel="Tab that takes the pick"
  * />
  * ```
+ *
+ * {@link FilterableMultiSelect} is the same menu for picking any number of
+ * options: a pick toggles its row and the menu stays open for the next one.
+ * It shows no chosen labels itself; the host draws them (as pills).
  */
 
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 import type { Theme } from '../../types';
+import { CheckboxMark } from './Checkbox';
 import { FilterInput } from './FilterInput';
 import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
@@ -142,6 +147,8 @@ export function FilterableSelect({
 	}, [focusOnClose]);
 	const dismiss = useCallback(() => setOpen(false), []);
 
+	const selectedValues = useMemo(() => (value === null ? [] : [value]), [value]);
+
 	const pick = useCallback(
 		(next: string) => {
 			if (next !== value) onChange(next);
@@ -177,7 +184,7 @@ export function FilterableSelect({
 				<FilterableSelectMenu
 					theme={theme}
 					options={options}
-					value={value}
+					selectedValues={selectedValues}
 					anchorRef={triggerRef}
 					placement={placement}
 					filterPlaceholder={filterPlaceholder}
@@ -193,12 +200,106 @@ export function FilterableSelect({
 	);
 }
 
+export interface FilterableMultiSelectProps {
+	theme: Theme;
+	options: FilterableSelectOption[];
+	/** The chosen options' values. */
+	values: readonly string[];
+	/** The whole new selection, in the order picked. */
+	onChange: (values: string[]) => void;
+	/** Trigger content (an icon and a word). */
+	children: React.ReactNode;
+	filterPlaceholder?: string;
+	/** Accessible name of the trigger and the menu. */
+	ariaLabel: string;
+	title?: string;
+	/** Which trigger edge the menu lines up with. `end` suits a trigger at the right of its row. */
+	align?: 'start' | 'end';
+	/** Trigger look; the host owns it so the button matches its row. */
+	className?: string;
+	style?: React.CSSProperties;
+	testId?: string;
+	/** See {@link FilterableSelectProps.layerPriority}. */
+	layerPriority?: number;
+}
+
+export function FilterableMultiSelect({
+	theme,
+	options,
+	values,
+	onChange,
+	children,
+	filterPlaceholder = 'Filter...',
+	ariaLabel,
+	title,
+	align = 'start',
+	className,
+	style,
+	testId,
+	layerPriority,
+}: FilterableMultiSelectProps) {
+	const [open, setOpen] = useState(false);
+	const triggerRef = useRef<HTMLButtonElement>(null);
+
+	const close = useCallback(() => {
+		setOpen(false);
+		triggerRef.current?.focus({ preventScroll: true });
+	}, []);
+	const dismiss = useCallback(() => setOpen(false), []);
+
+	const toggle = useCallback(
+		(picked: string) =>
+			onChange(values.includes(picked) ? values.filter((v) => v !== picked) : [...values, picked]),
+		[values, onChange]
+	);
+
+	return (
+		<>
+			<button
+				ref={triggerRef}
+				type="button"
+				onClick={() => setOpen((was) => !was)}
+				aria-haspopup="listbox"
+				aria-expanded={open}
+				aria-label={values.length > 0 ? `${ariaLabel}: ${values.length} selected` : ariaLabel}
+				title={title}
+				className={className}
+				style={style}
+				data-testid={testId}
+			>
+				{children}
+			</button>
+			{open ? (
+				<FilterableSelectMenu
+					theme={theme}
+					options={options}
+					selectedValues={values}
+					multiple
+					anchorRef={triggerRef}
+					placement="below"
+					align={align}
+					filterPlaceholder={filterPlaceholder}
+					ariaLabel={ariaLabel}
+					testId={testId}
+					layerPriority={layerPriority}
+					onPick={toggle}
+					onClose={close}
+					onDismiss={dismiss}
+				/>
+			) : null}
+		</>
+	);
+}
+
 interface FilterableSelectMenuProps {
 	theme: Theme;
 	options: FilterableSelectOption[];
-	value: string | null;
+	selectedValues: readonly string[];
+	/** Any number of rows may be on: rows draw a check box instead of a tick. */
+	multiple?: boolean;
 	anchorRef: React.RefObject<HTMLButtonElement | null>;
 	placement: 'below' | 'above';
+	align?: 'start' | 'end';
 	filterPlaceholder: string;
 	ariaLabel: string;
 	testId?: string;
@@ -213,9 +314,11 @@ interface FilterableSelectMenuProps {
 function FilterableSelectMenu({
 	theme,
 	options,
-	value,
+	selectedValues,
+	multiple = false,
 	anchorRef,
 	placement,
+	align,
 	filterPlaceholder,
 	ariaLabel,
 	testId,
@@ -234,7 +337,9 @@ function FilterableSelectMenu({
 	const matches = useMemo(() => matchOptions(options, query), [options, query]);
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
 		placement,
-		contentKey: matches.length,
+		align,
+		// A pick in the multi-select can move the trigger (the host adds a pill).
+		contentKey: `${matches.length}:${selectedValues.length}`,
 	});
 	useClickOutside<HTMLElement>([menuRef, anchorRef], onDismiss, true, {
 		delay: true,
@@ -246,7 +351,7 @@ function FilterableSelectMenu({
 		onSelect: (index) => onPick(matches[index].option.value),
 		initialIndex: Math.max(
 			0,
-			options.findIndex((option) => option.value === value)
+			options.findIndex((option) => selectedValues.includes(option.value))
 		),
 		wrap: true,
 	});
@@ -321,6 +426,7 @@ function FilterableSelectMenu({
 			<div
 				role="listbox"
 				aria-label={ariaLabel}
+				aria-multiselectable={multiple || undefined}
 				className="overflow-y-auto overscroll-contain scrollbar-thin flex flex-col"
 			>
 				{matches.length === 0 ? (
@@ -329,7 +435,7 @@ function FilterableSelectMenu({
 					</div>
 				) : (
 					matches.map(({ option, indices }, index) => {
-						const isCurrent = option.value === value;
+						const isCurrent = selectedValues.includes(option.value);
 						const isHighlighted = index === selectedIndex;
 						return (
 							<button
@@ -342,6 +448,8 @@ function FilterableSelectMenu({
 								aria-selected={isCurrent}
 								tabIndex={-1}
 								onMouseEnter={() => setSelectedIndex(index)}
+								// The menu outlives a multi-select pick: keep typing and arrows in the filter.
+								onMouseDown={multiple ? (event) => event.preventDefault() : undefined}
 								onClick={() => onPick(option.value)}
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-left text-xs outline-none"
 								style={{
@@ -350,10 +458,14 @@ function FilterableSelectMenu({
 								}}
 								data-testid={testId ? `${testId}-option` : undefined}
 							>
-								<Check
-									className="w-3 h-3 shrink-0"
-									style={{ color: theme.colors.accent, opacity: isCurrent ? 1 : 0 }}
-								/>
+								{multiple ? (
+									<CheckboxMark theme={theme} checked={isCurrent} size="sm" />
+								) : (
+									<Check
+										className="w-3 h-3 shrink-0"
+										style={{ color: theme.colors.accent, opacity: isCurrent ? 1 : 0 }}
+									/>
+								)}
 								<span className="truncate flex-1">
 									{renderFuzzyHighlight(option.label, indices)}
 								</span>

@@ -44,8 +44,14 @@ export interface SearchPaletteModalProps {
 	maxHeight?: string;
 	/** Ref attached to the inner modal card. */
 	cardRef?: React.Ref<HTMLDivElement>;
-	/** Ref to receive initial focus on desktop (skipped on phones so iOS keyboard stays closed). */
+	/** Ref to receive initial focus on desktop, and on phones with `focusOnPhone`. */
 	initialFocusRef?: RefObject<HTMLElement>;
+	/**
+	 * Focus the search field on phones too, which raises the on-screen keyboard.
+	 * Defaults to false, so the list is what a phone user sees first. The opener
+	 * must use `openWithSoftKeyboard()` in the tap, or iOS keeps the keyboard down.
+	 */
+	focusOnPhone?: boolean;
 	cardClassName?: string;
 	cardTestId?: string;
 	/** Replace the default search input bar (e.g. QuickActionsSearchBar). */
@@ -93,6 +99,7 @@ export function SearchPaletteModal({
 	maxHeight = '80vh',
 	cardRef,
 	initialFocusRef,
+	focusOnPhone = false,
 	cardClassName = '',
 	cardTestId,
 	customSearchBar,
@@ -113,7 +120,7 @@ export function SearchPaletteModal({
 	paletteFooter,
 }: SearchPaletteModalProps) {
 	const isPhone = usePhoneLayout();
-	const effectiveFocusRef = isPhone ? undefined : (initialFocusRef ?? inputRef);
+	const effectiveFocusRef = isPhone && !focusOnPhone ? undefined : (initialFocusRef ?? inputRef);
 
 	return (
 		<Modal

@@ -122,6 +122,16 @@ describe('wakeSnoozedTabGroup', () => {
 		return { parked, entry };
 	}
 
+	it('leaves no parked copy of a pane that wakes mid-turn', () => {
+		const session = buildSession();
+		session.aiTabs[0] = { ...session.aiTabs[0], state: 'busy', thinkingStartTime: 123 };
+		const { parked, entry } = park(session);
+		const woke = wakeSnoozedTabGroup(parked, entry.id)!.session;
+
+		expect(woke.orphanedThinkingTabs).toBeUndefined();
+		expect(woke.aiTabs.find((tab) => tab.id === 'a')?.state).toBe('busy');
+	});
+
 	it('replays the layout verbatim and restores every member', () => {
 		const { parked, entry } = park();
 		const woke = wakeSnoozedTabGroup(parked, entry.id)!;

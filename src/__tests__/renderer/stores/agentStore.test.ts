@@ -332,6 +332,19 @@ describe('agentStore', () => {
 			expect(getSession().aiTabs[0].agentError).toBeUndefined();
 		});
 
+		it('leaves the agent busy while a terminal command runs', () => {
+			seedTabSession(
+				{ agentError: { type: 'network_error', message: 'timeout' } as any },
+				{ state: 'busy', busySource: 'terminal' }
+			);
+
+			useAgentStore.getState().clearAgentError('session-1', 'tab-1');
+
+			expect(getSession().aiTabs[0].agentError).toBeUndefined();
+			expect(getSession().state).toBe('busy');
+			expect(getSession().busySource).toBe('terminal');
+		});
+
 		it('calls window.maestro.agentError.clearError IPC', () => {
 			seedSession({ state: 'error' });
 

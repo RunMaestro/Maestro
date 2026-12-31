@@ -26,7 +26,7 @@ The Settings tab is called **Plugins** in v0.18.x and later. On **v0.17.4** and 
 
 ## Tabs
 
-Director's Notes has three tabs:
+Director's Notes has these tabs. **Computer History** shows only while that feature is on:
 
 ### Unified History
 
@@ -38,6 +38,7 @@ The primary view - a chronological list of all history entries from every agent,
 
 - **AUTO / USER** toggle buttons filter by entry type
 - **Search** (`Cmd+F` / `Ctrl+F`) filters by summary text or agent name
+- **Groups** (beside the search box) narrows the history, the stats, and the activity graph to one or more Left Bar groups. Each group you pick shows as a pill; a group includes the groups nested in it. Closing the search clears the selection
 - **Activity Graph** shows entry distribution over time; right-click to change the lookback window (24 hours through all time)
 
 **Stats Bar:**
@@ -154,6 +155,22 @@ The field accepts up to 4,000 characters and applies to the CLI synopsis (`maest
 The AI Overview tab becomes available once the synopsis has finished generating. A spinning indicator on the tab shows generation is in progress. Results are cached for the session - switching tabs won't trigger a regeneration.
 </Note>
 
+#### Computer History
+
+With [Computer History](./computer-history) on, the AI Overview can read its digests as well as your agents' history. History says what the agents did; the digests say what you did around it. The overview then knows:
+
+- **What became of the work** - an agent's change that you reviewed, merged, or sent is reported that way.
+- **What held you up** - waits on people, and problems you kept returning to.
+- **What is still open** - open items from the digests join Next Steps, and follow-ups you already did are dropped.
+
+Work that no agent did appears in the same sections, grouped under **Outside Maestro**.
+
+It is off by default. Turn it on with the **Computer History** button beside **Regenerate**, then regenerate. The bar under the buttons shows how many digests went in. The switch is also in **Settings > Plugins** under Director's Notes.
+
+<Warning>
+Your synopsis provider reads the digests. If it is a cloud model, summaries of your screen activity leave this computer. Only the desktop app or `maestro-cli` on this computer can change the switch, and a synopsis requested from a web browser never uses the digests.
+</Warning>
+
 ### Help
 
 A built-in reference guide explaining all Director's Notes features, entry types, keyboard shortcuts, and workflows.
@@ -222,6 +239,9 @@ maestro-cli director-notes history -f markdown -d 1
 
 # Only the work you initiated (skip AUTO entries from Auto Run)
 maestro-cli director-notes history --filter user -l 50
+
+# One or more Left Bar groups, by name or ID
+maestro-cli director-notes history --group infra research
 
 # JSON for piping into jq, a dashboard, or your own tooling
 maestro-cli director-notes history --json -d 7

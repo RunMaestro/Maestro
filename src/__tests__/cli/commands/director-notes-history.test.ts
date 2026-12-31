@@ -19,8 +19,13 @@ vi.mock('../../../cli/services/peer-resolver', () => ({
 vi.mock('../../../cli/services/storage', () => ({
 	readSessions: () => [
 		{ id: 'agent-a', name: 'Test Agent' },
-		{ id: 'agent-1', name: 'Proxmox' },
+		{ id: 'agent-1', name: 'Proxmox', groupId: 'g-infra' },
 	],
+	readGroups: () => [{ id: 'g-infra', name: 'INFRA', emoji: '' }],
+	resolveGroupId: (name: string) => {
+		if (name.toLowerCase() === 'infra') return 'g-infra';
+		throw new Error(`Group not found: ${name}`);
+	},
 	readHistory: () => mockReadHistory(),
 	readSettings: () => ({
 		encoreFeatures: { directorNotes: true },
@@ -111,6 +116,29 @@ describe('director-notes history --search', () => {
 		mockReadHistory.mockReturnValue([entry({ id: 'a' }), entry({ id: 'b' })]);
 
 		expect(runJson().total).toBe(2);
+	});
+});
+
+describe('director-notes history --group', () => {
+	it.each([
+		[['infra'], ['grouped']],
+		[['Ungrouped'], ['loose']],
+		[
+			['infra', 'ungrouped'],
+			['grouped', 'loose'],
+		],
+	])('%j lists and counts only those agents', (group, ids) => {
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		mockReadHistory.mockReturnValue([
+			entry({ id: 'grouped' }),
+			entry({ id: 'loose', sessionId: 'agent-a' }),
+		]);
+
+		directorNotesHistory({ json: true, group });
+
+		const out = JSON.parse(String(log.mock.calls[0][0]));
+		expect(out.entries.map((e: { id: string }) => e.id).sort()).toEqual(ids);
+		expect(out.stats.totalCount).toBe(ids.length);
 	});
 });
 

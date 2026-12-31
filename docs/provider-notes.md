@@ -224,6 +224,7 @@ Thinking off, in dark and light themes:
 **Notes**:
 
 - OpenCode uses the `run` subcommand which auto-approves all permissions (similar to Codex's YOLO mode). Maestro enables this via the `OPENCODE_CONFIG_CONTENT` environment variable.
+- **OpenCode effort** (OpenCode 1.1.1 or later) comes from the chosen model's variants. When the model lists any, the composer's effort pill and the Model & Effort modal offer them, and Maestro runs the turn with `--model provider/model#variant` on 2.x or `--variant` on 1.x. A saved effort that the chosen model does not list stays saved but is left off the turn, and applies again when you go back to a model that lists it. An agent on an SSH remote runs without an effort, because Maestro reads the version and levels on this machine only. A model with no variants shows no effort control, and neither does an agent with no model chosen.
 
 ## Factory Droid
 

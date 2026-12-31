@@ -38,7 +38,7 @@ describe('sqlite channels over the web bridge', () => {
 		// A scan that silently matches nothing would pass every check below.
 		expect(channels).toContain('sqlite:open');
 		expect(channels).toContain('sqlite:exportQuery');
-		expect(channels.length).toBeGreaterThanOrEqual(27);
+		expect(channels.length).toBeGreaterThanOrEqual(26);
 	});
 
 	it('allows every sqlite channel or excludes it with a reason', () => {

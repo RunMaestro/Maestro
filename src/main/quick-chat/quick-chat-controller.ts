@@ -30,6 +30,7 @@ import { setNamedGlobalHotkey, summonAppWindow } from '../global-hotkey-manager'
 import { logger } from '../utils/logger';
 import { isWebContentsAvailable } from '../utils/safe-send';
 import { requestFromRenderer } from '../web-server/callbacks/remoteRequest';
+import { broadcastBridgeEvent } from '../web-server/handlers/bridgeHandlers';
 import {
 	createQuickChatRecents,
 	createQuickChatRecentsDiskStore,
@@ -108,9 +109,12 @@ export function createQuickChatController(deps: QuickChatControllerDeps): QuickC
 	const isEnabled = () => resolveEncoreFeatures(settingsStore.get('encoreFeatures')).quickChat;
 	const readSettings = () => resolveQuickChatSettings(settingsStore.get(QUICK_CHAT_SETTINGS_KEY));
 
-	const pushSnapshotToWindow = () => {
+	const publishSnapshot = () => {
 		const win = getQuickChatWindow();
 		if (win && isWebContentsAvailable(win)) win.webContents.send('quickChat:snapshot', snapshot);
+		// A browser is only told that there is something new. It reads the snapshot
+		// while it shows Quick Chat, so a long thread is not streamed to every phone.
+		broadcastBridgeEvent('quickChat:snapshotChanged', [], undefined, 'browser');
 	};
 
 	/** The app window whose renderer runs the conversation. */
@@ -144,10 +148,10 @@ export function createQuickChatController(deps: QuickChatControllerDeps): QuickC
 			fallback: { ok: false, error: 'Maestro did not answer', snapshot },
 		});
 		snapshot = result.snapshot;
-		pushSnapshotToWindow();
+		publishSnapshot();
 		// "Open in Maestro" is a deliberate trip to the main window: put the
 		// floating window away and bring the window showing the tab forward.
-		if (command.type === 'reveal' && result.ok) summonAppWindow(win);
+		if (command.type === 'reveal' && !command.background && result.ok) summonAppWindow(win);
 		return result;
 	};
 
@@ -250,7 +254,7 @@ export function createQuickChatController(deps: QuickChatControllerDeps): QuickC
 		// The engine reports state as the conversation streams.
 		ipcMain.on('quickChat:snapshot', (_event, next: QuickChatSnapshot) => {
 			snapshot = next;
-			pushSnapshotToWindow();
+			publishSnapshot();
 		});
 
 		syncHotkey();

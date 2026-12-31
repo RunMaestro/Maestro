@@ -10,7 +10,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { readFileRemoteAbortable, __resetHostLimitersForTest } from '../../../main/utils/remote-fs';
+import { readFileRemoteAbortable } from '../../../main/utils/remote-fs';
+import { __resetSshHostLimitersForTest } from '../../../main/utils/ssh-host-limiter';
 import { resolveSshPath } from '../../../main/utils/cliDetection';
 import type { SshRemoteConfig } from '../../../shared/types';
 
@@ -58,7 +59,7 @@ describe.skipIf(process.platform === 'win32')('readFileRemoteAbortable', () => {
 	beforeEach(() => {
 		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-abortable-read-'));
 		pid = undefined;
-		__resetHostLimitersForTest();
+		__resetSshHostLimitersForTest();
 	});
 
 	afterEach(() => {

@@ -105,11 +105,6 @@ async function build() {
 			outfile: path.join(distMainDir, 'lite/preload.js'),
 			...sharedOptions,
 		});
-		await esbuild.build({
-			entryPoints: [path.join(rootDir, 'src/main/lite/pairing/host-preload.ts')],
-			outfile: path.join(distMainDir, 'lite/pairing/host-preload.js'),
-			...sharedOptions,
-		});
 
 		// Isolated plugin-consent preload (window.pluginConsent) for the dedicated,
 		// host-owned consent window. Same options as the main preload.
@@ -151,6 +146,17 @@ async function build() {
 		fs.copyFileSync(
 			path.join(rootDir, 'src/main/consent/plugin-confirmation.html'),
 			path.join(distMainDir, 'plugin-confirmation.html')
+		);
+
+		// The hand-over window: what opens while a headless host has the data directory.
+		await esbuild.build({
+			entryPoints: [path.join(rootDir, 'src/main/preload/host-takeover.ts')],
+			outfile: path.join(distMainDir, 'host-takeover-preload.js'),
+			...sharedOptions,
+		});
+		fs.copyFileSync(
+			path.join(rootDir, 'src/main/host-takeover/host-takeover.html'),
+			path.join(distMainDir, 'host-takeover.html')
 		);
 
 		// Copy the static consent page next to its preload.

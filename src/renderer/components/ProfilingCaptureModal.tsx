@@ -16,6 +16,7 @@ import { useCallback, useEffect } from 'react';
 import { Loader2, CheckCircle2, XCircle, AlertTriangle, Gauge, Copy } from 'lucide-react';
 import type { Theme } from '../types';
 import { Modal } from './ui/Modal';
+import { Spinner } from './ui/Spinner';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import {
 	describeProfilingHandoff,
@@ -153,10 +154,12 @@ export function ProfilingCaptureModal({ theme, onClose }: ProfilingCaptureModalP
 			<div className="flex flex-col gap-4 select-text">
 				{/* Status line */}
 				<div className="flex items-center gap-2">
-					<StatusIcon
+					<Spinner
+						icon={StatusIcon}
 						size={18}
-						style={{ color: iconColor }}
-						className={isTerminal ? undefined : 'animate-spin'}
+						color={iconColor}
+						spinning={!isTerminal}
+						decorative
 					/>
 					<span className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
 						{PHASE_LABEL[phase]}

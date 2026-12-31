@@ -157,6 +157,17 @@ export interface ResolvedCommand extends TurnCommand {
 	args: string;
 }
 
+/** The user's own commands, from the `customAICommands` setting. An entry that is not one is left out. */
+export function readCustomCommands(raw: unknown): TurnCommand[] {
+	if (!Array.isArray(raw)) return [];
+	return raw.flatMap((entry: unknown) => {
+		if (typeof entry !== 'object' || entry === null) return [];
+		const { command, prompt, description } = entry as Record<string, unknown>;
+		if (typeof command !== 'string' || typeof prompt !== 'string') return [];
+		return [{ command, prompt, ...(typeof description === 'string' ? { description } : {}) }];
+	});
+}
+
 /**
  * Whether `text` names a Maestro command, as the composer decides it: the first word
  * against the custom AI commands, then against the commands the agent discovered that

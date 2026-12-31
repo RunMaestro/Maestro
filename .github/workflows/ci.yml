@@ -13,6 +13,8 @@ on:
       ]
   push:
     branches: [main, rc]
+  # GitHub's merge queue tests each PR combined with the latest base branch.
+  merge_group:
 
 # CI jobs run under plain Node (lint/typecheck/vitest), not Electron: skip CUDA
 # downloads and skip electron-rebuild so native modules stay built for Node 22.
@@ -109,3 +111,20 @@ jobs:
       - run: npm run test:integration -- --bail=0 --maxWorkers=4
       - run: npm run test:integration:pianola
         if: ${{ !cancelled() }}
+
+  # The one check the merge queue requires, so renaming or resharding the jobs
+  # above never leaves the queue waiting for a check that no longer exists.
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [lint-and-format, test, integration]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = "success" ] || exit 1
+          done
