@@ -14,7 +14,7 @@ import { registerContextCompactionSpawner } from '../../../../../renderer/servic
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { useNotificationStore } from '../../../../../renderer/stores/notificationStore';
 import { DEFAULT_BATCH_STATE } from '../../../../../renderer/hooks/batch/batchReducer';
-import type { BatchRunState } from '../../../../../renderer/types';
+import type { BatchRunState, Session } from '../../../../../renderer/types';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
 import {
@@ -22,6 +22,12 @@ import {
 	closeTab,
 	reopenUnifiedClosedTab,
 } from '../../../../../renderer/utils/tabHelpers';
+import {
+	snoozeTab,
+	snoozeTabGroup,
+	wakeSnoozedTab,
+	wakeSnoozedTabGroup,
+} from '../../../../../renderer/utils/snoozeHelpers';
 import { loadReopenedTabContent } from '../../../../../renderer/services/reopenedTabContent';
 import { useAgentThinkingListener } from '../../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
 import { useAgentToolExecutionListener } from '../../../../../renderer/hooks/agent/internal/useAgentToolExecutionListener';
@@ -458,6 +464,98 @@ describe('useAgentExitListener', () => {
 		expect(updated.orphanedThinkingTabs).toBeUndefined();
 		expect(updated.state).toBe('idle');
 		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	describe('a tab snoozed mid-turn, woken after the turn ended', () => {
+		const question = { id: 'q', timestamp: 1, source: 'user' as const, text: 'when?' };
+		const HOUR = 60 * 60 * 1000;
+		const pane = (id: string) => ({
+			kind: 'leaf' as const,
+			id: `leaf-${id}`,
+			tab: { type: 'ai' as const, id },
+		});
+		const tiled = {
+			activeGroupId: 'g1',
+			tabGroups: [
+				{
+					id: 'g1',
+					name: 'Review',
+					createdAt: 1,
+					focusedPaneId: 'leaf-tab-A',
+					layout: {
+						kind: 'split' as const,
+						id: 'split-1',
+						direction: 'row' as const,
+						children: [pane('tab-A'), pane('tab-B')],
+						sizes: [0.5, 0.5],
+					},
+				},
+			],
+			unifiedTabOrder: [
+				{ type: 'group' as const, id: 'g1' },
+				{ type: 'ai' as const, id: 'tab-C' },
+			],
+		};
+
+		it.each([
+			['on its own', {}, (s: Session) => snoozeTab(s, 'tab-A', Date.now() + HOUR), wakeSnoozedTab],
+			[
+				'in a group',
+				tiled,
+				(s: Session) => snoozeTabGroup(s, 'g1', Date.now() + HOUR),
+				wakeSnoozedTabGroup,
+			],
+		])('comes back idle with the reply, snoozed %s', async (_label, layout, snooze, wake) => {
+			const open = createMockSession({
+				id: 'sess-1',
+				toolType: 'claude-code',
+				aiTabs: [
+					createMockAITab({
+						id: 'tab-A',
+						state: 'busy',
+						thinkingStartTime: 5,
+						agentSessionId: null,
+						logs: [question],
+					}),
+					createMockAITab({ id: 'tab-B' }),
+					createMockAITab({ id: 'tab-C' }),
+				],
+				activeTabId: 'tab-A',
+				unifiedTabOrder: ['tab-A', 'tab-B', 'tab-C'].map((id) => ({ type: 'ai' as const, id })),
+				state: 'busy',
+				busySource: 'ai',
+				executionQueue: [],
+				...layout,
+			});
+			const { session: snoozed, entry } = snooze(open)!;
+			// The provider names a new conversation only once its turn is under way.
+			const named = {
+				...snoozed,
+				orphanedThinkingTabs: snoozed.orphanedThinkingTabs!.map((tab) => ({
+					...tab,
+					agentSessionId: 'conv-1',
+				})),
+			};
+			useSessionStore.setState({ sessions: [named] } as any);
+
+			const { result: updater } = renderHook(() => useBatchedSessionUpdates());
+			renderHook(() =>
+				useAgentExitListener({ ...makeDeps(), batchedUpdater: updater.current } as any)
+			);
+			await act(async () => {
+				updater.current.appendLog('sess-1', 'tab-A', true, 'At noon.');
+				await handler!('sess-1-ai-tab-A', 0);
+			});
+
+			const ended = useSessionStore.getState().sessions[0];
+			expect(ended.orphanedThinkingTabs).toBeUndefined();
+			const woken = wake(ended, entry.id)!.session.aiTabs.find((t) => t.id === 'tab-A')!;
+			expect(woken).toMatchObject({ state: 'idle', agentSessionId: 'conv-1' });
+			expect(woken.logs.filter((log) => !log.snoozeReturn).map((log) => log.text)).toEqual([
+				'when?',
+				'At noon.',
+			]);
+		});
 	});
 
 	describe('a tab closed mid-turn, reopened after the turn ended', () => {
