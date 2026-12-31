@@ -145,7 +145,7 @@ export function createCommandRemoteApi() {
 					withContext?: boolean;
 					sideQuestion?: boolean;
 					targetTabId?: string;
-					timeoutMs?: number;
+					startBefore?: number;
 				},
 				responseChannel: string
 			) => void
@@ -161,7 +161,7 @@ export function createCommandRemoteApi() {
 					withContext?: boolean;
 					sideQuestion?: boolean;
 					targetTabId?: string;
-					timeoutMs?: number;
+					startBefore?: number;
 				},
 				responseChannel: string
 			) => {

@@ -18,7 +18,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useClaudeUsageStore } from '../stores/claudeUsageStore';
 import { useCodexUsageStore } from '../stores/codexUsageStore';
 import { getRetryEntry } from '../stores/retryStore';
-import { releaseSwitchedAgent } from '../stores/authOutageStore';
+import { outageHoldingAgent, releaseSwitchedAgent } from '../stores/authOutageStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
 import { collectSnoozedAiTabs, isSnoozedGroup } from '../utils/snoozeHelpers';
@@ -160,6 +160,18 @@ function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): S
 }
 
 /**
+ * Agents whose live account moved while an outage held them, but whose record
+ * save then failed, with that outage's start time. The live session keeps the new
+ * account, so the retry finds it already live and takes the `unchanged` path; that
+ * retry must still release the agent. A later outage means the new account was
+ * rejected too, so it does not match and the agent stays held.
+ */
+const unsavedAccountMoves = new Map<string, number>();
+
+/** `landed` is true only when the effective account changed, never for a same-account write. */
+type MoveResult = SwitchAgentAccountResult & { landed?: boolean };
+
+/**
  * Point `sessionId` at `targetAccountKey`. The next turn on every tab runs on
  * the new account and resumes the conversation it was in.
  *
@@ -170,23 +182,12 @@ function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): S
  * An agent stopped by rejected credentials resumes once it is on the new
  * account, the same way it would after a login.
  */
-/**
- * Agents whose live account moved but whose record save then failed. The live
- * session keeps the new account, so the retry finds it already live and takes
- * the `unchanged` path; that retry must still release the agent.
- */
-const unsavedAccountMoves = new Set<string>();
-
-/** `landed` is true only when the effective account changed, never for a same-account write. */
-type MoveResult = SwitchAgentAccountResult & { landed?: boolean };
-
 export async function switchAgentAccount(
 	sessionId: string,
 	targetAccountKey: string
 ): Promise<SwitchAgentAccountResult> {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) return { ok: false, error: 'That agent no longer exists.' };
-	const recovering = unsavedAccountMoves.has(sessionId);
 	const endSwitch = beginAccountSwitch(sessionId);
 	let moved: MoveResult;
 	try {
@@ -195,11 +196,17 @@ export async function switchAgentAccount(
 		endSwitch();
 	}
 	const { landed, ...result } = moved;
-	if (result.ok) unsavedAccountMoves.delete(sessionId);
+	const outage = outageHoldingAgent(sessionId);
+	if (!result.ok) {
+		if (landed && outage !== undefined) unsavedAccountMoves.set(sessionId, outage);
+		return result;
+	}
+	const recovering = outage !== undefined && unsavedAccountMoves.get(sessionId) === outage;
+	unsavedAccountMoves.delete(sessionId);
 	// After the hold ends, so the replayed turn is not one the switch keeps back.
 	// A same-account write (including the default account) still presents the login
 	// that was rejected, so it stays blocked.
-	if (result.ok && (landed || recovering)) releaseSwitchedAgent(sessionId);
+	if (landed || recovering) releaseSwitchedAgent(sessionId);
 	return result;
 }
 
@@ -328,12 +335,10 @@ async function moveAgentToAccount(
 		};
 	});
 
+	const landed = fromAccountKey !== target;
 	const saveError = await saveAgentRecord(sessionId);
-	if (saveError) {
-		unsavedAccountMoves.add(sessionId);
-		return { ok: false, error: saveError };
-	}
-	return { ok: true, missingConversations: missing.size, landed: fromAccountKey !== target };
+	if (saveError) return { ok: false, error: saveError, landed };
+	return { ok: true, missingConversations: missing.size, landed };
 }
 
 /**

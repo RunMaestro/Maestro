@@ -66,6 +66,17 @@ describe('runCrossAgentAsk', () => {
 		await pending;
 	});
 
+	it('passes on the moment the caller stops waiting', async () => {
+		const pending = runCrossAgentAsk({
+			targetSessionId: 'target',
+			question: 'q',
+			startBefore: 1_700_000_060_000,
+		});
+		expect(sentOptions().startBefore).toBe(1_700_000_060_000);
+		complete({ text: 'a' });
+		await pending;
+	});
+
 	it('forwards the caller transcript only when asked', async () => {
 		const caller = createMockSession({ id: 'caller', name: '🥋 Kensho' });
 		caller.aiTabs = [

@@ -80,6 +80,7 @@ import {
 	findNextUnreadSession,
 	findPreviousUnreadSession,
 	resolveQueuedItemTarget,
+	markOrphanRunningQueuedItem,
 	markTabRunningQueuedItem,
 	isSoleAiTabReplacement,
 	groupHasUnreadTabs,
@@ -6608,6 +6609,32 @@ describe('tabHelpers', () => {
 		it('returns null when the session has no aiTabs to fall back to', () => {
 			const session = createMockSession({ aiTabs: [], activeTabId: '' });
 			expect(resolveQueuedItemTarget(session, msgItem('whatever'))).toBeNull();
+		});
+	});
+
+	describe('markOrphanRunningQueuedItem', () => {
+		it('starts the turn on the named tab only, and ends the error it was left with', () => {
+			const agentError = {
+				type: 'unknown' as const,
+				message: 'failed',
+				recoverable: true,
+				agentId: 'claude-code',
+				timestamp: 1,
+			};
+			const orphans = [
+				createMockTab({ id: 't1', state: 'idle', logs: [], agentError }),
+				createMockTab({ id: 't2', state: 'idle', logs: [], agentError }),
+			];
+			const item: QueuedItem = { id: 'q1', tabId: 't1', type: 'message', text: 'go', timestamp: 1 };
+			const [started, other] = markOrphanRunningQueuedItem(
+				orphans,
+				't1',
+				item,
+				createMockSession({ orphanedThinkingTabs: orphans })
+			);
+			expect(started).toMatchObject({ state: 'busy', agentError: undefined });
+			expect(started.logs.map((log) => log.text)).toEqual(['go']);
+			expect(other).toBe(orphans[1]);
 		});
 	});
 

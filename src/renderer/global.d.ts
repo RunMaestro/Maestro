@@ -855,8 +855,8 @@ interface MaestroAPI {
 					/** `ask --btw`: answer from a throwaway fork of `targetTabId`. */
 					sideQuestion?: boolean;
 					targetTabId?: string;
-					/** When the blocked caller stops waiting for the answer. */
-					timeoutMs?: number;
+					/** When the blocked caller stops waiting for the answer (epoch ms). */
+					startBefore?: number;
 				},
 				responseChannel: string
 			) => void

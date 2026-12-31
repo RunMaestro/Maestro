@@ -385,6 +385,13 @@ export function resolveAuthOutage(key: ProviderAuthKey, resume: boolean = true):
 	});
 }
 
+/** Start time of the outage holding this agent, or undefined when none does. */
+export function outageHoldingAgent(sessionId: string): number | undefined {
+	return Object.values(useAuthOutageStore.getState().outages).find((outage) =>
+		outage?.blocked.some((b) => b.sessionId === sessionId)
+	)?.startedAt;
+}
+
 /**
  * Put one agent back to work because it now runs on another account.
  *

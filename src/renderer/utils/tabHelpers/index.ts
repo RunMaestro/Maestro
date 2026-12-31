@@ -1072,6 +1072,24 @@ export function markTabRunningQueuedItem(tab: AITab, item: QueuedItem, session: 
 }
 
 /**
+ * {@link markTabRunningQueuedItem} for a tab the user closed. The new turn ends the
+ * error the tab was left with, and nothing else clears it: the data listener only
+ * reaches tabs in `aiTabs`.
+ */
+export function markOrphanRunningQueuedItem(
+	orphans: AITab[],
+	tabId: string,
+	item: QueuedItem,
+	session: Session
+): AITab[] {
+	return orphans.map((tab) =>
+		tab.id === tabId
+			? { ...markTabRunningQueuedItem(tab, item, session), agentError: undefined }
+			: tab
+	);
+}
+
+/**
  * The busy-state half of {@link markTabRunningQueuedItem}, without the user log
  * entry.
  *

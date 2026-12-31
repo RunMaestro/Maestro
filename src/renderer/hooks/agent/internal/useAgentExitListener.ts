@@ -28,6 +28,7 @@ import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
 import {
 	formatSessionId,
 	getActiveTab,
+	markOrphanRunningQueuedItem,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
 } from '../../../utils/tabHelpers';
@@ -96,13 +97,7 @@ function dispatchSelectedQueueItem(
 			tab.id === target.tabId ? markTabRunningQueuedItem(tab, next, s) : tab
 		),
 		orphanedThinkingTabs:
-			orphans.length > 0
-				? orphans.map((tab) =>
-						tab.id === target.tabId
-							? { ...markTabRunningQueuedItem(tab, next, s), agentError: undefined }
-							: tab
-					)
-				: undefined,
+			orphans.length > 0 ? markOrphanRunningQueuedItem(orphans, target.tabId, next, s) : undefined,
 		executionQueue: remaining,
 		state: 'busy' as SessionState,
 		busySource: 'ai',
@@ -532,8 +527,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					}
 
 					// Items queued for this orphan that can't run yet (another tab is
-					// busy, or a retry is counting down): keep the orphan parked so it survives to drain once the
-					// others finish. The idle-recovery path in useQueueProcessing then
+					// busy, or a retry is counting down): keep the orphan parked so it
+					// survives to drain once the others finish. The idle-recovery path in useQueueProcessing then
 					// dispatches it when the session next goes idle.
 					const orphanHasPendingItems = s.executionQueue.some(
 						(item) => item.tabId === tabIdFromSession
@@ -553,16 +548,18 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							queuedItemToProcess?.item.id
 						);
 						if (dispatched) return dispatched;
-						const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
+						const stillThinking = [...(s.aiTabs ?? []), ...updatedOrphans].some(
+							(tab) => tab.state === 'busy'
+						);
 						return {
 							...s,
 							orphanedThinkingTabs: updatedOrphans,
 							state:
-								anyAiTabStillBusy || (s.state === 'error' && s.agentError)
+								stillThinking || (s.state === 'error' && s.agentError)
 									? s.state
 									: ('idle' as SessionState),
-							busySource: anyAiTabStillBusy ? s.busySource : undefined,
-							thinkingStartTime: anyAiTabStillBusy ? s.thinkingStartTime : undefined,
+							busySource: stillThinking ? s.busySource : undefined,
+							thinkingStartTime: stillThinking ? s.thinkingStartTime : undefined,
 						};
 					}
 
@@ -720,9 +717,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 						const updatedOrphans =
 							target.location === 'orphan' && s.orphanedThinkingTabs
-								? s.orphanedThinkingTabs.map((tab) =>
-										tab.id === target.tabId ? markTabRunningQueuedItem(tab, nextItem, s) : tab
-									)
+								? markOrphanRunningQueuedItem(s.orphanedThinkingTabs, target.tabId, nextItem, s)
 								: s.orphanedThinkingTabs;
 
 						return {
