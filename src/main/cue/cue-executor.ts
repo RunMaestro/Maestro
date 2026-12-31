@@ -30,6 +30,7 @@ import {
 } from '../../shared/maestro-lib/refusal/unattended';
 import { generateUUID } from '../../shared/uuid';
 import { reportedModelWindow } from '../local-models/run-on';
+import { checkReplyForRefusal } from '../refusal-check/evaluate';
 import { parseRunOnTarget } from '../../shared/local-models/run-on';
 import { prependNewSessionMessage } from '../../shared/newSessionMessage';
 import { buildCueTemplateContext } from './cue-template-context-builder';
@@ -225,6 +226,7 @@ export interface CueSideStepDeps extends Pick<UnattendedTurn, 'read' | 'recordOu
 interface CueAttemptResult {
 	result: CueRunResult;
 	refusal?: TurnRefusal;
+	usedTools?: boolean;
 	/** Absent when no process was started. */
 	transcript?: { rawStdout: string; toolType: string; sshRemoteId?: string | null };
 }
@@ -240,6 +242,7 @@ function planSideStep(config: CueExecutionConfig, prompt: string): UnattendedSid
 		prompt,
 		where: { surface: 'cue', runId: config.runId, sessionId: config.session.id },
 		reportedWindow: reportedModelWindow,
+		judge: (turn) => checkReplyForRefusal({ agentId: config.session.id, turn }),
 		permissionMode: async () => {
 			const permission = await resolveCueSpawnPermissionMode(config);
 			return permission.ok ? permission.mode : 'readonly';
@@ -606,6 +609,7 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 		return {
 			result,
 			refusal,
+			usedTools: processResult.usedTools,
 			transcript: {
 				rawStdout,
 				toolType: attemptConfig.toolType,
@@ -617,8 +621,10 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 	const { result, transcript } = await runSideSteppedTurn(
 		planSideStep(launchConfig, finalPrompt),
 		runOnce,
-		({ result: ended, refusal }) => ({
+		({ result: ended, refusal, usedTools }) => ({
 			refusal,
+			reply: ended.stdout,
+			usedTools,
 			succeeded: ended.status === 'completed',
 			stopped:
 				ended.status === 'stopped' ||

@@ -15,9 +15,10 @@ import type { CueRunStatus } from './cue-types';
 import type { SpawnSpec } from './cue-spawn-builder';
 import type { AgentError, ToolType, UsageStats } from '../../shared/types';
 import { createOutputParser } from '../parsers';
-import type {
-	AgentOutputParser,
-	ParsedEvent,
+import {
+	isToolUseEvent,
+	type AgentOutputParser,
+	type ParsedEvent,
 } from '../../shared/maestro-lib/parsers/agent-output-parser';
 import { captureException } from '../utils/sentry';
 import { stripAnsiCodes } from '../../shared/stringUtils';
@@ -124,6 +125,8 @@ export interface ProcessRunResult {
 	turnRefusal?: TurnRefusal;
 	/** That refusal is what the turn ended on: it stood, and the turn ran to its end. */
 	endedByRefusal?: boolean;
+	/** The run called a tool. Absent when its output was not read as events. */
+	usedTools?: boolean;
 }
 
 /** Options controlling process execution */
@@ -248,6 +251,7 @@ class CueRunStreamCapture {
 	private stderrPartialLine = '';
 	/** What the turn's refusals came to, set by the event that ended the turn. */
 	turnRefusal: TurnRefusal | undefined;
+	usedTools = false;
 	private readonly storyRecorder: ReturnType<typeof createCueRunStoryRecorder>;
 	private storyFailed = false;
 
@@ -314,6 +318,7 @@ class CueRunStreamCapture {
 		const parser = this.parser;
 		if (!parser) return;
 		this.recordStory(event);
+		if (isToolUseEvent(event)) this.usedTools = true;
 
 		if (this.toolType === 'claude-code') {
 			const refused = unapprovedCallFromClaudeEvent(event.raw);
@@ -832,6 +837,7 @@ export async function runProcess(
 			providerSessionId: capture.providerSessionId,
 			usage: capture.usage ?? toCueUsageStats(toolType),
 			...(turnRefusal ? { turnRefusal, endedByRefusal } : {}),
+			...(capture.parser ? { usedTools: capture.usedTools } : {}),
 		};
 	};
 

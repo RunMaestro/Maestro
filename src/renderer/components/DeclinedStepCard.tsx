@@ -10,6 +10,7 @@
 import type React from 'react';
 import { CornerDownRight, X } from 'lucide-react';
 import { modelMapSlotLabel } from '../../shared/local-models/model-map';
+import { refusalModelsLeft } from '../../shared/refusalSideStep';
 import { dismissDeclinedStep } from '../services/declinedStep';
 import { useModalStore } from '../stores/modalStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -31,10 +32,11 @@ export function DeclinedStepCard({
 	sessionId,
 	tabId,
 }: DeclinedStepCardProps): React.ReactElement | null {
-	const refusalModel = useSettingsStore((s) =>
-		modelMapSlotLabel(s.modelMap.refusal, s.localModelEndpoints, 'refusal')
-	);
 	const record = log.declinedStep;
+	const refusalModel = useSettingsStore((s) => {
+		const left = refusalModelsLeft(s.modelMap.refusal, record?.chain?.asked);
+		return left.ok ? modelMapSlotLabel(left.models[0], s.localModelEndpoints) : 'a Refusal model';
+	});
 	if (!record || record.status === 'dismissed') return null;
 
 	const accent = refusalSideStepColor(theme);

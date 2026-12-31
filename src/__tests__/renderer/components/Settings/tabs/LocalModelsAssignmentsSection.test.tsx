@@ -232,24 +232,24 @@ describe('LocalModelsAssignmentsSection', () => {
 		] as never);
 		vi.mocked(window.maestro.agents.getModels).mockResolvedValueOnce(['gpt-a', 'gpt-b'] as never);
 		render(<Section />);
-		await waitFor(() => expect(optionLabels('Refusal model')).toContain('Codex'));
+		await waitFor(() => expect(optionLabels('Agent model')).toContain('Codex'));
 		expect(window.maestro.agents.getModels).not.toHaveBeenCalled();
 
-		fireEvent.change(screen.getByLabelText('Refusal model'), {
+		fireEvent.change(screen.getByLabelText('Agent model'), {
 			target: { value: 'provider:codex' },
 		});
 		await screen.findByText('2 models available');
 		expect(window.maestro.agents.getModels).toHaveBeenCalledTimes(1);
-		fireEvent.focus(screen.getByLabelText('Refusal model on Codex'));
+		fireEvent.focus(screen.getByLabelText('Agent model on Codex'));
 		fireEvent.click(screen.getByRole('button', { name: 'gpt-b' }));
-		expect(useSettingsStore.getState().modelMap.refusal).toEqual({
+		expect(useSettingsStore.getState().modelMap.agent).toEqual({
 			type: 'provider',
 			agentId: 'codex',
 			modelId: 'gpt-b',
 		});
 
-		fireEvent.click(screen.getByLabelText('Clear refusal model on codex override'));
-		expect(useSettingsStore.getState().modelMap.refusal).toEqual({
+		fireEvent.click(screen.getByLabelText('Clear agent model on codex override'));
+		expect(useSettingsStore.getState().modelMap.agent).toEqual({
 			type: 'provider',
 			agentId: 'codex',
 		});
@@ -261,26 +261,26 @@ describe('LocalModelsAssignmentsSection', () => {
 			models: [{ id: 'glm:cloud' }, { id: 'qwen3:14b' }],
 		});
 		const before = { type: 'provider' as const, agentId: 'codex' };
-		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal: before } });
+		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, agent: before } });
 		render(<Section />);
-		await waitFor(() => expect(optionLabels('Refusal model')).toContain('Ollama'));
+		await waitFor(() => expect(optionLabels('Agent model')).toContain('Ollama'));
 
-		fireEvent.change(screen.getByLabelText('Refusal model'), {
+		fireEvent.change(screen.getByLabelText('Agent model'), {
 			target: { value: 'endpoint:ep-ollama' },
 		});
-		expect(screen.getByLabelText('Refusal model')).toHaveValue('endpoint:ep-ollama');
-		expect(optionLabels('Refusal model on Ollama')).toEqual([
+		expect(screen.getByLabelText('Agent model')).toHaveValue('endpoint:ep-ollama');
+		expect(optionLabels('Agent model on Ollama')).toEqual([
 			'Choose a model',
 			'glm:cloud',
 			'qwen3:14b',
 		]);
 		expect(screen.getByText(/this stays on Codex/)).toBeInTheDocument();
-		expect(useSettingsStore.getState().modelMap.refusal).toEqual(before);
+		expect(useSettingsStore.getState().modelMap.agent).toEqual(before);
 
-		fireEvent.change(screen.getByLabelText('Refusal model on Ollama'), {
+		fireEvent.change(screen.getByLabelText('Agent model on Ollama'), {
 			target: { value: 'endpoint:ep-ollama:qwen3:14b' },
 		});
-		expect(useSettingsStore.getState().modelMap.refusal).toEqual({
+		expect(useSettingsStore.getState().modelMap.agent).toEqual({
 			type: 'endpoint',
 			endpointId: 'ep-ollama',
 			model: 'qwen3:14b',
@@ -300,25 +300,10 @@ describe('LocalModelsAssignmentsSection', () => {
 		expect(screen.getByLabelText('Summaries')).toHaveValue('agent-model');
 	});
 
-	it('offers the Refusal model as its own slot, unset by default and never a task source', async () => {
-		vi.mocked(window.maestro.agents.detect).mockResolvedValue([
-			{ id: 'codex', name: 'Codex', available: true },
-		] as never);
-		useSettingsStore.setState({ refusalSideStepEnabled: false });
+	it('leaves the Refusal models out of the map and out of the task pickers', () => {
 		render(<Section />);
-		await waitFor(() => expect(optionLabels('Refusal model')).toContain('Codex'));
-		expect(optionLabels('Refusal model')[0]).toBe('Not set');
-		expect(optionLabels('Refusal model')).not.toContain('Session provider (same as the tab)');
+		expect(screen.queryByTestId('model-map-refusal')).toBeNull();
 		expect(optionLabels('Tab naming').some((label) => label.startsWith('Refusal'))).toBe(false);
-		expect(screen.getByTestId('model-map-refusal-used-by')).toHaveTextContent(/Not used while/);
-
-		fireEvent.change(screen.getByLabelText('Refusal model'), {
-			target: { value: 'provider:codex' },
-		});
-		expect(useSettingsStore.getState().modelMap).toEqual({
-			...DEFAULT_MODEL_MAP,
-			refusal: { type: 'provider', agentId: 'codex' },
-		});
 	});
 
 	it('moves a task to the other slot when it is pointed there', () => {
@@ -888,12 +873,6 @@ describe('buildModelMapSlotOptionGroups', () => {
 			['Other local models', [qwenName]],
 			['Ollama', ['qwen3:latest']],
 		]);
-	});
-
-	it('recommends the Agent-ready models for the Refusal model too', () => {
-		expect(buildModelMapSlotOptionGroups('refusal', { type: 'provider' }, sources)).toEqual(
-			buildModelMapSlotOptionGroups('agent', { type: 'provider' }, sources)
-		);
 	});
 
 	it('leaves out Other local models when every installed model is recommended', () => {

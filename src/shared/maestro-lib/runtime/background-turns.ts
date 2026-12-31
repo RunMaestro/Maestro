@@ -63,6 +63,7 @@ type GroupChatTurnStart = Awaited<ReturnType<GroupChatTurnRunner['start']>>;
 import { readSettingsStore } from '../store/read-stores';
 import type { AgentConfig } from '../providers/definitions';
 import { deliverSystemPrompt } from '../turns/args';
+import { isToolUseEvent } from '../parsers/agent-output-parser';
 import type { BinaryProbe } from '../turns/provider-binary';
 import { resolveProviderAgent } from '../turns/provider-agent';
 import {
@@ -384,7 +385,7 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 					},
 					onEvent: (event) => {
 						hooks.onActivity?.();
-						if (event.type === 'tool_use' || event.toolUseBlocks?.length) hooks.onTool?.();
+						if (isToolUseEvent(event)) hooks.onTool?.();
 					},
 					// maestro-p prints each steer's later verdict as its own stdout line.
 					...(steering.socketPath && hooks.onSteeringVerdict

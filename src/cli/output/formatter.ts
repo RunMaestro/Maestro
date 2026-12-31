@@ -2280,8 +2280,6 @@ export interface ModelMapSlotDisplay {
 	source: string;
 	/** Labels of the tasks that inherit the slot. */
 	tasks: string[];
-	/** What uses a slot no task can inherit (the Refusal model). Replaces the task line. */
-	usedFor?: string;
 }
 
 /** `maestro-cli models map`: each slot, what it runs on, and the tasks that inherit it. */
@@ -2294,10 +2292,31 @@ export function formatModelMap(rows: ModelMapSlotDisplay[]): string {
 		);
 		const indent = ' '.repeat(roleWidth + 4);
 		lines.push(`${indent}${dim(row.label)}`);
-		const usage = row.usedFor
-			? `used for: ${row.usedFor}`
-			: `used by: ${row.tasks.length > 0 ? row.tasks.join(', ') : 'no task'}`;
+		const usage = `used by: ${row.tasks.length > 0 ? row.tasks.join(', ') : 'no task'}`;
 		lines.push(`${indent}${dim(usage)}`);
+	}
+	return lines.join('\n');
+}
+
+/** One Refusal model, as `models map` and `models refusal` print it. */
+export interface RefusalModelDisplay {
+	/** Its place in the order, from 1. */
+	position: number;
+	spec: string;
+	source: string;
+}
+
+/** `maestro-cli models refusal list`: the models a refused message goes to, in order. */
+export function formatRefusalModels(rows: RefusalModelDisplay[], sideStepping: boolean): string {
+	const lines = [
+		`${bold(c('cyan', 'REFUSAL MODELS'))} ${dim(`(side-stepping is ${sideStepping ? 'on' : 'off'})`)}`,
+		'',
+	];
+	for (const row of rows) {
+		lines.push(`  ${row.position}. ${c('blue', row.spec)}  ${dim(row.source)}`);
+	}
+	if (rows.length === 0) {
+		lines.push(dim('  None. Add one: maestro-cli models refusal add provider:<agent-id>[:<model>]'));
 	}
 	return lines.join('\n');
 }

@@ -63,7 +63,7 @@ import { LocalModelsServerSection } from './LocalModelsServerSection';
 import { VoiceStudioSourceSection } from './VoiceStudioSourceSection';
 import { HostMediaSourceSection } from './HostMediaSourceSection';
 import { MODELS_SETTINGS_PANEL_ICONS, ModelsOverview } from './ModelsOverview';
-import { RefusalSideStepSetting } from './RefusalSideStepSetting';
+import { RefusalHandlingSettings } from './RefusalHandlingSettings';
 import { SystemOneAgentsSection } from './SystemOneAgentsSection';
 import { SystemOneEngineSection } from './SystemOneEngineCard';
 import { SystemOneLedgerSection } from './SystemOneLedgerSection';
@@ -188,6 +188,7 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 			{panel === 'system-two' && (
 				<>
 					<ModelMapSettings theme={theme} models={models} endpoints={endpoints} />
+					<RefusalHandlingSettings theme={theme} models={models} endpoints={endpoints} />
 					<div data-setting-id="local-models-system-two">
 						<SettingsSectionHeading
 							icon={Sparkles}
@@ -200,7 +201,6 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 							system="two"
 							models={models}
 							endpoints={endpoints}
-							leadingRows={<RefusalSideStepSetting theme={theme} endpoints={endpoints.endpoints} />}
 						/>
 					</div>
 					<div data-setting-id="models-tier-defaults">

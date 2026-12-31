@@ -1,5 +1,5 @@
 /**
- * Asking the Refusal model for one step that a finished reply declined in words.
+ * Asking a Refusal model for one step that a finished reply declined in words.
  *
  * The turn did real work, so nothing runs again: the message asks for the step
  * alone. A chat tab sends it from its card (`renderer/services/declinedStep.ts`).
@@ -14,15 +14,16 @@ import type { RefusalCheckTurn, RefusalCheckVerdict } from '../../proseRefusal';
 import {
 	asDeclinedStepMode,
 	DECLINED_STEP_SETTING_KEY,
-	planRefusalSideStep,
+	planRefusalModel,
 	refusalExcerptBudget,
+	refusalModelsLeft,
 	refusalTargetContextWindow,
 	wouldSideStepRefusal,
 	type RefusalTurnTarget,
 } from '../../refusalSideStep';
 import { redactForModel, selectRelevantContext } from '../../relevantContext';
 import { logger } from '../host';
-import { permissionProblem, type UnattendedTurn } from './unattended';
+import { cannotTake, type UnattendedTurn } from './unattended';
 
 /** Why a step the request does not ask for waits for a click. */
 export const STEP_NOT_IN_REQUEST = 'Your request does not ask for this step in its own words.';
@@ -88,21 +89,24 @@ export async function planDeclinedStep(
 	if (!asked) return stands(STEP_NOT_IN_REQUEST);
 	const runOn = parseRunOnTarget(input.turn.runOn);
 	if (!runOn.ok) return stands('The model source of this turn cannot be read.');
-	const map = readModelMap(input.read);
-	const slot = map.refusal;
-	const window =
-		slot.type === 'endpoint'
-			? await input.reportedWindow?.(slot.endpointId, slot.model)
-			: undefined;
-	const plan = planRefusalSideStep(map, { ...input.turn, runOn: runOn.target }, window);
-	if (!plan.ok) return stands(plan.message);
-	const { target } = plan;
-	const problem =
-		input.cannotRun?.(target) ??
-		(target.provider === input.turn.provider
-			? null
-			: permissionProblem(target.provider, await input.permissionMode?.()));
-	if (problem) return stands(problem);
+	const left = refusalModelsLeft(readModelMap(input.read).refusal);
+	if (!left.ok) return stands(left.message);
+	let target: RefusalTurnTarget | undefined;
+	const problems: string[] = [];
+	for (const slot of left.models) {
+		const window =
+			slot.type === 'endpoint'
+				? await input.reportedWindow?.(slot.endpointId, slot.model)
+				: undefined;
+		const plan = planRefusalModel(slot, { ...input.turn, runOn: runOn.target }, window);
+		const problem = plan.ok ? await cannotTake(input, plan.target) : plan.message;
+		if (plan.ok && !problem) {
+			target = plan.target;
+			break;
+		}
+		if (problem) problems.push(problem);
+	}
+	if (!target) return stands(problems.join(' '));
 
 	const context = selectRelevantContext(
 		[

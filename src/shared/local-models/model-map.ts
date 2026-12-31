@@ -3,12 +3,12 @@
  *
  * - The **Agent model** is for the heavier writing a person reads closely.
  * - The **Housekeeping model** is for Maestro's quick background jobs.
- * - The **Refusal model** answers a chat message the tab's own model refused
- *   (`shared/refusalSideStep.ts`). No System Two task can point at it, and it
- *   has no session-provider default: that provider is the one that refused, so
- *   the same stored value means "not set" here ({@link isModelMapSlotSet}).
+ * - The **Refusal models** answer a message the turn's own model refused
+ *   (`shared/refusalSideStep.ts`): an ordered list, asked from the top until one
+ *   answers. No System Two task can point at it. The session's provider is never in
+ *   it, because that provider is the one that refused.
  *
- * The first two are the task slots ({@link ModelMapTaskRole}). Each slot holds a
+ * The first two are the task slots ({@link ModelMapTaskRole}). Each holds a
  * provider agent (the session's own when no agent is named), an installed local
  * text model, or an endpoint model. A task assigned
  * `agent-model` or `housekeeping-model` inherits that slot; a task can also
@@ -53,41 +53,26 @@ export const MODEL_MAP_REFERENCE_TASK = 'tab-naming' satisfies LocalModelTaskId;
 /** A slot a System Two task can inherit, named like the Library group it recommends from. */
 export type ModelMapTaskRole = LocalModelTextGroupId;
 
-/** A slot of the Model Map. */
-export type ModelMapRole = ModelMapTaskRole | 'refusal';
-
-/** The slots a task's source picker offers. */
+/** Every slot, in the order the settings, the CLI and a task's source picker list them. */
 export const MODEL_MAP_TASK_ROLES: readonly ModelMapTaskRole[] = Object.freeze([
 	'agent',
 	'housekeeping',
 ]);
 
-/** Every slot, in the order the settings and the CLI list them. */
-export const MODEL_MAP_ROLES: readonly ModelMapRole[] = Object.freeze([
-	...MODEL_MAP_TASK_ROLES,
-	'refusal',
-]);
-
-export function isModelMapTaskRole(role: ModelMapRole): role is ModelMapTaskRole {
-	return (MODEL_MAP_TASK_ROLES as readonly ModelMapRole[]).includes(role);
-}
-
 /** What each slot is called in front of a person. */
-export const MODEL_MAP_ROLE_LABELS: Readonly<Record<ModelMapRole, string>> = Object.freeze({
+export const MODEL_MAP_ROLE_LABELS: Readonly<Record<ModelMapTaskRole, string>> = Object.freeze({
 	agent: 'Agent model',
 	housekeeping: 'Housekeeping model',
-	refusal: 'Refusal model',
 });
 
 /** Per slot: what it does, and what kind of model to pick for it. */
-export const MODEL_MAP_ROLE_DESCRIPTIONS: Readonly<Record<ModelMapRole, string>> = Object.freeze({
-	agent:
-		'Writes longer text that you read, such as a pull request description. Pick a capable model; quality matters more than speed.',
-	housekeeping:
-		'Does small jobs in the background, such as naming a tab. Pick a fast, cheap model; speed matters more than quality.',
-	refusal:
-		'Answers a chat message your own model refused, then hands the tab back. Pick a model other than the one your agents run on.',
-});
+export const MODEL_MAP_ROLE_DESCRIPTIONS: Readonly<Record<ModelMapTaskRole, string>> =
+	Object.freeze({
+		agent:
+			'Writes longer text that you read, such as a pull request description. Pick a capable model; quality matters more than speed.',
+		housekeeping:
+			'Does small jobs in the background, such as naming a tab. Pick a fast, cheap model; speed matters more than quality.',
+	});
 
 /**
  * What a slot runs on. `provider` spawns an agent: `agentId` names it, and the
@@ -99,25 +84,19 @@ export type ModelMapSlot =
 	| { type: 'local'; modelId: string; language?: string }
 	| { type: 'endpoint'; endpointId: string; model: string };
 
-export type ModelMap = Readonly<Record<ModelMapRole, ModelMapSlot>>;
+export type ModelMap = Readonly<Record<ModelMapTaskRole, ModelMapSlot>> & {
+	/** The Refusal models, in the order they are asked. Each names a model; none is listed twice. */
+	readonly refusal: readonly ModelMapSlot[];
+};
 
-/** The session's own provider: what every slot holds until the user picks. */
+/** The session's own provider: what a task slot holds until the user picks. */
 export const SESSION_PROVIDER_SLOT: ModelMapSlot = Object.freeze({ type: 'provider' });
 
 export const DEFAULT_MODEL_MAP: ModelMap = Object.freeze({
 	agent: SESSION_PROVIDER_SLOT,
 	housekeeping: SESSION_PROVIDER_SLOT,
-	refusal: SESSION_PROVIDER_SLOT,
+	refusal: Object.freeze([]),
 });
-
-/**
- * Whether a slot names something to run on. A task slot always does (the
- * session's provider when nothing is picked); the Refusal model does only once
- * the user picks one.
- */
-export function isModelMapSlotSet(role: ModelMapRole, slot: ModelMapSlot): boolean {
-	return isModelMapTaskRole(role) || slot.type !== 'provider' || !!slot.agentId;
-}
 
 /** The task assignment that inherits a slot. */
 export const MODEL_MAP_ASSIGNMENTS: Readonly<Record<ModelMapTaskRole, LocalModelAssignment>> =
@@ -152,6 +131,31 @@ export function parseModelMapSlot(value: unknown): ModelMapSlot | null {
 	return assignment?.type === 'local' || assignment?.type === 'endpoint' ? assignment : null;
 }
 
+/** Whether a slot names a model of its own, and not the session's provider. */
+function namesModel(slot: ModelMapSlot): boolean {
+	return slot.type !== 'provider' || !!slot.agentId;
+}
+
+/** Whether two slots hold the same choice. */
+export function sameModelMapSlot(a: ModelMapSlot, b: ModelMapSlot): boolean {
+	return formatModelMapSlotSpec(a) === formatModelMapSlotSpec(b);
+}
+
+/**
+ * Read the stored Refusal models. Before there was a list the value was one slot,
+ * which reads as a list of one, and the session's provider there meant "not set".
+ */
+function parseRefusalModels(value: unknown): readonly ModelMapSlot[] {
+	const models: ModelMapSlot[] = [];
+	for (const entry of Array.isArray(value) ? value : [value]) {
+		const slot = parseModelMapSlot(entry);
+		if (slot && namesModel(slot) && !models.some((known) => sameModelMapSlot(known, slot))) {
+			models.push(slot);
+		}
+	}
+	return Object.freeze(models);
+}
+
 /** Read the stored `modelMap`, or `null` when there is none. A missing or bad slot reads as the session provider. */
 export function parseModelMap(value: unknown): ModelMap | null {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
@@ -159,7 +163,7 @@ export function parseModelMap(value: unknown): ModelMap | null {
 	return Object.freeze({
 		agent: parseModelMapSlot(record.agent) ?? SESSION_PROVIDER_SLOT,
 		housekeeping: parseModelMapSlot(record.housekeeping) ?? SESSION_PROVIDER_SLOT,
-		refusal: parseModelMapSlot(record.refusal) ?? SESSION_PROVIDER_SLOT,
+		refusal: parseRefusalModels(record.refusal),
 	});
 }
 
@@ -194,8 +198,34 @@ export function readModelMap(read: (key: string) => unknown): ModelMap {
 }
 
 /** The next map with one slot replaced. */
-export function withModelMapSlot(map: ModelMap, role: ModelMapRole, slot: ModelMapSlot): ModelMap {
+export function withModelMapSlot(
+	map: ModelMap,
+	role: ModelMapTaskRole,
+	slot: ModelMapSlot
+): ModelMap {
 	return Object.freeze({ ...map, [role]: slot });
+}
+
+/** The next map with another list of Refusal models. */
+export function withRefusalModels(map: ModelMap, models: readonly ModelMapSlot[]): ModelMap {
+	return Object.freeze({ ...map, refusal: Object.freeze([...models]) });
+}
+
+/**
+ * Why `slot` cannot be a Refusal model the user is about to save, or `null`.
+ * `others` are the models already in the list.
+ */
+export function refusalListProblem(
+	slot: ModelMapSlot,
+	others: readonly ModelMapSlot[]
+): string | null {
+	if (!namesModel(slot)) {
+		return 'A Refusal model must name a model. The session provider is the one that refused.';
+	}
+	if (others.some((other) => sameModelMapSlot(other, slot))) {
+		return 'This model is already in the list.';
+	}
+	return modelMapSlotProblem(slot);
 }
 
 /**
@@ -297,15 +327,12 @@ export function modelMapSlotProblem(slot: ModelMapSlot): string | null {
 
 /**
  * What a person calls a slot's choice: an agent's display name, "Session
- * provider" ("Not set" for the Refusal model), a catalog model, or
- * `<model> on <endpoint>`.
+ * provider", a catalog model, or `<model> on <endpoint>`.
  */
 export function modelMapSlotLabel(
 	slot: ModelMapSlot,
-	endpoints: readonly Pick<LocalModelEndpoint, 'id' | 'name'>[],
-	role: ModelMapRole = 'agent'
+	endpoints: readonly Pick<LocalModelEndpoint, 'id' | 'name'>[]
 ): string {
-	if (!isModelMapSlotSet(role, slot)) return 'Not set';
 	if (slot.type === 'provider') {
 		if (!slot.agentId) return 'Session provider';
 		const agent = getAgentDisplayName(slot.agentId);
@@ -314,25 +341,15 @@ export function modelMapSlotLabel(
 	return localModelAssignmentSourceLabel(slot, endpoints) ?? formatModelMapSlotSpec(slot);
 }
 
-/** The Library group a slot recommends its local models from. */
-export function modelMapLibraryGroup(role: ModelMapRole): LocalModelTextGroupId {
-	return isModelMapTaskRole(role) ? role : 'agent';
-}
-
-/**
- * Whether a catalog model is recommended for a slot: the Library gives it that
- * role. The Refusal model answers in an agent's harness, so it is recommended
- * from the Agent-ready group.
- */
-export function isRecommendedForModelMapRole(modelId: string, slotRole: ModelMapRole): boolean {
-	const role = modelMapLibraryGroup(slotRole);
+/** Whether the Library recommends a catalog model for a slot: it gives it that role. */
+export function isRecommendedForModelMapRole(modelId: string, role: ModelMapTaskRole): boolean {
 	return getLocalModel(modelId)?.roles?.includes(role) === true;
 }
 
 /** The tasks that inherit a slot, in registry order. Reads defaults too. */
 export function tasksInheritingModelMapRole(
 	assignments: LocalModelAssignments | undefined,
-	role: ModelMapRole
+	role: ModelMapTaskRole
 ): LocalModelTaskId[] {
 	return (Object.keys(LOCAL_MODEL_TASKS) as LocalModelTaskId[]).filter(
 		(taskId) => modelMapRoleOf(resolveLocalModelAssignment(assignments, taskId)) === role

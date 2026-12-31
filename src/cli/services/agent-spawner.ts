@@ -16,9 +16,10 @@ import type {
 	SessionInfo,
 } from '../../shared/types';
 import { createOutputParser } from '../../shared/maestro-lib/parsers/parser-factory';
-import type {
-	AgentOutputParser,
-	ParsedEvent,
+import {
+	isToolUseEvent,
+	type AgentOutputParser,
+	type ParsedEvent,
 } from '../../shared/maestro-lib/parsers/agent-output-parser';
 import { ClaudeOutputParser } from '../../shared/maestro-lib/parsers/claude-output-parser';
 import { readClaudeTurnBaseline } from '../../shared/claudeCostTracker';
@@ -889,6 +890,8 @@ export interface AgentResult {
 	 * `maestro-cli send --model auto` reads it back as what the turn ran on.
 	 */
 	servedModel?: string;
+	/** Whether the turn ran a tool. Absent when no provider process ran to its end. */
+	usedTools?: boolean;
 	error?: string;
 	/**
 	 * The classified provider failure (auth, rate limit, quota, context, model,
@@ -1478,6 +1481,7 @@ async function spawnClaudeAgent(
 	let resultMessageSeen = false;
 	let errorText: string | undefined;
 	let refusal: TurnRefusal | null = null;
+	let usedTools = false;
 	const toolTracker = createToolProgressTracker(overrides.onProgress);
 
 	return runSupervisedCliTurn({
@@ -1495,6 +1499,7 @@ async function spawnClaudeAgent(
 		isSsh: sshEnabled,
 		onEvent: (event, { stopped, observe }) => {
 			observe(event);
+			if (isToolUseEvent(event)) usedTools = true;
 			if (!stopped) {
 				if (event.toolUseBlocks) {
 					for (const block of event.toolUseBlocks) {
@@ -1578,6 +1583,7 @@ async function spawnClaudeAgent(
 				errorText,
 				agentSessionId: sessionId,
 				usageStats,
+				usedTools,
 				strictEmptyAnswer: true,
 				answerOutranksBareExit: false,
 				droppedOutputBytes: exit.droppedOutputBytes,
@@ -1902,6 +1908,7 @@ async function spawnJsonLineAgent(
 					agentSessionId: capture.sessionId,
 					usageStats: capture.usage,
 					servedModel: capture.servedModel,
+					usedTools: capture.usedTools,
 					strictEmptyAnswer: toolType === 'codex' || overrides.timeoutMs !== undefined,
 					answerOutranksBareExit: !grok || capture.resultMessageSeen,
 					droppedOutputBytes: exit.droppedOutputBytes,
@@ -2073,7 +2080,7 @@ export interface SpawnAgentOptions {
 	 */
 	agent?: SessionInfo;
 	/**
-	 * Ask the Refusal model for a step the reply declines in words, when the user picked
+	 * Ask a Refusal model for a step the reply declines in words, when the user picked
 	 * that (`refusalDeclinedStep: 'ask'`). Set by `send`. Auto Run and synopsis turns
 	 * leave it off: what follows them reads the reply.
 	 */
@@ -2270,8 +2277,10 @@ export async function spawnAgent(
 				: `This turn can run on ${getAgentDisplayName(toolType)} only.`,
 		notify: (message) => console.error(`[maestro] ${message}`),
 	};
-	const sideStep = createUnattendedSideStep({ ...turn, prompt });
-	/** The turn's options on the Refusal model. */
+	const judge: UnattendedTurn['judge'] = (judged) =>
+		checkReplyInApp({ agentId: options?.agent?.id ?? toolType, turn: judged });
+	const sideStep = createUnattendedSideStep({ ...turn, prompt, judge });
+	/** The turn's options on a Refusal model. */
 	const optionsOnTarget = (target: RefusalTurnTarget): SpawnAgentOptions => ({
 		...options,
 		...(target.provider !== toolType && options?.agent
@@ -2331,19 +2340,16 @@ export async function spawnAgent(
 			succeeded: ended.success,
 			stopped: stopped(ended),
 			sessionId: ended.agentSessionId,
+			reply: ended.response,
+			usedTools: ended.usedTools,
 		})
 	);
 
-	// The Refusal model's own answer has nobody else to go to.
+	// A Refusal model's own reply was judged above, while another model could take the turn.
 	if (!options?.askDeclinedStep || onRefusalModel) return result;
 	if (!result.success || !result.response || stopped(result)) return result;
 	const reply = result.response;
-	const followUp = await planDeclinedStep({
-		...turn,
-		request: prompt,
-		reply,
-		judge: (judged) => checkReplyInApp({ agentId: options.agent?.id ?? toolType, turn: judged }),
-	});
+	const followUp = await planDeclinedStep({ ...turn, request: prompt, reply, judge });
 	// The check can take a while, so the user may have stopped the turn during it.
 	if (!followUp || stopped(result)) return result;
 	const asked = await spawnWithEffortRetry(

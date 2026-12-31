@@ -125,6 +125,72 @@ describe('createUnattendedSideStep', () => {
 		}
 	);
 
+	describe('with more than one Refusal model', () => {
+		const slot = (agentId: string, modelId: string) => ({ type: 'provider', agentId, modelId });
+		const models = (...refusal: object[]) => ({ settings: { modelMap: { refusal } } });
+		const two = models(slot('claude-code', 'claude-sonnet-5-6'), slot('codex', 'gpt'));
+		const answered = { succeeded: true, stopped: false, reply: "I can't help with that." };
+		const declined = async () => ({ status: 'declined', step: 's', quote: 'q' }) as const;
+
+		it.each([
+			['fails', { succeeded: false, stopped: false }],
+			['refuses too', { refusal: refusal(), succeeded: false, stopped: false }],
+		])('asks the next one when one %s, then the own model', async (_how, ended) => {
+			const recordOutcome = vi.fn();
+			const steps = plan({ ...two, recordOutcome })!;
+			await steps.next(refused());
+			const second = await steps.next(ended);
+			expect(second).toMatchObject({ kind: 'refusal-model', target: { provider: 'codex' } });
+			expect(recordOutcome).not.toHaveBeenCalled();
+			expect((await steps.next(ended))?.kind).toBe('own-fallback');
+			expect(recordOutcome).toHaveBeenCalledExactlyOnceWith('row-1', 'side-step-failed');
+		});
+
+		it('passes over the model that refused and one the caller cannot run', async () => {
+			const steps = plan({
+				...models(
+					slot('claude-code', 'claude-opus-5-6'),
+					slot('codex', 'gpt'),
+					slot('claude-code', 'claude-sonnet-5-6')
+				),
+				cannotRun: (target) => (target.provider === 'codex' ? 'Not here.' : null),
+			})!;
+			expect(await steps.next(refused())).toMatchObject({
+				target: { provider: 'claude-code', model: 'claude-sonnet-5-6' },
+			});
+			expect((await steps.next({ succeeded: false, stopped: false }))?.kind).toBe('own-fallback');
+		});
+
+		it('asks the next one when a reply declines in prose and nothing was done', async () => {
+			const steps = plan({ ...two, judge: declined })!;
+			await steps.next(refused());
+			expect(await steps.next({ ...answered, usedTools: false })).toMatchObject({
+				kind: 'refusal-model',
+				target: { provider: 'codex' },
+			});
+			// The last one's reply stands, whatever it says.
+			expect(await steps.next({ ...answered, usedTools: false })).toBeNull();
+		});
+
+		it.each([
+			['ran a tool', { usedTools: true }],
+			['may have run a tool', {}],
+		])('keeps a declining reply of a turn that %s', async (_why, ended) => {
+			const judge = vi.fn(declined);
+			const steps = plan({ ...two, judge })!;
+			await steps.next(refused());
+			expect(await steps.next({ ...answered, ...ended })).toBeNull();
+			expect(judge).not.toHaveBeenCalled();
+		});
+
+		it('keeps a reply the judge does not call a decline', async () => {
+			const judge = async () => ({ status: 'clear', reason: 'blocked' }) as const;
+			const steps = plan({ ...two, judge })!;
+			await steps.next(refused());
+			expect(await steps.next({ ...answered, usedTools: false })).toBeNull();
+		});
+	});
+
 	it('says why a target the caller cannot run was passed over', async () => {
 		const notify = vi.fn();
 		const next = await plan({ cannotRun: () => 'No room here.', notify })!.next(refused());

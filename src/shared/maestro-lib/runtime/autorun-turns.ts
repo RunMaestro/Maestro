@@ -175,7 +175,10 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 	const sshStore = createSshRemoteStore(paths);
 	const startTurn = deps.runAgentTurn ?? runAgentTurn;
 
-	/** The steps after a refusal, for a turn that is the agent's own work. */
+	/**
+	 * The steps after a refusal, for a turn that is the agent's own work. This host has no
+	 * local model to judge a reply with, so only a reported refusal moves the turn on.
+	 */
 	function planSideStep(request: AutoRunTurnRequest): UnattendedSideStep | null {
 		const record = repository.getAgent(agentId);
 		if (!record || options.sideQuestion || options.helper) return null;

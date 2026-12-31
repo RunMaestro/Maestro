@@ -511,6 +511,11 @@ const parserRegistry = new Map<ToolType, AgentOutputParser>();
  * Register an output parser implementation
  * @param parser - The parser implementation to register
  */
+/** Whether the event is a tool call, on its own or alongside text. */
+export function isToolUseEvent(event: Pick<ParsedEvent, 'type' | 'toolUseBlocks'>): boolean {
+	return event.type === 'tool_use' || !!event.toolUseBlocks?.length;
+}
+
 export function registerOutputParser(parser: AgentOutputParser): void {
 	parserRegistry.set(parser.agentId, parser);
 }

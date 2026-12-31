@@ -1,5 +1,5 @@
 /**
- * Tests for shared/local-models/model-map - the Agent, Housekeeping and Refusal slots,
+ * Tests for shared/local-models/model-map - the Agent and Housekeeping slots, the Refusal models,
  * the reader that migrates the old Utility source into the Housekeeping slot,
  * the provider a slot or task spawns, the one-string slot spelling, and the
  * labels a surface shows.
@@ -11,11 +11,9 @@ import {
 	MODEL_MAP_ASSIGNMENTS,
 	MODEL_MAP_REFERENCE_TASK,
 	MODEL_MAP_ROLE_LABELS,
-	MODEL_MAP_ROLES,
 	MODEL_MAP_TASK_ROLES,
 	SESSION_PROVIDER_SLOT,
 	formatModelMapSlotSpec,
-	isModelMapSlotSet,
 	isRecommendedForModelMapRole,
 	modelMapSlotLabel,
 	modelMapSlotProblem,
@@ -23,10 +21,12 @@ import {
 	parseModelMapSlot,
 	parseModelMapSlotSpec,
 	readModelMap,
+	refusalListProblem,
 	resolveSlotProvider,
 	resolveTaskProvider,
 	tasksInheritingModelMapRole,
 	withModelMapSlot,
+	withRefusalModels,
 	type ModelMapSlot,
 } from '../../../shared/local-models/model-map';
 import {
@@ -55,13 +55,11 @@ function reader(settings: Record<string, unknown>): (key: string) => unknown {
 }
 
 describe('Model Map roles', () => {
-	it('names two task slots, matching the Library text groups, and the Refusal slot no task inherits', () => {
+	it('names two task slots, matching the Library text groups', () => {
 		expect(MODEL_MAP_TASK_ROLES).toEqual(['agent', 'housekeeping']);
-		expect(MODEL_MAP_ROLES).toEqual(['agent', 'housekeeping', 'refusal']);
 		expect(MODEL_MAP_ROLE_LABELS).toEqual({
 			agent: 'Agent model',
 			housekeeping: 'Housekeeping model',
-			refusal: 'Refusal model',
 		});
 		expect(Object.keys(MODEL_MAP_ASSIGNMENTS)).toEqual(['agent', 'housekeeping']);
 		expect(MODEL_MAP_ASSIGNMENTS.agent).toBe(AGENT_MODEL_ASSIGNMENT);
@@ -75,17 +73,12 @@ describe('Model Map roles', () => {
 		expect(task.allowsModelMap).toBe(true);
 	});
 
-	it('defaults every slot to the session provider, which means "not set" for the Refusal model', () => {
+	it('defaults both slots to the session provider, and has no Refusal model', () => {
 		expect(DEFAULT_MODEL_MAP).toEqual({
 			agent: SESSION_PROVIDER_SLOT,
 			housekeeping: SESSION_PROVIDER_SLOT,
-			refusal: SESSION_PROVIDER_SLOT,
+			refusal: [],
 		});
-		expect(isModelMapSlotSet('agent', SESSION_PROVIDER_SLOT)).toBe(true);
-		expect(isModelMapSlotSet('refusal', SESSION_PROVIDER_SLOT)).toBe(false);
-		for (const slot of [LOCAL, ENDPOINT, { type: 'provider', agentId: 'codex' } as const]) {
-			expect(isModelMapSlotSet('refusal', slot)).toBe(true);
-		}
 		expect(SESSION_PROVIDER_SLOT).toEqual({ type: 'provider' });
 	});
 });
@@ -147,10 +140,16 @@ describe('parseModelMap', () => {
 			...DEFAULT_MODEL_MAP,
 			agent: LOCAL,
 		});
-		expect(parseModelMap({ refusal: ENDPOINT })).toEqual({
-			...DEFAULT_MODEL_MAP,
-			refusal: ENDPOINT,
-		});
+	});
+
+	it('reads the single Refusal model an older version stored as a list of one', () => {
+		expect(parseModelMap({ refusal: ENDPOINT })?.refusal).toEqual([ENDPOINT]);
+		expect(parseModelMap({ refusal: SESSION_PROVIDER_SLOT })?.refusal).toEqual([]);
+	});
+
+	it('keeps the order of the Refusal models, without what cannot be asked or was listed before', () => {
+		const stored = [ENDPOINT, SESSION_PROVIDER_SLOT, { type: 'off' }, LOCAL, { ...ENDPOINT }];
+		expect(parseModelMap({ refusal: stored })?.refusal).toEqual([ENDPOINT, LOCAL]);
 	});
 });
 
@@ -394,11 +393,6 @@ describe('modelMapSlotLabel', () => {
 		expect(modelMapSlotLabel(ENDPOINT, ENDPOINTS)).toBe('qwen3:latest on Ollama');
 	});
 
-	it('calls an unpicked Refusal model "Not set", and a picked one by its name', () => {
-		expect(modelMapSlotLabel(SESSION_PROVIDER_SLOT, ENDPOINTS, 'refusal')).toBe('Not set');
-		expect(modelMapSlotLabel(ENDPOINT, ENDPOINTS, 'refusal')).toBe('qwen3:latest on Ollama');
-	});
-
 	it('names an endpoint that was removed by its model, and the built-in model server by name', () => {
 		expect(modelMapSlotLabel(ENDPOINT, [])).toBe('qwen3:latest');
 		expect(
@@ -410,6 +404,22 @@ describe('modelMapSlotLabel', () => {
 	});
 });
 
+describe('the Refusal models', () => {
+	it('take a named model once, and never the session provider', () => {
+		expect(refusalListProblem(LOCAL, [ENDPOINT])).toBeNull();
+		expect(refusalListProblem({ ...ENDPOINT }, [LOCAL, ENDPOINT])).toMatch(/already in the list/);
+		expect(refusalListProblem(SESSION_PROVIDER_SLOT, [])).toMatch(/must name a model/);
+		// The provider's default and a named model of it are two choices.
+		const codex = { type: 'provider', agentId: 'codex' } as const;
+		expect(refusalListProblem({ ...codex, modelId: 'gpt' }, [codex])).toBeNull();
+	});
+
+	it('are kept when another slot changes', () => {
+		const map = withRefusalModels(DEFAULT_MODEL_MAP, [ENDPOINT, LOCAL]);
+		expect(withModelMapSlot(map, 'agent', LOCAL).refusal).toEqual([ENDPOINT, LOCAL]);
+	});
+});
+
 describe('isRecommendedForModelMapRole', () => {
 	it('follows the roles the Library gives a model', () => {
 		const roles = getLocalModel(QWEN3_1_7B_ID)?.roles ?? [];
@@ -418,8 +428,6 @@ describe('isRecommendedForModelMapRole', () => {
 		);
 		expect(isRecommendedForModelMapRole(QWEN3_1_7B_ID, 'agent')).toBe(roles.includes('agent'));
 		expect(isRecommendedForModelMapRole('nope', 'agent')).toBe(false);
-		// It answers in an agent's harness, so it takes the Agent-ready models.
-		expect(isRecommendedForModelMapRole(QWEN3_1_7B_ID, 'refusal')).toBe(roles.includes('agent'));
 	});
 });
 
@@ -439,7 +447,6 @@ describe('tasksInheritingModelMapRole', () => {
 			'git-drafts',
 			'directors-notes',
 		]);
-		expect(tasksInheritingModelMapRole(undefined, 'refusal')).toEqual([]);
 	});
 
 	it('moves a task between slots and drops one that names its own source', () => {

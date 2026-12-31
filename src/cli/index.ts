@@ -372,6 +372,10 @@ const modelsConfigSet = lazyFn('models', 'modelsConfigSet');
 const modelsConfigShow = lazyFn('models', 'modelsConfigShow');
 const modelsAssign = lazyFn('models', 'modelsAssign');
 const modelsMap = lazyFn('models', 'modelsMap');
+const modelsRefusalList = lazyFn('models', 'modelsRefusalList');
+const modelsRefusalAdd = lazyFn('models', 'modelsRefusalAdd');
+const modelsRefusalRemove = lazyFn('models', 'modelsRefusalRemove');
+const modelsRefusalMove = lazyFn('models', 'modelsRefusalMove');
 const modelsTasks = lazyFn('models', 'modelsTasks');
 const modelsAddHf = lazyFn('models', 'modelsAddHf');
 const modelsCancel = lazyFn('models', 'modelsCancel');
@@ -5681,10 +5685,41 @@ models
 models
 	.command('map [slot] [source]')
 	.description(
-		'Show the Model Map, or set a slot (agent | housekeeping | refusal) to: provider | provider:<agent-id>[:<model>] | local:<model-id> | endpoint:<endpoint>:<model>'
+		'Show the Model Map, or set a slot (agent | housekeeping) to: provider | provider:<agent-id>[:<model>] | local:<model-id> | endpoint:<endpoint>:<model>'
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsMap);
+
+const modelsRefusal = models
+	.command('refusal')
+	.description('The Refusal models: what a message a model refused is asked again on, in order');
+
+modelsRefusal
+	.command('list')
+	.description('List the Refusal models in the order they are asked')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRefusalList);
+
+modelsRefusal
+	.command('add <model>')
+	.description(
+		'Add a Refusal model: provider:<agent-id>[:<model>] | local:<model-id> | endpoint:<endpoint>:<model>'
+	)
+	.option('--at <position>', 'Its place in the order, from 1 (default: last)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRefusalAdd);
+
+modelsRefusal
+	.command('remove <model>')
+	.description('Remove a Refusal model, named by its position or its model')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRefusalRemove);
+
+modelsRefusal
+	.command('move <model> <position>')
+	.description('Change when a Refusal model is asked; 1 is first')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRefusalMove);
 
 models
 	.command('tasks')

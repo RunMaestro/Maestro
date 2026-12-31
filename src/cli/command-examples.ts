@@ -933,8 +933,17 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli models map',
 		'maestro-cli models map housekeeping local:<model-id>',
 		'maestro-cli models map agent provider:claude-code:sonnet',
-		'maestro-cli models map refusal provider:codex',
 	],
+	'models refusal list': ['maestro-cli models refusal list --json'],
+	'models refusal add': [
+		'maestro-cli models refusal add provider:codex',
+		'maestro-cli models refusal add endpoint:<endpoint>:<model> --at 1',
+	],
+	'models refusal remove': [
+		'maestro-cli models refusal remove 2',
+		'maestro-cli models refusal remove provider:codex',
+	],
+	'models refusal move': ['maestro-cli models refusal move provider:codex 1'],
 	'models run': [
 		'maestro-cli models run <task-id> --input "Name this tab: fix the login redirect"',
 		'maestro-cli models run git-drafts --cwd ~/code/api --base main',

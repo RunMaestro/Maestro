@@ -664,7 +664,7 @@ describe('searchableSettings', () => {
 			['tab naming', 'local-models-system-two'],
 			['model map', 'local-models-model-map'],
 			['housekeeping model', 'local-models-model-map'],
-			['refusal model', 'local-models-model-map'],
+			['refusal model', 'local-models-refusal-side-step'],
 			['side-step refusals', 'local-models-refusal-side-step'],
 			['safeguards', 'local-models-refusal-side-step'],
 			['utility agent', 'local-models-model-map'],

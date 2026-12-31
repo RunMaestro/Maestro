@@ -278,6 +278,7 @@ function settleNativeResult(
 		agentSessionId: capture.sessionId,
 		usageStats: capture.usage,
 		servedModel: capture.servedModel,
+		usedTools: capture.usedTools,
 		strictEmptyAnswer: true,
 		answerOutranksBareExit: true,
 	});

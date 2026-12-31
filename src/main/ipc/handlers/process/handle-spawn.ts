@@ -173,6 +173,7 @@ import { runOnHarnessMode } from '../../../../shared/local-models/run-on';
 import {
 	refusalLaunchSettings,
 	withoutProviderFallback,
+	parseRefusalChain,
 	wouldSideStepRefusal,
 } from '../../../../shared/refusalSideStep';
 import { logRunOnLaunch, prepareLaunchRunOn } from '../../../local-models/run-on';
@@ -1318,6 +1319,7 @@ async function handleProcessSpawnImpl(
 			: createDesktopSideStep(
 					{
 						turn: refusalTurn,
+						agentId: launchAgentId,
 						prompt: config.prompt,
 						resumeSessionId: config.agentSessionId,
 						where: { surface: 'process', sessionId: config.sessionId },
@@ -1331,7 +1333,7 @@ async function handleProcessSpawnImpl(
 		(isClaudeCode &&
 			launchTabId &&
 			!config.pianolaDispatchId &&
-			wouldSideStepRefusal(readSetting, refusalTurn))
+			wouldSideStepRefusal(readSetting, refusalTurn, parseRefusalChain(config.refusalChain)))
 	) {
 		effectiveCustomEnvVars = withoutProviderFallback(effectiveCustomEnvVars);
 	}

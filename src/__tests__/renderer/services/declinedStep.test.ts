@@ -12,6 +12,7 @@ import {
 	runRemoteDeclinedStepCommand,
 } from '../../../renderer/services/declinedStep';
 import { enqueuePromptForTab } from '../../../renderer/services/queuedPrompt';
+import { __resetRefusalModelChecks } from '../../../renderer/services/refusalSideStep';
 import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { AITab, LogEntry } from '../../../renderer/types';
@@ -78,7 +79,7 @@ beforeEach(() => {
 	useSettingsStore.setState({
 		refusalSideStepEnabled: true,
 		refusalDeclinedStep: 'offer',
-		modelMap: { ...DEFAULT_MODEL_MAP, refusal: CLOUD },
+		modelMap: { ...DEFAULT_MODEL_MAP, refusal: [CLOUD] },
 		localModelEndpoints: [
 			{
 				id: 'ollama',
@@ -132,7 +133,7 @@ describe('checkFinishedTurnForDecline', () => {
 		expect(tab().logs).toHaveLength(5);
 	});
 
-	it('does not check when it is off, has no Refusal model, or that model answered', async () => {
+	it('does not check when it is off, has no Refusal model, or the turn had a session of its own', async () => {
 		await checkFinishedTurnForDecline(S, seed({ turnDetached: { agentSessionId: 'side' } }));
 		useSettingsStore.setState({ modelMap: DEFAULT_MODEL_MAP });
 		await checkFinishedTurnForDecline(S, seed());
@@ -168,7 +169,7 @@ describe('a user who picked "ask at once"', () => {
 
 	it('gets the card when the other provider cannot hold a read-only turn to that', async () => {
 		useSettingsStore.setState({
-			modelMap: { ...DEFAULT_MODEL_MAP, refusal: { type: 'provider', agentId: 'hermes' } },
+			modelMap: { ...DEFAULT_MODEL_MAP, refusal: [{ type: 'provider', agentId: 'hermes' }] },
 		} as never);
 		const made = await offer();
 		expect(made.declinedStep).toMatchObject({ status: 'offered' });
@@ -181,6 +182,65 @@ describe('a user who picked "ask at once"', () => {
 		await checkFinishedTurnForDecline(S, ended);
 		expect(tab().logs.at(-1)!.declinedStep).toMatchObject({ status: 'offered' });
 		expect(queue()).toHaveLength(1);
+	});
+});
+
+describe('a Refusal model that declines in its reply', () => {
+	const NEXT = { type: 'provider', agentId: 'claude-code', modelId: 'sonnet' } as const;
+	const reask: Partial<AITab> = {
+		turnDetached: {},
+		turnModel: undefined,
+		turnRunOn: 'flash:cloud',
+		turnRefusalChain: {
+			turn: { provider: 'claude-code', model: 'opus' },
+			asked: ['endpoint:ollama:flash:cloud'],
+		},
+	};
+	const ready = vi.fn<typeof window.maestro.context.groomContext>();
+
+	beforeEach(() => {
+		__resetRefusalModelChecks();
+		ready.mockReset().mockResolvedValue('ready');
+		window.maestro.context = { ...window.maestro.context, groomContext: ready };
+		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal: [CLOUD, NEXT] } });
+	});
+
+	it('hands the step to the next model at once when it did nothing yet', async () => {
+		await checkFinishedTurnForDecline(S, seed(reask));
+		expect(tab().logs.at(-1)!.declinedStep).toMatchObject({
+			status: 'sent',
+			fromModel: 'flash:cloud',
+		});
+		expect(queue()).toHaveLength(1);
+		expect(queue()[0]).toMatchObject({
+			turnSettings: { provider: 'claude-code', model: 'sonnet' },
+			refusalChain: {
+				asked: ['endpoint:ollama:flash:cloud', 'provider:claude-code:sonnet'],
+				relevantOnly: true,
+			},
+		});
+	});
+
+	it('leaves the step on a card when the turn ran a tool', async () => {
+		await checkFinishedTurnForDecline(S, seed({ ...reask, turnUsedTools: true }));
+		expect(tab().logs.at(-1)!.declinedStep).toMatchObject({ status: 'offered' });
+		expect(queue()).toEqual([]);
+	});
+
+	it('does not read the reply when every model was asked', async () => {
+		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal: [CLOUD] } });
+		await checkFinishedTurnForDecline(S, seed(reask));
+		expect(evaluate()).not.toHaveBeenCalled();
+	});
+
+	it('passes over a model that does not answer', async () => {
+		const third = { ...NEXT, modelId: 'haiku' };
+		useSettingsStore.setState({
+			modelMap: { ...DEFAULT_MODEL_MAP, refusal: [CLOUD, NEXT, third] },
+		});
+		ready.mockRejectedValueOnce(new Error('Not logged in.'));
+		await checkFinishedTurnForDecline(S, seed(reask));
+		expect(queue()[0]).toMatchObject({ turnSettings: { model: 'haiku' } });
 	});
 });
 
@@ -205,7 +265,7 @@ describe('asking for the step', () => {
 			useSettingsStore.setState({
 				modelMap: {
 					...DEFAULT_MODEL_MAP,
-					refusal: { type: 'endpoint', endpointId: ollama.id, model: 'vendor/model' },
+					refusal: [{ type: 'endpoint', endpointId: ollama.id, model: 'vendor/model' }],
 				},
 				localModelEndpoints: [{ ...ollama, forwardsToCloud }],
 			});
@@ -224,7 +284,7 @@ describe('asking for the step', () => {
 		'gives %s to another provider only when it can hold the same limit',
 		async (_name, request, tabFields, ok) => {
 			useSettingsStore.setState({
-				modelMap: { ...DEFAULT_MODEL_MAP, refusal: { type: 'provider', agentId: 'gemini-cli' } },
+				modelMap: { ...DEFAULT_MODEL_MAP, refusal: [{ type: 'provider', agentId: 'gemini-cli' }] },
 			} as never);
 			const logs = [
 				entry('u1', 'user', 'Buy it', request),

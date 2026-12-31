@@ -27,7 +27,7 @@ The five panels are listed under **Models** in the sidebar; click one to open it
 | **Library**    | The [models](#models) Maestro downloads, in sections, and the [engines](#engines) that run them.                                                                                                                       |
 | **Sources**    | The [endpoints](#endpoints) you have added, the [Maestro model server](#model-server), the local [VoiceStudio](#voicestudio) speech service, and the [Whisper models](#whisper-models) folder plugins transcribe with. |
 | **System One** | The tasks whose answer is a judgment: a decision, label, score, vector, or transcript. See [System One and System Two](#system-one-and-system-two).                                                                    |
-| **System Two** | The tasks that write text for someone to read or run, plus the [Model Map](#model-map) and the switch that [side-steps refusals](#side-step-refusals).                                                                 |
+| **System Two** | The tasks that write text for someone to read or run, plus the [Model Map](#model-map) and the switch that [side-steps refusals](#refusal-handling).                                                                   |
 | **Gateway**    | Per-agent gateway URLs, the token proxy mode for each agent, and what the token proxy carried and saved. See [Gateway](#gateway).                                                                                      |
 
 ### System One and System Two
@@ -284,15 +284,15 @@ The **Model Map** card at the top of **Models -> System Two** holds the models M
 
 - **Agent model**: writes longer text that you read, such as context summaries and pull request descriptions. Pick a capable model; quality matters more than speed.
 - **Housekeeping model**: does small jobs in the background, such as naming tabs and turning a request into a shell command. Pick a fast, cheap model; speed matters more than quality.
-- **Refusal model**: answers a chat message your own model refused. No task can point at it, and it starts as **Not set**. See [Side-step refusals](#side-step-refusals).
+- **Refusal models**: a list with a section of its own. See [Refusal handling](#refusal-handling).
 
 A task set to **Agent model** or **Housekeeping model** follows that slot, so changing a slot moves every task that uses it. Any task can also pick a model of its own instead. Under each slot, **Used by** lists the tasks that follow it.
 
 Each slot has two pickers: where the model comes from, then the model. The first offers:
 
-- **Session provider (same as the tab)**: each task uses the provider of the agent it works for. This is the default for the Agent and Housekeeping models. The Refusal model shows **Not set** here instead.
+- **Session provider (same as the tab)**: each task uses the provider of the agent it works for. This is the default.
 - A provider under **Providers**: every task on the slot runs on that provider. The second picker lists that provider's models. Pick one, type a name, or leave it empty for the provider's default model.
-- **Local models**: the second picker lists the installed text models. The models the [Library](#models) recommends for the slot come first, under **Agent-ready models** (Agent and Refusal models) or **Housekeeping models**, then **Other local models**.
+- **Local models**: the second picker lists the installed text models. The models the [Library](#models) recommends for the slot come first, under **Agent-ready models** (Agent model and Refusal models) or **Housekeeping models**, then **Other local models**.
 - An enabled endpoint, by its name: the second picker lists its models.
 
 Local models and endpoints need a model. The slot keeps its earlier choice until you pick one; a source with a single model picks it for you.
@@ -306,24 +306,38 @@ maestro-cli models map                                     # every slot, what it
 maestro-cli models map housekeeping local:<model-id>       # an installed text model
 maestro-cli models map agent provider:claude-code:sonnet   # a provider, with a model override
 maestro-cli models map agent provider                      # back to the session's provider
-maestro-cli models map refusal provider:codex              # who answers when your model refuses
 maestro-cli models assign git-drafts agent-model           # point a task at a slot
 ```
 
-### Side-step refusals
+### Refusal handling
 
-Sometimes a model declines a message its safeguards flag by mistake. With **Side-step refusals** set to the Refusal model (**Models -> System Two**, the first row of the task list), Maestro handles it in the same tab:
+Sometimes a model declines a message its safeguards flag by mistake. Turn on **Side-step refusals** under **Models -> System Two -> Refusal handling** and add one or more **Refusal models**. Maestro then handles a refusal in the same tab:
 
 1. It waits for the refused turn to end.
-2. It asks the Refusal model for a one-word answer, with nothing from your conversation, to prove that it works right now. If it does not answer, Maestro deletes nothing, the refusal stays, and a note in the chat says why.
+2. It asks the first Refusal model for a one-word answer, with nothing from your conversation, to prove that it works right now. If it does not answer, Maestro tries the next one. If none answers, Maestro deletes nothing, the refusal stays, and a note in the chat says why.
 3. It deletes your message and the refusal, from the tab and from the agent's own session, so the refusal does not color the rest of the conversation.
-4. It asks the **Refusal model** the same message, with the conversation or the [relevant part of it](#what-the-refusal-model-gets). Your message and the Refusal model's reply are drawn in their own color, as one pair. Your message carries a marker, **Asked ... instead**, that names the model that refused and the model that answered, and the reply's model pills name the Refusal model.
+4. It asks that model the same message, with the conversation or the [relevant part of it](#what-the-models-get). Your message and the Refusal model's reply are drawn in their own color, as one pair. Your message carries a marker, **Asked ... instead**, that names the model that refused and the model that answered, and the reply's model pills name the Refusal model.
 5. Your next message goes to the tab's own model again. Nothing has to be switched back, because the tab never left it.
 
-The switch is off by default and does nothing until you pick a Refusal model. Pick one that differs from the model your agents run on. If you pick the provider your agents already use, pick one of its models too: its default model can be the one that refused, so Maestro leaves the refusal and says why.
+The switch is off by default and does nothing until you add a Refusal model. Maestro asks the models in the order of the list. Drag a row to change the order:
+
+| What happens                                         | What Maestro does                                                                                                     |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| A Refusal model does not answer the test             | Asks the next one. For five minutes, it tries the one that failed after the others.                                   |
+| It refuses too                                       | Asks the next one.                                                                                                    |
+| It is the model that just refused                    | Skips it.                                                                                                             |
+| It declines in plain words, and the turn ran no tool | Asks the next one for the declined step, when a model on your own machines confirms that the reply declines it.       |
+| It fails partway through a reply in a chat           | Sends the message to the same model again. It may have run commands, so Maestro does not start over with another one. |
+| It is the last one, and it refuses                   | Shows you its refusal.                                                                                                |
+
+Add models that differ from the one your agents run on. If you pick the provider your agents already use, pick one of its models too: its default model can be the one that refused, so Maestro leaves the refusal and says why.
 
 ```bash
-maestro-cli models map refusal provider:claude-code:<model>   # another model of the same provider
+maestro-cli models refusal add provider:claude-code:<model>   # another model of the same provider
+maestro-cli models refusal add provider:codex                 # asked when the first one cannot help
+maestro-cli models refusal move provider:codex 1              # ask it first
+maestro-cli models refusal remove 2                           # by position, or by model
+maestro-cli models refusal list
 maestro-cli settings set refusalSideStepEnabled true
 maestro-cli settings get refusalSideStepEnabled
 ```
@@ -332,11 +346,11 @@ What to know:
 
 - **It works with Claude Code agents.** This automatic path acts on the refusal signal the provider sends, never on the wording of a reply, and Claude Code is the provider that sends one Maestro reads. A refusal written into an ordinary reply gets [an offer instead](#a-step-declined-inside-a-reply).
 - **Claude Code has a fallback of its own**, which picks the model for you and stays on it for the rest of the session. While side-stepping is on, Maestro turns that off for the turns it can side-step.
-- **Another provider as the Refusal model** needs the conversation translated first. If that translation wants your review, the message waits in the queue and its card says so.
-- **A message is asked again once.** If the Refusal model declines too, you see its refusal.
+- **Another provider as a Refusal model** needs the conversation translated first. If that translation wants your review, the message waits in the queue and its card says so.
+- **Each Refusal model is asked once.** When the last one declines too, you see its refusal.
 - **It works outside chat tabs too.** See [Turns with no chat tab](#turns-with-no-chat-tab).
 - **It does not matter which window sent the message.** One sent from the [web interface](./remote-control), or before a reload, is read from the chat and asked again too.
-- **A message you steered into the refused turn goes along.** Maestro joins it to the message it followed and asks the Refusal model both as one.
+- **A message you steered into the refused turn goes along.** Maestro joins it to the message it followed and asks both as one.
 - If the exchange cannot be removed, or another agent's reply arrived during the turn, the refusal stays. A note in the chat says why, with the provider's explanation.
 - **The Usage Dashboard's [Refusals tab](./usage-dashboard#refusals)** counts refused turns and shows how many side-steps worked.
 - **Every refusal is in the [System Logs](./troubleshooting#system-logs) under the context `Refusal`**, with the switch on or off. Each entry names the model, the provider's category and its explanation, then each step Maestro took: side-stepped, removed, asked again, or left as written and why.
@@ -346,16 +360,16 @@ maestro-cli logs --context Refusal              # every refusal and what Maestro
 maestro-cli logs --context Refusal --since 1d
 ```
 
-#### What the Refusal model gets
+#### What the models get
 
-A second setting in the same row, **What the Refusal model gets**, decides how much of the conversation goes along:
+**What the models get** decides how much of the conversation goes along. It holds for every Refusal model:
 
-- **Whole conversation if it fits** (default). The Refusal model continues the whole session when that takes at most half of its context window. When it does not fit, it gets the relevant part. For a model on one of your servers, Maestro reads the window the server reports.
+- **Whole conversation if it fits** (default). A Refusal model continues the whole session when that takes at most half of its context window. When it does not fit, it gets the relevant part. For a model on one of your servers, Maestro reads the window the server reports.
 - **Relevant part only**. Every side-step sends the relevant part.
 
 The relevant part is the newest exchange plus the earlier messages that share the most words with your message, in order, with a mark where messages were left out. It holds up to 15% of the model's window and never more than 16K tokens. Tool output is not in it. Passwords, keys, card data, and 1Password, Bitwarden and one-time-secret links are removed first. A password written as an ordinary word is not recognized.
 
-A whole conversation goes as it is, with nothing removed. If your Refusal model is a cloud model and your chats hold secrets, pick **Relevant part only**.
+A whole conversation goes as it is, with nothing removed. If one of your Refusal models is a cloud model and your chats hold secrets, pick **Relevant part only**.
 
 A turn that got the relevant part runs in a session of its own. The tab keeps its session, and your next message tells the tab's own model what was asked and answered in between.
 
@@ -365,13 +379,14 @@ maestro-cli settings set refusalSideStepContext relevant   # or auto
 
 #### Turns with no chat tab
 
-Auto Run tasks, goal runs, Cue runs, consults, group chats and `maestro-cli` runs are side-stepped by the same switch. Nobody watches such a turn, so three things differ from a chat:
+Auto Run tasks, goal runs, Cue runs, consults, group chats and `maestro-cli` runs are side-stepped by the same switch. Nobody watches such a turn, so four things differ from a chat:
 
 - **The session is not edited.** A turn that had run tools before the refusal continues its own session on the Refusal model, with a note not to repeat what is done. When that session is too large for the model, or belongs to another provider, the model gets your prompt and a list of the tool calls instead. A turn that had done nothing, and continues no earlier conversation, starts clean.
-- **There is a last resort.** If the Refusal model declines, fails, or cannot take the turn (for example, the turn continues a conversation that does not fit), the agent's own model runs it once more with Claude Code's own fallback on. An agent that runs on one of your model sources has no such fallback, so there the refusal stands.
+- **A failed turn goes to the next model.** In a chat, a Refusal model that fails partway is asked again. Here the next one takes over, and it is told what was done.
+- **There is a last resort.** If every Refusal model declines, fails, or cannot take the turn (for example, the turn continues a conversation that does not fit), the agent's own model runs it once more with Claude Code's own fallback on. An agent that runs on one of your model sources has no such fallback, so there the refusal stands.
 - **It counts as one run.** All attempts share the run's time limit, and History shows one entry.
 
-Some turns cannot use every Refusal model. They go straight to the last resort, and the System Logs say why:
+Some turns cannot use every Refusal model. They skip the ones they cannot use, and the System Logs say why:
 
 | Turn                                                     | Refusal model it can use                                          |
 | -------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -379,7 +394,7 @@ Some turns cannot use every Refusal model. They go straight to the last resort, 
 | Group chats and consults                                 | A model, or a model source, that runs in the agent's own provider |
 | Auto Run, goal runs and Cue of an agent hosted elsewhere | Another model of the agent's own provider                         |
 
-A read-only or Standard turn goes to another provider only when that provider's CLI enforces the same limit. Otherwise it goes to the last resort too.
+A read-only or Standard turn goes to another provider only when that provider's CLI enforces the same limit. Otherwise that model is skipped too.
 
 Chat tabs, group chats and consults of an agent hosted on another Maestro, and short helper turns such as tab naming, keep Claude Code's own fallback.
 
@@ -408,13 +423,13 @@ maestro-cli tab refusals dismiss [step-id]
 
 ##### Ask at once
 
-A card helps only when you are in the app. If you write to an agent from somewhere else, such as a text message that a script passes to `maestro-cli`, set **When a reply declines one step** to **Ask at once**. Maestro then sends the step to the Refusal model with no click:
+A card helps only when you are in the app. If you write to an agent from somewhere else, such as a text message that a script passes to `maestro-cli`, set **When a reply declines one step** to **Ask at once**. Maestro then sends the step to a Refusal model with no click:
 
 - **Only for a step you asked for.** The check must say that your request asks for the step and copy your words for it, and Maestro makes sure that your message really has those words. A step that comes from something the agent read, such as an email that asks for a payment, stays an offer on the card. In a `maestro-cli send` it is not asked, and the command says so.
 - **In a chat tab**, the card says who was asked. If you sent or queued a newer message in the tab, nothing is sent and the card stays an offer.
 - **In a `maestro-cli send`**, the command waits for the Refusal model too and returns both replies as one. Maestro must be running, because the app checks the reply. The follow-up shares the run's time limit.
 
-The Refusal model gets the same message as from the card. It is told to check the current state first, to leave a payment alone when it cannot tell whether it was made, and to report the result where your request asked for it. It is asked once: if it declines too, that is the end.
+The Refusal model gets the same message as from the card. It is told to check the current state first, to leave a payment alone when it cannot tell whether it was made, and to report the result where your request asked for it. If it declines too, the next Refusal model gets the step. After the last one, that is the end.
 
 > **Warning:** This includes payments. The Refusal model works with the agent's own tools and permissions, and nobody sees the step before it runs. Card numbers and passwords are removed from what it gets, so a payment needs a card that the site or browser has saved. Whether you asked for a step is a small model's judgment, and it can be wrong: keep **Offer it on a card** for an agent that reads mail or web pages from strangers and can spend money.
 

@@ -1225,6 +1225,13 @@ describe('parseRunOnTestRequest', () => {
 		});
 	});
 
+	it('keeps a time limit for the turn, and drops one that is not a length of time', () => {
+		expect(parseRunOnTestRequest({ turnTimeoutMs: 60_000 })).toEqual({ turnTimeoutMs: 60_000 });
+		for (const turnTimeoutMs of ['60000', 0, -1, NaN]) {
+			expect(parseRunOnTestRequest({ turnTimeoutMs })).toEqual({});
+		}
+	});
+
 	it('drops a field of the wrong type and keeps the rest', () => {
 		expect(
 			parseRunOnTestRequest({

@@ -780,7 +780,7 @@ function AppStandaloneModalsInner({
 					declinedStepOpen
 						? renderLazyModalErrorFallback(
 								theme,
-								'Ask the Refusal model',
+								'Ask a Refusal model',
 								modalCloser('declinedStep')
 							)
 						: null

@@ -24,6 +24,7 @@
 
 import { redactSecrets } from '../../shared/redactSecrets';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { formatDurationVerbose } from '../../shared/duration';
 import {
 	agentRunOnSupport,
 	parseRunOnTestRequest,
@@ -352,6 +353,10 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 		}
 	}
 
+	const turnTimeoutMs = Math.min(
+		request.turnTimeoutMs ?? RUN_ON_TEST_TURN_TIMEOUT_MS,
+		RUN_ON_TEST_TURN_TIMEOUT_MS
+	);
 	const startedAt = Date.now();
 	let lastFailure: string | undefined;
 	const turn = await (resolver.runTurn ?? runToCompletion)(
@@ -361,7 +366,7 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 			sessionId,
 			label: 'run-on-test',
 			stopGraceMs: BACKGROUND_STOP_GRACE_MS,
-			signal: AbortSignal.timeout(RUN_ON_TEST_TURN_TIMEOUT_MS),
+			signal: AbortSignal.timeout(turnTimeoutMs),
 			// Codex `exec` announces it is reading stdin when handed an open pipe.
 			emptyStdin: 'ignore',
 		},
@@ -388,7 +393,7 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 	if (turn.outcome === 'interrupted') {
 		return failure(
 			'run-on-test-timeout',
-			`${agentName} did not finish a turn on ${prepared.label} within ${Math.round(RUN_ON_TEST_TURN_TIMEOUT_MS / 60_000)} minutes, so the test stopped it.${lastFailure ? ` The model's server had already failed a request (${lastFailure}).` : ''}`,
+			`${agentName} did not finish a turn on ${prepared.label} within ${formatDurationVerbose(turnTimeoutMs)}, so the test stopped it.${lastFailure ? ` The model's server had already failed a request (${lastFailure}).` : ''}`,
 			durationMs
 		);
 	}

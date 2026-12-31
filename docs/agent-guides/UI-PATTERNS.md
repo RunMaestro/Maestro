@@ -3025,6 +3025,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Keeping a scrolling strip's active item on screen:** `useRevealActiveItem()`, `revealActiveProps()`, `computeRevealScroll()` in `src/renderer/hooks/ui/useRevealActiveItem.ts`
 - **Showing that a scrolling strip has more past its edge:** `<ScrollPositionRail>` + `computeScrollRail()` in `src/renderer/components/ui/ScrollPositionRail.tsx` over `useScrollMeasure()` in `src/renderer/hooks/ui/useScrollMeasure.ts`.
 - **Find hits on the scrollbar (every find bar and highlighting filter):** `<SearchScrollMarkers>` in `src/renderer/components/ui/SearchScrollMarkers.tsx`, fractions in `src/renderer/utils/searchScrollMarkers.ts`, `useFilterScrollMarkers()` in `src/renderer/hooks/ui/useFilterScrollMarkers.ts`
+- **Reordering a short list by dragging its rows:** `useDragReorder()` in `src/renderer/hooks/ui/useDragReorder.ts`; `<DropIndicator>` in `src/renderer/components/ui/DropIndicator.tsx`; `moveItem()` in `src/shared/moveItem.ts`
 - **Reaching an off-screen item while dragging:** `useDragAutoScroll(ref, { active })` in `src/renderer/hooks/ui/useDragAutoScroll.ts`
 - **Keeping a virtualized list on its selection:** the virtualizer's own `scrollToIndex` from an effect, never a `ref` on the row; a plain list uses `useScrollIntoView` in `src/renderer/hooks/ui/useScrollIntoView.ts`
 - **Sizing a virtualized row the user's font decides:** `virtualizer.measureElement` + `data-index` and NO inline `height` (see `HistoryPanel`, `FileSearchModal`)

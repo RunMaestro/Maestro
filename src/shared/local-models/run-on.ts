@@ -1065,6 +1065,8 @@ export interface RunOnTestRequest {
 	subject?: Partial<RunOnTestSubject>;
 	/** A target that is not saved yet, as data. Absent tests the stored one. */
 	target?: unknown;
+	/** The most the turn itself may take. Absent, or longer than the test's own limit: that limit. */
+	turnTimeoutMs?: number;
 }
 
 /**
@@ -1116,6 +1118,8 @@ export function parseRunOnTestRequest(value: unknown): RunOnTestRequest {
 	const agentId = optionalString(record.agentId);
 	if (agentId) request.agentId = agentId.trim();
 	if ('target' in record && record.target !== undefined) request.target = record.target;
+	const limit = record.turnTimeoutMs;
+	if (typeof limit === 'number' && limit > 0) request.turnTimeoutMs = limit;
 
 	const raw = record.subject;
 	if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {

@@ -1,7 +1,9 @@
 /**
  * Automatic refusal side-stepping: when a model refuses a chat message, Maestro
- * takes the message and the refusal out of the conversation, asks the Model
- * Map's Refusal model the same question, and leaves the tab on its own model.
+ * takes the message and the refusal out of the conversation, asks a Refusal model
+ * the same question, and leaves the tab on its own model. The Refusal models are an
+ * ordered list (`ModelMap.refusal`): one that cannot answer, or that refuses too,
+ * hands the message to the next.
  *
  * This module decides WHERE the message is asked again. It is shared because two
  * processes must agree: the renderer arms the recovery of a chat tab
@@ -20,12 +22,7 @@ import { isValidAgentId, type AgentId } from './agentIds';
 import { getAgentDisplayName } from './agentMetadata';
 import { formatContextWindow, formatTokensCompact } from './formatters';
 import { MODEL_SERVER_ENDPOINT_ID } from './local-models/model-server';
-import {
-	isModelMapSlotSet,
-	readModelMap,
-	type ModelMap,
-	type ModelMapSlot,
-} from './local-models/model-map';
+import { formatModelMapSlotSpec, readModelMap, type ModelMapSlot } from './local-models/model-map';
 import {
 	agentRunOnSupport,
 	formatRunOnSpec,
@@ -36,7 +33,7 @@ import {
 } from './local-models/run-on';
 import { normalizeModelId, sameModel } from './modelPricing';
 
-/** The setting behind the toggle at the top of System Two. Off by default. */
+/** The setting behind the switch of the Refusal handling section. Off by default. */
 export const REFUSAL_SIDE_STEP_SETTING_KEY = 'refusalSideStepEnabled';
 
 /** The setting behind {@link RefusalContextMode}. */
@@ -104,7 +101,36 @@ export interface RefusedTurn {
 	runOn?: RunOnTarget;
 }
 
-/** The per-turn settings that send one message to the Refusal model. */
+/**
+ * The models a refused message was asked on so far. It rides the queued message and
+ * the tab's turn, because a model of the list can refuse too: the next one is then
+ * planned from the turn that was refused first, not from the re-ask that ran last.
+ */
+export interface RefusalChain {
+	/** The turn that was refused first. */
+	turn: RefusedTurn & { effort?: string };
+	/** The Refusal models asked since, in the `models refusal` spelling. */
+	asked: readonly string[];
+	/** Agent-only text the message came with, before an excerpt was put ahead of it. */
+	ownContext?: string;
+	/** The user agreed to send the relevant part only (a declined step), whatever model gets it. */
+	relevantOnly?: boolean;
+}
+
+/** Read a chain that crossed a process boundary. Undefined when it is not one. */
+export function parseRefusalChain(value: unknown): RefusalChain | undefined {
+	const { turn, asked } = (value ?? {}) as Partial<RefusalChain>;
+	return typeof turn?.provider === 'string' && Array.isArray(asked)
+		? (value as RefusalChain)
+		: undefined;
+}
+
+/** `chain` with one more model asked. */
+export function withModelAsked(chain: RefusalChain, slot: ModelMapSlot): RefusalChain {
+	return { ...chain, asked: [...chain.asked, formatModelMapSlotSpec(slot)] };
+}
+
+/** The per-turn settings that send one message to a Refusal model. */
 export interface RefusalTurnTarget {
 	provider: AgentId;
 	/** Absent for the provider's default model, and for a model source, which names its own. */
@@ -129,9 +155,25 @@ export function refusalLaunchSettings(
 	};
 }
 
+/** Why no Refusal model can take the message. `message` is for a person. */
+export interface RefusalPlanProblem {
+	ok: false;
+	reason: 'not-set' | 'all-asked' | 'same-model' | 'unsupported';
+	message: string;
+}
+
+/** Whether one Refusal model can take the message, and how it is launched. */
+export type RefusalModelPlan = { ok: true; target: RefusalTurnTarget } | RefusalPlanProblem;
+
+/** A Refusal model that can take the message. */
+export interface RefusalCandidate {
+	slot: ModelMapSlot;
+	target: RefusalTurnTarget;
+}
+
 export type RefusalSideStepPlan =
-	| { ok: true; target: RefusalTurnTarget }
-	| { ok: false; reason: 'not-set' | 'same-model' | 'unsupported'; message: string };
+	| { ok: true; candidates: readonly [RefusalCandidate, ...RefusalCandidate[]] }
+	| RefusalPlanProblem;
 
 const PROVIDER: RunOnTarget = Object.freeze({ type: 'provider' });
 
@@ -177,7 +219,7 @@ function slotTarget(
 	slot: ModelMapSlot,
 	turn: RefusedTurn,
 	reportedContextTokens: number | undefined
-): RefusalSideStepPlan {
+): RefusalModelPlan {
 	if (slot.type === 'provider') {
 		if (!slot.agentId || !isValidAgentId(slot.agentId)) {
 			return {
@@ -201,7 +243,7 @@ function slotTarget(
 		return {
 			ok: false,
 			reason: 'unsupported',
-			message: `${getAgentDisplayName(turn.provider)} cannot run on the Refusal model.${
+			message: `${getAgentDisplayName(turn.provider)} cannot run on this Refusal model.${
 				support.supported ? '' : ` ${support.reason}`
 			}`,
 		};
@@ -224,43 +266,89 @@ function slotTarget(
 }
 
 /**
- * Where a refused turn is asked again, or why it cannot be.
- * `reportedContextTokens` is what the Refusal model's endpoint says it holds.
- * Without it an endpoint model is launched at the smallest agent window.
+ * How one Refusal model takes a refused turn, or why it cannot.
+ * `reportedContextTokens` is what the model's endpoint says it holds. Without it an
+ * endpoint model is launched at the smallest agent window.
  */
-export function planRefusalSideStep(
-	map: ModelMap,
+export function planRefusalModel(
+	slot: ModelMapSlot,
 	turn: RefusedTurn,
 	reportedContextTokens?: number
-): RefusalSideStepPlan {
-	const slot = map.refusal;
-	if (!isModelMapSlotSet('refusal', slot)) {
-		return {
-			ok: false,
-			reason: 'not-set',
-			message: 'No Refusal model is set. Pick one in Settings > Models > System Two.',
-		};
-	}
+): RefusalModelPlan {
 	const plan = slotTarget(slot, turn, reportedContextTokens);
 	const problem = plan.ok ? sameModelProblem(plan.target, turn) : null;
 	return problem ? { ok: false, reason: 'same-model', message: problem } : plan;
 }
 
+/** The Refusal models `asked` does not name yet, or why there is none to try. */
+export function refusalModelsLeft(
+	models: readonly ModelMapSlot[],
+	asked: readonly string[] = []
+): { ok: true; models: readonly ModelMapSlot[] } | RefusalPlanProblem {
+	if (models.length === 0) {
+		return {
+			ok: false,
+			reason: 'not-set',
+			message: 'No Refusal model is set. Add one in Settings > Models > System Two.',
+		};
+	}
+	const left = models.filter((slot) => !asked.includes(formatModelMapSlotSpec(slot)));
+	return left.length > 0
+		? { ok: true, models: left }
+		: { ok: false, reason: 'all-asked', message: 'Every Refusal model was asked.' };
+}
+
+/**
+ * The Refusal models a refused turn can be asked again on, in order, or why there is
+ * none. A model that cannot take the turn is passed over; its reason is the answer
+ * only when no other model can.
+ */
+export function planRefusalSideStep(
+	models: readonly ModelMapSlot[],
+	turn: RefusedTurn,
+	{
+		asked,
+		reportedWindow,
+	}: {
+		asked?: readonly string[];
+		/** The window the slot's endpoint reported, when it is known. */
+		reportedWindow?: (slot: ModelMapSlot) => number | undefined;
+	} = {}
+): RefusalSideStepPlan {
+	const left = refusalModelsLeft(models, asked);
+	if (!left.ok) return left;
+	const candidates: RefusalCandidate[] = [];
+	let problem: RefusalPlanProblem | undefined;
+	for (const slot of left.models) {
+		const plan = planRefusalModel(slot, turn, reportedWindow?.(slot));
+		if (plan.ok) candidates.push({ slot, target: plan.target });
+		else problem ??= plan;
+	}
+	const [first, ...rest] = candidates;
+	return first ? { ok: true, candidates: [first, ...rest] } : problem!;
+}
+
 /**
  * Whether a turn about to launch would be side-stepped if it were refused, from
  * any settings reader. `runOn` is the launch's stored target, read here; a
- * malformed one answers false, because that launch is refused anyway. The
- * re-asked turn itself also answers false: it already runs on the Refusal model.
+ * malformed one answers false, because that launch is refused anyway. A turn that
+ * asks a refused message again carries its `chain`, and answers for the models left.
  * The model of a turn on the provider's default is not known before it answers, so
  * the renderer can still turn that one down.
  */
 export function wouldSideStepRefusal(
 	read: (key: string) => unknown,
-	turn: Omit<RefusedTurn, 'runOn'> & { runOn?: unknown }
+	turn: Omit<RefusedTurn, 'runOn'> & { runOn?: unknown },
+	chain?: RefusalChain
 ): boolean {
 	if (read(REFUSAL_SIDE_STEP_SETTING_KEY) !== true) return false;
 	const runOn = parseRunOnTarget(turn.runOn);
-	return runOn.ok && planRefusalSideStep(readModelMap(read), { ...turn, runOn: runOn.target }).ok;
+	if (!runOn.ok) return false;
+	return planRefusalSideStep(
+		readModelMap(read).refusal,
+		chain?.turn ?? { ...turn, runOn: runOn.target },
+		{ asked: chain?.asked }
+	).ok;
 }
 
 /**

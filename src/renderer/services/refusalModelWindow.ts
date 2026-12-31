@@ -1,8 +1,8 @@
 /**
- * How much context the Refusal model holds, as its endpoint reports it.
+ * How much context each Refusal model holds, as its endpoint reports it.
  *
  * A refusal is handled the moment the turn ends, with no time to ask a server,
- * so the answer is fetched ahead and kept. It is asked again when the slot or
+ * so the answer is fetched ahead and kept. It is asked again when the list or
  * the endpoints change, and after a miss, so an endpoint that was down when
  * Maestro started is read on a later turn.
  */
@@ -57,7 +57,7 @@ export function refusalModelWindow(slot: ModelMapSlot): number | undefined {
 /** Keep the reading current while refusals are side-stepped. Returns the unsubscribe. */
 export function followRefusalModelWindow(): () => void {
 	const read = (state: ReturnType<typeof useSettingsStore.getState>) => {
-		if (state.refusalSideStepEnabled) refusalModelWindow(state.modelMap.refusal);
+		if (state.refusalSideStepEnabled) state.modelMap.refusal.forEach(refusalModelWindow);
 	};
 	read(useSettingsStore.getState());
 	return useSettingsStore.subscribe((state, previous) => {

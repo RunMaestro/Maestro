@@ -883,10 +883,11 @@ catalog no longer knows is KEPT, so the router can name it as unavailable instea
 quietly changing source. Save-time checks (catalog membership, matching kind) are
 `localModelAssignmentProblem()`.
 
-**The Model Map** (`src/shared/local-models/model-map.ts`, setting `modelMap`) holds three slots.
-Tasks inherit `agent` and `housekeeping` (`MODEL_MAP_TASK_ROLES`). `refusal` is read only by the
-refusal side-step (`src/shared/refusalSideStep.ts`); there a provider slot with no `agentId` means
-"not set" (`isModelMapSlotSet()`), because the session's provider is the one that refused. The `refusal-check` task finds the
+**The Model Map** (`src/shared/local-models/model-map.ts`, setting `modelMap`) holds two slots
+and a list. Tasks inherit the slots `agent` and `housekeeping` (`MODEL_MAP_TASK_ROLES`). `refusal` is
+the ordered list of Refusal models, read only by the refusal side-step (`src/shared/refusalSideStep.ts`).
+An entry must name a model, because the session's provider is the one that refused, and the single
+slot an older version stored reads as a list of one. The `refusal-check` task finds the
 refusals no provider signals (`src/shared/maestro-lib/refusal/check-reply.ts`): patterns first, then its model, and
 only a model on this machine. A slot is `{ type: 'provider', agentId?, modelId? }` (no `agentId`
 follows the session's provider), a catalog text model, or an endpoint model. `readModelMap(read)`

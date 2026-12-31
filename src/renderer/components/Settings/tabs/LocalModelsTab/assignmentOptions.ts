@@ -73,11 +73,10 @@ import {
 	MODEL_MAP_REFERENCE_TASK,
 	MODEL_MAP_ROLE_LABELS,
 	MODEL_MAP_TASK_ROLES,
-	modelMapLibraryGroup,
 	modelMapSlotLabel,
 	parseModelMapSlotSpec,
 	type ModelMap,
-	type ModelMapRole,
+	type ModelMapTaskRole,
 	type ModelMapSlot,
 } from '../../../../../shared/local-models/model-map';
 import { POOL_NAME, type PoolModelReport } from '../../../../../shared/local-models/pool';
@@ -189,12 +188,12 @@ function unlistedLabel(
 
 /** A Model Map slot option's label: the slot, and what it runs on when the map is known. */
 export function modelMapOptionLabel(
-	role: ModelMapRole,
+	role: ModelMapTaskRole,
 	modelMap: ModelMap | undefined,
 	endpoints: readonly LocalModelEndpoint[]
 ): string {
 	const label = MODEL_MAP_ROLE_LABELS[role];
-	return modelMap ? `${label}: ${modelMapSlotLabel(modelMap[role], endpoints, role)}` : label;
+	return modelMap ? `${label}: ${modelMapSlotLabel(modelMap[role], endpoints)}` : label;
 }
 
 export function buildAssignmentOptionGroups(
@@ -297,12 +296,12 @@ export function buildAssignmentOptionGroups(
  * The model choices a Model Map slot offers, after its provider choices: the
  * installed text models and endpoint models a text task's picker offers, with
  * the local models the Library recommends for this slot (Agent-ready for the
- * Agent and Refusal models, Housekeeping for the Housekeeping model) grouped first. A slot's
- * current local model or endpoint is always present, labeled with why it is
+ * Agent model, Housekeeping for the Housekeeping model) grouped first. A Refusal
+ * model takes the Agent model's choices. A slot's current local model or endpoint is always present, labeled with why it is
  * not offered, for the same reason a task picker keeps its current choice.
  */
 export function buildModelMapSlotOptionGroups(
-	role: ModelMapRole,
+	role: ModelMapTaskRole,
 	slot: ModelMapSlot,
 	sources: AssignmentOptionSources
 ): AssignmentOptionGroup[] {
@@ -329,7 +328,7 @@ export function buildModelMapSlotOptionGroups(
 			const others = group.options.filter((option) => !isRecommended(option));
 			if (recommended.length > 0) {
 				groups.push({
-					label: `${LOCAL_MODEL_ROLE_LABELS[modelMapLibraryGroup(role)]} models`,
+					label: `${LOCAL_MODEL_ROLE_LABELS[role]} models`,
 					options: recommended,
 				});
 			}
@@ -369,7 +368,7 @@ export function modelMapSlotSourceValue(slot: ModelMapSlot): string | null {
  * source, also when that source no longer offers it.
  */
 export function buildModelMapSlotSources(
-	role: ModelMapRole,
+	role: ModelMapTaskRole,
 	slot: ModelMapSlot,
 	sources: AssignmentOptionSources
 ): ModelMapSlotSource[] {

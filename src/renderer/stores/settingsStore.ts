@@ -710,7 +710,7 @@ const corePersistedSettings = createPersistedSettings({
 	applauseOnLevelUp: false,
 	suppressWindowsWarning: false,
 	userMessageAlignment: persistedSetting<'left' | 'right'>('right'),
-	/** Ask the Refusal model when a chat model refuses (`shared/refusalSideStep.ts`). */
+	/** Ask the Refusal models in order when a chat model refuses (`shared/refusalSideStep.ts`). */
 	refusalSideStepEnabled: false,
 	/** The token proxy's holdout test (`shared/local-models/token-proxy-holdout.ts`). */
 	tokenProxyHoldout: false,
@@ -722,7 +722,7 @@ const corePersistedSettings = createPersistedSettings({
 	refusalDeclinedStep: persistedSetting<DeclinedStepMode>('offer', {
 		sanitize: asDeclinedStepMode,
 	}),
-	/** Model Map: the Agent and Housekeeping models System Two tasks point at, and the Refusal model. */
+	/** Model Map: the Agent and Housekeeping models System Two tasks point at, and the Refusal models in order. */
 	modelMap: persistedSetting<ModelMap>(DEFAULT_MODEL_MAP, {
 		sanitize: (value) => parseModelMap(value) ?? DEFAULT_MODEL_MAP,
 	}),

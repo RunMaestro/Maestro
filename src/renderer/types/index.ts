@@ -45,6 +45,7 @@ import type { ConsultChain } from '../../shared/consultBudget';
 import type { AutoDriveSettings } from '../../shared/autoDrive';
 import type { BackgroundRequests } from '../../shared/local-models/background-requests';
 import type { RunOnSourceTarget, RunOnTarget } from '../../shared/local-models/run-on';
+import type { RefusalChain } from '../../shared/refusalSideStep';
 import type { TierRouting, TierTargets } from '../../shared/modelTiers';
 import type { CommandLevels } from '../../shared/customCommandLevels';
 import type { AgentRecordState as SessionState } from '../../shared/maestro-lib/store/records';
@@ -580,6 +581,8 @@ export interface LogEntry {
 		toModel?: string;
 		/** The declining turn was read-only, so the follow-up is too. */
 		readOnly?: boolean;
+		/** The declining turn was a Refusal model's own, so the step goes to the next one. */
+		chain?: RefusalChain;
 	};
 }
 
@@ -845,11 +848,14 @@ export interface QueuedItem {
 	// with - the configuration it was queued with, not whatever is selected by
 	// the time the queue drains. Undefined only on items queued by older builds.
 	turnSettings?: QueuedTurnSettings;
-	// This item is a refused message being asked again on the Model Map's Refusal
-	// model (services/refusalSideStep.ts). `turnSettings` then names that model and
-	// stays as it is through any retry, and a second refusal is shown, not
-	// side-stepped again.
+	// This item is a refused message being asked again on a Refusal model
+	// (services/refusalSideStep.ts). `turnSettings` then names that model and stays as
+	// it is through any retry.
 	refusalReask?: boolean;
+	// What was refused first and which Refusal models were asked since, this item's
+	// included. A refusal of this item goes to the next model of the list; without a
+	// chain it is shown.
+	refusalChain?: RefusalChain;
 	// Run this turn in a provider session of its own, and leave the tab's session
 	// as it is: the turn carries what it needs in `agentContext`, for a model that
 	// cannot hold (or should not be sent) the whole conversation. The answer is
@@ -1303,6 +1309,13 @@ export interface AITab {
 	 * usage and context reading are that session's and never become the tab's.
 	 */
 	turnDetached?: { agentSessionId?: string };
+	/** The latest turn asked a refused message again (`QueuedItem.refusalChain`). */
+	turnRefusalChain?: RefusalChain;
+	/**
+	 * That turn ran a tool. Kept here because the tool rows leave the transcript when the
+	 * turn ends: a message is only handed on by itself when nothing was done for it yet.
+	 */
+	turnUsedTools?: boolean;
 	/** Actual running Codex transport from main, including per-turn exec fallbacks. */
 	turnCodexTransport?: CodexTransport;
 	turnRunOnTarget?: RunOnTarget;

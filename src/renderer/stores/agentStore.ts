@@ -1100,6 +1100,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					// A turn another agent delegated runs in the chain that agent
 					// was admitted to, so its own consults spend the same budget.
 					...(item.consultChain ? { consultChain: item.consultChain } : {}),
+					...(item.refusalChain ? { refusalChain: item.refusalChain } : {}),
 					// A conductor's message to a hosted agent: its consults stay on this host.
 					...(item.hostedTurn ? { hostedTurn: true } : {}),
 					codexTransport: session.codexTransport,
@@ -1371,6 +1372,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 						...(item.consultChain ? { consultChain: item.consultChain } : {}),
+						...(item.refusalChain ? { refusalChain: item.refusalChain } : {}),
 						codexTransport: session.codexTransport,
 					});
 					if (result?.success === false) {

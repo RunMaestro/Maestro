@@ -1291,7 +1291,8 @@ It reads only these places: the agent's project root (the instruction files, `.m
 | Add a GGUF model from Hugging Face              | `models add-hf <repo> <file> [--dry-run]`, `models remove-hf <id>`                                                                                           |
 | Install or update an engine                     | `models runtimes list`, `models runtimes install onnx\|llama`                                                                                                |
 | Point a task at a model                         | `models assign <task> off\|agent-model\|housekeeping-model\|system-one\|local:<id>\|endpoint:<endpoint>:<model>`                                             |
-| Show or set the Model Map                       | `models map [agent\|housekeeping\|refusal <provider[:<agent>[:<model>]]\|local:<id>\|endpoint:<endpoint>:<model>>]`                                          |
+| Show or set the Model Map                       | `models map [agent\|housekeeping <provider[:<agent>[:<model>]]\|local:<id>\|endpoint:<endpoint>:<model>>]`                                                   |
+| List, add, remove or reorder the Refusal models | `models refusal list`, `models refusal add <model> [--at <n>]`, `models refusal remove <n\|model>`, `models refusal move <n\|model> <n>`                     |
 | Choose what a task does with no answer          | `s1 set fail-policy <task> open\|closed\|default`                                                                                                            |
 | Set the language a speech model dictates in     | `models assign dictation local:<id>?language=de`                                                                                                             |
 | See what each task runs on, and if it can       | `models tasks`, `models status [<task>]`                                                                                                                     |
@@ -1541,7 +1542,7 @@ maestro-cli tab pins remove <pin-id>
 maestro-cli tab pins show                             # open the pin panel (moves the view)
 
 # Steps the model declined in a reply (default: the active tab). `ask` sends what
-# `preview` shows to the Refusal model.
+# `preview` shows to a Refusal model.
 maestro-cli tab refusals                              # list, oldest first
 maestro-cli tab refusals preview [step-id]            # default: the newest open step
 maestro-cli tab refusals ask [step-id]

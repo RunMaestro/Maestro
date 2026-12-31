@@ -25,7 +25,15 @@ vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 	withMaestroClient: vi.fn(),
 }));
 
-import { modelsAssign, modelsMap, modelsTasks } from '../../../cli/commands/models-assign';
+import {
+	modelsAssign,
+	modelsMap,
+	modelsRefusalAdd,
+	modelsRefusalList,
+	modelsRefusalMove,
+	modelsRefusalRemove,
+	modelsTasks,
+} from '../../../cli/commands/models-assign';
 import {
 	readLocalModelAssignments,
 	readLocalModelEndpoints,
@@ -44,8 +52,11 @@ import {
 } from '../../../shared/local-models/model-catalog';
 import { LOCAL_MODEL_TASK_IDS } from '../../../shared/local-models/tasks';
 import type { LocalModelEndpoint } from '../../../shared/local-models/endpoints';
-import { DEFAULT_MODEL_MAP } from '../../../shared/local-models/model-map';
+import { DEFAULT_MODEL_MAP, type ModelMapSlot } from '../../../shared/local-models/model-map';
 import type { LocalModelTaskReadiness } from '../../../shared/local-models/task-readiness';
+
+const CODEX = { type: 'provider', agentId: 'codex' } as const;
+const SONNET = { type: 'provider', agentId: 'claude-code', modelId: 'sonnet' } as const;
 
 const ollama: LocalModelEndpoint = {
 	id: 'aaaa-1111-2222',
@@ -347,9 +358,8 @@ describe('models assign / tasks commands', () => {
 			expect(output).toMatch(/MODEL MAP/);
 			expect(output).toMatch(/agent\s+provider/);
 			expect(output).toMatch(/used by: Summaries/);
-			expect(output).toMatch(/refusal\s+provider/);
-			expect(output).toMatch(/Not set/);
-			expect(output).toMatch(/used for: chat messages a model refused \(side-stepping is off\)/);
+			const refusals = String(logSpy.mock.calls[1][0]);
+			expect(refusals).toMatch(/REFUSAL MODELS[\s\S]*side-stepping is off[\s\S]*None/);
 		});
 
 		it('sets one slot and keeps the others', () => {
@@ -386,21 +396,16 @@ describe('models assign / tasks commands', () => {
 			});
 		});
 
-		it('sets the Refusal model, and points at the switch only while it is off', () => {
-			modelsMap('refusal', 'provider:codex', {});
+		it('shows the Refusal models and leaves changing them to their own verbs', () => {
+			vi.mocked(readStoredModelMap).mockReturnValue({ ...DEFAULT_MODEL_MAP, refusal: [CODEX] });
+			modelsMap('refusal', undefined, { json: true });
+			expect(JSON.parse(String(logSpy.mock.calls[0][0])).refusalModels).toMatchObject([
+				{ position: 1, spec: 'provider:codex' },
+			]);
 
-			expect(writeModelMap).toHaveBeenCalledWith({
-				...DEFAULT_MODEL_MAP,
-				refusal: { type: 'provider', agentId: 'codex' },
-			});
-			const printed = () => logSpy.mock.calls.map(([line]) => String(line)).join('\n');
-			expect(printed()).toContain('Refusal model -> provider:codex');
-			expect(printed()).toContain('settings set refusalSideStepEnabled true');
-
-			logSpy.mockClear();
-			vi.mocked(readSettingValue).mockReturnValue(true);
-			modelsMap('refusal', 'provider:codex', {});
-			expect(printed()).not.toContain('refusalSideStepEnabled');
+			expect(() => modelsMap('refusal', 'provider:codex', {})).toThrow('__exit__');
+			expect(errorSpy.mock.calls[0][0]).toContain('models refusal add provider:codex');
+			expect(writeModelMap).not.toHaveBeenCalled();
 		});
 
 		it('refuses an unknown slot, a malformed source, an unknown agent and a non-text model', () => {
@@ -421,6 +426,72 @@ describe('models assign / tasks commands', () => {
 
 			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
 			expect(writeModelMap).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('models refusal', () => {
+		const stored = (...refusal: ModelMapSlot[]) =>
+			vi.mocked(readStoredModelMap).mockReturnValue({ ...DEFAULT_MODEL_MAP, refusal });
+		const saved = () => vi.mocked(writeModelMap).mock.calls.at(-1)?.[0].refusal;
+		const printed = () => logSpy.mock.calls.map(([line]) => String(line)).join('\n');
+		const failed = () => String(errorSpy.mock.calls.at(-1)?.[0]);
+
+		it('adds a model last, or where it is told', () => {
+			stored(SONNET);
+			modelsRefusalAdd('provider:codex', {});
+			expect(saved()).toEqual([SONNET, CODEX]);
+			modelsRefusalAdd('provider:codex', { at: '1' });
+			expect(saved()).toEqual([CODEX, SONNET]);
+		});
+
+		it('points at the switch only while it is off', () => {
+			stored();
+			modelsRefusalAdd('provider:codex', {});
+			expect(printed()).toContain('settings set refusalSideStepEnabled true');
+			logSpy.mockClear();
+			vi.mocked(readSettingValue).mockReturnValue(true);
+			modelsRefusalAdd('provider:codex', {});
+			expect(printed()).not.toContain('refusalSideStepEnabled');
+		});
+
+		it('removes and moves by position or by model', () => {
+			stored(SONNET, CODEX);
+			modelsRefusalMove('provider:codex', '1', {});
+			expect(saved()).toEqual([CODEX, SONNET]);
+			modelsRefusalMove('1', '2', {});
+			expect(saved()).toEqual([CODEX, SONNET]);
+			modelsRefusalRemove('1', {});
+			expect(saved()).toEqual([CODEX]);
+			modelsRefusalRemove('provider:codex', { json: true });
+			expect(JSON.parse(String(logSpy.mock.calls.at(-1)![0]))).toMatchObject({
+				success: true,
+				refusalModels: [{ position: 1, spec: 'provider:claude-code:sonnet' }],
+			});
+		});
+
+		it('removes a model whose endpoint is gone', () => {
+			stored(CODEX, { type: 'endpoint', endpointId: 'gone', model: 'm' });
+			modelsRefusalRemove('endpoint:gone:m', {});
+			expect(saved()).toEqual([CODEX]);
+		});
+
+		it('refuses a duplicate, the session provider, an unknown model and a bad position', () => {
+			stored(CODEX);
+			expect(() => modelsRefusalAdd('provider:codex', {})).toThrow('__exit__');
+			expect(failed()).toMatch(/already in the list/);
+			expect(() => modelsRefusalAdd('provider', {})).toThrow('__exit__');
+			expect(failed()).toMatch(/must name a model/);
+			expect(() => modelsRefusalRemove('provider:opencode', {})).toThrow('__exit__');
+			expect(failed()).toMatch(/No Refusal model "provider:opencode"/);
+			expect(() => modelsRefusalMove('1', '3', {})).toThrow('__exit__');
+			expect(failed()).toMatch(/from 1 to 1/);
+			expect(writeModelMap).not.toHaveBeenCalled();
+		});
+
+		it('lists none with how to add one', () => {
+			stored();
+			modelsRefusalList({});
+			expect(printed()).toContain('models refusal add');
 		});
 	});
 });

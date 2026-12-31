@@ -1,15 +1,23 @@
 /**
- * A message the model refused, asked again on the Refusal model: whether this
+ * A message the model refused, asked again on a Refusal model: whether this
  * turn's refusal can be side-stepped, what is sent, and what the transcript holds
  * afterwards. The retry engine (`resilience/retry-engine.ts`) runs the steps; the
  * host reads the tab and deletes the exchange from the provider's session.
  *
  * The message is asked again with per-turn settings, so the tab never leaves its
- * own model and the next message needs nothing switched back.
+ * own model and the next message needs nothing switched back. A Refusal model can
+ * refuse too: its turn carries the {@link RefusalChain}, and the next model gets it.
  */
 
 import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../modelRefusal';
-import { refusalContextMisfit, refusalExcerptBudget } from '../../refusalSideStep';
+import type { ModelMapSlot } from '../../local-models/model-map';
+import {
+	refusalContextMisfit,
+	refusalExcerptBudget,
+	withModelAsked,
+	type RefusalChain,
+	type RefusalPlanProblem,
+} from '../../refusalSideStep';
 import {
 	selectRelevantContext,
 	type ContextMessage,
@@ -56,18 +64,25 @@ export interface SideStepItem {
 	text?: string;
 	command?: string;
 	refusalReask?: boolean;
+	agentContext?: string;
 	originHost?: string;
 	turnSettings?: unknown;
 }
 
-/** One refused message, and how it is asked again. */
+/** One refused message, and how one Refusal model is asked it. */
 export interface RefusalSideStep<Settings = unknown> {
 	/** The refused message's entry in the tab. */
 	messageId: string;
 	/** Its id in the provider's session, when the provider named it. */
 	providerMessageId?: string;
+	/** The Refusal model that is asked. */
+	slot: ModelMapSlot;
 	/** What the message runs on this time. */
 	settings: Settings;
+	/** The models asked so far, this one included. */
+	chain: RefusalChain;
+	/** The refused turn ran in a session of its own, so the tab's session never saw it. */
+	detached?: boolean;
 	/** The transcript pill's content. */
 	pill: RefusalSideStepPill;
 	/**
@@ -77,6 +92,12 @@ export interface RefusalSideStep<Settings = unknown> {
 	excerpt?: string;
 }
 
+/** The Refusal models a message can go to, best first. */
+export type RefusalSteps<Settings = unknown> = readonly [
+	RefusalSideStep<Settings>,
+	...RefusalSideStep<Settings>[],
+];
+
 export type RefusalSideStepDecision<Item extends SideStepItem = SideStepItem> =
 	/**
 	 * Not this feature's turn: it is off, or the turn is not one Maestro can ask
@@ -85,25 +106,36 @@ export type RefusalSideStepDecision<Item extends SideStepItem = SideStepItem> =
 	| { kind: 'ignore'; reason: string }
 	/** The user turned it on and it cannot work here. `message` says why. */
 	| { kind: 'blocked'; message: string }
-	/** `item` is the refused message to send again; `rebuilt` when the transcript supplied it. */
+	/**
+	 * `item` is the refused message to send again; `rebuilt` when the transcript supplied
+	 * it. `steps` are the models to try, in order: the first that answers takes it.
+	 */
 	| {
 			kind: 'go';
-			step: RefusalSideStep<NonNullable<Item['turnSettings']>>;
+			steps: RefusalSteps<NonNullable<Item['turnSettings']>>;
 			item: Item;
 			rebuilt: boolean;
 	  };
 
-/** The Refusal model, as one tab's next turn would run on it. */
+/** One Refusal model, as a tab's next turn would run on it. */
+export interface RefusalReaskModel<Settings = unknown> {
+	slot: ModelMapSlot;
+	settings: Settings;
+	/** What the pill and the dialog call it. */
+	toModel: string;
+	/** Its context window in tokens; zero when unknown. */
+	window: number;
+}
+
+/** The Refusal models a tab's turn can be asked again on, best first. */
 export type RefusalReaskPlan<Settings = unknown> =
 	| {
 			ok: true;
-			settings: Settings;
-			/** What the pill and the dialog call it. */
-			toModel: string;
-			/** Its context window in tokens; zero when unknown. */
-			window: number;
+			models: readonly [RefusalReaskModel<Settings>, ...RefusalReaskModel<Settings>[]];
+			/** The models asked before these. */
+			chain: RefusalChain;
 	  }
-	| { ok: false; reason: 'not-set' | 'same-model' | 'unsupported'; message: string };
+	| RefusalPlanProblem;
 
 /** The refused message, taken out of the tab. */
 export type RefusedExchangeRemoval<Entry extends SideStepEntry = SideStepEntry> =
@@ -122,6 +154,10 @@ export interface RefusedTurn<Item extends SideStepItem, Entry extends SideStepEn
 	sent: Item | undefined;
 	/** The model the turn ran on, when the provider does not name the one that refused. */
 	model?: string;
+	/** The refused turn already asked a Refusal model: which ones, and for what. */
+	chain?: RefusalChain;
+	/** The refused turn ran in a provider session of its own. */
+	detached?: boolean;
 	/** The user chose to send only the relevant part every time. */
 	relevantOnly: boolean;
 	/** What the turn is asked again on. `reportedModel` is the model that refused. */
@@ -240,9 +276,9 @@ function itemFromTranscript<Item extends SideStepItem, Entry extends SideStepEnt
  * qualifies. What was steered into its turn is asked again with it; a consulted
  * agent's reply cannot be, and would be deleted with the refusal, so that refusal stands.
  *
- * The re-ask resumes the whole conversation when it fits the Refusal model's
- * window, and carries only the relevant part when it does not, or when the user
- * chose that for every side-step.
+ * A re-ask resumes the whole conversation when it fits that Refusal model's window,
+ * and carries only the relevant part when it does not, or when the user chose that
+ * for every side-step.
  */
 export function decideRefusalSideStep<Item extends SideStepItem, Entry extends SideStepEntry>(
 	turn: RefusedTurn<Item, Entry>,
@@ -262,49 +298,57 @@ export function decideRefusalSideStep<Item extends SideStepItem, Entry extends S
 			message: 'Maestro could not tell which message was refused. Send it again to retry.',
 		};
 	}
-	if (item.refusalReask) return ignore('The Refusal model refused the message too');
+	if (item.refusalReask && !turn.chain) return ignore('The Refusal model refused the message too');
 	if (!folded) return { kind: 'blocked', message: REFUSED_TURN_NOT_ALONE };
 
 	const plan = turn.plan(refusal.model);
+	// Every other Refusal model had its turn, so the last one's refusal stands as written.
+	if (!plan.ok && turn.chain) return ignore(plan.message);
 	if (!plan.ok) return { kind: 'blocked', message: plan.message };
-
-	// A resumed session too large for the window compacts on every request and never answers.
-	const misfit = refusalContextMisfit(turn.contextUsage(), plan.window);
-	const excerpt =
-		misfit || turn.relevantOnly
-			? excerptForReask(logs.slice(0, index), folded.message.text, plan.window, turn.isAnswer)
-			: undefined;
-	turn.log.info(
-		excerpt ? 'Asking with the relevant part' : 'Asking with the whole conversation',
-		REFUSAL_LOG_CONTEXT,
-		{
-			...turn.where,
-			window: plan.window,
-			...(excerpt
-				? {
-						why: misfit ?? 'Chosen in Settings',
-						included: excerpt.included,
-						omitted: excerpt.omitted,
-						redacted: excerpt.redacted,
-						tokens: excerpt.tokens,
-					}
-				: {}),
-		}
-	);
+	const chain: RefusalChain =
+		turn.chain || item.agentContext === undefined
+			? plan.chain
+			: { ...plan.chain, ownContext: item.agentContext };
 
 	const fromModel = refusal.model ?? turn.model;
-	return {
-		kind: 'go',
-		item,
-		rebuilt: !recorded,
-		step: {
+	const stepOn = (
+		model: RefusalReaskModel<NonNullable<Item['turnSettings']>>
+	): RefusalSideStep<NonNullable<Item['turnSettings']>> => {
+		// A resumed session too large for the window compacts on every request and never answers.
+		const misfit = refusalContextMisfit(turn.contextUsage(), model.window);
+		const excerpt =
+			misfit || turn.relevantOnly || chain.relevantOnly
+				? excerptForReask(logs.slice(0, index), folded.message.text, model.window, turn.isAnswer)
+				: undefined;
+		turn.log.info(
+			excerpt ? 'Asking with the relevant part' : 'Asking with the whole conversation',
+			REFUSAL_LOG_CONTEXT,
+			{
+				...turn.where,
+				to: model.toModel,
+				window: model.window,
+				...(excerpt
+					? {
+							why: misfit ?? 'Chosen in Settings',
+							included: excerpt.included,
+							omitted: excerpt.omitted,
+							redacted: excerpt.redacted,
+							tokens: excerpt.tokens,
+						}
+					: {}),
+			}
+		);
+		return {
 			messageId: message.id,
 			providerMessageId: refusal.userMessageId,
-			settings: plan.settings,
+			slot: model.slot,
+			settings: model.settings,
+			chain: withModelAsked(chain, model.slot),
+			...(turn.detached ? { detached: true } : {}),
 			...(excerpt ? { excerpt: excerpt.text } : {}),
 			pill: {
 				...(fromModel ? { fromModel: turn.modelName(fromModel) } : {}),
-				toModel: plan.toModel,
+				toModel: model.toModel,
 				...(refusal.category ? { category: refusal.category } : {}),
 				...(refusal.explanation ? { explanation: refusal.explanation } : {}),
 				...(excerpt
@@ -317,8 +361,11 @@ export function decideRefusalSideStep<Item extends SideStepItem, Entry extends S
 						}
 					: {}),
 			},
-		},
+		};
 	};
+
+	const [first, ...rest] = plan.models;
+	return { kind: 'go', item, rebuilt: !recorded, steps: [stepOn(first), ...rest.map(stepOn)] };
 }
 
 /**

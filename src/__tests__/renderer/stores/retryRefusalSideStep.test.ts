@@ -30,11 +30,14 @@ import {
 	useRetryStore,
 } from '../../../renderer/stores/retryStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
-import { decideRefusalSideStep } from '../../../renderer/services/refusalSideStep';
+import {
+	__resetRefusalModelChecks,
+	decideRefusalSideStep,
+} from '../../../renderer/services/refusalSideStep';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
-import { DEFAULT_MODEL_MAP } from '../../../shared/local-models/model-map';
+import { DEFAULT_MODEL_MAP, type ModelMapSlot } from '../../../shared/local-models/model-map';
 import type { ModelRefusal } from '../../../shared/modelRefusal';
 import type { DeleteMessagePairResult } from '../../../main/agents/session-storage';
 import { createMockSession } from '../../helpers/mockSession';
@@ -44,6 +47,8 @@ import { REFUSAL_LOG_CONTEXT } from '../../../shared/modelRefusal';
 import { __resetRefusalModelWindows } from '../../../renderer/services/refusalModelWindow';
 import type { AgentError, LogEntry, QueuedItem, Session } from '../../../renderer/types';
 
+const SONNET = { type: 'provider', agentId: 'claude-code', modelId: 'sonnet' } as const;
+const CODEX = { type: 'provider', agentId: 'codex' } as const;
 const NOW = 1_700_000_000_000;
 const SESSION = 's-refusal';
 const TAB = 'tab-1';
@@ -134,12 +139,13 @@ beforeEach(() => {
 	vi.setSystemTime(NOW);
 	useRetryStore.setState({ retries: {}, outages: {} });
 	resetDispatchSnapshotsForTests();
+	__resetRefusalModelChecks();
 	useNotificationStore.setState({ toasts: [] });
 	useSettingsStore.setState({
 		refusalSideStepEnabled: true,
 		modelMap: {
 			...DEFAULT_MODEL_MAP,
-			refusal: { type: 'provider', agentId: 'claude-code', modelId: 'sonnet' },
+			refusal: [SONNET],
 		},
 	});
 	useSessionStore.setState({
@@ -285,7 +291,7 @@ describe('automatic refusal side-stepping', () => {
 		expect(dispatched).toHaveLength(1);
 	});
 
-	it('asks once: a second refusal is left standing', () => {
+	it('asks once with one model: a second refusal is left standing', () => {
 		expect(refuse(queuedItem({ refusalReask: true }))).toBe(false);
 		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
 		expect(toasts()).toEqual([]);
@@ -367,7 +373,7 @@ describe('automatic refusal side-stepping', () => {
 		useSettingsStore.setState({
 			modelMap: {
 				...DEFAULT_MODEL_MAP,
-				refusal: { type: 'provider', agentId: 'claude-code', modelId: 'opus' },
+				refusal: [{ ...SONNET, modelId: 'opus' }],
 			},
 		});
 		const only = session();
@@ -499,13 +505,83 @@ describe('automatic refusal side-stepping', () => {
 	});
 });
 
+describe('more than one Refusal model', () => {
+	const useModels = (...refusal: ModelMapSlot[]) =>
+		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal } });
+
+	/** The app writes what a turn asks again onto its tab as the turn starts. */
+	function startReask(item: QueuedItem) {
+		useSessionStore.getState().updateAiTab(SESSION, TAB, (current) => ({
+			...current,
+			turnRefusalChain: item.refusalChain,
+			turnDetached: item.detachedSession ? {} : undefined,
+		}));
+	}
+
+	async function runSideStep() {
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+	}
+
+	it('asks the next one when the first cannot answer, and gives it less time only then', async () => {
+		useModels(SONNET, CODEX);
+		askProvider.mockRejectedValueOnce(new Error('Not logged in.'));
+		refuse();
+		await runSideStep();
+
+		expect(askProvider).toHaveBeenCalledTimes(2);
+		const [first, second] = askProvider.mock.calls.map(
+			([, , , options]) => (options as { timeoutMs: number }).timeoutMs
+		);
+		expect(first).toBeLessThan(second);
+		expect(dispatched).toHaveLength(1);
+		expect(dispatched[0]).toMatchObject({ turnSettings: { provider: 'codex' } });
+		expect(deleteMessagePair()).toHaveBeenCalledTimes(1);
+		expect(toasts()).toEqual([]);
+	});
+
+	it('leaves the refusal, with every reason, when none can answer', async () => {
+		useModels(SONNET, CODEX);
+		askProvider.mockRejectedValueOnce(new Error('Not logged in.'));
+		askProvider.mockRejectedValueOnce(new Error('No credit.'));
+		refuse();
+		await runSideStep();
+
+		expect(dispatched).toEqual([]);
+		expect(deleteMessagePair()).not.toHaveBeenCalled();
+		expect(toasts()).toEqual([expect.stringMatching(/Not logged in\.[\s\S]*No credit\./)]);
+	});
+
+	it('asks the next one when the first refuses too, and stops after the last', async () => {
+		useModels(SONNET, CODEX);
+		refuse();
+		await runSideStep();
+		startReask(dispatched[0]);
+		setLogs([...tab().logs, log('r2', 'stderr', 'Refused.')]);
+
+		expect(scheduleRefusalSideStep(SESSION, TAB, { ...REFUSAL, eventId: 'refusal-2' })).toBe(true);
+		await runSideStep();
+		expect(dispatched).toHaveLength(2);
+		expect(dispatched[1]).toMatchObject({
+			text: 'explain',
+			turnSettings: { provider: 'codex' },
+			refusalChain: { asked: ['provider:claude-code:sonnet', 'provider:codex'] },
+		});
+
+		startReask(dispatched[1]);
+		setLogs([...tab().logs, log('r3', 'stderr', 'Refused.')]);
+		expect(scheduleRefusalSideStep(SESSION, TAB, { ...REFUSAL, eventId: 'refusal-3' })).toBe(false);
+		expect(toasts()).toEqual([]);
+	});
+});
+
 describe('the Refusal model must answer before anything is deleted', () => {
 	const SOURCE = { type: 'endpoint', endpointId: 'adverserial', model: 'cyberseek' } as const;
 	const NOT_REACHABLE =
 		"Claude Code did not complete a turn on CyberSeek: API Error: 424 Adverserial's server is not reachable.";
 
 	const useSource = () =>
-		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal: SOURCE } });
+		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal: [SOURCE] } });
 
 	/** Nothing was deleted or sent, the tab is free, and the chat says why. */
 	function expectRefusalStands(reason: RegExp) {
@@ -701,7 +777,7 @@ describe('the Refusal model must hold the conversation', () => {
 	beforeEach(() => {
 		__resetRefusalModelWindows();
 		useSettingsStore.setState({
-			modelMap: { ...DEFAULT_MODEL_MAP, refusal: SMALL_SOURCE },
+			modelMap: { ...DEFAULT_MODEL_MAP, refusal: [SMALL_SOURCE] },
 			refusalSideStepContext: 'auto',
 		});
 	});
@@ -741,7 +817,7 @@ describe('the Refusal model must hold the conversation', () => {
 		lastTurnUsed(12_000);
 		expect(decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL)).toMatchObject({
 			kind: 'go',
-			step: { excerpt: expect.stringContaining('User: hello') },
+			steps: [{ excerpt: expect.stringContaining('User: hello') }],
 		});
 	});
 
@@ -758,9 +834,9 @@ describe('the Refusal model must hold the conversation', () => {
 		const decision = decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL);
 		expect(decision).toMatchObject({
 			kind: 'go',
-			step: { settings: { runOn: { contextTokens: 1_048_576 } } },
+			steps: [{ settings: { runOn: { contextTokens: 1_048_576 } } }],
 		});
-		expect(decision.kind === 'go' && decision.step.excerpt).toBeUndefined();
+		expect(decision.kind === 'go' && decision.steps[0].excerpt).toBeUndefined();
 	});
 
 	it('still asks again when the session fits', () => {
@@ -768,12 +844,14 @@ describe('the Refusal model must hold the conversation', () => {
 		const decision = decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL);
 		expect(decision).toMatchObject({
 			kind: 'go',
-			step: {
-				settings: {
-					provider: 'claude-code',
-					runOn: { type: 'source', endpointId: 'ollama', contextTokens: 40_960 },
+			steps: [
+				{
+					settings: {
+						provider: 'claude-code',
+						runOn: { type: 'source', endpointId: 'ollama', contextTokens: 40_960 },
+					},
 				},
-			},
+			],
 		});
 	});
 });

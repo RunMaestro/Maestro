@@ -30,21 +30,21 @@ export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	// See src/shared/refusalSideStep.ts.
 	refusalSideStepEnabled: {
 		description:
-			"When a model refuses a chat message, delete the message and the refusal from the conversation, ask the Model Map's Refusal model the same thing, and continue on the tab's own model. A turn with no chat tab (Auto Run, goal runs, Cue, consults, group chats, maestro-cli) is run again on the Refusal model, and on the agent's own model if that fails. Works with Claude Code agents. Also checks finished replies for a step the model declined in words, on a model on this machine, and offers to ask the Refusal model for that step. Does nothing until a Refusal model is set with `maestro-cli models map refusal <model>`.",
+			"When a model refuses a chat message, delete the message and the refusal from the conversation, ask the Model Map's Refusal models the same thing, in order until one answers, and continue on the tab's own model. A turn with no chat tab (Auto Run, goal runs, Cue, consults, group chats, maestro-cli) is run again on the Refusal models in the same order, and on the agent's own model if they all fail. Works with Claude Code agents. Also checks finished replies for a step the model declined in words, on a model on this machine, and offers to ask the Refusal model for that step. Does nothing until a Refusal model is set with `maestro-cli models map refusal <model>`.",
 		type: 'boolean',
 		default: false,
 		category: 'advanced',
 	},
 	refusalSideStepContext: {
 		description:
-			"How much of the conversation goes to the Refusal model with a refused message. 'auto' resumes the whole conversation when it fits that model's window and sends only the relevant part, without secrets, when it does not. 'relevant' always sends only the relevant part.",
+			"How much of the conversation goes to a Refusal model with a refused message. 'auto' resumes the whole conversation when it fits that model's window and sends only the relevant part, without secrets, when it does not. 'relevant' always sends only the relevant part.",
 		type: 'string',
 		default: 'auto',
 		category: 'advanced',
 	},
 	refusalDeclinedStep: {
 		description:
-			"What happens when a finished reply declines one step in words, with refusalSideStepEnabled on. 'offer' puts a card under the reply and sends nothing until you do. 'ask' sends that step to the Refusal model at once, in a chat tab with no newer message and in a `maestro-cli send`, payments included. The Refusal model works with the agent's own tools and permissions.",
+			"What happens when a finished reply declines one step in words, with refusalSideStepEnabled on. 'offer' puts a card under the reply and sends nothing until you do. 'ask' sends that step to a Refusal model at once, in a chat tab with no newer message and in a `maestro-cli send`, payments included. The Refusal model works with the agent's own tools and permissions.",
 		type: 'string',
 		default: 'offer',
 		category: 'advanced',
@@ -64,7 +64,7 @@ export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	modelMap: {
 		description:
-			"The Model Map: { agent, housekeeping, refusal }. System Two tasks inherit the first two through the agent-model and housekeeping-model assignments; the third answers a chat message the model refused, when refusalSideStepEnabled is on. Each slot is { type: 'provider', agentId?, modelId? } (no agentId follows the session's provider, or leaves refusal unset; modelId overrides that agent's model), { type: 'local', modelId }, or { type: 'endpoint', endpointId, model }. Housekeeping also runs context grooming when it is a provider. Set one slot with `maestro-cli models map`.",
+			"The Model Map: { agent, housekeeping, refusal }. System Two tasks inherit the first two through the agent-model and housekeeping-model assignments; refusal is a list, the models a refused message is asked again on, in order, when refusalSideStepEnabled is on. Each slot, and each entry of that list, is { type: 'provider', agentId?, modelId? } (no agentId follows the session's provider; modelId overrides that agent's model), { type: 'local', modelId }, or { type: 'endpoint', endpointId, model }. Housekeeping also runs context grooming when it is a provider. Set a slot with `maestro-cli models map` and the list with `maestro-cli models refusal`.",
 		type: 'object',
 		default: null,
 		category: 'advanced',

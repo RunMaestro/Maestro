@@ -422,50 +422,23 @@ describe('ModelsSettingsTab', () => {
 		expect(modelMap).toHaveTextContent('Model Map');
 		expect(screen.getByTestId('model-map-agent')).toBeInTheDocument();
 		expect(screen.getByTestId('model-map-housekeeping')).toBeInTheDocument();
-		expect(screen.getByTestId('model-map-refusal')).toBeInTheDocument();
 	});
 
-	it('lists Side-step refusals as the first System Two row, picked Off or the Refusal model', () => {
-		useSettingsStore.setState({
-			refusalSideStepEnabled: false,
-			refusalDeclinedStep: 'offer',
-			modelMap: DEFAULT_MODEL_MAP,
-		});
+	it('has a Refusal handling section between the Model Map and the tasks', () => {
+		useSettingsStore.setState({ refusalSideStepEnabled: false, modelMap: DEFAULT_MODEL_MAP });
 		render(<Harness />);
 		openPanel('System Two');
 
-		const setting = document.querySelector('[data-setting-id="local-models-refusal-side-step"]')!;
+		const section = document.querySelector('[data-setting-id="local-models-refusal-side-step"]')!;
+		const modelMap = document.querySelector('[data-setting-id="local-models-model-map"]')!;
 		const tasks = screen.getByTestId('local-models-assignments-section-two');
-		const firstTask = screen.getByTestId(`local-models-task-${tasksForSystem('two')[0].id}`);
-		expect(tasks).toContainElement(setting as HTMLElement);
-		expect(
-			setting.compareDocumentPosition(firstTask) & Node.DOCUMENT_POSITION_FOLLOWING
-		).toBeTruthy();
-		expect(setting).not.toHaveTextContent(/Nothing happens until/);
-
-		const picker = screen.getByLabelText('Side-step refusals') as HTMLSelectElement;
-		expect(picker.value).toBe('off');
-		// The option names the Model Map slot it maps to, and says when it is unset.
-		expect(screen.getByRole('option', { name: 'Refusal model: Not set' })).toBeInTheDocument();
-
-		fireEvent.change(picker, { target: { value: 'refusal' } });
-
-		expect(useSettingsStore.getState().refusalSideStepEnabled).toBe(true);
-		expect(setting).toHaveTextContent(/Nothing happens until you pick a Refusal model/);
-
-		fireEvent.change(screen.getByLabelText('What the Refusal model gets'), {
-			target: { value: 'relevant' },
-		});
-		expect(useSettingsStore.getState().refusalSideStepContext).toBe('relevant');
-
-		const declined = screen.getByLabelText('When a reply declines one step') as HTMLSelectElement;
-		expect(declined.value).toBe('offer');
-		fireEvent.change(declined, { target: { value: 'ask' } });
-		expect(useSettingsStore.getState().refusalDeclinedStep).toBe('ask');
-
-		fireEvent.change(picker, { target: { value: 'off' } });
-		expect(useSettingsStore.getState().refusalSideStepEnabled).toBe(false);
-		expect(screen.queryByLabelText('What the Refusal model gets')).toBeNull();
+		expect(section).toHaveTextContent('Refusal handling');
+		for (const [before, after] of [
+			[modelMap, section],
+			[section, tasks],
+		]) {
+			expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		}
 	});
 
 	it('shows the tier defaults table on System Two, and on no other inner tab', () => {

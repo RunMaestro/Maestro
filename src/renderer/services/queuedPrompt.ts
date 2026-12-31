@@ -1,4 +1,5 @@
 import { getAgentCommands } from '../utils/agentCommands';
+import type { RefusalChain } from '../../shared/refusalSideStep';
 import { typedFields } from '../../shared/typedWords';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 /**
@@ -266,6 +267,8 @@ export interface QueuedPromptOptions {
 	 * the model. See `QueuedItem.detachedSession`.
 	 */
 	refusalExcerpt?: string;
+	/** The Refusal models asked so far, this message's included. Comes with `refusalExcerpt`. */
+	refusalChain?: RefusalChain;
 	/** No person typed it (`QueuedItem.automated`). */
 	automated?: boolean;
 	/** The words a person typed for this here and now. Left out by every other caller. */
@@ -316,6 +319,7 @@ export function buildQueuedMessageItem({
 	planMentions = true,
 	autoDrive,
 	refusalExcerpt,
+	refusalChain,
 	designPickPageText,
 	automated,
 	typed,
@@ -371,6 +375,7 @@ export function buildQueuedMessageItem({
 			agentContext: refusalExcerpt,
 			detachedSession: true,
 			refusalReask: true,
+			...(refusalChain && { refusalChain }),
 		}),
 		...(automated && { automated: true }),
 		...(agentContext && { agentContext }),
@@ -444,6 +449,7 @@ export function enqueuePromptForTab(
 		| 'planMentions'
 		| 'autoDrive'
 		| 'refusalExcerpt'
+		| 'refusalChain'
 		| 'readOnlyMode'
 		| 'sketchRestricted'
 		| 'automated'
@@ -495,6 +501,7 @@ export function enqueuePromptForTab(
 		planMentions,
 		autoDrive,
 		refusalExcerpt: options.refusalExcerpt,
+		refusalChain: options.refusalChain,
 		automated,
 		typed,
 		agentContext,

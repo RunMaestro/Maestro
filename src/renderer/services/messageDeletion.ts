@@ -152,6 +152,8 @@ export interface DeleteTabMessageOptions {
 	wholeTurn?: boolean;
 	/** Keep the text in up-arrow recall: the message is about to be sent again. */
 	keepRecall?: boolean;
+	/** Its turn ran in a provider session of its own, so the tab's session holds none of it. */
+	detached?: boolean;
 }
 
 /**
@@ -280,7 +282,9 @@ export async function deleteTabMessage(
 	if (!log)
 		return { ok: false, title: NOT_DELETED, color: 'red', message: `No message ${messageId}.` };
 
-	const { refused, emptied } = await removeFromProviderSession(session, tab, log, options);
+	const { refused, emptied }: ProviderRemoval = options.detached
+		? {}
+		: await removeFromProviderSession(session, tab, log, options);
 	if (refused) {
 		return {
 			ok: false,

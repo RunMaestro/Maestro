@@ -172,7 +172,11 @@ function applyToolEventToStore(
 			updatedLogs = [...targetTab.logs, toolLog];
 		}
 
-		return updateChatTabs(s, new Set([tabId]), (tab) => ({ ...tab, logs: updatedLogs }));
+		return updateChatTabs(s, new Set([tabId]), (tab) => ({
+			...tab,
+			logs: updatedLogs,
+			...(tab.turnRefusalChain ? { turnUsedTools: true } : {}),
+		}));
 	});
 }
 

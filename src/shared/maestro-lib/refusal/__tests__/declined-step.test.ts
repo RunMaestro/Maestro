@@ -78,6 +78,21 @@ describe('planDeclinedStep', () => {
 		expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(STEP_NOT_IN_REQUEST));
 	});
 
+	it('asks the first model of the list that can take the step', async () => {
+		const { planned } = plan({
+			settings: {
+				modelMap: {
+					refusal: [
+						{ type: 'provider', agentId: 'hermes' },
+						{ type: 'provider', agentId: 'claude-code', modelId: 'claude-sonnet-5-6' },
+					],
+				},
+			},
+			permissionMode: () => 'readonly',
+		});
+		expect(await planned).toMatchObject({ target: { model: 'claude-sonnet-5-6' } });
+	});
+
 	it('does not give a read-only turn to a provider that cannot hold it to that', async () => {
 		const notify = vi.fn();
 		const { planned } = plan({

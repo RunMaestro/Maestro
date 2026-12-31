@@ -8125,7 +8125,7 @@ maestro-cli models assign cue-gate off
 
 ## `maestro-cli models map [slot] [source]`
 
-Show the Model Map, or set a slot (agent | housekeeping | refusal) to: provider | provider:&lt;agent-id>[:&lt;model>] | local:&lt;model-id> | endpoint:&lt;endpoint>:&lt;model>
+Show the Model Map, or set a slot (agent | housekeeping) to: provider | provider:&lt;agent-id>[:&lt;model>] | local:&lt;model-id> | endpoint:&lt;endpoint>:&lt;model>
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -8135,7 +8135,61 @@ Show the Model Map, or set a slot (agent | housekeeping | refusal) to: provider 
 maestro-cli models map
 maestro-cli models map housekeeping local:<model-id>
 maestro-cli models map agent provider:claude-code:sonnet
-maestro-cli models map refusal provider:codex
+```
+
+## `maestro-cli models refusal`
+
+The Refusal models: what a message a model refused is asked again on, in order
+
+## `maestro-cli models refusal list`
+
+List the Refusal models in the order they are asked
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models refusal list --json
+```
+
+## `maestro-cli models refusal add <model>`
+
+Add a Refusal model: provider:&lt;agent-id>[:&lt;model>] | local:&lt;model-id> | endpoint:&lt;endpoint>:&lt;model>
+
+| Option            | Description                                    | Default |
+| ----------------- | ---------------------------------------------- | ------- |
+| `--at <position>` | Its place in the order, from 1 (default: last) | -       |
+| `--json`          | Output as JSON (for scripting)                 | -       |
+
+```bash
+maestro-cli models refusal add provider:codex
+maestro-cli models refusal add endpoint:<endpoint>:<model> --at 1
+```
+
+## `maestro-cli models refusal remove <model>`
+
+Remove a Refusal model, named by its position or its model
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models refusal remove 2
+maestro-cli models refusal remove provider:codex
+```
+
+## `maestro-cli models refusal move <model> <position>`
+
+Change when a Refusal model is asked; 1 is first
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models refusal move provider:codex 1
 ```
 
 ## `maestro-cli models tasks`
