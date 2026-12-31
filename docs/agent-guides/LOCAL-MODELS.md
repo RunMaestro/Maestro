@@ -24,6 +24,19 @@ Known debt, older than the router. Do not copy it, and remove its `ALLOWED` entr
 - **Crew** calls Ollama or LM Studio directly (`src/main/crew/local-inference.ts`).
 - **The plugin media tool** runs `whisper-cli` as a process (`src/main/plugins/plugin-media-tools.ts`). The rule does not check for processes.
 
+## What may be said about token proxy savings
+
+The [December 2026 trial](../research/token-savings-trial-2026-12.md) found **no measured cost saving** from either compress mode on Claude Code. On Opus the cost ratio was 1.009 (99% interval 0.996 to 1.020) for `compress` and 1.022 (0.986 to 1.061) for `compress-early`. On Haiku `compress-early` cost more: 1.113 (1.046 to 1.209). Before you write UI copy, docs, a prompt or a release note about the proxy:
+
+- **Never say that a compress mode saves money or is cheaper.** Say what it does: it shortens tool results. "No clear difference" is not "costs the same".
+- **Never quote the fixed script** (`compress-early` 31% cheaper). The agent could not react there.
+- **Do not carry the result to Codex, OpenAI or long conversations.** The trial had none of them.
+- **Do not change a default, or advise a compress mode for cost,** without a new controlled result. `off` is the default.
+- **"Tokens saved" is not money.** Money is `netSavings` only, always beside `TOKEN_PROXY_NET_SAVINGS_NOTE`. It leaves out extra requests and longer answers, so a gain there is not proof that a mode pays. A shortened request that cannot be measured is "not measured", never a cost of zero.
+- **To test a change to the compressor,** use the trial harness and its [protocol](../research/token-savings-trial-protocol.md). The live holdout test gives no verdict before 200 compared conversations in each half.
+
+How net savings are computed, and the trial in full: [Measurement](../architecture/local-models.md#measurement-proxy_requests) and [the trial](../architecture/local-models.md#does-it-save-the-december-2026-trial) in the architecture doc.
+
 ## Voice owns no model stack
 
 Local Models is the core service for every model, and A Cappella consumes it like any other feature. Voice words for a model (slot, capability, setup bundle) live in `src/shared/acappella/voice-models.ts`, keyed by core model id, and a local voice provider leases or loads its model through the core. Never add a catalog, a download path, or a runtime under `src/main/acappella/`.

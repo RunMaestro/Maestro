@@ -3267,6 +3267,38 @@ unknown model, and the report counts those rows. The unit is the conversation an
 way for compression to lose is more requests. The arms carry no cost of the retrieve tool's own
 definition: both have it.
 
+**Net savings** put a price on what was shortened. `sumProxyNetSavings()` in
+`src/shared/local-models/token-proxy-savings.ts` holds the arithmetic and
+`getProxyNetSavings()` in `src/main/stats/proxy-net-savings.ts` reads the rows. The result is
+`ProxyRequestUsage.netSavings`, so the dashboard, the Gateway card and the CLI cannot disagree.
+
+```text
+net = value of the tokens not sent (first send + later reads) - extra cost of the cache rewrites
+```
+
+- **Value.** Tokens newly left out are priced as the cache write they replaced, or as input when the
+  request wrote no cache. At each later request they are priced as a cache read. The count is
+  characters / 4; the prices are those of `holdoutUsageCost()`.
+- **Rewrite.** Charged when a request newly left text out and its cache read is lower than what the
+  previous request of the same thread left in the cache. That cache must be alive (Anthropic: 1 hour,
+  or 5 minutes when the write had no 1-hour part; OpenAI: 30 minutes), the model unchanged and the
+  prompt not compacted. The lost tokens cost new text less a cache read.
+- **"Previous" is a thread, not a row.** A client gives its subagents its own conversation id, so the
+  row before a request in time is often another thread's. `ConversationTurns` matches the exact cache
+  size first, then the nearest prompt length.
+- **Two kinds of request are left out on purpose.** One that read nothing from the cache is not charged:
+  it lost the system prompt too, which comes before any tool result. One that wrote no cache (a side
+  request) is never a predecessor.
+- **Not measured is not zero.** A shortened row with no `conversation_key` or no provider counts goes
+  to `notMeasured`. `netUsd` is null when nothing was measured, and negative for a loss.
+- **The cost errs high.** On one day of real `compress-early` data, 1 of 15 requests at a user prompt
+  that newly shortened text missed over 5,000 cached tokens, and so did 2 of 329 that did not. The
+  query charges every such miss that comes with new shortening.
+- **OpenAI cache writes are not read.** GPT-5.6 and later bill them at 1.25x input. The proxy stores 0,
+  so when a write is billed, the spend and both sides of the net are too low for those models.
+- **It is not the trial's measure.** Extra requests and longer answers are in no term, so the figure can
+  be positive where whole tasks cost no less. Only the holdout test and a controlled trial count them.
+
 1. **Only requests that hold a message list are recorded.** Token counting and model lists are
    forwarded and logged, not recorded: they have no tokens to save and would dilute the averages.
 2. **Tokens are measured only where the body was read.** A passthrough request has NULL tokens
@@ -3329,6 +3361,37 @@ definition: both have it.
 and per agent, with the provider's counts summed in `provider`) and the 25 newest compressions
 (`getRecentProxyCompressions`). The Gateway section and `models proxy status` print the provider's
 sums under the table.
+
+### Does it save? The December 2026 trial
+
+A controlled trial of 3,720 Claude Code runs (2.1.358, one machine) compared each mode with
+`passthrough` on the same tasks. The rules were fixed before the first final run
+([protocol](../research/token-savings-trial-protocol.md),
+[result](../research/token-savings-trial-2026-12.md),
+[failures](../research/token-savings-trial-failures-2026-12.md)).
+
+| Model     | Mode             | Cost ratio (99% interval) | Cost verdict        | Passed, control | Quality verdict         |
+| --------- | ---------------- | ------------------------- | ------------------- | --------------- | ----------------------- |
+| Opus 5.6  | `compress`       | 1.009 (0.996 to 1.020)    | no clear difference | 479, 479 of 480 | not inferior            |
+| Opus 5.6  | `compress-early` | 1.022 (0.986 to 1.061)    | no clear difference | 479, 479 of 480 | not inferior            |
+| Haiku 5.5 | `compress`       | 0.994 (0.965 to 1.016)    | no clear difference | 211, 201 of 240 | not inferior            |
+| Haiku 5.5 | `compress-early` | 1.113 (1.046 to 1.209)    | dearer              | 197, 201 of 240 | not shown to be as good |
+
+- **No mode has a measured saving.** Only the Opus rows carry a claim about the product. The Haiku rows
+  are secondary.
+- **`compress-early` shortens and the agent spends it.** A mean Opus run wrote 900 fewer tokens to the
+  cache, then read 54,988 more over 1.6 more requests and wrote 307 more output tokens.
+- **With no reaction from the agent, it does save.** In a fixed script `compress-early` cost 0.692 times
+  the control on Opus, and `compress` 1.084 times. Do not quote the first as a saving: it did not hold
+  when the agent was free to act.
+- **`compress` was hardly exercised.** It shortened something in 5 of 480 Opus runs and 27 of 240 Haiku
+  runs, so `not inferior` is no proof for text it did shorten.
+- **Not covered:** Codex, the OpenAI route, other Claude models, real projects, and conversations of
+  more than ten turns.
+
+No mode, default or mode text was changed because of this: `off` stays the default. Two defects that the
+trial found were fixed: cut text that could not be read back with context-mode, and a refused `sha256`
+argument of the retrieve tool.
 
 ### The report and the diff
 
@@ -4058,6 +4121,10 @@ protect the same block today.
 
 #### Finding 1: compress mode costs more in a short session
 
+> These are single runs, kept for the mechanism they show. For whether a mode saves, read
+> [the December 2026 trial](#does-it-save-the-december-2026-trial): it found no measured saving in
+> either mode, over sessions of up to ten turns.
+
 Token-equivalents at API prices (input 1x, cache read 0.1x, cache write 2x for the 1 hour cache
 these requests asked for, 1.25x for the 5 minute cache). On a subscription login this is quota,
 not dollars, and how the provider weighs the two is not public.
@@ -4072,9 +4139,9 @@ not dollars, and how the provider weighs the two is not public.
 
 The cause is the one change of bytes per block: the result is written to the cache in full
 (about 12300 tokens), then written again compressed (about 1750) on the next request. The saving
-grows with each compressed block and each later request, so compress mode wins in a long session
-and loses in a short one. What it always gives is context: the prompt was about 20500 and 31600
-tokens smaller at the end of the two runs.
+grows with each compressed block and each later request, so by this arithmetic compress mode would
+win in a long enough session. No long session has been measured. In both runs it gave context: the
+prompt was about 20500 and 31600 tokens smaller at the end.
 
 Compressing a result the first time it is sent removes the cost: one write of about 1750 tokens
 per result and nothing re-written. It changes what the model reads, so it is the user's decision,
