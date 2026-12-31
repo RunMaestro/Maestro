@@ -748,7 +748,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The record a new agent starts as:** `buildNewAgentRecord(input)`, `newAgentClaudeInteractive(toolType)` in `src/shared/newAgentRecord.ts`
 - **What a duplicated agent inherits:** `buildDuplicateAgentInput(source, overrides?)`, `defaultDuplicateAgentName()`, `duplicateAgentBlocker()` in `src/shared/newAgentRecord.ts`
 - **The Primary Agent (app-level default receiver of the user's input):** `PRIMARY_AGENT_SETTING_KEY`, `pickPrimaryAgentSeed()` in `src/shared/primaryAgent.ts`; `readPrimaryAgentId()` in `src/cli/services/storage.ts`
-- **Which agent this client is looking at:** `persistActiveSessionId()`, `readPersistedActiveSessionId()` in `src/renderer/utils/activeSessionPersistence.ts` (never `sessions.getActiveSessionId()` directly)
+- **Which agent this client is looking at:** `persistActiveSessionId()`, `readPersistedActiveSessionId()`, `takeRequestedActiveTabId()` in `src/renderer/utils/activeSessionPersistence.ts` (never `sessions.getActiveSessionId()` directly)
+- **Whether a plugin is installed on this machine (renderer):** `usePluginInstalled(pluginId)` in `src/renderer/hooks/usePluginInstalled.ts`; `useVisibleHistoryEntryTypes(relayCount)` in `src/renderer/hooks/history/useVisibleHistoryEntryTypes.ts`
 - **Which client this page is, across a reload:** `getClientInstanceId()` / `isReloadedClientInstance()` in `src/renderer/utils/clientInstance.ts`
 - **Telling the other clients an agent appeared or went away:** `sessions:lifecycleSync`, emitted in `src/main/ipc/handlers/persistence.ts`, applied by `useSessionLifecycleSync` in `src/renderer/hooks/session/useSessionLifecycleSync.ts`
 - **Moving an agent to another directory:** `withWorkingDirectory()`, `workingDirectoryChangeBlocker()` in `src/renderer/utils/agentWorkingDirectory.ts`; `isSameDirectory()` in `src/shared/sameDirectory.ts`
@@ -793,10 +794,10 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Forcing a tracked sessions flush from outside App's hook tree:** `flushSessionPersistenceNow()`, `registerSessionPersistenceFlush()`, `flushBatchedOutputNow()`, `registerBatchedOutputFlush()` in `src/renderer/services/sessionPersistenceFlush.ts`
 - **Confirming a quit from the renderer:** `saveSessionsAndConfirmQuit()` in `src/renderer/services/confirmQuit.ts` (never `window.maestro.app.confirmQuit()` directly)
 - **Which tab a Quick Chat message goes to:** `decideRoute()`, `parseRouteAnswer()` in `src/shared/quickChatRouting.ts`; `routeQuickChatMessage()`, `reopenClosedConversation()` in `src/renderer/services/quickChatRouter.ts`
-- **Naming a tab from the user's message:** `requestTabAutoName()`, `collectNamingPrompt()`, `requestWizardTabAutoName()`, `queuedItemNamingText()` in `src/renderer/services/tabAutoNaming.ts`
+- **Naming a tab from the user's message:** `requestTabAutoName()`, `collectNamingPrompt()`, `requestWizardTabAutoName()`, `requestConsultTabAutoName()`, `queuedItemNamingText()` in `src/renderer/services/tabAutoNaming.ts`
 - **Which tab takes over when one closes:** `closedTabFocusPatch()`, `resolveSingleViewTabRef()` in `src/renderer/utils/tabHelpers/index.ts`
 - **Closing a tab while the unread filter is on:** `closeTab()`'s third argument is an OVERRIDE; omit it and `src/renderer/utils/tabHelpers/index.ts` reads `uiStore.showUnreadOnly`
-- **An AI tab's turn state at rest (a stored or saved record):** `withRestingTurnState()`, `withRestingTurnStates()`, `withRestingAiTabs()` in `src/shared/aiTabTurnState.ts`
+- **An AI tab's or agent's turn state at rest (a stored or saved record):** `withRestingTurnState()`, `withRestingTurnStates()`, `withRestingAgent()` in `src/shared/aiTabTurnState.ts`
 - **Ending a turn with no process exit:** `settleTabThinkingState(session, tabId)` in `src/renderer/utils/tabHelpers/index.ts`
 - **Never leaving an agent with an empty tab strip:** `ensureAgentHasVisibleTab()`, `agentHasVisibleTab()`, `createBlankAiTab()` in `src/renderer/utils/unifiedTabOrderUtils.ts`
 - **Terminal scrollback persistence:** `serializeScrollbackWithinCap()`, `TERMINAL_SCROLLBACK_MAX_BYTES` in `src/shared/terminalScrollback.ts`; `src/main/terminal-scrollback-store.ts`; `collectTerminalScrollbackKeys()` in `src/renderer/utils/terminalTabHelpers.ts`

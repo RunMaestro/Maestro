@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ImagePlus, PenLine, X } from 'lucide-react';
 import type {
@@ -32,9 +32,17 @@ import {
 	shownModelEffort,
 	useAgentModelEffortOptions,
 } from '../hooks/agent/useAgentModelEffortOptions';
-import { captureQueuedTurnSettings, projectTabProvider } from '../utils/providerTabSessions';
+import { useTabModelSourceBinding } from '../hooks/agent/useTabModelSourceBinding';
+import {
+	captureQueuedTurnSettings,
+	projectTabProvider,
+	queuedTurnPills,
+} from '../utils/providerTabSessions';
+import { withQueuedTurnTarget } from '../../shared/queuedTurnSettings';
+import { isAutoModel } from '../../shared/autoModel';
+import type { RunOnTarget } from '../../shared/local-models/run-on';
 import { useAutoModelChoice } from '../hooks/agent/useAutoModelChoice';
-import { withAutoModelOption } from '../../shared/autoTurn';
+import { autoTurnLabel, withAutoModelOption } from '../../shared/autoTurn';
 import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 import { useCodexDaybreak } from '../hooks/agent/useCodexDaybreak';
 import { flashDaybreakOff } from '../services/codexDaybreak';
@@ -192,6 +200,28 @@ export function QueuedItemEditModal({
 		() => withAutoModelOption(offeredModels, autoModel),
 		[offeredModels, autoModel]
 	);
+	// The card's own readout of these settings, so the pill and the card name the same thing.
+	const pills = queuedTurnPills(turnSettings);
+	const onAuto = isAutoModel(turnSettings.model);
+	// A source picked here is this message's, never the tab's. It takes the message off Auto,
+	// which would choose the place itself.
+	const pickSource = useCallback(
+		(target: RunOnTarget) =>
+			setTurnSettings((prev) => ({
+				...withQueuedTurnTarget(prev, target),
+				...(target.type === 'source' && isAutoModel(prev.model) ? { model: undefined } : {}),
+			})),
+		[]
+	);
+	const draftAgent = useMemo(
+		() => nativeAgent && { ...nativeAgent, runOn: onAuto ? undefined : turnSettings.runOn },
+		[nativeAgent, onAuto, turnSettings.runOn]
+	);
+	const modelSources = useTabModelSourceBinding(draftAgent, {
+		session,
+		tabId: item.tabId,
+		onChange: pickSource,
+	});
 	const menus = useModelEffortMenus();
 	// Currently-viewed image in the local carousel; null when the carousel is closed.
 	const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -421,8 +451,12 @@ export function QueuedItemEditModal({
 								isVisible={showTurnSettings && nativeAgent?.toolType !== 'grok'}
 								theme={theme}
 								menuAlign="end"
-								provider={session?.toolType}
+								provider={nativeAgent?.toolType}
 								currentModel={shownSettings.model}
+								runOn={pills.auto ? undefined : pills.runOn}
+								autoLabel={pills.auto && autoTurnLabel(pills.auto, pills)}
+								modelSources={modelSources}
+								modelPickLeavesSource
 								currentEffort={shownSettings.effort}
 								availableModels={modelOptions}
 								autoModelTitle={autoModel?.title}
@@ -437,8 +471,9 @@ export function QueuedItemEditModal({
 								availableEfforts={providerOptions.efforts}
 								onModelChange={(model) => {
 									const patch = codexDaybreakPatchForModel(daybreak, model);
+									// A frozen source would replace the model picked here, so the pick leaves it.
 									setTurnSettings((prev) => ({
-										...prev,
+										...withQueuedTurnTarget(prev, { type: 'provider' }),
 										model: model || undefined,
 										...daybreakSettings(patch),
 									}));

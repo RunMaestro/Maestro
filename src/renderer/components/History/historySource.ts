@@ -41,6 +41,7 @@ export interface HistorySourceGraph {
 	earliestTimestamp: number;
 	latestTimestamp: number;
 	hostCounts?: Record<string, number>;
+	relayCount?: number;
 }
 
 /** What a panel is told about its source changing. */

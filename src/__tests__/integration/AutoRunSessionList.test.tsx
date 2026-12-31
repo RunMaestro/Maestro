@@ -24,7 +24,14 @@ import { seedSidebarNav, resetSidebarNavStore } from '../helpers/seedSidebarNav'
 import { useSessionStore } from '../../renderer/stores/sessionStore';
 import { useUIStore } from '../../renderer/stores/uiStore';
 import { useSettingsStore } from '../../renderer/stores/settingsStore';
+import { useAgentModalStore } from '../../renderer/stores/agentModalStore';
+import type { AgentModalRecord } from '../../shared/agentModal';
 import { configureAutoRunMaestroMock } from '../helpers/autoRunTestHarness';
+
+const cueDecisions = vi.hoisted(() => ({ count: 0 }));
+vi.mock('../../renderer/hooks/cue/useCueDecisionCount', () => ({
+	useCueDecisionCount: () => cueDecisions.count,
+}));
 
 // Mock external dependencies
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -505,19 +512,48 @@ describe('Auto Run + Session List Integration', () => {
 	});
 
 	describe('Left Bar status icons', () => {
-		const all = ['Achievements: no level yet', 'Web interface off', 'Agent Modals'];
+		const trophy = 'Achievements: no level yet';
+		const web = 'Web interface off';
+		const robot = '1 agent modal waiting';
+		const shield = 'Cue: 2 items waiting for your decision';
+		const all = [trophy, web, robot, shield];
 		const iconsIn = (testId: string) =>
 			within(screen.getByTestId(testId))
 				.getAllByRole('button')
 				.map((button) => button.getAttribute('aria-label'))
 				.filter((label) => label !== null && all.includes(label));
 
+		const setWaiting = (modals: number, decisions: number) => {
+			useAgentModalStore.setState({
+				modals: [{ id: 'a' }].slice(0, modals) as AgentModalRecord[],
+				activeId: null,
+				shownIds: [],
+			});
+			cueDecisions.count = decisions;
+		};
+		afterEach(() => setWaiting(0, 0));
+
 		it('sit in the header while the Left Bar is open and in the strip once it collapses', () => {
+			setWaiting(0, 2);
 			render(<IntegrationTestWrapper />);
-			expect(iconsIn('sidebar-header-indicators')).toEqual(all);
+			expect(iconsIn('sidebar-header-indicators')).toEqual([trophy, web, shield]);
 			expect(screen.queryByTestId('left-bar-status-strip')).toBeNull();
 			act(() => useUIStore.setState({ leftSidebarOpen: false }));
-			expect(iconsIn('left-bar-status-strip')).toEqual(all);
+			expect(iconsIn('left-bar-status-strip')).toEqual([trophy, web, shield]);
+			expect(screen.getAllByTestId('cue-decision-indicator')).toHaveLength(1);
+		});
+
+		it('leave out the robot and the shield while nothing waits', () => {
+			render(<IntegrationTestWrapper />);
+			expect(iconsIn('sidebar-header-indicators')).toEqual([trophy, web]);
+		});
+
+		it('drop the trophy from the rail, not the header, when all four apply', () => {
+			setWaiting(1, 2);
+			render(<IntegrationTestWrapper />);
+			expect(iconsIn('sidebar-header-indicators')).toEqual(all);
+			act(() => useUIStore.setState({ leftSidebarOpen: false }));
+			expect(iconsIn('left-bar-status-strip')).toEqual([web, robot, shield]);
 		});
 	});
 

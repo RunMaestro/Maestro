@@ -81,6 +81,7 @@ export interface UnifiedGraphData {
 	userCount: number;
 	cueCount: number;
 	agentCount: number;
+	relayCount: number;
 	hostCounts?: Record<string, number>;
 	cached: boolean;
 	stats: UnifiedHistoryStats;

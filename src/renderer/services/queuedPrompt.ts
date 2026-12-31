@@ -65,6 +65,7 @@ import {
 import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
 import { planCrossAgentMentions, queuedMentionFields } from './crossAgentMentions';
 import type { QueuedTurnEdit } from '../../shared/maestro-lib/client/types';
+import { withWireTurnSettings } from '../../shared/queuedTurnSettings';
 import type { MentionRouting } from '../../shared/crossAgentContext';
 import { routeQueuedAutoItem } from './autoTurn';
 import { withoutDesignPickPageText } from '../utils/designModePicker';
@@ -829,7 +830,8 @@ export function editQueuedItem(
 
 /**
  * `editQueuedItem` for a caller that reports the outcome: a hosted agent's host item resolves
- * with the host's answer instead of at once.
+ * with the host's answer instead of at once. Its edits come over the wire (`maestro-cli queue
+ * edit`, another desktop's Edit), so the settings the wire does not carry are kept from the item.
  */
 export async function editQueuedItemSettled(
 	sessionId: string,
@@ -838,7 +840,14 @@ export async function editQueuedItemSettled(
 ): Promise<boolean> {
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) return settledHostAnswer(editOnHost(hosted, itemId, edit));
-	return editQueuedItem(sessionId, itemId, edit);
+	if (!edit.turnSettings) return editQueuedItem(sessionId, itemId, edit);
+	const item = selectSessionById(sessionId)(useSessionStore.getState())?.executionQueue?.find(
+		(queued) => queued.id === itemId
+	);
+	return editQueuedItem(sessionId, itemId, {
+		...edit,
+		turnSettings: withWireTurnSettings(item?.turnSettings, edit.turnSettings),
+	});
 }
 
 function editOnHost(

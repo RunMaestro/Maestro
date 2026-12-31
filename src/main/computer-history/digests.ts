@@ -28,7 +28,9 @@
  *      which never produces a segment close.
  * On start, `catchUp()` queues missing 15-minute digests for closed segments
  * of the last 6 hours (at most 24), then roll-ups for completed blocks of the
- * last 24 hours that have none.
+ * last 24 hours that have none. The window still open at that moment is digested
+ * after it ends: by its close when it records more events, else by `tick()`,
+ * because a window with no events after a restart never closes again.
  *
  * The agent writer reuses the cross-agent CONSULT path (`maestro-cli ask`, the
  * same route a typed @mention takes): a background ask into a hidden tab on
@@ -79,6 +81,7 @@ import {
 	resolveStorePath,
 	rollupBlockStartMs,
 	rollupDigestRelativePath,
+	segmentStartMs,
 } from '../../shared/computer-history/paths';
 import { eventSearchFields, readIndex, readSegment } from '../../shared/computer-history/reader';
 import type { ComputerHistoryConfig, SegmentIndexEntry } from '../../shared/computer-history/types';
@@ -121,6 +124,8 @@ export interface DigestSchedulerDeps {
 	getLocalWriter: () => HistoryDigestWriter | null;
 	/** Run while no history is being deleted: a deletion holds the same turn. */
 	exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
+	/** Index closed segment files a crash left without an index line. */
+	indexLeftoverSegments?: () => Promise<unknown>;
 	now?: () => number;
 	log?: (level: 'info' | 'warn', message: string) => void;
 }
@@ -231,6 +236,8 @@ export class DigestScheduler {
 	private readonly queue: DigestJob[] = [];
 	/** Blocks whose roll-up was queued (or handled) already; bounded by age. */
 	private readonly rollupBlocks = new Set<number>();
+	/** Windows catch-up found still open, whose digest is not queued yet. */
+	private readonly openAtStart = new Set<number>();
 	private running = false;
 	private stopped = true;
 	private last15mFile: string | null = null;
@@ -255,6 +262,7 @@ export class DigestScheduler {
 	stop(): void {
 		this.stopped = true;
 		this.queue.length = 0;
+		this.openAtStart.clear();
 	}
 
 	private enabled(): ComputerHistoryConfig['digests'] | null {
@@ -277,6 +285,7 @@ export class DigestScheduler {
 	onSegmentClosed(entry: SegmentIndexEntry, startMs: number): void {
 		const digests = this.enabled();
 		if (!digests) return;
+		this.openAtStart.delete(startMs);
 		if (entry.events > 0) this.push15m(entry, startMs);
 		const block = rollupBlockStartMs(startMs);
 		if (startMs + SEGMENT_MS >= block + ROLLUP_MS) this.queueRollup(block);
@@ -284,27 +293,72 @@ export class DigestScheduler {
 	}
 
 	/**
-	 * Periodic check from the service (every rollover tick). Queues the roll-up
-	 * for the block that just ended when no segment of it is still open, which
-	 * is the only trigger when the block's last window had no events.
+	 * Periodic check from the service (every rollover tick). Queues the digest
+	 * of a window that was open at start and has ended without a close, then the
+	 * roll-up for the block that just ended when no segment of it is still open,
+	 * which is the only trigger when the block's last window had no events.
 	 */
-	tick(openSegmentStartMs: number | null): void {
+	async tick(openSegmentStartMs: number | null): Promise<void> {
 		if (!this.enabled()) return;
+		if (this.openAtStart.size > 0) {
+			await this.digestWindowsOpenAtStart(openSegmentStartMs);
+			if (!this.enabled()) return;
+		}
 		const block = rollupBlockStartMs(this.now()) - ROLLUP_MS;
 		if (openSegmentStartMs !== null && openSegmentStartMs < block + ROLLUP_MS) return;
-		this.queueRollup(block);
+		// Its digest goes first, so the roll-up includes it. A block with no digests
+		// (nothing recorded in it) gets no roll-up.
+		if (!this.awaitsOpenAtStart(block) && (await this.blockHasInputs(block)) && this.enabled()) {
+			this.queueRollup(block);
+		}
 		void this.drain();
+	}
+
+	/** Whether a block has a written 15-minute digest, or one still queued. */
+	private async blockHasInputs(blockStartMs: number): Promise<boolean> {
+		return (
+			(await this.blockDigestPaths(blockStartMs)).length > 0 ||
+			this.queue.some((j) => j.kind === '15m' && rollupBlockStartMs(j.startMs) === blockStartMs)
+		);
+	}
+
+	/** Whether a block still waits for the digest of a window that was open at start. */
+	private awaitsOpenAtStart(blockStartMs: number): boolean {
+		return [...this.openAtStart].some((startMs) => startMs < blockStartMs + ROLLUP_MS);
+	}
+
+	/** Queue the digest of each window that was open at start and is over now. */
+	private async digestWindowsOpenAtStart(openSegmentStartMs: number | null): Promise<void> {
+		const nowMs = this.now();
+		const ended = [...this.openAtStart].filter(
+			(startMs) => startMs !== openSegmentStartMs && startMs + SEGMENT_MS <= nowMs - CLOSED_GRACE_MS
+		);
+		if (ended.length === 0) return;
+		await this.deps.indexLeftoverSegments?.();
+		const index = await readIndex(this.deps.storeDir);
+		for (const startMs of ended) {
+			const entry = index.find((e) => parseSegmentRelativePath(e.file) === startMs);
+			const written = await exists(
+				resolveStorePath(this.deps.storeDir, digestRelativePath(startMs))
+			);
+			// False when the window closed, or the scheduler stopped, during the awaits.
+			if (!this.openAtStart.delete(startMs)) continue;
+			if (entry && entry.events > 0 && !written) this.push15m(entry, startMs);
+		}
 	}
 
 	/**
 	 * On start: queue missing 15-minute digests of closed segments in the last
 	 * 6 hours (newest MAX_PENDING_15M), then roll-ups for completed blocks of
 	 * the last 24 hours that have none. Roll-ups go last so they include the
-	 * 15-minute digests being caught up.
+	 * 15-minute digests being caught up. A window not closed yet is left to its
+	 * close, or to tick() when nothing more is recorded in it.
 	 */
 	async catchUp(): Promise<{ queued15m: number; queuedRollups: number }> {
 		if (!this.enabled()) return { queued15m: 0, queuedRollups: 0 };
 		const nowMs = this.now();
+		this.openAtStart.add(segmentStartMs(nowMs - CLOSED_GRACE_MS));
+		this.openAtStart.add(segmentStartMs(nowMs));
 		const missing: Array<{ entry: SegmentIndexEntry; startMs: number }> = [];
 		for (const entry of await readIndex(this.deps.storeDir)) {
 			const startMs = parseSegmentRelativePath(entry.file);
@@ -331,10 +385,7 @@ export class DigestScheduler {
 				if (await exists(resolveStorePath(this.deps.storeDir, rollupDigestRelativePath(block)))) {
 					continue;
 				}
-				const hasInputs =
-					(await this.blockDigestPaths(block)).length > 0 ||
-					this.queue.some((j) => j.kind === '15m' && rollupBlockStartMs(j.startMs) === block);
-				if (!hasInputs) continue;
+				if (!(await this.blockHasInputs(block)) || this.awaitsOpenAtStart(block)) continue;
 				if (this.queueRollup(block)) queuedRollups++;
 			}
 		}

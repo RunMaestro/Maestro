@@ -13,16 +13,24 @@
  *     <div ref={menu.menuRef} className="fixed flex flex-col overflow-hidden" style={menu.style}>
  *       ...
  *       <ResizeHandles contained {...menu.handleProps} />
+ *       <ModalResizeGrip theme={theme} {...menu.gripProps} />
  *     </div>,
  *     document.body
  *   );
  */
 
-import { useLayoutEffect, useState, type CSSProperties, type RefObject } from 'react';
+import {
+	useLayoutEffect,
+	useState,
+	type CSSProperties,
+	type MouseEvent,
+	type RefObject,
+} from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import { measureAnchor, type AnchorRect } from './useAnchoredMenuPosition';
 import {
 	useResizableModal,
+	type ModalResizeCorner,
 	type ModalResizeDirection,
 	type UseResizableModalReturn,
 } from './useResizableModal';
@@ -44,9 +52,19 @@ export interface UseResizableAnchoredMenuOptions {
 export interface UseResizableAnchoredMenuReturn {
 	menuRef: RefObject<HTMLDivElement>;
 	style: CSSProperties;
-	/** Spread onto `<ResizeHandles contained />`. */
+	/** The two free edges. Spread onto `<ResizeHandles contained />`. */
 	handleProps: Pick<UseResizableModalReturn, 'onResizeStart' | 'onResetSize' | 'canReset'> & {
 		directions: readonly ModalResizeDirection[];
+	};
+	/**
+	 * The free corner. Spread onto `<ModalResizeGrip />`: the edge handles only
+	 * show on hover, so the grip is what tells the user the menu can be sized.
+	 */
+	gripProps: {
+		corner: ModalResizeCorner;
+		onResizeStart: (event: MouseEvent) => void;
+		onReset: () => void;
+		canReset: boolean;
 	};
 }
 
@@ -94,13 +112,21 @@ export function useResizableAnchoredMenu(
 		fitContentHeight: true,
 	});
 
+	const [vertical, horizontal, corner] = pin.directions;
+
 	return {
 		menuRef: resize.modalRef,
 		style: { ...resize.style, ...pin.style, opacity: anchor ? 1 : 0 },
 		handleProps: {
-			directions: pin.directions,
+			directions: [vertical, horizontal],
 			onResizeStart: resize.onResizeStart,
 			onResetSize: resize.onResetSize,
+			canReset: resize.canReset,
+		},
+		gripProps: {
+			corner,
+			onResizeStart: (event) => resize.onResizeStart(corner, event),
+			onReset: resize.onResetSize,
 			canReset: resize.canReset,
 		},
 	};

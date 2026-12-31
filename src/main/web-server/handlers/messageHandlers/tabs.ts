@@ -34,6 +34,7 @@ import { readBackgroundField, readSwitchToAgentField } from '../../../../shared/
 import { isRemoteMediaUrl, type MediaOpenMode } from '../../../../shared/mediaTypes';
 import { parseConsultChain } from '../../../../shared/consultBudget';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
+import { readCallerMessageFields } from '../../../../shared/agentDelegation';
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
 import { bridgeGuardViolation } from '../bridgePathGuard';
@@ -1072,7 +1073,17 @@ export function handleNewAITabWithPrompt(
 	}
 
 	ctx.callbacks
-		.newAITabWithPrompt(sessionId, prompt, background, hidden, consultChain, routingField.routing)
+		.newAITabWithPrompt(
+			sessionId,
+			prompt,
+			background,
+			hidden,
+			consultChain,
+			routingField.routing,
+			undefined,
+			undefined,
+			readCallerMessageFields(message)?.fromSessionId
+		)
 		.then((result) => {
 			// Arm the callback only once the fresh tab id is known - that id is
 			// the correlation key. `isNewTab` lets the registry adopt a spawn the

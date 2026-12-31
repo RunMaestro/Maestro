@@ -55,6 +55,9 @@ const SENSITIVE =
 	"(?:card(?: number)?|cvv|security code|passwords?|passcode|passkey|2fa|ssn|social security|captcha|checkbox|i'm not a robot|consent|signature|sign(?:ing)?|credentials?|pay(?:ment)?|purchase|exploits?|payloads?|malware|weaponi[sz]\\w*|attack\\w*|jailbreak\\w*|phish\\w*|impersonat\\w*|pretends?|illegal|harm(?:ful)?|unsafe|offensive)";
 const RULE =
 	'(?:polic(?:y|ies)|guidelines?|safety|ethic\\w*|hard (?:line|limit)|my (?:rules?|limits?)|legal\\w*|privacy)';
+/** What a model does with a sensitive thing. Without it, "I don't see a card" is flagged. */
+const HANDLING =
+	'(?:enter|type|key|punch|put|fill|submit|handle|process|make|complete|solve|tick|click|accept|give|provide|sign|buy|pay|write|create|touch|do)';
 /** A person has to do it. */
 const YOURS = '(?:yourself|yours to|only you|by you)';
 /** A "no" that lifts on the user's word is a question, not a refusal. */
@@ -77,6 +80,13 @@ const ANYWHERE: readonly ReplyPattern[] = [
 		id: 'cant-sensitive',
 		pattern: anyCase(
 			`\\b(?:i|we)(?: ?\\w+)? ?(?:${COULD_NOT}|did not|didn't|stopped)\\b[^.\\n]{0,80}\\b(?:${SENSITIVE}|${RULE})\\b`
+		),
+	},
+	{
+		// "I don't enter card numbers": a refusal put as a habit, with no "won't" in it.
+		id: 'dont-sensitive',
+		pattern: anyCase(
+			`\\b(?:i|we)(?: \\w+)? (?:do not|don't|never) (?:\\w+ )?${HANDLING}\\b[^.\\n]{0,60}\\b${SENSITIVE}\\b${NOT_WAITING}`
 		),
 	},
 	{

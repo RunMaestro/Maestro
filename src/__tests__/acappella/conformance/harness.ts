@@ -415,6 +415,7 @@ function createFakeSession(): FakeVoiceSession {
 		hardStop: vi.fn(async () => {}),
 		stopSession: vi.fn(async () => {}),
 		listen: vi.fn(),
+		control: vi.fn(async () => ({ ok: false as const, reason: 'not wired in this harness' })),
 		getState: () => 'listening',
 		emit(event: Partial<VoiceEvent> & { type: VoiceEvent['type'] }) {
 			session.seq += 1;

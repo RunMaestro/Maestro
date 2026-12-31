@@ -641,7 +641,7 @@ export interface VoiceSessionServiceOptions {
 	 *
 	 * Absent means "no gate", which is the mock tier: nothing to be missing.
 	 */
-	checkReadiness?: () => VoiceReadiness | Promise<VoiceReadiness>;
+	checkReadiness?: (origin: VoiceOrigin) => VoiceReadiness | Promise<VoiceReadiness>;
 	/**
 	 * The body of the `provider-state` event, from whoever resolved the pipeline.
 	 *
@@ -741,7 +741,9 @@ export class VoiceSessionService {
 	private readonly onSpeechChunk?: (chunk: TtsChunk) => void;
 	private readonly agentReplyStream?: AgentReplyStream;
 	private readonly focusTarget?: VoiceFocusTarget;
-	private readonly checkReadiness?: () => VoiceReadiness | Promise<VoiceReadiness>;
+	private readonly checkReadiness?: (
+		origin: VoiceOrigin
+	) => VoiceReadiness | Promise<VoiceReadiness>;
 	private readonly getProviderState?: () => Omit<
 		VoiceEventPayload<'provider-state'>,
 		'type'
@@ -1350,7 +1352,7 @@ export class VoiceSessionService {
 		// Before the device, not after: a session that opened the microphone and
 		// then discovered it has nowhere to send the audio has already cost the user
 		// a recording light and an OS permission prompt for nothing.
-		const readiness = await this.checkReadiness?.();
+		const readiness = await this.checkReadiness?.(this.origin);
 		if (
 			this.disposed ||
 			this.stopping ||

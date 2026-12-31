@@ -116,6 +116,20 @@ describe('hostedAgents', () => {
 		});
 	});
 
+	it('opens an agent of the host on this computer with its own files, not over SSH', () => {
+		const host = createMirroredPeer({ peerId: 'host', remoteId: 'local:host', name: 'host' });
+		const agent = { id: 'k1', name: 'Kai', toolType: 'claude-code', cwd: '/work' };
+		const onSsh = { ...agent, sessionSshRemoteConfig: { enabled: true, remoteId: 'studio' } };
+
+		const local = buildHostedAgentSession(host, agent, { station: true });
+		expect(local.sessionSshRemoteConfig).toBeUndefined();
+		expect(local.liftedTo).toMatchObject({ stationRemoteId: 'local:host', agentId: 'k1' });
+		// The host runs this one over SSH, so that is where its files are.
+		expect(buildHostedAgentSession(host, onSsh, { station: true }).sessionSshRemoteConfig).toEqual(
+			onSsh.sessionSshRemoteConfig
+		);
+	});
+
 	describe('resolveHostAgentRef', () => {
 		const peers = {
 			tome: peer('tome', [

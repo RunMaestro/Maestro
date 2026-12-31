@@ -510,12 +510,19 @@ describe('history entry type helpers', () => {
 
 	describe('visibleHistoryEntryTypes', () => {
 		it('drops CUE when the Cue feature is off', () => {
-			expect(visibleHistoryEntryTypes(false)).not.toContain('CUE');
+			const types = visibleHistoryEntryTypes({ cue: false, relay: true });
+			expect(types).toEqual(ALL_HISTORY_ENTRY_TYPES.filter((t) => t !== 'CUE'));
 		});
 
-		it('keeps AGENT regardless of the Cue feature', () => {
-			expect(visibleHistoryEntryTypes(false)).toContain('AGENT');
-			expect(visibleHistoryEntryTypes(true)).toContain('AGENT');
+		it('drops RELAY when there is no plugin and no Relay history', () => {
+			const types = visibleHistoryEntryTypes({ cue: true, relay: false });
+			expect(types).toEqual(ALL_HISTORY_ENTRY_TYPES.filter((t) => t !== 'RELAY'));
+		});
+
+		it('offers every type when both are available', () => {
+			expect(visibleHistoryEntryTypes({ cue: true, relay: true })).toEqual([
+				...ALL_HISTORY_ENTRY_TYPES,
+			]);
 		});
 	});
 

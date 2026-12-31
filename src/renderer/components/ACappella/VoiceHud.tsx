@@ -32,6 +32,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Minus, MicOff } from 'lucide-react';
+import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import type { Theme } from '../../types';
 import { readableTextOn } from '../../../shared/colorContrast';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
@@ -159,6 +160,17 @@ const MIC_ISSUE_MESSAGES: Record<MicIssue, string> = {
 
 function viewport() {
 	return { width: window.innerWidth, height: window.innerHeight };
+}
+
+/** Set Force Send for this session, and say so when the desktop refuses. */
+function setForceSend(enabled: boolean): void {
+	void window.maestro.voice.setForceSend(enabled).catch((error: unknown) =>
+		notifyCenterFlash({
+			message: 'Force Send did not change',
+			detail: error instanceof Error ? error.message : String(error),
+			color: 'yellow',
+		})
+	);
 }
 
 export function VoiceHud({
@@ -674,7 +686,7 @@ export function VoiceHud({
 					void setHoldWhileBusy(command.enabled);
 					break;
 				case 'set-force-send':
-					void window.maestro.voice.setForceSend(command.enabled);
+					setForceSend(command.enabled);
 					break;
 				case 'set-input':
 					void localInputDevices.select(command.deviceId);
@@ -1076,8 +1088,7 @@ export function VoiceHud({
 							checked={forceSendAllowed && sendState.forceSend}
 							disabled={!active || !forceSendAllowed}
 							onChange={(value) => {
-								if (!relayCommand({ type: 'set-force-send', enabled: value }))
-									void window.maestro.voice.setForceSend(value);
+								if (!relayCommand({ type: 'set-force-send', enabled: value })) setForceSend(value);
 							}}
 						/>
 					</div>

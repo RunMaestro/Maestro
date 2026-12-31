@@ -847,7 +847,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **SSH remote lookup:** `getSshRemoteById()` in `src/main/stores/getters.ts`
 - **CPU and memory of a managed process, descendants included:** `sampleProcessUsage(pids)` in `src/main/process-manager/utils/processUsage.ts`
 - **Yielding to the event loop during long main-process work:** `yieldToEventLoop()` in `src/main/utils/concurrency.ts`
-- **Capping how many async tasks run at once (a semaphore):** `ConcurrencyLimiter`, `mapWithConcurrency()` in `src/main/utils/concurrency.ts`
+- **Capping how many async tasks run at once (a semaphore):** `ConcurrencyLimiter`, `mapWithConcurrency()`, `createSingleFlight()` in `src/main/utils/concurrency.ts`
 - **Starting a worker thread or a Node child process from main (heap caps, the shared 4 GB cage):** `startWorkerThread()`, `forkNodeChild()` in `src/main/utils/worker-isolation.ts` (never a bare `new Worker()`)
 - **Whether the browser drawing the page is WebKit (Safari, every iOS browser):** `isWebKitEngine()` in `src/renderer/utils/platformUtils.ts`
 - **AppImage executable path:** `resolveAppImagePath()` in `src/main/utils/app-image.ts`

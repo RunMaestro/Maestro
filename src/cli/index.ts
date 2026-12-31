@@ -329,6 +329,7 @@ const switchMode = lazyFn('core', 'switchMode');
 const interrupt = lazyFn('peer', 'interrupt');
 const tabCmd = lazyNs('peer', 'tabCmd');
 const setBookmark = lazyFn('extra', 'setBookmark');
+const clearError = lazyFn('extra', 'clearError');
 const setTheme = lazyFn('extra', 'setTheme');
 const gloss = lazyFn('extra', 'gloss');
 const themeCmd = lazyNs('extra', 'themeCmd');
@@ -432,6 +433,7 @@ const voiceInputSet = lazyFn('models', 'voiceInputSet');
 const voiceLatency = lazyFn('models', 'voiceLatency');
 const voiceListen = lazyFn('models', 'voiceListen');
 const voiceListenMode = lazyFn('models', 'voiceListenMode');
+const voiceForceSend = lazyFn('models', 'voiceForceSend');
 const voiceDictate = lazyFn('models', 'voiceDictate');
 const voiceMute = lazyFn('models', 'voiceMute');
 const voiceScope = lazyFn('models', 'voiceScope');
@@ -989,7 +991,7 @@ registerGroup(
 			{
 				'--check': 'Connect to those hosts and ask whether each account is signed in',
 				'--find':
-					'Connect to every enabled host, and turn on each account that is signed in there already',
+					'Connect to every enabled host, and turn on each account that is signed in there, except those turned off',
 			},
 			accountHosts,
 		],
@@ -3533,6 +3535,10 @@ registerSubcommands(
 			{ '--tab <tab-id>': 'Stop only this tab (exact id, unique prefix, or "active")' },
 			(agentId, options) => interrupt(agentId, options),
 		],
+		'clear-error <agent-id>': [
+			"Clear an agent's errors on every tab, like Clear Error in the Left Bar right-click menu",
+			(agentId, options) => clearError(agentId, options),
+		],
 	},
 	{ json: true }
 );
@@ -3975,10 +3981,20 @@ registerGroup(
 		],
 		'preview [step-id]': [
 			'Show what asking the Refusal model for a step would send, and send nothing (default: the newest open step)',
+			{
+				'--note <text>':
+					'End the message with this line, such as where to send the result (up to 2000 characters)',
+			},
 			(stepId, options) => tabCmd.tabRefusalsPreview(stepId, options),
 		],
 		'ask [step-id]': [
 			'Ask the Refusal model for a declined step (default: the newest open step)',
+			{
+				'--note <text>':
+					'End the message with this line, such as where to send the result (up to 2000 characters)',
+				'--if-latest':
+					'Send only when nothing was sent in the tab after the step was declined; else exit 1',
+			},
 			(stepId, options) => tabCmd.tabRefusalsAsk(stepId, options),
 		],
 		'dismiss [step-id]': [
@@ -5123,6 +5139,14 @@ voice
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceListenMode);
+
+voice
+	.command('force-send <state>')
+	.description(
+		'Send each spoken request at once (on), or wait until the session is free (off): the HUD Force Send switch. Needs forced parallel execution in Settings'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceForceSend);
 
 voice
 	.command('dictate <state>')

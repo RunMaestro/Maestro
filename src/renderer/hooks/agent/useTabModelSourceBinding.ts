@@ -17,7 +17,9 @@
  *
  * `agent` is the tab's projection of the agent (`projectTabProvider`), so a tab
  * carrying its own model source is what is shown. `owner` is the stored agent
- * and the tab a pick is written to.
+ * and the tab a pick is written to. An `onChange` on it takes the pick instead of
+ * the tab: Edit Queued Message writes its own draft, by the same rule on which
+ * tabs may run on a source.
  */
 
 import { useMemo } from 'react';
@@ -32,10 +34,16 @@ const PROVIDER_TARGET: RunOnTarget = { type: 'provider' };
 
 export function useTabModelSourceBinding(
 	agent: Session | undefined,
-	owner?: { session: Session | undefined; tabId?: string }
+	owner?: {
+		session: Session | undefined;
+		tabId?: string;
+		/** Keep this stable: the binding is rebuilt when it changes. */
+		onChange?: (target: RunOnTarget) => void;
+	}
 ): ModelSourceMenuBinding | undefined {
 	const ownerSession = owner?.session;
 	const ownerTabId = owner?.tabId;
+	const ownerOnChange = owner?.onChange;
 	const sourceAgentId =
 		agent &&
 		ownerSession &&
@@ -54,9 +62,10 @@ export function useTabModelSourceBinding(
 				? {
 						toolType,
 						value: runOn ?? PROVIDER_TARGET,
-						onChange: (target) => pickTabModelSource(sourceAgentId, ownerTabId, target),
+						onChange:
+							ownerOnChange ?? ((target) => pickTabModelSource(sourceAgentId, ownerTabId, target)),
 					}
 				: undefined,
-		[sourceAgentId, ownerTabId, toolType, runOn]
+		[sourceAgentId, ownerTabId, ownerOnChange, toolType, runOn]
 	);
 }

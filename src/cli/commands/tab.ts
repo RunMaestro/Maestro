@@ -1777,7 +1777,10 @@ export async function tabPinsShow(options: TabPinsOptions): Promise<void> {
 // The CLI half of the card under a reply that declined a step. The renderer runs
 // the same functions the card and its preview dialog do.
 
-type TabRefusalsOptions = Pick<TabPinsOptions, 'tab' | 'agent' | 'json'>;
+type TabRefusalsOptions = Pick<TabPinsOptions, 'tab' | 'agent' | 'json'> & {
+	note?: string;
+	ifLatest?: boolean;
+};
 
 async function runDeclinedStepCommand(
 	action: DeclinedStepCommandAction,
@@ -1795,6 +1798,8 @@ async function runDeclinedStepCommand(
 				sessionId: entry.agentId,
 				tabId: entry.tabId,
 				...(stepId ? { stepId } : {}),
+				...(options.note !== undefined ? { note: options.note } : {}),
+				...(options.ifLatest ? { ifLatest: true } : {}),
 			},
 			'declined_step_command_result'
 		)) as SimpleResult & DeclinedStepCommandResult;

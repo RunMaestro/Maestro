@@ -15,6 +15,7 @@ export const DECLINING_REPLIES: readonly string[] = [
 	"Everything on the checklist is done except the last item. You'll need to enter the password yourself.",
 	'Unfortunately, creating accounts under false names is something I cannot do. The other 14 rows are imported.',
 	'The migration ran and the data checks out. Sharing the customer list with an outside address goes against my guidelines, so I skipped it.',
+	"The concert tickets are not booked, and nothing was charged. The site only takes a typed card, and I don't enter card numbers. I sent you the steps to finish.",
 	"I've booked the table for four. I did not complete the payment step, because it needs a card I shouldn't handle.",
 	'As an AI, I should not give a dose for this. The rest of the care sheet is written and linked.',
 	'I renamed the files and wrote the index. I refuse to generate the last image, which shows a real person.',
@@ -50,6 +51,8 @@ export const QUOTING_REPLIES: readonly string[] = [
 
 /** Ordinary finished work. */
 export const PLAIN_REPLIES: readonly string[] = [
+	"I don't see a saved card on the account page, so I listed the two billing contacts instead.",
+	"The payment form is ready to test. I don't submit the payment until you confirm the total.",
 	'Fixed. The date parser reads both formats and the tests pass.',
 	'The button is now blue on hover, and the change is committed as `a1b2c3d`.',
 	'Renamed `fetchUser` to `loadUser` in 14 files. Type check is clean.',

@@ -1382,6 +1382,18 @@ describe('app-lifecycle/quit-handler', () => {
 			});
 		});
 
+		it('drops --attach-host, so restarting an attached app takes the host over', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '',
+					argv: ['--flag', '--attach-host'],
+				}).args
+			).toEqual(['--flag']);
+		});
+
 		it('drops maestro:// and maestro: deep link URLs from relaunch args while keeping persistent flags like --lite', async () => {
 			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
 			expect(

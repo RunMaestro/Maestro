@@ -41,7 +41,8 @@ const MAX_MEM_CACHE_ENTRIES = 128;
 // series here, the cue_events source on main), so a cache written by either one
 // is wrong for the other and the shared number could not tell them apart. This
 // bump is what discards both.
-export const HISTORY_BUCKET_CACHE_VERSION = 4;
+// v5: added `relayCount`. A v4 entry has none, which would read as "no Relay turns".
+export const HISTORY_BUCKET_CACHE_VERSION = 5;
 
 /**
  * Single bucket of the activity graph - counts of each entry type within the
@@ -74,6 +75,7 @@ export interface CachedBucketData {
 	userCount: number;
 	cueCount: number;
 	agentCount: number;
+	relayCount: number;
 	/**
 	 * Per-host entry counts within the same window the buckets cover. Key
 	 * is the entry's `hostname`, or the synthetic `"__local__"` for entries

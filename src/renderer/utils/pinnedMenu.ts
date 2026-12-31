@@ -8,7 +8,11 @@
  * (`bottom`/`right` where needed) and the browser grows the menu away from it.
  */
 
-import type { ModalResizeAnchor, ModalResizeDirection } from '../hooks/ui/useResizableModal';
+import type {
+	ModalResizeAnchor,
+	ModalResizeCorner,
+	ModalResizeDirection,
+} from '../hooks/ui/useResizableModal';
 import type { ModalSize, ModalViewport } from './modalSizing';
 
 /** Gap kept between the menu and the window's edges. */
@@ -35,8 +39,8 @@ export interface PinnedMenu {
 	style: { left?: number; right?: number; top?: number; bottom?: number };
 	/** The most the menu may grow to from that corner. */
 	room: ModalSize;
-	/** The handles that move away from the pinned corner. */
-	directions: readonly ModalResizeDirection[];
+	/** The handles that move away from the pinned corner: its two edges, then the free corner. */
+	directions: readonly [ModalResizeDirection, ModalResizeDirection, ModalResizeCorner];
 }
 
 /**

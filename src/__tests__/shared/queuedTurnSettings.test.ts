@@ -12,7 +12,11 @@ import {
 	queuedItemRunsReadOnly,
 	queuedTurnOverrides,
 	withQueuedTurnOverrides,
+	withQueuedTurnTarget,
+	withWireTurnSettings,
 } from '../../shared/queuedTurnSettings';
+import { parseQueuedTurnEdit, type TurnOverrides } from '../../shared/maestro-lib/client/types';
+import type { AutoRouteStamp } from '../../shared/autoTurn';
 
 const item = {
 	id: 'q1',
@@ -29,6 +33,7 @@ describe('withQueuedTurnOverrides', () => {
 		expect(withQueuedTurnOverrides(item, { model: 'opus' }).turnSettings).toEqual({
 			model: 'opus',
 			effort: 'low',
+			runOn: { type: 'provider' },
 		});
 		expect(withQueuedTurnOverrides(item, { effort: 'high' }).turnSettings).toEqual({
 			model: 'sonnet',
@@ -63,6 +68,54 @@ describe('withQueuedTurnOverrides', () => {
 
 	it('leaves turnSettings alone when only read-only is overridden', () => {
 		expect(withQueuedTurnOverrides(item, { readOnly: true }).turnSettings).toBe(item.turnSettings);
+	});
+});
+
+describe("a sender's overrides on a message frozen on a Local Models source", () => {
+	const source = { type: 'source' as const, endpointId: 'ep-ollama', model: 'qwen3:latest' };
+	const provider = { type: 'provider' as const };
+	const route = { engine: 'jev', tier: 'low', effort: 'low' } as unknown as AutoRouteStamp;
+	const frozen = {
+		provider: 'claude-code' as const,
+		model: 'opus',
+		effort: 'low',
+		runOn: source,
+		routing: { runOn: source },
+	};
+	const settingsOf = (turnSettings: object, overrides: TurnOverrides) =>
+		withQueuedTurnOverrides({ turnSettings }, overrides).turnSettings;
+
+	it('keeps the provider and the place when only effort or the program changes', () => {
+		expect(settingsOf(frozen, { effort: 'high' })).toEqual({ ...frozen, effort: 'high' });
+		expect(settingsOf(frozen, { cyberAccessProgram: 'standard' })).toEqual({
+			...frozen,
+			cyberAccessProgram: 'standard',
+		});
+	});
+
+	it('runs on the provider when the sender names another model', () => {
+		expect(settingsOf(frozen, { model: 'sonnet' })).toEqual({
+			...frozen,
+			model: 'sonnet',
+			runOn: provider,
+			routing: { runOn: provider },
+		});
+	});
+
+	it('stays on the source when the sender echoes the frozen model, or names Auto', () => {
+		expect(settingsOf(frozen, { model: 'opus', effort: 'high' })).toEqual({
+			...frozen,
+			effort: 'high',
+		});
+		expect(settingsOf(frozen, { model: 'auto' })).toEqual({ ...frozen, model: 'auto' });
+	});
+
+	it("keeps the router's answer while the message stays on Auto, and drops it off Auto", () => {
+		const routed = { ...frozen, model: 'auto', route };
+		expect(settingsOf(routed, { effort: 'high' })).toEqual({ ...routed, effort: 'high' });
+		expect(settingsOf(routed, { model: 'sonnet' })).not.toHaveProperty('route');
+		// The item it was built from is not changed.
+		expect(routed.route).toBe(route);
 	});
 });
 
@@ -118,5 +171,54 @@ describe('queuedItemRunsReadOnly', () => {
 		);
 		expect(queuedItemRunsReadOnly({ turnReadOnly: false }, planTab)).toBe(false);
 		expect(queuedItemRunsReadOnly({ turnReadOnly: true }, openTab)).toBe(true);
+	});
+});
+
+describe('an edit to a message frozen on a Local Models source', () => {
+	const source = { type: 'source' as const, endpointId: 'ep-ollama', model: 'qwen3:latest' };
+	const frozen = {
+		provider: 'claude-code' as const,
+		model: 'opus',
+		effort: 'low',
+		runOn: source,
+		routing: { runOn: source },
+	};
+
+	it('moves the message and the place Auto reads together', () => {
+		expect(withQueuedTurnTarget(frozen, { type: 'provider' })).toEqual({
+			...frozen,
+			runOn: { type: 'provider' },
+			routing: { runOn: { type: 'provider' } },
+		});
+	});
+
+	it('keeps what the wire does not carry when the edit names no place', () => {
+		expect(withWireTurnSettings(frozen, { model: 'opus', effort: 'low' })).toEqual(frozen);
+		// A field left out is the default; the source still holds.
+		expect(withWireTurnSettings(frozen, { effort: 'high' })).toEqual({
+			...frozen,
+			model: undefined,
+			effort: 'high',
+		});
+	});
+
+	it('takes the provider off the wire as a place, and never a source', () => {
+		const parsed = (runOn: unknown) =>
+			parseQueuedTurnEdit({ text: 'x', turnSettings: { model: 'sonnet', runOn } });
+		expect(parsed({ type: 'provider' })).toEqual({
+			edit: { text: 'x', turnSettings: { model: 'sonnet', runOn: { type: 'provider' } } },
+		});
+		expect(parsed(source)).toEqual({ edit: { text: 'x', turnSettings: { model: 'sonnet' } } });
+	});
+
+	it('leaves the source when the edit names the provider', () => {
+		expect(
+			withWireTurnSettings(frozen, { model: 'sonnet', runOn: { type: 'provider' } })
+		).toMatchObject({
+			provider: 'claude-code',
+			model: 'sonnet',
+			runOn: { type: 'provider' },
+			routing: { runOn: { type: 'provider' } },
+		});
 	});
 });

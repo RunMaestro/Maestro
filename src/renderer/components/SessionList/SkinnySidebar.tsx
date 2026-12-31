@@ -175,7 +175,6 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 				<AgentModalButton
 					theme={theme}
 					className="flex h-6 w-8 shrink-0 items-center justify-center rounded transition-colors hover:bg-white/10"
-					hideWhenIdle
 				/>
 			)}
 			<PluginUiItemsSlot surface="activity-bar" />

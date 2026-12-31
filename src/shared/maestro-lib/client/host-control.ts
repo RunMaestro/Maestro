@@ -14,6 +14,8 @@ import type { RuntimeLockInfo } from '../runtime/data-dir-lock';
 /** A run in flight, as the host reports it. */
 export interface HostRunSummary {
 	agentId: string;
+	/** Absent from a host that predates it. */
+	agentName?: string;
 	kind: 'playbook' | 'goal';
 	startedAt: number;
 	/** Parked on an error or a gate, waiting for an answer. */
@@ -24,6 +26,8 @@ export interface HostRunSummary {
 export interface HostWork {
 	/** Chat turns running now. */
 	turns: number;
+	/** The agents those turns belong to, by name. Absent from a host that predates it. */
+	turnAgents?: Array<{ agentId: string; name: string }>;
 	runs: HostRunSummary[];
 	/** Group chats whose moderator or a participant is working. Absent from a host that predates group chats. */
 	rounds?: number;
@@ -69,6 +73,12 @@ export interface HostStatusReport {
 export type HostStopReply =
 	| { stopping: true }
 	| { stopping: false; reason: 'work-in-flight'; work: HostWork };
+
+/**
+ * How long a refused `hold` stop keeps new work back. Each further ask renews it, so a caller that
+ * goes away, or whose user cancels, needs no message to undo it: the host goes on by itself.
+ */
+export const HAND_OVER_HOLD_MS = 10_000;
 
 export const HOST_STATUS_MESSAGE = 'host_status';
 export const HOST_STATUS_REPLY = 'host_status_result';
@@ -125,15 +135,23 @@ export function requestHostStatus(
 /**
  * Ask the host to stop. It refuses while a turn, an Auto Run, or a Cue run is in flight unless
  * `force`; a refusal is a value, not a throw, so the caller can name the work.
+ *
+ * With `hold`, a host that refuses also starts nothing new for `HAND_OVER_HOLD_MS`, so a caller that
+ * keeps asking sees the work run out. Messages sent meanwhile wait on disk for whoever takes the
+ * directory next. A host that predates it ignores the field and only refuses.
  */
 export function requestHostStop(
 	userDataDir: string,
-	input: { force?: boolean },
+	input: { force?: boolean; hold?: boolean },
 	options: HostControlOptions = {}
 ): Promise<HostStopReply> {
 	return withHost(userDataDir, options, async (connection) => {
 		const reply = await connection.sendCommand<HostStopReply & { type: string }>(
-			{ type: HOST_STOP_MESSAGE, force: input.force === true },
+			{
+				type: HOST_STOP_MESSAGE,
+				force: input.force === true,
+				...(input.hold ? { hold: true } : {}),
+			},
 			HOST_STOP_REPLY
 		);
 		return reply.stopping

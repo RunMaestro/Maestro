@@ -40,6 +40,8 @@ describe('digestFormatInstructions', () => {
 		expect(DIGEST_ACCURACY_RULES).toMatch(/not an app or a window/);
 		expect(DIGEST_ACCURACY_RULES).toMatch(/one-time code/);
 		expect(DIGEST_ACCURACY_RULES).toMatch(/drafts of one message/);
+		expect(DIGEST_ACCURACY_RULES).toMatch(/"@maestro" in a message is a request for help/);
+		expect(DIGEST_ACCURACY_RULES).toMatch(/a role, a plan, or a part in the work/);
 		expect(DIGEST_ACCURACY_RULES).not.toMatch(DASHES);
 	});
 

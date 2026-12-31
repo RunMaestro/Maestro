@@ -45,14 +45,17 @@ export const DIGEST_SECTIONS = {
 /**
  * Rules for what a digest may claim. These fix the mistakes small models
  * make on this record: a contact's name read as a window, a page's text
- * reported instead of what the person typed, and an outcome guessed from a
- * step that was only started.
+ * reported instead of what the person typed, an outcome guessed from a step
+ * that was only started, a request to `@maestro` read as talk about Maestro,
+ * and a role or plan nobody stated.
  */
 export const DIGEST_ACCURACY_RULES = [
 	'Use only what the record shows. Do not guess, and do not add advice.',
 	'When the person typed or sent text, report what they wrote, not what the page around it said.',
 	'Several commits of the same field, each extending the one before, are drafts of one message: report only the last.',
 	'A name in a chat, message list, or email is a person or a conversation, not an app or a window.',
+	'"@maestro" in a message is a request for help sent to the Maestro assistant, and a reply from "Maestro" is its answer. Report what was asked about; the subject is not Maestro itself unless the message says so.',
+	'Do not give a person, agent, or company a role, a plan, or a part in the work that the record does not state. When someone tells of work already done, do not call it a proposal or a plan.',
 	'Say an action finished only when the record shows it finished. A form that was filled in but not seen to submit is open, not done.',
 	'Never repeat a password, key, token, card number, one-time code, or anything that looks like one.',
 	'Do not name the account, email address, or username used to sign in to anything, and do not mention sign-in, two-factor, or verification steps. Name the service only.',

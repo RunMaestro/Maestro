@@ -17,7 +17,7 @@ import {
 	createAgentErrorApi,
 } from './settings';
 import { createContextApi } from './context';
-import { createWebApi, createWebserverApi, createLiveApi } from './web';
+import { createWebApi, createWebserverApi, createRemoteAccessApi, createLiveApi } from './web';
 import { createWebLoginApi } from './webLogin';
 import { createComputerHistoryApi } from './computerHistory';
 import { createFederationApi } from './federation';
@@ -148,6 +148,8 @@ export function createMaestroApi() {
 
 		// Web Server API
 		webserver: createWebserverApi(),
+		// Remote Desktop Access controls (desktop only)
+		remoteAccess: createRemoteAccessApi(),
 
 		// Live Session API
 		live: createLiveApi(),
@@ -401,6 +403,7 @@ export {
 	// Web interface
 	createWebApi,
 	createWebserverApi,
+	createRemoteAccessApi,
 	createLiveApi,
 	// Web Login accounts
 	createWebLoginApi,

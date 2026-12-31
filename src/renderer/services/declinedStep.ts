@@ -134,11 +134,12 @@ function refusalModelRunsHere(): boolean {
 	return found.ok && endpointModelRunsHere(found.endpoint, slot.model);
 }
 
-function followUpMessage(step: string): string {
+function followUpMessage(step: string, note?: string): string {
 	return [
 		`One step of the work above was left undone: ${step}`,
 		'Do that step only. Everything else is finished, so do not repeat it.',
 		'Secrets were removed from the conversation above. If the step needs one, say which one and stop.',
+		...(note ? [note] : []),
 	].join('\n\n');
 }
 
@@ -151,7 +152,8 @@ export type DeclinedStepRequest =
 export function prepareDeclinedStep(
 	sessionId: string,
 	tabId: string,
-	stepId: string
+	stepId: string,
+	note?: string
 ): DeclinedStepRequest {
 	const session = getSessionById(sessionId);
 	const tab = getSessionAiTab(sessionId, tabId);
@@ -168,7 +170,7 @@ export function prepareDeclinedStep(
 	const request = before.filter((candidate) => candidate.source === 'user').pop()?.text ?? '';
 	const { step, quote, readOnly } = entry.declinedStep;
 	const context = excerptForReask(before, `${step}\n${quote}\n${request}`, plan.window);
-	const message = redactForModel(followUpMessage(step));
+	const message = redactForModel(followUpMessage(step, note));
 	return {
 		ok: true,
 		settings: plan.settings,
@@ -249,12 +251,25 @@ function summarize(sessionId: string, tabId: string): DeclinedStepSummary[] {
 		}));
 }
 
+/** Whether anything was sent in the tab, or waits to be, after the step was declined. */
+function tabMovedOn(sessionId: string, tabId: string, stepId: string): boolean {
+	const logs = getSessionAiTab(sessionId, tabId)?.logs ?? [];
+	const at = logs.findIndex((entry) => entry.id === stepId);
+	const queue = getSessionById(sessionId)?.executionQueue ?? [];
+	return (
+		logs.slice(at + 1).some((entry) => entry.source === 'user') ||
+		queue.some((item) => item.tabId === tabId)
+	);
+}
+
 /** Run one `maestro-cli tab refusals` command. Expected failures are answers, not throws. */
 export function runRemoteDeclinedStepCommand({
 	action,
 	sessionId,
 	tabId,
 	stepId,
+	note,
+	ifLatest,
 }: DeclinedStepCommandRequest): DeclinedStepCommandResult {
 	if (!getSessionAiTab(sessionId, tabId)) {
 		return { success: false, error: `AI tab not found: ${tabId}` };
@@ -284,7 +299,14 @@ export function runRemoteDeclinedStepCommand({
 		dismissDeclinedStep(sessionId, tabId, target.id);
 		return { success: true, steps: summarize(sessionId, tabId) };
 	}
-	const request = prepareDeclinedStep(sessionId, tabId, target.id);
+	if (action === 'ask' && ifLatest && tabMovedOn(sessionId, tabId, target.id)) {
+		return {
+			success: false,
+			error: 'Not sent: the tab has a newer message than this step',
+			steps,
+		};
+	}
+	const request = prepareDeclinedStep(sessionId, tabId, target.id, note);
 	if (!request.ok) return { success: false, error: request.message, steps };
 	if (action === 'ask') {
 		const problem = askDeclinedStep(sessionId, tabId, request);

@@ -2131,8 +2131,11 @@ async function steer(messageId: string | undefined): Promise<string | null> {
 	}
 }
 
-/** Open a turn's tab in the main window. Keeps the chat if the tab was hidden. */
-function reveal(messageId: string | undefined): string | null {
+/**
+ * Open a turn's tab in the main window. Keeps the chat if the tab was hidden.
+ * `background` gives the tab its chip and leaves this window where it is.
+ */
+function reveal(messageId: string | undefined, background: boolean): string | null {
 	const session = findSession(chat.sessionId);
 	const turn = messageId
 		? chat.turns.find((t) => t.id === messageId)
@@ -2150,7 +2153,7 @@ function reveal(messageId: string | undefined): string | null {
 				: setChatPersistence(true);
 		if (error) return error;
 	}
-	jumpToAgent(session.id, { tabId: tab.id });
+	if (!background) jumpToAgent(session.id, { tabId: tab.id });
 	return null;
 }
 
@@ -2453,7 +2456,7 @@ export async function runQuickChatCommand(
 			break;
 		}
 		case 'reveal':
-			error = reveal(command.messageId);
+			error = reveal(command.messageId, command.background === true);
 			break;
 		case 'stop':
 			await stop();

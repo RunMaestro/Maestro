@@ -1,15 +1,16 @@
 /**
- * What Sign in Everywhere shows: the accounts, the hosts, the pairs the user
- * turned on, and what each host last said. The main process owns all of it
+ * What Sign in Everywhere shows: the accounts, the hosts, the pairs that are on,
+ * and what each host last said. Every host is asked when the window opens, and
+ * its row fills in as soon as it answers. The main process owns all of it
  * (`src/main/host-sign-in/`); this holds the last answer while the window is open.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+	parseSignInTargets,
 	signInTargetKey,
 	type HostSignInStatus,
 	type SignInOverview,
-	type SignInSearch,
 	type SignInTarget,
 } from '../../../shared/hostSignIn';
 import { ipcErrorMessage } from '../../../shared/serializeError';
@@ -20,15 +21,17 @@ export interface HostSignInView {
 	statuses: ReadonlyMap<string, HostSignInStatus>;
 	/** Pairs being asked right now, by {@link signInTargetKey}. */
 	checking: ReadonlySet<string>;
-	/** True once every turned-on pair has been asked for the first time. */
+	/** Hosts a search still waits for, by remote id. */
+	asking: ReadonlySet<string>;
+	/** Why a host could not be asked, by remote id. */
+	problems: ReadonlyMap<string, string>;
+	/** True once every host has been asked for the first time. */
 	checkedOnce: boolean;
 	error: string | null;
-	/** Ask every turned-on pair, or only these. Returns what the hosts said. */
-	check: (only?: SignInTarget[]) => Promise<HostSignInStatus[]>;
-	/** True while every host is asked which accounts it has. */
-	finding: boolean;
-	/** Turn on every pair that is signed in already. Null when the search failed. */
-	find: () => Promise<SignInSearch | null>;
+	/** Ask about these pairs only. Returns what the hosts said. */
+	check: (asked: SignInTarget[]) => Promise<HostSignInStatus[]>;
+	/** Ask every host again, and turn on each pair that is signed in there. */
+	search: () => Promise<void>;
 	setTarget: (target: SignInTarget, included: boolean) => Promise<void>;
 }
 
@@ -36,7 +39,8 @@ export function useHostSignIn(): HostSignInView {
 	const [overview, setOverview] = useState<SignInOverview | null>(null);
 	const [statuses, setStatuses] = useState<ReadonlyMap<string, HostSignInStatus>>(new Map());
 	const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
-	const [finding, setFinding] = useState(false);
+	const [asking, setAsking] = useState<ReadonlySet<string>>(new Set());
+	const [problems, setProblems] = useState<ReadonlyMap<string, string>>(new Map());
 	const [checkedOnce, setCheckedOnce] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const overviewRef = useRef<SignInOverview | null>(null);
@@ -55,9 +59,7 @@ export function useHostSignIn(): HostSignInView {
 	}, []);
 
 	const check = useCallback(
-		async (only?: SignInTarget[]): Promise<HostSignInStatus[]> => {
-			const asked = only ?? overviewRef.current?.targets ?? [];
-			if (asked.length === 0) return [];
+		async (asked: SignInTarget[]): Promise<HostSignInStatus[]> => {
 			const keys = asked.map(signInTargetKey);
 			setChecking((current) => new Set([...current, ...keys]));
 			try {
@@ -79,21 +81,38 @@ export function useHostSignIn(): HostSignInView {
 		[showStatuses]
 	);
 
-	const find = useCallback(async (): Promise<SignInSearch | null> => {
-		setFinding(true);
+	useEffect(
+		() =>
+			window.maestro.hostSignIn.onAnswer(({ remoteId, statuses: fresh, problem }) => {
+				showStatuses(fresh);
+				const current = overviewRef.current;
+				if (current) {
+					showOverview({ ...current, targets: parseSignInTargets([...current.targets, ...fresh]) });
+				}
+				setProblems((known) => {
+					const next = new Map(known);
+					if (problem) next.set(remoteId, problem);
+					else next.delete(remoteId);
+					return next;
+				});
+				setAsking((waiting) => new Set([...waiting].filter((id) => id !== remoteId)));
+			}),
+		[showOverview, showStatuses]
+	);
+
+	const search = useCallback(async () => {
+		setAsking(new Set(overviewRef.current?.hosts.map((host) => host.remoteId)));
 		try {
-			const search = await window.maestro.hostSignIn.find();
+			// The statuses came with each answer. Showing them again here could undo
+			// what a login has changed since.
+			showOverview(await window.maestro.hostSignIn.find());
 			setError(null);
-			showStatuses(search.statuses);
-			showOverview(search);
-			return search;
 		} catch (err) {
 			setError(ipcErrorMessage(err));
-			return null;
 		} finally {
-			setFinding(false);
+			setAsking(new Set());
 		}
-	}, [showOverview, showStatuses]);
+	}, [showOverview]);
 
 	useEffect(() => {
 		let disposed = false;
@@ -102,7 +121,7 @@ export function useHostSignIn(): HostSignInView {
 				const first = await window.maestro.hostSignIn.overview();
 				if (disposed) return;
 				showOverview(first);
-				await check();
+				await search();
 				if (!disposed) setCheckedOnce(true);
 			} catch (err) {
 				if (!disposed) setError(ipcErrorMessage(err));
@@ -111,7 +130,7 @@ export function useHostSignIn(): HostSignInView {
 		return () => {
 			disposed = true;
 		};
-	}, [check, showOverview]);
+	}, [search, showOverview]);
 
 	const setTarget = useCallback(
 		async (target: SignInTarget, included: boolean) => {
@@ -127,5 +146,16 @@ export function useHostSignIn(): HostSignInView {
 		[check, showOverview]
 	);
 
-	return { overview, statuses, checking, checkedOnce, error, check, finding, find, setTarget };
+	return {
+		overview,
+		statuses,
+		checking,
+		asking,
+		problems,
+		checkedOnce,
+		error,
+		check,
+		search,
+		setTarget,
+	};
 }

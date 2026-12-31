@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { formatCount } from '../../../shared/formatters';
 import { TRANSLATION_HOLD_REASON_MAX_CHARS } from '../../../shared/maestro-lib/translation/limitations';
+import { translationArtifact } from '../../../shared/maestro-lib/translation/identity';
+import { projectResourceDefinition } from '../../../shared/maestro-lib/translation/resources';
 import {
 	migrationHoldsTab,
 	pendingTranslationSource,
@@ -240,6 +242,30 @@ describe('translate at send', () => {
 		expect(session.providerMigration).toBeUndefined();
 		expect(await prepareTabForSend('tab', 'codex', host)).toBe('translated');
 		expect(host.translate).toHaveBeenCalledTimes(2);
+	});
+	it('never holds a send because the project has skills, and still lists them', async () => {
+		// The 2026-12-30 repro: a Codex -> Claude send held on `skill-runtime-bindings (6)` alone.
+		const { host, plan } = scenario();
+		plan.limitations = ['one', 'two'].flatMap(
+			(name) =>
+				projectResourceDefinition(
+					translationArtifact(
+						'skill',
+						`/source/${name}/SKILL.md`,
+						`.claude/skills/${name}/SKILL.md`,
+						Buffer.from(`---\nname: ${name}\ndescription: Portable\n---\nBody`)
+					),
+					'codex'
+				).limitations
+		);
+		expect(plan.limitations.map(({ code, severity }) => [code, severity])).toEqual([
+			['skill-runtime-bindings', 'warning'],
+			['skill-runtime-bindings', 'warning'],
+		]);
+		expect(await prepareTabForSend('tab', 'codex', host)).toBe('translated');
+		// A send never asks to install resources, so no skill file is written for it to accept.
+		for (const [request] of host.translate.mock.calls)
+			expect(request).not.toHaveProperty('projectResourcesIntoRepo');
 	});
 	it('groups a limitation repeated for every record into one counted line', async () => {
 		// Bench Lab, 2026-12: 10,063 unreadable records made a 925,190-character queued card.

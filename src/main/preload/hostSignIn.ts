@@ -6,7 +6,10 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
+import { HOST_SIGN_IN_ANSWER_CHANNEL } from '../../shared/hostSignIn';
 import type {
+	HostSignInAnswer,
 	SignInOverview,
 	SignInReport,
 	SignInSearch,
@@ -23,6 +26,9 @@ export function createHostSignInApi() {
 			ipcRenderer.invoke('hostSignIn:check', only),
 		/** Ask every enabled host which accounts it is signed in to, and turn those pairs on. */
 		find: (): Promise<SignInSearch> => ipcRenderer.invoke('hostSignIn:find'),
+		/** Each host's answer to `find`, as it arrives. Returns the unsubscribe. */
+		onAnswer: (callback: (answer: HostSignInAnswer) => void): (() => void) =>
+			subscribeIpc(HOST_SIGN_IN_ANSWER_CHANNEL, callback),
 		setTarget: (target: SignInTarget, included: boolean): Promise<SignInOverview> =>
 			ipcRenderer.invoke('hostSignIn:setTarget', target, included),
 	};

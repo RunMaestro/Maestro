@@ -53,7 +53,15 @@ vi.mock('../../main/group-chat/output-parser', () => ({
 
 const IDLE_MS = 10 * 60 * 1000;
 const HARD_MS = 30 * 60 * 1000;
-const LISTENED = ['data', 'thinking-chunk', 'tool-execution', 'usage', 'exit', 'session-id'];
+const LISTENED = [
+	'data',
+	'thinking-chunk',
+	'tool-execution',
+	'usage',
+	'exit',
+	'session-id',
+	'agent-error',
+];
 
 function request(overrides: Partial<CrossAgentRequest> = {}): CrossAgentRequest {
 	return {
@@ -121,6 +129,7 @@ function harness(
 					available: true,
 					fullAccessArgs: ['--dangerously-skip-permissions'],
 					readOnlyArgs: definition.readOnlyArgs,
+					resumeArgs: definition.resumeArgs,
 					defaultEnvVars: definition.defaultEnvVars,
 					readOnlyEnvOverrides: definition.readOnlyEnvOverrides,
 					readOnlyCliEnforced: true,
@@ -403,7 +412,10 @@ describe('the desktop consult runner', () => {
 	});
 
 	it('does not treat a resume id as a resume when the agent cannot resume', async () => {
-		const { dispatch } = harness({ request: { resumeAgentSessionId: 'prov-1' } });
+		const { dispatch } = harness({
+			request: { resumeAgentSessionId: 'prov-1' },
+			agent: { resumeArgs: undefined },
+		});
 		await dispatch();
 
 		const config = vi.mocked(spawnGroupChatAgent).mock.calls[0][0];
@@ -549,6 +561,116 @@ describe('the desktop consult runner', () => {
 		emitExit(7);
 
 		expect(chunks[0].error).toContain('produced no visible output (exit code 7)');
+	});
+
+	describe('resuming a consult session the provider no longer has (#2487)', () => {
+		const resumed = () => {
+			const h = harness({ request: { resumeAgentSessionId: 'dead-session' } });
+			const emit = (event: string, payload: unknown) =>
+				h.processManager.emit(event, 'cross-agent-r1', payload);
+			// maestro-p's order: an init naming the dead id, the error, then exit 9.
+			const failResume = async () => {
+				emit('session-id', 'dead-session');
+				emit('agent-error', { type: 'session_not_found' });
+				h.emitExit(9);
+				// The fresh start awaits the system prompt again before it spawns.
+				await vi.advanceTimersByTimeAsync(0);
+			};
+			return { ...h, emit, failResume };
+		};
+		const spawnArgs = (call: number) => vi.mocked(spawnGroupChatAgent).mock.calls[call][0].args;
+
+		it('answers from a fresh session and hands back its id', async () => {
+			const { chunks, dispatch, emit, emitData, emitExit, failResume } = resumed();
+			await dispatch();
+			expect(spawnArgs(0)).toEqual(expect.arrayContaining(['--resume', 'dead-session']));
+
+			await failResume();
+			expect(chunks).toHaveLength(0);
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(2);
+			expect(spawnArgs(1)).not.toContain('--resume');
+
+			emit('session-id', 'fresh-session');
+			emitData('the answer');
+			emitExit(0);
+
+			expect(chunks).toHaveLength(1);
+			expect(chunks[0]).toMatchObject({
+				chunk: 'the answer',
+				done: true,
+				targetAgentSessionId: 'fresh-session',
+			});
+			expect(chunks[0].error).toBeUndefined();
+		});
+
+		it('retries once, then reports the failure', async () => {
+			const { chunks, dispatch, failResume } = resumed();
+			await dispatch();
+
+			await failResume();
+			await failResume();
+
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(2);
+			expect(chunks).toHaveLength(1);
+			expect(chunks[0].error).toContain('exit code 9');
+			expect(chunks[0].targetAgentSessionId).toBeUndefined();
+		});
+
+		it('does not repeat work the target already started, and names the lost session', async () => {
+			const { chunks, dispatch, emitTool, failResume } = resumed();
+			await dispatch();
+
+			emitTool();
+			await failResume();
+
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(1);
+			expect(chunks[0].error).toContain('transcript no longer exists');
+		});
+
+		it('keeps naming the lost session when the fresh retry also fails', async () => {
+			const { chunks, dispatch, emitExit, failResume } = resumed();
+			await dispatch();
+
+			await failResume();
+			emitExit(1);
+
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(2);
+			expect(chunks).toHaveLength(1);
+			expect(chunks[0].error).toContain('transcript no longer exists');
+			expect(chunks[0].error).toContain('exit code 1');
+		});
+
+		it('does not retry a resume that failed for another reason', async () => {
+			const { chunks, dispatch, emit, emitExit } = resumed();
+			await dispatch();
+
+			emit('agent-error', { type: 'rate_limited' });
+			emitExit(1);
+
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(1);
+			expect(chunks).toHaveLength(1);
+		});
+
+		it('kills the fresh process when Stop lands while it is spawning', async () => {
+			const { chunks, dispatch, failResume, processManager } = resumed();
+			await dispatch();
+
+			let spawned!: (result: { pid: number; success: boolean }) => void;
+			vi.mocked(spawnGroupChatAgent).mockReturnValueOnce(
+				new Promise((resolve) => {
+					spawned = resolve;
+				})
+			);
+			await failResume();
+			cancelCrossAgentRequestsForSource('src');
+			processManager.kill.mockClear();
+			spawned({ pid: 124, success: true });
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(processManager.kill).toHaveBeenCalledWith('cross-agent-r1');
+			expect(chunks).toHaveLength(1);
+			expect(chunks[0].canceled).toBe(true);
+		});
 	});
 
 	it('kills the process and flushes the partial output once it goes silent', async () => {

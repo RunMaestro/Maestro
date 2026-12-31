@@ -24,6 +24,7 @@ import { HistoryHelpModal } from './HistoryHelpModal';
 import { useHistoryPagination } from '../hooks/history/useHistoryPagination';
 import type { PaginatedPage } from '../hooks/history/useHistoryPagination';
 import { useExpandedCueGroups } from '../hooks/history/useExpandedCueGroups';
+import { useVisibleHistoryEntryTypes } from '../hooks/history/useVisibleHistoryEntryTypes';
 import {
 	ActivityGraph,
 	HistoryEntryItem,
@@ -59,7 +60,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { logger } from '../utils/logger';
 import { RIGHT_PANEL_COMPACT_THRESHOLD } from '../constants/rightPanel';
 import { readableTextOn } from '../../shared/colorContrast';
-import { createHistorySearchMatcher, visibleHistoryEntryTypes } from '../../shared/history';
+import { createHistorySearchMatcher } from '../../shared/history';
 import { EmptyStatePlaceholder } from './ui/EmptyStatePlaceholder';
 import { EscCloseButton } from './ui/EscCloseButton';
 import { SemanticMatchLine, SemanticSearchRow } from './SemanticSearch';
@@ -157,7 +158,8 @@ export const HistoryPanel = React.memo(
 		const shortcuts = useSettingsStore((s) => s.shortcuts);
 		const rightPanelWidth = useSettingsStore((s) => s.rightPanelWidth);
 		const compact = rightPanelWidth < RIGHT_PANEL_COMPACT_THRESHOLD;
-		const visibleTypes: HistoryEntryType[] = visibleHistoryEntryTypes(maestroCueEnabled);
+		const [relayCount, setRelayCount] = useState<number | undefined>(undefined);
+		const visibleTypes = useVisibleHistoryEntryTypes(relayCount);
 
 		// History source-type filters (USER/AUTO/CUE) are persisted per-agent so
 		// each agent keeps its own selection across switches and app restarts.
@@ -425,11 +427,13 @@ export const HistoryPanel = React.memo(
 				setGraphBuckets(data.buckets);
 				setGraphRange({ start: data.earliestTimestamp, end: data.latestTimestamp });
 				setGraphHostCounts(data.hostCounts);
+				setRelayCount(data.relayCount);
 			} catch (error) {
 				logger.error('Failed to load history graph data:', undefined, error);
 				setGraphBuckets(undefined);
 				setGraphRange(undefined);
 				setGraphHostCounts(undefined);
+				setRelayCount(undefined);
 			}
 		}, [historySource, graphLookbackHours]);
 
@@ -1256,7 +1260,11 @@ export const HistoryPanel = React.memo(
 
 				{/* Help Modal */}
 				{helpModalOpen && (
-					<HistoryHelpModal theme={theme} onClose={() => setHelpModalOpen(false)} />
+					<HistoryHelpModal
+						theme={theme}
+						onClose={() => setHelpModalOpen(false)}
+						showRelay={visibleTypes.includes('RELAY')}
+					/>
 				)}
 			</div>
 		);

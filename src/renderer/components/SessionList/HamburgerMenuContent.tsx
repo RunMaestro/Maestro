@@ -6,7 +6,6 @@ import {
 	Plus,
 	Settings,
 	Keyboard,
-	KeyRound,
 	ScanEye,
 	ScrollText,
 	Cpu,
@@ -15,7 +14,6 @@ import {
 	Globe,
 	BookOpen,
 	BarChart3,
-	Bot,
 	Music,
 	Command,
 	Zap,
@@ -51,7 +49,6 @@ import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
-import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
@@ -63,6 +60,8 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
+import { openCommandPalette } from '../../services/commandPalette';
+import { openQuickChat } from '../../services/openQuickChat';
 import { collectDraftMessages } from '../../services/draftMessages';
 import { openPianola } from '../../services/pianolaNavigation';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
@@ -248,7 +247,6 @@ export function HamburgerMenuContent({
 	// The same drafts the Draft Messages review lists, so the row never opens an
 	// empty review and its count never disagrees with the review's header.
 	const ownsSession = useWindowContextOptional()?.ownsSession;
-	const waitingAgentModalCount = useAgentModalStore((s) => selectWaitingAgentModals(s).length);
 	const draftCount = useSessionStore(
 		(s) => collectDraftMessages(scopeSessionsToOwningWindow(s.sessions, ownsSession)).length
 	);
@@ -352,14 +350,15 @@ export function HamburgerMenuContent({
 			shortcut: shortcuts.openPromptLinks?.keys,
 		});
 	}
-	// Quick Chat is its own window, which only the Electron app has.
-	if (encoreFeatures.quickChat !== false && !isWebDesktop()) {
+	if (encoreFeatures.quickChat !== false) {
+		// The hotkey is system-wide on the desktop. A browser has none.
+		const inBrowser = isWebDesktop();
 		features.push({
 			icon: MessageCircle,
 			label: 'Quick Chat',
-			description: 'Floating chat with one agent',
-			onSelect: select(() => void window.maestro.quickChat.window('show')),
-			shortcut: quickChatHotkey,
+			description: inBrowser ? 'Chat with one agent' : 'Floating chat with one agent',
+			onSelect: select(openQuickChat),
+			shortcut: inBrowser ? NO_QUICK_CHAT_HOTKEY : quickChatHotkey,
 		});
 	}
 	if (encoreFeatures.ompWorkbench) {
@@ -464,24 +463,6 @@ export function HamburgerMenuContent({
 					shortcut={shortcuts.openWizard?.keys}
 				/>
 			)}
-			<MenuRow
-				{...rowProps}
-				icon={Bot}
-				label="Agent Modals"
-				description="Reports and forms from your agents"
-				onSelect={select(() => openModal('agentModals'))}
-				shortcut={shortcuts.agentModals?.keys}
-				iconBadge={
-					waitingAgentModalCount > 0 && (
-						<CornerCountBadge
-							count={waitingAgentModalCount}
-							theme={theme}
-							ariaLabel={`${waitingAgentModalCount} waiting`}
-							data-testid="hamburger-agent-modal-count"
-						/>
-					)
-				}
-			/>
 			{draftCount > 0 && (
 				<MenuRow
 					{...rowProps}
@@ -506,7 +487,7 @@ export function HamburgerMenuContent({
 				icon={Command}
 				label="Command Palette"
 				description="Quick actions and navigation"
-				onSelect={select(() => openModal('quickAction', { initialMode: 'main' }))}
+				onSelect={select(() => openCommandPalette())}
 				shortcut={shortcuts.quickAction?.keys}
 			/>
 			<MenuRow
@@ -546,16 +527,6 @@ export function HamburgerMenuContent({
 				onSelect={select(() => openModal('settings'))}
 				shortcut={shortcuts.settings?.keys}
 			/>
-			{!isWebDesktop() && (
-				<MenuRow
-					{...rowProps}
-					icon={KeyRound}
-					label="Sign in Everywhere"
-					description="Provider logins on your SSH hosts"
-					onSelect={select(() => openUiSurface({ surface: 'sign-in-everywhere' }))}
-					shortcut={shortcuts.signInEverywhere?.keys}
-				/>
-			)}
 			<MenuRow
 				{...rowProps}
 				icon={Cpu}

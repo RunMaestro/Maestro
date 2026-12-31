@@ -24,6 +24,8 @@ export const ADVISORY_LIMITATION_CODES: ReadonlySet<string> = new Set([
 	'linked-resource-directory',
 	// Distinct project instructions are kept verbatim at their own paths; nothing is merged.
 	'instruction-semantics-unverified',
+	// Rides on every skill. Accepting it changes no write; real gaps and conflicts have their own codes.
+	'skill-runtime-bindings',
 ]);
 
 /** Blocks that say the pair has no converter: no review of the plan can ever clear them. */

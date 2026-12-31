@@ -33,6 +33,7 @@ import {
 	Link2,
 	Network,
 	PanelLeftClose,
+	MonitorDown,
 	Unlink2,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
@@ -96,6 +97,7 @@ import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
 import { getModalActions, modalOpener, useModalStore } from '../../stores/modalStore';
+import { openCommandPalette } from '../../services/commandPalette';
 import { SessionContextMenu } from './SessionContextMenu';
 import { StudioSessionMenu, type StudioSessionMenuProps } from './StudioSessionMenu';
 import { StudioStatusMark, StudioStatusSummary } from './StudioStatus';
@@ -123,6 +125,8 @@ import { AgentModalButton } from '../AgentModal/AgentModalButton';
 import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { HamburgerMenuContent } from './HamburgerMenuContent';
 import { requestUnlinkStation } from '../LinkStationModal';
+import { isLocalHostStationId } from '../../../shared/hostAttach';
+import { requestTakeOverFromHost, TAKE_OVER_FROM_HOST_LABEL } from '../../services/attachedHost';
 import {
 	setStationGroupCollapsed,
 	stationRemoteOfGroup,
@@ -179,6 +183,7 @@ import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { StarredItem } from '../../hooks/session/useStarredItems';
+import type { MirroredPeer } from '../../../shared/maestro-lib/client/peer-mirror';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
@@ -212,6 +217,10 @@ import {
 	starredSectionPassesUnreadFilter,
 } from '../../utils/sidebarMembership';
 
+// Lucide art fills its box unevenly: a trophy is as tall as the box, the radio
+// waves two thirds of it. So each status icon has its own box size and stroke
+// width, which draw all of them about 12px tall with one line weight.
+
 /** One status icon in the open Left Bar's header, the same box as the bell. */
 const HEADER_ICON_CLASS =
 	'flex shrink-0 items-center rounded p-1 transition-colors hover:bg-white/10';
@@ -221,6 +230,9 @@ const HEADER_ICON_CLASS =
  */
 const STATUS_CELL_CLASS =
 	'flex min-w-0 flex-1 items-center justify-center rounded transition-colors hover:bg-white/10 [&_svg]:max-w-full';
+/** One status icon in Studio's header, open or collapsed. */
+const STUDIO_ICON_CLASS =
+	'flex shrink-0 items-center rounded px-1.5 py-0.5 transition-colors hover:bg-white/10';
 
 // ============================================================================
 // SessionContextMenu - Right-click context menu for session items
@@ -340,7 +352,11 @@ const AchievementBadgeButton = memo(function AchievementBadgeButton({
 			aria-label={label}
 			style={{ color: level > 0 ? levelColor : theme.colors.textDim }}
 		>
-			<Trophy className={iconOnly ? 'w-4 h-4' : 'w-3 h-3'} />
+			{iconOnly ? (
+				<Trophy className="w-3.5 h-3.5" strokeWidth={2.3} />
+			) : (
+				<Trophy className="w-3 h-3" />
+			)}
 			{!iconOnly && <span>{level}</span>}
 		</button>
 	);
@@ -392,7 +408,7 @@ function SessionListInner(props: SessionListProps) {
 				{
 					connection: string;
 					transport?: 'ssh' | 'paired';
-					transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+					transportKind?: MirroredPeer['transportKind'];
 					temporary?: boolean;
 				}
 			>();
@@ -2452,7 +2468,11 @@ function SessionListInner(props: SessionListProps) {
 				    producing frames for as long as it is on (a Nov 2026 field trace
 				    logged ~75 animation invalidations a second on this one icon).
 				    The green icon already says "live". */}
-				<Radio className={studio ? 'w-3 h-3' : 'w-4 h-4'} />
+				{studio ? (
+					<Radio className="w-3 h-3" />
+				) : (
+					<Radio className="w-[1.125rem] h-[1.125rem]" strokeWidth={1.8} />
+				)}
 				{studio && headerForm.liveLabel && (isLiveMode ? 'Live' : 'Web')}
 			</button>
 
@@ -2494,14 +2514,19 @@ function SessionListInner(props: SessionListProps) {
 		</div>
 	);
 
+	// The rail has room for three icons. The trophy yields to the two that wait
+	// for the user, as it does in a narrow header.
+	const railTrophy = !(liveToggle && agentModalCount > 0 && cueDecisionCount > 0);
+
 	// The same icons in the same order in the open header and the collapsed rail.
 	const statusIcons = !studio && (
 		<>
-			{(headerForm.trophy || !leftSidebarOpen) && (
+			{(leftSidebarOpen ? headerForm.trophy : railTrophy) && (
 				<AchievementBadgeButton theme={theme} iconClassName={statusIconClass} />
 			)}
 			{liveToggle}
 			<AgentModalButton theme={theme} className={statusIconClass} />
+			<CueDecisionIndicator theme={theme} count={cueDecisionCount} className={statusIconClass} />
 		</>
 	);
 
@@ -2601,7 +2626,7 @@ function SessionListInner(props: SessionListProps) {
 									type="button"
 									onClick={() => {
 										if (sessions.length > 0) {
-											useModalStore.getState().openModal('quickAction', { initialMode: 'agents' });
+											openCommandPalette('agents');
 										}
 									}}
 									className="flex items-center justify-center rounded hover:bg-white/10 transition-colors p-0.5 -m-0.5"
@@ -2637,16 +2662,14 @@ function SessionListInner(props: SessionListProps) {
 								{studio && (
 									<>
 										{headerForm.trophy && <AchievementBadgeButton theme={theme} />}
-										<AgentModalButton
+										<AgentModalButton theme={theme} className={STUDIO_ICON_CLASS} />
+										<CueDecisionIndicator
 											theme={theme}
-											className="flex shrink-0 items-center rounded px-1.5 py-0.5 transition-colors hover:bg-white/10"
-											hideWhenIdle
+											count={cueDecisionCount}
+											className={STUDIO_ICON_CLASS}
 										/>
 									</>
 								)}
-								{/* Something Cue stopped waits for the user. Never behind a
-								    notification setting: with those off it is the only sign. */}
-								<CueDecisionIndicator theme={theme} count={cueDecisionCount} />
 								{/* Now playing - only while the floating player is hidden, so the
 								    user can always see that audio is coming from Maestro and get
 								    the widget back with one click. Sheds its label on a narrow
@@ -2736,7 +2759,14 @@ function SessionListInner(props: SessionListProps) {
 								color={studio ? theme.colors.textMain : theme.colors.accent}
 							/>
 						</GhostIconButton>
-						<CueDecisionIndicator theme={theme} count={cueDecisionCount} />
+						{/* Everywhere else the status strip below has it. */}
+						{studio && (
+							<CueDecisionIndicator
+								theme={theme}
+								count={cueDecisionCount}
+								className={STUDIO_ICON_CLASS}
+							/>
+						)}
 						{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 						{/* Menu Overlay for Collapsed Sidebar */}
 						{menuOpen && (
@@ -3238,15 +3268,29 @@ function SessionListInner(props: SessionListProps) {
 														<Plus className="w-3.5 h-3.5" />
 													</GhostIconButton>
 												)}
-												<GhostIconButton
-													id={`sidebar-unlink:${group.id}`}
-													title="Unlink Station"
-													ariaLabel={`Unlink Station: ${group.name}`}
-													color={theme.colors.textDim}
-													onClick={() => requestUnlinkStation(station.remoteId, group.name)}
-												>
-													<Unlink2 className="w-3.5 h-3.5" />
-												</GhostIconButton>
+												{!isLocalHostStationId(station.remoteId) ? (
+													<GhostIconButton
+														id={`sidebar-unlink:${group.id}`}
+														title="Unlink Station"
+														ariaLabel={`Unlink Station: ${group.name}`}
+														color={theme.colors.textDim}
+														onClick={() => requestUnlinkStation(station.remoteId, group.name)}
+													>
+														<Unlink2 className="w-3.5 h-3.5" />
+													</GhostIconButton>
+												) : (
+													!isWebDesktop() && (
+														<GhostIconButton
+															id={`sidebar-take-over:${group.id}`}
+															title={TAKE_OVER_FROM_HOST_LABEL}
+															ariaLabel={TAKE_OVER_FROM_HOST_LABEL}
+															color={theme.colors.textDim}
+															onClick={requestTakeOverFromHost}
+														>
+															<MonitorDown className="w-3.5 h-3.5" />
+														</GhostIconButton>
+													)
+												)}
 											</div>
 											{rows}
 										</div>

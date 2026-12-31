@@ -60,6 +60,7 @@ export * as reviewCmd from '../diff-review';
 export * as promptLinkCmd from '../prompt-link';
 export { recallOpen, recallRecent, recallSearch } from '../recall';
 export { setBookmark } from '../bookmark';
+export { clearError } from '../clear-error';
 export { setTheme } from '../set-theme';
 export { gloss } from '../gloss';
 export * as themeCmd from '../theme';

@@ -2,7 +2,7 @@ import React, { useState, useCallback } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { CommandConfigPanel } from '../../../../../renderer/components/CuePipelineEditor/panels/CommandConfigPanel';
-import { PolicyDiagnosticChip } from '../../../../../renderer/components/CuePipelineEditor/PolicyDiagnosticChip';
+import { CuePolicyFloorNotice } from '../../../../../renderer/components/CueModal/policy/CuePolicyFloorNotice';
 import { LayerStackProvider } from '../../../../../renderer/contexts/LayerStackContext';
 import {
 	applyPolicySafeFixToState,
@@ -133,11 +133,10 @@ function Harness({
 
 	return (
 		<LayerStackProvider>
-			<PolicyDiagnosticChip
+			<CuePolicyFloorNotice
 				theme={mockTheme}
-				violations={[violation]}
-				canApplySafeFix={canApplySafeFix}
-				onApplySafeFix={handleApplySafeFix}
+				violation={violation}
+				onApplySafeFix={canApplySafeFix(violation) ? handleApplySafeFix : undefined}
 			/>
 			<CommandConfigPanel
 				node={pipelineState.pipelines[0].nodes[0]}
@@ -182,7 +181,6 @@ describe('policySafeFix flush & All Pipelines guard', () => {
 			target: { value: 'npm run test -- {{CUE_GH_TITLE}}' },
 		});
 
-		fireEvent.click(screen.getByTestId('policy-diagnostic-chip'));
 		fireEvent.click(screen.getByRole('button', { name: 'Switch to env-only ($CUE_*)' }));
 
 		act(() => {
@@ -205,7 +203,6 @@ describe('policySafeFix flush & All Pipelines guard', () => {
 			/>
 		);
 
-		fireEvent.click(screen.getByTestId('policy-diagnostic-chip'));
 		expect(
 			screen.queryByRole('button', { name: 'Switch to env-only ($CUE_*)' })
 		).not.toBeInTheDocument();

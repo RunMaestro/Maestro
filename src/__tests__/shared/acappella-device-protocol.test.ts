@@ -17,6 +17,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+	DEVICE_CONTROL_ACCESS,
 	DEVICE_ORIGINATED_MESSAGES,
 	DEVICE_PROTOCOL_VERSION,
 	MIN_SUPPORTED_DEVICE_PROTOCOL_VERSION,
@@ -98,6 +99,10 @@ describe('channel routing', () => {
 				return { type: 'interrupt', kind: 'barge-in' };
 			case 'listen':
 				return { type: 'listen', action: 'mute' };
+			case 'control':
+				return { type: 'control', requestId: 'r1', request: { action: 'status' } };
+			case 'control-reply':
+				return { type: 'control-reply', requestId: 'r1', reply: { ok: false, reason: 'no' } };
 			case 'audio-level':
 				return { type: 'audio-level', level: 0.4, speech: true };
 			case 'link-quality':
@@ -203,14 +208,39 @@ describe('encode and decode', () => {
 });
 
 describe('device-originated messages', () => {
-	it('lets a device originate only its own six', () => {
+	it('lets a device originate only its own seven', () => {
 		expect([...DEVICE_ORIGINATED_MESSAGES].sort()).toEqual(
-			['audio-level', 'floor', 'hello', 'interrupt', 'link-quality', 'listen'].sort()
+			['audio-level', 'control', 'floor', 'hello', 'interrupt', 'link-quality', 'listen'].sort()
 		);
 	});
 
 	it('sends listen on the reliable channel, since a lost mute leaves the microphone open', () => {
 		expect(deviceChannelForMessage({ type: 'listen', action: 'mute' })).toBe('reliable');
+	});
+
+	it('keeps a control request it does not know, so the desktop can answer it', () => {
+		const raw = JSON.stringify({
+			v: 1,
+			type: 'control',
+			requestId: 'r1',
+			request: { action: 'x' },
+		});
+		expect(decodeDeviceMessage(raw)).toMatchObject({ requestId: 'r1', request: { action: 'x' } });
+		// With no id there is nobody to answer.
+		expect(decodeDeviceMessage('{"v":1,"type":"control","request":{}}')).toBeNull();
+		expect(decodeDeviceMessage('{"v":1,"type":"control-reply","requestId":"r1"}')).toBeNull();
+	});
+
+	it('gives a device no control that reads or changes keys, devices, or the network', () => {
+		expect(Object.keys(DEVICE_CONTROL_ACCESS).sort()).toEqual([
+			'dictate',
+			'force-send',
+			'listen-mode',
+			'roster',
+			'scope',
+			'status',
+			'wait',
+		]);
 	});
 
 	it('accepts only the five listen actions', () => {

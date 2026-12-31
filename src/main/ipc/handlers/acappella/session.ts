@@ -279,7 +279,9 @@ export function createSessionHandlers(deps: ACappellaHandlerDependencies) {
 		// recovery; throwing a second, differently-worded error from here would
 		// give the same problem two voices.
 		try {
-			await requestMicPermission();
+			// A paired device brings its own microphone, so this computer's is not asked
+			// for: on an unattended Mac the prompt would hold the start forever.
+			if (origin?.kind !== 'remote') await requestMicPermission();
 			assertStillEnabled();
 			if (pendingVoiceStart !== attempt) return cancelledResult();
 			const { service, substitutions } = await ensureService();

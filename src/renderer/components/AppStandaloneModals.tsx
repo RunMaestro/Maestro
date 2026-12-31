@@ -47,6 +47,11 @@ import type { UnifiedHistoryTabProps } from './DirectorNotes/UnifiedHistoryTab';
 
 import { NotificationCenterHost } from './NotificationCenter';
 import { LinkStationModalHost } from './LinkStationModal';
+import { useRemoteAccessVisibility } from './RemoteDesktopAccess/useRemoteAccessVisibility';
+const RemoteDesktopAccessModal = createRetryableLazy(async () => ({
+	default: (await import('./RemoteDesktopAccess/RemoteDesktopAccessModal'))
+		.RemoteDesktopAccessModal,
+}));
 const DebugPackageModal = createRetryableLazy(async () => ({
 	default: (await import('./DebugPackageModal')).DebugPackageModal,
 }));
@@ -449,6 +454,8 @@ function AppStandaloneModalsInner({
 	const agentImportOpen = useModalStore(selectModalOpen('agentImport'));
 	const moveToHostOpen = useModalStore(selectModalOpen('moveToHost'));
 	const linkStationOpen = useModalStore(selectModalOpen('linkStation'));
+	const remoteDesktopAccessOpen = useModalStore(selectModalOpen('remoteDesktopAccess'));
+	useRemoteAccessVisibility();
 	const gitRunnerOpen = useModalStore(selectModalOpen('gitCommandRunner'));
 	const gitRunnerData = useModalStore(selectModalData('gitCommandRunner'));
 	const branchSwitcherOpen = useModalStore(selectModalOpen('branchSwitcher'));
@@ -535,6 +542,19 @@ function AppStandaloneModalsInner({
 			</LazyBoundary>
 			<OffboardingProgressHost theme={theme} />
 			{linkStationOpen && <LinkStationModalHost theme={theme} />}
+			<LazyBoundary
+				errorFallback={
+					remoteDesktopAccessOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Remote Desktop Access',
+								modalCloser('remoteDesktopAccess')
+							)
+						: null
+				}
+			>
+				{remoteDesktopAccessOpen && <RemoteDesktopAccessModal theme={theme} />}
+			</LazyBoundary>
 			{notificationCenterEnabled && notificationCenterOpen && (
 				<NotificationCenterHost theme={theme} />
 			)}

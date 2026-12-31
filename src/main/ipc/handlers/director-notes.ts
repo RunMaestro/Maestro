@@ -643,6 +643,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 						userCount: hit.userCount,
 						cueCount: hit.cueCount,
 						agentCount: hit.agentCount,
+						relayCount: hit.relayCount,
 						hostCounts: hit.hostCounts,
 						cached: true,
 						stats: {
@@ -694,6 +695,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 						userCount: agg.userCount,
 						cueCount: agg.cueCount,
 						agentCount: agg.agentCount,
+						relayCount: agg.relayCount,
 						hostCounts: agg.hostCounts,
 						computedAt: Date.now(),
 					});
@@ -709,6 +711,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 					userCount: agg.userCount,
 					cueCount: agg.cueCount,
 					agentCount: agg.agentCount,
+					relayCount: agg.relayCount,
 					hostCounts: agg.hostCounts,
 					cached: false,
 					stats: {

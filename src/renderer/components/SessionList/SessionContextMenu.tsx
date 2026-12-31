@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import {
+	AlertCircle,
 	Archive,
 	ArchiveRestore,
 	ArrowDown,
@@ -40,6 +41,7 @@ import {
 	useFlyoutSubmenu,
 } from '../ui/ContextMenu';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
+import { clearAgentErrors, countAgentErrors } from '../../services/agentErrors';
 import { pianolaMenuEntry } from '../../services/pianolaDriving';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { useVoiceAgentActions } from '../../hooks/voice/useVoiceAgentActions';
@@ -230,6 +232,7 @@ export function SessionContextMenu({
 	// Move Back is offered for every moved agent, whatever the hosted-agents setting says.
 	const hosted = useMoveBackTarget(session);
 	const pianola = pianolaMenuEntry(session);
+	const errorCount = countAgentErrors(session);
 
 	// Inline window-rename state. While a row is being renamed, the Move to Window
 	// flyout must NOT auto-close on mouse-leave (it would unmount the input
@@ -301,6 +304,21 @@ export function SessionContextMenu({
 			    Left Bar pops the menu away from that row, so without it the
 			    destructive items at the bottom are unattributed. */}
 			<ContextMenuHeader theme={theme} label={session.name} icon={Bot} />
+
+			{errorCount > 0 && (
+				<button
+					type="button"
+					onClick={() => {
+						clearAgentErrors(session.id);
+						onDismiss();
+					}}
+					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+					style={{ color: theme.colors.textMain }}
+				>
+					<AlertCircle className="w-3.5 h-3.5" />
+					{errorCount === 1 ? 'Clear Error' : 'Clear Errors'}
+				</button>
+			)}
 
 			{!session.isPianola && (
 				<button

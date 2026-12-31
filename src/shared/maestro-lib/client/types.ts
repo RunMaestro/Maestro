@@ -38,6 +38,7 @@ import type { GroupChatSteerResult } from '../../groupChatSteering';
 import type { MessagePin } from '../../messagePins';
 import type { SteeringCommandInput, SteeringCommandResult } from '../../autoRunSteeringCommands';
 import type { PoolJob } from '../../local-models/pool';
+import type { RunOnTarget } from '../../local-models/run-on';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../projectTokenUsage';
 import type { HarnessControlMode } from '../providers/native-control';
 import type { PeerAccess, PeerAgent } from '../../types';
@@ -909,10 +910,14 @@ export function parseQueuedTurnSettings(raw: unknown): QueuedTurnSettingsWire | 
  * `turnSettings`, when present, is assigned whole, so a field left out means the agent's default;
  * absent, the item keeps its own (a script that only rewrites the text). `images` likewise
  * replaces the item's images when present and keeps them when absent.
+ *
+ * `turnSettings.runOn` moves the message to another place to run; absent, a message frozen on a
+ * Local Models source stays on it. Only `{ type: 'provider' }` crosses the wire: a source belongs
+ * to the machine that saved it.
  */
 export interface QueuedTurnEdit {
 	text: string;
-	turnSettings?: QueuedTurnSettingsWire;
+	turnSettings?: QueuedTurnSettingsWire & { runOn?: RunOnTarget };
 	images?: string[];
 }
 
@@ -933,6 +938,8 @@ export function parseQueuedTurnEdit(
 	if (raw.turnSettings !== undefined && !turnSettings) {
 		return { error: 'turnSettings must be an object' };
 	}
+	const runOn = (raw.turnSettings as { runOn?: { type?: unknown } | null } | undefined)?.runOn;
+	const toProvider = runOn?.type === 'provider';
 	if (
 		raw.images !== undefined &&
 		(!Array.isArray(raw.images) || !raw.images.every((image) => typeof image === 'string'))
@@ -942,7 +949,14 @@ export function parseQueuedTurnEdit(
 	return {
 		edit: {
 			text: raw.text,
-			...(turnSettings ? { turnSettings } : {}),
+			...(turnSettings
+				? {
+						turnSettings: {
+							...turnSettings,
+							...(toProvider ? { runOn: { type: 'provider' as const } } : {}),
+						},
+					}
+				: {}),
 			...(raw.images !== undefined ? { images: raw.images as string[] } : {}),
 		},
 	};

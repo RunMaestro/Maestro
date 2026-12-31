@@ -209,6 +209,7 @@ export class ComputerHistoryService {
 			getConsult: () => deps.getConsult?.() ?? null,
 			getLocalWriter: () => deps.getLocalDigestWriter?.() ?? null,
 			exclusive: (fn) => this.writer.exclusive(fn),
+			indexLeftoverSegments: () => this.writer.start(),
 			now: this.now,
 			log: (level, message) => deps.log?.(level, message),
 		});
@@ -281,7 +282,7 @@ export class ComputerHistoryService {
 					// After the close (which queues the last window's digest), so a
 					// block's roll-up is queued behind it. See digests.ts.
 					const open = this.writer.currentInfo();
-					this.digests.tick(open ? parseSegmentRelativePath(open.file) : null);
+					return this.digests.tick(open ? parseSegmentRelativePath(open.file) : null);
 				})
 				.catch((err) => this.logError('rollover', err));
 		}, ROLLOVER_CHECK_MS);

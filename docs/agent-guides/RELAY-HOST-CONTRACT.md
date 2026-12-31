@@ -134,6 +134,8 @@ sessions are attributed only when the private binding store proves ownership by
 Relay and that exact Maestro agent; ordinary CLI sessions remain unattributed.
 This backfill adds origin metadata, not historical turn entries. Existing History
 filter selections gain `RELAY` on upgrade; a later explicit deselection persists.
+The `RELAY` filter pill is offered only while the plugin is installed or the
+lookback window holds `RELAY` entries.
 
 ## Live activity and conversation provenance
 

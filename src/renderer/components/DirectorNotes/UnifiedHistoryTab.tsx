@@ -30,6 +30,7 @@ import { HistoryDetailModal } from '../HistoryDetailModal';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { useHistoryPagination } from '../../hooks/history/useHistoryPagination';
 import type { PaginatedPage } from '../../hooks/history/useHistoryPagination';
+import { useVisibleHistoryEntryTypes } from '../../hooks/history/useVisibleHistoryEntryTypes';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -85,10 +86,8 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		ref
 	) {
 		const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
-		const visibleTypes = useMemo<HistoryEntryType[]>(
-			() => visibleHistoryEntryTypes(maestroCueEnabled),
-			[maestroCueEnabled]
-		);
+		const [relayCount, setRelayCount] = useState<number | undefined>(undefined);
+		const visibleTypes = useVisibleHistoryEntryTypes(relayCount);
 
 		const [activeFilters, setActiveFilters] = useState<Set<HistoryEntryType>>(() =>
 			resolveInitialHistoryFilters(UNIFIED_HISTORY_FILTERS_KEY, maestroCueEnabled)
@@ -100,13 +99,18 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		// deselecting that type would empty the visible list even though
 		// thousands of other-typed entries exist deeper in history. Memoized
 		// so its identity only changes when the selection actually changes,
-		// which is what resets the pagination window below.
+		// which is what resets the pagination window below. RELAY is judged on the
+		// selection alone: its pill can appear after the graph loads, and that must
+		// not reload the list.
 		const activeFilterArray = useMemo<HistoryEntryType[]>(
-			() => visibleTypes.filter((t) => activeFilters.has(t)),
-			[visibleTypes, activeFilters]
+			() =>
+				visibleHistoryEntryTypes({ cue: maestroCueEnabled, relay: true }).filter((t) =>
+					activeFilters.has(t)
+				),
+			[maestroCueEnabled, activeFilters]
 		);
 		/** At least one entry type is switched off, so the list is narrowed. */
-		const hasNarrowingTypeFilter = activeFilterArray.length < visibleTypes.length;
+		const hasNarrowingTypeFilter = visibleTypes.some((type) => !activeFilters.has(type));
 		const [detailModalEntry, setDetailModalEntry] = useState<UnifiedHistoryEntry | null>(null);
 		const [historyStats, setHistoryStats] = useState<HistoryStats | null>(null);
 		const [searchExpanded, setSearchExpanded] = useState(false);
@@ -239,10 +243,12 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 				);
 				setGraphBuckets(data.buckets);
 				setGraphRange({ start: data.earliestTimestamp, end: data.latestTimestamp });
+				setRelayCount(data.relayCount);
 			} catch (error) {
 				logger.error('Failed to load unified graph data:', undefined, error);
 				setGraphBuckets(undefined);
 				setGraphRange(undefined);
+				setRelayCount(undefined);
 			}
 		}, [lookbackHours]);
 

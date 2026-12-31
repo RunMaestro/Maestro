@@ -83,6 +83,7 @@ export {
 	voiceInputSet,
 	voiceLatency,
 	voiceDictate,
+	voiceForceSend,
 	voiceListen,
 	voiceListenMode,
 	voiceMute,

@@ -7,10 +7,13 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, cleanup } from '@testing-library/react';
+import { act, cleanup, renderHook } from '@testing-library/react';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { RUN_ON_GATEWAY_SKIPPED_REASON } from '../../../shared/local-models/run-on';
+import { useDebouncedPersistence } from '../../../renderer/hooks/utils/useDebouncedPersistence';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
+import { closeTab, createTab } from '../../../renderer/utils/tabHelpers';
 import type { Session } from '../../../renderer/types';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { createMockSession } from '../../helpers/mockSession';
@@ -78,6 +81,10 @@ beforeEach(() => {
 	gatewayService.setAgentBackgroundRequests.mockReset();
 	gatewayService.setAgentTokenProxyRetrieval.mockReset();
 	vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(undefined as never);
+	// Stands in for the tracked save App registers: it writes what the store holds.
+	registerSessionPersistenceFlush(
+		async (sessions) => (await window.maestro.sessions.setMany(sessions ?? [], [])) !== false
+	);
 	// Not part of the shared preload mock in setup.ts, so stub it here rather
 	// than widening the global surface for one branch.
 	(
@@ -86,6 +93,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	registerSessionPersistenceFlush(null);
 	cleanup();
 	useSessionStore.setState({ sessions: [] });
 });
@@ -754,6 +762,48 @@ describe('remoteUpdateSessionConfig - a tab of a desktop host', () => {
 		cleanup();
 		const cleared = await applyPatch(pinned as Session, { tabId: 't1', pinnedMessages: [] });
 		expect(cleared.aiTabs?.[0].pinnedMessages).toEqual([]);
+	});
+});
+
+describe('remoteUpdateSessionConfig - a tab opened, patched and closed inside the debounce', () => {
+	it('leaves no copy of the closed tab on disk', async () => {
+		const session = makeSession({
+			aiTabs: [createMockAITab({ id: 't1' })],
+			activeTabId: 't1',
+			unifiedTabOrder: [{ type: 'ai', id: 't1' }],
+		});
+		// The disk, written as `sessions:setMany` writes it: a three-way merge per agent.
+		let disk = structuredClone(session) as unknown as Record<string, unknown>;
+		vi.mocked(window.maestro.sessions.setMany).mockImplementation((async (
+			updates: Record<string, unknown>[],
+			_removeIds: string[],
+			baselines: Record<string, unknown>[] = []
+		) => {
+			for (const update of structuredClone(updates))
+				disk = mergeSessionPersistenceChanges(update, disk, structuredClone(baselines[0]));
+			return true;
+		}) as never);
+		const diskTabIds = () => (disk.aiTabs as Array<{ id: string }>).map((tab) => tab.id);
+
+		useSessionStore.setState({ sessions: [session], sessionsReadOk: true });
+		const { result } = renderHook(() => useDebouncedPersistence({ current: true }));
+		registerSessionPersistenceFlush((sessions) => result.current.flushNow(sessions));
+		await act(async () => void (await result.current.flushNow([session])));
+
+		// A Federation client opens a tab here and sends the tab's defaults right after.
+		const opened = createTab(session, { id: 't2', activate: false })!.session;
+		await applyPatch(opened, { tabId: 't2', saveToHistory: true });
+		await vi.waitFor(() => expect(diskTabIds()).toEqual(['t1', 't2']));
+
+		const live = useSessionStore.getState().sessions[0];
+		const closed = closeTab(live, 't2')!.session;
+		await act(async () => {
+			useSessionStore.setState({ sessions: [closed] });
+			await result.current.flushNow([closed]);
+		});
+
+		expect(diskTabIds()).toEqual(['t1']);
+		expect(disk.unifiedTabOrder).toEqual([{ type: 'ai', id: 't1' }]);
 	});
 });
 

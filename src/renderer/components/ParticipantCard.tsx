@@ -24,6 +24,7 @@ import { safeClipboardWrite } from '../utils/clipboard';
 import { parsePeekOutput, formatPeekLines } from '../utils/peekOutputParser';
 import { formatTimestamp, formatRelativeTime } from '../../shared/formatters';
 import { DURATION_MS } from '../../shared/duration';
+import { Spinner } from './ui/Spinner';
 import { notifyToast } from '../stores/notificationStore';
 import { logger } from '../utils/logger';
 import { GhostIconButton } from './ui/GhostIconButton';
@@ -365,7 +366,7 @@ export function ParticipantCard({
 							color: theme.colors.warning,
 						}}
 					>
-						<RotateCcw className="w-3 h-3 animate-spin" />
+						<Spinner size={12} icon={RotateCcw} decorative />
 					</span>
 				)}
 				{/* Remove button */}

@@ -261,7 +261,8 @@ describe('queue command', () => {
 					sessionId: 'agent-1',
 					itemId: 'item-9',
 					text: 'new text',
-					turnSettings: { model: 'm' },
+					// A named model takes the message off a Local Models source.
+					turnSettings: { model: 'm', runOn: { type: 'provider' } },
 				},
 				'edit_queue_item_result'
 			);

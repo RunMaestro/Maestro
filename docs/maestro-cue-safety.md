@@ -18,7 +18,7 @@ The rules apply everywhere Cue runs: the desktop app, `maestro-cli`, a browser s
 
 ## Open the Safety tab
 
-The **Safety** tab of the Cue modal is the reference page: the limits, the overrides you granted, and the audit trail. Nothing on it waits for you.
+The **Safety** tab of the Cue modal shows what the rules found in your saved pipelines, the limits, the overrides you granted, and the audit trail. No run waits on it.
 
 | Way in          | How                                                                                   |
 | --------------- | ------------------------------------------------------------------------------------- |
@@ -28,11 +28,12 @@ The **Safety** tab of the Cue modal is the reference page: the limits, the overr
 | Cue modal       | The **Safety** tab                                                                    |
 | CLI             | `maestro-cli open cue --tab safety` opens it; `maestro-cli cue policy` reads and acts |
 
-The tab has three parts, in this order:
+The tab has four parts, in this order:
 
-1. **Limits.** The preset picker, the numbers the preset sets, and which screen GitHub and webhook events go through now. The preset is the one setting most people need.
-2. **Overrides in effect.** The rules you chose to waive, each with a **Revoke** button. **Revert All** revokes them all.
-3. **History.** The audit trail of every decision, folded away. Search it by text or receipt ID.
+1. **Findings.** Every rule your saved pipelines break, worst first, with the agent and how to fix it. Click the pipeline name to open the Pipeline Graph on the node. **Review** opens the approval dialog for a risk or a critical finding. A finding you approved is not listed.
+2. **Limits.** The preset picker, the numbers the preset sets, and which screen GitHub and webhook events go through now. The preset is the one setting most people need.
+3. **Overrides in effect.** The rules you chose to waive, each with a **Revoke** button. **Revert All** revokes them all.
+4. **History.** The audit trail of every decision, folded away. Search it by text or receipt ID.
 
 ## Presets
 
@@ -94,10 +95,10 @@ To list every rule with its ID, tier, and allowed scopes, run `maestro-cli cue p
 When you save `cue.yaml` from the YAML editor or the Pipeline Graph, Cue checks it against the rules first.
 
 - **YAML editor.** A panel under the editor counts **Hard Floors (blocks save)**, **Risks (consent on save)**, and **Guardrails**. Each finding has **Jump** (to its line), a one-click safe fix when one exists, **Flex** for a guardrail, and **Review...** for a risk.
-- **Pipeline Graph.** A chip in the toolbar shows the same counts. Click it to list the findings, jump to the node, or apply a safe fix. A node with a finding shows a small badge (Floor, Critical, Risk, or Guardrail). Guardrails are advisory and do not block a save.
+- **Pipeline Graph.** A node with a finding shows a small badge (Floor, Critical, Risk, or Guardrail). When your changes break a hard floor, a notice under the toolbar names it, with a one-click safe fix when one exists. Guardrails are advisory and do not block a save. The findings for everything you have saved are on the [Safety tab](#open-the-safety-tab).
 - A **Hard Floor** blocks the save until you fix it.
 - A **Risk** or **Critical** opens one consent dialog for all of them when you click **Save**. It shows what the change can affect (agents, subscriptions, shell commands). Pick a scope for each approval. Full access for one subscription needs no reason and no phrase. Any other critical rule needs a reason of 8 characters or more and the exact confirmation phrase the dialog shows.
-- If the check itself fails, **Save** stays off. The chip turns red with the error and a **Retry**.
+- If the check itself fails, **Save** stays off. The Pipeline Graph shows the error under the toolbar with a **Retry**.
 
 The same check runs on `maestro-cli cue config validate`, `cue settings set`, `cue trigger`, `cue schedule`, `bundle import`, and `cue engine start`. See [From the CLI](#from-the-cli).
 
@@ -243,7 +244,7 @@ The Activity Log and the card show both scores, or why there is only one.
 - **What it costs.** It uses the daily System One budget, and only when a text is flagged.
 - **What it does not do.** It never stops a text the classifiers passed, and it does not look again at events that already wait for you.
 
-While anything waits here, a shield with a count shows in the Left Bar header. It stays until you decide on each item or the item is 7 days old, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
+While anything waits here, a shield with a count shows with the other icons at the top of the Left Bar, open or collapsed. It stays until you decide on each item or the item is 7 days old, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
 
 Each stopped text has one card: why it was stopped, a link to the pull request or issue, and every automation it was held back from. **Read the full text** shows the whole event, new comments first, with hidden characters marked. A text you do not answer leaves the Dashboard after 7 days and stays blocked; `cue quarantine list` still shows it. **Allow once** runs the event one time, for that automation and that exact text. If one character changes, the text is screened again. **Dismiss** keeps it from running, and **Dismiss All** does so for every automation on the card. From the CLI:
 

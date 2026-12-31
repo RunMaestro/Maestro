@@ -73,6 +73,7 @@ import type {
 	AutoDriveFilterCommandCallback,
 	MessageDeleteCallback,
 	SessionRefreshCallback,
+	AgentErrorClearCallback,
 	TabContextOpCallback,
 	DraftCommandCallback,
 	AccountCommandCallback,
@@ -234,6 +235,8 @@ export interface MessageHandlerCallbacks {
 	deleteMessage: MessageDeleteCallback;
 	/** `maestro-cli tab refresh` - reload a tab from its provider session on disk. */
 	refreshSession: SessionRefreshCallback;
+	/** `maestro-cli clear-error` - drop an agent's error state. */
+	clearAgentErrors: AgentErrorClearCallback;
 	/** `maestro-cli drafts` - list, edit, send, delete unsent composer drafts. */
 	draftCommand: DraftCommandCallback;
 	/** `maestro-cli account` - list provider accounts, switch the agent to one. */
@@ -312,7 +315,8 @@ export interface MessageHandlerCallbacks {
 		consultChain?: ConsultChain,
 		mentionRouting?: MentionRouting,
 		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
-		quietCompletion?: boolean
+		quietCompletion?: boolean,
+		fromSessionId?: string
 	) => Promise<import('../../types').NewAITabWithPromptResult>;
 	/** Stop a running turn, the agent's or one tab's (`maestro-cli interrupt`). */
 	interruptSession: InterruptSessionCallback;

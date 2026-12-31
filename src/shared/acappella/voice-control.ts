@@ -20,7 +20,7 @@
 import type { AudioDeviceInfo } from './audio-host';
 import type { OperatorPlan } from './operator-intent';
 import { VOICE_LISTEN_MODES, type VoiceListenMode, type VoiceSendWait } from './listen-mode';
-import type { VoiceOrigin, VoiceScope } from './protocol';
+import type { RosterAgent, VoiceOrigin, VoiceScope } from './protocol';
 import { QUICK_CHAT_VOICE_SCOPE } from './quick-chat-scope';
 import { VOICE_CREDENTIAL_SERVICES, type VoiceCredentialService } from './provider-catalog';
 import type { VoiceProviderSubstitution } from './providers';
@@ -43,7 +43,8 @@ export const DEFAULT_WAKE_TEST_SECONDS = 10;
 export const VOICE_PREVIEW_LINE = 'Backend agent finished the migration and all tests pass.';
 
 export type VoiceControlRequest =
-	| { action: 'status' }
+	/** `remoteMicrophone`: read the readiness for a talker on another device. */
+	| { action: 'status'; remoteMicrophone?: boolean }
 	| { action: 'start'; scope: VoiceScope; paused?: boolean }
 	| { action: 'stop' }
 	| { action: 'listen'; listening: boolean; send?: boolean }
@@ -51,8 +52,12 @@ export type VoiceControlRequest =
 	/** Arm or disarm dictation mode, as saying "start dictating" / "stop dictating" does. */
 	| { action: 'dictate'; on: boolean }
 	| { action: 'send' }
+	/** Send each request at once, even while the agent works. Obeys the Force Send setting. */
+	| { action: 'force-send'; enabled: boolean }
 	| { action: 'stop-reply' }
 	| { action: 'scope'; scope: VoiceScope }
+	/** The agents and AI tabs a scope can name. */
+	| { action: 'roster' }
 	| { action: 'wait'; waitMs: number | null }
 	| { action: 'volume'; volume: number }
 	| { action: 'inputs' }
@@ -238,10 +243,13 @@ export interface VoiceControlResults {
 	/** `applied` is false when no session was live to arm or disarm. */
 	dictate: { applied: boolean; dictating: boolean };
 	send: { session: VoiceSessionView | null };
+	/** `applied` is false when no session was live, or the Force Send setting is off. */
+	'force-send': { applied: boolean; enabled: boolean };
 	/** `interrupted` is false when nothing was being spoken. */
 	'stop-reply': { interrupted: boolean };
 	/** `applied` is false when there is no live session to re-bind. */
 	scope: { applied: boolean; scope: VoiceScope };
+	roster: { agents: RosterAgent[] };
 	wait: VoiceSendWait;
 	/** `applied` is false when nothing is playing to apply it to. */
 	volume: { applied: boolean; volume: number };
@@ -370,9 +378,13 @@ export function parseVoiceControlRequest(raw: unknown): VoiceControlRequest | nu
 	if (!isRecord(raw) || typeof raw.action !== 'string') return null;
 	switch (raw.action) {
 		case 'status':
+			return raw.remoteMicrophone === true
+				? { action: 'status', remoteMicrophone: true }
+				: { action: 'status' };
 		case 'stop':
 		case 'send':
 		case 'stop-reply':
+		case 'roster':
 		case 'inputs':
 		case 'apply-providers':
 		case 'voices':
@@ -398,6 +410,10 @@ export function parseVoiceControlRequest(raw: unknown): VoiceControlRequest | nu
 		case 'listen':
 			return typeof raw.listening === 'boolean'
 				? { action: 'listen', listening: raw.listening, send: raw.send === true }
+				: null;
+		case 'force-send':
+			return typeof raw.enabled === 'boolean'
+				? { action: 'force-send', enabled: raw.enabled }
 				: null;
 		case 'dictate':
 			return typeof raw.on === 'boolean' ? { action: 'dictate', on: raw.on } : null;

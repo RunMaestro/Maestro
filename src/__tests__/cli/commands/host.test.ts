@@ -763,7 +763,8 @@ describe('maestro-cli host', () => {
 			});
 			await hostStop({ dataDir: dir, wait: '60' }, deps({ requestStop, isPidAlive: () => alive }));
 			expect(requestStop).toHaveBeenCalledTimes(3);
-			expect(requestStop).toHaveBeenLastCalledWith(dir, { force: undefined });
+			// Each ask holds new work back, so the wait ends.
+			expect(requestStop).toHaveBeenLastCalledWith(dir, { force: undefined, hold: true });
 			expect(out.join('\n')).toContain('Waiting up to 1m');
 			expect(out.join('\n')).toContain('Host stopped');
 			expect(process.exitCode).toBeUndefined();
@@ -776,7 +777,7 @@ describe('maestro-cli host', () => {
 			expect(err.join('\n')).toContain('still in flight after 5s');
 			expect(err.join('\n')).toContain('2 turns');
 			expect(err.join('\n')).toContain('--force');
-			expect(d.requestStop).not.toHaveBeenCalledWith(dir, { force: true });
+			expect(d.requestStop).not.toHaveBeenCalledWith(dir, expect.objectContaining({ force: true }));
 			expect(d.now()).toBe(5_000);
 			expect(process.exitCode).toBe(5);
 		});

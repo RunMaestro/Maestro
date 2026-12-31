@@ -17,7 +17,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'list models': ['maestro-cli list models'],
 	'tab refusals list': ['maestro-cli tab refusals list --agent <agent-id>'],
 	'tab refusals preview': ['maestro-cli tab refusals preview --agent <agent-id> --json'],
-	'tab refusals ask': ['maestro-cli tab refusals ask <step-id> --agent <agent-id>'],
+	'tab refusals ask': [
+		'maestro-cli tab refusals ask <step-id> --agent <agent-id>',
+		'maestro-cli tab refusals ask <step-id> --tab <tab-id> --if-latest --note "Text me the result"',
+	],
 	'tab refusals dismiss': ['maestro-cli tab refusals dismiss <step-id> --agent <agent-id>'],
 	'tab pins list': ['maestro-cli tab pins list --agent <agent-id>'],
 	'tab pins add': ['maestro-cli tab pins add <message-id> --agent <agent-id>'],
@@ -322,6 +325,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'show playbook': ['maestro-cli show playbook <playbook-id>'],
 	'duplicate-agent': ['maestro-cli duplicate-agent <agent-id> --background'],
 	interrupt: ['maestro-cli interrupt <agent-id> --tab active'],
+	'clear-error': ['maestro-cli clear-error <agent-id>'],
 	'live status': ['maestro-cli live status --json'],
 	'live on': ['maestro-cli live on --background'],
 	'live off': ['maestro-cli live off --background'],
@@ -842,6 +846,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'voice listen-mode': [
 		'maestro-cli voice listen-mode wake-word',
 		'maestro-cli voice listen-mode open',
+	],
+	'voice force-send': [
+		'maestro-cli voice force-send on',
+		'maestro-cli voice force-send off --json',
 	],
 	'voice dictate': ['maestro-cli voice dictate on', 'maestro-cli voice dictate off --json'],
 	'voice send': ['maestro-cli voice send'],

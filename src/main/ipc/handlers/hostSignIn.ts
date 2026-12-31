@@ -8,7 +8,8 @@
  */
 
 import { ipcMain } from 'electron';
-import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
+import { sendToInvoker } from '../../utils/safe-send';
+import { createHandlerOpts, withErrorLogging, withIpcErrorLogging } from '../../utils/ipcHandler';
 import {
 	checkHostSignIns,
 	findHostSignIns,
@@ -16,6 +17,7 @@ import {
 	setSignInTarget,
 } from '../../host-sign-in';
 import {
+	HOST_SIGN_IN_ANSWER_CHANNEL,
 	parseSignInTarget,
 	parseSignInTargets,
 	type SignInOverview,
@@ -41,11 +43,13 @@ export function registerHostSignInHandlers(): void {
 		})
 	);
 
-	ipcMain.handle(
-		'hostSignIn:find',
-		withIpcErrorLogging(handlerOpts('find'), async (): Promise<SignInSearch> => {
-			return findHostSignIns();
-		})
+	// Each host's answer goes to the window that asked, as it arrives.
+	ipcMain.handle('hostSignIn:find', (event) =>
+		withErrorLogging(
+			handlerOpts('find'),
+			(): Promise<SignInSearch> =>
+				findHostSignIns((answer) => sendToInvoker(event, HOST_SIGN_IN_ANSWER_CHANNEL, answer))
+		)()
 	);
 
 	ipcMain.handle(

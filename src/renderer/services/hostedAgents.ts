@@ -23,6 +23,7 @@ import { mirrorKey, type MirroredPeer } from '../../shared/maestro-lib/client/pe
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import { findLiftedAgent } from '../../shared/maestro-lib/agents/lift-pointer';
 import { isPairedStationRemoteId } from '../../shared/executionTarget';
+import { isLocalHostStationId } from '../../shared/hostAttach';
 import {
 	applyLiftSyncPull,
 	hostSettingsPull,
@@ -188,6 +189,7 @@ export function buildHostedAgentSession(
 	const settings = useSettingsStore.getState();
 	const toolType = agent.toolType as ToolType;
 	const paired = isPairedStationRemoteId(peer.remoteId);
+	const onThisComputer = isLocalHostStationId(peer.remoteId);
 	const skeleton: Session = {
 		...buildNewAgentRecord(
 			{
@@ -214,7 +216,17 @@ export function buildHostedAgentSession(
 				? { stationRemoteId: peer.remoteId }
 				: { hostRemoteId: peer.remoteId, added: true as const }),
 		},
-		...(!paired ? { sessionSshRemoteConfig: { enabled: true, remoteId: peer.remoteId } } : {}),
+		...(onThisComputer
+			? // Its files are here, or on the SSH remote the host itself runs it on.
+				agent.sessionSshRemoteConfig
+				? {
+						sessionSshRemoteConfig:
+							agent.sessionSshRemoteConfig as Session['sessionSshRemoteConfig'],
+					}
+				: {}
+			: !paired
+				? { sessionSshRemoteConfig: { enabled: true, remoteId: peer.remoteId } }
+				: {}),
 		claudeInteractive: newAgentClaudeInteractive(toolType),
 	};
 	// The host's shared settings (name, model, env, ...), so the settings sync starts in step.

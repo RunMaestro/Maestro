@@ -964,11 +964,11 @@ maestro-cli account switch --agent <agent-id> --to <account-key>
 
 List the provider accounts turned on for each SSH host (Sign in Everywhere)
 
-| Option    | Description                                                                             | Default |
-| --------- | --------------------------------------------------------------------------------------- | ------- |
-| `--check` | Connect to those hosts and ask whether each account is signed in                        | -       |
-| `--find`  | Connect to every enabled host, and turn on each account that is signed in there already | -       |
-| `--json`  | Output as JSON                                                                          | -       |
+| Option    | Description                                                                                              | Default |
+| --------- | -------------------------------------------------------------------------------------------------------- | ------- |
+| `--check` | Connect to those hosts and ask whether each account is signed in                                         | -       |
+| `--find`  | Connect to every enabled host, and turn on each account that is signed in there, except those turned off | -       |
+| `--json`  | Output as JSON                                                                                           | -       |
 
 ```bash
 maestro-cli account hosts --check
@@ -4832,6 +4832,18 @@ Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's 
 maestro-cli interrupt <agent-id> --tab active
 ```
 
+## `maestro-cli clear-error <agent-id>`
+
+Clear an agent's errors on every tab, like Clear Error in the Left Bar right-click menu
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli clear-error <agent-id>
+```
+
 ## `maestro-cli delegation`
 
 Read which agents may consult or delegate to which (the Delegation Graph)
@@ -5472,11 +5484,12 @@ maestro-cli tab refusals list --agent <agent-id>
 
 Show what asking the Refusal model for a step would send, and send nothing (default: the newest open step)
 
-| Option               | Description                                                     | Default |
-| -------------------- | --------------------------------------------------------------- | ------- |
-| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
-| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
-| `--json`             | Output as JSON (for scripting)                                  | -       |
+| Option               | Description                                                                              | Default |
+| -------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active)                          | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                                               | -       |
+| `--json`             | Output as JSON (for scripting)                                                           | -       |
+| `--note <text>`      | End the message with this line, such as where to send the result (up to 2000 characters) | -       |
 
 ```bash
 maestro-cli tab refusals preview --agent <agent-id> --json
@@ -5486,14 +5499,17 @@ maestro-cli tab refusals preview --agent <agent-id> --json
 
 Ask the Refusal model for a declined step (default: the newest open step)
 
-| Option               | Description                                                     | Default |
-| -------------------- | --------------------------------------------------------------- | ------- |
-| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
-| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
-| `--json`             | Output as JSON (for scripting)                                  | -       |
+| Option               | Description                                                                              | Default |
+| -------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active)                          | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                                               | -       |
+| `--json`             | Output as JSON (for scripting)                                                           | -       |
+| `--note <text>`      | End the message with this line, such as where to send the result (up to 2000 characters) | -       |
+| `--if-latest`        | Send only when nothing was sent in the tab after the step was declined; else exit 1      | -       |
 
 ```bash
 maestro-cli tab refusals ask <step-id> --agent <agent-id>
+maestro-cli tab refusals ask <step-id> --tab <tab-id> --if-latest --note "Text me the result"
 ```
 
 ## `maestro-cli tab refusals dismiss [step-id]`
@@ -7285,6 +7301,19 @@ Open mic (open), wake word (wake-word), or push-to-talk: the HUD mode button. St
 ```bash
 maestro-cli voice listen-mode wake-word
 maestro-cli voice listen-mode open
+```
+
+## `maestro-cli voice force-send <state>`
+
+Send each spoken request at once (on), or wait until the session is free (off): the HUD Force Send switch. Needs forced parallel execution in Settings
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli voice force-send on
+maestro-cli voice force-send off --json
 ```
 
 ## `maestro-cli voice dictate <state>`

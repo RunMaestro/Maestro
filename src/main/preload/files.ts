@@ -27,6 +27,7 @@ export interface HistoryGraphData {
 	autoCount: number;
 	userCount: number;
 	cueCount: number;
+	relayCount: number;
 	cached: boolean;
 }
 

@@ -23,6 +23,7 @@ import { stopAllCueRuns } from '../cue/cue-executor';
 import { captureException, captureMessage, flushSentry } from '../utils/sentry';
 import { powerManager as powerManagerInstance } from '../power-manager';
 import { isLinux, isMacOS } from '../../shared/platformDetection';
+import { ATTACH_HOST_FLAG } from '../../shared/hostAttach';
 import { isMaestroDeepLinkUrl, redactDeepLinkUrl } from '../../shared/deep-link-urls';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
@@ -135,6 +136,8 @@ export interface RelaunchResult {
 
 /** One-shot flags stripped when relaunching the app. */
 const ONE_SHOT_LAUNCH_FLAGS = new Set([
+	// Restarting an app that runs beside a headless host is how it takes the host over.
+	ATTACH_HOST_FLAG,
 	'--updated',
 	'--squirrel-install',
 	'--squirrel-updated',

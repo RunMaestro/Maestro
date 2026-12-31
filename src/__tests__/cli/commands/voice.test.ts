@@ -40,6 +40,7 @@ import {
 	voiceLatency,
 	voiceListen,
 	voiceDictate,
+	voiceForceSend,
 	voiceListenMode,
 	voiceMute,
 	voiceSay,
@@ -449,6 +450,21 @@ describe('voice commands', () => {
 			]);
 			expect(printed()).toContain('Dictating: what is said is typed into the box that has focus.');
 			expect(printed()).toContain('Dictation is off.');
+		});
+
+		it('switches Force Send, and fails when nothing took it', async () => {
+			const { sent } = mockBridge((request) =>
+				request.action === 'force-send'
+					? ok({ applied: request.enabled, enabled: request.enabled })
+					: ok({ session: session() })
+			);
+
+			await voiceForceSend('on', {});
+			expect(sent.map((entry) => entry.request)).toEqual([{ action: 'force-send', enabled: true }]);
+			expect(printed()).toContain('Force Send is on.');
+
+			await expect(voiceForceSend('off', {})).rejects.toThrow('exit:1');
+			await expect(voiceForceSend('maybe', {})).rejects.toThrow(`exit:${ExitCode.InvalidUsage}`);
 		});
 
 		it('refuses a dictate word that is not on or off, and fails with no session', async () => {

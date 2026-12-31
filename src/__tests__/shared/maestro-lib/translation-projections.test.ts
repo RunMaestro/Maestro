@@ -238,6 +238,56 @@ describe('native project discovery and shared launch binding', () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
+	it.each([false, true])('never overwrites an installed skill edited since: %s', async (edited) => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-owned-skill-'));
+		try {
+			const skill = (body: string) =>
+				translationArtifact(
+					'skill',
+					'/source/SKILL.md',
+					'.claude/skills/test/SKILL.md',
+					Buffer.from(`---\nname: test\ndescription: Test\n---\n${body}`)
+				);
+			const destination = {
+				provider: 'codex' as const,
+				version: '0.162.1',
+				accountRoot: '/isolated/codex',
+				projectRoot: root,
+			};
+			const [installed] = (
+				await planResourceProjections([skill('First body.')], destination, undefined, true)
+			).projections;
+			await fs.mkdir(path.dirname(installed.path), { recursive: true });
+			await fs.writeFile(installed.path, Buffer.from(installed.bytesBase64, 'base64'));
+			if (edited) await fs.appendFile(installed.path, '\nWritten by the user.');
+			const plan = await planResourceProjections(
+				[skill('Second body.')],
+				destination,
+				{
+					observed: {},
+					lineage: {},
+					conversations: [],
+					resources: [],
+					resourceBases: {},
+					providerRoots: {},
+					ownedResources: {
+						[installed.path]: {
+							sha256: installed.sha256,
+							resourceKey: installed.resourceKey!,
+							format: installed.format!,
+						},
+					},
+				},
+				true
+			);
+			expect(plan.projections).toHaveLength(edited ? 0 : 1);
+			expect(plan.limitations.map(({ code, severity }) => [code, severity])).toEqual(
+				edited ? [['native-resource-conflict', 'block']] : []
+			);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
 	it('skips a native resource inside a folder linked in from outside the project', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-symlink-'));
 		try {

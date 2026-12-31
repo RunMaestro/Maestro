@@ -1245,7 +1245,10 @@ describe('WebSocketMessageHandler', () => {
 					// Not hidden: the message did not ask for it.
 					false,
 					chain,
-					'handoff'
+					'handoff',
+					undefined,
+					undefined,
+					undefined
 				);
 			});
 		});
@@ -4642,7 +4645,10 @@ describe('WebSocketMessageHandler', () => {
 					false,
 					false,
 					undefined,
-					'only'
+					'only',
+					undefined,
+					undefined,
+					undefined
 				);
 			});
 		});
@@ -4678,6 +4684,9 @@ describe('WebSocketMessageHandler', () => {
 					false,
 					false,
 					undefined,
+					undefined,
+					undefined,
+					undefined,
 					undefined
 				);
 			});
@@ -4706,7 +4715,35 @@ describe('WebSocketMessageHandler', () => {
 					true,
 					false,
 					undefined,
+					undefined,
+					undefined,
+					undefined,
 					undefined
+				);
+			});
+		});
+
+		it('passes the dispatching agent on, so the new tab can be named after it', async () => {
+			handler.handleMessage(client, {
+				type: 'new_ai_tab_with_prompt',
+				sessionId: 'session-1',
+				prompt: 'Summarize the repo',
+				background: true,
+				fromSessionId: 'caller-1',
+				fromTabId: 'caller-tab',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.newAITabWithPrompt).toHaveBeenCalledWith(
+					'session-1',
+					'Summarize the repo',
+					true,
+					false,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					'caller-1'
 				);
 			});
 		});
@@ -4726,6 +4763,9 @@ describe('WebSocketMessageHandler', () => {
 					'Summarize the repo',
 					true,
 					true,
+					undefined,
+					undefined,
+					undefined,
 					undefined,
 					undefined
 				);
@@ -4747,6 +4787,9 @@ describe('WebSocketMessageHandler', () => {
 					'Summarize the repo',
 					false,
 					false,
+					undefined,
+					undefined,
+					undefined,
 					undefined,
 					undefined
 				);
