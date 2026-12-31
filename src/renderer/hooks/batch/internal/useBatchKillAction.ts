@@ -14,7 +14,7 @@ import type { BatchAction } from '../batchReducer';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
 import type { BatchCompleteInfo, NewAutoRunHistoryEntry } from '../useBatchProcessor';
-import { aggregateAutoRunHistoryTotals, mergeFinalSummaryTotals } from './batchFinalSummary';
+import { reconcileFinalTotals } from './batchFinalSummary';
 import { abortAutoRunTurns } from './autoRunTurnAbort';
 import {
 	KILLED_PROCESS_EXIT_WAIT_MS,
@@ -187,10 +187,7 @@ export function useBatchKillAction({
 				try {
 					if (window.maestro.history?.getAll) {
 						const historyEntries = await window.maestro.history.getAll(undefined, sessionId);
-						finalTotals = mergeFinalSummaryTotals(
-							finalTotals,
-							aggregateAutoRunHistoryTotals(historyEntries)
-						);
+						finalTotals = reconcileFinalTotals(finalTotals, historyEntries);
 					}
 				} catch (historyError) {
 					logger.warn(
