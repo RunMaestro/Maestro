@@ -3829,13 +3829,31 @@ ${taskBlock}`;
 	}
 
 	/**
+	 * True when a structured `agent-error` signals a missing provider session,
+	 * including native SDK spawners (`NativeTurnBase`) that report missing-session
+	 * rejections as `agent_crashed` with the error detail in `message`.
+	 */
+	function hasStructuredSessionNotFoundError(
+		agentError: GroupChatTurnEnd['agentError'],
+		providerId?: string
+	): boolean {
+		if (!agentError) return false;
+		if (agentError.type === 'session_not_found') return true;
+		return (
+			agentError.type === 'agent_crashed' &&
+			Boolean(agentError.message) &&
+			needsSessionRecovery(agentError.message, providerId)
+		);
+	}
+
+	/**
 	 * True only when a moderator turn actually failed with a missing-session error
 	 * (non-zero exit code or a structured provider error JSON line), preventing
 	 * normal moderator answers that merely discuss "session not found" from wiping
 	 * a healthy session.
 	 */
 	function isModeratorSessionRecoveryFailure(end: GroupChatTurnEnd, providerId?: string): boolean {
-		if (end.agentError?.type === 'session_not_found') return true;
+		if (hasStructuredSessionNotFoundError(end.agentError, providerId)) return true;
 		const raw = end.rawOutput ?? '';
 		if (!needsSessionRecovery(raw || end.text || '', providerId)) return false;
 		if (typeof end.exitCode === 'number' && end.exitCode !== 0) return true;
@@ -3912,7 +3930,7 @@ ${taskBlock}`;
 		});
 		try {
 			const hasOutput = Boolean(end.rawOutput) || Boolean(end.text);
-			const hasStructuredRecoveryError = end.agentError?.type === 'session_not_found';
+			const hasStructuredRecoveryError = hasStructuredSessionNotFoundError(end.agentError);
 			if (!hasOutput && !hasStructuredRecoveryError) {
 				logger.warn('[GroupChat] Moderator exit with no buffered output', 'ProcessListener', {
 					groupChatId,
@@ -4166,7 +4184,7 @@ ${taskBlock}`;
 
 		// No output and no structured recovery error -> participant is done immediately
 		const hasOutput = Boolean(end.rawOutput) || Boolean(end.text);
-		const hasStructuredRecoveryError = end.agentError?.type === 'session_not_found';
+		const hasStructuredRecoveryError = hasStructuredSessionNotFoundError(end.agentError);
 		if (!hasOutput && !hasStructuredRecoveryError) {
 			await markAndMaybeSynthesize();
 			return;
@@ -4191,7 +4209,7 @@ ${taskBlock}`;
 		const isRecoverySession = end.processId.includes('-recovery-');
 		const isParticipantRecoveryError =
 			end.exitCode == null
-				? hasStructuredRecoveryError ||
+				? hasStructuredSessionNotFoundError(end.agentError, providerId) ||
 					needsSessionRecovery(end.rawOutput ?? end.text ?? '', providerId)
 				: isModeratorSessionRecoveryFailure(end, providerId);
 		if (loadError === undefined && !isRecoverySession && isParticipantRecoveryError) {

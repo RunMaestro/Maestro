@@ -1395,4 +1395,52 @@ describe('group chat engine performance optimizations', () => {
 		expect(wfStateChanges[wfStateChanges.length - 1]?.state).toBe('idle');
 		expect(wfPowerUnblock).toHaveBeenCalledWith(`groupchat:${created.id}`);
 	});
+
+	it('recovers moderator and participant sessions when native SDK transport reports missing session as agent_crashed with empty output', async () => {
+		const { engine, launcher } = buildEngine();
+		chat.moderatorAgentSessionId = 'expired-sdk-mod-sess';
+		await engine.spawnModerator(chat);
+
+		// Moderator turn fails via NativeTurnBase agent_crashed with empty stdout
+		await engine.routeUserMessage(chat.id, 'Check native SDK recovery', launcher);
+		expect(spawns).toHaveLength(1);
+		await engine.turnEnded(
+			{
+				processId: spawns[0].processId,
+				rawOutput: '',
+				exitCode: 1,
+				agentError: {
+					type: 'agent_crashed',
+					message:
+						'Claude SDK turn failed: Claude Code returned an error result: No conversation found with session ID: expired-sdk-mod-sess',
+				},
+			},
+			launcher
+		);
+		expect(chat.moderatorAgentSessionId).toBeUndefined();
+		expect(spawns).toHaveLength(2);
+		expect(spawns[1].processId).toContain('-recovery-');
+
+		// Complete recovered moderator turn by delegating to Backend, then fail Backend with agent_crashed missing-session
+		await engine.turnEnded(
+			{ processId: spawns[1].processId, text: '@Backend run tests', exitCode: 0 },
+			launcher
+		);
+		expect(spawns).toHaveLength(3);
+		await engine.turnEnded(
+			{
+				processId: spawns[2].processId,
+				rawOutput: '',
+				exitCode: 1,
+				agentError: {
+					type: 'agent_crashed',
+					message: 'Claude SDK turn failed: No conversation found with session ID: backend-sess-1',
+				},
+			},
+			launcher
+		);
+		expect(chat.participants.find((p) => p.name === 'Backend')?.agentSessionId).toBeUndefined();
+		expect(spawns).toHaveLength(4);
+		expect(spawns[3].processId).toContain('-recovery-');
+	});
 });
