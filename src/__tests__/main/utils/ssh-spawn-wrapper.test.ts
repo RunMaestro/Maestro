@@ -67,6 +67,16 @@ describe('wrapSpawnWithSsh', () => {
 		agentBinaryName: 'claude',
 	};
 
+	it('sends a short command over stdin when the caller asks for it', async () => {
+		const ssh = { enabled: true, remoteId: 'jennifer-box' };
+		await wrapSpawnWithSsh(baseConfig, ssh, sshStore);
+		expect(mockBuildSshCommandWithStdin).not.toHaveBeenCalled();
+
+		const wrapped = await wrapSpawnWithSsh({ ...baseConfig, viaStdin: true }, ssh, sshStore);
+		expect(mockBuildSshCommandWithStdin).toHaveBeenCalledTimes(1);
+		expect(wrapped.sshStdinScript).toBe('#!/bin/bash');
+	});
+
 	describe('blank env values', () => {
 		it('does not export blank values to the remote host', async () => {
 			// Nothing of the local env crosses the SSH boundary, so a blank here can

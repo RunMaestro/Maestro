@@ -441,7 +441,14 @@ program
 program
 	.command('goal-run <agent-id> <goal>')
 	.description('Launch a Goal-Driven Auto Run: pursue a free-text goal until done')
-	.option('--exit-criteria <text>', 'What "done" looks like and when to declare a deadlock')
+	.option(
+		'--exit-criteria <text>',
+		'What "done" looks like and when to declare a deadlock (guides the agent; not enforced)'
+	)
+	.option(
+		'--verify <command>',
+		'Command Maestro runs when the agent says it is done; only exit code 0 completes the run'
+	)
 	.option('--max-iterations <n>', 'Cap iterations (default: infinite)')
 	.option('--no-history', 'Do not write history entries')
 	.option('--json', 'Output as JSON lines (for scripting)')
@@ -462,6 +469,16 @@ program
 	.action(async (agentId: string, goal: string, options: Record<string, unknown>) => {
 		const { goalRun } = await import('./commands/goal-run');
 		return goalRun(agentId, goal, options);
+	});
+
+// Goal-verify command (lazy-loaded) - try a goal run's --verify command first
+program
+	.command('goal-verify <agent-id> <command>')
+	.description("Test a goal run's --verify command in the agent's directory, on its own host")
+	.option('--json', 'Output as a JSON line (for scripting)')
+	.action(async (agentId: string, command: string, options: Record<string, unknown>) => {
+		const { goalVerify } = await import('./commands/goal-verify');
+		return goalVerify(agentId, command, options);
 	});
 
 // Run-doc command - run raw Auto Run documents headlessly without saving a

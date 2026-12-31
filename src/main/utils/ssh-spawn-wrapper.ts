@@ -88,6 +88,12 @@ export interface SshSpawnWrapConfig {
 	 * explicitly here or every remote turn arrives looking hand-typed.
 	 */
 	querySource?: QuerySource;
+	/**
+	 * Always launch through a stdin script, even with no prompt. Needed by a
+	 * caller that records the remote pid (`withRemotePidRecord`) so it can stop
+	 * the remote process: killing the local ssh client does not.
+	 */
+	viaStdin?: boolean;
 }
 
 /**
@@ -189,15 +195,15 @@ export async function wrapSpawnWithSsh(
 	// Large prompts use buildSshCommandWithStdin which sends everything (PATH setup,
 	// cd, env vars, exec command, and prompt) via stdin to /bin/bash on the remote.
 	// This matches the approach used by the process:spawn IPC handler.
-	const isLargePrompt = config.prompt && config.prompt.length > 4000;
+	const isLargePrompt = config.prompt !== undefined && config.prompt.length > 4000;
 
-	if (config.prompt && isLargePrompt) {
+	if (isLargePrompt || config.viaStdin) {
 		// Large prompt - use stdin passthrough via buildSshCommandWithStdin
 		// The prompt is appended after the exec line in the stdin script, so the
 		// exec'd agent reads it directly from stdin as raw text.
-		logger.info('Using stdin passthrough for large prompt in SSH remote execution', LOG_CONTEXT, {
-			promptLength: config.prompt.length,
-			reason: 'avoid-command-line-length-limit',
+		logger.info('Using stdin passthrough in SSH remote execution', LOG_CONTEXT, {
+			promptLength: config.prompt?.length ?? 0,
+			reason: isLargePrompt ? 'avoid-command-line-length-limit' : 'requested-by-caller',
 		});
 
 		const sshCommand = await buildSshCommandWithStdin(sshResult.config, {

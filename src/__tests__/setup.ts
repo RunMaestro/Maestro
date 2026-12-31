@@ -513,6 +513,8 @@ const mockMaestro = {
 		listDocs: vi.fn().mockResolvedValue({ success: true, files: [] }),
 		saveRestartResume: vi.fn().mockResolvedValue(0),
 		takeRestartResume: vi.fn().mockResolvedValue([]),
+		runVerifyCommand: vi.fn().mockResolvedValue(null),
+		cancelVerifyCommand: vi.fn().mockResolvedValue(true),
 	},
 	playbooks: {
 		list: vi.fn().mockResolvedValue({ success: true, playbooks: [] }),

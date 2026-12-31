@@ -1,19 +1,25 @@
 import { useState } from 'react';
 import { Target, Flag, Infinity as InfinityIcon, Maximize2 } from 'lucide-react';
-import type { Theme } from '../types';
+import type { Session, Theme } from '../types';
 import { useResizableTextarea } from '../hooks/ui/useResizableTextarea';
 import { AgentPromptComposerModal } from './AgentPromptComposerModal';
+import { GoalVerifyCommandField } from './GoalVerifyCommandField';
 
 interface GoalConfigPanelProps {
 	theme: Theme;
+	/** The agent the run belongs to. */
+	agent: Session | undefined;
 	/** The free-text objective the agent pursues. */
 	goal: string;
 	/** Free-text guidance on what "done" looks like and when to declare a deadlock. */
 	exitCriteria: string;
+	/** Command Maestro runs to check a completion claim. Blank = no check. */
+	verifyCommand: string;
 	/** Maximum iterations before forcing a stop. `null` = run indefinitely. */
 	maxIterations: number | null;
 	onGoalChange: (value: string) => void;
 	onExitCriteriaChange: (value: string) => void;
+	onVerifyCommandChange: (value: string) => void;
 	onMaxIterationsChange: (value: number | null) => void;
 }
 
@@ -28,18 +34,21 @@ const EXIT_CRITERIA_MIN_HEIGHT = 80;
 
 /**
  * Body of the Goal-Driven tab in the Auto Run modal. Swaps the document picker
- * for the three inputs that feed the goal engine (see
+ * for the inputs that feed the goal engine (see
  * src/shared/goalDriven/types.ts → GoalRunConfig): a free-text goal, free-text
- * exit criteria, and an iteration cap with an "Infinite" escape hatch that
- * mirrors the loop "∞ / max" affordance in DocumentsPanel.
+ * exit criteria, an optional verify command, and an iteration cap with an
+ * "Infinite" escape hatch that mirrors the loop "∞ / max" affordance in DocumentsPanel.
  */
 export function GoalConfigPanel({
 	theme,
+	agent,
 	goal,
 	exitCriteria,
+	verifyCommand,
 	maxIterations,
 	onGoalChange,
 	onExitCriteriaChange,
+	onVerifyCommandChange,
 	onMaxIterationsChange,
 }: GoalConfigPanelProps) {
 	const isInfinite = maxIterations === null;
@@ -116,7 +125,7 @@ export function GoalConfigPanel({
 				</div>
 				<p className="text-xs" style={{ color: theme.colors.textDim }}>
 					Spell out what "done" looks like and when the agent should declare a deadlock instead of
-					spinning. This guides the agent - it isn't matched automatically.
+					spinning. This guides the agent. Maestro does not check it.
 				</p>
 				<div className="relative">
 					<textarea
@@ -130,7 +139,7 @@ export function GoalConfigPanel({
 							minHeight: `${EXIT_CRITERIA_MIN_HEIGHT}px`,
 							...exitCriteriaResize.style,
 						}}
-						placeholder="e.g. Done when no Redux imports remain and `npm test` passes. Deadlock if a test can't be made to pass after two tries."
+						placeholder="e.g. Done when no Redux imports remain and the store docs are updated. Deadlock if a test can't be made to pass after two tries."
 					/>
 					<button
 						type="button"
@@ -143,6 +152,15 @@ export function GoalConfigPanel({
 					</button>
 				</div>
 			</div>
+
+			{/* Keyed by where the command runs: a result from another checkout is void. */}
+			<GoalVerifyCommandField
+				key={`${agent?.id}:${agent?.cwd}`}
+				theme={theme}
+				agent={agent}
+				value={verifyCommand}
+				onChange={onVerifyCommandChange}
+			/>
 
 			{/* Iteration limit */}
 			<div className="flex flex-col gap-2">

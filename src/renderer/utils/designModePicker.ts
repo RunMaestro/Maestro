@@ -44,8 +44,8 @@
  *     crop the screenshot, for a click or a drag and for `maestro-cli`.
  */
 
-import { markdownFenceFor } from './quoteSelection';
 import { truncateAtWordBoundary } from '../../shared/formatters';
+import { markdownFenceFor } from '../../shared/stringUtils';
 import type { StagedDesignPick } from '../types';
 
 /** Longest `outerHTML` the guest reports; anything past it is cut with a marker. */

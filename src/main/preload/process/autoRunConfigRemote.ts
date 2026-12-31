@@ -61,6 +61,7 @@ export function createAutoRunConfigRemoteApi() {
 				config: {
 					goal: string;
 					exitCriteria?: string;
+					verifyCommand?: string;
 					maxIterations?: number | null;
 					model?: string;
 					effort?: string;
@@ -74,6 +75,7 @@ export function createAutoRunConfigRemoteApi() {
 				config: {
 					goal: string;
 					exitCriteria?: string;
+					verifyCommand?: string;
 					maxIterations?: number | null;
 					model?: string;
 					effort?: string;

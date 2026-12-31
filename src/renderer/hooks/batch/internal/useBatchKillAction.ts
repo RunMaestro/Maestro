@@ -4,6 +4,7 @@ import type { BatchRunState, HistoryEntry } from '../../../types';
 import { formatElapsedTime } from '../../../../shared/formatters';
 import { logger } from '../../../utils/logger';
 import { isMirroredBatchRun } from '../../../stores/batchStore';
+import { cancelVerifyCommand, goalRunVerifyKey } from '../../../services/goalVerify';
 import type { BatchAction } from '../batchReducer';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
@@ -87,6 +88,9 @@ export function useBatchKillAction({
 			// history, process enumeration). Intentionally NOT deleted later - see
 			// the comment on the trailing power.removeReason call.
 			stopRequestedRefs.current[sessionId] = true;
+			// The verify command is not an agent process, so the process kill below
+			// would miss it.
+			cancelVerifyCommand(goalRunVerifyKey(sessionId));
 
 			// 0. Flush Auto Run stats + history BEFORE we tear down timeTracking below.
 			//    stopTracking() deletes the tracker, so elapsed time must be captured now.

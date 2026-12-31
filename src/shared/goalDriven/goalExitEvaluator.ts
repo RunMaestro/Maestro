@@ -19,6 +19,14 @@ import type {
 	GoalRunConfig,
 } from './types';
 import { STALL_THRESHOLD } from './types';
+import {
+	describeRejectedClaim,
+	describeRepeatedVerifyFailure,
+	describeVerifiedCompletion,
+	goalVerifyCommand,
+	goalVerifyPassed,
+	isRepeatedGoalVerifyFailure,
+} from './goalVerification';
 
 /**
  * Resolve one iteration's progress for both consumers of it.
@@ -139,11 +147,14 @@ export function summarizeGoalLoops(
  * Evaluate whether a goal-driven run should continue or stop.
  *
  * Stop conditions are checked in strict priority order; the first match wins:
- *   1. Completion    - latest `complete` (or `progress === 100`)
- *   2. Deadlock      - latest `deadlock`
- *   3. Max iterations - finite `config.maxIterations` reached
- *   4. Stall          - no upward progress across the last `STALL_THRESHOLD` records
- *   5. otherwise      - continue
+ *   1. Completion    - latest `complete` (or `progress === 100`); with a verify
+ *                      command, only when its check passed
+ *   2. Verification failed - the check rejected this claim the same way as the
+ *                      one before it
+ *   3. Deadlock      - latest `deadlock`
+ *   4. Max iterations - finite `config.maxIterations` reached
+ *   5. Stall          - no upward progress across the last `STALL_THRESHOLD` records
+ *   6. otherwise      - continue
  *
  * `detail` is a concise, human-readable string surfaced in History.
  */
@@ -159,15 +170,32 @@ export function evaluateGoalExit(
 	const latest = history[history.length - 1];
 
 	// 1. Completion beats everything, including a simultaneous iteration cap.
+	// With a verify command the claim alone is not enough: a claim whose check
+	// failed, or never ran, falls through to the rules below.
+	const check = latest.verification;
 	if (latest.complete || latest.progress === 100) {
+		if (!goalVerifyCommand(config)) {
+			return {
+				action: 'stop',
+				reason: 'completed',
+				detail: `Agent self-reported the goal is complete (${latest.progress}%).`,
+			};
+		}
+		if (check && goalVerifyPassed(check)) {
+			return { action: 'stop', reason: 'completed', detail: describeVerifiedCompletion(check) };
+		}
+	}
+
+	// 2. The same failed check twice in a row: another iteration would repeat it.
+	if (check && isRepeatedGoalVerifyFailure(history)) {
 		return {
 			action: 'stop',
-			reason: 'completed',
-			detail: `Agent self-reported the goal is complete (${latest.progress}%).`,
+			reason: 'verification-failed',
+			detail: describeRepeatedVerifyFailure(check),
 		};
 	}
 
-	// 2. Deadlock - the agent declared it cannot make further progress. Prefer the
+	// 3. Deadlock - the agent declared it cannot make further progress. Prefer the
 	// reason from the deadlock marker itself (what the prompt instructs the agent
 	// to emit); fall back to the progress rationale only when no deadlock reason
 	// was given.
@@ -182,18 +210,18 @@ export function evaluateGoalExit(
 		};
 	}
 
-	// 3. Max iterations - only when a finite cap is configured.
+	// 4. Max iterations - only when a finite cap is configured.
 	if (config.maxIterations !== null && history.length >= config.maxIterations) {
 		return {
 			action: 'stop',
 			reason: 'max-iterations',
 			detail: `Reached the maximum of ${config.maxIterations} iteration${
 				config.maxIterations === 1 ? '' : 's'
-			}.`,
+			}.${check && !goalVerifyPassed(check) ? ` ${describeRejectedClaim(check)}` : ''}`,
 		};
 	}
 
-	// 4. Stall - running without moving the number is no real progress. Use the
+	// 5. Stall - running without moving the number is no real progress. Use the
 	// normalized series so a silent (missing-progress) latest iteration reports
 	// the value it's stuck at rather than a raw null.
 	const stuckAt = detectStall(normalizeProgressSeries(history));
@@ -205,6 +233,6 @@ export function evaluateGoalExit(
 		};
 	}
 
-	// 5. Healthy - keep going.
+	// 6. Healthy - keep going.
 	return { action: 'continue' };
 }

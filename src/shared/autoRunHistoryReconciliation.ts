@@ -53,6 +53,9 @@ const CONTROL_SUMMARY_PREFIXES = [
 	'Goal run reached its iteration limit',
 	'Goal run stalled',
 	'Goal run stopped by user',
+	'Goal run failed verification',
+	'Verify command passed (',
+	'Verify command failed (',
 ];
 
 function isFinalAutoRunSummary(entry: AutoRunHistoryEntry): boolean {

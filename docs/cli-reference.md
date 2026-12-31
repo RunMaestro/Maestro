@@ -191,17 +191,26 @@ Run a playbook
 
 Launch a Goal-Driven Auto Run: pursue a free-text goal until done
 
-| Option                   | Description                                                                   | Default |
-| ------------------------ | ----------------------------------------------------------------------------- | ------- |
-| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                         | -       |
-| `--max-iterations <n>`   | Cap iterations (default: infinite)                                            | -       |
-| `--no-history`           | Do not write history entries                                                  | -       |
-| `--json`                 | Output as JSON lines (for scripting)                                          | -       |
-| `--verbose`              | Show full prompt sent to agent on each iteration                              | -       |
-| `--visible`              | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly   | -       |
-| `--wait`                 | With --visible, wait for the agent to become available if busy                | -       |
-| `--model <model>`        | Model to use for this run only, overriding the agent's configured default     | -       |
-| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default | -       |
+| Option                   | Description                                                                             | Default |
+| ------------------------ | --------------------------------------------------------------------------------------- | ------- |
+| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock (guides the agent; not enforced)  | -       |
+| `--verify <command>`     | Command Maestro runs when the agent says it is done; only exit code 0 completes the run | -       |
+| `--max-iterations <n>`   | Cap iterations (default: infinite)                                                      | -       |
+| `--no-history`           | Do not write history entries                                                            | -       |
+| `--json`                 | Output as JSON lines (for scripting)                                                    | -       |
+| `--verbose`              | Show full prompt sent to agent on each iteration                                        | -       |
+| `--visible`              | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly             | -       |
+| `--wait`                 | With --visible, wait for the agent to become available if busy                          | -       |
+| `--model <model>`        | Model to use for this run only, overriding the agent's configured default               | -       |
+| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default           | -       |
+
+## `maestro-cli goal-verify <agent-id> <command>`
+
+Test a goal run's --verify command in the agent's directory, on its own host
+
+| Option   | Description                           | Default |
+| -------- | ------------------------------------- | ------- |
+| `--json` | Output as a JSON line (for scripting) | -       |
 
 ## `maestro-cli run-doc <docs>`
 

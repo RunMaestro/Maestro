@@ -15,6 +15,7 @@ import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { createMockSession as baseCreateMockSession } from '../../../helpers/mockSession';
 import { GOAL_RUN_HARD_ITERATION_CAP } from '../../../../shared/goalDriven/types';
+import type { GoalVerifyResult } from '../../../../shared/goalDriven/types';
 import { GOAL_SYNOPSIS_REQUEST_PROMPT } from '../../../../shared/goalDriven/goalHandoff';
 import {
 	setCapabilitiesCache,
@@ -980,5 +981,157 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		expect(mockPowerAddReason).not.toHaveBeenCalled();
 
 		useSettingsStore.setState({ autoRunDisabled: false });
+	});
+
+	describe('verify command', () => {
+		const COMMAND = 'npm test';
+		const failure = (fingerprint: string, exitCode = 1): GoalVerifyResult => ({
+			command: COMMAND,
+			status: 'failed',
+			exitCode,
+			durationMs: 1200,
+			output: `FAIL ${fingerprint}.test`,
+			fingerprint,
+		});
+		const pass: GoalVerifyResult = {
+			command: COMMAND,
+			status: 'passed',
+			exitCode: 0,
+			durationMs: 1200,
+			output: 'all good',
+			fingerprint: '',
+		};
+		let runVerify: ReturnType<typeof vi.fn>;
+		let cancelVerify: ReturnType<typeof vi.fn>;
+
+		const verified = (maxIterations: number | null = null): BatchRunConfig => ({
+			...goalConfig('Ship it', '', maxIterations),
+			goalConfig: { goal: 'Ship it', exitCriteria: '', maxIterations, verifyCommand: COMMAND },
+		});
+		const run = async (config: BatchRunConfig) => {
+			const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+			await act(async () => {
+				await result.current.startBatchRun(SESSION_ID, config, '/test/folder');
+			});
+			return result;
+		};
+		const checkEntries = () =>
+			mockOnAddHistoryEntry.mock.calls
+				.map((call) => call[0])
+				.filter((entry) => entry.summary.startsWith('Verify command'));
+
+		beforeEach(() => {
+			runVerify = vi.fn().mockResolvedValue(pass);
+			cancelVerify = vi.fn().mockResolvedValue(true);
+			window.maestro = {
+				...window.maestro,
+				autorun: {
+					...window.maestro.autorun,
+					runVerifyCommand: runVerify,
+					cancelVerifyCommand: cancelVerify,
+				},
+			};
+		});
+
+		it('never runs a command for a run that has none', async () => {
+			await run(goalConfig('Ship it', '', null));
+			expect(runVerify).not.toHaveBeenCalled();
+			expect(finalSummaryEntry().fullResponse).toContain('Agent self-reported');
+			expect(finalSummaryEntry().fullResponse).not.toContain('Verify Command');
+		});
+
+		it('rejects a false claim, tells the next iteration why, then accepts a real one', async () => {
+			runVerify.mockResolvedValueOnce(failure('a', 3)).mockResolvedValueOnce(pass);
+			await run(verified());
+
+			expect(runVerify).toHaveBeenCalledTimes(2);
+			expect(runVerify.mock.calls[0][0]).toMatchObject({ command: COMMAND, cwd: '/test/path' });
+
+			const [first, second] = mockOnSpawnAgent.mock.calls.map((call) => call[1] as string);
+			expect(first).toContain(COMMAND);
+			expect(first).not.toContain('was rejected');
+			expect(second).toContain('was rejected');
+			expect(second).toContain('exit 3');
+			expect(second).toContain('FAIL a.test');
+
+			expect(checkEntries().map((entry) => entry.success)).toEqual([false, true]);
+			expect(finalSummaryEntry().summary).toBe('Goal completed (100%)');
+			expect(finalSummaryEntry().fullResponse).toContain('not self-reported');
+		});
+
+		it('checks a complete marker that comes without 100%', async () => {
+			mockOnSpawnAgent.mockResolvedValue({
+				success: true,
+				response: 'Done.\n<!-- maestro:progress 60 -->\n<!-- maestro:goal-complete -->',
+			});
+			await run(verified());
+			expect(runVerify).toHaveBeenCalledTimes(1);
+			expect(finalSummaryEntry().summary).toBe('Goal completed (60%)');
+		});
+
+		it('stops as failed verification when the same failure comes twice in a row', async () => {
+			runVerify.mockResolvedValue(failure('a'));
+			await run(verified());
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+			expect(finalSummaryEntry().summary).toBe('Goal run failed verification (99%)');
+			expect(finalSummaryEntry().success).toBe(false);
+			expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ completedTasks: 99 });
+		});
+
+		it('ends as not completed when the last allowed iteration fails its check', async () => {
+			runVerify.mockResolvedValue(failure('a'));
+			await run(verified(1));
+			expect(finalSummaryEntry().summary).toBe('Goal run reached its iteration limit (99%)');
+			expect(finalSummaryEntry().success).toBe(false);
+		});
+
+		it('does not let a silent iteration inherit a rejected claim', async () => {
+			runVerify.mockResolvedValueOnce(failure('a')).mockResolvedValueOnce(pass);
+			mockOnSpawnAgent
+				.mockResolvedValueOnce({ success: true, response: progressResponse(100) })
+				.mockResolvedValueOnce({ success: true, response: 'No marker this time.' })
+				.mockResolvedValueOnce({ success: true, response: progressResponse(100) });
+			await run(verified());
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(3);
+			expect(runVerify).toHaveBeenCalledTimes(2);
+		});
+
+		it.each(['stopBatchRun', 'killBatchRun'] as const)(
+			'%s ends a running check and the run',
+			async (stop) => {
+				runVerify.mockReturnValue(new Promise(() => {}));
+				const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+				let finished: Promise<void> | undefined;
+				act(() => {
+					finished = result.current.startBatchRun(SESSION_ID, verified(), '/test/folder');
+				});
+				await waitFor(() => expect(runVerify).toHaveBeenCalledTimes(1));
+				await act(async () => {
+					await result.current[stop](SESSION_ID);
+					await finished;
+				});
+				expect(cancelVerify).toHaveBeenCalledWith(runVerify.mock.calls[0][0].id);
+				expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+				expect(checkEntries()).toEqual([]);
+			}
+		);
+
+		it('does not start the command when Stop came during the iteration', async () => {
+			let finishAgent: (value: unknown) => void = () => {};
+			mockOnSpawnAgent.mockReturnValue(new Promise((resolve) => (finishAgent = resolve)));
+			const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+			let finished: Promise<void> | undefined;
+			act(() => {
+				finished = result.current.startBatchRun(SESSION_ID, verified(), '/test/folder');
+			});
+			await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1));
+			await act(async () => {
+				result.current.stopBatchRun(SESSION_ID);
+				finishAgent({ success: true, response: progressResponse(100) });
+				await finished;
+			});
+			expect(runVerify).not.toHaveBeenCalled();
+			expect(finalSummaryEntry().summary).toContain('stopped by user');
+		});
 	});
 });

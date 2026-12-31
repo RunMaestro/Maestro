@@ -28,6 +28,17 @@ import {
 	formatPredecessorHandoff,
 	sanitizeHandoffBlurb,
 } from '../../../../shared/goalDriven/goalHandoff';
+import {
+	capUnverifiedProgress,
+	formatGoalVerification,
+	goalClaimNeedsCheck,
+	goalVerifyCommand,
+	goalVerifyHistoryEntry,
+	goalVerifyHistoryLines,
+	goalVerifyPassed,
+	withGoalVerificationPlaceholder,
+} from '../../../../shared/goalDriven/goalVerification';
+import { goalRunVerifyKey, runVerifyCommand } from '../../../services/goalVerify';
 import { hasCapabilityCached } from '../../agent/useAgentCapabilities';
 import { formatElapsedTime, truncateCommand } from '../../../../shared/formatters';
 import {
@@ -190,6 +201,8 @@ function exitReasonLabel(reason: GoalExitReason): string {
 			return 'Goal run reached its iteration limit';
 		case 'stalled':
 			return 'Goal run stalled';
+		case 'verification-failed':
+			return 'Goal run failed verification';
 		case 'stopped-by-user':
 			return 'Goal run stopped by user';
 	}
@@ -205,7 +218,9 @@ function exitReasonLabel(reason: GoalExitReason): string {
  * honors SSH and agent-config overrides - do NOT bypass it), parses the agent's
  * self-reported `<!-- maestro:... -->` markers, feeds the running history into the
  * pure `evaluateGoalExit` decision function, and stops on
- * completion / deadlock / max-iterations / stall / user-stop.
+ * completion / deadlock / max-iterations / stall / user-stop. With a verify
+ * command, a completion claim is checked before it counts (see
+ * `src/shared/goalDriven/goalVerification.ts`).
  */
 export function useGoalRunner({
 	getSessions,
@@ -293,7 +308,10 @@ export function useGoalRunner({
 				if (!promptResult.success) {
 					throw new Error(promptResult.error || 'unknown error');
 				}
-				goalPromptTemplate = promptResult.content ?? '';
+				goalPromptTemplate = withGoalVerificationPlaceholder(
+					promptResult.content ?? '',
+					goalConfig
+				);
 			} catch (err) {
 				window.maestro.logger.log('error', 'Failed to load autorun-goal prompt', 'GoalRunner', {
 					sessionId,
@@ -454,6 +472,7 @@ export function useGoalRunner({
 					``,
 					`- **Goal:** ${goalConfig.goal}`,
 					`- **Exit Criteria:** ${trimmedExitCriteria || '_(none specified)_'}`,
+					...goalVerifyHistoryLines(goalConfig),
 					`- **Iteration Limit:** ${goalConfig.maxIterations ?? 'Infinite'}`,
 					`- **Started:** ${new Date(goalStartTime).toLocaleString()}`,
 				].join('\n'),
@@ -553,6 +572,7 @@ export function useGoalRunner({
 					goal: goalConfig.goal,
 					goalExitCriteria: goalConfig.exitCriteria,
 					predecessorHandoff: formatPredecessorHandoff(predecessorBlurb),
+					goalVerification: formatGoalVerification(goalConfig, history),
 				};
 				// Each goal iteration spawns a fresh provider session, so prefix the
 				// agent's New Session Message onto every spawn (matches interactive behavior).
@@ -661,20 +681,23 @@ export function useGoalRunner({
 				// spike can't trigger a false stall, and neither can sub-1% gains on a
 				// long goal (48.27 -> 48.33) that a rounded series would read as flat.
 				const markers = parseGoalMarkers(result.response ?? '');
-				const { reported: reportedProgress, display: displayProgress } =
+				const { reported: reportedProgress, display: claimedProgress } =
 					resolveGoalIterationProgress(markers, history, finalProgress);
+				// With a verify command, 100 waits for the check to pass.
+				const displayProgress = capUnverifiedProgress(claimedProgress, goalConfig);
 				finalProgress = displayProgress;
 
-				history.push({
+				const record: GoalIterationRecord = {
 					iteration,
 					// Raw self-report - feeds the exit evaluator's stall/completion logic,
 					// which relies on real upward movement to reset a stall window.
-					progress: reportedProgress,
+					progress: capUnverifiedProgress(reportedProgress, goalConfig),
 					rationale: markers.rationale,
 					complete: markers.complete,
 					deadlock: markers.deadlock,
 					deadlockReason: markers.deadlockReason,
-				});
+				};
+				history.push(record);
 
 				// Snapshot now: the updater may run after `history` grows.
 				const goalLoops = summarizeGoalLoops(
@@ -782,6 +805,55 @@ export function useGoalRunner({
 					}
 				}
 
+				// The agent says it is done: check it. This runs after the History entry
+				// and the commit, so the work being judged is already on record.
+				const verifyCommand = goalVerifyCommand(goalConfig);
+				if (verifyCommand && goalClaimNeedsCheck(markers, goalConfig)) {
+					const showVerification = (goalRationale: string) =>
+						updateBatchStateAndBroadcastRef.current!(
+							sessionId,
+							(prev) => ({
+								...prev,
+								[sessionId]: { ...prev[sessionId], goalRationale },
+							}),
+							true
+						);
+
+					// A Stop pressed while the iteration ran must not start the command.
+					showVerification(`Running verify command: ${verifyCommand}`);
+					const verification = stopRequestedRefs.current[sessionId]
+						? null
+						: await runVerifyCommand(goalRunVerifyKey(sessionId), session, verifyCommand);
+					if (!verification) {
+						exitReason = 'stopped-by-user';
+						exitDetail = 'Stopped by user.';
+						break;
+					}
+
+					record.verification = verification;
+					if (goalVerifyPassed(verification)) {
+						record.progress = reportedProgress;
+						finalProgress = claimedProgress;
+					}
+
+					const entry = goalVerifyHistoryEntry(verification);
+					showVerification(entry.summary);
+					onAddHistoryEntry({
+						type: 'AUTO',
+						timestamp: Date.now(),
+						...entry,
+						projectPath: effectiveCwd,
+						sessionId,
+						elapsedTimeMs: verification.durationMs,
+					});
+					window.maestro.logger.autorun(entry.summary, session.name, {
+						iteration,
+						status: verification.status,
+						exitCode: verification.exitCode,
+						durationMs: verification.durationMs,
+					});
+				}
+
 				// Feed the running history into the pure exit evaluator.
 				const decision = evaluateGoalExit(history, goalConfig);
 				if (decision.action === 'stop') {
@@ -874,6 +946,7 @@ export function useGoalRunner({
 				`- **Iterations:** ${iteration}`,
 				`- **Total Duration:** ${formatElapsedTime(totalElapsedMs)}`,
 				`- **Goal:** ${goalConfig.goal}`,
+				...goalVerifyHistoryLines(goalConfig),
 			].join('\n');
 
 			// Claim the flush state: if killBatchRun already flushed, skip the history +
