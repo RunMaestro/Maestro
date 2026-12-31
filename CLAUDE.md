@@ -312,10 +312,7 @@ If a modal is for _clicking_ (buttons, tabs, rows), put `select-none` on its roo
 
 ### UI / UX Changes Require Screenshots
 
-Any PR that adds a new UI / UX component or changes existing UI / UX (modals, panels, layouts, controls, visual hierarchy, or interactive flows) MUST include rendered screenshots in the PR description or review comment before opening or requesting review.
-
-- **Show the surface and the flow:** Capture every added or changed surface plus the key states of the user flow (for example initial state, active/in-progress interaction, and resulting state). Include both desktop and `web-desktop` views when both are affected, and before/after shots for visual refactors.
-- **Capture real renders:** Photograph the live app or rendered Vite build (not ASCII mockups). For permanent documentation screenshots, follow [SCREENSHOT-CAPTURE.md](docs/agent-guides/SCREENSHOT-CAPTURE.md) and place them in `docs/screenshots/`; keep PR-only review screenshots out of git history (embed them in the PR description instead).
+Any PR adding or changing UI / UX MUST embed real rendered screenshots (all changed surfaces, key states, desktop + `web-desktop` when affected, before/after for refactors) in the PR description or comment. Keep PR-only shots out of git history; upload them from any CLI or agent with `node scripts/upload-pr-screenshot.mjs --pr <number> <images...>` (`--comment` posts directly; `--json` returns URLs). Never skip screenshots because `gh` cannot upload images. Full upload & showcase guide: [SCREENSHOT-CAPTURE.md](docs/agent-guides/SCREENSHOT-CAPTURE.md).
 
 ### Error Handling & Sentry
 

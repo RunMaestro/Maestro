@@ -85,6 +85,7 @@
 		"refresh-bmad": "node scripts/refresh-bmad.mjs",
 		"refresh-model-pricing": "node scripts/refresh-model-pricing.mjs",
 		"dmg:background": "node scripts/render-dmg-background.mjs",
+		"pr:upload-screenshot": "node scripts/upload-pr-screenshot.mjs",
 		"fonts:fetch": "node scripts/fetch-webfonts.mjs",
 		"fonts:check": "node scripts/fetch-webfonts.mjs --check"
 	},
