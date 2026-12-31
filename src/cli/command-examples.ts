@@ -339,6 +339,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'goal-run': [
 		'maestro-cli goal-run <agent-id> "Make the build pass" --exit-criteria "npm test exits 0" --max-iterations 5',
 	],
+	'goal-verify': ['maestro-cli goal-verify <agent-id> "npm test"'],
 	'run-doc': ['maestro-cli run-doc ./tasks.md --agent <agent-id> --wait'],
 	'clean playbooks': ['maestro-cli clean playbooks --dry-run'],
 	send: [
@@ -759,6 +760,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli computer-history query --since 30m --kind text --grep "invoice"',
 	],
 	'computer-history apps': ['maestro-cli computer-history apps --since 1d'],
+	'computer-history overview': ['maestro-cli computer-history overview --since 1w'],
 	'computer-history digests': ['maestro-cli computer-history digests --since 1d --kind 6h'],
 	'computer-history pause': ['maestro-cli computer-history pause --for 2h'],
 	'computer-history resume': ['maestro-cli computer-history resume'],
@@ -1121,6 +1123,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'stats-query': [
 		'maestro-cli stats-query "SELECT agent_id, COUNT(*) FROM query_events WHERE start_time > ? GROUP BY agent_id" --param 1760000000000',
 	],
+	'stats-season': ['maestro-cli stats-season --json'],
 	'stats-delegation': ['maestro-cli stats-delegation --range month --json'],
 	'stats-cue': ['maestro-cli stats-cue --range week --json'],
 	'stats-plan-usage': ['maestro-cli stats-plan-usage --provider claude --json'],

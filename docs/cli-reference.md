@@ -651,6 +651,10 @@ Test a goal run's --verify command in the agent's directory, on its own host
 | -------- | ------------------------------------- | ------- |
 | `--json` | Output as a JSON line (for scripting) | -       |
 
+```bash
+maestro-cli goal-verify <agent-id> "npm test"
+```
+
 ## `maestro-cli run-doc <docs...>`
 
 Run one or more Auto Run documents headlessly (no saved playbook required)
@@ -6158,6 +6162,10 @@ What you worked on, day by day: time per app, threads of work, open items (untru
 | `--until <time>` | End (default now)                                                                 | -       |
 | `--json`         | Output as JSON (for scripting)                                                    | -       |
 
+```bash
+maestro-cli computer-history overview --since 1w
+```
+
 ## `maestro-cli computer-history digests`
 
 List 15-minute digests, 6-hour roll-ups, and daily digests (model-written, untrusted content)
@@ -11417,6 +11425,10 @@ Show the year's stats and cast behind the Season in Review film (December 1 to J
 | Option   | Description                                | Default |
 | -------- | ------------------------------------------ | ------- |
 | `--json` | Output the stats and the film plan as JSON | -       |
+
+```bash
+maestro-cli stats-season --json
+```
 
 ## `maestro-cli stats-delegation`
 
