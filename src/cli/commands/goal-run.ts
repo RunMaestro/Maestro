@@ -253,7 +253,7 @@ async function runVisibleGoalRun(
 		failVisibleLaunch(
 			'The running Maestro app does not support --verify, so nothing would check the result. ' +
 				(stopped
-					? 'The goal run was stopped. '
+					? 'The goal run was asked to stop; its current turn may still finish. '
 					: `The goal run is still going. Stop it with: maestro-cli stop-auto-run -a ${agent.id}. `) +
 				'Restart Maestro to finish its update.',
 			'VERIFY_UNSUPPORTED',

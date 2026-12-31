@@ -415,7 +415,7 @@ const consultThreads = new Map<string, ConsultThread>();
 
 /**
  * Wait behind the earlier consults on this tab. Resolves true when it is this
- * request's turn, or false when Stop or `startWithinMs` ended it first, after
+ * request's turn, or false when Stop or `startBefore` ended it first, after
  * emitting its terminal chunk.
  */
 function waitForTurn(
@@ -445,17 +445,20 @@ function waitForTurn(
 			sourceSessionId: request.sourceSessionId,
 			cancel: () => giveUp(() => ({ canceled: true })),
 		});
-		const { startWithinMs } = request;
-		if (startWithinMs !== undefined) {
-			timer = setTimeout(
-				() =>
-					giveUp((name) => ({
-						error: `${name} was not asked: an earlier consult ran past the ${Math.round(startWithinMs / 1000)}s wait.`,
-					})),
-				startWithinMs
-			);
+		const { startBefore } = request;
+		const expire = (): void =>
+			giveUp((name) => ({
+				error: `${name} was not asked: an earlier consult ran past the time limit of this one.`,
+			}));
+		if (startBefore !== undefined) {
+			timer = setTimeout(expire, Math.max(0, startBefore - Date.now()));
 		}
-		void earlier.then(() => settle(true));
+		// The deadline is checked again here: on a busy event loop the earlier consult
+		// can settle after it, but before the timer has run.
+		void earlier.then(() => {
+			if (startBefore !== undefined && Date.now() >= startBefore) expire();
+			else settle(true);
+		});
 	});
 }
 

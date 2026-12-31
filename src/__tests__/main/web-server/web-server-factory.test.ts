@@ -1162,6 +1162,28 @@ describe('web-server/web-server-factory', () => {
 		});
 	});
 
+	describe('consultAgentCallback behavior', () => {
+		it('sends the renderer the moment its own wait ends', async () => {
+			const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+			const server = createWebServerFactory(deps)();
+			const setConsult = server.setConsultAgentCallback as ReturnType<typeof vi.fn>;
+			const result = setConsult.mock.calls[0][0]({
+				targetSessionId: 'session-1',
+				question: 'q',
+				timeoutMs: 60_000,
+			});
+			now.mockRestore();
+
+			const call = vi
+				.mocked(mockWebContents.send!)
+				.mock.calls.find(([channel]) => channel === 'remote:crossAgentAsk')!;
+			expect(call[1]).toMatchObject({ question: 'q', startBefore: 1_700_000_060_000 });
+			const listener = vi.mocked(ipcMain.once).mock.calls.find(([c]) => c === call[2])?.[1];
+			listener?.({} as never, { success: true, answer: 'a' });
+			await expect(result).resolves.toMatchObject({ success: true });
+		});
+	});
+
 	describe('executeCommandCallback behavior', () => {
 		/**
 		 * Answer the delivery-receipt channel the factory minted for the most

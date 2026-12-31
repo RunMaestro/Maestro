@@ -165,17 +165,6 @@ function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): S
 }
 
 /**
- * Point `sessionId` at `targetAccountKey`. The next turn on every tab runs on
- * the new account and resumes the conversation it was in.
- *
- * The agent is held for the whole switch: scheduled retries wait (see
- * `accountSwitchInFlight.ts`), and the busy check runs again after the
- * transcript copies, right before the env is written.
- *
- * An agent stopped by rejected credentials resumes once it is on the new
- * account, the same way it would after a login.
- */
-/**
  * A save that failed after the live account moved to `accountKey` while the
  * agent was blocked by the outage that started at `outageStartedAt`. The live
  * session keeps the new account, so the retry finds it already live and takes
@@ -201,6 +190,17 @@ function outageHolding(sessionId: string): AuthOutage | null {
  */
 type MoveResult = SwitchAgentAccountResult & { landed?: boolean; accountKey?: string };
 
+/**
+ * Point `sessionId` at `targetAccountKey`. The next turn on every tab runs on
+ * the new account and resumes the conversation it was in.
+ *
+ * The agent is held for the whole switch: scheduled retries wait (see
+ * `accountSwitchInFlight.ts`), and the busy check runs again after the
+ * transcript copies, right before the env is written.
+ *
+ * An agent stopped by rejected credentials resumes once it is on the new
+ * account, the same way it would after a login.
+ */
 export async function switchAgentAccount(
 	sessionId: string,
 	targetAccountKey: string
