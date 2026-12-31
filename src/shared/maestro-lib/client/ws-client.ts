@@ -183,6 +183,13 @@ import { withTurnAgentText } from '../turns/prompt';
 const LOG_CONTEXT = '[WsMaestroClient]';
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+/**
+ * How long a sent message waits for the host's receipt. Its images travel in the same frame, and a
+ * link that stalls and then flushes delivers it late: a wait that ends first reports a message the
+ * host then runs, and the person sends it again. A live host always answers (its window has 5 s),
+ * and a dead link ends the wait through the heartbeat, so this bounds only a slow delivery.
+ */
+const TURN_SEND_TIMEOUT_MS = 120_000;
 /** How long Stop waits for a host to confirm it stopped a consult. An older host never answers. */
 const CONSULT_CANCEL_TIMEOUT_MS = 10_000;
 /** The host's own consult bounds (`handleCrossAgentAsk` clamps again). */
@@ -2467,21 +2474,16 @@ class WsMaestroClient implements MaestroClient {
 		}
 
 		const turnEndSeqAtSend = this.turnEndSeq;
-		const sent = await this.send('turns.send', message, 'enqueue_command_result');
+		const sent = await this.send('turns.send', message, 'enqueue_command_result', {
+			timeoutMs: Math.max(this.requestTimeoutMs, TURN_SEND_TIMEOUT_MS),
+		});
 		if (!sent.ok)
 			return {
 				ok: false,
 				error: {
 					...sent.error,
 					dispatchId,
-					...(['timeout', 'host-lost'].includes(sent.error.code)
-						? {
-								unknown: true,
-								message:
-									sent.error.message +
-									' Reconcile with the same dispatchId; do not resend with a new ID.',
-							}
-						: {}),
+					...(['timeout', 'host-lost'].includes(sent.error.code) ? { unknown: true } : {}),
 				},
 			};
 		const admission = sent.value.admission as PianolaDispatchReceipt | undefined;

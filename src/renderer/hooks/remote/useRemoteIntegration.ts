@@ -71,6 +71,7 @@ import {
 	renameHostedTabSettled,
 	sendHostedTurn,
 } from '../../services/hostedTurns';
+import { queuedItemHostText } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { runRemoteSnoozeCommand } from '../../services/snoozeActions';
@@ -2058,6 +2059,30 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							itemId: item.id,
 							queueLength: updated.executionQueue.length,
 							queuePosition: updated.executionQueue.length,
+						});
+						return;
+					}
+
+					// A second copy of a message that still waits here (its sender lost the first
+					// receipt): one line, one run. One that ran or runs now is known by its entry
+					// (`desktopTabAnswered()`); one edited while it waited is another message.
+					const queueNow = session.executionQueue ?? [];
+					const waitingAt = entryId
+						? queueNow.findIndex(
+								(queued) =>
+									queued.tabId === resolvedTabId &&
+									queued.entryId === entryId &&
+									queuedItemHostText(queued) === command
+							)
+						: -1;
+					if (waitingAt !== -1) {
+						reply({
+							success: true,
+							tabId: resolvedTabId,
+							queued: true,
+							queuePosition: waitingAt + 1,
+							queueLength: queueNow.length,
+							itemId: queueNow[waitingAt].id,
 						});
 						return;
 					}

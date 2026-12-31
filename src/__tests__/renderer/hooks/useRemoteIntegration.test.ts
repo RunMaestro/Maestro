@@ -3457,6 +3457,18 @@ describe('useRemoteIntegration', () => {
 				// A person typed it on the other computer.
 				expect(queuedItem()?.automated).toBeUndefined();
 			});
+
+			it('keeps one queued copy when the sender lost the receipt and sends it again', () => {
+				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
+				enqueue('chan-first-copy');
+				enqueue('chan-second-copy');
+				const copies = getSession()?.executionQueue.filter((item) => item.entryId === 'kept-1');
+				expect(copies).toHaveLength(1);
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenLastCalledWith(
+					'chan-second-copy',
+					expect.objectContaining({ success: true, queued: true, itemId: copies?.[0].id })
+				);
+			});
 		});
 
 		it('dispatches immediately (queued=false) into an idle tab while another tab is busy', () => {
