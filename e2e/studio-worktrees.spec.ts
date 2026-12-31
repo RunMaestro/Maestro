@@ -62,6 +62,7 @@ test('Studio sidebar controls are visible and usable without hovering first', as
 	const rows = sidebar.locator('[data-studio-row]');
 	const parent = rows.filter({ hasText: 'Studio worktree parent' });
 	const child = rows.filter({ hasText: 'Studio worktree child' });
+	const branchMark = child.locator('[data-studio-mark="branch"]');
 	const toggle = parent.locator('[data-studio-row-branches]');
 	const menu = parent.getByRole('button', { name: 'More actions for Studio worktree parent' });
 	const group = sidebar.getByRole('button', { name: 'Worktree agents' });
@@ -71,10 +72,12 @@ test('Studio sidebar controls are visible and usable without hovering first', as
 	await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 	await expect(toggle).toBeVisible();
 	await expect(toggle).toHaveCSS('opacity', '1');
-	await expect(child.locator('[data-studio-mark="branch"]')).toBeVisible();
+	await expect(branchMark).toBeVisible();
+	await expect(branchMark).toHaveCSS('opacity', '1');
 	await expect(group.locator('svg').first()).toHaveCSS('opacity', '1');
 	await expect(project.locator('svg').first()).toHaveCSS('opacity', '1');
 	await expect(menu).toBeInViewport();
+	await expect(menu).toHaveCSS('opacity', '1');
 	await menu.click();
 	await expect(window.getByRole('menu', { name: 'Agent actions' })).toBeVisible();
 	await expect(window.getByRole('menuitem', { name: 'Git', exact: true })).toBeVisible();
