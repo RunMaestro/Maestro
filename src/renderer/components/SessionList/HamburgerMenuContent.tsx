@@ -6,7 +6,6 @@ import {
 	Plus,
 	Settings,
 	Keyboard,
-	KeyRound,
 	ScanEye,
 	ScrollText,
 	Cpu,
@@ -15,7 +14,6 @@ import {
 	Globe,
 	BookOpen,
 	BarChart3,
-	Bot,
 	Music,
 	Command,
 	Zap,
@@ -51,7 +49,6 @@ import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
-import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
@@ -248,7 +245,6 @@ export function HamburgerMenuContent({
 	// The same drafts the Draft Messages review lists, so the row never opens an
 	// empty review and its count never disagrees with the review's header.
 	const ownsSession = useWindowContextOptional()?.ownsSession;
-	const waitingAgentModalCount = useAgentModalStore((s) => selectWaitingAgentModals(s).length);
 	const draftCount = useSessionStore(
 		(s) => collectDraftMessages(scopeSessionsToOwningWindow(s.sessions, ownsSession)).length
 	);
@@ -464,24 +460,6 @@ export function HamburgerMenuContent({
 					shortcut={shortcuts.openWizard?.keys}
 				/>
 			)}
-			<MenuRow
-				{...rowProps}
-				icon={Bot}
-				label="Agent Modals"
-				description="Reports and forms from your agents"
-				onSelect={select(() => openModal('agentModals'))}
-				shortcut={shortcuts.agentModals?.keys}
-				iconBadge={
-					waitingAgentModalCount > 0 && (
-						<CornerCountBadge
-							count={waitingAgentModalCount}
-							theme={theme}
-							ariaLabel={`${waitingAgentModalCount} waiting`}
-							data-testid="hamburger-agent-modal-count"
-						/>
-					)
-				}
-			/>
 			{draftCount > 0 && (
 				<MenuRow
 					{...rowProps}
@@ -546,16 +524,6 @@ export function HamburgerMenuContent({
 				onSelect={select(() => openModal('settings'))}
 				shortcut={shortcuts.settings?.keys}
 			/>
-			{!isWebDesktop() && (
-				<MenuRow
-					{...rowProps}
-					icon={KeyRound}
-					label="Sign in Everywhere"
-					description="Provider logins on your SSH hosts"
-					onSelect={select(() => openUiSurface({ surface: 'sign-in-everywhere' }))}
-					shortcut={shortcuts.signInEverywhere?.keys}
-				/>
-			)}
 			<MenuRow
 				{...rowProps}
 				icon={Cpu}

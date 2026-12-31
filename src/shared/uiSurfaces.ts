@@ -607,8 +607,8 @@ export const UI_SURFACES: UiSurface[] = [
 			'Which SSH hosts each provider account is signed in on, with one login after another for the rest.',
 		shortcutId: 'signInEverywhere',
 		cliOnly: true,
+		// No hamburger menu entry on purpose: a rare setup task, kept on Command K.
 		commandPalette: 'Sign in Everywhere',
-		click: 'Main menu > Sign in Everywhere',
 	},
 	{
 		id: 'logs',
@@ -734,9 +734,9 @@ export const UI_SURFACES: UiSurface[] = [
 		modal: 'agentModals',
 		description: 'Reports and forms from your agents: open, set aside, and ended in the last day.',
 		shortcutId: 'agentModals',
+		// No hamburger menu entry on purpose: the robot icon shows up when one waits.
 		commandPalette: 'Agent Modals',
-		click:
-			'Agent Modals in the Left Bar hamburger menu, or the robot icon at the top of the Left Bar',
+		click: 'the robot icon at the top of the Left Bar, while one waits',
 	},
 	{
 		id: 'auto-run-programme',

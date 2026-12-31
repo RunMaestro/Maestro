@@ -23,8 +23,8 @@ tablet or a remote desktop. Ship them together, in the same change.
 
 The menu holds the everyday destinations only. An occasional surface (Tab Cleanup
 Suggestions, the Delegation Graph, Federation Settings Conflicts, Add Hosted
-Agent, Voice Setup) skips it on purpose and is reached from the palette, a
-context menu, or a chord the user binds. Its `UI_SURFACES` entry must then not
+Agent, Voice Setup, Agent Modals, Sign in Everywhere) skips it on purpose and is
+reached from the palette, a context menu, or a chord the user binds. Its `UI_SURFACES` entry must then not
 name the menu in `click`: that hint is what `maestro-cli open` tells people.
 
 Register the surface in `UI_SURFACES` (`src/shared/uiSurfaces.ts`) at the same
@@ -2474,9 +2474,9 @@ Escape ordering is the host's call. On a layer-stack modal, delegate to `closeIf
 
 ## Left Bar Status Strip
 
-Achievements, the web interface switch, and agent modals are one `statusIcons` element in `SessionList.tsx`. The open Left Bar draws it first in the header's indicator band. The 64px rail has no room there, so it draws the same icons in the same order in a strip under its header (`data-testid="left-bar-status-strip"`). Each is one icon (`HEADER_ICON_CLASS` in the header, an equal `STATUS_CELL_CLASS` cell in the strip): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and draws its own form of the three in its header.
+Achievements, the web interface switch, agent modals, and the Cue decision shield are one `statusIcons` element in `SessionList.tsx`. The open Left Bar draws it first in the header's indicator band. The 64px rail has no room there, so it draws the same icons in the same order in a strip under its header (`data-testid="left-bar-status-strip"`). Each is one icon (`HEADER_ICON_CLASS` in the header, an equal `STATUS_CELL_CLASS` cell in the strip): state is color plus `<CornerCountBadge>`, and words go in the tooltip. Achievements and the web interface are always drawn, dimmed when idle. The robot and the shield are drawn only while something waits for the user. Lucide art fills its box unevenly, so each icon has its own box size and `strokeWidth` that draw all of them about 12px tall with one line weight: match that when you add one, do not default to `w-4 h-4`. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and draws its own form of them in its header.
 
-**The trophy yields first.** When the icons do not fit a header whose wordmark is already gone, `useSidebarHeaderForm()` drops achievements and keeps the other two. The hamburger menu still opens About. The rail never drops one: its icons stop growing at the width of their cell.
+**The trophy yields first.** When the icons do not fit a header whose wordmark is already gone, `useSidebarHeaderForm()` drops achievements and keeps the others. The hamburger menu still opens About. The rail has room for three icons, so achievements yield there too while the web interface, robot, and shield are all drawn. Its icons stop growing at the width of their cell.
 
 ## Left Bar Header Width Gates
 

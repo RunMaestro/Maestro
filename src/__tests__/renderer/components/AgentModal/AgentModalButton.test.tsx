@@ -19,11 +19,8 @@ it('counts the modals that are not on screen, and opens the list', () => {
 	expect(listOpen()).toBe(true);
 });
 
-it('still opens the list while none waits, unless the surface hides it', () => {
+it('draws nothing while none waits', () => {
 	useAgentModalStore.setState({ modals: [modals[0]], activeId: 'a', shownIds: ['a'] });
-	const { container, rerender } = render(<AgentModalButton theme={mockTheme} className="" />);
-	fireEvent.click(screen.getByRole('button', { name: 'Agent Modals' }));
-	expect(listOpen()).toBe(true);
-	rerender(<AgentModalButton theme={mockTheme} className="" hideWhenIdle />);
+	const { container } = render(<AgentModalButton theme={mockTheme} className="" />);
 	expect(container).toBeEmptyDOMElement();
 });

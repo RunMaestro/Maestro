@@ -243,7 +243,7 @@ The Activity Log and the card show both scores, or why there is only one.
 - **What it costs.** It uses the daily System One budget, and only when a text is flagged.
 - **What it does not do.** It never stops a text the classifiers passed, and it does not look again at events that already wait for you.
 
-While anything waits here, a shield with a count shows in the Left Bar header. It stays until you decide on each item or the item is 7 days old, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
+While anything waits here, a shield with a count shows with the other icons at the top of the Left Bar, open or collapsed. It stays until you decide on each item or the item is 7 days old, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
 
 Each stopped text has one card: why it was stopped, a link to the pull request or issue, and every automation it was held back from. **Read the full text** shows the whole event, new comments first, with hidden characters marked. A text you do not answer leaves the Dashboard after 7 days and stays blocked; `cue quarantine list` still shows it. **Allow once** runs the event one time, for that automation and that exact text. If one character changes, the text is screened again. **Dismiss** keeps it from running, and **Dismiss All** does so for every automation on the card. From the CLI:
 

@@ -212,6 +212,10 @@ import {
 	starredSectionPassesUnreadFilter,
 } from '../../utils/sidebarMembership';
 
+// Lucide art fills its box unevenly: a trophy is as tall as the box, the radio
+// waves two thirds of it. So each status icon has its own box size and stroke
+// width, which draw all of them about 12px tall with one line weight.
+
 /** One status icon in the open Left Bar's header, the same box as the bell. */
 const HEADER_ICON_CLASS =
 	'flex shrink-0 items-center rounded p-1 transition-colors hover:bg-white/10';
@@ -221,6 +225,9 @@ const HEADER_ICON_CLASS =
  */
 const STATUS_CELL_CLASS =
 	'flex min-w-0 flex-1 items-center justify-center rounded transition-colors hover:bg-white/10 [&_svg]:max-w-full';
+/** One status icon in Studio's header, open or collapsed. */
+const STUDIO_ICON_CLASS =
+	'flex shrink-0 items-center rounded px-1.5 py-0.5 transition-colors hover:bg-white/10';
 
 // ============================================================================
 // SessionContextMenu - Right-click context menu for session items
@@ -340,7 +347,11 @@ const AchievementBadgeButton = memo(function AchievementBadgeButton({
 			aria-label={label}
 			style={{ color: level > 0 ? levelColor : theme.colors.textDim }}
 		>
-			<Trophy className={iconOnly ? 'w-4 h-4' : 'w-3 h-3'} />
+			{iconOnly ? (
+				<Trophy className="w-3.5 h-3.5" strokeWidth={2.3} />
+			) : (
+				<Trophy className="w-3 h-3" />
+			)}
 			{!iconOnly && <span>{level}</span>}
 		</button>
 	);
@@ -2452,7 +2463,11 @@ function SessionListInner(props: SessionListProps) {
 				    producing frames for as long as it is on (a Nov 2026 field trace
 				    logged ~75 animation invalidations a second on this one icon).
 				    The green icon already says "live". */}
-				<Radio className={studio ? 'w-3 h-3' : 'w-4 h-4'} />
+				{studio ? (
+					<Radio className="w-3 h-3" />
+				) : (
+					<Radio className="w-[1.125rem] h-[1.125rem]" strokeWidth={1.8} />
+				)}
 				{studio && headerForm.liveLabel && (isLiveMode ? 'Live' : 'Web')}
 			</button>
 
@@ -2494,14 +2509,19 @@ function SessionListInner(props: SessionListProps) {
 		</div>
 	);
 
+	// The rail has room for three icons. The trophy yields to the two that wait
+	// for the user, as it does in a narrow header.
+	const railTrophy = !(liveToggle && agentModalCount > 0 && cueDecisionCount > 0);
+
 	// The same icons in the same order in the open header and the collapsed rail.
 	const statusIcons = !studio && (
 		<>
-			{(headerForm.trophy || !leftSidebarOpen) && (
+			{(leftSidebarOpen ? headerForm.trophy : railTrophy) && (
 				<AchievementBadgeButton theme={theme} iconClassName={statusIconClass} />
 			)}
 			{liveToggle}
 			<AgentModalButton theme={theme} className={statusIconClass} />
+			<CueDecisionIndicator theme={theme} count={cueDecisionCount} className={statusIconClass} />
 		</>
 	);
 
@@ -2637,16 +2657,14 @@ function SessionListInner(props: SessionListProps) {
 								{studio && (
 									<>
 										{headerForm.trophy && <AchievementBadgeButton theme={theme} />}
-										<AgentModalButton
+										<AgentModalButton theme={theme} className={STUDIO_ICON_CLASS} />
+										<CueDecisionIndicator
 											theme={theme}
-											className="flex shrink-0 items-center rounded px-1.5 py-0.5 transition-colors hover:bg-white/10"
-											hideWhenIdle
+											count={cueDecisionCount}
+											className={STUDIO_ICON_CLASS}
 										/>
 									</>
 								)}
-								{/* Something Cue stopped waits for the user. Never behind a
-								    notification setting: with those off it is the only sign. */}
-								<CueDecisionIndicator theme={theme} count={cueDecisionCount} />
 								{/* Now playing - only while the floating player is hidden, so the
 								    user can always see that audio is coming from Maestro and get
 								    the widget back with one click. Sheds its label on a narrow
@@ -2736,7 +2754,14 @@ function SessionListInner(props: SessionListProps) {
 								color={studio ? theme.colors.textMain : theme.colors.accent}
 							/>
 						</GhostIconButton>
-						<CueDecisionIndicator theme={theme} count={cueDecisionCount} />
+						{/* Everywhere else the status strip below has it. */}
+						{studio && (
+							<CueDecisionIndicator
+								theme={theme}
+								count={cueDecisionCount}
+								className={STUDIO_ICON_CLASS}
+							/>
+						)}
 						{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 						{/* Menu Overlay for Collapsed Sidebar */}
 						{menuOpen && (
