@@ -41,7 +41,13 @@ import { liveDefaultVoiceAgentId } from '../../../shared/acappella/voice-setting
 import { generateUUID } from '../../../shared/uuid';
 import { logger } from '../../utils/logger';
 import { validateRouteDecision } from './grammar';
-import { asksForOldTab, requestInOwnWords, vagueMatches, type NamedTab } from './own-words';
+import {
+	asksForOldTab,
+	requestInOwnWords,
+	tellsAnAgent,
+	vagueMatches,
+	type NamedTab,
+} from './own-words';
 import { getRoutingContext, type RoutingContext } from './routing-context';
 import { recordRoutingTurn } from './routing-log';
 import {
@@ -266,11 +272,15 @@ function applyOwnWordsPolicy(
 	roster: readonly RosterAgent[],
 	context: VoiceRouteContext
 ): RouteDecision {
-	if (decision.intent === 'operate' || decision.intent === 'navigate') return decision;
-	if (context.conversational || isDocumentScope(context.scope)) return decision;
 	const targetId = routeTargetSessionId(decision.target);
+	if (decision.intent === 'operate' || decision.intent === 'navigate') {
+		if (!targetId || !tellsAnAgent(utterance)) return decision;
+		logger.info(`Asking an agent something is a request, not '${decision.intent}'`, LOG_CONTEXT);
+	}
+	if (context.conversational || isDocumentScope(context.scope)) return decision;
+	const { intent: _intent, ...request } = decision;
 	return {
-		...decision,
+		...request,
 		prompt: requestInOwnWords(utterance, {
 			agent: roster.find((agent) => agent.sessionId === targetId) ?? null,
 			modelPrompt: decision.prompt,

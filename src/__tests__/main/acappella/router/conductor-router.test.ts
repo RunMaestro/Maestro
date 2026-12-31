@@ -539,6 +539,20 @@ describe('createConductorRouter - closed tab recall', () => {
 		expect(answered.prompt).toBe('do the auth one');
 	});
 
+	it.each(['navigate', 'operate'] as const)(
+		'sends a question for an agent that the model read as %s, instead of losing it',
+		async (intent) => {
+			const { router } = makeRouter(fakeBrain(decision({ intent, prompt: 'Ask about the flow.' })));
+			const asked = await router.route('az agent backend darbareye flow bepors', context());
+			expect(asked.intent).toBeUndefined();
+			expect(asked.prompt).toBe('darbareye flow bepors');
+
+			// Going there, or a command, is still that.
+			const went = await router.route('take me to the backend agent', context());
+			expect(went.intent).toBe(intent);
+		}
+	);
+
 	it('sends the words of the user and not those of the model', async () => {
 		const { router } = makeRouter(fakeBrain(decision({ prompt: 'Run the tests.' })));
 		expect((await router.route('test ha ro ejra kon', context())).prompt).toBe(

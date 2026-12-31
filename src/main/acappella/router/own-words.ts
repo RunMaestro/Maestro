@@ -103,7 +103,98 @@ export function requestInOwnWords(
 	const start = addressEnd(utterance, said, wanted, agent);
 	const request = utterance.slice(said[start]?.start ?? 0).trim();
 	const place = request.replace(IN_A_NEW_TAB, '').trim();
-	return place || request;
+	return withoutFillers(place || request);
+}
+
+/** "Ask" and "tell", which say that somebody is to get words. */
+const TELLS = setOf('ask tell بگو بپرس begoo begu bego bepors');
+/** "Tell me" is to Maestro. */
+const TO_ME = setOf('me us');
+const TO_ME_FARSI = setOf('بهم بهمن behem beman');
+
+/**
+ * Whether the user asks for an agent to be told something. That is a request, even
+ * when a model reads it as going to that agent: going there sends nothing, and the
+ * question would be lost.
+ */
+export function tellsAnAgent(utterance: string): boolean {
+	const said = words(utterance).map((word) => word.text);
+	return said.some((word, at) => {
+		if (!TELLS.has(word) || TO_ME.has(said[at + 1] ?? '')) return false;
+		const toMe = `${said[at - 2] ?? ''}${said[at - 1] ?? ''}`;
+		return !TO_ME_FARSI.has(said[at - 1] ?? '') && !TO_ME_FARSI.has(toMe);
+	});
+}
+
+// ---------------------------------------------------------------------------
+// Fillers
+// ---------------------------------------------------------------------------
+
+/** Sounds with no meaning. "er" is not one: an ER diagram is. */
+const HUM = /^(?:u+m+|u+h+m*|e+rm+|e+m{2,}|اوم+|ا+م{2,})$/;
+/** Words that mean something, unless they stand alone between two commas. */
+const ASIDES: readonly string[][] = [
+	['you', 'know'],
+	['می‌دونی'],
+	['خب'],
+	['چیز'],
+	['midooni'],
+	['midoni'],
+	['miduni'],
+	['khob'],
+	['chiz'],
+].map((aside) => aside.map(normal));
+
+const PAUSE = /[,،;:.!?؟…]/;
+const COMMA = /[,،]/;
+const SENTENCE_END = /[.!?؟]/;
+/** Words somebody quotes are not theirs to tidy. */
+const QUOTES = /["`“”«»]/;
+
+/**
+ * The text without the sounds people make while they think. Only at a pause: "run,
+ * um, the tests". Inside a sentence, or in any doubt, they stay.
+ */
+export function withoutFillers(text: string): string {
+	if (QUOTES.test(text)) return text;
+	let rest = text;
+	for (let shorter = dropFiller(rest); shorter !== null; shorter = dropFiller(rest)) rest = shorter;
+	return /[\p{L}\p{N}]/u.test(rest) ? rest : text;
+}
+
+/** The text less its first filler, or null when it has none. */
+function dropFiller(text: string): string | null {
+	const said = words(text);
+	for (let at = 0; at < said.length; at++) {
+		const aside = ASIDES.find((phrase) => phrase.every((word, n) => said[at + n]?.text === word));
+		const { start } = said[at];
+		const last = said[at + (aside?.length ?? 1) - 1];
+		const next = said[at + (aside?.length ?? 1)];
+		const before = text.slice(said[at - 1]?.end ?? 0, start);
+		const after = text.slice(last.end, next?.start ?? text.length);
+		const spoken = text.slice(start, last.end);
+		const isHum =
+			HUM.test(said[at].text) &&
+			// "UM" is a name, and "uh-huh" is an answer.
+			(spoken.length < 2 || spoken !== spoken.toUpperCase() || !/[A-Z]/.test(spoken)) &&
+			!before.endsWith('-') &&
+			!after.startsWith('-') &&
+			(at === 0 || !next || PAUSE.test(before) || PAUSE.test(after));
+		const isAside = aside && at > 0 && COMMA.test(before) && (!next || COMMA.test(after));
+		if (!isHum && !isAside) continue;
+
+		const head = text.slice(0, said[at - 1]?.end ?? 0);
+		const tail = text.slice(next?.start ?? text.length);
+		if (at === 0) return next ? tail : null;
+		// One pause is left where there were two: the stronger one.
+		const keepsAfter = !next || !PAUSE.test(before) || SENTENCE_END.test(after);
+		return (
+			head +
+			(keepsAfter ? after.replace(/^\s*[,،]\s*$/, next ? ', ' : '') : `${before.trimEnd()} `) +
+			tail
+		);
+	}
+	return null;
 }
 
 /** How many of the first words only say who the request is for. */

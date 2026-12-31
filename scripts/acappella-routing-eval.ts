@@ -75,6 +75,7 @@ import type { RosterAgent } from '../src/shared/acappella/protocol';
 import type { BrainProvider } from '../src/shared/acappella/providers';
 import {
 	isClarification,
+	isConductorTarget,
 	routeTargetSessionId,
 	type RouteDecision,
 	type RouteTabAction,
@@ -840,6 +841,11 @@ const SENDS = 'sends: ';
 function wordsOf(decision: RouteDecision): string {
 	if (decision.clarify) return `asks: ${decision.clarify}`;
 	if (decision.reply) return `says: ${decision.reply}`;
+	if (decision.intent === 'navigate') return 'goes there, and sends nothing';
+	// Maestro carries it out, or hands the user's own sentence on: no agent reads this.
+	if (decision.intent === 'operate' || isConductorTarget(decision.target)) {
+		return `for Maestro: ${decision.prompt}`;
+	}
 	return `${SENDS}${decision.prompt}`;
 }
 
@@ -913,7 +919,7 @@ function report(
 		const own = sent.filter((result) =>
 			result.utterance.includes(result.words!.slice(SENDS.length))
 		);
-		console.log(`In the user's own words: ${own.length}/${sent.length} requests sent.`);
+		console.log(`In the user's own words: ${own.length}/${sent.length} requests sent to an agent.`);
 	}
 
 	const scored = results.filter((result) => !result.note);

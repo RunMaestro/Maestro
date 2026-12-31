@@ -11,7 +11,9 @@ import { describe, expect, it } from 'vitest';
 import {
 	asksForOldTab,
 	requestInOwnWords,
+	tellsAnAgent,
 	vagueMatches,
+	withoutFillers,
 } from '../../../../main/acappella/router/own-words';
 import type { RosterAgent, RosterTab } from '../../../../shared/acappella/protocol';
 import { FARSI_LINES } from '../../../../../scripts/acappella-farsi-lines';
@@ -173,5 +175,79 @@ describe('vagueMatches', () => {
 
 	it('takes it for an answer when the tab in front just offered it', () => {
 		expect(names('do the auth one', 'Should I do the auth one or the billing one?')).toEqual([]);
+	});
+});
+
+describe('tellsAnAgent', () => {
+	it.each([
+		'ask the frontend agent about the checkout flow',
+		'go to backend and tell it to stop',
+		FARSI_LINES[4].farsi,
+		FARSI_LINES[4].latin,
+		FARSI_LINES[5].latin,
+	])('hears that an agent is to be told something: %s', (utterance) => {
+		expect(tellsAnAgent(utterance)).toBe(true);
+	});
+
+	it.each([
+		'take me to the frontend agent',
+		'tell me where the auth tab is',
+		'back to the auth thing',
+		'به من بگو کدوم تب بازه',
+		'behem begoo kodoom tab baze',
+		FARSI_LINES[6].latin,
+	])('does not take going somewhere for it: %s', (utterance) => {
+		expect(tellsAnAgent(utterance)).toBe(false);
+	});
+});
+
+describe('withoutFillers', () => {
+	it.each([
+		['um run the tests', 'run the tests'],
+		['Um, uh, run the tests.', 'run the tests.'],
+		['run, um, the tests', 'run, the tests'],
+		['run the tests, uh.', 'run the tests.'],
+		['run the tests um', 'run the tests'],
+		['fix auth, uh, docs, and the db', 'fix auth, docs, and the db'],
+		['clean up the, you know, old runs', 'clean up the, old runs'],
+		['clean up the old runs, you know?', 'clean up the old runs?'],
+		['اممم، تست‌ها رو اجرا کن', 'تست‌ها رو اجرا کن'],
+		['تست‌ها رو، می‌دونی، اجرا کن', 'تست‌ها رو، اجرا کن'],
+		['test ha ro, khob, ejra kon', 'test ha ro, ejra kon'],
+	])('drops it at a pause: "%s"', (said, expected) => {
+		expect(withoutFillers(said)).toBe(expected);
+	});
+
+	it.each([
+		'do you know why the tests fail',
+		'let me know, you know the answer',
+		'run the um tests',
+		'draw the ER diagram',
+		'ER, or class diagram',
+		'UM, the university site, is down',
+		'uh-huh, do that',
+		'name the variable "um, thing"',
+		'یه چیز جدید بساز',
+		'khob nist, dobare ejra kon',
+		'ye chiz begoo',
+		'um',
+	])('leaves it where it means something, or may: "%s"', (said) => {
+		expect(withoutFillers(said)).toBe(said);
+	});
+
+	it('takes nothing out of the lines of the routing set', () => {
+		for (const { farsi, latin } of Object.values(FARSI_LINES)) {
+			expect(withoutFillers(farsi)).toBe(farsi);
+			expect(withoutFillers(latin)).toBe(latin);
+		}
+	});
+
+	it('is applied to what the agent gets, after the address', () => {
+		expect(
+			requestInOwnWords('Um, tell infra to, uh, bump the version', {
+				agent: INFRA,
+				modelPrompt: '?',
+			})
+		).toBe('bump the version');
 	});
 });

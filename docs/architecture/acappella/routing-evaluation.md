@@ -231,11 +231,11 @@ the rate-limiter one above, as a finding.
 `gpt-6-luna`, 14 routed lines, three runs of each set, on `6e9c6e9bfa`. **Provisional:** the Farsi lines
 were written by an agent, and no native speaker has read them.
 
-| Lines                  | Matched, before | Replayed with the rules below | Measured with them |
-| ---------------------- | --------------- | ----------------------------- | ------------------ |
-| English                | 32/42           | 36/42                         | not yet            |
-| Farsi                  | 33/42           | 39/42                         | not yet            |
-| Farsi in Latin letters | 30/42           | 36/42                         | not yet            |
+| Lines                  | Before, `6e9c6e9bfa` | Replayed with the rules below | Measured with them, `3f5228dd74` |
+| ---------------------- | -------------------- | ----------------------------- | -------------------------------- |
+| English                | 32/42                | 36/42                         | 35/42                            |
+| Farsi                  | 33/42                | 39/42                         | 39/42                            |
+| Farsi in Latin letters | 30/42                | 36/42                         | 38/42                            |
 
 The three sets are within the noise of runs this small. The replay puts the decisions the model made in
 those nine runs through the new rules. It is an estimate: the model was not asked again.
@@ -255,11 +255,20 @@ reads English, Farsi and Farsi in Latin letters:
   the user goes back to something ("back to the auth thing" means the last of them), names the agent, or
   answers the tab in front, which just offered "the auth one".
 
-Not changed: "make the dark mode toggle stick" often goes to the right agent in the wrong tab (8 of 9),
-and "az agent frontend ... bepors" went to the conductor in 2 of 3 runs.
+- **Asking an agent something is a request.** "Az agent frontend darbareye checkout flow bepors" was read
+  once as going to that agent, or as a command for Maestro (the log did not say which). Going there sends
+  nothing, so the question would have been lost while the target still counted as a match. A line that
+  says "ask" or "tell" to an agent is sent now, whatever the model calls it.
+- **Fillers are dropped at a pause:** "um", "uh", "اممم", and between two commas "you know", "می‌دونی",
+  "khob", "chiz". Inside a sentence, in a quotation, or in doubt they stay. Tab mode still sends the
+  words exactly as they were said.
 
-A cost of the first rule: fillers ("um", "you know") now reach the agent too, where the model used to
-clean them away.
+The rate limiter and "do the auth one" are right 9 times of 9 since. What is left is "make the dark mode
+toggle stick" (the right agent in the wrong tab, 9 of 9), "the gateway one", which asks 3 times of 9, and
+the checkout flow line, twice in English.
+
+**No more rules from this set.** With 14 lines, the next rule would fit the test and not the user. Collect
+new lines from real use first.
 
 ## Tuning
 
