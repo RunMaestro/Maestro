@@ -238,7 +238,7 @@ release branch, and it overrides "Picking the headline" in every phase:
   uses only the approved headlines. Skip the re-scoring in Phase 3 step 2.
 - Report the file in the Phase 1 report instead of a headline table.
 
-Never put the framing in the notes as an HTML comment: `sync-release-notes.mjs`
+Never put the framing in the notes as an HTML comment: `scripts/release.mjs`
 copies the notes into `docs/releases.md`, where a comment is not valid MDX.
 
 ### Picking the headline
