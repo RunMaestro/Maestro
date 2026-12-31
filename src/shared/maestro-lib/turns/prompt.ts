@@ -12,7 +12,7 @@
 import { assembleMaestroSystemPrompt } from '../../maestroSystemPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../newSessionMessage';
 import type { TemplateSessionInfo } from '../../templateVariables';
-import type { CommandLevels } from '../../customCommandLevels';
+import { effectiveCommandLevels, type CommandLevels } from '../../customCommandLevels';
 
 /** The rule between two layers of a prompt. */
 export const PROMPT_LAYER_SEPARATOR = '\n\n---\n\n';
@@ -177,6 +177,26 @@ export interface TurnCommand extends CommandLevels {
 /** A command the text named, with what followed it. */
 export interface ResolvedCommand extends TurnCommand {
 	args: string;
+}
+
+/** The user's own commands, from the `customAICommands` setting. An entry that is not one is left out. */
+export function readCustomCommands(raw: unknown): TurnCommand[] {
+	if (!Array.isArray(raw)) return [];
+	return raw.flatMap((entry: unknown) => {
+		if (typeof entry !== 'object' || entry === null) return [];
+		const record = entry as Record<string, unknown>;
+		const { id, command, prompt, description } = record;
+		if (typeof command !== 'string' || typeof prompt !== 'string') return [];
+		return [
+			{
+				command,
+				prompt,
+				...(typeof description === 'string' ? { description } : {}),
+				// A built-in's level is Maestro's unless the saved entry set its own.
+				...effectiveCommandLevels(typeof id === 'string' ? id : undefined, record),
+			},
+		];
+	});
 }
 
 /**

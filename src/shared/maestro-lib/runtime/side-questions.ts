@@ -20,6 +20,7 @@
  * shutdown and fencing stop it and the tab does not read busy for it.
  */
 
+import { liftedSendRefusal } from '../agents/lift-pointer';
 import { SIDE_QUESTION_TIMEOUT_MS, resolveSideQuestionTarget } from '../../sideQuestion';
 import type { AgentRepository } from '../agents/repository';
 import type { RuleContext } from '../agents/rules';
@@ -93,6 +94,9 @@ export function createRuntimeSideQuestions(
 		if (!question) return fail('invalid', 'Type a question after /btw.');
 		const record = repository.getAgent(input.targetAgentId);
 		if (!record) return fail('not-found', `No agent with id ${input.targetAgentId}`);
+		// Its host holds the conversation this would fork, and answers the question itself.
+		const lifted = liftedSendRefusal(record);
+		if (lifted) return fail('rejected', lifted);
 		const name = str(record.name) ?? input.targetAgentId;
 		const tabs = Array.isArray(record.aiTabs) ? record.aiTabs : [];
 		const target = resolveSideQuestionTarget(

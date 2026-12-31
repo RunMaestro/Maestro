@@ -673,8 +673,8 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'agentSwitcher',
 	},
 	{
-		// Not a modal: Quick Chat is its own floating window, opened through the
-		// main process (see openUiSurface). Its hotkey is system-wide and lives in
+		// Its own floating window on the desktop, a modal in a browser (see
+		// services/openQuickChat). Its hotkey is system-wide and lives in
 		// the Quick Chat settings rather than DEFAULT_SHORTCUTS, so no shortcutId.
 		id: 'quick-chat',
 		label: 'Quick Chat',
@@ -790,6 +790,17 @@ export const UI_SURFACES: UiSurface[] = [
 		description: "Show a reachable Federation host's agents together in the Left Bar.",
 		shortcutId: 'linkFederationStation',
 		commandPalette: 'Link Station...',
+	},
+	{
+		id: 'remote-desktop-access',
+		label: 'Remote Desktop Access',
+		aliases: ['remote-access', 'pairing'],
+		modal: 'remoteDesktopAccess',
+		description:
+			'Let another Maestro control this computer, and manage the devices paired with it.',
+		shortcutId: 'remoteDesktopAccess',
+		commandPalette: 'Remote Desktop Access',
+		click: 'the LIVE button in the Left Bar → Remote Desktop Access → Pair',
 	},
 ];
 

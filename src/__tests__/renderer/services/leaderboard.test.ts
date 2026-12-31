@@ -7,11 +7,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	flushLeaderboardOutbox,
-	LEADERBOARD_OUTBOX_KEY,
 	queueLeaderboardDelta,
 	submitLeaderboardTimeDelta,
 	type PendingLeaderboardDelta,
 } from '../../../renderer/services/leaderboard';
+import { LEADERBOARD_OUTBOX_KEY } from '../../../shared/leaderboardLedger';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
 const REGISTRATION = {

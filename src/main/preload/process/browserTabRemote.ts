@@ -182,7 +182,8 @@ export function createBrowserTabRemoteApi() {
 		 * Subscribe to remote "new AI tab with prompt" from CLI/web interface.
 		 * Renderer must ack success via sendRemoteNewAITabWithPromptResponse.
 		 * Ack false before rethrowing synchronous callback errors so the CLI
-		 * doesn't wait for the 5s response timeout.
+		 * doesn't wait for the 5s response timeout. `fromSessionId` is the agent
+		 * that dispatched the prompt, when one did.
 		 */
 		onRemoteNewAITabWithPrompt: (
 			callback: (
@@ -194,7 +195,8 @@ export function createBrowserTabRemoteApi() {
 				consultChain?: ConsultChain,
 				mentionRouting?: MentionRouting,
 				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
-				quietCompletion?: boolean
+				quietCompletion?: boolean,
+				fromSessionId?: string
 			) => void
 		): (() => void) =>
 			subscribeIpc<Parameters<typeof callback>>(
@@ -208,7 +210,8 @@ export function createBrowserTabRemoteApi() {
 					consultChain,
 					mentionRouting,
 					control,
-					quietCompletion
+					quietCompletion,
+					fromSessionId
 				) => {
 					try {
 						callback(
@@ -220,7 +223,8 @@ export function createBrowserTabRemoteApi() {
 							consultChain,
 							mentionRouting,
 							control,
-							quietCompletion
+							quietCompletion,
+							fromSessionId
 						);
 					} catch (error) {
 						ipcRenderer.send(responseChannel, false);

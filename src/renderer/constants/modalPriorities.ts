@@ -176,6 +176,9 @@ export const MODAL_PRIORITIES = {
 	/** Link a Federation host as a station in the Left Bar. */
 	LINK_STATION: 825,
 
+	/** Remote Desktop Access: let another Maestro control this computer */
+	REMOTE_DESKTOP_ACCESS: 824,
+
 	/** Create new group modal */
 	CREATE_GROUP: 800,
 
@@ -240,10 +243,10 @@ export const MODAL_PRIORITIES = {
 	CREW_STANDALONE_STANDUP: 723,
 
 	/** Document selector modal (opens from BatchRunner to add documents) */
-	DOCUMENT_SELECTOR: 725,
+	DOCUMENT_SELECTOR: 727,
 
 	/** Tab switcher modal (Opt+Cmd+T) */
-	TAB_SWITCHER: 710,
+	TAB_SWITCHER: 729,
 
 	/** Cross-tab message search modal (Opt+Cmd+F) */
 	CROSS_TAB_SEARCH: 709,
@@ -307,7 +310,7 @@ export const MODAL_PRIORITIES = {
 	AGENT_PROMPT_COMPOSER: 730,
 
 	/** Auto Run setup/folder selection modal */
-	AUTORUN_SETUP: 710,
+	AUTORUN_SETUP: 728,
 
 	/** Auto Run expanded view modal */
 	AUTORUN_EXPANDED: 705,
@@ -337,6 +340,9 @@ export const MODAL_PRIORITIES = {
 	/** Quick actions command palette (Cmd+K) */
 	QUICK_ACTION: 700,
 
+	/** Quick Chat in a browser (the desktop has a window for it) */
+	QUICK_CHAT: 695,
+
 	/** Fuzzy file search modal (Cmd+G) */
 	FUZZY_FILE_SEARCH: 690,
 
@@ -362,7 +368,7 @@ export const MODAL_PRIORITIES = {
 	AGENT_SESSIONS: 680,
 
 	/** New memory filename modal (appears above Memory Viewer) */
-	MEMORY_CREATE: 695,
+	MEMORY_CREATE: 696,
 
 	/** Execution queue browser modal */
 	EXECUTION_QUEUE_BROWSER: 670,
@@ -374,7 +380,7 @@ export const MODAL_PRIORITIES = {
 	SIGN_IN_EVERYWHERE: 668,
 
 	/** Keyboard shortcuts help modal */
-	SHORTCUTS_HELP: 650,
+	SHORTCUTS_HELP: 651,
 
 	/** Startup discovery notice: below group chat at 630, above registration at 620,
 	 * so it yields to deliberately opened higher-priority surfaces. */
@@ -525,11 +531,6 @@ export const MODAL_PRIORITIES = {
 	 *  Cue modal. No Cue sub-modal can be open while this menu is, so the free
 	 *  slot above them is safe. */
 	CUE_PIPELINE_SELECTOR: 467,
-
-	/** The Pipeline Graph's safety-check popover (the Risks / Guardrails chip),
-	 *  while it is open. Same reasoning as CUE_PIPELINE_SELECTOR: Escape closes
-	 *  the popover instead of the whole Cue modal. */
-	CUE_POLICY_DIAGNOSTICS: 468,
 
 	/** Maestro Cue dashboard modal */
 	CUE_MODAL: 460,

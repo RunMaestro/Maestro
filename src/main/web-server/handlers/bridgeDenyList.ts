@@ -128,6 +128,9 @@ const METHODS: Record<string, string> = {
 	prompts:
 		'get getAll getAllIds getBundledDefault getPath getSystemPromptPaths listFiles reset save',
 	// getEnvVars answers with names, not values; editEnvVars changes them one by one (#2432).
+	// The conversation only. The window (show, pin, size, text zoom) and the engine's own reports
+	// (snapshot, saveRecent) stay with the desktop.
+	quickChat: 'command getRecents getSnapshot',
 	sessions:
 		'editEnvVars getActiveSessionId getAll getBootstrap getDeferredContent getEnvVars getFileTabContent setActiveSessionId setAll setMany',
 	settings: 'addTotalActiveTimeMs get getAll set markDidYouKnowTipSeen',
@@ -190,6 +193,7 @@ const EVENTS: Record<string, string> = {
 	plugins: 'changed groupings-changed',
 	process:
 		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity model-refusal model-reported permission-request served-model session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
+	quickChat: 'snapshotChanged',
 	// Display-only remote pushes, not owner command/reply listeners. Movement
 	// is mirrored intentionally so host-created Concerto panels remain visible.
 	remote:

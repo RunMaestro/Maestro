@@ -146,6 +146,41 @@ describe('startHostCue', () => {
 		expect(cue.state()).toEqual({ state: 'disabled' });
 	});
 
+	describe('while a caller waits to take the directory over', () => {
+		it('drains Cue, and starts it again without a second startup when the caller stops waiting', async () => {
+			const { all, engine } = deps();
+			const cue = await startHostCue(PATHS, all);
+			cue.hold(true);
+			cue.hold(true);
+			await vi.waitFor(() => expect(cue.state()).toEqual({ state: 'disabled' }));
+			expect(engine.drain).toHaveBeenCalledTimes(1);
+			// Not `stop()`: it would delete the queue the drain persisted.
+			expect(engine.stop).not.toHaveBeenCalled();
+
+			cue.hold(false);
+			await vi.waitFor(() => expect(cue.state()).toEqual({ state: 'running' }));
+			expect(engine.start).toHaveBeenLastCalledWith('user-toggle');
+		});
+
+		it('cuts the wait for its runs short when the host is stopped by force', async () => {
+			let endRuns!: () => void;
+			const drained = new Promise<void>((resolve) => {
+				endRuns = resolve;
+			});
+			const forceStop = vi.fn(() => endRuns());
+			const { all } = deps({ engine: undefined });
+			const engine = await all.createEngine({} as never);
+			Object.assign(engine, { forceStop, drain: vi.fn(() => drained) });
+			const cue = await startHostCue(PATHS, all);
+			cue.hold(true);
+			await vi.waitFor(() => expect(engine.drain).toHaveBeenCalled());
+			expect(forceStop).not.toHaveBeenCalled();
+
+			await cue.stop();
+			expect(forceStop).toHaveBeenCalled();
+		});
+	});
+
 	it('reports the winner when another engine took the lock first', async () => {
 		let reads = 0;
 		const { all, engine } = deps({

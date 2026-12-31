@@ -4,6 +4,7 @@ import type { Theme } from '../../types';
 import { HoverTooltip } from './HoverTooltip';
 import type { ShortcutChords } from './ShortcutHint';
 import type { ThinkingMode } from '../../../shared/types';
+import { isCoarsePointer } from '../../utils/touch';
 
 /** Shared presentation for Quick Chat and the document's embedded chat. */
 export const ChatComposerSurface = React.forwardRef<
@@ -88,6 +89,8 @@ export function ChatTooltip({
 			triggerClassName={triggerClassName}
 			maxWidth={hint ? TOOLTIP_MAX_WIDTH : undefined}
 			triggerStyle={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+			// A finger does not hover: a tap would open the overlay and leave it there.
+			disabled={isCoarsePointer()}
 			label={
 				hint ? (
 					<span className="flex flex-col gap-0.5">
@@ -128,7 +131,7 @@ export function ChatIconButton({
 				aria-label={hint ? `${label}. ${hint}` : label}
 				onClick={onClick}
 				disabled={disabled}
-				className="p-1.5 rounded-md transition-opacity hover:opacity-100 opacity-70 disabled:opacity-30"
+				className="p-1.5 phone:p-2.5 rounded-md transition-opacity hover:opacity-100 opacity-70 disabled:opacity-30"
 				style={{
 					...({ WebkitAppRegion: 'no-drag' } as React.CSSProperties),
 					color: theme.colors.textMain,

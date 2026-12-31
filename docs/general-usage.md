@@ -1137,6 +1137,10 @@ Changing the **Agent Harness** here is a plain switch by default. Tabs, transcri
 
 Where a converter exists (marked **Carry Over**), you can also check **Convert memory and session history** to carry conversations and project memory across. Conversion is opt-in: it opens a native translation preflight that lists any limits. When the plan has warnings, check **Allow experimental carry-over** beside **Save Changes**; the button stays disabled until you do. Native resume and round-trip conversion remain unverified until live acceptance checks pass. A running turn defers the migration until its final native events are recorded. If the conversion is blocked or fails, a notice says so and saving switches providers without converting.
 
+### Clearing Errors
+
+When an agent shows an **ERR** badge, right-click it and select **Clear Error** (**Clear Errors** when several tabs failed). The item appears only while the agent has an error. It clears the error on every tab, and messages that waited behind the error are sent. An Auto Run paused on an error stays paused until you resume, skip, or abort it.
+
 ### Deleting Agents
 
 Right-click an agent and select **Remove Agent** to delete it. This removes the agent from Maestro but does not delete any files or AI session data.
@@ -1285,6 +1289,8 @@ When you send your first message to a new tab, Maestro automatically generates a
 - Toggle **Shorten long tab names** to cut a generated name longer than 40 characters at the last whole word (for example `Donation Appeal Pages Japanese...`). Default: off, which keeps the full name.
 
 **Wizard tabs:** a tab started with `/wizard` opens as `Wizard`, because it exists before anyone knows what you are planning. It renames itself to `wizard: <topic>` as soon as you say what you want (from the `/wizard <topic>` argument, or from your first message), and to the generated playbook folder once the wizard finishes. Rename it yourself at any point and Maestro leaves your name alone.
+
+**Tabs another agent opens:** when an agent hands work to another agent in a new tab (`maestro-cli dispatch --new-tab`), the tab is named after the agent that sent it and what it asked for, such as `↩ Research Checkout Bug Fix`. With automatic tab naming off, the start of the prompt takes the place of the generated name.
 
 <Note>
 Automatic tab naming uses the same AI agent as your session, including SSH remote configurations. The naming request runs in parallel with your main prompt, so there's no delay to your workflow.

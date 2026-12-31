@@ -4,7 +4,7 @@ description: Learn about Maestro's spec-driven workflow for AI-assisted developm
 icon: compass
 ---
 
-Maestro hones fractured attention into focused intent. It is built for developers who need to coordinate multiple AI agents, repositories, and long-running tasks without leaving a keyboard-first workflow.
+Don't pick an AI. Conduct them all. Maestro is built for developers who need to coordinate multiple AI agents, repositories, and long-running tasks without leaving a keyboard-first workflow.
 
 ## Spec-Driven Workflow
 

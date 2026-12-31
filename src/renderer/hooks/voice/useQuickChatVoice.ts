@@ -68,8 +68,9 @@ export interface QuickChatVoice {
 	holdEnd: () => void;
 }
 
-export function useQuickChatVoice(): QuickChatVoice {
-	const enabled = useSettingsStore(selectACappellaEnabled);
+/** @param available False where Quick Chat is not its own window, so it draws no microphone. */
+export function useQuickChatVoice(available = true): QuickChatVoice {
+	const enabled = useSettingsStore(selectACappellaEnabled) && available;
 	useVoiceSession(enabled);
 
 	// The hold threshold lives in the voice settings blob. Read once the feature

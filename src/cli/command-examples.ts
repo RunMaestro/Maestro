@@ -322,6 +322,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'show playbook': ['maestro-cli show playbook <playbook-id>'],
 	'duplicate-agent': ['maestro-cli duplicate-agent <agent-id> --background'],
 	interrupt: ['maestro-cli interrupt <agent-id> --tab active'],
+	'clear-error': ['maestro-cli clear-error <agent-id>'],
 	'live status': ['maestro-cli live status --json'],
 	'live on': ['maestro-cli live on --background'],
 	'live off': ['maestro-cli live off --background'],

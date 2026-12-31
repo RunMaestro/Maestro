@@ -32,7 +32,7 @@ Open **Settings -> Plugins**, find **Pianola**, and turn it on. That pins one Pi
 
 The page then shows which of your agents stand still right now, the words Pianola would decide by, and one button: **Keep my agents moving**. That is the whole setup. It covers every agent, chat, worktree and group, now and later. **Pick agents** covers only some, and **Only watch** sees everything and answers nothing.
 
-**For one agent only**, you do not need the page. Open **Edit Agent**, switch **Pianola** on, and write what counts for this agent alone. When Pianola was off, saving switches it on for this agent and no other: what it did before you switched it off stays on hold until you start it on its page. If Pianola has no agent of its own yet, it gets one on the provider and model of the agent you switched it on for, so it also works when that is the only provider you are signed in to. Once Pianola is on, the agent's right-click menu has the switch too, as **Keep Moving with Pianola**, and `maestro-cli pianola keep-moving --agent <agent>` does the same. Local, SSH, and Federation hosted agents can all be selected either individually or as part of all of Maestro.
+**For one agent only**, you do not need the page. With Pianola on, open **Edit Agent**, switch **Pianola** on there, and write what counts for this agent alone. While Pianola is off, **Edit Agent** does not show it. The agent's right-click menu has the switch too, as **Keep Moving with Pianola**, and `maestro-cli pianola keep-moving --agent <agent>` does the same. Local, SSH, and Federation hosted agents can all be selected either individually or as part of all of Maestro.
 
 ## Keeping agents moving
 
@@ -73,7 +73,7 @@ Damage that the agent tells about in passing is put right first when that is pos
 
 When no model can be asked, because it is signed out, at its limit or silent, nothing is sent and nothing is called finished. Pianola says so once and tries again by itself. A turn that stays unread for twelve hours goes to you.
 
-The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose a smaller model, any supported CLI provider and model id, or a local Ollama or OpenAI-compatible loopback endpoint on this device. You can inspect or change the reader from the terminal with `maestro-cli pianola reader` and `maestro-cli pianola set-reader <strong|small|custom|local>` (owner approval required). Use the strongest one for work you leave alone. In our tests a small model believed an agent that made up what a command does.
+The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Turn reader** shows what it cost today, and lets you choose a smaller model, any supported CLI provider and model id, or a local Ollama or OpenAI-compatible loopback endpoint on this device. You can inspect or change the reader from the terminal with `maestro-cli pianola reader` and `maestro-cli pianola set-reader <strong|small|custom|local>` (owner approval required). Use the strongest one for work you leave alone. In our tests a small model believed an agent that made up what a command does.
 
 If the agent writes an explicit Maestro halt marker (`<!-- maestro:halt -->`) or a pending HITL gate (`<!-- MAESTRO:HITL ... -->`), Pianola immediately hands the turn to you without calling the reader model.
 

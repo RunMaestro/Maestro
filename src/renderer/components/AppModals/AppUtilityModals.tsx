@@ -74,6 +74,9 @@ import { pathPickerRemoteId } from '../../services/pathPicker';
 import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 // Lazy-loaded heavy/on-demand utility modals (never open at cold start)
+const QuickChatModal = createRetryableLazy(async () => ({
+	default: (await import('../../quickChat/QuickChatModal')).QuickChatModal,
+}));
 const LightboxModal = createRetryableLazy(async () => ({
 	default: (await import('../LightboxModal')).LightboxModal,
 }));
@@ -754,6 +757,9 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		promptLinksAvailable(s.encoreFeatures.promptLinks)
 	);
 	const recallOpen = useModalStore(selectModalOpen('recall'));
+	// Quick Chat in a browser. The desktop opens its own window for it.
+	const quickChatEnabled = useSettingsStore((s) => s.encoreFeatures.quickChat !== false);
+	const quickChatOpen = useModalStore(selectModalOpen('quickChat')) && quickChatEnabled;
 	const taskBrowserOpen = useModalStore(selectModalOpen('taskBrowser'));
 	const dataviewEnabled = useSettingsStore((s) => s.encoreFeatures.dataview === true);
 	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
@@ -784,6 +790,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	);
 	const activeOmpTab = activeSession?.aiTabs?.find((t) => t.id === activeSession.activeTabId);
 	const closeRecall = modalCloser('recall');
+	const closeQuickChat = modalCloser('quickChat');
 	const closeTaskBrowser = modalCloser('taskBrowser');
 	const closePromptLinks = modalCloser('promptLinks');
 	const closeSnoozedTabs = modalCloser('snoozedTabs');
@@ -1277,6 +1284,15 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				}
 			>
 				{recallOpen && <RecallModal theme={theme} onClose={closeRecall} />}
+			</LazyBoundary>
+
+			{/* --- QUICK CHAT (browser only) --- */}
+			<LazyBoundary
+				errorFallback={
+					quickChatOpen ? renderLazyModalErrorFallback(theme, 'Quick Chat', closeQuickChat) : null
+				}
+			>
+				{quickChatOpen && <QuickChatModal theme={theme} onClose={closeQuickChat} />}
 			</LazyBoundary>
 
 			{/* --- TASKS (every task in the active agent's vault; Dataview Encore Feature) --- */}

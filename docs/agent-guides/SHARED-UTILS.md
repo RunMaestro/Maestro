@@ -1309,7 +1309,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Redacting secrets from text you persist or show:** `redactSecrets(text, opts?)`, `passesLuhn()`, `SCREEN_REDACTION_OPTIONS` in `src/shared/redactSecrets.ts`
 - **A terminal screen kept beside a failure message, and an error message shown inline:** `formatFailureScreen()`, `inlineErrorText()`, `withoutFailureScreen()`, `withoutResendAdvice()` in `src/shared/failureScreen.ts`
 - **An ssh run that never reached the host (exit 255):** `isSshConnectionFailure()`, `describeSshUnreachable()` in `src/shared/sshConnection.ts`
-- **Telling the user an SSH remote went down:** `noteSshExit()`, `checkSshRemote()`, `noteHostConnection()`, `checkRemoteLink()`, `noteHostedAgentsChanged()` in `src/main/ssh-reachability.ts`; run one-shot remote commands with `execSshCommand()` in `src/main/utils/ssh-command-builder.ts`
+- **Running a one-shot command on an SSH host:** `execSshCommand()`, `execSshProbe()` in `src/main/utils/ssh-command-builder.ts`; many files: `readManyFilesRemote()` in `src/main/utils/remote-fs.ts`
+- **Telling the user an SSH remote went down:** `noteSshExit()`, `checkSshRemote()`, `noteHostConnection()`, `checkRemoteLink()`, `noteHostedAgentsChanged()` in `src/main/ssh-reachability.ts`
 - **Whether Claude refused a tool call for lack of an approver:** `unapprovedCallFromClaudeEvent()`, `unapprovedCallFromStderrLine()`, `describeUnapprovedToolCalls()` in `src/shared/unapprovedToolCalls.ts`.
 - **Making untrusted text safe to print or show verbatim:** `stripControlCharacters()` in `src/shared/stringUtils.ts` (escapes, CR, C0/C1 controls, bidirectional overrides)
 - **One line of untrusted text, safe to show:** `safeExcerpt()`, `EXCERPT_SCAN_CHARS` in `src/shared/safeExcerpt.ts` (controls and bidi removed, secrets redacted, backticks stripped for data, line breaks marked)

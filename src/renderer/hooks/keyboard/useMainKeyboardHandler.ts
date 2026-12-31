@@ -909,6 +909,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('linkStation');
 				trackShortcut('linkFederationStation');
+			} else if (ctx.isShortcut(e, 'remoteDesktopAccess') && !isWebDesktop()) {
+				e.preventDefault();
+				useModalStore.getState().openModal('remoteDesktopAccess');
+				trackShortcut('remoteDesktopAccess');
 			} else if (ctx.isShortcut(e, 'clearAllNotifications')) {
 				e.preventDefault();
 				useNotificationStore.getState().clearToasts();

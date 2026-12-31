@@ -97,7 +97,7 @@ import type { SshRemoteConfig } from '../../shared/types';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../shared/projectTokenUsage';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../shared/streamFlushInterval';
 import { takeShellRunEnv } from '../utils/shell-run-env';
-import type { PairedStationConfig } from './paired-stations-store';
+import { isLocalStation, type DirectStationConfig } from '../../shared/federationCommands';
 import { formatPairedConnectError } from './paired-transport';
 
 /**
@@ -162,12 +162,12 @@ export interface PeerMirrorServiceDeps {
 	/** Call `onChange` when the stored SSH remotes change. Returns the unsubscribe. */
 	watchRemotes?(onChange: () => void): () => void;
 	/** Optional paired (zero-SSH) Federation stations. Read on every reconcile when provided. */
-	readPairedStations?(): PairedStationConfig[];
+	readPairedStations?(): DirectStationConfig[];
 	/** Call `onChange` when the stored paired stations change. Returns the unsubscribe. */
 	watchPairedStations?(onChange: () => void): () => void;
 	acquireForward(remote: SshRemoteConfig): SshForwardLease;
 	/** Acquire a transport lease for a paired Federation station. */
-	acquirePairedTransport?(station: PairedStationConfig): PeerTransportLease;
+	acquirePairedTransport?(station: DirectStationConfig): PeerTransportLease;
 	createClient(endpoint: () => Promise<ExplicitHostEndpoint>): MaestroClient;
 	/** Send one change to every window. */
 	push(payload: MirrorPush): void;
@@ -236,7 +236,7 @@ export interface TranscriptReadOptions {
 
 type PeerEntrySource =
 	| { kind: 'ssh'; remote: SshRemoteConfig }
-	| { kind: 'paired'; station: PairedStationConfig };
+	| { kind: 'paired'; station: DirectStationConfig };
 
 /** One mirrored remote or paired station: its state and, while attached, its client. */
 interface PeerEntry {
@@ -1916,12 +1916,14 @@ function describeAttach(event: Extract<MaestroEvent, { type: 'host.connected' }>
 	return `${version}${event.resumed ? 'missed events replayed' : 'full reload'}`;
 }
 
-function samePairedStationTransport(a: PairedStationConfig, b: PairedStationConfig): boolean {
+function samePairedStationTransport(a: DirectStationConfig, b: DirectStationConfig): boolean {
 	return (
 		a.instanceId === b.instanceId &&
 		a.transport.kind === b.transport.kind &&
 		a.transport.origin === b.transport.origin &&
-		a.transport.tailscaleNodeId === b.transport.tailscaleNodeId
+		(isLocalStation(a) ||
+			isLocalStation(b) ||
+			a.transport.tailscaleNodeId === b.transport.tailscaleNodeId)
 	);
 }
 

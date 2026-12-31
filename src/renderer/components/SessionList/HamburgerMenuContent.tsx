@@ -60,6 +60,8 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
+import { openCommandPalette } from '../../services/commandPalette';
+import { openQuickChat } from '../../services/openQuickChat';
 import { collectDraftMessages } from '../../services/draftMessages';
 import { openPianola } from '../../services/pianolaNavigation';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
@@ -348,14 +350,15 @@ export function HamburgerMenuContent({
 			shortcut: shortcuts.openPromptLinks?.keys,
 		});
 	}
-	// Quick Chat is its own window, which only the Electron app has.
-	if (encoreFeatures.quickChat !== false && !isWebDesktop()) {
+	if (encoreFeatures.quickChat !== false) {
+		// The hotkey is system-wide on the desktop. A browser has none.
+		const inBrowser = isWebDesktop();
 		features.push({
 			icon: MessageCircle,
 			label: 'Quick Chat',
-			description: 'Floating chat with one agent',
-			onSelect: select(() => void window.maestro.quickChat.window('show')),
-			shortcut: quickChatHotkey,
+			description: inBrowser ? 'Chat with one agent' : 'Floating chat with one agent',
+			onSelect: select(openQuickChat),
+			shortcut: inBrowser ? NO_QUICK_CHAT_HOTKEY : quickChatHotkey,
 		});
 	}
 	if (encoreFeatures.ompWorkbench) {
@@ -484,7 +487,7 @@ export function HamburgerMenuContent({
 				icon={Command}
 				label="Command Palette"
 				description="Quick actions and navigation"
-				onSelect={select(() => openModal('quickAction', { initialMode: 'main' }))}
+				onSelect={select(() => openCommandPalette())}
 				shortcut={shortcuts.quickAction?.keys}
 			/>
 			<MenuRow

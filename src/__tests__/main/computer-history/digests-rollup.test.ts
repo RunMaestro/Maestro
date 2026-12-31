@@ -36,9 +36,15 @@ function writeDigest(startMs: number, text = '- did things') {
 	return abs;
 }
 
+function writeIndex(...starts: number[]) {
+	const lines = starts.map((start) => JSON.stringify(entryFor(start)));
+	fs.writeFileSync(path.join(dir, 'index.jsonl'), lines.join('\n') + '\n');
+}
+
 function scheduler(
 	consult: (p: { question: string }) => Promise<Answer>,
-	localWriter?: ReturnType<typeof vi.fn>
+	localWriter?: ReturnType<typeof vi.fn>,
+	indexLeftoverSegments?: () => Promise<unknown>
 ) {
 	const s = new DigestScheduler({
 		storeDir: dir,
@@ -49,6 +55,7 @@ function scheduler(
 				? ({ hasModel: () => true, isHeld: async () => false, write: localWriter } as never)
 				: null,
 		exclusive: (fn) => fn(),
+		indexLeftoverSegments,
 		now: () => now,
 	});
 	s.start();
@@ -245,6 +252,53 @@ describe('catch-up on start', () => {
 		expect(result.queued15m).toBeLessThanOrEqual(MAX_PENDING_15M);
 		// 06:00 (has digests) and 12:00 (15-minute digests are queued for it).
 		expect(result.queuedRollups).toBe(2);
+	});
+
+	it('digests the window a restart left open once it ends, ahead of its roll-up', async () => {
+		// Restarted at 17:59; nothing more is recorded, so the window never closes again.
+		now = LAST_WINDOW + 14 * MIN;
+		writeSegment(LAST_WINDOW);
+		writeIndex(LAST_WINDOW);
+		const consult = vi.fn(async () => ({ success: true, answer: '- summary' }));
+		const s = scheduler(consult);
+		expect(await s.catchUp()).toEqual({ queued15m: 0, queuedRollups: 0 });
+		// Just past the end the window may still be closing: no digest, and no roll-up without it.
+		now = LAST_WINDOW + 15 * MIN + 10_000;
+		await s.tick(null);
+		await flush();
+		expect(consult).not.toHaveBeenCalled();
+		now = LAST_WINDOW + 16 * MIN;
+		await s.tick(null);
+		await rollupWritten(s);
+		expect(consult.mock.calls.map(([p]) => isRollup(p.question))).toEqual([false, true]);
+		await s.tick(null);
+		await flush();
+		expect(consult).toHaveBeenCalledTimes(2);
+	});
+
+	it('digests a window a crash left without an index line', async () => {
+		now = BLOCK + 5 * MIN;
+		writeSegment(BLOCK);
+		const consult = vi.fn(async () => ({ success: true, answer: '- summary' }));
+		const s = scheduler(consult, undefined, async () => writeIndex(BLOCK));
+		await s.catchUp();
+		now = BLOCK + 16 * MIN;
+		await s.tick(null);
+		await vi.waitFor(() => expect(s.status().last15mFile).toBe(digestRelativePath(BLOCK)));
+	});
+
+	it('leaves a window that records more after a restart to its own close', async () => {
+		now = BLOCK + 5 * MIN;
+		writeSegment(BLOCK);
+		writeIndex(BLOCK);
+		const consult = vi.fn(() => new Promise<Answer>(() => {}));
+		const s = scheduler(consult);
+		await s.catchUp();
+		now = BLOCK + 16 * MIN;
+		s.onSegmentClosed(entryFor(BLOCK), BLOCK);
+		await s.tick(null);
+		await vi.waitFor(() => expect(consult).toHaveBeenCalledTimes(1));
+		expect(s.status().pending).toBe(0);
 	});
 
 	it('does nothing when digests are off', async () => {

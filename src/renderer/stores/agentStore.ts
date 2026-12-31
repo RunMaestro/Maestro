@@ -385,8 +385,10 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			// after another (see `resolveAuthOutage`), so this runs while an earlier
 			// tab's replayed turn is already on the wire - and overwriting the busy
 			// state there hides the Thinking pill for live work and tells the queue
-			// recovery pass the agent is free.
+			// recovery pass the agent is free. A terminal command holds no AI tab, so its busy
+			// state is read from the session.
 			const stillBusy =
+				(s.state === 'busy' && s.busySource === 'terminal') ||
 				updatedAiTabs.some((tab) => tab.state === 'busy') ||
 				!!s.orphanedThinkingTabs?.some((tab) => tab.state === 'busy');
 			return {

@@ -238,7 +238,8 @@ export function registerBrowserTabCallbacks(
 			consultChain?: ConsultChain,
 			mentionRouting?: MentionRouting,
 			control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
-			quietCompletion?: boolean
+			quietCompletion?: boolean,
+			fromSessionId?: string
 		) =>
 			requestNewAITabWithPrompt(getMainWindow, sessionId, prompt, background, {
 				hidden,
@@ -246,6 +247,7 @@ export function registerBrowserTabCallbacks(
 				mentionRouting,
 				control,
 				quietCompletion,
+				fromSessionId,
 			}),
 	});
 }

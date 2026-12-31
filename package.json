@@ -1,7 +1,7 @@
 {
 	"name": "maestro",
 	"version": "1.1.6-RC",
-	"description": "Maestro hones fractured attention into focused intent.",
+	"description": "Run Claude Code, Codex, OpenCode, and more side by side, from one keyboard-first app.",
 	"main": "dist/main/bootstrap.js",
 	"author": {
 		"name": "Pedram Amini",

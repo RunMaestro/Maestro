@@ -18,7 +18,7 @@ The rules apply everywhere Cue runs: the desktop app, `maestro-cli`, a browser s
 
 ## Open the Safety tab
 
-The **Safety** tab of the Cue modal is the reference page: the limits, the overrides you granted, and the audit trail. Nothing on it waits for you.
+The **Safety** tab of the Cue modal shows what the rules found in your saved pipelines, the limits, the overrides you granted, and the audit trail. No run waits on it.
 
 | Way in          | How                                                                                   |
 | --------------- | ------------------------------------------------------------------------------------- |
@@ -28,11 +28,12 @@ The **Safety** tab of the Cue modal is the reference page: the limits, the overr
 | Cue modal       | The **Safety** tab                                                                    |
 | CLI             | `maestro-cli open cue --tab safety` opens it; `maestro-cli cue policy` reads and acts |
 
-The tab has three parts, in this order:
+The tab has four parts, in this order:
 
-1. **Limits.** The preset picker, the numbers the preset sets, and which screen GitHub and webhook events go through now. The preset is the one setting most people need.
-2. **Overrides in effect.** The rules you chose to waive, each with a **Revoke** button. **Revert All** revokes them all.
-3. **History.** The audit trail of every decision, folded away. Search it by text or receipt ID.
+1. **Findings.** Every rule your saved pipelines break, worst first, with the agent and how to fix it. Click the pipeline name to open the Pipeline Graph on the node. **Review** opens the approval dialog for a risk or a critical finding. A finding you approved is not listed.
+2. **Limits.** The preset picker, the numbers the preset sets, and which screen GitHub and webhook events go through now. The preset is the one setting most people need.
+3. **Overrides in effect.** The rules you chose to waive, each with a **Revoke** button. **Revert All** revokes them all.
+4. **History.** The audit trail of every decision, folded away. Search it by text or receipt ID.
 
 ## Presets
 
@@ -94,10 +95,10 @@ To list every rule with its ID, tier, and allowed scopes, run `maestro-cli cue p
 When you save `cue.yaml` from the YAML editor or the Pipeline Graph, Cue checks it against the rules first.
 
 - **YAML editor.** A panel under the editor counts **Hard Floors (blocks save)**, **Risks (consent on save)**, and **Guardrails**. Each finding has **Jump** (to its line), a one-click safe fix when one exists, **Flex** for a guardrail, and **Review...** for a risk.
-- **Pipeline Graph.** A chip in the toolbar shows the same counts. Click it to list the findings, jump to the node, or apply a safe fix. A node with a finding shows a small badge (Floor, Critical, Risk, or Guardrail). Guardrails are advisory and do not block a save.
+- **Pipeline Graph.** A node with a finding shows a small badge (Floor, Critical, Risk, or Guardrail). When your changes break a hard floor, a notice under the toolbar names it, with a one-click safe fix when one exists. Guardrails are advisory and do not block a save. The findings for everything you have saved are on the [Safety tab](#open-the-safety-tab).
 - A **Hard Floor** blocks the save until you fix it.
 - A **Risk** or **Critical** opens one consent dialog for all of them when you click **Save**. It shows what the change can affect (agents, subscriptions, shell commands). Pick a scope for each approval. Full access for one subscription needs no reason and no phrase. Any other critical rule needs a reason of 8 characters or more and the exact confirmation phrase the dialog shows.
-- If the check itself fails, **Save** stays off. The chip turns red with the error and a **Retry**.
+- If the check itself fails, **Save** stays off. The Pipeline Graph shows the error under the toolbar with a **Retry**.
 
 The same check runs on `maestro-cli cue config validate`, `cue settings set`, `cue trigger`, `cue schedule`, `bundle import`, and `cue engine start`. See [From the CLI](#from-the-cli).
 

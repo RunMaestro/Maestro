@@ -86,7 +86,8 @@ const HOST = '100.64.0.10',
 	CLIENT = '100.64.0.20',
 	origin = 'http://' + HOST + ':56036',
 	CONNECT = '/.well-known/maestro/connect';
-let backendPort, owner, host, lite, hostShell;
+let backendPort, owner, lite, hostShell, options;
+const reveals = [];
 const fixture = {
 	online: true,
 	identity: 'host-node',
@@ -279,6 +280,9 @@ const invoke = (contents, channel, action, payload) =>
 			JSON.stringify(payload) +
 			')'
 	);
+// The controls are a modal in the desktop renderer, covered by its own tests. Here
+// the owner window acts for it, through the same entry point the modal reaches.
+const local = (action, payload) => hostShell.act(owner, action, payload);
 const click = (contents, selector) =>
 	js(
 		contents,
@@ -330,10 +334,8 @@ async function captureNarrow(window, name) {
 	}
 }
 async function approveCurrent() {
-	if (host && !host.isDestroyed()) {
-		await click(host.webContents, '#close');
-		await until(() => host.isDestroyed(), 'closed setup before request');
-	}
+	hostShell.closeControls(owner);
+	const beforeReveal = reveals.length;
 	const beforePrompt = prompts.length;
 	const ids = new Set(hostShell.host.localRequests().map((r) => r.requestId));
 	await click(lite.webContents, '[data-host-key]:not([disabled])');
@@ -365,30 +367,12 @@ async function approveCurrent() {
 				.some((r) => r.requestId === request.requestId && r.state === 'pin-issued'),
 		'confirmed code issuance'
 	);
-	host = await until(
-		() => BrowserWindow.getAllWindows().find((w) => w !== owner && w !== lite),
-		'automatically opened host code window'
-	);
-	await until(() => js(host.webContents, '!!window.__nativeProbe'), 'automatic host preload');
-	const selector = '#requests article[data-request-id="' + request.requestId + '"]';
-	const code = await until(
-		() =>
-			js(
-				host.webContents,
-				'document.querySelector(' + JSON.stringify(selector + ' pre') + ')?.textContent'
-			),
-		'host code'
-	);
+	await until(() => reveals.length > beforeReveal, 'desktop window asked to show the controls');
+	assert.equal(reveals.at(-1), true);
+	const shown = await hostShell.open(owner, 'aster-id', options);
+	assert.equal(shown.focusRequestId, request.requestId);
+	const code = shown.requests.find((r) => r.requestId === request.requestId).pin;
 	assert.match(code, /^\d{6}$/);
-	assert.equal(
-		await js(
-			host.webContents,
-			'document.querySelector("#direct-panel").hidden && document.querySelector("#manage-page").hidden && document.querySelector("#waiting-step").hidden'
-		),
-		true
-	);
-	await capture(host, '02a-confirmed-pairing-code');
-	await captureNarrow(host, '02a-confirmed-pairing-code');
 	check(
 		'named incoming request prompts automatically with setup closed; Confirm reveals only its code'
 	);
@@ -414,18 +398,7 @@ async function approveCurrent() {
 				.some((r) => r.requestId === request.requestId && r.state === 'awaiting-confirmation'),
 		'verified proof'
 	);
-	await until(
-		() =>
-			js(
-				host.webContents,
-				'document.querySelector(' +
-					JSON.stringify(selector + ' button[data-focus-key$=":confirm"]') +
-					')?.disabled === false'
-			),
-		'final host consent'
-	);
-	await capture(host, '02-device-approval');
-	await click(host.webContents, selector + ' button[data-focus-key$=":confirm"]');
+	await local('confirm', { id: request.requestId });
 }
 async function main() {
 	await app.whenReady();
@@ -440,13 +413,18 @@ async function main() {
 			remoteAddress: { get: () => CLIENT, configurable: true },
 		});
 	});
-	const { HostPairingWindow } = require(path.join(dist, 'main/lite/pairing/host-window.js'));
+	const { HostAccess } = require(path.join(dist, 'main/lite/pairing/host-access.js'));
 	owner = new BrowserWindow({
 		title: 'Isolated Maestro pairing test',
 		show: false,
 		webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
 	});
-	const options = {
+	const sendToOwner = owner.webContents.send.bind(owner.webContents);
+	owner.webContents.send = (channel, ...args) => {
+		if (channel === 'remoteAccess:visibility') reveals.push(args[0]);
+		else sendToOwner(channel, ...args);
+	};
+	options = {
 		name: 'Synthetic Aster',
 		appVersion: require(path.join(application, 'package.json')).version,
 		backendPort: () => fixture.backendPort,
@@ -455,10 +433,14 @@ async function main() {
 		listenTailnet: (address) =>
 			require(path.join(dist, 'main/lite/tailnet-listener.js')).listenTailnet(api, address),
 	};
-	hostShell = new HostPairingWindow();
+	hostShell = new HostAccess();
 	await hostShell.open(owner, 'aster-id', options);
-	host = BrowserWindow.getAllWindows().find((w) => w !== owner);
-	await until(() => js(host.webContents, '!!window.__nativeProbe'), 'host preload');
+	require(path.join(dist, 'main/ipc/handlers/remote-access.js')).registerRemoteAccessHandlers(
+		() => ({
+			isActive: () => true,
+			remoteAccessAction: (viewer, action, payload) => hostShell.act(viewer, action, payload),
+		})
+	);
 	require(path.join(dist, 'main/lite/pairing/routes.js')).registerPairingRoutes(
 		api,
 		() => hostShell.host,
@@ -588,62 +570,20 @@ async function main() {
 	});
 	await api.listen({ port: 0, host: '127.0.0.1' });
 	backendPort = api.server.address().port;
-	await until(async () => {
-		const v = (await invoke(host.webContents, 'litePairing:local', 'state')).value;
-		return v.direct.origin;
-	}, 'read-only direct readiness');
-	const denied = await invoke(host.webContents, 'litePairing:local', 'enable-direct', {
-		consent: false,
-	});
-	assert.match(denied.error, /consent/);
+	await until(async () => (await local('state')).direct.origin, 'read-only direct readiness');
+	await assert.rejects(local('enable-direct', { consent: false }), /consent/);
 	assert.equal(hostShell.host, undefined);
 	check('native direct access requires explicit local consent and performs no provider mutation');
-	await until(
-		() => js(host.webContents, '!document.querySelector("#enable-direct").disabled'),
-		'actionable direct access button'
-	);
-	await capture(host, '00-host-access-off');
-	await click(host.webContents, '#direct-consent');
-	await click(host.webContents, '#enable-direct');
+	await local('enable-direct', { consent: true });
 	await until(() => !!hostShell.host, 'direct access enabled');
-	await until(
-		() => js(host.webContents, '!document.querySelector("#waiting-step").hidden'),
-		'guided host waiting step'
-	);
-	assert.equal(
-		await js(
-			host.webContents,
-			'document.querySelector("#manage-page").hidden && document.querySelector("#attended-options").hidden && document.querySelector("#updates").hidden'
-		),
-		true
-	);
-	await capture(host, '01-direct-access-enabled');
-	await click(host.webContents, '#manage-access');
-	await capture(host, '01a-manage-access');
-	await click(host.webContents, '#open-https');
-	assert.equal(
-		await js(
-			host.webContents,
-			'document.querySelector("#manage-page").hidden && !document.querySelector("#attended-options").hidden'
-		),
-		true
-	);
-	await click(host.webContents, '#back');
-	await click(host.webContents, '#back');
-	check(
-		'guided host and Lite navigation show one task at a time and keep secondary settings separate'
-	);
-	await click(host.webContents, '#close');
-	await until(() => host.isDestroyed(), 'setup close');
+	hostShell.closeControls(owner);
 	assert(hostShell.host);
 	await hostShell.close();
 	fixture.backendPort = 54321;
-	hostShell = new HostPairingWindow();
+	hostShell = new HostAccess();
 	await hostShell.initialize('aster-id', options);
 	assert(hostShell.host);
 	await hostShell.open(owner, 'aster-id', options);
-	host = BrowserWindow.getAllWindows().find((w) => w !== owner);
-	await until(() => js(host.webContents, '!!window.__nativeProbe'), 'reopened preload');
 	check(
 		'closing setup and restarting host module retain consent and direct access without Serve or an advertisement'
 	);
@@ -654,7 +594,7 @@ async function main() {
 	assert.equal(unauthorized.statusCode, 403);
 	check('direct host rejects unpaired HTTP even though discovery is available');
 	await require(path.join(dist, 'main/lite/index.js')).startLite();
-	lite = BrowserWindow.getAllWindows().find((w) => w !== owner && w !== host);
+	lite = BrowserWindow.getAllWindows().find((w) => w !== owner);
 	await until(() => js(lite.webContents, '!!window.__nativeProbe'), 'Lite preload');
 	await capture(lite, '00-lite-find-computer');
 	await click(lite.webContents, '#guide-help');
@@ -695,7 +635,9 @@ async function main() {
 	assert.equal(await js(remote, 'isSecureContext'), true);
 	assert.equal(await js(remote, 'typeof require'), 'undefined');
 	assert.equal(
-		(await invoke(remote, 'litePairing:local', 'state')).error.includes('Host-local'),
+		(await invoke(remote, 'remoteAccess:action', 'state')).error.includes(
+			'only in the desktop app'
+		),
 		true
 	);
 	await capture(lite, '03-connected-lite');
@@ -823,40 +765,13 @@ async function main() {
 	await until(async () => (await state()).status.startsWith('connected'), 'remembered reconnect');
 	assert.equal(hostShell.host.devices.list('aster-id').length, 1);
 	assert.equal(lite.contentView.children.length, 1);
-	await until(
-		() => js(host.webContents, '!document.querySelector("#manage-access").hidden'),
-		'pairing complete navigation'
-	);
-	await capture(host, '03a-pairing-complete');
-	host.close();
-	await until(() => host.isDestroyed(), 'finished pairing window closes');
-	await hostShell.open(owner, 'aster-id', options);
-	host = BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Remote Desktop Access');
-	await until(() => js(host.webContents, '!!window.__nativeProbe'), 'reopened host preload');
-	await until(
-		() => js(host.webContents, '!document.querySelector("#waiting-step").hidden'),
-		'reopened guide starts a new connection, not an old completion'
-	);
-	assert.equal(hostShell.host.devices.list('aster-id').length, 1);
-	check('reopening the completed guide waits for another device without removing existing pairing');
-	await click(host.webContents, '#manage-access');
-	await capture(host, '03b-paired-device-management');
-	await click(host.webContents, '[data-focus-key$=":remove"]');
-	await js(host.webContents, 'window.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"}))');
-	assert.equal(
-		await js(
-			host.webContents,
-			'!document.querySelector("#manage-page").hidden && document.activeElement.dataset.focusKey.endsWith(":remove")'
-		),
-		true
-	);
-	assert.equal(hostShell.host.devices.list('aster-id').length, 1);
-	check(
-		'Escape cancels device removal, preserves pairing and returns focus without leaving management'
-	);
+	hostShell.closeControls(owner);
+	const reopened = await hostShell.open(owner, 'aster-id', options);
+	assert.equal(reopened.devices.length, 1);
+	check('reopening the controls keeps the existing pairing');
 	check('remembered device reconnects through scoped credential headers without a second code');
 	const disabledView = lite.contentView.children[0].webContents;
-	await click(host.webContents, '#disable-direct');
+	await local('disable-direct');
 	await until(
 		() => js(disabledView, 'window.__MAESTRO_BRIDGE_STATE__ === "disconnected"'),
 		'disabled direct WebSocket closes'
@@ -871,7 +786,7 @@ async function main() {
 		502
 	);
 	assert.equal(hostShell.host, undefined);
-	await invoke(host.webContents, 'litePairing:local', 'enable-direct', { consent: true });
+	await local('enable-direct', { consent: true });
 	await invoke(lite.webContents, 'lite:control', 'reconnect');
 	await until(
 		async () => (await state()).status.startsWith('connected'),
@@ -879,7 +794,7 @@ async function main() {
 	);
 	check('explicit disable closes direct access without deleting remembered device authorization');
 	const device = hostShell.host.devices.list('aster-id')[0];
-	await invoke(host.webContents, 'litePairing:local', 'revoke-device', { id: device.id });
+	await local('revoke-device', { id: device.id });
 	await until(async () => !(await state()).canReturn, 'device revoke closes connection');
 	await invoke(lite.webContents, 'lite:control', 'reconnect');
 	await until(
@@ -901,32 +816,32 @@ async function main() {
 	await click(lite.webContents, '#pair-cancel');
 	assert.equal(hostShell.host.devices.list('aster-id').length, 0);
 	check('cancellation before host approval creates no persistent device');
-	for (const window of [host, lite]) {
-		const prefs = window.webContents.getLastWebPreferences();
-		assert.equal(prefs.sandbox, true);
-		assert.equal(prefs.contextIsolation, true);
-		assert.equal(prefs.nodeIntegration, false);
-	}
-	assert((await invoke(lite.webContents, 'litePairing:local', 'state')).error);
-	assert((await invoke(host.webContents, 'lite:control', 'status')).error);
-	check('foreign-window IPC remains denied and local UI windows remain sandboxed');
+	const prefs = lite.webContents.getLastWebPreferences();
+	assert.equal(prefs.sandbox, true);
+	assert.equal(prefs.contextIsolation, true);
+	assert.equal(prefs.nodeIntegration, false);
+	assert.match(
+		(await invoke(lite.webContents, 'remoteAccess:action', 'state')).error,
+		/not open in this window/
+	);
+	check('the Lite window cannot use the host controls and remains sandboxed');
 	const { PairedDevices } = require(path.join(dist, 'main/lite/pairing/paired-devices.js'));
 	const restartedDevices = new PairedDevices(path.join(directory, 'host'));
 	await restartedDevices.load();
 	assert.equal(restartedDevices.list('aster-id').length, 0);
 	const snapshot = hostShell.host;
 	fixture.online = false;
-	await invoke(host.webContents, 'litePairing:local', 'inspect');
+	await local('inspect');
 	assert.equal(hostShell.host, undefined);
 	fixture.online = true;
-	await invoke(host.webContents, 'litePairing:local', 'inspect');
+	await local('inspect');
 	assert(hostShell.host);
 	assert.notEqual(hostShell.host, snapshot);
 	check(
 		'offline provider closes access and restores only after local-daemon verification without changing Tailscale settings'
 	);
 	await invoke(lite.webContents, 'lite:control', 'disconnect');
-	await invoke(host.webContents, 'litePairing:local', 'disable-direct');
+	await local('disable-direct');
 	await hostShell.close();
 	await api.close();
 	assert.deepEqual(effects, {

@@ -30,7 +30,7 @@
  * Do not add these channels to any guide.
  */
 
-import { BrowserWindow, Notification, ipcMain, webContents } from 'electron';
+import { BrowserWindow, Notification, ipcMain } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { COT_EXPORT_CHANNELS } from '../../../shared/cotExport/channels';
 import type { CotExportChannelName } from '../../../shared/cotExport/channels';
@@ -54,6 +54,7 @@ import type { AnchorStore } from '../../utils/keyring-anchor';
 import { getCotWriter } from '../../cot-export/runtime';
 import { verifyAgentChain } from '../../cot-export/verify';
 import { markDesktopOnlyChannel } from '../desktop-only-channels';
+import { desktopWindowOf } from '../desktop-sender';
 
 // ============================================================================
 // The sender check
@@ -69,27 +70,13 @@ const NOT_AVAILABLE = 'Not available';
 let isAppWindow: (window: BrowserWindow) => boolean = () => false;
 
 /**
- * Whether an IPC call came from a window of the desktop app.
- *
- * Every one of these must hold, and any doubt is a no:
- * - The event has a sender, and it is the `WebContents` Electron itself keeps
- *   under that id. The bridge's synthetic event has no sender at all, and an
- *   object that only looks like a `WebContents` is not the one Electron has.
- * - The sender is a window. A `<webview>` guest (an embedded browser tab) is
- *   owned by a window too, so the owner alone does not tell them apart.
- * - The call came from the window's own page, not from a frame inside it.
- * - A `BrowserWindow` owns it, and it is a window the person works in. Other
- *   windows load the same page and the same preload (the floating HUD), and
- *   none of them shows this control.
+ * Whether an IPC call came from a window the person works in. Other windows
+ * load the same page and the same preload (the floating HUD), and none of them
+ * shows this control. Any doubt is a no.
  */
 function isDesktopSender(event: IpcMainInvokeEvent | undefined): boolean {
+	const window = desktopWindowOf(event);
 	try {
-		const sender = event?.sender;
-		if (!sender || typeof sender.id !== 'number') return false;
-		if (webContents.fromId(sender.id) !== sender) return false;
-		if (sender.getType() !== 'window') return false;
-		if (!event.senderFrame || event.senderFrame !== sender.mainFrame) return false;
-		const window = BrowserWindow.fromWebContents(sender);
 		return window !== null && isAppWindow(window);
 	} catch {
 		return false;

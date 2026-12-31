@@ -10,7 +10,7 @@
  * - create-agent routing and group defaults (gateway, model source, group seeding)
  */
 import { waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach, type Mock } from 'vitest';
 import { createMockSession, pairedStationFields } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import type { Group } from '../../../../shared/types';
@@ -1382,7 +1382,13 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			},
 			sessions: { setMany },
 		};
+		// Stands in for the tracked save App registers: it writes what the store holds.
+		registerSessionPersistenceFlush(
+			async () => (await setMany(activeSessionsRef?.current ?? [], [])) !== false
+		);
 	});
+
+	afterEach(() => registerSessionPersistenceFlush(null));
 
 	describe('maestro:remoteUpdateSessionConfig', () => {
 		it.each(['Builds labs', '', null])(
@@ -1460,6 +1466,20 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			expect(ack).toHaveBeenLastCalledWith('ch', {
 				success: false,
 				error: 'The tab is mid-turn.',
+			});
+		});
+
+		it('rolls the change back and says so when the tracked save fails', async () => {
+			setup([createMockSession({ id: 'session-1', bookmarked: false })]);
+			setMany.mockResolvedValueOnce(false);
+
+			dispatchPatch('session-1', { bookmarked: true });
+			await flush();
+
+			expect(activeSessionsRef?.current[0].bookmarked).toBe(false);
+			expect(ack).toHaveBeenCalledWith('ch', {
+				success: false,
+				error: 'Failed to save session config',
 			});
 		});
 
@@ -2422,6 +2442,8 @@ describe('useAppRemoteEventListeners - create-agent routing and group defaults',
 	describe('maestro:remoteCreateSession gateway', () => {
 		it('persists the routed record before replying, without overwriting it with the create snapshot', async () => {
 			setup();
+			// Stands in for the tracked save App registers.
+			registerSessionPersistenceFlush(async (sessions) => (await setMany(sessions, [])) !== false);
 			vi.mocked(applyDefaultAgentTokenProxy).mockImplementationOnce(async (id) => {
 				const store = useSessionStore.getState();
 				store.setSessions((sessions) =>

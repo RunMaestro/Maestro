@@ -47,6 +47,7 @@ import {
 	updateProviderSlot,
 } from '../../utils/providerTabSessions';
 import { hostedTargetOf, type HostedTarget } from '../../services/hostedTurns';
+import { requestConsultTabAutoName } from '../../services/tabAutoNaming';
 import { askMirrorConsult, cancelMirrorConsult } from '../../services/peerMirror';
 import {
 	buildConsultHistoryEntry,
@@ -286,8 +287,13 @@ export function releaseConsultTab(targetSessionId: string, tabId: string | undef
  * open it from the response bubble's attribution header (see `revealAiTab`).
  * Creation therefore steals neither focus nor strip real estate.
  *
+ * The tab is named once, at creation, after the source agent and the subject of
+ * its first question. A repeat consult keeps that name.
+ *
  * Returns the consult tab id plus the provider session id to resume (undefined on
  * the first mention), or null if the target session no longer exists.
+ * `createdName` is the derived name of a tab this call created, and is absent
+ * when an existing tab was reused.
  */
 export function ensureConsultTab(opts: {
 	targetSessionId: string;
@@ -295,7 +301,12 @@ export function ensureConsultTab(opts: {
 	sourceTabId: string;
 	sourceAgentName: string;
 	question: string;
-}): { targetTabId: string; targetProvider: ToolType; resumeAgentSessionId?: string } | null {
+}): {
+	targetTabId: string;
+	targetProvider: ToolType;
+	resumeAgentSessionId?: string;
+	createdName?: string;
+} | null {
 	const questionEntry: LogEntry = {
 		id: generateId(),
 		timestamp: Date.now(),
@@ -306,6 +317,7 @@ export function ensureConsultTab(opts: {
 	let resolvedTabId: string | null = null;
 	let resumeAgentSessionId: string | undefined;
 	let targetProvider: ToolType | undefined;
+	let createdName: string | undefined;
 
 	updateSessionWith(opts.targetSessionId, (session) => {
 		const existing = session.aiTabs.find(
@@ -347,8 +359,9 @@ export function ensureConsultTab(opts: {
 					),
 				}
 			: session;
+		const name = buildConsultTabName(opts.sourceAgentName, deriveConsultSubject(opts.question));
 		const created = createTab(base, {
-			name: buildConsultTabName(opts.sourceAgentName),
+			name,
 			logs: [questionEntry],
 			saveToHistory: false,
 		});
@@ -356,6 +369,7 @@ export function ensureConsultTab(opts: {
 		resolvedTabId = created.tab.id;
 		targetProvider = resolveTabProvider(created.tab, session);
 		resumeAgentSessionId = undefined;
+		createdName = name;
 		return {
 			...created.session,
 			activeTabId: session.activeTabId,
@@ -378,7 +392,7 @@ export function ensureConsultTab(opts: {
 	if (!resolvedTabId || !targetProvider) return null;
 	// The consult now runs in this tab: the cap must not hand its slot to another pairing.
 	holdConsultTab(opts.targetSessionId, resolvedTabId);
-	return { targetTabId: resolvedTabId, targetProvider, resumeAgentSessionId };
+	return { targetTabId: resolvedTabId, targetProvider, resumeAgentSessionId, createdName };
 }
 
 /** Per-request tracking so streamed chunks land on one stable LogEntry. */
@@ -863,8 +877,7 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): Promi
 			...(opts.consultChain && { consultChain: opts.consultChain }),
 			...(opts.sourceConsultChain && { sourceConsultChain: opts.sourceConsultChain }),
 		});
-	// Return the start acknowledgement for managed routing; interactive callers may ignore it.
-	return (
+	const sent = (
 		consult
 			? prepareProviderTranslationForSend(
 					opts.targetSessionId,
@@ -951,6 +964,19 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): Promi
 				targetToolType: consult?.targetProvider,
 			});
 		});
+
+	// Only a tab this call created: a reused one keeps its first description.
+	if (consult?.createdName) {
+		requestConsultTabAutoName({
+			sessionId: opts.targetSessionId,
+			tabId: consult.targetTabId,
+			prefix: `${buildConsultTabName(opts.sourceAgentName)} `,
+			createdName: consult.createdName,
+			question: opts.userPrompt,
+		});
+	}
+	// Return the start acknowledgement for managed routing; interactive callers may ignore it.
+	return sent;
 }
 
 export interface UseCrossAgentDispatchResult {

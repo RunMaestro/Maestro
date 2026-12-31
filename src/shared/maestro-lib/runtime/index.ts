@@ -139,6 +139,16 @@ export interface MaestroRuntime extends MaestroClient {
 	roundsInFlight(): number;
 	/** Consults waiting on another agent's answer (GD24). */
 	consultsInFlight(): number;
+	/** The agents with a turn running now, by name, for a hand-over that shows what it waits for. */
+	busyAgents(): Array<{ agentId: string; name: string }>;
+	/** An agent's name, for the same report. */
+	agentName(agentId: string): string | undefined;
+	/**
+	 * Start no new chat turn and no new Auto Run while `held`: messages wait, on disk, and what runs
+	 * now finishes. For a host that hands its data directory to the desktop. Consults and group chat
+	 * rounds go on, because the work that finishes may be waiting on one.
+	 */
+	holdNewWork(held: boolean): void;
 	/** Whether this headless host drives finished Pianola turns for `agentId`. */
 	pianolaDrives(agentId: string): boolean;
 }
@@ -362,6 +372,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 	});
 	const historyWriter = history.writer;
 
+	let newWorkHeld = false;
 	const autoRun = createRuntimeAutoRun({
 		paths,
 		repository,
@@ -371,6 +382,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		historyWriter,
 		options: options.turns,
 		deps: { probeBinary: deps.probeBinary, ...deps.turns },
+		holdsAll: () => newWorkHeld,
 		onRunEnded: (agentId) => turns.drain(agentId),
 		onRunStarted: (agentId) => turns.drain(agentId),
 	});
@@ -389,6 +401,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		historyWriter,
 		rules: deps.rules,
 		autoRunHolds: (agentId) => autoRun.holds(agentId),
+		holdsAll: () => newWorkHeld,
 		options: {
 			...options.turns,
 			grokLaunchScope: options.turns?.grokLaunchScope ?? {
@@ -600,6 +613,20 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			roundsInFlight: groupChats.roundsInFlight,
 			consultsInFlight: consults.inFlight,
 			pianolaDrives: pianola.drivesAgent,
+			busyAgents: () =>
+				repository
+					.listAgents()
+					.filter((agent) => registry.runningTabs(agent.id).size > 0)
+					.map((agent) => ({ agentId: agent.id, name: String(agent.name ?? agent.id) })),
+			agentName: (agentId) => {
+				const name = repository.getAgent(agentId)?.name;
+				return typeof name === 'string' ? name : undefined;
+			},
+			holdNewWork: (held) => {
+				if (newWorkHeld === held) return;
+				newWorkHeld = held;
+				turns.drainAll();
+			},
 		},
 	};
 }

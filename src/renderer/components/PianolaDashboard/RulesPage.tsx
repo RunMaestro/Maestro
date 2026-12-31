@@ -93,16 +93,14 @@ export function RulesPage({
 				</PnlButton>
 			}
 		>
-			<p className="pnl-soft mb-3">
+			<p className="pnl-meta mb-3">
 				{malformed
-					? 'They are not shown, because their file cannot be read.'
+					? 'Rules file could not be read.'
 					: driving
-						? 'The same answer to the same question, before the instructions are read. Most people need none.'
+						? 'Exact overrides checked before instructions.'
 						: rules.length === 0
-							? 'You have none yet. Write one when you notice you keep giving the same answer.'
-							: 'Tried from the top. The first rule that fits decides.'}{' '}
-				{!driving &&
-					'High-risk questions, like deploying, pushing or deleting data, skip all of this and always come to you.'}
+							? 'No exact rules yet. High-risk steps always ask you.'
+							: 'First matching rule wins. High-risk steps always ask you.'}
 			</p>
 			<ol className="pnl-chain" hidden={driving && rules.length === 0}>
 				{rules.map((rule, index) => {

@@ -2020,23 +2020,16 @@ html[data-runtime='web-desktop'] body {
  * Lift the app shell above the on-screen keyboard. App.tsx sets
  * `--keyboard-offset` (from useKeyboardVisibility, Visual Viewport API) to the
  * pixel height the virtual keyboard eats. Because the shell is box-sizing:
- * border-box with height:100dvh, adding that to the bottom padding shrinks the
+ * border-box with height:100dvh, using that as the bottom padding shrinks the
  * content box so the flex column re-lays with the AI input and send controls
  * sitting just above the keyboard. Defaults to 0px (no keyboard visible, or the
  * Visual Viewport API is unavailable), so this is inert until a keyboard
- * appears. Scoped to web-desktop so the native Electron app keeps its plain
+ * appears. The offset is measured from the bottom of the screen, so it already
+ * covers the safe area: take the larger, never the sum. Scoped to web-desktop so the native Electron app keeps its plain
  * safe-area padding.
  */
 html[data-runtime='web-desktop'] .maestro-app-shell {
-	padding-bottom: env(safe-area-inset-bottom);
-}
-
-/* When the virtual keyboard is open, `--keyboard-offset` already measures from
-   the physical bottom of the screen (covering the home-indicator safe area).
-   Adding `env(safe-area-inset-bottom)` on top would create a 34px dead gap
-   between the composer and the keyboard. */
-html[data-runtime='web-desktop'] .maestro-app-shell[data-keyboard-open='true'] {
-	padding-bottom: var(--keyboard-offset, 0px);
+	padding-bottom: max(env(safe-area-inset-bottom), var(--keyboard-offset, 0px));
 }
 
 /*
@@ -2455,9 +2448,11 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	:has(> [data-modal-resize-key]) {
 	/* Top-align full-screen mobile modals so shrinking height to visualViewport when
 	   the soft keyboard opens keeps the modal pinned to the top instead of vertically
-	   centered 150px down behind the keyboard. */
+	   centered 150px down behind the keyboard. iOS then pans the page to reveal a field
+	   near the bottom, and the modal follows (--maestro-viewport-top, 0 when not panned). */
 	align-items: flex-start !important;
-	padding: var(--maestro-top-inset, 0px) 0 env(safe-area-inset-bottom, 0px) 0 !important;
+	padding: calc(var(--maestro-top-inset, 0px) + var(--maestro-viewport-top, 0px)) 0
+		env(safe-area-inset-bottom, 0px) 0 !important;
 }
 html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [data-phone='true'])
 	.modal-overlay,

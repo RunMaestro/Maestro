@@ -4832,6 +4832,18 @@ Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's 
 maestro-cli interrupt <agent-id> --tab active
 ```
 
+## `maestro-cli clear-error <agent-id>`
+
+Clear an agent's errors on every tab, like Clear Error in the Left Bar right-click menu
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli clear-error <agent-id>
+```
+
 ## `maestro-cli delegation`
 
 Read which agents may consult or delegate to which (the Delegation Graph)

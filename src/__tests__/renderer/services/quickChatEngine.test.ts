@@ -1692,6 +1692,17 @@ describe('thinking (setThinking)', () => {
 	});
 });
 
+describe('reveal in the background', () => {
+	it('gives the hidden tab its chip and leaves this window where it is', async () => {
+		const tabId = (await send('hello')).message.route!.tabId!;
+		vi.mocked(jumpToAgent).mockClear();
+		const result = await runQuickChatCommand({ type: 'reveal', background: true });
+		expect(result.ok).toBe(true);
+		expect(tab('b', tabId).hidden).toBeFalsy();
+		expect(jumpToAgent).not.toHaveBeenCalled();
+	});
+});
+
 describe('reveal', () => {
 	it('keeps the chat and jumps to its tab', async () => {
 		const { message } = await send('hi');

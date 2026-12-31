@@ -1176,6 +1176,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **A CLI verb that needs the desktop app, when the app is absent:** `exitIfMaestroNotRunning(error, options)` / `failFromError()` in `src/cli/services/session-command.ts`, over `MaestroNotRunningError`
 - **An explicit data directory on a CLI verb (`--data-dir`):** `applyDataDirOption()`, `requireDataDirOrExit()` in `src/cli/services/data-dir-option.ts` (sets `MAESTRO_USER_DATA` so every reader agrees; never creates the folder)
+- **Clearing every error an agent shows (Left Bar Clear Error, `maestro-cli clear-error`):** `clearAgentErrors()`, `countAgentErrors()` in `src/renderer/services/agentErrors.ts`
 - **A maestro-cli verb that belongs to an Encore Feature:** `encoreCommand()`, `requireEncore()`, `requireEncoreForOptions()` in `src/cli/utils/encore-gate.ts`
 
 #### Composer, queue, and transcript

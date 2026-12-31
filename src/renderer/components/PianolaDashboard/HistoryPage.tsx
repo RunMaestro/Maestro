@@ -235,12 +235,7 @@ export function HistoryPage({
 	}
 
 	if (rows.length === 0)
-		return incomplete ? null : (
-			<p className="pnl-soft">
-				Nothing here yet. Every question Pianola sees from a watched agent is recorded with what it
-				did and why.
-			</p>
-		);
+		return incomplete ? null : <p className="pnl-soft">No decisions recorded yet.</p>;
 	return (
 		<>
 			<div className="pnl-toolbar">

@@ -87,6 +87,7 @@ import {
 } from '../../cli/commands/auto-run-control';
 import { autoRun } from '../../cli/commands/auto-run';
 import { setBookmark } from '../../cli/commands/bookmark';
+import { clearError } from '../../cli/commands/clear-error';
 import { cadenzaClose } from '../../cli/commands/cadenza';
 import { createAgent } from '../../cli/commands/create-agent';
 import { duplicateAgent } from '../../cli/commands/duplicate-agent';
@@ -240,6 +241,7 @@ const rows: Row[] = [
 	{ name: 'auto-run reset', run: (json) => resetAutoRunTasks('agent-1', 'doc.md', j(json)) },
 	{ name: 'auto-run folder', run: (json) => autoRunFolder('agent-1', dataDir, j(json)) },
 	{ name: 'bookmark', run: (json) => setBookmark('agent-1', true, j(json)) },
+	{ name: 'clear-error', run: (json) => clearError('agent-1', j(json)) },
 	{ name: 'create-group', run: (json) => createGroup('Group', j(json)) },
 	{ name: 'encore enable', run: (json) => encoreSet('directorNotes', true, j(json)) },
 	{ name: 'gloss', run: (json) => gloss(GLOSS_LEVELS[0], j(json)) },

@@ -598,6 +598,11 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
+	remoteDesktopAccess: {
+		id: 'remoteDesktopAccess',
+		label: 'Remote Desktop Access',
+		keys: [],
+	},
 	clearAllNotifications: {
 		id: 'clearAllNotifications',
 		label: 'Clear All Notifications',

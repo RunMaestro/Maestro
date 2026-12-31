@@ -1,7 +1,7 @@
 import { isAutoModel } from '../../autoModel';
 import { resolveAutoTurn } from '../../autoTurn';
 import { resolveCommandTurnSettings } from '../../customCommandLevels';
-import { parseRunOnTarget, type RunOnTarget } from '../../local-models/run-on';
+import { parseRunOnTarget } from '../../local-models/run-on';
 import { prepareTabForSend, TranslationSendHeldError } from '../translation/send';
 import type { TranslationServiceSession, NativeTranslationService } from '../translation/service';
 import { projectTabProvider, type ProviderSwitchAgent } from '../agents/providerSwap';
@@ -78,7 +78,6 @@ import type {
 	TurnSendReceipt,
 	TurnsApi,
 	Unsubscribe,
-	QueuedTurnSettingsWire,
 } from '../client/types';
 import {
 	normalizeOriginHost,
@@ -109,7 +108,6 @@ import {
 	type ExecutionQueue,
 	type HandOver,
 	type QueueEvent,
-	type QueueItem,
 	type QueuedTurnHandle,
 } from '../turns/queue';
 import {
@@ -148,6 +146,7 @@ import { createSshRemoteStore } from './ssh-store';
 import { createRuntimeHelperModels } from './helper-models';
 import type { HelperModels } from '../helpers/models';
 import { createTurnRetries, retryEndedText, retryWaitingText } from './turn-retries';
+import { parseSavedItem, type TurnItem } from './turn-item';
 import { createWaitingTurnsStore, type TurnRetry } from './waiting-turns-store';
 
 const LOG_CONTEXT = '[RuntimeTurns]';
@@ -195,6 +194,11 @@ export interface RuntimeTurnsOptions {
 	rules?: Partial<RuleContext>;
 	/** Does an Auto Run hold this agent's working tree? A write message then waits for the run (AE17). */
 	autoRunHolds?(agentId: string): boolean;
+	/**
+	 * The host is handing its data directory over (`MaestroRuntime.holdNewWork`): every message waits,
+	 * on disk, for whoever takes the directory.
+	 */
+	holdsAll?(): boolean;
 	/** The runtime's one History writer (it shares each entry with the project). Default: the recorder's own. */
 	historyWriter?: HistoryWriter;
 	options?: RuntimeTurnOptions;
@@ -217,6 +221,8 @@ export interface RuntimeTurns {
 	readonly api: TurnsApi;
 	/** Look at an agent's queue again, for a hold that cleared or began (an Auto Run ended or started). */
 	drain(agentId: string): void;
+	/** Look at every queue again: the hand-over hold began or cleared. */
+	drainAll(): void;
 	/** `/btw` side questions about this host's tabs, which `consults.ask` hands over (M6). */
 	readonly sideQuestions: Pick<RuntimeSideQuestions, 'ask'>;
 	/** One unattended turn for another machine. The consults own its Stop and shutdown. */
@@ -233,47 +239,6 @@ export interface RuntimeTurns {
 	saved(): Promise<void>;
 	/** Stop looking at queues: nothing more starts. Running turns are left to `registry.stopAll`. */
 	dispose(): void;
-}
-
-/** One queued message, as the runtime holds it. */
-interface TurnItem extends QueueItem {
-	text: string;
-	/**
-	 * The images it carries, in attachment order: refs into the host's image store once admitted
-	 * (`admitTurnImages`) and kept (`RuntimeTurnsOptions.images`), never the bytes.
-	 */
-	images?: string[];
-	/** The decoded bytes of `images` together, recorded at admission, for a merge's bounds. */
-	imageBytes?: number;
-	queuedAt: number;
-	/** The settings at the moment it was queued (a model change before it runs must not relabel it). */
-	turnSettings: QueuedTurnSettingsWire & { runOn?: RunOnTarget };
-	/**
-	 * The provider captured when queued. Later agent edits cannot reroute this message.
-	 */
-	settingsProvider: string;
-	/** The machine the person sent it from, for the History entry (`TurnInput.originHost`). */
-	originHost?: string;
-	/**
-	 * The sender's own tab choices for this turn (`TurnInput.overrides`). Model and effort are
-	 * already folded into `turnSettings` and read-only into `readOnly`; the item keeps the rest
-	 * (the read-only chip that stands in for the tab's, save to History) until it runs. Never
-	 * written to the tab record.
-	 */
-	overrides?: TurnOverrides;
-	/** Agent-only text ahead of `text` when it runs (`TurnInput.agentContext`). */
-	agentContext?: string;
-	/** Agent-only notes behind `text` when it runs (`TurnInput.agentNotes`). */
-	agentNotes?: string;
-	/**
-	 * The id its transcript entry takes (`TurnInput.entryId`). When the tab already holds that entry
-	 * (a resend of a message the host wrote down before its turn died), no second one is written.
-	 */
-	entryId?: string;
-	/** Decision id when Pianola sent this turn automatically (`LogEntryRecord.byPianola`). */
-	byPianola?: string;
-	/** Its turn began and failed on a provider error, and an automatic retry put it back to run again. */
-	resend?: true;
 }
 
 type Verdict = { ok: true } | { ok: false; message: string };
@@ -376,41 +341,6 @@ function turnSettingsNow(
 			}),
 		},
 		settingsProvider: projected.toolType,
-	};
-}
-
-/** A message read back from `waiting-turns-store.ts`, or undefined when it is not one. */
-function parseSavedItem(raw: Record<string, unknown>): TurnItem | undefined {
-	const { id, tabId, text, queuedAt } = raw;
-	if (typeof id !== 'string' || !id || typeof tabId !== 'string' || typeof text !== 'string') {
-		return undefined;
-	}
-	const images = Array.isArray(raw.images)
-		? raw.images.filter((image): image is string => typeof image === 'string')
-		: [];
-	const string = (key: 'originHost' | 'agentContext' | 'agentNotes' | 'entryId' | 'byPianola') =>
-		typeof raw[key] === 'string' && raw[key] ? { [key]: raw[key] as string } : {};
-	const overrides = normalizeTurnOverrides(raw.overrides);
-	return {
-		id,
-		tabId,
-		text,
-		queuedAt: typeof queuedAt === 'number' ? queuedAt : 0,
-		turnSettings: parseQueuedTurnSettings(raw.turnSettings) ?? {},
-		settingsProvider: typeof raw.settingsProvider === 'string' ? raw.settingsProvider : '',
-		readOnly: raw.readOnly === true,
-		...(raw.paused === true ? { paused: true } : {}),
-		...(raw.forceParallel === true ? { forceParallel: true } : {}),
-		...(images.length > 0
-			? { images, imageBytes: typeof raw.imageBytes === 'number' ? raw.imageBytes : 0 }
-			: {}),
-		...(overrides ? { overrides } : {}),
-		...string('originHost'),
-		...string('agentContext'),
-		...string('agentNotes'),
-		...string('entryId'),
-		...string('byPianola'),
-		...(raw.resend === true ? { resend: true } : {}),
 	};
 }
 
@@ -1429,6 +1359,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				isRetryHeld: (tabId) => synopsisHolds.has(waiterKey(agentId, tabId)),
 				retryScope: (tabId) => retries.scope(agentId, tabId),
 				holdsTree: () => options.autoRunHolds?.(agentId) ?? false,
+				holdsAll: () => options.holdsAll?.() ?? false,
 				...(deps.recheckMs !== undefined ? { recheckMs: deps.recheckMs } : {}),
 				...(deps.schedule ? { schedule: deps.schedule } : {}),
 				now: deps.now,
@@ -1816,6 +1747,9 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		agentRuns,
 		drain: (agentId) => queues.get(agentId)?.drain(),
 		helperModels: createRuntimeHelperModels({ paths, repository, registry, host, deps }),
+		drainAll: () => {
+			for (const queue of queues.values()) queue.drain();
+		},
 		retryingTabs: (agentId) => retries.tabs(agentId),
 		isTabBusy: (agentId, tabId) => {
 			const queue = queues.get(agentId);

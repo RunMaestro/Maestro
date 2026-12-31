@@ -26,6 +26,7 @@ function stationTransportBadge(
 	if (peer.temporary || peer.transportKind === 'cloudflare') return 'Temporary';
 	if (peer.transportKind === 'tailscale') return 'Tailscale';
 	if (peer.transportKind === 'lan') return 'LAN';
+	if (peer.transportKind === 'local') return 'This Computer';
 	return 'SSH';
 }
 
@@ -37,6 +38,8 @@ export interface TargetMachineSelectProps {
 	value: string;
 	onChange: (remoteId: string) => void;
 	disabled?: boolean;
+	/** The app shows a host's agents, so none may be made in its own store. */
+	attachedToHost?: boolean;
 }
 
 /** Which machine the new agent is created on: this computer, or a connected station. */
@@ -46,6 +49,7 @@ export function TargetMachineSelect({
 	value,
 	onChange,
 	disabled,
+	attachedToHost,
 }: TargetMachineSelectProps) {
 	const offline = value !== '' && !stations.some((peer) => peer.remoteId === value);
 	return (
@@ -66,7 +70,7 @@ export function TargetMachineSelect({
 				value={value}
 				onChange={onChange}
 				options={[
-					{ value: '', label: 'This Computer' },
+					...(attachedToHost ? [] : [{ value: '', label: 'This Computer' }]),
 					...stations.map((peer) => ({
 						value: peer.remoteId,
 						label: `${peer.name} (${stationTransportBadge(peer)})`,

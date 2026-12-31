@@ -232,7 +232,7 @@ Lite opens its consented private listener on the selected LAN or assigned Tailsc
 TCP port 56036 with a loopback-only backend does not require broadening that backend's
 bind address. For **Cloudflare Tunnel (HTTPS)**, **Remote Desktop Access** can start the local `cloudflared`
 quick tunnel directly, generate the invitation and QR code in one step, and keep access active after
-you close the pairing window for as long as the tunnel remains running (revoking automatically if the
+you close the dialog for as long as the tunnel remains running (revoking automatically if the
 tunnel stops, its URL changes, or you turn off Cloudflare access in **Manage access**).
 
 #### Enable the host once

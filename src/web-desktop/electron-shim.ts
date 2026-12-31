@@ -272,6 +272,9 @@ function isUnpromptedInvoke(channel: string, args: readonly unknown[]): boolean 
 	if (UNPROMPTED_SUBMISSION_CHANNELS.has(channel)) return true;
 	if (channel === 'pianola:memory')
 		return PIANOLA_MEMORY_READS.has((args[0] as { action?: string } | undefined)?.action ?? '');
+	// Quick Chat asks for the current state when it opens, and again after a reconnect.
+	if (channel === 'quickChat:command')
+		return (args[0] as { type?: string } | undefined)?.type === 'sync';
 	return (
 		channel === 'settings:set' &&
 		typeof args[0] === 'string' &&

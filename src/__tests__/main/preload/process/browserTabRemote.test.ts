@@ -145,6 +145,7 @@ describe('Process BrowserTabRemote Preload API', () => {
 				undefined,
 				undefined,
 				control,
+				undefined,
 				undefined
 			);
 		});
@@ -168,8 +169,21 @@ describe('Process BrowserTabRemote Preload API', () => {
 				undefined,
 				undefined,
 				undefined,
-				true
+				true,
+				undefined
 			);
+		});
+
+		it('forwards the agent that dispatched the prompt, which names the tab', () => {
+			const api = createBrowserTabRemoteApi();
+			const callback = vi.fn();
+			api.onRemoteNewAITabWithPrompt(callback);
+			const handler = mockOn.mock.calls.find(
+				([channel]) => channel === 'remote:newAITabWithPrompt'
+			)![1];
+			const blank = [undefined, undefined, undefined, undefined, undefined];
+			handler(null, 'worker', 'Hello', 'reply', true, ...blank, 'manager');
+			expect(callback).toHaveBeenCalledWith('worker', 'Hello', 'reply', true, ...blank, 'manager');
 		});
 	});
 });

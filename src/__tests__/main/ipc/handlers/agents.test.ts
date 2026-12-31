@@ -711,6 +711,48 @@ describe('agents IPC handlers', () => {
 				expect(claude.path).toBe(expectedPath);
 			});
 
+			describe('concurrent probes of one host', () => {
+				const found = { exitCode: 0, stdout: '/usr/local/bin/claude\n', stderr: '' };
+
+				it('answers simultaneous agents:get calls with one probe of each kind, then probes again', async () => {
+					vi.mocked(execFileNoThrow).mockReset().mockResolvedValue(found);
+					const get = handlers.get('agents:get')!;
+
+					const results = await Promise.all(
+						Array.from({ length: 20 }, () => get({} as any, 'claude-code', 'remote-1'))
+					);
+
+					// The binary lookup, then the list of every installation: one of each for all 20.
+					expect(execFileNoThrow).toHaveBeenCalledTimes(2);
+					for (const agent of results) expect(agent.path).toBe('/usr/local/bin/claude');
+
+					// Shared while running, never cached.
+					await get({} as any, 'claude-code', 'remote-1');
+					expect(execFileNoThrow).toHaveBeenCalledTimes(4);
+				});
+
+				it('shares one full scan between simultaneous agents:detect calls', async () => {
+					vi.mocked(execFileNoThrow).mockReset().mockResolvedValue(found);
+					const detect = handlers.get('agents:detect')!;
+
+					await Promise.all([detect({} as any, 'remote-1'), detect({} as any, 'remote-1')]);
+
+					// One batched lookup of every binary, plus the maestro-p launch test.
+					expect(execFileNoThrow).toHaveBeenCalledTimes(2);
+				});
+
+				it('reports a probe killed at its deadline as a timeout, not an unreachable host', async () => {
+					vi.mocked(execFileNoThrow)
+						.mockReset()
+						.mockResolvedValue({ exitCode: 255, stdout: '', stderr: '', timedOut: true });
+
+					const claude = await handlers.get('agents:get')!({} as any, 'claude-code', 'remote-1');
+
+					expect(claude.error).toBe('Failed to connect: SSH connection timed out after 10s');
+					expect(vi.mocked(execFileNoThrow).mock.calls[0][3]).toEqual({ timeout: 10000 });
+				});
+			});
+
 			// Issue #2338: a probe that never ran must not mark providers not_installed.
 			describe('failed probes (issue #2338)', () => {
 				const SECRET = 'sk-remote-env-secret';
@@ -1524,7 +1566,12 @@ describe('agents IPC handlers', () => {
 			it('still runs the command it built, env and all', async () => {
 				await invoke('agents:get', 'claude-code', 'remote-1');
 
-				expect(execFileNoThrow).toHaveBeenCalledWith('ssh', [...connectionArgs, remoteLine]);
+				expect(execFileNoThrow).toHaveBeenCalledWith(
+					'ssh',
+					[...connectionArgs, remoteLine],
+					undefined,
+					{ timeout: 10000 }
+				);
 			});
 		});
 	});

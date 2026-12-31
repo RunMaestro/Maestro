@@ -55,7 +55,7 @@ import { startCueTriggerInbox } from './cue-trigger-inbox';
 
 /** The part of `CueEngine` the host drives. */
 export interface HostCueEngine {
-	start(reason: 'system-boot'): void | Promise<void>;
+	start(reason: 'system-boot' | 'user-toggle'): void | Promise<void>;
 	/** Clears every timer, watcher, and queue, the persisted queue included. Ends no run: `stopAll()` does that. */
 	stop(): void;
 	/**
@@ -131,6 +131,12 @@ export interface HostCue {
 	drain(timeoutMs: number): Promise<void>;
 	/** A second stop signal: cut the drain short, or start one with no wait. The queue is still persisted. */
 	forceStop(): void;
+	/**
+	 * Fire no trigger while `held`, and let the runs in flight finish: someone waits to take the data
+	 * directory over. What is queued is persisted, as a shutdown persists it. Letting go starts Cue
+	 * again; `app.startup` subscriptions do not fire a second time for it.
+	 */
+	hold(held: boolean): void;
 	/** Shut Cue down: the drain already under way, or one with no wait. Idempotent. */
 	stop(): Promise<void>;
 	/**
@@ -528,6 +534,9 @@ interface LiveEngine {
 	unfollowAgents(): void;
 }
 
+/** The most a hold waits for Cue runs: they end by themselves, or whoever holds stops waiting. */
+const HOLD_DRAIN_MS = 24 * 60 * 60 * 1000;
+
 /** Start Cue in this process when the rules allow it. Never throws: a failure is the reported state. */
 export async function startHostCue(
 	host: HostCueContext,
@@ -551,6 +560,10 @@ export async function startHostCue(
 	/** The engine whose drain is under way: its lock loss is the drain's to finish. */
 	let drainingEngine: HostCueEngine | undefined;
 	let forceRequested = false;
+	/** Someone waits to take the directory over (`hold`). */
+	let holding = false;
+	/** The hold's own drain, until Cue is started again. */
+	let holdDrain: Promise<void> | undefined;
 
 	// One change at a time: a toggle that arrives while the engine is still stopping waits for it.
 	let pending: Promise<void> = Promise.resolve();
@@ -623,7 +636,7 @@ export async function startHostCue(
 		});
 	};
 
-	const bringUp = async (): Promise<void> => {
+	const bringUp = async (reason: 'system-boot' | 'user-toggle' = 'system-boot'): Promise<void> => {
 		let engine: HostCueEngine | undefined;
 		let unfollowAgents: Unsubscribe = () => undefined;
 		const startErrors: string[] = [];
@@ -654,7 +667,7 @@ export async function startHostCue(
 				onAllowSleep: () => host.onWorkChanged?.(),
 			});
 			if (runtime) unfollowAgents = await followAgents(runtime, engine);
-			await engine.start('system-boot');
+			await engine.start(reason);
 			starting = false;
 			const after = deps.readLock(host.userDataDir);
 			if (!after || !ownsLock(after)) {
@@ -697,7 +710,7 @@ export async function startHostCue(
 		}
 	};
 
-	await inOrder(bringUp);
+	await inOrder(() => bringUp());
 
 	// Cue switched on or off in the settings while the host runs: the same rules, applied again.
 	unwatchSettings =
@@ -706,9 +719,10 @@ export async function startHostCue(
 				if (event.type !== 'settings.changed') return;
 				if (event.keys !== 'unknown' && !event.keys.includes('encoreFeatures')) return;
 				inOrder(async () => {
-					if (closed) return;
+					// A hold reads the setting itself when it lets go.
+					if (closed || holding) return;
 					const enabled = await deps.isEnabled(host.settingsFile);
-					if (closed) return;
+					if (closed || holding) return;
 					if (!enabled) {
 						await bringDown();
 						current = { state: 'disabled' };
@@ -722,12 +736,9 @@ export async function startHostCue(
 			{ types: ['settings.changed'] }
 		) ?? (() => undefined);
 
-	const drain = (timeoutMs: number): Promise<void> => {
-		if (draining) return draining;
-		closed = true;
-		unwatchSettings();
-		// In order: a settings change under way finishes first, and its engine is the one drained.
-		draining = inOrder(async () => {
+	// In order: a settings change under way finishes first, and its engine is the one drained.
+	const drainLive = (timeoutMs: number): Promise<void> =>
+		inOrder(async () => {
 			const was = live;
 			if (!was) return;
 			// Nothing new comes in while the runs finish: no `cue trigger`, no yaml re-read.
@@ -749,7 +760,41 @@ export async function startHostCue(
 				if (current.state === 'running') current = { state: 'disabled' };
 			}
 		});
+
+	const cutShort = (): void => {
+		forceRequested = true;
+		drainingEngine?.forceStop();
+	};
+
+	const drain = (timeoutMs: number): Promise<void> => {
+		if (draining) return draining;
+		closed = true;
+		unwatchSettings();
+		// A hold's drain waits as long as its runs take; a shutdown gives them `timeoutMs`.
+		let cut: ReturnType<typeof setTimeout> | undefined;
+		if (holdDrain) {
+			if (timeoutMs <= 0) cutShort();
+			else cut = setTimeout(cutShort, timeoutMs);
+		}
+		draining = drainLive(timeoutMs).finally(() => clearTimeout(cut));
 		return draining;
+	};
+
+	const hold = (held: boolean): void => {
+		if (closed || holding === held) return;
+		holding = held;
+		if (held) {
+			// Let go and taken again before Cue came back: the drain under way still serves.
+			holdDrain ??= drainLive(HOLD_DRAIN_MS);
+			return;
+		}
+		inOrder(async () => {
+			if (closed || holding) return;
+			holdDrain = undefined;
+			if (!live) await bringUp('user-toggle');
+		}).catch((error: unknown) => {
+			current = { state: 'failed', reason: errorText(error) };
+		});
 	};
 
 	return {
@@ -757,13 +802,16 @@ export async function startHostCue(
 		// Runs a drain is still waiting for count, so the host waits for them too.
 		activeRuns: () => live?.engine.getActiveRuns().length ?? 0,
 		answer: (message) =>
-			answerCueMessage(message, live?.engine, current, { shuttingDown: draining !== undefined }),
+			answerCueMessage(message, live?.engine, current, {
+				shuttingDown: draining !== undefined || holding,
+			}),
 		drain,
+		hold,
 		forceStop: () => {
-			forceRequested = true;
-			if (drainingEngine) drainingEngine.forceStop();
+			const running = drainingEngine !== undefined;
+			cutShort();
 			// Not started yet: start one, which sees the request.
-			else void drain(0);
+			if (!running) void drain(0);
 		},
 		// Then whatever a lock loss queued behind it: the wait for the runs it ended.
 		stop: () => drain(0).then(() => pending),

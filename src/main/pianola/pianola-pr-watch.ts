@@ -72,6 +72,7 @@ export interface PianolaPrStatus {
 export interface PianolaPrWatchResult {
 	prs: PianolaPrStatus[];
 	dispatchedFixes: Array<{ agentId: string; tabId: string; prNumber: number; checks: string[] }>;
+	skippedFixes?: Array<{ prNumber: number; reason: string }>;
 }
 
 type PrCallbacks = Partial<
@@ -400,11 +401,12 @@ async function runStewardPass(
 ): Promise<PianolaPrWatchResult> {
 	const prs = await inspectDrivenPullRequests(native);
 	const dispatchedFixes: PianolaPrWatchResult['dispatchedFixes'] = [];
+	const skippedFixes: NonNullable<PianolaPrWatchResult['skippedFixes']> = [];
 	if (prs.length === 0) return { prs, dispatchedFixes };
 
 	// Re-verify Pianola and per-PR driving scope ownership after async gh calls before any action.
 	if (!isEncoreFeatureEnabled(getSettingsStore(), 'pianola')) {
-		return { prs, dispatchedFixes };
+		return { prs, dispatchedFixes, ...(skippedFixes.length > 0 ? { skippedFixes } : {}) };
 	}
 	const {
 		scopeTargets: currentScopeTargets,
@@ -419,7 +421,7 @@ async function runStewardPass(
 			...native.listDesktopSessions?.(),
 		});
 	} catch {
-		return { prs, dispatchedFixes };
+		return { prs, dispatchedFixes, ...(skippedFixes.length > 0 ? { skippedFixes } : {}) };
 	}
 	const ownersById = new Map(snapshot.owners.map((owner) => [owner.id, owner]));
 	const savedInstructions = readInstructions(store.pianolaDir());
@@ -454,7 +456,17 @@ async function runStewardPass(
 			liveOwnership?.kind === 'scope' &&
 			currentDrivingScopeIds.has(liveOwnership.scopeId);
 
-		if (!prStillDriven) continue;
+		if (!prStillDriven) {
+			if (options?.dispatchFixes && pr.checksFailed > 0) {
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: !pr.tabId
+						? 'no active agent tab'
+						: 'agent tab is paused or outside active driving scopes',
+				});
+			}
+			continue;
+		}
 
 		if (pr.readyToMerge) {
 			const readyKey = `${prPrefix}${pr.headRefOid ?? ''}`;
@@ -486,34 +498,70 @@ async function runStewardPass(
 		}
 
 		if (!options?.dispatchFixes || pr.checksFailed === 0 || !pr.tabId || !native.executeCommand) {
+			if (options?.dispatchFixes && pr.checksFailed > 0) {
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: !pr.tabId ? 'no active agent tab' : 'command runner unavailable',
+				});
+			}
 			continue;
 		}
-		if (liveTab.busy) continue;
+		if (liveTab.busy) {
+			skippedFixes.push({ prNumber: pr.number, reason: 'agent tab is currently busy' });
+			continue;
+		}
 
 		const failureTokens = (pr.failedCheckTokens?.length ? pr.failedCheckTokens : pr.failedChecks)
 			.slice()
 			.sort();
 		const failureSig = `${prPrefix}${pr.headRefOid ?? ''}:${failureTokens.join(',')}`;
-		if (!manualRetry && dispatchedFailureSigs.has(failureSig)) continue;
+		if (!manualRetry && dispatchedFailureSigs.has(failureSig)) {
+			skippedFixes.push({ prNumber: pr.number, reason: 'fix already dispatched for this failure' });
+			continue;
+		}
 
 		if (options.onlyIfAuthorized) {
 			// Background automatic repairs require BOTH explicit owner repair permission
 			// AND semantic LLM confirmation of the agent's ordered instruction layers.
-			if (!autoFixSettingEnabled()) continue;
+			if (!autoFixSettingEnabled()) {
+				skippedFixes.push({ prNumber: pr.number, reason: 'automatic repairs are disabled' });
+				continue;
+			}
 			const approvedLayers = instructionLayersFor(savedInstructions, pr.agentId, ownersById);
 			const authorized = await authorizeAutomaticCiFix(approvedLayers, options.readerDeps);
-			if (!authorized) continue;
+			if (!authorized) {
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: 'instructions do not authorize automatic CI fixes',
+				});
+				continue;
+			}
 			// Re-verify consent, scope ownership, tab idle state, and unchanged instruction layers
 			// after the async reader call so revoked permission can never still dispatch.
-			if (!autoFixSettingEnabled()) continue;
+			if (!autoFixSettingEnabled()) {
+				skippedFixes.push({ prNumber: pr.number, reason: 'automatic repairs are disabled' });
+				continue;
+			}
 			const liveOwnersById = liveOwnersIfTabStillDriven(native, pr, true);
-			if (!liveOwnersById) continue;
+			if (!liveOwnersById) {
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: 'agent tab became busy, paused, or left the driving scope',
+				});
+				continue;
+			}
 			const currentLayers = instructionLayersFor(
 				readInstructions(store.pianolaDir()),
 				pr.agentId,
 				liveOwnersById
 			);
-			if (canonicalJson(currentLayers) !== canonicalJson(approvedLayers)) continue;
+			if (canonicalJson(currentLayers) !== canonicalJson(approvedLayers)) {
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: 'instructions changed during authorization',
+				});
+				continue;
+			}
 		}
 
 		addBounded(dispatchedFailureSigs, failureSig);
@@ -540,20 +588,31 @@ async function runStewardPass(
 					prNumber: pr.number,
 					checks: pr.failedChecks,
 				});
-			} else if (!manualRetry) {
-				dispatchedFailureSigs.delete(failureSig);
+			} else {
+				if (!manualRetry) {
+					dispatchedFailureSigs.delete(failureSig);
+				}
+				skippedFixes.push({
+					prNumber: pr.number,
+					reason: 'agent tab refused the CI fix prompt',
+				});
 			}
 		} catch (error) {
 			// Keep the failure signature recorded when delivery outcome is uncertain so
 			// background polling does not double-send a prompt that may have landed.
+			const detail = error instanceof Error ? error.message : String(error);
 			logger.warn('Failed to dispatch PR CI fix', LOG_CONTEXT, {
 				prNumber: pr.number,
-				reason: error instanceof Error ? error.message : String(error),
+				reason: detail,
+			});
+			skippedFixes.push({
+				prNumber: pr.number,
+				reason: `delivery outcome uncertain (${detail}); check agent tab before retrying`,
 			});
 		}
 	}
 
-	return { prs, dispatchedFixes };
+	return { prs, dispatchedFixes, ...(skippedFixes.length > 0 ? { skippedFixes } : {}) };
 }
 
 /** Background periodic PR check invoked from the driver census loop (at most every 2 minutes). */

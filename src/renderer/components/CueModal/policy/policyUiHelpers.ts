@@ -33,6 +33,11 @@ const DURATION_PRESETS: ReadonlyArray<{ ms: number; label: string; shortLabel: s
 	{ ms: DURATION_MS.week, label: '7 days', shortLabel: '7d' },
 ];
 
+/** The rule's plain title, falling back to its id for a rule this build does not know. */
+export function cuePolicyTitle(policyId: string): string {
+	return getCuePolicyRule(policyId)?.title ?? policyId;
+}
+
 /**
  * Truncate a SHA-256 hex digest for human display (e.g. `a3f9c2d1...`).
  */

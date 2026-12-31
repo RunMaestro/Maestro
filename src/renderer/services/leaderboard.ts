@@ -39,17 +39,17 @@ import { useSettingsStore, selectIsLeaderboardRegistered } from '../stores/setti
 import { notifyToast } from '../stores/notificationStore';
 import { getBadgeForTime } from '../constants/conductorBadges';
 import { formatDurationCompact } from '../../shared/duration';
+import {
+	LEADERBOARD_OUTBOX_KEY,
+	LEADERBOARD_UNCOMMITTED_KEY,
+} from '../../shared/leaderboardLedger';
 import { captureException, captureMessage } from '../utils/sentry';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 import type { LeaderboardRegistration } from '../types';
 
-/** Settings key holding the queue of deltas that failed to submit. */
-export const LEADERBOARD_OUTBOX_KEY = 'leaderboardDeltaOutbox';
 /** Settings key holding when the user was last told about a drift. */
 export const LEADERBOARD_DRIFT_NOTIFIED_KEY = 'leaderboardDriftNotifiedAt';
-/** Settings key holding locally-credited Auto Run time not yet submitted. */
-export const LEADERBOARD_UNCOMMITTED_KEY = 'leaderboardUncommittedAutoRunMs';
 
 /**
  * Cap on queued entries. Reached only after a very long offline stretch; the

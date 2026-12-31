@@ -19,6 +19,7 @@ import { ChangeAnswer } from './ChangeAnswer';
 import { Notice, PnlButton, Section } from './controls';
 import type { DecidedForYou, DrivingData, FinishedChat, MovingChat } from './driving';
 import { clearAway } from './usePianolaFeed';
+import { useMergeReviewed } from './useMergeReviewed';
 
 type Open = (agentId: string, tabId?: string) => void;
 
@@ -274,10 +275,19 @@ export function Goals({
 	sessions: readonly Session[];
 	onOpen: Open;
 }) {
+	const { mergingId, busy, mergeError, mergeWarning, mergedIds, handleMergeReviewed } =
+		useMergeReviewed();
 	if (goals.length === 0) return null;
 	const nameById = new Map(sessions.map((session) => [session.id, session.name]));
+
 	return (
 		<Section title="Goals">
+			{mergeError && (
+				<p className="pnl-meta mb-2" role="alert">
+					{mergeError}
+				</p>
+			)}
+			{mergeWarning && <Notice tone="warning">{mergeWarning}</Notice>}
 			<div className="pnl-stack">
 				{goals.map((goal) => {
 					const hasFailures = goal.tasks.some(
@@ -307,13 +317,33 @@ export function Goals({
 								{goal.tasks.map((task) => {
 									const agentName = task.agentId ? nameById.get(task.agentId) : undefined;
 									const canJump = !!task.agentId && nameById.has(task.agentId);
+									const isMerged = task.merged || (task.runId ? mergedIds[task.runId] : false);
+									const canMerge =
+										!isMerged &&
+										task.canMergeReviewed &&
+										!!task.runId &&
+										typeof window.maestro.pianola.mergeReviewed === 'function';
 									return (
 										<li key={task.id} className="pnl-goal-task">
 											<span className="pnl-pill" data-tone={GOAL_TASK_TONE[task.status]}>
 												{GOAL_TASK_LABEL[task.status]}
 											</span>
 											<span className="pnl-goal-task-title">{task.title}</span>
-											{agentName && <span className="pnl-meta">{agentName}</span>}
+											{agentName && <span className="pnl-meta pnl-truncate">{agentName}</span>}
+											{isMerged && (
+												<span className="pnl-pill" data-tone="on">
+													Merged
+												</span>
+											)}
+											{canMerge && (
+												<PnlButton
+													kind="primary"
+													disabled={busy}
+													onClick={() => void handleMergeReviewed(task.runId!)}
+												>
+													{mergingId === task.runId ? 'Merging...' : 'Merge reviewed'}
+												</PnlButton>
+											)}
 											{canJump && (
 												<button
 													type="button"
@@ -339,11 +369,15 @@ export function Goals({
 export function OpenPullRequests({
 	prs,
 	fixing,
+	autoFixEnabled,
+	onEnableAutoFix,
 	onFixFailing,
 	onOpen,
 }: {
 	prs: readonly PianolaPrStatus[];
 	fixing: boolean;
+	autoFixEnabled?: boolean;
+	onEnableAutoFix?: () => void;
 	onFixFailing: () => void;
 	onOpen: Open;
 }) {
@@ -354,9 +388,16 @@ export function OpenPullRequests({
 			title="Open pull requests"
 			action={
 				hasFailing ? (
-					<PnlButton kind="primary" disabled={fixing} onClick={onFixFailing}>
-						{fixing ? 'Dispatching...' : 'Fix failing CI'}
-					</PnlButton>
+					<div className="pnl-actions">
+						{autoFixEnabled === false && onEnableAutoFix && (
+							<PnlButton kind="quiet" onClick={onEnableAutoFix}>
+								Enable auto-fix CI
+							</PnlButton>
+						)}
+						<PnlButton kind="primary" disabled={fixing} onClick={onFixFailing}>
+							{fixing ? 'Dispatching...' : 'Fix failing CI'}
+						</PnlButton>
+					</div>
 				) : undefined
 			}
 		>

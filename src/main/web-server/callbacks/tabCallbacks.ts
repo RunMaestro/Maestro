@@ -50,6 +50,11 @@ import {
 	type MessageDeleteResult,
 } from '../../../shared/messageDeletion';
 import {
+	normalizeAgentErrorClearResult,
+	type AgentErrorClearRequest,
+	type AgentErrorClearResult,
+} from '../../../shared/agentErrorClear';
+import {
 	SESSION_REFRESH_REPLY_MS,
 	normalizeSessionRefreshResult,
 	type SessionRefreshRequest,
@@ -373,6 +378,20 @@ export function registerTabCallbacks(
 					unavailableFallback: { success: false, error: 'Maestro window is not available' },
 					parse: normalizeSessionRefreshResult,
 					timeoutMs: SESSION_REFRESH_REPLY_MS - 2_000,
+				}
+			),
+
+		// Clear Error (`maestro-cli clear-error`). The errors live in the agent's owning window.
+		clearAgentErrors: (request: AgentErrorClearRequest) =>
+			sessionBridge(request.sessionId).request<AgentErrorClearResult>(
+				'clearAgentErrors',
+				'remote:clearAgentErrors',
+				{
+					args: [request],
+					fallback: { success: false, error: 'Maestro did not answer the clear-error request' },
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeAgentErrorClearResult,
+					timeoutMs: 3000,
 				}
 			),
 

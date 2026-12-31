@@ -24,6 +24,7 @@
 
 import * as path from 'path';
 
+import { liftedSendRefusal } from '../agents/lift-pointer';
 import type { GroupChatMessage } from '../../group-chat-types';
 import { planGroupChatStart, withParticipantMentions } from '../../groupChatRemote';
 import { errorText } from '../../serializeError';
@@ -344,6 +345,13 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 	const launcher: GroupChatLauncher = {
 		runner: {
 			start: async (spawn) => {
+				// A participant whose agent lives on a host runs there, never over SSH from here.
+				const owner =
+					spawn.launchFeature === 'group-chat-participant' && spawn.ownerAgentId
+						? repository.getAgent(spawn.ownerAgentId)
+						: undefined;
+				const lifted = owner && liftedSendRefusal(owner);
+				if (lifted) throw new Error(lifted);
 				if (parseParticipantSessionId(spawn.processId) !== null) {
 					participantProviders.set(spawn.processId, spawn.providerId);
 				}

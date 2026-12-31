@@ -7175,6 +7175,31 @@ describe('persistence IPC handlers', () => {
 			expect(lastSavedSessions()[0].aiTabs[0]).toMatchObject({ state: 'idle' });
 		});
 
+		// FedTest: a setting changed mid-turn saved the live agent as `busy`. Its tabs were reset, the
+		// agent was not, and the move to its host was refused as busy long after the turn ended.
+		it('never stores an agent mid-turn, and heals a busy agent an earlier save left', async () => {
+			const live = { state: 'busy', busySource: 'ai', thinkingStartTime: 1_798_651_183_272 };
+			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
+			await invoke('sessions:setMany', [makeSession(live)], []);
+			const [raw] = lastSavedSessions();
+			expect(raw.state).toBe('idle');
+			expect(raw.busySource).toBeUndefined();
+			expect(raw.thinkingStartTime).toBeUndefined();
+
+			mockSessionsStore.get.mockReturnValue([makeSession(live)]);
+			const baseline = makeSession({ state: 'idle' });
+			await invoke('sessions:setMany', [{ ...baseline, name: 'Renamed' }], [], [baseline]);
+			const [healed] = lastSavedSessions();
+			expect(healed).toMatchObject({ name: 'Renamed', state: 'idle' });
+			expect(healed.thinkingStartTime).toBeUndefined();
+		});
+
+		it('keeps the stored error state a limit pause resumes from', async () => {
+			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
+			await invoke('sessions:setMany', [makeSession({ state: 'error' })], []);
+			expect(lastSavedSessions()[0].state).toBe('error');
+		});
+
 		// `create-worktree` confirms the child it returns with a save whose baseline
 		// is that same record: "this window changed nothing". The reply waits on
 		// this contract, so it is pinned here at the handler.
@@ -9287,7 +9312,8 @@ describe('persistence IPC handlers', () => {
 			const persisted = mockSessionsStore.set.mock.calls.find(([key]) => key === 'sessions')![1][0];
 			expect(persisted).toMatchObject({
 				name: 'Host renamed',
-				state: 'busy',
+				// The turn state rests on disk; the client still hears the live one below.
+				state: 'idle',
 				inputMode: 'ai',
 				cwd,
 			});

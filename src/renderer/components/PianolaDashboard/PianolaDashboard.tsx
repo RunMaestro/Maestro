@@ -19,6 +19,7 @@ import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { useUIStore, type PianolaPage } from '../../stores/uiStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
@@ -96,6 +97,8 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	usePianolaFeedPolling('open');
 	const { decisions, portfolio: snapshot, loaded, error } = usePianolaFeedStore();
 	const sessions = useSessionStore((state) => state.sessions);
+	const autoFixEnabled = useSettingsStore((state) => state.pianolaAutoFixEnabled);
+	const setAutoFixEnabled = useSettingsStore((state) => state.setPianolaAutoFixEnabled);
 	const supervisor = usePianolaSupervisor();
 	const status = usePianolaStatus();
 	const { state, overview, coverage, driving, held, judgeDown, needs, portfolio, tasksHeld } =
@@ -150,10 +153,25 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 			if (gen === prRequestGenRef.current) {
 				setOpenPrs(res.prs);
 			}
-			if (fix && fixGen === prFixGenRef.current && res.dispatchedFixes.length > 0) {
-				setSweepMessage(
-					`Dispatched CI fix prompts for ${res.dispatchedFixes.map((f) => `PR #${f.prNumber}`).join(', ')}.`
-				);
+			if (fix && fixGen === prFixGenRef.current) {
+				const parts: string[] = [];
+				if (res.dispatchedFixes.length > 0) {
+					parts.push(
+						`Dispatched CI fix prompts for ${res.dispatchedFixes.map((f) => `PR #${f.prNumber}`).join(', ')}.`
+					);
+				}
+				if (res.skippedFixes && res.skippedFixes.length > 0) {
+					parts.push(
+						res.skippedFixes.map((s) => `PR #${s.prNumber} skipped: ${s.reason}.`).join(' ')
+					);
+				}
+				if (parts.length > 0) {
+					setSweepMessage(parts.join(' '));
+				} else if (!res.prs.some((pr) => pr.checksFailed > 0)) {
+					setSweepMessage('No failing PRs needed a CI fix dispatch.');
+				} else {
+					setSweepMessage('Could not dispatch CI fixes for failing PRs.');
+				}
 			}
 		} catch (err) {
 			if (fix && mountedRef.current && fixGen === prFixGenRef.current) {
@@ -322,7 +340,9 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		? 'Pianola cannot tell whether an agent waits. Check your chats until this is fixed.'
 		: state.kind === 'paused' || state.kind === 'stopped' || state.kind === 'restarting'
 			? ''
-			: 'Nothing needs you.';
+			: driving
+				? 'All clear. Pianola is handling routine turns automatically.'
+				: 'Nothing needs you.';
 	const included = [
 		`${overview.agentCount} ${overview.agentCount === 1 ? 'agent' : 'agents'} included`,
 		...(coverage.leftOut.length > 0 ? [`${coverage.leftOut.length} left out`] : []),
@@ -330,6 +350,51 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 			? [`${coverage.seenOnly.length} on another machine`]
 			: []),
 	].join(', ');
+
+	const canSwitchMode =
+		ready &&
+		!unwatched &&
+		state.kind !== 'unknown' &&
+		state.kind !== 'stopped' &&
+		supervisor.canConfigure &&
+		overview.lists.length > 0;
+	const currentMode: 'autopilot' | 'watch' | 'paused' | 'rules' =
+		state.kind === 'paused'
+			? 'paused'
+			: driving
+				? 'autopilot'
+				: held === 'only-watch'
+					? 'watch'
+					: 'rules';
+	const switchMode = (next: 'autopilot' | 'watch' | 'paused'): void => {
+		if (next === currentMode) return;
+		if (next === 'paused') {
+			void Promise.all(activeLists.map((list) => supervisor.setEnabled(list.target.id, false)));
+			return;
+		}
+		const shouldResume = state.kind === 'paused' && pausedLists.length > 0;
+		const resumePaused = (): Promise<unknown> =>
+			shouldResume
+				? Promise.all(pausedLists.map((list) => supervisor.setEnabled(list.target.id, true)))
+				: Promise.resolve();
+		if (next === 'autopilot') {
+			void resumePaused().then(() => supervisor.setDrive(true));
+		} else {
+			void supervisor.setDrive(false).then((refusal) => {
+				if (!refusal) return resumePaused();
+			});
+		}
+	};
+
+	const showSweepBanner =
+		current === 'now' &&
+		ready &&
+		!unwatched &&
+		!offering &&
+		driving &&
+		supervisor.canConfigure &&
+		!!supervisor.sweepWaiting &&
+		needs.earlier.length > 0;
 
 	return (
 		<div data-pianola-dashboard className="pnl flex-1 min-h-0">
@@ -363,55 +428,85 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 					</div>
 					{ready && !unwatched && state.kind !== 'unknown' && (
 						<>
-							{primary || resume}
-							<PnlButton
-								className="pnl-tools-toggle"
-								aria-label="Watching options"
-								aria-expanded={toolsOpen}
-								aria-controls="pnl-tools"
-								onClick={() => setToolsOpen((open) => !open)}
-							>
-								<MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-								Options
-							</PnlButton>
-							<div
-								id="pnl-tools"
-								className="pnl-actions pnl-tools"
-								data-open={toolsOpen || undefined}
-							>
-								{activeLists.length > 0 && state.kind !== 'stopped' && (
-									<PnlButton
-										onClick={() =>
-											void Promise.all(
-												activeLists.map((list) => supervisor.setEnabled(list.target.id, false))
-											)
-										}
+							{primary || (!canSwitchMode && resume)}
+							{canSwitchMode && (
+								<div
+									className="pnl-mode-switch"
+									role="group"
+									aria-label="Pianola mode"
+									data-testid="pnl-mode-switch"
+								>
+									<button
+										type="button"
+										className="pnl-mode-btn"
+										aria-pressed={currentMode === 'autopilot'}
+										title="Pianola reads finished turns, answers routine questions, and keeps agents moving."
+										onClick={() => switchMode('autopilot')}
 									>
-										<Pause className="w-3.5 h-3.5" aria-hidden="true" />
-										{driving && coverage.mode === 'everything' ? 'Pause everything' : 'Pause'}
+										Autopilot
+									</button>
+									<button
+										type="button"
+										className="pnl-mode-btn"
+										aria-pressed={currentMode === 'watch'}
+										title="Watch agents and surface escalations without sending automatic replies."
+										onClick={() => switchMode('watch')}
+									>
+										Watch
+									</button>
+									<button
+										type="button"
+										className="pnl-mode-btn"
+										aria-pressed={currentMode === 'paused'}
+										title="Pause all Pianola monitoring."
+										onClick={() => switchMode('paused')}
+									>
+										Paused
+									</button>
+								</div>
+							)}
+							{(!canSwitchMode || coverage.mode !== 'everything') && (
+								<>
+									<PnlButton
+										className="pnl-tools-toggle"
+										aria-label="Watching options"
+										aria-expanded={toolsOpen}
+										aria-controls="pnl-tools"
+										onClick={() => setToolsOpen((open) => !open)}
+									>
+										<MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+										Options
 									</PnlButton>
-								)}
-								{driving && (
-									<PnlButton kind="quiet" onClick={() => void supervisor.setDrive(false)}>
-										Only watch
-									</PnlButton>
-								)}
-								{driving && supervisor.canConfigure && supervisor.sweepWaiting && (
-									<PnlButton kind="quiet" disabled={sweeping} onClick={() => void runSweep()}>
-										{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
-									</PnlButton>
-								)}
-								{coverage.mode !== 'everything' && supervisor.canConfigure && (
-									<PnlButton kind="primary" onClick={() => setOffering(true)}>
-										Monitor all
-									</PnlButton>
-								)}
-								{coverage.mode !== 'everything' && (
-									<PnlButton onClick={() => setPicking({ list: only ?? undefined })}>
-										{only || overview.lists.length === 0 ? 'Choose agents' : 'Add a list'}
-									</PnlButton>
-								)}
-							</div>
+									<div
+										id="pnl-tools"
+										className="pnl-actions pnl-tools"
+										data-open={toolsOpen || undefined}
+									>
+										{!canSwitchMode && activeLists.length > 0 && state.kind !== 'stopped' && (
+											<PnlButton
+												onClick={() =>
+													void Promise.all(
+														activeLists.map((list) => supervisor.setEnabled(list.target.id, false))
+													)
+												}
+											>
+												<Pause className="w-3.5 h-3.5" aria-hidden="true" />
+												Pause
+											</PnlButton>
+										)}
+										{coverage.mode !== 'everything' && supervisor.canConfigure && (
+											<PnlButton kind="primary" onClick={() => setOffering(true)}>
+												Monitor all
+											</PnlButton>
+										)}
+										{coverage.mode !== 'everything' && (
+											<PnlButton onClick={() => setPicking({ list: only ?? undefined })}>
+												{only || overview.lists.length === 0 ? 'Choose agents' : 'Add a list'}
+											</PnlButton>
+										)}
+									</div>
+								</>
+							)}
 						</>
 					)}
 				</header>
@@ -475,38 +570,37 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 						<div className="pnl-now">
 							{away && <Away away={away} onOpen={onJumpToAgent} />}
 							{driving && <ReaderProblem reader={supervisor.reader} />}
-							{driving &&
-								supervisor.canConfigure &&
-								supervisor.sweepWaiting &&
-								needs.earlier.length > 0 && (
-									<div className="pnl-offer" data-testid="pnl-sweep-banner">
-										<p>
-											{needs.earlier.length === 1
-												? '1 waiting chat started before Autopilot took over.'
-												: `${needs.earlier.length} waiting chats started before Autopilot took over.`}{' '}
-											Sweep them now so Pianola can answer or close them immediately.
-										</p>
-										<PnlButton kind="primary" disabled={sweeping} onClick={() => void runSweep()}>
-											{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
-										</PnlButton>
-									</div>
-								)}
+							{showSweepBanner && (
+								<div className="pnl-offer" data-testid="pnl-sweep-banner">
+									<p>
+										{needs.earlier.length === 1
+											? '1 waiting chat from before Autopilot.'
+											: `${needs.earlier.length} waiting chats from before Autopilot.`}{' '}
+										Sweep to handle {needs.earlier.length === 1 ? 'it' : 'them'} now.
+									</p>
+									<PnlButton kind="primary" disabled={sweeping} onClick={() => void runSweep()}>
+										{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
+									</PnlButton>
+								</div>
+							)}
 							{sweepMessage && (
 								<p className="pnl-meta" role="status">
 									{sweepMessage}
 								</p>
 							)}
-							{!driving && state.kind !== 'paused' && supervisor.canConfigure && !readError && (
-								<div className="pnl-offer">
-									<p>
-										{held === 'only-watch'
-											? 'Pianola only watches. No rule and no judge answers. '
-											: 'Pianola watches, and answers only where a rule or a judge of yours does. '}
-										It can also keep your agents going until the work is done.
-									</p>
-									<PnlButton onClick={() => setOffering(true)}>Keep my agents moving</PnlButton>
-								</div>
-							)}
+							{!driving &&
+								held !== 'only-watch' &&
+								state.kind !== 'paused' &&
+								supervisor.canConfigure &&
+								!readError && (
+									<div className="pnl-offer">
+										<p>
+											Answers only where your rules or judge allow. Switch to Autopilot to keep
+											agents moving.
+										</p>
+										<PnlButton onClick={() => setOffering(true)}>Turn on Autopilot</PnlButton>
+									</div>
+								)}
 							{entries.length > 0 ? (
 								<NeedsYou
 									entries={entries}
@@ -532,28 +626,54 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							<OpenPullRequests
 								prs={openPrs}
 								fixing={fixingPrs}
+								autoFixEnabled={autoFixEnabled}
+								onEnableAutoFix={() => {
+									void setAutoFixEnabled(true)
+										.then(() =>
+											setSweepMessage(
+												'Automatic repairs enabled for failing PR CI checks and task plans.'
+											)
+										)
+										.catch((err: unknown) =>
+											notifyToast({
+												color: 'red',
+												title: 'Pianola',
+												message: `Could not enable automatic repairs: ${ipcErrorMessage(err)}`,
+											})
+										);
+								}}
 								onFixFailing={() => void refreshPrStatus(true)}
 								onOpen={onJumpToAgent}
 							/>
 							<Moving chats={chats} onOpen={onJumpToAgent} />
 							<Finished chats={chats} onOpen={onJumpToAgent} />
-							<details className="pnl-who">
-								<summary>
-									<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-									{included}
-								</summary>
-								<WatchList
-									theme={theme}
-									overview={overview}
-									coverage={coverage}
-									known={state.kind !== 'unknown' && !readError}
-									tasks={portfolio.stuckTasks}
-									needs={needs}
-									supervisor={supervisor}
-									onOpen={onJumpToAgent}
-									onEdit={(list) => setPicking({ list })}
-								/>
-							</details>
+							<div className="flex flex-wrap items-start justify-between gap-2">
+								<details className="pnl-who min-w-0 flex-1">
+									<summary>
+										<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+										{included}
+									</summary>
+									<WatchList
+										theme={theme}
+										overview={overview}
+										coverage={coverage}
+										known={state.kind !== 'unknown' && !readError}
+										tasks={portfolio.stuckTasks}
+										needs={needs}
+										supervisor={supervisor}
+										onOpen={onJumpToAgent}
+										onEdit={(list) => setPicking({ list })}
+									/>
+								</details>
+								{driving &&
+									supervisor.canConfigure &&
+									supervisor.sweepWaiting &&
+									!showSweepBanner && (
+										<PnlButton kind="quiet" disabled={sweeping} onClick={() => void runSweep()}>
+											{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
+										</PnlButton>
+									)}
+							</div>
 						</div>
 					)}
 					{current === 'rules' && ready && (

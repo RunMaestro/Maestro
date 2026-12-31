@@ -479,7 +479,12 @@ describe('production new-tab handler supervision wiring', () => {
 			dispatchId: generateUUID(),
 		});
 		await vi.waitFor(() => expect(f.send).toHaveBeenCalledOnce());
-		expect(f.newTab.mock.calls[0]).toHaveLength(6);
+		// The caller id travels as the tab's name only, never as supervision or quiet completion.
+		const [control, quietCompletion, fromSessionId, ...rest] = f.newTab.mock.calls[0].slice(6);
+		expect(control).toBeUndefined();
+		expect(quietCompletion).toBeUndefined();
+		expect(fromSessionId).toBe('manager');
+		expect(rest).toEqual([]);
 		expect(f.send.mock.calls[0][1].admission).toBeUndefined();
 	});
 });

@@ -180,6 +180,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteMessagePinCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteClearAgentErrorsHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	let onRemoteRefreshSessionHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
@@ -338,6 +341,7 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteMessagePinCommandResponse',
 		'sendRemoteDeleteMessageResponse',
 		'sendRemoteRefreshSessionResponse',
+		'sendRemoteClearAgentErrorsResponse',
 		'sendRemoteSummarizeContextResponse',
 		'sendRemoteMergeContextResponse',
 		'sendRemoteTransferContextResponse',
@@ -430,6 +434,7 @@ describe('useRemoteIntegration', () => {
 			(h) => (onRemoteDeleteMessageHandler = h)
 		),
 		onRemoteRefreshSession: captureSub((h) => (onRemoteRefreshSessionHandler = h)),
+		onRemoteClearAgentErrors: captureSub((h) => (onRemoteClearAgentErrorsHandler = h)),
 		onRemoteSummarizeContext: captureSub((h) => (contextOpHandlers.compact = h)),
 		onRemoteMergeContext: captureSub((h) => (contextOpHandlers.merge = h)),
 		onRemoteTransferContext: captureSub((h) => (contextOpHandlers.transfer = h)),
@@ -2969,6 +2974,106 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('naming a tab another agent dispatched', () => {
+		const generateTabName = vi.fn<(config: unknown) => Promise<string | null>>();
+		const flush = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+		beforeEach(() => {
+			generateTabName.mockReset();
+			generateTabName.mockResolvedValue('Checkout Bug Fix');
+			useSettingsStore.setState({ automaticTabNamingEnabled: true });
+			window.maestro = {
+				...window.maestro,
+				tabNaming: { generateTabName },
+			} as typeof window.maestro;
+			renderHook(() =>
+				useRemoteIntegration(
+					createDeps({
+						sessions: [
+							createMockSession({ id: 'target', name: 'Maestro' }),
+							createMockSession({ id: 'source', name: 'Pedsidian' }),
+						],
+					})
+				)
+			);
+		});
+
+		const dispatchNewTab = (prompt: string, fromSessionId?: string) =>
+			act(() => {
+				void onRemoteNewAITabWithPromptHandler?.(
+					'target',
+					prompt,
+					'chan',
+					true,
+					false,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					fromSessionId
+				);
+			});
+		const newTab = () =>
+			useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'target')!
+				.aiTabs.at(-1)!;
+
+		it('names it after the sender and the subject, then swaps in the generated title', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			expect(newTab().name).toBe('↩ Pedsidian fix the checkout bug');
+			// Visible work, not a consult: it must keep its chip in the tab strip.
+			expect(newTab().consultOrigin).toBeUndefined();
+			expect(newTab().hidden).toBeFalsy();
+
+			await flush();
+			expect(newTab().name).toBe('↩ Pedsidian Checkout Bug Fix');
+			expect(generateTabName).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps the derived subject when automatic naming is off', async () => {
+			useSettingsStore.setState({ automaticTabNamingEnabled: false });
+			dispatchNewTab('fix the checkout bug', 'source');
+			await flush();
+
+			expect(generateTabName).not.toHaveBeenCalled();
+			expect(newTab().name).toBe('↩ Pedsidian fix the checkout bug');
+		});
+
+		it.each([
+			['no sender', undefined],
+			['a sender that is not a known agent', 'gone'],
+			['the agent itself', 'target'],
+		])('leaves the tab for ordinary naming with %s', async (_case, fromSessionId) => {
+			dispatchNewTab('fix the checkout bug', fromSessionId);
+			await flush();
+
+			expect(newTab().name).toBeNull();
+			expect(generateTabName).not.toHaveBeenCalled();
+		});
+
+		it('does not rename the tab when a later dispatch lands in it', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			await flush();
+			const { id } = newTab();
+			act(() => {
+				onRemoteCommandHandler?.('target', 'now write the release notes', 'ai', id);
+			});
+			await flush();
+
+			expect(newTab().name).toBe('↩ Pedsidian Checkout Bug Fix');
+			expect(generateTabName).toHaveBeenCalledTimes(1);
+		});
+
+		it('never replaces a name the user typed while the namer ran', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			act(() => updateAiTab('target', newTab().id, (tab) => ({ ...tab, name: 'Mine' })));
+			await flush();
+
+			expect(newTab().name).toBe('Mine');
+		});
+	});
+
 	describe('remote enqueue command (dispatch --queue)', () => {
 		it.each(['idle', 'busy'] as const)(
 			'holds host queue prepare even when %s and acknowledges only after save',
@@ -4512,6 +4617,28 @@ describe('useRemoteIntegration', () => {
 			expect(send).toHaveBeenCalledWith('refresh-response', {
 				success: false,
 				error: 'That tab is no longer open.',
+			});
+		});
+	});
+
+	describe('remote clear error', () => {
+		it('answers a clear on an unknown agent with a failure on its own channel', async () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+
+			act(() => {
+				onRemoteClearAgentErrorsHandler?.(
+					{ action: 'clear', sessionId: 'missing' },
+					'clear-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteClearAgentErrorsResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await vi.waitFor(() => expect(send).toHaveBeenCalled(), { interval: 5 });
+			expect(send).toHaveBeenCalledWith('clear-response', {
+				success: false,
+				error: 'That agent is no longer open.',
 			});
 		});
 	});
@@ -7403,6 +7530,44 @@ describe('useRemoteIntegration', () => {
 					expect(remoteCommands(spy)).toEqual([]);
 				}
 				spy.mockRestore();
+			}
+		);
+
+		it.each(AGENT_MODES)(
+			'%s: a tab another agent dispatched is named after it, on the host too',
+			async (mode) => {
+				useSettingsStore.setState({ automaticTabNamingEnabled: false });
+				const session = seed(mode);
+				const source = createMockSession({ id: 'source', name: 'Pedsidian' });
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session, source] })));
+
+				await act(async () => {
+					await onRemoteNewAITabWithPromptHandler?.(
+						'session-1',
+						'fix the checkout bug',
+						'chan',
+						true,
+						true,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'source'
+					);
+				});
+
+				const [, answer] = mockProcess.sendRemoteNewAITabWithPromptResponse.mock.calls[0];
+				const created = useSessionStore
+					.getState()
+					.sessions[0].aiTabs.find((tab) => tab.id === answer.tabId);
+				expect(created?.name).toBe('↩ Pedsidian fix the checkout bug');
+				expect(
+					act$.mock.calls.map(([, , action]) => action).filter(({ kind }) => kind === 'rename-tab')
+				).toEqual(
+					mode === 'hosted'
+						? [{ kind: 'rename-tab', tabId: 'host-tab', name: '↩ Pedsidian fix the checkout bug' }]
+						: []
+				);
 			}
 		);
 

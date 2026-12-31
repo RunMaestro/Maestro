@@ -233,6 +233,29 @@ describe('Modal', () => {
 				expect(screen.getByTestId('modal-container')).toHaveFocus();
 			});
 		});
+
+		it('leaves focus the content took before the opening frame ran', () => {
+			const frames: FrameRequestCallback[] = [];
+			const raf = vi
+				.spyOn(window, 'requestAnimationFrame')
+				.mockImplementation((callback) => frames.push(callback));
+			try {
+				render(
+					<LayerStackProvider>
+						<Modal theme={mockTheme} title="Steps" priority={100} onClose={vi.fn()}>
+							<h3 tabIndex={-1}>Next step</h3>
+						</Modal>
+					</LayerStackProvider>
+				);
+				const heading = screen.getByRole('heading', { name: 'Next step' });
+				heading.focus();
+				expect(frames.length).toBeGreaterThan(0);
+				frames.forEach((frame) => frame(0));
+				expect(heading).toHaveFocus();
+			} finally {
+				raf.mockRestore();
+			}
+		});
 	});
 
 	describe('layer options', () => {
