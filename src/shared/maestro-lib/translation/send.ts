@@ -1,18 +1,11 @@
 import { getAgentDisplayName } from '../../agentMetadata';
-import { truncateAtWordBoundary } from '../../formatters';
+import { errorText } from '../../serializeError';
 import type { ToolType } from '../../types';
 import { resolveTabProvider } from '../agents/providerSwap';
-import {
-	blocksBesideNoConverter,
-	boundTranslationHoldReason,
-	limitationsNeedingAcceptance,
-	summarizeLimitations,
-	TRANSLATION_HOLD_REASON_MAX_CHARS,
-	translationHasNoConverter,
-	translationWarningsAccepted,
-} from './limitations';
+import { summarizeLimitations } from './limitations';
 import { migrationHoldsTurns, translationSessionTabs, type TranslatableSession } from './session';
-import type { TranslationReport, TranslationRequest } from './types';
+import { continueTabWithoutConversion, type SendingMessage } from './plain-text';
+import type { TranslationFallback, TranslationReport, TranslationRequest } from './types';
 
 /** The native source for a missing destination slot. Never guess between parked branches. */
 export function pendingTranslationSource(
@@ -89,155 +82,224 @@ export function migrationHoldsTab(
 }
 
 /**
- * A launch refusal: the owner must keep the message and its captured settings. Its message is
- * stored on the queued item and drawn on its card, so it is bounded here for every refusal.
+ * A send that has to wait: a turn or another migration still owns the context. The owner keeps the
+ * message, with its captured settings, and sends it again by itself. Nothing for the user to do.
  */
-export class TranslationSendHeldError extends Error {
-	constructor(
-		message: string,
-		readonly deferred = false,
-		readonly report?: TranslationReport,
-		/** Nothing converts this context, so no review can release it: the user picks a fallback. */
-		readonly unsupported = false
-	) {
-		super(boundTranslationHoldReason(message));
-		this.name = 'TranslationSendHeldError';
+export class TranslationSendWaitError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'TranslationSendWaitError';
 	}
 }
 
-const UNSUPPORTED_HOLD_CHOICE =
-	'Choose how this tab continues: carry its transcript as plain text, or start fresh.';
-
-function unsupportedHold(reason: string, report?: TranslationReport): TranslationSendHeldError {
-	// The choice is what the user acts on, so a long reason gives way to it.
-	const room = TRANSLATION_HOLD_REASON_MAX_CHARS - UNSUPPORTED_HOLD_CHOICE.length - 1;
-	return new TranslationSendHeldError(
-		`${truncateAtWordBoundary(reason, room)}\n${UNSUPPORTED_HOLD_CHOICE}`,
-		false,
-		report,
-		true
-	);
-}
-
+/** What a host lends the shared translation gate. */
 export interface TranslationSendHost {
 	getSession(): TranslatableSession;
 	translate(request: TranslationRequest): Promise<TranslationReport>;
+	/** Whether a turn still runs on the tab this send is for. */
 	isBusy(): Promise<boolean> | boolean;
+	/** Write the agent, from its newest copy. */
+	update(change: (session: TranslatableSession) => TranslatableSession): Promise<void> | void;
+	/** The tab's whole transcript, loaded first when it is elsewhere. Rejects when it cannot be read. */
+	readTranscript(tabId: string): Promise<readonly unknown[]>;
+	/** Runs a deferred one-tab migration to its end by itself. A host that does not drops it here. */
+	finishesDeferred?: boolean;
+	/** The message being sent, when the transcript shows it already. */
+	sending?: SendingMessage;
 	onProgress?(source: ToolType | undefined): void;
+	/** Whether a translate error means the host was not reached: nothing is known, so nothing falls back. */
+	isUnreachable?(error: unknown): boolean;
+	/** Why a conversation went as text, and what could not be told to the provider. For the log. */
+	onNote?(note: string): void;
 }
 
-/** Shared desktop/runtime gate, before consuming a message or assembling its resume arguments. */
+/** The provider a tab's waiting conversation came from: its last turn's when several are parked. */
+function conversationSource(
+	session: TranslatableSession,
+	tabId: string,
+	provider: ToolType
+): ToolType {
+	try {
+		const source = pendingTranslationSource(session, tabId, provider);
+		if (source && source !== 'ambiguous') return source;
+	} catch {
+		// No native identity to convert from; the tab still names its last provider.
+	}
+	const [tab] = translationSessionTabs(session, tabId);
+	const parked = Object.entries(tab.providerSessions ?? {})
+		.filter(([, slot]) => slot?.agentSessionId)
+		.map(([id]) => id as ToolType);
+	const known = [tab.turnProvider, tab.pendingTranslation, ...parked];
+	return known.find((id) => id && id !== provider) ?? session.toolType;
+}
+
+/** Ask the host to translate, with a throw as a failed report: every failure has the same way out. */
+async function ask(
+	host: TranslationSendHost,
+	request: TranslationRequest
+): Promise<TranslationReport> {
+	try {
+		return await host.translate(request);
+	} catch (error) {
+		if (host.isUnreachable?.(error)) throw error;
+		return { success: false, error: errorText(error) };
+	}
+}
+
+/**
+ * End a migration that failed or was cut off: finish it when its commit can still land, else undo
+ * what it wrote. The service runs one operation per agent at a time, so one that is still running
+ * ends first and is then found settled. True when the migration is committed.
+ */
+export async function settleUnfinishedMigration(host: TranslationSendHost): Promise<boolean> {
+	const session = host.getSession();
+	const migration = session.providerMigration;
+	if (!migration) return false;
+	const request = { agentId: session.id, destination: migration.destination };
+	const recovered = await ask(host, { ...request, action: 'recover' });
+	if (recovered.success && recovered.result?.state === 'committed') return true;
+	const undone = await ask(host, { ...request, action: 'rollback' });
+	if (!undone.success) host.onNote?.(`A failed conversion was not undone: ${undone.error}`);
+	return false;
+}
+
+/**
+ * Continue a tab on `provider` without a native conversion: `transcript` carries the conversation
+ * as plain text, `fresh` sends without it. Only the user picks `fresh`. Returns one line per thing
+ * that could not be carried.
+ */
+export async function continueWithoutConversion(
+	host: TranslationSendHost,
+	tabId: string,
+	provider: ToolType,
+	fallback: TranslationFallback,
+	options: { chosen?: boolean } = {}
+): Promise<string[]> {
+	const known = await ask(host, {
+		agentId: host.getSession().id,
+		tabId,
+		destination: provider,
+		action: 'knowledge',
+	});
+	const transcript = fallback === 'transcript' ? await host.readTranscript(tabId) : undefined;
+	await host.update((session) =>
+		continueTabWithoutConversion(session, {
+			tabId,
+			from: conversationSource(session, tabId, provider),
+			provider,
+			transcript,
+			sending: host.sending,
+			chosen: options.chosen,
+			knowledge: known.success ? { files: known.projectKnowledge } : undefined,
+		})
+	);
+	return known.success
+		? []
+		: [
+				`${getAgentDisplayName(provider)} was not told about this project's instructions, memory and skills: ${known.error ?? 'they could not be read'}`,
+			];
+}
+
+/**
+ * Convert the tab's conversation natively. Undefined once it committed, else why it could not run:
+ * whatever it wrote is undone by then. Warnings are recorded with the plan and never ask anything.
+ */
+async function convertForSend(
+	host: TranslationSendHost,
+	tabId: string,
+	provider: ToolType,
+	hasNativeSession: () => boolean
+): Promise<string | undefined> {
+	// The service plans nothing over a migration that failed.
+	if (host.getSession().providerMigration?.state === 'failed')
+		await settleUnfinishedMigration(host);
+	const request = { agentId: host.getSession().id, tabId, destination: provider };
+	const { plan, error } = await ask(host, { ...request, action: 'plan' });
+	if (plan?.status === 'deferred') throw waitForSourceTurn();
+	const blocks = plan?.limitations.filter((limitation) => limitation.severity === 'block') ?? [];
+	if (!plan || plan.status === 'blocked' || blocks.length > 0)
+		return summarizeLimitations(blocks) || error || 'The conversion could not be planned.';
+	const report = await ask(host, {
+		...request,
+		action: 'apply',
+		planId: plan.id,
+		acceptLimitations: true,
+	});
+	const state = report.result?.state;
+	if (state === 'deferred') throw waitForSourceTurn();
+	if (report.success && (state === 'committed' || state === 'noop'))
+		return hasNativeSession() ? undefined : 'The conversion returned no session to resume.';
+	// Another tab's deferral can take the agent between the plan and the apply.
+	if (deferredTabMigration(host.getSession())) throw waitForSourceTurn();
+	if ((await settleUnfinishedMigration(host)) && hasNativeSession()) return undefined;
+	return report.error ?? report.result?.error ?? 'The conversion did not commit.';
+}
+
+/** A commit that landed and cannot be finished owns the agent: no turn may run beside it. */
+function refuseStuckMigration({ providerMigration: migration }: TranslatableSession): void {
+	if (!migrationHoldsTurns(migration) || migration?.state === 'deferred') return;
+	throw new Error(
+		`A provider conversion could be neither finished nor undone${migration?.error ? `: ${migration.error}` : '.'}`
+	);
+}
+
+const waitForSourceTurn = () =>
+	new TranslationSendWaitError(
+		'Waiting for the source turn to finish before carrying its context.'
+	);
+
+/**
+ * The gate every send passes, desktop and headless, before its message is spent: it gives the tab's
+ * conversation to `provider` and answers the native session to resume.
+ *
+ * It asks nothing. The conversation converts natively, or goes as plain text when that cannot run,
+ * and the transcript says which. It throws `TranslationSendWaitError` for a send that waits and then
+ * goes by itself, and any other error only when the message cannot be sent at all.
+ */
 export async function prepareTabForSend(
 	tabId: string,
 	provider: ToolType,
 	host: TranslationSendHost
 ): Promise<string | undefined> {
-	const session = host.getSession();
-	const deferredTabId = deferredTabMigration(session);
-	if (migrationHoldsTab(session, tabId, provider) && deferredTabId !== tabId)
-		// Another tab's deferred migration settles on its own: this send waits for it, no review.
-		throw deferredTabId
-			? new TranslationSendHeldError(
-					'Waiting for another tab to finish its context translation.',
-					true
-				)
-			: new TranslationSendHeldError('Provider translation requires review before sending.');
+	const held = host.getSession().providerMigration;
+	if (migrationHoldsTurns(held)) {
+		const abandoned = held?.state !== 'deferred' || (!!held.tabId && !host.finishesDeferred);
+		if (abandoned) {
+			await settleUnfinishedMigration(host);
+			refuseStuckMigration(host.getSession());
+		} else if (migrationHoldsTab(host.getSession(), tabId, provider))
+			throw new TranslationSendWaitError('Waiting for a provider conversion to finish.');
+	}
 	const nativeId = () => {
-		const current = host.getSession();
-		const [tab] = translationSessionTabs(current, tabId);
+		const session = host.getSession();
+		const [tab] = translationSessionTabs(session, tabId);
 		return (
-			(provider === resolveTabProvider(tab, current)
+			(provider === resolveTabProvider(tab, session)
 				? tab.agentSessionId
 				: tab.providerSessions?.[provider]?.agentSessionId) || undefined
 		);
 	};
-	// Plain-text context already waits for this provider, so there is nothing left to choose.
-	const handedOff = () =>
-		translationSessionTabs(host.getSession()).find((tab) => tab.id === tabId)
-			?.pendingProviderHandoff?.toProvider === provider;
-	let source: ToolType | undefined;
+	const session = host.getSession();
+	let source: ToolType | 'ambiguous' | undefined;
+	let blocked: string | undefined;
 	try {
-		const pending = pendingTranslationSource(session, tabId, provider);
-		if (pending === 'ambiguous')
-			throw new Error('Multiple parked source providers; none can be picked for translation');
-		source = pending;
+		source = pendingTranslationSource(session, tabId, provider);
+		if (source === 'ambiguous') blocked = 'Several parked providers hold a conversation.';
 	} catch (error) {
-		if (handedOff()) return nativeId();
-		throw unsupportedHold(`${error instanceof Error ? error.message : String(error)}.`);
+		blocked = errorText(error);
 	}
-	if (!source) return nativeId();
-	if (await host.isBusy())
-		throw new TranslationSendHeldError(
-			'Waiting for the source turn to finish before translating context.',
-			true
-		);
-	host.onProgress?.(source);
+	if (!source && !blocked) return nativeId();
+	if (await host.isBusy()) throw waitForSourceTurn();
+	host.onProgress?.(conversationSource(session, tabId, provider));
 	try {
-		const request: TranslationRequest = {
-			agentId: session.id,
-			tabId,
-			destination: provider,
-			action: 'plan',
-		};
-		const preflight = await host.translate(request);
-		const plan = preflight.plan;
-		if (!preflight.success || !plan)
-			throw new TranslationSendHeldError(
-				preflight.error ?? 'Translation preflight failed.',
-				false,
-				preflight
-			);
-		if (translationHasNoConverter(plan)) {
-			if (handedOff()) return nativeId();
-			throw unsupportedHold(
-				[
-					`${getAgentDisplayName(source)} conversations cannot be converted for ${getAgentDisplayName(provider)}.`,
-					summarizeLimitations(blocksBesideNoConverter(plan)),
-				]
-					.filter(Boolean)
-					.join('\n'),
-				preflight
-			);
+		blocked ??= await convertForSend(host, tabId, provider, () => !!nativeId());
+		if (blocked) {
+			refuseStuckMigration(host.getSession());
+			host.onNote?.(`Carrying the conversation as plain text: ${blocked}`);
+			const notices = await continueWithoutConversion(host, tabId, provider, 'transcript');
+			for (const notice of notices) host.onNote?.(notice);
 		}
-		if (plan.status === 'deferred')
-			throw new TranslationSendHeldError(
-				'Waiting for the source turn to finish before translating context.',
-				true,
-				preflight
-			);
-		if (
-			plan.status === 'blocked' ||
-			plan.limitations.some((l) => l.severity === 'block') ||
-			!translationWarningsAccepted(plan, host.getSession().providerMigration)
-		)
-			throw new TranslationSendHeldError(
-				`Review context translation before sending this message.\n${summarizeLimitations([
-					...plan.limitations.filter((limitation) => limitation.severity === 'block'),
-					...limitationsNeedingAcceptance(plan.limitations),
-				])}`.trim(),
-				false,
-				preflight
-			);
-		const report = await host.translate({
-			...request,
-			action: 'apply',
-			planId: plan.id,
-			acceptLimitations: true,
-		});
-		if (!report.success || report.result?.state !== 'committed')
-			throw new TranslationSendHeldError(
-				report.error ?? report.result?.error ?? 'Context translation did not commit.',
-				report.result?.state === 'deferred',
-				report
-			);
-		const resumed = nativeId();
-		if (!resumed)
-			throw new TranslationSendHeldError(
-				'Context translation returned no native session to resume.',
-				false,
-				report
-			);
-		return resumed;
+		return nativeId();
 	} finally {
 		host.onProgress?.(undefined);
 	}

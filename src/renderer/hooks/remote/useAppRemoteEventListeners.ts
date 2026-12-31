@@ -12,7 +12,7 @@ import {
 	requestProviderTranslation,
 	continueWithoutTranslation,
 	switchProviderWithoutConversion,
-	translationReviewDestination,
+	tabTranslationDestination,
 } from '../../services/providerTranslation';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
@@ -1885,7 +1885,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				}
 				return;
 			}
-			// One tab goes on without a conversion: the choice the card's review offers.
+			// One tab goes on without a conversion, because the user said so.
 			if (migrationAction === 'continue') {
 				try {
 					const tabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
@@ -1894,7 +1894,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					const notices = await continueWithoutTranslation(
 						sessionId,
 						tabId,
-						requestedToolType ?? translationReviewDestination(session, tabId),
+						requestedToolType ?? tabTranslationDestination(session, tabId),
 						patchObj.translationFallback
 					);
 					reply.ok({ notices });
@@ -1910,14 +1910,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					return;
 				}
 				const tabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
-				// One tab's review (`maestro-cli tab translate`) targets what its held message runs on,
-				// as the card's Review Translation button does; an agent-wide one, the agent's move.
+				// One tab (`maestro-cli tab translate`) goes to what its next message runs on; an
+				// agent-wide one, to the agent's move.
 				let destination: ToolType;
 				try {
 					destination =
 						requestedToolType ??
 						(tabId
-							? translationReviewDestination(session, tabId)
+							? tabTranslationDestination(session, tabId)
 							: (session.providerMigration?.destination ?? session.toolType));
 				} catch (error) {
 					reply.fail(errorMessage(error));

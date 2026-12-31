@@ -1,11 +1,8 @@
 import { getAgentCommands } from '../utils/agentCommands';
-import {
-	prepareProviderTranslationForSend,
-	translationHoldOf,
-} from '../services/providerTranslation';
+import { prepareProviderTranslationForSend } from '../services/providerTranslation';
 import {
 	migrationHoldsTab,
-	TranslationSendHeldError,
+	TranslationSendWaitError,
 } from '../../shared/maestro-lib/translation/send';
 import {
 	projectTabProvider,
@@ -54,6 +51,7 @@ import { prependNewSessionMessageOnFirstTurn } from '../../shared/newSessionMess
 import { redactForModel } from '../../shared/relevantContext';
 import { isAgentAlreadyRunningError } from '../../shared/processErrors';
 import { isBridgeNotSentError } from '../../shared/bridgeError';
+import { errorText } from '../../shared/serializeError';
 import { requestWebBridgeReconcile } from '../services/webBridgeReconcile';
 import { createTab, getActiveTab, markTabRunningQueuedItem } from '../utils/tabHelpers';
 import { codifyQueuedTurnSettings } from '../utils/providerTabSessions';
@@ -287,6 +285,53 @@ function updateSession(sessionId: string, updater: (s: Session) => Session): voi
 let snapshotUnsubscribe: (() => void) | null = null;
 // Different drain callers may enter before the owner IPC acknowledges submission.
 const pendingPlainQueueDispatches = new Set<string>();
+
+/**
+ * Put a queued message that did not start back in the queue: runnable after a collision, waiting
+ * after a bridge that was away, else held with the reason in the transcript.
+ */
+function holdFailedDispatch(
+	sessionId: string,
+	item: QueuedItem,
+	error: unknown,
+	opts: {
+		/** A process still owns the tab, so it stays busy. */
+		collision: boolean;
+		/** The next drain sends it again: no error line, and not held. */
+		transient?: boolean;
+		notSent: boolean;
+		amend?: (recovered: Session) => Session;
+	}
+): void {
+	const retries = opts.transient || opts.notSent;
+	const errorLogEntry: LogEntry = {
+		id: generateId(),
+		timestamp: Date.now(),
+		source: 'error',
+		text: `Error: Failed to send queued ${item.type} - ${errorText(error)}. The message is held in the queue.`,
+	};
+	updateSessionWith(sessionId, (s) => {
+		const failed = applyQueuedItemDispatchFailure(s, retries ? item : { ...item, paused: true }, {
+			collision: opts.collision,
+			waitForConnection: opts.notSent,
+		});
+		const recovered = opts.amend?.(failed) ?? failed;
+		if (retries) return recovered;
+		const withError = (tab: AITab): AITab =>
+			tab.id === item.tabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab;
+		if (recovered.aiTabs?.some((tab) => tab.id === item.tabId))
+			return { ...recovered, aiTabs: recovered.aiTabs.map(withError) };
+		// A closed tab's queued work dispatches from orphanedThinkingTabs: its record keeps the
+		// refusal too (CodeRabbit on #2204).
+		if (recovered.orphanedThinkingTabs?.some((tab) => tab.id === item.tabId))
+			return { ...recovered, orphanedThinkingTabs: recovered.orphanedThinkingTabs.map(withError) };
+		logger.error('[processQueuedItem error] Target tab not found - error log dropped', undefined, {
+			sessionId,
+			tabId: item.tabId,
+		});
+		return recovered;
+	});
+}
 
 export const useAgentStore = create<AgentStore>()((set, get) => ({
 	// --- State ---
@@ -571,7 +616,9 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		try {
 			// A detached turn carries its own context, so the conversation is not translated for it.
 			if (!item.crossAgentOnly && !item.detachedSession)
-				await prepareProviderTranslationForSend(sessionId, targetTab.id, provider);
+				await prepareProviderTranslationForSend(sessionId, targetTab.id, provider, {
+					queuedItemId: item.id,
+				});
 			const fresh = getSession(sessionId);
 			if (!fresh) throw new Error('Agent removed before sending');
 			// Project the captured provider for launch only. Live defaults stay unchanged.
@@ -585,23 +632,25 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			// Projected for launch only, like the provider above: the tab keeps its session.
 			if (item.detachedSession) targetTab = { ...targetTab, agentSessionId: null };
 		} catch (error) {
-			const deferred = error instanceof TranslationSendHeldError && error.deferred;
-			const targetRunning =
-				deferred && (await probeSessionAiProcesses(sessionId, translationTabId)).targetTabActive;
-			updateSessionWith(sessionId, (s) => {
-				const recovered = applyQueuedItemDispatchFailure(s, item, {
-					collision: targetRunning,
-					translationHold: translationHoldOf(error, provider),
+			if (error instanceof TranslationSendWaitError) {
+				const targetRunning = (await probeSessionAiProcesses(sessionId, translationTabId))
+					.targetTabActive;
+				updateSessionWith(sessionId, (s) => {
+					const recovered = applyQueuedItemDispatchFailure(s, item, { collision: targetRunning });
+					return {
+						...recovered,
+						executionQueue: recovered.executionQueue.map((queued) =>
+							queued.id === item.id ? { ...queued, paused: item.paused } : queued
+						),
+					};
 				});
-				return deferred
-					? {
-							...recovered,
-							executionQueue: recovered.executionQueue.map((queued) =>
-								queued.id === item.id ? { ...queued, paused: item.paused } : queued
-							),
-						}
-					: recovered;
-			});
+				return false;
+			}
+			logger.error('[processQueuedItem] Could not prepare the tab for its send:', undefined, error);
+			const notSent = isBridgeNotSentError(error);
+			const recoveryItem = { ...item, tabId: translationTabId };
+			holdFailedDispatch(sessionId, recoveryItem, error, { collision: false, notSent });
+			if (notSent) requestWebBridgeReconcile();
 			return false;
 		}
 
@@ -1414,50 +1463,15 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			// An item with no tabId was dispatched to the active tab. Recover THAT
 			// tab: releasing an undefined tab left it Thinking with nothing running.
 			const recoveryItem = item.tabId ? item : { ...item, tabId: targetTab.id };
-			const errorLogEntry: LogEntry = {
-				id: generateId(),
-				timestamp: Date.now(),
-				source: 'error',
-				text: `Error: Failed to send queued ${item.type} - ${error.message}. The message is held in the queue.`,
-			};
-			useSessionStore.getState().setSessions((prev) =>
-				prev.map((s) => {
-					if (s.id !== sessionId) return s;
-					let recovered = applyQueuedItemDispatchFailure(
-						s,
-						isTransientCollision || notSent ? recoveryItem : { ...recoveryItem, paused: true },
-						{ collision: isTransientCollision || liveCommandOwner, waitForConnection: notSent }
-					);
-					if (commandSynopsisWritten && recovered.pendingAICommandForSynopsis === item.command) {
-						recovered = {
-							...recovered,
-							pendingAICommandForSynopsis: synopsisBeforeCommand,
-						};
-					}
-					if (isTransientCollision || notSent) return recovered;
-
-					const resolvedTabId = recoveryItem.tabId;
-					const withError = (tab: AITab): AITab =>
-						tab.id === resolvedTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab;
-					if (recovered.aiTabs?.some((tab) => tab.id === resolvedTabId)) {
-						return { ...recovered, aiTabs: recovered.aiTabs.map(withError) };
-					}
-					// A closed tab's queued work dispatches from orphanedThinkingTabs: its record keeps the
-					// refusal too (CodeRabbit on #2204).
-					if (recovered.orphanedThinkingTabs?.some((tab) => tab.id === resolvedTabId)) {
-						return {
-							...recovered,
-							orphanedThinkingTabs: recovered.orphanedThinkingTabs.map(withError),
-						};
-					}
-					logger.error(
-						'[processQueuedItem error] Target tab not found - error log dropped',
-						undefined,
-						{ sessionId, resolvedTabId }
-					);
-					return recovered;
-				})
-			);
+			holdFailedDispatch(sessionId, recoveryItem, error, {
+				collision: isTransientCollision || liveCommandOwner,
+				transient: isTransientCollision,
+				notSent,
+				amend: (recovered) =>
+					commandSynopsisWritten && recovered.pendingAICommandForSynopsis === item.command
+						? { ...recovered, pendingAICommandForSynopsis: synopsisBeforeCommand }
+						: recovered,
+			});
 
 			// Ask the bridge to reconcile now: that pass releases the hold.
 			if (notSent) requestWebBridgeReconcile();

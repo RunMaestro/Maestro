@@ -1,21 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { canonicalJson } from '../../../shared/canonicalJson';
-import { formatCount } from '../../../shared/formatters';
-import { TRANSLATION_HOLD_REASON_MAX_CHARS } from '../../../shared/maestro-lib/translation/limitations';
-import { translationArtifact } from '../../../shared/maestro-lib/translation/identity';
-import { projectResourceDefinition } from '../../../shared/maestro-lib/translation/resources';
 import {
 	migrationHoldsTab,
 	pendingTranslationSource,
 	prepareTabForSend,
-	TranslationSendHeldError,
+	TranslationSendWaitError,
 } from '../../../shared/maestro-lib/translation/send';
 import {
 	commitTranslationSession,
 	type TranslatableSession,
 } from '../../../shared/maestro-lib/translation/session';
+import type { LogEntryRecord } from '../../../shared/maestro-lib/store/transcript';
 import type {
 	TranslationPlan,
+	TranslationReport,
 	TranslationRequest,
 } from '../../../shared/maestro-lib/translation/types';
 
@@ -28,6 +25,10 @@ function scenario() {
 				id: 'tab',
 				agentSessionId: null,
 				providerSessions: { 'claude-code': { agentSessionId: 'source' } },
+				logs: [
+					{ id: 'u', timestamp: 1, source: 'user', text: 'The codeword is PELICAN.' },
+					{ id: 'a', timestamp: 2, source: 'ai', text: 'Noted.' },
+				],
 			},
 		],
 	};
@@ -56,8 +57,9 @@ function scenario() {
 		counts: { records: 1, artifacts: 0, bytes: 0 },
 		fingerprint: 'synthetic',
 	};
-	const translate = vi.fn(async (request: TranslationRequest) => {
+	const translate = vi.fn(async (request: TranslationRequest): Promise<TranslationReport> => {
 		if (request.action === 'plan') return { success: true, plan };
+		if (request.action !== 'apply') return { success: true };
 		const mappings = [
 			{
 				tabId: 'tab',
@@ -87,25 +89,15 @@ function scenario() {
 		translate,
 		isBusy: vi.fn(() => false),
 		onProgress: vi.fn(),
+		update: (change: (s: TranslatableSession) => TranslatableSession) => {
+			session = change(session);
+		},
+		readTranscript: vi.fn(async () => session.aiTabs[0].logs ?? []),
+		finishesDeferred: true,
 	};
-	const accept = () => {
-		session.providerMigration = {
-			operationId: 'previous',
-			destination: 'codex',
-			state: 'committed',
-			verification: 'verified',
-			acceptedDirections: [
-				{
-					source: plan.source.provider,
-					destination: plan.destination.provider,
-					sourceVersion: plan.source.version,
-					destinationVersion: plan.destination.version,
-					warnings: plan.limitations.filter((l) => l.severity === 'warning').map(canonicalJson),
-				},
-			],
-		};
-	};
-	return { session, plan, host, accept };
+	const tab = () => host.getSession().aiTabs[0];
+	const actions = () => translate.mock.calls.map(([request]) => request.action);
+	return { session, plan, host, tab, actions };
 }
 
 describe('translate at send', () => {
@@ -135,213 +127,200 @@ describe('translate at send', () => {
 		);
 		expect(host.onProgress.mock.calls).toEqual([['claude-code'], [undefined]]);
 	});
-	it.each(['warning', 'block'] as const)('holds a new %s without importing', async (severity) => {
-		const { session, host, plan } = scenario();
-		plan.limitations = [{ code: 'new-limit', severity, message: 'Needs review' }];
-		const held = await prepareTabForSend('tab', 'codex', host).then(
-			() => undefined,
-			(error: unknown) => error
-		);
-		expect(held).toBeInstanceOf(TranslationSendHeldError);
-		// The reason names what needs review, so the user is not left guessing.
-		expect((held as Error).message).toContain('new-limit: Needs review');
-		expect(host.translate).toHaveBeenCalledTimes(1);
-		expect(session.aiTabs[0].agentSessionId).toBeNull();
-		expect(host.onProgress).toHaveBeenLastCalledWith(undefined);
-	});
-	describe('nothing converts between the two providers', () => {
-		const NO_CONVERTER = [
-			{
-				code: 'unsupported-provider',
-				severity: 'block' as const,
-				message: 'No translation adapter for antigravity.',
-			},
-			{
-				code: 'unsupported-direction',
-				severity: 'block' as const,
-				message: 'No declared translation contract.',
-			},
+	it('sends through a plan that only warns, whatever it warns about', async () => {
+		const { host, plan, tab, actions } = scenario();
+		plan.limitations = [
+			{ code: 'lossy-tool-output', severity: 'warning', message: 'Tool output is shortened' },
+			{ code: 'never-seen-before', severity: 'warning', message: 'A new warning' },
+			{ code: 'untested-version', severity: 'warning', message: 'Newer CLI' },
 		];
-		function unsupported() {
+		expect(await prepareTabForSend('tab', 'codex', host)).toBe('translated');
+		expect(actions()).toEqual(['plan', 'apply']);
+		expect(tab().pendingProviderHandoff).toBeUndefined();
+	});
+
+	describe('a conversation that does not convert goes as plain text', () => {
+		/** The conversation waits as text, the source stays parked, and one line says so. */
+		function expectCarriedAsText({ tab, host }: ReturnType<typeof scenario>, to = 'codex') {
+			expect(tab().pendingProviderHandoff).toMatchObject({
+				fromProvider: 'claude-code',
+				toProvider: to,
+			});
+			expect(tab().pendingProviderHandoff?.context).toContain('The codeword is PELICAN.');
+			expect(tab().providerSessions?.['claude-code']?.agentSessionId).toBe('source');
+			const lines = (tab().logs as LogEntryRecord[]).filter((log) => log.source === 'system');
+			expect(lines.map((line) => line.text)).toEqual([
+				'Conversation carried over from Claude Code as plain text',
+			]);
+			expect(host.onProgress).toHaveBeenLastCalledWith(undefined);
+		}
+
+		it('when the plan is blocked', async () => {
+			const s = scenario();
+			s.plan.status = 'blocked';
+			s.plan.limitations = [{ code: 'truncated-history', severity: 'block', message: 'Cut.' }];
+			expect(await prepareTabForSend('tab', 'codex', s.host)).toBeUndefined();
+			expectCarriedAsText(s);
+			expect(s.actions()).not.toContain('apply');
+		});
+
+		it('when nothing converts between the two providers', async () => {
 			const s = scenario();
 			s.session.toolType = 'antigravity';
-			s.plan.destination.provider = 'antigravity';
 			s.plan.status = 'blocked';
-			s.plan.limitations = [...NO_CONVERTER];
-			return s;
-		}
-		it('asks how the tab continues instead of for a review that cannot pass', async () => {
-			const { host } = unsupported();
-			const held = await prepareTabForSend('tab', 'antigravity', host).catch((e: unknown) => e);
-			expect(held).toBeInstanceOf(TranslationSendHeldError);
-			expect(held).toMatchObject({ unsupported: true, deferred: false });
-			expect((held as Error).message).toContain('cannot be converted for Antigravity');
-			expect((held as Error).message).not.toContain('Review context translation');
-			expect(host.translate).toHaveBeenCalledTimes(1);
+			s.plan.limitations = [
+				{ code: 'unsupported-provider', severity: 'block', message: 'No adapter.' },
+			];
+			expect(await prepareTabForSend('tab', 'antigravity', s.host)).toBeUndefined();
+			expectCarriedAsText(s, 'antigravity');
 		});
-		it('names a block that says more, such as a version to update', async () => {
-			const { host, plan } = unsupported();
-			plan.limitations.push({
-				code: 'unsupported-version',
-				severity: 'block',
-				message: 'Update Claude Code.',
+
+		it('when the preflight throws or answers nothing', async () => {
+			for (const preflight of [
+				async () => Promise.reject(new Error('Source transcript is unreadable')),
+				async () => ({ success: false, error: 'No plan' }),
+			]) {
+				const s = scenario();
+				s.host.translate.mockImplementation(preflight);
+				expect(await prepareTabForSend('tab', 'codex', s.host)).toBeUndefined();
+				expectCarriedAsText(s);
+			}
+		});
+
+		it('when several parked providers hold a conversation, from the last one that ran', async () => {
+			const s = scenario();
+			s.session.aiTabs[0].providerSessions!.opencode = { agentSessionId: 'other' };
+			s.session.aiTabs[0].turnProvider = 'claude-code';
+			expect(await prepareTabForSend('tab', 'codex', s.host)).toBeUndefined();
+			expectCarriedAsText(s);
+			expect(s.actions()).not.toContain('plan');
+		});
+
+		it('when the conversion fails, only after what it wrote is undone', async () => {
+			const s = scenario();
+			const order: string[] = [];
+			const { host, plan, session } = s;
+			host.translate.mockImplementation(async (request) => {
+				order.push(request.action);
+				if (request.action === 'plan') return { success: true, plan };
+				if (request.action === 'apply')
+					session.providerMigration = {
+						operationId: plan.id,
+						tabId: 'tab',
+						destination: 'codex',
+						state: 'failed',
+						verification: 'verified',
+					};
+				if (request.action === 'rollback') session.providerMigration!.state = 'rolled-back';
+				return { success: request.action !== 'apply', error: 'disk full' };
 			});
-			await expect(prepareTabForSend('tab', 'antigravity', host)).rejects.toThrow(
-				'Update Claude Code.'
-			);
+			const { update } = host;
+			host.update = (change) => {
+				order.push('text');
+				update(change);
+			};
+			expect(await prepareTabForSend('tab', 'codex', host)).toBeUndefined();
+			expect(order.filter((step) => step !== 'knowledge')).toEqual([
+				'plan',
+				'apply',
+				'recover',
+				'rollback',
+				'text',
+			]);
+			expectCarriedAsText(s);
 		});
-		it('keeps the choice at the end of an oversized reason', async () => {
-			const { host, plan } = unsupported();
-			for (let i = 0; i < 500; i++)
-				plan.limitations.push({
-					code: `code-${i}`,
-					severity: 'block',
-					message: 'word '.repeat(500),
-				});
-			const held = await prepareTabForSend('tab', 'antigravity', host).catch((e: unknown) => e);
-			expect((held as Error).message.length).toBeLessThanOrEqual(TRANSLATION_HOLD_REASON_MAX_CHARS);
-			expect((held as Error).message).toMatch(/or start fresh\.$/);
-		});
-		it('sends fresh, planning nothing, once the user chose to continue there', async () => {
-			const { host, session } = unsupported();
-			session.aiTabs[0].translationDeclinedFor = 'antigravity';
-			expect(await prepareTabForSend('tab', 'antigravity', host)).toBeUndefined();
-			expect(host.translate).not.toHaveBeenCalled();
-			// The choice covers that provider alone.
-			expect(pendingTranslationSource(session, 'tab', 'opencode')).toBe('claude-code');
-		});
-		it('sends when plain-text context already waits for this provider, and only this one', async () => {
-			const { host, session } = unsupported();
-			const handoff = { fromProvider: 'claude-code' as const, context: 'earlier turns' };
-			session.aiTabs[0].pendingProviderHandoff = { ...handoff, toProvider: 'antigravity' };
-			expect(await prepareTabForSend('tab', 'antigravity', host)).toBeUndefined();
-			session.aiTabs[0].pendingProviderHandoff = { ...handoff, toProvider: 'opencode' };
-			await expect(prepareTabForSend('tab', 'antigravity', host)).rejects.toMatchObject({
-				unsupported: true,
+
+		it('leaves out the message it goes ahead of, and puts its line before that message', async () => {
+			const s = scenario();
+			s.plan.status = 'blocked';
+			(s.session.aiTabs[0].logs as LogEntryRecord[]).push({
+				id: 'sending',
+				timestamp: 3,
+				source: 'user',
+				text: 'What was the codeword?',
+				queuedItemId: 'item',
 			});
+			await prepareTabForSend('tab', 'codex', { ...s.host, sending: { queuedItemId: 'item' } });
+			expect(s.tab().pendingProviderHandoff?.context).not.toContain('What was the codeword?');
+			expect((s.tab().logs as LogEntryRecord[]).map((log) => log.source)).toEqual([
+				'user',
+				'ai',
+				'system',
+				'user',
+			]);
 		});
-		it('keeps the review for a block a review can explain', async () => {
-			const { host, plan } = scenario();
-			plan.status = 'blocked';
-			plan.limitations = [{ code: 'truncated-history', severity: 'block', message: 'Truncated.' }];
-			await expect(prepareTabForSend('tab', 'codex', host)).rejects.toMatchObject({
-				unsupported: false,
-			});
+
+		it('carries again after a failed turn, without a second line', async () => {
+			const s = scenario();
+			s.plan.status = 'blocked';
+			await prepareTabForSend('tab', 'codex', s.host);
+			// The turn took the text, then died before the provider had a session.
+			s.tab().pendingProviderHandoff = undefined;
+			await prepareTabForSend('tab', 'codex', s.host);
+			expectCarriedAsText(s);
+		});
+
+		it('says how much of a conversation too large for the destination was left out', async () => {
+			const s = scenario();
+			s.plan.status = 'blocked';
+			s.session.aiTabs[0].logs = Array.from({ length: 60 }, (_, i) => ({
+				id: `m${i}`,
+				timestamp: i,
+				source: i % 2 ? 'ai' : 'user',
+				text: `message ${i} ${'word '.repeat(10_000)}`,
+			}));
+			await prepareTabForSend('tab', 'codex', s.host);
+			const line = (s.tab().logs as LogEntryRecord[]).at(-1)?.text;
+			expect(line).toMatch(/as plain text \(\d+ earlier entries did not fit\)$/);
+			expect(s.tab().pendingProviderHandoff?.context).toContain('message 59');
+		});
+
+		it('sends nothing when the transcript cannot be read', async () => {
+			const s = scenario();
+			s.plan.status = 'blocked';
+			s.host.readTranscript.mockRejectedValue(new Error('unreadable file'));
+			await expect(prepareTabForSend('tab', 'codex', s.host)).rejects.toThrow('unreadable file');
+			expect(s.tab().pendingProviderHandoff).toBeUndefined();
+			expect(s.host.onProgress).toHaveBeenLastCalledWith(undefined);
+		});
+
+		it('does not take an unreachable host for a failed conversion', async () => {
+			const s = scenario();
+			s.host.translate.mockRejectedValue(new Error('reconnecting'));
+			const host = { ...s.host, isUnreachable: () => true };
+			await expect(prepareTabForSend('tab', 'codex', host)).rejects.toThrow('reconnecting');
+			expect(s.tab().pendingProviderHandoff).toBeUndefined();
 		});
 	});
-	it('never holds a send on advisory warnings, even with no consent on record', async () => {
-		// The 2026-12-21 repro: a Codex -> Claude swap after a CLI update parked the first send.
-		const { session, host, plan } = scenario();
-		plan.limitations = [
-			{ code: 'untested-version', severity: 'warning', message: 'codex 0.179.0 is untested.' },
-			{ code: 'unverified-native-resume', severity: 'warning', message: 'Unverified.' },
-			{ code: 'native-project-memory-unavailable', severity: 'warning', message: 'Excluded.' },
-			{ code: 'linked-resource-target', severity: 'warning', message: 'Archived as a link.' },
-			{ code: 'instruction-semantics-unverified', severity: 'warning', message: 'Distinct.' },
-		];
-		expect(session.providerMigration).toBeUndefined();
-		expect(await prepareTabForSend('tab', 'codex', host)).toBe('translated');
-		expect(host.translate).toHaveBeenCalledTimes(2);
+
+	it('sends fresh, planning nothing, once the user chose that', async () => {
+		const { host, session } = scenario();
+		session.aiTabs[0].translationDeclinedFor = 'codex';
+		expect(await prepareTabForSend('tab', 'codex', host)).toBeUndefined();
+		expect(host.translate).not.toHaveBeenCalled();
+		// The choice covers that provider alone.
+		expect(pendingTranslationSource(session, 'tab', 'opencode')).toBe('claude-code');
 	});
-	it('never holds a send because the project has skills, and still lists them', async () => {
-		// The 2026-12-30 repro: a Codex -> Claude send held on `skill-runtime-bindings (6)` alone.
-		const { host, plan } = scenario();
-		plan.limitations = ['one', 'two'].flatMap(
-			(name) =>
-				projectResourceDefinition(
-					translationArtifact(
-						'skill',
-						`/source/${name}/SKILL.md`,
-						`.claude/skills/${name}/SKILL.md`,
-						Buffer.from(`---\nname: ${name}\ndescription: Portable\n---\nBody`)
-					),
-					'codex'
-				).limitations
-		);
-		expect(plan.limitations.map(({ code, severity }) => [code, severity])).toEqual([
-			['skill-runtime-bindings', 'warning'],
-			['skill-runtime-bindings', 'warning'],
-		]);
-		expect(await prepareTabForSend('tab', 'codex', host)).toBe('translated');
-		// A send never asks to install resources, so no skill file is written for it to accept.
-		for (const [request] of host.translate.mock.calls)
-			expect(request).not.toHaveProperty('projectResourcesIntoRepo');
-	});
-	it('groups a limitation repeated for every record into one counted line', async () => {
-		// Bench Lab, 2026-12: 10,063 unreadable records made a 925,190-character queued card.
-		const { host, plan } = scenario();
-		plan.status = 'blocked';
-		plan.limitations = [
-			...Array.from({ length: 10_063 }, (_, i) => ({
-				code: 'malformed-native-record',
-				severity: 'block' as const,
-				message: `Native record ${i + 1} cannot be parsed.`,
-			})),
-			{ code: 'uncertified-payload', severity: 'warning', message: 'Uncovered payload.' },
-		];
-		const held = await prepareTabForSend('tab', 'codex', host).catch((error: unknown) => error);
-		expect((held as Error).message.split('\n')).toEqual([
-			'Review context translation before sending this message.',
-			`malformed-native-record (${formatCount(10_063)}): Native record 1 cannot be parsed.`,
-			'uncertified-payload: Uncovered payload.',
-		]);
-		// The review still gets every one of them.
-		expect((held as TranslationSendHeldError).report?.plan?.limitations).toHaveLength(10_064);
-	});
-	it('bounds a hold with many codes or one endless error', async () => {
-		const { host, plan } = scenario();
-		plan.status = 'blocked';
-		plan.limitations = Array.from({ length: 500 }, (_, i) => ({
-			code: `code-${i}`,
-			severity: 'block' as const,
-			message: 'word '.repeat(500),
-		}));
-		const held = await prepareTabForSend('tab', 'codex', host).catch((error: unknown) => error);
-		expect((held as Error).message.length).toBeLessThanOrEqual(TRANSLATION_HOLD_REASON_MAX_CHARS);
-		expect((held as Error).message).toContain('code-1: ');
-		expect(new TranslationSendHeldError('x'.repeat(900_000)).message.length).toBe(
-			TRANSLATION_HOLD_REASON_MAX_CHARS
-		);
-	});
-	it('names only the limitations that hold a send, not the advisory ones beside them', async () => {
-		const { host, plan } = scenario();
-		plan.limitations = [
-			{ code: 'untested-version', severity: 'warning', message: 'Untested.' },
-			{ code: 'uncertified-payload', severity: 'warning', message: 'Uncovered payload.' },
-		];
-		const held = await prepareTabForSend('tab', 'codex', host).catch((error: unknown) => error);
-		expect(held).toBeInstanceOf(TranslationSendHeldError);
-		expect((held as Error).message).toContain('uncertified-payload: Uncovered payload.');
-		expect((held as Error).message).not.toContain('untested-version');
-	});
-	it('reuses exact accepted warnings for this direction and version, ignoring new info', async () => {
-		const { host, plan, accept } = scenario();
-		plan.limitations = [{ code: 'unverified', severity: 'warning', message: 'Not certified' }];
-		accept();
-		plan.limitations.push({ code: 'note', severity: 'info', message: 'New note' });
-		expect(await prepareTabForSend('tab', 'codex', host)).toBe('translated');
-	});
-	it.each(['version', 'direction', 'warning'] as const)(
-		'requires review for a changed %s',
-		async (change) => {
-			const { host, plan, accept, session } = scenario();
-			plan.limitations = [{ code: 'unverified', severity: 'warning', message: 'Not certified' }];
-			accept();
-			if (change === 'version') plan.destination.version = '0.163.0';
-			if (change === 'direction')
-				session.providerMigration!.acceptedDirections![0].source = 'codex';
-			if (change === 'warning') plan.limitations[0].message = 'Different consequence';
-			await expect(prepareTabForSend('tab', 'codex', host)).rejects.toBeInstanceOf(
-				TranslationSendHeldError
-			);
-			expect(host.translate).toHaveBeenCalledTimes(1);
-		}
-	);
-	it('defers a busy source without extraction or interruption', async () => {
+
+	it('waits for a busy source without extraction or interruption', async () => {
 		const { host } = scenario();
 		host.isBusy.mockReturnValue(true);
-		await expect(prepareTabForSend('tab', 'codex', host)).rejects.toMatchObject({ deferred: true });
+		await expect(prepareTabForSend('tab', 'codex', host)).rejects.toBeInstanceOf(
+			TranslationSendWaitError
+		);
 		expect(host.translate).not.toHaveBeenCalled();
+	});
+	it('waits when the source turn starts between the plan and the apply', async () => {
+		const { host, plan, tab } = scenario();
+		host.translate.mockImplementation(async ({ action }) =>
+			action === 'plan'
+				? { success: true, plan }
+				: { success: true, plan, result: { success: true, state: 'deferred', plan, mappings: [] } }
+		);
+		await expect(prepareTabForSend('tab', 'codex', host)).rejects.toBeInstanceOf(
+			TranslationSendWaitError
+		);
+		expect(tab().pendingProviderHandoff).toBeUndefined();
 	});
 	it('uses a parked destination directly and leaves a fresh tab fresh', async () => {
 		const { host, session } = scenario();
@@ -350,7 +329,7 @@ describe('translate at send', () => {
 		expect(await prepareTabForSend('tab', 'codex', host)).toBeUndefined();
 		expect(host.translate).not.toHaveBeenCalled();
 	});
-	// Pedsidian: one tab's deferred migration held every other tab's message as "needs review".
+	// One tab's deferred migration once held every other tab's message.
 	describe('another tab is waiting on its own deferred migration', () => {
 		const deferOn = (session: TranslatableSession, tabId: string) => {
 			session.providerMigration = {
@@ -361,37 +340,65 @@ describe('translate at send', () => {
 				verification: 'verified',
 			};
 		};
-		it('waits, without a review hold, when this tab must translate too', async () => {
+		it('waits when this tab must translate too', async () => {
 			const { host, session } = scenario();
 			deferOn(session, 'other-tab');
-			await expect(prepareTabForSend('tab', 'codex', host)).rejects.toMatchObject({
-				deferred: true,
-				message: 'Waiting for another tab to finish its context translation.',
-			});
+			await expect(prepareTabForSend('tab', 'codex', host)).rejects.toBeInstanceOf(
+				TranslationSendWaitError
+			);
 			expect(host.translate).not.toHaveBeenCalled();
+		});
+		it('drops a deferral its host never runs, then sends', async () => {
+			const { host, session, actions } = scenario();
+			deferOn(session, 'other-tab');
+			expect(await prepareTabForSend('tab', 'codex', { ...host, finishesDeferred: false })).toBe(
+				'translated'
+			);
+			expect(actions()).toEqual(['recover', 'rollback', 'plan', 'apply']);
 		});
 		it('sends at once when this tab has nothing to translate', async () => {
 			const { host, session } = scenario();
 			deferOn(session, 'other-tab');
 			expect(await prepareTabForSend('tab', 'claude-code', host)).toBe('source');
 		});
-		it('still holds every tab for review while a migration is staged or needs recovery', async () => {
-			const { host, session } = scenario();
-			deferOn(session, 'other-tab');
-			session.providerMigration!.state = 'recovery-required';
-			await expect(prepareTabForSend('tab', 'claude-code', host)).rejects.toMatchObject({
-				deferred: false,
-			});
-		});
 	});
-	it('holds ambiguous parked sources', async () => {
-		const { host, session } = scenario();
-		session.aiTabs[0].providerSessions!.opencode = { agentSessionId: 'other-branch' };
-		const held = await prepareTabForSend('tab', 'codex', host).catch((error: unknown) => error);
-		expect((held as Error).message).toContain('Multiple parked');
-		// No review can pick a source either, so it offers the same choice.
-		expect(held).toMatchObject({ unsupported: true });
-		expect(host.translate).not.toHaveBeenCalled();
+
+	describe('a migration that was cut off', () => {
+		const cutOff = (session: TranslatableSession) => {
+			session.providerMigration = {
+				operationId: 'cut-off',
+				destination: 'codex',
+				state: 'staging',
+				verification: 'verified',
+			};
+		};
+		it('is settled first, then the send goes', async () => {
+			const { host, session, plan } = scenario();
+			cutOff(session);
+			const settled: string[] = [];
+			const translate = host.translate.getMockImplementation()!;
+			host.translate.mockImplementation(async (request) => {
+				if (request.action === 'recover') return { success: false, error: 'not recoverable' };
+				if (request.action === 'rollback') {
+					settled.push(request.action);
+					session.providerMigration!.state = 'rolled-back';
+					return { success: true, plan };
+				}
+				return translate(request);
+			});
+			expect(await prepareTabForSend('tab', 'codex', host)).toBe('translated');
+			expect(settled).toEqual(['rollback']);
+		});
+		it('refuses with the reason when it can be neither finished nor undone', async () => {
+			const { host, session } = scenario();
+			cutOff(session);
+			session.providerMigration!.state = 'recovery-required';
+			session.providerMigration!.error = 'The disk is read-only';
+			host.translate.mockResolvedValue({ success: false, error: 'refused' });
+			await expect(prepareTabForSend('tab', 'claude-code', host)).rejects.toThrow(
+				'The disk is read-only'
+			);
+		});
 	});
 });
 
@@ -416,6 +423,8 @@ describe('Ensemble send ownership', () => {
 				getSession: () => session,
 				translate,
 				isBusy: () => false,
+				update: () => undefined,
+				readTranscript: async () => [],
 			})
 		).toBe('codex-live');
 		expect(translate).not.toHaveBeenCalled();
@@ -442,8 +451,10 @@ describe('Ensemble send ownership', () => {
 				getSession: () => session,
 				translate,
 				isBusy: () => true,
+				update: () => undefined,
+				readTranscript: async () => [],
 			})
-		).rejects.toMatchObject({ deferred: true });
+		).rejects.toBeInstanceOf(TranslationSendWaitError);
 		expect(translate).not.toHaveBeenCalled();
 	});
 });

@@ -522,21 +522,21 @@ blocked by preflight.
 
 OpenCode conversations are read and written with OpenCode's own
 `session export` and `session import`. Over SSH, OpenCode and Antigravity are not
-converted yet: such a tab asks how it continues.
+converted yet: such a tab carries its transcript as text.
 
 Every direction is **unverified**. Each plan carries an
 `unverified-native-resume` warning. Live checks between Claude Code 2.1.358 and
 Codex 0.180.0 verified native conversation recall and carried project memory;
 execution continuity and repeated incremental synchronization are not certified. Tested versions describe schema coverage, not
 native certification. Blocking history or resource limitations prevent
-conversion on any version.
+conversion on any version; a send then carries the transcript as text.
 
 Each limitation in a plan has one of three severities:
 
 | Severity    | What it means                                                        |
 | ----------- | -------------------------------------------------------------------- |
-| **block**   | Conversion cannot run. A block cannot be accepted.                   |
-| **warning** | Conversion runs only after you accept it.                            |
+| **block**   | Conversion cannot run. A send carries the transcript as text.        |
+| **warning** | Recorded. Only a switch that converts in Edit Agent asks you first.  |
 | **info**    | Advisory only. It never needs consent. The CLI prints it as `Notes:` |
 
 ### Switching in Edit Agent
@@ -544,10 +544,10 @@ Each limitation in a plan has one of three severities:
 Open **Edit Agent -> Provider** (`Opt+Cmd+,` / `Alt+Ctrl+,`) and pick a
 provider. Changing it is a plain switch by default: tabs, transcripts, drafts,
 queue and file previews are kept, and switching back resumes the old conversation.
-What a tab does with its earlier conversation is settled at its next message. A
+Each tab brings its earlier conversation along at its next message, by itself. A
 provider with a converter gets the conversation translated
-([Conversion on next use](#conversion-on-next-use)). For any other provider,
-Maestro asks how the tab continues ([No converter](#no-converter)).
+([Conversion on next use](#conversion-on-next-use)). Any other provider gets it as
+plain text ([No converter](#no-converter)).
 
 Destinations with a converter from the current provider show a **Carry Over**
 pill in the list. They also offer **Convert memory and session history**, which
@@ -593,59 +593,51 @@ provider has an older copy of the conversation. A problem in a closed
 conversation is checked then and does not block the initial switch.
 
 During conversion, the Thinking pill reads **Translating context from
-&lt;provider&gt;**. A running source turn is allowed to finish first. Info passes
-without review. A new warning holds the message and raises a yellow **Context
-translation needs review** toast, and the queued card shows **Needs Translation
-Review**. Click the toast or the card's **Review Translation** button to open
-the tab's review: it says which tab and messages are held and why, and lists
-the plan with every warning. Check **Allow experimental carry-over** to accept
-the warnings, then **Translate and Send** translates that tab and sends the
-held messages. The review saves no other agent setting. Blocking limitations
-must be resolved before sending, except when the two providers have
-[no converter](#no-converter). Previously accepted warnings carry forward only when
-the direction, both provider versions and the warnings themselves match. Held
-messages stay in the draft or queue, and queued messages keep the provider,
-model and effort selected when queued.
+&lt;provider&gt;**. A running source turn is allowed to finish first, then
+the message sends. You are never asked to review or choose anything here:
+warnings are recorded, and a conversation that cannot be converted, or whose
+conversion fails, is undone and goes [as plain text](#no-converter) instead.
+Queued messages keep the provider, model and effort selected when queued.
 
-When a translation commits, the transcript shows a **Context translated from
-&lt;provider&gt;** card. Expand it for the source and destination versions, the
+When a translation commits, the transcript shows one quiet **Context translated
+from &lt;provider&gt;** line. Expand it for the source and destination versions, the
 verification state, the record and resource counts, the plan ID, the
-**Accepted warnings** and any info notes.
+**Warnings** and any info notes.
 
-The headless runtime (`maestro-cli host`) uses the same conversion checks on
-send and keeps held messages. It cannot switch an agent's provider: it refuses
-with "Provider translation requires the desktop app; the headless host cannot
-migrate native conversations."
+The headless runtime (`maestro-cli host`) does the same on send. It cannot switch
+an agent's provider: it refuses with "Provider translation requires the desktop
+app; the headless host cannot migrate native conversations."
+
+A message still waits, with the reason in the chat, when Maestro cannot read the
+tab's transcript, or when a conversion that already took effect can be neither
+finished nor undone. A provider that is not installed or not logged in shows its
+own error.
 
 ### No converter
 
 Nothing converts a conversation into Antigravity, or to and from a provider
-outside the table above, such as Copilot. The tab's next message is held once, and its
-queued card shows **Choose How to Continue**. Click it, or the toast, and pick:
+outside the table above, such as Copilot. The tab's next message then carries the
+conversation ahead of it as plain text, word for word, and the transcript says so
+in one line: "Conversation carried over from Claude Code as plain text". The same
+happens when a conversion is blocked or fails, and when a tab has conversations
+parked on several providers.
 
-- **Carry the transcript**: the conversation in the tab goes ahead of your next
-  message as plain text, word for word. When it is longer than half of the new
-  provider's context window, the earliest entries are left out and the text says
-  so. Images are not carried.
-- **Start fresh**: the new provider sees only your next message.
+When the conversation is longer than half of the new provider's context window,
+the earliest entries are left out, and both that line and the text say how many.
+Images are not carried. The new provider is still told where the project's
+instructions, memory and skills are, when it does not load them itself.
 
-Either way, the new provider is still told where the project's instructions,
-memory and skills are, when it does not load them itself.
+The original conversation is kept, so switching the agent back resumes it.
 
-**Continue and Send** then sends the held messages, and the tab does not ask again
-on that provider. The original conversation is kept, so switching the agent back
-resumes it. A tab with conversations parked on several providers offers the same
-choice.
-
-From the CLI:
+To see the plan a tab would convert with, or to choose yourself before you send:
 
 ```bash
-maestro-cli tab translate <tab-id> --continue transcript
-maestro-cli tab translate <tab-id> --continue fresh
+maestro-cli tab translate <tab-id>
+maestro-cli tab translate <tab-id> --continue transcript   # text instead of a conversion
+maestro-cli tab translate <tab-id> --continue fresh        # drop the earlier conversation
 ```
 
-The headless runtime holds the message with the same reason, but the choice needs
-the desktop app.
+Maestro never starts fresh by itself.
 
 ### Tabs that keep their own provider
 

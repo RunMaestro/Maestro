@@ -65,7 +65,8 @@ import { transcriptOf, type LogEntryRecord } from '../store/transcript';
 import { loadStandInSystemPrompt, type SystemPromptSources } from '../turns/context';
 import { toTurnAgent, toTurnTab } from '../turns/records';
 import { prepareTabForSend } from '../translation/send';
-import type { TranslationServiceSession } from '../translation/service';
+import { waitingHandoffText } from '../translation/plain-text';
+import { createRuntimeSendHost } from './translation-send';
 import { createRuntimeTranslationService } from './translation';
 import type { ProcessRegistry } from './processes';
 import { createHistoryWriter, type HistoryWriter } from '../turns/history';
@@ -412,12 +413,18 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 				});
 				let resumeAgentSessionId: string | undefined;
 				try {
-					resumeAgentSessionId = await prepareTabForSend(tabId, targetProvider, {
-						getSession: () =>
-							repository.getAgent(target.id) as unknown as TranslationServiceSession,
-						translate: (request) => translation.run(request),
-						isBusy: () => options.registry.isBusy(target.id),
-					});
+					resumeAgentSessionId = await prepareTabForSend(
+						tabId,
+						targetProvider,
+						createRuntimeSendHost({
+							repository,
+							registry: options.registry,
+							translation,
+							agentId: target.id,
+							tabId,
+							sending: { entryId: questionEntry.id },
+						})
+					);
 				} catch (error) {
 					return fail<AnswerValue>(
 						method,
@@ -443,8 +450,15 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 					);
 				}
 
+				const carriedContext = waitingHandoffText(
+					repository.getAgent(target.id)?.aiTabs?.find((entry) => entry.id === tabId) as Parameters<
+						typeof waitingHandoffText
+					>[0],
+					targetProvider
+				);
 				const request: CrossAgentRequest = {
 					...(input.consultChain ? { consultChain: input.consultChain } : {}),
+					...(carriedContext ? { carriedContext } : {}),
 					requestId,
 					sourceSessionId: key.sourceSessionId,
 					sourceAgentName: sourceName,

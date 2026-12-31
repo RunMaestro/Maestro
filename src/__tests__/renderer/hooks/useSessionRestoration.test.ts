@@ -56,7 +56,6 @@ import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { gitService } from '../../../renderer/services/git';
 import * as processService from '../../../renderer/services/process';
 import { captureException } from '../../../renderer/utils/sentry';
-import { TRANSLATION_HOLD_REASON_MAX_CHARS } from '../../../shared/maestro-lib/translation/limitations';
 import type { Session, TerminalTab } from '../../../renderer/types';
 import type { BrowserTab } from '../../../shared/browserPage';
 import { createMockSessionWithTab } from '../../helpers/mockSession';
@@ -1075,7 +1074,7 @@ describe('restoreSession - Runtime state reset', () => {
 		}
 	});
 
-	it('bounds an oversized translation hold an older build stored, and keeps the message', async () => {
+	it('releases a message an older build held for a translation review', async () => {
 		const queued = {
 			id: 'q1',
 			timestamp: 1,
@@ -1086,12 +1085,8 @@ describe('restoreSession - Runtime state reset', () => {
 			translationHold: { provider: 'codex' as const, reason: 'unreadable '.repeat(80_000) },
 		};
 		const restored = await runRestore({ executionQueue: [queued] });
-		const [item] = restored.executionQueue;
-		expect(item).toMatchObject({ id: 'q1', text: 'Continue', paused: true });
-		expect(item.translationHold?.provider).toBe('codex');
-		expect(item.translationHold?.reason.length).toBeLessThanOrEqual(
-			TRANSLATION_HOLD_REASON_MAX_CHARS
-		);
+		const { translationHold: _hold, ...message } = queued;
+		expect(restored.executionQueue).toEqual([{ ...message, paused: false }]);
 	});
 
 	it('preserves a limit pause so auto-resume re-attaches after restart', async () => {

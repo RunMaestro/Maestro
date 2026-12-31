@@ -4032,16 +4032,16 @@ registerSubcommands(
 			(tabId, options) => tabCmd.tabContinuity(tabId, options),
 		],
 		'translate [tab-id]': [
-			"Review a tab's context translation (default: the active tab): why its sends are held, and the plan. --apply commits it and its held messages send, as Review Translation on a held queued card does",
+			"Inspect a tab's context translation, or override what its next send does by itself (default: the active tab): the plan it would convert with. --apply converts it now",
 			{
 				'--apply': 'Commit the translation (default: plan only, nothing changes)',
 				'--accept-translation-limitations':
 					'With --apply: accept the warnings the plan lists (the review checkbox)',
 				'--migration-plan <id>': 'With --apply: the reviewed plan id the plan printed',
 				'--continue <transcript|fresh>':
-					'When nothing converts the conversation: carry its transcript as plain text ahead of the next message, or start fresh. Held messages then send',
+					'Carry the conversation as plain text ahead of the next message instead of converting it, or start fresh, which drops it',
 				'--provider <type>':
-					"Translate to this provider (default: what the held message runs on, else the tab's provider)",
+					"Translate to this provider (default: what the tab's next queued message runs on, else the tab's provider)",
 			},
 			(tabId, options) => tabCmd.tabTranslate(tabId, options),
 		],

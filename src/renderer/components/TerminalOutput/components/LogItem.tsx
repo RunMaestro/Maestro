@@ -687,7 +687,11 @@ const LogItemInner = memo(
 					contentVisibility={OFFSCREEN_ROW_36}
 				>
 					{log.contextTranslation ? (
-						<ContextTranslationCard translation={log.contextTranslation} theme={theme} />
+						<ContextTranslationCard
+							translation={log.contextTranslation}
+							text={log.text}
+							theme={theme}
+						/>
 					) : log.refusalSideStep ? (
 						<RefusalSideStepCard record={log.refusalSideStep} theme={theme} />
 					) : (

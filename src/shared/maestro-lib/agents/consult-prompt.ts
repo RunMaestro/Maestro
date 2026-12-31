@@ -161,10 +161,12 @@ export function serializeTranscript(transcript: CrossAgentTranscriptEntry[]): st
  */
 export function buildCrossAgentPrompt(request: CrossAgentRequest, writable = false): string {
 	const transcriptBlock = serializeTranscript(request.transcript);
+	const carried = request.carriedContext ? [request.carriedContext] : [];
 	if (request.handoffAnswer !== undefined) {
 		const intro = handoffHeader(request.sourceAgentName, !!transcriptBlock);
 		const header = `${intro}\n\n${handoffGrant(request.sourceCwd, writable)}`;
 		return [
+			...carried,
 			header,
 			...(transcriptBlock ? [transcriptBlock] : []),
 			`${HANDOFF_INSTRUCTION_PREFIX}\n${request.userPrompt}`,
@@ -173,7 +175,7 @@ export function buildCrossAgentPrompt(request: CrossAgentRequest, writable = fal
 	}
 	const intro = transcriptBlock ? CONSULT_HEADER : CONSULT_HEADER_NO_TRANSCRIPT;
 	const header = request.sourceCwd ? `${intro}\n\n${cwdGrant(request.sourceCwd, writable)}` : intro;
-	const sections = [header];
+	const sections = [...carried, header];
 	if (transcriptBlock) {
 		sections.push(transcriptBlock);
 	}

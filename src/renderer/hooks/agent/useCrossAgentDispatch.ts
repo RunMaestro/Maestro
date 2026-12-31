@@ -21,6 +21,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { AITab, LogEntry, Session, ToolType } from '../../types';
 import {
+	getSessionById,
 	mapSessionTab,
 	updateAiTab,
 	updateSessionWith,
@@ -28,6 +29,10 @@ import {
 } from '../../stores/sessionStore';
 import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore';
 import { createTab } from '../../utils/tabHelpers';
+import {
+	waitingHandoffText,
+	withoutSpentHandoff,
+} from '../../../shared/maestro-lib/translation/plain-text';
 import { consultTabToReplace } from '../../../shared/maestro-lib/agents/rules';
 import { generateId } from '../../utils/ids';
 import { logger } from '../../utils/logger';
@@ -306,6 +311,9 @@ export function ensureConsultTab(opts: {
 	targetProvider: ToolType;
 	resumeAgentSessionId?: string;
 	createdName?: string;
+	questionEntryId: string;
+	/** The consult tab's earlier conversation as text, for a provider that has no session of it. */
+	carriedContext?: string;
 } | null {
 	const questionEntry: LogEntry = {
 		id: generateId(),
@@ -392,7 +400,13 @@ export function ensureConsultTab(opts: {
 	if (!resolvedTabId || !targetProvider) return null;
 	// The consult now runs in this tab: the cap must not hand its slot to another pairing.
 	holdConsultTab(opts.targetSessionId, resolvedTabId);
-	return { targetTabId: resolvedTabId, targetProvider, resumeAgentSessionId, createdName };
+	return {
+		targetTabId: resolvedTabId,
+		targetProvider,
+		resumeAgentSessionId,
+		createdName,
+		questionEntryId: questionEntry.id,
+	};
 }
 
 /** Per-request tracking so streamed chunks land on one stable LogEntry. */
@@ -652,9 +666,14 @@ export function applyCrossAgentChunk(
 				// next mention from this source tab resumes it (continuity).
 				const updated = { ...tab, logs: nextLogs };
 				return chunk.done && chunk.targetAgentSessionId
-					? updateProviderSlot(updated, session, chunk.targetToolType, {
-							agentSessionId: chunk.targetAgentSessionId,
-						})
+					? updateProviderSlot(
+							withoutSpentHandoff(updated, chunk.targetToolType),
+							session,
+							chunk.targetToolType,
+							{
+								agentSessionId: chunk.targetAgentSessionId,
+							}
+						)
 					: updated;
 			};
 			return {
@@ -868,6 +887,7 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): Promi
 			targetTabId: consult?.targetTabId,
 			targetProvider: consult?.targetProvider,
 			resumeAgentSessionId: consult?.resumeAgentSessionId,
+			carriedContext: consult?.carriedContext,
 			userPrompt: opts.userPrompt,
 			transcript: opts.managedQueue ? [] : transcript,
 			...(opts.managedQueue && { managedQueue: opts.managedQueue }),
@@ -882,9 +902,16 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): Promi
 			? prepareProviderTranslationForSend(
 					opts.targetSessionId,
 					consult.targetTabId,
-					consult.targetProvider
+					consult.targetProvider,
+					{ entryId: consult.questionEntryId }
 				).then((nativeId) => {
 					consult.resumeAgentSessionId = nativeId;
+					consult.carriedContext = waitingHandoffText(
+						getSessionById(opts.targetSessionId)?.aiTabs.find(
+							(tab) => tab.id === consult.targetTabId
+						),
+						consult.targetProvider
+					);
 					return send();
 				})
 			: send()

@@ -28,11 +28,9 @@ import {
 	findQueuedMergeTarget,
 	mergeQueuedItemIntoPrevious,
 	applyReplayDispatch,
-	boundStoredTranslationHolds,
-	releaseTranslationHolds,
+	releaseStoredTranslationHolds,
 } from '../../../renderer/utils/executionQueue';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
-import { TRANSLATION_HOLD_REASON_MAX_CHARS } from '../../../shared/maestro-lib/translation/limitations';
 import type { AITab, QueuedItem, Session } from '../../../renderer/types';
 import { AGENT_MODES, agentModeFields } from '../../helpers';
 import { createMockSession, createModeSession } from '../../helpers/mockSession';
@@ -544,22 +542,6 @@ describe('shouldOfferForceSend', () => {
 		expect(shouldOfferForceSend(null)).toBe(false);
 		expect(shouldOfferForceSend(undefined)).toBe(false);
 	});
-
-	it('hides it for a message held on a context translation review, even on a quiet agent', () => {
-		// Every send of it meets the same translation gate, so a forced send could only be held
-		// again. The card's Review Translation is its way out.
-		const held = {
-			tabId: 'tab-1',
-			translationHold: { provider: 'claude-code' as const, reason: 'Review it first.' },
-		};
-		const e = getForceSendEligibility(session([tab('tab-1', 'idle')]), held, {
-			forcedParallelEnabled: true,
-		});
-		expect(e.canForce).toBe(false);
-		expect(e.blockedReason).toBe('translation-review');
-		expect(shouldOfferForceSend(e)).toBe(false);
-		expect(getForceSendTitle(e)).toContain('Review Translation');
-	});
 });
 
 /**
@@ -907,23 +889,6 @@ describe('applyQueuedItemDispatchFailure', () => {
 		expect(next.aiTabs[0].logs.map((l) => l.id)).toEqual(['log-old']);
 		// Head of the queue, so it keeps its place ahead of everything behind it.
 		expect(next.executionQueue.map((i) => i.id)).toEqual(['q1', 'q2']);
-	});
-
-	it('stamps a translation review hold on the held item, and any other failure clears it', () => {
-		const hold = { provider: 'codex' as const, reason: 'Review context translation first.' };
-		const held = applyQueuedItemDispatchFailure(sessionWithCard(), failed, {
-			collision: false,
-			translationHold: hold,
-		});
-		expect(held.executionQueue[0]).toMatchObject({ id: 'q1', paused: true, translationHold: hold });
-		// The tab is released either way: a held send leaves nothing running.
-		expect(held.aiTabs[0].state).toBe('idle');
-		expect(held.aiTabs[0].thinkingStartTime).toBeUndefined();
-
-		const later = applyQueuedItemDispatchFailure(sessionWithCard(), held.executionQueue[0], {
-			collision: false,
-		});
-		expect(later.executionQueue[0]).not.toHaveProperty('translationHold');
 	});
 
 	it.each([false, true])(
@@ -1787,57 +1752,23 @@ describe('host queue drain candidate selection', () => {
 	});
 });
 
-describe('releaseTranslationHolds', () => {
-	const hold = { provider: 'codex' as const, reason: 'Review context translation first.' };
-	const heldOn = (id: string, tabId: string, provider = hold.provider): QueuedItem => ({
-		...tabItem(id, tabId),
-		paused: true,
-		translationHold: { ...hold, provider },
+describe('releaseStoredTranslationHolds', () => {
+	it('runs the messages an older build held for a review, and leaves a user hold alone', () => {
+		const held = {
+			...tabItem('a', 'tab-1'),
+			images: ['ref'],
+			paused: true,
+			translationHold: { provider: 'codex', reason: 'Review it first.', unsupported: true },
+		};
+		const paused = { ...tabItem('b', 'tab-1'), paused: true };
+		expect(releaseStoredTranslationHolds([held, paused])).toEqual([
+			{ ...tabItem('a', 'tab-1'), images: ['ref'], paused: false },
+			paused,
+		]);
 	});
 
-	it('runs the messages a committed translation held, on its tabs and provider only', () => {
-		const queue = [
-			heldOn('a', 'tab-1'),
-			heldOn('b', 'tab-2'),
-			heldOn('c', 'tab-1', 'claude-code'),
-			{ ...tabItem('d', 'tab-1'), paused: true },
-		];
-		const released = releaseTranslationHolds(queue, new Set(['tab-1']), 'codex');
-		expect(released[0]).not.toHaveProperty('translationHold');
-		expect(released[0].paused).toBe(false);
-		// Another tab, another provider, and the user's own hold are untouched.
-		expect(released.slice(1)).toEqual(queue.slice(1));
-	});
-
-	it('returns the same queue when nothing on those tabs is held', () => {
+	it('returns the same queue when it holds none', () => {
 		const queue = [tabItem('a', 'tab-1')];
-		expect(releaseTranslationHolds(queue, new Set(['tab-1']), 'codex')).toBe(queue);
-	});
-});
-
-describe('boundStoredTranslationHolds', () => {
-	const held = (id: string, reason: string): QueuedItem => ({
-		...tabItem(id, 'tab-1'),
-		paused: true,
-		translationHold: { provider: 'codex', reason },
-	});
-
-	it('cuts only an oversized stored reason, and keeps the hold and its message', () => {
-		const oversized = held(
-			'a',
-			'malformed-native-record: Native record 1 cannot be parsed. '.repeat(10_063)
-		);
-		const queue = [oversized, held('b', 'Review it first.'), tabItem('c', 'tab-1')];
-		const bounded = boundStoredTranslationHolds(queue);
-		const reason = bounded[0].translationHold?.reason ?? '';
-		expect(reason.length).toBeLessThanOrEqual(TRANSLATION_HOLD_REASON_MAX_CHARS);
-		expect(bounded[0]).toEqual({ ...oversized, translationHold: { provider: 'codex', reason } });
-		expect(bounded[1]).toBe(queue[1]);
-		expect(bounded[2]).toBe(queue[2]);
-	});
-
-	it('returns the same queue when every reason already fits', () => {
-		const queue = [held('a', 'Review it first.')];
-		expect(boundStoredTranslationHolds(queue)).toBe(queue);
+		expect(releaseStoredTranslationHolds(queue)).toBe(queue);
 	});
 });

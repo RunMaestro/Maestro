@@ -2,15 +2,13 @@
 export * from './types';
 export type { TranslationFs, TranslationFsStat, TranslationFsWriteOptions } from './fs-port';
 export { localTranslationFs } from './local-fs';
-export {
-	limitationsNeedingAcceptance,
-	translationHasNoConverter,
-	translationWarningsAccepted,
-} from './limitations';
+export { limitationsNeedingAcceptance, translationHasNoConverter } from './limitations';
 export {
 	prepareTabForSend,
+	continueWithoutConversion,
+	settleUnfinishedMigration,
 	pendingTranslationSource,
-	TranslationSendHeldError,
+	TranslationSendWaitError,
 	type TranslationSendHost,
 } from './send';
 export {

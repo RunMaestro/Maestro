@@ -89,7 +89,7 @@ import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersisten
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import {
-	boundStoredTranslationHolds,
+	releaseStoredTranslationHolds,
 	releaseConnectionHeldQueueItems,
 } from '../../utils/executionQueue';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -1334,7 +1334,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						// waiting on one would hold its tab forever: release it with an
 						// "interrupted" reply. A web-desktop reload is different - main kept
 						// running and the consult with it, so the hold settles normally.
-						executionQueue: boundStoredTranslationHolds(
+						executionQueue: releaseStoredTranslationHolds(
 							isWebDesktop()
 								? correctedSession.executionQueue || []
 								: interruptConsultHolds(correctedSession.executionQueue || [])

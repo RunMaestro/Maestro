@@ -267,6 +267,11 @@ export interface CrossAgentRequest {
 	 * the id captured from the first consult, so the target keeps continuity.
 	 */
 	resumeAgentSessionId?: string;
+	/**
+	 * The consult tab's earlier conversation as plain text, when the target changed provider and
+	 * nothing converts it (`pendingProviderHandoff`). It goes ahead of the whole prompt.
+	 */
+	carriedContext?: string;
 	/** The user's message (still contains the `@target` token verbatim). */
 	userPrompt: string;
 	/** The (already windowed by Phase 02) source transcript to forward. */

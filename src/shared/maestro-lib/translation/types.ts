@@ -245,6 +245,16 @@ export interface ContextTranslationRecord {
 	limitations: TranslationLimitation[];
 }
 
+/** A transcript marker for a conversation no converter could carry: it went as plain text. */
+export interface ContextCarriedAsTextRecord {
+	asText: true;
+	source: Pick<TranslationIdentity, 'provider'>;
+	destination: Pick<TranslationIdentity, 'provider'>;
+}
+
+/** What a transcript's context marker holds: a native conversion, or a plain-text carry. */
+export type ContextMarkerRecord = ContextTranslationRecord | ContextCarriedAsTextRecord;
+
 export type TranslationOperationState =
 	| 'planned'
 	| 'staging'
@@ -268,14 +278,6 @@ export interface ProviderMigrationState {
 	projectResourcesIntoRepo?: boolean;
 	/** Canonical complete limitations; legacy code/artifact keys require renewed review. */
 	acceptedLimitationCodes?: string[];
-	/** Reviewed warnings scoped to this agent, provider direction and exact CLI versions. */
-	acceptedDirections?: Array<{
-		source: ToolType;
-		destination: ToolType;
-		sourceVersion: string;
-		destinationVersion: string;
-		warnings: string[];
-	}>;
 }
 
 export interface TranslationResult {

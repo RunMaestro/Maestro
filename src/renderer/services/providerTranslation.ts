@@ -1,22 +1,23 @@
 import {
 	migrationHoldsTab,
-	pendingTranslationSource,
+	continueWithoutConversion,
 	prepareTabForSend,
-	TranslationSendHeldError,
+	settleUnfinishedMigration,
+	type TranslationSendHost,
 } from '../../shared/maestro-lib/translation/send';
+import type { SendingMessage } from '../../shared/maestro-lib/translation/plain-text';
+import { isBridgeTransportError } from '../../shared/bridgeError';
 import { notifyToast } from '../stores/notificationStore';
 import { probeSessionAiProcesses } from './process';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { canonicalJson } from '../../shared/canonicalJson';
-import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { limitationsNeedingAcceptance } from '../../shared/maestro-lib/translation/limitations';
 import {
 	commitTranslationSession,
 	recordTranslationCommit,
 	translationSessionTabs,
 	migrationHoldsTurns,
-	projectKnowledgePatch,
 } from '../../shared/maestro-lib/translation/session';
 import {
 	providerOverridesFor,
@@ -28,15 +29,17 @@ import type {
 	TranslationReport,
 	TranslationRequest,
 } from '../../shared/maestro-lib/translation/types';
-import type { AITab, QueuedTranslationHold, Session, ToolType } from '../types';
-import { buildInjectedContext } from '../utils/contextExtractor';
-import { releaseTranslationHolds } from '../utils/executionQueue';
-import { providerHandoffHeader } from '../utils/studioThreads';
+import type { Session, ToolType } from '../types';
+import { logger } from '../utils/logger';
+import { TRANSCRIPT_NOT_LOADED, withTabTranscript } from './parkedTranscripts';
 import { prepareSessionForPersistence } from '../hooks/utils/useDebouncedPersistence';
 import { flushSessionPersistenceNow, hasSessionPersistenceFlush } from './sessionPersistenceFlush';
 
 /** One deferred migration per agent (it holds the agent's one `providerMigration`), and its tab. */
 const pending = new Map<string, { tabId?: string; completion: Promise<TranslationReport> }>();
+
+/** How often a send asks whether its source turn ended before it gives up on an answer. */
+const BUSY_PROBE_ATTEMPTS = 3;
 
 /**
  * Wait until the source turn a deferred migration waits on has ended.
@@ -114,42 +117,39 @@ async function snapshotAgent(agentId: string): Promise<void> {
 	if (current) await window.maestro.sessions.setMany([prepareSessionForPersistence(current)], []);
 }
 
-/** The hold a refused send leaves on its message, or none (`QueuedItem.translationHold`). */
-export function translationHoldOf(
-	error: unknown,
-	provider: ToolType
-): QueuedTranslationHold | undefined {
-	return error instanceof TranslationSendHeldError && !error.deferred
-		? {
-				provider,
-				reason: error.message,
-				...(error.unsupported ? { unsupported: true as const } : {}),
-			}
-		: undefined;
-}
-
 /**
- * The provider a review of one tab's translation targets: the provider its held message runs
- * on, or else the tab's own. Edit Agent's review and `maestro-cli tab translate` both ask it.
+ * The provider one tab's conversation goes to next: its first waiting message's, or else the tab's
+ * own. `maestro-cli tab translate` asks when no provider is named.
  */
-export function translationReviewDestination(session: Session, tabId: string): ToolType {
-	const held = session.executionQueue?.find(
-		(item) => item.tabId === tabId && item.translationHold
-	)?.translationHold;
-	if (held) return held.provider;
+export function tabTranslationDestination(session: Session, tabId: string): ToolType {
 	const [tab] = translationSessionTabs(session, tabId);
-	return resolveTabProvider(tab, session) as ToolType;
+	const waiting = session.executionQueue?.find((item) => item.tabId === tabId);
+	return waiting?.turnSettings?.provider ?? (resolveTabProvider(tab, session) as ToolType);
 }
 
-async function applyReport(agentId: string, report: TranslationReport): Promise<void> {
-	if (!report.success || report.result?.state !== 'committed' || !report.plan) return;
-	const result = report.result;
-	// The host resolves the destination account, config and binding. Never infer them in the renderer.
-	// On web-desktop/Lite, use getBootstrap() so we don't download full multi-MB transcripts just to read metadata.
-	const allStored = isWebDesktop()
+/** The stored agent. In a browser the bootstrap copy, which leaves the transcripts out. */
+async function readStoredAgent(agentId: string): Promise<any> {
+	const stored = isWebDesktop()
 		? await window.maestro.sessions.getBootstrap()
 		: await window.maestro.sessions.getAll();
-	const stored = allStored.find((s: any) => s.id === agentId) as any;
+	return stored.find((s: any) => s.id === agentId);
+}
+
+/** Take up where main left the agent's migration: the reply can arrive before the lifecycle push. */
+async function adoptStoredMigration(agentId: string): Promise<void> {
+	const stored = await readStoredAgent(agentId);
+	if (stored)
+		updateSessionWith(agentId, (s) => ({ ...s, providerMigration: stored.providerMigration }));
+}
+
+const isCommitted = (report: TranslationReport): boolean =>
+	report.success && report.result?.state === 'committed' && !!report.plan;
+
+async function applyReport(agentId: string, report: TranslationReport): Promise<void> {
+	if (!isCommitted(report)) return;
+	const result = report.result!;
+	// The host resolves the destination account, config and binding. Never infer them in the renderer.
+	const stored = await readStoredAgent(agentId);
 	updateSessionWith(agentId, (s) => {
 		// The lifecycle push can reach this renderer before the IPC reply.
 		const committed = commitTranslationSession(
@@ -163,19 +163,8 @@ async function applyReport(agentId: string, report: TranslationReport): Promise<
 			report.plan!.deferredTabs
 		);
 		const updated = recordTranslationCommit(committed, report);
-		// The review was the go-ahead for the messages this translation held.
-		const translatedTabs = new Set([
-			...(report.plan!.tabId ? [report.plan!.tabId] : []),
-			...report.plan!.tabs.map((tab) => tab.tabId),
-			...result.mappings.map((mapping) => mapping.tabId),
-		]);
 		return {
 			...updated,
-			executionQueue: releaseTranslationHolds(
-				updated.executionQueue ?? [],
-				translatedTabs,
-				report.plan!.destination.provider as ToolType
-			),
 			customEnvVars: stored?.customEnvVars,
 			providerOverrides: stored?.providerOverrides ?? updated.providerOverrides,
 			providerTranslationTabInventory: stored?.providerTranslationTabInventory,
@@ -244,7 +233,7 @@ async function finishDeferred(
 /** Edit Agent and update_session_config share this client and the same main/library operation. */
 export async function requestProviderTranslation(
 	request: TranslationRequest,
-	options: { waitForDeferred?: boolean; deferAutomatically?: boolean } = {}
+	options: { waitForDeferred?: boolean; throwUnreachable?: boolean } = {}
 ): Promise<TranslationReport> {
 	const deferred = pending.get(request.agentId);
 	if (request.action === 'apply' && deferred) {
@@ -267,7 +256,6 @@ export async function requestProviderTranslation(
 		const report = await window.maestro.agents.translateProvider(request);
 		await applyReport(request.agentId, report);
 		if (
-			options.deferAutomatically !== false &&
 			report.result?.state === 'deferred' &&
 			report.plan &&
 			(request.acceptLimitations ||
@@ -280,7 +268,6 @@ export async function requestProviderTranslation(
 				...s,
 				providerMigration: {
 					operationId: report.plan!.id,
-					acceptedDirections: s.providerMigration?.acceptedDirections,
 					tabId: request.tabId,
 					destination: request.destination,
 					state: 'deferred',
@@ -291,11 +278,14 @@ export async function requestProviderTranslation(
 					acceptedLimitationCodes,
 				},
 			}));
-			const completion = trackDeferred(request, acceptedLimitationCodes);
+			// The lifecycle push can have started it already.
+			const completion =
+				pending.get(request.agentId)?.completion ?? trackDeferred(request, acceptedLimitationCodes);
 			if (options.waitForDeferred) return completion;
 		}
 		return report;
 	} catch (error) {
+		if (options.throwUnreachable && isBridgeTransportError(error)) throw error;
 		return { success: false, error: error instanceof Error ? error.message : String(error) };
 	}
 }
@@ -327,29 +317,66 @@ export function switchProviderWithoutConversion(agentId: string, destination: To
 	return notices;
 }
 
-/** The provider a tab's waiting conversation came from: its last turn's when several are parked. */
-function handoffSource(session: Session, tab: AITab, provider: ToolType): ToolType {
-	try {
-		const source = pendingTranslationSource(session, tab.id, provider);
-		if (source && source !== 'ambiguous') return source;
-	} catch {
-		// No native identity to convert from; the transcript still names its last provider.
-	}
-	const parked = Object.entries(tab.providerSessions ?? {})
-		.filter(([, slot]) => slot?.agentSessionId)
-		.map(([id]) => id as ToolType);
-	const known = [tab.turnProvider, tab.pendingTranslation, ...parked];
-	return known.find((id) => id && id !== provider) ?? session.toolType;
+/** What the shared translation rules need from this desktop. */
+function translationSendHost(
+	agentId: string,
+	tabId: string,
+	sending?: SendingMessage
+): TranslationSendHost {
+	const getSession = (): Session => {
+		const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
+		if (!session) throw new Error('Agent removed before sending');
+		return session;
+	};
+	return {
+		getSession,
+		sending,
+		finishesDeferred: true,
+		translate: async (request) => {
+			const report = await requestProviderTranslation(request, { throwUnreachable: true });
+			const settles = ['apply', 'recover', 'rollback'].includes(request.action);
+			if (settles && !isCommitted(report) && report.result?.state !== 'deferred')
+				await adoptStoredMigration(agentId);
+			return report;
+		},
+		isUnreachable: isBridgeTransportError,
+		update: (change) => updateSessionWith(agentId, (s) => change(s) as Session),
+		readTranscript: async (id) => {
+			const whole = await withTabTranscript(getSession(), id);
+			if (!whole) throw new Error(TRANSCRIPT_NOT_LOADED);
+			return translationSessionTabs(whole, id)[0].logs ?? [];
+		},
+		// The source turn is this tab's: another tab's turn never touches its transcript.
+		isBusy: async () => {
+			for (let attempt = 0; attempt < BUSY_PROBE_ATTEMPTS; attempt++) {
+				const probe = await probeSessionAiProcesses(agentId, tabId);
+				if (!probe.probeFailed) return probe.targetTabActive;
+			}
+			throw new Error('Cannot verify the source turn has finished');
+		},
+		onProgress: (source) =>
+			updateSessionWith(agentId, (s) => ({
+				...s,
+				aiTabs: s.aiTabs.map((tab) =>
+					tab.id === tabId ? { ...tab, translatingFrom: source } : tab
+				),
+				orphanedThinkingTabs: s.orphanedThinkingTabs?.map((tab) =>
+					tab.id === tabId ? { ...tab, translatingFrom: source } : tab
+				),
+			})),
+		onNote: (note) => logger.info(`[translation] ${note}`, undefined, { agentId, tabId }),
+	};
 }
 
 /**
- * Continue a tab on `provider` when nothing converts its conversation (`TranslationSendHeldError`
- * with `unsupported`): the review's choice and `maestro-cli tab translate --continue`.
+ * Continue a tab on `provider` without converting its conversation, because the user asked:
+ * `maestro-cli tab translate --continue`. A send makes the same move by itself, always with the
+ * transcript, when a conversion cannot run (`prepareTabForSend()`).
  *
  * `transcript` puts the visible conversation, as plain text, ahead of the tab's next message.
  * `fresh` sends without it. Neither touches the source provider's parked session, so switching
- * back resumes it, and the messages the translation held run again. Both still tell the provider
- * about the project's instructions, memory and skills, which need no converter.
+ * back resumes it. Both still tell the provider about the project's instructions, memory and
+ * skills, which need no converter.
  *
  * Returns one line per thing that could not be carried.
  */
@@ -359,8 +386,9 @@ export async function continueWithoutTranslation(
 	provider: ToolType,
 	fallback: TranslationFallback
 ): Promise<string[]> {
-	/** The tab as it is now, or a refusal. Asked again after the await: a turn may have started. */
-	const continuable = (): { session: Session; tab: AITab } => {
+	const host = translationSendHost(agentId, tabId);
+	/** Asked again before the write: a turn may have started while the project files were read. */
+	const assertContinuable = (): void => {
 		const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
 		if (!session) throw new Error('Agent not found');
 		const tab = [...session.aiTabs, ...(session.orphanedThinkingTabs ?? [])].find(
@@ -371,54 +399,21 @@ export async function continueWithoutTranslation(
 			throw new Error('A provider conversion is in progress for this tab. Wait for it to finish.');
 		if (tab.state === 'busy')
 			throw new Error('The tab is mid-turn. Wait for its turn to finish, then choose.');
-		// A browser client may hold only part of a conversation: never carry less than the user sees.
-		if (fallback === 'transcript' && session.deferredContent?.tabIds.includes(tabId))
-			throw new Error("The tab's transcript is still loading. Open the tab, then choose again.");
-		return { session, tab };
 	};
-	continuable();
-	const known = await requestProviderTranslation({
-		agentId,
+	assertContinuable();
+	return continueWithoutConversion(
+		{
+			...host,
+			update: (change) => {
+				assertContinuable();
+				return host.update(change);
+			},
+		},
 		tabId,
-		destination: provider,
-		action: 'knowledge',
-	});
-	const { session, tab } = continuable();
-	const from = handoffSource(session, tab, provider);
-	const context =
-		fallback === 'transcript'
-			? buildInjectedContext(tab.logs, {
-					header: providerHandoffHeader(from, provider),
-					// Any Grok turn in the transcript keeps the redaction its export has.
-					sourceAgentType: tab.providerSessions?.grok?.agentSessionId ? 'grok' : from,
-					target: session,
-					targetTab: tab,
-					targetProvider: provider,
-				})
-			: undefined;
-	const settle = (candidate: AITab): AITab =>
-		candidate.id === tabId
-			? {
-					...candidate,
-					pendingTranslation: undefined,
-					translationDeclinedFor: provider,
-					pendingProviderHandoff: context
-						? { fromProvider: from, toProvider: provider, context }
-						: undefined,
-				}
-			: candidate;
-	updateSessionWith(agentId, (s) => ({
-		...s,
-		...(known.success && projectKnowledgePatch(s, provider, known.projectKnowledge)),
-		aiTabs: s.aiTabs.map(settle),
-		orphanedThinkingTabs: s.orphanedThinkingTabs?.map(settle),
-		executionQueue: releaseTranslationHolds(s.executionQueue ?? [], new Set([tabId]), provider),
-	}));
-	return known.success
-		? []
-		: [
-				`${getAgentDisplayName(provider)} was not told about this project's instructions, memory and skills: ${known.error ?? 'they could not be read'}`,
-			];
+		provider,
+		fallback,
+		{ chosen: true }
+	);
 }
 
 /** Tell the user what a plain provider switch cleared, one toast per line it returned. */
@@ -448,54 +443,30 @@ export function resumeDeferredProviderTranslations(sessions: Session[]): void {
 
 export { migrationHoldsTurns };
 
-/** Both desktop send paths use the library gate before building resume arguments. */
-export async function prepareProviderTranslationForSend(
+/**
+ * Finish or undo the conversions a stopped Maestro left halfway. Once, after the agents load: until
+ * then such a conversion holds its agent's queue, so no send would come to settle it.
+ */
+export function settleInterruptedProviderTranslations(sessions: Session[]): void {
+	for (const { id, providerMigration } of sessions) {
+		if (!migrationHoldsTurns(providerMigration) || providerMigration?.state === 'deferred')
+			continue;
+		void settleUnfinishedMigration(translationSendHost(id, providerMigration?.tabId ?? '')).catch(
+			(error) =>
+				logger.error('[translation] An interrupted conversion was not settled', undefined, error)
+		);
+	}
+}
+
+/**
+ * Every desktop send passes the shared gate before it builds its resume arguments. `sending` names
+ * the message's own transcript entry, which is there already.
+ */
+export function prepareProviderTranslationForSend(
 	agentId: string,
 	tabId: string,
-	provider: ToolType
+	provider: ToolType,
+	sending?: SendingMessage
 ): Promise<string | undefined> {
-	const getSession = () => {
-		const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
-		if (!session) throw new Error('Agent removed before sending');
-		return session;
-	};
-	try {
-		return await prepareTabForSend(tabId, provider, {
-			getSession,
-			translate: (request) => requestProviderTranslation(request, { deferAutomatically: false }),
-			// The source turn is this tab's: another tab's turn never touches its transcript.
-			isBusy: async () => {
-				const probe = await probeSessionAiProcesses(agentId, tabId);
-				if (probe.probeFailed) throw new Error('Cannot verify the source turn has finished');
-				return probe.targetTabActive;
-			},
-			onProgress: (source) =>
-				updateSessionWith(agentId, (s) => ({
-					...s,
-					aiTabs: s.aiTabs.map((tab) =>
-						tab.id === tabId ? { ...tab, translatingFrom: source } : tab
-					),
-					orphanedThinkingTabs: s.orphanedThinkingTabs?.map((tab) =>
-						tab.id === tabId ? { ...tab, translatingFrom: source } : tab
-					),
-				})),
-		});
-	} catch (error) {
-		const held =
-			error instanceof TranslationSendHeldError
-				? error
-				: new TranslationSendHeldError(error instanceof Error ? error.message : String(error));
-		if (!held.deferred)
-			notifyToast({
-				color: 'yellow',
-				title: held.unsupported
-					? `Choose how to continue on ${getAgentDisplayName(provider)}`
-					: 'Context translation needs review',
-				message: held.message,
-				sessionId: agentId,
-				tabId,
-				clickAction: { kind: 'review-translation', sessionId: agentId, tabId, provider },
-			});
-		throw held;
-	}
+	return prepareTabForSend(tabId, provider, translationSendHost(agentId, tabId, sending));
 }

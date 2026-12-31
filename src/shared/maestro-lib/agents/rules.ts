@@ -56,6 +56,7 @@ import type {
 	TabRefRecord,
 } from '../store/records';
 import { TURN_CANCELED_NOTE, type LogEntryRecord } from '../store/transcript';
+import { withoutSpentHandoff } from '../translation/plain-text';
 import { switchTabProvider } from '../translation/session';
 import {
 	matchesNativeSessionBinding,
@@ -557,7 +558,9 @@ export function recordConsultAnswerRecord(
 		logs: [...(Array.isArray(tab.logs) ? tab.logs : []), answer.entry],
 	};
 	return answer.agentSessionId
-		? recordTabSession(appended, agent, answer.provider, { agentSessionId: answer.agentSessionId })
+		? recordTabSession(withoutSpentHandoff(appended, answer.provider), agent, answer.provider, {
+				agentSessionId: answer.agentSessionId,
+			})
 		: appended;
 }
 

@@ -24,6 +24,7 @@ import { buildAgentEnvironment } from '../launch/env';
 import { expandTilde, encodeClaudeProjectPath } from '../../pathUtils';
 import { AGENT_IDS } from '../../agentIds';
 import { canonicalJson } from '../../canonicalJson';
+import { errorText } from '../../serializeError';
 import { isPathAtOrUnderRoot } from '../../worktreePaths';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
 import { isTranscriptParked, type ParkableRow, type ParkableTab } from '../../parkedTranscript';
@@ -65,6 +66,7 @@ import type {
 	TranslationIdentity,
 	TranslationLimitation,
 	TranslationReport,
+	TranslationResult,
 	TranslationRequest,
 } from './types';
 import { NativeSessionMissingError, TranslationSourceBusyError } from './types';
@@ -1167,30 +1169,6 @@ export class NativeTranslationService {
 			},
 			setMigration: async (state) => {
 				await this.persist(journal.plan.agentId, (s) => {
-					const acceptedDirections = (s.providerMigration?.acceptedDirections ?? []).map(
-						(entry) => ({ ...entry, warnings: [...entry.warnings] })
-					);
-					// Staging is reached only after the transaction's acceptance gate.
-					if (state.state === 'staging') {
-						const plan = journal.plan;
-						const entry = {
-							source: plan.source.provider,
-							destination: plan.destination.provider,
-							sourceVersion: plan.source.version,
-							destinationVersion: plan.destination.version,
-							warnings: limitationsNeedingAcceptance(plan.limitations).map(canonicalJson),
-						};
-						const previous = acceptedDirections.find(
-							(a) =>
-								a.source === entry.source &&
-								a.destination === entry.destination &&
-								a.sourceVersion === entry.sourceVersion &&
-								a.destinationVersion === entry.destinationVersion
-						);
-						if (previous)
-							previous.warnings = [...new Set([...previous.warnings, ...entry.warnings])];
-						else acceptedDirections.push(entry);
-					}
 					const updated =
 						state.state === 'committed' && journal.result
 							? recordTranslationCommit(s, {
@@ -1199,7 +1177,7 @@ export class NativeTranslationService {
 									result: journal.result,
 								})
 							: s;
-					return { ...updated, providerMigration: { ...state, acceptedDirections } };
+					return { ...updated, providerMigration: state };
 				});
 			},
 			isCommitted: async (id) =>
@@ -1263,7 +1241,6 @@ export class NativeTranslationService {
 						providerMigration: {
 							...result.providerMigration!,
 							state: 'committing',
-							acceptedDirections: session.providerMigration?.acceptedDirections,
 						},
 						customEnvVars: {
 							...(operation.plan.tabId !== undefined
@@ -1354,12 +1331,29 @@ export class NativeTranslationService {
 					const host = this.host(journal);
 					if (journal.plan.destination.provider === 'opencode')
 						host.openCode = await this.openCodePort(session, journal.plan.destination.projectRoot);
-					const result = await recoverTranslation(
-						this.archive,
-						journal,
-						host,
-						request.action === 'rollback'
-					);
+					const rollback = request.action === 'rollback';
+					let result: TranslationResult;
+					try {
+						result = await recoverTranslation(this.archive, journal, host, rollback);
+					} catch (error) {
+						// Files that cannot be undone safely stay for inspection. Nothing was committed, so
+						// no tab reads them, and the operation must not hold the agent's turns for good.
+						if (
+							rollback &&
+							journal.state !== 'committed' &&
+							journal.state !== 'rolled-back' &&
+							!(await host.isCommitted(journal.plan.id))
+						)
+							await host.setMigration({
+								operationId: journal.plan.id,
+								tabId: journal.plan.tabId,
+								destination: journal.plan.destination.provider,
+								state: 'failed',
+								verification: journal.plan.verification,
+								error: errorText(error),
+							});
+						throw error;
+					}
 					return { success: result.success, plan: journal.plan, result };
 				}
 				if (request.action === 'knowledge')

@@ -1196,64 +1196,82 @@ describe('agentStore', () => {
 			mockGetAgent.mockResolvedValue(mockAgent);
 		});
 
-		it('holds a pending translation message with its exact settings and a review toast', async () => {
-			const { useNotificationStore } = await import('../../../renderer/stores/notificationStore');
-			useNotificationStore.setState({ toasts: [] });
-			const session = createMockSession({ id: 'session-1', toolType: 'codex' });
-			session.aiTabs[0].providerSessions = { 'claude-code': { agentSessionId: 'source' } };
-			session.aiTabs[0].state = 'busy';
-			useSessionStore.setState({ sessions: [session] });
-			window.maestro.process.getActiveProcesses = vi.fn().mockResolvedValue([]);
-			window.maestro.sessions = {
-				...window.maestro.sessions,
-				setMany: vi.fn().mockResolvedValue(undefined),
-			};
-			window.maestro.agents.translateProvider = vi.fn().mockResolvedValue({
-				success: true,
-				plan: {
-					status: 'ready',
-					source: { provider: 'claude-code', version: '2.1.296' },
-					destination: { provider: 'codex', version: '0.162.1' },
-					limitations: [
-						{ code: 'new-warning', severity: 'warning', message: 'Review this change' },
-					],
-				},
-			});
+		describe('a queued message on a tab whose provider changed', () => {
 			const settings = { provider: 'codex' as const, model: 'frozen', effort: 'high' };
 			const item: QueuedItem = {
-				id: 'held',
+				id: 'queued',
 				tabId: 'default-tab',
 				type: 'message',
 				text: 'Do not lose this message',
+				images: ['data:image/png;base64,AAAA'],
 				timestamp: 1,
 				turnSettings: settings,
 			};
-			expect(await useAgentStore.getState().processQueuedItem('session-1', item, defaultDeps)).toBe(
-				false
-			);
-			const updated = useSessionStore.getState().sessions[0];
-			// The held item names its review, so it is reachable without the toast.
-			expect(updated.executionQueue).toEqual([
-				{
-					...item,
-					paused: true,
-					dispatchRecoveryGeneration: 1,
-					translationHold: {
-						provider: 'codex',
-						reason:
-							'Review context translation before sending this message.\nnew-warning: Review this change',
-					},
-				},
-			]);
-			expect(updated.executionQueue[0].turnSettings).toBe(settings);
-			expect(updated.aiTabs[0].agentSessionId).toBeNull();
-			expect(updated.aiTabs[0].state).toBe('idle');
-			expect(mockSpawn).not.toHaveBeenCalled();
-			expect(useNotificationStore.getState().toasts.at(-1)?.clickAction).toEqual({
-				kind: 'review-translation',
-				sessionId: 'session-1',
-				tabId: 'default-tab',
-				provider: 'codex',
+			async function switchedToCodex(plan: object | Error) {
+				const { useNotificationStore } = await import('../../../renderer/stores/notificationStore');
+				useNotificationStore.setState({ toasts: [] });
+				const session = createMockSession({ id: 'session-1', toolType: 'codex' });
+				session.aiTabs[0].providerSessions = { 'claude-code': { agentSessionId: 'source' } };
+				session.aiTabs[0].state = 'busy';
+				session.aiTabs[0].logs = [
+					{ id: 'u', timestamp: 1, source: 'user', text: 'The codeword is PELICAN.' },
+				];
+				useSessionStore.setState({ sessions: [session] });
+				window.maestro.process.getActiveProcesses = vi.fn().mockResolvedValue([]);
+				window.maestro.sessions = {
+					...window.maestro.sessions,
+					setMany: vi.fn().mockResolvedValue(undefined),
+					getAll: vi.fn().mockResolvedValue([session]),
+				};
+				window.maestro.agents.translateProvider = vi.fn(async () => {
+					if (plan instanceof Error) throw plan;
+					return { success: true, plan } as any;
+				});
+				return () => useNotificationStore.getState().toasts;
+			}
+
+			it.each([
+				['a blocked plan', { status: 'blocked', limitations: [], source: {}, destination: {} }],
+				['a preflight that throws', new Error('cannot read the source')],
+			])('sends with its images and the conversation as text after %s', async (_name, plan) => {
+				const toasts = await switchedToCodex(plan);
+				await useAgentStore.getState().processQueuedItem('session-1', item, defaultDeps);
+				expect(mockSpawn).toHaveBeenCalledTimes(1);
+				const [spawned] = mockSpawn.mock.calls[0];
+				expect(spawned.toolType).toBe('codex');
+				expect(spawned.prompt).toContain('The codeword is PELICAN.');
+				expect(spawned.prompt).toContain('Do not lose this message');
+				expect(spawned.images).toEqual(item.images);
+				const [after] = useSessionStore.getState().sessions;
+				expect(after.executionQueue).toEqual([]);
+				expect(after.aiTabs[0].providerSessions?.['claude-code']?.agentSessionId).toBe('source');
+				expect(toasts()).toEqual([]);
+			});
+
+			it('keeps the message, with the reason in the chat, when the transcript cannot be read', async () => {
+				const toasts = await switchedToCodex(new Error('no plan'));
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((s) => ({
+						...s,
+						deferredContent: { tabIds: ['default-tab'] },
+					})) as Session[],
+				}));
+				window.maestro.sessions.getDeferredContent = vi.fn().mockRejectedValue(new Error('gone'));
+				expect(
+					await useAgentStore.getState().processQueuedItem('session-1', item, defaultDeps)
+				).toBe(false);
+				const [after] = useSessionStore.getState().sessions;
+				expect(after.executionQueue).toEqual([
+					{ ...item, paused: true, dispatchRecoveryGeneration: 1 },
+				]);
+				expect(after.executionQueue[0].turnSettings).toBe(settings);
+				expect(after.aiTabs[0].state).toBe('idle');
+				expect(after.aiTabs[0].logs.at(-1)).toMatchObject({
+					source: 'error',
+					text: expect.stringContaining('could not be loaded'),
+				});
+				expect(mockSpawn).not.toHaveBeenCalled();
+				expect(toasts()).toEqual([]);
 			});
 		});
 

@@ -277,6 +277,7 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 					targetTabId: payload.targetTabId,
 					targetProvider: payload.targetProvider,
 					resumeAgentSessionId: payload.resumeAgentSessionId,
+					carriedContext: payload.carriedContext,
 					userPrompt: payload.userPrompt,
 					transcript: payload.transcript,
 					strategy: payload.strategy,

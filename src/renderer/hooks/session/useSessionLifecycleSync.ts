@@ -1,5 +1,8 @@
 import { applyRelayConversationRuntime } from '../../services/relayConversations';
-import { resumeDeferredProviderTranslations } from '../../services/providerTranslation';
+import {
+	resumeDeferredProviderTranslations,
+	settleInterruptedProviderTranslations,
+} from '../../services/providerTranslation';
 /**
  * useSessionLifecycleSync.ts
  *
@@ -162,7 +165,9 @@ export function useSessionLifecycleSync(
 			};
 		};
 		void whenSessionsLoaded().then(() => {
-			if (!disposed) resumeDeferredProviderTranslations(useSessionStore.getState().sessions);
+			if (disposed) return;
+			resumeDeferredProviderTranslations(useSessionStore.getState().sessions);
+			settleInterruptedProviderTranslations(useSessionStore.getState().sessions);
 		});
 
 		const applyDelta = async (

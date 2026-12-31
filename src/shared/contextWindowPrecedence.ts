@@ -14,7 +14,7 @@
  * same figure for entirely different reasons.
  */
 
-import { getModelContextWindowOverride } from '../../shared/agentConstants';
+import { getModelContextWindowOverride } from './agentConstants';
 
 /** Which rank supplied the resolved window. Ordered highest priority first. */
 export type ContextWindowSource =

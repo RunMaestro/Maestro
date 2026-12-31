@@ -3,10 +3,11 @@ import { resolveAutoTurn } from '../../autoTurn';
 import { resolveCommandTurnSettings } from '../../customCommandLevels';
 import { parseRunOnTarget } from '../../local-models/run-on';
 import { withTurnOverrideSettings, withWireTurnSettings } from '../../queuedTurnSettings';
-import { prepareTabForSend, TranslationSendHeldError } from '../translation/send';
-import type { TranslationServiceSession, NativeTranslationService } from '../translation/service';
+import { prepareTabForSend, TranslationSendWaitError } from '../translation/send';
+import type { NativeTranslationService } from '../translation/service';
 import { projectTabProvider, type ProviderSwitchAgent } from '../agents/providerSwap';
 import { createRuntimeTranslationService } from './translation';
+import { createRuntimeSendHost } from './translation-send';
 /**
  * The runtime's turns: send, queue, stop, and the per-tab event stream (CH-2 to CH-5, gap L10).
  *
@@ -698,26 +699,21 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			if (!held || isSameUserEntry(held, sent)) startedEntries.set(key, item.id);
 		}
 
-		const getTranslationSession = () => {
-			const current = repository.getAgent(agentId);
-			if (!current) throw new Error(`No agent ${agentId}.`);
-			return {
-				...current,
-				aiTabs: (current.aiTabs ?? []).map((tab) => ({
-					...tab,
-					agentSessionId: tab.agentSessionId ?? null,
-				})),
-			} as unknown as TranslationServiceSession;
-		};
 		try {
-			await prepareTabForSend(item.tabId, item.settingsProvider as ToolType, {
-				getSession: getTranslationSession,
-				translate: (request) => translation.run(request),
-				isBusy: () => registry.isBusy(agentId),
-			});
+			await prepareTabForSend(
+				item.tabId,
+				item.settingsProvider as ToolType,
+				createRuntimeSendHost({
+					repository,
+					registry,
+					translation,
+					agentId,
+					tabId: item.tabId,
+					sending: { entryId: item.entryId, queuedItemId: item.id },
+				})
+			);
 		} catch (error) {
-			if (error instanceof TranslationSendHeldError && error.deferred)
-				throw new TurnCollisionError();
+			if (error instanceof TranslationSendWaitError) throw new TurnCollisionError();
 			throw error;
 		}
 		record = repository.getAgent(agentId);

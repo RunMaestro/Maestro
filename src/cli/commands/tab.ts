@@ -74,7 +74,6 @@ import {
 	limitationsNeedingAcceptance,
 	translationHasNoConverter,
 } from '../../shared/maestro-lib/translation/limitations';
-import type { QueuedItemSnapshot } from '../../shared/queueSnapshot';
 import { AGENT_IDS } from '../../shared/agentIds';
 import { AUTO_MODEL, isAutoModel } from '../../shared/autoModel';
 import { asThinkingMode, nextThinkingMode, type ThinkingMode } from '../../shared/types';
@@ -1327,12 +1326,11 @@ const TRANSLATE_PROVIDERS: ReadonlySet<string> = new Set(
 );
 
 /**
- * `maestro-cli tab translate [tab-id]` - one tab's context translation review: the review the
- * Review Translation button on a held queued card (and the review toast) opens in Edit Agent.
- * Without `--apply` it plans and prints why the tab's sends are held; `--apply` commits the
- * translation, which releases the held messages to send. Same bridge operation as
- * `update-agent --provider`, scoped to the tab. `--continue` is the choice the review offers when
- * nothing converts between the two providers.
+ * `maestro-cli tab translate [tab-id]` - inspect or override how one tab's context goes to another
+ * provider. A send does this by itself (`prepareTabForSend()`), so nothing waits on this verb.
+ * Without `--apply` it plans and prints the plan; `--apply` commits the translation now. Same
+ * bridge operation as `update-agent --provider`, scoped to the tab. `--continue` skips the
+ * conversion: the transcript goes as plain text, or the tab starts fresh.
  */
 export async function tabTranslate(
 	tabId: string | undefined,
@@ -1363,10 +1361,9 @@ export async function tabTranslate(
 	const entry = await resolveContextTab(tabId, options.agent, options.json);
 
 	let report: TranslationReport;
-	let held: QueuedItemSnapshot[];
 	try {
-		({ report, held } = await withMaestroClient(async (client) => {
-			const report = await client.sendCommand<TranslationReport>(
+		report = await withMaestroClient((client) =>
+			client.sendCommand<TranslationReport>(
 				{
 					type: 'provider_translation',
 					sessionId: entry.agentId,
@@ -1382,18 +1379,8 @@ export async function tabTranslate(
 				},
 				'provider_translation_result',
 				120000
-			);
-			// Read after the review: a committed one has already released its messages.
-			const queue = await client.sendCommand<{
-				queues?: Array<{ sessionId: string; items?: QueuedItemSnapshot[] }>;
-			}>({ type: 'list_queue', sessionId: entry.agentId }, 'list_queue_result');
-			return {
-				report,
-				held: (queue.queues ?? [])
-					.flatMap((q) => q.items ?? [])
-					.filter((item) => item.tabId === entry.tabId && item.translationHold),
-			};
-		}));
+			)
+		);
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
 		return failFromError(error, options.json);
@@ -1406,15 +1393,8 @@ export async function tabTranslate(
 		);
 
 	if (options.json) {
-		console.log(
-			JSON.stringify({ ...report, agentId: entry.agentId, tabId: entry.tabId, heldMessages: held })
-		);
+		console.log(JSON.stringify({ ...report, agentId: entry.agentId, tabId: entry.tabId }));
 	} else {
-		if (held.length === 0) console.log('No message on this tab is held for a translation review.');
-		else {
-			console.log(`Held for a translation review: ${held.length}`);
-			for (const item of held) console.log(`  ${item.id}: ${item.translationHold?.reason}`);
-		}
 		printTranslationReport(report);
 		for (const notice of report.notices ?? []) console.log(`  ${notice}`);
 		if (fallback && report.success)
@@ -1423,13 +1403,9 @@ export async function tabTranslate(
 					? 'The tab continues with its transcript as plain text ahead of its next message.'
 					: 'The tab continues without its earlier conversation.'
 			);
-		if (
-			!fallback &&
-			((report.plan && translationHasNoConverter(report.plan)) ||
-				held.some((item) => item.translationHold?.unsupported))
-		)
+		if (!fallback && report.plan && translationHasNoConverter(report.plan))
 			console.log(
-				`Nothing converts this conversation. To continue: maestro-cli tab translate ${entry.tabId} --continue <${TRANSLATION_FALLBACKS.join('|')}>`
+				`Nothing converts this conversation: the next send carries its transcript as plain text. To drop it instead: maestro-cli tab translate ${entry.tabId} --continue fresh`
 			);
 		if (
 			!options.apply &&

@@ -1115,7 +1115,7 @@ the spelled-out platforms.
 | `resolveGaugeTokenStats(stats, agentId?)`                                               | Returns the token fields to measure             | Picks the provider occupancy snapshot (`absoluteUsage`) over a turn's summed token spend. Run a stored tab record through it before `calculateContextDisplay`. |
 | `estimateAccumulatedGrowth(currentUsage, outputTokens, cacheReadTokens, contextWindow)` | `(number, number, number, number) => number`    | Conservative growth estimate during tool-heavy turns. Bounded to 1-3% per turn.                                                                                |
 
-### Context Window Precedence (`src/renderer/utils/contextWindowPrecedence.ts`)
+### Context Window Precedence (`src/shared/contextWindowPrecedence.ts`)
 
 **The canonical ranking for "which context window do we divide by".** Any new
 surface that needs the effective window MUST resolve through this rather than

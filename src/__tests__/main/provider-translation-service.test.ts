@@ -959,17 +959,6 @@ describe('single-tab provider translation service', () => {
 					});
 					expect(result.error).toBeUndefined();
 					expect(result.result?.state).toBe('committed');
-					expect(session.providerMigration?.acceptedDirections).toEqual([
-						expect.objectContaining({
-							source: 'codex',
-							destination: 'claude-code',
-							sourceVersion: source.version,
-							destinationVersion: destination.version,
-							warnings: expect.arrayContaining(
-								limitationsNeedingAcceptance(preflight.plan!.limitations).map(canonicalJson)
-							),
-						}),
-					]);
 					journals.push(await (service as any).archive.read('agent', result.plan!.id));
 					const repeated = await service.run({
 						...request,
@@ -2413,6 +2402,54 @@ describe('provider translation operation ownership', () => {
 			});
 			expect(read).not.toHaveBeenCalled();
 			expect(set).not.toHaveBeenCalled();
+		}
+	);
+	it.each([
+		{ committed: false, state: 'failed' },
+		{ committed: true, state: 'recovery-required' },
+	])(
+		'a rollback that is refused leaves the migration $state (committed: $committed)',
+		async ({ committed, state }) => {
+			let session = createMockSession({
+				id: 'agent',
+				providerMigration: {
+					operationId: 'original',
+					tabId: 'tab',
+					destination: 'codex',
+					// Only a commit that landed is stored as needing recovery.
+					state: committed ? 'recovery-required' : 'staging',
+					verification: 'unverified',
+				},
+			});
+			vi.spyOn(TranslationArchive.prototype, 'read').mockResolvedValue({
+				plan: {
+					id: 'original',
+					agentId: 'agent',
+					tabId: 'tab',
+					verification: 'unverified',
+					source: { provider: 'claude-code' },
+					destination: { provider: 'codex' },
+				},
+				state: committed ? 'committed' : 'staged',
+				mappings: [],
+			} as unknown as TranslationJournal);
+			vi.mocked(recoverTranslation).mockRejectedValueOnce(new Error('A staged file changed'));
+			const service = new ProviderTranslationService({
+				sessionsStore: {
+					get: vi.fn(() => [session]),
+					set: vi.fn((_key: string, sessions: (typeof session)[]) => {
+						[session] = sessions;
+					}),
+				},
+			} as unknown as ProviderTranslationDependencies);
+			const report = await service.run({
+				agentId: 'agent',
+				tabId: 'tab',
+				destination: 'codex',
+				action: 'rollback',
+			});
+			expect(report).toMatchObject({ success: false, error: 'A staged file changed' });
+			expect(session.providerMigration?.state).toBe(state);
 		}
 	);
 	it('reports the persisted operation rather than a later dry-run journal', async () => {

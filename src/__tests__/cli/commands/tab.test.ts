@@ -1327,17 +1327,6 @@ describe('tab commands', () => {
 });
 
 describe('tab translate', () => {
-	const HELD = {
-		id: 'q-held',
-		timestamp: 1,
-		tabId: 'tab-cccc',
-		type: 'message',
-		paused: true,
-		translationHold: {
-			provider: 'codex',
-			reason: 'Review context translation before sending this message.',
-		},
-	};
 	const PLAN = {
 		id: 'plan-1',
 		tabId: 'tab-cccc',
@@ -1354,8 +1343,8 @@ describe('tab translate', () => {
 	let consoleSpy: MockInstance;
 	let processExitSpy: MockInstance;
 
-	/** Answers the tab lookup, the translation and the queue read; records what was sent. */
-	function mockTranslate(report: Record<string, unknown>, queueItems: unknown[] = [HELD]) {
+	/** Answers the tab lookup and the translation; records what was sent. */
+	function mockTranslate(report: Record<string, unknown>) {
 		const sent: Array<Record<string, unknown>> = [];
 		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 			action({
@@ -1363,11 +1352,6 @@ describe('tab translate', () => {
 					if (payload.type === 'list_desktop_sessions')
 						return Promise.resolve({ sessions: SESSIONS });
 					sent.push(payload);
-					if (payload.type === 'list_queue')
-						return Promise.resolve({
-							success: true,
-							queues: [{ sessionId: 'agent-1', items: queueItems }],
-						});
 					return Promise.resolve(report);
 				}),
 			} as never)
@@ -1388,7 +1372,7 @@ describe('tab translate', () => {
 
 	const printed = () => consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
 
-	it('plans the tab review by default, says why its sends are held, and how to apply', async () => {
+	it('plans by default, and says how to apply', async () => {
 		const sent = mockTranslate({ success: true, plan: PLAN });
 		await tabTranslate('tab-cc', {});
 		expect(sent[0]).toEqual({
@@ -1400,8 +1384,6 @@ describe('tab translate', () => {
 				acceptTranslationLimitations: false,
 			},
 		});
-		expect(printed()).toContain('Held for a translation review: 1');
-		expect(printed()).toContain(`q-held: ${HELD.translationHold.reason}`);
 		expect(printed()).toContain(
 			'To apply: maestro-cli tab translate tab-cccc --apply --migration-plan plan-1 --accept-translation-limitations'
 		);
@@ -1409,19 +1391,16 @@ describe('tab translate', () => {
 	});
 
 	it('still lists advisory warnings but needs no acceptance to apply them', async () => {
-		mockTranslate(
-			{
-				success: true,
-				plan: {
-					...PLAN,
-					limitations: [
-						{ code: 'untested-version', severity: 'warning', message: 'codex 9.9.9 is untested.' },
-						{ code: 'unverified-native-resume', severity: 'warning', message: 'Unverified.' },
-					],
-				},
+		mockTranslate({
+			success: true,
+			plan: {
+				...PLAN,
+				limitations: [
+					{ code: 'untested-version', severity: 'warning', message: 'codex 9.9.9 is untested.' },
+					{ code: 'unverified-native-resume', severity: 'warning', message: 'Unverified.' },
+				],
 			},
-			[]
-		);
+		});
 		await tabTranslate('tab-cccc', {});
 		expect(printed()).toContain('[warning] untested-version: codex 9.9.9 is untested.');
 		expect(printed()).toContain('[warning] unverified-native-resume: Unverified.');
@@ -1431,8 +1410,8 @@ describe('tab translate', () => {
 		expect(printed()).not.toContain('--accept-translation-limitations');
 	});
 
-	it('--apply sends the reviewed plan and acceptance, and reports the released queue', async () => {
-		const sent = mockTranslate({ success: true, plan: PLAN, result: { state: 'committed' } }, []);
+	it('--apply sends the plan and acceptance', async () => {
+		const sent = mockTranslate({ success: true, plan: PLAN, result: { state: 'committed' } });
 		await tabTranslate('tab-cccc', {
 			apply: true,
 			acceptTranslationLimitations: true,
@@ -1451,7 +1430,6 @@ describe('tab translate', () => {
 			success: true,
 			agentId: 'agent-1',
 			tabId: 'tab-cccc',
-			heldMessages: [],
 		});
 	});
 
@@ -1461,7 +1439,7 @@ describe('tab translate', () => {
 		expect(processExitSpy).toHaveBeenCalledWith(1);
 	});
 
-	it('names the way out when nothing converts the conversation, and offers no --apply', async () => {
+	it('says what the next send does when nothing converts, and offers no --apply', async () => {
 		mockTranslate({
 			success: true,
 			plan: {
@@ -1473,12 +1451,12 @@ describe('tab translate', () => {
 			},
 		});
 		await tabTranslate('tab-cccc', {});
-		expect(printed()).toContain('maestro-cli tab translate tab-cccc --continue <transcript|fresh>');
+		expect(printed()).toContain('the next send carries its transcript as plain text');
 		expect(printed()).not.toContain('To apply:');
 	});
 
 	it('--continue sends the choice alone, and says what the tab does next', async () => {
-		const sent = mockTranslate({ success: true }, []);
+		const sent = mockTranslate({ success: true });
 		await tabTranslate('tab-cccc', { continue: 'Transcript' });
 		expect(sent[0].configPatch).toEqual({
 			tabId: 'tab-cccc',

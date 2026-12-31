@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { calculateContextDisplay, resolveGaugeTokenStats } from '../../utils/contextUsage';
 import { resolveConfiguredContextWindow } from '../../utils/contextWindowResolver';
-import { resolveContextWindow } from '../../utils/contextWindowPrecedence';
+import { resolveContextWindow } from '../../../shared/contextWindowPrecedence';
 import { projectTabProvider, resolveTurnProvider } from '../../utils/providerTabSessions';
 import type { Session, AITab } from '../../types';
 

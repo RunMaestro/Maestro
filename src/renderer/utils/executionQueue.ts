@@ -20,10 +20,8 @@ import type {
 	LogEntry,
 	QueuedItem,
 	QueuedItemEditPatch,
-	QueuedTranslationHold,
 	Session,
 	SessionState,
-	ToolType,
 } from '../types';
 import { generateId } from './ids';
 import { isAutoModel } from '../../shared/autoModel';
@@ -33,7 +31,6 @@ import {
 	steeringTextTooLong,
 } from '../../shared/chatSteering';
 import { queuedItemRunsReadOnly } from '../../shared/queuedTurnSettings';
-import { boundTranslationHoldReason } from '../../shared/maestro-lib/translation/limitations';
 import { supportsNativeSteering } from '../../shared/maestro-lib/providers/native-control';
 import {
 	findQueueMergeTarget,
@@ -421,10 +418,6 @@ export function recoverQueuedItem(item: QueuedItem, existing?: QueuedItem): Queu
  * there, still editable, still one click from Force Send, but not spinning the
  * queue against a wall.
  *
- * `translationHold` says the failure was a context translation that needs the
- * user's review. The restored item carries it (the card's Review Translation
- * button, `queue list`); any other failure clears a hold an earlier attempt left.
- *
  * `waitForConnection` is a dispatch the web-desktop bridge refused locally while
  * it reconnects (`isBridgeNotSentError`): the host never received it. The tab is
  * released (nothing runs) and the item comes back `waitingForConnection`, not
@@ -435,7 +428,6 @@ export function applyQueuedItemDispatchFailure(
 	item: QueuedItem,
 	opts: {
 		collision: boolean;
-		translationHold?: QueuedTranslationHold;
 		waitForConnection?: boolean;
 	}
 ): Session {
@@ -451,13 +443,12 @@ export function applyQueuedItemDispatchFailure(
 		? dropConsultHold(released.executionQueue ?? [], item.tabId)
 		: (released.executionQueue ?? []);
 	const existing = queue.find((queued) => queued.id === item.id);
-	const held = withTranslationHold(item, opts.translationHold);
 	const restored = recoverQueuedItem(
 		opts.collision
-			? held
+			? item
 			: opts.waitForConnection
-				? { ...held, waitingForConnection: true }
-				: { ...held, paused: true },
+				? { ...item, waitingForConnection: true }
+				: { ...item, paused: true },
 		existing
 	);
 	const executionQueue = existing
@@ -467,46 +458,21 @@ export function applyQueuedItemDispatchFailure(
 	return { ...released, executionQueue };
 }
 
-/** `item` with `hold` as its translation hold, or with none. */
-function withTranslationHold(item: QueuedItem, hold?: QueuedTranslationHold): QueuedItem {
-	const { translationHold: _previous, ...rest } = item;
-	return hold ? { ...rest, translationHold: hold } : rest;
-}
-
 /**
- * A loaded queue with every translation hold reason cut to size: older builds stored one line per
- * native record. The hold and its message stay. The same array when nothing was oversized.
+ * A loaded queue with the messages an older build held for a context translation review running
+ * again: a send converts or carries its context by itself now (`prepareTabForSend()`). The same
+ * array when it holds none.
  */
-export function boundStoredTranslationHolds(queue: QueuedItem[]): QueuedItem[] {
-	let changed = false;
-	const next = queue.map((item) => {
-		const hold = item.translationHold;
-		// Stored data: a row saved without a reason has nothing to cut.
-		if (typeof hold?.reason !== 'string') return item;
-		const reason = boundTranslationHoldReason(hold.reason);
-		if (reason === hold.reason) return item;
-		changed = true;
-		return { ...item, translationHold: { ...hold, reason } };
+export function releaseStoredTranslationHolds(queue: QueuedItem[]): QueuedItem[] {
+	const isHeld = (item: QueuedItem) => 'translationHold' in item;
+	if (!queue.some(isHeld)) return queue;
+	return queue.map((item) => {
+		if (!isHeld(item)) return item;
+		const { translationHold: _hold, ...released } = item as QueuedItem & {
+			translationHold?: unknown;
+		};
+		return { ...released, paused: false };
 	});
-	return changed ? next : queue;
-}
-
-/**
- * The queue once a context translation to `provider` committed for `tabIds`: the
- * messages that translation held run again. The review was the user's go-ahead,
- * so each comes back un-paused and the queue drains it.
- */
-export function releaseTranslationHolds(
-	queue: QueuedItem[],
-	tabIds: ReadonlySet<string>,
-	provider: ToolType
-): QueuedItem[] {
-	if (!queue.some((item) => item.translationHold && tabIds.has(item.tabId))) return queue;
-	return queue.map((item) =>
-		item.translationHold?.provider === provider && tabIds.has(item.tabId)
-			? { ...withTranslationHold(item), paused: false }
-			: item
-	);
 }
 
 /**
@@ -844,8 +810,7 @@ export type ForceSendBlockedReason =
 	| 'no-target-tab'
 	| 'target-tab-busy'
 	| 'needs-forced-parallel'
-	| 'awaiting-consult'
-	| 'translation-review';
+	| 'awaiting-consult';
 
 export interface ForceSendEligibility extends QueueBusyContext {
 	/** Sending now means running alongside another tab's in-flight turn. */
@@ -862,18 +827,10 @@ export interface ForceSendEligibility extends QueueBusyContext {
  * breaks the sequential-per-agent rule that keeps two turns off the same files,
  * so that case stays gated behind the Forced Parallel Execution setting. Every
  * other case (jumping the queue order, releasing a held item) is always allowed.
- *
- * An item held for a context translation review (`translationHold`) is not: every send of it
- * passes the same translation gate, so a forced send fails exactly as the held one did. Sending
- * it WITHOUT the translated context would start the tab over on the new provider, which is
- * Switch Without Conversion, not Force Send. Review Translation is its way out.
  */
 export function getForceSendEligibility(
 	session: Session,
-	item: Pick<
-		QueuedItem,
-		'id' | 'tabId' | 'awaitingConsult' | 'pendingAdmissionId' | 'translationHold'
-	>,
+	item: Pick<QueuedItem, 'id' | 'tabId' | 'awaitingConsult' | 'pendingAdmissionId'>,
 	opts: { forcedParallelEnabled: boolean }
 ): ForceSendEligibility {
 	const busy = getQueueBusyContext(session, item);
@@ -884,15 +841,13 @@ export function getForceSendEligibility(
 		? 'pending-admission'
 		: item.awaitingConsult
 			? 'awaiting-consult'
-			: item.translationHold
-				? 'translation-review'
-				: !resolveQueuedItemTarget(session, item)
-					? 'no-target-tab'
-					: busy.targetTabBusy
-						? 'target-tab-busy'
-						: requiresParallel && !opts.forcedParallelEnabled
-							? 'needs-forced-parallel'
-							: undefined;
+			: !resolveQueuedItemTarget(session, item)
+				? 'no-target-tab'
+				: busy.targetTabBusy
+					? 'target-tab-busy'
+					: requiresParallel && !opts.forcedParallelEnabled
+						? 'needs-forced-parallel'
+						: undefined;
 	return { ...busy, requiresParallel, canForce: !blockedReason, blockedReason };
 }
 
@@ -904,9 +859,7 @@ export function getForceSendEligibility(
  * cannot act on from the card: an item with no tab left to run on could never be
  * sent, and an item whose own tab is already mid-turn is simply waiting its turn
  * - a tab runs one turn at a time, so the wait resolves itself and offering
- * "Force Send" there reads as a control that refuses to work. A message held for
- * a translation review has its own control on the card (Review Translation), and
- * a Force Send beside it could only fail the same way. Only
+ * "Force Send" there reads as a control that refuses to work. Only
  * `needs-forced-parallel` stays visible (dimmed), because clicking it opens
  * ForcedParallelRequiredModal, which links straight to the setting that unlocks it.
  *
@@ -921,8 +874,7 @@ export function shouldOfferForceSend(
 		eligibility.blockedReason !== 'no-target-tab' &&
 		eligibility.blockedReason !== 'target-tab-busy' &&
 		eligibility.blockedReason !== 'awaiting-consult' &&
-		eligibility.blockedReason !== 'pending-admission' &&
-		eligibility.blockedReason !== 'translation-review'
+		eligibility.blockedReason !== 'pending-admission'
 	);
 }
 
@@ -948,8 +900,6 @@ export function getForceSendTitle(eligibility: ForceSendEligibility): string {
 			return 'This message has no tab left to run on';
 		case 'awaiting-consult':
 			return 'Waiting for the consulted agent to reply - this runs as soon as it does';
-		case 'translation-review':
-			return 'This message waits on a context translation review - Review Translation sends it';
 		default:
 			return eligibility.requiresParallel
 				? `Send now, running in parallel with ${otherBusyCount} other working tab${otherBusyCount === 1 ? '' : 's'}`

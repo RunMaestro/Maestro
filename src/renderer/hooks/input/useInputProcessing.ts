@@ -1,9 +1,6 @@
 import { getAgentCommands } from '../../utils/agentCommands';
-import {
-	prepareProviderTranslationForSend,
-	translationHoldOf,
-} from '../../services/providerTranslation';
-import { TranslationSendHeldError } from '../../../shared/maestro-lib/translation/send';
+import { prepareProviderTranslationForSend } from '../../services/providerTranslation';
+import { TranslationSendWaitError } from '../../../shared/maestro-lib/translation/send';
 import { applyQueuedItemDispatchFailure } from '../../utils/executionQueue';
 import { pendingTranslationSource } from '../../../shared/maestro-lib/translation/send';
 import { typedFields, type TypedMark } from '../../../shared/typedWords';
@@ -1905,7 +1902,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						await prepareProviderTranslationForSend(
 							resolvedSessionId,
 							directQueuedItem.tabId!,
-							directQueuedItem.turnSettings!.provider!
+							directQueuedItem.turnSettings!.provider!,
+							{ entryId: newEntry.id }
 						);
 						const currentSession =
 							getSessionById(resolvedSessionId) ??
@@ -2054,11 +2052,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								error
 							);
 						}
-						if (error instanceof TranslationSendHeldError) {
-							const targetRunning =
-								error.deferred &&
-								(await probeSessionAiProcesses(resolvedSessionId, directQueuedItem.tabId))
-									.targetTabActive;
+						if (error instanceof TranslationSendWaitError) {
+							// It goes back in the queue, runnable: whatever it waits for sends it.
+							const targetRunning = (
+								await probeSessionAiProcesses(resolvedSessionId, directQueuedItem.tabId)
+							).targetTabActive;
 							updateSessionWith(resolvedSessionId, (s) => {
 								const recovered = applyQueuedItemDispatchFailure(
 									{
@@ -2069,22 +2067,14 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 										})),
 									},
 									directQueuedItem,
-									{
-										collision: targetRunning,
-										translationHold: translationHoldOf(
-											error,
-											directQueuedItem.turnSettings!.provider!
-										),
-									}
+									{ collision: targetRunning }
 								);
-								return error.deferred
-									? {
-											...recovered,
-											executionQueue: recovered.executionQueue.map((item) =>
-												item.id === directQueuedItem.id ? { ...item, paused: false } : item
-											),
-										}
-									: recovered;
+								return {
+									...recovered,
+									executionQueue: recovered.executionQueue.map((item) =>
+										item.id === directQueuedItem.id ? { ...item, paused: false } : item
+									),
+								};
 							});
 							return;
 						}

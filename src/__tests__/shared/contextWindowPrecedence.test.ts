@@ -11,7 +11,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	resolveContextWindow,
 	isStoredContextWindowOverridden,
-} from '../../../renderer/utils/contextWindowPrecedence';
+} from '../../shared/contextWindowPrecedence';
 
 describe('resolveContextWindow', () => {
 	it('ranks a [1m] model marker above everything', () => {

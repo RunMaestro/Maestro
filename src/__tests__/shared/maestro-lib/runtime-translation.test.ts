@@ -144,7 +144,7 @@ describe('headless translate at send', () => {
 		expect((await plan()).error).toContain('symlink');
 	});
 
-	it('holds warnings, then uses the shared native transaction and resumes its output', async () => {
+	it('records warnings, uses the shared native transaction at once and resumes its output', async () => {
 		const root = await fs.realpath(
 			await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-translation-'))
 		);
@@ -229,50 +229,6 @@ describe('headless translate at send', () => {
 			fence: () => ({ ok: true as const }),
 			deps: { runAgentTurn },
 		};
-		const held = createRuntimeTurns(options);
-		try {
-			const sent = await held.api.send('agent', 'tab', { text: 'Held message stays intact' });
-			expect(sent.ok).toBe(false);
-			expect(runAgentTurn).not.toHaveBeenCalled();
-			expect(await held.api.queue.list('agent')).toMatchObject({
-				ok: true,
-				value: [{ text: 'Held message stays intact', paused: true }],
-			});
-			expect(repository.getTab('agent', 'tab')?.logs).toHaveLength(1);
-		} finally {
-			held.dispose();
-		}
-
-		const service = createRuntimeTranslationService(paths, repository, registry);
-		expect(await findCodexSessionFile('source', codexRoot)).toBe(sourceFile);
-		const planned = await service.run({
-			agentId: 'agent',
-			tabId: 'tab',
-			destination: 'claude-code',
-			action: 'plan',
-		});
-		expect(planned.plan?.status, JSON.stringify(planned.plan?.limitations ?? planned.error)).toBe(
-			'ready'
-		);
-		const plan = planned.plan!;
-		await repository.updateTranslation('agent', (agent) => ({
-			...agent,
-			providerMigration: {
-				operationId: 'previous',
-				destination: 'claude-code',
-				state: 'committed',
-				verification: 'unverified',
-				acceptedDirections: [
-					{
-						source: plan.source.provider,
-						destination: plan.destination.provider,
-						sourceVersion: plan.source.version,
-						destinationVersion: plan.destination.version,
-						warnings: plan.limitations.filter((l) => l.severity === 'warning').map(canonicalJson),
-					},
-				],
-			} satisfies ProviderMigrationState,
-		}));
 		const ready = createRuntimeTurns(options);
 		try {
 			const sent = await ready.api.send('agent', 'tab', { text: 'Continue the same context' });
@@ -296,10 +252,6 @@ describe('headless translate at send', () => {
 				},
 			});
 			expect(await fs.readFile(sourceFile, 'utf8')).toBe(native);
-			expect(
-				(repository.getAgent('agent')!.providerMigration as ProviderMigrationState)
-					.acceptedDirections
-			).toHaveLength(1);
 		} finally {
 			ready.dispose();
 		}

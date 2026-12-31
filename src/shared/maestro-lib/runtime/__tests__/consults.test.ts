@@ -200,7 +200,7 @@ describe('runtime consults', () => {
 			expect(provider.callsFor('consult')[0].spec.args).not.toContain('active-codex');
 		});
 
-		it('holds an untranslated consult instead of starting an empty provider session', async () => {
+		it('carries an earlier consult that cannot convert as text, once', async () => {
 			const runtime = await start(ANSWER, [
 				agentRecord('a2', 'Beta', work, {
 					aiTabs: [
@@ -208,7 +208,10 @@ describe('runtime consults', () => {
 							id: 'consult',
 							tabProvider: 'claude-code',
 							agentSessionId: null,
-							logs: [],
+							logs: [
+								{ id: 'q', timestamp: 1, source: 'user', text: 'The codeword is PELICAN.' },
+								{ id: 'a', timestamp: 2, source: 'ai', text: 'Noted.' },
+							],
 							hidden: true,
 							pendingTranslation: 'codex',
 							consultOrigin: {
@@ -219,10 +222,12 @@ describe('runtime consults', () => {
 					],
 				}),
 			]);
-			expect(
-				errorOf(await runtime.consults.ask({ targetAgentId: 'a2', question: 'Continue' })).code
-			).toBe('rejected');
-			expect(provider.callsFor('consult')).toHaveLength(0);
+			value(await runtime.consults.ask({ targetAgentId: 'a2', question: 'What was it?' }));
+			value(await runtime.consults.ask({ targetAgentId: 'a2', question: 'And now?' }));
+			const [first, second] = provider.callsFor('consult').map((call) => JSON.stringify(call));
+			expect(first).toContain('The codeword is PELICAN.');
+			expect(first.split('What was it?')).toHaveLength(2);
+			expect(second).not.toContain('PELICAN');
 		});
 
 		it.each([

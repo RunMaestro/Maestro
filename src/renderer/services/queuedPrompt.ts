@@ -73,7 +73,6 @@ import { generateId } from '../utils/ids';
 import type { ConsultChain } from '../../shared/consultBudget';
 import { logger } from '../utils/logger';
 import { canonicalJson } from '../../shared/canonicalJson';
-import { boundTranslationHoldReason } from '../../shared/maestro-lib/translation/limitations';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
 import { resumeSelectionKey, matchesNativeSessionBinding } from './resumableSession';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -1086,9 +1085,6 @@ export function sendQueuedItemNow(
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	const item = session?.executionQueue?.find((i) => i.id === itemId);
 	if (!session || !item || item.pendingAdmissionId) return false;
-	// Its send would meet the same translation gate and be held again, saying nothing.
-	if (item.translationHold)
-		return refuseTranslationHeldSend(sessionId, item.tabId, item.translationHold);
 
 	const { targetTabBusy, otherBusyTabs } = getQueueBusyContext(session, item);
 	if (targetTabBusy) return false;
@@ -1111,32 +1107,6 @@ export function sendQueuedItemNow(
 		logger.error('[ForceSend] Dispatch failed, item returned to queue', undefined, err);
 	});
 	return true;
-}
-
-/**
- * Say why a message held for a translation review did not send, and point at the review. A
- * Force Send cannot skip the translation (see `getForceSendEligibility`); the toast's click
- * opens the same review the card's Review Translation button does.
- */
-function refuseTranslationHeldSend(
-	sessionId: string,
-	tabId: string,
-	hold: NonNullable<QueuedItem['translationHold']>
-): false {
-	const reason = boundTranslationHoldReason(hold.reason);
-	notifyToast({
-		color: 'yellow',
-		title: hold.unsupported
-			? 'Choose how this tab continues first'
-			: 'Review the context translation first',
-		message: hold.unsupported
-			? reason
-			: `This message waits on a context translation review, and Force Send cannot skip it. ${reason}`,
-		sessionId,
-		tabId,
-		clickAction: { kind: 'review-translation', sessionId, tabId, provider: hold.provider },
-	});
-	return false;
 }
 
 /**
@@ -1171,8 +1141,8 @@ export async function sendQueuedItemNowSettled(
 		return completion;
 	});
 	if (!started) return false;
-	// A dispatch can return the item to the queue for translation review or a
-	// failed spawn. Acknowledging removal before it settles reported a send
+	// A dispatch can return the item to the queue while the tab's context waits
+	// to translate, or after a failed spawn. Acknowledging removal before it settles reported a send
 	// that never reached the provider.
 	try {
 		if ((await completion) === false) return false;

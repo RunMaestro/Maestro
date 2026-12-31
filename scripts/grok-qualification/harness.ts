@@ -266,7 +266,7 @@ import {
 	estimateContextUsage,
 } from '../../src/shared/maestro-lib/parsers/usage-aggregator';
 import { COMBINED_CONTEXT_AGENTS, getContextWindowForAgent } from '../../src/shared/agentConstants';
-import { resolveContextWindow } from '../../src/renderer/utils/contextWindowPrecedence';
+import { resolveContextWindow } from '../../src/shared/contextWindowPrecedence';
 import { createOutputParser } from '../../src/shared/maestro-lib/parsers/parser-factory';
 import {
 	isBlankEnvValue,
