@@ -52,7 +52,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { releaseCascadeLock, takeCascadeLock } from './lib/cascade-lock.mjs';
+import {
+	LAND_LOCK,
+	releaseCascadeLock,
+	runningCascadePid,
+	takeCascadeLock,
+} from './lib/cascade-lock.mjs';
 import {
 	COMMAND_TURN,
 	STAGES,
@@ -275,6 +280,15 @@ function isPushRunning() {
 	});
 }
 
+/** A lander that started first may still land commits. A new one does not start during a cascade. */
+function waitForLander(stage) {
+	const deadline = Date.now() + WAIT_TIMEOUT_SEC * 1000;
+	for (let pid; (pid = runningCascadePid(LAND_LOCK)); spawnSync('sleep', ['10'])) {
+		report(stage, { activity: `Waiting for the lander (pid ${pid})` });
+		if (Date.now() >= deadline) throw new Stop(`the lander (pid ${pid}) did not finish`);
+	}
+}
+
 /** Until a running push ends, git cannot say whether a stage passed or what it still needs. */
 function waitForPush(stage) {
 	const deadline = Date.now() + PUSH_TIMEOUT_MS;
@@ -406,6 +420,7 @@ function runStage(stage) {
 		if (problem) throw new Stop(problem, { agentId: stage.agent.id, tabId: stage.tabId });
 	};
 	report(stage, { status: 'active', startedAt: Date.now() });
+	waitForLander(stage);
 	for (const agent of [...stage.neighbors, stage.agent]) {
 		report(stage, { activity: `Waiting for ${agent.name} to go idle` });
 		waitForIdle(agent);

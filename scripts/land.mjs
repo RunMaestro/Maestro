@@ -37,7 +37,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { releaseCascadeLock, runningCascadePid, takeCascadeLock } from './lib/cascade-lock.mjs';
+import {
+	LAND_LOCK,
+	releaseCascadeLock,
+	runningCascadePid,
+	takeCascadeLock,
+} from './lib/cascade-lock.mjs';
 import { agentsIn } from './lib/checkout-agents.mjs';
 import {
 	FOREIGN_COMMITS,
@@ -59,7 +64,6 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = process.env.MAESTRO_LAND_REPO || ROOT;
 const CLI =
 	process.env.MAESTRO_CLI || '/Applications/Maestro.app/Contents/Resources/maestro-cli.js';
-const LOCK = path.join(passesDir(), 'land.lock');
 const TEMP_PREFIX = 'maestro-land-';
 /** How often to start over because origin moved. After that the next landing takes it. */
 const MAX_ATTEMPTS = 3;
@@ -113,8 +117,8 @@ const unpushed = (branch) => count(`origin/${branch}..${branch}`);
 // ---- What a failed landing leaves behind for the next one ----
 
 const stateFile = (branch) => path.join(passesDir(), `land-${branch}.json`);
-/** The PR this lander opened and has not seen the end of. */
-const prFile = (branch) => path.join(passesDir(), `land-${branch}-pr.json`);
+/** The commit that passed here and went to a PR, until that PR is done. */
+const testedFile = (branch) => path.join(passesDir(), `land-${branch}-tested.json`);
 const logFile = (branch) => path.join(passesDir(), `land-${branch}.log`);
 
 function readJson(file) {
@@ -285,17 +289,20 @@ async function diagnose(landing, checkout, { tip, base, output }) {
 	}
 
 	log(`${branch}: ${files.length} test file(s) failed, looking for the commit`);
+	// Each commit is run with its own packages: one of them may be what broke the test.
 	git(checkout, 'checkout', '--quiet', '--force', '--detach', base);
+	await installPackages(branch, checkout);
 	if (await filesFail(branch, checkout, files)) {
 		const reason = `origin/${branch} fails these tests on its own, without the unpushed commits`;
-		throw new NotLanded(reason, { commits: [], files });
+		throw new NotLanded(reason, { commits: [], files, tests: files });
 	}
 	const culprit = await firstFailing(commits, async (sha) => {
 		// One that conflicts on its own cannot be run. A later commit resolved it, so look there.
 		if (!mergeOrigin(branch, checkout, sha, base)) return false;
+		await installPackages(branch, checkout);
 		return filesFail(branch, checkout, files);
 	});
-	throw new NotLanded('tests fail', { commits: [culprit], files });
+	throw new NotLanded('tests fail', { commits: [culprit], files, tests: files });
 }
 
 /** Run the full check on HEAD of the checkout. Returns when it passed, throws when it did not. */
@@ -356,9 +363,7 @@ function openPr(branch, commit, commits) {
 	const url = gh(
 		...['pr', 'create', '--base', branch, '--head', head, '--title', title, '--body', body]
 	);
-	const pr = { head, url, number: url.match(/\/(\d+)\s*$/)[1] };
-	fs.writeFileSync(prFile(branch), `${JSON.stringify({ branch, commit, commits, pr })}\n`);
-	return pr;
+	return { head, url, number: url.match(/\/(\d+)\s*$/)[1] };
 }
 
 const PR_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
@@ -393,16 +398,23 @@ async function pollPr(number, timeoutMs, done) {
 async function landThroughQueue({ branch, commit, commits, pr }) {
 	log(`${branch}: ${pr.url} waits for CI`);
 	const fail = (reason) => {
-		fs.rmSync(prFile(branch), { force: true });
+		fs.rmSync(testedFile(branch), { force: true });
 		succeeds(() =>
 			gh('pr', 'close', pr.number, '--delete-branch', '--comment', `Not landed: ${reason}.`)
 		);
 		throw new NotLanded(reason, { commits, files: [], pr: pr.url });
 	};
-	const { ci } = await pollPr(pr.number, CI_TIMEOUT_MS, (now) => now.ci !== null);
-	if (ci !== 'SUCCESS') fail(ci ? 'it passed on this Mac and failed in CI' : 'CI did not finish');
-	const mergeArgs = [path.join(ROOT, 'scripts', 'merge-pr.mjs'), pr.number, commit];
-	if (!succeeds(() => exec(process.execPath, mergeArgs))) fail('GitHub refused to queue it');
+	const { ci, state, isInMergeQueue } = await pollPr(
+		pr.number,
+		CI_TIMEOUT_MS,
+		(now) => now.ci !== null || now.state !== 'OPEN'
+	);
+	// A lander that was stopped may have queued it already.
+	if (state === 'OPEN' && !isInMergeQueue) {
+		if (ci !== 'SUCCESS') fail(ci ? 'it passed on this Mac and failed in CI' : 'CI did not finish');
+		const mergeArgs = [path.join(ROOT, 'scripts', 'merge-pr.mjs'), pr.number, commit];
+		if (!succeeds(() => exec(process.execPath, mergeArgs))) fail('GitHub refused to queue it');
+	}
 	log(`${branch}: ${pr.url} is in the merge queue`);
 	// A PR leaves the queue a moment before it reads as merged, so ask twice.
 	const left = (now) => now.state !== 'OPEN' || !now.isInMergeQueue;
@@ -410,7 +422,7 @@ async function landThroughQueue({ branch, commit, commits, pr }) {
 	await pollPr(pr.number, QUEUE_TIMEOUT_MS, left);
 	await sleep(POLL_MS);
 	if (readPr(pr.number).state !== 'MERGED') fail('the merge queue dropped it');
-	fs.rmSync(prFile(branch), { force: true });
+	fs.rmSync(testedFile(branch), { force: true });
 	succeeds(() => gh('api', '-X', 'DELETE', `repos/{owner}/{repo}/git/refs/heads/${pr.head}`));
 }
 
@@ -449,7 +461,7 @@ function settle(branch) {
  * commits they read here, under any branch name.
  */
 function prWith(branch, tip) {
-	const fields = 'number,headRefOid,isCrossRepository';
+	const fields = 'number,url,headRefName,headRefOid,isCrossRepository';
 	const open = JSON.parse(
 		gh('pr', 'list', '--base', branch, '--state', 'open', '--limit', '100', '--json', fields)
 	);
@@ -503,9 +515,11 @@ async function landBranch(landing, { dryRun }) {
 			if (open) {
 				// A lander that was stopped may have left it. Follow it only when the record made
 				// here says this commit was tested, never because of what GitHub says about it.
-				const own = readJson(prFile(branch));
-				const isOwn = own?.pr.number === String(open.number) && own.commit === open.headRefOid;
-				if (isOwn && !dryRun) return { pr: own, what: own.pr.url };
+				const commit = open.headRefOid;
+				if (!dryRun && readJson(testedFile(branch))?.commit === commit) {
+					const pr = { head: open.headRefName, url: open.url, number: String(open.number) };
+					return { pr: { branch, commit, commits, pr }, what: commit.slice(0, 10) };
+				}
 				return { result: `nothing to do: PR #${open.number} already has its commits` };
 			}
 			assertBelongs(branch, tip, base);
@@ -516,7 +530,7 @@ async function landBranch(landing, { dryRun }) {
 				throw new NotLanded(`it conflicts with origin/${branch}`, { commits, files: [] });
 			}
 			await installPackages(branch, checkout);
-			if (failure?.files.length > 0 && (await filesFail(branch, checkout, failure.files))) {
+			if (failure?.tests.length > 0 && (await filesFail(branch, checkout, failure.tests))) {
 				if (!dryRun) writeFailure(branch, { ...failure, tip, base });
 				throw new NotLanded(`still waits for a fix: ${failure.reason}`);
 			}
@@ -543,6 +557,8 @@ async function landBranch(landing, { dryRun }) {
 			}
 			if (landing.queue) {
 				const head = landHead(branch, commit);
+				// Before the first remote step, so a stop after it leaves a PR that can be followed.
+				fs.writeFileSync(testedFile(branch), `${JSON.stringify({ commit })}\n`);
 				if (!(await push(branch, checkout, commit, head))) {
 					throw new NotLanded(`could not push ${head}`);
 				}
@@ -560,6 +576,18 @@ async function landBranch(landing, { dryRun }) {
 	}
 }
 
+/** The tab that made a commit, or null. An older app has no `search` verb, and then nobody knows. */
+function findAuthor(sha, agents) {
+	try {
+		const { hits } = JSON.parse(cli('search', 'search', sha.slice(0, 10), '--json'));
+		const checkouts = worktrees().map(({ dir }) => dir);
+		return authorTab(hits, agents, checkouts);
+	} catch (error) {
+		log(`could not look up who wrote ${sha.slice(0, 10)}: ${firstLine(error)}`);
+		return null;
+	}
+}
+
 /** Give a failure to the agent that wrote the commit, or to the branch's own agent. */
 function sendFix({ branch }, error) {
 	const cwd = checkoutOf(branch);
@@ -567,14 +595,10 @@ function sendFix({ branch }, error) {
 	const { commits, files, pr } = error.fix;
 	const request = { branch, cwd, commits, files, reason: error.message, log: logFile(branch), pr };
 	const message = fixRequest(request);
-	if (commits.length === 1) {
-		const { hits } = JSON.parse(cli('search', 'search', commits[0].slice(0, 10), '--json'));
-		const checkouts = worktrees().map(({ dir }) => dir);
-		const tab = authorTab(hits, agents, checkouts);
-		if (tab) {
-			cli('dispatch', tab.agentId, message, '--tab', tab.tabId, '--queue', '--background');
-			return `sent to tab ${tab.tabId}`;
-		}
+	const tab = commits.length === 1 && findAuthor(commits[0], agents);
+	if (tab) {
+		cli('dispatch', tab.agentId, message, '--tab', tab.tabId, '--queue', '--background');
+		return `sent to tab ${tab.tabId}`;
 	}
 	const [runner] = agentsIn(cwd, agents).runners;
 	if (!runner) return 'found no agent to send it to';
@@ -597,10 +621,10 @@ function reportFailure(landing, error, dryRun) {
 	if (dryRun) return result;
 	try {
 		if (fix) {
-			// Only what a new commit can cure waits for one. The rest is tried again next time.
-			const blamed = fix.commits.length > 0;
-			writeFailure(branch, { tip, base, blamed, reason: error.message, files: fix.files });
 			result += `; ${sendFix(landing, error)}`;
+			// Only what a new commit can cure waits for one, and only once somebody was told.
+			const blamed = fix.commits.length > 0;
+			writeFailure(branch, { tip, base, blamed, reason: error.message, tests: fix.tests ?? [] });
 		}
 		toast(`${branch}: ${result}`);
 	} catch (problem) {
@@ -668,7 +692,7 @@ async function tick() {
 		const failure = readFailure(branch);
 		return failure && failure.tip !== git(REPO, 'rev-parse', `refs/heads/${branch}`);
 	});
-	return retry.length > 0 ? land(retry, { dryRun: false }) : code;
+	return Math.max(code, await land(retry, { dryRun: false }));
 }
 
 function parseArgs(args) {
@@ -689,18 +713,18 @@ async function main() {
 		console.error(USAGE);
 		return 2;
 	}
-	const cascade = runningCascadePid();
-	if (cascade) {
-		console.log(`A cascade is running (pid ${cascade}); it pushes these branches itself.`);
-		return options.tick ? 0 : 2;
-	}
 	fs.mkdirSync(passesDir(), { recursive: true });
-	const holder = takeCascadeLock(LOCK);
+	const holder = takeCascadeLock(LAND_LOCK);
 	if (holder) {
 		console.log(`A lander is already running (pid ${holder}).`);
 		return options.tick ? 0 : 2;
 	}
 	try {
+		const cascade = runningCascadePid();
+		if (cascade) {
+			console.log(`A cascade is running (pid ${cascade}); it pushes these branches itself.`);
+			return options.tick ? 0 : 2;
+		}
 		removeLeftovers();
 		if (options.tick) return await tick();
 		const chosen = LANDINGS.filter(
@@ -708,7 +732,7 @@ async function main() {
 		);
 		return await land(chosen, options);
 	} finally {
-		releaseCascadeLock(LOCK);
+		releaseCascadeLock(LAND_LOCK);
 	}
 }
 

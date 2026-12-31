@@ -56,14 +56,21 @@ else if (args[1] === 'create') {
 } else if (args[1] === 'close') save({ ...state, state: 'CLOSED' });
 else if (args[1] === 'graphql') {
 	const query = args.find((arg) => arg.startsWith('query='));
-	if (query.includes('enqueuePullRequest')) {
+	if (query.includes('enqueuePullRequest') && state.isInMergeQueue) process.exit(1);
+	else if (query.includes('enqueuePullRequest')) {
 		execFileSync('git', ['-C', ORIGIN, 'update-ref', 'refs/heads/' + state.base, state.headRefOid]);
 		save({ ...state, state: 'MERGED' });
 		console.log('{"data":{}}');
 	} else {
+		// The queue is done with a PR the second time somebody looks.
+		if (state.seen && state.isInMergeQueue) {
+			execFileSync('git', ['-C', ORIGIN, 'update-ref', 'refs/heads/' + state.base, state.headRefOid]);
+			Object.assign(state, { state: 'MERGED', isInMergeQueue: false });
+		}
+		save({ ...state, seen: true });
 		const checkRuns = { nodes: [{ status: 'COMPLETED', conclusion: CI_RESULT || null }] };
 		const commit = { checkSuites: { nodes: [{ checkRuns }] } };
-		const pullRequest = { id: 'PR', isMergeQueueEnabled: true, state: state.state, isInMergeQueue: false, commits: { nodes: [{ commit }] } };
+		const pullRequest = { id: 'PR', isMergeQueueEnabled: true, state: state.state, isInMergeQueue: Boolean(state.isInMergeQueue), commits: { nodes: [{ commit }] } };
 		console.log(JSON.stringify({ data: { repository: { pullRequest } } }));
 	}
 }
@@ -73,6 +80,10 @@ const FAKE_CLI = `
 import fs from 'node:fs';
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.CLI_LOG, JSON.stringify(args) + '\\n');
+if (args[0] === process.env.CLI_REFUSES) {
+	console.error("error: unknown command '" + args[0] + "'");
+	process.exit(1);
+}
 if (args[0] === 'list') console.log(process.env.AGENTS);
 if (args[0] === 'search') console.log(JSON.stringify({ hits: JSON.parse(process.env.HITS ?? '[]') }));
 `;
@@ -301,6 +312,26 @@ describe.skipIf(process.platform === 'win32')('land.mjs', () => {
 	);
 
 	it(
+		'still tells somebody when the author cannot be looked up or the app does not answer',
+		async () => {
+			commit(at('acappella'), { 't/bad.test.mjs': 'process.exit(1)' }, 'bad');
+
+			// The app takes no message: nobody knows, so the next run must try again.
+			await land([], { CLI_REFUSES: 'dispatch' });
+			// An app without the search verb: the branch's own agent gets it.
+			const { output } = await land([], { CLI_REFUSES: 'search' });
+
+			expect(output).toContain('sent to acappella');
+			const last = sent('dispatch').at(-1);
+			expect(last[1]).toBe('acappella-agent');
+			expect(last).toContain('--new-tab');
+			await land([]);
+			expect(sent('dispatch')).toHaveLength(2);
+		},
+		TIMEOUT
+	);
+
+	it(
 		'blames no commit for a test that origin already fails',
 		async () => {
 			pushElsewhere('acappella', { 't/broken.test.mjs': 'process.exit(1)' }).push();
@@ -334,6 +365,50 @@ describe.skipIf(process.platform === 'win32')('land.mjs', () => {
 			expect(code).toBe(0);
 			expect(fullChecks()).toHaveLength(2);
 			expect(originHas('refs/heads/acappella')).toBe(tip);
+		},
+		TIMEOUT
+	);
+
+	it(
+		'takes a new commit after a failure outside the tests',
+		async () => {
+			// Not a test file, and named in the output the way Prettier does it.
+			const source =
+				"if (process.argv.length < 3 && fs.readFileSync('style.txt', 'utf-8') !== 'ok') {";
+			const lint = CHECKS.replace(
+				'let failed = 0;',
+				`${source} console.log('[warn] style.txt'); process.exit(1); }\nlet failed = 0;`
+			);
+			const strict = lint.replace(
+				'const files =',
+				"if (named.some((name) => !name.includes('.test.'))) process.exit(1);\nconst files ="
+			);
+			pushElsewhere('acappella', { 'checks.mjs': strict, 'style.txt': 'ok' }).push();
+			commit(at('acappella'), { 'other.txt': '' }, 'innocent');
+			git(at('acappella'), 'pull', '--quiet', '--no-rebase', 'origin', 'acappella');
+			const breaking = commit(at('acappella'), { 'style.txt': 'bad' }, 'style');
+
+			await land([]);
+			expect(sent('dispatch')[0][2]).toContain(`- ${breaking.slice(0, 10)}`);
+			expect(sent('dispatch')[0][2]).toContain('- style.txt');
+
+			commit(at('acappella'), { 'style.txt': 'ok' }, 'fix');
+			expect((await land(['--tick'])).code).toBe(0);
+		},
+		TIMEOUT
+	);
+
+	it(
+		'does not start during a cascade',
+		async () => {
+			commit(at('acappella'), { 'mine.txt': 'mine' }, 'mine');
+			fs.writeFileSync(at('tmp', 'maestro-cascade.lock'), String(process.pid));
+
+			expect((await land([])).code).toBe(2);
+			expect((await land(['--tick'])).code).toBe(0);
+			expect(originHas('refs/backup/acappella')).toBe('');
+			fs.rmSync(at('tmp', 'maestro-cascade.lock'));
+			expect((await land([])).code).toBe(0);
 		},
 		TIMEOUT
 	);
@@ -422,6 +497,10 @@ describe.skipIf(process.platform === 'win32')('land.mjs', () => {
 			// The stand-in for CI has no answer yet, so the lander waits until it is stopped.
 			await land([], { CI_RESULT: '', STOP_AT: 'waits for CI' });
 			expect(originHas('refs/heads/main')).not.toBe(tip);
+
+			// Already queued by the run that was stopped: GitHub would refuse to queue it twice.
+			const queued = JSON.parse(fs.readFileSync(at('gh.json'), 'utf-8'));
+			fs.writeFileSync(at('gh.json'), JSON.stringify({ ...queued, isInMergeQueue: true }));
 
 			expect((await land([])).code).toBe(0);
 			expect(originHas('refs/heads/main')).toBe(tip);
