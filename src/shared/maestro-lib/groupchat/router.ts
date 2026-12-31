@@ -2513,6 +2513,25 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		// Track participants that will need to respond for synthesis round
 		const participantsToRespond = new Set<string>();
 		const autoRunParticipantNames = new Set<string>();
+		let moderatorHistoryRecorded = false;
+
+		const recordModeratorHistoryNow = async (isDelegation: boolean): Promise<void> => {
+			if (!shouldPersistModeratorMessage || moderatorHistoryRecorded) return;
+			moderatorHistoryRecorded = true;
+			const moderatorEntryType = isSynthesisRound
+				? 'synthesis'
+				: isDelegation
+					? 'delegation'
+					: 'response';
+			await recordGroupChatHistory(groupChatId, {
+				timestamp: Date.now(),
+				summary: extractFirstSentence(displayMessage),
+				participantName: 'Moderator',
+				participantColor: '#808080', // Gray for moderator
+				type: moderatorEntryType,
+				fullResponse: displayMessage,
+			});
+		};
 
 		// Agents whose handoff is parked until they finish what they are doing.
 		// Reported once after the delegation loops below.
@@ -2668,14 +2687,27 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 			const deliverToParticipant = async (
 				participant: GroupChatParticipant,
 				matchingSession: GroupChatSessionInfo | undefined,
-				cwd: string
+				cwd: string,
+				preRegistered = false
 			): Promise<boolean> => {
 				const participantName = participant.name;
+				const removePreRegistered = (): void => {
+					if (!preRegistered) return;
+					clearParticipantResponseTimeout(groupChatId, participantName);
+					participantsToRespond.delete(participantName);
+					const live = pendingParticipantResponses.get(groupChatId);
+					if (live) {
+						live.delete(participantName);
+						if (live.size === 0) pendingParticipantResponses.delete(groupChatId);
+					}
+				};
+
 				const agent = await activeLauncher.resolveAgent(participant.agentId);
 				if (!canSpawnGroupChatAgent(agent, matchingSession?.sshRemoteConfig)) {
 					logger.error(
 						`[GroupChat:Debug] ERROR: Agent '${participant.agentId}' not available for ${participantName}`
 					);
+					removePreRegistered();
 					return false;
 				}
 
@@ -2730,12 +2762,14 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 					participantLogWatermarks.set(watermarkKey, chatHistory.length);
 					setActiveParticipantSession(groupChatId, participantName, sessionId);
 
-					// Register this participant in the global pending map IMMEDIATELY after spawn.
-					trackPendingParticipant(groupChatId, participantsToRespond, participantName);
-					setParticipantResponseTimeout(groupChatId, participantName, activeLauncher);
-					if (participantsToRespond.size === 1) {
-						events.stateChange(groupChatId, 'agent-working');
+					// Register this participant in the global pending map when not already pre-registered.
+					if (!preRegistered) {
+						trackPendingParticipant(groupChatId, participantsToRespond, participantName);
+						if (participantsToRespond.size === 1) {
+							events.stateChange(groupChatId, 'agent-working');
+						}
 					}
+					setParticipantResponseTimeout(groupChatId, participantName, activeLauncher);
 					return true;
 				} catch (error) {
 					logger.error(`Failed to spawn participant ${participantName}`, LOG_CONTEXT, {
@@ -2747,6 +2781,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 						participantName,
 						groupChatId,
 					});
+					removePreRegistered();
 					// The card was set to 'working' before the start; nothing will ever reset it.
 					events.participantState(groupChatId, participantName, 'idle');
 					await recordGroupChatHistory(groupChatId, {
@@ -2813,14 +2848,48 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 				readyDeliveries.push({ participant, matchingSession, cwd });
 			}
 
-			// Launch all ready participants concurrently instead of stacking agent resolution,
-			// system prompt writes, and remote SSH probes serially.
+			// Pre-register every ready participant BEFORE parallel spawn begins so a fast
+			// participant exiting first can never observe an empty pending set and launch
+			// synthesis before its siblings finish spawning. Also close out the moderator's
+			// delegation history entry before spawning so synthesis cannot steal its metrics.
 			if (readyDeliveries.length > 0) {
-				await Promise.allSettled(
+				const hadPendingBefore = participantsToRespond.size > 0;
+				for (const { participant } of readyDeliveries) {
+					trackPendingParticipant(groupChatId, participantsToRespond, participant.name);
+				}
+				if (!hadPendingBefore && participantsToRespond.size > 0) {
+					events.stateChange(groupChatId, 'agent-working');
+				}
+				await recordModeratorHistoryNow(true);
+
+				const outcomes = await Promise.allSettled(
 					readyDeliveries.map(({ participant, matchingSession, cwd }) =>
-						deliverToParticipant(participant, matchingSession, cwd)
+						deliverToParticipant(participant, matchingSession, cwd, true)
 					)
 				);
+				const startedCount = outcomes.filter(
+					(r) => r.status === 'fulfilled' && r.value === true
+				).length;
+				// If at least one participant started and already finished while a failed sibling
+				// was still holding the pending set open, trigger synthesis now.
+				if (
+					startedCount > 0 &&
+					!pendingParticipantResponses.has(groupChatId) &&
+					busyQueuedParticipants.length === 0 &&
+					autoRunParticipantNames.size === 0
+				) {
+					await spawnModeratorSynthesis(groupChatId, activeLauncher).catch((err) => {
+						logger.error('Failed to spawn moderator synthesis after partial fan-out', LOG_CONTEXT, {
+							error: err,
+							groupChatId,
+						});
+						settleGroupChatToIdle(groupChatId);
+						captureException(err, {
+							operation: 'groupChat:spawnSynthesisAfterPartialFanOut',
+							groupChatId,
+						});
+					});
+				}
 			}
 			logger.debug(`[GroupChat:Debug] =================================================`);
 		}
@@ -2830,28 +2899,8 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		// settling, whether or not any other participant was engaged.
 		await reportQueuedForBusyAgents(groupChatId, updatedChat.logPath, busyQueuedParticipants);
 
-		// Add history entry for the moderator turn now that delegation is known.
-		// - synthesis round  -> 'synthesis'
-		// - forwarded work to participant(s) -> 'delegation'
-		// - otherwise (plain/final response) -> 'response'
-		// This closes the turn's measurement, so it must come before the workflow retry
-		// below starts the next moderator turn: written after it, this entry would claim
-		// the new turn and leave that one's own entry with no time, tokens or cost.
-		if (shouldPersistModeratorMessage) {
-			const moderatorEntryType = isSynthesisRound
-				? 'synthesis'
-				: participantsToRespond.size > 0
-					? 'delegation'
-					: 'response';
-			await recordGroupChatHistory(groupChatId, {
-				timestamp: Date.now(),
-				summary: extractFirstSentence(displayMessage),
-				participantName: 'Moderator',
-				participantColor: '#808080', // Gray for moderator
-				type: moderatorEntryType,
-				fullResponse: displayMessage,
-			});
-		}
+		// Add history entry for the moderator turn if not already recorded ahead of fan-out.
+		await recordModeratorHistoryNow(participantsToRespond.size > 0);
 
 		// If no actionable participant work was started (all directives invalid/skipped, no mentions),
 		// clean up lifecycle state so power blocks don't leak.

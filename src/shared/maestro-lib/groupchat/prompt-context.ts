@@ -222,7 +222,7 @@ export function buildResumedSynthesisTurnPrompt(opts: {
 	routingProtocol: string;
 	deltaHistory: string;
 }): string {
-	const sections: string[] = [];
+	const sections: string[] = ['You are reviewing responses from AI agents in a group chat.'];
 	if (opts.activeWorkflowSection.trim()) {
 		sections.push(
 			opts.workflowCorrection
