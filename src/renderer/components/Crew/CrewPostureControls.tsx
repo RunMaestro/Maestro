@@ -400,7 +400,7 @@ export function CrewPostureControls({
 	if (variant === 'compact') {
 		const triggerDisabled = readOnly || (!postureReadyForTarget && !error);
 		return (
-			<div ref={containerRef} className="relative" data-testid="crew-posture-compact">
+			<div ref={containerRef} className="relative phone:static" data-testid="crew-posture-compact">
 				<button
 					type="button"
 					disabled={triggerDisabled}
@@ -448,7 +448,7 @@ export function CrewPostureControls({
 
 				{menuOpen && !readOnly && (
 					<div
-						className="absolute right-0 top-full mt-1.5 w-[340px] max-w-[90vw] rounded-lg border shadow-xl p-3 space-y-2.5 z-50 text-xs"
+						className="absolute right-0 top-full mt-1.5 w-[340px] max-w-[90vw] rounded-lg border shadow-xl p-3 space-y-2.5 z-50 text-xs phone:inset-x-4 phone:w-auto phone:max-w-none"
 						style={{
 							backgroundColor: theme.colors.bgSidebar,
 							borderColor: theme.colors.border,
