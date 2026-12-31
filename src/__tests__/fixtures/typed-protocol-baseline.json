@@ -119,6 +119,7 @@
 		"get_movement_state",
 		"get_plan_usage",
 		"get_project_token_usage",
+		"get_season_review",
 		"get_session_history",
 		"get_sessions",
 		"get_settings",

@@ -115,6 +115,20 @@ describe('HamburgerMenuContent', () => {
 		expect(rowLabels()).toContain('Tasks');
 	});
 
+	it('offers Season in Review only from December 1 to January 15', () => {
+		vi.useFakeTimers({ toFake: ['Date'], now: new Date(2027, 0, 15) });
+		try {
+			const { unmount } = render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+			expect(rowLabels()).toContain('Season in Review');
+			unmount();
+			vi.setSystemTime(new Date(2027, 0, 16));
+			render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+			expect(rowLabels()).not.toContain('Season in Review');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("shows Draft Messages only while this window's agents hold drafts, with their count", () => {
 		const agentWithDraft = (id: string, inputValue: string) =>
 			createMockSession({

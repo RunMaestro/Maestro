@@ -41,7 +41,8 @@ export function countImageAnnotations(db: Database.Database, range: StatsTimeRan
 
 /**
  * Count image annotations recorded at or after a given timestamp. Used by the
- * aggregation orchestrator, which already resolved its own start time.
+ * aggregation orchestrator, which already resolved its own start time, and by
+ * Season in Review, whose calendar year is no `StatsTimeRange`.
  */
 export function countImageAnnotationsSince(db: Database.Database, startTime: number): number {
 	const stmt = getStmt(db, COUNT_SQL);

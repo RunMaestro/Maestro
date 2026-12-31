@@ -656,6 +656,7 @@ export function createMockMaestro() {
 				autoRun: { count: 0, durationMs: 0 },
 				cue: { count: 0, durationMs: 0 },
 			}),
+			getSeasonReview: vi.fn().mockResolvedValue(null),
 			getDelegationByDay: vi.fn().mockResolvedValue([]),
 			getStats: vi.fn().mockResolvedValue([]),
 			startAutoRun: vi.fn().mockResolvedValue('auto-run-id'),

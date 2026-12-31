@@ -66,6 +66,7 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | System Log Viewer             | `Opt+Cmd+L`             | `Alt+Ctrl+L`              |
 | System Process Monitor        | `Opt+Cmd+P`             | `Alt+Ctrl+P`              |
 | Usage Dashboard               | `Opt+Cmd+U`             | `Alt+Ctrl+U`              |
+| Season in Review (Dec, Jan)   | `Opt+Cmd+Shift+R`       | `Alt+Ctrl+Shift+R`        |
 | View Execution Queue          | `Cmd+Shift+X`           | `Ctrl+Shift+X`            |
 | Review All Draft Messages     | `Opt+Cmd+Shift+D`       | `Alt+Ctrl+Shift+D`        |
 | Jump to Nearest Terminal      | `Opt+Cmd+J`             | `Alt+Ctrl+J`              |

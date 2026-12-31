@@ -6265,6 +6265,14 @@ Run a read-only SQL query against the stats database (SELECT / read PRAGMA only)
 | `-p, --param <value>` | Bind a value to a positional ? placeholder (repeatable, in order) | `[]`    |
 | `--json`              | Output rows as JSON instead of a tab-separated table              | -       |
 
+## `maestro-cli stats-season`
+
+Show the year's stats and cast behind the Season in Review film (December 1 to January 15)
+
+| Option   | Description                                | Default |
+| -------- | ------------------------------------------ | ------- |
+| `--json` | Output the stats and the film plan as JSON | -       |
+
 ## `maestro-cli stats-delegation`
 
 Show the delegation split (interactive turns vs Auto Run tasks vs Cue runs) for a range and per day

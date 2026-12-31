@@ -56,7 +56,7 @@ import type * as HostChunk from './commands/chunks/host';
 import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
 import type * as RunnersChunk from './commands/chunks/runners';
-import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
+import { isSeasonReviewOpen, resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
 
 const EXIT_INVALID_USAGE = 2;
 
@@ -4986,6 +4986,17 @@ withJson(
 		),
 	'Output rows as JSON instead of a tab-separated table'
 ).action(statsCmd.statsQuery);
+
+// Offered from December 1 to January 15 only, so the rest of the year no help lists it.
+withJson(
+	encoreCommand(program, 'stats-season', 'usageStats', {
+		...encoreFlags,
+		usageStats: encoreFlags.usageStats && isSeasonReviewOpen(),
+	}).description(
+		"Show the year's stats and cast behind the Season in Review film (December 1 to January 15)"
+	),
+	'Output the stats and the film plan as JSON'
+).action(statsCmd.statsSeason);
 
 const statsCommands: SubcommandMap = {
 	'stats-delegation': [

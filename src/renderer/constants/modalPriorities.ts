@@ -157,6 +157,9 @@ export const MODAL_PRIORITIES = {
 	/** Link a Federation host as a station in the Left Bar. */
 	LINK_STATION: 825,
 
+	/** Season in Review: the year's film, playing. */
+	SEASON_REVIEW: 823,
+
 	/** Remote Desktop Access: let another Maestro control this computer */
 	REMOTE_DESKTOP_ACCESS: 824,
 
