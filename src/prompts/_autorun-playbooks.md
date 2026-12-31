@@ -232,7 +232,7 @@ Choose Goal-Driven when the user describes an open-ended objective ("keep improv
 {{MAESTRO_CLI_PATH}} goal-run {{AGENT_ID}} "Fix the failing auth tests" --verify "npm run lint && npm test"
 ```
 
-Try the command first with `{{MAESTRO_CLI_PATH}} goal-verify {{AGENT_ID}} "<command>"`. It should fail now. If it already passes, it proves nothing about the work, so pick a stricter one. With `--verify`, a headless `goal-run` exits 0 only when the run completed and the check passed, 130 when stopped with Ctrl+C, and 1 for every other ending, a `persisted` run included (even though its `goal_complete` event says `success: true`). Without it, the exit code is 0 however the run ended. With `--visible`, the exit code only says whether the run started.
+Try the command first with `{{MAESTRO_CLI_PATH}} goal-verify {{AGENT_ID}} "<command>"`. It should fail now. If it already passes, it proves nothing about the work, so pick a stricter one. With `--verify`, a headless `goal-run` exits 0 only when the run completed and the check passed, 130 when stopped with Ctrl+C, and 1 for every other ending, a `persisted` run included (even though its `goal_complete` event says `success: true`). Without it, the exit code is 0 for every one of those endings, and still 130 for Ctrl+C and 1 for a run that could not start or broke off with an error. With `--visible`, the exit code only says whether the run started (3 when Maestro is not running).
 
 With `--persist`, no check ends the run while the window is open: each result, pass or fail, goes to the next iteration, and the last one decides whether the run ends as `completed` or `persisted` when the window closes.
 

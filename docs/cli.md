@@ -1377,7 +1377,7 @@ maestro-cli goal-run <agent-id> "Migrate the settings store" --visible --wait --
 
 The run writes an immediate "started" history entry (recording the goal, exit criteria, and verify command), one entry per iteration, one per check, and a final summary with the stop reason and final progress. Goal-Driven runs honor the same per-agent SSH remote and model/effort/args overrides as `playbook`, and refuse to start if the agent is already busy in the desktop app or another CLI instance.
 
-**Exit codes:** with `--verify`, a script or CI job can trust the exit code alone. It answers "did the check pass?", while `success` in the `goal_complete` event answers "did the run do what it was asked?", so the two differ for a `persisted` run: trust the exit code. Without it, every ending exits `0`, so read `exitReason` in the `goal_complete` event.
+**Exit codes:** with `--verify`, a script or CI job can trust the exit code alone. It answers "did the check pass?", while `success` in the `goal_complete` event answers "did the run do what it was asked?", so the two differ for a `persisted` run: trust the exit code. Without it, every ending the run reaches on its own exits `0`, so read `exitReason` in the `goal_complete` event.
 
 | How the run ended                                                                    | With `--verify` | Without `--verify` |
 | ------------------------------------------------------------------------------------ | --------------- | ------------------ |
@@ -1388,7 +1388,7 @@ The run writes an immediate "started" history entry (recording the goal, exit cr
 | Stopped with Ctrl+C                                                                  | `130`           | `130`              |
 | Could not start (unknown agent, busy agent, bad option), or broke off with an error  | `1`             | `1`                |
 
-`--visible` only starts the run in the desktop app, so there the exit code reports the launch, not how the run ended, with or without `--verify`.
+`--visible` only starts the run in the desktop app, so there the exit code reports the launch, not how the run ended, with or without `--verify`: `0` when the run started, `3` when Maestro is not running, and `1` when it refused the run or did not answer.
 
 **JSON event stream:** `goal_start`, `goal_iteration_start`, `goal_iteration_complete` (carries `progress`, `rationale`, `complete`, `deadlock`), and `goal_complete` (carries `success`, `exitReason`, `exitDetail`, `finalProgress`, `iterations`). With `--verify`, each completion claim adds `goal_verify_start` (carries `iteration`, `command`) and `goal_verify_complete` (carries `iteration`, `command`, `passed`, `status`, `exitCode`, `durationMs`, `output`). `status` is `passed`, `failed`, `timeout`, or `spawn-error`.
 

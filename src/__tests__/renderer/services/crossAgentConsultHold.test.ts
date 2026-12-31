@@ -27,6 +27,7 @@ import {
 	withHandoffPendingNote,
 } from '../../../renderer/services/crossAgentConsultHold';
 import { applyQueuedItemDispatchFailure } from '../../../renderer/utils/executionQueue';
+import { codifyQueuedTurnSettings } from '../../../renderer/utils/providerTabSessions';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
@@ -406,6 +407,33 @@ describe('store-bound hold', () => {
 		useSessionStore.setState({ sessions: [sourceSession()] });
 		holdTurnForConsults(SOURCE_ID, SOURCE_TAB, [BACKEND], { message: 'go' }, { id: 'item-1' });
 		expect(queueOf()[0]).toMatchObject({ id: 'item-1', awaitingConsult: { deferred: {} } });
+	});
+
+	it('resumes a translated message on the settings the hold took, not on later ones', () => {
+		useSessionStore.setState({
+			sessions: [
+				sourceSession({
+					toolType: 'claude-code',
+					providerTranslationQueuedOrigins: { 'item-1': 'codex', other: 'codex' },
+					aiTabs: [createMockAITab({ id: SOURCE_TAB, customModel: 'model-at-hold' })],
+				}),
+			],
+		});
+		holdTurnForConsults(
+			SOURCE_ID,
+			SOURCE_TAB,
+			[BACKEND],
+			{ message: 'go' },
+			{ id: 'item-1', turnSettings: { model: 'gpt-5' } }
+		);
+
+		const [session] = useSessionStore.getState().sessions;
+		const laterTab = { ...session.aiTabs[0], customModel: 'model-later' };
+		expect(codifyQueuedTurnSettings(queueOf()[0], laterTab, session).turnModel).toBe(
+			'model-at-hold'
+		);
+		// Messages still queued from the old provider keep their mark.
+		expect(session.providerTranslationQueuedOrigins).toEqual({ other: 'codex' });
 	});
 
 	it('keeps the question in the transcript when the resumed turn fails to start', () => {

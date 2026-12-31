@@ -572,7 +572,8 @@ Exit codes:
                      passing last check (persisted).
   Without --verify:  0 however the run ended. Read exitReason in the --json output.
   With --visible:    0 when the run started in the app. It does not report how the
-                     run ended, with or without --verify.
+                     run ended, with or without --verify. 3 when Maestro is not
+                     running.
   Any run:           1 when the run could not start or broke off with an error,
                      130 when stopped with Ctrl+C.`
 				),

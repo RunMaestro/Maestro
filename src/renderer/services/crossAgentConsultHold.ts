@@ -364,6 +364,23 @@ function keepQueuedCard<T extends Pick<AITab, 'logs'>>(tab: T, queueItemId: stri
 }
 
 /**
+ * A hold that keeps its message's queue id but took the tab's settings (the message was queued on
+ * a provider the agent has left) no longer belongs to that provider. Without this, the drain reads
+ * the old mark, discards the hold's settings, and runs whatever the tab is on when it resumes.
+ */
+function withoutLeftProviderMark(
+	session: Session,
+	holdId: string,
+	settings: ConsultHoldSettings | undefined
+): Session {
+	if (settings?.id !== holdId || !queuedSettingsFromOtherProvider(settings, session)) {
+		return session;
+	}
+	const { [holdId]: _left, ...origins } = session.providerTranslationQueuedOrigins ?? {};
+	return { ...session, providerTranslationQueuedOrigins: origins };
+}
+
+/**
  * Put a hold for `tabId` at the head of the agent's queue. Called as the turn
  * dispatches, so everything already in the queue was queued AFTER this turn and
  * belongs behind its conclusion.
@@ -381,7 +398,7 @@ export function holdTurnForConsults(
 		if (!tab) return session;
 		const hold = buildConsultHoldItem({ session, tab, targets, deferred, settings });
 		return {
-			...session,
+			...withoutLeftProviderMark(session, hold.id, settings),
 			aiTabs: session.aiTabs.map((t) => (t.id === tabId ? keepQueuedCard(t, hold.id) : t)),
 			executionQueue: [hold, ...(session.executionQueue ?? [])],
 		};
