@@ -198,6 +198,7 @@ export function progressToWire(progress: AutoRunProgress): AutoRunBroadcastState
 			? { initialCompletedTasks: progress.initialTasksDone }
 			: {}),
 		...(progress.worktreeBranch ? { worktreeBranch: progress.worktreeBranch } : {}),
+		...(progress.turn ? { currentTurn: progress.turn } : {}),
 		...(pause
 			? {
 					errorPaused: true,

@@ -8,7 +8,8 @@
  * field existed degrades to less detail instead of a crash.
  */
 
-import type { AutoRunBroadcastState } from '../../autoRunBroadcast';
+import { wireAutoRunTurn, type AutoRunBroadcastState } from '../../autoRunBroadcast';
+import type { AutoRunTurn } from '../../autoRunTurn';
 import { isRecord as isObject } from '../../typeGuards';
 
 /** The error type the engine raises when a task waits on a person (a HITL gate). */
@@ -59,6 +60,8 @@ export interface AutoRunProgress {
 	 */
 	initialTasksDone?: number;
 	worktreeBranch?: string;
+	/** The model and effort the run's latest turn was sent with, when the host says. */
+	turn?: AutoRunTurn;
 	/** Set while the run waits on an error or a gate. */
 	pause?: AutoRunPause;
 	/** Present for a goal-driven run. */
@@ -93,6 +96,7 @@ export function parseAutoRunProgress(raw: unknown): AutoRunProgress | null {
 	const goalRationale = asString(wire.goalRationale);
 	const goalText = asString(wire.goalText);
 	const goalExitCriteria = asString(wire.goalExitCriteria);
+	const turn = wireAutoRunTurn(wire.currentTurn);
 
 	return {
 		isRunning: wire.isRunning === true,
@@ -110,6 +114,7 @@ export function parseAutoRunProgress(raw: unknown): AutoRunProgress | null {
 			? { initialTasksDone: asNumber(wire.initialCompletedTasks) }
 			: {}),
 		...(asString(wire.worktreeBranch) ? { worktreeBranch: asString(wire.worktreeBranch) } : {}),
+		...(turn ? { turn } : {}),
 		// A paused run with no message still needs the controls, so the flag alone builds a pause.
 		...(wire.errorPaused === true || pauseMessage
 			? {

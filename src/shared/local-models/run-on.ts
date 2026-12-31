@@ -858,6 +858,16 @@ export interface RunOnLaunchInput {
 }
 
 /**
+ * The source a stored `runOn` value names: undefined on the provider's own
+ * model. A value that cannot be read names nothing, because its launch is
+ * refused and no turn runs on it.
+ */
+export function runOnSourceOf(value: unknown): RunOnSourceTarget | undefined {
+	const parsed = parseRunOnTarget(value);
+	return parsed.ok && isRunOnSourceTarget(parsed.target) ? parsed.target : undefined;
+}
+
+/**
  * Whether a stored `runOn` value names a source, read as data: the launch will
  * run on that source or be refused. A malformed value counts, because it is
  * refused and never runs on the provider's model.

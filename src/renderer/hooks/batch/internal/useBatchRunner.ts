@@ -67,6 +67,7 @@ import {
 	recordSteeringResponse,
 	takeSteeringNotesForDispatch,
 } from '../../../services/autoRunSteering';
+import { recordingAutoRunTurns } from '../../../services/autoRunTurn';
 import {
 	awaitDelegationsBeforeTurn,
 	beginAutoRunDelegations,
@@ -617,6 +618,9 @@ export function useBatchRunner({
 
 			// State machine: INITIALIZING -> RUNNING (initialization complete)
 			dispatch({ type: 'SET_RUNNING', sessionId });
+			const spawnTurn = recordingAutoRunTurns(onSpawnAgent, (sid, updater, immediate) =>
+				updateBatchStateAndBroadcastRef.current!(sid, updater, immediate)
+			);
 
 			// Prevent system sleep while Auto Run is active
 			window.maestro.power.addReason(`autorun:${sessionId}`);
@@ -1168,7 +1172,7 @@ export function useBatchRunner({
 								remainingTasks,
 								docContent,
 								{
-									onSpawnAgent,
+									onSpawnAgent: spawnTurn,
 								}
 							);
 

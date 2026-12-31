@@ -55,6 +55,7 @@ import {
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { extractGoalSynopsis } from '../../../../shared/maestro-lib/autorun/synopsis';
 import { formatGoalStartDetails } from '../../../../shared/maestro-lib/autorun/history-entries';
+import { recordingAutoRunTurns } from '../../../services/autoRunTurn';
 import type { BatchAction } from '../batchReducer';
 import type { ErrorResolutionAction, ErrorResolutionEntry } from './useBatchControlActions';
 import { guardAutoRun, type AutoRunGuardDeps, type AutoRunLaunch } from './guardedAutoRun';
@@ -495,6 +496,9 @@ export function useGoalRunner({
 
 			// State machine: INITIALIZING -> RUNNING.
 			dispatch({ type: 'SET_RUNNING', sessionId });
+			const spawnTurn = recordingAutoRunTurns(onSpawnAgent, (sid, updater, immediate) =>
+				updateBatchStateAndBroadcastRef.current!(sid, updater, immediate)
+			);
 
 			// Prevent system sleep while the goal run is active.
 			window.maestro.power.addReason(`autorun:${sessionId}`);
@@ -669,7 +673,7 @@ export function useGoalRunner({
 				const passClockStartMs = timeTracking.getElapsedTime(sessionId);
 				let result: Awaited<ReturnType<SpawnAgentFn>>;
 				try {
-					result = await onSpawnAgent(
+					result = await spawnTurn(
 						sessionId,
 						prompt,
 						effectiveCwd !== session.cwd ? effectiveCwd : undefined,

@@ -27,9 +27,8 @@ import {
 } from '../../shared/autoTurn';
 import type { LocalModelEndpoint } from '../../shared/local-models/endpoints';
 import {
-	isRunOnSourceTarget,
-	parseRunOnTarget,
 	runOnPillLabel,
+	runOnSourceOf,
 	type RunOnSourceTarget,
 	type RunOnTarget,
 } from '../../shared/local-models/run-on';
@@ -304,9 +303,7 @@ export function autoTurnLaunch(tab: AITab | undefined): AutoTurnLaunch | null {
  * is refused and no turn runs on it.
  */
 export function turnRunOnSource(session: Pick<Session, 'runOn'>): RunOnSourceTarget | undefined {
-	if (!session.runOn) return undefined;
-	const parsed = parseRunOnTarget(session.runOn);
-	return parsed.ok && isRunOnSourceTarget(parsed.target) ? parsed.target : undefined;
+	return runOnSourceOf(session.runOn);
 }
 
 /**

@@ -164,6 +164,7 @@ export function buildMirroredBatchState(
 		goalIteration: incoming.goalIteration,
 		pendingDelegations: incoming.pendingDelegations,
 		goalLoops: incoming.goalLoops,
+		currentTurn: incoming.currentTurn,
 	};
 }
 

@@ -255,7 +255,7 @@ The runner will:
 
 ### Playbook View
 
-Click **Playbook** in the bottom left of the Auto Run card to open a full-size view of the running Auto Run. The document picker lists only the documents in this run, in run order. Under the header are the run's progress, elapsed and remaining time, a progress bar split into one segment per document (as wide as its task count; one plain bar past 15 documents), the document in progress with its task count, and a **Follow active task** toggle that keeps the view on the task the agent is working.
+Click **Playbook** in the bottom left of the Auto Run card to open a full-size view of the running Auto Run. The document picker lists only the documents in this run, in run order. Under the header are the run's progress, elapsed and remaining time, a progress bar split into one segment per document (as wide as its task count; one plain bar past 15 documents), the document in progress with its task count, the model and effort the current task was sent with, and a **Follow active task** toggle that keeps the view on the task the agent is working.
 
 A goal-driven run has no documents, so the view shows its goal, its exit criteria, and the agent's latest report instead.
 

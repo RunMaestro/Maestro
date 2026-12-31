@@ -67,5 +67,24 @@ describe('Playbook view', () => {
 		expect(screen.getByText('Phase one')).toBeInTheDocument();
 		expect(screen.queryByText('No Documents Found')).not.toBeInTheDocument();
 		expect(screen.getByTitle('Preview document')).toBeInTheDocument();
+		// No turn has been sent yet, so there is no model to name.
+		expect(screen.queryByTestId('autorun-turn-pills')).not.toBeInTheDocument();
+	});
+
+	it('names the model and effort the current turn was sent with', () => {
+		show({
+			documents: ['test-doc'],
+			currentTurn: { model: 'claude-opus-5-6', effort: 'high' },
+		});
+
+		expect(screen.getByTestId('turn-model-pill')).toHaveTextContent('claude-opus-5-6');
+		expect(screen.getByTestId('turn-effort-pill')).toHaveTextContent('high');
+	});
+
+	it('says default when the turn left the model to the provider', () => {
+		show({ goalMode: true, documents: [], goalText: 'Ship it', currentTurn: {} });
+
+		expect(screen.getByTestId('turn-model-pill')).toHaveTextContent('default');
+		expect(screen.queryByTestId('turn-effort-pill')).not.toBeInTheDocument();
 	});
 });

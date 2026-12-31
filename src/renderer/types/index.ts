@@ -968,6 +968,9 @@ export interface BatchRunState {
 	// failure lands. `null` means the run opted out. Resolved once at run start
 	// rather than per error so a run keeps the terms it was launched under.
 	autoResumePolicy?: import('../../shared/autorunAutoResume').AutoResumePolicy | null;
+	// The model and effort the latest turn was sent with. A hint, the Auto model or
+	// an agent edit can change them at any task. Unset until the first turn starts.
+	currentTurn?: import('../../shared/autoRunTurn').AutoRunTurn;
 	sessionIds: string[]; // Claude session IDs from each iteration
 	startTime?: number; // Timestamp when batch run started
 	cumulativeTaskTimeMs?: number; // Sum of actual task durations (most accurate work time measure)

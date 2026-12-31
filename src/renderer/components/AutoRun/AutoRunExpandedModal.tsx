@@ -38,6 +38,7 @@ import {
 	AutoFollowToggle,
 	AutoRunDocumentProgress,
 	AutoRunOverallProgress,
+	AutoRunTurnPills,
 } from './AutoRunRunProgress';
 import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
@@ -575,8 +576,8 @@ export function AutoRunExpandedModal({
 					</div>
 				</div>
 
-				{/* Playbook view: the run's progress, the document it is on, and the
-				    follow toggle - the same pieces as the Auto Run card. */}
+				{/* Playbook view: the run's progress, the document it is on, the
+				    model and effort in use, and the follow toggle. */}
 				{playbookView && batchRunState && (
 					<div
 						className="px-4 pt-3 pb-2 border-b shrink-0"
@@ -592,6 +593,7 @@ export function AutoRunExpandedModal({
 							<div className="flex-1 min-w-0">
 								<AutoRunDocumentProgress theme={theme} batchState={batchRunState} />
 							</div>
+							<AutoRunTurnPills theme={theme} batchState={batchRunState} />
 							{/* Goal runs iterate one goal, with no task list to follow. */}
 							{!batchRunState.goalMode && (
 								<AutoFollowToggle

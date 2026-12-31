@@ -57,6 +57,7 @@ describe('progressToWire', () => {
 			loopIteration: 2,
 			startTime: 99,
 			worktreeBranch: 'wt',
+			currentTurn: { model: 'claude-opus-5-6', effort: 'high' },
 			errorPaused: true,
 			errorMessage: 'rate limited',
 			errorType: 'rate_limit',
