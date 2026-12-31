@@ -6,14 +6,14 @@
  * this one an OpenAI key alone runs a complete hosted trio. Before it, a user
  * with one key still needed a second account for the voice.
  *
- * Same shape as `elevenlabs-tts.ts`, on purpose. One request per sentence so the
- * first words are audible while the rest are still being made and so
- * `cancel()` has at most a sentence to abort; the abort really cancels the
- * request rather than setting a flag, because barge-in is the most common thing
- * a user does and it has to be free.
+ * OpenAI shuts its speech endpoint and every model behind it on 2027-01-06 and
+ * names a Realtime model in their place. So each sentence is read out by
+ * `RealtimeVoiceAdapter.read()`, which also checks that the model read the words
+ * instead of answering them. One response per sentence, so the first words are
+ * audible while the rest are still being made, and a barge-in cancels at most one.
  *
- * Audio is asked for as raw `pcm`, which the endpoint delivers as 24 kHz signed
- * 16-bit mono - straight onto the audio host's `pcm16` path with no decoder.
+ * The connection opens with the first sentence and closes when nothing has been
+ * said for a while. An open connection that says nothing costs nothing.
  */
 
 import { OPENAI_TTS_PROVIDER_ID } from '../../../../shared/acappella/provider-catalog';
@@ -22,52 +22,37 @@ import type {
 	TtsProvider,
 	TtsSpeakOptions,
 } from '../../../../shared/acappella/providers';
-import { getCredential } from '../credentials';
+import {
+	REALTIME_SAMPLE_RATE,
+	REALTIME_VOICES,
+	RealtimeVoiceAdapter,
+	type RealtimeSessionOptions,
+} from '../realtime/realtime-session';
 import { SpeechRuns } from '../speech-runs';
-import { hostedBytes, requireCredential, type HostedFetch } from './http';
 
-const SPEECH_URL = 'https://api.openai.com/v1/audio/speech';
-
-/** Their low-latency voice model. */
-const DEFAULT_MODEL = 'gpt-4o-mini-tts';
+/** The replacement OpenAI names for `gpt-4o-mini-tts`. */
+const DEFAULT_MODEL = 'gpt-realtime-2.1-mini';
 
 const DEFAULT_VOICE = 'alloy';
 
-/** What `response_format: 'pcm'` delivers. Not negotiable per request. */
-export const OPENAI_TTS_SAMPLE_RATE = 24_000;
-
 const DEFAULT_TIMEOUT_MS = 15_000;
 
-/** The endpoint's own bounds for `speed`. */
-const MIN_SPEED = 0.25;
-const MAX_SPEED = 4;
+/** Longer than a pause in a conversation, so the next reply finds the line open. */
+const IDLE_CLOSE_MS = 5 * 60_000;
 
-/**
- * The voices the model offers. A fixed list rather than a request: the endpoint
- * has no voice listing, and these are documented rather than per-account.
- */
+/** The voices the model has. The API has no voice listing. */
 export const OPENAI_TTS_VOICES: ReadonlyArray<{ id: string; name: string }> = Object.freeze(
-	[
-		'alloy',
-		'ash',
-		'ballad',
-		'coral',
-		'echo',
-		'fable',
-		'nova',
-		'onyx',
-		'sage',
-		'shimmer',
-		'verse',
-	].map((id) => Object.freeze({ id, name: id.charAt(0).toUpperCase() + id.slice(1) }))
+	[...REALTIME_VOICES].map((id) =>
+		Object.freeze({ id, name: id.charAt(0).toUpperCase() + id.slice(1) })
+	)
 );
 
-export interface OpenAiTtsOptions {
-	model?: string;
+export interface OpenAiTtsOptions extends Pick<
+	RealtimeSessionOptions,
+	'model' | 'readCredential' | 'socketFactory'
+> {
 	voiceId?: string;
 	timeoutMs?: number;
-	fetchImpl?: HostedFetch;
-	readCredential?: typeof getCredential;
 }
 
 export class OpenAiTtsProvider implements TtsProvider {
@@ -75,27 +60,37 @@ export class OpenAiTtsProvider implements TtsProvider {
 	readonly label = 'OpenAI (hosted)';
 	readonly tier = 'cloud' as const;
 
-	private readonly model: string;
 	private readonly defaultVoiceId: string;
-	private readonly timeoutMs: number;
-	private readonly fetchImpl?: HostedFetch;
-	private readonly readCredential: typeof getCredential;
-
+	private readonly reader: RealtimeVoiceAdapter;
 	private readonly runs = new SpeechRuns();
+	private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
-	constructor(options: OpenAiTtsOptions = {}) {
-		this.model = options.model ?? DEFAULT_MODEL;
-		this.defaultVoiceId = options.voiceId ?? DEFAULT_VOICE;
-		this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-		this.fetchImpl = options.fetchImpl;
-		this.readCredential = options.readCredential ?? getCredential;
+	constructor({ voiceId, timeoutMs, model, ...session }: OpenAiTtsOptions = {}) {
+		this.defaultVoiceId = voiceId ?? DEFAULT_VOICE;
+		this.reader = new RealtimeVoiceAdapter({
+			...session,
+			id: this.id,
+			model: model ?? DEFAULT_MODEL,
+			hears: false,
+			responseTimeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS,
+		});
 	}
 
 	speak(text: string, options: TtsSpeakOptions): AsyncIterable<TtsChunk> {
-		return this.runs.speak(text, options, async (sentence, { signal }) => ({
-			audio: await this.synthesize(sentence, options, signal),
-			sampleRate: OPENAI_TTS_SAMPLE_RATE,
-		}));
+		// A voice chosen for another provider (an ElevenLabs id, a system voice
+		// name) is not one of these, and sending it would fail every sentence.
+		const voice =
+			options.voiceId && REALTIME_VOICES.has(options.voiceId)
+				? options.voiceId
+				: this.defaultVoiceId;
+
+		return this.runs.speak(text, options, async (sentence, { signal }) => {
+			this.closeWhenIdle();
+			return {
+				audio: await this.reader.read(sentence, { voice, rate: options.rate, signal }),
+				sampleRate: REALTIME_SAMPLE_RATE,
+			};
+		});
 	}
 
 	cancel(): void {
@@ -107,47 +102,9 @@ export class OpenAiTtsProvider implements TtsProvider {
 		return OPENAI_TTS_VOICES.map((voice) => ({ ...voice }));
 	}
 
-	// -- Internals -----------------------------------------------------------
-
-	private async synthesize(
-		sentence: string,
-		options: TtsSpeakOptions,
-		signal: AbortSignal
-	): Promise<Uint8Array> {
-		const key = requireCredential(this.id, 'openai', this.readCredential);
-
-		// A voice chosen for another provider (an ElevenLabs id, a system voice
-		// name) is not one of these, and sending it would fail every sentence.
-		const requested = options.voiceId ?? this.defaultVoiceId;
-		const voice = OPENAI_TTS_VOICES.some((entry) => entry.id === requested)
-			? requested
-			: this.defaultVoiceId;
-
-		const body: Record<string, unknown> = {
-			model: this.model,
-			input: sentence,
-			voice,
-			response_format: 'pcm',
-		};
-		if (options.rate !== undefined && options.rate > 0) {
-			body.speed = Math.min(MAX_SPEED, Math.max(MIN_SPEED, options.rate));
-		}
-
-		return hostedBytes({
-			providerId: this.id,
-			service: 'openai',
-			url: SPEECH_URL,
-			init: {
-				method: 'POST',
-				headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-				body: JSON.stringify(body),
-			},
-			timeoutMs: this.timeoutMs,
-			signal,
-			// One sentence, one request. A retry could repeat words the user has
-			// already heard the start of.
-			retry: false,
-			fetchImpl: this.fetchImpl,
-		});
+	private closeWhenIdle(): void {
+		if (this.idleTimer) clearTimeout(this.idleTimer);
+		this.idleTimer = setTimeout(() => void this.reader.stop(), IDLE_CLOSE_MS);
+		this.idleTimer.unref?.();
 	}
 }

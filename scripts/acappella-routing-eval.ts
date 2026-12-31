@@ -25,7 +25,8 @@
  *
  *   npm run acappella:eval                     # the Conductor-agent Brain
  *   npm run acappella:eval -- --brain anthropic
- *   npm run acappella:eval -- --brain openai --agent-type codex
+ *   npm run acappella:eval -- --brain openai --model gpt-6-luna
+ *   npm run acappella:eval -- --agent-type codex
  *   npm run acappella:eval -- --brain local --model-path /path/to/qwen3.gguf
  *
  * Hosted Brains read their key from `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` rather
@@ -663,7 +664,37 @@ async function run(options: Options): Promise<void> {
 		}
 	}
 
-	report(options, brain, results);
+	report(options, brain, results, await measureFirstWord(brain));
+}
+
+/** What an agent writes, for the Brain to say out loud. */
+const REPLY_TO_SPEAK =
+	'I fixed the token refresh in `src/auth/refresh.ts`. The bug was a stale expiry: the cached ' +
+	'token was read before the lock was taken. All 214 tests pass, and I added two for the race.';
+
+const FIRST_WORD_RUNS = 5;
+
+/**
+ * Median milliseconds until the Brain writes the first word of a spoken reply, or
+ * null when it does not stream. This is silence the user sits through on every
+ * reply, and a good hit rate does not make up for it.
+ */
+async function measureFirstWord(brain: BrainProvider): Promise<number | null> {
+	if (!brain.converseStream) return null;
+	const waits: number[] = [];
+	for (let run = 0; run < FIRST_WORD_RUNS; run++) {
+		const startedAt = Date.now();
+		for await (const piece of brain.converseStream(REPLY_TO_SPEAK, {
+			agentSessionId: ACTIVE_AGENT,
+			tabId: 'tab',
+			maxSentences: 2,
+		})) {
+			if (!piece.trim()) continue;
+			waits.push(Date.now() - startedAt);
+			break;
+		}
+	}
+	return waits.sort((a, b) => a - b)[Math.floor(waits.length / 2)] ?? null;
 }
 
 /**
@@ -791,11 +822,22 @@ function nameOf(sessionId: string): string {
 // Reporting
 // ---------------------------------------------------------------------------
 
-function report(options: Options, brain: BrainProvider, results: CaseResult[]): void {
+function report(
+	options: Options,
+	brain: BrainProvider,
+	results: CaseResult[],
+	firstWordMs: number | null
+): void {
 	const quality = routingQuality();
 
 	if (options.json) {
-		console.log(JSON.stringify({ brain: brain.id, results, quality }, null, 2));
+		console.log(
+			JSON.stringify(
+				{ brain: brain.id, model: options.model, results, quality, firstWordMs },
+				null,
+				2
+			)
+		);
 		return;
 	}
 
@@ -828,6 +870,7 @@ function report(options: Options, brain: BrainProvider, results: CaseResult[]): 
 		`Hit rate: ${quality.hitRate === null ? '-' : `${(quality.hitRate * 100).toFixed(0)}%`}, ` +
 			`mean latency: ${quality.meanLatencyMs ?? '-'} ms.`
 	);
+	console.log(`Spoken reply, first word: ${firstWordMs ?? '-'} ms (median of ${FIRST_WORD_RUNS}).`);
 	console.log('');
 	console.log('Paste the row into docs/architecture/acappella/routing-evaluation.md.');
 }

@@ -103,6 +103,8 @@ Hosted providers need an API key, entered in **Voice setup** beside the provider
 
 The **Voice** list in **Voice and Speed** shows the voices offered by the selected speech engine. When metadata is available, filter by **Gender**, **Language**, or **Region**. Missing metadata appears as **Unknown**. Filtering leaves your current voice selected, even when it is hidden from the list. **Clear filters** restores the full list. Each voice has a **Preview** button that speaks one fixed line, so two voices can be compared on the same words.
 
+OpenAI closes its speech service on January 6, 2027, so **OpenAI (hosted)** now speaks through OpenAI's Realtime API with your same key. Two voices are new, **Cedar** and **Marin**. **Fable**, **Nova**, and **Onyx** do not exist there: if you used one, voice speaks as **Alloy** until you pick another. The fastest speed is 1.5.
+
 From the command line: `maestro-cli voice voices list`, `maestro-cli voice voices studio` (does the local VoiceStudio answer), `maestro-cli voice voices set <voice-id>`, and `maestro-cli voice voices preview [voice-id] [--text <text>]`. A preview is refused while a session is live.
 
 ### VoiceStudio voices

@@ -532,6 +532,32 @@ describe('hosted Brain providers', () => {
 		expect(result).toMatchObject({ target: { sessionId: 'agent-backend' }, tabAction: 'new' });
 	});
 
+	it.each([
+		['gpt-6-luna', { reasoning_effort: 'none' }, 'temperature'],
+		['gpt-4o-mini', { temperature: 0 }, 'reasoning_effort'],
+	])('OpenAI asks %s only for what it takes', async (model, settings, refused) => {
+		let body: Record<string, unknown> = {};
+		const provider = new OpenAiBrainProvider({
+			model,
+			readCredential: KEY,
+			fetchImpl: async (_url, init) => {
+				body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+				return new Response(
+					JSON.stringify({ choices: [{ message: { content: JSON.stringify(decision) } }] }),
+					{ status: 200 }
+				);
+			},
+		});
+		await provider.route('ask backend to refactor auth', {
+			roster: ROSTER,
+			scope: { kind: 'conductor' },
+		});
+
+		expect(body).toMatchObject({ model, ...settings });
+		expect(body).not.toHaveProperty(refused);
+		expect(body).not.toHaveProperty('max_tokens');
+	});
+
 	it('Anthropic restores its JSON prefill before parsing', async () => {
 		const provider = new AnthropicBrainProvider({
 			readCredential: () => 'sk-ant-abcdefghijklmnop',

@@ -63,6 +63,7 @@ drives the real `createConductorRouter` against a real Brain:
 npm run acappella:eval                          # the Conductor-agent Brain
 npm run acappella:eval -- --brain anthropic     # ANTHROPIC_API_KEY
 npm run acappella:eval -- --brain openai        # OPENAI_API_KEY
+npm run acappella:eval -- --brain openai --model gpt-6-luna   # any other model of that Brain
 npm run acappella:eval -- --brain local --model-path /path/to/model.gguf
 ```
 

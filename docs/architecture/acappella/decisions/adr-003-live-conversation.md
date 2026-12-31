@@ -177,11 +177,8 @@ Text-to-Speech are extra. The truth lies between the two columns, near the left 
 | `gpt-realtime-2.1-mini` | $0.14              | $1.88            | $0.42              | $7.10            |
 
 The user sees the real number: `response.done` carries usage, so the HUD shows the session's running
-cost and `voice status --json` reports it. An optional limit ends live mode, aloud, when it is
-reached.
-
-`gpt-realtime`, the model the adapter uses today, is listed as deprecated. Live mode should not start
-on it.
+cost and `voice status --json` reports it. A limit, $20 a session unless the user changes it, ends
+live mode, aloud, when it is reached.
 
 ## Privacy
 
@@ -208,8 +205,12 @@ machine, because Maestro sends only the utterances its own detector heard.
   more per answer and the user loses their chosen voice.
 - **Server turn detection.** Less code, and it drops the send wait, the wake gate and room-talk.
 
-## Open questions
+## Decided by the maintainer, 2026-12-31
 
-1. Which model by default: `gpt-realtime-2.1-mini`, or `gpt-realtime-2.1`?
-2. A spending limit per session by default, and how much?
-3. May the model read tab text on its own, or only when the user asks about a tab?
+- **Phase 0 first, and only that.** The full build is decided on its result.
+- **Default model:** `gpt-realtime-2.1-mini`, with `gpt-realtime-2.1` as an option. Phase 0 runs both.
+- **Spending limit:** $20 a session by default.
+- **Tab text:** the model reads a tab only when the user asks about it.
+
+Phase 0 is `npm run acappella:realtime` (`scripts/acappella-realtime-probe.ts`, needs
+`OPENAI_API_KEY`). It has not been run yet, so the three unknowns above are still open.

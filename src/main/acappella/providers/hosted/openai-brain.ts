@@ -56,6 +56,17 @@ const CONVERSE_TIMEOUT_MS = 12_000;
 const ROUTE_MAX_TOKENS = 400;
 const CONVERSE_MAX_TOKENS = 300;
 
+/**
+ * Deterministic on purpose: the same utterance against the same roster should route
+ * the same way twice, or "it went to the wrong agent" becomes unreproducible.
+ *
+ * A reasoning model refuses a temperature, and thinks before it writes unless it is
+ * told not to. That wait would be silence at the start of every turn.
+ */
+function modelSettings(model: string): Record<string, unknown> {
+	return model.startsWith('gpt-4') ? { temperature: 0 } : { reasoning_effort: 'none' };
+}
+
 interface CompletionParams {
 	system: string;
 	user: string;
@@ -164,11 +175,8 @@ export class OpenAiBrainProvider implements BrainProvider {
 				headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' },
 				body: JSON.stringify({
 					model: this.model,
-					// Deterministic on purpose: the same utterance against the same
-					// roster should route the same way twice, or "it went to the wrong
-					// agent" becomes unreproducible.
-					temperature: 0,
-					max_tokens: params.maxTokens,
+					...modelSettings(this.model),
+					max_completion_tokens: params.maxTokens,
 					messages: [
 						{ role: 'system', content: params.system },
 						{ role: 'user', content: params.user },
