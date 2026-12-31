@@ -1545,6 +1545,9 @@ maestro-cli tab pins show                             # open the pin panel (move
 maestro-cli tab refusals                              # list, oldest first
 maestro-cli tab refusals preview [step-id]            # default: the newest open step
 maestro-cli tab refusals ask [step-id]
+maestro-cli tab refusals ask <step-id> --if-latest --note "Text me the result"
+                                                      # a yes from outside the app: sends nothing when
+                                                      # the tab has a newer message than the step
 maestro-cli tab refusals dismiss [step-id]
 
 # The tab menu's Context items. Each acts on the active tab unless you name one,

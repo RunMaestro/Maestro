@@ -1209,6 +1209,12 @@ describe('tab commands', () => {
 				preview: PREVIEW,
 			});
 		});
+
+		it('ask passes on the note and the newest-message guard', async () => {
+			const getPayload = mockTab({ success: true, steps: [STEP], preview: PREVIEW });
+			await tabRefusalsAsk('step-1', { agent: 'agent-1', note: 'Text me.', ifLatest: true });
+			expect(getPayload()).toMatchObject({ action: 'ask', note: 'Text me.', ifLatest: true });
+		});
 	});
 
 	describe('message pins', () => {

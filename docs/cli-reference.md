@@ -5484,11 +5484,12 @@ maestro-cli tab refusals list --agent <agent-id>
 
 Show what asking the Refusal model for a step would send, and send nothing (default: the newest open step)
 
-| Option               | Description                                                     | Default |
-| -------------------- | --------------------------------------------------------------- | ------- |
-| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
-| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
-| `--json`             | Output as JSON (for scripting)                                  | -       |
+| Option               | Description                                                                              | Default |
+| -------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active)                          | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                                               | -       |
+| `--json`             | Output as JSON (for scripting)                                                           | -       |
+| `--note <text>`      | End the message with this line, such as where to send the result (up to 2000 characters) | -       |
 
 ```bash
 maestro-cli tab refusals preview --agent <agent-id> --json
@@ -5498,14 +5499,17 @@ maestro-cli tab refusals preview --agent <agent-id> --json
 
 Ask the Refusal model for a declined step (default: the newest open step)
 
-| Option               | Description                                                     | Default |
-| -------------------- | --------------------------------------------------------------- | ------- |
-| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
-| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
-| `--json`             | Output as JSON (for scripting)                                  | -       |
+| Option               | Description                                                                              | Default |
+| -------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active)                          | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                                               | -       |
+| `--json`             | Output as JSON (for scripting)                                                           | -       |
+| `--note <text>`      | End the message with this line, such as where to send the result (up to 2000 characters) | -       |
+| `--if-latest`        | Send only when nothing was sent in the tab after the step was declined; else exit 1      | -       |
 
 ```bash
 maestro-cli tab refusals ask <step-id> --agent <agent-id>
+maestro-cli tab refusals ask <step-id> --tab <tab-id> --if-latest --note "Text me the result"
 ```
 
 ## `maestro-cli tab refusals dismiss [step-id]`

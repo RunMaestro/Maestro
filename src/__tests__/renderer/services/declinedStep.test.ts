@@ -11,7 +11,8 @@ import {
 	prepareDeclinedStep,
 	runRemoteDeclinedStepCommand,
 } from '../../../renderer/services/declinedStep';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { enqueuePromptForTab } from '../../../renderer/services/queuedPrompt';
+import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { AITab, LogEntry } from '../../../renderer/types';
 import { DEFAULT_MODEL_MAP } from '../../../shared/local-models/model-map';
@@ -205,6 +206,57 @@ describe('maestro-cli tab refusals', () => {
 		expect(run('ask')).toMatchObject({ success: true, steps: [{ status: 'sent' }] });
 		expect(queue()).toHaveLength(1);
 		expect(run('ask')).toMatchObject({ success: false, error: expect.stringMatching(/no open/) });
+	});
+
+	it('ends the message with the note, without its secrets', async () => {
+		await offer();
+		const note = 'Text the result to chat 12. My password: hunter2hunter2';
+		const request = { sessionId: S, tabId: T, note };
+		const { preview } = runRemoteDeclinedStepCommand({ ...request, action: 'preview' });
+		expect(preview?.message).toContain('Text the result to chat 12.');
+		expect(preview?.message).not.toContain('hunter2');
+		runRemoteDeclinedStepCommand({ ...request, action: 'ask' });
+		expect(queue()[0].text).toBe(preview?.message);
+	});
+
+	it.each([
+		[
+			'was sent',
+			() =>
+				updateAiTab(S, T, (current) => ({
+					...current,
+					logs: [...current.logs, entry('u2', 'user', 'I bought it myself')],
+				})),
+		],
+		[
+			'waits in the queue',
+			() => enqueuePromptForTab({ sessionId: S, tabId: T, text: 'I bought it myself' }),
+		],
+	])('sends nothing on a late yes when a newer message %s', async (_name, moveOn) => {
+		const { id } = await offer();
+		moveOn();
+		const waiting = queue().length;
+		const ask = { action: 'ask', sessionId: S, tabId: T, stepId: id } as const;
+		expect(runRemoteDeclinedStepCommand({ ...ask, ifLatest: true })).toMatchObject({
+			success: false,
+			error: expect.stringMatching(/newer message/),
+			steps: [{ status: 'offered' }],
+		});
+		expect(queue()).toHaveLength(waiting);
+	});
+
+	it('sends on a yes when the tab has not moved on', async () => {
+		const { id } = await offer();
+		expect(
+			runRemoteDeclinedStepCommand({
+				action: 'ask',
+				sessionId: S,
+				tabId: T,
+				stepId: id,
+				ifLatest: true,
+			})
+		).toMatchObject({ success: true, steps: [{ status: 'sent' }] });
+		expect(queue()).toHaveLength(1);
 	});
 
 	it('dismisses a step by prefix, once', async () => {

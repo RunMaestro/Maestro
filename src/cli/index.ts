@@ -3981,10 +3981,20 @@ registerGroup(
 		],
 		'preview [step-id]': [
 			'Show what asking the Refusal model for a step would send, and send nothing (default: the newest open step)',
+			{
+				'--note <text>':
+					'End the message with this line, such as where to send the result (up to 2000 characters)',
+			},
 			(stepId, options) => tabCmd.tabRefusalsPreview(stepId, options),
 		],
 		'ask [step-id]': [
 			'Ask the Refusal model for a declined step (default: the newest open step)',
+			{
+				'--note <text>':
+					'End the message with this line, such as where to send the result (up to 2000 characters)',
+				'--if-latest':
+					'Send only when nothing was sent in the tab after the step was declined; else exit 1',
+			},
 			(stepId, options) => tabCmd.tabRefusalsAsk(stepId, options),
 		],
 		'dismiss [step-id]': [
