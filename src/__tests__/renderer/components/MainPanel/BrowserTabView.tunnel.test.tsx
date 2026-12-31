@@ -55,6 +55,7 @@ const settle = () => act(async () => {});
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	vi.mocked(isWebDesktop).mockReturnValue(false);
 	vi.stubGlobal(
 		'ResizeObserver',
 		class {
@@ -168,7 +169,34 @@ describe('BrowserTabView through a tunnel', () => {
 		push(remote('up'));
 		await settle();
 		expect(relayOpen).toHaveBeenCalledTimes(2);
-		vi.mocked(isWebDesktop).mockReturnValue(false);
+	});
+
+	it('gives the tab back before a view that replaces it opens it again', async () => {
+		vi.mocked(isWebDesktop).mockReturnValue(true);
+		const first = Promise.withResolvers<string>();
+		const calls: string[] = [];
+		const relayOpen = vi.fn(() => {
+			calls.push('open');
+			return calls.length === 1 ? first.promise : new Promise<string>(() => {});
+		});
+		const relayClose = vi.fn(async () => {
+			calls.push('close');
+		});
+		Object.assign(window.maestro.browserSession, { relayOpen, relayClose });
+		prepare.mockResolvedValue(remote('up'));
+		show(ssh);
+		await settle();
+		// The tunnel goes off while the host still opens the page.
+		prepare.mockResolvedValue({ route: 'local' });
+		act(() =>
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((agent) => ({ ...agent, remoteBrowserTunnel: false })),
+			}))
+		);
+		await settle();
+		expect(calls).toEqual(['open']);
+		first.resolve('lease');
+		await vi.waitFor(() => expect(calls).toEqual(['open', 'close', 'open']), { interval: 5 });
 	});
 
 	it('says which machine did not open the address', async () => {

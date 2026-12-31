@@ -24,6 +24,7 @@ const ipc = vi.hoisted(() => ({
 	windows: [] as WindowFixture[],
 	native: null as (Guest & { id: number }) | null,
 	nativeSession: {},
+	sessions: new Map<string, unknown>(),
 }));
 const { openBrowserPartition } = vi.hoisted(() => ({
 	openBrowserPartition: vi.fn(
@@ -35,6 +36,15 @@ const tunnelIcons = vi.hoisted(() => ({
 	fetchBrowserPartitionIcon: vi.fn(async (): Promise<string | null> => null),
 }));
 vi.mock('../../../main/browser-tunnel', () => ({ openBrowserPartition, ...tunnelIcons }));
+// One session per partition, as in Electron.
+const sessionOf = (partition: string) => {
+	const known = ipc.sessions.get(partition) ?? {
+		setPermissionRequestHandler: vi.fn(),
+		setPermissionCheckHandler: vi.fn(),
+	};
+	ipc.sessions.set(partition, known);
+	return known;
+};
 vi.mock('electron', () => ({
 	webContents: { fromId: (id: number) => (ipc.native?.id === id ? ipc.native : null) },
 	session: { fromPartition: () => ipc.nativeSession },
@@ -47,7 +57,7 @@ vi.mock('electron', () => ({
 		width: number;
 		height: number;
 		webContents: Guest;
-		constructor(options: { width: number; height: number }) {
+		constructor(options: { width: number; height: number; webPreferences: { partition: string } }) {
 			super();
 			this.width = options.width;
 			this.height = options.height;
@@ -69,7 +79,7 @@ vi.mock('electron', () => ({
 							}
 						)
 					),
-				session: { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() },
+				session: sessionOf(options.webPreferences.partition),
 				loadURL: vi.fn().mockResolvedValue(undefined),
 				getURL: () => 'https://example.com',
 				getTitle: () => 'Shared page',
@@ -117,6 +127,7 @@ beforeEach(() => {
 	ipc.handlers.clear();
 	ipc.listeners.clear();
 	ipc.windows.length = 0;
+	ipc.sessions.clear();
 	ipc.native = null;
 	owner = Object.assign(new EventEmitter(), {
 		isDestroyed: () => false,
@@ -124,7 +135,7 @@ beforeEach(() => {
 			id: 1,
 			isDestroyed: () => false,
 			setBackgroundThrottling: vi.fn(),
-			send: (channel: string, payload: { requestId: string }) => {
+			send: (channel: string, payload: { requestId: string; sessionId?: string }) => {
 				if (channel === 'browser:relayRequest')
 					ipc.listeners.get('browser:relayResponse')!(
 						{ sender: owner.webContents },
@@ -133,7 +144,7 @@ beforeEach(() => {
 							ok: true,
 							initialUrl: 'https://example.com',
 							webContentsId: ipc.native?.id,
-							partition: 'persist:maestro-browser-session-session',
+							partition: `persist:maestro-browser-session-${payload.sessionId}`,
 						}
 					);
 			},
@@ -354,18 +365,25 @@ describe('shared host browser page', () => {
 			state: { favicon: 'data:image/png;base64,AA==' },
 		});
 		expect(JSON.stringify(sent.mock.calls)).not.toContain(url);
+
+		// An icon that is already data needs no machine.
+		const inline = 'data:image/svg+xml,<svg/>';
+		guest.emit('page-favicon-updated', {}, [inline]);
+		expect(sent.mock.calls.at(-1)?.[1]).toMatchObject({ state: { favicon: inline } });
 	});
 
 	it('closes only the offscreen pages of the session whose route changes', async () => {
 		const native = { sender: owner.webContents };
 		await invoke('browser:pageOpen', native, target, 'v', nativeSize);
-		await invoke('browser:pageOpen', native, { ...target, tabId: 'other' }, 'v', nativeSize);
-		const [mine, other] = ipc.windows as (WindowFixture & {
+		await invoke('browser:pageOpen', native, { ...target, tabId: 'second' }, 'v', nativeSize);
+		await invoke('browser:pageOpen', native, { ...target, sessionId: 'other' }, 'v', nativeSize);
+		const [mine, second, other] = ipc.windows as (WindowFixture & {
 			destroy: ReturnType<typeof vi.fn>;
 			webContents: { session: Electron.Session };
 		})[];
 		closeBrowserPages(mine.webContents.session);
 		expect(mine.destroy).toHaveBeenCalledOnce();
+		expect(second.destroy).toHaveBeenCalledOnce();
 		expect(other.destroy).not.toHaveBeenCalled();
 	});
 

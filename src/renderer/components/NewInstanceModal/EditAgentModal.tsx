@@ -526,7 +526,10 @@ export function EditAgentModal({
 	const sessionId = session?.id;
 	const sessionToolType = session?.toolType;
 	// Not with the provider's settings: a provider switch keeps what the user just chose.
-	const savedBrowserTunnel = session ? isRemoteBrowserTunnelOn(session) : true;
+	// From the live agent: `session` is the one the modal opened on, and this save writes the field.
+	const savedBrowserTunnel = isRemoteBrowserTunnelOn(
+		existingSessions.find((agent) => agent.id === sessionId) ?? session ?? {}
+	);
 	useEffect(() => {
 		if (isOpen) setBrowserTunnel(savedBrowserTunnel);
 	}, [isOpen, sessionId, savedBrowserTunnel]);

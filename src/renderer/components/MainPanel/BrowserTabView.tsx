@@ -1459,7 +1459,9 @@ const NativeBrowserTabView = React.memo(
 										</VenetianMask>
 									) : null}
 									{tunnel && !/^file:/i.test(tab.url) ? (
-										<BrowserTunnelPill theme={theme} tunnel={tunnel} />
+										<span className="flex min-w-0 overflow-hidden">
+											<BrowserTunnelPill theme={theme} tunnel={tunnel} />
+										</span>
 									) : null}
 									{tab.favicon ? (
 										<img alt="" className="w-4 h-4 shrink-0" src={tab.favicon} />
@@ -1490,7 +1492,7 @@ const NativeBrowserTabView = React.memo(
 												webviewRef.current?.focus();
 											}
 										}}
-										className="w-full bg-transparent outline-none text-sm"
+										className="w-full min-w-0 bg-transparent outline-none text-sm"
 										style={{ color: theme.colors.textMain }}
 										placeholder="Enter a URL or search term"
 									/>

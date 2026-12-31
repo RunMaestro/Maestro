@@ -62,6 +62,12 @@ interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 }
 
 /** Pixels and input only. No iframe/webview on the client ever loads the workload URL. */
+/**
+ * The last open of each tab, until the host has answered it. The host gives a tab to one view at a
+ * time, so a view that replaces another waits for the one it replaces to be given back.
+ */
+const openings = new Map<string, Promise<void>>();
+
 export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserTabViewProps>(
 	function RemoteBrowserTabView(
 		{
@@ -394,8 +400,13 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				.getState()
 				.sessions.find((s) => s.browserTabs?.some((t) => t.id === tab.id));
 			openFailed.current = false;
+			const earlier = openings.get(tab.id);
+			const opening = Promise.withResolvers<void>();
+			openings.set(tab.id, opening.promise);
 			void (async () => {
 				try {
+					await earlier;
+					if (stopped) return;
 					if (!session) throw new Error('Browser tab host session is unavailable');
 					id = await api.relayOpen({ sessionId: session.id, tabId: tab.id }, viewport.current);
 					if (stopped) {
@@ -403,12 +414,16 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						return;
 					}
 					lease.current = id;
+					opening.resolve();
 					await pump();
 				} catch (err) {
 					if (!stopped) {
 						openFailed.current = !lease.current;
 						setError(err instanceof Error ? err.message : String(err));
 					}
+				} finally {
+					opening.resolve();
+					if (openings.get(tab.id) === opening.promise) openings.delete(tab.id);
 				}
 			})();
 			return () => {

@@ -48,6 +48,12 @@ export interface TunnelMachine {
 	open(): RemoteTunnel;
 }
 
+/**
+ * The applied "route" of a partition between two routes. It is no agent's route, so nothing attaches,
+ * and a change that failed half way is done again in full by the next `prepare`.
+ */
+const CHANGING = 'changing';
+
 export interface BrowserTunnelDeps {
 	sessions(): readonly (BrowserTunnelSessionLike & { id: string })[];
 	machine(remoteId: string): TunnelMachine;
@@ -172,14 +178,13 @@ export class BrowserTunnelService {
 				continue;
 			}
 			entry.machine = next;
-			const had = entry.tunnel;
 			this.closeTunnel(entry);
-			// The same remote can be another computer now, so what the old one served goes first.
+			// The same remote can be another computer now, so what the old one served goes before
+			// this one is dialed: its partitions take their route again below, as if it were new.
 			const key = browserRouteKey({ kind: 'remote', remoteId: entry.remoteId });
-			const partitions = [...this.applied].filter(([, route]) => route === key);
-			for (const [partition] of partitions) await this.dropFetched(partition);
-			// `partitions` alone covers a remote that was switched off and is on again.
-			if ((had || partitions.length) && !entry.tunnel) this.openTunnel(entry);
+			for (const [partition, route] of this.applied) {
+				if (route === key) this.applied.set(partition, CHANGING);
+			}
 			this.publish(entry.remoteId);
 		}
 		const moved = [...this.applied].filter(
@@ -241,10 +246,12 @@ export class BrowserTunnelService {
 			entry = await this.entryOf(route);
 			entry.lastUsedAt = Date.now();
 		}
+		const left = this.applied.get(partition);
 		// An agent that never left this machine keeps the session it always had, untouched.
-		const untouched = !remote && !this.applied.has(partition);
-		if (!untouched && this.applied.get(partition) !== key) {
-			if (this.applied.has(partition)) this.deps.closeHostPages(partition);
+		const untouched = !remote && !left;
+		if (!untouched && left !== key) {
+			if (left) this.deps.closeHostPages(partition);
+			this.applied.set(partition, CHANGING);
 			await this.deps.partitionSession(partition).setProxy(
 				entry
 					? {
@@ -260,7 +267,6 @@ export class BrowserTunnelService {
 			// in the last one.
 			await this.dropFetched(partition);
 		}
-		const left = this.applied.get(partition);
 		// Recorded for an untouched one too, so that a later move to a remote finds it.
 		this.applied.set(partition, key);
 		// A machine its last agent just left keeps no connection, rather than one that waits to
@@ -329,7 +335,7 @@ export class BrowserTunnelService {
 	}
 
 	private entryOfKey(key: string): MachineEntry | undefined {
-		return key === 'local' ? undefined : this.ready.get(key.slice('remote:'.length));
+		return key.startsWith('remote:') ? this.ready.get(key.slice('remote:'.length)) : undefined;
 	}
 
 	private openTunnel(entry: MachineEntry): void {

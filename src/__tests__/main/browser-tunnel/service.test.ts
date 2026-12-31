@@ -233,6 +233,37 @@ describe('BrowserTunnelService', () => {
 		expect(tunnels.r1[0].release).toHaveBeenCalledOnce();
 	});
 
+	it('refuses pages on a remote route whose last change did not finish, and does it again in full', async () => {
+		agents = [remoteAgent('a', 'r1')];
+		await service.prepare(A);
+		// The proxy goes back to this computer, and then the clear fails.
+		agents = [remoteAgent('a', 'r1', { remoteBrowserTunnel: false })];
+		sessions.get(A)!.clearCache.mockRejectedValueOnce(new Error('disk'));
+		await expect(service.prepare(A)).rejects.toThrow('disk');
+		agents = [remoteAgent('a', 'r1')];
+		expect(proxyOf(A)).toEqual({ mode: 'system' });
+		expect(service.attachProblem(A)).toContain('not in place');
+
+		await service.prepare(A);
+		expect(proxyOf(A).mode).toBe('fixed_servers');
+		expect(service.attachProblem(A)).toBeNull();
+	});
+
+	it('refuses pages while the route is being changed', async () => {
+		agents = [remoteAgent('a', 'r1')];
+		await service.prepare(A);
+		agents = [remoteAgent('a', 'r1', { remoteBrowserTunnel: false })];
+		let during: string | null = null;
+		sessions.get(A)!.clearCache.mockImplementationOnce(async () => {
+			agents = [remoteAgent('a', 'r1')];
+			during = service.attachProblem(A);
+		});
+		await service.prepare(A);
+		expect(during).toContain('not in place');
+		expect(proxyOf(A).mode).toBe('fixed_servers');
+		expect(service.attachProblem(A)).toBeNull();
+	});
+
 	it('has a tunnel even when another agent closed it while this route was put in place', async () => {
 		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r1')];
 		await service.prepare(A);
@@ -267,6 +298,7 @@ describe('BrowserTunnelService', () => {
 	it('dials again when the remote is edited, on the same proxy port', async () => {
 		agents = [remoteAgent('a', 'r1')];
 		await service.prepare(A);
+		const { proxyRules } = proxyOf(A);
 		configKeys.r1 = '2';
 		// What the old computer served is gone before the new one can be reached.
 		sessions.get(A)!.clearStorageData.mockImplementation(async () => {
@@ -276,7 +308,7 @@ describe('BrowserTunnelService', () => {
 		expect(sessions.get(A)!.clearCache).toHaveBeenCalledTimes(2);
 		expect(tunnels.r1).toHaveLength(2);
 		expect(tunnels.r1[0].release).toHaveBeenCalledOnce();
-		expect(sessions.get(A)!.setProxy).toHaveBeenCalledTimes(1);
+		expect(proxyOf(A)).toMatchObject({ mode: 'fixed_servers', proxyRules });
 	});
 
 	it('is down with the reason when the remote no longer exists', async () => {

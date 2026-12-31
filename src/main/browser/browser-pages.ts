@@ -20,7 +20,7 @@ import type {
 	BrowserPageAction,
 } from '../../shared/browserPage';
 import { isAllowedBrowserTabPartition } from '../../shared/browserTabPartition';
-import { browserTunnelDownMessage } from '../../shared/browserTunnel';
+import { loadsOverNetwork, browserTunnelDownMessage } from '../../shared/browserTunnel';
 import {
 	fetchBrowserPartitionIcon,
 	isBrowserPartitionTunneled,
@@ -337,7 +337,8 @@ export class HostBrowserPages {
 					page.favicon = favicon;
 					this.publish(page, 'page-favicon-updated', { favicons: favicon ? [favicon] : [] });
 				};
-				if (!icon || !isBrowserPartitionTunneled(page.partition)) return show(icon);
+				if (!icon || !loadsOverNetwork(icon) || !isBrowserPartitionTunneled(page.partition))
+					return show(icon);
 				// The app window draws the icon, and it is not on the page's machine.
 				void fetchBrowserPartitionIcon(page.partition, icon).then((data) => {
 					if (page.iconUrl === icon && !guest.isDestroyed()) show(data);

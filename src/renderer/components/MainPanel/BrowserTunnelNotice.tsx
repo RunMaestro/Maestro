@@ -46,7 +46,7 @@ function Notice({ theme, icon, title, description, onRetry }: NoticeProps) {
 	return (
 		<div
 			role="alert"
-			className="absolute inset-0 z-10 flex items-center justify-center overflow-auto select-text"
+			className="absolute inset-0 z-20 flex items-center justify-center overflow-auto select-text"
 			style={{ backgroundColor: theme.colors.bgMain }}
 			data-testid="browser-tunnel-notice"
 		>
