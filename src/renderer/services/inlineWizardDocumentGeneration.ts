@@ -16,6 +16,7 @@ import type {
 } from '../hooks/batch/inlineWizard/types';
 import type { ExistingDocument } from '../utils/existingDocsDetector';
 import { logger } from '../utils/logger';
+import { subscribeToAgentActivity } from './agentLiveness';
 import { substituteTemplateVariables, type TemplateContext } from '../utils/templateVariables';
 import { extractGrokTextFromJsonl, getGrokTextDelta } from '../utils/grokWizard';
 
@@ -977,6 +978,7 @@ export async function generateInlineDocuments(
 			(resolve) => {
 				let outputBuffer = '';
 				let dataListenerCleanup: (() => void) | undefined;
+				let activityListenerCleanup: (() => void) | undefined;
 				let exitListenerCleanup: (() => void) | undefined;
 				let fileWatcherCleanup: (() => void) | undefined;
 				let pollIntervalId: ReturnType<typeof setInterval> | undefined;
@@ -1027,6 +1029,10 @@ export async function generateInlineDocuments(
 					if (dataListenerCleanup) {
 						dataListenerCleanup();
 						dataListenerCleanup = undefined;
+					}
+					if (activityListenerCleanup) {
+						activityListenerCleanup();
+						activityListenerCleanup = undefined;
 					}
 					if (exitListenerCleanup) {
 						exitListenerCleanup();
@@ -1101,6 +1107,10 @@ export async function generateInlineDocuments(
 						logger.warn('[InlineWizardDocGen] Periodic poll failed:', undefined, err);
 					});
 				}, POLL_INTERVAL_MS);
+
+				// A stream-json run emits no `data` until it ends, so its thinking and
+				// tool calls are what show it is still working.
+				activityListenerCleanup = subscribeToAgentActivity(sessionId, resetTimeout);
 
 				// Set up data listener
 				dataListenerCleanup = window.maestro.process.onData(

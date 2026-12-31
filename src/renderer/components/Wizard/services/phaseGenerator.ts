@@ -181,6 +181,7 @@ interface ParsedDocument {
 import { PLAYBOOKS_DIR } from '../../../../shared/maestro-paths';
 import { logger } from '../../../utils/logger';
 import { createPlaybookDocumentEmitter } from '../../../services/inlineWizardDocumentGeneration';
+import { subscribeToAgentActivity } from '../../../services/agentLiveness';
 import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
@@ -610,6 +611,7 @@ class PhaseGenerator {
 	/** stderr for the current run: the only place a CLI that fails on startup says why (#1983). */
 	private stderrBuffer = '';
 	private dataListenerCleanup?: () => void;
+	private activityListenerCleanup?: () => void;
 	private exitListenerCleanup?: () => void;
 	private stderrListenerCleanup?: () => void;
 	private currentWatchPath?: string;
@@ -912,8 +914,9 @@ class PhaseGenerator {
 			let fileWatcherCleanup: (() => void) | undefined;
 
 			/**
-			 * Reset the inactivity timeout - called on any activity (data chunk or file change)
-			 * This ensures the timeout only fires after 5 minutes of NO activity
+			 * Reset the inactivity timeout - called on any activity (output, thinking, a
+			 * tool call, a usage report, or a file change), so it only fires after
+			 * GENERATION_TIMEOUT without any of them.
 			 */
 			const resetTimeout = () => {
 				clearTimeout(timeoutId);
@@ -959,6 +962,13 @@ class PhaseGenerator {
 					});
 				}, GENERATION_TIMEOUT);
 			};
+
+			// A stream-json run emits no `data` until it ends, so its thinking and tool
+			// calls are what show it is still working.
+			this.activityListenerCleanup = subscribeToAgentActivity(sessionId, () => {
+				resetTimeout();
+				callbacks?.onActivity?.();
+			});
 
 			// Set up data listener
 			this.dataListenerCleanup = window.maestro.process.onData((sid: string, data: string) => {
@@ -1311,6 +1321,10 @@ class PhaseGenerator {
 		if (this.dataListenerCleanup) {
 			this.dataListenerCleanup();
 			this.dataListenerCleanup = undefined;
+		}
+		if (this.activityListenerCleanup) {
+			this.activityListenerCleanup();
+			this.activityListenerCleanup = undefined;
 		}
 		if (this.exitListenerCleanup) {
 			this.exitListenerCleanup();

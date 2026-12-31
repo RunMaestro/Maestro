@@ -26,6 +26,9 @@ const mockMaestro = {
 	process: {
 		spawn: vi.fn(),
 		kill: vi.fn().mockResolvedValue(undefined),
+		onThinkingChunk: vi.fn(() => vi.fn()),
+		onToolExecution: vi.fn(() => vi.fn()),
+		onUsage: vi.fn(() => vi.fn()),
 		onData: vi.fn((cb) => {
 			capturedDataCallback = cb;
 			return vi.fn(); // cleanup function
