@@ -28,8 +28,14 @@ export function makeDeferredSessionsStore(sessions: readonly unknown[]) {
 	return {
 		store: writer.store,
 		dir,
-		cleanup: () => {
+		/**
+		 * Await it. `flushSync()` lands the newest document but does not wait for an async write
+		 * already in flight, which would still create and remove its temp file in `dir`.
+		 * It goes first because it also cancels a timer that fake timers may never fire.
+		 */
+		cleanup: async () => {
 			writer.flushSync();
+			await writer.flushAsync();
 			fs.rmSync(dir, { recursive: true, force: true });
 		},
 	};
