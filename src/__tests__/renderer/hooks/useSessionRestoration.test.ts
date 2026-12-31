@@ -37,10 +37,16 @@ import {
 	useSessionStore,
 } from '../../../renderer/stores/sessionStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { gitService } from '../../../renderer/services/git';
 import type { BrowserTab, Session } from '../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 import { WEB_BRIDGE_RECONCILE_EVENT } from '../../../shared/webClientConfig';
+import {
+	WEB_ACTIVE_SESSION_STORAGE_KEY,
+	WEB_REQUESTED_TAB_STORAGE_KEY,
+} from '../../../renderer/utils/activeSessionPersistence';
+import { installLocalStorageMock, installSessionStorageMock } from '../../helpers/mockLocalStorage';
 
 // Cast to access mock methods
 const mockGitService = gitService as {
@@ -120,6 +126,7 @@ beforeEach(() => {
 	idCounter = 0;
 	runtime.web = false;
 
+	useSettingsStore.setState({ settingsLoaded: true, defaultSaveToHistory: true });
 	useSessionStore.setState({
 		sessions: [],
 		groups: [],
@@ -620,6 +627,39 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(restored!.state).toBe('error');
 	});
 
+	it.each([true, false])(
+		'gives the recovered tab the History default (%s)',
+		async (defaultSaveToHistory) => {
+			useSettingsStore.setState({ defaultSaveToHistory });
+			const session = createMockSession({ aiTabs: [], activeTabId: null });
+			const { result } = renderHook(() => useSessionRestoration());
+
+			let restored: Session;
+			await act(async () => {
+				restored = await result.current.restoreSession(session);
+			});
+
+			expect(restored!.aiTabs[0].saveToHistory).toBe(defaultSaveToHistory);
+		}
+	);
+
+	// Sessions and settings load in parallel at startup. A tab minted before the
+	// settings land would take the store's initial value, not the user's.
+	it('waits for settings to load before it reads the History default', async () => {
+		useSettingsStore.setState({ settingsLoaded: false });
+		const session = createMockSession({ aiTabs: [], activeTabId: null });
+		const { result } = renderHook(() => useSessionRestoration());
+
+		let restored: Session;
+		await act(async () => {
+			const pending = result.current.restoreSession(session);
+			useSettingsStore.setState({ settingsLoaded: true, defaultSaveToHistory: false });
+			restored = await pending;
+		});
+
+		expect(restored!.aiTabs[0].saveToHistory).toBe(false);
+	});
+
 	it('includes corruption warning log in recovered tab', async () => {
 		const session = createMockSession({ aiTabs: [], activeTabId: null });
 		const { result } = renderHook(() => useSessionRestoration());
@@ -759,6 +799,7 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(restored!.aiTabs).toHaveLength(2);
 		const fresh = restored!.aiTabs.find((t) => t.id !== 'consult-1')!;
 		expect(fresh.hidden).toBeFalsy();
+		expect(fresh.saveToHistory).toBe(true);
 		expect(restored!.activeTabId).toBe(fresh.id);
 		expect(restored!.state).not.toBe('error');
 	});
@@ -1587,6 +1628,54 @@ describe('Session & Group loading effect', () => {
 			expect(session.deferredContent).toBeUndefined();
 			expect(session.aiCommandHistory).toEqual(['old prompt']);
 		});
+	});
+
+	it.each([
+		['the tab a deep link names', 'tab-1', 'tab-1'],
+		['the stored tab when the agent does not have the named one', 'other-tab', 'tab-2'],
+	])('opens a browser client on %s (issue #2506)', async (_label, requested, expected) => {
+		runtime.web = true;
+		installLocalStorageMock();
+		installSessionStorageMock();
+		localStorage.setItem(WEB_ACTIVE_SESSION_STORAGE_KEY, 'web-agent');
+		localStorage.setItem(WEB_REQUESTED_TAB_STORAGE_KEY, requested);
+		const tab = createMockSession().aiTabs[0];
+		mockGetBootstrap.mockResolvedValueOnce([
+			createMockSession({ id: 'first-agent' }),
+			createMockSession({
+				id: 'web-agent',
+				aiTabs: [tab, { ...tab, id: 'tab-2' }],
+				activeTabId: 'tab-2',
+				// The desktop shows a browser tab: the link has to win over that view too.
+				browserTabs: [{ id: 'browser-1', url: 'https://example.com' } as BrowserTab],
+				activeBrowserTabId: requested === 'tab-1' ? 'browser-1' : null,
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'tab-1' },
+					{ type: 'ai', id: 'tab-2' },
+					{ type: 'browser', id: 'browser-1' },
+				],
+				deferredContent: { tabIds: ['tab-1', 'tab-2'], commands: true },
+			}),
+		]);
+		mockGetDeferredContent.mockResolvedValue({
+			logs: [],
+			shellLogs: [],
+			agentCommands: [],
+			aiCommandHistory: [],
+		});
+
+		renderHook(() => useSessionRestoration());
+
+		await vi.waitFor(() => expect(mockGetDeferredContent).toHaveBeenCalled(), { interval: 5 });
+		const { activeSessionId, sessions } = useSessionStore.getState();
+		const agent = sessions.find((s) => s.id === 'web-agent')!;
+		expect(activeSessionId).toBe('web-agent');
+		expect(agent.activeTabId).toBe(expected);
+		expect(agent.activeBrowserTabId ?? null).toBeNull();
+		// The conversation fetched first is the one on screen.
+		expect(mockGetDeferredContent.mock.calls[0].slice(0, 2)).toEqual(['web-agent', expected]);
+		// Used up: a reload must not pull the user back to the link's tab.
+		expect(localStorage.getItem(WEB_REQUESTED_TAB_STORAGE_KEY)).toBeNull();
 	});
 
 	it('retries a failed deferred read only after the bridge reconnects', async () => {

@@ -1877,7 +1877,10 @@ program
 		'claude-code'
 	)
 	.option('-g, --group <id>', 'Group ID to assign the agent to')
-	.option('--nudge <message>', 'Nudge message appended to every user message')
+	.option(
+		'--nudge <message>',
+		'Nudge message appended to every message you type (not to dispatch or automation)'
+	)
 	.option('--new-session-message <message>', 'Message prefixed to first message in new sessions')
 	.option('--custom-path <path>', 'Custom binary path for the agent')
 	.option('--custom-args <args>', 'Custom CLI arguments for the agent')
@@ -2025,7 +2028,10 @@ program
 	)
 	// Editable per-agent settings (the Edit Agent modal). Pass an empty string to
 	// clear a text field (e.g. --nudge "").
-	.option('--nudge <message>', 'Nudge message appended to every message (empty string clears)')
+	.option(
+		'--nudge <message>',
+		'Nudge message appended to every message you type (not to dispatch or automation; empty string clears)'
+	)
 	.option(
 		'--new-session-message <message>',
 		'Message prefixed to the first message of new sessions (empty string clears)'

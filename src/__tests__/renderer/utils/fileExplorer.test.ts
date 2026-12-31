@@ -733,6 +733,31 @@ describe('fileExplorer utils', () => {
 			expect(tree).toEqual([{ name: 'orphan.txt', type: 'file' }]);
 		});
 
+		it('nests folders listed before their parents, once, and keeps orphans at the root', () => {
+			// `find` lists entries in directory order, not parents first.
+			const tree = buildTreeFromPaths(
+				['src/components/ui', 'src', 'vendor/pruned', 'src/components', 'src'],
+				['src/components/ui/Button.tsx']
+			);
+
+			expect(tree).toEqual([
+				{ name: 'pruned', type: 'folder', children: [] },
+				{
+					name: 'src',
+					type: 'folder',
+					children: [
+						{
+							name: 'components',
+							type: 'folder',
+							children: [
+								{ name: 'ui', type: 'folder', children: [{ name: 'Button.tsx', type: 'file' }] },
+							],
+						},
+					],
+				},
+			]);
+		});
+
 		it('returns an empty tree when no paths are provided', () => {
 			expect(buildTreeFromPaths([], [])).toEqual([]);
 		});

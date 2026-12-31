@@ -20,10 +20,11 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { HistoryEntry, LogEntry, Session, ToolType } from '../../types';
-import { updateSessionWith, updateAiTab, useSessionStore } from '../../stores/sessionStore';
+import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore';
 import { createTab } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
+import { updateProviderSlot } from '../../utils/providerTabSessions';
 import { logger } from '../../utils/logger';
 import { truncateAtWordBoundary } from '../../../shared/formatters';
 import {
@@ -767,27 +768,34 @@ export function useCrossAgentDispatch(
 		const targetTabId = tracked.targetTabId;
 		if (targetTabId) {
 			const answerId = tracked.targetLogEntryId;
-			updateAiTab(chunk.targetSessionId, targetTabId, (tab) => {
-				const existingIndex = tab.logs.findIndex((l) => l.id === answerId);
-				const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
-				const answer: LogEntry = {
-					id: answerId,
-					timestamp,
-					source: chunk.error ? 'error' : 'ai',
-					text: displayText,
-				};
-				const nextLogs =
-					existingIndex >= 0
-						? tab.logs.map((l, i) => (i === existingIndex ? answer : l))
-						: [...tab.logs, answer];
-				// On success, store the target's captured provider session id so the
-				// next mention from this source tab resumes it (continuity).
-				const agentSessionId =
-					chunk.done && chunk.targetAgentSessionId
-						? chunk.targetAgentSessionId
-						: tab.agentSessionId;
-				return { ...tab, logs: nextLogs, agentSessionId };
-			});
+			updateSessionWith(chunk.targetSessionId, (session) => ({
+				...session,
+				aiTabs: session.aiTabs.map((tab) => {
+					if (tab.id !== targetTabId) return tab;
+					const existingIndex = tab.logs.findIndex((l) => l.id === answerId);
+					const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
+					const answer: LogEntry = {
+						id: answerId,
+						timestamp,
+						source: chunk.error ? 'error' : 'ai',
+						text: displayText,
+					};
+					const nextLogs =
+						existingIndex >= 0
+							? tab.logs.map((l, i) => (i === existingIndex ? answer : l))
+							: [...tab.logs, answer];
+					// On success, store the target's captured provider session id so the
+					// next mention from this source tab resumes it (continuity). It goes on
+					// the slot of the provider that RAN the consult: the target may have
+					// switched providers since, and the new one cannot resume this id.
+					const updated = { ...tab, logs: nextLogs };
+					return chunk.done && chunk.targetAgentSessionId
+						? updateProviderSlot(updated, session, chunk.targetToolType, {
+								agentSessionId: chunk.targetAgentSessionId,
+							})
+						: updated;
+				}),
+			}));
 		}
 
 		if (chunk.done) {

@@ -155,4 +155,20 @@ done
 # Drop them before anything else runs; git rediscovers the repository from the cwd.
 unset $(git rev-parse --local-env-vars)
 
+# Skip validation when every pushed commit already passed all of validate:push here:
+# the same files, with the same lockfile, installed packages and Node. Only a full
+# pass of a clean checkout is recorded (scripts/lib/push-pass.mjs); any other answer
+# runs the checks.
+all_passed=1
+while read -r local_ref local_sha remote_ref remote_sha; do
+	[ -z "$local_ref$remote_ref" ] && continue
+	case "$local_sha" in "$z40" | "") continue ;; esac
+	node scripts/heavy-check.mjs --passed "$local_sha" || all_passed=0
+done <"$refs_file"
+
+if [ "$saw_ref" -eq 1 ] && [ "$all_passed" -eq 1 ]; then
+	echo "[pre-push] Every pushed commit already passed validate:push; skipping it."
+	exit 0
+fi
+
 npm run validate:push
