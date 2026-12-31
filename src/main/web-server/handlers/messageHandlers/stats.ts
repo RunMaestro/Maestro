@@ -323,7 +323,8 @@ export function handleGenerateDirectorNotesSynopsis(
 		callbackKey: 'generateDirectorNotesSynopsis',
 		notConfigured: "Director's Notes synopsis generation not available",
 		replyType: 'generate_director_notes_synopsis_result',
-		invoke: (cb) => cb(lookbackDays, provider),
+		invoke: (cb) =>
+			cb(lookbackDays, provider, client.cli !== true || client.federationPeer === true),
 		formatReply: (result) => ({ ...result, timestamp: Date.now() }),
 		errorMode: 'typed',
 		errorPrefix: 'Synopsis generation failed',

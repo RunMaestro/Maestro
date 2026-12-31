@@ -417,18 +417,27 @@ Run a playbook
 
 Launch a Goal-Driven Auto Run: pursue a free-text goal until done
 
-| Option                   | Description                                                                              | Default |
-| ------------------------ | ---------------------------------------------------------------------------------------- | ------- |
-| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                                    | -       |
-| `--max-iterations <n>`   | Cap iterations (default: infinite)                                                       | -       |
-| `--persist <window>`     | Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap) | -       |
-| `--no-history`           | Do not write history entries                                                             | -       |
-| `--json`                 | Output as JSON lines (for scripting)                                                     | -       |
-| `--verbose`              | Show full prompt sent to agent on each iteration                                         | -       |
-| `--visible`              | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly              | -       |
-| `--wait`                 | With --visible, wait for the agent to become available if busy                           | -       |
-| `--model <model>`        | Model to use for this run only, overriding the agent's configured default                | -       |
-| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default            | -       |
+| Option                   | Description                                                                                                                                                                    | Default |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock (guides the agent; not enforced)                                                                                         | -       |
+| `--verify <command>`     | Command Maestro runs when the agent says it is done; only exit code 0 completes the run                                                                                        | -       |
+| `--max-iterations <n>`   | Cap iterations (default: infinite)                                                                                                                                             | -       |
+| `--persist <window>`     | Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap). With --verify, each claim is still checked and the last one decides how the run ends | -       |
+| `--no-history`           | Do not write history entries                                                                                                                                                   | -       |
+| `--json`                 | Output as JSON lines (for scripting)                                                                                                                                           | -       |
+| `--verbose`              | Show full prompt sent to agent on each iteration                                                                                                                               | -       |
+| `--visible`              | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly                                                                                                    | -       |
+| `--wait`                 | With --visible, wait for the agent to become available if busy                                                                                                                 | -       |
+| `--model <model>`        | Model to use for this run only, overriding the agent's configured default                                                                                                      | -       |
+| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default                                                                                                  | -       |
+
+## `maestro-cli goal-verify <agent-id> <command>`
+
+Test a goal run's --verify command in the agent's directory, on its own host
+
+| Option   | Description                           | Default |
+| -------- | ------------------------------------- | ------- |
+| `--json` | Output as a JSON line (for scripting) | -       |
 
 ## `maestro-cli run-doc <docs...>`
 
@@ -2549,14 +2558,15 @@ Director's Notes: unified history and AI synopsis
 
 Show unified history across all agents
 
-| Option                | Description                                                                           | Default |
-| --------------------- | ------------------------------------------------------------------------------------- | ------- |
-| `-d, --days <n>`      | Lookback period in days (default: from app settings)                                  | -       |
-| `-f, --format <type>` | Output format: json, markdown, text (default: text)                                   | -       |
-| `--filter <type>`     | Filter by entry type: auto, user, cue, agent                                          | -       |
-| `-l, --limit <n>`     | Maximum entries to show (default: 100)                                                | -       |
-| `-s, --search <text>` | Only entries whose summary, response, tab name, agent name, or sender match &lt;text> | -       |
-| `--json`              | Output as JSON (shorthand for --format json)                                          | -       |
+| Option                   | Description                                                                               | Default |
+| ------------------------ | ----------------------------------------------------------------------------------------- | ------- |
+| `-d, --days <n>`         | Lookback period in days (default: from app settings)                                      | -       |
+| `-f, --format <type>`    | Output format: json, markdown, text (default: text)                                       | -       |
+| `--filter <type>`        | Filter by entry type: auto, user, cue, agent                                              | -       |
+| `-l, --limit <n>`        | Maximum entries to show (default: 100)                                                    | -       |
+| `-s, --search <text>`    | Only entries whose summary, response, tab name, agent name, or sender match &lt;text>     | -       |
+| `-g, --group <group...>` | Only agents in these Left Bar groups (name or id, or "ungrouped"); includes nested groups | -       |
+| `--json`                 | Output as JSON (shorthand for --format json)                                              | -       |
 
 ## `maestro-cli director-notes synopsis`
 
@@ -2983,7 +2993,7 @@ Create a new agent in the Maestro desktop app
 | `-t, --type <type>`                | Agent type (claude-code, codex, gemini-cli, antigravity, qwen3-coder, opencode, kilo, factory-droid, hermes, pi, copilot-cli, omp, grok)                                                        | `"claude-code"` |
 | `--kind <kind>`                    | Session kind: agent (default) \| conversation (Studio quick thread)                                                                                                                             | -               |
 | `-g, --group <id>`                 | Group ID to assign the agent to                                                                                                                                                                 | -               |
-| `--nudge <message>`                | Nudge message appended to every user message                                                                                                                                                    | -               |
+| `--nudge <message>`                | Nudge message appended to every message you type (not to dispatch or automation)                                                                                                                | -               |
 | `--new-session-message <message>`  | Message prefixed to first message in new sessions                                                                                                                                               | -               |
 | `--custom-path <path>`             | Custom binary path for the agent                                                                                                                                                                | -               |
 | `--custom-args <args>`             | Custom CLI arguments for the agent                                                                                                                                                              | -               |
@@ -3101,7 +3111,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--ssh-remote <id-or-name>`        | Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)                                                                                             | -       |
 | `--ssh-cwd <path>`                 | Working directory override on the SSH remote                                                                                                                                                            | -       |
 | `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false)                                                                                                                               | -       |
-| `--nudge <message>`                | Nudge message appended to every message (empty string clears)                                                                                                                                           | -       |
+| `--nudge <message>`                | Nudge message appended to every message you type (not to dispatch or automation; empty string clears)                                                                                                   | -       |
 | `--new-session-message <message>`  | Message prefixed to the first message of new sessions (empty string clears)                                                                                                                             | -       |
 | `--custom-path <path>`             | Override the agent binary path (empty string clears)                                                                                                                                                    | -       |
 | `--custom-args <args>`             | Custom CLI arguments for the agent (empty string clears)                                                                                                                                                | -       |
@@ -3180,6 +3190,14 @@ Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's 
 | ---------------- | --------------------------------------------------------- | ------- |
 | `--tab <tab-id>` | Stop only this tab (exact id, unique prefix, or "active") | -       |
 | `--json`         | Output as JSON (for scripting)                            | -       |
+
+## `maestro-cli clear-error <agent-id>`
+
+Clear an agent's errors on every tab, like Clear Error in the Left Bar right-click menu
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
 
 ## `maestro-cli live`
 
@@ -3925,15 +3943,25 @@ Apps used in a time range, by foreground time and event count
 | `--by-window`    | One entry per 15-minute window, newest first, with its apps | -       |
 | `--json`         | Output as JSON (for scripting)                              | -       |
 
+## `maestro-cli computer-history overview`
+
+What you worked on, day by day: time per app, threads of work, open items (untrusted content)
+
+| Option           | Description                                                                       | Default |
+| ---------------- | --------------------------------------------------------------------------------- | ------- |
+| `--since <time>` | Start, widened to its whole local day: 1d, 1w, ISO-8601, or epoch (default today) | -       |
+| `--until <time>` | End (default now)                                                                 | -       |
+| `--json`         | Output as JSON (for scripting)                                                    | -       |
+
 ## `maestro-cli computer-history digests`
 
-List 15-minute digests and 6-hour roll-ups (agent-written, untrusted content)
+List 15-minute digests, 6-hour roll-ups, and daily digests (agent-written, untrusted content)
 
 | Option           | Description                                                            | Default |
 | ---------------- | ---------------------------------------------------------------------- | ------- |
 | `--since <time>` | Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)                | -       |
 | `--until <time>` | End (default now)                                                      | -       |
-| `--kind <kind>`  | 15m \| 6h (default both)                                               | -       |
+| `--kind <kind>`  | 15m \| 6h \| day (default all)                                         | -       |
 | `--grep <regex>` | Case-insensitive regex over each digest summary (literal when invalid) | -       |
 | `--json`         | Output as JSON (for scripting)                                         | -       |
 
@@ -4025,16 +4053,16 @@ macOS: show the Accessibility prompt. Linux: turn on the desktop accessibility b
 
 Show settings, or change them with the flags below
 
-| Option                             | Description                                                        | Default |
-| ---------------------------------- | ------------------------------------------------------------------ | ------- |
-| `--retention-days <n>`             | Keep this many days (default 90)                                   | -       |
-| `--max-gb <n>`                     | Keep at most this many GB (default 25)                             | -       |
-| `--snapshots <on\|off>`            | Record visible window text snapshots                               | -       |
-| `--skip-private-windows <on\|off>` | Never record private / incognito browser windows (default on)      | -       |
-| `--digests <on\|off>`              | Have an agent write 15-minute digests (off by default)             | -       |
-| `--digest-agent <id>`              | Agent that writes digests (empty string clears it)                 | -       |
-| `--digest-rollup <on\|off>`        | Also write 6-hour roll-ups from the 15-minute digests (default on) | -       |
-| `--json`                           | Output as JSON (for scripting)                                     | -       |
+| Option                             | Description                                                                          | Default |
+| ---------------------------------- | ------------------------------------------------------------------------------------ | ------- |
+| `--retention-days <n>`             | Keep this many days (default 90)                                                     | -       |
+| `--max-gb <n>`                     | Keep at most this many GB (default 25)                                               | -       |
+| `--snapshots <on\|off>`            | Record visible window text snapshots                                                 | -       |
+| `--skip-private-windows <on\|off>` | Never record private / incognito browser windows (default on)                        | -       |
+| `--digests <on\|off>`              | Have an agent write 15-minute digests (off by default)                               | -       |
+| `--digest-agent <id>`              | Agent that writes digests (empty string clears it)                                   | -       |
+| `--digest-rollup <on\|off>`        | Also write 6-hour roll-ups and daily digests from the 15-minute digests (default on) | -       |
+| `--json`                           | Output as JSON (for scripting)                                                       | -       |
 
 ## `maestro-cli pianola`
 
@@ -4279,6 +4307,14 @@ Inspect open pull requests and CI checks across active driven branches, optional
 | `--fix`  | Dispatch failing CI check logs back into idle owning agent tabs | -       |
 | `--json` | Output as JSON                                                  | -       |
 
+## `maestro-cli pianola merge-reviewed <runId>`
+
+Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app; never pushes)
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
 ## `maestro-cli pianola presets`
 
 List built-in plain-English instruction presets for Pianola
@@ -4329,17 +4365,19 @@ Watch an agent or group again that was left out (the owner approves it in the ap
 
 ## `maestro-cli pianola escalate`
 
-| Option                      | Description | Default |
-| --------------------------- | ----------- | ------- |
-| `--title <text>`            | -           | -       |
-| `--detail <text>`           | -           | -       |
-| `--program <id>`            | -           | -       |
-| `--agent <id>`              | -           | -       |
-| `--tab <id>`                | -           | -       |
-| `--severity <level>`        | -           | -       |
-| `--requested-action <text>` | -           | -       |
-| `--distinct`                | -           | -       |
-| `--json`                    | -           | -       |
+| Option                      | Description                                                                                                                                                | Default |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--title <text>`            | -                                                                                                                                                          | -       |
+| `--detail <text>`           | -                                                                                                                                                          | -       |
+| `--program <id>`            | -                                                                                                                                                          | -       |
+| `--agent <id>`              | -                                                                                                                                                          | -       |
+| `--tab <id>`                | -                                                                                                                                                          | -       |
+| `--severity <level>`        | -                                                                                                                                                          | -       |
+| `--requested-action <text>` | -                                                                                                                                                          | -       |
+| `--option <label:value>`    | An answer button on the card (repeatable); choosing it resolves the ask with value (on a high or critical ask it fills the answer, and Decide resolves it) | `[]`    |
+| `--recommended <value>`     | Mark the --option that has this value as recommended                                                                                                       | -       |
+| `--distinct`                | -                                                                                                                                                          | -       |
+| `--json`                    | -                                                                                                                                                          | -       |
 
 ## `maestro-cli pianola needs-me`
 
@@ -4409,12 +4447,15 @@ Show one plan: its tasks, statuses, and dependencies
 
 Run a saved plan to completion, dispatching tasks as their dependencies finish
 
-| Option                 | Description                               | Default |
-| ---------------------- | ----------------------------------------- | ------- |
-| `--interval <seconds>` | Polling interval in seconds (default 5)   | -       |
-| `--concurrency <n>`    | Max tasks running at once (default 3)     | -       |
-| `--once`               | Run a single iteration instead of looping | -       |
-| `--json`               | Output as JSON (for scripting)            | -       |
+| Option                    | Description                                                                           | Default |
+| ------------------------- | ------------------------------------------------------------------------------------- | ------- |
+| `--interval <seconds>`    | Polling interval in seconds (default 5)                                               | -       |
+| `--concurrency <n>`       | Max tasks running at once (default 3)                                                 | -       |
+| `--once`                  | Run a single iteration instead of looping                                             | -       |
+| `--baseline`              | Run validation checks on the starting checkout first and block only on new failures   | -       |
+| `--review`                | Run independent cross-family review-by-execution after validation passes              | -       |
+| `--reviewers <providers>` | Comma-separated CLI providers for independent review (must differ from worker family) | -       |
+| `--json`                  | Output as JSON (for scripting)                                                        | -       |
 
 ## `maestro-cli pianola validate <planId> <taskId>`
 
@@ -6232,6 +6273,14 @@ Run a read-only SQL query against the stats database (SELECT / read PRAGMA only)
 | --------------------- | ----------------------------------------------------------------- | ------- |
 | `-p, --param <value>` | Bind a value to a positional ? placeholder (repeatable, in order) | `[]`    |
 | `--json`              | Output rows as JSON instead of a tab-separated table              | -       |
+
+## `maestro-cli stats-season`
+
+Show the year's stats and cast behind the Season in Review film (December 1 to January 15)
+
+| Option   | Description                                | Default |
+| -------- | ------------------------------------------ | ------- |
+| `--json` | Output the stats and the film plan as JSON | -       |
 
 ## `maestro-cli stats-delegation`
 

@@ -1,6 +1,8 @@
 /**
- * PipelineToolbar - Toolbar with trigger/agent drawer toggles, the safety-check
- * chip, pipeline selector, save/discard buttons, and validation error bar.
+ * PipelineToolbar - Toolbar with trigger/agent drawer toggles, pipeline selector,
+ * save/discard buttons, and the bar that says why a save is refused (validation
+ * errors, hard floors, a failed safety check). Findings that do not refuse a save
+ * are on the Safety tab.
  */
 
 import React from 'react';
@@ -10,7 +12,8 @@ import { isPhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import type { CuePipeline } from '../../../shared/cue-pipeline-types';
 import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import { PipelineSelector } from './PipelineSelector';
-import { PolicyDiagnosticChip } from './PolicyDiagnosticChip';
+import { CueErrorBanner } from '../CueModal/CueErrorBanner';
+import { CuePolicyFloorNotice } from '../CueModal/policy/CuePolicyFloorNotice';
 import type { PipelineAgentScope } from './utils/pipelineMembership';
 
 export interface PipelineToolbarProps {
@@ -44,15 +47,13 @@ export interface PipelineToolbarProps {
 	parentScope?: PipelineAgentScope | null;
 	/** Back to `parentScope`'s narrowed All Pipelines view. */
 	onReturnToScope?: () => void;
-	/** Policy diagnostics from `cuePolicy:evaluateConfig`. */
-	policyViolations?: CuePolicyViolation[];
-	policyChecking?: boolean;
+	/** Hard floors in the draft. Each one refuses the save until it is fixed. */
+	policyFloors?: CuePolicyViolation[];
+	/** The safety check failed, which also refuses the save (fail closed). */
 	policyError?: string | null;
-	onRetryPolicyCheck?: () => void;
-	onSelectPolicyNode?: (violation: CuePolicyViolation) => void;
+	onRetryPolicyCheck: () => void;
 	onApplyPolicySafeFix?: (violation: CuePolicyViolation) => void;
 	canApplyPolicySafeFix?: (violation: CuePolicyViolation) => boolean;
-	onReviewPolicyElevated?: () => void;
 }
 
 export const PipelineToolbar = React.memo(function PipelineToolbar({
@@ -80,14 +81,11 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 	onClearScope,
 	parentScope = null,
 	onReturnToScope,
-	policyViolations = [],
-	policyChecking = false,
+	policyFloors = [],
 	policyError = null,
 	onRetryPolicyCheck,
-	onSelectPolicyNode,
 	onApplyPolicySafeFix,
 	canApplyPolicySafeFix,
-	onReviewPolicyElevated,
 }: PipelineToolbarProps) {
 	// The two drawers together are wider than a phone, so there opening one
 	// closes the other; side by side, one covered the other's close button.
@@ -100,7 +98,7 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 		if (!isOpen && isPhoneLayout()) setOtherOpen(false);
 		setOpen((v) => !v);
 	};
-	const hasFloorBlock = policyViolations.some((v) => v.tier === 0) || Boolean(policyError);
+	const saveRefused = policyFloors.length > 0 || Boolean(policyError);
 	return (
 		<>
 			{/* Toolbar */}
@@ -128,18 +126,6 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 						<Zap size={12} />
 						Triggers
 					</button>
-					{/* Safety-check summary: a chip here, never a second banner */}
-					<PolicyDiagnosticChip
-						theme={theme}
-						violations={policyViolations}
-						checking={policyChecking}
-						error={policyError}
-						onRetry={onRetryPolicyCheck}
-						onSelectNode={onSelectPolicyNode}
-						onApplySafeFix={onApplyPolicySafeFix}
-						canApplySafeFix={canApplyPolicySafeFix}
-						onReviewElevated={onReviewPolicyElevated}
-					/>
 				</div>
 				<div className="flex items-center gap-2 min-w-0 phone:order-last phone:basis-full">
 					{/* Breadcrumb: a pipeline opened from an agent-narrowed view
@@ -235,7 +221,7 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 					{/* Save */}
 					<button
 						onClick={handleSave}
-						disabled={saveStatus === 'saving' || hasFloorBlock}
+						disabled={saveStatus === 'saving' || saveRefused}
 						className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium disabled:opacity-50"
 						style={{
 							backgroundColor:
@@ -316,6 +302,32 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 							{err}
 							{i < validationErrors.length - 1 ? ';' : ''}
 						</span>
+					))}
+				</div>
+			)}
+
+			{/* Why Save is off. Only for a draft: with nothing to save, nothing is refused. */}
+			{isDirty && saveRefused && (
+				<div
+					className="px-4 py-2 space-y-2 border-b shrink-0 max-h-48 overflow-y-auto select-text"
+					style={{ borderColor: theme.colors.border }}
+					data-testid="pipeline-save-refused"
+				>
+					{policyError && (
+						<CueErrorBanner
+							theme={theme}
+							message={`Save is off. Could not check the safety rules: ${policyError}`}
+							onRetry={onRetryPolicyCheck}
+						/>
+					)}
+					{policyFloors.map((floor, index) => (
+						<CuePolicyFloorNotice
+							key={`${floor.policyId}:${floor.nodeKey ?? index}:${floor.message}`}
+							theme={theme}
+							violation={floor}
+							compact
+							onApplySafeFix={canApplyPolicySafeFix?.(floor) ? onApplyPolicySafeFix : undefined}
+						/>
 					))}
 				</div>
 			)}

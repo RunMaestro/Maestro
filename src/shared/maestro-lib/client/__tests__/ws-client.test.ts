@@ -1117,12 +1117,21 @@ describe('createWsMaestroClient', () => {
 
 		it('sends the origin host on enqueue_command, trimmed, and leaves out one that is not a hostname', async () => {
 			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
-			await client.turns.send(A1, A1_TAB, { text: 'one', originHost: '  laptop.local ' });
+			await client.turns.send(A1, A1_TAB, {
+				text: 'one',
+				originHost: '  laptop.local ',
+				automated: true,
+			});
 			await client.turns.send(A1, A1_TAB, { text: 'two', originHost: 'bad\nhost' });
 			await client.turns.send(A1, A1_TAB, { text: 'three' });
 			const sent = bridge.sent('enqueue_command');
-			expect(sent[0]).toMatchObject({ command: 'one', originHost: 'laptop.local' });
+			expect(sent[0]).toMatchObject({
+				command: 'one',
+				originHost: 'laptop.local',
+				automated: true,
+			});
 			expect(sent[1]).not.toHaveProperty('originHost');
+			expect(sent[1]).not.toHaveProperty('automated');
 			expect(sent[2]).not.toHaveProperty('originHost');
 		});
 
@@ -2903,6 +2912,31 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('launch_goal_run')[0]).toMatchObject({ persistHours: 168 });
 		});
 
+		it('sends a verify command only to a host that runs one', async () => {
+			setReply('launch_goal_run', { tabId: A1_TAB });
+			setReply('host_capabilities', { capabilities: ['agent-run'] });
+			const input = { goal: 'g', verifyCommand: 'npm test' };
+			expect(await client.autoRun.launchGoal(A1, input)).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported' },
+			});
+			expect(bridge.sent('launch_goal_run')).toHaveLength(0);
+		});
+
+		it('sends the verify command, next to the persistence window', async () => {
+			setReply('launch_goal_run', { tabId: A1_TAB });
+			setReply('host_capabilities', { capabilities: ['goal-verify'] });
+			await client.autoRun.launchGoal(A1, {
+				goal: 'g',
+				verifyCommand: ' npm test ',
+				persistHours: 6,
+			});
+			expect(bridge.sent('launch_goal_run')[0]).toMatchObject({
+				verifyCommand: 'npm test',
+				persistHours: 6,
+			});
+		});
+
 		it('says a busy agent is rejected', async () => {
 			setFail('launch_goal_run', {
 				code: 'AGENT_BUSY',
@@ -3653,6 +3687,19 @@ describe('createWsMaestroClient', () => {
 				error: { code: 'unsupported', message: expect.stringContaining('Update Maestro') },
 			});
 			expect(bridge.sent('cross_agent_ask')).toHaveLength(0);
+		});
+
+		it('asks only a host that runs verify commands for one, never as a plain shell run', async () => {
+			const ask = () =>
+				client.consults.ask({
+					targetAgentId: 'a2',
+					question: 'npm test',
+					agentRun: { permissionMode: 'full', shell: { goalVerify: true } },
+				});
+			setReply('cross_agent_ask', { answer: '', shell: { exitCode: 0, stdout: '', stderr: '' } });
+			setReply('host_capabilities', { capabilities: ['agent-run', 'shell-command'] });
+			expect(await ask()).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+			expect(bridge.sent('cross_agent_ask')).toEqual([]);
 		});
 
 		it('reads the provider session and usage an agent run answers with', async () => {

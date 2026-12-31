@@ -45,9 +45,9 @@ beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 });
 
-afterEach(() => {
+afterEach(async () => {
 	vi.useRealTimers();
-	sessions.cleanup();
+	await sessions.cleanup();
 });
 
 describe('onStoreKeyWrite()', () => {

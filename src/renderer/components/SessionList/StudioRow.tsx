@@ -229,6 +229,7 @@ export const StudioRow = memo(function StudioRow({
 				>
 					<span data-studio-row-name>{name}</span>
 					{status && <StudioStatusMark status={status} theme={theme} />}
+					{isBranch && !status && <GitBranch size={12} data-studio-mark="branch" aria-hidden />}
 					{status && (jumpNumber || !needsPerson(status)) && (
 						<span className="sr-only">{STUDIO_STATUS_WORDS[status]}</span>
 					)}
@@ -312,21 +313,20 @@ export const StudioRow = memo(function StudioRow({
 						<Trash2 size={14} />
 					</button>
 				)}
-				{/* A phone has no hover to wait for, so only the open row draws its menu: the
-				    same one as the header's "...". Holding any other row opens its own. */}
-				{(!phone || isActive) && (
-					<button
-						type="button"
-						data-studio-row-menu
-						title="More actions"
-						aria-label={`More actions for ${name}`}
-						aria-haspopup="menu"
-						onClick={(event) => onContextMenu(event, id)}
-					>
-						<MoreHorizontal size={15} />
-					</button>
-				)}
 			</span>
+			{/* On phones, only the open row draws its menu. Holding any other row opens its own. */}
+			{(!phone || isActive) && (
+				<button
+					type="button"
+					data-studio-row-menu
+					title="More actions"
+					aria-label={`More actions for ${name}`}
+					aria-haspopup="menu"
+					onClick={(event) => onContextMenu(event, id)}
+				>
+					<MoreHorizontal size={15} />
+				</button>
+			)}
 		</LongPressable>
 	);
 });

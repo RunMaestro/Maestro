@@ -3,7 +3,6 @@ import {
 	aggregateAutoRunHistoryTotals,
 	mergeFinalSummaryTotals,
 	type AutoRunHistoryEntry,
-	type AutoRunHistoryTotals,
 	type FinalSummaryTotals,
 } from '../../../../shared/autoRunHistoryReconciliation';
 import {
@@ -13,16 +12,25 @@ import {
 } from '../../../constants/conductorBadges';
 import type { AutoRunStats } from '../../../types';
 
-// Reconciliation helpers now live in shared/ so the CLI batch processor can
-// reuse the exact same logic. Re-exported here to keep existing importers
-// (useBatchRunner, useBatchKillAction, tests) unchanged.
-export {
-	aggregateAutoRunHistoryTotals,
-	mergeFinalSummaryTotals,
-	type AutoRunHistoryEntry,
-	type AutoRunHistoryTotals,
-	type FinalSummaryTotals,
-};
+/**
+ * A desktop run's final totals. An app restart resets the run's in-memory
+ * counters, so History makes those whole.
+ *
+ * The time always stays the run's own clock. It carries over a restart by itself
+ * (`carriedElapsedMs`), so History has nothing to add to it and can only make it
+ * wrong: a row that belongs to another run would count that run's time again.
+ * This time goes on to the longest-run record and the leaderboard, and neither
+ * can take it back.
+ */
+export function reconcileFinalTotals(
+	runTotals: FinalSummaryTotals,
+	historyEntries: ReadonlyArray<AutoRunHistoryEntry>
+): FinalSummaryTotals {
+	return {
+		...mergeFinalSummaryTotals(runTotals, aggregateAutoRunHistoryTotals(historyEntries)),
+		totalElapsedMs: runTotals.totalElapsedMs,
+	};
+}
 
 export interface FinalSummaryParams {
 	wasStopped: boolean;

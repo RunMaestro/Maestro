@@ -60,7 +60,7 @@ import {
 	studioResolvedModelName,
 } from '../../../utils/modelFamily';
 import { requestNextUnreadTab } from '../../../services/unreadNavigation';
-import { useModalStore } from '../../../stores/modalStore';
+import { openCommandPalette } from '../../../services/commandPalette';
 import { ACCESS_EXPLANATIONS, ACCESS_ICONS } from './accessExplanations';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
@@ -232,7 +232,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 							label: 'Switch Agent',
 							onSelect: () => {
 								onClose();
-								useModalStore.getState().openModal('quickAction', { initialMode: 'agents' });
+								openCommandPalette('agents');
 							},
 							testId: 'composer-options-switch-agent',
 						},

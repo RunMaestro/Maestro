@@ -354,8 +354,10 @@ export async function* runPlaybook(
 		// live counters. This uses the exact same shared logic as desktop Auto Run
 		// (aggregateAutoRunHistoryTotals scopes to entries after the last final
 		// "Auto Run ..." summary, so it spans restarts without absorbing earlier
-		// completed runs on the same session). Reading history is an expected,
-		// recoverable failure mode: fall back to the in-memory counters and warn.
+		// completed runs on the same session). The time comes from history too: the
+		// desktop's clock carries over a restart, this process's does not. Reading
+		// history is an expected, recoverable failure mode: fall back to the
+		// in-memory counters and warn.
 		const reconcileTotals = async (): Promise<FinalSummaryTotals> => {
 			const runtimeTotals: FinalSummaryTotals = {
 				totalCompletedTasks,

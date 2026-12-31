@@ -11,10 +11,11 @@
  *     <summary markdown>
  *
  * A 6-hour roll-up has the same shape with a `From N 15-minute digest(s).`
- * provenance line, and ends with a `### Sources` list of the digests it was
- * written from (`formatDigestSources()` in `./digestFormat`). The header and
- * the sources are bookkeeping: the window is already known from
- * the file name, and the provenance line names the same writer on every file.
+ * provenance line (a daily digest says `From N digest(s).`), and ends with a
+ * `### Sources` list of the digests it was written from (`formatDigestSources()`
+ * in `./digestFormat`). The header and the sources are bookkeeping: the window
+ * is already known from the file name, and the provenance line names the same
+ * writer on every file.
  * Search matches the SUMMARY only, or every digest would match the model's name.
  */
 
@@ -27,7 +28,7 @@ export interface DigestBodyParts {
 	provenance: string | null;
 	/** The writer's answer: markdown, untrusted. */
 	summary: string;
-	/** A roll-up's source digests (store-relative paths), in time order. */
+	/** The source digests of a roll-up or a daily digest (store-relative paths), in time order. */
 	sources: string[];
 }
 
@@ -190,10 +191,53 @@ function isPlaceholder(bullet: DigestBullet): boolean {
 	return normalizedBullet(bullet).slice(2) === 'none seen.';
 }
 
-/** A thread bullet's bold name, lower-cased, or null for a bullet without one. */
-function threadName(bullet: DigestBullet): string | null {
+/** A thread bullet's bold name as written, or null for a bullet without one. */
+function threadLabel(bullet: DigestBullet): string | null {
 	const name = THREAD_NAME_RE.exec(bullet.lines[0])?.[1].replace(/:\s*$/, '');
-	return name ? collapseWhitespace(name).toLowerCase() : null;
+	return name ? collapseWhitespace(name) : null;
+}
+
+/** The same name, lower-cased for comparison. */
+function threadName(bullet: DigestBullet): string | null {
+	return threadLabel(bullet)?.toLowerCase() ?? null;
+}
+
+/** One thread of work, as a digest names it. */
+export interface DigestThread {
+	name: string;
+	/** What was done: inline markdown, untrusted. Empty when the bullet is a bare name. */
+	text: string;
+}
+
+/** A bullet's text on one line, without its marker. */
+function bulletText(bullet: DigestBullet): string {
+	return collapseWhitespace(bullet.lines.join(' ').replace(TOP_BULLET_RE, ''));
+}
+
+/**
+ * The named threads of a digest summary, in order. The "Other" bullet the
+ * format asks for (short unrelated moments) names no work and is left out, as
+ * is a bullet with no bold name.
+ */
+export function digestThreads(summary: string): DigestThread[] {
+	return digestBullets(parseDigestLines(summary))
+		.filter((b) => inSection(b, DIGEST_SECTIONS.threads))
+		.flatMap((b) => {
+			const name = threadLabel(b);
+			if (!name || name.toLowerCase() === 'other') return [];
+			const text = bulletText(b)
+				.replace(/^\*\*.+?\*\*/, '')
+				.replace(/^\s*:\s*/, '');
+			return [{ name, text: text.trim() }];
+		});
+}
+
+/** The open items of a digest summary (inline markdown, untrusted), without the placeholder. */
+export function digestOpenItems(summary: string): string[] {
+	return digestBullets(parseDigestLines(summary))
+		.filter((b) => inSection(b, DIGEST_SECTIONS.open) && !isPlaceholder(b))
+		.map(bulletText)
+		.filter(Boolean);
 }
 
 /** Share of a digest's bullets found word for word in the previous digest that marks a copy. */
@@ -248,28 +292,83 @@ const SUPPORT_STOP_WORDS = new Set(
 );
 const SUPPORT_TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}._@/-]*[\p{L}\p{N}]/gu;
 
+/** The words of a text that say what it is about: lower-cased, three characters or more, no filler. */
+export function subjectWords(text: string): Set<string> {
+	return new Set(
+		(text.match(SUPPORT_TOKEN_RE) ?? [])
+			.map((word) => word.toLowerCase())
+			.filter((word) => word.length >= 3 && !SUPPORT_STOP_WORDS.has(word))
+	);
+}
+
+/** A name nothing else is called: `PedTome`, `SEC590`, `runmaestro.ai`, `@golub`. */
+const IDENTIFIER_RE = /\p{Ll}\p{Lu}|\p{L}{2}\d|[\p{L}\p{N}]{2}\.\p{L}{2}|@\p{L}/u;
+/** A short acronym (`SSH`, `API`): as likely a page's vocabulary as this thread's subject. */
+const ACRONYM_RE = /^\p{Lu}{2,4}$/u;
+
+/** The words of a thread bullet that can tie it to a window, lower-cased. */
+interface ThreadSubject {
+	/** Every word below: the thread name's words plus the names in its text. */
+	words: string[];
+	/** Identifiers in the name or the text (IDENTIFIER_RE). */
+	identifiers: string[];
+	/** Words that point at this thread alone: the identifiers, and the text's proper names. */
+	names: string[];
+	/** Neighboring words of the thread name ("shirt order"). */
+	phrases: string[];
+}
+
 /**
  * The words of a thread bullet that name its subject: every word of the
  * thread name, and in the text the proper names (capitalized past a
- * sentence's first word) and identifiers (a digit, dot, `@`, or slash). Lower
- * cased, three characters or more. A word that also names something common
- * can only keep a thread, never drop one, so the list errs toward keeping.
+ * sentence's first word) and identifiers (a digit, dot, `@`, or slash), three
+ * characters or more. A thread name is in title case, so its capitals say
+ * nothing about which of its words are names.
  */
-function supportTokens(name: string, bullet: DigestBullet): string[] {
-	const out = new Set<string>();
-	const add = (word: string) => {
+function threadSubject(bullet: DigestBullet): ThreadSubject {
+	const words = new Set<string>();
+	const identifiers = new Set<string>();
+	const names = new Set<string>();
+	const phrases: string[] = [];
+	const add = (word: string): boolean => {
 		const lower = word.toLowerCase();
-		if (word.length >= 3 && !SUPPORT_STOP_WORDS.has(lower)) out.add(lower);
+		if (word.length < 3 || SUPPORT_STOP_WORDS.has(lower)) return false;
+		words.add(lower);
+		if (IDENTIFIER_RE.test(word)) {
+			identifiers.add(lower);
+			names.add(lower);
+		}
+		return true;
 	};
-	for (const word of name.match(SUPPORT_TOKEN_RE) ?? []) add(word);
+	let before: string | null = null;
+	for (const word of THREAD_NAME_RE.exec(bullet.lines[0])?.[1].match(SUPPORT_TOKEN_RE) ?? []) {
+		const added = add(word);
+		if (added && before) phrases.push(`${before} ${word}`.toLowerCase());
+		before = added ? word : null;
+	}
 	const text = bullet.lines.join(' ').replace(THREAD_NAME_RE, '').replace(/[*`]/g, '');
 	for (const sentence of text.split(/(?<=[.!?;:])\s+/)) {
-		const words = sentence.match(SUPPORT_TOKEN_RE) ?? [];
-		words.forEach((word, i) => {
-			if (/[\d.@/]/.test(word) || (i > 0 && /^\p{Lu}/u.test(word))) add(word);
+		const found = sentence.match(SUPPORT_TOKEN_RE) ?? [];
+		found.forEach((word, i) => {
+			const named = /[\d.@/]/.test(word) || (i > 0 && /^\p{Lu}/u.test(word));
+			if (named && add(word) && !ACRONYM_RE.test(word)) names.add(word.toLowerCase());
 		});
 	}
-	return [...out];
+	return { words: [...words], identifiers: [...identifiers], names: [...names], phrases };
+}
+
+/**
+ * Whether a window (its text, lower case) shows a thread's subject. Any of
+ * its words is enough, unless the thread names something by an identifier:
+ * then the window must hold that identifier, another proper name from the
+ * text, or two neighboring words of the thread name side by side. Otherwise
+ * "Remote Server Connection Troubleshooting" about PedTome is kept alive by a
+ * documentation page that says "remote".
+ */
+function windowShowsThread(haystack: string, bullet: DigestBullet): boolean {
+	const { words, identifiers, names, phrases } = threadSubject(bullet);
+	if (words.length === 0) return true;
+	return mentionsAnyWord(haystack, identifiers.length > 0 ? [...names, ...phrases] : words);
 }
 
 /**
@@ -300,10 +399,10 @@ export interface PrunedDigest {
  * in its own window behind them. A writer handed the previous digest keeps
  * its threads alive under the same names ("Continued troubleshooting...",
  * or "No activity.") after the work has stopped. A thread is dropped only
- * when its name is one the previous digest used (never "Other") and none of
- * the words naming its subject appear as words in `windowText`, the window's
- * recorded text, titles, URLs, labels, and app names. A thread whose name is
- * new is the writer's own reading of this window and is left alone.
+ * when its name is one the previous digest used (never "Other") and
+ * `windowText`, the window's recorded text, titles, URLs, labels, and app
+ * names, does not show its subject (windowShowsThread). A thread whose name
+ * is new is the writer's own reading of this window and is left alone.
  */
 export function pruneCarriedThreads(
 	previousSummary: string,
@@ -324,12 +423,9 @@ export function pruneCarriedThreads(
 	const summary = joinDigestLines(lines, (bullet) => {
 		if (!inSection(bullet, threads) || isPlaceholder(bullet)) return true;
 		const name = threadName(bullet);
-		if (name && previousNames.has(name)) {
-			const tokens = supportTokens(name, bullet);
-			if (tokens.length > 0 && !mentionsAnyWord(haystack, tokens)) {
-				dropped.push(bullet.lines[0]);
-				return false;
-			}
+		if (name && previousNames.has(name) && !windowShowsThread(haystack, bullet)) {
+			dropped.push(bullet.lines[0]);
+			return false;
 		}
 		threadsLeft++;
 		return true;

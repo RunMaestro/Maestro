@@ -89,13 +89,15 @@ describe('claimDataDirForDesktop (mocked lock)', () => {
 
 		expect(claim.outcome).toBe('blocked');
 		if (claim.outcome !== 'blocked') return;
-		expect(claim.message).toContain('TUI (pid 4242)');
-		expect(claim.message).toContain('Started:');
-		expect(claim.message).toContain('Host: laptop');
-		expect(claim.message).toContain('Quit that TUI');
+		expect(claim.holder).toEqual({
+			kind: 'tui',
+			pid: 4242,
+			startedAt: Date.parse('2026-10-04T12:00:00.000Z'),
+			computer: 'laptop',
+		});
 	});
 
-	it('blocks on a headless host and says how to stop it', () => {
+	it('blocks on a headless host and says which, so it can be asked to hand over', () => {
 		const claim = claimDataDirForDesktop('/data', {
 			acquire: () => ({
 				ok: false,
@@ -115,8 +117,7 @@ describe('claimDataDirForDesktop (mocked lock)', () => {
 
 		expect(claim.outcome).toBe('blocked');
 		if (claim.outcome !== 'blocked') return;
-		expect(claim.message).toContain('pid 812');
-		expect(claim.message).toContain('maestro-cli host stop');
+		expect(claim.holder).toEqual({ kind: 'host', pid: 812, startedAt: 1_700_000_000_000 });
 	});
 
 	it('proceeds when another desktop holds the directory (the single-instance lock handles it)', () => {

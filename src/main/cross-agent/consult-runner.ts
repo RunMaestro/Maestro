@@ -29,6 +29,10 @@ interface RunningConsult {
 	/** The user-visible host failure, preserved across a signal's null exit code. */
 	error?: string;
 	toolType: string;
+	/** The provider reported that the session this run resumes is gone. */
+	sessionLost?: boolean;
+	/** The target ran a tool, after which its work must not be repeated. */
+	ranTool?: boolean;
 	detach: () => void;
 }
 
@@ -67,7 +71,12 @@ export function createDesktopConsultRunner(
 				if (sid === sessionId) observer.onSessionId(agentSessionId);
 			};
 			const onError = (sid: string, error: AgentError): void => {
-				if (sid === sessionId && error.source === 'host-supervision') run.error ??= error.message;
+				if (sid !== sessionId) return;
+				if (error.source === 'host-supervision') run.error ??= error.message;
+				if (error.type === 'session_not_found') run.sessionLost = true;
+			};
+			const onTool = (sid: string): void => {
+				if (sid === sessionId) run.ranTool = true;
 			};
 			const onExit = (sid: string, code: number): void => {
 				if (sid !== sessionId) return;
@@ -85,6 +94,9 @@ export function createDesktopConsultRunner(
 				observer.onEnd({
 					exitCode: code,
 					error: run.error,
+					sessionLost: run.sessionLost,
+					// A managed admission covers exactly one native start.
+					repeatable: !run.ranTool && !nativeAdmission,
 					readText: () => extractTextFromStreamJson(run.buffer, spawn.providerId),
 				});
 			};
@@ -94,6 +106,7 @@ export function createDesktopConsultRunner(
 				for (const evt of AGENT_LIVENESS_EVENTS) processManager.off(evt, onLiveness);
 				processManager.off('exit', onExit);
 				processManager.off('agent-error', onError);
+				processManager.off('tool-execution', onTool);
 				processManager.off('session-id', onSessionId);
 			};
 
@@ -101,6 +114,7 @@ export function createDesktopConsultRunner(
 			for (const evt of AGENT_LIVENESS_EVENTS) processManager.on(evt, onLiveness);
 			processManager.on('exit', onExit);
 			processManager.on('agent-error', onError);
+			processManager.on('tool-execution', onTool);
 			processManager.on('session-id', onSessionId);
 			runs.set(sessionId, run);
 

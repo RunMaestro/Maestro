@@ -4,10 +4,11 @@
  *
  * Layout: an accent icon, the primary count (`DataSummaryCount`, bright
  * `text-xs`), then whatever the viewer adds, ending with its label/value
- * facts (`DataSummaryFacts`). The actions sit at the right and never wrap.
+ * facts (`DataSummaryFacts`). The actions sit at the right.
  *
- * Narrow widths: only the left side wraps, so the actions never move under
- * it. The facts take only the room that is left on the first line: a fact
+ * Narrow widths: the left side wraps first, down to a readable minimum. Past
+ * that (a phone, a small tile) the actions take a line of their own below it,
+ * and wrap there too, so no control is ever pushed out of the pane. The facts take only the room that is left on the first line: a fact
  * that does not fit is dropped whole rather than given a second row, which
  * keeps the strip one row tall at any width. Items the viewer must not lose
  * (an error, a warning) are ordinary children and wrap onto a line of their
@@ -23,7 +24,7 @@ interface DataSummaryStripProps {
 	icon: ReactNode;
 	/** The left side: the count first, the facts last. Wraps when narrow. */
 	children: ReactNode;
-	/** Pinned right, never wrapped: toggles, mode switches, Export. */
+	/** At the right, below the left side when narrow: toggles, mode switches, Export. */
 	actions?: ReactNode;
 	testId?: string;
 }
@@ -37,11 +38,11 @@ export function DataSummaryStrip({
 }: DataSummaryStripProps) {
 	return (
 		<div
-			className="shrink-0 flex items-start gap-3 px-3 py-1.5"
+			className="shrink-0 flex flex-wrap items-start justify-end gap-x-3 gap-y-1 px-3 py-1.5"
 			style={{ borderBottom: `1px solid ${theme.colors.border}` }}
 			data-testid={testId}
 		>
-			<div className="flex-1 min-w-0 min-h-7 flex flex-wrap items-center content-center gap-x-3 gap-y-1">
+			<div className="grow shrink basis-52 min-w-0 min-h-7 flex flex-wrap items-center content-center gap-x-3 gap-y-1">
 				<span
 					className="shrink-0 flex [&>svg]:w-4 [&>svg]:h-4"
 					style={{ color: theme.colors.accent }}
@@ -52,7 +53,9 @@ export function DataSummaryStrip({
 				{children}
 			</div>
 			{actions && (
-				<div className="shrink-0 min-h-7 flex items-center gap-2 select-none">{actions}</div>
+				<div className="min-w-0 max-w-full min-h-7 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 select-none">
+					{actions}
+				</div>
 			)}
 		</div>
 	);

@@ -31,6 +31,7 @@ import {
 	computerHistoryConfig,
 	computerHistoryDigests,
 	computerHistoryList,
+	computerHistoryOverview,
 	computerHistoryPause,
 	computerHistoryQuery,
 	computerHistoryRedact,
@@ -46,7 +47,10 @@ import {
 	UNTRUSTED_FENCE_BEGIN,
 	UNTRUSTED_FENCE_END,
 } from '../../../shared/computer-history/status';
-import { segmentRelativePath } from '../../../shared/computer-history/paths';
+import {
+	dailyDigestRelativePath,
+	segmentRelativePath,
+} from '../../../shared/computer-history/paths';
 
 function store(...parts: string[]) {
 	return path.join(h.configDir, 'computer-history', ...parts);
@@ -129,6 +133,7 @@ describe('reads (from disk)', () => {
 		['list', () => computerHistoryList({ since: '1h', json: true })],
 		['apps', () => computerHistoryApps({ since: '1h', json: true })],
 		['digests', () => computerHistoryDigests({ since: '1d', json: true })],
+		['overview', () => computerHistoryOverview({ json: true })],
 		['status', () => computerHistoryStatus({ json: true })],
 		['rules list', () => computerHistoryRulesList({ json: true })],
 		['config', () => computerHistoryConfig({ json: true })],
@@ -167,6 +172,45 @@ describe('reads (from disk)', () => {
 			'com.tinyspeck.slackmacgap',
 		]);
 		expect(windows[0].events).toBe(windows[0].apps.reduce((sum, a) => sum + a.events, 0));
+	});
+
+	describe('daily digests', () => {
+		const yesterday = () => {
+			const d = new Date();
+			return new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1).getTime();
+		};
+		const writeDaily = () => {
+			const abs = store(...dailyDigestRelativePath(yesterday()).split('/'));
+			fs.mkdirSync(path.dirname(abs), { recursive: true });
+			fs.writeFileSync(
+				abs,
+				'# Daily digest x\n\nFrom 1 digest(s).\n\n**Budget day**\n\nNumbers.\n\n### Threads\n- **Budget:** done.\n'
+			);
+		};
+
+		it('overview is flagged untrusted in JSON and fenced in text', async () => {
+			writeDaily();
+			await computerHistoryOverview({ since: '1d', json: true });
+			expect(lastJson()).toMatchObject({
+				success: true,
+				untrusted: true,
+				overview: { headline: 'Budget day', threads: [{ name: 'Budget' }] },
+			});
+			spies.consoleSpy.mockClear();
+			await computerHistoryOverview({ since: '1d' });
+			const text = output();
+			expect(text.indexOf('Budget day')).toBeGreaterThan(text.indexOf(UNTRUSTED_FENCE_BEGIN));
+			expect(text.indexOf('Budget day')).toBeLessThan(text.indexOf(UNTRUSTED_FENCE_END));
+		});
+
+		it('digests --kind day lists them; an unknown kind is refused', async () => {
+			writeDaily();
+			await computerHistoryDigests({ since: '3d', kind: 'day', json: true });
+			expect(lastJson().digests).toHaveLength(1);
+			await expect(computerHistoryDigests({ kind: 'week', json: true })).rejects.toThrow(
+				'__exit__'
+			);
+		});
 	});
 
 	it('status works with the app closed', async () => {

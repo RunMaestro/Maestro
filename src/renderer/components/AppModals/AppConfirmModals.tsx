@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import type { Theme, Session } from '../../types';
+import { autoRunsHere, busyAgentsHere } from '../../utils/collectActiveOperations';
 
 // Confirmation Modal Components
 import { ConfirmModal } from '../ConfirmModal';
@@ -65,13 +66,11 @@ export const AppConfirmModals = memo(function AppConfirmModals({
 	activeGroupChatCount = 0,
 }: AppConfirmModalsProps) {
 	// Compute busy agents for QuitConfirmModal
-	const busyAgents = sessions.filter(
-		(s) => s.state === 'busy' && s.busySource === 'ai' && s.toolType !== 'terminal'
-	);
+	const busyAgents = busyAgentsHere(sessions);
 
 	// Include auto-running sessions that aren't already counted as busy agents
 	const busyAgentIds = new Set(busyAgents.map((s) => s.id));
-	const autoRunOnlySessions = activeBatchSessionIds
+	const autoRunOnlySessions = autoRunsHere(sessions, activeBatchSessionIds)
 		.filter((id) => !busyAgentIds.has(id))
 		.map((id) => sessions.find((s) => s.id === id))
 		.filter((s): s is Session => !!s);

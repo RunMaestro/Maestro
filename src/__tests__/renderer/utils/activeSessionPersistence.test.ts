@@ -11,9 +11,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
 	persistActiveSessionId,
 	readPersistedActiveSessionId,
+	takeRequestedActiveTabId,
 	WEB_ACTIVE_SESSION_STORAGE_KEY,
 	persistClientSessionView,
 	restoreClientSessionView,
+	WEB_REQUESTED_TAB_STORAGE_KEY,
 } from '../../../renderer/utils/activeSessionPersistence';
 import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
 import { installLocalStorageMock, installSessionStorageMock } from '../../helpers/mockLocalStorage';
@@ -176,6 +178,36 @@ describe('activeSessionPersistence', () => {
 			} finally {
 				window.history.replaceState(null, '', originalUrl);
 			}
+		});
+	});
+
+	describe('the tab a deep link asks for (issue #2506)', () => {
+		it('answers once and clears both storages', () => {
+			asWebDesktop(true);
+			sessionStorage.setItem(WEB_REQUESTED_TAB_STORAGE_KEY, 'own-tab');
+			localStorage.setItem(WEB_REQUESTED_TAB_STORAGE_KEY, 'browser-tab');
+			expect(takeRequestedActiveTabId()).toBe('own-tab');
+			expect(takeRequestedActiveTabId()).toBe('');
+		});
+
+		it('is ignored on the desktop', () => {
+			localStorage.setItem(WEB_REQUESTED_TAB_STORAGE_KEY, 'browser-tab');
+			expect(takeRequestedActiveTabId()).toBe('');
+		});
+
+		it('answers nothing when browser Storage refuses reads', () => {
+			asWebDesktop(true);
+			// The installed mocks carry their own getItem, so Storage.prototype is
+			// never reached; block the two installed reads directly.
+			const blockedSession = vi.mocked(sessionStorage.getItem).mockImplementation(() => {
+				throw new DOMException('SecurityError');
+			});
+			const blockedLocal = vi.mocked(localStorage.getItem).mockImplementation(() => {
+				throw new DOMException('SecurityError');
+			});
+			expect(takeRequestedActiveTabId()).toBe('');
+			expect(blockedSession).toHaveBeenCalledWith(WEB_REQUESTED_TAB_STORAGE_KEY);
+			expect(blockedLocal).toHaveBeenCalledWith(WEB_REQUESTED_TAB_STORAGE_KEY);
 		});
 	});
 

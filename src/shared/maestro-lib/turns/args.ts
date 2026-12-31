@@ -19,6 +19,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { embedSystemPromptInPrompt } from '../../embeddedSystemPrompt';
+import type { OpenCodeEffortSupport } from '../../opencodeModelVariant';
 import type { AdditionalDirectory } from '../../types';
 import { captureException, logger } from '../host';
 import {
@@ -57,6 +58,8 @@ export interface TurnArgsInput {
 	sessionCyberAccessProgram?: string;
 	sessionCustomArgs?: string;
 	sessionCustomEnvVars?: Record<string, string>;
+	/** What the provider's binary can do with the effort, from `readTurnEffortSupport()`. */
+	effortSupport?: OpenCodeEffortSupport;
 	/** The env beneath the agent's own vars, from `inheritedSpawnEnv()`. */
 	inheritedEnv?: NodeJS.ProcessEnv;
 	/**
@@ -108,6 +111,7 @@ export function buildTurnArgs(input: TurnArgsInput): TurnArgs {
 		sessionCustomEnvVars: input.sessionCustomEnvVars,
 		readOnlyMode: input.permissionMode ? input.permissionMode === 'readonly' : input.readOnly,
 		inheritedEnv: input.inheritedEnv,
+		effortSupport: input.effortSupport,
 	});
 	const noTools = input.disableTools ? (input.provider?.noToolsArgs ?? []) : [];
 	return {
