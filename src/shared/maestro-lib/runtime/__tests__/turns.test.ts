@@ -324,6 +324,18 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			expect(argvFiles).toHaveLength(0);
 		});
 
+		it('runs a source-target agent on the provider model a sender names', async () => {
+			const runtime = await start([
+				seedAgent({ runOn: { type: 'source', endpointId: 'local', model: 'qwen3' } }),
+			]);
+			const turn = watch(runtime);
+			value(
+				await runtime.turns.send('a1', 't1', { text: 'use opus', overrides: { model: 'opus' } })
+			);
+			await turn.outcome();
+			expect(launched[0].settings).toMatchObject({ model: 'opus' });
+		});
+
 		it('never sends the Auto selection as a provider model when no router is installed', async () => {
 			const runtime = await start([seedAgent({ customModel: 'auto' })]);
 			const turn = watch(runtime);

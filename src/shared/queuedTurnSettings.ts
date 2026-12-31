@@ -1,6 +1,8 @@
 /** Pure captured turn configuration shared by host queue admission and the renderer. */
 import type { AgentRecord, AITabRecord } from './maestro-lib/store/records';
 import type { QueuedTurnSettingsWire, TurnOverrides } from './maestro-lib/client/types';
+import { isAutoModel } from './autoModel';
+import type { AutoRouteStamp } from './autoTurn';
 import type { CodexCyberAccessProgram } from './codexCyberAccess';
 import type { RunOnTarget } from './local-models/run-on';
 import type { TierRouting } from './modelTiers';
@@ -73,6 +75,8 @@ export function queuedCyberAccessProgram(
 interface QueuedTurnPlace {
 	runOn?: RunOnTarget;
 	routing?: TierRouting;
+	/** The model router's answer. It means nothing once the model is not Auto. */
+	route?: AutoRouteStamp;
 }
 
 /**
@@ -112,6 +116,33 @@ export function withWireTurnSettings<T extends QueuedTurnSettingsWire & QueuedTu
 	return runOn ? withQueuedTurnTarget(next, runOn) : next;
 }
 
+/**
+ * Lay a sender's own model, effort and Cyber Access Program onto the settings a message froze from
+ * the host tab. A field the sender left out keeps the host's value (an edit's means the default:
+ * {@link withWireTurnSettings}), and so does everything the wire does not carry.
+ *
+ * A named model takes the message off the host's model source, which would replace it. Two names do
+ * not. The one the message already froze: a hosted agent's own model is shared, so its queued
+ * messages send it back unpicked, and the wire cannot tell that from a pick. And Auto, which picks
+ * its place from the frozen routing. Both stay where the host put them, so a message never moves to
+ * a paid provider on a guess.
+ */
+export function withTurnOverrideSettings<T extends QueuedTurnSettingsWire & QueuedTurnPlace>(
+	current: T,
+	overrides: Pick<TurnOverrides, 'model' | 'effort' | 'cyberAccessProgram'>
+): T {
+	const { model, effort, cyberAccessProgram } = overrides;
+	const next: T = {
+		...current,
+		...(model !== undefined ? { model } : {}),
+		...(effort !== undefined ? { effort } : {}),
+		...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
+	};
+	if (model === undefined || model === current.model || isAutoModel(model)) return next;
+	delete next.route;
+	return withQueuedTurnTarget(next, { type: 'provider' });
+}
+
 /** The queued-item fields a sender's own chips (`TurnOverrides`, Federation) set. */
 export interface QueuedTurnOverrideFields {
 	turnSettings?: QueuedTurnSettingsWire;
@@ -132,7 +163,8 @@ export interface QueuedTurnOverrideFields {
 
 /**
  * Lay a sender's own tab chips (`TurnInput.overrides`, Federation) onto a queued item built from
- * the host tab, for that one message: the model, effort and Cyber Access Program replace the captured ones, and the
+ * the host tab, for that one message: the model, effort and Cyber Access Program replace the
+ * captured ones ({@link withTurnOverrideSettings}, which also decides where it runs), and the
  * read-only and save to History choices replace the tab's own. The tab itself is never changed,
  * so other conductors and the host keep their chips.
  */
@@ -147,13 +179,7 @@ export function withQueuedTurnOverrides<T extends QueuedTurnOverrideFields>(
 		overrides.effort !== undefined ||
 		overrides.cyberAccessProgram !== undefined
 	) {
-		const cyberAccessProgram =
-			overrides.cyberAccessProgram ?? item.turnSettings?.cyberAccessProgram;
-		next.turnSettings = {
-			model: overrides.model ?? item.turnSettings?.model,
-			effort: overrides.effort ?? item.turnSettings?.effort,
-			...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
-		};
+		next.turnSettings = withTurnOverrideSettings(item.turnSettings ?? {}, overrides);
 	}
 	if (overrides.readOnly !== undefined) {
 		next.turnReadOnly = overrides.readOnly;

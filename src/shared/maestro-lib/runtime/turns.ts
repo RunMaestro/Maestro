@@ -2,7 +2,7 @@ import { isAutoModel } from '../../autoModel';
 import { resolveAutoTurn } from '../../autoTurn';
 import { resolveCommandTurnSettings } from '../../customCommandLevels';
 import { parseRunOnTarget } from '../../local-models/run-on';
-import { withWireTurnSettings } from '../../queuedTurnSettings';
+import { withTurnOverrideSettings, withWireTurnSettings } from '../../queuedTurnSettings';
 import { prepareTabForSend, TranslationSendHeldError } from '../translation/send';
 import type { TranslationServiceSession, NativeTranslationService } from '../translation/service';
 import { projectTabProvider, type ProviderSwitchAgent } from '../agents/providerSwap';
@@ -328,19 +328,21 @@ function turnSettingsNow(
 	const tab = toTurnTab(tabRecord);
 	const runOn = parseRunOnTarget(projected.runOn ?? { type: 'provider' });
 	if (!runOn.ok) throw new Error(runOn.error);
+	const isCodex = projected.toolType === 'codex';
+	const own: TurnItem['turnSettings'] = {
+		runOn: structuredClone(runOn.target),
+		model: tab.customModel ?? agent?.customModel,
+		effort: tab.customEffort ?? agent?.customEffort,
+		...(isCodex && {
+			cyberAccessProgram: tab.cyberAccessProgram ?? agent?.cyberAccessProgram ?? null,
+		}),
+	};
 	return {
-		turnSettings: {
-			runOn: structuredClone(runOn.target),
-			model: overrides?.model ?? tab.customModel ?? agent?.customModel,
-			effort: overrides?.effort ?? tab.customEffort ?? agent?.customEffort,
-			...(projected.toolType === 'codex' && {
-				cyberAccessProgram:
-					overrides?.cyberAccessProgram ??
-					tab.cyberAccessProgram ??
-					agent?.cyberAccessProgram ??
-					null,
-			}),
-		},
+		turnSettings: withTurnOverrideSettings(own, {
+			model: overrides?.model,
+			effort: overrides?.effort,
+			cyberAccessProgram: isCodex ? overrides?.cyberAccessProgram : undefined,
+		}),
 		settingsProvider: projected.toolType,
 	};
 }
