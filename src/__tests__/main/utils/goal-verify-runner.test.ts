@@ -29,6 +29,7 @@ vi.mock('../../../main/utils/ssh-remote-signal', async (importOriginal) => ({
 	signalRemoteAgent: (...args: unknown[]) => mockSignalRemote(...args),
 }));
 
+import { isWindows } from '../../../shared/platformDetection';
 import { buildShellCommand } from '../../../main/utils/shell-escape';
 import {
 	cancelAllGoalVerify,
@@ -46,7 +47,7 @@ const alive = (pid: number): boolean => {
 	}
 };
 
-describe.skipIf(process.platform === 'win32')('runGoalVerify', () => {
+describe.skipIf(isWindows())('runGoalVerify', () => {
 	let dir: string;
 	let nextId = 0;
 
@@ -170,19 +171,37 @@ describe.skipIf(process.platform === 'win32')('runGoalVerify', () => {
 
 	it('compares all of a very long output, whatever its end looks like', async () => {
 		// Over 2 MB, so the assertion at the top is dropped from what is kept.
-		const check = (got: number, noise: number) =>
+		const check = (got: number, noise: number, repeats = 80000) =>
 			runGoalVerify(
 				request(
-					`echo 'expected 100, got ${got}'; echo 'took ${noise}ms'; yes 'cleaning up the same thing again' | head -80000; exit 1`
+					`echo 'expected 100, got ${got}'; echo 'took ${noise}ms'; yes 'cleaning up the same thing again' | head -${repeats}; exit 1`
 				)
 			);
-		const [first, same, changed] = await Promise.all([
+		const [first, same, shorter, changed] = await Promise.all([
 			check(500, 7),
 			check(500, 12345),
+			// How often a line repeats does not matter, on either side of the cut.
+			check(500, 7, 3),
 			check(200, 7),
 		]);
 		expect(same?.fingerprint).toBe(first?.fingerprint);
+		expect(shorter?.fingerprint).toBe(first?.fingerprint);
 		expect(changed?.fingerprint).not.toBe(first?.fingerprint);
+	});
+
+	it('compares one very long line the same however it arrives', async () => {
+		fs.writeFileSync(
+			path.join(dir, 'long.js'),
+			`const line = Array.from({ length: 400000 }, (_, i) => i).join(',');
+const size = Number(process.argv[2]);
+for (let i = 0; i < line.length; i += size) require('fs').writeSync(1, line.slice(i, i + size));
+process.exitCode = 1;`
+		);
+		const [small, large] = await Promise.all(
+			[3001, 50021].map((size) => runGoalVerify(request(`node long.js ${size}`)))
+		);
+		expect(small).toMatchObject({ status: 'failed', exitCode: 1 });
+		expect(large?.fingerprint).toBe(small?.fingerprint);
 	});
 
 	describe('for an SSH agent', () => {
@@ -294,7 +313,7 @@ describe.skipIf(process.platform === 'win32')('runGoalVerify', () => {
 	});
 });
 
-describe.runIf(process.platform === 'win32')('runGoalVerify on Windows', () => {
+describe.runIf(isWindows())('runGoalVerify on Windows', () => {
 	let dir: string;
 	const check = (id: string, command: string): GoalVerifyRequest => ({
 		id,
@@ -327,6 +346,9 @@ if (process.argv[2] !== 'wait') process.exit(4);`
 		expect(passed?.output).toMatch(/a {2}b\s+ok/);
 		const failed = await runGoalVerify(check('w2', 'node -e "process.exit(7)"'));
 		expect(failed).toMatchObject({ status: 'failed', exitCode: 7, output: '' });
+		// PowerShell ends a string at a typographic quote too.
+		const quoted = await runGoalVerify(check('w5', `node -e "process.exit('it\u2019s'.length)"`));
+		expect(quoted).toMatchObject({ status: 'failed', exitCode: 4 });
 	}, 60_000);
 
 	it('ends a process that a finished command left behind', async () => {

@@ -1040,10 +1040,12 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 				endCheck(null);
 				return true;
 			});
+			// The first Kill hangs here; a second one goes straight through.
 			let listProcesses: (list: never[]) => void = () => {};
-			const getActiveProcesses = vi.fn(
-				() => new Promise<never[]>((resolve) => (listProcesses = resolve))
-			);
+			const getActiveProcesses = vi
+				.fn()
+				.mockResolvedValue([])
+				.mockImplementationOnce(() => new Promise<never[]>((resolve) => (listProcesses = resolve)));
 			const realProcess = window.maestro.process;
 			window.maestro = {
 				...window.maestro,
@@ -1061,6 +1063,7 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 				await first;
 				// The first run is over and has freed the agent; Kill is not done yet.
 				await vi.waitFor(() => expect(getActiveProcesses).toHaveBeenCalled());
+				await result.current.killBatchRun(SESSION_ID);
 				second = result.current.startBatchRun(SESSION_ID, verified(), '/test/folder');
 				await new Promise((resolve) => setTimeout(resolve, 20));
 			});
@@ -1073,6 +1076,38 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			});
 			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
 			window.maestro = { ...window.maestro, process: realProcess };
+		});
+
+		it('does not start later once it gave up waiting for a Kill', async () => {
+			const realProcess = window.maestro.process;
+			let listProcesses: (list: never[]) => void = () => {};
+			window.maestro = {
+				...window.maestro,
+				process: {
+					...realProcess,
+					kill: vi.fn(),
+					getActiveProcesses: vi.fn(
+						() => new Promise<never[]>((resolve) => (listProcesses = resolve))
+					),
+				},
+			};
+			const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+			vi.useFakeTimers();
+			try {
+				await act(async () => {
+					const kill = result.current.killBatchRun(SESSION_ID);
+					const start = result.current.startBatchRun(SESSION_ID, verified(), '/test/folder');
+					await vi.advanceTimersByTimeAsync(10_000);
+					await start;
+					listProcesses([]);
+					await kill;
+					await vi.advanceTimersByTimeAsync(1000);
+				});
+				expect(mockOnSpawnAgent).not.toHaveBeenCalled();
+			} finally {
+				vi.useRealTimers();
+				window.maestro = { ...window.maestro, process: realProcess };
+			}
 		});
 
 		it('never runs a command for a run that has none', async () => {

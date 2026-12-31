@@ -40,20 +40,30 @@ import { remoteSupervisorArgs, windowsJobSpawn } from './supervised-command';
 
 const LOG_CONTEXT = '[GoalVerify]';
 
-/** Output kept while the command runs. At twice this, the older half is dropped. */
+/** Output kept while the command runs. At twice this, the oldest part is dropped. */
 const MAX_RETAINED_OUTPUT_CHARS = 1_000_000;
 
-/** Lines are added up modulo this, so their order and any cut between them do not matter. */
-const DIGEST_MODULUS = 1n << 256n;
+/** Distinct lines a comparison covers. It bounds memory for a command that never stops printing. */
+const MAX_COMPARED_LINES = 500_000;
 
-/** Fold output into a digest, one normalized line at a time. */
-function addLinesToDigest(digest: bigint, output: string): bigint {
-	let sum = digest;
+/**
+ * Add the lines that identify a failure to `lines`, as hashes. One rule for any
+ * amount of output: a set, so neither the order nor a repeat count matters.
+ */
+function collectComparedLines(lines: Set<string>, output: string): void {
 	for (const line of normalizeGoalVerifyLines(output)) {
-		sum += BigInt(`0x${createHash('sha256').update(line).digest('hex')}`);
+		if (lines.size >= MAX_COMPARED_LINES) return;
+		lines.add(createHash('sha256').update(line).digest('base64'));
 	}
-	return sum % DIGEST_MODULUS;
 }
+
+/**
+ * Where to cut output that has grown too long: after the last line break in its
+ * first part, or at a fixed length when that part is one long line. It depends
+ * on the text alone, never on how the output was split into chunks.
+ */
+const cutPoint = (output: string): number =>
+	output.lastIndexOf('\n', MAX_RETAINED_OUTPUT_CHARS - 1) + 1 || MAX_RETAINED_OUTPUT_CHARS;
 
 /** Wait for output streams a finished command left open in a background process. */
 const STREAM_GRACE_MS = 2000;
@@ -109,8 +119,8 @@ async function execute(
 	const customEnvVars = effectiveAgentCustomEnvVars(request.customEnvVars, request.providerEnvVars);
 	const startTime = Date.now();
 	let output = '';
-	// Set once output is dropped: what was dropped still counts in the comparison.
-	let droppedDigest: bigint | undefined;
+	// Output that is dropped still counts in the comparison.
+	const comparedLines = new Set<string>();
 	// Printed by a wrapper to say what an exit code alone cannot.
 	const marker = `maestro-verify-${randomUUID()}`;
 
@@ -118,13 +128,13 @@ async function execute(
 		outcome: Pick<GoalVerifyResult, 'status' | 'exitCode' | 'error'>
 	): GoalVerifyResult => {
 		const fingerprint = () => {
-			const hash = createHash('sha256');
-			if (droppedDigest === undefined) {
-				return hash.update(goalVerifyFailureKey(outcome, output)).digest('hex');
-			}
+			const hash = createHash('sha256').update(goalVerifyFailureKey(outcome, ''));
 			// A timeout is compared by being one, whatever it printed.
-			const digest = outcome.status === 'timeout' ? '' : addLinesToDigest(droppedDigest, output);
-			return hash.update(`${goalVerifyFailureKey(outcome, '')}${digest}`).digest('hex');
+			if (outcome.status !== 'timeout') {
+				collectComparedLines(comparedLines, output);
+				for (const line of [...comparedLines].sort()) hash.update(line);
+			}
+			return hash.digest('hex');
 		};
 		const result: GoalVerifyResult = {
 			command,
@@ -201,11 +211,10 @@ async function execute(
 			},
 			onOutput: (data) => {
 				output += data;
-				if (output.length > 2 * MAX_RETAINED_OUTPUT_CHARS) {
-					const cut = output.lastIndexOf('\n', output.length - MAX_RETAINED_OUTPUT_CHARS) + 1;
-					const end = cut || output.length - MAX_RETAINED_OUTPUT_CHARS;
-					droppedDigest = addLinesToDigest(droppedDigest ?? 0n, output.slice(0, end));
-					output = output.slice(end);
+				while (output.length > 2 * MAX_RETAINED_OUTPUT_CHARS) {
+					const cut = cutPoint(output);
+					collectComparedLines(comparedLines, output.slice(0, cut));
+					output = output.slice(cut);
 				}
 			},
 		});
@@ -217,6 +226,7 @@ async function execute(
 		if (outcome.ended === 'error' || (outcome.ended === 'exit' && output.includes(marker))) {
 			logger.warn('Verify command runs without a job object', LOG_CONTEXT, { id });
 			output = '';
+			comparedLines.clear();
 			outcome = await run(target);
 		}
 	} else {

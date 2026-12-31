@@ -11,6 +11,7 @@ import type {
 // Extracted batch processing modules
 import { countUnfinishedTasks, uncheckAllTasks } from './batchUtils';
 import { useBatchStore } from '../../stores/batchStore';
+import { notifyToast } from '../../stores/notificationStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useTimeTracking } from './useTimeTracking';
 import { useWorktreeManager } from './useWorktreeManager';
@@ -29,6 +30,13 @@ import {
 import { useBatchKillAction } from './internal/useBatchKillAction';
 import { useBatchRunner } from './internal/useBatchRunner';
 import { useGoalRunner, type UseGoalRunnerDeps } from './internal/useGoalRunner';
+
+/**
+ * How long a new run waits for a Kill on the same agent. Under the 15 s a remote
+ * launch waits for its run (`goalRunLaunch.ts`), so a launch reported as failed
+ * never starts later.
+ */
+const KILL_WAIT_MS = 10_000;
 
 export interface BatchCompleteInfo {
 	sessionId: string;
@@ -288,10 +296,12 @@ export function useBatchProcessor({
 	const killBatchRun = useCallback(
 		(sessionId: string) => {
 			const pending = pendingKillsRef.current;
-			const kill = runKill(sessionId).finally(() => {
-				if (pending.get(sessionId) === kill) pending.delete(sessionId);
+			const kill = runKill(sessionId);
+			// A second Kill can finish before the first, so the wait covers them all.
+			const all = Promise.allSettled([pending.get(sessionId), kill]).then(() => {
+				if (pending.get(sessionId) === all) pending.delete(sessionId);
 			});
-			pending.set(sessionId, kill);
+			pending.set(sessionId, all);
 			return kill;
 		},
 		[runKill]
@@ -364,8 +374,22 @@ export function useBatchProcessor({
 	const startBatchRun = useCallback(
 		async (sessionId: string, config: BatchRunConfig, folderPath: string) => {
 			const pendingKill = pendingKillsRef.current.get(sessionId);
-			// A Kill that failed is reported to whoever asked for it.
-			if (pendingKill) await pendingKill.catch(() => undefined);
+			if (pendingKill) {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const gaveUp = new Promise<void>((resolve) => {
+					timer = setTimeout(resolve, KILL_WAIT_MS);
+				});
+				await Promise.race([pendingKill, gaveUp]);
+				clearTimeout(timer);
+				if (pendingKillsRef.current.has(sessionId)) {
+					notifyToast({
+						type: 'warning',
+						title: 'Auto Run Not Started',
+						message: 'The previous run on this agent is still being killed. Try again in a moment.',
+					});
+					return;
+				}
+			}
 			if (config.goalConfig) {
 				return startGoalRun(sessionId, config, folderPath);
 			}

@@ -42,7 +42,9 @@ export function remoteSupervisorArgs(command: string, exit255Marker: string): st
 	return ['-c', REMOTE_SUPERVISOR, 'maestro-verify', command, exit255Marker];
 }
 
-const psQuote = (text: string): string => `'${text.replace(/'/g, "''")}'`;
+/** PowerShell also ends a single-quoted string at a typographic single quote. */
+const psQuote = (text: string): string =>
+	`'${text.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')}'`;
 
 /**
  * Run a local Windows command inside a job object that ends every process in it
