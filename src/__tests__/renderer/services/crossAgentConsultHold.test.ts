@@ -26,6 +26,7 @@ import {
 	withConsultPendingNote,
 	withHandoffPendingNote,
 } from '../../../renderer/services/crossAgentConsultHold';
+import { applyQueuedItemDispatchFailure } from '../../../renderer/utils/executionQueue';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
@@ -348,6 +349,40 @@ describe('store-bound hold', () => {
 		useSessionStore.setState({ sessions: [sourceSession()] });
 		holdTurnForConsults(SOURCE_ID, SOURCE_TAB, [BACKEND], { message: 'go' }, 'item-1');
 		expect(queueOf()[0]).toMatchObject({ id: 'item-1', awaitingConsult: { deferred: {} } });
+	});
+
+	it('keeps the question in the transcript when the resumed turn fails to start', () => {
+		const base = sourceSession();
+		const card = {
+			id: 'card',
+			timestamp: 1,
+			source: 'user' as const,
+			text: 'the question',
+			queuedItemId: 'item-1',
+		};
+		useSessionStore.setState({
+			sessions: [
+				{
+					...base,
+					aiTabs: base.aiTabs.map((t) => (t.id === SOURCE_TAB ? { ...t, logs: [card] } : t)),
+				},
+			],
+		});
+		holdTurnForConsults(SOURCE_ID, SOURCE_TAB, [BACKEND], { message: 'the question' }, 'item-1');
+
+		// The resumed dispatch adds its own card under the same id, then throws.
+		const [session] = useSessionStore.getState().sessions;
+		const resumed = {
+			...session,
+			aiTabs: session.aiTabs.map((t) =>
+				t.id === SOURCE_TAB
+					? { ...t, logs: [...t.logs, { ...card, id: 'resumed', text: 'consult done' }] }
+					: t
+			),
+		};
+		const failed = applyQueuedItemDispatchFailure(resumed, queueOf()[0], { hold: false });
+		const logs = failed.aiTabs.find((t) => t.id === SOURCE_TAB)!.logs;
+		expect(logs.map((l) => l.text)).toEqual(['the question']);
 	});
 
 	it('does nothing without targets', () => {

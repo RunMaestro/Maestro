@@ -67,6 +67,14 @@ export const CLOSE_SPAWN_GRACE_MS = 10_000;
 export const UNSAVED_QUEUE_ITEM_GRACE_MS = 60 * 60 * 1000;
 
 /**
+ * How long a message counts as waiting after the saved queue last listed it. It
+ * leaves the queue before its process starts, and a sweep in that gap would time
+ * out a callback whose turn is about to run. Longer than one sweep interval, so
+ * the sweep that first misses the item is always inside it.
+ */
+export const DEQUEUED_ITEM_START_GRACE_MS = 2 * 60 * 1000;
+
+/**
  * How much of a dispatched turn's output to keep. Twice the rendered cap so
  * `truncateDispatchOutput` can still tell the caller the text was cut.
  */
@@ -222,7 +230,7 @@ export class DispatchCallbackRegistry {
 		if (!entry || this.isTerminal(entry)) return;
 		this.clearTimers(callbackId);
 		entry.queueItemId = queueItemId;
-		entry.queuedAt = this.now();
+		entry.waitingUntil = this.now() + UNSAVED_QUEUE_ITEM_GRACE_MS;
 		entry.state = 'pending';
 		entry.startedAt = undefined;
 		entry.exitCode = undefined;
@@ -377,12 +385,10 @@ export class DispatchCallbackRegistry {
 		if (entry.state !== 'pending' || entry.queueItemId === undefined) return false;
 		if (!this.deps.isItemQueued) return false;
 		if (this.deps.isItemQueued(entry.targetAgentId, entry.queueItemId)) {
-			entry.queuedAt = undefined;
+			entry.waitingUntil = this.now() + DEQUEUED_ITEM_START_GRACE_MS;
 			return true;
 		}
-		return (
-			entry.queuedAt !== undefined && this.now() - entry.queuedAt < UNSAVED_QUEUE_ITEM_GRACE_MS
-		);
+		return entry.waitingUntil !== undefined && this.now() < entry.waitingUntil;
 	}
 
 	/** Cancel a single callback by id. Returns false when unknown/terminal. */

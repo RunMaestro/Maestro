@@ -355,6 +355,22 @@ export function resolveConsultTargets(targetSessionIds: string[]): ConsultHoldTa
 }
 
 /**
+ * Make a queued message's transcript card permanent. The parked message keeps its
+ * queue id, and a dispatch that fails removes every card stamped with that id:
+ * without this, a failed resume would take the user's question out of the
+ * transcript along with its own card.
+ */
+function keepQueuedCard<T extends Pick<AITab, 'logs'>>(tab: T, queueItemId: string): T {
+	if (!tab.logs.some((log) => log.queuedItemId === queueItemId)) return tab;
+	return {
+		...tab,
+		logs: tab.logs.map((log) =>
+			log.queuedItemId === queueItemId ? { ...log, queuedItemId: undefined } : log
+		),
+	};
+}
+
+/**
  * Put a hold for `tabId` at the head of the agent's queue. Called as the turn
  * dispatches, so everything already in the queue was queued AFTER this turn and
  * belongs behind its conclusion.
@@ -371,7 +387,13 @@ export function holdTurnForConsults(
 		const tab = session.aiTabs.find((t) => t.id === tabId);
 		if (!tab) return session;
 		const hold = buildConsultHoldItem({ session, tab, targets, deferred, queueItemId });
-		return { ...session, executionQueue: [hold, ...(session.executionQueue ?? [])] };
+		return {
+			...session,
+			aiTabs: queueItemId
+				? session.aiTabs.map((t) => (t.id === tabId ? keepQueuedCard(t, queueItemId) : t))
+				: session.aiTabs,
+			executionQueue: [hold, ...(session.executionQueue ?? [])],
+		};
 	});
 }
 

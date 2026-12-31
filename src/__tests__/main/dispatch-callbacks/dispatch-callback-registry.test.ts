@@ -12,6 +12,7 @@ import {
 	MAX_ARMED_CALLBACKS,
 	CAPTURED_OUTPUT_MAX_CHARS,
 	CLOSE_SPAWN_GRACE_MS,
+	DEQUEUED_ITEM_START_GRACE_MS,
 	UNSAVED_QUEUE_ITEM_GRACE_MS,
 } from '../../../main/dispatch-callbacks/dispatch-callback-registry';
 import type {
@@ -437,9 +438,27 @@ describe('DispatchCallbackRegistry', () => {
 			h.registry.sweepExpired();
 			h.queued.delete('item-ours');
 
-			h.setNow(1_000_000 + 30_000 + 60_001);
+			h.setNow(1_000_000 + 30_000 + DEQUEUED_ITEM_START_GRACE_MS + 60_001);
 			h.registry.sweepExpired();
 			expect(h.fires.map((f) => f.status)).toEqual(['timeout']);
+		});
+
+		it('survives the gap between leaving the queue and starting', () => {
+			const entry = register(h.registry, { timeoutMs: 1_000 });
+			h.registry.bindQueuedItem(entry.callbackId, 'item-ours');
+			h.queued.add('item-ours');
+			h.registry.sweepExpired();
+
+			// Dequeued and saved, but its process has not started yet.
+			h.queued.delete('item-ours');
+			h.setNow(1_000_000 + 30_000);
+			h.registry.sweepExpired();
+			expect(h.fires).toHaveLength(0);
+
+			h.registry.noteSpawn(KEY, 'item-ours');
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires.map((f) => f.status)).toEqual(['completed']);
 		});
 	});
 
