@@ -26,7 +26,8 @@ const ACTIVITY_LISTENERS: Record<ActivityEvent, 'onThinkingChunk' | 'onToolExecu
 
 /**
  * Call `onAlive` whenever `sessionId` thinks, runs a tool, or reports usage.
- * Returns one cleanup for every listener it registered.
+ * Normal output is NOT included: the caller must also call `onAlive` from its own
+ * `onData` listener. Returns one cleanup for every listener it registered.
  */
 export function subscribeToAgentActivity(sessionId: string, onAlive: () => void): () => void {
 	const notify = (sid: string): void => {
