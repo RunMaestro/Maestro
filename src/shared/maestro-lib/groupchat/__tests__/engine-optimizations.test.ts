@@ -1443,4 +1443,131 @@ describe('group chat engine performance optimizations', () => {
 		expect(spawns).toHaveLength(4);
 		expect(spawns[3].processId).toContain('-recovery-');
 	});
+
+	it('recovers Codex moderator and participant sessions when agent_crashed carries a Codex missing-rollout message with empty output', async () => {
+		const codexAgent: AgentConfig = {
+			...claudeAgent,
+			id: 'codex',
+			name: 'Codex',
+			command: 'codex',
+			binaryName: 'codex',
+		} as unknown as AgentConfig;
+		chat.moderatorAgentId = 'codex';
+		chat.moderatorAgentSessionId = 'expired-codex-thread';
+		chat.participants[0].agentId = 'codex';
+		chat.participants[0].agentSessionId = 'expired-codex-participant-thread';
+
+		const { engine, launcher } = buildEngine();
+		const codexLauncher: GroupChatLauncher = {
+			...launcher,
+			resolveAgent: async () => codexAgent,
+		};
+		await engine.spawnModerator(chat);
+
+		// Moderator turn fails with Codex-specific rollout error as agent_crashed + empty output
+		await engine.routeUserMessage(chat.id, 'Check Codex recovery', codexLauncher);
+		expect(spawns).toHaveLength(1);
+		await engine.turnEnded(
+			{
+				processId: spawns[0].processId,
+				rawOutput: '',
+				exitCode: 1,
+				agentError: {
+					type: 'agent_crashed',
+					message: 'thread/resume failed: no rollout found for thread id expired-codex-thread',
+				},
+			},
+			codexLauncher
+		);
+		expect(chat.moderatorAgentSessionId).toBeUndefined();
+		expect(spawns).toHaveLength(2);
+		expect(spawns[1].processId).toContain('-recovery-');
+
+		// Delegate to Codex Backend participant, then fail Backend with Codex-specific rollout error
+		await engine.turnEnded(
+			{ processId: spawns[1].processId, text: '@Backend inspect diff', exitCode: 0 },
+			codexLauncher
+		);
+		expect(spawns).toHaveLength(3);
+		await engine.turnEnded(
+			{
+				processId: spawns[2].processId,
+				rawOutput: '',
+				exitCode: 1,
+				agentError: {
+					type: 'agent_crashed',
+					message:
+						'thread/resume failed: no rollout found for thread id expired-codex-participant-thread',
+				},
+			},
+			codexLauncher
+		);
+		expect(chat.participants.find((p) => p.name === 'Backend')?.agentSessionId).toBeUndefined();
+		expect(spawns).toHaveLength(4);
+		expect(spawns[3].processId).toContain('-recovery-');
+	});
+
+	it('settles room to idle when the last participant finishes and synthesis is refused while routeModeratorResponse awaits post-fanout history write', async () => {
+		const { engine, launcher, stateChanges, powerUnblock } = buildEngine();
+		await engine.spawnModerator(chat);
+
+		// Start moderator turn
+		await engine.routeUserMessage(chat.id, 'Run Backend check', launcher);
+		const modProcId = spawns[0].processId;
+
+		// Mark Backend busy so fan-out queues it (readyDeliveries is empty, so recordModeratorHistoryNow
+		// runs AFTER fan-out, holding routeModeratorResponse open while Backend wakes and finishes)
+		sessions[0].isBusy = true;
+
+		let releaseModHistory!: () => void;
+		const modHistoryGate = new Promise<void>((resolve) => {
+			releaseModHistory = resolve;
+		});
+		let modHistoryEntered!: () => void;
+		const modHistoryEnteredPromise = new Promise<void>((resolve) => {
+			modHistoryEntered = resolve;
+		});
+		historyWriteOverride = async (entry) => {
+			if (entry.participantName === 'Moderator' && entry.type === 'delegation') {
+				modHistoryEntered();
+				await modHistoryGate;
+			}
+		};
+
+		let backendProcId = '';
+		startOverride = async (spawn) => {
+			if (spawn.debugLabel?.includes('Backend')) {
+				backendProcId = spawn.processId;
+				return { pid: 990, success: true };
+			}
+			// Synthesis is refused
+			return { pid: 0, success: false, error: 'synthesis refused' };
+		};
+
+		// Moderator exits delegating to busy @Backend -> queues Backend, then pauses inside post-fanout recordModeratorHistoryNow
+		const modExitPromise = engine.turnEnded(
+			{ processId: modProcId, text: '@Backend run diagnostics', exitCode: 0 },
+			launcher
+		);
+		await modHistoryEnteredPromise;
+
+		// While routeModeratorResponse awaits post-fanout history write, Backend goes idle, spawns, completes, and synthesis is refused
+		sessions[0].isBusy = false;
+		engine.notifyAgentIdle();
+		await vi.waitFor(() => {
+			expect(backendProcId).not.toBe('');
+		});
+
+		powerUnblock.mockClear();
+		await engine.turnEnded(
+			{ processId: backendProcId, text: 'Diagnostics complete.', exitCode: 0 },
+			launcher
+		);
+
+		releaseModHistory();
+		await modExitPromise;
+
+		expect(stateChanges[stateChanges.length - 1]?.state).toBe('idle');
+		expect(powerUnblock).toHaveBeenCalledWith(`groupchat:${chat.id}`);
+	});
 });

@@ -3295,6 +3295,13 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 			});
 		}
 
+		if (acceptedAnyWork || participantsToRespond.size > 0) {
+			// Pending participants (including queued busy-agent waiters) now own the room.
+			// Release the moderator exit token before the awaits below so if the last
+			// participant finishes here and its synthesis is refused, cleanup settles cleanly.
+			routingOpts?.releaseExitOwner?.();
+		}
+
 		// Tell the chat about anything that is waiting on a busy agent. Done before
 		// the lifecycle cleanup below so the note lands in the log ahead of the turn
 		// settling, whether or not any other participant was engaged.
@@ -3930,8 +3937,7 @@ ${taskBlock}`;
 		});
 		try {
 			const hasOutput = Boolean(end.rawOutput) || Boolean(end.text);
-			const hasStructuredRecoveryError = hasStructuredSessionNotFoundError(end.agentError);
-			if (!hasOutput && !hasStructuredRecoveryError) {
+			if (!hasOutput && !end.agentError) {
 				logger.warn('[GroupChat] Moderator exit with no buffered output', 'ProcessListener', {
 					groupChatId,
 					sessionId: end.processId,
@@ -4182,10 +4188,9 @@ ${taskBlock}`;
 				expectedRoundGen: currentRoundGen,
 			});
 
-		// No output and no structured recovery error -> participant is done immediately
+		// No output and no structured error -> participant is done immediately
 		const hasOutput = Boolean(end.rawOutput) || Boolean(end.text);
-		const hasStructuredRecoveryError = hasStructuredSessionNotFoundError(end.agentError);
-		if (!hasOutput && !hasStructuredRecoveryError) {
+		if (!hasOutput && !end.agentError) {
 			await markAndMaybeSynthesize();
 			return;
 		}
