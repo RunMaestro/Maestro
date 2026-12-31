@@ -603,3 +603,22 @@ describe('finishedAutoRunFromHistory', () => {
 		expect(end).toEqual({ completedTasks: 1, elapsedTimeMs: 2000, wasStopped: true });
 	});
 });
+
+describe('goal runs in the history totals', () => {
+	it('counts neither a verify check nor a failed-verification summary as a task', () => {
+		const entry = (timestamp: number, summary: string) => ({
+			type: 'AUTO' as const,
+			timestamp,
+			summary,
+			elapsedTimeMs: 100,
+		});
+		const work = [entry(1, 'Goal progress: 99% - done')];
+		const withChecks = [
+			...work,
+			entry(2, 'Verify command failed (exit 1): npm test'),
+			entry(3, 'Verify command passed (exit 0): npm test'),
+			entry(4, 'Goal run failed verification (99%)'),
+		];
+		expect(aggregateAutoRunHistoryTotals(withChecks)).toEqual(aggregateAutoRunHistoryTotals(work));
+	});
+});

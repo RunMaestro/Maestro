@@ -10,6 +10,7 @@ import {
 	takeAutoRunEndedOnAgentError,
 	useBatchStore,
 } from '../../../stores/batchStore';
+import { cancelVerifyCommand, goalRunVerifyKey } from '../../../services/goalVerify';
 import type { BatchAction } from '../batchReducer';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
@@ -121,6 +122,9 @@ export function useBatchKillAction({
 			// history, process enumeration). Intentionally NOT deleted later - see
 			// the comment on the trailing power.removeReason call.
 			stopRequestedRefs.current[sessionId] = true;
+			// The verify command is not an agent process, so the process kill below
+			// would miss it.
+			cancelVerifyCommand(goalRunVerifyKey(sessionId));
 
 			// Recorded before anything below clears the pause: a run killed while an
 			// agent error stands ended on that error (Cue reports it as `failed`).

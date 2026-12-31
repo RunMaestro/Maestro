@@ -11,6 +11,10 @@
  *   and test) shares that lock.
  * - `npm run test -- src/x.test.ts` and `--watch` run at once, without the lock.
  * - In CI the script just runs.
+ * - SIGKILL on this process frees the lock and cannot be caught, so a small
+ *   detached process (`--kill-orphans <pid>`) stops the npm script in that case.
+ *   It has no part in the lock: without it the lock still works. On Windows the
+ *   OS ends npm together with this process, and there is no such helper.
  * - A full pass of `validate:push:run` on a clean checkout is recorded.
  *   `--passed` exits 0 when that commit's tree has such a record; the pre-push
  *   hook uses it to skip a tree that already passed. See lib/push-pass.mjs.
@@ -19,10 +23,13 @@
  * the tests use them to stay clear of the real ones.
  */
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { acquireHeavyLock } from './lib/heavy-lock.mjs';
 import { cleanPassKey, hasPass, passFile, passKey, recordPass } from './lib/push-pass.mjs';
+import { killTree, signalTree } from './lib/process-tree.mjs';
 
 const GATE = 'validate:push:run';
 const TOKEN_VAR = 'MAESTRO_HEAVY_LOCK_TOKEN';
@@ -38,25 +45,34 @@ if (script === '--passed') {
 	process.exit(0);
 }
 
+if (script === '--kill-orphans') {
+	// Our stdin is a pipe from the wrapper. It ends when the wrapper dies.
+	await once(process.stdin.resume(), 'end');
+	killTree(Number(args[0]));
+	process.exit(0);
+}
+
 const runner = process.env.npm_execpath;
 if (!script || !runner) {
 	console.error('Run this through npm, for example `npm run test`.');
 	process.exit(2);
 }
 
-/** Every process below `pid`: npm and sh do not pass a signal on to all of theirs. */
-function descendants(pid) {
-	const { stdout } = spawnSync('ps', ['-ax', '-o', 'pid=', '-o', 'ppid='], { encoding: 'utf-8' });
-	const pairs = (stdout ?? '').split('\n').map((line) => line.trim().split(/\s+/).map(Number));
-	const found = [pid];
-	for (const parent of found) {
-		for (const [child, ppid] of pairs) if (ppid === parent) found.push(child);
-	}
-	return found.slice(1);
+/** Stop `child` if this process is killed first. Detached, so that what kills our group misses it. */
+function killWithUs(child) {
+	const helper = spawn(
+		process.execPath,
+		[fileURLToPath(import.meta.url), '--kill-orphans', String(child.pid)],
+		{ stdio: ['pipe', 'ignore', 'ignore'], detached: true }
+	);
+	helper.once('error', (error) =>
+		console.error(`[heavy-check] A killed check will not stop its work: ${error.message}`)
+	);
+	child.once('exit', () => helper.kill('SIGKILL'));
 }
 
 /** Run the npm script and resolve its exit code. */
-function runScript(env) {
+function runScript(env, { holdsLock = false } = {}) {
 	const isBun = /bun(\.exe)?$/i.test(runner);
 	const [command, prefix] = /\.[cm]?js$/.test(runner) ? [process.execPath, [runner]] : [runner, []];
 	const separator = args.length > 0 && !isBun ? ['--'] : [];
@@ -64,19 +80,10 @@ function runScript(env) {
 		stdio: 'inherit',
 		env,
 	});
+	if (holdsLock && child.pid && process.platform !== 'win32') killWithUs(child);
 	// Stop the work before letting go of the lock, or it would run on unlocked.
 	for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-		process.on(signal, () => {
-			const children = process.platform === 'win32' ? [] : descendants(child.pid);
-			child.kill(signal);
-			for (const pid of children) {
-				try {
-					process.kill(pid, signal);
-				} catch {
-					// Already gone.
-				}
-			}
-		});
+		process.on(signal, () => signalTree(child, signal));
 	}
 	return new Promise((resolve, reject) => {
 		child.once('error', reject);
@@ -100,7 +107,8 @@ const lock = isLight
 // Read after the wait: the checkout may have changed while this was queued.
 const key = script === GATE && args.length === 0 ? cleanPassKey(cwd) : null;
 const code = await runScript(
-	lock?.token ? { ...process.env, [TOKEN_VAR]: lock.token } : process.env
+	lock?.token ? { ...process.env, [TOKEN_VAR]: lock.token } : process.env,
+	{ holdsLock: Boolean(lock?.token) }
 );
 
 // Read again: a file edited during the run means this tree was not what ran.

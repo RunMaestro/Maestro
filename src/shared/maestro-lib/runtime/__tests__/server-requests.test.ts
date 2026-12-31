@@ -1106,6 +1106,7 @@ describe('host_capabilities (M16)', () => {
 				'shell-command',
 				'message-pins',
 				'agent-run-settings',
+				'goal-verify',
 			],
 		});
 	});

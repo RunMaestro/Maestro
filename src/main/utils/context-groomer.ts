@@ -19,6 +19,7 @@
 import { generateUUID as uuidv4 } from '../../shared/uuid';
 import { GROOMER_SESSION_PREFIX } from '../../shared/groomerSession';
 import { logger } from './logger';
+import { withEffortSupport } from '../agents/opencode-effort';
 import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from './agent-args';
 import { wrapSpawnWithSsh, sshUnresolvedRemoteMessage } from './ssh-spawn-wrapper';
 import type { AgentErrorType, SshRemoteConfig } from '../../shared/types';
@@ -547,26 +548,6 @@ async function groomContextOnce(
 		ephemeralFork,
 	});
 
-	// Apply agent config overrides (model, custom args, custom env vars)
-	// This merges agent-level config with session-level overrides
-	const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
-		agentConfigValues: agentConfigValues ?? {},
-		sessionCustomArgs,
-		sessionCustomEnvVars,
-		sessionCustomModel,
-		sessionCustomEffort,
-		sessionCyberAccessProgram,
-		readOnlyMode,
-		inheritedEnv: inheritedSpawnEnv({
-			remote: !!sessionSshRemoteConfig?.enabled,
-			globalShellEnvVars,
-		}),
-	});
-	const resolvedArgs =
-		(disableTools || requireDisabledTools) && agent.noToolsArgs?.length
-			? [...configResolution.args, ...agent.noToolsArgs]
-			: configResolution.args;
-	const resolvedEnvVars = configResolution.effectiveCustomEnvVars;
 	// Prefer the absolute path the detector resolved over the static `command`
 	// field from the agent definition. `agent.command` is a bare name like
 	// `claude`, which is not spawnable on Windows: the npm install leaves a
@@ -578,6 +559,35 @@ async function groomContextOnce(
 	// `agent.path` is local. Remote execution uses the explicit session custom
 	// path or the agent's binaryName through wrapSpawnWithSsh below.
 	const resolvedCommand = sessionCustomPath || agent.path || agent.command;
+
+	// Apply agent config overrides (model, custom args, custom env vars)
+	// This merges agent-level config with session-level overrides
+	const configResolution = applyAgentConfigOverrides(
+		agent,
+		baseArgs,
+		await withEffortSupport(
+			agentType,
+			{ command: resolvedCommand, remote: !!sessionSshRemoteConfig?.enabled },
+			{
+				agentConfigValues: agentConfigValues ?? {},
+				sessionCustomArgs,
+				sessionCustomEnvVars,
+				sessionCustomModel,
+				sessionCustomEffort,
+				sessionCyberAccessProgram,
+				readOnlyMode,
+				inheritedEnv: inheritedSpawnEnv({
+					remote: !!sessionSshRemoteConfig?.enabled,
+					globalShellEnvVars,
+				}),
+			}
+		)
+	);
+	const resolvedArgs =
+		(disableTools || requireDisabledTools) && agent.noToolsArgs?.length
+			? [...configResolution.args, ...agent.noToolsArgs]
+			: configResolution.args;
+	const resolvedEnvVars = configResolution.effectiveCustomEnvVars;
 
 	// Apply SSH wrapping when the session runs on a remote host. ProcessManager
 	// does NO SSH wrapping of its own - every spawn surface has to do this itself

@@ -462,6 +462,55 @@ describe('useAgentExitListener', () => {
 		expect(updated.state).toBe('idle');
 	});
 
+	it('keeps an orphan follow-up queued when another tab owns a blocking session error', async () => {
+		// Regression: C (open tab) owns a non-retryable session error, so
+		// chooseNextQueuedItem selects no dispatch. The orphan A has a queued
+		// follow-up. The runNextOnOrphan branch must not dequeue it or mark A busy
+		// when nothing is going to spawn it.
+		const orphanA = createMockAITab({ id: 'tab-A', state: 'busy', thinkingStartTime: 0 });
+		const tabC = createMockAITab({
+			id: 'tab-C',
+			state: 'idle',
+			agentError: { type: 'auth_error', message: 'boom' } as any,
+		});
+		const itemA = {
+			id: 'item-A',
+			timestamp: 1,
+			tabId: 'tab-A',
+			type: 'message' as const,
+			text: 'ALPHA',
+			readOnlyMode: true,
+		};
+		const session = createMockSession({
+			id: 'sess-1',
+			aiTabs: [tabC],
+			orphanedThinkingTabs: [orphanA],
+			activeTabId: 'tab-C',
+			state: 'error',
+			agentError: { type: 'auth_error', message: 'boom' } as any,
+			agentErrorTabId: 'tab-C',
+			busySource: 'ai',
+			executionQueue: [itemA] as any,
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		const processQueuedItem = vi.fn().mockResolvedValue(undefined);
+		const deps = makeDeps();
+		deps.processQueuedItemRef.current = processQueuedItem as any;
+
+		renderHook(() => useAgentExitListener(deps));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-A', 0);
+			await new Promise((r) => setTimeout(r, 0));
+		});
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		expect(updated.executionQueue.map((i) => i.id)).toEqual(['item-A']);
+		expect(updated.orphanedThinkingTabs?.[0].state).not.toBe('busy');
+		expect(updated.agentErrorTabId).toBe('tab-C');
+	});
+
 	it('retires a finished orphan with no queued work and goes idle', async () => {
 		const orphanA = createMockAITab({ id: 'tab-A', state: 'busy', thinkingStartTime: 0 });
 		const session = createMockSession({
@@ -955,6 +1004,44 @@ describe('useAgentExitListener', () => {
 		const updated = useSessionStore.getState().sessions[0];
 		expect(updated.executionQueue.map((i) => i.id)).toEqual(['item-1']);
 		expect(updated.aiTabs[0].state).toBe('idle');
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	// The same hold for a tab closed mid-turn. The held item is that tab's own
+	// next item, so without the hold the reducer takes it off the queue and marks
+	// the tab busy with no process behind it.
+	it('parks a closed tab idle, its message still queued, while a retry is counting down', async () => {
+		const held = { id: 'item-1', timestamp: 1, tabId: 'tab-A', type: 'message', text: 'HELD' };
+		const session = createMockSession({
+			id: 'sess-1',
+			aiTabs: [createMockAITab({ id: 'tab-C', state: 'idle' })],
+			orphanedThinkingTabs: [createMockAITab({ id: 'tab-A', state: 'busy', thinkingStartTime: 0 })],
+			activeTabId: 'tab-C',
+			state: 'busy',
+			busySource: 'ai',
+			executionQueue: [held] as any,
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+		useRetryStore.setState({
+			retries: {
+				'sess-1:tab-A': { sessionId: 'sess-1', tabId: 'tab-A', status: 'scheduled' },
+			},
+		} as any);
+
+		const processQueuedItem = vi.fn().mockResolvedValue(undefined);
+		const deps = makeDeps();
+		deps.processQueuedItemRef.current = processQueuedItem as any;
+
+		renderHook(() => useAgentExitListener(deps));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-A', 1);
+			await new Promise((r) => setTimeout(r, 0));
+		});
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.executionQueue.map((i) => i.id)).toEqual(['item-1']);
+		expect(updated.orphanedThinkingTabs?.map((t) => [t.id, t.state])).toEqual([['tab-A', 'idle']]);
+		expect(updated.state).toBe('idle');
 		expect(processQueuedItem).not.toHaveBeenCalled();
 	});
 

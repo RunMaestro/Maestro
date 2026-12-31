@@ -4124,6 +4124,7 @@ describe('WebSocketMessageHandler', () => {
 					'shell-command',
 					'message-pins',
 					'agent-run-settings',
+					'goal-verify',
 				],
 			});
 		});
@@ -6666,6 +6667,48 @@ describe('WebSocketMessageHandler', () => {
 
 			expect(callbacks.updateGroup).not.toHaveBeenCalled();
 			if (expectedMessage) expect(payload.message).toContain(expectedMessage);
+		});
+	});
+
+	describe('launch_goal_run verify command', () => {
+		const launch = (extra: Record<string, unknown>) =>
+			handler.handleMessage(client, {
+				type: 'launch_goal_run',
+				sessionId: 'session-1',
+				goal: 'ship it',
+				...extra,
+			});
+		const replies = () =>
+			vi.mocked(client.socket.send).mock.calls.map((call) => JSON.parse(String(call[0])));
+		let launchGoalRun: ReturnType<typeof vi.fn>;
+
+		beforeEach(() => {
+			launchGoalRun = vi.fn().mockResolvedValue({ success: true, tabId: 't' });
+			handler.setCallbacks({ ...callbacks, launchGoalRun });
+		});
+
+		it('passes it on trimmed and echoes it, so the caller knows it is enforced', async () => {
+			launch({ verifyCommand: ' npm test ' });
+			expect(launchGoalRun).toHaveBeenCalledWith(
+				'session-1',
+				expect.objectContaining({ verifyCommand: 'npm test' })
+			);
+			await vi.waitFor(() =>
+				expect(replies()).toContainEqual(
+					expect.objectContaining({ type: 'launch_goal_run_result', verifyCommand: 'npm test' })
+				)
+			);
+		});
+
+		it('adds nothing to a launch without one', () => {
+			launch({});
+			expect(launchGoalRun.mock.calls[0][1]).not.toHaveProperty('verifyCommand');
+		});
+
+		it.each([42, 'a\nb'])('refuses %j', (verifyCommand) => {
+			launch({ verifyCommand });
+			expect(launchGoalRun).not.toHaveBeenCalled();
+			expect(replies()[0].type).toBe('error');
 		});
 	});
 });

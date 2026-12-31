@@ -12,6 +12,8 @@
  * consumed by later phases (the engine, the modal, the progress UI).
  */
 
+import type { AgentSshRemoteConfig, ToolType } from '../types';
+
 /** User-authored configuration for a goal-driven run. */
 export interface GoalRunConfig {
 	/** The free-text objective the agent pursues. */
@@ -21,6 +23,13 @@ export interface GoalRunConfig {
 	 * a deadlock. Surfaced to the agent in its prompt; not machine-parsed here.
 	 */
 	exitCriteria: string;
+	/**
+	 * Shell command Maestro runs when the agent claims completion. Exit code 0 is
+	 * the only result that ends the run as completed; anything else sends the
+	 * agent back to work (see `goalVerification.ts`). Fixed at launch. Absent =
+	 * the agent's own report ends the run.
+	 */
+	verifyCommand?: string;
 	/** Maximum iterations before forcing a stop. `null` = run indefinitely. */
 	maxIterations: number | null;
 	/**
@@ -83,6 +92,43 @@ export interface GoalIterationRecord {
 	deadlock: boolean;
 	/** Optional reason captured from the iteration's deadlock marker; `null` if absent. */
 	deadlockReason: string | null;
+	/** Result of the verify command, when this iteration's completion claim was checked. */
+	verification?: GoalVerifyResult;
+}
+
+/**
+ * Result of running a goal run's verify command once. A check the user stopped
+ * has no result: the run it belonged to is ending.
+ */
+export interface GoalVerifyResult {
+	/** The command as it was run. */
+	command: string;
+	status: 'passed' | 'failed' | 'timeout' | 'spawn-error';
+	/** Process exit code; `null` when the command never ran, timed out, or died from a signal. */
+	exitCode: number | null;
+	durationMs: number;
+	/** End of stdout and stderr together, in arrival order, without ANSI codes. */
+	output: string;
+	/** Why the command could not run or ended without an exit code. */
+	error?: string;
+	/** Identity of this failure, for spotting the same one twice in a row. */
+	fingerprint: string;
+}
+
+/** What a caller hands the main process to run a verify command as an agent. */
+export interface GoalVerifyRunRequest {
+	/** Names this check so it can be cancelled. */
+	id: string;
+	/** The agent it is for: a hosted one's command runs on its host. */
+	agentId?: string;
+	command: string;
+	/** The agent's provider, whose environment applies when the agent sets none. */
+	toolType: ToolType;
+	/** The agent's working directory, on the agent's own host. */
+	cwd: string;
+	/** The agent's own environment overrides. */
+	customEnvVars?: Record<string, string>;
+	sshConfig?: AgentSshRemoteConfig;
 }
 
 /** The reason a goal-driven run stopped. */
@@ -92,6 +138,7 @@ export type GoalExitReason =
 	| 'max-iterations'
 	| 'stalled'
 	| 'persisted'
+	| 'verification-failed'
 	| 'stopped-by-user';
 
 /** The evaluator's decision after an iteration: keep going or stop (and why). */

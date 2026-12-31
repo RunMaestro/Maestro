@@ -140,9 +140,8 @@ surfaces:
 | Fuzzy File Search                  | `Cmd+G`               | `Ctrl+G`              |
 
 `Cmd+E` toggles edit and preview on a markdown File Preview, in the Memories
-viewer (`Cmd+Shift+M`), where the pane opens on the rendered document, and on
-the Maestro Prompts tab in Settings, where it opens on the source. Inside the
-Memories viewer, `Cmd+G` graphs the memories and `Cmd+U` toggles the unlinked
+viewer (`Cmd+Shift+M`), and on the Maestro Prompts tab in Settings. The last two
+open on the rendered document. Inside the Memories viewer, `Cmd+G` graphs the memories and `Cmd+U` toggles the unlinked
 filter, in place of their usual meanings.
 
 `Cmd+E` does not touch the chat. To switch the chat between formatted markdown
