@@ -924,6 +924,33 @@ describe('WhisperSttProvider with voice-activity hints', () => {
 		expect(transcribe).toHaveBeenCalledTimes(2);
 	});
 
+	it('keeps what is said while the line before it is decoded', async () => {
+		let release!: () => void;
+		const transcribe = vi
+			.fn<() => Promise<string>>()
+			.mockImplementationOnce(
+				() => new Promise<string>((resolve) => (release = () => resolve('run the tests')))
+			)
+			.mockImplementation(async () => 'fix the links');
+		const provider = new WhisperSttProvider({
+			engine: { load: vi.fn(async () => {}), unload: vi.fn(async () => {}), transcribe },
+			loadRuntime: async () => ({}) as never,
+			partialIntervalMs: 0,
+		});
+		const { callbacks, finals } = recorder();
+		await provider.start(callbacks);
+
+		provider.feed(new Int16Array(3200));
+		const first = provider.flush();
+		await vi.waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1), { interval: 5 });
+		provider.feed(new Int16Array(3200));
+		const second = provider.flush();
+		release();
+		await Promise.all([first, second]);
+
+		expect(finals).toEqual(['run the tests', 'fix the links']);
+	});
+
 	it('drops a failed partial quietly and reports only a failed final', async () => {
 		const transcribe = vi
 			.fn<() => Promise<string>>()

@@ -173,6 +173,28 @@ describe('ConversationalTranslator', () => {
 		expect(spoken).toEqual(['One.', 'Two.']);
 	});
 
+	it('opens at the first pause when nothing is being said, outside the sentence budget', async () => {
+		const deltas = [
+			'I fixed the token',
+			' check, and the tests',
+			' pass. Two files',
+			' changed. More. ',
+		];
+		const translator = new ConversationalTranslator({
+			brain: fakeBrain({ deltas }),
+			maxSentences: 2,
+		});
+
+		expect(
+			await collect(translator.translate({ ...request(DIFF_REPLY), openAtPause: true }))
+		).toEqual(['I fixed the token check,', 'and the tests pass.', 'Two files changed.']);
+		// Mid-reply the same words come sentence by sentence: a cut is a seam.
+		expect(await collect(translator.translate(request(DIFF_REPLY)))).toEqual([
+			'I fixed the token check, and the tests pass.',
+			'Two files changed.',
+		]);
+	});
+
 	it('passes a short conversational reply through without a translation hop', async () => {
 		const brain = fakeBrain();
 		const translator = new ConversationalTranslator({ brain });

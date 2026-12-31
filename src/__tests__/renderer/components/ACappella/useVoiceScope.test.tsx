@@ -6,9 +6,12 @@
  * Quick Chat) must not be read as one another.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
-import { renderHook } from '@testing-library/react';
-import { useVoiceScope } from '../../../../renderer/components/ACappella/useVoiceScope';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import {
+	useVoiceScope,
+	useVoiceSentNotice,
+} from '../../../../renderer/components/ACappella/useVoiceScope';
 import { useVoiceSessionStore } from '../../../../renderer/stores/voiceSessionStore';
 import type { DispatchEvent, RosterAgent, VoiceScope } from '../../../../shared/acappella/protocol';
 import { mockTheme } from '../../../helpers/mockTheme';
@@ -51,7 +54,49 @@ describe('useVoiceScope', () => {
 	});
 
 	beforeEach(() => {
-		useVoiceSessionStore.setState({ scope: null, roster: [], lastDispatch: null });
+		useVoiceSessionStore.setState({
+			scope: null,
+			partialScope: null,
+			roster: [],
+			lastDispatch: null,
+		});
+	});
+
+	it('names the tab a sentence was started on until that sentence is done', () => {
+		useVoiceSessionStore.setState({
+			partialScope: { kind: 'agent', sessionId: 'agent-1', tabId: 'tab-1' },
+		});
+		const moved = { kind: 'agent' as const, sessionId: 'agent-1', tabId: 'tab-2' };
+		expect(scopeDisplay(moved).tabLabel).toBe('Migrations');
+
+		useVoiceSessionStore.setState({ partialScope: null });
+		expect(scopeDisplay(moved).tabId).toBe('tab-2');
+	});
+
+	it('confirms a Tab mode send by tab name, briefly, and in no other mode', () => {
+		vi.useFakeTimers();
+		try {
+			const sent = { ...dispatchTo('agent-1', 'tab-1', 'Migrations'), ts: Date.now() };
+			// He is on the next tab by the time the send lands.
+			useVoiceSessionStore.setState({
+				scope: { kind: 'agent', sessionId: 'agent-1', tabId: 'tab-2' },
+				lastDispatch: sent,
+			});
+			const { result } = renderHook(() => useVoiceSentNotice());
+			expect(result.current).toBe('✓ Sent to Migrations');
+			act(() => vi.advanceTimersByTime(2_000));
+			expect(result.current).toBeNull();
+
+			act(() =>
+				useVoiceSessionStore.setState({
+					scope: { kind: 'conductor' },
+					lastDispatch: { ...sent, ts: Date.now() },
+				})
+			);
+			expect(result.current).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('names the Conductor when the session is bound to no agent', () => {

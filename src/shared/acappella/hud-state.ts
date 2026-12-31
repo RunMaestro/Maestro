@@ -265,6 +265,8 @@ export interface VoiceSessionProjection {
 	substitutions: VoiceProviderSubstitution[];
 	/** Live STT hypothesis. Cleared when the utterance settles. */
 	partialTranscript: string;
+	/** Where those words go, when the user has left the tab they were said to. */
+	partialScope: VoiceScope | null;
 	/**
 	 * Set while a finished sentence is held before dispatch (hold-until-send, or
 	 * the settle window). `settlesAt` is epoch ms; the HUD counts down to it and

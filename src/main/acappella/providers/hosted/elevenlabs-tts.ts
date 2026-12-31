@@ -24,9 +24,9 @@ import type {
 	TtsSpeakOptions,
 	TtsVoice,
 } from '../../../../shared/acappella/providers';
-import { splitIntoSpokenSentences } from '../../../../shared/acappella/sentences';
 import { getCredential } from '../credentials';
-import { hostedJson, hostedRequest, requireCredential, type HostedFetch } from './http';
+import { SpeechRuns } from '../speech-runs';
+import { hostedBytes, hostedJson, requireCredential, type HostedFetch } from './http';
 
 const API_ROOT = 'https://api.elevenlabs.io/v1';
 
@@ -82,9 +82,7 @@ export class ElevenLabsTtsProvider implements TtsProvider {
 	private readonly fetchImpl?: HostedFetch;
 	private readonly readCredential: typeof getCredential;
 
-	/** Bumped by `cancel()` and by every new run, so a stale iterator returns. */
-	private run = 0;
-	private inFlight: AbortController | null = null;
+	private readonly runs = new SpeechRuns();
 
 	constructor(options: ElevenLabsTtsOptions = {}) {
 		this.model = options.model ?? DEFAULT_MODEL;
@@ -96,16 +94,14 @@ export class ElevenLabsTtsProvider implements TtsProvider {
 	}
 
 	speak(text: string, options: TtsSpeakOptions): AsyncIterable<TtsChunk> {
-		// The run is claimed here, not in the generator body: a generator does not
-		// start until its first `next()`, and a second `speak()` must supersede the
-		// first immediately.
-		return this.stream(splitIntoSpokenSentences(text), ++this.run, options);
+		return this.runs.speak(text, options, async (sentence, { previousText, signal }) => ({
+			audio: await this.synthesize(sentence, previousText, options, signal),
+			sampleRate: ELEVENLABS_SAMPLE_RATE,
+		}));
 	}
 
 	cancel(): void {
-		this.run += 1;
-		this.inFlight?.abort();
-		this.inFlight = null;
+		this.runs.cancel();
 	}
 
 	/** Every voice on the account, for the picker. */
@@ -139,84 +135,40 @@ export class ElevenLabsTtsProvider implements TtsProvider {
 
 	// -- Internals -----------------------------------------------------------
 
-	private async *stream(
-		sentences: string[],
-		run: number,
-		options: TtsSpeakOptions
-	): AsyncGenerator<TtsChunk> {
-		for (let index = 0; index < sentences.length; index++) {
-			if (this.run !== run) return;
-
-			let audio: Uint8Array;
-			try {
-				const previous = sentences.slice(0, index).join(' ').slice(-PREVIOUS_TEXT_CHARS);
-				audio = await this.synthesize(sentences[index], previous, options);
-			} catch (error) {
-				// A barge-in aborts the request, and an abort is not a failure: the run
-				// it belonged to is already over, so it ends quietly. Everything else
-				// travels, classified or not - the session announces the classified ones
-				// and Sentry gets the rest.
-				if (this.run !== run) return;
-				throw error;
-			}
-
-			// Re-checked after the await: a barge-in during synthesis must not deliver
-			// the sentence it interrupted.
-			if (this.run !== run) return;
-
-			yield {
-				utteranceId: options.utteranceId,
-				index,
-				text: sentences[index],
-				format: 'pcm16',
-				audio,
-				sampleRate: ELEVENLABS_SAMPLE_RATE,
-			};
-		}
-	}
-
 	private async synthesize(
 		sentence: string,
 		previousText: string,
-		options: TtsSpeakOptions
+		options: TtsSpeakOptions,
+		signal: AbortSignal
 	): Promise<Uint8Array> {
 		const key = requireCredential(this.id, 'elevenlabs', this.readCredential);
-		const controller = new AbortController();
-		this.inFlight = controller;
-
 		const voiceId = options.voiceId ?? this.defaultVoiceId;
 		const body: Record<string, unknown> = {
 			text: sentence,
 			model_id: this.model,
 			// Each sentence is its own request. Without this, each one starts with
 			// the intonation of a first sentence.
-			...(previousText ? { previous_text: previousText } : {}),
+			...(previousText ? { previous_text: previousText.slice(-PREVIOUS_TEXT_CHARS) } : {}),
 		};
 		const settings = this.buildVoiceSettings(options.rate);
 		if (settings) body.voice_settings = settings;
 
-		try {
-			const response = await hostedRequest({
-				providerId: this.id,
-				service: 'elevenlabs',
-				url: `${API_ROOT}/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=pcm_${ELEVENLABS_SAMPLE_RATE}`,
-				init: {
-					method: 'POST',
-					headers: { 'xi-api-key': key, 'content-type': 'application/json' },
-					body: JSON.stringify(body),
-				},
-				timeoutMs: this.timeoutMs,
-				signal: controller.signal,
-				// Retrying a sentence the user may already have heard the start of
-				// would repeat words. One attempt; a failure ends the run honestly.
-				retry: false,
-				fetchImpl: this.fetchImpl,
-			});
-
-			return new Uint8Array(await response.arrayBuffer());
-		} finally {
-			if (this.inFlight === controller) this.inFlight = null;
-		}
+		return hostedBytes({
+			providerId: this.id,
+			service: 'elevenlabs',
+			url: `${API_ROOT}/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=pcm_${ELEVENLABS_SAMPLE_RATE}`,
+			init: {
+				method: 'POST',
+				headers: { 'xi-api-key': key, 'content-type': 'application/json' },
+				body: JSON.stringify(body),
+			},
+			timeoutMs: this.timeoutMs,
+			signal,
+			// Retrying a sentence the user may already have heard the start of
+			// would repeat words. One attempt; a failure ends the run honestly.
+			retry: false,
+			fetchImpl: this.fetchImpl,
+		});
 	}
 
 	private buildVoiceSettings(rate?: number): Record<string, number> | null {

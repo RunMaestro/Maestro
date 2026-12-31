@@ -81,7 +81,7 @@ import {
 	parseRouteDecision,
 	routeSystemPrompt,
 } from '../brain-prompt';
-import { prepareSpeechText } from '../../../../shared/acappella/speech-text';
+import { normalizeSpokenPhrase, prepareSpeechText } from '../../../../shared/acappella/speech-text';
 import { getCredential } from '../credentials';
 import { requireCredential } from '../hosted/http';
 import { PcmBuffer, resampleLinear } from '../pcm';
@@ -150,6 +150,9 @@ export const ROUTE_TOOL_NAME = 'route_utterance';
  */
 const ROUTE_TIMEOUT_MS = 6_000;
 
+/** How long an utterance may take to be transcribed before the ones after it go on. */
+const TRANSCRIPT_TIMEOUT_MS = 15_000;
+
 /** How long a spoken rewrite may take before the turn gives up on audio. */
 const RESPONSE_TIMEOUT_MS = 20_000;
 
@@ -215,6 +218,15 @@ export interface RealtimeSessionOptions {
 	responseTimeoutMs?: number;
 }
 
+/** An utterance handed to the transcriber, from its commit until its words are given out. */
+interface CommittedUtterance {
+	/** Null until the server says which conversation item it became. */
+	itemId: string | null;
+	/** Gives its words out. Null while they are still coming. */
+	deliver: (() => void) | null;
+	settled: ReturnType<typeof deferred<void>>;
+}
+
 /** One realtime conversation, wearing all three provider hats, or two when it does not speak. */
 export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProvider {
 	readonly id: string;
@@ -252,6 +264,8 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 	private appended = 0;
 	/** The transcript so far of each utterance still being transcribed. */
 	private partials = new Map<string, string>();
+	/** Oldest first. The API may finish them out of order; the session must not hear that. */
+	private committed: CommittedUtterance[] = [];
 	/** The utterances the next route decision is about, by conversation item. */
 	private heardItems: string[] = [];
 	/** True once a decision read {@link heardItems}, so the next utterance starts afresh. */
@@ -264,8 +278,14 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 	/** The last completed response, waiting for `speak()` to hand it out. */
 	private spoken: SpokenResponse | null = null;
 
-	/** Bumped by `cancel()` and by every speech run, so a stale iterator returns. */
+	/** Bumped by `cancel()`, so a stale iterator returns. Runs may overlap. */
 	private run = 0;
+
+	/**
+	 * Only where another provider speaks. A model that speaks for itself makes the
+	 * words and the audio in one response, and `converse()` keeps them together.
+	 */
+	readonly converseStream?: BrainProvider['converseStream'];
 
 	constructor(options: RealtimeSessionOptions = {}) {
 		this.model = options.model ?? DEFAULT_MODEL;
@@ -277,6 +297,7 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		this.readCredential = options.readCredential ?? getCredential;
 		this.routeTimeoutMs = options.routeTimeoutMs ?? ROUTE_TIMEOUT_MS;
 		this.responseTimeoutMs = options.responseTimeoutMs ?? RESPONSE_TIMEOUT_MS;
+		if (!this.speaks) this.converseStream = (text, context) => this.streamReply(text, context);
 	}
 
 	// -- SttProvider ---------------------------------------------------------
@@ -313,7 +334,7 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		if (this.openedAt !== null) this.configureSession();
 	}
 
-	/** The utterance is over: hand it to the transcriber. */
+	/** The utterance is over: hand it to the transcriber, and wait for its words. */
 	async flush(): Promise<void> {
 		if (!this.hearing) return;
 		this.hearing = false;
@@ -329,6 +350,12 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		const long = this.appended >= MIN_COMMIT_SAMPLES;
 		this.appended = 0;
 		this.send({ type: long ? 'input_audio_buffer.commit' : 'input_audio_buffer.clear' });
+		if (!long) return;
+
+		const utterance: CommittedUtterance = { itemId: null, deliver: null, settled: deferred() };
+		this.committed.push(utterance);
+		await withTimeout(utterance.settled.promise, TRANSCRIPT_TIMEOUT_MS, undefined);
+		this.transcribed(utterance, () => {});
 	}
 
 	/** Keep what the session dropped away from the model: here and on the server. */
@@ -343,6 +370,7 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 	async stop(): Promise<void> {
 		this.callbacks = null;
 		this.failPending(SESSION_CLOSED_MESSAGE);
+		this.dropCommitted();
 		this.spoken = null;
 		this.resetAudio();
 
@@ -420,23 +448,12 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		if (!this.socket) throw sessionClosed(this.id);
 
 		const finished = await this.respond(
-			{
-				output_modalities: [this.speaks ? 'audio' : 'text'],
-				instructions: converseSystemPrompt(),
-				input: [textMessage(buildConverseUserPrompt(prepareSpeechText(agentText), context))],
-			},
+			this.converseRequest(agentText, context),
 			this.responseTimeoutMs
 		);
 
-		if (!finished) {
-			throw new VoiceProviderError('The realtime model did not answer in time.', {
-				kind: 'timeout',
-				providerId: this.id,
-			});
-		}
-		if (finished.error) {
-			throw new VoiceProviderError(finished.error, { kind: 'network', providerId: this.id });
-		}
+		if (!finished) throw this.answerTimedOut();
+		if (finished.error) throw this.answerFailed(finished.error);
 
 		if (!this.speaks) return limitSpokenReply(finished.text, context.maxSentences);
 		this.spoken = finished.spoken;
@@ -448,15 +465,17 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 	/**
 	 * Hand out the audio the model already generated in `converse()`.
 	 *
-	 * `text` is ignored on purpose: re-synthesising it would be a second
-	 * generation of something the user is about to hear, in a tier whose entire
-	 * point is doing this once. The sentences were cut from the model's own
-	 * transcript, so the chunk boundaries line up with what it actually said.
+	 * Nothing is synthesised here: that would be a second generation of something
+	 * the user is about to hear, in a tier whose entire point is doing this once.
+	 * The caller asks for the reply sentence by sentence, so each one is matched to
+	 * the audio cut for it. A sentence the model never said has no audio.
 	 */
 	speak(text: string, options: TtsSpeakOptions): AsyncIterable<TtsChunk> {
-		const response = this.spoken;
-		this.spoken = null;
-		return this.stream(response ?? { text, sentences: [] }, ++this.run, options);
+		const sentences = splitIntoSpokenSentences(text).map((sentence) => ({
+			text: sentence,
+			audio: this.takeSpoken(sentence),
+		}));
+		return this.stream(sentences, this.run, options);
 	}
 
 	/**
@@ -476,18 +495,95 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 
 	// -- Internals -----------------------------------------------------------
 
+	private converseRequest(
+		agentText: string,
+		context: VoiceConverseContext
+	): Record<string, unknown> {
+		return {
+			output_modalities: [this.speaks ? 'audio' : 'text'],
+			instructions: converseSystemPrompt(),
+			input: [textMessage(buildConverseUserPrompt(prepareSpeechText(agentText), context))],
+		};
+	}
+
+	/** `converse()`, handed over as the model writes it. Ends quietly on an abort. */
+	private async *streamReply(
+		agentText: string,
+		context: VoiceConverseContext
+	): AsyncGenerator<string> {
+		if (!this.socket) throw sessionClosed(this.id);
+		const { signal } = context;
+		if (signal?.aborted) return;
+
+		const { token, pending } = this.request(this.converseRequest(agentText, context));
+		let finished: FinishedResponse | null = null;
+		void pending.finished.promise.then((result) => {
+			finished = result;
+			pending.progress.resolve();
+		});
+		const wake = () => pending.progress.resolve();
+		signal?.addEventListener('abort', wake, { once: true });
+
+		let read = 0;
+		try {
+			for (;;) {
+				if (signal?.aborted) return;
+				const written = pending.building.transcript;
+				if (written.length > read) {
+					const delta = written.slice(read);
+					read = written.length;
+					yield delta;
+					continue;
+				}
+				const result = finished as FinishedResponse | null;
+				if (result?.error) throw this.answerFailed(result.error);
+				if (result) return;
+				pending.progress = deferred<void>();
+				// The deadline is on each wait for more, not on the whole answer.
+				const moved = await withTimeout(
+					pending.progress.promise.then(() => true),
+					this.responseTimeoutMs,
+					false
+				);
+				if (!moved) throw this.answerTimedOut();
+			}
+		} finally {
+			signal?.removeEventListener('abort', wake);
+			this.abandon(token);
+		}
+	}
+
+	private answerTimedOut(): VoiceProviderError {
+		return new VoiceProviderError('The realtime model did not answer in time.', {
+			kind: 'timeout',
+			providerId: this.id,
+		});
+	}
+
+	private answerFailed(message: string): VoiceProviderError {
+		return new VoiceProviderError(message, { kind: 'network', providerId: this.id });
+	}
+
+	/**
+	 * The audio the model made for this sentence, once. Null when it said no such
+	 * thing. Audio is cut per sentence, so a sentence asked for in two pieces plays
+	 * whole with the first of them.
+	 */
+	private takeSpoken(sentence: string): Uint8Array | null {
+		const wanted = normalizeSpokenPhrase(sentence);
+		const sentences = this.spoken?.sentences ?? [];
+		if (!wanted) return null;
+		const said = sentences.map((entry) => normalizeSpokenPhrase(prepareSpeechText(entry.text)));
+		const exact = said.indexOf(wanted);
+		const index = exact !== -1 ? exact : said.findIndex((text) => text.startsWith(`${wanted} `));
+		return index === -1 ? null : sentences.splice(index, 1)[0].audio;
+	}
+
 	private async *stream(
-		response: SpokenResponse,
+		sentences: readonly SpokenSentence[],
 		run: number,
 		options: TtsSpeakOptions
 	): AsyncGenerator<TtsChunk> {
-		const sentences = response.sentences.length
-			? response.sentences
-			: splitIntoSpokenSentences(response.text).map((sentence) => ({
-					text: sentence,
-					audio: null,
-				}));
-
 		for (let index = 0; index < sentences.length; index++) {
 			if (this.run !== run) return;
 			yield {
@@ -569,20 +665,32 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		});
 	}
 
-	/**
-	 * Ask for one response and wait for all of it, or null when it is late.
-	 *
-	 * The token travels in the response's metadata, so an answer that arrives
-	 * after its request gave up cannot be taken for the next one's.
-	 */
+	/** Ask for one response and wait for all of it, or null when it is late. */
 	private async respond(
 		response: Record<string, unknown>,
 		timeoutMs: number
 	): Promise<FinishedResponse | null> {
+		const { token, pending } = this.request(response);
+		const finished = await withTimeout(pending.finished.promise, timeoutMs, null);
+		this.abandon(token);
+		return finished;
+	}
+
+	/**
+	 * Ask for one response.
+	 *
+	 * The token travels in the response's metadata, so an answer that arrives
+	 * after its request gave up cannot be taken for the next one's.
+	 */
+	private request(response: Record<string, unknown>): {
+		token: string;
+		pending: PendingResponse;
+	} {
 		const token = String(++this.requests);
 		const pending: PendingResponse = {
 			id: null,
 			finished: deferred<FinishedResponse>(),
+			progress: deferred<void>(),
 			building: newResponseBuilder(),
 			toolArguments: null,
 		};
@@ -591,13 +699,15 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 			type: 'response.create',
 			response: { conversation: 'none', metadata: { request: token }, ...response },
 		});
+		return { token, pending };
+	}
 
-		const finished = await withTimeout(pending.finished.promise, timeoutMs, null);
-		// Still listed means it never finished, so stop paying for it.
-		if (this.pending.delete(token) && pending.id) {
-			this.send({ type: 'response.cancel', response_id: pending.id });
-		}
-		return finished;
+	/** Done with a response. Still listed means it never finished, so stop paying for it. */
+	private abandon(token: string): void {
+		const pending = this.pending.get(token);
+		if (!pending) return;
+		this.pending.delete(token);
+		if (pending.id) this.send({ type: 'response.cancel', response_id: pending.id });
 	}
 
 	private responseById(id?: string): PendingResponse | undefined {
@@ -624,13 +734,24 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 				return;
 			}
 
-			case 'conversation.item.input_audio_transcription.completed':
-				if (event.item_id) this.partials.delete(event.item_id);
-				if (event.transcript?.trim()) this.takeFinal(event.transcript.trim(), event.item_id);
+			case 'input_audio_buffer.committed': {
+				const next = this.committed.find((utterance) => utterance.itemId === null);
+				if (next) next.itemId = event.item_id ?? null;
 				return;
+			}
+
+			case 'conversation.item.input_audio_transcription.completed': {
+				if (event.item_id) this.partials.delete(event.item_id);
+				const words = event.transcript?.trim();
+				this.transcribed(this.committedItem(event.item_id), () => {
+					if (words) this.takeFinal(words, event.item_id);
+				});
+				return;
+			}
 
 			case 'conversation.item.input_audio_transcription.failed':
 				if (event.item_id) this.partials.delete(event.item_id);
+				this.transcribed(this.committedItem(event.item_id), () => {});
 				this.reportError(event.error?.message ?? 'OpenAI could not transcribe that.');
 				return;
 
@@ -643,7 +764,10 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 			case 'response.output_text.delta':
 			case 'response.output_audio_transcript.delta': {
 				const pending = this.responseById(event.response_id);
-				if (pending && event.delta) appendTranscript(pending.building, event.delta);
+				if (pending && event.delta) {
+					appendTranscript(pending.building, event.delta);
+					pending.progress.resolve();
+				}
 				return;
 			}
 
@@ -714,6 +838,7 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		const age = this.openedAt === null ? 0 : Date.now() - this.openedAt;
 		this.openedAt = null;
 		this.failPending(SESSION_CLOSED_MESSAGE);
+		this.dropCommitted();
 		if (!this.callbacks) return;
 		if (age < MIN_RECONNECT_AGE_MS) {
 			this.reportError('The realtime connection closed. Start voice mode again to reconnect.');
@@ -721,6 +846,31 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		}
 		logger.info('Realtime connection ended; reconnecting', LOG_CONTEXT);
 		this.connect().catch((error: Error) => this.callbacks?.onError(error));
+	}
+
+	private committedItem(itemId: string | undefined): CommittedUtterance | undefined {
+		return itemId ? this.committed.find((utterance) => utterance.itemId === itemId) : undefined;
+	}
+
+	/** The transcriber is done with an utterance: give out every one now at the front. */
+	private transcribed(utterance: CommittedUtterance | undefined, deliver: () => void): void {
+		// Not one of ours to put in order, so its words go straight on.
+		if (!utterance) {
+			deliver();
+			return;
+		}
+		utterance.deliver ??= deliver;
+		while (this.committed[0]?.deliver) {
+			const front = this.committed.shift()!;
+			front.deliver!();
+			front.settled.resolve();
+		}
+	}
+
+	/** The connection is gone, and the words with it. */
+	private dropCommitted(): void {
+		for (const utterance of this.committed) utterance.settled.resolve();
+		this.committed = [];
 	}
 
 	/**
@@ -922,6 +1072,8 @@ interface PendingResponse {
 	/** Known once the server says it started. */
 	id: string | null;
 	finished: Deferred<FinishedResponse>;
+	/** Settled when more of the answer arrives. Replaced by whoever waits on it. */
+	progress: Deferred<void>;
 	/** Sentence-aligned text and audio, as they arrive. */
 	building: ResponseBuilder;
 	toolArguments: string | null;

@@ -97,6 +97,12 @@ export function VoiceLatencyCard({ theme }: VoiceLatencyCardProps) {
 								<span className="tabular-nums opacity-70">{breakdown.endingRow.formatted}</span>
 							</div>
 						)}
+						{breakdown.firstSound && (
+							<div className="text-xs-plus flex justify-between gap-3">
+								<span>{breakdown.firstSound.label}</span>
+								<span className="tabular-nums opacity-70">{breakdown.firstSound.formatted}</span>
+							</div>
+						)}
 						{breakdown.deltas.map((delta) => (
 							<div key={delta.span} className="text-xs-plus flex justify-between gap-3">
 								<span>{delta.label}</span>

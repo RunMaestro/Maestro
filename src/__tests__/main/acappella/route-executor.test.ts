@@ -466,6 +466,24 @@ describe('executeRouteDecision - recall', () => {
 		});
 	});
 
+	it('sends to an open tab in Tab mode without bringing it to the front', async () => {
+		const bridge = makeBridge();
+		const execute = makeExecutor({ bridge });
+
+		const result = await execute(makeDecision({ tabAction: 'recall', tabId: 'tab-migrations' }), {
+			roster: [],
+			scope: { kind: 'agent', sessionId: 'agent-backend', tabId: 'tab-migrations' },
+		});
+
+		expect(bridge.focusTab).not.toHaveBeenCalled();
+		expect(bridge.selectSession).not.toHaveBeenCalled();
+		expect(result).toMatchObject({
+			tabId: 'tab-migrations',
+			tabName: 'DB Migrations',
+			promptSent: true,
+		});
+	});
+
 	it('fails rather than guessing when the recalled tab is gone', async () => {
 		const bridge = makeBridge();
 		const execute = makeExecutor({ bridge });

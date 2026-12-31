@@ -100,6 +100,21 @@ describe('BackgroundAnnouncer', () => {
 		expect(queue.queued.map((entry) => entry.agentName)).toEqual(['Two', 'Three']);
 	});
 
+	it('always says a failure: with the setting off, and ahead of news when the backlog is full', () => {
+		const off = announcer({ setting: 'off' });
+		const failure = { agentSessionId: 'a1', agentName: 'Backend', failed: true };
+		off.queue({ ...failure, summary: 'It hit an error: rate limited.' });
+		expect(off.take(true)?.text).toBe(
+			'the Backend agent did not finish: It hit an error: rate limited.'
+		);
+
+		const full = announcer({ queueLimit: 2 });
+		full.queue(failure);
+		full.queue({ agentSessionId: 'a2', agentName: 'Two' });
+		full.queue({ agentSessionId: 'a3', agentName: 'Three' });
+		expect(full.queued.map((entry) => entry.agentName)).toEqual(['Backend', 'Three']);
+	});
+
 	it('drops the backlog with the session it belonged to', () => {
 		const queue = announcer();
 		queue.queue({ agentSessionId: 'a1', agentName: 'One' });

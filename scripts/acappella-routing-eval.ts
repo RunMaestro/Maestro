@@ -733,7 +733,14 @@ async function evaluateAnswer(
  */
 function evaluateCorrection(testCase: EvalCase, fromAgent: string | null): CaseResult {
 	const recognised = isCorrectionUtterance(testCase.utterance);
-	const plan = recognised ? planCorrection(ROSTER, fromAgent ?? '') : null;
+	const plan = recognised
+		? planCorrection({
+				roster: ROSTER,
+				from: { agentSessionId: fromAgent ?? '', tabId: '' },
+				scope: { kind: 'conductor' },
+				utterance: testCase.utterance,
+			})
+		: null;
 	// Four agents means "the other one" does not name anything, so asking is the
 	// only honest plan. A `move` here would mean the router guessed twice.
 	const hit = recognised && plan?.kind === 'ask';

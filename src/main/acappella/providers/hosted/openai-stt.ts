@@ -26,7 +26,7 @@ import { estimateSpokenDurationMs } from '../../../../shared/acappella/sentences
 import { normalizeSpeechVocabulary } from '../../../../shared/acappella/speech-vocabulary';
 import { getCredential } from '../credentials';
 import { PcmBuffer } from '../pcm';
-import { hostedRequest, requireCredential, type HostedFetch } from './http';
+import { hostedRequest, readServerSentEvents, requireCredential, type HostedFetch } from './http';
 
 const TRANSCRIBE_URL = 'https://api.openai.com/v1/audio/transcriptions';
 
@@ -69,7 +69,8 @@ export class OpenAiSttProvider implements SttProvider {
 	private vocabulary: string[] = [];
 	private buffer = new PcmBuffer();
 	/** Aborts the in-flight upload. Replaced per utterance, cleared on stop. */
-	private inFlight: AbortController | null = null;
+	private readonly inFlight = new Set<AbortController>();
+	private lastLine: Promise<void> = Promise.resolve();
 
 	constructor(options: OpenAiSttOptions = {}) {
 		this.model = options.model ?? DEFAULT_MODEL;
@@ -111,12 +112,20 @@ export class OpenAiSttProvider implements SttProvider {
 		this.buffer.clear();
 
 		if (pcm.length < MIN_UTTERANCE_SAMPLES) return;
-		await this.transcribe(pcm, durationMs);
+		// Side by side, and handed over in the order they were said: the next line often
+		// ends while this one is still uploading.
+		const before = this.lastLine;
+		this.lastLine = this.transcribe(
+			pcm,
+			durationMs,
+			before.catch(() => undefined)
+		);
+		await this.lastLine;
 	}
 
 	async stop(): Promise<void> {
-		this.inFlight?.abort();
-		this.inFlight = null;
+		for (const upload of this.inFlight) upload.abort();
+		this.inFlight.clear();
 		this.callbacks = null;
 		this.buffer.clear();
 	}
@@ -134,12 +143,14 @@ export class OpenAiSttProvider implements SttProvider {
 
 	// -- Internals -----------------------------------------------------------
 
-	private async transcribe(pcm: Int16Array, durationMs: number): Promise<void> {
-		// A new utterance supersedes an upload still in flight: the user has moved
-		// on, and two transcripts racing for one turn is worse than losing the old.
-		this.inFlight?.abort();
+	/** @param before The line said before this one. Its transcript goes first. */
+	private async transcribe(
+		pcm: Int16Array,
+		durationMs: number,
+		before: Promise<void>
+	): Promise<void> {
 		const controller = new AbortController();
-		this.inFlight = controller;
+		this.inFlight.add(controller);
 
 		const form = new FormData();
 		form.append('model', this.model);
@@ -177,6 +188,8 @@ export class OpenAiSttProvider implements SttProvider {
 				fetchImpl: this.fetchImpl,
 			});
 
+			await before;
+			if (controller.signal.aborted) return;
 			await this.consume(response, controller, durationMs);
 		} catch (error) {
 			if (controller.signal.aborted) return;
@@ -185,7 +198,7 @@ export class OpenAiSttProvider implements SttProvider {
 			if (!(error instanceof VoiceProviderError)) throw error;
 			this.callbacks?.onError(error);
 		} finally {
-			if (this.inFlight === controller) this.inFlight = null;
+			this.inFlight.delete(controller);
 		}
 	}
 
@@ -209,7 +222,7 @@ export class OpenAiSttProvider implements SttProvider {
 		}
 
 		let text = '';
-		for await (const event of readServerSentEvents(body)) {
+		for await (const event of readServerSentEvents<SseEvent>(body)) {
 			if (controller.signal.aborted) return;
 			const delta = typeof event.delta === 'string' ? event.delta : '';
 			if (event.type === 'transcript.text.delta' && delta) {
@@ -254,46 +267,4 @@ interface SseEvent {
 	type?: string;
 	delta?: string;
 	text?: string;
-}
-
-/**
- * Parse a `text/event-stream` body into its JSON payloads.
- *
- * Written out rather than pulled from a library because the whole grammar we
- * need is "lines starting with `data: `, blank line ends an event", and a
- * dependency for that would be a dependency in the audio path.
- */
-export async function* readServerSentEvents(
-	body: ReadableStream<Uint8Array>
-): AsyncGenerator<SseEvent> {
-	const decoder = new TextDecoder();
-	const reader = body.getReader();
-	let pending = '';
-
-	try {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			pending += decoder.decode(value, { stream: true });
-
-			let newline: number;
-			while ((newline = pending.indexOf('\n')) !== -1) {
-				const line = pending.slice(0, newline).trim();
-				pending = pending.slice(newline + 1);
-				if (!line.startsWith('data:')) continue;
-
-				const payload = line.slice(5).trim();
-				if (!payload || payload === '[DONE]') continue;
-				try {
-					yield JSON.parse(payload) as SseEvent;
-				} catch {
-					// A partial frame that split mid-JSON. Dropping one delta costs a
-					// partial nobody was going to read twice; throwing would lose the
-					// whole transcript.
-				}
-			}
-		}
-	} finally {
-		reader.releaseLock();
-	}
 }

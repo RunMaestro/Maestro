@@ -22,9 +22,9 @@ import type {
 	TtsProvider,
 	TtsSpeakOptions,
 } from '../../../../shared/acappella/providers';
-import { splitIntoSpokenSentences } from '../../../../shared/acappella/sentences';
 import { getCredential } from '../credentials';
-import { hostedRequest, requireCredential, type HostedFetch } from './http';
+import { SpeechRuns } from '../speech-runs';
+import { hostedBytes, requireCredential, type HostedFetch } from './http';
 
 const SPEECH_URL = 'https://api.openai.com/v1/audio/speech';
 
@@ -81,9 +81,7 @@ export class OpenAiTtsProvider implements TtsProvider {
 	private readonly fetchImpl?: HostedFetch;
 	private readonly readCredential: typeof getCredential;
 
-	/** Bumped by `cancel()` and by every new run, so a stale iterator returns. */
-	private run = 0;
-	private inFlight: AbortController | null = null;
+	private readonly runs = new SpeechRuns();
 
 	constructor(options: OpenAiTtsOptions = {}) {
 		this.model = options.model ?? DEFAULT_MODEL;
@@ -94,15 +92,14 @@ export class OpenAiTtsProvider implements TtsProvider {
 	}
 
 	speak(text: string, options: TtsSpeakOptions): AsyncIterable<TtsChunk> {
-		// Claimed here rather than in the generator body, so a second `speak()`
-		// supersedes the first before either has produced anything.
-		return this.stream(splitIntoSpokenSentences(text), ++this.run, options);
+		return this.runs.speak(text, options, async (sentence, { signal }) => ({
+			audio: await this.synthesize(sentence, options, signal),
+			sampleRate: OPENAI_TTS_SAMPLE_RATE,
+		}));
 	}
 
 	cancel(): void {
-		this.run += 1;
-		this.inFlight?.abort();
-		this.inFlight = null;
+		this.runs.cancel();
 	}
 
 	/** The documented voices, for the picker. No request is made. */
@@ -112,42 +109,12 @@ export class OpenAiTtsProvider implements TtsProvider {
 
 	// -- Internals -----------------------------------------------------------
 
-	private async *stream(
-		sentences: string[],
-		run: number,
-		options: TtsSpeakOptions
-	): AsyncGenerator<TtsChunk> {
-		for (let index = 0; index < sentences.length; index++) {
-			if (this.run !== run) return;
-
-			let audio: Uint8Array;
-			try {
-				audio = await this.synthesize(sentences[index], options);
-			} catch (error) {
-				// A barge-in aborts the request, and an abort is not a failure.
-				if (this.run !== run) return;
-				throw error;
-			}
-
-			// Re-checked after the await: a barge-in during synthesis must not
-			// deliver the sentence it interrupted.
-			if (this.run !== run) return;
-
-			yield {
-				utteranceId: options.utteranceId,
-				index,
-				text: sentences[index],
-				format: 'pcm16',
-				audio,
-				sampleRate: OPENAI_TTS_SAMPLE_RATE,
-			};
-		}
-	}
-
-	private async synthesize(sentence: string, options: TtsSpeakOptions): Promise<Uint8Array> {
+	private async synthesize(
+		sentence: string,
+		options: TtsSpeakOptions,
+		signal: AbortSignal
+	): Promise<Uint8Array> {
 		const key = requireCredential(this.id, 'openai', this.readCredential);
-		const controller = new AbortController();
-		this.inFlight = controller;
 
 		// A voice chosen for another provider (an ElevenLabs id, a system voice
 		// name) is not one of these, and sending it would fail every sentence.
@@ -166,27 +133,21 @@ export class OpenAiTtsProvider implements TtsProvider {
 			body.speed = Math.min(MAX_SPEED, Math.max(MIN_SPEED, options.rate));
 		}
 
-		try {
-			const response = await hostedRequest({
-				providerId: this.id,
-				service: 'openai',
-				url: SPEECH_URL,
-				init: {
-					method: 'POST',
-					headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-					body: JSON.stringify(body),
-				},
-				timeoutMs: this.timeoutMs,
-				signal: controller.signal,
-				// One sentence, one request. A retry could repeat words the user has
-				// already heard the start of.
-				retry: false,
-				fetchImpl: this.fetchImpl,
-			});
-
-			return new Uint8Array(await response.arrayBuffer());
-		} finally {
-			if (this.inFlight === controller) this.inFlight = null;
-		}
+		return hostedBytes({
+			providerId: this.id,
+			service: 'openai',
+			url: SPEECH_URL,
+			init: {
+				method: 'POST',
+				headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+				body: JSON.stringify(body),
+			},
+			timeoutMs: this.timeoutMs,
+			signal,
+			// One sentence, one request. A retry could repeat words the user has
+			// already heard the start of.
+			retry: false,
+			fetchImpl: this.fetchImpl,
+		});
 	}
 }

@@ -112,6 +112,13 @@ class FakeSession implements AudioPipelineSession {
 		return this.bargeInAccepted;
 	}
 
+	/** True plays Tab mode, which takes the next line during a turn. */
+	listensThroughTurns = false;
+
+	keepsListening(): boolean {
+		return this.listensThroughTurns;
+	}
+
 	/** Mirrors the real service: barge-in only means something while speaking. */
 	interrupt(): boolean {
 		if (this.state !== 'speaking') return false;
@@ -331,6 +338,24 @@ describe('routing frames to the recogniser', () => {
 
 		expect(h.stt.fed).toHaveLength(0);
 		expect(h.pipeline.getStats().framesDropped).toBe(200);
+	});
+
+	it('hears a line said during a turn whole, when the session keeps listening', () => {
+		const onSpeechStart = vi.fn();
+		const h = harness({
+			onSpeechStart,
+			vad: { adaptiveNoiseFloor: false, endpointSilenceMs: 100 },
+		});
+		h.session.state = 'transcribing';
+		h.session.listensThroughTurns = true;
+		h.pipeline.start();
+
+		h.push(tone(), 50);
+		h.push(silence(), 5);
+
+		expect(h.stt.fed).toHaveLength(55);
+		expect(onSpeechStart).toHaveBeenCalledTimes(1);
+		expect(h.stt.flushes).toBe(1);
 	});
 
 	it('drops frames when no recogniser is running', () => {

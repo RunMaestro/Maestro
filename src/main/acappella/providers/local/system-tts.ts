@@ -40,9 +40,9 @@ import type {
 	TtsSpeakOptions,
 	TtsVoice,
 } from '../../../../shared/acappella/providers';
-import { splitIntoSpokenSentences } from '../../../../shared/acappella/sentences';
 import { isLinux, isMacOS, isWindows } from '../../../../shared/platformDetection';
 import { decodeWavPcm16 } from '../pcm';
+import { SpeechRuns } from '../speech-runs';
 
 /** What the picker renders. The id is what the engine is handed back. */
 export type SystemVoice = TtsVoice;
@@ -106,9 +106,7 @@ export class SystemVoiceTtsProvider implements TtsProvider {
 	private readonly synthesize: SystemVoiceSynthesizer;
 	private readonly listVoicesImpl: () => Promise<SystemVoice[]>;
 
-	/** Bumped by `cancel()` and by every new run, so a stale iterator returns. */
-	private run = 0;
-	private inFlight: AbortController | null = null;
+	private readonly runs = new SpeechRuns({ oneAtATime: true });
 	/** The installed voices, read once. Null until the first ask. */
 	private voices: Promise<SystemVoice[]> | null = null;
 
@@ -118,16 +116,23 @@ export class SystemVoiceTtsProvider implements TtsProvider {
 	}
 
 	speak(text: string, options: TtsSpeakOptions): AsyncIterable<TtsChunk> {
-		// The run is claimed here, not in the generator body: a generator does not
-		// start until its first `next()`, and a second `speak()` must supersede the
-		// first immediately.
-		return this.stream(splitIntoSpokenSentences(text), ++this.run, options);
+		return this.runs.speak(text, options, async (sentence, { signal }) => {
+			// An id the engine does not know is dropped here, so a voice chosen for a
+			// different provider costs nothing rather than failing every sentence.
+			const voiceId = await this.resolveVoice(options.voiceId);
+			if (signal.aborted) return null;
+			const { pcm, sampleRate } = await this.synthesize({
+				text: sentence,
+				voiceId,
+				rate: options.rate,
+				signal,
+			});
+			return { audio: new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength), sampleRate };
+		});
 	}
 
 	cancel(): void {
-		this.run += 1;
-		this.inFlight?.abort();
-		this.inFlight = null;
+		this.runs.cancel();
 	}
 
 	/** The voices installed on this machine, for the picker. Cached per provider. */
@@ -137,56 +142,6 @@ export class SystemVoiceTtsProvider implements TtsProvider {
 	}
 
 	// -- Internals -----------------------------------------------------------
-
-	private async *stream(
-		sentences: string[],
-		run: number,
-		options: TtsSpeakOptions
-	): AsyncGenerator<TtsChunk> {
-		if (sentences.length === 0) return;
-		// Resolved once per run rather than per sentence, and BEFORE the first
-		// synthesis: an id the engine does not know is dropped here, so a voice
-		// chosen for a different provider costs nothing rather than failing every
-		// sentence of every reply.
-		const voiceId = await this.resolveVoice(options.voiceId);
-		if (this.run !== run) return;
-
-		for (let index = 0; index < sentences.length; index++) {
-			if (this.run !== run) return;
-
-			const controller = new AbortController();
-			this.inFlight = controller;
-			let audio: SystemVoiceAudio;
-			try {
-				audio = await this.synthesize({
-					text: sentences[index],
-					voiceId,
-					rate: options.rate,
-					signal: controller.signal,
-				});
-			} catch (error) {
-				// A barge-in aborts the engine, and an abort is not a failure: the run
-				// it belonged to is already over, so it ends quietly.
-				if (this.run !== run) return;
-				throw error;
-			} finally {
-				if (this.inFlight === controller) this.inFlight = null;
-			}
-
-			// Re-checked after the await: a barge-in during synthesis must not
-			// deliver the sentence it interrupted.
-			if (this.run !== run) return;
-
-			yield {
-				utteranceId: options.utteranceId,
-				index,
-				text: sentences[index],
-				format: 'pcm16',
-				audio: new Uint8Array(audio.pcm.buffer, audio.pcm.byteOffset, audio.pcm.byteLength),
-				sampleRate: audio.sampleRate,
-			};
-		}
-	}
 
 	private async resolveVoice(voiceId: string | undefined): Promise<string | undefined> {
 		if (!voiceId) return undefined;

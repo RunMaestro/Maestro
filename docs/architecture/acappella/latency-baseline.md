@@ -28,22 +28,27 @@ moment the voice activity detector decides the user stopped talking, published b
 pipeline as `onSpeechEnd`. That point matters: a timer anchored on the transcript would exclude the
 decode, which is exactly the hop most often to blame.
 
-Six milestones are stamped per turn:
+Seven milestones are stamped per turn:
 
-| Span                            | What it measures                                                       |
-| ------------------------------- | ---------------------------------------------------------------------- |
-| **Speech end to first partial** | How long before anything at all appears. The gap the user feels most.  |
-| **Final transcript**            | Endpointing to a settled utterance.                                    |
-| **Route decision**              | Brain latency: which agent, which tab, which prompt.                   |
-| **Agent first token**           | Dispatch to the agent producing text. Not ours, but it is in the turn. |
-| **First spoken sentence**       | Reply text to the first audible sentence.                              |
-| **Total turn**                  | Speech end to first audible sentence.                                  |
+| Span                            | What it measures                                                            |
+| ------------------------------- | --------------------------------------------------------------------------- |
+| **Speech end to first partial** | How long before anything at all appears. The gap the user feels most.       |
+| **Final transcript**            | Endpointing to a settled utterance.                                         |
+| **Route decision**              | Brain latency: which agent, which tab, which prompt.                        |
+| **Said who has it**             | "Backend is on it, in Auth." reaching the speaker. Conductor sessions only. |
+| **Agent first token**           | Dispatch to the agent producing text. Not ours, but it is in the turn.      |
+| **First spoken sentence**       | Reply text to the first audible sentence.                                   |
+| **Total turn**                  | Speech end to first audible sentence.                                       |
 
 Spans are recorded cumulatively (one subtraction per mark, which is all a hot path should do) and
 converted to per-hop deltas for display. They are formatted with `formatDuration()` from
 `src/shared/performance-metrics.ts`; there is no second duration helper.
 
-The last twenty turns are retained in memory. The most recent breakdown is readable from
+**Speech end to first sound** is reported beside them: the acknowledgement or the answer, whichever
+was said first. It is the silence the user sat through.
+
+Every finished turn writes one `Voice turn:` line to the system log with these numbers and the
+provider ids, never the words. The last twenty turns are also retained in memory. The most recent breakdown is readable from
 **Settings > Plugins > A Cappella > Models > Turn latency**, with a Copy button, so a bug report
 carries numbers rather than an adjective.
 
@@ -149,8 +154,10 @@ Three mechanisms move it, in descending order of effect:
 
 Two instruments, because they answer different questions and neither replaces the other.
 
-**The harness** (`npm run acappella:latency`) measures the span this layer owns, with the providers
-replaced by stubs whose costs are declared in the script. It exists because a microphone session
+**The harness** (`npm run acappella:latency`) measures the span this layer owns, with the costs
+of every provider declared in the script. The local profile runs stubs; the hosted profile runs the
+real OpenAI Brain and ElevenLabs classes over a simulated network, so what they do with a streamed
+answer and with overlapping requests is measured too. It exists because a microphone session
 measures four things at once - the decode, the model on the day, the network on the day, and the
 streaming layer - and only the last of those is ours to regress. Everything between the stubs is the
 shipping code: `AgentOutputTap`, `ConversationalTranslator`, `SpeechScheduler`, and the splitter.
@@ -210,6 +217,31 @@ translator do not run and the span is the provider's own. That is the comparison
 make - when the cascade's time to first spoken word is within a couple of hundred milliseconds of
 realtime, the streaming layer is doing its job and there is no reason to send audio to a third party
 for speed alone. It is also why the harness has no realtime arm: there would be nothing of ours in it.
+
+### Streaming the rewrite and acknowledging (2026-12-31)
+
+The same harness and declared costs, run on the code before and after. Zero point: the agent's first
+token. The other fixtures did not move, because their first sentence never needs the model.
+
+| Profile | Fixture      | Arm      | First word before | First word after |
+| ------- | ------------ | -------- | ----------------- | ---------------- |
+| hosted  | short report | streamed | 1529 ms           | 1350 ms          |
+| hosted  | short report | buffered | 1408 ms           | 1224 ms          |
+| local   | short report | streamed | 1434 ms           | 1357 ms          |
+| local   | short report | buffered | 1321 ms           | 1244 ms          |
+
+The local gain is the shorter first piece alone: the assigned local Brain does not stream.
+
+A whole Conductor turn, with the real session, router and provider classes, the same simulated
+network, and an agent that takes 5 s to answer. Zero point: speech end.
+
+| Turn                    | First sound before | First sound after |
+| ----------------------- | ------------------ | ----------------- |
+| Agent answers after 5 s | 5925 ms            | 809 ms            |
+| Agent is busy           | never              | 808 ms            |
+| Agent fails after 10 s  | 10292 ms           | 809 ms            |
+
+These are declared costs, not a microphone. The table above for the real pipeline is still empty.
 
 ### Barge-in
 

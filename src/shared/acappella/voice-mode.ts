@@ -235,6 +235,28 @@ export function tabScopeDecision(
 }
 
 /**
+ * Whether a session bound to `scope` may send work to this agent and tab. The hard
+ * limit of the three modes, for anything that names a target of its own: a
+ * correction today, and any tool a model is given.
+ *
+ *   - Conductor: any agent, any tab.
+ *   - Agent: any tab of the bound agent, or a new one under it.
+ *   - Tab: that tab only.
+ *   - Document, Quick Chat, Group Chat: nowhere else. Each decides its own delivery.
+ *
+ * @param target No `tabId` means the agent's current tab or a new one, so it is
+ *   never the tab a Tab-mode session is locked to.
+ */
+export function scopeAllowsTarget(
+	scope: VoiceScope,
+	target: { agentSessionId: string; tabId?: string }
+): boolean {
+	if (scope.kind === 'conductor') return true;
+	if (scope.kind !== 'agent' || target.agentSessionId !== scope.sessionId) return false;
+	return !scope.tabId || target.tabId === scope.tabId;
+}
+
+/**
  * Hold a Brain's decision to the bound agent, in Agent mode.
  *
  * What survives from the Brain is its reading of the TAB (current, new, or a

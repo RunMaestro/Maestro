@@ -25,8 +25,10 @@
 import type { TtsChunk, TtsProvider } from '../../../shared/acappella/providers';
 import { prepareSpeechText } from '../../../shared/acappella/speech-text';
 import {
+	endsAtPause,
 	splitCompleteSentences,
 	splitIntoSpokenSentences,
+	splitOpening,
 } from '../../../shared/acappella/sentences';
 
 /**
@@ -110,6 +112,12 @@ const DEFAULT_QUEUE_LIMIT = 64;
 
 const DEFAULT_WRAP_UP = "There's more, ask me for the details.";
 
+/**
+ * A whole sentence longer than this is opened at its first pause. A shorter one is
+ * rendered nearly as fast as its first clause, so a cut would only add a seam.
+ */
+const LONG_OPENING_CHARS = 80;
+
 export class SpeechScheduler {
 	private readonly options: SpeechSchedulerOptions;
 	private readonly maxSentencesPerTurn: number;
@@ -132,8 +140,14 @@ export class SpeechScheduler {
 	 * trip of silence between every pair of sentences.
 	 */
 	private pipeline: { sentence: string; chunks: Promise<TtsChunk[]> }[] = [];
-	/** Sentences handed to the provider this run, delivered or not. */
+	/**
+	 * Sentences handed to the provider this run, delivered or not. An opening cut
+	 * at a pause is not counted: the rest of its sentence is, and the cap is on
+	 * sentences.
+	 */
 	private started = 0;
+	/** What was handed to the provider this run, so the next piece can follow on. */
+	private handedOver = '';
 	/** Sentences whose audio has reached the sink. */
 	private delivered = 0;
 	private capped = false;
@@ -160,6 +174,11 @@ export class SpeechScheduler {
 		return this.utteranceId !== null && !this.ended;
 	}
 
+	/** Open, with everything given to it delivered: the next piece starts the sound again. */
+	get isDry(): boolean {
+		return this.pipeline.length === 0 && this.queue.length === 0;
+	}
+
 	get activeUtteranceId(): string | null {
 		return this.ended ? null : this.utteranceId;
 	}
@@ -180,6 +199,7 @@ export class SpeechScheduler {
 		this.spoken = [];
 		this.pipeline = [];
 		this.started = 0;
+		this.handedOver = '';
 		this.delivered = 0;
 		this.capped = false;
 		this.closed = false;
@@ -280,7 +300,11 @@ export class SpeechScheduler {
 				// wrap the turn up long before this matters.
 				return;
 			}
-			this.queue.push(sentence);
+			// The first piece decides how long the silence lasts, so a long one is cut.
+			const opens = this.handedOver === '' && this.isDry;
+			const cut = opens && sentence.length > LONG_OPENING_CHARS ? splitOpening(sentence) : null;
+			if (cut) this.queue.push(cut.opening, cut.rest);
+			else this.queue.push(sentence);
 		}
 	}
 
@@ -289,7 +313,13 @@ export class SpeechScheduler {
 		// Before the `running` check, not after: a worker asleep on an empty queue IS
 		// running, and returning early here is how a pushed sentence was never spoken.
 		this.wake?.();
-		if (this.running || this.ended || !this.utteranceId) return;
+		if (this.ended || !this.utteranceId) return;
+		if (this.running) {
+			// The worker may be waiting on a render rather than asleep. Text that arrives
+			// then starts its own now, not once that one is done.
+			this.fill(this.utteranceId);
+			return;
+		}
 		this.running = true;
 		void this.run().finally(() => {
 			this.running = false;
@@ -376,8 +406,9 @@ export class SpeechScheduler {
 			this.queue.length > 0
 		) {
 			const sentence = this.queue.shift() as string;
-			this.started += 1;
-			const chunks = this.synthesize(utteranceId, sentence);
+			if (!endsAtPause(sentence)) this.started += 1;
+			const chunks = this.synthesize(utteranceId, sentence, this.handedOver);
+			this.handedOver = this.handedOver ? `${this.handedOver} ${sentence}` : sentence;
 			// A prefetched sentence can reject long before the delivery loop reaches
 			// it - a provider that failed for the whole run fails every sentence in
 			// flight. Attaching a handler here is what keeps that from surfacing as an
@@ -398,11 +429,17 @@ export class SpeechScheduler {
 	}
 
 	/** Collect one sentence's audio. Rejections are handled by the delivery loop. */
-	private async synthesize(utteranceId: string, sentence: string): Promise<TtsChunk[]> {
+	private async synthesize(
+		utteranceId: string,
+		sentence: string,
+		previousText: string
+	): Promise<TtsChunk[]> {
 		const chunks: TtsChunk[] = [];
-		for await (const chunk of this.options.tts.speak(sentence, this.speakOptions(utteranceId))) {
-			chunks.push(chunk);
-		}
+		const speech = this.options.tts.speak(sentence, {
+			...this.speakOptions(utteranceId),
+			...(previousText ? { previousText } : {}),
+		});
+		for await (const chunk of speech) chunks.push(chunk);
 		return chunks;
 	}
 

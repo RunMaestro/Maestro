@@ -581,15 +581,19 @@ describe('MockTtsProvider', () => {
 		expect(seen).toEqual(['One.']);
 	});
 
-	it('supersedes a previous run so its stragglers are dropped', async () => {
+	it('lets runs overlap, and cancel ends all of them', async () => {
 		const tts = new MockTtsProvider({ msPerCharacter: 0 });
 		const first = tts.speak('One. Two. Three.', { utteranceId: 'u1' })[Symbol.asyncIterator]();
-
 		await first.next();
-		const second = await collect(tts.speak('Fresh run.', { utteranceId: 'u2' }));
 
+		// The scheduler opens the next sentence while this one is still being made.
+		const second = tts.speak('Next up. And on.', { utteranceId: 'u1' })[Symbol.asyncIterator]();
+		expect((await second.next()).value?.text).toBe('Next up.');
+		expect((await first.next()).value?.text).toBe('Two.');
+
+		tts.cancel();
 		expect((await first.next()).done).toBe(true);
-		expect(second.map((chunk) => chunk.text)).toEqual(['Fresh run.']);
+		expect((await second.next()).done).toBe(true);
 	});
 
 	it('yields nothing for text with no sentences in it', async () => {

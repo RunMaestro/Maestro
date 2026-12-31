@@ -243,6 +243,11 @@ export interface PartialTranscriptEvent extends VoiceEventBase {
 	/** 0 to 1. Rises across successive partials for the same utterance. */
 	stability: number;
 	/**
+	 * Where these words go, when it is not the session's scope: a sentence started
+	 * on a tab the user has since left. Absent means the scope.
+	 */
+	scope?: VoiceScope;
+	/**
 	 * Present when the text is a FINISHED sentence being held before dispatch,
 	 * rather than a live hypothesis. Hold-until-send mode keeps a request for up
 	 * to `sendHoldMs` waiting for a send phrase, and without saying so the HUD

@@ -162,6 +162,39 @@ export function splitCompleteSentences(buffer: string): { sentences: string[]; r
 	return { sentences, rest };
 }
 
+/** Fewest words worth starting a reply on. "Well," alone is a pause, not a start. */
+const OPENING_MIN_WORDS = 3;
+
+/** A pause inside a sentence, or the end of one, with more text behind it. */
+const OPENING_PAUSE = /[,;:.!?]+(?=\s)/g;
+
+/**
+ * Split off the first words of a reply at their first pause, so the voice starts
+ * before the sentence is finished. Only for the opening of a reply: later text
+ * goes sentence by sentence, because every cut is a seam a listener can hear.
+ *
+ * @returns null when there is no such pause yet.
+ */
+export function splitOpening(buffer: string): { opening: string; rest: string } | null {
+	const text = buffer.replace(/\s+/g, ' ').trimStart();
+	for (const match of text.matchAll(OPENING_PAUSE)) {
+		const before = text.slice(0, match.index);
+		if (match[0] === '.' && endsWithAbbreviation(before)) continue;
+		if (before.split(' ').length < OPENING_MIN_WORDS) continue;
+		const end = match.index + match[0].length;
+		return { opening: text.slice(0, end), rest: text.slice(end).trimStart() };
+	}
+	return null;
+}
+
+/**
+ * True for a piece cut at a pause: the rest of its sentence follows, so it does
+ * not count as a sentence against a spoken budget.
+ */
+export function endsAtPause(piece: string): boolean {
+	return /[,;:]$/.test(piece.trimEnd());
+}
+
 /** How many `speak-sentence` events a given text will produce. */
 export function countSpokenSentences(text: string): number {
 	return splitIntoSpokenSentences(text).length;

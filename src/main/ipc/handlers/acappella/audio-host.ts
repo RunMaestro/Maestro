@@ -15,6 +15,7 @@ import {
 	type AudioHostStatus,
 } from '../../../../shared/acappella/audio-host';
 import type { WebRtcHostEvent } from '../../../../shared/acappella/webrtc-host';
+import { isVoiceSessionActive } from '../../../../shared/acappella/session-state';
 import { DEFAULT_TTS_VOLUME } from '../../../../shared/acappella/voice-controls';
 import type { TtsProvider } from '../../../../shared/acappella/providers';
 import { buildSpeechVocabulary } from '../../../../shared/acappella/speech-vocabulary';
@@ -301,7 +302,8 @@ export function initNoticeSpeech(deps: ACappellaHandlerDependencies): void {
 	// while one is live.
 	noticeSpeech ??= new NoticeSpeech({
 		refusal: () =>
-			(getVoiceSessionService()?.getState() ?? 'idle') !== 'idle'
+			// A session that ended on an error is over: its failure is the notice.
+			isVoiceSessionActive(getVoiceSessionService()?.getState() ?? 'idle')
 				? VOICE_SESSION_NOTICE_REFUSAL
 				: null,
 		// The voice the user picked for A Cappella: one voice setting, not two.

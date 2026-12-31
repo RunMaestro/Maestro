@@ -27,7 +27,7 @@
  */
 
 import { prioritizeRoster } from '../../../shared/acappella/roster-priority';
-import type { RosterAgent } from '../../../shared/acappella/protocol';
+import type { RosterAgent, VoiceScope } from '../../../shared/acappella/protocol';
 import type {
 	BrainProvider,
 	VoiceConverseContext,
@@ -35,6 +35,7 @@ import type {
 } from '../../../shared/acappella/providers';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import { isClarification, routeTargetSessionId } from '../../../shared/acappella/route-decision';
+import { isAgentModeScope } from '../../../shared/acappella/voice-mode';
 import { liveDefaultVoiceAgentId } from '../../../shared/acappella/voice-settings-schema';
 import { generateUUID } from '../../../shared/uuid';
 import { logger } from '../../utils/logger';
@@ -84,6 +85,8 @@ export function createConductorRouter(options: ConductorRouterOptions): Conducto
 	const now = options.now ?? (() => Date.now());
 
 	let lastTurnId: string | null = null;
+
+	const converseStream = brain.converseStream?.bind(brain);
 
 	return {
 		id: brain.id,
@@ -152,6 +155,9 @@ export function createConductorRouter(options: ConductorRouterOptions): Conducto
 			// and has no roster, no ids, and nothing to validate.
 			return brain.converse(agentText, context);
 		},
+
+		// Passed on, or every reply waits for the whole rewrite before it is spoken.
+		...(converseStream ? { converseStream } : {}),
 	};
 }
 
@@ -351,45 +357,85 @@ const CORRECTION_PHRASES = [
 
 /** True when the utterance is a correction of the last dispatch and nothing else. */
 export function isCorrectionUtterance(text: string): boolean {
-	const normalized = text
+	return CORRECTION_PHRASES.includes(normalizeCorrection(text));
+}
+
+function normalizeCorrection(text: string): string {
+	return text
 		.toLowerCase()
 		.replace(/[^a-z ]+/g, ' ')
 		.replace(/\s+/g, ' ')
 		.trim();
-	return CORRECTION_PHRASES.includes(normalized);
 }
 
 /** What a correction should do, once one has been recognised. */
 export type CorrectionPlan =
-	| { kind: 'move'; agentSessionId: string }
-	| { kind: 'ask'; question: string };
+	/** No `tabId` means the agent's own current tab. */
+	| { kind: 'move'; agentSessionId: string; tabId?: string }
+	| { kind: 'ask'; question: string }
+	/** This mode has nowhere to move it. Said, with nothing left open to answer. */
+	| { kind: 'refuse'; line: string };
+
+export interface CorrectionRequest {
+	roster: readonly RosterAgent[];
+	/** Where the request went. */
+	from: { agentSessionId: string; tabId: string };
+	scope: VoiceScope;
+	/** The correction as it was said. */
+	utterance: string;
+}
 
 /**
  * Where a correction moves the prompt.
+ *
+ * "The other one" means what the mode can reach: another agent in Conductor mode,
+ * another open tab of the bound agent in Agent mode, and nothing in a conversation
+ * that is locked to one place.
  *
  * With exactly one alternative there is nothing to ask about. With several,
  * asking is the only honest move: "the other one" does not name anything, and
  * guessing a second time after guessing wrong the first time is how a user
  * decides the feature does not work.
  */
-export function planCorrection(
-	roster: readonly RosterAgent[],
-	fromAgentSessionId: string
-): CorrectionPlan {
-	const alternatives = roster.filter((agent) => agent.sessionId !== fromAgentSessionId);
-	if (alternatives.length === 1) {
-		return { kind: 'move', agentSessionId: alternatives[0].sessionId };
+export function planCorrection(request: CorrectionRequest): CorrectionPlan {
+	const { roster, from, scope, utterance } = request;
+	if (scope.kind === 'conductor') {
+		const others = roster.filter((agent) => agent.sessionId !== from.agentSessionId);
+		if (others.length === 0) {
+			return { kind: 'ask', question: 'There is nowhere else to send that.' };
+		}
+		if (others.length === 1) return { kind: 'move', agentSessionId: others[0].sessionId };
+		return { kind: 'ask', question: askBetween(others.map((agent) => agent.name)) };
 	}
-	if (alternatives.length === 0) {
-		return { kind: 'ask', question: 'There is nowhere else to send that.' };
+
+	const bound = isAgentModeScope(scope)
+		? roster.find((agent) => agent.sessionId === scope.sessionId)
+		: undefined;
+	if (!bound) return { kind: 'refuse', line: 'This conversation stays where it is.' };
+	if (normalizeCorrection(utterance) === 'wrong agent') {
+		return {
+			kind: 'refuse',
+			line: `This conversation stays with ${bound.name}. Switch to Conductor mode for another agent.`,
+		};
+	}
+
+	const tabs = bound.tabs.filter(
+		(tab) => tab.id !== from.tabId && (tab.state ?? 'open') === 'open'
+	);
+	if (tabs.length === 0) {
+		return { kind: 'refuse', line: `${bound.name} has no other tab to send that to.` };
+	}
+	if (tabs.length === 1) {
+		return { kind: 'move', agentSessionId: bound.sessionId, tabId: tabs[0].id };
 	}
 	return {
 		kind: 'ask',
-		question: `${alternatives
-			.slice(0, 3)
-			.map((agent) => agent.name)
-			.join(', or ')}?`,
+		question: askBetween(tabs.map((tab) => tab.name || tab.topic || 'the untitled tab')),
 	};
+}
+
+function askBetween(names: readonly string[]): string {
+	return `${names.slice(0, 3).join(', or ')}?`;
 }
 
 function tabLabel(candidate: RecallCandidate): string {

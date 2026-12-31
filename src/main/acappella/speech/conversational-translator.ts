@@ -21,8 +21,10 @@
 
 import type { BrainProvider, VoiceConverseContext } from '../../../shared/acappella/providers';
 import {
+	endsAtPause,
 	splitCompleteSentences,
 	splitIntoSpokenSentences,
+	splitOpening,
 } from '../../../shared/acappella/sentences';
 import { prepareSpeechText } from '../../../shared/acappella/speech-text';
 import type { AgentOutputChunk } from './agent-output-tap';
@@ -81,6 +83,12 @@ export interface TranslationRequest {
 	 * not a reply `drill-down.ts` holds, so the offer would lead nowhere.
 	 */
 	offerDetail?: boolean;
+	/**
+	 * Nothing is being said, so the first piece may be cut at its first pause
+	 * rather than held for the whole sentence. Left off while something is still
+	 * being heard: the cut would cost a seam and buy nothing.
+	 */
+	openAtPause?: boolean;
 }
 
 export class ConversationalTranslator {
@@ -141,7 +149,8 @@ export class ConversationalTranslator {
 	}
 
 	/**
-	 * Rewrite one chunk, yielding complete sentences as they are produced.
+	 * Rewrite one chunk, yielding complete sentences as they are produced. The
+	 * first may be the opening of one: see {@link TranslationRequest.openAtPause}.
 	 *
 	 * Sentences rather than deltas because a sentence is the unit TTS synthesises
 	 * and the unit barge-in cuts at, and because `splitCompleteSentences()` is the
@@ -181,7 +190,7 @@ export class ConversationalTranslator {
 
 		let spoken = 0;
 		let last = '';
-		for await (const raw of this.rewrite(source, context)) {
+		for await (const raw of this.rewrite(source, context, request.openAtPause)) {
 			if (request.signal?.aborted) return;
 			// Enforced here rather than trusted from the model: every backend is asked
 			// for plain speech and every backend eventually returns a bullet anyway,
@@ -190,7 +199,8 @@ export class ConversationalTranslator {
 			if (!sentence) continue;
 			last = sentence;
 			yield sentence;
-			if (++spoken >= this.maxSentences) break;
+			if (!endsAtPause(sentence)) spoken += 1;
+			if (spoken >= this.maxSentences) break;
 		}
 
 		// The offer of detail is the point of the whole layer: a long answer becomes
@@ -214,7 +224,11 @@ export class ConversationalTranslator {
 	 * cannot. Both paths yield the same thing, so nothing downstream branches on
 	 * which Brain is running.
 	 */
-	private async *rewrite(source: string, context: VoiceConverseContext): AsyncIterable<string> {
+	private async *rewrite(
+		source: string,
+		context: VoiceConverseContext,
+		openAtPause = false
+	): AsyncIterable<string> {
 		const stream = this.brain.converseStream?.bind(this.brain);
 		if (!stream) {
 			const whole = await this.brain.converse(source, context);
@@ -226,8 +240,17 @@ export class ConversationalTranslator {
 		for await (const delta of stream(source, context)) {
 			if (context.signal?.aborted) return;
 			buffer += delta;
+			if (openAtPause) {
+				const cut = splitOpening(buffer);
+				if (cut) {
+					openAtPause = false;
+					buffer = cut.rest;
+					yield cut.opening;
+				}
+			}
 			const { sentences, rest } = splitCompleteSentences(buffer);
 			buffer = rest;
+			if (sentences.length > 0) openAtPause = false;
 			for (const sentence of sentences) yield sentence;
 		}
 

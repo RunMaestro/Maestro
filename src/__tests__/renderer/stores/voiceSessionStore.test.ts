@@ -179,6 +179,19 @@ describe('voiceSessionStore projection', () => {
 		});
 	});
 
+	it('keeps where the words on screen go only while they are on screen', () => {
+		const auth = { kind: 'agent' as const, sessionId: 'agent-1', tabId: 'tab-auth' };
+		apply(
+			wake(),
+			listenStart(),
+			event('partial-transcript', { text: 'run the tests', stability: 0.8, scope: auth })
+		);
+		expect(useVoiceSessionStore.getState().partialScope).toEqual(auth);
+
+		apply(event('final-transcript', { text: 'run the tests', confidence: 1 }));
+		expect(useVoiceSessionStore.getState().partialScope).toBeNull();
+	});
+
 	it('narrates a dispatch in words and keeps the reply address', () => {
 		apply(
 			wake(),

@@ -112,6 +112,25 @@ function fakeBrain(...decisions: RouteDecision[]): BrainProvider & { calls: Voic
 	};
 }
 
+describe('the rewrite the router passes on', () => {
+	it('streams when the Brain streams, and offers no stream when it does not', async () => {
+		const streaming: BrainProvider = {
+			...fakeBrain(decision()),
+			async *converseStream(text) {
+				yield `said ${text}`;
+			},
+		};
+		const { router } = makeRouter(streaming);
+		const heard: string[] = [];
+		for await (const delta of router.converseStream!('it', { agentSessionId: 'a', tabId: 't' })) {
+			heard.push(delta);
+		}
+		expect(heard).toEqual(['said it']);
+
+		expect(makeRouter(fakeBrain(decision())).router.converseStream).toBeUndefined();
+	});
+});
+
 function makeRouter(
 	brain: BrainProvider,
 	options: { agents?: RosterAgent[]; threshold?: number } = {}
@@ -531,30 +550,57 @@ describe('isCorrectionUtterance', () => {
 });
 
 describe('planCorrection', () => {
-	it('moves to the only alternative without asking', () => {
-		expect(planCorrection(roster(), 'agent-backend')).toEqual({
-			kind: 'move',
-			agentSessionId: 'agent-api',
+	const plan = (overrides: Partial<Parameters<typeof planCorrection>[0]> = {}) =>
+		planCorrection({
+			roster: roster(),
+			from: { agentSessionId: 'agent-backend', tabId: 'tab-from' },
+			scope: { kind: 'conductor' },
+			utterance: 'no, the other one',
+			...overrides,
 		});
+
+	it('moves to the only alternative without asking', () => {
+		expect(plan()).toEqual({ kind: 'move', agentSessionId: 'agent-api' });
 	});
 
 	it('asks when there are several alternatives', () => {
-		const three = [
-			...roster(),
-			{ sessionId: 'agent-web', name: 'Web', agentType: 'codex', cwd: '/repo/web', tabs: [] },
-		];
-
-		const plan = planCorrection(three, 'agent-backend');
-
-		expect(plan.kind).toBe('ask');
-		if (plan.kind !== 'ask') throw new Error('expected a question');
-		expect(plan.question).toBe('API, or Web?');
+		const web = {
+			sessionId: 'agent-web',
+			name: 'Web',
+			agentType: 'codex',
+			cwd: '/repo/web',
+			tabs: [],
+		};
+		expect(plan({ roster: [...roster(), web] })).toEqual({
+			kind: 'ask',
+			question: 'API, or Web?',
+		});
 	});
 
 	it('says so when there is nowhere else to send it', () => {
-		expect(planCorrection([roster()[0]], 'agent-backend')).toEqual({
+		expect(plan({ roster: [roster()[0]] })).toEqual({
 			kind: 'ask',
 			question: 'There is nowhere else to send that.',
 		});
+	});
+
+	it('offers only open tabs of the bound agent in Agent mode', () => {
+		const [backend, ...others] = roster();
+		const tabs = [
+			{ id: 'tab-from', name: 'Auth', lastActiveAt: 1 },
+			{ id: 'tab-open', name: 'Migration', lastActiveAt: 1 },
+			{ id: 'tab-closed', name: 'Old', lastActiveAt: 1, state: 'closed' as const },
+		];
+		expect(
+			plan({
+				roster: [{ ...backend, tabs }, ...others],
+				scope: { kind: 'agent', sessionId: 'agent-backend' },
+			})
+		).toEqual({ kind: 'move', agentSessionId: 'agent-backend', tabId: 'tab-open' });
+	});
+
+	it('moves nothing out of a conversation locked to one place', () => {
+		const document = { kind: 'document', sessionId: 'agent-backend', path: 'a.md' } as const;
+		expect(plan({ scope: document }).kind).toBe('refuse');
 	});
 });

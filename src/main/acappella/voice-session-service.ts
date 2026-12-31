@@ -18,6 +18,7 @@ import { buildSpeechVocabulary } from '../../shared/acappella/speech-vocabulary'
 import type {
 	VoiceSendState,
 	DispatchAction,
+	AgentVoiceScope,
 	DocumentVoiceScope,
 	InterruptSource,
 	MicState,
@@ -75,9 +76,11 @@ import {
 import {
 	applyAgentScope,
 	isAgentModeScope,
+	isSameVoiceScope,
 	isTabScope,
 	operatorPlanActs,
 	operatorReach,
+	scopeAllowsTarget,
 	scopeRouterId,
 	stripVerbatimEscape,
 	tabScopeDecision,
@@ -131,7 +134,7 @@ import {
 	isVoiceProviderError,
 	type VoiceProviderError,
 } from '../../shared/acappella/provider-errors';
-import { recordTurn, TurnTimer } from './telemetry/turn-metrics';
+import { describeTurn, formatTurnBreakdown, recordTurn, TurnTimer } from './telemetry/turn-metrics';
 import {
 	audioHostErrorToSessionError,
 	type AudioHostErrorCode,
@@ -177,6 +180,7 @@ import { ConversationBuffer } from './router/conversation-buffer';
 import type { FrontTabRef } from './router/routing-context';
 import type { TabBriefing } from '../../shared/acappella/tab-briefing';
 import { describeWorkspaceOverview, type WorkspaceOverview } from '../../shared/workspaceOverview';
+import { HeardLines, type HeardLine } from './session/heard-lines';
 import { PendingSendQueue } from './session/pending-send-queue';
 import { SpeechOutputCoordinator } from './session/speech-output';
 import {
@@ -612,6 +616,12 @@ export interface VoiceSessionServiceOptions {
 	/** Speech handed to the host is still being heard. Absent means unknown. */
 	isPlaybackActive?: () => boolean;
 	/**
+	 * Say who has a request the moment they have it, in a Conductor session: there
+	 * Maestro chose the agent, so the user has not been told. A session bound to
+	 * one agent already knows. Off unless the host asks for it.
+	 */
+	acknowledgesDispatches?: boolean;
+	/**
 	 * Dead time after speech starts during which a VOICE barge-in is refused.
 	 *
 	 * Zero disables it. Only voice is guarded: echo cancellation is at its worst in
@@ -739,6 +749,7 @@ export class VoiceSessionService {
 	private readonly getSpeechOptions?: () => { voiceId?: string; rate?: number };
 	private readonly utteranceHistoryLimit: number;
 	private readonly onSpeechChunk?: (chunk: TtsChunk) => void;
+	private readonly acknowledgesDispatches: boolean;
 	private readonly agentReplyStream?: AgentReplyStream;
 	private readonly focusTarget?: VoiceFocusTarget;
 	private readonly checkReadiness?: (
@@ -759,6 +770,15 @@ export class VoiceSessionService {
 	 */
 	private readonly translator: ConversationalTranslator;
 	private readonly detail = new DetailBuffer();
+	/** Which conversation each line was said to, until its turn starts. */
+	private readonly heard = new HeardLines();
+	/** The conversation the thought in the composer belongs to. */
+	private composingScope: VoiceScope | null = null;
+	/**
+	 * Tab mode, on a tab the user moved to and has not said anything on yet. The
+	 * busy hold is for waiting on an answer, and nothing was asked here.
+	 */
+	private landedOnTab = false;
 	/** Assembles the fragments of one thought. See `speech/utterance-composer.ts`. */
 	private readonly composer: UtteranceComposer;
 	/** See {@link VoiceSessionServiceOptions.judgeThoughtEnd}. */
@@ -998,6 +1018,7 @@ export class VoiceSessionService {
 		this.getSpeechOptions = options.getSpeechOptions;
 		this.utteranceHistoryLimit = options.utteranceHistoryLimit ?? DEFAULT_UTTERANCE_HISTORY;
 		this.onSpeechChunk = options.onSpeechChunk;
+		this.acknowledgesDispatches = options.acknowledgesDispatches === true;
 		this.flushPlayback = options.flushPlayback;
 		this.checkReadiness = options.checkReadiness;
 		this.getProviderState = options.getProviderState;
@@ -1038,11 +1059,13 @@ export class VoiceSessionService {
 					logger.info(`Composed utterance dropped in state '${this.state}'`, LOG_CONTEXT);
 					return;
 				}
+				const scope = this.composingScope ?? this.currentScope();
+				this.composingScope = null;
 				logger.info(
 					`Utterance composed from ${fragments} fragment(s), sent by ${sentBy ?? 'the settle timer'}`,
 					LOG_CONTEXT
 				);
-				void this.runTurn(text, confidence, durationMs);
+				void this.runTurn(text, confidence, durationMs, scope);
 			},
 			// A command that is nothing but itself is sent the moment it is heard:
 			// "next unread" said five times in a row must not wait out the settle
@@ -1083,6 +1106,7 @@ export class VoiceSessionService {
 				this.emit('partial-transcript', {
 					text,
 					stability: 0.95,
+					...this.wordsElsewhere(this.composingScope),
 					...(hold ? { held: hold } : {}),
 				}),
 		});
@@ -1159,11 +1183,7 @@ export class VoiceSessionService {
 					(!enabled || this.getForceSendAllowed())
 				),
 			isSessionOpen: () => this.state !== 'idle' && this.state !== 'error',
-			isReadyToRetry: () =>
-				this.state === 'listening' &&
-				!this.composer.composing &&
-				!this.partialInFlight &&
-				!this.speechActive,
+			isReadyToRetry: () => this.isFloorQuiet(),
 			isTargetBusy: (item, force) =>
 				options.isDispatchTargetBusy?.({
 					agentSessionId: item.agentSessionId,
@@ -1180,14 +1200,15 @@ export class VoiceSessionService {
 				return turn;
 			},
 			isCurrentTurn: (turn) => this.isCurrentTurn(turn),
-			finishDispatch: (decision, result, turn) => this.finishDispatch(decision, result, turn),
+			finishDispatch: (item, result, turn) =>
+				this.finishDispatch(item.decision, result, turn, item.scope),
 			isBusyError: (error) => error instanceof VoiceDispatchBusyError,
 			onRetryBusy: () => {
 				this.transition('listening');
 				this.emitListenStart();
 			},
-			onRetryError: (error) => {
-				if (error instanceof VoiceDispatchError) this.fail('dispatch-failed', error.message);
+			onRetryError: (error, item) => {
+				if (error instanceof VoiceDispatchError) this.failSend(error.message, item.scope);
 				else this.closeFloorOnUnexpectedError(error, 'acappella.pendingSend');
 			},
 			onSendStateChange: (sendState) => this.emit('send-state', sendState),
@@ -1544,12 +1565,10 @@ export class VoiceSessionService {
 			this.state === 'dispatching' &&
 			this.dispatchReadyForInput &&
 			(this.getSendState().forceSend ||
+				isTabScope(this.scope) ||
 				(this.scope?.kind === 'group-chat' && !this.getHoldWhileBusy()))
 		) {
-			this.turn += 1;
-			if (!this.speechOutput.parkStream()) this.speechOutput.stopStreaming();
-			this.transition('listening');
-			this.emitListenStart();
+			this.stopWaiting();
 			return true;
 		}
 		if (this.state !== 'speaking') return false;
@@ -1570,6 +1589,14 @@ export class VoiceSessionService {
 		// reopen the floor. The order is the controller's, not this file's.
 		this.bargeIn.trigger(source);
 		return true;
+	}
+
+	/** Take the floor back from a delivered request. Its answer stays in its tab. */
+	private stopWaiting(): void {
+		this.turn += 1;
+		if (!this.speechOutput.parkStream()) this.speechOutput.stopStreaming();
+		this.transition('listening');
+		this.emitListenStart();
 	}
 
 	/**
@@ -1781,6 +1808,7 @@ export class VoiceSessionService {
 	 * thought waiting to be sent: a "hmm" is how a speaker asks for more time.
 	 */
 	noteSpeechStart(): void {
+		this.heard.speechStarted(this.currentScope());
 		this.composer.noteSpeech(true);
 	}
 
@@ -1798,6 +1826,7 @@ export class VoiceSessionService {
 	noteSpeechEnd(ending: SpeechEnding): void {
 		// Quiet again: a thought held for sending counts down from here.
 		this.composer.noteSpeech(false);
+		this.heard.speechEnded(ending, this.currentScope());
 		const peekMs = this.takeUtterancePeek();
 		this.unsettledUtterances += 1;
 		this.awaitingWordsSince = Date.now();
@@ -1825,9 +1854,14 @@ export class VoiceSessionService {
 		// Zero already: the session that heard it has ended.
 		if (this.unsettledUtterances === 0) return;
 		this.unsettledUtterances -= 1;
+		this.heard.utteranceSettled();
+		// The sound he was making as he moved on had no words in it.
+		this.sendLeftThought();
 		if (this.unsettledUtterances > 0) return;
 		this.awaitingWordsSince = null;
 		this.emitAudioLevel();
+		// The busy hold waited for this line to end.
+		if (isTabScope(this.scope)) this.refreshListeningGate();
 	}
 
 	/** The open utterance's peek time, and close the utterance for any late peek. */
@@ -1917,6 +1951,122 @@ export class VoiceSessionService {
 		return operatorReach(scope, this.getCommandsInEveryMode());
 	}
 
+	private currentScope(): VoiceScope {
+		return this.scope ?? { kind: 'conductor' };
+	}
+
+	/** Says where the words on screen go, when the user has left that tab. */
+	private wordsElsewhere(scope: VoiceScope | null): { scope?: VoiceScope } {
+		return scope && !isSameVoiceScope(scope, this.currentScope()) ? { scope } : {};
+	}
+
+	/**
+	 * Whether the recogniser is fed through a turn as well as between turns. In Tab
+	 * mode the next line starts while the last one is still being delivered, and the
+	 * pre-roll holds only the first half second of it.
+	 */
+	keepsListening(): boolean {
+		return (
+			isTabScope(this.scope) &&
+			!this.listenPaused &&
+			(this.state === 'transcribing' || this.state === 'routing' || this.state === 'dispatching')
+		);
+	}
+
+	/**
+	 * Whether a transcript that arrives now waits for its turn. Its utterance ended
+	 * while the session listened, so the words were said to it.
+	 */
+	private holdsLines(): boolean {
+		return (
+			this.state === 'transcribing' ||
+			this.state === 'routing' ||
+			(this.state === 'dispatching' && !this.dispatchReadyForInput) ||
+			(this.state === 'speaking' && isTabScope(this.scope))
+		);
+	}
+
+	/** Take the lines that waited, oldest first, until one of them starts a turn. */
+	private takeHeardLines(): void {
+		while (this.state === 'listening') {
+			const line = this.heard.next;
+			if (!line) return;
+			// Words said to two conversations are two requests, never one. This starts
+			// the first one's turn, and the line stays held behind it.
+			if (this.composer.composing && !isSameVoiceScope(this.composingScope, line.scope)) {
+				this.composer.flush('move');
+				if (this.state === 'listening') return;
+				continue;
+			}
+			this.heard.takeNext();
+			this.takeLine(line);
+		}
+	}
+
+	private takeLine({ text, confidence, durationMs, scope, ending, woke }: HeardLine): void {
+		// An utterance that ended during a turn could not say so on the session then.
+		this.utteranceEnding ??= ending;
+		// Composed only for a recogniser that listens to a room. A text-in
+		// provider's utterance was already delimited by whoever typed it and
+		// pressed send, so holding it would be latency in exchange for nothing.
+		if (!this.providers.stt.acceptsAudio) {
+			void this.runTurn(text, confidence, durationMs, scope);
+			return;
+		}
+		// The phrase on its own: awake, and waiting for the request.
+		if (woke && !text.trim()) return;
+		if (this.dictating) {
+			// A command said while the line before it is still settling sends
+			// that line now and runs after it is typed: "new line" lands after
+			// the words it follows, not instead of them. Every other phrase
+			// ("hold on", "never mind") is words, and is typed.
+			const command = this.composer.composing ? matchDictationCommand(text) : null;
+			if (command) {
+				this.queuedDictationCommand = command;
+				this.composer.flush(command.phrase);
+				// The flush starts the turn that takes it, synchronously. Still
+				// here means the line was dropped, and the command goes with it.
+				this.queuedDictationCommand = null;
+				return;
+			}
+		} else if (this.composer.composing) {
+			// "send it", "scratch that", "hold on" said on their own steer the
+			// thought being collected. With nothing collected they are speech.
+			// A closer said after a thought left hanging ("after you write the
+			// email", then "send it") is the end of that sentence, not an order.
+			const control = matchPendingControl(text);
+			const endsOpenThought =
+				control?.control === 'send' && thoughtEnd(this.composer.pending) === 'open';
+			if (control && !endsOpenThought) {
+				this.runPendingControl(control);
+				return;
+			}
+		}
+		if (!this.composer.composing) this.composingScope = scope;
+		this.composer.add(text, confidence, durationMs);
+		this.sendLeftThought();
+	}
+
+	/**
+	 * Moving on is the send: a thought said to a tab the user has left goes now
+	 * instead of waiting out the settle time. Not while he is still saying the rest
+	 * of it, and not on a switch of mode, where the wait still lets him take it back.
+	 */
+	private sendLeftThought(): void {
+		if (this.state !== 'listening' || !this.composer.composing) return;
+		if (!this.composingScope || !this.hasMovedOnFrom(this.composingScope)) return;
+		const source = this.heard.source;
+		if (source && isSameVoiceScope(source.scope, this.composingScope)) return;
+		this.composer.flush('move');
+	}
+
+	/** The user is on another tab or agent now, in the mode he said this in. */
+	private hasMovedOnFrom(scope: VoiceScope): boolean {
+		return (
+			voiceScopeMode(this.scope) === voiceScopeMode(scope) && !isSameVoiceScope(this.scope, scope)
+		);
+	}
+
 	private sttCallbacks(): SttCallbacks {
 		return {
 			onPartial: (rawText, stability) => {
@@ -1937,6 +2087,7 @@ export class VoiceSessionService {
 				this.emit('partial-transcript', {
 					text: pending && text.trim() ? `${pending} ${text.trim()}` : pending || text,
 					stability,
+					...this.wordsElsewhere(this.heard.source?.scope ?? this.composingScope),
 				});
 			},
 			onFinal: (rawText, confidence, durationMs) => {
@@ -1952,7 +2103,7 @@ export class VoiceSessionService {
 				if (admitted.woke && this.state === 'speaking') this.interrupt('voice');
 				if (this.state === 'dispatching') this.interrupt('voice');
 				this.partialInFlight = false;
-				if (this.state !== 'listening') {
+				if (this.state !== 'listening' && !this.holdsLines()) {
 					// Logged because a sentence that vanished here looks, from outside,
 					// exactly like a recogniser that heard nothing.
 					logger.info(
@@ -1961,43 +2112,17 @@ export class VoiceSessionService {
 					);
 					return false;
 				}
-				// Composed only for a recogniser that listens to a room. A text-in
-				// provider's utterance was already delimited by whoever typed it and
-				// pressed send, so holding it would be latency in exchange for nothing.
-				if (!this.providers.stt.acceptsAudio) {
-					void this.runTurn(text, confidence, durationMs);
-					return;
-				}
-				// The phrase on its own: awake, and waiting for the request.
-				if (admitted.woke && !text.trim()) return;
-				if (this.dictating) {
-					// A command said while the line before it is still settling sends
-					// that line now and runs after it is typed: "new line" lands after
-					// the words it follows, not instead of them. Every other phrase
-					// ("hold on", "never mind") is words, and is typed.
-					const command = this.composer.composing ? matchDictationCommand(text) : null;
-					if (command) {
-						this.queuedDictationCommand = command;
-						this.composer.flush(command.phrase);
-						// The flush starts the turn that takes it, synchronously. Still
-						// here means the line was dropped, and the command goes with it.
-						this.queuedDictationCommand = null;
-						return;
-					}
-				} else if (this.composer.composing) {
-					// "send it", "scratch that", "hold on" said on their own steer the
-					// thought being collected. With nothing collected they are speech.
-					// A closer said after a thought left hanging ("after you write the
-					// email", then "send it") is the end of that sentence, not an order.
-					const control = matchPendingControl(text);
-					const endsOpenThought =
-						control?.control === 'send' && thoughtEnd(this.composer.pending) === 'open';
-					if (control && !endsOpenThought) {
-						this.runPendingControl(control);
-						return;
-					}
-				}
-				this.composer.add(text, confidence, durationMs);
+				const source = this.heard.source;
+				this.heard.hold({
+					text,
+					confidence,
+					durationMs,
+					scope: source?.scope ?? this.currentScope(),
+					ending: source?.ending ?? null,
+					woke: admitted.woke,
+				});
+				if (this.state === 'listening') this.takeHeardLines();
+				else logger.info(`Line held until this turn is over (${text.length} chars)`, LOG_CONTEXT);
 			},
 			onError: (error) => {
 				this.failFromProvider(error, this.providers.stt.id);
@@ -2014,9 +2139,18 @@ export class VoiceSessionService {
 	 * so an escaping rejection would arrive at the process handler stripped of
 	 * the session context, and would leave the HUD frozen mid-turn.
 	 */
-	private async runTurn(text: string, confidence: number, durationMs?: number): Promise<void> {
+	private async runTurn(
+		text: string,
+		confidence: number,
+		durationMs: number | undefined,
+		// The binding this turn runs under: the conversation the words were said to.
+		// The HUD can switch modes, and the user can move to another tab, while they
+		// are cleaned up or routed. That applies to the NEXT utterance.
+		scope: VoiceScope
+	): Promise<void> {
 		const turn = ++this.turn;
 		const turnStartedAt = Date.now();
+		const lineName = this.scopeName(scope);
 		this.transcriptAbort?.abort();
 		this.dispatchReadyForInput = false;
 		// Both read once, by the turn the utterance starts: whether it ended at a
@@ -2106,7 +2240,7 @@ export class VoiceSessionService {
 				verbatim === null &&
 				this.providers.stt.transcribesSpeech !== false &&
 				matchDictationStart(utterance) &&
-				this.operatorReachIn(this.scope ?? { kind: 'conductor' }) !== 'none'
+				this.operatorReachIn(scope) !== 'none'
 			) {
 				await this.armDictationBySpeech(turn);
 				return;
@@ -2122,7 +2256,7 @@ export class VoiceSessionService {
 				!topUp &&
 				// Escaped words fold like any words; the escape is already off them.
 				(verbatim !== null || !this.isStandaloneCommand(utterance)) &&
-				this.pendingSendQueue.isPendingIn(this.scope);
+				this.pendingSendQueue.isPendingIn(scope);
 			if (joinsPendingSend && heard && verbatim === null) {
 				const overheard = await this.isOverheard(utterance, turn);
 				if (!this.isCurrentTurn(turn)) return;
@@ -2132,7 +2266,7 @@ export class VoiceSessionService {
 				}
 			}
 			// Asked again: the send may have gone out while the room was judged.
-			if (joinsPendingSend && this.pendingSendQueue.appendIfPending(this.scope, utterance)) {
+			if (joinsPendingSend && this.pendingSendQueue.appendIfPending(scope, utterance)) {
 				logger.info(
 					`Voice utterance added to the pending send (${utterance.length} chars); its destination is still busy`,
 					LOG_CONTEXT
@@ -2229,11 +2363,6 @@ export class VoiceSessionService {
 			const roster = await this.publishRoster();
 			if (!this.isCurrentTurn(turn)) return;
 
-			// The binding this turn runs under, taken once. The HUD can switch modes
-			// while the turn is being routed; the switch applies to the NEXT
-			// utterance, never halfway through this one.
-			const scope: VoiceScope = this.scope ?? { kind: 'conductor' };
-
 			// Tab mode and a Quick Chat session send the utterance as the message:
 			// the scope decides where it goes and no Brain is asked.
 			const scopeRouter = scopeRouterId(scope);
@@ -2249,7 +2378,7 @@ export class VoiceSessionService {
 				this.lastDispatch &&
 				isCorrectionUtterance(utterance)
 			) {
-				await this.runCorrection(roster, turn);
+				await this.runCorrection(utterance, scope, roster, turn);
 				return;
 			}
 
@@ -2324,10 +2453,7 @@ export class VoiceSessionService {
 				// replaced with another one.
 				const agent = roster.find((candidate) => candidate.sessionId === scope.sessionId);
 				if (!agent?.tabs.some((tab) => tab.id === scope.tabId)) {
-					this.fail(
-						'dispatch-failed',
-						'The tab this voice session is talking to no longer exists. Switch to Agent mode or pick another tab.'
-					);
+					this.failSend('That tab no longer exists.', scope, lineName);
 					return;
 				}
 				decision = tabScopeDecision(utterance, scope);
@@ -2339,7 +2465,10 @@ export class VoiceSessionService {
 				if (!this.isCurrentTurn(turn)) return;
 				// Agent mode: the Brain picks the tab, never the agent.
 				if (isAgentModeScope(scope)) {
-					decision = applyAgentScope(decision, scope, roster, utterance);
+					// The answer to a question is about the request it was asked for, so that
+					// request is what goes when the Brain's own prompt cannot.
+					const request = context.clarification?.utterance ?? utterance;
+					decision = applyAgentScope(decision, scope, roster, request);
 				}
 			}
 
@@ -3013,7 +3142,9 @@ export class VoiceSessionService {
 			this.getHoldWhileBusy() &&
 			((this.state === 'dispatching' && this.dispatchReadyForInput) ||
 				this.speechOutput.isSpeakingAside() ||
-				this.isScopeBusy(this.scope));
+				(!this.landedOnTab && this.isScopeBusy(this.scope))) &&
+			// In Tab mode the hold waits for the end of a line: it would drop the words.
+			!(isTabScope(this.scope) && (this.heard.pending || this.composer.composing));
 		const paused = this.manualListenPaused || busy;
 		if (busy && !this.listenPaused) {
 			this.speechActive = false;
@@ -3026,6 +3157,7 @@ export class VoiceSessionService {
 	/** The microphone shuts mid-sentence: the words go, and the audio behind them. */
 	private dropOpenThought(): void {
 		this.composer.cancel();
+		this.heard.dropOpen();
 		this.providers.stt.discard?.('all');
 	}
 
@@ -3064,12 +3196,15 @@ export class VoiceSessionService {
 		// A walk the session itself ran moves the focus, and a surface that follows
 		// focus re-binds in the same mode. That is the walk landing, not a new
 		// conversation: "again" and a count said next still mean that walk.
-		const sameMode = voiceScopeMode(this.scope) === voiceScopeMode(scope);
+		const left = this.scope;
+		const sameMode = voiceScopeMode(left) === voiceScopeMode(scope);
 		this.scope = scope;
+		if (!isSameVoiceScope(left, scope)) this.landedOnTab = sameMode && isTabScope(scope);
 		if (!sameMode) {
 			this.lastOperatorActions = [];
 			this.clearCountTopUp();
 		}
+		if (sameMode && isTabScope(left) && !isSameVoiceScope(left, scope)) this.leaveAnswer(left);
 		this.refreshListeningGate();
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
@@ -3079,7 +3214,22 @@ export class VoiceSessionService {
 		this.disarmDictation({ quiet: true });
 		logger.info(`Voice session switched to ${voiceScopeMode(scope)} mode`, LOG_CONTEXT);
 		this.emit('scope-change', { scope });
+		this.sendLeftThought();
 		return true;
+	}
+
+	/** The user left this tab: its answer is neither waited for nor read out. */
+	private leaveAnswer(tab: AgentVoiceScope & { tabId: string }): void {
+		const ref = { agentSessionId: tab.sessionId, tabId: tab.tabId };
+		if (this.state === 'speaking') {
+			if (this.speechOutput.isSpeakingReplyOf(ref)) this.interrupt('client-button');
+			return;
+		}
+		const sent = this.lastDispatch?.result;
+		const waiting = this.state === 'dispatching' && this.dispatchReadyForInput;
+		if (waiting && sent?.agentSessionId === tab.sessionId && sent.tabId === tab.tabId) {
+			this.stopWaiting();
+		}
 	}
 
 	/**
@@ -3587,17 +3737,23 @@ export class VoiceSessionService {
 					agentSessionId: error.agentSessionId,
 					tabId: error.tabId,
 				});
+				if (this.acknowledgesDispatches && scope.kind === 'conductor') {
+					// Before the line: it is what sends the request, and the line can be cut off.
+					this.pendingSendQueue.schedule();
+					await this.speakLine(pendingSendLine(agentName), turn, 'acappella.pendingSend');
+					return;
+				}
 				this.transition('listening');
 				this.emitListenStart();
 				this.pendingSendQueue.schedule();
 				return;
 			}
 			if (!(error instanceof VoiceDispatchError)) throw error;
-			this.fail('dispatch-failed', error.message);
+			this.failSend(error.message, scope);
 			return;
 		}
 
-		this.finishDispatch(bound, result, turn);
+		this.finishDispatch(bound, result, turn, scope);
 		if (result.replyText !== undefined && this.isCurrentTurn(turn)) {
 			await this.submitAgentReply({
 				agentSessionId: result.agentSessionId,
@@ -3607,7 +3763,12 @@ export class VoiceSessionService {
 		}
 	}
 
-	private finishDispatch(bound: RouteDecision, result: VoiceDispatchResult, turn: number): void {
+	private finishDispatch(
+		bound: RouteDecision,
+		result: VoiceDispatchResult,
+		turn: number,
+		scope: VoiceScope
+	): void {
 		if (!this.isCurrentTurn(turn)) return;
 		this.dispatchReadyForInput = true;
 		logger.info(
@@ -3627,15 +3788,27 @@ export class VoiceSessionService {
 		// the next one is how "now do the same for the other repo" arrives wearing
 		// the last job's context and becomes a second copy of it.
 		this.conversation.clear();
+		const movesOn = isTabScope(scope) && (this.hasMovedOnFrom(scope) || this.heard.pending);
 		// The tab the request went to is the one in front now; the next turn reads it.
-		if (!result.groupChatId && result.tabId) {
+		if (!result.groupChatId && result.tabId && !this.hasMovedOnFrom(scope)) {
 			this.frontTabRef = { agentSessionId: result.agentSessionId, tabId: result.tabId };
 		}
 		const { replyText: _replyText, ...dispatch } = result;
 		this.emit('dispatch', dispatch);
+		if (isTabScope(scope)) {
+			if (result.promptSent) this.playQuietTick();
+			// He is on the next line already. The answer to this one is read in its tab.
+			if (movesOn) {
+				this.stopWaiting();
+				return;
+			}
+			this.landedOnTab = false;
+		}
 		// Follow the tab from here, so the reply is spoken as it is written rather
 		// than after it is finished.
-		if (!result.groupChatId) this.speechOutput.beginStreaming(result, turn);
+		if (!result.groupChatId) {
+			this.speechOutput.beginStreaming(result, turn, this.acknowledgement(result, scope));
+		}
 		// The agent has the request now, so the busy hold applies from here. After
 		// the streaming starts, which may already have handed the floor back (a
 		// landing with no prompt): asked before, the microphone would shut and
@@ -3692,15 +3865,24 @@ export class VoiceSessionService {
 	 * to the routing log, and a correction counted as a hit would make a router
 	 * that is wrong half the time look perfect.
 	 */
-	private async runCorrection(roster: RosterAgent[], turn: number): Promise<void> {
+	private async runCorrection(
+		utterance: string,
+		scope: VoiceScope,
+		roster: RosterAgent[],
+		turn: number
+	): Promise<void> {
 		const previous = this.lastDispatch;
 		if (!previous) return;
 
-		const plan = planCorrection(roster, previous.result.agentSessionId);
+		const plan = planCorrection({ roster, from: previous.result, scope, utterance });
+		if (plan.kind === 'refuse') {
+			await this.speakLine(plan.line, turn, 'acappella.correctionRefused');
+			return;
+		}
 		if (plan.kind === 'ask') {
 			await this.askForClarification(
 				{ ...previous.decision, clarify: plan.question },
-				this.routeContext(roster),
+				this.routeContext(roster, scope),
 				previous.decision.prompt,
 				turn
 			);
@@ -3708,7 +3890,7 @@ export class VoiceSessionService {
 		}
 
 		this.transition('dispatching');
-		await this.correctTo(plan.agentSessionId, roster, turn, 'voice');
+		await this.correctTo(plan, scope, roster, turn, 'voice');
 	}
 
 	/**
@@ -3718,7 +3900,7 @@ export class VoiceSessionService {
 	 * user is moving a request they already made, and re-deriving it would send
 	 * the wrong agent a differently worded question.
 	 *
-	 * @returns false when there is nothing to correct.
+	 * @returns false when there is nothing to correct, or this mode may not send there.
 	 */
 	async correctLastDispatch(
 		agentSessionId: string,
@@ -3728,13 +3910,21 @@ export class VoiceSessionService {
 		if (this.state !== 'listening' && this.state !== 'dispatching' && this.state !== 'speaking') {
 			return false;
 		}
+		const scope: VoiceScope = this.scope ?? { kind: 'conductor' };
+		if (!scopeAllowsTarget(scope, { agentSessionId })) {
+			logger.info(
+				`Voice correction refused: ${voiceScopeMode(scope)} mode may not send to that agent`,
+				LOG_CONTEXT
+			);
+			return false;
+		}
 		if (this.state === 'speaking') this.interrupt(source);
 
 		const roster = await this.publishRoster();
 		const turn = ++this.turn;
 		this.walkTo(['transcribing', 'routing', 'dispatching']);
 
-		return this.correctTo(agentSessionId, roster, turn, source);
+		return this.correctTo({ agentSessionId }, scope, roster, turn, source);
 	}
 
 	/**
@@ -3755,7 +3945,8 @@ export class VoiceSessionService {
 	}
 
 	private async correctTo(
-		agentSessionId: string,
+		target: { agentSessionId: string; tabId?: string },
+		scope: VoiceScope,
 		roster: RosterAgent[],
 		turn: number,
 		source: InterruptSource
@@ -3764,10 +3955,12 @@ export class VoiceSessionService {
 		if (!previous) return false;
 
 		const decision: RouteDecision = {
-			target: { sessionId: agentSessionId },
-			// The corrected target's own current tab: the tab id from the wrong agent
-			// means nothing on the right one.
-			tabAction: 'current',
+			target: { sessionId: target.agentSessionId },
+			// With no tab named, the corrected target's own current one: the tab id from
+			// the wrong agent means nothing on the right one.
+			...(target.tabId
+				? { tabAction: 'recall' as const, tabId: target.tabId }
+				: { tabAction: 'current' as const }),
 			prompt: previous.decision.prompt,
 			confidence: 1,
 		};
@@ -3779,10 +3972,7 @@ export class VoiceSessionService {
 
 		let result: VoiceDispatchResult;
 		try {
-			result = await this.executeRoute(decision, {
-				roster,
-				scope: this.scope ?? { kind: 'conductor' },
-			});
+			result = await this.executeRoute(decision, { roster, scope });
 		} catch (error) {
 			if (!(error instanceof VoiceDispatchError)) throw error;
 			this.fail('dispatch-failed', error.message);
@@ -3808,7 +3998,7 @@ export class VoiceSessionService {
 		this.speechOutput.dropReply(previous.result);
 		if (result.tabId && !result.groupChatId) {
 			this.frontTabRef = { agentSessionId: result.agentSessionId, tabId: result.tabId };
-			this.speechOutput.beginStreaming(result, turn);
+			this.speechOutput.beginStreaming(result, turn, this.acknowledgement(result, scope));
 		}
 		this.dispatchReadyForInput = true;
 		this.refreshListeningGate();
@@ -3816,6 +4006,37 @@ export class VoiceSessionService {
 	}
 
 	// -- Speech --------------------------------------------------------------
+
+	/**
+	 * Nothing is being said and nothing the user said is still on its way. An
+	 * utterance that ended and is not transcribed yet counts: a recogniser with no
+	 * partials shows no other sign of it, and speaking then lost its words.
+	 */
+	private isFloorQuiet(): boolean {
+		return (
+			this.state === 'listening' &&
+			!this.composer.composing &&
+			!this.partialInFlight &&
+			!this.speechActive &&
+			this.unsettledUtterances === 0
+		);
+	}
+
+	/**
+	 * Who has the request and in which tab, from where it LANDED rather than where it
+	 * was routed. Null for a turn made in a mode that already told the user.
+	 */
+	private acknowledgement(result: VoiceDispatchResult, scope: VoiceScope): string | null {
+		if (!this.acknowledgesDispatches || scope.kind !== 'conductor') return null;
+		if (result.action === 'created') return `${result.agentName} is on it, in a new tab.`;
+		const tab = this.knownRoster
+			.find((agent) => agent.sessionId === result.agentSessionId)
+			?.tabs.find((candidate) => candidate.id === result.tabId);
+		const tabName = result.tabName || tab?.name;
+		return tabName
+			? `${result.agentName} is on it, in ${tabName}.`
+			: `${result.agentName} is on it.`;
+	}
 
 	/**
 	 * Release one queued background announcement, if the floor is quiet.
@@ -3829,12 +4050,7 @@ export class VoiceSessionService {
 	private deliverBackgroundAnnouncement(): void {
 		if (this.announcementTimer) clearTimeout(this.announcementTimer);
 		this.announcementTimer = null;
-		const quiet =
-			this.state === 'listening' &&
-			!this.composer.composing &&
-			!this.partialInFlight &&
-			!this.speechActive;
-		const announcement = this.announcer.take(quiet);
+		const announcement = this.announcer.take(this.isFloorQuiet());
 		if (!announcement) {
 			if (this.sessionId && this.announcer.queued.length > 0) {
 				this.announcementTimer = setTimeout(
@@ -3925,7 +4141,14 @@ export class VoiceSessionService {
 		const timer = this.timer;
 		this.timer = null;
 		if (!timer) return;
-		recordTurn(timer.finish());
+		const metrics = timer.finish();
+		recordTurn(metrics);
+		// The history above dies with the app. The log is what a latency report can
+		// be measured from afterwards. Timings and provider ids only, never words.
+		logger.info(
+			`Voice turn: ${formatTurnBreakdown(describeTurn(metrics)).replace(/\n\s*/g, ', ')}`,
+			LOG_CONTEXT
+		);
 	}
 
 	// -- Internals -----------------------------------------------------------
@@ -4144,6 +4367,9 @@ export class VoiceSessionService {
 		// settle afterwards would dispatch a fragment into a session that is no
 		// longer listening.
 		this.composer.cancel();
+		this.composingScope = null;
+		this.heard.clear();
+		this.landedOnTab = false;
 	}
 
 	private transition(to: VoiceSessionState): void {
@@ -4151,7 +4377,11 @@ export class VoiceSessionService {
 		this.state = to;
 		if (to === 'error' || to === 'idle') {
 			this.haltSessionActivity();
-		} else this.refreshListeningGate();
+			return;
+		}
+		this.refreshListeningGate();
+		// After the step that reopened the floor has finished, not inside it.
+		if (to === 'listening' && this.heard.next) queueMicrotask(() => this.takeHeardLines());
 	}
 
 	private emitListenStart(): void {
@@ -4184,6 +4414,31 @@ export class VoiceSessionService {
 			providerId,
 		});
 		this.transition('error');
+	}
+
+	/**
+	 * A request was not delivered. In Tab mode the session goes on: ending it would
+	 * drop the lines waiting for other tabs. The user is told which tab went without.
+	 */
+	private failSend(message: string, scope: VoiceScope, name = this.scopeName(scope)): void {
+		if (!isTabScope(scope)) {
+			this.fail('dispatch-failed', message);
+			return;
+		}
+		logger.warn(`Line not delivered to '${name}': ${message}`, LOG_CONTEXT);
+		this.walkTo(['dispatching', 'listening']);
+		this.emitListenStart();
+		const line = `${name} did not get your message. ${message}`;
+		if (this.origin.kind === 'local') this.flash?.(line);
+		this.announcer.queue({ agentSessionId: scope.sessionId, agentName: name, failed: true, line });
+		this.deliverBackgroundAnnouncement();
+	}
+
+	/** What to call a conversation out loud: its tab, or its agent. */
+	private scopeName(scope: VoiceScope): string {
+		const agent = this.knownRoster.find((entry) => entry.sessionId === voiceScopeAgentId(scope));
+		const tab = isTabScope(scope) ? agent?.tabs.find((entry) => entry.id === scope.tabId) : null;
+		return tab?.name || agent?.name || 'That tab';
 	}
 
 	/**
@@ -4253,6 +4508,11 @@ export class VoiceSessionService {
 			}
 		}
 	}
+}
+
+/** Said when the request waits for its agent, so nothing claims it was sent. */
+function pendingSendLine(agentName: string): string {
+	return `${agentName} is busy. I'll send it when it's free.`;
 }
 
 /** A meter value out of range is clamped rather than published: it is only a bar. */

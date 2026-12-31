@@ -173,6 +173,21 @@ describe('describeTurn', () => {
 		]);
 	});
 
+	it('measures the silence to the first thing said, the acknowledgement or the answer', () => {
+		const turn = { turnId: 't', startedAt: 0, configuration: CONFIG };
+		const acknowledged = describeTurn({
+			...turn,
+			spans: { routeDecision: 900, acknowledged: 1_200, firstSpokenSentence: 9_000, total: 9_000 },
+		});
+		expect(acknowledged.firstSound?.ms).toBe(1_200);
+		expect(formatTurnBreakdown(acknowledged)).toContain('Speech end to first sound: 1.20s');
+
+		expect(
+			describeTurn({ ...turn, spans: { firstSpokenSentence: 700, total: 700 } }).firstSound?.ms
+		).toBe(700);
+		expect(describeTurn({ ...turn, spans: { total: 700 } }).firstSound).toBeNull();
+	});
+
 	it('formats spans with the shared duration helper', () => {
 		const breakdown = describeTurn({
 			turnId: 'turn-1',

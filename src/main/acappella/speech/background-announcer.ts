@@ -32,6 +32,10 @@ export interface BackgroundCompletion {
 	reply?: string;
 	/** The whole answer, for "tell me more". */
 	detail?: string;
+	/** It did not finish. Always said, whatever the setting, and last to be dropped. */
+	failed?: boolean;
+	/** The whole sentence, when "the X agent did not finish" is not what happened. */
+	line?: string;
 }
 
 export interface BackgroundAnnouncement extends BackgroundCompletion {
@@ -83,7 +87,10 @@ export class BackgroundAnnouncer {
 	 *          announcement would say the same thing twice.
 	 */
 	queue(completion: BackgroundCompletion): BackgroundAnnouncement | null {
-		if (!shouldSpeakBackgroundCompletions(this.options.getSetting(), this.options.getScope())) {
+		if (
+			!completion.failed &&
+			!shouldSpeakBackgroundCompletions(this.options.getSetting(), this.options.getScope())
+		) {
 			return null;
 		}
 		if (
@@ -101,7 +108,8 @@ export class BackgroundAnnouncer {
 
 		this.pending.push(announcement);
 		if (this.pending.length > this.queueLimit) {
-			this.pending = this.pending.slice(-this.queueLimit);
+			const oldestNews = this.pending.findIndex((entry) => !entry.failed);
+			this.pending.splice(Math.max(0, oldestNews), 1);
 		}
 		return announcement;
 	}
@@ -139,12 +147,17 @@ export function createBackgroundAnnouncer(
  * arriving out of nowhere in the middle of a different conversation.
  */
 export function announcementText(completion: BackgroundCompletion): string {
+	if (completion.line) return completion.line;
 	const name = completion.agentName.trim() || 'another agent';
 	const reply = completion.reply?.trim();
 	if (reply) return `From ${name}: ${reply}`;
 	const summary = completion.summary?.replace(/\s+/g, ' ').trim();
 	const article = /\bagent\b/i.test(name) ? name : `the ${name} agent`;
-	return summary ? `${article} finished ${lowerFirst(summary)}` : `${article} finished.`;
+	const verb = completion.failed ? 'did not finish' : 'finished';
+	if (!summary) return `${article} ${verb}.`;
+	return completion.failed
+		? `${article} ${verb}: ${summary}`
+		: `${article} ${verb} ${lowerFirst(summary)}`;
 }
 
 /** "Fixed the auth bug" reads as "finished fixed the auth bug" otherwise. */

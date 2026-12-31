@@ -18,6 +18,7 @@ import type {
 	VoiceConverseContext,
 	VoiceRouteContext,
 } from '../../../../shared/acappella/providers';
+import { VoiceProviderError } from '../../../../shared/acappella/provider-errors';
 import type { RouteDecision } from '../../../../shared/acappella/route-decision';
 import {
 	buildConverseUserPrompt,
@@ -28,7 +29,13 @@ import {
 	routeSystemPrompt,
 } from '../brain-prompt';
 import { getCredential } from '../credentials';
-import { hostedJson, requireCredential, type HostedFetch } from './http';
+import {
+	hostedEvents,
+	hostedJson,
+	requireCredential,
+	type HostedFetch,
+	type HostedRequestOptions,
+} from './http';
 
 const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 
@@ -49,6 +56,15 @@ const CONVERSE_MAX_TOKENS = 300;
  * response is an object body and `parseRouteDecision` gets the brace back below.
  */
 const JSON_PREFILL = '{';
+
+interface CompletionParams {
+	system: string;
+	user: string;
+	prefill?: string;
+	timeoutMs: number;
+	maxTokens: number;
+	signal?: AbortSignal;
+}
 
 export interface AnthropicBrainOptions {
 	model?: string;
@@ -91,25 +107,51 @@ export class AnthropicBrainProvider implements BrainProvider {
 	}
 
 	async converse(agentText: string, context: VoiceConverseContext): Promise<string> {
-		const content = await this.complete({
-			system: converseSystemPrompt(),
-			user: buildConverseUserPrompt(agentText, context),
-			timeoutMs: this.converseTimeoutMs,
-			maxTokens: CONVERSE_MAX_TOKENS,
-		});
-
+		const content = await this.complete(this.converseParams(agentText, context));
 		return limitSpokenReply(content, context.maxSentences);
+	}
+
+	async *converseStream(agentText: string, context: VoiceConverseContext): AsyncIterable<string> {
+		const events = hostedEvents<MessageStreamEvent>(
+			this.request(this.converseParams(agentText, context), { stream: true })
+		);
+		for await (const event of events) {
+			if (event.type === 'error') {
+				throw new VoiceProviderError(event.error?.message ?? 'Anthropic stopped answering.', {
+					kind: 'server',
+					providerId: this.id,
+				});
+			}
+			if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
+				if (event.delta.text) yield event.delta.text;
+			}
+		}
 	}
 
 	// -- Internals -----------------------------------------------------------
 
-	private async complete(params: {
-		system: string;
-		user: string;
-		prefill?: string;
-		timeoutMs: number;
-		maxTokens: number;
-	}): Promise<string> {
+	private converseParams(agentText: string, context: VoiceConverseContext): CompletionParams {
+		return {
+			system: converseSystemPrompt(),
+			user: buildConverseUserPrompt(agentText, context),
+			timeoutMs: this.converseTimeoutMs,
+			maxTokens: CONVERSE_MAX_TOKENS,
+			signal: context.signal,
+		};
+	}
+
+	private async complete(params: CompletionParams): Promise<string> {
+		const payload = await hostedJson<MessagesResponse>(this.request(params));
+		return (payload.content ?? [])
+			.filter((block) => block?.type === 'text' && typeof block.text === 'string')
+			.map((block) => block.text as string)
+			.join('');
+	}
+
+	private request(
+		params: CompletionParams,
+		extra: Record<string, unknown> = {}
+	): HostedRequestOptions {
 		const key = requireCredential(this.id, 'anthropic', this.readCredential);
 
 		const messages: Array<{ role: string; content: string }> = [
@@ -117,7 +159,7 @@ export class AnthropicBrainProvider implements BrainProvider {
 		];
 		if (params.prefill) messages.push({ role: 'assistant', content: params.prefill });
 
-		const payload = await hostedJson<MessagesResponse>({
+		return {
 			providerId: this.id,
 			service: 'anthropic',
 			url: MESSAGES_URL,
@@ -136,19 +178,23 @@ export class AnthropicBrainProvider implements BrainProvider {
 					max_tokens: params.maxTokens,
 					system: params.system,
 					messages,
+					...extra,
 				}),
 			},
 			timeoutMs: params.timeoutMs,
+			signal: params.signal,
 			fetchImpl: this.fetchImpl,
-		});
-
-		return (payload.content ?? [])
-			.filter((block) => block?.type === 'text' && typeof block.text === 'string')
-			.map((block) => block.text as string)
-			.join('');
+		};
 	}
 }
 
 interface MessagesResponse {
 	content?: Array<{ type?: string; text?: string }>;
+}
+
+interface MessageStreamEvent {
+	type?: string;
+	delta?: { type?: string; text?: string };
+	/** A failure after the stream opened arrives as an event, not as a status. */
+	error?: { message?: string };
 }

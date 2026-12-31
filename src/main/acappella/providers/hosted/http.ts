@@ -131,9 +131,121 @@ export async function hostedJson<T>(options: HostedRequestOptions): Promise<T> {
 	}
 }
 
+/**
+ * A whole binary response, or a classified failure. The deadline and the caller's
+ * cancellation cover the body too, so a barge-in stops the download.
+ */
+export async function hostedBytes(options: HostedRequestOptions): Promise<Uint8Array> {
+	const response = await hostedRequest(options);
+	const pieces: Uint8Array[] = [];
+	for await (const piece of readBody(response, options)) pieces.push(piece);
+	return new Uint8Array(Buffer.concat(pieces));
+}
+
+/**
+ * The JSON events of a streamed response, as they arrive.
+ *
+ * A request the caller cancelled ends quietly rather than throwing: the turn it
+ * belonged to is over, and a stream cut by a barge-in is not a fault to report.
+ * A caller that stops reading early closes the connection.
+ */
+export async function* hostedEvents<T>(options: HostedRequestOptions): AsyncGenerator<T> {
+	try {
+		const response = await hostedRequest(options);
+		yield* readServerSentEvents<T>(readBody(response, options));
+	} catch (error) {
+		if (!options.signal?.aborted) throw error;
+	}
+}
+
+/**
+ * Parse a `text/event-stream` body into its JSON payloads.
+ *
+ * Written out rather than pulled from a library because the whole grammar we
+ * need is "lines starting with `data: `, blank line ends an event", and a
+ * dependency for that would be a dependency in the audio path.
+ */
+export async function* readServerSentEvents<T>(body: AsyncIterable<Uint8Array>): AsyncGenerator<T> {
+	const decoder = new TextDecoder();
+	let pending = '';
+
+	for await (const piece of body) {
+		pending += decoder.decode(piece, { stream: true });
+
+		let newline: number;
+		while ((newline = pending.indexOf('\n')) !== -1) {
+			const line = pending.slice(0, newline).trim();
+			pending = pending.slice(newline + 1);
+			if (!line.startsWith('data:')) continue;
+
+			const payload = line.slice(5).trim();
+			if (!payload || payload === '[DONE]') continue;
+			let event: T;
+			try {
+				event = JSON.parse(payload) as T;
+			} catch {
+				// One event that is not JSON is one lost delta. Throwing would lose the
+				// whole transcript or reply.
+				continue;
+			}
+			yield event;
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Internals
 // ---------------------------------------------------------------------------
+
+/**
+ * A response body, piece by piece.
+ *
+ * `hostedRequest()` is done once the headers are in, so the deadline and the
+ * cancellation are applied again here: the deadline to each wait for more, since
+ * a long stream that keeps arriving is healthy and one that stops is not.
+ */
+async function* readBody(
+	response: Response,
+	options: HostedRequestOptions
+): AsyncGenerator<Uint8Array> {
+	const reader = response.body?.getReader();
+	if (!reader) return;
+	try {
+		for (;;) {
+			const { done, value } = await nextPiece(reader, options);
+			if (done) return;
+			yield value;
+		}
+	} finally {
+		await reader.cancel().catch(() => undefined);
+	}
+}
+
+type BodyReader = ReadableStreamDefaultReader<Uint8Array>;
+
+async function nextPiece(
+	reader: BodyReader,
+	options: HostedRequestOptions
+): Promise<Awaited<ReturnType<BodyReader['read']>>> {
+	throwIfAborted(options);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let onAbort: (() => void) | undefined;
+	try {
+		return await Promise.race([
+			reader.read(),
+			new Promise<never>((_resolve, reject) => {
+				timer = setTimeout(() => reject(new DeadlineExceeded()), options.timeoutMs);
+				onAbort = () => reject(new Error('Aborted'));
+				options.signal?.addEventListener('abort', onAbort, { once: true });
+			}),
+		]);
+	} catch (error) {
+		throw classifyTransportError(error, options);
+	} finally {
+		clearTimeout(timer);
+		if (onAbort) options.signal?.removeEventListener('abort', onAbort);
+	}
+}
 
 /**
  * Run one attempt under a deadline, with the caller's cancellation chained in.

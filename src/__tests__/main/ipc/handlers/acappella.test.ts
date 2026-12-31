@@ -96,6 +96,7 @@ const notices = vi.hoisted(() => ({
 	speakers: [] as unknown[],
 	unregister: vi.fn(),
 	cancelSpokenNotices: vi.fn(),
+	speakNotice: vi.fn(),
 }));
 vi.mock('../../../../main/local-models/spoken-notices', () => ({
 	registerNoticeSpeaker: vi.fn((device: unknown) => {
@@ -103,6 +104,7 @@ vi.mock('../../../../main/local-models/spoken-notices', () => ({
 		return notices.unregister;
 	}),
 	cancelSpokenNotices: notices.cancelSpokenNotices,
+	speakNotice: notices.speakNotice,
 }));
 const teardownProbe = vi.hoisted(() => ({
 	record: null as ((step: string) => void) | null,
@@ -1703,6 +1705,23 @@ describe('A Cappella IPC handlers - audio host transport', () => {
 			code: 'audio-capture-failed',
 			recoverable: true,
 		});
+	});
+
+	it('says a failure aloud once the session it ended is over', async () => {
+		await handlerFor('acappella:start-session')({});
+		broadcasts = [];
+		notices.speakNotice.mockClear();
+
+		pushStatus({ kind: 'mic-error', code: 'permission-denied', message: 'Permission denied' });
+		// Not from inside the event: a notice is refused while the session looks live.
+		expect(notices.speakNotice).not.toHaveBeenCalled();
+
+		const failure = voiceEvents().find((event) => event.type === 'session-error');
+		await vi.waitFor(() =>
+			expect(notices.speakNotice).toHaveBeenCalledWith(
+				(failure as { message?: string } | undefined)?.message
+			)
+		);
 	});
 
 	it('ignores audio from a sender that is not the audio host', async () => {

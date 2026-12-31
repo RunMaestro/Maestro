@@ -35,10 +35,10 @@ export interface PendingSendQueueDeps {
 	executeRoute: VoiceRouteExecutor;
 	beginRetryTurn: () => number;
 	isCurrentTurn: (turn: number) => boolean;
-	finishDispatch: (decision: RouteDecision, result: VoiceDispatchResult, turn: number) => void;
+	finishDispatch: (item: PendingSendItem, result: VoiceDispatchResult, turn: number) => void;
 	isBusyError: (error: unknown) => boolean;
 	onRetryBusy: () => void;
-	onRetryError: (error: Error) => void;
+	onRetryError: (error: Error, item: PendingSendItem) => void;
 	onSendStateChange: (state: VoiceSendState) => void;
 }
 
@@ -115,13 +115,16 @@ export class PendingSendQueue {
 		}, delayMs);
 	}
 
+	private remove(item: PendingSendItem): void {
+		this.pendingSends = this.pendingSends.filter((candidate) => candidate !== item);
+	}
+
 	private publishSendState(): void {
 		this.deps.onSendStateChange(this.getSendState());
 	}
 
 	private async retry(): Promise<void> {
-		const pending = this.pendingSends[0];
-		if (!pending || !this.deps.hasExecutor()) return;
+		if (!this.pendingSends.length || !this.deps.hasExecutor()) return;
 		if (!this.deps.isReadyToRetry()) {
 			this.schedule();
 			return;
@@ -129,7 +132,10 @@ export class PendingSendQueue {
 		// Still working: wait for the next retry without starting a turn. A turn
 		// started only to be refused would walk the session out of `listening` and
 		// back every 750 ms, which closed and reopened the microphone each time.
-		if (this.deps.isTargetBusy?.(pending, this.getSendState().forceSend)) {
+		// The oldest whose own destination is free: one busy tab holds back only itself.
+		const force = this.getSendState().forceSend;
+		const pending = this.pendingSends.find((item) => !this.deps.isTargetBusy?.(item, force));
+		if (!pending) {
 			this.schedule();
 			return;
 		}
@@ -145,9 +151,9 @@ export class PendingSendQueue {
 					...(this.getSendState().forceSend ? { force: true } : {}),
 				});
 				if (!this.deps.isCurrentTurn(turn)) return;
-				this.pendingSends.shift();
+				this.remove(pending);
 				this.publishSendState();
-				this.deps.finishDispatch(pending.decision, result, turn);
+				this.deps.finishDispatch(pending, result, turn);
 			} catch (error) {
 				if (!this.deps.isCurrentTurn(turn)) return;
 				if (!this.deps.isBusyError(error)) throw error;
@@ -155,7 +161,10 @@ export class PendingSendQueue {
 			}
 		} catch (error) {
 			if (this.deps.getSessionId() !== sessionId) return;
-			this.deps.onRetryError(error as Error);
+			// Not retried: the caller has told the user it did not go.
+			this.remove(pending);
+			this.publishSendState();
+			this.deps.onRetryError(error as Error, pending);
 		} finally {
 			if (this.deps.getSessionId() === sessionId && this.deps.isSessionOpen()) {
 				this.schedule();

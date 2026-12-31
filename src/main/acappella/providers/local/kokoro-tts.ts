@@ -45,10 +45,10 @@ import type {
 	TtsProvider,
 	TtsSpeakOptions,
 } from '../../../../shared/acappella/providers';
-import { splitIntoSpokenSentences } from '../../../../shared/acappella/sentences';
 import { modelFilePath } from '../../../local-models/model-store';
 import { ONNX_SESSION_OPTIONS } from '../../../local-models/runtime/onnx-types';
 import { float32ToInt16 } from '../pcm';
+import { SpeechRuns } from '../speech-runs';
 import { createKokoroFrontEnd } from './kokoro/front-end';
 import { splitTokenRuns, type KokoroVocab } from './kokoro/tokens';
 import { loadVoiceRuntime } from './runtime';
@@ -140,8 +140,7 @@ export class KokoroTtsProvider implements TtsProvider {
 	private readonly loadRuntime: typeof loadVoiceRuntime;
 	private readonly readVoicePack: (path: string) => Promise<Float32Array>;
 
-	/** Bumped by `cancel()` and by every new run, so a stale iterator returns. */
-	private run = 0;
+	private readonly runs = new SpeechRuns({ oneAtATime: true });
 	private session: OnnxSession | null = null;
 	private tensorFactory: OnnxModule['Tensor'] | null = null;
 	private voicePack: Float32Array | null = null;
@@ -164,14 +163,17 @@ export class KokoroTtsProvider implements TtsProvider {
 	}
 
 	speak(text: string, options: TtsSpeakOptions): AsyncIterable<TtsChunk> {
-		// The run is claimed here, not in the generator body: a generator does not
-		// start until its first `next()`, and a second `speak()` must supersede the
-		// first immediately.
-		return this.stream(splitIntoSpokenSentences(text), ++this.run, options);
+		return this.runs.speak(text, options, async (sentence, { signal }) => {
+			await this.ensureLoaded();
+			if (signal.aborted) return null;
+			// Null for a sentence with nothing speakable in it (a line of emoji, say).
+			const audio = await this.synthesize(sentence, options.rate, signal);
+			return audio && { audio, sampleRate: KOKORO_SAMPLE_RATE };
+		});
 	}
 
 	cancel(): void {
-		this.run += 1;
+		this.runs.cancel();
 	}
 
 	/** Release the session. Called when the pipeline is torn down or swapped. */
@@ -189,36 +191,6 @@ export class KokoroTtsProvider implements TtsProvider {
 	}
 
 	// -- Internals -----------------------------------------------------------
-
-	private async *stream(
-		sentences: string[],
-		run: number,
-		options: TtsSpeakOptions
-	): AsyncGenerator<TtsChunk> {
-		if (sentences.length === 0) return;
-		await this.ensureLoaded();
-		if (this.run !== run) return;
-
-		for (let index = 0; index < sentences.length; index++) {
-			if (this.run !== run) return;
-
-			const audio = await this.synthesize(sentences[index], options.rate, run);
-			// Re-checked after the inference: a barge-in during synthesis must not
-			// deliver the sentence it interrupted.
-			if (this.run !== run) return;
-			// Nothing speakable in it (a line of emoji, say). Not an error.
-			if (!audio) continue;
-
-			yield {
-				utteranceId: options.utteranceId,
-				index,
-				text: sentences[index],
-				format: 'pcm16',
-				audio,
-				sampleRate: KOKORO_SAMPLE_RATE,
-			};
-		}
-	}
 
 	private async ensureLoaded(): Promise<void> {
 		if (this.session) return;
@@ -271,7 +243,7 @@ export class KokoroTtsProvider implements TtsProvider {
 	private async synthesize(
 		sentence: string,
 		rate: number | undefined,
-		run: number
+		signal: AbortSignal
 	): Promise<Uint8Array | null> {
 		const session = this.session;
 		const Tensor = this.tensorFactory;
@@ -290,7 +262,7 @@ export class KokoroTtsProvider implements TtsProvider {
 		const pieces: Float32Array[] = [];
 		for (const piece of splitTokenRuns(tokens, this.boundaries)) {
 			// A long sentence is several inferences; a barge-in stops between them.
-			if (this.run !== run) return null;
+			if (signal.aborted) return null;
 			const outputs = await session.run({
 				// The leading and trailing zero are Kokoro's sequence boundary tokens.
 				// Without them the first phoneme is clipped and the last is held.

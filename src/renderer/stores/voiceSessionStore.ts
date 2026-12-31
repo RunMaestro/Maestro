@@ -160,6 +160,7 @@ const EMPTY_STATE: VoiceSessionStoreState = {
 	sttHearsAudio: null,
 	substitutions: [],
 	partialTranscript: '',
+	partialScope: null,
 	heldUtterance: null,
 	sendState: { forceSend: false, pending: [] },
 	utterance: null,
@@ -194,6 +195,7 @@ function freshSessionFields(sessionId: string): Partial<VoiceSessionStoreState> 
 		seq: 0,
 		lostEvents: false,
 		partialTranscript: '',
+		partialScope: null,
 		heldUtterance: null,
 		sendState: { forceSend: false, pending: [] },
 		utterance: null,
@@ -226,6 +228,7 @@ function endedSessionFields(): Partial<VoiceSessionStoreState> {
 	return {
 		state: 'idle',
 		partialTranscript: '',
+		partialScope: null,
 		heldUtterance: null,
 		// The floor closed, so nothing is arriving to move the meter. Leaving the
 		// last level on screen would draw a bar for a microphone no longer read.
@@ -330,6 +333,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 						patch.speechDetected = false;
 						patch.transcribing = false;
 						patch.partialTranscript = '';
+						patch.partialScope = null;
 						patch.heldUtterance = null;
 					}
 					break;
@@ -354,10 +358,12 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					// The floor is back, so nothing is being waited on.
 					patch.working = null;
 					patch.partialTranscript = '';
+					patch.partialScope = null;
 					patch.heldUtterance = null;
 					break;
 				case 'listen-stop':
 					patch.partialTranscript = '';
+					patch.partialScope = null;
 					patch.heldUtterance = null;
 					// The floor closed, so nothing is arriving to move the meter. Leaving
 					// the last level on screen would draw a bar for a microphone that is
@@ -372,6 +378,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					break;
 				case 'partial-transcript':
 					patch.partialTranscript = event.text;
+					patch.partialScope = event.scope ?? null;
 					// A live hypothesis (no `held`) means the user is speaking again;
 					// the next held partial re-arms the countdown.
 					patch.heldUtterance = event.held
@@ -383,6 +390,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					break;
 				case 'final-transcript':
 					patch.partialTranscript = '';
+					patch.partialScope = null;
 					patch.heldUtterance = null;
 					patch.utterance = event.text;
 					// A new request: who gets it is not known until its own dispatch.

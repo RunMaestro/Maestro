@@ -20,6 +20,7 @@ import type {
 	VoiceConverseContext,
 	VoiceRouteContext,
 } from '../../../../shared/acappella/providers';
+import { VoiceProviderError } from '../../../../shared/acappella/provider-errors';
 import type { RouteDecision } from '../../../../shared/acappella/route-decision';
 import { ROUTE_DECISION_JSON_SCHEMA } from '../../../../shared/acappella/route-decision';
 import {
@@ -31,7 +32,13 @@ import {
 	routeSystemPrompt,
 } from '../brain-prompt';
 import { getCredential } from '../credentials';
-import { hostedJson, requireCredential, type HostedFetch } from './http';
+import {
+	hostedEvents,
+	hostedJson,
+	requireCredential,
+	type HostedFetch,
+	type HostedRequestOptions,
+} from './http';
 
 const CHAT_URL = 'https://api.openai.com/v1/chat/completions';
 
@@ -48,6 +55,15 @@ const CONVERSE_TIMEOUT_MS = 12_000;
 /** A route decision is a small object; a spoken reply is two sentences. */
 const ROUTE_MAX_TOKENS = 400;
 const CONVERSE_MAX_TOKENS = 300;
+
+interface CompletionParams {
+	system: string;
+	user: string;
+	timeoutMs: number;
+	maxTokens: number;
+	responseFormat?: unknown;
+	signal?: AbortSignal;
+}
 
 export interface OpenAiBrainOptions {
 	model?: string;
@@ -96,28 +112,50 @@ export class OpenAiBrainProvider implements BrainProvider {
 	}
 
 	async converse(agentText: string, context: VoiceConverseContext): Promise<string> {
-		const content = await this.complete({
-			system: converseSystemPrompt(),
-			user: buildConverseUserPrompt(agentText, context),
-			timeoutMs: this.converseTimeoutMs,
-			maxTokens: CONVERSE_MAX_TOKENS,
-		});
-
+		const content = await this.complete(this.converseParams(agentText, context));
 		return limitSpokenReply(content, context.maxSentences);
+	}
+
+	async *converseStream(agentText: string, context: VoiceConverseContext): AsyncIterable<string> {
+		const events = hostedEvents<ChatCompletionChunk>(
+			this.request(this.converseParams(agentText, context), { stream: true })
+		);
+		for await (const event of events) {
+			if (event.error) {
+				throw new VoiceProviderError(event.error.message ?? 'OpenAI stopped answering.', {
+					kind: 'server',
+					providerId: this.id,
+				});
+			}
+			const text = event.choices?.[0]?.delta?.content;
+			if (text) yield text;
+		}
 	}
 
 	// -- Internals -----------------------------------------------------------
 
-	private async complete(params: {
-		system: string;
-		user: string;
-		timeoutMs: number;
-		maxTokens: number;
-		responseFormat?: unknown;
-	}): Promise<string> {
+	private converseParams(agentText: string, context: VoiceConverseContext): CompletionParams {
+		return {
+			system: converseSystemPrompt(),
+			user: buildConverseUserPrompt(agentText, context),
+			timeoutMs: this.converseTimeoutMs,
+			maxTokens: CONVERSE_MAX_TOKENS,
+			signal: context.signal,
+		};
+	}
+
+	private async complete(params: CompletionParams): Promise<string> {
+		const payload = await hostedJson<ChatCompletion>(this.request(params));
+		return payload.choices?.[0]?.message?.content ?? '';
+	}
+
+	private request(
+		params: CompletionParams,
+		extra: Record<string, unknown> = {}
+	): HostedRequestOptions {
 		const key = requireCredential(this.id, 'openai', this.readCredential);
 
-		const payload = await hostedJson<ChatCompletion>({
+		return {
 			providerId: this.id,
 			service: 'openai',
 			url: CHAT_URL,
@@ -136,16 +174,22 @@ export class OpenAiBrainProvider implements BrainProvider {
 						{ role: 'user', content: params.user },
 					],
 					...(params.responseFormat ? { response_format: params.responseFormat } : {}),
+					...extra,
 				}),
 			},
 			timeoutMs: params.timeoutMs,
+			signal: params.signal,
 			fetchImpl: this.fetchImpl,
-		});
-
-		return payload.choices?.[0]?.message?.content ?? '';
+		};
 	}
 }
 
 interface ChatCompletion {
 	choices?: Array<{ message?: { content?: string } }>;
+}
+
+interface ChatCompletionChunk {
+	choices?: Array<{ delta?: { content?: string | null } }>;
+	/** A failure after the stream opened arrives as an event, not as a status. */
+	error?: { message?: string };
 }

@@ -80,7 +80,7 @@ import {
 } from '../../../../shared/acappella/provider-catalog';
 import { readVoiceReadiness } from '../acappella-models';
 import type { VoiceSendWait } from '../../../../shared/acappella/listen-mode';
-import { cancelSpokenNotices } from '../../../local-models/spoken-notices';
+import { cancelSpokenNotices, speakNotice } from '../../../local-models/spoken-notices';
 import {
 	ACAPPELLA_EVENT_CHANNEL,
 	handlerOpts,
@@ -419,6 +419,7 @@ async function buildService(
 		duckPlayback: (gain, ms) => sharedState.audioBridge?.duckPlayback(gain, ms),
 		flushPlayback: () => sharedState.audioBridge?.flushPlayback(),
 		isPlaybackActive: () => sharedState.audioBridge?.isPlaybackActive() ?? false,
+		acknowledgesDispatches: true,
 		// Read per call rather than captured, so switching it in Settings takes
 		// effect on the next completion instead of on the next app start. Through
 		// the one settings reader, which already knows where the key lives.
@@ -452,6 +453,15 @@ async function buildService(
 				'A voice session started, so the notice was cut off.'
 			);
 		}
+	});
+	// A failure ends the session, so nothing in the session can say it. The notice
+	// voice is local and needs no session, which is what makes it work when the
+	// failure IS the voice. Deferred a tick for the same reason as the wake word: a
+	// notice is refused while the session still looks live. A paired device shows
+	// the failure itself; these are the speakers of this computer.
+	service.subscribe((event) => {
+		if (event.type !== 'session-error' || service.getSnapshot().origin.kind !== 'local') return;
+		setTimeout(() => void speakNotice(event.message), 0);
 	});
 	callbacks.ensureAudioBridge(service, deps);
 	return service;
@@ -599,6 +609,8 @@ export async function previewVoiceLine(
 
 	const settings = readVoiceProviderSettings(deps.settingsStore);
 	let spoke = false;
+	// A second preview replaces the first: the user moved on to another voice.
+	sharedState.activePipeline.providers.tts.cancel();
 	for await (const chunk of sharedState.activePipeline.providers.tts.speak(text, {
 		utteranceId: `preview-${Date.now()}`,
 		// The caller may name a voice it has NOT selected. That is the point of a

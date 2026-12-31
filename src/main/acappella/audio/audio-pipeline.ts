@@ -133,6 +133,8 @@ export interface AudioPipelineSession {
 	 * waiting for its phrase: the room is not talking to it. Absent means yes.
 	 */
 	acceptsVoiceBargeIn?(): boolean;
+	/** Whether frames go to the recogniser during a turn too: Tab mode takes the next line at once. */
+	keepsListening?(): boolean;
 }
 
 export interface AudioPipelineOptions {
@@ -596,7 +598,9 @@ export class AudioPipeline {
 	 */
 	private deliver(samples: Int16Array, result: VadFrameResult): boolean {
 		const stt = this.options.getStt();
-		const canFeed = stt !== null && this.lastState === 'listening';
+		const canFeed =
+			stt !== null &&
+			(this.lastState === 'listening' || this.options.session.keepsListening?.() === true);
 
 		if (!canFeed) {
 			this.feeding = false;
