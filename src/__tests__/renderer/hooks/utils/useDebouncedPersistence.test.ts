@@ -2885,6 +2885,26 @@ describe('useDebouncedPersistence', () => {
 			expect(savedTab()).toMatchObject({ scrollTop: 420, inputValue: 'draft' });
 		});
 
+		// That save sends every agent, so it must not wait and go out with old copies.
+		it('still starts the first save after startup', async () => {
+			useSessionStore.setState({ sessionsReadOk: false });
+			const initialLoadRef = makeInitialLoadRef(false);
+			renderPersistence(initialLoadRef);
+			act(() => {
+				seedSessions([makeSession({ id: 's1', aiTabs: [makeTab({ id: 't1', logs })] })]);
+				useSessionStore.setState({ sessionsReadOk: true });
+			});
+			initialLoadRef.current = true;
+
+			patchTab({ scrollTop: 420 });
+			await wait(DEFAULT_DEBOUNCE_DELAY);
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+
+			patchTab({ scrollTop: 840 });
+			await wait(DEFAULT_DEBOUNCE_DELAY);
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+		});
+
 		it('does not push back a save that a real change already armed', async () => {
 			await mountWithBaseline();
 
