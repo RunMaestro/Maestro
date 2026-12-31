@@ -997,6 +997,19 @@ button.pnl-work:hover {
 	user-select: text;
 }
 
+/* Markdown in a card lines up with the card's own text. The indent is an inline style. */
+.pnl-quote > .prose {
+	padding-left: 0 !important;
+}
+
+.pnl-quote > .prose > * + * {
+	margin-top: 0.5rem;
+}
+
+.pnl-quote > .prose :is(ul, ol) {
+	padding-left: 1.75rem;
+}
+
 .pnl-ask {
 	margin-bottom: 0.375rem;
 	font-weight: 600;

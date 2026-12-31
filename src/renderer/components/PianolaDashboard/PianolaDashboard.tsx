@@ -603,6 +603,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								)}
 							{entries.length > 0 ? (
 								<NeedsYou
+									theme={theme}
 									entries={entries}
 									approval={
 										<RulesApproval

@@ -15,6 +15,7 @@ import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { ruleTitle } from './ruleText';
 import { useEventListener } from '../../hooks/utils/useEventListener';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -23,6 +24,7 @@ import { enqueuePromptForTab } from '../../services/queuedPrompt';
 import { isImeComposing } from '../../utils/ime';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { ConfirmRow, FailureNotice, Kind, Notice, PnlButton, Section } from './controls';
+import type { Theme } from '../../types';
 import type { BriefingEntry } from './briefing';
 import type {
 	EarlierReply,
@@ -565,6 +567,7 @@ function PromptCard({
  * the whole list fits the eye.
  */
 export function NeedsYou({
+	theme,
 	entries,
 	approval,
 	decisions,
@@ -574,6 +577,7 @@ export function NeedsYou({
 	onMakeRule,
 	onEditRule,
 }: {
+	theme: Theme;
 	entries: readonly BriefingEntry[];
 	/** The card that asks for a new approval of changed rules. */
 	approval: ReactNode;
@@ -675,8 +679,19 @@ export function NeedsYou({
 				return <UnaccountedCard question={entry.question} onOpen={onOpen} />;
 			case 'stopped':
 				return <StoppedCard stoppage={entry.stoppage} onOpen={onOpen} />;
-			case 'ask':
-				return <AskCard ask={entry.ask} onOpen={onOpen} />;
+			case 'ask': {
+				const { id, title, detail, requestedAction, options } = entry.ask;
+				// A replaced question starts a fresh card, so an answer picked for the old one is
+				// never sent for the new one. Asking the same again keeps what was typed.
+				const question = canonicalJson([
+					id,
+					title,
+					detail,
+					requestedAction ?? null,
+					options ?? null,
+				]);
+				return <AskCard key={question} theme={theme} ask={entry.ask} onOpen={onOpen} />;
+			}
 			case 'task':
 				return <StuckTaskCard task={entry.task} onOpen={onOpen} />;
 			case 'prompt':

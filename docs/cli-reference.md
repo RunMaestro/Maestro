@@ -4356,17 +4356,19 @@ Watch an agent or group again that was left out (the owner approves it in the ap
 
 ## `maestro-cli pianola escalate`
 
-| Option                      | Description | Default |
-| --------------------------- | ----------- | ------- |
-| `--title <text>`            | -           | -       |
-| `--detail <text>`           | -           | -       |
-| `--program <id>`            | -           | -       |
-| `--agent <id>`              | -           | -       |
-| `--tab <id>`                | -           | -       |
-| `--severity <level>`        | -           | -       |
-| `--requested-action <text>` | -           | -       |
-| `--distinct`                | -           | -       |
-| `--json`                    | -           | -       |
+| Option                      | Description                                                                                                                                                | Default |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--title <text>`            | -                                                                                                                                                          | -       |
+| `--detail <text>`           | -                                                                                                                                                          | -       |
+| `--program <id>`            | -                                                                                                                                                          | -       |
+| `--agent <id>`              | -                                                                                                                                                          | -       |
+| `--tab <id>`                | -                                                                                                                                                          | -       |
+| `--severity <level>`        | -                                                                                                                                                          | -       |
+| `--requested-action <text>` | -                                                                                                                                                          | -       |
+| `--option <label:value>`    | An answer button on the card (repeatable); choosing it resolves the ask with value (on a high or critical ask it fills the answer, and Decide resolves it) | `[]`    |
+| `--recommended <value>`     | Mark the --option that has this value as recommended                                                                                                       | -       |
+| `--distinct`                | -                                                                                                                                                          | -       |
+| `--json`                    | -                                                                                                                                                          | -       |
 
 ## `maestro-cli pianola needs-me`
 
