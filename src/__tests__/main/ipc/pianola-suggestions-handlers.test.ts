@@ -606,6 +606,30 @@ describe('program controls IPC', () => {
 			expect(saved).toEqual([result, concurrent]);
 		}
 	);
+	it('refuses an answer to a question that changed after the user read it', async () => {
+		const ask: PianolaAsk = {
+			id: 'ask',
+			title: 'Delete the old backups?',
+			detail: 'Replaced in place',
+			severity: 'low',
+			status: 'open',
+			dedupeKey: 'lead:product',
+			createdAt: '2026-10-01T00:00:00Z',
+			updatedAt: '2026-10-01T00:05:00Z',
+		};
+		let saved = [ask];
+		store.updateAsksAsync.mockImplementation(async (update) => (saved = update(saved)));
+		registerPianolaHandlers({ settingsStore: settingsStore(true), supervisor });
+		const resolve = handlers.get('pianola:resolve-ask')!;
+		// The browser bridge sends JSON, where a missing note arrives as null.
+		await expect(resolve({}, 'ask', 'yes', null, '2026-10-01T00:00:00Z')).rejects.toThrow(
+			'The question changed'
+		);
+		expect(saved).toEqual([ask]);
+		await resolve({}, 'ask', 'yes', null, ask.updatedAt);
+		expect(saved[0]).toMatchObject({ status: 'resolved', resolution: { option: 'yes' } });
+		expect(saved[0].resolution).not.toHaveProperty('note');
+	});
 	it('supervises a known program through the locked target update path', async () => {
 		store.readPrograms.mockReturnValue([{ id: 'product', status: 'active', updatedAt: 1 }]);
 		registerPianolaHandlers({ settingsStore: settingsStore(true), supervisor });

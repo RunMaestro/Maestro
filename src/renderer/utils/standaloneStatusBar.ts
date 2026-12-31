@@ -62,6 +62,15 @@ export const STATUS_BAR_INSET_PROPERTY = '--maestro-status-bar-inset';
 export const VIEWPORT_HEIGHT_PROPERTY = '--maestro-viewport-height';
 
 /**
+ * How far iOS has panned the page up to reveal a focused field, in CSS px.
+ *
+ * iOS pans to where the field WAS, and only then does the phone modal shrink to
+ * `VIEWPORT_HEIGHT_PROPERTY`. A modal that shrinks at the top of the page takes
+ * a field near its bottom (a composer) off the screen, so it follows the pan.
+ */
+export const VIEWPORT_TOP_PROPERTY = '--maestro-viewport-top';
+
+/**
  * The status bar height WebKit hid from `env()`, or 0 when there is nothing to
  * correct: not a home-screen web app, landscape (iOS hides the bar there and
  * `screen.height` stays the long edge), a viewport already sized to the
@@ -100,6 +109,13 @@ export function measureVisibleViewportHeight(win: Window): number {
 	return Number.isFinite(height) && height > 0 ? Math.floor(height) : 0;
 }
 
+/** The pan described at `VIEWPORT_TOP_PROPERTY`. A pinch zoom pans too, and is not one. */
+export function measureViewportPan(win: Window): number {
+	const visual = win.visualViewport;
+	if (!visual || visual.scale > 1.01 || !(visual.offsetTop > 0)) return 0;
+	return Math.round(visual.offsetTop);
+}
+
 /**
  * Publish the measured inset on `<html>` and keep it current across rotation
  * and viewport changes. Returns a disposer.
@@ -115,13 +131,23 @@ export function installStandaloneStatusBarInset(win: Window): () => void {
 			win.document.documentElement.style.setProperty(VIEWPORT_HEIGHT_PROPERTY, `${visible}px`);
 		}
 	};
+	const applyPan = () =>
+		win.document.documentElement.style.setProperty(
+			VIEWPORT_TOP_PROPERTY,
+			`${measureViewportPan(win)}px`
+		);
 	apply();
+	applyPan();
 	win.addEventListener('resize', apply);
 	win.addEventListener('orientationchange', apply);
 	win.visualViewport?.addEventListener('resize', apply);
+	win.visualViewport?.addEventListener('resize', applyPan);
+	win.visualViewport?.addEventListener('scroll', applyPan);
 	return () => {
 		win.removeEventListener('resize', apply);
 		win.removeEventListener('orientationchange', apply);
 		win.visualViewport?.removeEventListener('resize', apply);
+		win.visualViewport?.removeEventListener('resize', applyPan);
+		win.visualViewport?.removeEventListener('scroll', applyPan);
 	};
 }

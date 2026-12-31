@@ -7,6 +7,7 @@ import {
 	useBatchStore,
 } from '../../../stores/batchStore';
 import { cancelPendingAutoResume, clearAutoResume } from '../../../stores/autoRunResumeStore';
+import { cancelVerifyCommand, goalRunVerifyKey } from '../../../services/goalVerify';
 import type { BatchAction } from '../batchReducer';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
 
@@ -85,6 +86,9 @@ export function useBatchControlActions({
 			// Before SET_STOPPING clears the error: a task still in flight ends the
 			// run later, after the pause it was stopped from is gone.
 			noteAutoRunEndingOnAgentError(sessionId);
+			// A goal run's verify command can take many minutes, and its result no
+			// longer matters. Set the flag first: the loop reads it when this ends.
+			cancelVerifyCommand(goalRunVerifyKey(sessionId));
 			const errorResolution = errorResolutionRefs.current[sessionId];
 			if (errorResolution) {
 				errorResolution.resolve('abort');

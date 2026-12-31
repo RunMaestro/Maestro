@@ -35,7 +35,6 @@ import {
 	ChevronRight,
 	Compass,
 	CornerDownRight,
-	Loader2,
 	Search,
 	SendHorizonal,
 	Trash2,
@@ -73,6 +72,7 @@ import { isImeComposing } from '../utils/ime';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
+import { Spinner } from './ui/Spinner';
 import { usePersistedToggle } from '../hooks/ui/usePersistedToggle';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { useAutosizeTextarea } from '../hooks/ui/useAutosizeTextarea';
@@ -192,7 +192,7 @@ function ToolActivityRow({
 				</span>
 				<span className="flex items-center" style={{ color }}>
 					{status === 'running' ? (
-						<Loader2 className="w-3 h-3 animate-spin" aria-label="running" />
+						<Spinner size={12} ariaLabel="running" />
 					) : status === 'failed' ? (
 						<AlertTriangle className="w-3 h-3" aria-label="failed" />
 					) : (
@@ -364,7 +364,7 @@ function SteeringReply({
 			>
 				{runInFlight ? (
 					<>
-						<Loader2 className="w-3 h-3 shrink-0 animate-spin" />
+						<Spinner size={12} decorative />
 						The task that took this is still working
 					</>
 				) : (

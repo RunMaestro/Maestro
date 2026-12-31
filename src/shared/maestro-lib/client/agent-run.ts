@@ -28,6 +28,12 @@ export interface AgentRunShell {
 	cwd?: string;
 	/** Variables on top of the host's own environment. */
 	env?: Record<string, string>;
+	/**
+	 * Run it as a goal run's verify command of the agent: the host uses its own runner, with the
+	 * agent's directory and environment as the host has them, and `cwd` and `env` do not apply.
+	 * Asked only of a host with the `goal-verify` capability.
+	 */
+	goalVerify?: true;
 }
 
 /** How a shell run ended. Each stream is capped by the host (`BoundedRingBuffer`). */
@@ -116,7 +122,11 @@ function parseWireShell(value: unknown): AgentRunShell | null | undefined {
 	const env = parseWireShellEnv(raw.env);
 	if (!env || (raw.cwd !== undefined && typeof raw.cwd !== 'string')) return null;
 	const cwd = text(raw.cwd);
-	return { ...(cwd ? { cwd } : {}), env };
+	return {
+		...(cwd ? { cwd } : {}),
+		env,
+		...(raw.goalVerify === true ? { goalVerify: true as const } : {}),
+	};
 }
 
 /** Read how a shell run ended off the wire. Undefined when the reply has none that can be read. */

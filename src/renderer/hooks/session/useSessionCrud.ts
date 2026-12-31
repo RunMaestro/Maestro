@@ -42,6 +42,7 @@ import {
 	isCodexCyberAccessProgram,
 	type CodexCyberAccessProgram,
 } from '../../../shared/codexCyberAccess';
+import { refuseAgentOutsideHost } from '../../services/attachedHost';
 
 // ============================================================================
 // Dependencies interface
@@ -204,6 +205,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 			cyberAccessProgram?: CodexCyberAccessProgram
 		) => {
+			if (refuseAgentOutsideHost()) return;
 			try {
 				// Get agent definition to get correct command
 				const agent = await (window as any).maestro.agents.get(agentId);

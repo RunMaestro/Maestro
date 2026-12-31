@@ -73,6 +73,8 @@ describe('remote method inventory', () => {
 	});
 	it.each([
 		'sideQuestion:ask',
+		'autorun:runVerifyCommand',
+		'autorun:cancelVerifyCommand',
 		'web:requestSteerQueueItem',
 		'process:closeAgent',
 		'groupChat:workflowAction',

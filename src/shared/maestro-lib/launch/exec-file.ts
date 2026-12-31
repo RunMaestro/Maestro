@@ -41,6 +41,12 @@ export interface ExecResult {
 	 * code, so `exitCode` reads 1 then; check this to tell the two apart.
 	 */
 	signal?: string;
+	/**
+	 * Set when the process was killed for exceeding `timeout`. `exitCode` alone
+	 * does not say so: ssh traps the kill signal and exits 255, which reads as an
+	 * unreachable host.
+	 */
+	timedOut?: true;
 }
 
 /**
@@ -244,6 +250,7 @@ export async function execFileNoThrow(
 		// Note: maxBuffer kills also set error.killed, but those have
 		// error.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', so we exclude them.
 		const isTimeout = timeout && error.killed && !error.code;
+		const timedOut = timeout && error.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
 
 		return {
 			stdout: error.stdout || '',
@@ -252,6 +259,7 @@ export async function execFileNoThrow(
 				: error.stderr || error.message || '',
 			exitCode: isTimeout ? 'ETIMEDOUT' : (error.code ?? 1),
 			...(error.signal ? { signal: String(error.signal) } : {}),
+			...(timedOut ? { timedOut: true as const } : {}),
 		};
 	}
 }
@@ -483,6 +491,7 @@ async function execFileWithInput(
 			stdout,
 			stderr: `${stderr}\nETIMEDOUT: process timed out after ${timeout}ms`,
 			exitCode: 'ETIMEDOUT',
+			timedOut: true,
 		});
 
 		if (timeout && timeout > 0) {

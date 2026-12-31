@@ -331,6 +331,14 @@ These rules keep the clients in sync:
   `tabs_changed`, which is an inventory snapshot and never a navigation request.
   With several operators connected, the desktop user switching agents used to
   yank every phone along with it.
+- **A client can open the page on one tab.** Before the page loads, set
+  `maestro:web-desktop:activeSessionId` to the agent id and
+  `maestro:web-desktop:activeTabId` to the AI tab id, both in the same storage
+  (`sessionStorage` wins over `localStorage`). This is how a
+  `maestro://session/<agent>/tab/<tab>` link reaches its tab on a phone. The
+  tab key is used once: `takeRequestedActiveTabId()` clears it on load, so a
+  later reload does not pull the user back. A tab id that is not one of the
+  agent's AI tabs is ignored.
 - **One-shot turn side effects and queue consumption belong to the host.**
   `useOwnedSideEffectGate()`
   (`src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`) is false on
@@ -399,6 +407,25 @@ These rules keep the clients in sync:
   is the whole reason for focusing it. `useTabHandlers(inputRef)` threads the
   composer ref down for exactly this, and the textarea is not keyed on the tab,
   so it keeps focus through the switch that follows.
+- **A tap that opens a surface with a text field goes through
+  `openWithSoftKeyboard(open)`.** The same iOS rule, for a field that does not
+  exist yet: the tap focuses a stand-in, the surface opens when the keyboard is
+  up, and its own mount focus takes over. Moving focus before the keyboard is up
+  cancels it, and jsdom cannot show that: check a change here in iOS Safari. The
+  command palette does this, so open it with `openCommandPalette()`, never with
+  `openModal('quickAction')` from a button.
+- **A full-screen phone modal follows the iOS pan.** iOS pans the page to where a
+  field was and only then shrinks the viewport, so a modal that stayed at the top
+  of the page would take a field near its bottom off the screen.
+  `--maestro-viewport-top` (in `standaloneStatusBar.ts`) carries the pan, and
+  every `[data-modal-resize-key]` modal is padded by it. Do not key such a rule on
+  `data-keyboard-open`: while panned, iOS shrinks `innerHeight` too and that flag
+  drops.
+- **Quick Chat in a browser is the desktop's chat, not a second one.**
+  `openQuickChat()` opens the window in Electron and `<QuickChatModal>` in a
+  browser. Both draw `<QuickChatView>`, and what differs is a `QuickChatChrome`.
+  The desktop pushes only `quickChat:snapshotChanged`; the open modal reads the
+  snapshot itself, one read at a time.
 
 ### Server-Injected Config
 
@@ -850,6 +877,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Bringing the Left Bar back from a top row:** `<SidebarOpenerButton>`, `useShowSidebarOpener()` in `src/renderer/components/ui/SidebarOpenerButton.tsx`
 - **Jumping to the next unread / draft tab from anywhere in the tree:** `requestNextUnreadTab()` in `src/renderer/services/unreadNavigation.ts`
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
+- **Opening a surface with its text field focused and the iOS keyboard up:** `openWithSoftKeyboard(open)`, `softKeyboardHeight()` in `src/renderer/utils/softKeyboard.ts`; the command palette through `openCommandPalette()` in `src/renderer/services/commandPalette.ts`
+- **Opening Quick Chat (window or browser), and showing a tab that may be hidden:** `openQuickChat()` in `src/renderer/services/openQuickChat.ts`, `showAgentTab(agentId, tabId)` in `src/renderer/services/showAgentTab.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)
 - **A finger on a surface the browser cannot scroll (tap or pan):** `createTouchPan()` in `src/renderer/utils/touchPan.ts`
 - **Whether a browser tab is in Design Mode (toggle, arming, hand-off of a pick):** `useBrowserDesignMode()` in `src/renderer/hooks/ui/useBrowserDesignMode.ts`

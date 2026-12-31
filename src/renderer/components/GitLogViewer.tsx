@@ -4,7 +4,6 @@ import { CollapsedPanelRail, COLLAPSED_PANEL_RAIL_WIDTH } from './ui/CollapsedPa
 import { FilterInput } from './ui/FilterInput';
 import { GhostIconButton } from './ui/GhostIconButton';
 import { ShortcutKeys } from './ui/ShortcutKeys';
-import { Keycap } from './ui/Keycap';
 import { GitViewerShell } from './shared/GitViewerShell';
 import type { Theme } from '../types';
 import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
@@ -671,10 +670,7 @@ export const GitLogViewer = memo(function GitLogViewer({
 					>
 						<span className="inline-flex items-center gap-1">
 							<ShortcutKeys theme={theme} keys={['Meta', 'f']} /> or{' '}
-							<Keycap theme={theme} size="sm">
-								/
-							</Keycap>{' '}
-							search
+							<ShortcutKeys theme={theme} keys={['/']} /> search
 						</span>
 						<span className="inline-flex items-center gap-1">
 							<ShortcutKeys theme={theme} keys={['↑', '↓']} /> or{' '}
@@ -687,16 +683,10 @@ export const GitLogViewer = memo(function GitLogViewer({
 						)}
 						<span className="inline-flex items-center gap-1">
 							<ShortcutKeys theme={theme} keys={['Meta', 'Shift', '[']} /> /{' '}
-							<Keycap theme={theme} size="sm">
-								]
-							</Keycap>{' '}
-							switch view
+							<ShortcutKeys theme={theme} keys={[']']} /> switch view
 						</span>
 						<span className="inline-flex items-center gap-1">
-							<Keycap theme={theme} size="sm">
-								Esc
-							</Keycap>{' '}
-							close
+							<ShortcutKeys theme={theme} keys={['Escape']} /> close
 						</span>
 					</div>
 					{visibleEntries.length > 0 && (

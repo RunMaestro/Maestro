@@ -114,6 +114,7 @@ export function withHostAgentEnv<T extends Record<string, unknown>>(
  */
 const HELPER_TURN_ENV: Readonly<Record<string, { arg: number; field: string }>> = {
 	'aiCommand:suggest': { arg: 0, field: 'customEnvVars' },
+	'autorun:runVerifyCommand': { arg: 0, field: 'customEnvVars' },
 	'context:groomContext': { arg: 3, field: 'customEnvVars' },
 	'sideQuestion:ask': { arg: 0, field: 'customEnvVars' },
 	'tabNaming:generateTabName': { arg: 0, field: 'sessionCustomEnvVars' },

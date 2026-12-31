@@ -26,6 +26,8 @@ import { focusAiTabInSession, getTabDisplayName } from '../../utils/tabHelpers';
 import { onStarredSessionsChanged, persistSessionStarred } from '../../utils/starredSessions';
 import { captureException } from '../../utils/sentry';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
+import { collectSnoozedAiTabs } from '../../utils/snoozeHelpers';
+import type { AITab, Session } from '../../types';
 
 // ============================================================================
 // Types
@@ -92,6 +94,84 @@ export interface UseStarredItemsReturn {
 	activateStarredItem: (item: StarredItem) => Promise<void>;
 }
 
+/** A starred session on disk, as the closed/named cache holds it. */
+interface StarredNamedSession {
+	agentId: string;
+	agentSessionId: string;
+	projectPath: string;
+	sessionName: string;
+	lastActivityAt?: number;
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+const normalizePath = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+
+/** The loaded agent a closed starred session resumes against. */
+function findParentAgent(sessions: Session[], closed: StarredNamedSession): Session | undefined {
+	return sessions.find(
+		(s) =>
+			s.toolType === closed.agentId &&
+			normalizePath(s.projectRoot) === normalizePath(closed.projectPath)
+	);
+}
+
+/** Whether a starred tab lost the provider session its star was written to. */
+const isUnlinkedStar = (tab: AITab) => !!tab.starred && !!tab.name && !tab.agentSessionId;
+
+/**
+ * Starred tabs that lost their provider session id, paired with the closed
+ * session on disk that is the same conversation.
+ *
+ * - Local Claude agents only: that resume restores Maestro's copy of a deleted
+ *   transcript, so the id is good even when Claude no longer has the file.
+ * - Not when another agent uses the same folder. The listing knows the folder a
+ *   session ran in, not the agent, so the match could be the other agent's
+ *   conversation: open in another window, or parked under another provider.
+ * - One starred tab and one closed session with that name in the agent. Anything
+ *   else is a guess.
+ * - Not a tab with a session parked under another provider: a provider switch
+ *   cleared its id on purpose, and its star belongs to that other session.
+ */
+function findTabsToRelink(
+	sessions: Session[],
+	closedSessions: StarredNamedSession[]
+): Array<{ parentSessionId: string; tabId: string; agentSessionId: string }> {
+	return sessions.flatMap((session) => {
+		const tabs = session.aiTabs ?? [];
+		const unlinked = tabs.filter(isUnlinkedStar);
+		if (unlinked.length === 0) return [];
+		if (session.toolType !== 'claude-code' || session.sessionSshRemoteConfig?.enabled) return [];
+		const folder = normalizePath(session.projectRoot);
+		if (sessions.some((s) => s !== session && normalizePath(s.projectRoot) === folder)) return [];
+		// A session another tab already holds, asleep or not, is that tab's.
+		const heldIds = new Set(
+			[...tabs, ...(session.snoozedTabs ?? []).flatMap(collectSnoozedAiTabs)].map(
+				(t) => t.agentSessionId
+			)
+		);
+		const closed = closedSessions.filter(
+			(c) => !heldIds.has(c.agentSessionId) && findParentAgent(sessions, c)?.id === session.id
+		);
+		return unlinked.flatMap((tab) => {
+			if (tab.state === 'busy' || tab.awaitingSessionId) return [];
+			if (Object.values(tab.providerSessions ?? {}).some((slot) => slot?.agentSessionId)) return [];
+			if (tabs.some((t) => t !== tab && t.starred && t.name === tab.name)) return [];
+			const matches = closed.filter((c) => c.sessionName === tab.name);
+			if (matches.length !== 1) return [];
+			return [
+				{
+					parentSessionId: session.id,
+					tabId: tab.id,
+					agentSessionId: matches[0].agentSessionId,
+				},
+			];
+		});
+	});
+}
+
 // ============================================================================
 // Hook
 // ============================================================================
@@ -141,15 +221,7 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 	// Closed/named starred sessions are loaded lazily from disk (the parent agent
 	// may not even be open). Cached here and refreshed when the agent list changes
 	// or any star toggles, so the section stays in sync without a reload.
-	const [starredNamedSessions, setStarredNamedSessions] = useState<
-		Array<{
-			agentId: string;
-			agentSessionId: string;
-			projectPath: string;
-			sessionName: string;
-			lastActivityAt?: number;
-		}>
-	>([]);
+	const [starredNamedSessions, setStarredNamedSessions] = useState<StarredNamedSession[]>([]);
 
 	const loadStarredNamedSessions = useCallback(async () => {
 		if (!showStarredSessionsSection) return;
@@ -184,6 +256,33 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 		[loadStarredNamedSessions]
 	);
 
+	// A starred tab can lose its session id while the star stays on the session it
+	// had (an account switch after the provider deleted the transcript). Give the
+	// tab its session back, so it is one row and its next message resumes the
+	// conversation instead of starting an empty one.
+	//
+	// Runs only on a fresh disk listing, never on a tab change: a session the
+	// provider has just reported missing can still be in the cached list, and
+	// putting its id back would fail the next message the same way. Ownership is
+	// read through a ref for that reason: moving an agent between windows must not
+	// run this against the cached list.
+	const ownsSessionRef = useRef(ownsSession);
+	ownsSessionRef.current = ownsSession;
+	useEffect(() => {
+		const { sessions } = useSessionStore.getState();
+		for (const link of findTabsToRelink(sessions, starredNamedSessions)) {
+			if (ownsSessionRef.current?.(link.parentSessionId) === false) continue;
+			updateSessionWith(link.parentSessionId, (s) => ({
+				...s,
+				aiTabs: s.aiTabs.map((t) =>
+					t.id === link.tabId && isUnlinkedStar(t)
+						? { ...t, agentSessionId: link.agentSessionId }
+						: t
+				),
+			}));
+		}
+	}, [starredNamedSessions]);
+
 	// Combine open starred AI tabs with closed starred named sessions into the
 	// flat list rendered by the "Starred Sessions" Left Bar section.
 	const starredItems = useMemo<StarredItem[]>(() => {
@@ -198,11 +297,22 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 		// rendering twice - once as the open tab and once as its lingering closed
 		// twin - which is the duplication seen when restoring an aged-out star.
 		const openAgentSessionIds = new Set<string>();
+		// The same tab can also outlive its session: once it moves on to a new one,
+		// the old session keeps its star and name on disk. Within one agent, an open
+		// starred tab therefore stands for every closed session with its name, and a
+		// tab that lost its session yields to an open tab that still has one.
+		const openStarNames = new Set<string>();
+		const nameKey = (parentSessionId: string, name: string) => `${parentSessionId}\n${name}`;
 		for (const s of sessions) {
 			if (!s.aiTabs) continue;
+			const linkedNames = new Set(
+				s.aiTabs.filter((t) => t.starred && t.agentSessionId).map((t) => t.name)
+			);
 			for (const t of s.aiTabs) {
 				if (t.agentSessionId) openAgentSessionIds.add(t.agentSessionId);
 				if (!t.starred) continue;
+				if (t.name) openStarNames.add(nameKey(s.id, t.name));
+				if (isUnlinkedStar(t) && linkedNames.has(t.name)) continue;
 				items.push({
 					kind: 'open',
 					key: `open:${s.id}:${t.id}`,
@@ -214,13 +324,10 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 				});
 			}
 		}
-		const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
 		for (const closed of starredNamedSessions) {
 			if (openAgentSessionIds.has(closed.agentSessionId)) continue;
-			const parent = sessions.find(
-				(s) => s.toolType === closed.agentId && norm(s.projectRoot) === norm(closed.projectPath)
-			);
-			if (!parent) continue;
+			const parent = findParentAgent(sessions, closed);
+			if (!parent || openStarNames.has(nameKey(parent.id, closed.sessionName))) continue;
 			items.push({
 				kind: 'closed',
 				key: `closed:${parent.id}:${closed.agentSessionId}`,

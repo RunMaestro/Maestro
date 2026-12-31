@@ -45,6 +45,17 @@ export interface CadenzaDecisionOption {
 	value: string;
 }
 
+/** Parse repeatable `--option "Label:value"` into decision buttons. Bare strings
+ *  (no colon) use the text as both label and reply value. */
+export function parseDecisionOptions(raw: string[] | undefined): CadenzaDecisionOption[] {
+	if (!raw) return [];
+	return raw.map((entry) => {
+		const idx = entry.indexOf(':');
+		if (idx === -1) return { label: entry, value: entry };
+		return { label: entry.slice(0, idx), value: entry.slice(idx + 1) };
+	});
+}
+
 /** Same five-color language as Toast / Center Flash. `theme` matches the active theme. */
 export type CadenzaColor = 'green' | 'yellow' | 'orange' | 'red' | 'theme';
 

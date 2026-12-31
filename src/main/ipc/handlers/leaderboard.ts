@@ -14,7 +14,7 @@
 import { ipcMain, App } from 'electron';
 import Store from 'electron-store';
 import { logger } from '../../utils/logger';
-import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
+import { fetchWithBodyTimeout, fetchWithTimeout } from '../../utils/fetchWithTimeout';
 import { createTtlPromiseCache, type TtlPromiseCache } from '../../utils/ttl-promise-cache';
 import {
 	LEADERBOARD_API_BASE,
@@ -227,6 +227,7 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 	ipcMain.handle(
 		'leaderboard:submit',
 		async (_event, data: LeaderboardSubmitData): Promise<LeaderboardSubmitResponse> => {
+			let accepted = false;
 			try {
 				// Auto-inject installation ID if not provided
 				const installationId =
@@ -260,23 +261,31 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 					installId: installationId,
 				};
 
-				const response = await fetchWithTimeout(`${M4ESTR0_API_BASE}/submit`, {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						'User-Agent': `Maestro/${app.getVersion()}`,
+				// The deadline covers the body: the renderer holds the leaderboard ledger
+				// of every window until this settles.
+				const { response, result } = await fetchWithBodyTimeout(
+					`${M4ESTR0_API_BASE}/submit`,
+					async (res) => {
+						accepted = res.ok;
+						const result = (await res.json()) as {
+							success?: boolean;
+							message?: string;
+							pendingEmailConfirmation?: boolean;
+							error?: string;
+							ranking?: LeaderboardSubmitResponse['ranking'];
+							serverTotals?: LeaderboardSubmitResponse['serverTotals'];
+						};
+						return { response: res, result };
 					},
-					body: JSON.stringify(submissionData),
-				});
-
-				const result = (await response.json()) as {
-					success?: boolean;
-					message?: string;
-					pendingEmailConfirmation?: boolean;
-					error?: string;
-					ranking?: LeaderboardSubmitResponse['ranking'];
-					serverTotals?: LeaderboardSubmitResponse['serverTotals'];
-				};
+					{
+						method: 'POST',
+						headers: {
+							'Content-Type': 'application/json',
+							'User-Agent': `Maestro/${app.getVersion()}`,
+						},
+						body: JSON.stringify(submissionData),
+					}
+				);
 
 				if (response.ok) {
 					logger.info('Leaderboard submission successful', 'Leaderboard', {
@@ -319,6 +328,13 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 					};
 				}
 			} catch (error) {
+				// The status arrived and only the body is missing. The server has added the
+				// delta, and calling this a failure would queue it to be added again. A
+				// registration needs the body, which says whether to confirm the email.
+				if (accepted && data.deltaMs) {
+					logger.warn('Leaderboard submission accepted, response unread', 'Leaderboard', error);
+					return { success: true, message: 'Submission received' };
+				}
 				// Handle timeout specifically
 				if (error instanceof Error && error.name === 'AbortError') {
 					logger.error('Leaderboard submission timed out', 'Leaderboard');

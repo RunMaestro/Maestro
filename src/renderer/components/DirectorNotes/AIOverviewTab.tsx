@@ -7,7 +7,7 @@ import {
 	forwardRef,
 	useImperativeHandle,
 } from 'react';
-import { RefreshCw, Save, Clock, Copy, Check, Bot, History, Timer } from 'lucide-react';
+import { RefreshCw, Save, Clock, Copy, Check, Bot, History, ScanEye, Timer } from 'lucide-react';
 import rehypeSlug from 'rehype-slug';
 import { Spinner } from '../ui/Spinner';
 import { FontScaleControl } from '../ui/FontScaleControl';
@@ -34,6 +34,8 @@ import {
 import { notifyToast } from '../../stores/notificationStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
+import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
+import { INCLUDE_COMPUTER_HISTORY_COPY } from './computerHistoryCopy';
 import { safeStorageGet, safeStorageSet } from '../../utils/safeLocalStorage';
 import {
 	looksLikeStructuredOutput,
@@ -118,7 +120,16 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 	{ theme, onSynopsisReady, onSynopsisStart, onSynopsisError },
 	ref
 ) {
-	const { directorNotesSettings, bionifyReadingMode, shortcuts } = useSettings();
+	const {
+		directorNotesSettings,
+		setDirectorNotesSettings,
+		encoreFeatures,
+		bionifyReadingMode,
+		shortcuts,
+	} = useSettings();
+	// Desktop only, and only while Computer History is on.
+	const computerHistoryOffered = canOpenComputerHistory(encoreFeatures);
+	const usesComputerHistory = directorNotesSettings.includeComputerHistory === true;
 	// Agent -> group mapping used to bucket the narrative bullets.
 	const groupLookup = useNarrativeGroupLookup();
 	const initialCached = getCachedSynopsis();
@@ -526,6 +537,31 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 					})}
 				</div>
 
+				{computerHistoryOffered && (
+					<button
+						type="button"
+						onClick={() =>
+							setDirectorNotesSettings({
+								...directorNotesSettings,
+								includeComputerHistory: !usesComputerHistory,
+							})
+						}
+						aria-pressed={usesComputerHistory}
+						title={INCLUDE_COMPUTER_HISTORY_COPY.description}
+						className="focus-ring flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium whitespace-nowrap transition-colors"
+						style={{
+							backgroundColor: usesComputerHistory
+								? `${theme.colors.accent}20`
+								: theme.colors.bgActivity,
+							color: usesComputerHistory ? theme.colors.accent : theme.colors.textDim,
+							border: `1px solid ${usesComputerHistory ? theme.colors.accent : theme.colors.border}`,
+						}}
+					>
+						<ScanEye className="w-3.5 h-3.5" />
+						Computer History
+					</button>
+				)}
+
 				{/* Regenerate button - only this disables during generation */}
 				<button
 					type="button"
@@ -602,6 +638,17 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 							{stats.agentCount === 1 ? 'agent' : 'agents'}
 						</span>
 					</div>
+					{!!stats.digestCount && (
+						<div className="flex items-center gap-1.5" style={{ color: theme.colors.textDim }}>
+							<ScanEye className="w-3.5 h-3.5" />
+							<span className="text-xs">
+								<span style={{ color: theme.colors.textMain, fontWeight: 600 }}>
+									{formatNumber(stats.digestCount)}
+								</span>{' '}
+								Computer History {stats.digestCount === 1 ? 'digest' : 'digests'}
+							</span>
+						</div>
+					)}
 					{stats.durationMs > 0 && (
 						<div className="flex items-center gap-1.5" style={{ color: theme.colors.textDim }}>
 							<Timer className="w-3.5 h-3.5" />

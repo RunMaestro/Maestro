@@ -9,6 +9,8 @@
  * several passages with a comment each.
  */
 
+import { markdownFenceFor } from '../../shared/stringUtils';
+
 /**
  * Render text as a Markdown block quote: every line gets a `> ` prefix, blank
  * lines inside the selection become a bare `>` so the quote does not split in
@@ -47,15 +49,6 @@ export function appendBlockToDraft(draft: string, block: string): string {
 	const trimmed = draft.replace(/\s+$/, '');
 	const prefix = trimmed ? `${trimmed}\n\n` : '';
 	return `${prefix}${body}\n\n`;
-}
-
-/**
- * A Markdown code fence that `body` cannot close early: one backtick longer
- * than the longest backtick run inside it, and never shorter than three.
- */
-export function markdownFenceFor(body: string): string {
-	const longestRun = Math.max(0, ...(body.match(/`+/g) ?? []).map((run) => run.length));
-	return '`'.repeat(Math.max(3, longestRun + 1));
 }
 
 /** A passage of a file, as the File Preview editor hands it to an agent. */

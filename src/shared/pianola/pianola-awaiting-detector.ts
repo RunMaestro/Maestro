@@ -36,7 +36,16 @@ const PERMISSION_RE =
 const QUESTION_INTENT_RE =
 	/\b(should i|shall i|which (?:one|option|approach|do you)|would you prefer|do you want|how (?:should|would) (?:i|we)|what (?:should|would) (?:i|we))\b/i;
 
-/** Words that signal the text is inviting a choice/decision. */
+/** Explicit request to pick. Counts anywhere in the text. */
+const CHOICE_REQUEST_RE =
+	/\b(please\s+(?:choose|pick|select)|(?:choose|pick|select)\s+(?:one|between|from|either|an?\s+option|an?\s+number)|(?:reply|respond|answer)(?:\s+with\s+|[ \t]+)\d|let\s+me\s+know\s+which|your\s+(?:choice|call|preference)|do\s+you\s+prefer|prefer\s+me\s+to)\b/i;
+
+/**
+ * Words that signal a choice, but only in a question or in the sentence that
+ * introduces the options. "or", "option" and "proceed" are ordinary prose
+ * anywhere else in a completion report, where a numbered list of finished work
+ * used to read as a list of choices and escalate to the user.
+ */
 const CHOICE_CONTEXT_RE = /\b(choose|choice|which|option|options|prefer|proceed|select|pick|or)\b/i;
 
 const LIST_LINE_RE = /^\s*(?:\d+[.)]|[-*•])\s+\S/;
@@ -58,10 +67,58 @@ export function closesOnQuestion(content: string): boolean {
 	return endsWithQuestionMark(content) || questionOverList(content) !== '';
 }
 
+/** A "?" that ends a question, not one inside a URL. Closing markup may follow it. */
+const QUESTION_END_RE = /\?(?=[\s*_~`"')\]]|$)/;
+
+/** Where a new sentence or list item starts. */
+const SENTENCE_START_RE = /[.!?]\s|\n\s*(?:\d+[.)]|[-*])\s/;
+
+/** The first item of a numbered list, on its own line or inline. */
+const FIRST_ITEM_RE = /(?:^|\s)1[.)]\s/;
+
+/** One line of a numbered list. */
+const NUMBERED_LINE_RE = /^\s*\d+[.)]\s/;
+
+/** A [keep/discard] pair that closes a line. */
+const CLOSING_PAIR_RE = /[[(][^[\]()]{0,60}\/[^[\]()]{0,60}[\])]$/;
+
+/** True if the last sentence of the text contains a choice word. */
+function endsOnChoiceWord(text: string): boolean {
+	return CHOICE_CONTEXT_RE.test(text.trimEnd().split(SENTENCE_START_RE).pop() ?? '');
+}
+
+/** True if some question, which may wrap over lines, contains a choice word. */
+function asksWithChoiceWord(content: string): boolean {
+	return content
+		.split(/\n\s*\n/)
+		.some((paragraph) => paragraph.split(QUESTION_END_RE).slice(0, -1).some(endsOnChoiceWord));
+}
+
+/** True if the sentence right before a list or a closing pair contains a choice word. */
+function introducesOptions(content: string): boolean {
+	let previousLine = '';
+	for (const rawLine of content.split('\n')) {
+		const line = rawLine.trim();
+		if (!line) continue;
+		const options =
+			line.match(FIRST_ITEM_RE) ??
+			(NUMBERED_LINE_RE.test(line) ? null : line.match(CLOSING_PAIR_RE));
+		if (options && endsOnChoiceWord(line.slice(0, options.index).trim() || previousLine)) {
+			return true;
+		}
+		previousLine = line;
+	}
+	return false;
+}
+
 /** True if the text reads like it is asking the user to decide. */
 export function looksLikeAsking(content: string): boolean {
 	return (
-		closesOnQuestion(content) || QUESTION_INTENT_RE.test(content) || CHOICE_CONTEXT_RE.test(content)
+		closesOnQuestion(content) ||
+		QUESTION_INTENT_RE.test(content) ||
+		CHOICE_REQUEST_RE.test(content) ||
+		asksWithChoiceWord(content) ||
+		introducesOptions(content)
 	);
 }
 

@@ -35,6 +35,7 @@ import {
 	type ProcessLockInfo,
 	type ProcessLockSpec,
 } from './lock';
+import { readTakeover } from './takeover-reservation';
 
 /**
  * Who holds the directory. `desktop` is the desktop app. `tui` is a TUI hosting
@@ -186,6 +187,22 @@ export function acquireDataDirLock(
 	// D: a live desktop (or host) has published its claim.
 	const live = readLiveCliServer(paths, deps);
 	if (live) return { ok: false, refusal: hostRunning(live, lock.holder(), true) };
+
+	// A desktop asked the last host to stop and is restarting to take its place.
+	const takeover = mode === 'desktop' ? null : readTakeover(paths.userDataDir, deps.now());
+	if (takeover) {
+		const label = `desktop pid ${takeover.pid}`;
+		return {
+			ok: false,
+			refusal: {
+				reason: 'host-running',
+				attachable: false,
+				host: { kind: 'desktop', pid: takeover.pid, startedAt: deps.now(), label },
+				message:
+					'Maestro Desktop is taking this data directory over from a headless host. Wait for it, then attach.',
+			},
+		};
+	}
 
 	// E: the lock itself.
 	let acquired;

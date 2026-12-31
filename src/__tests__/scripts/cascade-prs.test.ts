@@ -9,6 +9,7 @@ import {
 	prNote,
 	recentPrSearch,
 	reviewPrompt,
+	settlePrs,
 	triagePrs,
 } from '../../../scripts/lib/cascade-prs.mjs';
 
@@ -88,8 +89,40 @@ describe('reviewPrompt', () => {
 	it('pins each PR to the commit that was checked and leaves its title out', () => {
 		const prompt = reviewPrompt('rc', [ready]);
 		expect(prompt).toContain('#1 at abc123');
-		expect(prompt).toContain('--match-head-commit');
+		expect(prompt).toContain('node scripts/merge-pr.mjs <number> <the commit above>');
 		expect(prompt).not.toContain(ready.title);
+	});
+});
+
+describe('settlePrs', () => {
+	const since = Date.UTC(2026, 11, 30, 12);
+	const settle = (state: object) =>
+		settlePrs(
+			[ready],
+			[],
+			new Map([[1, { state: 'OPEN', isInMergeQueue: false, ...state }]]),
+			since
+		);
+
+	it('counts a PR as merged only once GitHub says so', () => {
+		expect(settle({ state: 'MERGED' }).merged).toEqual([ready]);
+		const queued = settle({ isInMergeQueue: true });
+		expect(queued.merged).toEqual([]);
+		expect(queued.held.map((pr: any) => pr.hold)).toEqual(['still in the merge queue']);
+	});
+
+	it('tells a PR the queue dropped from one the review declined', () => {
+		const dropped = settle({ leftQueueAt: '2026-12-30T12:30:00Z' });
+		expect(dropped.held.map((pr: any) => pr.hold)).toEqual(['dropped by the merge queue']);
+		expect(dropped.declined).toEqual([]);
+		expect(settle({}).declined).toEqual([ready]);
+		expect(settle({ leftQueueAt: '2026-12-29T12:30:00Z' }).declined).toEqual([ready]);
+	});
+
+	it('keeps the PRs that never went to review', () => {
+		const outside = { ...ready, number: 2, hold: 'outside contributor' };
+		const states = new Map([[1, { state: 'MERGED', isInMergeQueue: false }]]);
+		expect(settlePrs([ready], [outside], states, since).held).toEqual([outside]);
 	});
 });
 
@@ -108,6 +141,11 @@ describe('prNote', () => {
 		expect(note).toContain('held #2');
 		expect(note).toContain('#3, #5');
 		expect(note).not.toContain('#4');
+	});
+
+	it('names an approved PR that the merge queue did not merge', () => {
+		const held = [{ number: 6, hold: 'dropped by the merge queue' }];
+		expect(prNote('main', { merged: [], declined: [], held })).toContain('approved #6');
 	});
 
 	it('is silent when there is nothing to say', () => {

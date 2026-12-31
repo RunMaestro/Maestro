@@ -205,7 +205,7 @@ export async function tabNew(options: TabNewOptions): Promise<void> {
 	try {
 		const sessionId = await resolveDesktopAgentId(options.agent);
 		const payload = prompt
-			? { type: 'new_ai_tab_with_prompt', sessionId, prompt, background }
+			? { type: 'new_ai_tab_with_prompt', sessionId, prompt, background, automated: true }
 			: { type: 'new_tab', sessionId, background };
 		const responseType = prompt ? 'new_ai_tab_with_prompt_result' : 'new_tab_result';
 		const result = await sendSimpleCommand(payload, responseType);

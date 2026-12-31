@@ -1,9 +1,9 @@
 /**
  * Shared policy violation -> canvas node matching and safe-fix resolution.
  *
- * The editor's node badges, Jump to Node and safe-fix buttons all resolve a
- * violation through `matchPolicyViolationNodes`, so they agree on which node it
- * points at.
+ * The editor's node badges, its safe-fix buttons and the Safety tab's graph links
+ * all resolve a violation through `matchPolicyViolationNodes`, so they agree on
+ * which node it points at.
  */
 
 import {

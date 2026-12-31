@@ -2446,6 +2446,7 @@ class WsMaestroClient implements MaestroClient {
 		const turnOverrides = normalizeTurnOverrides(input.overrides);
 		if (turnOverrides) message.turnOverrides = turnOverrides;
 		if (input.held === true) message.held = true;
+		if (input.automated === true) message.automated = true;
 		if (input.agentContext || input.agentNotes) {
 			// A host too old to take the two fields would drop them, and the turn would answer
 			// without a consult's replies. It gets them in the message instead, as an SSH turn's
@@ -3091,7 +3092,20 @@ class WsMaestroClient implements MaestroClient {
 		if (refused) return refused;
 		const checked = validateGoalRunLaunch(input);
 		if (!checked.ok) return this.fail(method, 'invalid', checked.reason);
-		const { goal, exitCriteria, maxIterations, persistHours, model, effort } = checked.value;
+		const { goal, exitCriteria, verifyCommand, maxIterations, persistHours, model, effort } =
+			checked.value;
+		// An older host would drop the command and report work nobody checked as done.
+		if (verifyCommand) {
+			const capabilities = await this.hostCapabilities(method);
+			if (!capabilities.ok) return capabilities;
+			if (!capabilities.value.includes('goal-verify')) {
+				return this.fail(
+					method,
+					'unsupported',
+					'The host does not support a verify command, so nothing would check the result. Update Maestro there, or remove the command.'
+				);
+			}
+		}
 		return this.sendChecked(
 			method,
 			{
@@ -3099,6 +3113,7 @@ class WsMaestroClient implements MaestroClient {
 				sessionId: agentId,
 				goal,
 				...(exitCriteria ? { exitCriteria } : {}),
+				...(verifyCommand ? { verifyCommand } : {}),
 				...(maxIterations !== undefined ? { maxIterations } : {}),
 				...(typeof persistHours === 'number' ? { persistHours } : {}),
 				...(model ? { model } : {}),
@@ -3348,6 +3363,13 @@ class WsMaestroClient implements MaestroClient {
 			}
 			if (input.agentRun.shell && !capabilities.value.includes('shell-command')) {
 				return this.fail(method, 'unsupported', SHELL_COMMAND_UNSUPPORTED);
+			}
+			if (input.agentRun.shell?.goalVerify && !capabilities.value.includes('goal-verify')) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host is too old to run a verify command. Update Maestro on it.'
+				);
 			}
 		}
 		const timeoutMs = input.agentRun

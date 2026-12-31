@@ -36,3 +36,16 @@ export function fillDaySeries<T extends { date: string }>(
 	for (const row of rows) byDate.set(row.date, row);
 	return localDaysBetween(startYmd, endYmd).map((date) => byDate.get(date) ?? empty(date));
 }
+
+/** Longest run of consecutive days in an ascending, de-duplicated list of local `YYYY-MM-DD` keys. */
+export function longestDayStreak(activeDays: readonly string[]): number {
+	let longest = 0;
+	let run = 0;
+	let previous: string | null = null;
+	for (const day of activeDays) {
+		run = previous !== null && addLocalDays(previous, 1) === day ? run + 1 : 1;
+		longest = Math.max(longest, run);
+		previous = day;
+	}
+	return longest;
+}

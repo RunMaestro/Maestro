@@ -2,8 +2,8 @@
  * useGoalDrivenConfig Hook
  *
  * Extracted from BatchRunnerModal.tsx to manage Goal-Driven Auto Run state:
- * the active tab (Spec vs Goal), the goal text, exit criteria, max
- * iterations, and the persistence window in hours, plus debounced persistence
+ * the active tab (Spec vs Goal), the goal text, exit criteria, verify command,
+ * max iterations, and the persistence window in hours, plus debounced persistence
  * back onto the session so the modal reopens with the same inputs.
  */
 
@@ -12,6 +12,7 @@ import type { Session } from '../../types';
 import { useDebouncedCallback } from '../utils/useThrottle';
 import { updateSessionWith } from '../../stores/sessionStore';
 import { goalPersistHoursProblem } from '../../../shared/goalDriven/goalPersistence';
+import { goalVerifyCommandField } from '../../../shared/goalDriven/goalVerification';
 
 export interface UseGoalDrivenConfigDeps {
 	sessionId: string;
@@ -25,6 +26,8 @@ export interface UseGoalDrivenConfigReturn {
 	setGoal: React.Dispatch<React.SetStateAction<string>>;
 	exitCriteria: string;
 	setExitCriteria: React.Dispatch<React.SetStateAction<string>>;
+	verifyCommand: string;
+	setVerifyCommand: React.Dispatch<React.SetStateAction<string>>;
 	maxIterations: number | null;
 	setMaxIterations: React.Dispatch<React.SetStateAction<number | null>>;
 	/** Hours the run persists whatever the agent reports (one of `GOAL_PERSIST_HOURS_STEPS`); `null` = off. */
@@ -48,6 +51,9 @@ export function useGoalDrivenConfig({
 	const [exitCriteria, setExitCriteria] = useState(
 		() => activeSession?.autoRunGoalConfig?.exitCriteria ?? ''
 	);
+	const [verifyCommand, setVerifyCommand] = useState(
+		() => activeSession?.autoRunGoalConfig?.verifyCommand ?? ''
+	);
 	const [maxIterations, setMaxIterations] = useState<number | null>(
 		() => activeSession?.autoRunGoalConfig?.maxIterations ?? null
 	);
@@ -62,14 +68,25 @@ export function useGoalDrivenConfig({
 	// updateSessionWith helper (NOT a hand-rolled setSessions map). Debounced so
 	// typing into the goal/exit fields doesn't thrash the session store.
 	const { debouncedCallback: debouncedPersistGoalConfig, flush: flushGoalConfig } =
-		useDebouncedCallback(() => {
-			updateSessionWith(sessionId, (s) => ({
-				...s,
-				autoRunDriveMode: autoRunMode,
-				// Days, never the resolved deadline: each launch opens its own window.
-				autoRunGoalConfig: { goal, exitCriteria, maxIterations, persistHours },
-			}));
-		}, 500);
+		useDebouncedCallback(
+			() => {
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					autoRunDriveMode: autoRunMode,
+					autoRunGoalConfig: {
+						goal,
+						exitCriteria,
+						...goalVerifyCommandField(verifyCommand),
+						maxIterations,
+						// Days, never the resolved deadline: each launch opens its own window.
+						persistHours,
+					},
+				}));
+			},
+			500,
+			// The dialog is replaced when another agent becomes active.
+			{ flushOnUnmount: true }
+		);
 
 	// Save shortly after the user stops editing or switches tabs. Skip the very
 	// first run so seeding from the session doesn't immediately write the same
@@ -81,7 +98,15 @@ export function useGoalDrivenConfig({
 			return;
 		}
 		debouncedPersistGoalConfig();
-	}, [autoRunMode, goal, exitCriteria, maxIterations, persistHours, debouncedPersistGoalConfig]);
+	}, [
+		autoRunMode,
+		goal,
+		exitCriteria,
+		verifyCommand,
+		maxIterations,
+		persistHours,
+		debouncedPersistGoalConfig,
+	]);
 
 	return {
 		autoRunMode,
@@ -90,6 +115,8 @@ export function useGoalDrivenConfig({
 		setGoal,
 		exitCriteria,
 		setExitCriteria,
+		verifyCommand,
+		setVerifyCommand,
 		maxIterations,
 		setMaxIterations,
 		persistHours,

@@ -234,6 +234,26 @@ describe('Computer History flag writes', () => {
 			bridgeGuardViolation('fs:readFile', [path.join(userData, 'computer-history', 'index.jsonl')])
 		).toMatch(/may not touch computer-history/);
 	});
+
+	it("refuses a browser changing whether Director's Notes reads Computer History", async () => {
+		const write = (key: string, value: unknown) =>
+			bridgeGuardViolation('settings:set', [key, value]);
+		expect(write('directorNotesSettings', { includeComputerHistory: true })).toMatch(/desktop app/);
+		expect(write('directorNotesSettings.includeComputerHistory', true)).toMatch(/desktop app/);
+		expect(
+			await bridgeGuardViolationAsync('settings:set', [
+				'directorNotesSettings',
+				{ includeComputerHistory: true },
+			])
+		).toMatch(/desktop app/);
+		// Every other Director's Notes setting is still the browser's to save.
+		expect(write('directorNotesSettings', { defaultLookbackDays: 3 })).toBeNull();
+		ctx = { ...ctx, directorNotesSettings: { includeComputerHistory: true } };
+		expect(
+			write('directorNotesSettings', { defaultLookbackDays: 3, includeComputerHistory: true })
+		).toBeNull();
+		expect(write('directorNotesSettings', { defaultLookbackDays: 3 })).toMatch(/desktop app/);
+	});
 });
 
 describe('findProtectedPathArgAsync & bridgeGuardViolationAsync', () => {

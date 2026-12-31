@@ -3,7 +3,7 @@
  * `maestro-cli stats-*` verbs.
  *
  * Handles: get_delegation_stats, get_cue_stats, get_plan_usage,
- * get_agent_count_stats, get_activity_stats, stats_export.
+ * get_agent_count_stats, get_activity_stats, get_season_review, stats_export.
  *
  * Every handler calls the same main-process function the dashboard's IPC
  * handler does (`src/main/stats/usage-dashboard-reads.ts`,
@@ -13,11 +13,19 @@
 import { app } from 'electron';
 import { errorText } from '../../../../shared/serializeError';
 import type { StatsTimeRange, UsageExportFormat } from '../../../../shared/stats-types';
+import {
+	SEASON_REVIEW_CLOSED_MESSAGE,
+	hasSeasonFilm,
+	isSeasonReviewOpen,
+} from '../../../../shared/seasonReview';
+import { planSeasonReview } from '../../../../shared/seasonReviewPlan';
+import { encoreDisabledMessage } from '../../../../shared/encoreFeatureDefaults';
 import { getSettingsStore } from '../../../stores/getters';
 import {
 	getAgentCountStats,
 	getDelegationStats,
 	getPlanUsageReport,
+	getSeasonReview,
 	getUsageActivityStats,
 	getUsageDashboardCueStats,
 } from '../../../stats/usage-dashboard-reads';
@@ -154,6 +162,35 @@ export function handleGetActivityStats(
 	}
 }
 
+/**
+ * get_season_review - the year's stats behind the Season in Review film, and the
+ * cast and figures the film draws from them (null when the year is too short).
+ */
+export function handleGetSeasonReview(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	try {
+		const stats = getSeasonReview(getSettingsStore());
+		if (!stats) {
+			fail(
+				ctx,
+				client,
+				message,
+				isSeasonReviewOpen() ? encoreDisabledMessage('usageStats') : SEASON_REVIEW_CLOSED_MESSAGE
+			);
+			return;
+		}
+		reply(ctx, client, message, 'season_review', {
+			stats,
+			film: hasSeasonFilm(stats) ? planSeasonReview(stats) : null,
+		});
+	} catch (error) {
+		fail(ctx, client, message, `Failed to read Season in Review: ${errorText(error)}`);
+	}
+}
+
 /** stats_export - write the dashboard export to an absolute path. */
 export function handleStatsExport(
 	ctx: MessageHandlerContext,
@@ -184,5 +221,6 @@ export const USAGE_DASHBOARD_HANDLERS: Record<string, MessageHandlerFn> = {
 	get_plan_usage: handleGetPlanUsage,
 	get_agent_count_stats: handleGetAgentCountStats,
 	get_activity_stats: handleGetActivityStats,
+	get_season_review: handleGetSeasonReview,
 	stats_export: handleStatsExport,
 };

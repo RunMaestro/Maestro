@@ -58,9 +58,11 @@ export function createDirectorNotesApi() {
 		// lookback parameter controls the window - `null` for "all time",
 		// or hours back from "now". Each (bucketCount, lookback) pair gets
 		// its own cached aggregate keyed by composite source fingerprint.
-		getGraphData: invoke<[bucketCount: number, lookbackHours: number | null], UnifiedGraphData>(
-			'getGraphData'
-		),
+		// `agentIds` narrows the graph to those agents (uncached).
+		getGraphData: invoke<
+			[bucketCount: number, lookbackHours: number | null, agentIds?: string[]],
+			UnifiedGraphData
+		>('getGraphData'),
 
 		// Deterministic Rich Mode stats computed in the main process over history
 		// entries: success/failure ratios, per-agent activity, timeline buckets,

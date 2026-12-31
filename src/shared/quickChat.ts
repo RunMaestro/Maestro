@@ -387,8 +387,12 @@ export type QuickChatCommand =
 	/** Show the agent's reasoning (`on`, `sticky`) or not; `cycle` steps off, on, sticky. Remembered. */
 	| { type: 'setThinking'; mode: ThinkingMode | 'cycle' }
 	| { type: 'setAgent'; agentId: string }
-	/** Open a tab in Maestro: the one `messageId` went to, else the latest. */
-	| { type: 'reveal'; messageId?: string }
+	/**
+	 * Open a tab in Maestro: the one `messageId` went to, else the latest.
+	 * `background`: the tab gets its chip, but no window on this computer moves,
+	 * because the asker shows the tab on their own screen (Remote Control).
+	 */
+	| { type: 'reveal'; messageId?: string; background?: boolean }
 	/** Stop every reply in progress and withdraw every message still queued. */
 	| { type: 'stop' }
 	/**
