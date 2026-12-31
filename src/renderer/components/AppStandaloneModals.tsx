@@ -13,6 +13,7 @@ import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useTabStore } from '../stores/tabStore';
 import { useMessageGistStore } from '../stores/messageGistStore';
 import { useActiveSession } from '../hooks/session/useActiveSession';
+import { OneTimeAnnouncementModal } from './OneTimeAnnouncementModal';
 import { useSessionStore } from '../stores/sessionStore';
 import { filterLiveAgents } from '../../shared/agentVisibility';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
@@ -45,6 +46,14 @@ import type { UnifiedHistoryTabProps } from './DirectorNotes/UnifiedHistoryTab';
 
 import { NotificationCenterHost } from './NotificationCenter';
 import { LinkStationModalHost } from './LinkStationModal';
+import { useRemoteAccessVisibility } from './RemoteDesktopAccess/useRemoteAccessVisibility';
+const RemoteDesktopAccessModal = createRetryableLazy(async () => ({
+	default: (await import('./RemoteDesktopAccess/RemoteDesktopAccessModal'))
+		.RemoteDesktopAccessModal,
+}));
+const SeasonReviewModal = createRetryableLazy(async () => ({
+	default: (await import('./SeasonReview/SeasonReviewModal')).SeasonReviewModal,
+}));
 const DebugPackageModal = createRetryableLazy(async () => ({
 	default: (await import('./DebugPackageModal')).DebugPackageModal,
 }));
@@ -446,6 +455,9 @@ function AppStandaloneModalsInner({
 	const moveToHostOpen = useModalStore(selectModalOpen('moveToHost'));
 	const addHostedAgentOpen = useModalStore(selectModalOpen('addHostedAgent'));
 	const linkStationOpen = useModalStore(selectModalOpen('linkStation'));
+	const remoteDesktopAccessOpen = useModalStore(selectModalOpen('remoteDesktopAccess'));
+	const seasonReviewOpen = useModalStore(selectModalOpen('seasonReview'));
+	useRemoteAccessVisibility();
 	const gitRunnerOpen = useModalStore(selectModalOpen('gitCommandRunner'));
 	const gitRunnerData = useModalStore(selectModalData('gitCommandRunner'));
 	const branchSwitcherOpen = useModalStore(selectModalOpen('branchSwitcher'));
@@ -544,10 +556,33 @@ function AppStandaloneModalsInner({
 				{addHostedAgentOpen && <AddHostedAgentModalHost theme={theme} />}
 			</LazyBoundary>
 			{linkStationOpen && <LinkStationModalHost theme={theme} />}
+			<LazyBoundary
+				errorFallback={
+					remoteDesktopAccessOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Remote Desktop Access',
+								modalCloser('remoteDesktopAccess')
+							)
+						: null
+				}
+			>
+				{remoteDesktopAccessOpen && <RemoteDesktopAccessModal theme={theme} />}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					seasonReviewOpen
+						? renderLazyModalErrorFallback(theme, 'Season in Review', modalCloser('seasonReview'))
+						: null
+				}
+			>
+				{seasonReviewOpen && <SeasonReviewModal theme={theme} />}
+			</LazyBoundary>
 			{notificationCenterEnabled && notificationCenterOpen && (
 				<NotificationCenterHost theme={theme} />
 			)}
 			<DraftMessagesModalHost theme={theme} />
+			<OneTimeAnnouncementModal theme={theme} />
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			<LazyBoundary
 				errorFallback={

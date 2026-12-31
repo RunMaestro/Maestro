@@ -24,6 +24,24 @@ export const RECALL_PREVIEW_SHARE = 0.48;
 /** The results list never gets narrower than this. */
 export const RECALL_RESULTS_MIN_WIDTH = 280;
 
+/** Minimum modal, search-bar, and timeline widths to place the time strip beside the search box. */
+export const RECALL_INLINE_TIMELINE_MIN_BODY = 980;
+export const RECALL_INLINE_TIMELINE_MIN_SEARCH = 420;
+export const RECALL_INLINE_TIMELINE_MIN_TIMELINE = 360;
+
+/**
+ * Place the time strip beside the search box (aligned over the preview column)
+ * when the modal, search side, and timeline side all have enough room.
+ * Otherwise stack the strip full-width below the search box.
+ */
+export function shouldInlineRecallTimeline(bodyWidth: number, previewWidth: number): boolean {
+	return (
+		bodyWidth >= RECALL_INLINE_TIMELINE_MIN_BODY &&
+		previewWidth >= RECALL_INLINE_TIMELINE_MIN_TIMELINE &&
+		bodyWidth - previewWidth >= RECALL_INLINE_TIMELINE_MIN_SEARCH
+	);
+}
+
 export interface RecallColumnLayout {
 	/** Widths to render. */
 	facetWidth: number;

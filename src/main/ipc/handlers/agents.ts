@@ -22,6 +22,7 @@ import { capabilitySnapshots } from '../../agents/capability-snapshot';
 import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
 import { readCodexAccountAccess } from '../../agents/codex-model-access';
 import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
+import { hasPerModelEffort } from '../../../shared/opencodeModelVariant';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { discoverCodexSkills, type CodexSkillsRemote } from '../../agents/codex-skills';
@@ -51,6 +52,7 @@ import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../..
 import {
 	agentEnvOverRemote,
 	buildSshCommand,
+	execSshProbe,
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
 import { createTtlPromiseCache } from '../../utils/ttl-promise-cache';
@@ -58,7 +60,6 @@ import { shellEscapeRemotePath } from '../../utils/shell-escape';
 import {
 	discoverAgentModels,
 	discoverModelsRemote,
-	execSshWithTimeout,
 	SSH_MODEL_TIMEOUT_MS,
 } from '../../agents/model-discovery';
 import { SshRemoteConfig } from '../../../shared/types';
@@ -592,7 +593,7 @@ async function discoverCodexDiskRemote(
 
 	try {
 		const sshCommand = await buildSshCommand(effectiveRemote, remoteOptions);
-		const result = await execSshWithTimeout(
+		const result = await execSshProbe(
 			effectiveRemote,
 			sshCommand,
 			SSH_MODEL_TIMEOUT_MS,
@@ -857,7 +858,7 @@ async function discoverOpenCodeSlashCommandsRemote(
 
 	try {
 		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		const result = await execSshWithTimeout(
+		const result = await execSshProbe(
 			sshRemote,
 			sshCommand,
 			SSH_MODEL_TIMEOUT_MS,
@@ -1643,7 +1644,8 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			async (
 				agentId: string | AgentDiscoveryRequest,
 				optionKey: string,
-				forceRefresh?: boolean
+				forceRefresh?: boolean,
+				model?: string
 			) => {
 				if (typeof agentId !== 'string') return discoverSelectedOptions(agentId, optionKey);
 				if (agentId === 'grok') {
@@ -1652,7 +1654,18 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					);
 				}
 				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
-				return agentDetector.discoverConfigOptions(agentId, optionKey, forceRefresh ?? false);
+				if (!hasPerModelEffort(agentId)) {
+					return agentDetector.discoverConfigOptions(agentId, optionKey, forceRefresh ?? false);
+				}
+				// No model named: the turn would run the provider-level configured one.
+				const configured = agentConfigsStore.get('configs', {})[agentId]?.model;
+				return agentDetector.discoverConfigOptions(
+					agentId,
+					optionKey,
+					forceRefresh ?? false,
+					undefined,
+					model || (typeof configured === 'string' ? configured : undefined)
+				);
 			}
 		)
 	);

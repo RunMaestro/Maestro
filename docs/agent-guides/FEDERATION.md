@@ -122,6 +122,14 @@ A disconnect or removal of the SSH configuration leaves the last known rows in p
 
 Station-created rows show read-only SSH ownership in Edit Agent. Change their working directory on the owning station. Use **Unlink Station** to remove those rows from this desktop. Independently added or lifted rows keep their individual controls, including when a linked station displays them.
 
+## The host on this computer
+
+A desktop opened beside a headless host (**Open alongside** in the hand-over window, or `--attach-host`) shows that host as a linked station with the ID `local:host`. `claimStartupDataDir()` moves the app to its own profile, so the host stays the only writer of its data directory. `localHostStation()` is synthesized at start and never stored with the paired stations, and `acquireLocalHostLease()` reads the host's port from its discovery file.
+
+Its rows carry no station SSH configuration: the files, git, and terminals are on this computer. A row keeps the SSH configuration that the host itself uses. The ID does not start with `paired:`, so the refusals for paired stations do not apply.
+
+An agent record made in the attached profile would disappear when the window takes the host over. Every path that creates an agent asks `isAttachedToHost()` or `refuseAgentOutsideHost()` first (`src/renderer/services/attachedHost.ts`). A new path must do the same.
+
 ## Terminals on a paired station
 
 A station paired without SSH has no terminal tab. `stationTerminalRefusal()` names the host, and every path that would create a tab asks it first: Cmd+J and the tab menu (`tabStore.createTerminalTab`), the mode toggle, tiling, a code block's Run button, and `maestro-cli open-terminal`. Main refuses `process:spawnTerminalTab` for such an agent as well, because a local shell would be on the wrong computer.

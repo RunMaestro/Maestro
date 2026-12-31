@@ -352,9 +352,8 @@ describe('requestTabAutoNameForMessage', () => {
 		expect(generateTabName).not.toHaveBeenCalled();
 	});
 
-	it('never names a consult tab', () => {
-		// A consult tab already reads `↩ <Agent>`, and its text was written by the
-		// asking agent.
+	it('leaves a consult tab to requestConsultTabAutoName', () => {
+		// This path would write a name without the `↩ <Agent>` prefix.
 		const tab = createMockAITab({
 			id: 'tab-1',
 			name: null,

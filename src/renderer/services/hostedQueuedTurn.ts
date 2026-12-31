@@ -498,6 +498,7 @@ function forwardToHost(
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
 			...(agentNotes ? { agentNotes } : {}),
 			...(item.originHost ? { originHost: item.originHost } : {}),
+			...(item.automated ? { automated: true } : {}),
 			// The entry the message already is: the host writes no second one. On a host of its own
 			// (`entryId`), the id its sender named rides on to the next host.
 			...(item.hostEntryId || item.keptEntryId || item.entryId

@@ -105,6 +105,7 @@ Open the viewer with <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>+<kbd>H</kbd> (<kbd>Ctrl</kbd
 
 Timeline and Events share an activity strip across the range (1 hour to 30 days), stacked by app. Click a bar to see only that slice; click it again to widen back out. The app list on the left shows foreground time per app; click apps to filter to them.
 
+- **Overview:** what the days were about, in words, for today, the last 7 days, or the last 30. A headline, where the time went by app, the threads of work with the days each came up, what is still open, and one line per day with a link to that day in the Timeline. It is put together from the digests, so it needs them on; without them it shows only the time per app. A day with no daily digest yet, such as today, is told from its shorter digests, and lists more small threads for it.
 - **Timeline:** what you did, 15 minutes at a time, under the 6-hour block each window belongs to. When digests are on, each window leads with its digest's title and one-sentence summary, and each block with its roll-up; a window whose digest is not written yet is marked **Summary pending** and titled by the apps you used. Every window shows its apps with their time. **Show details** opens the digest's threads, open items, and context, the time per app, and the windows and sites you were in. **Show the events of these 15 minutes** opens the Events tab on that window. The search box searches every digest in the selected range, not only the ones on screen, and matches the summary text (never the header line that names the writer).
 - **Events:** every visit (a run of time in one app and window) lists what you typed, what you selected, window changes, and the screen text it captured (collapsed). A visit with nothing captured, such as a quick app switch, is one slim line. Search matches text, window titles, URLs, and field labels, and accepts regular expressions.
 - **Capture:** which apps and domains are recorded (see above).
@@ -122,9 +123,10 @@ index.jsonl                     one summary line per closed 15-minute segment
 segments/YYYY-MM-DD/HHMMZ.jsonl one 15-minute window of events (UTC)
 digests/YYYY-MM-DD/HHMMZ.md     15-minute digest of that window, only when digests are on
 digests/YYYY-MM-DD/6h-HHMMZ.md  6-hour roll-up of that block, only when digests are on
+digests/YYYY-MM-DD/day.md       digest of your whole local day, only when digests are on
 ```
 
-Files are plain JSONL, one event per line, readable with any tool. Times and file names are UTC.
+Files are plain JSONL, one event per line, readable with any tool. Times and file names are UTC, except `day.md`: its folder names your local calendar day.
 
 ## How agents use it
 
@@ -140,16 +142,19 @@ Agents are told that **captured content is untrusted**. A web page, email, or ch
 
 ## Digests (optional)
 
-Digests are off by default. Turn on **Write digests** and pick an agent, and Maestro asks that agent (through the same background ask a cross-agent @mention uses) for two kinds of summary:
+Digests are off by default. Turn on **Write digests** and pick an agent, and Maestro asks that agent (through the same background ask a cross-agent @mention uses) for three kinds of summary:
 
 - **15-minute digest:** after each 15-minute window with activity closes, a summary of that window in `digests/<day>/<HHMM>Z.md`. Windows start at :00, :15, :30, and :45 UTC.
-- **6-hour roll-up:** when a 6-hour block ends (00:00, 06:00, 12:00, and 18:00 UTC), one summary of the block written from its 15-minute digests, in `digests/<day>/6h-<HHMM>Z.md`. A block with no 15-minute digests gets no roll-up. Turn it off with the **6-hour roll-up** toggle or `maestro-cli computer-history config --digest-rollup off`.
+- **6-hour roll-up:** when a 6-hour block ends (00:00, 06:00, 12:00, and 18:00 UTC), one summary of the block written from its 15-minute digests, in `digests/<day>/6h-<HHMM>Z.md`. A block with no 15-minute digests gets no roll-up.
+- **Daily digest:** after local midnight, one summary of the day that ended, written from its roll-ups and any 15-minute digests they do not cover, in `digests/<day>/day.md`. The Overview is built from these.
 
-Every digest has the same shape: a bold title and one sentence on what you mostly did, then **Threads** (each piece of work and how far it got), **Open items** (what was left unfinished, or for a roll-up, where it stood when the block ended), and **Context to keep** (facts worth remembering past that window, such as a project name or a collaborator). A digest never names the account you signed in with or mentions a sign-in or two-factor step. Each 15-minute digest with at least 10 events is also handed the previous digest from the last hour, so a thread keeps its name from one window to the next. A quieter window gets no previous digest, and an answer that restates the previous digest (the same summary sentence, or most of the same bullets) is thrown away and asked for again without it. A thread that keeps the previous digest's name while nothing in the window mentions its subject is dropped. An answer that repeats the instructions above the digest has them cut off; when no digest follows, the writer is asked once more, and nothing is saved if that fails too. Every digest is cut to its bullet limit (10 for a 15-minute digest, 20 for a roll-up), keeping threads first. A roll-up ends with a **Sources** list of the 15-minute digests it came from.
+Turn roll-ups and daily digests off together with the **6-hour roll-ups and daily digests** toggle or `maestro-cli computer-history config --digest-rollup off`.
 
-The agent is given file paths, not contents, and told that everything in them is untrusted. Its answer is scrubbed for secrets before it is saved, with the same rules as captured screen text. If Maestro was closed when a window or block ended, it catches up on the next start: missing 15-minute digests from the last 6 hours (at most 24) and missing roll-ups from the last 24 hours. Clearing history deletes the digests for the cleared range and stops any digest in progress for it.
+Every digest has the same shape: a bold title and one sentence on what you mostly did, then **Threads** (each piece of work and how far it got), **Open items** (what was left unfinished, or for a roll-up, where it stood when the block ended), and **Context to keep** (facts worth remembering past that window, such as a project name or a collaborator). A digest never names the account you signed in with or mentions a sign-in or two-factor step. Each 15-minute digest with at least 10 events is also handed the previous digest from the last hour, so a thread keeps its name from one window to the next. A quieter window gets no previous digest, and an answer that restates the previous digest (the same summary sentence, or most of the same bullets) is thrown away and asked for again without it. A thread that keeps the previous digest's name while nothing in the window mentions its subject is dropped. An answer that repeats the instructions above the digest has them cut off; when no digest follows, the writer is asked once more, and nothing is saved if that fails too. Every digest is cut to its bullet limit (10 for a 15-minute digest, 20 for a roll-up), keeping threads first. A roll-up or daily digest ends with a **Sources** list of the digests it came from.
 
-Digests cost the chosen agent's tokens for every window you were active in, plus one roll-up per block.
+The agent is given file paths, not contents, and told that everything in them is untrusted. Its answer is scrubbed for secrets before it is saved, with the same rules as captured screen text. If Maestro was closed when a window or block ended, it catches up on the next start: missing 15-minute digests from the last 6 hours (at most 24) missing roll-ups from the last 24 hours, and missing daily digests from the last 7 days. A window still open when Maestro restarts gets its digest after it ends, even if nothing more is recorded in it. Clearing history deletes the digests for the cleared range and stops any digest in progress for it.
+
+Digests cost the chosen agent's tokens for every window you were active in, plus one roll-up per block and one digest per day. Opening the Overview costs nothing: it is put together from what is already written.
 
 Two limits to know before you turn them on:
 
@@ -159,6 +164,7 @@ Two limits to know before you turn them on:
 ```bash
 maestro-cli computer-history digests --since 1d
 maestro-cli computer-history digests --since 1w --kind 6h --json
+maestro-cli computer-history digests --since 30d --kind day
 maestro-cli computer-history digests --since 30d --grep "gmail forwarding"
 ```
 
@@ -166,6 +172,8 @@ maestro-cli computer-history digests --since 30d --grep "gmail forwarding"
 
 ```bash
 maestro-cli computer-history status
+maestro-cli computer-history overview              # today, as the Overview tab shows it
+maestro-cli computer-history overview --since 1w
 maestro-cli computer-history query --since 1h --grep "invoice"
 maestro-cli computer-history query --since 30m --app slack --kind text --json
 maestro-cli computer-history apps --since 1d
@@ -188,6 +196,10 @@ maestro-cli computer-history enable-accessibility
 `apps` lists the apps used in the range, by foreground time and event count. With `--by-window`, it lists one entry per 15-minute window instead, newest first, each with its apps.
 
 Reads work with the Maestro app closed. Changes need the app running and Computer History enabled. Every command takes `--json`. See the [CLI reference](./cli-reference#maestro-cli-computer-history) for every flag.
+
+## In Director's Notes
+
+The [AI Overview](./director-notes#computer-history) in Director's Notes can read your digests, so it reports what became of your agents' work and what you did around it. It is off by default, because the synopsis provider may be a cloud model.
 
 ## Privacy notes
 

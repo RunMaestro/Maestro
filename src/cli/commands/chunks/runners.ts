@@ -21,6 +21,15 @@ export async function goalRunLazy(
 	return goalRun(agentId, goal, options);
 }
 
+export async function goalVerifyLazy(
+	agentId: string,
+	command: string,
+	options: Record<string, unknown>
+): Promise<void> {
+	const { goalVerify } = await import('../goal-verify');
+	return goalVerify(agentId, command, options);
+}
+
 export async function runDocLazy(docs: string[], options: Record<string, unknown>): Promise<void> {
 	const { runDoc } = await import('../run-doc');
 	return runDoc(docs, options as never);

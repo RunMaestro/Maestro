@@ -26,7 +26,7 @@ import { logger } from './utils/logger';
 import { fetchWithTimeout } from './utils/fetchWithTimeout';
 
 const CHECKIN_ENDPOINT = 'https://runmaestro.ai/api/telemetry/checkin';
-const CHECKIN_ID_FILE = 'checkin-id.json';
+export const CHECKIN_ID_FILE = 'checkin-id.json';
 const CHECKIN_TIMEOUT_MS = 5000;
 
 interface CheckinIdFile {

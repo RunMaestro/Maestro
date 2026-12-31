@@ -21,6 +21,16 @@ import type {
 } from './types';
 import { GOAL_RUN_HARD_ITERATION_CAP, STALL_THRESHOLD } from './types';
 import { describeGoalPersistence, goalPersistUntil, isGoalPersisting } from './goalPersistence';
+import {
+	capUnverifiedProgress,
+	describeRejectedClaim,
+	describeRepeatedVerifyFailure,
+	describeVerifiedCompletion,
+	goalVerifyCommand,
+	goalVerifyPassed,
+	isRepeatedGoalVerifyFailure,
+	lastGoalVerification,
+} from './goalVerification';
 
 /**
  * Resolve one iteration's progress for both consumers of it.
@@ -97,10 +107,12 @@ function detectStall(series: number[]): boolean {
  * detail names that same number. The latest raw report would name the dip: a
  * run that reported 48, 42, 36 showed 48% everywhere and then stopped with
  * "stuck at 36%". `Math.round(max)` equals the running max of rounded values,
- * so this is exactly the displayed figure.
+ * so this is exactly the displayed figure. A run whose latest check failed is
+ * held under 100, as its bar is.
  */
-function stalledAtPercent(series: number[]): number {
-	return Math.round(Math.max(0, ...series));
+function stalledAtPercent(history: GoalIterationRecord[], config: GoalRunConfig): number {
+	const highWaterMark = Math.round(Math.max(0, ...normalizeProgressSeries(history)));
+	return capUnverifiedProgress(highWaterMark, config, history);
 }
 
 /**
@@ -182,23 +194,46 @@ export function goalSafetyCapDecision(
 	};
 }
 
+/** The stop at the end of a persistence window whose run did not complete its goal. */
+function persistedDecision(
+	history: GoalIterationRecord[],
+	config: GoalRunConfig,
+	persistence: string,
+	rejectedClaim?: string
+): GoalExitDecision {
+	return {
+		action: 'stop',
+		reason: 'persisted',
+		// The percent the user saw: the whole-percent high-water mark.
+		detail: `Persisted for the full window (${persistence}); progress ${stalledAtPercent(history, config)}%.${
+			rejectedClaim ? ` ${rejectedClaim}` : ''
+		}`,
+	};
+}
+
 /**
  * Evaluate whether a goal-driven run should continue or stop.
  *
  * While the run's persistence window is open (`isGoalPersisting` at
- * `context.now`), nothing below stops it: it continues. Once the window has
- * closed, a completion still reads as `completed`; anything else stops as
- * `persisted` (the window ran its full length).
+ * `context.now`), nothing below stops it: it continues, whatever a check said.
+ * Once the window has closed the run always ends:
+ *   - with a verify command, the last claim decides: its check passed = `completed`,
+ *     it failed (or nothing was ever claimed) = `persisted`;
+ *   - without one, a completion still reads as `completed` and anything else
+ *     stops as `persisted` (the window ran its full length).
  *
  * Otherwise stop conditions are checked in strict priority order; the first match wins:
- *   1. Completion    - latest `complete` (or `progress === 100`), unless work the
+ *   1. Completion    - latest `complete` (or `progress === 100`); with a verify
+ *                      command, only when its check passed. Not while work the
  *                      run delegated is still running: a goal is not done while
  *                      its delegates are mid-work, so the run waits for them and
  *                      lets one more iteration judge what came back
- *   2. Deadlock      - latest `deadlock`
- *   3. Max iterations - finite `config.maxIterations` reached
- *   4. Stall          - no upward progress across the last `STALL_THRESHOLD` records
- *   5. otherwise      - continue
+ *   2. Verification failed - the check rejected this claim the same way as the
+ *                      one before it, with no delegated work left to change that
+ *   3. Deadlock      - latest `deadlock`
+ *   4. Max iterations - finite `config.maxIterations` reached
+ *   5. Stall          - no upward progress across the last `STALL_THRESHOLD` records
+ *   6. otherwise      - continue
  *
  * `detail` is a concise, human-readable string surfaced in History.
  */
@@ -219,30 +254,61 @@ export function evaluateGoalExit(
 	}
 
 	const latest = history[history.length - 1];
+	const persistence = describeGoalPersistence(config);
+	const hasVerifyCommand = goalVerifyCommand(config) !== undefined;
+
+	// The window has closed on a run with a verify command. The last claim decides,
+	// from whichever iteration made it: the iterations after a pass were told to
+	// keep improving, so the last one often claims nothing.
+	if (persistence !== null && hasVerifyCommand) {
+		const lastCheck = lastGoalVerification(history);
+		if (lastCheck && goalVerifyPassed(lastCheck)) {
+			return {
+				action: 'stop',
+				reason: 'completed',
+				detail: `${describeVerifiedCompletion(lastCheck)} Persisted for the full window (${persistence}).`,
+			};
+		}
+		return persistedDecision(
+			history,
+			config,
+			persistence,
+			lastCheck && describeRejectedClaim(lastCheck)
+		);
+	}
 
 	// 1. Completion beats everything, including a simultaneous iteration cap.
+	// With a verify command the claim alone is not enough: a claim whose check
+	// failed, or never ran, falls through to the rules below.
+	const check = latest.verification;
 	const delegatesStillWorking = (context.pendingDelegations ?? 0) > 0;
 	if ((latest.complete || latest.progress === 100) && !delegatesStillWorking) {
+		if (!hasVerifyCommand) {
+			return {
+				action: 'stop',
+				reason: 'completed',
+				detail: `Agent self-reported the goal is complete (${latest.progress}%).`,
+			};
+		}
+		if (check && goalVerifyPassed(check)) {
+			return { action: 'stop', reason: 'completed', detail: describeVerifiedCompletion(check) };
+		}
+	}
+
+	// 2. The same failed check twice in a row: another iteration would repeat it.
+	if (check && !delegatesStillWorking && isRepeatedGoalVerifyFailure(history)) {
 		return {
 			action: 'stop',
-			reason: 'completed',
-			detail: `Agent self-reported the goal is complete (${latest.progress}%).`,
+			reason: 'verification-failed',
+			detail: describeRepeatedVerifyFailure(check),
 		};
 	}
 
 	// A persistence window that has closed ends the run: the person asked for this
 	// long and no longer, so the normal rules below do not extend it.
-	const persistence = describeGoalPersistence(config);
-	if (persistence !== null) {
-		return {
-			action: 'stop',
-			reason: 'persisted',
-			// The percent the user saw: the whole-percent high-water mark.
-			detail: `Persisted for the full window (${persistence}); progress ${stalledAtPercent(normalizeProgressSeries(history))}%.`,
-		};
-	}
+	if (persistence !== null) return persistedDecision(history, config, persistence);
 
-	// 2. Deadlock - the agent declared it cannot make further progress. Prefer the
+	// 3. Deadlock - the agent declared it cannot make further progress. Prefer the
 	// reason from the deadlock marker itself (what the prompt instructs the agent
 	// to emit); fall back to the progress rationale only when no deadlock reason
 	// was given.
@@ -257,29 +323,28 @@ export function evaluateGoalExit(
 		};
 	}
 
-	// 3. Max iterations - only when a finite cap is configured.
+	// 4. Max iterations - only when a finite cap is configured.
 	if (config.maxIterations !== null && history.length >= config.maxIterations) {
 		return {
 			action: 'stop',
 			reason: 'max-iterations',
 			detail: `Reached the maximum of ${config.maxIterations} iteration${
 				config.maxIterations === 1 ? '' : 's'
-			}.`,
+			}.${check && !goalVerifyPassed(check) ? ` ${describeRejectedClaim(check)}` : ''}`,
 		};
 	}
 
-	// 4. Stall - running without moving the number is no real progress. Use the
+	// 5. Stall - running without moving the number is no real progress. Use the
 	// normalized series so a silent (missing-progress) iteration counts as flat
 	// rather than a raw null. The detail names the high-water mark the user saw.
-	const series = normalizeProgressSeries(history);
-	if (detectStall(series)) {
+	if (detectStall(normalizeProgressSeries(history))) {
 		return {
 			action: 'stop',
 			reason: 'stalled',
-			detail: `No progress across the last ${STALL_THRESHOLD} iterations (stuck at ${stalledAtPercent(series)}%).`,
+			detail: `No progress across the last ${STALL_THRESHOLD} iterations (stuck at ${stalledAtPercent(history, config)}%).`,
 		};
 	}
 
-	// 5. Healthy - keep going.
+	// 6. Healthy - keep going.
 	return { action: 'continue' };
 }

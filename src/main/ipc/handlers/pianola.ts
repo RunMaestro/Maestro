@@ -1711,13 +1711,20 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 	);
 	ipcMain.handle(
 		'pianola:resolve-ask',
-		async (_event, id: unknown, option: unknown, note?: unknown): Promise<PianolaAsk> => {
+		async (
+			_event,
+			id: unknown,
+			option: unknown,
+			note?: unknown,
+			seenUpdatedAt?: unknown
+		): Promise<PianolaAsk> => {
 			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
 			if (
 				typeof id !== 'string' ||
 				typeof option !== 'string' ||
 				!option.trim() ||
-				(note !== undefined && typeof note !== 'string')
+				(note !== undefined && note !== null && typeof note !== 'string') ||
+				(seenUpdatedAt !== undefined && seenUpdatedAt !== null && typeof seenUpdatedAt !== 'string')
 			)
 				throw new Error('InvalidAskResolution');
 			const { store } = await loadPianolaModules();
@@ -1725,12 +1732,15 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			await store.updateAsksAsync((asks) => {
 				const ask = asks.find((a) => a.id === id && a.status === 'open');
 				if (!ask) throw new Error('OpenAskNotFound');
+				// An open ask is rewritten in place when its agent asks again.
+				if (typeof seenUpdatedAt === 'string' && ask.updatedAt !== seenUpdatedAt)
+					throw new Error('The question changed. Read it again, then decide.');
 				const now = new Date().toISOString();
 				const resolved: PianolaAsk = {
 					...ask,
 					status: 'resolved',
 					updatedAt: now,
-					resolution: { option, ...(note === undefined ? {} : { note }), resolvedAt: now },
+					resolution: { option, ...(typeof note === 'string' ? { note } : {}), resolvedAt: now },
 				};
 				updated = resolved;
 				return asks.map((a) => (a.id === id ? resolved : a));

@@ -5,7 +5,7 @@
  */
 
 import { logger } from '../utils/logger';
-import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { fetchWithBodyTimeout } from '../utils/fetchWithTimeout';
 import type { LeaderboardSyncResponse } from '../../shared/ipcContractTypes';
 
 export const LEADERBOARD_API_BASE = 'https://runmaestro.ai/api';
@@ -29,26 +29,33 @@ export async function syncLeaderboardStats(
 			email: data.email.substring(0, 3) + '***',
 		});
 
-		const response = await fetchWithTimeout(`${M4ESTR0_API_BASE}/sync`, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				'User-Agent': userAgent,
-			},
-			body: JSON.stringify({
-				email: data.email,
-				authToken: data.authToken,
+		// The deadline covers the body: a push holds the leaderboard ledger of every
+		// window until this settles.
+		const { response, result } = await fetchWithBodyTimeout(
+			`${M4ESTR0_API_BASE}/sync`,
+			async (res) => ({
+				response: res,
+				result: (await res.json()) as {
+					success: boolean;
+					found?: boolean;
+					message?: string;
+					error?: string;
+					errorCode?: string;
+					data?: LeaderboardSyncResponse['data'];
+				},
 			}),
-		});
-
-		const result = (await response.json()) as {
-			success: boolean;
-			found?: boolean;
-			message?: string;
-			error?: string;
-			errorCode?: string;
-			data?: LeaderboardSyncResponse['data'];
-		};
+			{
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'User-Agent': userAgent,
+				},
+				body: JSON.stringify({
+					email: data.email,
+					authToken: data.authToken,
+				}),
+			}
+		);
 
 		if (response.ok && result.success) {
 			if (result.found && result.data) {

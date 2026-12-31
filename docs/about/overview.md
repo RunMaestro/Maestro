@@ -4,7 +4,23 @@ description: Learn about Maestro's spec-driven workflow for AI-assisted developm
 icon: compass
 ---
 
-Maestro hones fractured attention into focused intent. It is built for developers who need to coordinate multiple AI agents, repositories, and long-running tasks without leaving a keyboard-first workflow.
+Don't pick an AI. Conduct them all. Maestro is built for developers who need to coordinate multiple AI agents, repositories, and long-running tasks without leaving a keyboard-first workflow.
+
+## What Kind of Tool Is Maestro?
+
+This category has many names. Here is how each one maps to Maestro:
+
+| If you are looking for...                    | In Maestro                                                                                                                                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **An agentic development environment (ADE)** | One desktop app for chat, terminals, files, git, and browser tabs, built around agents instead of an editor.                                                                    |
+| **An agent orchestrator**                    | [Group Chat](/group-chat), [Cross-Agent Mentions](/cross-agent-mentions), and [Maestro Cue](/maestro-cue) route work between agents, including agents from different providers. |
+| **Mission control or a command center**      | Every agent, its status, and its history in one window, from the keyboard.                                                                                                      |
+| **A way to run coding agents in parallel**   | Many agents at once, on separate projects or on isolated branches with [Git Worktrees](/git-worktrees).                                                                         |
+| **Unattended or autonomous agents**          | [Auto Run](/autorun-playbooks) works through a task list with a fresh session for each task.                                                                                    |
+| **A software factory**                       | Cue pipelines start agents on a schedule, a file change, or a new GitHub issue or pull request, then hand the result to the next agent.                                         |
+| **An agent harness**                         | Maestro is not a harness. It runs the ones you already use, such as Claude Code, Codex, and OpenCode, with your own subscriptions and settings.                                 |
+
+For feature-by-feature comparisons with other tools, see the [battle cards](https://runmaestro.ai/battle-cards).
 
 ## Spec-Driven Workflow
 

@@ -10,7 +10,7 @@
  * variable. Nothing here prints, logs or writes it.
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import {
 	createPrivateKey,
 	createPublicKey,
@@ -74,6 +74,7 @@ const CLAUDE_NPM_PACKAGE = '@anthropic-ai/claude-code';
 /** maestro-p-suite cases that drive Claude's startup dialogs. */
 const DEFAULT_SUITE_CASES = 'T16,T17,T25';
 const CANARY_TIMEOUT_MS = 3 * 60 * 1000;
+const AUTH_STATUS_TIMEOUT_MS = 30 * 1000;
 /** The account the resume checks start from when neither --config-dir nor CLAUDE_CONFIG_DIR names one. */
 const DEFAULT_PRIMARY_CONFIG_DIR = path.join(os.homedir(), '.claude-gmail');
 /** maestro-p failure codes whose `last_screen` the replay reads. */
@@ -559,6 +560,8 @@ interface CrossAccountVerdict {
 	turn?: TurnVerdict;
 	/** Config dirs passed over because their account was at its usage limit. */
 	limited?: string[];
+	/** Config dirs passed over because Claude says their stored login has ended. */
+	signedOut?: string[];
 }
 
 function realpathOrSelf(dir: string): string {
@@ -578,14 +581,54 @@ function claudeLoginStored(configDir: string): boolean {
 	return inKeychain || fs.existsSync(path.join(configDir, '.credentials.json'));
 }
 
+/** What `claude auth status --json` prints for `configDir`; it exits 1 when signed out, so the exit is ignored. */
+function claudeAuthStatus(claudeBin: string, configDir: string): Promise<string> {
+	return new Promise((resolve) => {
+		execFile(
+			claudeBin,
+			['auth', 'status', '--json'],
+			{
+				env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+				encoding: 'utf8',
+				timeout: AUTH_STATUS_TIMEOUT_MS,
+			},
+			(_error, stdout) => resolve(stdout ?? '')
+		);
+	});
+}
+
+/**
+ * Split config dirs by whether Claude says their login has ended: the Keychain
+ * item outlives the login, and a turn under such a dir fails before any dialog.
+ * Only an explicit `loggedIn: false` counts. A status that cannot be read keeps
+ * the dir, so the turn itself reports what is wrong.
+ */
+export async function splitSignedOut(
+	dirs: string[],
+	authStatus: (dir: string) => Promise<string>
+): Promise<{ dirs: string[]; signedOut: string[] }> {
+	const ended = await Promise.all(
+		dirs.map(async (dir) => {
+			try {
+				return JSON.parse(await authStatus(dir))?.loggedIn === false;
+			} catch (error) {
+				if (error instanceof SyntaxError) return false;
+				throw error;
+			}
+		})
+	);
+	return { dirs: dirs.filter((_, i) => !ended[i]), signedOut: dirs.filter((_, i) => ended[i]) };
+}
+
 /**
  * The `~/.claude-*` config dirs signed in to a DIFFERENT account than `primary`,
  * which is what makes Claude ask whose conversation a resume continues. Emails
  * stay in memory: only directory names are printed.
  */
 async function otherClaudeAccounts(
-	primary: string
-): Promise<{ dirs: string[] } | { skip: string }> {
+	primary: string,
+	claudeBin: string
+): Promise<{ dirs: string[]; signedOut: string[] } | { skip: string; signedOut?: string[] }> {
 	const home = os.homedir();
 	const primaryReal = realpathOrSelf(primary);
 	const primaryIdentity = await readClaudeAccountIdentity(primary);
@@ -600,14 +643,18 @@ async function otherClaudeAccounts(
 		.map((e) => path.join(home, e.name))
 		.filter((dir) => realpathOrSelf(dir) !== primaryReal)
 		.sort();
-	const dirs: string[] = [];
+	const stored: string[] = [];
 	for (const dir of candidates) {
 		const identity = await readClaudeAccountIdentity(dir);
 		if (!identity || (!identity.email && !identity.accountUuid) || sameAccount(identity)) continue;
-		if (claudeLoginStored(dir)) dirs.push(dir);
+		if (claudeLoginStored(dir)) stored.push(dir);
 	}
-	if (dirs.length > 0) return { dirs };
+	const { dirs, signedOut } = await splitSignedOut(stored, (dir) =>
+		claudeAuthStatus(claudeBin, dir)
+	);
+	if (dirs.length > 0) return { dirs, signedOut };
 	return {
+		signedOut,
 		skip: `no second signed-in Claude config dir with another account (checked ${candidates.length} ~/.claude-* dirs besides ${primary})`,
 	};
 }
@@ -619,6 +666,7 @@ async function otherClaudeAccounts(
  */
 async function runCrossAccountResume(
 	o: Options,
+	claudeBin: string,
 	run: (spec: TurnSpec) => TurnVerdict,
 	from: string,
 	sessionId: string | undefined,
@@ -629,8 +677,9 @@ async function runCrossAccountResume(
 	const verdict: CrossAccountVerdict = { ok: false, fromConfigDir: from };
 	if (!sessionId) return { ...verdict, skipped: 'the canary turn reported no session to resume' };
 	const others = o.secondConfigDir
-		? { dirs: [o.secondConfigDir] }
-		: await otherClaudeAccounts(from);
+		? { dirs: [o.secondConfigDir], signedOut: [] }
+		: await otherClaudeAccounts(from, claudeBin);
+	if (others.signedOut?.length) verdict.signedOut = others.signedOut;
 	if ('skip' in others) return { ...verdict, ok: true, skipped: others.skip };
 	// An account at its usage limit says nothing about the dialogs: try the
 	// next one. Only when every account is at its limit does `limit` stand.
@@ -1050,6 +1099,7 @@ async function cycle(o: Options): Promise<number> {
 		// (b) The same conversation resumed under a second signed-in account.
 		crossAccount = await runCrossAccountResume(
 			o,
+			claudeBin,
 			run,
 			primary,
 			canary.sessionId,
@@ -1075,7 +1125,7 @@ async function cycle(o: Options): Promise<number> {
 				: crossAccount.ok
 					? `pass (${crossAccount.fromConfigDir} -> ${crossAccount.toConfigDir}${crossAccount.limited ? `; at usage limit: ${crossAccount.limited.join(', ')}` : ''})`
 					: `fail (${crossAccount.turn?.error ?? `conversation ${crossAccount.carried ?? 'not carried'}`})`
-		}`,
+		}${crossAccount.signedOut ? `; signed out: ${crossAccount.signedOut.join(', ')}` : ''}`,
 		`dialog suite: ${suite.ok ? 'pass' : `fail (${suite.failed.join(', ')})`}`,
 		`failure replay: ${replay.scanned} screen(s) since ${replay.since}, ${
 			replay.problem ?? `${replay.needsWork.length} need a rule or a fix`

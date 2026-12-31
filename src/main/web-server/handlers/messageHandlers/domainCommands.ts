@@ -7,6 +7,11 @@
  * `createDomainCommandHandler`.
  */
 
+import {
+	AGENT_ERROR_CLEAR_COMMAND,
+	AGENT_ERROR_CLEAR_RESULT,
+	parseAgentErrorClearRequest,
+} from '../../../../shared/agentErrorClear';
 import { parseAccountCommandRequest } from '../../../../shared/agentAccountCommands';
 import { parseSteeringCommandRequest } from '../../../../shared/autoRunSteeringCommands';
 import { parseProgrammeCommandRequest } from '../../../../shared/autoRunProgrammeCommands';
@@ -101,6 +106,16 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		getSessionId: (request) => request.sessionId,
 		logLine: (request) =>
 			`[Web] Received refresh_session: session=${request.sessionId}, tab=${request.tabId}`,
+	}),
+
+	[AGENT_ERROR_CLEAR_COMMAND]: createDomainCommandHandler({
+		resultType: AGENT_ERROR_CLEAR_RESULT,
+		parse: parseAgentErrorClearRequest,
+		callbackKey: 'clearAgentErrors',
+		notConfiguredError: 'Clearing agent errors is not configured',
+		errorLabel: 'Clear-error',
+		getSessionId: (request) => request.sessionId,
+		logLine: (request) => `[Web] Received clear_agent_errors: session=${request.sessionId}`,
 	}),
 
 	// `maestro-cli drafts`. The drafts live in the renderer, so this hop only validates:

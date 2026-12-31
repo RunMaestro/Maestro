@@ -8,11 +8,13 @@
 
 <a href="https://trendshift.io/repositories/21112" target="_blank"><img src="https://trendshift.io/api/badge/repositories/21112" alt="RunMaestro%2FMaestro | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
-"Maestro hones fractured attention into focused intent."
+**Don't pick an AI. Conduct them all.**
+
+Run Claude Code, Codex, OpenCode, and more side by side, from one keyboard-first app.
 
 </div>
 
-Maestro is a cross-platform desktop app for orchestrating your fleet of AI agents and projects. It's a high-velocity solution for hackers who are juggling multiple projects in parallel. Designed for power users who live on the keyboard and rarely touch the mouse.
+Maestro is an open-source **agentic development environment (ADE)** and **agent orchestration command center** for macOS, Windows, and Linux. Run a fleet of coding agents in parallel, each in its own workspace or git worktree, on the subscriptions you already have. It is mission control for hackers who juggle many projects at once, live on the keyboard, and rarely touch the mouse.
 
 Collaborate with AI to create detailed specification documents, then let Auto Run execute them automatically, each task in a fresh session with clean context. Allowing for long-running unattended sessions, my current record is over 61 hours of continuous runtime.
 
