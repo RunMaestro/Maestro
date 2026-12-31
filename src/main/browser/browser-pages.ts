@@ -21,13 +21,26 @@ import type {
 } from '../../shared/browserPage';
 import { isAllowedBrowserTabPartition } from '../../shared/browserTabPartition';
 import { browserTunnelDownMessage } from '../../shared/browserTunnel';
-import { openBrowserPartition } from '../browser-tunnel';
+import {
+	fetchBrowserPartitionIcon,
+	isBrowserPartitionTunneled,
+	openBrowserPartition,
+} from '../browser-tunnel';
 import {
 	attachBrowserPageSecurity,
 	hardenBrowserTabSession,
 	isAllowedBrowserTabUrl,
 } from '../app-lifecycle/guest-webview-security';
 const browserPageWindows = new WeakSet<BrowserWindow>();
+
+/** Close the offscreen pages of one browser session. A tab that is still in use opens a new one. */
+export function closeBrowserPages(tabSession: Electron.Session): void {
+	for (const window of BrowserWindow.getAllWindows()) {
+		if (browserPageWindows.has(window) && window.webContents.session === tabSession) {
+			window.destroy();
+		}
+	}
+}
 
 /** Browser workload windows are not additional owning Maestro application windows. */
 export function isHostBrowserPageWindow(window: BrowserWindow): boolean {
@@ -46,6 +59,8 @@ interface Page {
 	ready: boolean;
 	loads: number;
 	favicon: string | null;
+	/** The icon the page names, while `favicon` may still be on its way. */
+	iconUrl: string | null;
 	nativeViews: Map<string, boolean>;
 	remoteActive: boolean;
 	remoteRetained: boolean;
@@ -267,6 +282,7 @@ export class HostBrowserPages {
 				ready: !!nativeGuest && !nativeGuest.isLoading(),
 				loads: 0,
 				favicon: null,
+				iconUrl: null,
 				nativeViews: new Map(),
 				remoteActive: false,
 				remoteRetained: false,
@@ -315,8 +331,17 @@ export class HostBrowserPages {
 				this.publish(page, 'page-title-updated', { title })
 			);
 			guest.on('page-favicon-updated', (_event, favicons) => {
-				page.favicon = favicons[0] ?? null;
-				this.publish(page, 'page-favicon-updated', { favicons });
+				const icon = favicons[0] ?? null;
+				page.iconUrl = icon;
+				const show = (favicon: string | null) => {
+					page.favicon = favicon;
+					this.publish(page, 'page-favicon-updated', { favicons: favicon ? [favicon] : [] });
+				};
+				if (!icon || !isBrowserPartitionTunneled(page.partition)) return show(icon);
+				// The app window draws the icon, and it is not on the page's machine.
+				void fetchBrowserPartitionIcon(page.partition, icon).then((data) => {
+					if (page.iconUrl === icon && !guest.isDestroyed()) show(data);
+				});
 			});
 			guest.on('found-in-page', (_event, result) =>
 				this.publish(page, 'found-in-page', { result })

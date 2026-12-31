@@ -126,6 +126,11 @@ function getService(): BrowserTunnelService {
 			const tabSession = session.fromPartition(partition);
 			return webContents.getAllWebContents().some((contents) => contents.session === tabSession);
 		},
+		closeHostPages: (partition) => {
+			const { closeBrowserPages } =
+				require('../browser/browser-pages') as typeof import('../browser/browser-pages');
+			closeBrowserPages(session.fromPartition(partition));
+		},
 		onStatus: (event) => send(event),
 	});
 	const reconcile = () => {
@@ -221,13 +226,35 @@ export async function fetchBrowserPartitionIcon(
 			.fetch(url, { signal: AbortSignal.timeout(10_000) });
 		const type = response.headers.get('content-type')?.split(';')[0].trim() ?? '';
 		if (!response.ok || !type.startsWith('image/')) return null;
-		const bytes = Buffer.from(await response.arrayBuffer());
-		if (!bytes.length || bytes.length > MAX_FAVICON_BYTES) return null;
+		const bytes = await readAtMost(response, MAX_FAVICON_BYTES);
+		if (!bytes?.length) return null;
 		return `data:${type};base64,${bytes.toString('base64')}`;
 	} catch {
 		// A page without a reachable icon shows the globe.
 		return null;
 	}
+}
+
+/** The body, or null when it is longer than `limit`: the rest of it is then never read. */
+async function readAtMost(response: Response, limit: number): Promise<Buffer | null> {
+	const chunks: Uint8Array[] = [];
+	let length = 0;
+	const reader = response.body?.getReader();
+	for (;;) {
+		const chunk = await reader?.read();
+		if (!chunk || chunk.done) return Buffer.concat(chunks);
+		length += chunk.value.length;
+		if (length > limit) {
+			await reader?.cancel();
+			return null;
+		}
+		chunks.push(chunk.value);
+	}
+}
+
+/** Whether the partition's pages load through another machine. */
+export function isBrowserPartitionTunneled(partition: string): boolean {
+	return service?.isTunneled(partition) ?? false;
 }
 
 /** End every tunnel. The signals go out before the first await, for a process that is exiting. */

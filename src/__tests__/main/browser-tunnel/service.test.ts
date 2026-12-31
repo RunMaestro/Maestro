@@ -37,8 +37,10 @@ let agents: Agent[];
 let tunnels: Record<string, FakeTunnel[]>;
 let sessions: Map<string, { [K in keyof PartitionSession]: ReturnType<typeof vi.fn> }>;
 let configKeys: Record<string, string>;
+let problems: Record<string, string>;
 let openPartitions: Set<string>;
 let onStatus: ReturnType<typeof vi.fn>;
+let closeHostPages: ReturnType<typeof vi.fn>;
 let service: BrowserTunnelService;
 
 beforeEach(() => {
@@ -46,14 +48,16 @@ beforeEach(() => {
 	tunnels = {};
 	sessions = new Map();
 	configKeys = {};
+	problems = { gone: 'No such remote.' };
 	openPartitions = new Set();
 	onStatus = vi.fn();
+	closeHostPages = vi.fn();
 	service = new BrowserTunnelService({
 		sessions: () => agents,
 		machine: (remoteId) => ({
 			name: `Box ${remoteId}`,
 			configKey: configKeys[remoteId] ?? '1',
-			...(remoteId === 'gone' ? { problem: 'No such remote.' } : {}),
+			...(problems[remoteId] ? { problem: problems[remoteId] } : {}),
 			open: () => {
 				const tunnel = new FakeTunnel();
 				(tunnels[remoteId] ??= []).push(tunnel);
@@ -74,6 +78,7 @@ beforeEach(() => {
 			return session as unknown as PartitionSession;
 		},
 		isPartitionOpen: (partition) => openPartitions.has(partition),
+		closeHostPages,
 		onStatus,
 		idleMs: 1000,
 	});
@@ -193,11 +198,50 @@ describe('BrowserTunnelService', () => {
 		expect(tunnels.r1[0].release).not.toHaveBeenCalled();
 	});
 
+	it('moves a page main opened while the agent was local, once the agent is on a remote', async () => {
+		agents = [{ id: 'a' }];
+		// An offscreen page: no view of it asks for the new route.
+		await service.open(A);
+		agents = [remoteAgent('a', 'r1')];
+		await service.reconcile();
+		expect(closeHostPages).toHaveBeenCalledExactlyOnceWith(A);
+		expect(proxyOf(A).mode).toBe('fixed_servers');
+		expect(service.isTunneled(A)).toBe(true);
+	});
+
+	it('ends on the route the agent has when it changes while the first one is put in place', async () => {
+		agents = [remoteAgent('a', 'r1')];
+		await service.prepare(A);
+		agents = [remoteAgent('a', 'r2')];
+		sessions.get(A)!.setProxy.mockImplementationOnce(async () => {
+			agents = [remoteAgent('a', 'r2', { remoteBrowserTunnel: false })];
+		});
+		expect(await service.prepare(A)).toEqual({ route: 'local' });
+		expect(proxyOf(A)).toEqual({ mode: 'system' });
+	});
+
+	it('comes back by itself when a remote is switched off and on again', async () => {
+		agents = [remoteAgent('a', 'r1')];
+		await service.prepare(A);
+		problems.r1 = 'Turned off.';
+		await service.reconcile();
+		expect(service.status(A)).toMatchObject({ state: 'down', error: 'Turned off.' });
+		delete problems.r1;
+		await service.reconcile();
+		expect(tunnels.r1).toHaveLength(2);
+		expect(service.status(A)).toMatchObject({ state: 'connecting' });
+	});
+
 	it('dials again when the remote is edited, on the same proxy port', async () => {
 		agents = [remoteAgent('a', 'r1')];
 		await service.prepare(A);
 		configKeys.r1 = '2';
+		// What the old computer served is gone before the new one can be reached.
+		sessions.get(A)!.clearStorageData.mockImplementation(async () => {
+			expect(tunnels.r1).toHaveLength(1);
+		});
 		await service.reconcile();
+		expect(sessions.get(A)!.clearCache).toHaveBeenCalledTimes(2);
 		expect(tunnels.r1).toHaveLength(2);
 		expect(tunnels.r1[0].release).toHaveBeenCalledOnce();
 		expect(sessions.get(A)!.setProxy).toHaveBeenCalledTimes(1);
@@ -227,6 +271,10 @@ describe('BrowserTunnelService', () => {
 		openPartitions.clear();
 		service.closeIdle(Date.now() + 10_000);
 		expect(tunnels.r1[0].release).toHaveBeenCalledOnce();
+		expect(onStatus).toHaveBeenLastCalledWith({
+			partition: A,
+			status: expect.objectContaining({ state: 'down' }),
+		});
 
 		await service.prepare(A);
 		expect(tunnels.r1).toHaveLength(2);

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserTabView } from '../../../../renderer/components/MainPanel/BrowserTabView';
 import { flushSessionPersistenceNow } from '../../../../renderer/services/sessionPersistenceFlush';
+import { isWebDesktop } from '../../../../renderer/utils/runtimeContext';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import type { BrowserTab, Session } from '../../../../renderer/types';
 import type { BrowserTunnelEvent, BrowserTunnelStatus } from '../../../../shared/browserTunnel';
@@ -123,6 +124,51 @@ describe('BrowserTabView through a tunnel', () => {
 		expect(prepare).toHaveBeenCalledTimes(2);
 		expect(page()).toBeNull();
 		expect(screen.getByRole('alert')).toBeInTheDocument();
+	});
+
+	it('asks again for a route the agent left and came back to', async () => {
+		prepare.mockResolvedValue(remote('up'));
+		show(ssh);
+		await settle();
+		expect(page()).not.toBeNull();
+
+		prepare.mockReturnValue(new Promise(() => {}));
+		const moveTo = (remoteId: string) =>
+			act(() =>
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((agent) => ({
+						...agent,
+						sessionSshRemoteConfig: { enabled: true, remoteId },
+					})),
+				}))
+			);
+		moveTo('r2');
+		expect(page()).toBeNull();
+		moveTo('r1');
+		expect(page()).toBeNull();
+	});
+
+	it('opens the streamed page of a browser client only once the tunnel is up', async () => {
+		vi.mocked(isWebDesktop).mockReturnValue(true);
+		const relayOpen = vi.fn(async () => {
+			throw new Error('not in this test');
+		});
+		Object.assign(window.maestro.browserSession, { relayOpen });
+		prepare.mockResolvedValue(remote('down', 'ssh exited'));
+		show(ssh);
+		await settle();
+		expect(relayOpen).not.toHaveBeenCalled();
+		expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+		push(remote('up'));
+		await settle();
+		expect(relayOpen).toHaveBeenCalledTimes(1);
+		// The host could not open it. The tunnel's next return tries again.
+		push(remote('down'));
+		push(remote('up'));
+		await settle();
+		expect(relayOpen).toHaveBeenCalledTimes(2);
+		vi.mocked(isWebDesktop).mockReturnValue(false);
 	});
 
 	it('says which machine did not open the address', async () => {

@@ -54,6 +54,11 @@ export interface BrowserTunnelDeps {
 	partitionSession(partition: string): PartitionSession;
 	/** Whether a page is open on this partition. */
 	isPartitionOpen(partition: string): boolean;
+	/**
+	 * Close the pages main opened itself on this partition: they were loaded through the route that
+	 * is about to go, and nothing else remounts them. The next use opens them on the new one.
+	 */
+	closeHostPages(partition: string): void;
 	onStatus(event: BrowserTunnelEvent): void;
 	/** How long a tunnel no page uses stays open. */
 	idleMs?: number;
@@ -169,7 +174,12 @@ export class BrowserTunnelService {
 			entry.machine = next;
 			const had = entry.tunnel;
 			this.closeTunnel(entry);
-			if (had) this.openTunnel(entry);
+			// The same remote can be another computer now, so what the old one served goes first.
+			const key = browserRouteKey({ kind: 'remote', remoteId: entry.remoteId });
+			const partitions = [...this.applied].filter(([, route]) => route === key);
+			for (const [partition] of partitions) await this.dropFetched(partition);
+			// `partitions` alone covers a remote that was switched off and is on again.
+			if ((had || partitions.length) && !entry.tunnel) this.openTunnel(entry);
 			this.publish(entry.remoteId);
 		}
 		const moved = [...this.applied].filter(
@@ -204,6 +214,7 @@ export class BrowserTunnelService {
 		for (const entry of this.ready.values()) {
 			if (entry.tunnel && now - entry.lastUsedAt >= (this.deps.idleMs ?? IDLE_MS)) {
 				this.closeTunnel(entry);
+				this.publish(entry.remoteId);
 			}
 		}
 	}
@@ -217,6 +228,16 @@ export class BrowserTunnelService {
 	}
 
 	private async applyRoute(partition: string): Promise<BrowserTunnelStatus> {
+		let key: string;
+		// The agent can change while its route is being put in place, and then nobody asks again.
+		do {
+			key = await this.applyCurrentRoute(partition);
+		} while (key !== browserRouteKey(this.routeOf(partition).route));
+		return this.status(partition);
+	}
+
+	/** Put the route the agent has now in place, and answer its key. */
+	private async applyCurrentRoute(partition: string): Promise<string> {
 		if (this.disposed) throw new Error('Maestro is closing.');
 		const { route, remote } = this.routeOf(partition);
 		const key = browserRouteKey(route);
@@ -229,8 +250,8 @@ export class BrowserTunnelService {
 		// An agent that never left this machine keeps the session it always had, untouched.
 		const untouched = !remote && !this.applied.has(partition);
 		if (!untouched && this.applied.get(partition) !== key) {
-			const session = this.deps.partitionSession(partition);
-			await session.setProxy(
+			if (this.applied.has(partition)) this.deps.closeHostPages(partition);
+			await this.deps.partitionSession(partition).setProxy(
 				entry
 					? {
 							mode: 'fixed_servers',
@@ -241,16 +262,24 @@ export class BrowserTunnelService {
 						}
 					: { mode: 'system' }
 			);
-			// Nothing fetched from the other machine may answer for this one: open sockets,
-			// cached pages, and a service worker that would serve `localhost` with no network.
-			// Cookies and logins stay. It also runs on the first use in each launch, because
-			// the setting may have been different in the last one.
-			await session.closeAllConnections();
-			await session.clearCache();
-			await session.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] });
-			this.applied.set(partition, key);
+			// It also runs on the first use in each launch: the setting may have been different
+			// in the last one.
+			await this.dropFetched(partition);
 		}
-		return this.status(partition);
+		// Recorded for an untouched one too, so that a later move to a remote finds it.
+		this.applied.set(partition, key);
+		return key;
+	}
+
+	/**
+	 * Nothing fetched from one machine may answer for another: open sockets, cached pages, and a
+	 * service worker that would serve `localhost` with no network. Cookies and logins stay.
+	 */
+	private async dropFetched(partition: string): Promise<void> {
+		const session = this.deps.partitionSession(partition);
+		await session.closeAllConnections();
+		await session.clearCache();
+		await session.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] });
 	}
 
 	/** The route the partition's agent has now, and whether that agent runs on another machine. */

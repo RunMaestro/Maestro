@@ -24,7 +24,7 @@ import { DEFAULT_BROWSER_VIEWPORT_PRESET } from '../../../shared/browserViewport
 import { chunkBrowserRelayText } from '../../../shared/browserRelay';
 import { BrowserDesignModeLayer } from './BrowserDesignModeLayer';
 import { BrowserDesignModeToggle } from './BrowserDesignModeToggle';
-import { BrowserTunnelPill } from './BrowserTunnelNotice';
+import { BrowserTunnelNotice, BrowserTunnelPill } from './BrowserTunnelNotice';
 import type { BrowserTunnelView } from '../../hooks/browser/useBrowserTunnel';
 import cropImageDataUrl from '../ImageAnnotator/cropImageDataUrl';
 import {
@@ -56,6 +56,7 @@ interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	isActive?: boolean;
 	/** The machine the host loads the tab through, or null for the host itself. */
 	tunnel?: BrowserTunnelView['tunnel'];
+	onRetryTunnel?: () => void;
 	/** The user is looking at the tab, even with a dialog open over it (see BrowserTabView). */
 	isCurrent?: boolean;
 }
@@ -73,6 +74,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			onDesignQueue,
 			designTargets,
 			tunnel = null,
+			onRetryTunnel,
 		},
 		ref
 	) {
@@ -83,6 +85,13 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 		const surface = useRef<HTMLDivElement>(null);
 		const keyboardInput = useRef<HTMLTextAreaElement>(null);
 		const lease = useRef<string | null>(null);
+		// A view the host could not open has no lease to retry with, so the tunnel's return opens it.
+		const [openAttempt, setOpenAttempt] = useState(0);
+		const openFailed = useRef(false);
+		const tunnelUp = tunnel === null || tunnel.state === 'up';
+		useEffect(() => {
+			if (tunnelUp && openFailed.current) setOpenAttempt((count) => count + 1);
+		}, [tunnelUp]);
 		const viewport = useRef<BrowserRelayViewport>({ width: 1024, height: 768 });
 		const queue = useRef<Promise<unknown>>(Promise.resolve());
 		const queued = useRef(0);
@@ -384,6 +393,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			const session = useSessionStore
 				.getState()
 				.sessions.find((s) => s.browserTabs?.some((t) => t.id === tab.id));
+			openFailed.current = false;
 			void (async () => {
 				try {
 					if (!session) throw new Error('Browser tab host session is unavailable');
@@ -395,7 +405,10 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					lease.current = id;
 					await pump();
 				} catch (err) {
-					if (!stopped) setError(err instanceof Error ? err.message : String(err));
+					if (!stopped) {
+						openFailed.current = !lease.current;
+						setError(err instanceof Error ? err.message : String(err));
+					}
 				}
 			})();
 			return () => {
@@ -409,7 +422,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				room.removeEventListener('wheel', preventLocalScroll);
 				if (id) void api.relayClose(id).catch(() => {});
 			};
-		}, [tab.id, isActive, bridgeConnected, enqueue]);
+		}, [tab.id, isActive, bridgeConnected, openAttempt, enqueue]);
 
 		useEffect(() => {
 			if (!addressFocused.current) setAddress(tab.url);
@@ -699,6 +712,9 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					// A drag here scrolls the page; it does not open a side panel.
 					data-no-swipe-dismiss
 				>
+					{tunnel && !tunnelUp && onRetryTunnel ? (
+						<BrowserTunnelNotice theme={theme} tunnel={tunnel} onRetry={onRetryTunnel} />
+					) : null}
 					<div className="absolute" style={frameBox ?? { inset: 0 }}>
 						<div
 							ref={surface}

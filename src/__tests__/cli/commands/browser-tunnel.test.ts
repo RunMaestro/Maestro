@@ -59,6 +59,16 @@ describe('browser-tunnel command', () => {
 		expect(process.exitCode).toBe(1);
 	});
 
+	it('fails a --retry that is still connecting when the desktop stops waiting', async () => {
+		const status = { route: 'remote', routeKey: 'remote:r1', machine: 'Box', state: 'connecting' };
+		stubDesktop(status);
+		await browserTunnel({});
+		expect(process.exitCode).toBeUndefined();
+		stubDesktop(status);
+		await browserTunnel({ retry: true });
+		expect(process.exitCode).toBe(1);
+	});
+
 	it('says a local agent loads from this computer', async () => {
 		stubDesktop({ route: 'local' });
 		await browserTunnel({});

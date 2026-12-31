@@ -34,6 +34,8 @@ export interface BrowserTunnelView {
 const routedPartitions = new Set<string>();
 
 const CONNECTING = 'the remote machine';
+/** A view with no page yet holds nothing main can see, so it says that it is still waiting. */
+const WAITING_PING_MS = 60_000;
 
 /** Ask main for the route the agent's settings call for, saving them first if main has older ones. */
 async function prepareRoute(partition: string, routeKey: string): Promise<BrowserTunnelStatus> {
@@ -64,16 +66,22 @@ export function useBrowserTunnel(tab: BrowserTab): BrowserTunnelView {
 	const needsRoute =
 		partition !== undefined && (target.startsWith('away') || routedPartitions.has(partition));
 
-	const [answer, setAnswer] = useState<{ routeKey: string; status: BrowserTunnelStatus }>();
+	const [answer, setAnswer] = useState<{ target: object; status: BrowserTunnelStatus }>();
 	const [attempt, setAttempt] = useState(0);
-	const carriedRoute = useRef<string>();
+	// A new object per target, so what was true of a route the agent left and came back to is not
+	// taken for the answer about it now.
+	const targetRef = useRef({ routeKey, partition, carried: false });
+	if (targetRef.current.routeKey !== routeKey || targetRef.current.partition !== partition) {
+		targetRef.current = { routeKey, partition, carried: false };
+	}
+	const current = targetRef.current;
 
 	useEffect(() => {
 		if (!needsRoute || !partition) return;
-		let current = true;
+		let listening = true;
 		routedPartitions.add(partition);
 		const settle = (status: BrowserTunnelStatus) => {
-			if (current) setAnswer({ routeKey, status });
+			if (listening) setAnswer({ target: current, status });
 		};
 		// An event can say something newer than the answer to `prepare`, so it wins.
 		let heard = false;
@@ -99,15 +107,22 @@ export function useBrowserTunnel(tab: BrowserTab): BrowserTunnelView {
 			}
 		);
 		return () => {
-			current = false;
+			listening = false;
 			stopListening();
 		};
-	}, [needsRoute, partition, routeKey, attempt]);
+	}, [needsRoute, partition, routeKey, current, attempt]);
 
-	const status = answer?.routeKey === routeKey ? answer.status : undefined;
-	if (needsRoute && (status?.route === 'local' || status?.state === 'up')) {
-		carriedRoute.current = routeKey;
-	}
+	const status = answer?.target === current ? answer.status : undefined;
+	const settled = status?.route === 'local' || status?.state === 'up';
+	if (needsRoute && settled) current.carried = true;
+
+	useEffect(() => {
+		if (!needsRoute || !partition || settled) return;
+		const ping = setInterval(() => {
+			void window.maestro.browserSession.tunnelPrepare(partition).catch(() => undefined);
+		}, WAITING_PING_MS);
+		return () => clearInterval(ping);
+	}, [needsRoute, partition, settled]);
 
 	const retry = useCallback(() => {
 		if (!partition) return;
@@ -126,7 +141,7 @@ export function useBrowserTunnel(tab: BrowserTab): BrowserTunnelView {
 		state: 'connecting',
 	};
 	return {
-		canMount: carriedRoute.current === routeKey,
+		canMount: current.carried,
 		routeKey,
 		tunnel: status?.route === 'local' ? null : (status ?? waiting),
 		retry,

@@ -87,6 +87,21 @@ describe('host browser relay leases', () => {
 		await expect(relay.open('new-client', target, viewport)).resolves.toEqual(expect.any(String));
 	});
 
+	it('keeps a view whose page took longer to open than an idle view may live', async () => {
+		let now = 0;
+		const relay = new BrowserRelay(
+			async () => {
+				now += 20_000;
+				// Another client's request sweeps the idle leases meanwhile.
+				if (now === 20_000) relay.expire();
+				return { ok: true };
+			},
+			() => now
+		);
+		const id = await relay.open('client', target, viewport);
+		expect(() => relay.assertActive('client', id)).not.toThrow();
+	});
+
 	it('idle views expire and a closing host tab fails subsequent operations', async () => {
 		let now = 0;
 		let live = true;

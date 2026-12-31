@@ -1754,12 +1754,22 @@ const NativeBrowserTabView = React.memo(
 export const BrowserTabView = React.memo(
 	forwardRef<BrowserTabViewHandle, BrowserTabViewProps>(function BrowserTabView(props, ref) {
 		const { canMount, routeKey, tunnel, retry } = useBrowserTunnel(props.tab);
-		if (isWebDesktop()) return <RemoteBrowserTabView {...props} tunnel={tunnel} ref={ref} />;
 		if (!canMount && tunnel) {
 			return (
 				<div className="relative flex-1 min-h-0" data-testid="browser-tab-view">
 					<BrowserTunnelNotice theme={props.theme} tunnel={tunnel} onRetry={retry} />
 				</div>
+			);
+		}
+		if (isWebDesktop()) {
+			return (
+				<RemoteBrowserTabView
+					key={`${props.tab.id}:${routeKey}`}
+					{...props}
+					tunnel={tunnel}
+					onRetryTunnel={retry}
+					ref={ref}
+				/>
 			);
 		}
 		return (

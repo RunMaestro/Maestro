@@ -597,7 +597,11 @@ export async function browserTunnel(options: BrowserTunnelOptions): Promise<void
 		timeoutMs: 40_000,
 		onSuccess: ({ status }) => {
 			if (!status) return failCommand('Maestro did not report the browser tunnel', json);
-			if (status.route === 'remote' && status.state === 'down' && status.error) {
+			// `--retry` promises a result, so a machine that is still silent then is a failure.
+			if (
+				status.route === 'remote' &&
+				(status.state === 'down' ? status.error : options.retry && status.state !== 'up')
+			) {
 				process.exitCode = ExitCode.GeneralError;
 			}
 			if (json) {

@@ -501,7 +501,6 @@ export function EditAgentModal({
 		// Provider-agnostic: a switch keeps them. Both default ON; `undefined`
 		// (never configured) reads as enabled.
 		setRetryOnAvailabilityErrors(resilienceEnabled(session.retryOnAvailabilityErrors));
-		setBrowserTunnel(isRemoteBrowserTunnelOn(session));
 		setRetryOnTokenExhaustion(resilienceEnabled(session.retryOnTokenExhaustion));
 		setCodexAutoReset(session.codexAutoResetOnExhaustion === true);
 		// When Codex is selected (including switching a non-Codex agent to Codex),
@@ -526,6 +525,11 @@ export function EditAgentModal({
 	// own effect so that a retry keeps the rows the user typed after a failed load.
 	const sessionId = session?.id;
 	const sessionToolType = session?.toolType;
+	// Not with the provider's settings: a provider switch keeps what the user just chose.
+	const savedBrowserTunnel = session ? isRemoteBrowserTunnelOn(session) : true;
+	useEffect(() => {
+		if (isOpen) setBrowserTunnel(savedBrowserTunnel);
+	}, [isOpen, sessionId, savedBrowserTunnel]);
 	useEffect(() => {
 		if (!hostManagesEnv || !isOpen || !sessionId) return;
 		setCustomEnvVars({});
