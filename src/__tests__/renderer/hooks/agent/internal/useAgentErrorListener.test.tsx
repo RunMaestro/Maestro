@@ -382,6 +382,30 @@ describe('useAgentErrorListener', () => {
 		expect(deps.activeHiddenToolRef.current.has('sess-1:tab-1')).toBe(false);
 	});
 
+	it('leaves the prompt to the auto-retry instead of stashing it on the retry card', () => {
+		const tab = createMockAITab({
+			id: 'tab-retry',
+			logs: [{ id: 'log-user', timestamp: 100, source: 'user' as const, text: 'hi' }],
+		});
+		const session = createMockSession({
+			id: 'sess-retry',
+			aiTabs: [tab],
+			activeTabId: 'tab-retry',
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+		seedSnapshot('sess-retry', 'tab-retry');
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-retry-ai-tab-retry', overloadError);
+
+		const retryCard = useSessionStore
+			.getState()
+			.sessions[0].aiTabs[0].logs.find((l) => l.retryOutageId);
+		expect(retryCard).toBeDefined();
+		expect(retryCard?.recoveryAction).toBeUndefined();
+		cancelRetry('sess-retry', 'tab-retry');
+	});
+
 	it('seeds auto-resume metadata and stashes the last prompt on a limit error', async () => {
 		const getLimitResetAt = vi.fn().mockResolvedValue(1700000123456);
 		(window as any).maestro.agents = { getLimitResetAt };

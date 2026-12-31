@@ -355,10 +355,10 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					// When auto-retry takes over (willAutoRetry) we instead log a
 					// non-blocking outage marker; the marker renders as a live
 					// RetryStatusCard (driven by retryStore) showing attempt count,
-					// elapsed time, next-retry countdown, and Try now / Stop controls, and
-					// the early return below keeps the session out of the paused/error
-					// state so this stash stays dormant.
-					const stashLimitPrompt = isLimit && !!lastUserPrompt && !!targetTab;
+					// elapsed time, next-retry countdown, and Try now / Stop controls. The
+					// retry already owns the prompt, so the marker must not stash it too:
+					// after a Stop the coordinator would send what the user just stopped.
+					const stashLimitPrompt = isLimit && !willAutoRetry && !!lastUserPrompt && !!targetTab;
 					const errorLogEntry: LogEntry = {
 						id: generateId(),
 						timestamp: agentError.timestamp,
