@@ -3752,7 +3752,8 @@ The nine decisions, with their reasons:
    from `src/main/ipc/handlers/process/handle-spawn.ts`. Reason: the bridge already exists, is
    scoped to one launch, and edits no global config. A model that has an MCP tool calls it like
    any other tool, with no change to the request the client sends.
-2. **Tool: `retrieve_compressed_original`, input `{ hash, start_line?, end_line? }`.** It answers
+2. **Tool: `retrieve_compressed_original`, input `{ hash, start_line?, end_line? }`** (`sha256`, the
+   name in the marker, is accepted for `hash`: a model that was not given the schema sends it). It answers
    through `readTokenProxyBlock(hash, range)` in `proxy/service.ts`: lines 1 to 200 by default,
    the existing limits (`TOKEN_PROXY_ORIGINAL_RANGE_MAX_LINES`, 1000 lines;
    `TOKEN_PROXY_ORIGINAL_RANGE_MAX_BYTES`, 256 KiB), a first line that says which lines came back
@@ -3779,11 +3780,18 @@ The nine decisions, with their reasons:
    and its own key, exactly as before. Reason: the profile follows what THIS launch can do, so a
    lossy block is never sent to a model that cannot retrieve it, whatever an earlier launch of
    the same conversation had. Separate keys also mean the kinds of launch never share a verdict.
+   One more case keeps `complete`: an Anthropic request that lists a context-mode tool
+   (`cutsRetrievedOriginals()` in `proxy/compress.ts`). context-mode's Claude Code hook cuts every
+   MCP result over 4,096 bytes, the retrieve tool's answers included, so what an excerpt leaves out
+   cannot be read back in one call. That made the agent miss a line in the token savings trial
+   ([failures](../research/token-savings-trial-failures-2026-12.md)). Its Codex hook does not see
+   MCP results, so an OpenAI request is decided as before.
 6. **The launch says it has the tool, through the host-issued launch binding.**
    `registerTokenProxyRecoveryLaunch()` and `recoveryFor` in `proxy/service.ts`, `launchBinding`
    on `TokenProxyTarget`, and `LocalRecoveryCapability` in `proxy/compress.ts` already carry a
    capability per launch. A second capability kind says "this launch was given the MCP retrieve
    tool". It is never inferred from the request body, the agent id, or the stored setting alone.
+   The request body can only take the `retrievable` profile away (the context-mode case in 5).
    Reason: the setting can change after a launch, and a request body can be shaped by anything
    that reaches the port; only the spawn that injected the bridge knows the tool is there.
 7. **The model learns from the tool.** The tool's description and the MCP server's

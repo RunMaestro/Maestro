@@ -64,6 +64,7 @@ import {
 import { compressWithHeuristics } from '../../../../main/local-models/proxy/compressors';
 import { shellEscape } from '../../../../main/utils/shell-escape';
 import { runLocalTask } from '../../../../main/local-models/task-router';
+import { ticketList } from '../../../fixtures/token-trial/shop-notes';
 import {
 	memberOf,
 	parseJsonSpans,
@@ -1895,6 +1896,77 @@ describe('compressRequestBody: early mode', () => {
 			expect(without.body).toBe(body);
 			expect(without.stats).toMatchObject({ compressed: 0, kept: 1 });
 			expect((await cache.read(verdictKey(LONG_OUTPUT, 'complete')))?.outcome).toBe('kept');
+		});
+
+		describe('with context-mode, whose hook cuts what the retrieve tool returns', () => {
+			// The output and the ticket of the token savings trial: the excerpt left
+			// out #5248, the model asked for it, and the hook cut the answer.
+			const TICKETS = ticketList();
+			const CONTEXT_MODE = [
+				{ name: 'Bash' },
+				{ name: 'mcp__plugin_context-mode_context-mode__ctx_execute' },
+			];
+			const withTools = (body: string, tools: unknown): string =>
+				JSON.stringify({ tools, ...(JSON.parse(body) as object) });
+
+			it.each([
+				['the plugin', CONTEXT_MODE],
+				['the MCP server alone', [{ name: 'mcp__context-mode__ctx_execute' }]],
+			])('leaves nothing out of a long output (%s)', async (_label, tools) => {
+				const body = withTools(
+					freshCall('Bash', { command: 'npm run -s tickets' }, TICKETS),
+					tools
+				);
+				const cache = newCache();
+				const result = await compressRequestBody(
+					'anthropic-messages',
+					body,
+					early({ cache, recovery: RETRIEVE_TOOL })
+				);
+
+				expect(result.body).toContain('#5248 ');
+				expect(result.body).toBe(body);
+				expect(await cache.read(verdictKey(TICKETS, 'retrievable'))).toBeNull();
+			});
+
+			it('still cuts one when no tool is from context-mode', async () => {
+				const tools = [{ name: 'Bash' }, { name: 'mcp__runner__execute' }, { type: 'web_search' }];
+				const body = withTools(
+					freshCall('Bash', { command: 'npm run -s tickets' }, TICKETS),
+					tools
+				);
+				const result = await compressRequestBody(
+					'anthropic-messages',
+					body,
+					early({ recovery: RETRIEVE_TOOL })
+				);
+
+				expect(result.blocks).toEqual([expect.objectContaining({ compressors: ['excerpt'] })]);
+				expect(result.body).not.toContain('#5248 ');
+			});
+
+			it('still cuts one for Codex, where the hook does not see MCP results', async () => {
+				const body = JSON.stringify({
+					tools: [{ type: 'function', name: 'mcp__context_mode__ctx_execute' }],
+					input: [
+						{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+						{
+							type: 'function_call',
+							call_id: 'c1',
+							name: 'exec_command',
+							arguments: JSON.stringify({ cmd: 'npm run -s tickets' }),
+						},
+						{ type: 'function_call_output', call_id: 'c1', output: TICKETS },
+					],
+				});
+				const result = await compressRequestBody(
+					'openai-responses',
+					body,
+					early({ recovery: RETRIEVE_TOOL })
+				);
+
+				expect(result.blocks).toEqual([expect.objectContaining({ compressors: ['excerpt'] })]);
+			});
 		});
 	});
 

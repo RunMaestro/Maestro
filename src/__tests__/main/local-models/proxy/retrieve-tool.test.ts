@@ -123,6 +123,18 @@ describe('parseRetrieveToolArgs', () => {
 		});
 	});
 
+	it('takes the hash under the name the marker gives it', () => {
+		// What Haiku sent in the token savings trial before it had read the schema.
+		expect(parseRetrieveToolArgs({ sha256: hash, start_line: 35, end_line: 170 })).toEqual({
+			ok: true,
+			hash,
+			range: { startLine: 35, endLine: 170 },
+		});
+		expect(parseRetrieveToolArgs({ sha256: 'abc' }).ok).toBe(false);
+		// `hash` is the documented name, so it decides when both are there.
+		expect(parseRetrieveToolArgs({ hash: 'abc', sha256: hash }).ok).toBe(false);
+	});
+
 	it('refuses a missing or malformed hash and an invalid range with a message', () => {
 		for (const args of [undefined, null, [], 'x', {}, { hash: 'A'.repeat(64) }, { hash: 'abc' }]) {
 			const parsed = parseRetrieveToolArgs(args);

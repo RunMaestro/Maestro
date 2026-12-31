@@ -225,6 +225,9 @@ This table was made after the results were seen, so no row of it is a finding. T
 
 ## For the product
 
+Both were fixed after this page was written. See the follow-up in the
+[result](token-savings-trial-2026-12.md#follow-up-the-two-defects-fixed-and-run-again).
+
 - **context-mode cuts the replies of the retrieve tool.** Then the promise that cut text can be read back does
   not hold, and the user is not told. This is the one defect here worth a fix.
 - The marker says `sha256=` and the tool wants `hash`. Haiku sent `sha256` and got an error 9 times in

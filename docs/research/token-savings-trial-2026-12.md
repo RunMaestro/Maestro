@@ -177,7 +177,8 @@ Every failed run of the proxy arms whose control passed was [read by hand](token
 - **Proxy alone:** removed text caused none of the 46 failures. Three may be side effects of `compress-early`.
 - **Proxy with context-mode (`stack`):** removed text caused 9 of 43. In 4 of the 9 the model asked for the text
   and context-mode cut the reply of the retrieve tool. In the whole arm that happened to 53 of 167 replies. This
-  is a product defect: the promise that cut text can be read back does not hold there.
+  was a product defect: the promise that cut text can be read back did not hold there. It is fixed, see
+  [the follow-up](#follow-up-the-two-defects-fixed-and-run-again).
 
 ## RTK and context-mode: what they report and what was measured
 
@@ -222,6 +223,47 @@ gain in the trial.
   other 3,769 had 95.6% (requests over 20,000 input tokens). This agrees with a cache loss like the one on Claude, but
   it is not a controlled comparison: the rows name no model and most name no conversation. `compress-early` newly
   shortened something in only 3 such requests, too few to judge.
+
+## Follow-up: the two defects, fixed and run again
+
+This was run after the results above were known, on one task. It is apart from the main tables and changes no
+verdict.
+
+**What was fixed**
+
+1. **Text that could not be read back.** context-mode's Claude Code hook cuts every MCP result over 4,096 bytes, and
+   that includes the answers of the retrieve tool. `compress-early` now cuts nothing to an excerpt when a Claude request
+   lists context-mode's tools. It keeps only the reductions that leave nothing out. Codex is not changed: context-mode's
+   hook does not see MCP results there.
+2. **`sha256` refused.** The marker says `sha256=`, the tool wanted `hash`, and the model lost a request each time it
+   used the marker's name. The tool now takes both.
+
+Each was first reproduced in a unit test, the first one on the ticket list of the task.
+
+**The run:** `double-charges`, the task where the removed text caused failures, 20 repetitions on each model. `stack`
+was added to the two planned arms, because the first defect exists only with context-mode. 120 runs, $11.31 at list price,
+same CLI, seed `followup-1`. Four runs started on a cold cache and were run again, as the protocol says.
+
+| Model | Arm              | Passed, main trial | Passed, follow-up | Results shortened in a run, before and after | Cost ratio, follow-up (99%) |
+| ----- | ---------------- | ------------------ | ----------------- | -------------------------------------------- | --------------------------- |
+| Opus  | `passthrough`    | 20/20              | 20/20             | 0, 0                                         | 1                           |
+| Opus  | `compress-early` | 20/20              | 20/20             | 0.35, 0.15                                   | 0.972 (0.921 to 1.018)      |
+| Opus  | `stack`          | 10/10              | 20/20             | 0.30, 0                                      | 1.066 (0.983 to 1.190)      |
+| Haiku | `passthrough`    | 9/10               | 19/20             | 0, 0                                         | 1                           |
+| Haiku | `compress-early` | 9/10               | 20/20             | 1.00, 1.00                                   | 1.262 (1.235 to 1.310)      |
+| Haiku | `stack`          | 6/10               | 17/20             | 0.40, 0                                      | 1.607 (1.504 to 1.900)      |
+
+- **The first defect is gone here.** In the 40 `stack` runs the proxy shortened nothing, so nothing had to be read back.
+  In the main trial, context-mode cut all 3 answers of the retrieve tool in this task.
+- **The three `stack` failures that are left are not from the proxy.** All three missed ticket #5248 after context-mode
+  cut the list. The `context-mode` arm made the same mistake with no proxy.
+- **A better pass rate is not shown.** 6 of 10 and 17 of 20 are too few runs to tell apart.
+- **`compress-early` alone still saves nothing here.** It costs more on Haiku and shows no clear difference on Opus.
+  The fixes were not meant to change that.
+- **The second fix was not seen at work.** No run of the follow-up sent `sha256`. Only the unit test shows it.
+
+Data: [`data/token-savings-trial-followup-2026-12.jsonl`](data/token-savings-trial-followup-2026-12.jsonl), read by the
+same script.
 
 ## What this trial does not show
 
