@@ -43,7 +43,7 @@ process.exit(Number(FAIL ?? 0));
 
 let root: string;
 let port: number;
-let running: ChildProcess[];
+let running: { child: ChildProcess; exit: Promise<number | null> }[];
 
 const freePort = () =>
 	new Promise<number>((resolve) => {
@@ -88,11 +88,11 @@ function start(job: string, args: string[], extra: Record<string, string> = {}) 
 		cwd,
 		env: env({ JOB: job, ...extra }),
 	});
-	running.push(child);
 	const run = { child, output: '', exit: Promise.resolve<number | null>(null) };
 	child.stdout.on('data', (chunk) => (run.output += chunk));
 	child.stderr.on('data', (chunk) => (run.output += chunk));
 	run.exit = new Promise((resolve) => child.once('close', resolve));
+	running.push(run);
 	return run;
 }
 
@@ -127,12 +127,15 @@ beforeEach(async () => {
 	fs.writeFileSync(path.join(root, 'npm.mjs'), FAKE_NPM);
 });
 
-afterEach(() => {
-	for (const child of running) child.kill('SIGKILL');
-	// Lets a stand-in npm whose parent was killed finish.
+afterEach(async () => {
+	for (const { child } of running) child.kill('SIGKILL');
+	// Lets a stand-in npm whose parent was killed finish. It shares its parent's
+	// output, so 'close' comes only when both are gone: Windows cannot delete a
+	// folder that a process is still in.
 	for (const job of ['a', 'b', 'c', 'repo']) go(job);
-	fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-});
+	await Promise.all(running.map(({ exit }) => exit));
+	await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+}, TIMEOUT);
 
 describe('the machine-wide lock', () => {
 	it(
