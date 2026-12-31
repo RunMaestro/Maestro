@@ -10,8 +10,8 @@
  * Invariants:
  *   - Never throws into a lifecycle path: every public method swallows and logs
  *     its own errors (ISC-1.8).
- *   - Terminal (`-terminal-`) and group-chat sessions are never captured
- *     (ISC-1.7), filtered at BOTH creation and completion.
+ *   - Terminal (`-terminal-`), group-chat and one-shot background
+ *     (`isGroomerSessionId`) sessions are never captured (ISC-1.7), filtered at BOTH creation and completion.
  *   - A re-spawn of a live session supersedes the prior run (ISC-1.11).
  *
  * Producers (git diff, usage, checks, reviews, PR, merge) are injected as an
@@ -35,6 +35,7 @@ import { nativeTabSession, type NativeTabSession } from '../pianola/pianola-queu
 import type { AgentError } from '../../shared/types';
 import type { TurnSettlement } from '../process-manager/types';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { isGroomerSessionId } from '../../shared/groomerSession';
 
 const GROUP_CHAT_PREFIX = 'group-chat-';
 
@@ -96,6 +97,9 @@ function isCapturable(sessionId: string): boolean {
 	if (!sessionId) return false;
 	if (sessionId.includes('-terminal-') || sessionId.endsWith('-terminal')) return false;
 	if (sessionId.startsWith(GROUP_CHAT_PREFIX)) return false;
+	// The ledger keeps the end of an answer and goes to every web client; a
+	// background turn's answer is its asker's alone.
+	if (isGroomerSessionId(sessionId)) return false;
 	return true;
 }
 
