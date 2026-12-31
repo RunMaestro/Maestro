@@ -32,7 +32,9 @@ import { requireEncoreFeature } from '../../../shared/encoreFeatureDefaults';
 import {
 	generateDirectorNotesSynopsis,
 	readConfiguredIdealEndState,
+	readSynopsisDigests,
 } from '../../utils/director-notes-synopsis';
+import { isRemoteBridgeInvokeEvent } from '../../web-server/handlers/bridgeHandlers';
 import type {
 	OffsetForTimestampOptions,
 	RichAgentStat,
@@ -943,44 +945,50 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 	);
 
 	// Generate AI synopsis via batch-mode agent
-	ipcMain.handle(
-		'director-notes:generateSynopsis',
-		withIpcErrorLogging(
-			handlerOpts('generateSynopsis'),
-			async (options: SynopsisOptions): Promise<SynopsisResult> => {
-				// Spawns a batch agent, so it is refused outright while Director's
-				// Notes is off (the CLI's WS path checks the same flag).
-				requireEncoreFeature(getSettingsStore(), 'directorNotes', 'DirectorNotesDisabled');
-				logger.info(
-					`Synopsis generation requested for ${options.lookbackDays} days via ${options.provider}`,
-					LOG_CONTEXT
-				);
+	const generateSynopsis = withIpcErrorLogging(
+		handlerOpts('generateSynopsis'),
+		async (options: SynopsisOptions, remoteCaller: boolean): Promise<SynopsisResult> => {
+			// Spawns a batch agent, so it is refused outright while Director's
+			// Notes is off (the CLI's WS path checks the same flag).
+			requireEncoreFeature(getSettingsStore(), 'directorNotes', 'DirectorNotesDisabled');
+			logger.info(
+				`Synopsis generation requested for ${options.lookbackDays} days via ${options.provider}`,
+				LOG_CONTEXT
+			);
 
-				const processManager = requireDependency(getProcessManager, 'Process manager');
-				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
+			const processManager = requireDependency(getProcessManager, 'Process manager');
+			const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 
-				return generateDirectorNotesSynopsis({
+			return generateDirectorNotesSynopsis({
+				lookbackDays: options.lookbackDays,
+				provider: options.provider,
+				customPath: options.customPath,
+				customArgs: options.customArgs,
+				customEnvVars: options.customEnvVars,
+				processManager,
+				agentDetector,
+				agentConfigsStore,
+				historyManager,
+				sessionNameMap: buildSessionNameMap(),
+				excludeSessionIds: dormantAgentIds(),
+				idealEndState: readConfiguredIdealEndState(getSettingsStore()),
+				computerHistoryDigests: await readSynopsisDigests({
+					settingsStore: getSettingsStore(),
 					lookbackDays: options.lookbackDays,
-					provider: options.provider,
-					customPath: options.customPath,
-					customArgs: options.customArgs,
-					customEnvVars: options.customEnvVars,
-					processManager,
-					agentDetector,
-					agentConfigsStore,
-					historyManager,
-					sessionNameMap: buildSessionNameMap(),
-					excludeSessionIds: dormantAgentIds(),
-					idealEndState: readConfiguredIdealEndState(getSettingsStore()),
-					onProgress: (update) => {
-						safeSend('director-notes:synopsisProgress', update);
-					},
-					parseNarrative: true,
-					emptyResponseError:
-						'Agent returned an empty response. Try again or use a different provider.',
-					log: true,
-				});
-			}
-		)
+					remoteCaller,
+				}),
+				onProgress: (update) => {
+					safeSend('director-notes:synopsisProgress', update);
+				},
+				parseNarrative: true,
+				emptyResponseError:
+					'Agent returned an empty response. Try again or use a different provider.',
+				log: true,
+			});
+		}
+	);
+	// The event says who asked, which the logging wrapper strips.
+	ipcMain.handle('director-notes:generateSynopsis', (event, options: SynopsisOptions) =>
+		generateSynopsis(event, options, isRemoteBridgeInvokeEvent(event))
 	);
 }

@@ -1934,7 +1934,9 @@ export type DirectorNotesSynopsisResult = SynopsisResult;
 
 export type GenerateDirectorNotesSynopsisCallback = (
 	lookbackDays: number,
-	provider: string
+	provider: string,
+	/** The caller is a browser or another machine, so nothing it may not read goes in. */
+	remoteCaller: boolean
 ) => Promise<DirectorNotesSynopsisResult>;
 
 // =============================================================================

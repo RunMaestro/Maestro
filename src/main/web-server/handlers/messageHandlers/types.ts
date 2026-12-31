@@ -539,7 +539,8 @@ export interface MessageHandlerCallbacks {
 	getAchievements: () => Promise<AchievementData[]>;
 	generateDirectorNotesSynopsis: (
 		lookbackDays: number,
-		provider: string
+		provider: string,
+		remoteCaller: boolean
 	) => Promise<DirectorNotesSynopsisResult>;
 	writeToTerminal: (sessionId: string, data: string) => boolean;
 	resizeTerminal: (sessionId: string, cols: number, rows: number) => boolean;

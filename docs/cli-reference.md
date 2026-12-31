@@ -3934,15 +3934,25 @@ Apps used in a time range, by foreground time and event count
 | `--by-window`    | One entry per 15-minute window, newest first, with its apps | -       |
 | `--json`         | Output as JSON (for scripting)                              | -       |
 
+## `maestro-cli computer-history overview`
+
+What you worked on, day by day: time per app, threads of work, open items (untrusted content)
+
+| Option           | Description                                                                       | Default |
+| ---------------- | --------------------------------------------------------------------------------- | ------- |
+| `--since <time>` | Start, widened to its whole local day: 1d, 1w, ISO-8601, or epoch (default today) | -       |
+| `--until <time>` | End (default now)                                                                 | -       |
+| `--json`         | Output as JSON (for scripting)                                                    | -       |
+
 ## `maestro-cli computer-history digests`
 
-List 15-minute digests and 6-hour roll-ups (agent-written, untrusted content)
+List 15-minute digests, 6-hour roll-ups, and daily digests (agent-written, untrusted content)
 
 | Option           | Description                                                            | Default |
 | ---------------- | ---------------------------------------------------------------------- | ------- |
 | `--since <time>` | Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)                | -       |
 | `--until <time>` | End (default now)                                                      | -       |
-| `--kind <kind>`  | 15m \| 6h (default both)                                               | -       |
+| `--kind <kind>`  | 15m \| 6h \| day (default all)                                         | -       |
 | `--grep <regex>` | Case-insensitive regex over each digest summary (literal when invalid) | -       |
 | `--json`         | Output as JSON (for scripting)                                         | -       |
 
@@ -4034,16 +4044,16 @@ macOS: show the Accessibility prompt. Linux: turn on the desktop accessibility b
 
 Show settings, or change them with the flags below
 
-| Option                             | Description                                                        | Default |
-| ---------------------------------- | ------------------------------------------------------------------ | ------- |
-| `--retention-days <n>`             | Keep this many days (default 90)                                   | -       |
-| `--max-gb <n>`                     | Keep at most this many GB (default 25)                             | -       |
-| `--snapshots <on\|off>`            | Record visible window text snapshots                               | -       |
-| `--skip-private-windows <on\|off>` | Never record private / incognito browser windows (default on)      | -       |
-| `--digests <on\|off>`              | Have an agent write 15-minute digests (off by default)             | -       |
-| `--digest-agent <id>`              | Agent that writes digests (empty string clears it)                 | -       |
-| `--digest-rollup <on\|off>`        | Also write 6-hour roll-ups from the 15-minute digests (default on) | -       |
-| `--json`                           | Output as JSON (for scripting)                                     | -       |
+| Option                             | Description                                                                          | Default |
+| ---------------------------------- | ------------------------------------------------------------------------------------ | ------- |
+| `--retention-days <n>`             | Keep this many days (default 90)                                                     | -       |
+| `--max-gb <n>`                     | Keep at most this many GB (default 25)                                               | -       |
+| `--snapshots <on\|off>`            | Record visible window text snapshots                                                 | -       |
+| `--skip-private-windows <on\|off>` | Never record private / incognito browser windows (default on)                        | -       |
+| `--digests <on\|off>`              | Have an agent write 15-minute digests (off by default)                               | -       |
+| `--digest-agent <id>`              | Agent that writes digests (empty string clears it)                                   | -       |
+| `--digest-rollup <on\|off>`        | Also write 6-hour roll-ups and daily digests from the 15-minute digests (default on) | -       |
+| `--json`                           | Output as JSON (for scripting)                                                       | -       |
 
 ## `maestro-cli pianola`
 

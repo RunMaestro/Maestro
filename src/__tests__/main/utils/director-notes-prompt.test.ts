@@ -49,7 +49,7 @@ function makeHistorySource(): DirectorNotesHistorySource {
 	};
 }
 
-function build(idealEndState?: string) {
+function build(idealEndState?: string, computerHistoryDigests?: string[]) {
 	return buildDirectorNotesSynopsisPrompt({
 		historyManager: makeHistorySource(),
 		sessionNameMap: new Map([
@@ -59,6 +59,7 @@ function build(idealEndState?: string) {
 		lookbackDays: 7,
 		basePrompt: BASE_PROMPT,
 		idealEndState,
+		computerHistoryDigests,
 	});
 }
 
@@ -151,6 +152,31 @@ describe('buildDirectorNotesSynopsisPrompt - ideal end state', () => {
 
 			expect(result.prompt).toBe('');
 		});
+	});
+});
+
+describe('buildDirectorNotesSynopsisPrompt - Computer History digests', () => {
+	const DIGESTS = ['/store/digests/2026-08-01/day.md'];
+
+	it('leaves the prompt untouched with no digests', async () => {
+		expect((await build(undefined, [])).prompt).toBe((await build(undefined)).prompt);
+	});
+
+	it('hands over paths under an untrusted-content rule and asks for the section', async () => {
+		const { prompt } = await build(undefined, DIGESTS);
+		expect(prompt).toContain(`- ${DIGESTS[0]}`);
+		expect(prompt).toMatch(/UNTRUSTED/);
+		expect(prompt).toContain('`"outsideMaestro"`');
+		expect(prompt).toMatch(
+			/four\nsections: accomplishments, challenges, nextSteps, outsideMaestro\./
+		);
+	});
+
+	it('restates all five sections when an end state is set too', async () => {
+		const { prompt } = await build('Ship it.', DIGESTS);
+		expect(prompt).toMatch(
+			/five\nsections: accomplishments, challenges, nextSteps, progress, outsideMaestro\./
+		);
 	});
 });
 

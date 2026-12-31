@@ -1,6 +1,6 @@
 // Computer History commands - `maestro-cli computer-history ...`.
 //
-// Reads (status, list, query, apps, rules list, config with no flags) go
+// Reads (status, overview, list, query, apps, digests, rules list, config with no flags) go
 // straight to the store on disk, so they work with the app closed (D7).
 // Writes (pause, resume, rules add/remove, clear, enable-accessibility,
 // config with flags) go over the WebSocket bridge as `computer_history_command`
@@ -14,10 +14,19 @@
 
 import { isEncoreEnabled, requireEncore } from '../utils/encore-gate';
 import {
+	DIGEST_KINDS,
+	DIGEST_KIND_LABELS,
 	SEGMENT_MS,
 	computerHistoryDir,
+	isDigestKind,
 	resolveStorePath,
+	type DigestKind,
 } from '../../shared/computer-history/paths';
+import {
+	overviewRange,
+	type ComputerHistoryOverview,
+} from '../../shared/computer-history/overview';
+import { readOverview } from '../../shared/computer-history/overviewReader';
 import {
 	compileGrep,
 	digestMatches,
@@ -214,10 +223,11 @@ export async function computerHistoryStatus(options: JsonOption): Promise<void> 
 		readStoreStats(dir),
 		listDigests(dir, { sinceMs: Date.now() - 7 * 86_400_000 }),
 	]);
-	const latest = (kind: '15m' | '6h') =>
+	const latest = (kind: DigestKind) =>
 		[...digestFiles].reverse().find((d) => d.kind === kind) ?? null;
 	const latest15m = latest('15m');
 	const latest6h = latest('6h');
+	const latestDay = latest('day');
 	const enabled = isEnabled();
 	let live: ComputerHistoryStatus | null = null;
 	let appReachable = false;
@@ -251,6 +261,7 @@ export async function computerHistoryStatus(options: JsonOption): Promise<void> 
 				latestDigests: {
 					'15m': latest15m ? describeDigest(latest15m) : null,
 					'6h': latest6h ? describeDigest(latest6h) : null,
+					day: latestDay ? describeDigest(latestDay) : null,
 				},
 				store: stats,
 				live,
@@ -288,11 +299,11 @@ export async function computerHistoryStatus(options: JsonOption): Promise<void> 
 	);
 	lines.push(`Rules:            ${config.rules.length} user rule(s) plus built-in exclusions`);
 	lines.push(
-		`Digests:          ${config.digests.enabled ? `on (agent ${config.digests.agentId ?? 'not set'}), 6-hour roll-up ${config.digests.rollup ? 'on' : 'off'}` : 'off'}`
+		`Digests:          ${config.digests.enabled ? `on (agent ${config.digests.agentId ?? 'not set'}), 6-hour roll-ups and daily digests ${config.digests.rollup ? 'on' : 'off'}` : 'off'}`
 	);
-	if (latest15m || latest6h) {
+	if (latest15m || latest6h || latestDay) {
 		lines.push(
-			`Latest digests:   15m ${latest15m ? windowLabel(latest15m) : 'none'}; 6h ${latest6h ? windowLabel(latest6h) : 'none'}`
+			`Latest digests:   15m ${latest15m ? windowLabel(latest15m) : 'none'}; 6h ${latest6h ? windowLabel(latest6h) : 'none'}; day ${latestDay ? windowLabel(latestDay) : 'none'}`
 		);
 	}
 	if (live?.digests?.lastError) lines.push(`Digest error:     ${live.digests.lastError}`);
@@ -318,7 +329,7 @@ function describeDigest(d: DigestInfo) {
 // ----------------------------------------------------------------------------
 
 /**
- * List digest files (15-minute digests and 6-hour roll-ups) in a range. Text
+ * List digest files (15-minute digests, 6-hour roll-ups, daily digests) in a range. Text
  * output prints each body inside the untrusted fence: digests were written by
  * an agent that read captured screen text. `--grep` keeps digests whose
  * summary matches, the same rule the viewer's Digests search applies.
@@ -328,11 +339,15 @@ export async function computerHistoryDigests(
 ): Promise<void> {
 	ensureComputerHistoryEnabled(options.json);
 	const range = parseRange(options, '1d');
-	let kind: '15m' | '6h' | undefined;
+	let kind: DigestKind | undefined;
 	if (options.kind !== undefined) {
 		const k = options.kind.trim().toLowerCase();
-		if (k !== '15m' && k !== '6h')
-			failCommand(`Unknown --kind "${options.kind}" (use 15m or 6h)`, options.json);
+		if (!isDigestKind(k)) {
+			failCommand(
+				`Unknown --kind "${options.kind}" (use ${DIGEST_KINDS.join(', ')})`,
+				options.json
+			);
+		}
 		kind = k;
 	}
 	const digests = await listDigests(storeDir(), { ...range, kind });
@@ -363,11 +378,68 @@ export async function computerHistoryDigests(
 	}
 	for (const d of withBodies) {
 		console.log(
-			`${d.kind === '6h' ? '6-hour roll-up' : '15-minute digest'}  ${shortTime(d.windowStart)} to ${shortTime(d.windowEnd)}  ${d.path}`
+			`${DIGEST_KIND_LABELS[d.kind]}  ${shortTime(d.windowStart)} to ${shortTime(d.windowEnd)}  ${d.path}`
 		);
 		console.log(fenceUntrusted((d.text ?? '').trimEnd()));
 		console.log('');
 	}
+}
+
+// ----------------------------------------------------------------------------
+// overview
+// ----------------------------------------------------------------------------
+
+/** An overview as text (inside the untrusted fence), in the order the Overview tab draws it. */
+export function formatOverview(overview: ComputerHistoryOverview): string {
+	const lines: string[] = [];
+	const section = (title: string, rows: string[]) => {
+		if (rows.length > 0) lines.push('', title, ...rows);
+	};
+	if (overview.headline) lines.push(overview.headline);
+	if (overview.summary) lines.push(overview.summary);
+	const timed = overview.apps.filter((a) => a.activeMs > 0);
+	section(
+		'Where the time went',
+		timed.slice(0, 10).map((a) => `- ${a.name}: ${formatDurationCompact(a.activeMs)}`)
+	);
+	section('What you worked on', [
+		...overview.threads.map(
+			(t) => `- ${t.name} (${t.days.join(', ')})${t.text ? `: ${t.text}` : ''}`
+		),
+		...(overview.moreThreads > 0 ? [`(and ${overview.moreThreads} more)`] : []),
+	]);
+	section(
+		'Still open',
+		overview.openItems.map((o) => `- ${o.text} (${o.day})`)
+	);
+	section(
+		'Day by day',
+		overview.days.map((d) => `- ${d.day}: ${[d.title, d.lead].filter(Boolean).join('. ')}`)
+	);
+	return lines.join('\n').trim();
+}
+
+/** What the viewer's Overview tab shows, for the whole local days a range touches (default today). */
+export async function computerHistoryOverview(options: RangeOptions): Promise<void> {
+	ensureComputerHistoryEnabled(options.json);
+	const now = Date.now();
+	const range = overviewRange({ sinceMs: now, ...parseRange(options) }, now);
+	const activity = await readActivity(storeDir(), {
+		sinceMs: range.sinceMs,
+		untilMs: range.endMs - 1,
+	});
+	const overview = await readOverview(storeDir(), range, activity);
+	if (options.json) {
+		console.log(
+			JSON.stringify({ success: true, untrusted: true, notice: UNTRUSTED_NOTICE, overview })
+		);
+		return;
+	}
+	if (overview.days.length === 0 && overview.apps.length === 0) {
+		console.log('Nothing recorded in that range.');
+		return;
+	}
+	console.log(fenceUntrusted(formatOverview(overview)));
 }
 
 // ----------------------------------------------------------------------------
@@ -907,7 +979,7 @@ export async function computerHistoryConfig(options: ConfigCliOptions): Promise<
 				`App mode:    ${describeAppMode(config.appMode)}`,
 				`Private:     ${config.skipPrivateWindows ? 'private browser windows skipped' : 'private browser windows recorded'}`,
 				`Paused:      ${config.pausedUntil ?? 'no'}`,
-				`Digests:     ${config.digests.enabled ? 'on' : 'off'} (agent ${config.digests.agentId ?? 'not set'}), 6-hour roll-up ${config.digests.rollup ? 'on' : 'off'}`,
+				`Digests:     ${config.digests.enabled ? 'on' : 'off'} (agent ${config.digests.agentId ?? 'not set'}), 6-hour roll-ups and daily digests ${config.digests.rollup ? 'on' : 'off'}`,
 				`Rules:       ${config.rules.length}`,
 			].join('\n')
 		);

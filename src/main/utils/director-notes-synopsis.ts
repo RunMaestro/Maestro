@@ -19,7 +19,13 @@ import {
 	parseDirectorNotesNarrative,
 	recoverDirectorNotesNarrative,
 } from '../../shared/directorNotesNarrative';
+import { computerHistoryDir, resolveStorePath } from '../../shared/computer-history/paths';
+import { overviewRange } from '../../shared/computer-history/overview';
+import { listOverviewDigests } from '../../shared/computer-history/overviewReader';
+import { MAX_SYNOPSIS_DIGESTS } from '../../shared/directorNotesComputerHistory';
+import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
 import { errorText } from '../../shared/serializeError';
+import { getAppUserDataDir } from './app-user-data';
 import { logger } from './logger';
 import { groomContext } from './context-groomer';
 import { buildDirectorNotesSynopsisPrompt } from './director-notes-prompt';
@@ -39,6 +45,43 @@ export function readConfiguredIdealEndState(settingsStore: {
 	return typeof dn.idealEndState === 'string' ? dn.idealEndState : '';
 }
 
+/**
+ * The Computer History digests a synopsis may read: none unless the user turned
+ * `includeComputerHistory` on, Computer History is on, and the synopsis stays
+ * on this machine: asked for by the desktop window or its own `maestro-cli`. One
+ * built from screen history must never be handed to a browser or a Federation
+ * peer (`computerHistory:*` is refused there too).
+ */
+export async function readSynopsisDigests(params: {
+	settingsStore: { get: (key: 'directorNotesSettings' | 'encoreFeatures') => unknown };
+	lookbackDays: number;
+	/** The caller is a browser or another machine. */
+	remoteCaller: boolean;
+	userDataDir?: string;
+	nowMs?: number;
+}): Promise<string[]> {
+	const { settingsStore, lookbackDays, remoteCaller } = params;
+	if (remoteCaller || !synopsisReadsComputerHistory(settingsStore)) return [];
+	const nowMs = params.nowMs ?? Date.now();
+	const storeDir = computerHistoryDir(params.userDataDir ?? getAppUserDataDir());
+	const range = overviewRange(
+		{ sinceMs: lookbackDays > 0 ? nowMs - lookbackDays * 86_400_000 : undefined },
+		nowMs
+	);
+	const digests = await listOverviewDigests(storeDir, range, MAX_SYNOPSIS_DIGESTS);
+	return digests.map((d) => resolveStorePath(storeDir, d.file));
+}
+
+function synopsisReadsComputerHistory(settingsStore: {
+	get: (key: 'directorNotesSettings' | 'encoreFeatures') => unknown;
+}): boolean {
+	const dn = (settingsStore.get('directorNotesSettings') ?? {}) as Record<string, unknown>;
+	return (
+		dn.includeComputerHistory === true &&
+		resolveEncoreFeatures(settingsStore.get('encoreFeatures')).computerHistory === true
+	);
+}
+
 export interface GenerateDirectorNotesSynopsisParams {
 	lookbackDays: number;
 	provider: SynopsisProviderChoice;
@@ -52,6 +95,8 @@ export interface GenerateDirectorNotesSynopsisParams {
 	sessionNameMap: Map<string, string>;
 	excludeSessionIds: Set<string>;
 	idealEndState: string;
+	/** From {@link readSynopsisDigests}. */
+	computerHistoryDigests?: readonly string[];
 	/** Optional streaming progress callback (desktop IPC forwards via safeSend). */
 	onProgress?: (update: SynopsisProgressUpdate) => void;
 	/** Parse structured JSON narrative (with salvage fallback) into narrative* fields. */
@@ -81,6 +126,7 @@ export async function generateDirectorNotesSynopsis(
 		sessionNameMap,
 		excludeSessionIds,
 		idealEndState,
+		computerHistoryDigests,
 		onProgress,
 		parseNarrative = false,
 		emptyResponseError = 'Agent returned an empty response.',
@@ -106,6 +152,7 @@ export async function generateDirectorNotesSynopsis(
 		lookbackDays,
 		basePrompt: getPrompt('director-notes'),
 		idealEndState,
+		computerHistoryDigests,
 		sharedHistoryFile: await prepareSharedHistoryForSynopsis(cutoffTime),
 		excludeSessionIds,
 	});

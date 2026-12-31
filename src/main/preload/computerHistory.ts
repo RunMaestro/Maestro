@@ -11,6 +11,7 @@
 import { ipcRenderer } from 'electron';
 import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type { ComputerHistoryConfigPatch } from '../../shared/computer-history/config';
+import type { ComputerHistoryOverview } from '../../shared/computer-history/overview';
 import type { DigestKind } from '../../shared/computer-history/paths';
 import type { BuiltInExclusionView } from '../../shared/computer-history/exclusions';
 import type {
@@ -78,6 +79,8 @@ export function createComputerHistoryApi() {
 		query: invoke<[request: ComputerHistoryQueryRequest], QueryResult>('query'),
 		/** Per-15-minute-window and per-app activity (index-backed). */
 		activity: invoke<[range: ComputerHistoryRangeRequest], ActivitySummary>('activity'),
+		/** The whole local days a range touches, put together from their digests (untrusted text). */
+		overview: invoke<[range: ComputerHistoryRangeRequest], ComputerHistoryOverview>('overview'),
 		/** Apps recorded in the last 30 days plus apps seen this session. */
 		knownApps: invoke<[], AppActivity[]>('knownApps'),
 		/**

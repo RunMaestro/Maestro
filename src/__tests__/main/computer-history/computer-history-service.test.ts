@@ -928,6 +928,7 @@ describe('digests and clear', () => {
 			pending: 0,
 			last15mAt: null,
 			lastRollupAt: null,
+			lastDailyAt: null,
 		});
 		await service.stop();
 	});

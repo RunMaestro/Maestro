@@ -3624,12 +3624,21 @@ registerSubcommands(
 			},
 			(options) => chCmd.computerHistoryApps(options),
 		],
+		overview: [
+			'What you worked on, day by day: time per app, threads of work, open items (untrusted content)',
+			{
+				'--since <time>':
+					'Start, widened to its whole local day: 1d, 1w, ISO-8601, or epoch (default today)',
+				'--until <time>': 'End (default now)',
+			},
+			(options) => chCmd.computerHistoryOverview(options),
+		],
 		digests: [
-			'List 15-minute digests and 6-hour roll-ups (agent-written, untrusted content)',
+			'List 15-minute digests, 6-hour roll-ups, and daily digests (agent-written, untrusted content)',
 			{
 				'--since <time>': 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)',
 				'--until <time>': 'End (default now)',
-				'--kind <kind>': '15m | 6h (default both)',
+				'--kind <kind>': '15m | 6h | day (default all)',
 				'--grep <regex>': 'Case-insensitive regex over each digest summary (literal when invalid)',
 			},
 			(options) => chCmd.computerHistoryDigests(options),
@@ -3712,7 +3721,7 @@ registerSubcommands(
 				'--digests <on|off>': 'Have an agent write 15-minute digests (off by default)',
 				'--digest-agent <id>': 'Agent that writes digests (empty string clears it)',
 				'--digest-rollup <on|off>':
-					'Also write 6-hour roll-ups from the 15-minute digests (default on)',
+					'Also write 6-hour roll-ups and daily digests from the 15-minute digests (default on)',
 			},
 			(options) => chCmd.computerHistoryConfig(options),
 		],

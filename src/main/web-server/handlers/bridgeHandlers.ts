@@ -898,6 +898,14 @@ export function isCliBridgeInvokeEvent(event: unknown): boolean {
 	return isBridgeInvokeEvent(event) && (event as { cli?: unknown }).cli === true;
 }
 
+/** Whether a call came from another machine or a browser: not a window of this app, not its own CLI. */
+export function isRemoteBridgeInvokeEvent(event: unknown): boolean {
+	return (
+		isBridgeInvokeEvent(event) &&
+		(!isCliBridgeInvokeEvent(event) || isFederationPeerBridgeInvokeEvent(event))
+	);
+}
+
 /** Whether the bridge admitted this caller as a paired Federation peer (`?federationPeer=1`). */
 export function isFederationPeerBridgeInvokeEvent(event: unknown): boolean {
 	return (

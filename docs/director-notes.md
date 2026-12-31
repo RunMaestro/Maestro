@@ -26,7 +26,7 @@ The Settings tab is called **Plugins** in v0.18.x and later. On **v0.17.4** and 
 
 ## Tabs
 
-Director's Notes has three tabs:
+Director's Notes has these tabs. **Computer History** shows only while that feature is on:
 
 ### Unified History
 
@@ -154,6 +154,16 @@ The field accepts up to 4,000 characters and applies to the CLI synopsis (`maest
 <Note>
 The AI Overview tab becomes available once the synopsis has finished generating. A spinning indicator on the tab shows generation is in progress. Results are cached for the session - switching tabs won't trigger a regeneration.
 </Note>
+
+### Computer History
+
+What you did on this computer outside Maestro over the same lookback: where the time went, the threads of work, what is still open, and one line per day. It is the Overview from the [Computer History](./computer-history#viewing-your-history) viewer, built from the digests your digest agent already wrote, so opening it asks no model. **Open in Timeline** on a day opens the viewer there. The tab is in the desktop app only, while Computer History is on.
+
+**Include Computer History in the AI Overview** (off by default) lets the synopsis read those digests as well. The next time it is generated, the AI Overview gains an **Outside Maestro** section, kept apart from the work your agents did.
+
+<Warning>
+With the switch on, your synopsis provider reads the digests. If it is a cloud model, summaries of your screen activity leave this computer. The switch is also in **Settings > Plugins** under Director's Notes, and only the desktop app or `maestro-cli` on this computer can change it. A synopsis requested from a web browser never includes the section.
+</Warning>
 
 ### Help
 
