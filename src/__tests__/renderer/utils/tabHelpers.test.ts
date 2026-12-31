@@ -3992,6 +3992,11 @@ describe('tabHelpers', () => {
 			const closed = closeTab(session, 'dup')!.session;
 			expect(closed.aiTabs.map((tab) => tab.id)).toEqual(['other']);
 			expect(closed.orphanedThinkingTabs?.map((tab) => tab.thinkingStartTime)).toEqual([9]);
+			expect(closed.orphanedThinkingTabs?.[0].logs.map((log) => log.id)).toEqual([
+				'asked',
+				'reply',
+				'canceled',
+			]);
 		});
 
 		it('restoring a parked tab that is open folds it into the open one', () => {
@@ -4003,6 +4008,20 @@ describe('tabHelpers', () => {
 			expect(tab).toBe(session.aiTabs[1]);
 			expect(tab).toMatchObject({ state: 'busy', thinkingStartTime: 5 });
 			expect(tab.logs.map((log) => log.id)).toEqual(['asked', 'reply', 'canceled']);
+		});
+
+		it('takes the settings the running turn was sent with over from the parked copy', () => {
+			const session = both();
+			session.aiTabs[1] = { ...session.aiTabs[1], turnModel: 'opus', turnEffort: 'high' };
+			session.orphanedThinkingTabs![0] = {
+				...session.orphanedThinkingTabs![0],
+				turnProvider: 'claude-code',
+				turnModel: 'haiku',
+				turnEffort: undefined,
+			};
+			const { tab } = restoreOrphanedTab(session, 'dup')!;
+			expect(tab).toMatchObject({ turnProvider: 'claude-code', turnModel: 'haiku' });
+			expect(tab.turnEffort).toBeUndefined();
 		});
 
 		it('settling the turn leaves one idle tab', () => {

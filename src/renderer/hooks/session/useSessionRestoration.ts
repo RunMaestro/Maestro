@@ -927,8 +927,9 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// A tab collection persisted as a non-array would throw in every helper
 			// below and then in the tab strip, so coerce it before anything reads it.
 			session = withArrayTabCollections(session);
-			// A closed tab stored for its running turn has no turn any more.
-			session = withRestingOrphans(session);
+			// A closed tab stored for its running turn has no turn any more. One that is open as well
+			// first hands over the rows only it received.
+			session = withRestingOrphans(foldParkedIntoOpenTabs(session));
 			session = restoreClientSessionView(session);
 
 			// Migration: tag snoozes parked before SnoozedTabEntry carried a kind.

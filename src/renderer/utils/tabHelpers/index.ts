@@ -1579,7 +1579,7 @@ export interface CloseTabResult {
  * Closing the last AI tab creates a fresh replacement only when the agent has no
  * other tabs (terminal/file/browser) left, so an agent can sit at zero AI tabs.
  *
- * @param session - The Maestro session containing the tab
+ * @param current - The Maestro session containing the tab
  * @param tabId - The ID of the tab to close
  * @param showUnreadOnly - Override for the unread-filter state; omit to read the UI store
  * @param options - Optional close options (e.g., skipHistory for wizard tabs)
@@ -1597,14 +1597,15 @@ export interface CloseTabResult {
  * const result = closeTab(session, 'wizard-tab-id', false, { skipHistory: true });
  */
 export function closeTab(
-	session: Session,
+	current: Session,
 	tabId: string,
 	showUnreadOnly?: boolean,
 	options: CloseTabOptions = {}
 ): CloseTabResult | null {
-	if (!session || !session.aiTabs || session.aiTabs.length === 0) {
+	if (!current || !current.aiTabs || current.aiTabs.length === 0) {
 		return null;
 	}
+	const session = foldParkedIntoOpenTabs(current);
 
 	const unreadFilterActive = resolveUnreadFilterState(showUnreadOnly);
 
@@ -1725,7 +1726,7 @@ export function closeTab(
 	const shouldOrphanClosedTab = closedTabWasBusy || closedTabHasQueuedItems;
 	const anyRemainingTabBusy = updatedTabs.some((tab) => tab.state === 'busy');
 	const updatedOrphans: AITab[] | undefined = shouldOrphanClosedTab
-		? [...(session.orphanedThinkingTabs ?? []).filter((tab) => tab.id !== tabId), tabToClose]
+		? [...(session.orphanedThinkingTabs ?? []), tabToClose]
 		: session.orphanedThinkingTabs;
 	const hasOrphans = (updatedOrphans?.length ?? 0) > 0;
 	const sessionWithOrphans: Session =
@@ -1796,6 +1797,12 @@ export function foldParkedIntoOpenTabs(session: Session): Session {
 					copy.state === 'busy' && {
 						state: copy.state,
 						thinkingStartTime: copy.thinkingStartTime,
+						// A message queued on the closed tab can run with other settings than the open copy has.
+						turnProvider: copy.turnProvider,
+						turnModel: copy.turnModel,
+						turnEffort: copy.turnEffort,
+						turnCyberAccessProgram: copy.turnCyberAccessProgram,
+						lastReportedModel: copy.lastReportedModel,
 					}),
 			};
 		}),
