@@ -67,9 +67,18 @@ export const CROSS_AGENT_MAX_DURATION_MS = 30 * 60 * 1000;
  * it names the folder claude has not trusted and how to fix it, where the
  * generic "no visible output" left the caller guessing (#1872). Current
  * maestro-p always answers the trust prompt "Yes", so only an older one
- * (typically on an SSH remote) still exits 7.
+ * (typically on an SSH remote) still exits 7. A resume whose session is gone
+ * says so for the same reason (#2487).
  */
-function consultExitError(target: CrossAgentTargetSession, code: number, text: string): string {
+function consultExitError(
+	target: CrossAgentTargetSession,
+	code: number,
+	text: string,
+	sessionLost: boolean
+): string {
+	if (sessionLost) {
+		return `${target.name} could not resume its consult session: the saved conversation transcript no longer exists (exit code ${code}).`;
+	}
 	if (target.toolType === 'claude-code' && code === MAESTRO_P_WORKSPACE_UNTRUSTED_EXIT_CODE) {
 		return `${target.name} could not start: Claude Code has not trusted the folder ${target.cwd}, and the maestro-p that ran it is too old to answer that prompt (exit code ${code}). Update maestro-p on that machine, or open claude in that folder once and choose "Yes, I trust this folder".`;
 	}
@@ -126,6 +135,10 @@ export interface ConsultEnd {
 	exitCode: number | null;
 	/** A host-supervised failure, even if a signalled launcher reports code zero. */
 	error?: string;
+	/** The provider no longer has the session this run was told to resume (`session_not_found`). */
+	sessionLost?: boolean;
+	/** Nothing ran and this process id may be started again, so the consult can start over. */
+	repeatable?: boolean;
 	readText(): string;
 }
 
@@ -396,35 +409,37 @@ export function createConsultService() {
 		// buildAgentArgs append the agent's resume flag (`--resume <id>` etc.), so the target keeps
 		// memory of prior consults from the same source tab. Absent on the first mention (fresh
 		// session), exactly like a Group Chat participant's first turn.
-		const baseArgs = buildAgentArgs(agent, {
-			baseArgs: [...agent.args],
-			prompt: fullPrompt,
-			cwd: target.cwd,
-			// A DELEGATION must ask for full access, never merely "not read-only".
-			//
-			// `readOnlyMode: false` selects `buildAgentArgs`' STANDARD branch, which emits no
-			// permission flags at all and leaves the agent on its interactive default. There is no
-			// approver in a `--print` run, so the first write tool call blocks forever: no output, no
-			// exit, no child process, and nothing on screen until the 10-minute idle watchdog kills it
-			// and throws the work away. That is strictly worse than read-only, which at least declines
-			// promptly - and the prompt has meanwhile TOLD the agent it "may apply changes directly",
-			// so it is guaranteed to try.
-			//
-			// `permissionMode` is therefore stated explicitly at both ends, keeping the args in
-			// agreement with the cwdGrant text.
-			permissionMode: writable ? 'full' : 'readonly',
-			agentSessionId: request.resumeAgentSessionId,
-		});
-		const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
-			agentConfigValues,
-			sessionCustomModel: target.customModel,
-			sessionCustomEffort: target.customEffort,
-			sessionCustomArgs: target.customArgs,
-			sessionCustomEnvVars: target.customEnvVars,
-			sessionCyberAccessProgram: target.cyberAccessProgram,
-			readOnlyMode: !writable,
-			inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
-		});
+		const resolveConfig = (resumeAgentSessionId: string | undefined) => {
+			const baseArgs = buildAgentArgs(agent, {
+				baseArgs: [...agent.args],
+				prompt: fullPrompt,
+				cwd: target.cwd,
+				// A DELEGATION must ask for full access, never merely "not read-only".
+				//
+				// `readOnlyMode: false` selects `buildAgentArgs`' STANDARD branch, which emits no
+				// permission flags at all and leaves the agent on its interactive default. There is no
+				// approver in a `--print` run, so the first write tool call blocks forever: no output, no
+				// exit, no child process, and nothing on screen until the 10-minute idle watchdog kills it
+				// and throws the work away. That is strictly worse than read-only, which at least declines
+				// promptly - and the prompt has meanwhile TOLD the agent it "may apply changes directly",
+				// so it is guaranteed to try.
+				//
+				// `permissionMode` is therefore stated explicitly at both ends, keeping the args in
+				// agreement with the cwdGrant text.
+				permissionMode: writable ? 'full' : 'readonly',
+				agentSessionId: resumeAgentSessionId,
+			});
+			return applyAgentConfigOverrides(agent, baseArgs, {
+				agentConfigValues,
+				sessionCustomModel: target.customModel,
+				sessionCustomEffort: target.customEffort,
+				sessionCustomArgs: target.customArgs,
+				sessionCustomEnvVars: target.customEnvVars,
+				sessionCyberAccessProgram: target.cyberAccessProgram,
+				readOnlyMode: !writable,
+				inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
+			});
+		};
 
 		const sessionId = `${CROSS_AGENT_SESSION_PREFIX}${request.requestId}`;
 
@@ -433,6 +448,10 @@ export function createConsultService() {
 		// terminal chunk so the caller stores it on the consult tab and resumes it on the next
 		// mention from this source tab.
 		let capturedAgentSessionId: string | undefined = request.resumeAgentSessionId;
+		// The session the current attempt resumes; unset once the consult started over on a fresh one.
+		let resumedSessionId = request.resumeAgentSessionId;
+		// Sticky once a lost session was seen, so a failed fresh retry still names it.
+		let recoveredFromLostSession = false;
 		// Assigned once the consult is actually under way (see below). Held on a const object so
 		// `release` can close over it without a `let` that trips prefer-const.
 		const watch: { dog?: IdleWatchdog } = {};
@@ -449,11 +468,29 @@ export function createConsultService() {
 			onSessionId: (agentSessionId) => {
 				if (agentSessionId) capturedAgentSessionId = agentSessionId;
 			},
-			onEnd: ({ exitCode, readText, error }) => {
+			onEnd: ({ exitCode, readText, error, sessionLost, repeatable }) => {
 				if (settled) return;
+				const code = (error && exitCode === 0 ? 1 : exitCode) ?? -1;
+				// Not Grok: a failed resume there keeps its native id (`useAgentErrorListener`).
+				const lostSession = !!resumedSessionId && !!sessionLost && target.toolType !== 'grok';
+				// The saved session is gone, so every later resume of it fails too. Nothing ran yet:
+				// start over on a fresh session. The registration and the watchdog stay armed, and
+				// `resumedSessionId` is now unset, so this happens at most once.
+				if (code !== 0 && lostSession && repeatable) {
+					logger.info(
+						`${LOG_CONTEXT} Consult session of ${target.name} no longer exists, starting a fresh one`,
+						LOG_CONTEXT,
+						{ requestId: request.requestId, targetSessionId: request.targetSessionId }
+					);
+					resumedSessionId = undefined;
+					capturedAgentSessionId = undefined;
+					recoveredFromLostSession = true;
+					watch.dog?.touch();
+					void launch(resolveConfig(undefined));
+					return;
+				}
 				settled = true;
 				release();
-				const code = (error && exitCode === 0 ? 1 : exitCode) ?? -1;
 				try {
 					const text = readText().trim();
 					// Only forward a captured provider session id on a SUCCESSFUL consult, so the
@@ -473,7 +510,9 @@ export function createConsultService() {
 							baseChunk({
 								chunk: text,
 								done: true,
-								error: error || consultExitError(target, code, text),
+								error:
+									error ||
+									consultExitError(target, code, text, lostSession || recoveredFromLostSession),
 							})
 						);
 					} else if (text) {
@@ -538,6 +577,89 @@ export function createConsultService() {
 			);
 		};
 
+		/** Start the target's process, resuming `resumedSessionId` when it is set. */
+		const launch = async (configResolution: ReturnType<typeof resolveConfig>): Promise<void> => {
+			try {
+				const appendSystemPrompt = await opts.getSystemPrompt?.(target);
+				if (settled) return;
+				const spawnResult = await runner.start(
+					{
+						processId: sessionId,
+						providerId: target.toolType,
+						agent,
+						command,
+						args: configResolution.args,
+						cwd: target.cwd,
+						prompt: fullPrompt,
+						customEnvVars:
+							configResolution.effectiveCustomEnvVars ?? opts.getCustomEnvVars?.(target.toolType),
+						agentConfigValues,
+						sshRemoteConfig: target.sshRemoteConfig,
+						tokenMode: getClaudeTokenMode(target, {
+							sshEnabled: !!target.sshRemoteConfig?.enabled,
+						}),
+						maestroPPath: target.maestroPPath,
+						readOnlyMode: !writable,
+						// Background/orchestrated caller: maestro-p otherwise applies its own 300s idle
+						// default and kills a still-working consult long before our budget.
+						maxWaitSeconds: Math.ceil(CROSS_AGENT_IDLE_TIMEOUT_MS / 1000),
+						debugLabel: `cross-agent:${target.name}`,
+						// The consulted agent is a real Maestro agent: it answers with the same
+						// system prompt its own tabs carry. A resumed consult skips re-embedding
+						// for agents without the native flag (already in that transcript).
+						appendSystemPrompt,
+						isResume: !!resumedSessionId && !!agent.resumeArgs,
+						ownerAgentId: request.targetSessionId,
+						launchFeature: 'consult',
+					},
+					observer
+				);
+				// Only a definite nonstart releases ownership here. A lost acknowledgement after the
+				// native boundary may have left a live child: keep Stop, silence/hard budgets and the
+				// observer until authentic terminal evidence arrives. Never infer success or resend.
+				if (!spawnResult.success && !spawnResult.unknown) {
+					if (!settled) {
+						settled = true;
+						release();
+						emitError(`${target.name} could not be started.`);
+					}
+					return;
+				}
+				// Stop can land between `registration.cancel` going live and the spawn resolving.
+				// `settleTerminated` already stopped a process id that did not exist yet, so the one we
+				// just created has to be stopped here or it survives the Stop that was meant to end it.
+				if (settled) {
+					try {
+						runner.stop(sessionId);
+					} catch {
+						// Already gone - nothing to stop.
+					}
+					return;
+				}
+				logger.info(
+					`${LOG_CONTEXT} ${spawnResult.unknown ? 'Supervising uncertain start of' : 'Dispatched to'} ${target.name}`,
+					LOG_CONTEXT,
+					{
+						requestId: request.requestId,
+						targetToolType: target.toolType,
+						transcriptEntries: request.transcript.length,
+					}
+				);
+			} catch (err) {
+				// Spawn failed - tear down the supervision and surface a single error chunk.
+				if (!settled) {
+					settled = true;
+					release();
+					captureException(err, {
+						operation: 'crossAgent:spawn',
+						requestId: request.requestId,
+						targetSessionId: request.targetSessionId,
+					});
+					emitError(err instanceof Error ? err.message : String(err));
+				}
+			}
+		};
+
 		// Safety net: never leave the process attached forever. The idle budget covers a wedged
 		// target; the hard ceiling covers one that chatters without finishing.
 		watch.dog = createIdleWatchdog({
@@ -562,85 +684,7 @@ export function createConsultService() {
 			return;
 		}
 
-		try {
-			const appendSystemPrompt = await opts.getSystemPrompt?.(target);
-			if (settled) return;
-			const spawnResult = await runner.start(
-				{
-					processId: sessionId,
-					providerId: target.toolType,
-					agent,
-					command,
-					args: configResolution.args,
-					cwd: target.cwd,
-					prompt: fullPrompt,
-					customEnvVars:
-						configResolution.effectiveCustomEnvVars ?? opts.getCustomEnvVars?.(target.toolType),
-					agentConfigValues,
-					sshRemoteConfig: target.sshRemoteConfig,
-					tokenMode: getClaudeTokenMode(target, {
-						sshEnabled: !!target.sshRemoteConfig?.enabled,
-					}),
-					maestroPPath: target.maestroPPath,
-					readOnlyMode: !writable,
-					// Background/orchestrated caller: maestro-p otherwise applies its own 300s idle
-					// default and kills a still-working consult long before our budget.
-					maxWaitSeconds: Math.ceil(CROSS_AGENT_IDLE_TIMEOUT_MS / 1000),
-					debugLabel: `cross-agent:${target.name}`,
-					// The consulted agent is a real Maestro agent: it answers with the same
-					// system prompt its own tabs carry. A resumed consult skips re-embedding
-					// for agents without the native flag (already in that transcript).
-					appendSystemPrompt,
-					isResume: !!request.resumeAgentSessionId && !!agent.resumeArgs,
-					ownerAgentId: request.targetSessionId,
-					launchFeature: 'consult',
-				},
-				observer
-			);
-			// Only a definite nonstart releases ownership here. A lost acknowledgement after the
-			// native boundary may have left a live child: keep Stop, silence/hard budgets and the
-			// observer until authentic terminal evidence arrives. Never infer success or resend.
-			if (!spawnResult.success && !spawnResult.unknown) {
-				if (!settled) {
-					settled = true;
-					release();
-					emitError(`${target.name} could not be started.`);
-				}
-				return;
-			}
-			// Stop can land between `registration.cancel` going live and the spawn resolving.
-			// `settleTerminated` already stopped a process id that did not exist yet, so the one we
-			// just created has to be stopped here or it survives the Stop that was meant to end it.
-			if (settled) {
-				try {
-					runner.stop(sessionId);
-				} catch {
-					// Already gone - nothing to stop.
-				}
-				return;
-			}
-			logger.info(
-				`${LOG_CONTEXT} ${spawnResult.unknown ? 'Supervising uncertain start of' : 'Dispatched to'} ${target.name}`,
-				LOG_CONTEXT,
-				{
-					requestId: request.requestId,
-					targetToolType: target.toolType,
-					transcriptEntries: request.transcript.length,
-				}
-			);
-		} catch (err) {
-			// Spawn failed - tear down the supervision and surface a single error chunk.
-			if (!settled) {
-				settled = true;
-				release();
-				captureException(err, {
-					operation: 'crossAgent:spawn',
-					requestId: request.requestId,
-					targetSessionId: request.targetSessionId,
-				});
-				emitError(err instanceof Error ? err.message : String(err));
-			}
-		}
+		await launch(resolveConfig(request.resumeAgentSessionId));
 	}
 
 	/**

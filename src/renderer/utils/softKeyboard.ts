@@ -29,16 +29,28 @@ export const SOFT_KEYBOARD_WAIT_MS = 400;
 /** How long the stand-in then waits for the surface's field (a chunk over a slow tunnel). */
 export const SOFT_KEYBOARD_HOLD_MS = 5_000;
 
+/** Above this the user has pinch-zoomed, so a short viewport is not a keyboard. */
+const PINCH_ZOOM_SCALE = 1.01;
+
+export function isPinchZoomed(viewport: VisualViewport): boolean {
+	return (viewport.scale ?? 1) > PINCH_ZOOM_SCALE;
+}
+
 /**
- * Height the on-screen keyboard takes from the page, or 0 when it is down.
+ * Pixels the on-screen keyboard covers at the bottom of the page, or 0 when it
+ * is down.
  *
- * Measured without subtracting `visualViewport.offsetTop`, because iOS pans
- * that on input focus while the keyboard is still open.
+ * Measured against `#root` (100dvh, which the keyboard does not change) and NOT
+ * `window.innerHeight`: when iOS WebKit pans the page to reveal a focused field
+ * it shrinks `innerHeight` to the visible height too, and the order in which
+ * the two change differs between events. `offsetTop` stays out of the sum
+ * because iOS pans that on input focus while the keyboard is still open.
  */
 export function softKeyboardHeight(): number {
 	const viewport = typeof window === 'undefined' ? null : window.visualViewport;
-	if (!viewport) return 0;
-	const height = window.innerHeight - viewport.height;
+	if (!viewport || isPinchZoomed(viewport)) return 0;
+	const pageHeight = document.getElementById('root')?.offsetHeight || window.innerHeight;
+	const height = pageHeight - viewport.height;
 	return height > SOFT_KEYBOARD_MIN_HEIGHT ? height : 0;
 }
 

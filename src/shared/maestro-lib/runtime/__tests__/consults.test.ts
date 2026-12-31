@@ -209,7 +209,7 @@ describe('runtime consults', () => {
 			const tab = consultTab('a2');
 			expect(tab).toMatchObject({
 				hidden: true,
-				name: '↩ Alpha',
+				name: '↩ Alpha Quietly, please',
 				consultOrigin: { sourceSessionId: 'a1', sourceTabId: CROSS_AGENT_ASK_TAB_ID },
 			});
 			expect(tab.hasUnread).toBeFalsy();
@@ -256,7 +256,8 @@ describe('runtime consults', () => {
 				sourceSessionId: CROSS_AGENT_ASK_SESSION_ID,
 				sourceTabId: CROSS_AGENT_ASK_TAB_ID,
 			});
-			expect(tabs[0].name).toBe('↩ CLI');
+			// Named after the question that opened it; the second one keeps that name.
+			expect(tabs[0].name).toBe('↩ CLI First');
 			expect(tabs[0].logs).toHaveLength(4);
 		});
 
@@ -299,6 +300,31 @@ describe('runtime consults', () => {
 			expect(promptOf(provider.callsFor('consult')[1].spec)).toContain('We chose Postgres.');
 		});
 
+		it('starts over on a fresh session when the saved one is gone (#2487)', async () => {
+			let calls = 0;
+			const runtime = await start(() => {
+				calls += 1;
+				if (calls === 2) {
+					return {
+						text: '',
+						exitCode: 1,
+						stderr: 'No conversation found with session ID: sess-1',
+					};
+				}
+				return { text: `Answer ${calls}`, sessionId: `sess-${calls}` };
+			});
+			const ask = (question: string) => runtime.consults.ask({ targetAgentId: 'a2', question });
+			value(await ask('First'));
+			value(await ask('Second'));
+
+			const args = provider.callsFor('consult').map((call) => call.spec.args);
+			expect(args).toHaveLength(3);
+			expect(args[1]).toEqual(expect.arrayContaining(['--resume', 'sess-1']));
+			expect(args[2]).not.toContain('--resume');
+			// The next consult resumes the fresh session, not the dead one.
+			expect(consultTab('a2').agentSessionId).toBe('sess-3');
+		});
+
 		it('uses the context and name an asker on another machine sends, as it would its own tab', async () => {
 			const runtime = await start(ANSWER);
 			value(
@@ -310,7 +336,7 @@ describe('runtime consults', () => {
 				})
 			);
 			expect(promptOf(provider.callsFor('consult')[0].spec)).toContain('We chose Postgres.');
-			expect(consultTab('a2').name).toBe('↩ Laptop Agent');
+			expect(consultTab('a2').name).toBe('↩ Laptop Agent What did we pick?');
 		});
 	});
 

@@ -128,6 +128,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/hooks/useInputMode.test.ts',
 	'src/__tests__/renderer/hooks/useInputProcessing.test.ts',
 	'src/__tests__/renderer/hooks/useInterruptHandler.test.ts',
+	'src/__tests__/renderer/hooks/useKeyboardVisibility.test.ts',
 	'src/__tests__/renderer/hooks/useLayerStack.test.ts',
 	'src/__tests__/renderer/hooks/useLiveMode.test.ts',
 	'src/__tests__/renderer/hooks/useMainKeyboardHandler.test.ts',

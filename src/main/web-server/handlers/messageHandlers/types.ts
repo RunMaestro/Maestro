@@ -290,7 +290,8 @@ export interface MessageHandlerCallbacks {
 		hidden?: boolean,
 		mentionRouting?: MentionRouting,
 		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
-		quietCompletion?: boolean
+		quietCompletion?: boolean,
+		fromSessionId?: string
 	) => Promise<import('../../types').NewAITabWithPromptResult>;
 	/** Stop a running turn, the agent's or one tab's (`maestro-cli interrupt`). */
 	interruptSession: InterruptSessionCallback;

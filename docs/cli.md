@@ -272,6 +272,10 @@ Output is always JSON. `sessionId` and `tabId` are the same value, duplicated so
 | `--if-last-message <message-id>` | Deliver only if this is still the tab's last message and no turn is running. Requires `-t`. Cannot be combined with `--new-tab`, `--queue`, `--held`, `-f` or `--shell`                                                                                                                                                                                                                                                                                                                                                                    |
 | `--routing <mode>`               | How the message's `@mentions` run, the same pick as the composer's routing strip: `parallel` (both answer; this agent waits for the reply), `consult-first` (the mentioned agent answers first), `handoff` (this agent's answer is sent on), or `only` (just the mentioned agents answer). Overrides what the wording implies. Works with `--queue` and `--new-tab`. Errors with `INVALID_OPTIONS` for an unknown mode or a message that mentions no other agent. Read it back with `queue list`, which shows each item's `mentionRouting` |
 
+#### How the new tab is named
+
+When an agent runs `dispatch --new-tab` from its own shell, the new tab is named after that agent and the subject of the prompt, for example `↩ Research Checkout Bug Fix`. If [automatic tab naming](./general-usage#automatic-tab-naming) is on, a generated title replaces the subject and the `↩ <Agent>` part stays. A dispatch from your own terminal, or from an agent to itself, opens a tab that is named like any other. A dispatch into an existing tab never renames it. To choose the name yourself, run `maestro-cli tab rename` with the returned tab id.
+
 #### Answer one specific message
 
 A tool that reads a tab, asks someone, and sends the answer back must not land that answer on a newer question. Name the message you are answering:

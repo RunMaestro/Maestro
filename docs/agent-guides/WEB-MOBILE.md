@@ -331,6 +331,14 @@ These rules keep the clients in sync:
   `tabs_changed`, which is an inventory snapshot and never a navigation request.
   With several operators connected, the desktop user switching agents used to
   yank every phone along with it.
+- **A client can open the page on one tab.** Before the page loads, set
+  `maestro:web-desktop:activeSessionId` to the agent id and
+  `maestro:web-desktop:activeTabId` to the AI tab id, both in the same storage
+  (`sessionStorage` wins over `localStorage`). This is how a
+  `maestro://session/<agent>/tab/<tab>` link reaches its tab on a phone. The
+  tab key is used once: `takeRequestedActiveTabId()` clears it on load, so a
+  later reload does not pull the user back. A tab id that is not one of the
+  agent's AI tabs is ignored.
 - **One-shot turn side effects and queue consumption belong to the host.**
   `useOwnedSideEffectGate()`
   (`src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`) is false on

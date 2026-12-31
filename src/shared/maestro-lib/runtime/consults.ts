@@ -377,7 +377,7 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 				};
 				const opened = await repository.openConsultTab(target.id, {
 					key,
-					name: buildConsultTabName(sourceName),
+					name: buildConsultTabName(sourceName, deriveConsultSubject(question)),
 					question: questionEntry,
 					inUseTabIds: consultTabsInUse.get(target.id),
 				});
