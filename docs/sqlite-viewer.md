@@ -55,7 +55,7 @@ On the right of the strip:
 
 Maestro remembers both switches and the Log toggle.
 
-For the facts in the database header (page size, encoding, journal mode, and so on), run `maestro-cli sqlite info`.
+For the facts in the database header (page size, encoding, journal mode, and so on), run `maestro-cli sqlite info <path>`.
 
 ### The object rail
 

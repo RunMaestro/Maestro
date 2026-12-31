@@ -619,8 +619,8 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 			onKeyDown={handleViewerKeyDown}
 			data-testid="sqlite-viewer"
 		>
-			{/* Database summary: one row, the mode controls pinned right. Only the
-			    left side wraps, so they never move under it. */}
+			{/* Database summary: the mode controls at the right, on a line of their
+			    own when the pane is too narrow for both sides. */}
 			<DataSummaryStrip
 				theme={theme}
 				icon={<Database />}

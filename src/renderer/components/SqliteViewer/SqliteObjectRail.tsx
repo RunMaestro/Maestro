@@ -163,6 +163,7 @@ export function SqliteObjectRail({
 			<PanelResizeHandle
 				theme={theme}
 				edge="right"
+				outside
 				isResizing={railResize.isResizing}
 				onResizeStart={railResize.onResizeStart}
 				onReset={railStore.reset}
