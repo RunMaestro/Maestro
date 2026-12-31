@@ -405,7 +405,7 @@ describe('SqliteViewer summary strip controls', () => {
 		const strip = await screen.findByTestId('sqlite-summary-strip');
 		expect(within(strip).getByTestId('sqlite-object-view')).toBeInTheDocument();
 
-		fireEvent.click(within(strip).getByRole('button', { name: 'Query' }));
+		fireEvent.click(within(strip).getByRole('radio', { name: 'Query' }));
 		expect(within(strip).queryByTestId('sqlite-object-view')).toBeNull();
 		expect(within(strip).getByTestId('sqlite-viewer-mode')).toBeInTheDocument();
 	});
