@@ -216,6 +216,20 @@ describe('voice commands', () => {
 			expect(describeVoiceSession(null)).toBe('no session');
 		});
 
+		it('reports what live mode has spent, and nothing about it before its first answer', () => {
+			const status = (live: unknown) =>
+				formatVoiceStatus({
+					enabled: true,
+					session: session({ live } as never),
+					readiness: null,
+					sendWait: SEND_WAIT,
+				});
+			expect(
+				status({ model: 'gpt-realtime-2.1', limitUsd: 20, spentUsd: 1.234, answers: 9 })
+			).toContain('Live mode: gpt-realtime-2.1, $1.23 of $20 this session');
+			expect(status(null)).not.toContain('Live mode');
+		});
+
 		it('says so when voice is switched off, without a readiness block', () => {
 			const text = formatVoiceStatus({
 				enabled: false,

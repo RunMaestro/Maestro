@@ -122,6 +122,15 @@ export function isAgentModeScope(scope: VoiceScope | null | undefined): scope is
 }
 
 /**
+ * Whether the live model may answer in this scope (ADR-003). Conductor mode
+ * only: in Agent and Tab mode, and in a document, Quick Chat or Group Chat, the
+ * one who answers is the one the user bound, and the words go there.
+ */
+export function liveModelAnswers(scope: VoiceScope | null | undefined): boolean {
+	return scope?.kind === 'conductor';
+}
+
+/**
  * How far the Operator (the interface commands: "next tab", "open settings")
  * reaches in a scope.
  *

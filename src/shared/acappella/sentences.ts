@@ -188,6 +188,41 @@ export function splitOpening(buffer: string): { opening: string; rest: string } 
 }
 
 /**
+ * Cut text that is still being written into the pieces a voice can start on:
+ * whole sentences, and the tail when the text ends.
+ *
+ * @param options.openAtPause Also cut the first piece at its first pause
+ *   ({@link splitOpening}), for a voice that has nothing to say yet.
+ */
+export async function* streamSpokenPieces(
+	deltas: AsyncIterable<string>,
+	options: { openAtPause?: boolean; signal?: AbortSignal } = {}
+): AsyncGenerator<string> {
+	let openAtPause = options.openAtPause === true;
+	let buffer = '';
+	for await (const delta of deltas) {
+		if (options.signal?.aborted) return;
+		buffer += delta;
+		if (openAtPause) {
+			const cut = splitOpening(buffer);
+			if (cut) {
+				openAtPause = false;
+				buffer = cut.rest;
+				yield cut.opening;
+			}
+		}
+		const { sentences, rest } = splitCompleteSentences(buffer);
+		buffer = rest;
+		if (sentences.length > 0) openAtPause = false;
+		yield* sentences;
+	}
+
+	// The tail has no punctuation coming after it, so it is a sentence now.
+	const tail = buffer.trim();
+	if (tail && !options.signal?.aborted) yield* splitIntoSpokenSentences(tail);
+}
+
+/**
  * True for a piece cut at a pause: the rest of its sentence follows, so it does
  * not count as a sentence against a spoken budget.
  */

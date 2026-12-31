@@ -78,6 +78,7 @@ import {
 	isAgentModeScope,
 	isSameVoiceScope,
 	isTabScope,
+	liveModelAnswers,
 	operatorPlanActs,
 	operatorReach,
 	scopeAllowsTarget,
@@ -114,6 +115,12 @@ import {
 	PENDING_DROPPED_LINE,
 	THOUGHT_JUDGE_TIMEOUT_MS,
 } from '../../shared/acappella/voice-controls';
+import {
+	DEFAULT_LIVE_LIMIT_USD,
+	liveLimitNotice,
+	type LiveModeConfig,
+	type LiveModeUsage,
+} from '../../shared/acappella/live-mode';
 import {
 	settleMsForThought,
 	thoughtEnd,
@@ -183,6 +190,7 @@ import type { TabBriefing } from '../../shared/acappella/tab-briefing';
 import { describeWorkspaceOverview, type WorkspaceOverview } from '../../shared/workspaceOverview';
 import { HeardLines, type HeardLine } from './session/heard-lines';
 import { PendingSendQueue } from './session/pending-send-queue';
+import { LiveConversation } from './session/live-conversation';
 import { SpeechOutputCoordinator } from './session/speech-output';
 import {
 	carryOutOperatorPlan,
@@ -519,6 +527,14 @@ export interface VoiceSessionServiceOptions {
 	 */
 	getCommandsInEveryMode?: () => boolean;
 	/**
+	 * Live mode (ADR-003), or null when it is off. Read at every typed line, so
+	 * switching it applies to the next one; the model is fixed by a session's
+	 * first live answer. Absent reads as the shipped default, off.
+	 */
+	getLiveMode?: () => LiveModeConfig | null;
+	/** Builds the conversation. Swapped in tests for one with a fake socket. */
+	createLiveConversation?: (model: LiveModeConfig['model']) => LiveConversation;
+	/**
 	 * Whether a quiet interface command that landed plays the command sound
 	 * (`controls.commandSounds`). Read at every command, so switching it applies
 	 * to the next one. Absent reads as the shipped default, on.
@@ -706,6 +722,8 @@ export interface VoiceSessionSnapshot {
 	/** Where that decision actually landed, once it was performed. */
 	lastDispatch: VoiceDispatchResult | null;
 	sendState?: VoiceSendState;
+	/** What the live conversation has used. Null until a line was answered live. */
+	live: LiveModeUsage | null;
 }
 
 /** The body of an event before the service stamps `sessionId`, `seq`, and `ts`. */
@@ -847,6 +865,14 @@ export class VoiceSessionService {
 	private readonly isScopeBusy: (scope: VoiceScope) => boolean;
 	private readonly getEarlyCommands: () => boolean;
 	private readonly getCommandsInEveryMode: () => boolean;
+	private readonly getLiveMode: () => LiveModeConfig | null;
+	private readonly createLiveConversation: (model: LiveModeConfig['model']) => LiveConversation;
+	/** This session's live conversation. Null until a line first needs it. */
+	private live: LiveConversation | null = null;
+	/** The limit its last line ran under, still true to report once live mode is off. */
+	private liveLimitUsd = DEFAULT_LIVE_LIMIT_USD;
+	/** The user has been told that live mode spent its limit. */
+	private liveLimitTold = false;
 	private readonly getCommandSounds: () => boolean;
 	private readonly playCommandSound?: () => void;
 	private readonly getListenMode: () => VoiceListenMode;
@@ -997,6 +1023,9 @@ export class VoiceSessionService {
 		this.getEarlyCommands = options.getEarlyCommands ?? (() => true);
 		this.getCommandsInEveryMode =
 			options.getCommandsInEveryMode ?? (() => DEFAULT_COMMANDS_IN_EVERY_MODE);
+		this.getLiveMode = options.getLiveMode ?? (() => null);
+		this.createLiveConversation =
+			options.createLiveConversation ?? ((model) => new LiveConversation({ model }));
 		this.getCommandSounds = options.getCommandSounds ?? (() => DEFAULT_COMMAND_SOUNDS);
 		this.playCommandSound = options.playCommandSound;
 		this.getListenMode = options.getListenMode ?? (() => DEFAULT_VOICE_LISTEN_MODE);
@@ -1271,6 +1300,7 @@ export class VoiceSessionService {
 			lastDecision: this.lastDecision,
 			lastDispatch: this.lastDispatch?.result ?? null,
 			sendState: this.getSendState(),
+			live: this.liveUsage(),
 		};
 	}
 
@@ -1352,6 +1382,7 @@ export class VoiceSessionService {
 		// Anything half-said before this session began belongs to the last one.
 		this.composer.cancel();
 		this.conversation.clear();
+		this.endLiveConversation();
 		this.speechOutput.cancel();
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
@@ -1500,6 +1531,7 @@ export class VoiceSessionService {
 		this.manualListenPaused = false;
 		// So does an unfinished discussion: the next session starts a new one.
 		this.conversation.clear();
+		this.endLiveConversation();
 
 		try {
 			await this.providers.stt.stop();
@@ -2489,6 +2521,16 @@ export class VoiceSessionService {
 
 			const startedAt = Date.now();
 			const context = this.routeContext(roster, scope);
+			// Live mode. Typed lines only: it has no tools yet, so a spoken request
+			// would get talk where it needs an agent. An answer to a question Maestro
+			// asked, and escaped words, are requests too, and stay with the router.
+			if (!heard && verbatim === null && !context.clarification && liveModelAnswers(scope)) {
+				const live = this.openLiveMode();
+				if (live) {
+					await this.answerLive(live, utterance, turn);
+					return;
+				}
+			}
 			if (reach === 'full') {
 				// The few controls nearest what was said, so "operate" can name one.
 				const nearest = nearestOperatorCommands(utterance, {
@@ -3309,6 +3351,55 @@ export class VoiceSessionService {
 		// Conductor MEANT to say is still what the user heard it start saying.
 		if (line) this.conversation.add('conductor', line);
 		await this.speakLine(line, turn, 'acappella.speakConversationalReply');
+	}
+
+	/** Live mode as it stands for this line: null when it is off or has spent its limit. */
+	private openLiveMode(): LiveModeConfig | null {
+		const config = this.getLiveMode();
+		if (!config) return null;
+		if (!this.live || this.live.spentUsd < config.limitUsd) return config;
+		// The limit was reached by an answer the user cut off, notice and all.
+		if (!this.liveLimitTold) this.flash?.(liveLimitNotice(config.limitUsd));
+		this.liveLimitTold = true;
+		return null;
+	}
+
+	/** Answer a line in the live conversation, spoken as it is written. Nothing is sent anywhere. */
+	private async answerLive(
+		{ model, limitUsd }: LiveModeConfig,
+		utterance: string,
+		turn: number
+	): Promise<void> {
+		// The clients' "where your words go" was written when the session started.
+		if (!this.live) this.publishProviderState();
+		const live = (this.live ??= this.createLiveConversation(model));
+		this.liveLimitUsd = limitUsd;
+		const limitReached = (): boolean => live.spentUsd >= limitUsd;
+
+		const { said, cutOff } = await this.speechOutput.speakStream(async function* (signal) {
+			yield* live.ask(utterance, signal);
+			if (!signal.aborted && limitReached()) yield ` ${liveLimitNotice(limitUsd)}`;
+		}, turn);
+
+		logger.info(
+			`Live answer by ${live.model}: ${said.length} chars, $${live.spentUsd.toFixed(4)} this session`,
+			LOG_CONTEXT
+		);
+		if (said && this.conversationalMode()) this.conversation.add('conductor', said);
+		if (cutOff) return;
+		if (limitReached()) this.liveLimitTold = true;
+		// An answer with no words still gives the floor back.
+		if (!said) await this.speakLine('', turn, 'acappella.answerLive');
+	}
+
+	private liveUsage(): LiveModeUsage | null {
+		return this.live?.usage(this.liveLimitUsd) ?? null;
+	}
+
+	private endLiveConversation(): void {
+		this.live?.close();
+		this.live = null;
+		this.liveLimitTold = false;
 	}
 
 	/**

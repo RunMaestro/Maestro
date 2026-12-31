@@ -26,6 +26,7 @@ import { VOICE_CREDENTIAL_SERVICES, type VoiceCredentialService } from './provid
 import type { VoiceProviderSubstitution } from './providers';
 import type { VoiceReadiness } from './readiness';
 import type { VoiceStudioStatus } from './voice-studio';
+import type { LiveModeUsage } from './live-mode';
 
 /** The message type `maestro-cli voice` sends over the bridge. */
 export const VOICE_CONTROL_MESSAGE = 'voice_control';
@@ -113,6 +114,8 @@ export interface VoiceSessionView {
 	dictating?: boolean;
 	startedAt: number | null;
 	providerIds: { stt: string; tts: string; brain: string };
+	/** What live mode has used in this session. Null before its first answer. Absent from an older app. */
+	live?: LiveModeUsage | null;
 }
 
 export interface VoiceStatusResult {

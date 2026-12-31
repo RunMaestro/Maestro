@@ -79,6 +79,7 @@
 		"test:e2e:headed": "bun run build:main && bun run build:renderer && playwright test --headed",
 		"acappella:eval": "node scripts/acappella-routing-eval.mjs",
 		"acappella:latency": "node scripts/acappella-speech-latency.mjs",
+		"acappella:live": "node scripts/acappella-live-check.mjs",
 		"acappella:realtime": "node scripts/acappella-realtime-probe.mjs",
 		"test:lite-native": "node --test src/__tests__/integration/lite-native-ipc.test.cjs",
 		"test:integration": "node scripts/ensure-native-runtime.mjs node && vitest run --config vitest.integration.config.ts",

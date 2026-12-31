@@ -80,6 +80,7 @@ import {
 } from '../../../../shared/acappella/provider-catalog';
 import { readVoiceReadiness } from '../acappella-models';
 import type { VoiceSendWait } from '../../../../shared/acappella/listen-mode';
+import { clampLiveLimitUsd, readLiveModel } from '../../../../shared/acappella/live-mode';
 import { cancelSpokenNotices, speakNotice } from '../../../local-models/spoken-notices';
 import {
 	ACAPPELLA_EVENT_CHANNEL,
@@ -319,7 +320,10 @@ async function buildService(
 		// What is actually running, including any slot that could not be built. The
 		// service cannot derive this: it is handed a trio and never learns what was
 		// requested.
-		getProviderState: () => buildProviderState(resolution),
+		getProviderState: () =>
+			buildProviderState(resolution, {
+				liveMode: readVoiceProviderSettings(deps.settingsStore).liveMode,
+			}),
 		// How long a sentence is held before it counts as a finished thought. Read
 		// through the getter so tuning it lands on the next thought rather than the
 		// next session. `resolveSendWait` is the one place the stored default
@@ -362,6 +366,15 @@ async function buildService(
 		// write of `controls.commandsInEveryMode`) from the next thing said.
 		getCommandsInEveryMode: () =>
 			readVoiceProviderSettings(deps.settingsStore).commandsInEveryMode !== false,
+		// Read at every typed line, so the toggle and the limit apply to the next one.
+		getLiveMode: () => {
+			const settings = readVoiceProviderSettings(deps.settingsStore);
+			if (!settings.liveMode) return null;
+			return {
+				model: readLiveModel(settings.liveModel),
+				limitUsd: clampLiveLimitUsd(settings.liveLimitUsd),
+			};
+		},
 		// Read at every command, so the toggle (or a CLI write of
 		// `controls.commandSounds`) applies to the next one.
 		getCommandSounds: () => readVoiceProviderSettings(deps.settingsStore).commandSounds !== false,

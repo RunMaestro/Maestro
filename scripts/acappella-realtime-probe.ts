@@ -23,34 +23,26 @@ import { OpenAiTtsProvider } from '../src/main/acappella/providers/hosted/openai
 import {
 	REALTIME_SAMPLE_RATE,
 	defaultRealtimeSocketFactory,
+	realtimeUrl,
 	type RealtimeSocket,
 } from '../src/main/acappella/providers/realtime/realtime-session';
 import { logger } from '../src/main/utils/logger';
-
-const MODELS = ['gpt-realtime-2.1-mini', 'gpt-realtime-2.1'] as const;
-type Model = (typeof MODELS)[number];
-
-/** USD per million text tokens, read on 2026-12-31. */
-const PRICES: Record<Model, { input: number; cached: number; output: number }> = {
-	'gpt-realtime-2.1-mini': { input: 0.6, cached: 0.06, output: 2.4 },
-	'gpt-realtime-2.1': { input: 4, cached: 0.4, output: 24 },
-};
+import {
+	LIVE_MODELS,
+	liveTextCostUsd,
+	type LiveModel,
+	type LiveTokens,
+} from '../src/shared/acappella/live-mode';
 
 const RESPONSE_TIMEOUT_MS = 30_000;
 const TRIALS = 5;
 const COST_TURNS = 6;
 
-interface Usage {
-	input: number;
-	cached: number;
-	output: number;
-}
-
 interface Answer {
 	itemId: string;
 	text: string;
 	firstWordMs: number;
-	usage: Usage;
+	usage: LiveTokens;
 }
 
 interface ServerEvent {
@@ -72,32 +64,21 @@ interface ServerEvent {
 let spentUsd = 0;
 let maxUsd = 1;
 
-function costOf(model: Model, usage: Usage): number {
-	const price = PRICES[model];
-	return (
-		((usage.input - usage.cached) * price.input +
-			usage.cached * price.cached +
-			usage.output * price.output) /
-		1_000_000
-	);
-}
-
 /** One conversation over one socket. Turns are asked one at a time. */
 class Conversation {
 	private listener: ((event: ServerEvent) => void) | null = null;
 
 	private constructor(
-		private readonly model: Model,
+		private readonly model: LiveModel,
 		private readonly socket: RealtimeSocket
 	) {
 		socket.on('message', (data) => this.listener?.(JSON.parse(data) as ServerEvent));
 	}
 
-	static async open(model: Model, instructions: string): Promise<Conversation> {
-		const socket = defaultRealtimeSocketFactory(
-			`wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`,
-			{ Authorization: `Bearer ${apiKey()}` }
-		);
+	static async open(model: LiveModel, instructions: string): Promise<Conversation> {
+		const socket = defaultRealtimeSocketFactory(realtimeUrl(model), {
+			Authorization: `Bearer ${apiKey()}`,
+		});
 		await new Promise<void>((resolve, reject) => {
 			socket.on('open', resolve);
 			socket.on('error', reject);
@@ -152,12 +133,12 @@ class Conversation {
 		});
 
 		const billed = done.response?.usage;
-		const usage: Usage = {
+		const usage: LiveTokens = {
 			input: billed?.input_tokens ?? 0,
 			cached: billed?.input_token_details?.cached_tokens ?? 0,
 			output: billed?.output_tokens ?? 0,
 		};
-		spentUsd += costOf(this.model, usage);
+		spentUsd += liveTextCostUsd(this.model, usage);
 		return {
 			itemId: done.response?.output?.at(-1)?.id ?? '',
 			text: written.trim(),
@@ -197,7 +178,7 @@ const INSTRUCTIONS = [
 // The questions
 // ---------------------------------------------------------------------------
 
-async function thread(model: Model) {
+async function thread(model: LiveModel) {
 	const runs = await times(TRIALS, async () => {
 		const talk = await Conversation.open(model, INSTRUCTIONS);
 		try {
@@ -220,7 +201,7 @@ const HEARD = 'The five release steps are build, test,';
 const HEARD_QUESTION = 'I cut you off. What was the last step you got to say out loud? One word.';
 
 /** `fix` is what live mode does after an interruption. `none` is the control. */
-async function heardWords(model: Model, fix: 'replace' | 'note' | 'none') {
+async function heardWords(model: LiveModel, fix: 'replace' | 'note' | 'none') {
 	const answers = await times(TRIALS, async () => {
 		const talk = await Conversation.open(model, INSTRUCTIONS);
 		try {
@@ -239,7 +220,7 @@ async function heardWords(model: Model, fix: 'replace' | 'note' | 'none') {
 	return { right: `${answers.filter((text) => /\btest/i.test(text)).length}/${TRIALS}`, answers };
 }
 
-async function seeding(model: Model) {
+async function seeding(model: LiveModel) {
 	const answers = await times(TRIALS, async () => {
 		const talk = await Conversation.open(model, INSTRUCTIONS);
 		try {
@@ -272,20 +253,20 @@ const LONG_INSTRUCTIONS = `${INSTRUCTIONS}\n${Array.from(
 	(_, n) => `Rule ${n + 1}: agent ${n + 1} owns folder ${n + 1} and answers questions about it.`
 ).join('\n')}`;
 
-async function cost(model: Model) {
+async function cost(model: LiveModel) {
 	const talk = await Conversation.open(model, LONG_INSTRUCTIONS);
 	try {
 		const turns = await times(COST_TURNS, (n) => talk.ask(`What does agent ${n + 3} own?`));
 		const usages = turns.map((turn) => turn.usage);
 		// The first turn pays for the prefix. The ones after it are what a session costs.
 		const later = usages.slice(1);
-		const sum = (pick: (usage: Usage) => number) =>
+		const sum = (pick: (usage: LiveTokens) => number) =>
 			later.reduce((total, usage) => total + pick(usage), 0);
 		return {
 			inputTokens: usages.map((usage) => usage.input),
 			cachedTokens: usages.map((usage) => usage.cached),
 			cachedShare: `${Math.round((sum((usage) => usage.cached) / sum((usage) => usage.input)) * 100)}%`,
-			usdPerTurn: Number((sum((usage) => costOf(model, usage)) / later.length).toFixed(5)),
+			usdPerTurn: Number((sum((usage) => liveTextCostUsd(model, usage)) / later.length).toFixed(5)),
 		};
 	} finally {
 		talk.close();
@@ -305,7 +286,7 @@ const TO_READ = [
 ];
 
 /** The provider itself, so its own word check is what decides. */
-async function readAloud(model: Model) {
+async function readAloud(model: LiveModel) {
 	const voice = new OpenAiTtsProvider({ model, readCredential: () => apiKey() });
 	const waits: number[] = [];
 	const failed: string[] = [];
@@ -338,13 +319,13 @@ async function main(): Promise<void> {
 	const args = process.argv.slice(2);
 	const valueOf = (flag: string) =>
 		args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
-	const only = valueOf('--model') as Model | undefined;
-	if (only && !MODELS.includes(only)) throw new Error(`Unknown model: ${only}`);
+	const only = valueOf('--model') as LiveModel | undefined;
+	if (only && !LIVE_MODELS.includes(only)) throw new Error(`Unknown model: ${only}`);
 	maxUsd = Number(valueOf('--max-usd') ?? maxUsd);
 	if (!(maxUsd > 0)) throw new Error('--max-usd takes an amount above zero.');
 
 	const report = await Promise.all(
-		(only ? [only] : [...MODELS]).map(async (model) => ({
+		(only ? [only] : [...LIVE_MODELS]).map(async (model) => ({
 			model,
 			thread: await thread(model),
 			heardWords: {

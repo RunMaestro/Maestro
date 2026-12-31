@@ -94,6 +94,11 @@ const DEFAULT_MODEL = 'gpt-realtime-2.1';
 const TRANSCRIPTION_MODEL = 'gpt-4o-mini-transcribe';
 const REALTIME_URL = 'wss://api.openai.com/v1/realtime';
 
+/** Where a Realtime session with `model` is opened. */
+export function realtimeUrl(model: string): string {
+	return `${REALTIME_URL}?model=${encodeURIComponent(model)}`;
+}
+
 /** The realtime API speaks 24 kHz PCM in both directions. */
 export const REALTIME_SAMPLE_RATE = 24_000;
 
@@ -136,7 +141,7 @@ const MIN_COMMIT_SAMPLES = ACAPPELLA_AUDIO_SAMPLE_RATE * 0.1;
 const MIN_RECONNECT_AGE_MS = 60_000;
 
 /** Errors that say "nothing to do": a cancel that lost its race with the end. */
-const HARMLESS_ERROR_CODES: ReadonlySet<string> = new Set([
+export const HARMLESS_ERROR_CODES: ReadonlySet<string> = new Set([
 	'input_audio_buffer_commit_empty',
 	'response_cancel_not_active',
 ]);
@@ -712,7 +717,7 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 	/** Open a socket and configure the session on it. */
 	private async connect(): Promise<void> {
 		const key = requireCredential(this.id, 'openai', this.readCredential);
-		const socket = this.socketFactory(`${REALTIME_URL}?model=${encodeURIComponent(this.model)}`, {
+		const socket = this.socketFactory(realtimeUrl(this.model), {
 			Authorization: `Bearer ${key}`,
 		});
 		this.socket = socket;

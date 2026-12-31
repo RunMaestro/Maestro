@@ -62,6 +62,15 @@ import {
 	MIN_TURN_SETTLE_MS,
 	formatSendPhrases,
 } from './voice-controls';
+import {
+	DEFAULT_LIVE_LIMIT_USD,
+	DEFAULT_LIVE_MODE,
+	DEFAULT_LIVE_MODEL,
+	LIVE_MODEL_WARNINGS,
+	LIVE_MODELS,
+	MAX_LIVE_LIMIT_USD,
+	MIN_LIVE_LIMIT_USD,
+} from './live-mode';
 import { isAssignedBrainProviderId } from './voice-routing';
 import { DEFAULT_STUN_URLS } from './webrtc-host';
 import { DEFAULT_VOICE_STUDIO_CONFIG, voiceStudioConfigProblem } from './voice-studio';
@@ -307,6 +316,25 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		default: DEFAULT_COMMANDS_IN_EVERY_MODE,
 		description:
 			'Whether a certain interface command ("next tab") runs in Tab and Agent mode too. Start a sentence with "literally" to send it as words.',
+	},
+	'controls.liveMode': {
+		kind: 'boolean',
+		default: DEFAULT_LIVE_MODE,
+		description:
+			'Whether typed lines in Conductor mode are answered in one ongoing OpenAI conversation. Their text is sent to OpenAI. Speech still runs as commands. Not ready for daily use: only a development build has a place to type.',
+	},
+	'controls.liveModel': {
+		kind: 'enum',
+		default: DEFAULT_LIVE_MODEL,
+		values: () => LIVE_MODELS,
+		description: `The model that answers in live mode. ${LIVE_MODEL_WARNINGS['gpt-realtime-2.1-mini']}`,
+	},
+	'controls.liveLimitUsd': {
+		kind: 'number',
+		default: DEFAULT_LIVE_LIMIT_USD,
+		min: MIN_LIVE_LIMIT_USD,
+		max: MAX_LIVE_LIMIT_USD,
+		description: 'What live mode may spend in one voice session before it ends itself. US dollars.',
 	},
 	'controls.commandSounds': {
 		kind: 'boolean',

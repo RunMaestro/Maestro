@@ -592,6 +592,16 @@ describe('provider registry', () => {
 		expect(read(undefined)).toBe(true);
 	});
 
+	it('turns live mode on only for a stored true, and repairs a bad model or limit', () => {
+		const read = (controls: unknown) => readVoiceProviderSettings({ get: () => ({ controls }) });
+		expect(read({ liveMode: 'yes' }).liveMode).toBe(false);
+		expect(read({ liveMode: true }).liveMode).toBe(true);
+		expect(read({ liveModel: 'gpt-realtime-2.1-mini' }).liveModel).toBe('gpt-realtime-2.1-mini');
+		expect(read({ liveModel: 'retired-model' }).liveModel).toBe('gpt-realtime-2.1');
+		expect(read({ liveLimitUsd: 100_000 }).liveLimitUsd).toBe(100);
+		expect(read({ liveLimitUsd: 'lots' }).liveLimitUsd).toBe(20);
+	});
+
 	it('reads the command-sounds switch off only when stored as false', () => {
 		const read = (commandSounds: unknown) =>
 			readVoiceProviderSettings({ get: () => ({ controls: { commandSounds } }) }).commandSounds;
@@ -651,6 +661,9 @@ describe('provider registry', () => {
 			// On unless stored as a literal false, like the early look.
 			commandsInEveryMode: true,
 			// On unless stored as a literal false.
+			liveMode: false,
+			liveModel: 'gpt-realtime-2.1',
+			liveLimitUsd: 20,
 			commandSounds: true,
 			// On unless stored as a literal false.
 			adaptiveSendWait: true,
@@ -689,6 +702,9 @@ describe('provider registry', () => {
 			// On unless stored as a literal false, like the early look.
 			commandsInEveryMode: true,
 			// On unless stored as a literal false.
+			liveMode: false,
+			liveModel: 'gpt-realtime-2.1',
+			liveLimitUsd: 20,
 			commandSounds: true,
 			// On unless stored as a literal false.
 			adaptiveSendWait: true,

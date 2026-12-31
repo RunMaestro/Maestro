@@ -17,6 +17,14 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import {
+	DEFAULT_LIVE_LIMIT_USD,
+	DEFAULT_LIVE_MODE,
+	DEFAULT_LIVE_MODEL,
+	clampLiveLimitUsd,
+	readLiveModel,
+	type LiveModel,
+} from '../../../../shared/acappella/live-mode';
+import {
 	DEFAULT_HOLD_THRESHOLD_MS,
 	DEFAULT_ADAPTIVE_SEND_WAIT,
 	DEFAULT_COMMAND_SOUNDS,
@@ -95,6 +103,10 @@ export interface VoiceControlSettings {
 	earlyCommands: boolean;
 	/** Whether a certain interface command runs in Tab and Agent mode too. */
 	commandsInEveryMode: boolean;
+	/** Whether typed lines get a live answer (ADR-003), from which model, up to what cost. */
+	liveMode: boolean;
+	liveModel: LiveModel;
+	liveLimitUsd: number;
 	/** Whether a quiet interface command that landed plays a short tick. */
 	commandSounds: boolean;
 	/** Whether the settle wait follows the sentence (off in effect while hold until send is on). */
@@ -121,6 +133,9 @@ export const DEFAULT_VOICE_CONTROLS: VoiceControlSettings = {
 	sendPhrases: formatSendPhrases(DEFAULT_SEND_PHRASES),
 	earlyCommands: DEFAULT_EARLY_COMMANDS,
 	commandsInEveryMode: DEFAULT_COMMANDS_IN_EVERY_MODE,
+	liveMode: DEFAULT_LIVE_MODE,
+	liveModel: DEFAULT_LIVE_MODEL,
+	liveLimitUsd: DEFAULT_LIVE_LIMIT_USD,
 	commandSounds: DEFAULT_COMMAND_SOUNDS,
 	adaptiveSendWait: DEFAULT_ADAPTIVE_SEND_WAIT,
 	idleTimeoutSeconds: DEFAULT_IDLE_TIMEOUT_SECONDS,
@@ -178,6 +193,10 @@ export function readVoiceControls(
 			typeof raw.commandsInEveryMode === 'boolean'
 				? raw.commandsInEveryMode
 				: DEFAULT_COMMANDS_IN_EVERY_MODE,
+		// Only a literal true: it sends text to a paid service.
+		liveMode: raw.liveMode === true,
+		liveModel: readLiveModel(raw.liveModel),
+		liveLimitUsd: clampLiveLimitUsd(raw.liveLimitUsd),
 		commandSounds:
 			typeof raw.commandSounds === 'boolean' ? raw.commandSounds : DEFAULT_COMMAND_SOUNDS,
 		adaptiveSendWait:

@@ -646,6 +646,13 @@ export function summariseVoiceEgress(
 		if (destination && !destinations.includes(destination)) destinations.push(destination);
 	}
 
+	if (options.liveMode) {
+		textLeaves = true;
+		if (!services.includes('openai')) services.push('openai');
+		const openai = credentialLabel('openai');
+		if (!destinations.includes(openai)) destinations.push(openai);
+	}
+
 	return {
 		audioLeaves,
 		textLeaves,
@@ -662,6 +669,8 @@ export interface VoiceEgressOptions {
 	 * sentence still says text leaves, to "your model endpoint".
 	 */
 	endpointName?: string;
+	/** Live mode is on: typed lines go to OpenAI, whatever the slots are. */
+	liveMode?: boolean;
 }
 
 function egressStatement(

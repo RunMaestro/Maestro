@@ -615,6 +615,51 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-a-cappella-live-mode',
+		requiresEncore: 'aCappella',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Live mode',
+		description:
+			'Typed lines in Conductor mode are answered in one ongoing OpenAI conversation; their text is sent to OpenAI',
+		keywords: ['live mode', 'conversation', 'realtime', 'openai', 'talk', 'a cappella', 'voice'],
+	},
+	{
+		id: 'encore-a-cappella-live-model',
+		requiresEncore: 'aCappella',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Live mode model',
+		description:
+			'The OpenAI Realtime model that answers in live mode. Shown while live mode is on.',
+		keywords: [
+			'live mode model',
+			'gpt-realtime-2.1',
+			'mini',
+			'realtime model',
+			'a cappella',
+			'voice',
+		],
+	},
+	{
+		id: 'encore-a-cappella-live-limit',
+		requiresEncore: 'aCappella',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Live mode limit per session',
+		description:
+			'What live mode may spend in one voice session before it ends itself. Shown while live mode is on.',
+		keywords: [
+			'live mode limit',
+			'spending limit',
+			'cost',
+			'budget',
+			'dollars',
+			'a cappella',
+			'voice',
+		],
+	},
+	{
 		id: 'encore-a-cappella-command-sounds',
 		requiresEncore: 'aCappella',
 		tab: 'encore',

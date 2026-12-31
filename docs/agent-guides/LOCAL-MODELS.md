@@ -100,6 +100,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Every agent and tab with its state (unread, working, drafts, queue) as one report:** `readWorkspaceOverview()` in `src/renderer/services/workspaceOverview.ts`; `WorkspaceOverview`, `describeWorkspaceOverview()` in `src/shared/workspaceOverview.ts`
 - **Naming a voice Operator plan in a log line or CLI output:** `describeOperatorPlan()`, `operatorPlanKey()` in `src/shared/acappella/operator-intent.ts`
 - **Whether a voice command may run at a pause (the early look):** `isInstantPlan()`, `commandCouldGrow()`, `instantCommandPlan()` in `src/shared/acappella/operator-intent.ts`; `instantOperatorLine()` in `src/main/acappella/operator-line.ts`
+- **Speaking text while it is still being written:** `streamSpokenPieces()` in `src/shared/acappella/sentences.ts`; `SpeechOutputCoordinator.speakStream()` in `src/main/acappella/session/speech-output.ts`
+- **What a live (Realtime) voice conversation costs, and where it may answer:** `liveTextCostUsd()`, `LIVE_MODELS`, `clampLiveLimitUsd()` in `src/shared/acappella/live-mode.ts`; `liveModelAnswers()` in `src/shared/acappella/voice-mode.ts`; `LiveConversation` in `src/main/acappella/session/live-conversation.ts`
 - **Whether a sentence is a command in this voice scope:** `operatorReach()`, `operatorPlanActs()`, `stripVerbatimEscape()` in `src/shared/acappella/voice-mode.ts`
 - **A line that ends in a move ("run the tests, next unread"):** `splitSendThenMove()`, `MOVE_PHRASES` in `src/shared/acappella/send-then-move.ts`
 - **Whether a voice action is refused for a paired device:** `operatorActionNeedsThisComputer()`, `OPERATOR_REACHING_KINDS`, `OPERATOR_TYPING_KINDS` in `src/shared/acappella/operator.ts`

@@ -5,7 +5,7 @@
  */
 
 import type { SpeakEndReason } from '../../../shared/acappella/protocol';
-import { endsAtPause } from '../../../shared/acappella/sentences';
+import { endsAtPause, streamSpokenPieces } from '../../../shared/acappella/sentences';
 import type { TtsChunk, TtsProvider } from '../../../shared/acappella/providers';
 import {
 	isVoiceProviderError,
@@ -285,6 +285,52 @@ export class SpeechOutputCoordinator {
 		const scheduler = this.beginSpeechRun({ seed: spokenText, streaming: false, turn });
 		scheduler.close();
 		await scheduler.drained();
+	}
+
+	/**
+	 * Speak an answer while it is still being written, from its first pause on.
+	 * Nothing is dispatched and nothing is parked: the floor comes back when the
+	 * last word is said.
+	 *
+	 * @param write Opens the answer. Its signal aborts when the user talks over it
+	 *   or the turn is cancelled, and the writer stops writing.
+	 * @returns What was handed to the voice, and whether it was cut off. An answer
+	 *   with no words that was not cut off leaves the floor with the caller.
+	 */
+	async speakStream(
+		write: (signal: AbortSignal) => AsyncIterable<string>,
+		turn: number
+	): Promise<{ said: string; cutOff: boolean }> {
+		if (!this.parkStream()) this.stopStreaming();
+		this.streamSpoken = 0;
+		const abort = new AbortController();
+		this.translationAbort = abort;
+		const over = (): boolean => abort.signal.aborted || !this.deps.isCurrentTurn(turn);
+
+		let scheduler: SpeechScheduler | null = null;
+		const said: string[] = [];
+		try {
+			for await (const piece of streamSpokenPieces(write(abort.signal), {
+				openAtPause: true,
+				signal: abort.signal,
+			})) {
+				if (over()) break;
+				if (!scheduler) {
+					this.deps.transition('speaking');
+					scheduler = this.beginSpeechRun({ streaming: true, turn });
+				}
+				scheduler.pushSentence(piece);
+				said.push(piece);
+			}
+		} catch (error) {
+			// The failure of an answer nobody waits for is not the next turn's failure.
+			if (!over()) throw error;
+		}
+		if (scheduler && !over()) {
+			scheduler.close();
+			await scheduler.drained();
+		}
+		return { said: said.join(' '), cutOff: over() };
 	}
 
 	/**

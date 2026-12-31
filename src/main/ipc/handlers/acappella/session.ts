@@ -91,6 +91,7 @@ function idleVoiceSessionSnapshot(
 			providerIds: { stt: '', tts: '', brain: '' },
 			lastDecision: null,
 			lastDispatch: null,
+			live: null,
 		}
 	);
 }

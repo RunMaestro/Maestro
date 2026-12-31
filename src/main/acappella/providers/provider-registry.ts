@@ -66,6 +66,11 @@ import {
 	parseSendPhrases,
 } from '../../../shared/acappella/voice-controls';
 import {
+	clampLiveLimitUsd,
+	readLiveModel,
+	type LiveModel,
+} from '../../../shared/acappella/live-mode';
+import {
 	getVoiceProvider,
 	summariseVoiceEgress,
 	BUILTIN_BRAIN_PROVIDER_ID,
@@ -212,6 +217,11 @@ export interface VoiceProviderSettings {
 	 * in Conductor mode. On unless stored as a literal `false`.
 	 */
 	commandsInEveryMode?: boolean;
+	/** Whether typed lines get a live answer (ADR-003). Only a stored literal `true` turns it on. */
+	liveMode?: boolean;
+	liveModel?: LiveModel;
+	/** What live mode may spend in one session, in USD. */
+	liveLimitUsd?: number;
 	/**
 	 * Whether a quiet interface command that landed plays a short tick. On unless
 	 * stored as a literal `false`.
@@ -931,6 +941,9 @@ export function readVoiceProviderSettings(store: {
 			typeof controls.commandsInEveryMode === 'boolean'
 				? controls.commandsInEveryMode
 				: DEFAULT_COMMANDS_IN_EVERY_MODE,
+		liveMode: controls.liveMode === true,
+		liveModel: readLiveModel(controls.liveModel),
+		liveLimitUsd: clampLiveLimitUsd(controls.liveLimitUsd),
 		commandSounds:
 			typeof controls.commandSounds === 'boolean' ? controls.commandSounds : DEFAULT_COMMAND_SOUNDS,
 		adaptiveSendWait:
@@ -1004,7 +1017,10 @@ function asAnnouncementSetting(value: unknown): BackgroundAnnouncementSetting | 
 // ---------------------------------------------------------------------------
 
 /** The `provider-state` event body for a resolution. */
-export function buildProviderState(resolution: VoiceProviderResolution): {
+export function buildProviderState(
+	resolution: VoiceProviderResolution,
+	options: { liveMode?: boolean } = {}
+): {
 	pipeline: VoicePipelineShape;
 	slots: ProviderSlotState[];
 	egressStatement: string;
@@ -1033,7 +1049,7 @@ export function buildProviderState(resolution: VoiceProviderResolution): {
 	// would be the one sentence in this feature that must never be wrong.
 	const egress = summariseVoiceEgress(
 		slots.map((slot) => slot.providerId),
-		{ endpointName: resolution.brainEndpointName }
+		{ endpointName: resolution.brainEndpointName, liveMode: options.liveMode }
 	);
 
 	return {

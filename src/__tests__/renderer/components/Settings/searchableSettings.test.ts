@@ -130,6 +130,8 @@ describe('searchableSettings', () => {
 			['instant commands', 'encore-a-cappella-early-commands'],
 			['commands in every mode', 'encore-a-cappella-commands-in-every-mode'],
 			['literally', 'encore-a-cappella-commands-in-every-mode'],
+			['live mode', 'encore-a-cappella-live-mode'],
+			['spending limit', 'encore-a-cappella-live-limit'],
 			['command sounds', 'encore-a-cappella-command-sounds'],
 			['tick', 'encore-a-cappella-command-sounds'],
 			['unfinished sentence', 'encore-a-cappella-adaptive-send-wait'],

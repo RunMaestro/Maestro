@@ -22,9 +22,8 @@
 import type { BrainProvider, VoiceConverseContext } from '../../../shared/acappella/providers';
 import {
 	endsAtPause,
-	splitCompleteSentences,
 	splitIntoSpokenSentences,
-	splitOpening,
+	streamSpokenPieces,
 } from '../../../shared/acappella/sentences';
 import { prepareSpeechText } from '../../../shared/acappella/speech-text';
 import type { AgentOutputChunk } from './agent-output-tap';
@@ -236,27 +235,10 @@ export class ConversationalTranslator {
 			return;
 		}
 
-		let buffer = '';
-		for await (const delta of stream(source, context)) {
-			if (context.signal?.aborted) return;
-			buffer += delta;
-			if (openAtPause) {
-				const cut = splitOpening(buffer);
-				if (cut) {
-					openAtPause = false;
-					buffer = cut.rest;
-					yield cut.opening;
-				}
-			}
-			const { sentences, rest } = splitCompleteSentences(buffer);
-			buffer = rest;
-			if (sentences.length > 0) openAtPause = false;
-			for (const sentence of sentences) yield sentence;
-		}
-
-		// The tail has no punctuation coming after it, so it is a sentence now.
-		const tail = buffer.trim();
-		if (tail && !context.signal?.aborted) yield* splitIntoSpokenSentences(tail);
+		yield* streamSpokenPieces(stream(source, context), {
+			openAtPause,
+			signal: context.signal,
+		});
 	}
 
 	/**

@@ -141,6 +141,18 @@ The current agent, agent names, tab titles, and the word "Maestro" provide recog
 	machine. The smaller Qwen3 1.7B is not offered there, because it does not.
 </Note>
 
+### Live mode (early version)
+
+**Live mode** in **Voice setup** is off by default and not ready for daily use. With it on, a line you type in Conductor mode is answered in one ongoing OpenAI conversation, which remembers what you said before. The text of those lines is sent to OpenAI, and the privacy statement says so.
+
+- Only a development build has a place to type a line today. What you say out loud still runs as a command.
+- It can talk, but it cannot send work to an agent yet.
+- It answers in Conductor mode only. In Agent and Tab mode your words go to the agent.
+- **Model:** `gpt-realtime-2.1`, or `gpt-realtime-2.1-mini`, which costs less but does not know what you heard after an interruption.
+- **Limit per session:** $20 unless you change it. At the limit Maestro says so and goes back to commands. `maestro-cli voice status` shows what the session has spent.
+
+The setting keys are `acappella.controls.liveMode`, `liveModel` and `liveLimitUsd`.
+
 ## Downloading the models
 
 Every time you switch A Cappella on, Maestro offers to set it up: the **Set up voice** dialog lists
@@ -770,6 +782,7 @@ All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of th
 | **Voice Controls**  | **Talk to Maestro** / **Talk to Current Agent** hotkeys                | `Opt+Cmd+V` / `Opt+Cmd+A`        |
 | **Voice Controls**  | **Tap vs hold**                                                        | 300 ms                           |
 | **Voice Controls**  | **Run commands the moment they end**                                   | On                               |
+| **Voice setup**     | **Live mode (early version)**                                          | Off                              |
 | **Voice Controls**  | **Interface commands work in every voice mode**                        | On                               |
 | **Voice Controls**  | **Play a sound when a command runs**                                   | On                               |
 | **Voice Controls**  | **Talk it through first**                                              | Off                              |

@@ -16,7 +16,7 @@ related:
 
 # ADR-003: Live mode, one ongoing Realtime conversation
 
-**Status:** Proposed. Phase 0 is done; nothing else is built.
+**Status:** Accepted. Phases 0 and 1 are built. Phase 2 waits for the maintainer's go.
 **Date:** 2026-12-31
 
 ## Context
@@ -207,11 +207,38 @@ machine, because Maestro sends only the utterances its own detector heard.
 
 ## Decided by the maintainer, 2026-12-31
 
-- **Phase 0 first, and only that.** The full build is decided on its result.
-- **Default model:** open again. It was `gpt-realtime-2.1-mini`, with `gpt-realtime-2.1` as an option,
-  until mini failed the interruption test below. `gpt-realtime-2.1` is recommended.
-- **Spending limit:** $20 a session by default.
+- **Build it,** decided on the result of phase 0. Phase 1 comes first and alone.
+- **Default model:** `gpt-realtime-2.1`. `gpt-realtime-2.1-mini` stays an option, and the setting says
+  next to it that it does not know what the user heard after an interruption (0 of 5 in phase 0).
+- **Spending limit:** $20 a session by default, confirmed.
+- **The mode limits hold in live mode too,** checked in code.
+- **Transcription stays on `gpt-4o-mini-transcribe`** (ends 2027-02-26) until a comparison is in.
 - **Tab text:** the model reads a tab only when the user asks about it.
+
+## Phase 1, as built, 2026-12-31
+
+Typed text in, no tools, behind `acappella.controls.liveMode`, off by default.
+
+- **The driver** is `src/main/acappella/session/live-conversation.ts`: one connection, opened by the
+  first line and not before. It keeps the thread, streams the answer, cancels an answer nobody will
+  hear, and adds up the cost of every answer, cancelled ones too.
+- **The session** decides which lines reach it, in `runTurn()`. Interface commands, corrections,
+  answers to a question Maestro asked, and escaped words ("literally ...") are taken out first.
+- **Typed lines only.** Without tools a spoken request would get talk where it needs an agent, so
+  speech keeps running as commands until phase 2. Only the development harness can type a line today.
+- **The mode limit** is `liveModelAnswers()` in `voice-mode.ts`: Conductor mode and nothing else. In
+  Agent and Tab mode no connection is opened.
+- **Truth.** The model has no tools, and its instructions say that it cannot send work and must never
+  say that work was sent, started or finished. That is a prompt, not a lock. The lock is phase 2.
+- **Voice.** `SpeechOutputCoordinator.speakStream()` speaks from the first pause of the answer.
+- **The limit** is checked before every line. The answer that reaches it is finished, the notice is
+  said after it, and the next line is a command again. One answer can go over the limit.
+- **Failures** are named. No other provider steps in.
+- **Known until phase 3:** a lost connection starts a new conversation without the thread, and after
+  an interruption the model believes the user heard the whole answer.
+
+`npm run acappella:live` (`scripts/acappella-live-check.ts`, needs `OPENAI_API_KEY`) runs the real
+session and driver against the real API in typed text. Not run against the real API yet.
 
 ## Phase 0 results, 2026-12-31
 

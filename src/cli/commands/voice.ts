@@ -41,7 +41,7 @@ import {
 import { voiceSettingProblem } from '../../shared/acappella/voice-settings-schema';
 import { DEFAULT_TTS_VOLUME, clampTtsVolume } from '../../shared/acappella/voice-controls';
 import { MODEL_SETS, type VoiceModelSetId } from '../../shared/acappella/voice-models';
-import { formatSize } from '../../shared/formatters';
+import { formatCost, formatSize } from '../../shared/formatters';
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatSuccess, formatWarning } from '../output/formatter';
 import {
@@ -132,6 +132,12 @@ export function formatVoiceStatus(status: VoiceStatusResult): string {
 	if (isLive(status.session)) {
 		const { stt, brain, tts } = status.session.providerIds;
 		lines.push(`Engines: ${stt} / ${brain} / ${tts}`);
+		const { live } = status.session;
+		if (live) {
+			lines.push(
+				`Live mode: ${live.model}, ${formatCost(live.spentUsd)} of $${live.limitUsd} this session`
+			);
+		}
 	}
 	const wait = `${formatSendWait(status.sendWait.waitMs)}${status.sendWait.overridden ? ` (default ${formatSendWait(status.sendWait.defaultMs)})` : ''}`;
 	const phrases = status.sendWait.sendPhrases.length
