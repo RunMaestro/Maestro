@@ -1,3 +1,5 @@
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
 	normalizeMemoryConversation,
@@ -48,10 +50,11 @@ describe('memory attribution admission', () => {
 		]
 			.map((payload) => JSON.stringify({ type: 'response_item', payload }))
 			.join('\n');
+		const projectPath = path.join(os.tmpdir(), 'pianola-memory-synthetic');
 		const { messages } = await new CodexSessionStorage().readSessionMessages(
-			'/synthetic',
+			projectPath,
 			'synthetic',
-			{ filePath: '/synthetic/rollout.jsonl', content }
+			{ filePath: path.join(projectPath, 'rollout.jsonl'), content }
 		);
 		expect(evidence(messages).map(({ text, attribution }) => [text, attribution])).toEqual([
 			['Tool returned a result.', 'automated'],
