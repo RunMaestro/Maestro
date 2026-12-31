@@ -47,28 +47,25 @@ const CHOICE_REQUEST_RE =
  */
 const CHOICE_CONTEXT_RE = /\b(choose|choice|which|option|options|prefer|proceed|select|pick|or)\b/i;
 
-/** One line of a numbered or bulleted list. */
-const LIST_LINE_RE = /^\s*(?:\d+[.)]|[-*])\s/;
+/** A "?" that ends a question, not one inside a URL. Closing markup may follow it. */
+const QUESTION_END_RE = /\?(?=[\s*_~`"')\]]|$)/;
 
-/** A longer line is not a prompt, and scanning it for a pair is wasted work. */
-const MAX_QUESTION_LINE = 1000;
-
-/** A [keep/discard] pair that closes a line. */
-const CLOSING_PAIR_RE = /[[(][^[\]()]*\/[^[\]()]*[\])]$/;
+/** Where a new sentence or list item starts. */
+const SENTENCE_START_RE = /[.!]\s|\n\s*(?:\d+[.)]|[-*])\s/;
 
 /**
- * The question a message puts right before its closing options, or ''. Walks
- * lines from the end: one pattern over the whole text backtracks for seconds on
- * a long run of blank lines.
+ * True if some question in the text contains a choice word. Each question is
+ * cut to its own sentence, which may wrap over lines, so the prose and list
+ * items around it never count. Where the options sit does not matter: agents put
+ * them inline, on the next line, or before a closing recommendation.
  */
-function questionBeforeOptions(content: string): string {
-	const lines = content.trimEnd().split('\n');
-	let end = lines.length - 1;
-	while (end > 0 && (!lines[end].trim() || LIST_LINE_RE.test(lines[end]))) end -= 1;
-	const line = lines[end].trim();
-	const pair = line.length <= MAX_QUESTION_LINE ? line.match(CLOSING_PAIR_RE) : null;
-	const question = pair ? line.slice(0, pair.index).trimEnd() : line;
-	return question.endsWith('?') ? question : '';
+function asksWithChoiceWord(content: string): boolean {
+	return content.split(/\n\s*\n/).some((paragraph) =>
+		paragraph
+			.split(QUESTION_END_RE)
+			.slice(0, -1)
+			.some((lead) => CHOICE_CONTEXT_RE.test(lead.split(SENTENCE_START_RE).pop() ?? ''))
+	);
 }
 
 /** True if the text reads like it is asking the user to decide. */
@@ -77,7 +74,7 @@ export function looksLikeAsking(content: string): boolean {
 		content.trim().endsWith('?') ||
 		QUESTION_INTENT_RE.test(content) ||
 		CHOICE_REQUEST_RE.test(content) ||
-		CHOICE_CONTEXT_RE.test(questionBeforeOptions(content))
+		asksWithChoiceWord(content)
 	);
 }
 

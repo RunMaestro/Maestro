@@ -97,6 +97,19 @@ describe('detectAwaitingInput - false-positive hardening', () => {
 		expect(detectAwaitingInput(report)).toBeNull();
 	});
 
+	it.each([
+		['options on their own line', 'Proceed?\n[approve/cancel]'],
+		['a bold question', '**Proceed?**\n1. approve\n2. cancel'],
+		['inline numbered options', 'Proceed? 1) approve 2) cancel'],
+		['a question that wraps', 'Approve or cancel\nfor this branch?\n1. approve\n2. cancel'],
+		['text after the options', 'Approve or cancel?\n1. approve\n2. cancel\n\nI recommend 1.'],
+	])('still reads %s as a choice', (_format, ask) => {
+		expect(detectAwaitingInput(ask)).toMatchObject({
+			kind: 'choice',
+			options: ['approve', 'cancel'],
+		});
+	});
+
 	it('does not stall on a report with a long run of blank lines', () => {
 		expect(detectAwaitingInput(`1. Rebase\n2. Merge${'\n'.repeat(30000)}Done.`)).toBeNull();
 	});
