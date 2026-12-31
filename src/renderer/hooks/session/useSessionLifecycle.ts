@@ -266,6 +266,11 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					Object.assign(updatedFields, {
 						toolType,
 						aiTabs: s.aiTabs.map((tab) => switchTabProvider(tab, s.toolType, toolType)),
+						// Parked closed tabs carry the same live provider fields (agentSessionId,
+						// model, effort), so they must switch with the open ones.
+						orphanedThinkingTabs: s.orphanedThinkingTabs?.map((tab) =>
+							switchTabProvider(tab, s.toolType, toolType)
+						),
 						// Clear provider-specific overrides. These are agent-level config,
 						// not per-tab conversation state, so they are not parked - the edit
 						// modal already resets its own fields on a provider switch.
