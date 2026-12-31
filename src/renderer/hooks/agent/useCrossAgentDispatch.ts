@@ -513,6 +513,7 @@ function recordConsultHistory(
 	void enrichConsultDetail({
 		spawnBackgroundSynopsis,
 		target,
+		consultToolType: chunk.targetToolType,
 		resumeAgentSessionId: chunk.targetAgentSessionId,
 		success: !chunk.error,
 		entryId,
@@ -525,12 +526,15 @@ function recordConsultHistory(
  * response. Resumes the consulted agent's provider session (SSH/token-mode
  * honored by `spawnBackgroundSynopsis` itself) and asks it to summarize its own
  * answer, then patches `fullResponse`. Fully best-effort: on any miss (no
- * summarizer wired, a failed consult, no resumable session, synopsis failure, or
- * NOTHING_TO_REPORT) the entry keeps the raw-response fallback already stored.
+ * summarizer wired, a failed consult, no resumable session, a provider switch
+ * since the consult started, synopsis failure, or NOTHING_TO_REPORT) the entry
+ * keeps the raw-response fallback already stored.
  */
 async function enrichConsultDetail(opts: {
 	spawnBackgroundSynopsis?: SpawnBackgroundSynopsisFn;
 	target: Session;
+	/** The provider that ran the consult, and so the only one that can resume it. */
+	consultToolType: ToolType;
 	resumeAgentSessionId?: string;
 	success: boolean;
 	entryId: string;
@@ -539,6 +543,7 @@ async function enrichConsultDetail(opts: {
 	const {
 		spawnBackgroundSynopsis,
 		target,
+		consultToolType,
 		resumeAgentSessionId,
 		success,
 		entryId,
@@ -547,6 +552,9 @@ async function enrichConsultDetail(opts: {
 	// A failed consult never captures a resumable session id, and without a
 	// summarizer or that id there is nothing to condense - keep the raw fallback.
 	if (!spawnBackgroundSynopsis || !success || !resumeAgentSessionId) return;
+	// The target switched providers mid-consult. Its new provider cannot resume
+	// this session, and its model, args and env no longer fit the old one.
+	if (target.toolType !== consultToolType) return;
 	try {
 		const result = await spawnBackgroundSynopsis(
 			historySessionId,
