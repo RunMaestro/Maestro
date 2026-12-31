@@ -1,7 +1,9 @@
 /**
  * AutoDriveFilterView - the filter an agent wrote from its Auto Drive
  * instructions: its patterns, the replies it was tested on, and a button to have
- * it written again. See `shared/autoDriveFilter.ts`.
+ * it written again. Closed by default, because the patterns are regular
+ * expressions; the closed title still says the state. See
+ * `shared/autoDriveFilter.ts`.
  *
  * A filter belongs to one exact text, so a draft that is not saved has none, and
  * this says when it will.
@@ -12,6 +14,7 @@ import { RefreshCw } from 'lucide-react';
 
 import { parseAutoDriveSettings } from '../../../shared/autoDrive';
 import {
+	autoDriveFilterStateLabel,
 	autoDrivePatternLabel,
 	describeAutoDriveFilterState,
 	type AutoDriveFilterState,
@@ -19,6 +22,7 @@ import {
 import { ipcErrorMessage } from '../../../shared/serializeError';
 import { regenerateAutoDriveFilter } from '../../services/autoDriveFilter';
 import type { Session, Theme } from '../../types';
+import { Disclosure } from '../ui/Disclosure';
 import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { Spinner } from '../ui/Spinner';
 
@@ -63,65 +67,75 @@ export function AutoDriveFilterView({ theme, agent, instructions }: AutoDriveFil
 	};
 
 	const filter = state?.filter;
+	const stateLabel = state ? autoDriveFilterStateLabel(state) : undefined;
 	return (
 		<div
-			className="rounded border p-3 space-y-2 text-xs"
+			className="rounded border px-3 py-2 space-y-2 text-xs"
 			style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 			data-testid="auto-drive-filter"
 		>
-			<div className="flex items-center gap-2">
-				<span className="font-bold uppercase opacity-70" style={{ color: theme.colors.textMain }}>
-					Reply filter
-				</span>
-				<span className="flex-1" />
+			<Disclosure
+				theme={theme}
+				title="Reply filter"
+				scope={isSaved ? stateLabel : 'Written when you save'}
+				testId="auto-drive-filter-detail"
+			>
+				<p>
+					The agent&apos;s provider writes this from your instructions, on its cheap model. The Auto
+					Drive model reads only the replies it lets through: a question you may have answered here,
+					or work you act on without one.
+				</p>
+				{!isSaved && <p>Save to have the agent write a filter for the new text.</p>}
+				{state && <p>{describeAutoDriveFilterState(state)}</p>}
 				{filter && (
-					<HeaderActionButton
-						theme={theme}
-						variant="ghost"
-						size="compact"
-						pressed={showTests}
-						onClick={() => setShowTests((shown) => !shown)}
-					>
-						Test replies
-					</HeaderActionButton>
+					<ul className="space-y-1 max-h-48 overflow-y-auto">
+						{filter.patterns.map((pattern, index) => (
+							<li key={index}>
+								<span style={{ color: theme.colors.textMain }}>
+									{autoDrivePatternLabel(pattern)}
+								</span>{' '}
+								<code className="font-mono break-all">{pattern.regex}</code>
+							</li>
+						))}
+					</ul>
 				)}
 				{state && (
-					<HeaderActionButton
-						theme={theme}
-						variant="ghost"
-						size="compact"
-						icon={state.writing ? <Spinner /> : <RefreshCw />}
-						disabled={state.writing}
-						onClick={regenerate}
-						title="Have the agent write the filter again from the saved instructions"
-					>
-						Regenerate
-					</HeaderActionButton>
+					<div className="flex items-center gap-2">
+						{filter && (
+							<HeaderActionButton
+								theme={theme}
+								variant="ghost"
+								size="compact"
+								pressed={showTests}
+								onClick={() => setShowTests((shown) => !shown)}
+							>
+								Test replies
+							</HeaderActionButton>
+						)}
+						<HeaderActionButton
+							theme={theme}
+							variant="ghost"
+							size="compact"
+							icon={state.writing ? <Spinner /> : <RefreshCw />}
+							disabled={state.writing}
+							onClick={regenerate}
+							title="Have the agent write the filter again from the saved instructions"
+						>
+							Regenerate
+						</HeaderActionButton>
+					</div>
 				)}
-			</div>
-			<p>
-				The agent&apos;s provider writes this from your instructions, on its cheap model. The Auto
-				Drive model reads only the replies it lets through: a question you may have answered here,
-				or work you act on without one.
-			</p>
-			{!isSaved && <p>Save to have the agent write a filter for the new text.</p>}
-			{state && <p>{describeAutoDriveFilterState(state)}</p>}
-			{problem && <p style={{ color: theme.colors.warning }}>{problem}</p>}
-			{filter && (
-				<ul className="space-y-1 max-h-48 overflow-y-auto select-text">
-					{filter.patterns.map((pattern, index) => (
-						<li key={index}>
-							<span style={{ color: theme.colors.textMain }}>{autoDrivePatternLabel(pattern)}</span>{' '}
-							<code className="font-mono break-all">{pattern.regex}</code>
-						</li>
-					))}
-				</ul>
-			)}
-			{filter && showTests && (
-				<div className="space-y-2 max-h-64 overflow-y-auto select-text">
-					<TestReplies title="Must be read" replies={filter.match} />
-					<TestReplies title="Must be skipped" replies={filter.skip} />
-				</div>
+				{filter && showTests && (
+					<div className="space-y-2 max-h-64 overflow-y-auto">
+						<TestReplies title="Must be read" replies={filter.match} />
+						<TestReplies title="Must be skipped" replies={filter.skip} />
+					</div>
+				)}
+			</Disclosure>
+			{problem && (
+				<p className="select-text" style={{ color: theme.colors.warning }}>
+					{problem}
+				</p>
 			)}
 		</div>
 	);

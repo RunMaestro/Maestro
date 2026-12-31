@@ -64,11 +64,12 @@ import type { Theme } from '../../../../types';
 import { ProxyReportLines } from '../../../shared/ProxyReportLines';
 import { TokenProxyObservations } from '../../../shared/TokenProxyObservations';
 import { CopyIconButton } from '../../../ui/CopyIconButton';
+import { Disclosure } from '../../../ui/Disclosure';
 import { TextDiff } from '../../../ui/TextDiff';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { CardButton } from './CardButton';
-import { CardDisclosure, CardRowTitle } from './CardParts';
+import { CardRowTitle } from './CardParts';
 
 export interface LocalModelsProxyUsageProps {
 	theme: Theme;
@@ -347,14 +348,14 @@ export function LocalModelsProxyUsage({
 				)}
 
 				{usage && usage.totals.requests > 0 && (
-					<CardDisclosure
+					<Disclosure
 						theme={theme}
 						title="Diagnostics"
 						scope="last 30 days: how the proxy handled these requests"
 						testId="token-proxy-diagnostics"
 					>
 						<ProxyDiagnostics usage={usage} />
-					</CardDisclosure>
+					</Disclosure>
 				)}
 
 				{report && report.recentCompressions.length > 0 && (
@@ -374,7 +375,7 @@ export function LocalModelsProxyUsage({
 				)}
 
 				{report && report.status.port !== null && (
-					<CardDisclosure
+					<Disclosure
 						theme={theme}
 						title="Recovery and read opportunities"
 						scope="since the app started, all agents; not part of the last 30 days"
@@ -390,7 +391,7 @@ export function LocalModelsProxyUsage({
 							recovery={report.recovery}
 							nameOf={nameOf}
 						/>
-					</CardDisclosure>
+					</Disclosure>
 				)}
 			</SectionCard>
 		</div>

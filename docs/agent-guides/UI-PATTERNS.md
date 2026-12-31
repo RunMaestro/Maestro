@@ -2892,7 +2892,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The title band at the top of a right-click menu:** `<ContextMenuHeader>`, `contextMenuHeaderForeground()`, `contextMenuIconStyle()` in `src/renderer/components/ui/ContextMenuHeader.tsx`
 - **Tabs across the top of a modal:** `<ModalTabStrip>`, `useModalTabs()`, `useModalTabCycling()`, `tabPanelProps()` in `src/renderer/components/ui/ModalTabStrip.tsx`
 - **A free-text setting in a Settings card:** `<FieldSettingRow>` in `src/renderer/components/Settings/primitives/FieldSettingRow.tsx`; `density="compact"` on `<FormInput>` in `src/renderer/components/ui/FormInput.tsx`
-- **A Settings card of several settings (dividers, facts, disclosure, buttons):** `divided` on `<SectionCard>` in `src/renderer/components/Settings/primitives/SectionCard.tsx`; `<CardFacts>`, `<CardDisclosure>`, `<CardButton>`, `SOURCE_COLUMN_CLASS` in `src/renderer/components/Settings/tabs/LocalModelsTab/`
+- **A Settings card of several settings (dividers, facts, buttons):** `divided` on `<SectionCard>` in `src/renderer/components/Settings/primitives/SectionCard.tsx`; `<CardFacts>`, `<CardButton>`, `SOURCE_COLUMN_CLASS` in `src/renderer/components/Settings/tabs/LocalModelsTab/`
 - **Compact chat presentation:** `<ChatComposerSurface>`, `<ChatSendButton>`, `<ChatUserMessage>`, `<ChatTooltip>`, `<ChatIconButton>`, `<ChatThinkingButton>` in `src/renderer/components/ui/ChatSurface.tsx`
 - **Live chat progress:** `<ChatWorkingLine>` in `src/renderer/components/ui/ChatWorkingLine.tsx`
 - **Compact chat image drafts:** `useChatImageDraft()` in `src/renderer/hooks/input/useChatImageDraft.ts`
@@ -2923,6 +2923,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Maestro's outward links (website, Discord, docs, swag shop, privacy):** `MAESTRO_LINKS`, `DiscordIcon` in `src/renderer/components/ui/MaestroLinks.tsx`
 - **Pills between two groups of controls that must drop when space is tight:** `<FittingPillRow>`, `FITTING_PILL_GRID` in `src/renderer/components/ui/FittingPillRow.tsx`
 - **A status dot that shows live activity (busy, connecting, retrying):** `activeStatusHalo()` in `src/renderer/utils/theme.tsx`
+- **A title that opens a body, closed by default:** `<Disclosure>` in `src/renderer/components/ui/Disclosure.tsx`
 - **A labeled action button in a panel header:** `<HeaderActionButton>` (`iconOnlyOnPhone`) in `src/renderer/components/ui/HeaderActionButton.tsx`
 - **Where text sits inside a `<textarea>` / `<input>` (mirror measurement):** `measureFieldRanges()`, `copyMirroredStyles()`, `MIRRORED_STYLE_PROPS` in `src/renderer/utils/textFieldMirror.ts`.
 - **Cmd+D / Cmd+Shift+D multi-occurrence editing:** `findOccurrence()`, `planMultiRangeEdit()`, `wordRangeAt()` in `src/renderer/utils/occurrenceSelection.ts`; `installTextFieldMultiSelection()` in `src/renderer/services/textFieldMultiSelection.ts`; `matchesModChord()` in `src/renderer/utils/modChord.ts`

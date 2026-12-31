@@ -242,6 +242,17 @@ export interface AutoDriveFilterState {
 	problem?: string;
 }
 
+/** The state in a word or two, for a closed panel. */
+export function autoDriveFilterStateLabel({
+	filter,
+	writing,
+	problem,
+}: AutoDriveFilterState): string {
+	if (writing) return 'Being written';
+	if (problem) return 'Last try failed';
+	return filter ? 'In use' : 'None yet';
+}
+
 /** The state in words, for the settings form and the CLI. */
 export function describeAutoDriveFilterState({
 	filter,

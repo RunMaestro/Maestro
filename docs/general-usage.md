@@ -1078,7 +1078,7 @@ Most turns end with a report and nothing to answer, so most replies never reach 
 - Maestro checks it before use: every pattern must be fast on any text, must pass its own test replies, and must not catch many plain reports. If it fails three times, or the provider is down, there is no filter, and **Reply filter** says why.
 - With no filter, every question and every failure goes to the model. If your instructions look like they act on finished work, every reply does.
 - A reply in a language other than English goes to the model if the check cannot read it.
-- **Edit Agent > Auto Drive > Reply filter** shows the patterns and test replies. **Regenerate** has the agent write another. The current one stays in use until the new one passes.
+- **Edit Agent > Auto Drive > Reply filter** is closed by default and shows the filter's state beside its title. Open it to see the patterns and test replies. **Regenerate** has the agent write another. The current one stays in use until the new one passes.
 
 The System Logs show how each reply was sorted, and by which patterns, under the context `[AutoDrive]`. A pattern from the agent's own filter starts with `own:`.
 
