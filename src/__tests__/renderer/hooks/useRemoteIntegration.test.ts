@@ -1473,6 +1473,38 @@ describe('useRemoteIntegration', () => {
 			]);
 		});
 
+		// A tab closed or snoozed mid-turn in the browser is parked there, and comes back open while the
+		// desktop still has it. The desktop's tab is the one that counts, and its rows load from there.
+		it('drops the parked copy of a tab the desktop still has open', () => {
+			const host = createMockTab({ id: 'host' });
+			const parked = createMockTab({
+				id: 'parked',
+				state: 'busy',
+				thinkingStartTime: 5,
+				logs: [{ id: 'reply', timestamp: 1, source: 'stdout', text: 'par' }],
+			});
+			const gone = createMockTab({ id: 'gone', state: 'busy' });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [host],
+				activeTabId: host.id,
+				orphanedThinkingTabs: [parked, gone],
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: session.id });
+			renderHook(() => useRemoteIntegration(deps));
+			act(() =>
+				onRemoteSelectTabHandler?.(session.id, host.id, [host, createMockTab({ id: 'parked' })])
+			);
+
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === session.id)!;
+			expect(updated.aiTabs.map((tab) => [tab.id, tab.state])).toEqual([
+				['host', 'idle'],
+				['parked', 'idle'],
+			]);
+			expect(updated.deferredContent?.tabIds).toEqual(['parked']);
+			expect(updated.orphanedThinkingTabs?.map((tab) => tab.id)).toEqual(['gone']);
+		});
+
 		it('preserves a client-only active wizard when the host inventory omits it', () => {
 			const host = createMockTab({ id: 'host' });
 			const wizard = createMockTab({

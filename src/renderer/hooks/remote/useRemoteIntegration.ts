@@ -1074,9 +1074,13 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						const pendingTabIds = aiTabs
 							.filter((tab) => deferredTabIds.has(tab.id))
 							.map((tab) => tab.id);
+						// A tab parked here that the desktop still has open is that same tab. Its rows load
+						// from the desktop, so the copy here is dropped, not folded in: it can be behind.
+						const parked = s.orphanedThinkingTabs?.filter((tab) => !hostTabIds.has(tab.id));
 						updatedSession = {
 							...s,
 							aiTabs,
+							orphanedThinkingTabs: parked?.length ? parked : undefined,
 							deferredContent:
 								pendingTabIds.length > 0 || s.deferredContent?.commands
 									? { ...s.deferredContent, tabIds: pendingTabIds }
