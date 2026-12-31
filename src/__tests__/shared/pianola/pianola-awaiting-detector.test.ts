@@ -89,6 +89,29 @@ describe('detectAwaitingInput - false-positive hardening', () => {
 		).toBeNull();
 	});
 
+	it.each([
+		'Both fixes are pushed.\n\n1. Fixed the tooltip clipping\n2. Updated the tests for macOS or Linux\n\nCI is green.',
+		'Done:\n1. Added the option to Settings\n2. The run can now proceed after a restart',
+		'What changed?\n\n1. Fixed the tooltip\n2. Updated the tests',
+	])('does not treat a completion report with a numbered list as a choice: %j', (report) => {
+		expect(detectAwaitingInput(report)).toBeNull();
+	});
+
+	it('does not stall on a report with a long run of blank lines', () => {
+		expect(detectAwaitingInput(`1. Rebase\n2. Merge${'\n'.repeat(30000)}Done.`)).toBeNull();
+	});
+
+	it.each([
+		'Proceed with the rebase or the merge?\n\n1. Rebase\n2. Merge',
+		'Two ways to do this. Pick one:\n1. Rebase\n2. Merge',
+		'1. Rebase\n2. Merge\n\nReply with 1 or 2.',
+	])('still reads an explicit request to pick as a choice: %j', (ask) => {
+		expect(detectAwaitingInput(ask)).toMatchObject({
+			kind: 'choice',
+			options: ['Rebase', 'Merge'],
+		});
+	});
+
 	it('still treats a genuine bracketed choice with asking context as a choice', () => {
 		const s = detectAwaitingInput('Proceed? [approve/cancel]');
 		expect(s?.kind).toBe('choice');
