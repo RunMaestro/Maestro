@@ -1324,6 +1324,7 @@ describe('agentStore', () => {
 			expect(mockSpawn).toHaveBeenCalledWith(
 				expect.objectContaining({
 					sessionId: 'session-1-ai-tab-1',
+					queueItemId: item.id,
 					toolType: 'claude-code',
 					prompt: 'Build the feature',
 					cwd: '/test',
@@ -1560,7 +1561,8 @@ describe('agentStore', () => {
 				expect.objectContaining({ id: 'session-1' }),
 				'tab-1',
 				undefined,
-				'now ask @Backend to review'
+				'now ask @Backend to review',
+				item.id
 			);
 			// The local turn still runs: a trailing mention does not suppress it.
 			expect(mockSpawn).toHaveBeenCalledTimes(1);
@@ -1604,7 +1606,8 @@ describe('agentStore', () => {
 				expect.objectContaining({ id: 'session-1' }),
 				'tab-1',
 				undefined,
-				'(Design Mode pick)\n\nask @Backend about it'
+				'(Design Mode pick)\n\nask @Backend about it',
+				item.id
 			);
 		});
 
