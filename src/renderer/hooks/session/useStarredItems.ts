@@ -124,6 +124,9 @@ const isUnlinkedStar = (tab: AITab) => !!tab.starred && !!tab.name && !tab.agent
  *
  * - Local Claude agents only: that resume restores Maestro's copy of a deleted
  *   transcript, so the id is good even when Claude no longer has the file.
+ * - Not when another agent uses the same folder. The listing knows the folder a
+ *   session ran in, not the agent, so the match could be the other agent's
+ *   conversation: open in another window, or parked under another provider.
  * - One starred tab and one closed session with that name in the agent. Anything
  *   else is a guess.
  * - Not a tab with a session parked under another provider: a provider switch
@@ -133,18 +136,19 @@ function findTabsToRelink(
 	sessions: Session[],
 	closedSessions: StarredNamedSession[]
 ): Array<{ parentSessionId: string; tabId: string; agentSessionId: string }> {
-	// Held by any tab of any agent, asleep or not: two agents can share a folder,
-	// and a session another tab already holds is that tab's conversation.
-	const heldIds = new Set(
-		sessions
-			.flatMap((s) => [...(s.aiTabs ?? []), ...(s.snoozedTabs ?? []).flatMap(collectSnoozedAiTabs)])
-			.map((t) => t.agentSessionId)
-	);
 	return sessions.flatMap((session) => {
 		const tabs = session.aiTabs ?? [];
 		const unlinked = tabs.filter(isUnlinkedStar);
 		if (unlinked.length === 0) return [];
 		if (session.toolType !== 'claude-code' || session.sessionSshRemoteConfig?.enabled) return [];
+		const folder = normalizePath(session.projectRoot);
+		if (sessions.some((s) => s !== session && normalizePath(s.projectRoot) === folder)) return [];
+		// A session another tab already holds, asleep or not, is that tab's.
+		const heldIds = new Set(
+			[...tabs, ...(session.snoozedTabs ?? []).flatMap(collectSnoozedAiTabs)].map(
+				(t) => t.agentSessionId
+			)
+		);
 		const closed = closedSessions.filter(
 			(c) => !heldIds.has(c.agentSessionId) && findParentAgent(sessions, c)?.id === session.id
 		);

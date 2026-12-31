@@ -262,43 +262,47 @@ describe('useStarredItems', () => {
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
 	});
 
+	const reportTab = { id: 't2', starred: true, agentSessionId: 'asid-b', name: 'Report' };
 	it.each([
-		['open', { aiTabs: [{ id: 't2', starred: true, agentSessionId: 'asid-b', name: 'Report' }] }],
+		['its own snoozed tab holds', { snoozedTabs: [{ type: 'ai', tab: reportTab }] }, null],
+		['another agent in the folder holds', {}, { aiTabs: [reportTab] }],
 		[
-			'snoozed',
+			'another agent in the folder parked under a second provider',
+			{},
 			{
-				snoozedTabs: [
+				toolType: 'codex',
+				aiTabs: [
 					{
-						type: 'ai',
-						tab: { id: 't2', starred: true, agentSessionId: 'asid-b', name: 'Report' },
+						...reportTab,
+						agentSessionId: null,
+						providerSessions: { 'claude-code': { agentSessionId: 'asid-b' } },
 					},
 				],
 			},
 		],
-	])(
-		'does not take a session held by an %s tab of an agent in the same folder',
-		async (_s, other) => {
-			mockNamedSessions([makeNamed({ agentSessionId: 'asid-b', sessionName: 'Report' })]);
-			useSessionStore.setState({
-				sessions: [
-					makeSession({
-						id: 'a',
-						aiTabs: [
-							{ id: 't1', starred: true, agentSessionId: null, name: 'Report', state: 'idle' },
-						] as never,
-					}),
-					makeSession({ id: 'b', ...(other as unknown as Partial<Session>) }),
-				],
-			} as never);
+		['an agent in the folder may hold in another window', {}, { aiTabs: [] }],
+	])('does not take a session that %s', async (_why, own, other) => {
+		mockNamedSessions([makeNamed({ agentSessionId: 'asid-b', sessionName: 'Report' })]);
+		useSessionStore.setState({
+			sessions: [
+				makeSession({
+					id: 'a',
+					aiTabs: [
+						{ id: 't1', starred: true, agentSessionId: null, name: 'Report', state: 'idle' },
+					] as never,
+					...(own as unknown as Partial<Session>),
+				}),
+				...(other ? [makeSession({ id: 'b', ...(other as unknown as Partial<Session>) })] : []),
+			],
+		} as never);
 
-			renderHook(() => useStarredItems({}));
-			await act(async () => {
-				await Promise.resolve();
-			});
+		renderHook(() => useStarredItems({}));
+		await act(async () => {
+			await Promise.resolve();
+		});
 
-			expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
-		}
-	);
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
+	});
 
 	it('does not put back a session the provider reports missing after the listing', async () => {
 		mockNamedSessions([makeNamed({ agentSessionId: 'asid-old', sessionName: 'Leaderboard' })]);
