@@ -53,8 +53,16 @@ const freePort = () =>
 		});
 	});
 
+/**
+ * Vitest upper-cases these names on Windows, where names that differ only in case
+ * are one variable and the first wins. Left in, the real npm replaces the stand-in.
+ */
+const inheritedEnv = Object.fromEntries(
+	Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'npm_execpath')
+);
+
 const env = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({
-	...process.env,
+	...inheritedEnv,
 	CI: '',
 	MAESTRO_HEAVY_LOCK_TOKEN: '',
 	MAESTRO_HEAVY_LOCK_PORT: String(port),
