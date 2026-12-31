@@ -247,6 +247,8 @@ describe('AppAgentModals', () => {
 		render(<AppAgentModals {...defaultProps} sessions={[]} />);
 
 		expect(screen.queryByTestId('reauth-modal')).not.toBeInTheDocument();
+		// Nothing else closes it once the last blocked agent switched accounts.
+		expect(useModalStore.getState().isOpen('reauth')).toBe(false);
 	});
 
 	it('renders MergeSessionModal when mergeSessionModalOpen and activeSession has activeTabId', () => {

@@ -8,9 +8,9 @@
  * `src/shared/providerAccountSwitch.ts`; this module reads the live inputs the
  * spawner will use and applies the result.
  *
- * Two surfaces call it - the Switch Account modal and, through that modal, the
- * quota outage card - so the env they write and the conversations they carry
- * cannot drift apart.
+ * Every surface calls it - the Switch Account modal (also opened from the quota
+ * outage card and the login prompt) and `maestro-cli account switch` - so the
+ * env they write and the conversations they carry cannot drift apart.
  */
 
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
@@ -18,6 +18,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useClaudeUsageStore } from '../stores/claudeUsageStore';
 import { useCodexUsageStore } from '../stores/codexUsageStore';
 import { getRetryEntry } from '../stores/retryStore';
+import { releaseSwitchedAgent } from '../stores/authOutageStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
 import { collectSnoozedAiTabs, isSnoozedGroup } from '../utils/snoozeHelpers';
@@ -165,26 +166,48 @@ function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): S
  * The agent is held for the whole switch: scheduled retries wait (see
  * `accountSwitchInFlight.ts`), and the busy check runs again after the
  * transcript copies, right before the env is written.
+ *
+ * An agent stopped by rejected credentials resumes once it is on the new
+ * account, the same way it would after a login.
  */
+/**
+ * Agents whose live account moved but whose record save then failed. The live
+ * session keeps the new account, so the retry finds it already live and takes
+ * the `unchanged` path; that retry must still release the agent.
+ */
+const unsavedAccountMoves = new Set<string>();
+
+/** `landed` is true only when the effective account changed, never for a same-account write. */
+type MoveResult = SwitchAgentAccountResult & { landed?: boolean };
+
 export async function switchAgentAccount(
 	sessionId: string,
 	targetAccountKey: string
 ): Promise<SwitchAgentAccountResult> {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) return { ok: false, error: 'That agent no longer exists.' };
+	const recovering = unsavedAccountMoves.has(sessionId);
 	const endSwitch = beginAccountSwitch(sessionId);
+	let moved: MoveResult;
 	try {
-		return await moveAgentToAccount(session, sessionId, targetAccountKey);
+		moved = await moveAgentToAccount(session, sessionId, targetAccountKey);
 	} finally {
 		endSwitch();
 	}
+	const { landed, ...result } = moved;
+	if (result.ok) unsavedAccountMoves.delete(sessionId);
+	// After the hold ends, so the replayed turn is not one the switch keeps back.
+	// A same-account write (including the default account) still presents the login
+	// that was rejected, so it stays blocked.
+	if (result.ok && (landed || recovering)) releaseSwitchedAgent(sessionId);
+	return result;
 }
 
 async function moveAgentToAccount(
 	session: Session,
 	sessionId: string,
 	targetAccountKey: string
-): Promise<SwitchAgentAccountResult> {
+): Promise<MoveResult> {
 	const config = getProviderProfileConfig(session.toolType);
 
 	const [providerEnv, homeDir] = await Promise.all([
@@ -306,8 +329,11 @@ async function moveAgentToAccount(
 	});
 
 	const saveError = await saveAgentRecord(sessionId);
-	if (saveError) return { ok: false, error: saveError };
-	return { ok: true, missingConversations: missing.size };
+	if (saveError) {
+		unsavedAccountMoves.add(sessionId);
+		return { ok: false, error: saveError };
+	}
+	return { ok: true, missingConversations: missing.size, landed: fromAccountKey !== target };
 }
 
 /**
