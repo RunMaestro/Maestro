@@ -1220,6 +1220,7 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 
 #### Formatting, IDs, and pricing
 
+- **Fencing text that may hold a code fence of its own:** `markdownFenceFor(content)` in `src/shared/stringUtils.ts`.
 - **ID generation:** `generateId()` in `src/renderer/utils/ids.ts`, `generateUUID()` in `src/shared/uuid.ts`
 - **Browser relay text chunks:** `chunkBrowserRelayText()` in `src/shared/browserRelay.ts`
 - **Shuffling a list:** `shuffle()`, `shuffleWithSeed(array, seed)` in `src/shared/shuffle.ts`

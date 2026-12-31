@@ -338,6 +338,7 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 
 #### Auto Run, Cue, Group Chat, Director's Notes
 
+- **Whether a goal run's completion claim is accepted (verify command):** `goalClaimNeedsCheck()`, `lastGoalVerification()`, `formatGoalVerification()` in `src/shared/goalDriven/goalVerification.ts`; run it with `runGoalVerify()` in `src/main/utils/goal-verify-runner.ts`.
 - **Redacting credentials from text that leaves the machine:** `redactCredentialTokens()`, `containsCredentialToken()` in `src/shared/agent-run/redact.ts`
 - **Auto model choice:** `isAutoModel()`, `AUTO_MODEL`, `AUTO_MODEL_LABEL` in `src/shared/autoModel.ts`
 - **Settling a Pianola decision:** `resolvePianolaDecision()` in `src/main/pianola/pianola-decisions.ts`; lifecycle transitions in `src/shared/pianola/pianola-decision-lifecycle.ts`
