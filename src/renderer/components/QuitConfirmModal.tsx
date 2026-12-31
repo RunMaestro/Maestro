@@ -119,7 +119,7 @@ export function QuitConfirmModal({
 
 	return (
 		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center z-[10000] animate-in fade-in duration-200"
+			className="fixed inset-0 modal-overlay flex items-center justify-center z-[10004] animate-in fade-in duration-200"
 			role="dialog"
 			aria-modal="true"
 			aria-labelledby="quit-confirm-title"

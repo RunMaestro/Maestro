@@ -16,6 +16,7 @@ import {
 import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useRetryStore, type RetryEntry } from '../../../renderer/stores/retryStore';
+import { reportAuthFailure, useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { resolveAgentAccountDir } from '../../../shared/agentAccountDir';
 import { createMockAITab, createMockSession } from '../../helpers';
 import type { Session } from '../../../renderer/types';
@@ -64,9 +65,32 @@ beforeEach(() => {
 	vi.mocked(window.maestro.sessions.setMany).mockReset().mockResolvedValue(true);
 	useSettingsStore.setState({ shellEnvVars: {} });
 	useRetryStore.setState({ retries: {}, outages: {} });
+	useAuthOutageStore.setState({ outages: {} });
+	(window.maestro as unknown as Record<string, unknown>).agentError = {
+		clearError: vi.fn().mockResolvedValue(undefined),
+	};
 });
 
 describe('switchAgentAccount', () => {
+	it('takes the agent off an auth outage only when it lands on another account', async () => {
+		seed();
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+
+		// Same account: still the login that was rejected.
+		await switchAgentAccount('s1', `${HOME}/.claude-a`);
+		expect(blocked()).toBe(1);
+
+		vi.mocked(window.maestro.agents.carryProviderSession).mockRejectedValueOnce(
+			new Error('EACCES')
+		);
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(blocked()).toBe(1);
+
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(blocked()).toBe(0);
+	});
+
 	it('carries each distinct conversation, then points the agent at the new dir', async () => {
 		seed();
 		const result = await switchAgentAccount('s1', `${HOME}/.claude-b/`);
@@ -162,6 +186,90 @@ describe('switchAgentAccount', () => {
 		vi.mocked(window.maestro.sessions.setMany).mockImplementation(save);
 		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
 		expect(result).toEqual({ ok: false, error: expect.stringMatching(/could not be saved/) });
+	});
+
+	it('releases an agent whose save failed once the retry saves the same account', async () => {
+		seed();
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+
+		const failed = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(failed.ok).toBe(false);
+		expect(blocked()).toBe(1);
+
+		// The live env already names B, so the retry takes the unchanged path and saves.
+		const retried = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(retried).toMatchObject({ ok: true, unchanged: true });
+		expect(blocked()).toBe(0);
+	});
+
+	it('keeps an agent blocked when a default-account write changes nothing', async () => {
+		// The agent inherits the default dir, so selecting the default is a write that
+		// moves no account: the login that was rejected is still the one in use.
+		seed({ customEnvVars: undefined });
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+
+		const result = await switchAgentAccount('s1', `${HOME}/.claude`);
+		expect(result).toEqual({ ok: true, missingConversations: 0 });
+		expect(blocked()).toBe(1);
+	});
+
+	it('does not let a failed default-account save release the agent on retry', async () => {
+		seed({ customEnvVars: undefined });
+		// A blank override resolves to the default dir, as the main process does.
+		vi.mocked(window.maestro.agents.resolveAccountDir).mockImplementation(
+			async ({ customEnvVars }) => customEnvVars?.CLAUDE_CONFIG_DIR || `${HOME}/.claude`
+		);
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+
+		const failed = await switchAgentAccount('s1', `${HOME}/.claude`);
+		expect(failed.ok).toBe(false);
+
+		// The default account never changed, so the retry is the same rejected login.
+		const retried = await switchAgentAccount('s1', `${HOME}/.claude`);
+		expect(retried.ok).toBe(true);
+		expect(blocked()).toBe(1);
+	});
+
+	it('does not release an outage that starts after a save failed outside it', async () => {
+		seed();
+		const now = vi.spyOn(Date, 'now');
+		now.mockReturnValue(1_000);
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+		// No outage holds the agent while the move's save fails.
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+
+		now.mockReturnValue(2_000);
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+
+		// The live account is already B, so this is the rejected login again.
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(blocked()).toBe(1);
+		now.mockRestore();
+	});
+
+	it('does not let a save failure from an earlier outage release a later one', async () => {
+		seed();
+		const now = vi.spyOn(Date, 'now');
+		now.mockReturnValue(1_000);
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+
+		// The first outage ends without the agent being repaired, and a new one opens.
+		useAuthOutageStore.setState({ outages: {} });
+		now.mockReturnValue(2_000);
+		reportAuthFailure({ sessionId: 's1', message: 'expired again' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(blocked()).toBe(1);
+		now.mockRestore();
 	});
 
 	it('refuses an agent that bills an API key', async () => {
