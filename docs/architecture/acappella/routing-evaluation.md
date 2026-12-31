@@ -270,6 +270,12 @@ reads English, Farsi and Farsi in Latin letters:
 The table counts a question that sent nothing as a match. The eval counts it as a miss now. Counted that
 way, the runs on `fe6554ee4e` are English 34, Farsi 38 and Latin letters 36 of 42.
 
+**Confirmed on `6952e1d541`,** three runs of each set, with the stricter count: English 37/42, Farsi 39/42,
+Farsi in Latin letters 35/42, which is within the noise. No question was lost in any of the nine runs.
+The webhook retries question was sent 9 times of 9, and only "back to the auth thing" and "the gateway
+one" went somewhere without sending, as they should. Every request to an agent was in the user's own
+words.
+
 The rate limiter and "do the auth one" are right 9 times of 9 since. What is left is "make the dark mode
 toggle stick" (the right agent in the wrong tab, 9 of 9), "the gateway one", which asks 3 times of 9, and
 the checkout flow line, twice in English.
