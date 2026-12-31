@@ -281,29 +281,23 @@ function ProgrammeSheet({
 	programme: AutoRunProgramme;
 	stock: ProgrammeStock;
 }) {
-	const [busy, setBusy] = useState<'save' | 'finish' | null>(null);
+	const [saving, setSaving] = useState(false);
 	const remaining = Math.max(0, programme.tasksTotal - programme.tasksCompleted);
 
 	const handleSave = async () => {
-		if (busy) return;
-		setBusy('save');
+		if (saving) return;
+		setSaving(true);
 		try {
 			await saveAutoRunProgrammeImage(programme, stock);
 		} finally {
-			setBusy(null);
+			setSaving(false);
 		}
 	};
 
-	// A run that is finished off is reviewed: the modal closes so the user sees
-	// the new run start.
-	const handleFinish = async () => {
-		if (busy) return;
-		setBusy('finish');
-		try {
-			if (await finishProgrammeTasks(programme)) closeAutoRunReview();
-		} finally {
-			setBusy(null);
-		}
+	// A run that is finished off is reviewed: the modal closes as the new run
+	// launches, never when it ends, or it would close a later review.
+	const handleFinish = () => {
+		if (finishProgrammeTasks(programme)) closeAutoRunReview();
 	};
 
 	return (
@@ -457,16 +451,11 @@ function ProgrammeSheet({
 			</dl>
 
 			<div className="shrink-0 flex items-center justify-center gap-3 mt-4">
-				<TheatreButton tone="velvet" onClick={handleSave} disabled={busy !== null} className="px-4">
-					{busy === 'save' ? 'Saving...' : 'Save as image'}
+				<TheatreButton tone="velvet" onClick={handleSave} disabled={saving} className="px-4">
+					{saving ? 'Saving...' : 'Save as image'}
 				</TheatreButton>
 				{programme.tasksRemain && (
-					<TheatreButton
-						tone="gold"
-						onClick={handleFinish}
-						disabled={busy !== null}
-						className="px-4"
-					>
+					<TheatreButton tone="gold" onClick={handleFinish} disabled={saving} className="px-4">
 						{remaining > 1 ? 'Finish the last tasks' : 'Finish the last task'}
 					</TheatreButton>
 				)}

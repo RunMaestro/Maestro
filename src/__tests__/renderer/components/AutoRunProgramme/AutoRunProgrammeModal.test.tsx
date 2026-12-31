@@ -225,6 +225,25 @@ describe('closing', () => {
 		expect(screen.getAllByRole('button', { name: /close/i })).toHaveLength(1);
 	});
 
+	it('Finish closes at launch, and the end of its run closes no later review', async () => {
+		let endRun = () => {};
+		launch.mockImplementationOnce(() => new Promise<void>((resolve) => (endRun = resolve)));
+		await finish('run-c');
+		await openOn('run-c');
+		renderModal();
+
+		fireEvent.click(screen.getByRole('button', { name: 'Finish the last task' }));
+		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
+		expect(queuedIds()).toEqual([]);
+
+		// The new run's own review, and another agent's, wait when it ends.
+		await finish('run-e', 'run-d');
+		await openOn('run-d');
+		await act(async () => endRun());
+		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(true);
+		expect(queuedIds()).toEqual(['run-d', 'run-e']);
+	});
+
 	it('Finish the last task takes its run out of the queue and closes', async () => {
 		await finish('run-c', 'run-d');
 		await openOn('run-c');

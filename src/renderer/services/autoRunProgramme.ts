@@ -397,9 +397,10 @@ export function finishProgrammeBlocker(programme: AutoRunProgramme): string | nu
  * "Finish the last task": start an Auto Run over the documents this run left
  * unchecked tasks in, through the same `startBatchRun` the Auto Run modal's Go
  * button calls. It uses the agent's saved Auto Run prompt, like a run started
- * from the modal, and runs each document once.
+ * from the modal, and runs each document once. Returns whether it launched, at
+ * once: the launcher's promise lasts until the RUN ends, so it is never awaited.
  */
-export async function finishProgrammeTasks(programme: AutoRunProgramme): Promise<boolean> {
+export function finishProgrammeTasks(programme: AutoRunProgramme): boolean {
 	const blocker = finishProgrammeBlocker(programme);
 	const launch = getAutoRunLauncher();
 	const session = useSessionStore
@@ -416,7 +417,7 @@ export async function finishProgrammeTasks(programme: AutoRunProgramme): Promise
 		});
 		return false;
 	}
-	await launch(
+	void launch(
 		session.id,
 		{
 			documents: documents.map((filename) => ({
@@ -431,7 +432,14 @@ export async function finishProgrammeTasks(programme: AutoRunProgramme): Promise
 			playbookName: programme.title,
 		},
 		folderPath
-	);
+	).catch((error: unknown) => {
+		notifyToast({
+			type: 'error',
+			title: 'Auto Run failed',
+			message: error instanceof Error ? error.message : String(error),
+			flashWhenToastsOff: true,
+		});
+	});
 	return true;
 }
 
