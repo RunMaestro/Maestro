@@ -5,10 +5,9 @@
  * of N" and the arrows (buttons and Left / Right) step through them, stopping
  * at both ends; a run of the same agent that finishes while the modal is open
  * grows the counter and leaves the sheet on screen, another agent's run does
- * not; Dismiss shows the next run and Dismiss all clears the agent and closes;
- * Escape closes and keeps the queue; a lone run opened from History shows no
- * strip. The banner says how the run ended and names the agent, and the
- * Conductor is the agent's name with its provider under it. "Don't show this
+ * not; the X and Escape close and clear that agent's runs, and there is no
+ * separate Dismiss; a lone run shows no strip. The banner says how the run ended and names the agent, and the
+ * Conductor is the agent's name with its provider under it. "Don't show these
  * again" keeps the sheet up, says where the setting lives, and turns back on.
  */
 
@@ -203,41 +202,27 @@ describe('stepping through finished runs', () => {
 	});
 });
 
-describe('dismissing', () => {
-	it('Dismiss shows the next run, and the last Dismiss closes the modal', async () => {
-		await finish('run-a', 'run-b');
-		await openOn('run-a');
-		renderModal();
-
-		fireEvent.click(screen.getByTestId('auto-run-programme-dismiss'));
-		expect(title()).toBe('Bravo');
-		// One run left: no stepper, no Dismiss all, Dismiss still there.
-		expect(screen.queryByTestId('auto-run-programme-pager')).toBeNull();
-		expect(screen.queryByTestId('auto-run-programme-dismiss-all')).toBeNull();
-
-		fireEvent.click(screen.getByTestId('auto-run-programme-dismiss'));
-		expect(queuedIds()).toEqual([]);
-		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
-	});
-
-	it("Dismiss all clears the agent on screen, keeps the other agents' runs, and closes", async () => {
+describe('closing', () => {
+	it.each([
+		['the X', () => fireEvent.click(screen.getByTestId('auto-run-programme-close'))],
+		['Escape', () => fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })],
+	])("%s clears the agent on screen, keeps the other agents' runs", async (_name, close) => {
 		await finish('run-a', 'run-b', 'run-c', 'run-d');
 		await openOn('run-b');
 		renderModal();
 
-		fireEvent.click(screen.getByTestId('auto-run-programme-dismiss-all'));
+		close();
 		expect(queuedIds()).toEqual(['run-d']);
 		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
 	});
 
-	it('Escape closes the modal and keeps every queued run', async () => {
+	it('offers one way out: no Dismiss beside the X, for one run or several', async () => {
 		await finish('run-a', 'run-b');
-		await openOn('run-b');
+		await openOn('run-a');
 		renderModal();
 
-		fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
-		expect(queuedIds()).toEqual(['run-a', 'run-b']);
+		expect(screen.queryByRole('button', { name: /dismiss/i })).toBeNull();
+		expect(screen.getAllByRole('button', { name: /close/i })).toHaveLength(1);
 	});
 
 	it('Finish the last task takes its run out of the queue and closes', async () => {
@@ -253,7 +238,7 @@ describe('dismissing', () => {
 });
 
 describe('a lone run opened from History', () => {
-	it('looks as it always did: no counter and no Dismiss', async () => {
+	it('shows no counter', async () => {
 		const row = entry('run-a', 'agent-1', 100, 'Alpha');
 		await act(async () => {
 			await openAutoRunProgrammeForEntry(row);
@@ -264,7 +249,7 @@ describe('a lone run opened from History', () => {
 		expect(screen.queryByTestId('auto-run-programme-queue')).toBeNull();
 	});
 
-	it("sits in the queue beside its agent's runs still waiting, and leaves it on close", async () => {
+	it("sits in the queue beside its agent's waiting runs, and closing clears them all", async () => {
 		await finish('run-d');
 		await act(async () => {
 			await openAutoRunProgrammeForEntry(entry('run-old', 'agent-3', 50, 'Oldie'));
@@ -273,7 +258,7 @@ describe('a lone run opened from History', () => {
 
 		expect(counter()).toBe('Auto Run 1 of 2');
 		fireEvent.click(screen.getByTestId('auto-run-programme-close'));
-		expect(queuedIds()).toEqual(['run-d']);
+		expect(queuedIds()).toEqual([]);
 	});
 });
 
@@ -309,11 +294,12 @@ describe('the banner and the Conductor', () => {
 		expect(banner.textContent).toContain('Auto Run aborted - 1 task left');
 	});
 
-	it("saves Don't show this again, says where to undo it, and turns back on in place", async () => {
+	it("saves Don't show these again, says where to undo it, and turns back on in place", async () => {
 		renderModal();
 		await openOn('run-a');
 		const toggle = () => screen.getByTestId('auto-run-programme-auto-open-toggle');
 
+		expect(toggle().textContent).toBe("Don't show these again");
 		fireEvent.click(toggle());
 		expect(window.maestro.settings.set).toHaveBeenCalledWith('autoRunProgrammeAutoOpen', false);
 		expect(title()).toContain('Alpha');

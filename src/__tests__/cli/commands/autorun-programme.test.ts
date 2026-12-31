@@ -283,7 +283,7 @@ describe('maestro-cli autorun programme', () => {
 			expect(spies.getLogOutput()).toContain('The review queue is empty.');
 		});
 
-		it("clears only one agent's runs with --dismiss-all --agent, as the modal's Dismiss all does", async () => {
+		it("clears only one agent's runs with --dismiss-all --agent, as closing the modal does", async () => {
 			await autoRunProgramme(undefined, { dismissAll: true, agent: 'beta', json: true });
 			expect(sent).toEqual([
 				{ type: 'auto_run_programme_command', action: 'dismiss-all', sessionId: 'agent-2' },

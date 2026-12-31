@@ -11,10 +11,10 @@
  * runs at a time (see `src/shared/autoRunReviewQueue.ts`). The finished notice's "View programme" (a `ToastClickAction`), the History
  * entry's button, the palette command and its hotkey all open the queue on
  * their run (`showAutoRunReview()`); the modal's buttons call
- * `stepAutoRunReview()`, `dismissAutoRunReview()`, `dismissAllAutoRunReviews()`,
- * `saveAutoRunProgrammeImage()` and `finishProgrammeTasks()`; and
- * `maestro-cli autorun programme` reaches the image and the queue through
- * `runRemoteAutoRunProgrammeCommand()`. The data is always the run's own
+ * `stepAutoRunReview()`, `closeAutoRunReview()`, `saveAutoRunProgrammeImage()`
+ * and `finishProgrammeTasks()`; and `maestro-cli autorun programme` reaches the
+ * image and the queue, and dismisses from it (`dismissAutoRunReview()`,
+ * `dismissAllAutoRunReviews()`), through `runRemoteAutoRunProgrammeCommand()`. The data is always the run's own
  * History entry (`HistoryEntry.autoRunProgramme`), built by
  * `buildAutoRunProgramme()` in shared code the CLI also uses.
  */
@@ -149,7 +149,7 @@ export function openPendingAutoRunReview(sessionId: string): boolean {
  * built now, while the run is fresh in History, so the queue can name it; the
  * modal builds it again on demand if this load fails.
  *
- * With `autoRunProgrammeAutoOpen` off ("Don't show this again") the run is not
+ * With `autoRunProgrammeAutoOpen` off ("Don't show these again") the run is not
  * queued at all: nobody would be dismissing the pile. View programme still
  * opens it from its History entry, the finished notice, or the palette.
  */
@@ -223,9 +223,8 @@ export function dismissAutoRunReview(entryId: string): boolean {
 }
 
 /**
- * Dismiss every queued review, or with `scope` every review of one agent (the
- * modal's Dismiss all passes the agent on screen). The modal closes when the
- * agent it shows has none left.
+ * Dismiss every queued review, or with `scope` every review of one agent. The
+ * modal closes when the agent it shows has none left.
  */
 export function dismissAllAutoRunReviews(scope?: { sessionId: string | undefined }): void {
 	const before = shownAgent();
@@ -234,8 +233,8 @@ export function dismissAllAutoRunReviews(scope?: { sessionId: string | undefined
 }
 
 /**
- * The modal closed (Escape, the X): the queued completions stay for later; a
- * run opened only to look at it leaves.
+ * The modal closed (Escape, the X): the runs of the agent it showed leave the
+ * queue, and other agents' runs stay. Each run's History entry still opens it.
  */
 export function closeAutoRunReview(): void {
 	useAutoRunReviewStore.getState().close();
