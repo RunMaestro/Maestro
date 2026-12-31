@@ -4,11 +4,12 @@ import { EventEmitter } from 'events';
 import { logger } from '../../utils/logger';
 import { stripAllAnsiCodes } from '../../utils/terminalFilter';
 import { appendToBuffer } from '../utils/bufferUtils';
+import { readCodexLastCallUsage } from '../utils/codexLastCallUsage';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
 import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
 import { aggregateModelUsage, type ModelStats } from '../../parsers/usage-aggregator';
 import { matchSshErrorPattern } from '../../parsers/error-patterns';
-import { FALLBACK_CONTEXT_WINDOW, COMBINED_CONTEXT_AGENTS } from '../../../shared/agentConstants';
+import { FALLBACK_CONTEXT_WINDOW } from '../../../shared/agentConstants';
 import { formatAgentLoginCommand, getAgentLoginCommand } from '../../../shared/agentMetadata';
 import { getOmpModelContextWindow } from '../../agents/omp-model-catalog';
 import { getAgentCapabilities } from '../../agents/capabilities';
@@ -96,23 +97,10 @@ function normalizeUsageToDelta(
 
 	managedProcess.usageIsCumulative = true;
 	managedProcess.lastUsageTotals = totals;
-	// Preserve the pre-normalization cumulative totals as `absoluteUsage`, but ONLY
-	// for combined-context providers (Codex) whose cumulative total IS the current
-	// window occupancy. This function also runs for Claude Code, which can look
-	// monotonic for the first turns of a session; Claude's TURN TOTALS here are the
-	// CLI's own sum across the turn's internal API calls (token spend), so attaching
-	// them would let the timeline plot spend as context fill. The first event of a
-	// session returns raw above (no `last` yet) and is already absolute.
-	//
-	// Claude Code still gets an `absoluteUsage`, just not from here: its parser
-	// attaches the LAST internal call's usage, which is a genuine occupancy
-	// snapshot (a single call's input cannot exceed the window) and a different
-	// quantity from the cumulative totals this branch rejects. Every path in this
-	// function preserves an incoming `absoluteUsage` - the three early returns pass
-	// `usageStats` through verbatim, and the spread below re-attaches only for
-	// COMBINED_CONTEXT_AGENTS, which claude-code is not - so it can never be
-	// overwritten or double-attached.
-	const attachesAbsolute = COMBINED_CONTEXT_AGENTS.has(managedProcess.toolType as never);
+	// An incoming `absoluteUsage` (the last model call's usage) passes through
+	// untouched, here and in the three returns above. The running totals never stand
+	// in for it: each call resends the conversation, so they are spend, not how full
+	// the window is.
 	return {
 		...usageStats,
 		inputTokens: delta.inputTokens,
@@ -120,17 +108,6 @@ function normalizeUsageToDelta(
 		cacheReadInputTokens: delta.cacheReadInputTokens,
 		cacheCreationInputTokens: delta.cacheCreationInputTokens,
 		reasoningTokens: delta.reasoningTokens,
-		...(attachesAbsolute
-			? {
-					absoluteUsage: {
-						inputTokens: totals.inputTokens,
-						outputTokens: totals.outputTokens,
-						cacheReadInputTokens: totals.cacheReadInputTokens,
-						cacheCreationInputTokens: totals.cacheCreationInputTokens,
-						reasoningTokens: totals.reasoningTokens,
-					},
-				}
-			: {}),
 	};
 }
 
@@ -718,6 +695,18 @@ export class StdoutHandler {
 		const usage = outputParser.extractUsage(event);
 		if (usage) {
 			const usageStats = this.buildUsageStats(managedProcess, usage);
+			// Codex streams only the running total; what fills the window is the last
+			// call, which it writes to its session log. A remote agent's log is on its
+			// own host, so that gauge keeps its estimate.
+			if (
+				managedProcess.toolType === 'codex' &&
+				!managedProcess.sshRemoteId &&
+				!usageStats.absoluteUsage
+			) {
+				usageStats.absoluteUsage =
+					readCodexLastCallUsage(managedProcess.agentSessionId, managedProcess.codexHome) ??
+					undefined;
+			}
 			// Claude Code's modelUsage reports the ACTUAL context used for each API call:
 			// - inputTokens: new input for this turn
 			// - cacheReadInputTokens: conversation history read from cache

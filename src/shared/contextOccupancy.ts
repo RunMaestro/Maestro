@@ -5,9 +5,6 @@
  * so a participant card and a normal tab read the same number.
  */
 
-import type { AgentId } from './agentIds';
-import { COMBINED_CONTEXT_AGENTS } from './agentConstants';
-
 /** Token fields a context gauge measures occupancy from. */
 export interface GaugeTokenStats {
 	inputTokens?: number;
@@ -29,22 +26,18 @@ export interface GaugeTokenStats {
  * LAST internal call's usage as `absoluteUsage`, and a single call's input is
  * what was physically sent to the model, so that snapshot is the reading.
  *
- * Combined-context providers (Codex, Copilot) keep their top-level fields: the
- * gauge has always read those for them, and Codex's snapshot is its CLI's
- * running session total rather than one call's input. A record with no snapshot
- * (older persisted tabs, providers that never attach one) also falls through to
- * the top-level fields, where the overflow guards still apply.
+ * Codex has the same split: its stream carries the thread's running total, and the
+ * snapshot is its last model call, read from its session log.
+ *
+ * A record with no snapshot (older persisted tabs, a Codex agent on an SSH host,
+ * providers whose top-level fields are already occupancy) falls through to the
+ * top-level fields, where the overflow guards still apply.
  *
  * @param stats - Stored usage for a tab, optionally carrying an occupancy snapshot
- * @param agentId - The agent identifier for agent-specific semantics
  * @returns The token fields to hand to `calculateContextDisplay`
  */
 export function resolveGaugeTokenStats(
-	stats: GaugeTokenStats & { absoluteUsage?: GaugeTokenStats },
-	agentId?: string
+	stats: GaugeTokenStats & { absoluteUsage?: GaugeTokenStats }
 ): GaugeTokenStats {
-	if (stats.absoluteUsage && !(agentId && COMBINED_CONTEXT_AGENTS.has(agentId as AgentId))) {
-		return stats.absoluteUsage;
-	}
-	return stats;
+	return stats.absoluteUsage ?? stats;
 }

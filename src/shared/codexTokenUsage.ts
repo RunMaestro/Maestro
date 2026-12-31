@@ -39,6 +39,31 @@ function num(value: unknown): number {
 	return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
+/** How full the context window was at one model call, in `UsageStats` field names. */
+export interface CodexCallOccupancy {
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadInputTokens: number;
+	cacheCreationInputTokens: number;
+	reasoningTokens: number;
+}
+
+/** One Codex model call's usage as an occupancy snapshot, or null when it is empty. */
+export function codexCallOccupancy(
+	call: CodexUsageRecord | null | undefined
+): CodexCallOccupancy | null {
+	const inputTokens = num(call?.input_tokens);
+	if (!call || inputTokens <= 0) return null;
+	return {
+		inputTokens,
+		outputTokens: num(call.output_tokens),
+		// A subset of `input_tokens`, as everywhere Codex reports it.
+		cacheReadInputTokens: num(call.cached_input_tokens),
+		cacheCreationInputTokens: 0,
+		reasoningTokens: num(call.reasoning_output_tokens),
+	};
+}
+
 /** Whether two cumulative usage records report the same totals. */
 function sameUsage(a: CodexUsageRecord, b: CodexUsageRecord): boolean {
 	return (

@@ -11,7 +11,7 @@ import type { SafeSendFn } from '../utils/safe-send';
 import type { GroupChat, GroupChatParticipant } from '../group-chat/group-chat-storage';
 import type { GroupChatMessage, GroupChatState } from '../../shared/group-chat-types';
 import type { ParticipantState } from '../ipc/handlers/groupChat';
-import type { SshRemoteConfig } from '../../shared/types';
+import type { SshRemoteConfig, ToolType } from '../../shared/types';
 import type { PluginEvent } from '../../shared/plugins/events';
 
 // ==========================================================================
@@ -140,12 +140,15 @@ export interface ProcessListenerDependencies {
 	};
 	/** Usage aggregator functions */
 	usageAggregator: {
-		calculateContextTokens: (usageStats: {
-			inputTokens: number;
-			outputTokens: number;
-			cacheReadInputTokens: number;
-			cacheCreationInputTokens: number;
-		}) => number;
+		calculateContextTokens: (
+			usageStats: {
+				inputTokens: number;
+				outputTokens: number;
+				cacheReadInputTokens: number;
+				cacheCreationInputTokens: number;
+			},
+			agentId?: ToolType
+		) => number;
 	};
 	/** Debug log function */
 	debugLog: (prefix: string, message: string, ...args: unknown[]) => void;
