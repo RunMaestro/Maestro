@@ -85,6 +85,7 @@
 		"delete_playbook",
 		"delete_session",
 		"design_pick_command",
+		"device_speech",
 		"diff_review_command",
 		"draft_command",
 		"edit_group_chat_queued_item",

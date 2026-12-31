@@ -28,6 +28,7 @@ import type {
 } from './types';
 
 import { ACAPPELLA_SIGNAL_MESSAGE, handleACappellaSignal } from './acappellaSignal';
+import { DEVICE_SPEECH_MESSAGE, handleDeviceSpeech } from './deviceSpeech';
 import { handleAppStats } from './appStats';
 import { AGENT_MODAL_HANDLERS } from './agentModals';
 import { AUTO_RUN_HANDLERS } from './autoRun';
@@ -313,6 +314,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	[VOICE_WAKE_ENROLLMENT_MESSAGE]: handleVoiceWakeEnrollment,
 	[VOICE_CONTROL_MESSAGE]: handleVoiceControl,
 	[ACAPPELLA_SIGNAL_MESSAGE]: handleACappellaSignal,
+	[DEVICE_SPEECH_MESSAGE]: handleDeviceSpeech,
 };
 
 /**

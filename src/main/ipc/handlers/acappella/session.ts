@@ -39,6 +39,7 @@ import { readVoiceProviderSettings } from '../../../acappella/providers/provider
 import { requestMicPermission } from '../../../acappella/permissions/mic-permission';
 import { QUICK_CHAT_VOICE_UNAVAILABLE } from '../../../acappella/dispatch/quick-chat-dispatch';
 import { VoiceControlRefusal } from '../../../acappella/voice-control-service';
+import { getDeviceSpeech } from '../../../acappella/device-speech';
 import type { FloorControlSession } from '../../../acappella/audio/floor-control';
 import { lastTurn, type TurnBreakdown } from '../../../acappella/telemetry/turn-metrics';
 import { disposeACappellaAudioBridge, ensureAudioBridge } from './audio-host';
@@ -205,6 +206,7 @@ export async function shutdownACappellaForDisable(): Promise<void> {
 	getACappellaTransport()?.standDown();
 	await sharedState.wakeEnrollment?.stopRecording();
 	await stopWakeTest();
+	await getDeviceSpeech()?.stop();
 	// `shutdown` rather than `user`: nobody pressed stop, and the distinction is
 	// what the session's own telemetry and the History entry read.
 	await getVoiceSessionService()?.stopSession('shutdown');

@@ -87,6 +87,12 @@ So "the tunnel is up" tells you nothing about whether audio will flow, and a tun
 substitute for a TURN server. This is written into the settings copy (`TUNNEL_MEDIA_NOTE`) because
 a user who does not know it will blame the wrong component every time.
 
+**One utterance at a time does fit through it.** An app that wants the desktop's Speech-to-Text and
+Text-to-Speech, and not its Conductor, sends PCM as JSON on the same WebSocket and needs no peer
+connection: `src/main/acappella/device-speech.ts`, specified for clients in
+[[../../ios-client/device-speech]]. It is not a second transport for a session. It opens no floor,
+routes nothing, and has none of what WebRTC gives a live call on a bad network.
+
 ## Pairing
 
 ```

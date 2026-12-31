@@ -80,6 +80,7 @@ import {
 	LOCAL_STT_PROVIDER_ID,
 	OPENAI_REALTIME_PROVIDER_ID,
 	OPENAI_REALTIME_TEXT_PROVIDER_ID,
+	OPENAI_STT_PROVIDER_ID,
 	OPENAI_TTS_PROVIDER_ID,
 	QWEN3_BRAIN_PROVIDER_ID,
 	SYSTEM_TTS_PROVIDER_ID,
@@ -599,6 +600,43 @@ export function createNoticeTtsProvider(settings: VoiceProviderSettings): TtsPro
 	const registration = catalog.tts.get(noticeTtsProviderId(settings));
 	if (!registration) throw new Error('The system voice is not registered.');
 	return registration.create({ settings });
+}
+
+/**
+ * The settings to hear or speak ONE thing with, outside a session.
+ *
+ * A realtime provider is a conversation: it has no "transcribe this" and no
+ * "read this out". Whoever picked one picked OpenAI to hear them and, unless the
+ * session answers in text, to speak, so one utterance goes to OpenAI's own
+ * Speech-to-Text and Text-to-Speech, on the same key. That is the same choice in
+ * its one-shot form, not a substitute for it. An unknown realtime id stays
+ * unknown and is refused by name.
+ */
+export function oneShotSpeechSettings(settings: VoiceProviderSettings): VoiceProviderSettings {
+	if (settings.pipeline !== 'realtime') return settings;
+	const realtime = settings.realtime ?? OPENAI_REALTIME_PROVIDER_ID;
+	const cascade: VoiceProviderSettings = { ...settings, pipeline: 'cascade' };
+	if (getVoiceProvider(realtime)?.role !== 'realtime') {
+		return { ...cascade, stt: realtime, tts: realtime };
+	}
+	return {
+		...cascade,
+		stt: OPENAI_STT_PROVIDER_ID,
+		tts: realtime === OPENAI_REALTIME_TEXT_PROVIDER_ID ? settings.tts : OPENAI_TTS_PROVIDER_ID,
+	};
+}
+
+/**
+ * Build one speech provider with no pipeline around it, for a caller that runs
+ * no session. A selection that cannot be built is the refusing provider, as it
+ * is for a session. The caller tears it down with `releaseVoiceProvider`.
+ */
+export function createSpeechProvider<R extends 'stt' | 'tts'>(
+	role: R,
+	settings: VoiceProviderSettings
+): VoiceProviderByRole[R] {
+	const oneShot = oneShotSpeechSettings(settings);
+	return resolveRole(role, oneShot[role], [], { settings: oneShot }).provider;
 }
 
 function resolveCascade(

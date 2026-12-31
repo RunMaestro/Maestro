@@ -71,6 +71,7 @@ import {
 import { captureException } from '../utils/sentry';
 import { WebSocketMessageHandler } from './handlers';
 import { handleACappellaSignalDisconnect } from './handlers/messageHandlers/acappellaSignal';
+import { handleDeviceSpeechDisconnect } from './handlers/messageHandlers/deviceSpeech';
 import { BroadcastService } from './services';
 import {
 	ApiRoutes,
@@ -972,6 +973,7 @@ export class WebServer {
 				// session if this socket's device was holding the microphone. A
 				// dropped socket must not leave a hot mic behind.
 				handleACappellaSignalDisconnect(clientId);
+				handleDeviceSpeechDisconnect(clientId);
 				// Release only this connection's capture/input lease. Accepted host
 				// work and terminals survive disconnecting a browser or Lite.
 				void this.releaseWebClient(clientId);
@@ -982,6 +984,7 @@ export class WebServer {
 			},
 			onClientError: (clientId) => {
 				handleACappellaSignalDisconnect(clientId);
+				handleDeviceSpeechDisconnect(clientId);
 				void this.releaseWebClient(clientId);
 			},
 			handleMessage: (clientId, message) => {

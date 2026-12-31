@@ -189,9 +189,11 @@ import {
 	MOCK_PROVIDER_IDS,
 	buildProviderState,
 	createNoticeTtsProvider,
+	createSpeechProvider,
 	listVoiceProviders,
 	migrateLegacyVoiceProviders,
 	noticeTtsProviderId,
+	oneShotSpeechSettings,
 	pipelineKey,
 	readVoiceProviderSettings,
 	registerVoiceProvider,
@@ -317,6 +319,36 @@ describe('provider registry', () => {
 		await expect(
 			providers.stt.start({ onPartial: () => {}, onFinal: () => {}, onError: () => {} })
 		).rejects.toThrow(/not-a-provider/);
+	});
+
+	it.each([
+		[
+			'a cascade',
+			{ stt: 'test-cloud-stt', tts: 'test-local-tts' },
+			'test-cloud-stt',
+			'test-local-tts',
+		],
+		['realtime', { pipeline: 'realtime', tts: 'test-local-tts' }, 'openai-stt', 'openai-tts'],
+		[
+			'realtime that answers in text',
+			{ pipeline: 'realtime', realtime: 'openai-realtime-text', tts: 'test-local-tts' },
+			'openai-stt',
+			'test-local-tts',
+		],
+		['an unknown realtime', { pipeline: 'realtime', realtime: 'gone' }, 'gone', 'gone'],
+	] as const)('hears and speaks one thing with %s', (_name, settings, stt, tts) => {
+		expect(oneShotSpeechSettings(settings)).toMatchObject({ stt, tts });
+	});
+
+	it('builds a lone speech provider, and refuses an unknown one by name', async () => {
+		expect(createSpeechProvider('tts', { tts: 'test-local-tts' }).tier).toBe('mock');
+		await expect(
+			createSpeechProvider('stt', { pipeline: 'realtime', realtime: 'gone' }).start({
+				onPartial: () => {},
+				onFinal: () => {},
+				onError: () => {},
+			})
+		).rejects.toThrow(/gone/);
 	});
 
 	it('marks a registered but unrunnable provider unavailable, not unknown', () => {

@@ -12,6 +12,7 @@
  *   - `session.ts`: session lifecycle, floor control, send-wait, teardown
  *   - `providers.ts`: pipeline resolution, credentials, Voice Studio, voices
  *   - `audio-host.ts`: audio host bridge, mic permissions, devices, dictation/notices
+ *   - `device-speech.ts`: speech for a paired app, with no session
  *   - `wake.ts`: hands-free wake word, wake test, wake enrollment, hotkeys
  *   - `routing.ts`: conductor routing outcome log, corrections, roster
  *   - `voice-control.ts`: paired-device transport and `maestro-cli voice` service
@@ -45,6 +46,7 @@ import {
 	releaseDictationRegistration,
 	releaseNoticeSpeakerAndTts,
 } from './acappella/audio-host';
+import { initDeviceSpeech, releaseDeviceSpeech } from './acappella/device-speech';
 import {
 	applyACappellaProvidersWithCallbacks,
 	createProviderHandlers,
@@ -159,6 +161,7 @@ export function registerACappellaHandlers(deps: ACappellaHandlerDependencies): v
 	initClipCapture(deps);
 	initWakeEnrollment(deps);
 	initNoticeSpeech(deps);
+	initDeviceSpeech(deps);
 	const hotkeys = initVoiceHotkeys(deps, session.floorSession);
 	initTransportAndDevices(deps, hotkeys, session);
 
@@ -388,6 +391,7 @@ export function resetACappellaHandlerState(): void {
 	releaseDictationRegistration();
 	clearClipCapture();
 	releaseNoticeSpeakerAndTts();
+	releaseDeviceSpeech();
 	void stopWakeTest();
 	disposeActivePipelineAndBridge();
 }

@@ -42,13 +42,14 @@ export class CascadePipeline implements VoicePipeline {
 	async dispose(): Promise<void> {
 		// TTS first: it is the one that might still be making noise, and the user
 		// should stop hearing the old voice before anything else is torn down.
-		await release(this.providers.tts);
-		await release(this.providers.stt);
-		await release(this.providers.brain);
+		await releaseVoiceProvider(this.providers.tts);
+		await releaseVoiceProvider(this.providers.stt);
+		await releaseVoiceProvider(this.providers.brain);
 	}
 }
 
-async function release(provider: unknown): Promise<void> {
+/** Tear one provider down, whichever slot it fills. Never throws. */
+export async function releaseVoiceProvider(provider: unknown): Promise<void> {
 	const target = provider as Disposable;
 	try {
 		target.cancel?.();
