@@ -40,6 +40,7 @@ import type { GroupChatSpawn } from '../groupchat/types';
 import { captureException, logger } from '../host';
 import { applyAgentConfigOverrides, buildAgentArgs, inheritedSpawnEnv } from '../launch/agent-args';
 import { MAESTRO_P_WORKSPACE_UNTRUSTED_EXIT_CODE } from '../launch/interactive-mode';
+import { withEffortSupport } from '../launch/opencode-effort';
 import type { SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
 import type { AgentConfig } from '../providers/definitions';
 import { buildCrossAgentPrompt } from './consult-prompt';
@@ -539,6 +540,23 @@ export function createConsultService() {
 				? { ...baseAgentConfig, contextWindow: target.customContextWindow }
 				: baseAgentConfig;
 
+		// Resolved once: a retry on a fresh session runs the same model and effort.
+		const remote = !!target.sshRemoteConfig?.enabled;
+		const overrides = await withEffortSupport(
+			agent.id,
+			{ command, remote },
+			{
+				agentConfigValues,
+				sessionCustomModel: target.customModel,
+				sessionCustomEffort: target.customEffort,
+				sessionCustomArgs: target.customArgs,
+				sessionCustomEnvVars: target.customEnvVars,
+				sessionCyberAccessProgram: target.cyberAccessProgram,
+				readOnlyMode: !writable,
+				inheritedEnv: inheritedSpawnEnv({ remote }),
+			}
+		);
+
 		// Build args exactly like Group Chat: base args -> batch/json/cwd args -> custom-config
 		// overrides. Read-only (readOnlyMode: true), matching the Group Chat moderator: a consult
 		// answers a question, it does not edit the user's project.
@@ -568,16 +586,7 @@ export function createConsultService() {
 				permissionMode: writable ? 'full' : 'readonly',
 				agentSessionId: resumeAgentSessionId,
 			});
-			return applyAgentConfigOverrides(agent, baseArgs, {
-				agentConfigValues,
-				sessionCustomModel: target.customModel,
-				sessionCustomEffort: target.customEffort,
-				sessionCustomArgs: target.customArgs,
-				sessionCustomEnvVars: target.customEnvVars,
-				sessionCyberAccessProgram: target.cyberAccessProgram,
-				readOnlyMode: !writable,
-				inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
-			});
+			return applyAgentConfigOverrides(agent, baseArgs, overrides);
 		};
 
 		const sessionId = `${CROSS_AGENT_SESSION_PREFIX}${request.requestId}`;

@@ -22,6 +22,7 @@ import { capabilitySnapshots } from '../../agents/capability-snapshot';
 import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
 import { readCodexAccountAccess } from '../../agents/codex-model-access';
 import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
+import { hasPerModelEffort } from '../../../shared/opencodeModelVariant';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { discoverCodexSkills, type CodexSkillsRemote } from '../../agents/codex-skills';
@@ -1643,7 +1644,8 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			async (
 				agentId: string | AgentDiscoveryRequest,
 				optionKey: string,
-				forceRefresh?: boolean
+				forceRefresh?: boolean,
+				model?: string
 			) => {
 				if (typeof agentId !== 'string') return discoverSelectedOptions(agentId, optionKey);
 				if (agentId === 'grok') {
@@ -1652,7 +1654,18 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					);
 				}
 				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
-				return agentDetector.discoverConfigOptions(agentId, optionKey, forceRefresh ?? false);
+				if (!hasPerModelEffort(agentId)) {
+					return agentDetector.discoverConfigOptions(agentId, optionKey, forceRefresh ?? false);
+				}
+				// No model named: the turn would run the provider-level configured one.
+				const configured = agentConfigsStore.get('configs', {})[agentId]?.model;
+				return agentDetector.discoverConfigOptions(
+					agentId,
+					optionKey,
+					forceRefresh ?? false,
+					undefined,
+					model || (typeof configured === 'string' ? configured : undefined)
+				);
 			}
 		)
 	);

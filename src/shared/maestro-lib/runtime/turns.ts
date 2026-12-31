@@ -109,8 +109,9 @@ import {
 	type AssembledTurn,
 	type TurnMessage,
 	type TurnTab,
+	turnModelEffort,
 } from '../turns/assemble';
-import { loadTurnContext } from '../turns/context';
+import { loadTurnContext, readTurnEffortSupport } from '../turns/context';
 import { resolveSlashCommand } from '../turns/prompt';
 import {
 	buildUserTranscriptEntry,
@@ -746,6 +747,11 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		};
 		const assembled = assembleTurn(agent, tab, message, {
 			...loaded.context,
+			...(await readTurnEffortSupport(
+				agent,
+				loaded.context,
+				turnModelEffort(agent, tab, message.turnSettings)
+			)),
 			// A run that started between this message being queued and now makes it read-only instead.
 			autoRunHoldsTree: options.autoRunHolds?.(agentId) ?? false,
 		});

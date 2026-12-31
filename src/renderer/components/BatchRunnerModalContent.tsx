@@ -25,6 +25,7 @@ import { ToggleSwitch } from './ui/ToggleSwitch';
 import { FormInput } from './ui/FormInput';
 import type { AgentDiscoveryRequest } from '../../shared/types';
 import { getStatusForeground } from '../../shared/colorContrast';
+import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
 import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
 import {
 	AUTO_RESUME_DEFAULT_MINUTES,
@@ -256,7 +257,13 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		loaded: discoveryLoaded,
 		modelStatus,
 		effortStatus,
-	} = useAgentModelEffortOptions(discoveryProvider, discoveryContext);
+	} = useAgentModelEffortOptions(
+		discoveryProvider,
+		discoveryContext,
+		{ sessionSshRemoteConfig: discoverySession?.sessionSshRemoteConfig },
+		// The levels the run's model takes: its own pick, else the agent's model.
+		{ model: runModel || discoverySession?.customModel }
+	);
 	const manualGrokOptions =
 		(discoverySession?.toolType ?? worktreeParentSession?.toolType ?? activeSession?.toolType) ===
 		'grok';
@@ -277,12 +284,20 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		if (
 			!manualGrokOptions &&
 			discoveryLoaded &&
-			effortStatus === 'discovered' &&
+			// A model with no levels of its own takes none, so the pick goes too.
+			(effortStatus === 'discovered' || hasPerModelEffort(discoveryProvider)) &&
 			runEffort &&
 			!availableEfforts.includes(runEffort)
 		)
 			setRunEffort('');
-	}, [manualGrokOptions, discoveryLoaded, effortStatus, availableEfforts, runEffort]);
+	}, [
+		manualGrokOptions,
+		discoveryLoaded,
+		effortStatus,
+		discoveryProvider,
+		availableEfforts,
+		runEffort,
+	]);
 
 	// Spec-Driven Auto Run: documents, task counts, loop mode.
 	const {
