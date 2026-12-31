@@ -74,6 +74,41 @@ const OFFSCREEN_ROW_120 = offscreenRowStyle(120);
 const OFFSCREEN_ROW_80 = offscreenRowStyle(80);
 const OFFSCREEN_ROW_36 = offscreenRowStyle(36);
 
+/**
+ * The empty box that keeps a row's place until it is drawn (useDeferredRestoreRows).
+ * It must measure what the drawn row measures off screen, so it has the same
+ * estimate, padding and styling hooks: a different height moves the reader.
+ */
+export const DeferredLogRow = memo(function DeferredLogRow({
+	log,
+	index,
+}: {
+	log: LogEntry;
+	index: number;
+}): React.ReactElement {
+	// The same order LogItem picks its card in.
+	const isPill =
+		!log.shellCommand &&
+		!log.snoozeReturn &&
+		(!!log.delegation ||
+			!!log.contextCompaction ||
+			(log.source === 'user' && parseDispatchCallbackPrompt(log.text ?? '') !== null));
+	const isCard = isPill || !!log.shellCommand || !!log.snoozeReturn || !!log.retryOutageId;
+	const estimate = isPill ? 36 : log.snoozeReturn && !log.shellCommand ? 80 : 120;
+	return (
+		<div
+			className={`px-3 sm:px-6 ${isPill ? 'py-1.5' : 'py-2'}`}
+			data-log-index={index}
+			data-log-id={log.id}
+			data-log-role={isCard ? undefined : log.source === 'user' ? 'user' : 'agent'}
+			data-log-source={isCard ? undefined : log.source}
+			data-deferred-row
+			aria-hidden="true"
+			style={{ contain: 'size', containIntrinsicSize: `auto ${estimate}px` }}
+		/>
+	);
+});
+
 /** Only a chat that Pianola writes in ever needs it. */
 const PianolaMark = lazy(() =>
 	import('../../PianolaDashboard/PianolaMark').then((m) => ({ default: m.PianolaMark }))
