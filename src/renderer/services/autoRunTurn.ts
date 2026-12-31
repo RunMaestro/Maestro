@@ -19,8 +19,7 @@ import { logger } from '../utils/logger';
 
 type UpdateBatchState = (
 	sessionId: string,
-	updater: (prev: Record<string, BatchRunState>) => Record<string, BatchRunState>,
-	immediate?: boolean
+	updater: (prev: Record<string, BatchRunState>) => Record<string, BatchRunState>
 ) => void;
 
 /**
@@ -64,11 +63,11 @@ export function recordingAutoRunTurns(
 				// The next turn started, or the run ended, while this one was read.
 				if (turn !== latest) return;
 				if (!useBatchStore.getState().batchRunStates[sessionId]?.isRunning) return;
-				updateBatchState(
-					sessionId,
-					(prev) => ({ ...prev, [sessionId]: { ...prev[sessionId], currentTurn } }),
-					true
-				);
+				// Debounced: an immediate update drops the last task's progress still waiting there.
+				updateBatchState(sessionId, (prev) => ({
+					...prev,
+					[sessionId]: { ...prev[sessionId], currentTurn },
+				}));
 			})
 			.catch((error) =>
 				logger.warn('[AutoRun] Could not record the turn settings', undefined, error)

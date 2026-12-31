@@ -618,8 +618,8 @@ export function useBatchRunner({
 
 			// State machine: INITIALIZING -> RUNNING (initialization complete)
 			dispatch({ type: 'SET_RUNNING', sessionId });
-			const spawnTurn = recordingAutoRunTurns(onSpawnAgent, (sid, updater, immediate) =>
-				updateBatchStateAndBroadcastRef.current!(sid, updater, immediate)
+			const spawnTurn = recordingAutoRunTurns(onSpawnAgent, (sid, updater) =>
+				updateBatchStateAndBroadcastRef.current!(sid, updater)
 			);
 
 			// Prevent system sleep while Auto Run is active

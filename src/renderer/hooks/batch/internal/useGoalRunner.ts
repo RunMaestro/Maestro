@@ -496,8 +496,8 @@ export function useGoalRunner({
 
 			// State machine: INITIALIZING -> RUNNING.
 			dispatch({ type: 'SET_RUNNING', sessionId });
-			const spawnTurn = recordingAutoRunTurns(onSpawnAgent, (sid, updater, immediate) =>
-				updateBatchStateAndBroadcastRef.current!(sid, updater, immediate)
+			const spawnTurn = recordingAutoRunTurns(onSpawnAgent, (sid, updater) =>
+				updateBatchStateAndBroadcastRef.current!(sid, updater)
 			);
 
 			// Prevent system sleep while the goal run is active.
