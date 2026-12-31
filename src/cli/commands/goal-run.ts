@@ -25,6 +25,7 @@ import {
 	goalVerifyCommandField,
 	goalVerifyCommandProblem,
 } from '../../shared/goalDriven/goalVerification';
+import { ExitCode } from '../exit-codes';
 
 interface GoalRunOptions {
 	exitCriteria?: string;
@@ -409,12 +410,22 @@ export async function goalRun(
 			effort: options.effort?.trim() || undefined,
 		});
 
+		let completed = false;
 		for await (const event of generator) {
+			if (event.type === 'goal_complete') completed = event.exitReason === 'completed';
 			if (useJson) {
 				console.log(JSON.stringify(event));
 			} else {
 				console.log(formatRunEvent(event as RunEvent, { debug: false }));
 			}
+		}
+
+		// A script that passes --verify reads the exit code as the check's answer.
+		// Without the flag every ending exits 0, which existing scripts rely on.
+		// Set the code instead of calling process.exit(), which would cut off output
+		// still queued for a pipe, and keep the code a stop signal already set.
+		if (goalConfig.verifyCommand && !completed) {
+			process.exitCode ||= ExitCode.GeneralError;
 		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';

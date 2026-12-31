@@ -239,6 +239,8 @@ Options:
 
 Implemented by `services/goal-runner.ts` (`runGoal`), the CLI counterpart to the desktop `useGoalRunner` hook. Both drive the SAME pure engine in `src/shared/goalDriven/*` (marker parsing, exit evaluation, verification) so CLI and desktop behave identically. A verify command runs through `runGoalVerify()` (`src/main/utils/goal-verify-runner.ts`) in both; its result is stored on the iteration record, and `evaluateGoalExit()` decides from the record. Like `playbook`, it is lazy-loaded, refuses to start when the agent is busy (`services/agent-busy.ts`), and threads per-agent SSH remote + model/effort/args/env overrides into every spawn.
 
+With `--verify`, a headless run exits 0 only for `exitReason: 'completed'` and 1 for every other ending, except that a stop signal keeps its own code (130 for Ctrl+C). It tests the reason, not the event's `success`, so an ending added later fails until someone decides otherwise. Without `--verify` every ending exits 0. With or without it, a run that cannot start or breaks off with an error exits 1, and `--visible` reports only whether the desktop started the run. The command sets `process.exitCode` and never calls `process.exit()` after the run, so `goal_complete` always reaches a piped stdout.
+
 ### `goal-verify <agent-id> <command>`
 
 Run a verify command once, the way a goal run would, and say what the result means before a run exists. The CLI side of the dialog's **Test** button. Exits 0 whenever the check was made; `--json` prints one `goal_verify_test` line.
