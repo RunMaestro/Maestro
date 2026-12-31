@@ -711,6 +711,32 @@ describe('applySteeringVerdict', () => {
 		);
 	});
 
+	it.each(['absorbed', 'queued'] as const)(
+		'announces an %s bubble whose tab was closed while the agent worked',
+		async (verdict) => {
+			await deliver();
+			const bubbleId = tabLogs()[0].id;
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((s) => ({
+					...s,
+					aiTabs: s.aiTabs.filter((tab) => tab.id !== 'tab-1'),
+					orphanedThinkingTabs: s.aiTabs.filter((tab) => tab.id === 'tab-1'),
+				})),
+			}));
+			vi.mocked(maestroProcess.broadcastUserInput as ReturnType<typeof vi.fn>).mockClear();
+
+			applySteeringVerdict(PROCESS_KEY, { type: 'steering', id: 'steer-1', verdict });
+
+			expect(maestroProcess.broadcastUserInput).toHaveBeenCalledTimes(1);
+			expect(maestroProcess.broadcastUserInput).toHaveBeenCalledWith(
+				expect.objectContaining({
+					tabId: 'tab-1',
+					entry: expect.objectContaining({ id: bubbleId, steerState: verdict }),
+				})
+			);
+		}
+	);
+
 	it('settles a queued steer and says it runs as a follow-up', async () => {
 		await deliver();
 		vi.mocked(notifyToast).mockClear();
