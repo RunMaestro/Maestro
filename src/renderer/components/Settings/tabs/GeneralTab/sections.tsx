@@ -20,6 +20,7 @@ import type {
 	SettingsSectionProps,
 } from '../../settingsSections';
 import {
+	AutoOptimizeSection,
 	ConductorProfileSection,
 	GlobalHotkeySection,
 	MaestroCliSection,
@@ -277,6 +278,11 @@ export const GENERAL_SECTION_GROUPS: readonly SettingsSectionGroup[] = [
 	{
 		label: 'Extras',
 		sections: [
+			{
+				key: 'selfImproveLoop',
+				settingIds: ['general-self-improve-loop'],
+				Component: AutoOptimizeSection,
+			},
 			{
 				key: 'discovery',
 				settingIds: ['general-did-you-know', 'general-did-you-know-reset'],

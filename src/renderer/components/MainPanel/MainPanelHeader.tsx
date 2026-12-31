@@ -66,6 +66,7 @@ import { unarchiveConversation } from '../../services/studioProviderSwitch';
 import { useSessionStore } from '../../stores/sessionStore';
 import { OmpStudioHeaderIndicators } from '../OmpWorkbench/OmpStudioHeaderIndicators';
 import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
+import { SelfImprovePill } from './SelfImprovePill';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -1105,6 +1106,19 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					)}
 
 				<PluginUiItemsSlot surface="toolbar" />
+
+				{!isPhone && (
+					<SelfImprovePill
+						sessionId={activeSession.id}
+						tabId={activeSession.activeTabId}
+						cwd={activeSession.cwd}
+						agentType={activeSession.toolType}
+						theme={theme}
+						isRemote={Boolean(
+							activeSession.sshRemoteId || activeSession.sessionSshRemoteConfig?.enabled
+						)}
+					/>
+				)}
 
 				{studio && ompWorkbenchEnabled && (
 					<OmpStudioHeaderIndicators

@@ -14,6 +14,8 @@ export {
 } from '../../shared/browserTabPartition';
 
 const BROWSER_TAB_PARTITION_PREFIX = 'persist:maestro-browser-session-';
+/** Shared on-disk partition used across all agents when `shareBrowserSession` is enabled. */
+export const SHARED_BROWSER_TAB_PARTITION = `${BROWSER_TAB_PARTITION_PREFIX}shared`;
 export const DEFAULT_BROWSER_TAB_URL = 'about:blank';
 export const DEFAULT_BROWSER_TAB_TITLE = 'New Tab';
 
@@ -63,6 +65,23 @@ export function getSafeBrowserTabPartition(
 	}
 
 	return getBrowserTabPartition(sessionId);
+}
+
+/**
+ * Resolve the active Electron partition for a browser tab.
+ * Incognito/ephemeral tabs always stay on their isolated in-memory partition.
+ * Persistent tabs use Maestro's shared profile when `shareBrowserSession` is on,
+ * and fall back to their per-agent partition when the user opts out.
+ */
+export function resolveEffectiveBrowserTabPartition(
+	tab: Pick<BrowserTab, 'partition' | 'ephemeral'>,
+	shareBrowserSession: boolean
+): string | undefined {
+	if (!tab.partition) return undefined;
+	if (tab.ephemeral === true || tab.partition.startsWith(EPHEMERAL_BROWSER_TAB_PARTITION_PREFIX)) {
+		return tab.partition;
+	}
+	return shareBrowserSession ? SHARED_BROWSER_TAB_PARTITION : tab.partition;
 }
 
 function looksLikeLocalAddress(value: string): boolean {

@@ -19,6 +19,7 @@ import * as fsp from 'fs/promises';
 import { realpathSync } from 'fs';
 import * as path from 'path';
 import { ProcessManager } from '../../../process-manager';
+import { selfImproveService } from '../../../self-improve';
 import { RESTART_COMMITTED_SPAWN_ERROR } from '../../../process-manager/constants';
 import { AgentDetector } from '../../../agents';
 import { checkBinaryExists, checkCustomPath } from '../../../agents/path-prober';
@@ -1733,7 +1734,16 @@ async function handleProcessSpawnImpl(
 	// The rules live in applySystemPromptDelivery so Cue and Group Chat spawns
 	// deliver the prompt exactly the way an interactive tab does.
 	// ========================================================================
-	const systemPrompt = ompWorkbenchLeanWrapper ? undefined : config.appendSystemPrompt;
+	const selfImproveAddition = !ompWorkbenchLeanWrapper
+		? selfImproveService.getSystemPromptAddition({
+				compoundSessionId: config.sessionId,
+				cwd: config.cwd,
+				toolType: config.toolType,
+			})
+		: null;
+	const systemPrompt = ompWorkbenchLeanWrapper
+		? undefined
+		: [config.appendSystemPrompt, selfImproveAddition].filter(Boolean).join('\n\n') || undefined;
 	// A provider with a system-prompt flag takes the project knowledge there; the
 	// others carry it in the prompt. A prompt-file launch gets it from its plan. Over
 	// SSH it always rides in the prompt, once the host has confirmed the folder.
@@ -2344,6 +2354,15 @@ async function handleProcessSpawnImpl(
 	const result = beforeSpawn
 		? await processManager.spawnChecked(finalSpawnConfig, { beforeSpawn, assertSpawnAllowed })
 		: (assertSpawnAllowed(), processManager.spawn(finalSpawnConfig));
+	if (result.success) {
+		selfImproveService.noteTurnStarted({
+			compoundSessionId: config.sessionId,
+			cwd: config.cwd,
+			toolType: config.toolType,
+			prompt: config.prompt,
+			readOnly: config.readOnlyMode === true,
+		});
+	}
 	if (!result.success && result.error) reportSpawnRefusal(deps, config.sessionId, result.error);
 	proofCleanup.notStarted = !result.success;
 	const pianolaRunId = result.success

@@ -8,6 +8,12 @@ import type { StateCreator } from 'zustand';
 import type { SettingsStore } from './settingsStore';
 import { DEFAULT_BROWSER_TAB_URL } from '../utils/browserTabPersistence';
 import {
+	DEFAULT_SELF_IMPROVE_MAX_REFINEMENTS,
+	DEFAULT_SELF_IMPROVE_MODE,
+	MAX_SELF_IMPROVE_REFINEMENTS,
+	type SelfImproveMode,
+} from '../../shared/selfImprove';
+import {
 	asBoolean,
 	asEnum,
 	createPersistedSettings,
@@ -15,6 +21,9 @@ import {
 	type PersistedActions,
 	type PersistedState,
 } from './persistedSettings';
+
+const SELF_IMPROVE_MODES = ['off', 'learn', 'verify-and-learn', 'polish-until-great'] as const;
+const hydrateSelfImproveMode = asEnum(SELF_IMPROVE_MODES);
 
 const TAB_PLACEMENTS = ['end', 'after-current'] as const;
 type TabPlacement = (typeof TAB_PLACEMENTS)[number];
@@ -25,6 +34,14 @@ const browserTabsSettings = createPersistedSettings({
 	showTabCountBadge: true,
 	tabBarWheelScroll: persistedSetting(true, { hydrate: asBoolean }),
 	useSystemBrowser: false,
+	shareBrowserSession: persistedSetting(true, { hydrate: asBoolean }),
+	selfImproveMode: persistedSetting<SelfImproveMode>(DEFAULT_SELF_IMPROVE_MODE, {
+		hydrate: hydrateSelfImproveMode,
+	}),
+	selfImproveMaxRefinements: persistedSetting(DEFAULT_SELF_IMPROVE_MAX_REFINEMENTS, {
+		sanitize: (value) =>
+			Math.max(0, Math.min(MAX_SELF_IMPROVE_REFINEMENTS, Math.round(Number(value) || 0))),
+	}),
 	// Blank by default: a new browser tab is opened to go SOMEWHERE, and the caret
 	// lands in the address bar ready for it. Users who want a landing page set one in Settings.
 	browserHomeUrl: DEFAULT_BROWSER_TAB_URL,

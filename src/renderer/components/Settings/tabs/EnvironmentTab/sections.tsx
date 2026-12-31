@@ -24,6 +24,7 @@ export const ENVIRONMENT_SECTIONS: readonly SettingsSectionDef[] = [
 		key: 'browser',
 		settingIds: [
 			'general-browser',
+			'general-share-browser-session',
 			'general-html-double-click',
 			'general-browser-keepalive',
 			'general-design-mode-collapse-panels',

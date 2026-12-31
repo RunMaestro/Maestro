@@ -1,3 +1,4 @@
+export { AutoOptimizeSection } from './AutoOptimizeSection';
 export { ConductorProfileSection } from './ConductorProfileSection';
 export { GlobalHotkeySection } from './GlobalHotkeySection';
 export { MaestroCliSection } from './MaestroCliSection';

@@ -15,6 +15,8 @@ export function BrowserSection({ theme }: SettingsSectionProps) {
 	const {
 		useSystemBrowser,
 		setUseSystemBrowser,
+		shareBrowserSession,
+		setShareBrowserSession,
 		browserHomeUrl,
 		setBrowserHomeUrl,
 		htmlDoubleClickOpensInBrowser,
@@ -38,6 +40,22 @@ export function BrowserSection({ theme }: SettingsSectionProps) {
 				onChange={setUseSystemBrowser}
 				theme={theme}
 			/>
+			<SectionCard
+				theme={theme}
+				data-setting-id="general-share-browser-session"
+				className="mt-3 row-hover"
+			>
+				<ToggleSettingRow
+					theme={theme}
+					title="Share browser logins across agents"
+					titleClassName="font-medium"
+					description="When enabled, all persistent browser tabs share cookies and logins across agents (including remote web link sessions). Turn off to isolate each agent's browser cookies."
+					checked={shareBrowserSession}
+					onChange={setShareBrowserSession}
+					ariaLabel="Share browser logins across agents"
+					clickableRow
+				/>
+			</SectionCard>
 			<SectionCard
 				theme={theme}
 				data-setting-id="general-html-double-click"

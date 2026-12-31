@@ -281,6 +281,26 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'general-self-improve-loop',
+		tab: 'general',
+		tabLabel: 'General',
+		label: 'Recursive Self-Improvement Loop',
+		description:
+			'Configure automatic verification, live browser inspection, continuous polish-until-great refinement passes, and playbook learning across runs.',
+		keywords: [
+			'self improve',
+			'self-improve',
+			'loop',
+			'polish',
+			'auto optimize',
+			'verify',
+			'playbook',
+			'refinement',
+			'critic',
+			'quality',
+		],
+	},
+	{
 		id: 'general-storage',
 		tab: 'general',
 		tabLabel: 'General',

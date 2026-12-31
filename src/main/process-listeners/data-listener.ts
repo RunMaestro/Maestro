@@ -5,6 +5,8 @@
 
 import { isGroomerSessionId } from '../../shared/groomerSession';
 import type { ProcessManager } from '../process-manager';
+import { devServerManager } from '../dev-server';
+import { selfImproveService } from '../self-improve';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
 
 /**
@@ -169,6 +171,8 @@ export function setupDataListener(
 		if (content) {
 			safeSend('process:data', sessionId, content);
 			broadcastWebOutput(sessionId, content);
+			devServerManager.observeProcessOutput(sessionId, content);
+			selfImproveService.appendTurnOutput(sessionId, content);
 		}
 	};
 

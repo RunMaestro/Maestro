@@ -3,7 +3,11 @@ import type { BrowserRelayTarget } from '../../../shared/browserRelay';
 import { useSessionStore, updateSessionWith } from '../../stores/sessionStore';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { createBrowserTab, normalizeBrowserTabUpdates } from '../tabs/internal/browserTabHelpers';
-import { getBrowserTabTitle, toWebviewSrc } from '../../utils/browserTabPersistence';
+import {
+	getBrowserTabTitle,
+	resolveEffectiveBrowserTabPartition,
+	toWebviewSrc,
+} from '../../utils/browserTabPersistence';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { DEFAULT_BROWSER_TAB_URL } from '../../utils/browserTabPersistence';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -72,9 +76,15 @@ export function useHostBrowserRelayResponder(): void {
 					}));
 				}
 
+				const effectivePartition =
+					resolveEffectiveBrowserTabPartition(
+						tab,
+						useSettingsStore.getState().shareBrowserSession
+					) ?? tab.partition;
+
 				api.relayRespond(request.requestId, {
 					ok: true,
-					partition: tab.partition,
+					partition: effectivePartition,
 					webContentsId,
 					initialUrl: toWebviewSrc(tab.url),
 				});

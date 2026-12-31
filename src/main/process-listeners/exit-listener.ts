@@ -10,6 +10,7 @@ import { cueStatusForTurn } from '../cue/cue-turn-status';
 import { captureException } from '../utils/sentry';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
 import { extractCopilotUsageFromDisk } from '../group-chat/copilot-usage-extractor';
+import { selfImproveService } from '../self-improve';
 import { parseProcessId } from '../../shared/maestro-lib/client/bridge-frames';
 
 type ExitEventArgs = Parameters<ProcessManagerEvents['exit']>;
@@ -251,6 +252,15 @@ export function setupExitListener(
 		else if (settlement?.outcome === 'interrupted')
 			safeSend('process:exit', sessionId, code, signal, false, true);
 		else safeSend('process:exit', sessionId, code, signal);
+
+		if (!neverStarted && settlement?.outcome !== 'interrupted') {
+			void selfImproveService
+				.handleInteractiveTurnExit({
+					compoundSessionId: sessionId,
+					exitCode: typeof code === 'number' ? code : null,
+				})
+				.catch(() => {});
+		}
 
 		// Broadcast exit to web clients
 		const webServer = getWebServer();

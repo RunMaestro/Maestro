@@ -18,6 +18,10 @@ import { DEFAULT_QUICK_CHAT_SETTINGS } from '../../shared/quickChat';
 import { DEFAULT_MAX_CONSULTATIONS_PER_TURN } from '../../shared/consultBudget';
 import { DEFAULT_THROUGHPUT_GAUGE_SETTINGS } from '../../shared/throughputGauge';
 import { DEFAULT_OMP_WORKBENCH_SETTINGS } from '../../shared/ompWorkbench';
+import {
+	DEFAULT_SELF_IMPROVE_MAX_REFINEMENTS,
+	DEFAULT_SELF_IMPROVE_MODE,
+} from '../../shared/selfImprove';
 
 import type {
 	MaestroSettings,
@@ -235,6 +239,9 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	// When a finished turn is spoken about. Off: speaking aloud is opt-in. Read
 	// by main (local-models/spoken-notices.ts). See shared/spokenNotices.ts.
 	spokenNotices: DEFAULT_SPOKEN_NOTICE_MODE,
+	shareBrowserSession: true,
+	selfImproveMode: DEFAULT_SELF_IMPROVE_MODE,
+	selfImproveMaxRefinements: DEFAULT_SELF_IMPROVE_MAX_REFINEMENTS,
 };
 
 export const SESSIONS_DEFAULTS: SessionsData = {

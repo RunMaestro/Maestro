@@ -1197,6 +1197,18 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				});
 		}
 
+		// Stop any Maestro-managed dev servers before killing PTYs and exiting
+		const devServerMod = getLoadedModule<typeof import('../dev-server/dev-server-manager')>(
+			'../dev-server/dev-server-manager'
+		);
+		if (devServerMod) {
+			try {
+				devServerMod.devServerManager.stopAll();
+			} catch (err) {
+				logger.warn(`Error stopping managed dev servers on quit: ${err}`, 'Shutdown');
+			}
+		}
+
 		// Clean up all running processes. shutdown:true makes PTYs SIGKILL
 		// immediately (no SIGTERM grace, no escalation timer, no onExit
 		// listener) so node-pty's worker threads exit and release their

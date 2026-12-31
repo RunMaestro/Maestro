@@ -81,6 +81,25 @@ export const ENVIRONMENT_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'general-share-browser-session',
+		tab: 'environment',
+		tabLabel: 'Environment',
+		label: 'Share browser logins across agents',
+		description:
+			'Share cookies and logins across persistent browser tabs for all agents, including remote web link sessions.',
+		keywords: [
+			'browser',
+			'cookies',
+			'login',
+			'session',
+			'share',
+			'partition',
+			'auth',
+			'sso',
+			'remote',
+		],
+	},
+	{
 		id: 'general-html-double-click',
 		tab: 'environment',
 		tabLabel: 'Environment',

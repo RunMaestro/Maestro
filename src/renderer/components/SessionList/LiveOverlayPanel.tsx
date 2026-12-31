@@ -466,7 +466,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 						<button
 							type="button"
 							onClick={() => {
-								const url = activeUrlTab === 'local' ? localUrl : remoteUrl;
+								const url = activeUrlTab === 'local' ? localUrl : tunnelUrl || remoteUrl;
 								if (url) openUrl(url);
 							}}
 							className="p-1.5 rounded hover:bg-white/10 transition-colors shrink-0"

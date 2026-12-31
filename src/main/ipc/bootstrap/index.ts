@@ -877,6 +877,26 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/browser-session') as typeof import('../handlers/browser-session');
 	registerBrowserSessionHandlers();
 
+	// Register Dev Server handlers (auto-detect/start/restart local dev sites)
+	const { registerDevServerHandlers } =
+		require('../handlers/devServer') as typeof import('../handlers/devServer');
+	registerDevServerHandlers({ safeSend: deps.safeSend });
+
+	// Register Recursive Self-Improvement Loop handlers
+	const { registerSelfImproveHandlers } =
+		require('../handlers/selfImprove') as typeof import('../handlers/selfImprove');
+	registerSelfImproveHandlers({
+		app: deps.app,
+		getProcessManager: deps.getProcessManager,
+		getAgentDetector: deps.getAgentDetector,
+		settingsStore: deps.settingsStore,
+		agentConfigsStore: deps.agentConfigsStore,
+		sessionsStore: deps.sessionsStore,
+		getMainWindow: deps.getMainWindow,
+		getWindowRegistry: () => deps.windowRegistry,
+		safeSend: deps.safeSend,
+	});
+
 	// Start the Coworking IPC bridge socket + refresh the bundled MCP-server
 	// script only while the coworking Encore flag is on.
 	if (isEncoreFeatureEnabled(deps.settingsStore, 'coworking')) {
