@@ -220,6 +220,19 @@ describe('BrowserTunnelService', () => {
 		expect(proxyOf(A)).toEqual({ mode: 'system' });
 	});
 
+	it('ends the tunnel when the tab asks for its new route before the change is noticed', async () => {
+		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r1')];
+		await service.prepare(A);
+		await service.prepare(B);
+		agents = [remoteAgent('a', 'r1', { remoteBrowserTunnel: false }), remoteAgent('b', 'r1')];
+		await service.prepare(A);
+		await service.reconcile();
+		expect(tunnels.r1[0].release).not.toHaveBeenCalled();
+		agents = agents.map((agent) => ({ ...agent, remoteBrowserTunnel: false }));
+		await service.prepare(B);
+		expect(tunnels.r1[0].release).toHaveBeenCalledOnce();
+	});
+
 	it('comes back by itself when a remote is switched off and on again', async () => {
 		agents = [remoteAgent('a', 'r1')];
 		await service.prepare(A);

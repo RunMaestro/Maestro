@@ -188,11 +188,6 @@ export class BrowserTunnelService {
 		for (const [partition] of moved) {
 			this.deps.onStatus({ partition, status: await this.prepare(partition) });
 		}
-		// A machine the last agent just left keeps no connection, rather than one that waits to idle.
-		for (const key of new Set(moved.map(([, left]) => left))) {
-			const entry = this.entryOfKey(key);
-			if (entry && !this.isRouteInUse(key)) this.closeTunnel(entry);
-		}
 	}
 
 	/** Whether a partition is on this route, or on its way there. */
@@ -266,8 +261,13 @@ export class BrowserTunnelService {
 			// in the last one.
 			await this.dropFetched(partition);
 		}
+		const left = this.applied.get(partition);
 		// Recorded for an untouched one too, so that a later move to a remote finds it.
 		this.applied.set(partition, key);
+		// A machine its last agent just left keeps no connection, rather than one that waits to
+		// idle. Here and not in `reconcile`: the tab itself often asks for its new route first.
+		const leftEntry = left && left !== key ? this.entryOfKey(left) : undefined;
+		if (left && leftEntry && !this.isRouteInUse(left)) this.closeTunnel(leftEntry);
 		return key;
 	}
 
