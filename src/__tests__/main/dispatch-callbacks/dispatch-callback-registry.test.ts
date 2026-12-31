@@ -12,6 +12,7 @@ import {
 	MAX_ARMED_CALLBACKS,
 	CAPTURED_OUTPUT_MAX_CHARS,
 	CLOSE_SPAWN_GRACE_MS,
+	UNSAVED_QUEUE_ITEM_GRACE_MS,
 } from '../../../main/dispatch-callbacks/dispatch-callback-registry';
 import type {
 	DispatchCallbackFire,
@@ -410,6 +411,20 @@ describe('DispatchCallbackRegistry', () => {
 			expect(h.fires).toHaveLength(0);
 
 			h.setNow(1_000_000 + 5 * 60_000 + 50_000 + 60_001);
+			h.registry.sweepExpired();
+			expect(h.fires.map((f) => f.status)).toEqual(['timeout']);
+		});
+
+		it('does not take a queue that has not been saved yet for an empty one', () => {
+			const entry = register(h.registry, { timeoutMs: 10_000 });
+			h.registry.bindQueuedItem(entry.callbackId, 'item-ours');
+
+			h.setNow(1_000_000 + UNSAVED_QUEUE_ITEM_GRACE_MS - 1);
+			h.registry.sweepExpired();
+			expect(h.fires).toHaveLength(0);
+
+			// Never saved at all: the message was removed first.
+			h.setNow(1_000_000 + UNSAVED_QUEUE_ITEM_GRACE_MS + 10_000);
 			h.registry.sweepExpired();
 			expect(h.fires.map((f) => f.status)).toEqual(['timeout']);
 		});

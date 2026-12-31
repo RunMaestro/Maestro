@@ -79,6 +79,8 @@ export interface DispatchCallbackEntry extends DispatchCallbackRegistration {
 	 * queued messages can share one tab, so this is what tells our turn from theirs.
 	 */
 	queueItemId?: string;
+	/** When the item was queued. Cleared once the saved queue has shown it. */
+	queuedAt?: number;
 	createdAt: number;
 	expiresAt: number;
 	state: DispatchCallbackState;

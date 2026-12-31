@@ -58,6 +58,15 @@ export const SPAWN_LOOKBACK_MS = 60_000;
 export const CLOSE_SPAWN_GRACE_MS = 10_000;
 
 /**
+ * How long a queued message counts as waiting before `isItemQueued` has ever
+ * reported it. That check reads the saved queue, and the renderer postpones a save
+ * for as long as an agent keeps streaming, so "not in the queue" can also mean
+ * "not saved yet". Bounded, so a message that was removed before any save cannot
+ * hold its callback forever.
+ */
+export const UNSAVED_QUEUE_ITEM_GRACE_MS = 60 * 60 * 1000;
+
+/**
  * How much of a dispatched turn's output to keep. Twice the rendered cap so
  * `truncateDispatchOutput` can still tell the caller the text was cut.
  */
@@ -213,6 +222,7 @@ export class DispatchCallbackRegistry {
 		if (!entry || this.isTerminal(entry)) return;
 		this.clearTimers(callbackId);
 		entry.queueItemId = queueItemId;
+		entry.queuedAt = this.now();
 		entry.state = 'pending';
 		entry.startedAt = undefined;
 		entry.exitCode = undefined;
@@ -364,10 +374,14 @@ export class DispatchCallbackRegistry {
 	}
 
 	private isWaitingInQueue(entry: DispatchCallbackEntry): boolean {
+		if (entry.state !== 'pending' || entry.queueItemId === undefined) return false;
+		if (!this.deps.isItemQueued) return false;
+		if (this.deps.isItemQueued(entry.targetAgentId, entry.queueItemId)) {
+			entry.queuedAt = undefined;
+			return true;
+		}
 		return (
-			entry.state === 'pending' &&
-			entry.queueItemId !== undefined &&
-			this.deps.isItemQueued?.(entry.targetAgentId, entry.queueItemId) === true
+			entry.queuedAt !== undefined && this.now() - entry.queuedAt < UNSAVED_QUEUE_ITEM_GRACE_MS
 		);
 	}
 
