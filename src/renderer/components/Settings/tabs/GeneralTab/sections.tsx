@@ -22,6 +22,7 @@ import type {
 import {
 	AutoOptimizeSection,
 	ConductorProfileSection,
+	DefaultWorkingFolderSection,
 	GlobalHotkeySection,
 	MaestroCliSection,
 	PowerSection,
@@ -278,6 +279,11 @@ export const GENERAL_SECTION_GROUPS: readonly SettingsSectionGroup[] = [
 	{
 		label: 'Extras',
 		sections: [
+			{
+				key: 'defaultWorkingFolder',
+				settingIds: ['general-default-working-folder'],
+				Component: DefaultWorkingFolderSection,
+			},
 			{
 				key: 'selfImproveLoop',
 				settingIds: ['general-self-improve-loop'],

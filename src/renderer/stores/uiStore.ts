@@ -459,7 +459,7 @@ export const useUIStore = create<UIStore>()((set) => ({
 	// --- State ---
 	leftSidebarOpen: true,
 	leftSidebarHidden: false,
-	rightPanelOpen: true,
+	rightPanelOpen: false,
 	panelStateHydrated: false,
 	activeFocus: 'main',
 	activeRightTab: 'files',

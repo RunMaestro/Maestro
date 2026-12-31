@@ -281,6 +281,24 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'general-default-working-folder',
+		tab: 'general',
+		tabLabel: 'General',
+		label: 'Default Working Folder',
+		description:
+			'Base directory where newly created agents automatically create their workspace folder (default ~/Maestro).',
+		keywords: [
+			'default',
+			'working folder',
+			'workspace',
+			'directory',
+			'folder',
+			'new agent',
+			'maestro',
+			'path',
+		],
+	},
+	{
 		id: 'general-self-improve-loop',
 		tab: 'general',
 		tabLabel: 'General',

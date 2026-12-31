@@ -138,7 +138,13 @@ export interface NewInstanceModalProps {
 		/** What Auto Drive answers when a turn ends. `undefined` is off. */
 		autoDrive?: AutoDriveSettings,
 		/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
-		codexKeepAlive?: boolean
+		codexKeepAlive?: boolean,
+		/** Optional initial prompt dispatched immediately after the agent is created. */
+		initialPrompt?: string,
+		/** Optional background AI workspace naming/folder-rename instructions for quick start. */
+		quickWorkspaceAutoName?: import('../../services/quickAgentAutoNaming').QuickWorkspaceAutoNameOptions,
+		/** Optional initial images (data URLs) attached to the initial prompt. */
+		initialImages?: string[]
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
@@ -147,6 +153,12 @@ export interface NewInstanceModalProps {
 	presetWorkingDir?: string | null; // Working directory to seed, plus a default name from its basename (ignored when duplicating - duplicate inherits source's cwd)
 	presetSshRemoteId?: string | null; // SSH remote presetWorkingDir is on (ignored when duplicating)
 	targetStationRemoteId?: string | null; // Connected Federation Station to create the new agent on (ignored when duplicating)
+	/** Optional callback to switch into the guided New Agent Wizard from Advanced options. */
+	onOpenWizard?: () => void;
+	/** Whether the guided New Agent Wizard is available (at least one AI agent detected). */
+	wizardAvailable?: boolean;
+	/** Whether the Advanced panel should open expanded by default. */
+	defaultShowAdvanced?: boolean;
 }
 
 export interface EditAgentModalProps {
@@ -322,6 +334,8 @@ export interface AgentPickerGridProps {
 	selectedAgent: string;
 	expandedAgent: string | null;
 	refreshingAgent: string | null;
+	installingAgent?: string | null;
+	onInstallAgentCli?: (agentId: string) => void;
 	debugInfo: AgentDebugInfo | null;
 	customAgentPaths: Record<string, string>;
 	customAgentArgs: Record<string, string>;

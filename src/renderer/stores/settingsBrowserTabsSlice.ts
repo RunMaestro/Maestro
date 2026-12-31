@@ -13,6 +13,7 @@ import {
 	MAX_SELF_IMPROVE_REFINEMENTS,
 	type SelfImproveMode,
 } from '../../shared/selfImprove';
+import { DEFAULT_WORKING_FOLDER } from '../../shared/quickAgentDefaults';
 import {
 	asBoolean,
 	asEnum,
@@ -42,6 +43,13 @@ const browserTabsSettings = createPersistedSettings({
 		sanitize: (value) =>
 			Math.max(0, Math.min(MAX_SELF_IMPROVE_REFINEMENTS, Math.round(Number(value) || 0))),
 	}),
+	defaultWorkingFolder: persistedSetting(DEFAULT_WORKING_FOLDER, {
+		hydrate: (value) =>
+			typeof value === 'string' && value.trim() ? value : DEFAULT_WORKING_FOLDER,
+	}),
+	lastUsedAgentId: persistedSetting<string | null>(null, {
+		hydrate: (value) => (value === null || typeof value === 'string' ? value : null),
+	}),
 	// Blank by default: a new browser tab is opened to go SOMEWHERE, and the caret
 	// lands in the address bar ready for it. Users who want a landing page set one in Settings.
 	browserHomeUrl: DEFAULT_BROWSER_TAB_URL,
@@ -69,13 +77,32 @@ const browserTabsSettings = createPersistedSettings({
 	fileTabAutoRefreshEnabled: false,
 });
 
-export type BrowserTabsState = PersistedState<typeof browserTabsSettings.specs>;
-export type BrowserTabsActions = PersistedActions<typeof browserTabsSettings.specs>;
+export type BrowserTabsState = PersistedState<typeof browserTabsSettings.specs> & {
+	lastUsedAgentModel: Record<string, string>;
+};
+export type BrowserTabsActions = PersistedActions<typeof browserTabsSettings.specs> & {
+	setLastUsedAgentModel: (agentId: string, model: string) => void;
+};
 export type BrowserTabsSlice = BrowserTabsState & BrowserTabsActions;
 
 export const createBrowserTabsSlice: StateCreator<SettingsStore, [], [], BrowserTabsSlice> = (
-	set
-) => browserTabsSettings.buildSlice(set);
+	set,
+	get
+) => ({
+	...browserTabsSettings.buildSlice(set),
+	lastUsedAgentModel: {},
+	setLastUsedAgentModel: (agentId, model) => {
+		const next = { ...get().lastUsedAgentModel };
+		const trimmed = model.trim();
+		if (trimmed) {
+			next[agentId] = trimmed;
+		} else {
+			delete next[agentId];
+		}
+		set({ lastUsedAgentModel: next });
+		window.maestro.settings.set('lastUsedAgentModel', next);
+	},
+});
 
 /** Mutates `patch` in place with any persisted Browser/Tabs fields found in `allSettings`. */
 export function hydrateBrowserTabsSettings(
@@ -83,4 +110,8 @@ export function hydrateBrowserTabsSettings(
 	patch: Partial<BrowserTabsState>
 ): void {
 	browserTabsSettings.hydrate(allSettings, patch);
+	const rawModels = allSettings['lastUsedAgentModel'];
+	if (rawModels && typeof rawModels === 'object' && !Array.isArray(rawModels)) {
+		patch.lastUsedAgentModel = rawModels as Record<string, string>;
+	}
 }

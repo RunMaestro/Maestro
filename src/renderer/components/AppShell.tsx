@@ -369,11 +369,15 @@ export function AppShell({
 
 			{showTitleBar && (
 				<div
-					className="chrome-sheen fixed top-0 left-0 right-0 h-10 flex items-center justify-center"
+					className="fixed top-0 left-0 right-0 h-10 flex items-center justify-center z-30"
 					style={
 						{
 							WebkitAppRegion: 'drag',
-							backgroundColor: theme.colors.bgTitleBar ?? theme.colors.bgMain,
+							backgroundColor: theme.colors.bgSidebar,
+							backgroundImage:
+								theme.mode === 'light'
+									? undefined
+									: 'linear-gradient(180deg, rgba(139, 92, 246, 0.11) 0%, rgba(139, 92, 246, 0.05) 100%)',
 						} as React.CSSProperties
 					}
 				>

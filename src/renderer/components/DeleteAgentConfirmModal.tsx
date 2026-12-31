@@ -1,18 +1,48 @@
-import React, { useRef, useCallback, useState, useEffect } from 'react';
-import { AlertTriangle, ShieldCheck, Trash2 } from 'lucide-react';
+import React, { useRef, useCallback, useMemo } from 'react';
+import { AlertTriangle, Trash2 } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
+import { useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
-import {
-	checkWorkingDirectoryDeleteSafety,
-	type DirectoryDeleteGuardVerdict,
-} from '../../shared/ompWorkbench';
-import {
-	contrastForegroundOn,
-	getStatusForeground,
-	transparentize,
-} from '../../shared/colorContrast';
+
+function normalizeDirForGuard(dir: string): string {
+	return dir.trim().replace(/[\\/]+$/, '');
+}
+
+function isProtectedWorkingDirectory(
+	workingDirectory: string,
+	defaultWorkingFolder: string,
+	sessions: ReadonlyArray<{ cwd?: string }>
+): boolean {
+	const norm = normalizeDirForGuard(workingDirectory);
+	if (!norm) return true;
+	// Root paths (POSIX "/" or Windows drive root "C:")
+	if (norm === '/' || /^[A-Za-z]:$/.test(norm)) return true;
+	// System temp or home-level directories
+	const lower = norm.toLowerCase();
+	if (
+		lower === '/tmp' ||
+		lower === '/var/tmp' ||
+		lower === '/users' ||
+		lower === '/home' ||
+		/^\/(?:users|home)\/[^/]+$/i.test(norm) ||
+		/^[a-z]:\\users\\[^\\]+$/i.test(norm) ||
+		lower.endsWith('/maestro-quick-chat') ||
+		lower.endsWith('\\maestro-quick-chat')
+	) {
+		return true;
+	}
+	// Never trash the configured base working folder itself (e.g. ~/Maestro)
+	const normBase = normalizeDirForGuard(defaultWorkingFolder);
+	if (normBase && (norm === normBase || norm.endsWith(`/${normBase.replace(/^~\//, '')}`))) {
+		return true;
+	}
+	// Never trash a directory shared by multiple agents
+	const sharingCount = sessions.filter((s) => s.cwd && normalizeDirForGuard(s.cwd) === norm).length;
+	if (sharingCount > 1) return true;
+	return false;
+}
 
 interface DeleteAgentConfirmModalProps {
 	theme: Theme;
@@ -29,92 +59,17 @@ export function DeleteAgentConfirmModal({
 	theme,
 	agentName,
 	workingDirectory,
-	sessionId,
-	isWorktreeChild,
 	onConfirm,
 	onConfirmAndErase,
 	onClose,
 }: DeleteAgentConfirmModalProps) {
 	const confirmButtonRef = useRef<HTMLButtonElement>(null);
-	const [confirmationText, setConfirmationText] = useState('');
-	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures.ompWorkbench));
-	const deletePathGuardsEnabled = useSettingsStore((s) => s.ompWorkbenchSettings.deletePathGuards);
-	// Core root/home/shared/nested-repo guards are always enforced; only the
-	// strict worktree-only deletion rule requires Native Workbench.
-	const strictWorktreeGuard = ompWorkbenchEnabled && deletePathGuardsEnabled;
-	const effectiveWorktreeFlag = strictWorktreeGuard ? isWorktreeChild : undefined;
-	const hasHostDeleteCheck = Boolean(window.maestro?.ompWorkbench?.checkDeletePath);
-
-	const [guardStatus, setGuardStatus] = useState<'idle' | 'checking' | 'ready'>(() =>
-		strictWorktreeGuard || hasHostDeleteCheck ? 'checking' : 'ready'
+	const sessions = useSessionStore((s) => s.sessions);
+	const defaultWorkingFolder = useSettingsStore((s) => s.defaultWorkingFolder);
+	const canEraseDirectory = useMemo(
+		() => !isProtectedWorkingDirectory(workingDirectory, defaultWorkingFolder, sessions),
+		[workingDirectory, defaultWorkingFolder, sessions]
 	);
-	const [guardVerdict, setGuardVerdict] = useState<DirectoryDeleteGuardVerdict>(() =>
-		checkWorkingDirectoryDeleteSafety({
-			targetPath: workingDirectory,
-			isWorktreeChild: effectiveWorktreeFlag,
-		})
-	);
-
-	useEffect(() => {
-		const syncVerdict = checkWorkingDirectoryDeleteSafety({
-			targetPath: workingDirectory,
-			isWorktreeChild: effectiveWorktreeFlag,
-		});
-		setGuardVerdict(syncVerdict);
-		if (!syncVerdict.allowed) {
-			setGuardStatus('ready');
-			return;
-		}
-		const checkDeletePath = window.maestro?.ompWorkbench?.checkDeletePath;
-		if (!checkDeletePath) {
-			setGuardStatus('ready');
-			if (strictWorktreeGuard) {
-				setGuardVerdict({
-					allowed: false,
-					reason:
-						'Could not verify working directory safety with host. Working directory deletion is disabled until safety can be confirmed.',
-				});
-			}
-			return;
-		}
-		let cancelled = false;
-		setGuardStatus('checking');
-		void checkDeletePath({
-			targetPath: workingDirectory,
-			sessionId,
-			isWorktreeChild: effectiveWorktreeFlag,
-		})
-			.then((result) => {
-				if (cancelled) return;
-				if (result) {
-					setGuardVerdict(result);
-				} else {
-					setGuardVerdict({
-						allowed: false,
-						reason:
-							'Host did not return a working directory safety verdict. Working directory deletion is disabled.',
-					});
-				}
-				setGuardStatus('ready');
-			})
-			.catch(() => {
-				if (cancelled) return;
-				setGuardVerdict({
-					allowed: false,
-					reason:
-						'Could not verify working directory safety with host. Working directory deletion is disabled until safety can be confirmed.',
-				});
-				setGuardStatus('ready');
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [strictWorktreeGuard, effectiveWorktreeFlag, workingDirectory, sessionId]);
-
-	const isCheckingGuard = guardStatus === 'checking';
-	const canOfferDirectoryErase =
-		Boolean(onConfirmAndErase) && !isCheckingGuard && guardVerdict.allowed;
-	const isEraseEnabled = canOfferDirectoryErase && confirmationText === agentName;
 
 	const handleConfirm = useCallback(() => {
 		onConfirm();
@@ -170,29 +125,21 @@ export function DeleteAgentConfirmModal({
 						onKeyDown={(e) => handleKeyDown(e, handleConfirm)}
 						className="px-3 py-1.5 rounded transition-colors outline-none focus:ring-2 focus:ring-offset-1 text-xs whitespace-nowrap"
 						style={{
-							backgroundColor: transparentize(theme.colors.error, theme.colors.bgSidebar, 0.6),
-							color: contrastForegroundOn(
-								transparentize(theme.colors.error, theme.colors.bgSidebar, 0.6),
-								theme.colors
-							),
+							backgroundColor: `${theme.colors.error}99`,
+							color: '#ffffff',
 						}}
 					>
 						Agent Only
 					</button>
-					{canOfferDirectoryErase && (
+					{canEraseDirectory && onConfirmAndErase && (
 						<button
 							type="button"
-							onClick={isEraseEnabled ? handleConfirmAndErase : undefined}
-							onKeyDown={
-								isEraseEnabled ? (e) => handleKeyDown(e, handleConfirmAndErase) : undefined
-							}
-							disabled={!isEraseEnabled}
-							className={`px-3 py-1.5 rounded transition-colors outline-none focus:ring-2 focus:ring-offset-1 text-xs whitespace-nowrap ${
-								!isEraseEnabled ? 'opacity-50 cursor-not-allowed' : ''
-							}`}
+							onClick={handleConfirmAndErase}
+							onKeyDown={(e) => handleKeyDown(e, handleConfirmAndErase)}
+							className="px-3 py-1.5 rounded transition-colors outline-none focus:ring-2 focus:ring-offset-1 text-xs whitespace-nowrap hover:brightness-110"
 							style={{
 								backgroundColor: theme.colors.error,
-								color: getStatusForeground(theme.colors, 'error'),
+								color: '#ffffff',
 							}}
 						>
 							Agent + Working Directory
@@ -208,81 +155,25 @@ export function DeleteAgentConfirmModal({
 				>
 					<AlertTriangle className="w-5 h-5" style={{ color: theme.colors.error }} />
 				</div>
-				<div className="space-y-3 min-w-0 flex-1">
+				<div className="space-y-3">
 					<p className="leading-relaxed" style={{ color: theme.colors.textMain }}>
 						<strong style={{ color: theme.colors.warning }}>Danger:</strong> You are about to delete
 						the agent "{agentName}". This action cannot be undone.
 					</p>
-					{onConfirmAndErase &&
-						(canOfferDirectoryErase ? (
-							<>
-								<p className="text-sm leading-relaxed" style={{ color: theme.colors.textDim }}>
-									<strong>Agent + Working Directory</strong> will also move the working directory to
-									the trash:
-								</p>
-								<code
-									className="block text-xs px-2 py-1 rounded break-all"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										color: theme.colors.textDim,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-								>
-									{workingDirectory}
-								</code>
-								<p className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
-									Enter agent name below to enable working directory deletion:
-								</p>
-								<input
-									type="text"
-									value={confirmationText}
-									onChange={(e) => setConfirmationText(e.target.value)}
-									placeholder=""
-									className="block w-full text-sm px-3 py-2 rounded outline-none focus:ring-2 focus:ring-offset-1"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										color: theme.colors.textMain,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-									aria-label="Confirm agent name"
-								/>
-							</>
-						) : (
-							<div
-								data-testid="delete-directory-guard-banner"
-								className="rounded-lg border p-3 space-y-1.5 text-xs"
-								style={{
-									backgroundColor: `${theme.colors.success}12`,
-									borderColor: `${theme.colors.success}44`,
-									color: theme.colors.textMain,
-								}}
-							>
-								<div
-									className="flex items-center gap-1.5 font-semibold"
-									style={{ color: theme.colors.success }}
-								>
-									<ShieldCheck className="w-4 h-4 shrink-0" />
-									<span>
-										{isCheckingGuard
-											? 'Verifying working directory safety with host...'
-											: 'Working directory protected (files on disk will not be touched)'}
-									</span>
-								</div>
-								<code
-									className="block px-2 py-1 rounded break-all"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										color: theme.colors.textDim,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-								>
-									{workingDirectory}
-								</code>
-								{guardVerdict.reason && (
-									<p style={{ color: theme.colors.textDim }}>{guardVerdict.reason}</p>
-								)}
-							</div>
-						))}
+					<p className="text-sm leading-relaxed" style={{ color: theme.colors.textDim }}>
+						<strong>Agent + Working Directory</strong> will also move the working directory to the
+						trash:
+					</p>
+					<code
+						className="block text-xs px-2 py-1 rounded break-all"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							color: theme.colors.textDim,
+							border: `1px solid ${theme.colors.border}`,
+						}}
+					>
+						{workingDirectory}
+					</code>
 				</div>
 			</div>
 		</Modal>

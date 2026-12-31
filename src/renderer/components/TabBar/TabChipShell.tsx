@@ -109,6 +109,8 @@ export function TabChipShell({
 		positionReady,
 		setTabRef,
 		openOverlay,
+		cancelHoverOpen,
+		handleContextMenu,
 		handleMouseEnter,
 		handleMouseLeave,
 		overlayMouseEnter,
@@ -135,8 +137,9 @@ export function TabChipShell({
 
 	const handleSelect = useCallback(() => {
 		if (!selectEnabled) return;
+		cancelHoverOpen();
 		onSelect(tabId);
-	}, [selectEnabled, onSelect, tabId]);
+	}, [selectEnabled, cancelHoverOpen, onSelect, tabId]);
 
 	const handleMouseDown = useCallback(
 		(e: React.MouseEvent) => {
@@ -212,11 +215,15 @@ export function TabChipShell({
 		return {
 			borderTopLeftRadius: '6px',
 			borderTopRightRadius: '6px',
-			backgroundColor: isActive ? theme.colors.bgMain : isHovered ? hoverBgColor : 'transparent',
+			backgroundColor: isActive
+				? `color-mix(in srgb, ${theme.colors.bgMain} 74%, transparent)`
+				: isHovered
+					? hoverBgColor
+					: 'transparent',
 			borderTop: isActive ? `1px solid ${theme.colors.border}` : '1px solid transparent',
 			borderLeft: isActive ? `1px solid ${theme.colors.border}` : '1px solid transparent',
 			borderRight: isActive ? `1px solid ${theme.colors.border}` : '1px solid transparent',
-			borderBottom: isActive ? `1px solid ${theme.colors.bgMain}` : '1px solid transparent',
+			borderBottom: '1px solid transparent',
 			marginBottom: isActive ? '-1px' : '0',
 			zIndex: isActive ? 1 : 0,
 			'--tw-ring-color': theme.colors.accent,
@@ -252,8 +259,9 @@ export function TabChipShell({
 			aria-selected={isActive}
 			className={rootClassName}
 			style={tabStyle}
-			title={title}
+			title={overlayOpen ? undefined : title}
 			onClick={handleSelect}
+			onContextMenu={handleContextMenu}
 			onDoubleClick={onDoubleClick}
 			onMouseDown={closeAllowed ? handleMouseDown : undefined}
 			onMouseEnter={handleMouseEnter}

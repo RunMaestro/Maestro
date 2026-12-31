@@ -71,6 +71,8 @@ import {
 	buildOmpPrimeEnv,
 } from './omp-model-catalog';
 import { isBlankEnvValue } from '../../shared/agentEnvironment';
+import { getAgentInstallCommand } from '../../shared/agentInstall';
+import { detectCompanionApp } from './companion-apps';
 import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
 import { resolveAgentAccountKey } from '../../shared/providerProfiles';
 import { canonicalJson } from '../../shared/canonicalJson';
@@ -592,12 +594,21 @@ export class AgentDetector {
 				}
 			}
 
+			const detectedApp =
+				!detection.exists && !agentDef.hidden ? detectCompanionApp(agentDef.id) : undefined;
+			const installCommand =
+				!detection.exists && !agentDef.hidden
+					? (getAgentInstallCommand(agentDef.id, process.platform) ?? undefined)
+					: undefined;
+
 			const result: AgentConfig = {
 				...agentDef,
 				available: detection.exists,
 				path: detection.path,
 				customPath: resolvedCustomPath,
 				allPaths,
+				detectedApp,
+				installCommand,
 				capabilities: getAgentCapabilities(agentDef.id),
 			};
 

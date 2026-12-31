@@ -6,6 +6,9 @@ import { installPointerTypeTracking, isTouchEmulatedMouseEvent } from '../../uti
 /** Gap kept between a tab's action menu and every edge of the viewport. */
 export const OVERLAY_VIEWPORT_PADDING = 8;
 
+/** Hover delay before a tab's action menu opens automatically on mouse dwell. */
+export const TAB_HOVER_OPEN_DELAY_MS = 1000;
+
 /**
  * Shortest a tab's action menu may get before it stops hanging off its chip
  * and slides up instead. Below this the menu would be a scroll well a couple
@@ -47,6 +50,10 @@ export interface UseTabHoverOverlayReturn {
 	 * reachable without a hover. Respects the same `shouldOpen` guard as hover.
 	 */
 	openOverlay: () => void;
+	/** Cancel any pending hover-open timer and close the overlay (e.g. on tab click). */
+	cancelHoverOpen: () => void;
+	/** Right-click handler that opens the tab action menu immediately. */
+	handleContextMenu: (e: React.MouseEvent) => void;
 	handleMouseEnter: () => void;
 	handleMouseLeave: () => void;
 	/** onMouseEnter for the portal overlay div */
@@ -134,6 +141,23 @@ export function useTabHoverOverlay(options?: UseTabHoverOverlayOptions): UseTabH
 		positionAndOpen();
 	}, [options?.shouldOpen, positionAndOpen]);
 
+	const cancelHoverOpen = useCallback(() => {
+		if (hoverTimeoutRef.current) {
+			clearTimeout(hoverTimeoutRef.current);
+			hoverTimeoutRef.current = null;
+		}
+		isOverOverlayRef.current = false;
+		setOverlayOpen(false);
+	}, []);
+
+	const handleContextMenu = useCallback(
+		(e: React.MouseEvent) => {
+			e.preventDefault();
+			openOverlay();
+		},
+		[openOverlay]
+	);
+
 	// Lets each mouseenter be judged by the pointer that produced it.
 	useEffect(() => {
 		installPointerTypeTracking();
@@ -151,7 +175,7 @@ export function useTabHoverOverlay(options?: UseTabHoverOverlayOptions): UseTabH
 		}
 		hoverTimeoutRef.current = setTimeout(() => {
 			positionAndOpen();
-		}, 400);
+		}, TAB_HOVER_OPEN_DELAY_MS);
 	}, [options?.shouldOpen, positionAndOpen]);
 
 	const handleMouseLeave = useCallback(() => {
@@ -239,6 +263,8 @@ export function useTabHoverOverlay(options?: UseTabHoverOverlayOptions): UseTabH
 		positionReady,
 		setTabRef,
 		openOverlay,
+		cancelHoverOpen,
+		handleContextMenu,
 		handleMouseEnter,
 		handleMouseLeave,
 		overlayMouseEnter,

@@ -20,7 +20,7 @@
  * Extracted from main/index.ts to improve code organization.
  */
 
-import { ipcMain } from 'electron';
+import { app, ipcMain } from 'electron';
 import path from 'path';
 import os from 'os';
 import { createHash } from 'crypto';
@@ -1674,6 +1674,16 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 			},
 		})
 	);
+
+	// Resolve and ensure the user-private scratch directory for Quick Chat
+	// sessions so ephemeral questions never create folders inside ~/Maestro,
+	// survive OS /tmp cleanup across reboots, and stay safe from shared /tmp hijacking.
+	ipcMain.handle('fs:getQuickChatDir', async () => {
+		const baseDir = typeof app?.getPath === 'function' ? app.getPath('userData') : os.tmpdir();
+		const quickChatDir = path.join(baseDir, 'maestro-quick-chat');
+		await fs.mkdir(quickChatDir, { recursive: true, mode: 0o700 });
+		return quickChatDir;
+	});
 
 	// Rename a file or folder (supports SSH remote)
 	ipcMain.handle('fs:rename', async (_, oldPath: string, newPath: string, sshRemoteId?: string) =>

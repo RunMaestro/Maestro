@@ -16,6 +16,7 @@ import { ipcRenderer } from 'electron';
 import { subscribeIpc } from './ipc-helpers';
 import type {
 	AgentCapabilities,
+	AgentCliInstallResult,
 	AgentConfig,
 	AgentDiscoveryRequest,
 	AgentDiscoveryResult,
@@ -158,6 +159,13 @@ export function createAgentsApi() {
 		 */
 		refresh: (agentId?: string, sshRemoteId?: string): Promise<AgentRefreshResult> =>
 			ipcRenderer.invoke('agents:refresh', agentId, sshRemoteId),
+
+		/**
+		 * Install a missing provider CLI using its verified platform command and
+		 * return refreshed local agent detection results.
+		 */
+		installCli: (agentId: string): Promise<AgentCliInstallResult> =>
+			ipcRenderer.invoke('agents:installCli', agentId),
 
 		/**
 		 * Get a specific agent's configuration.

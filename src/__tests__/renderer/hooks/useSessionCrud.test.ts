@@ -171,7 +171,7 @@ describe('useSessionCrud', () => {
 	// addNewSession
 	// ========================================================================
 	describe('addNewSession', () => {
-		it('opens the new agent choice modal', () => {
+		it('opens the streamlined new instance modal directly', () => {
 			const deps = createDeps();
 			const { result } = renderHook(() => useSessionCrud(deps));
 
@@ -179,7 +179,7 @@ describe('useSessionCrud', () => {
 				result.current.addNewSession();
 			});
 
-			expect(useModalStore.getState().isOpen('newAgentChoice')).toBe(true);
+			expect(useModalStore.getState().isOpen('newInstance')).toBe(true);
 		});
 	});
 

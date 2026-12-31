@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { Wordmark } from './ui/Wordmark';
 import {
 	Wand2,
@@ -12,19 +12,22 @@ import {
 	Globe,
 	BookOpen,
 	ExternalLink,
+	MessageCircle,
 } from 'lucide-react';
+import { openOrCreateQuickChat } from '../utils/quickChat';
 import { GhostIconButton } from './ui/GhostIconButton';
-import { ShortcutHint } from './ui/ShortcutHint';
 import type { Theme, Shortcut } from '../types';
-import { useClickOutside } from '../hooks/ui/useClickOutside';
-import { useEventListener } from '../hooks/utils/useEventListener';
-import { WelcomeContent } from './WelcomeContent';
-import { StudioFirstRun } from './StudioFirstRun';
-import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { useClickOutside } from '../hooks';
+import {
+	FuturisticWarpBackdrop,
+	type WandTipState,
+} from './NewInstanceModal/FuturisticWarpBackdrop';
+import { InteractiveConductorWand } from './InteractiveConductorWand';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { openUrl } from '../utils/openUrl';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
+import { ShortcutHint } from './ui/ShortcutHint';
 
 interface EmptyStateViewProps {
 	theme: Theme;
@@ -49,33 +52,41 @@ export function EmptyStateView({
 	onCheckForUpdates,
 	onStartTour,
 }: EmptyStateViewProps) {
-	const studio = useSettingsStore(selectStudioEnabled);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuRef = useRef<HTMLDivElement>(null);
+	const wandTipRef = useRef<WandTipState | null>(null);
 
 	// Close menu when clicking outside
 	useClickOutside(menuRef, () => setMenuOpen(false), menuOpen);
 
 	// Close menu on Escape
-	useEventListener(
-		'keydown',
-		(event) => {
-			const e = event as KeyboardEvent;
-			if (e.key === 'Escape') {
+	useEffect(() => {
+		const handleEscKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape' && menuOpen) {
 				setMenuOpen(false);
 				e.preventDefault();
 				e.stopPropagation();
 			}
-		},
-		{ target: document, enabled: menuOpen }
-	);
+		};
+		if (menuOpen) {
+			document.addEventListener('keydown', handleEscKey);
+			return () => document.removeEventListener('keydown', handleEscKey);
+		}
+	}, [menuOpen]);
 
 	return (
 		<div className="flex-1 flex flex-col" style={{ backgroundColor: theme.colors.bgMain }}>
 			{/* Top Bar */}
 			<div
-				className="h-16 border-b flex items-center justify-between px-4 shrink-0"
-				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+				className="relative z-20 h-16 border-b flex items-center justify-between px-4 shrink-0"
+				style={{
+					borderColor: theme.colors.border,
+					backgroundColor: theme.colors.bgSidebar,
+					backgroundImage:
+						theme.mode === 'light'
+							? undefined
+							: 'linear-gradient(180deg, rgba(139, 92, 246, 0.05) 0%, rgba(139, 92, 246, 0) 100%)',
+				}}
 			>
 				{/* Left: Logo and Name */}
 				<div className="flex items-center gap-2">
@@ -108,7 +119,7 @@ export function EmptyStateView({
 										onOpenWizard();
 										setMenuOpen(false);
 									}}
-									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Wand2 className="w-5 h-5" style={{ color: theme.colors.accent }} />
 									<div className="flex-1">
@@ -128,7 +139,7 @@ export function EmptyStateView({
 											onStartTour();
 											setMenuOpen(false);
 										}}
-										className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+										className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 									>
 										<Compass className="w-5 h-5" style={{ color: theme.colors.accent }} />
 										<div className="flex-1">
@@ -149,7 +160,7 @@ export function EmptyStateView({
 										onOpenSettings();
 										setMenuOpen(false);
 									}}
-									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Settings className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -165,7 +176,7 @@ export function EmptyStateView({
 										onOpenShortcutsHelp();
 										setMenuOpen(false);
 									}}
-									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<HelpCircle className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -183,7 +194,7 @@ export function EmptyStateView({
 										onCheckForUpdates();
 										setMenuOpen(false);
 									}}
-									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<RefreshCw className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -201,7 +212,7 @@ export function EmptyStateView({
 										openUrl(buildMaestroUrl('https://runmaestro.ai'));
 										setMenuOpen(false);
 									}}
-									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Globe className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -220,7 +231,7 @@ export function EmptyStateView({
 										openUrl(buildMaestroUrl('https://docs.runmaestro.ai'));
 										setMenuOpen(false);
 									}}
-									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<BookOpen className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -239,7 +250,7 @@ export function EmptyStateView({
 										onOpenAbout();
 										setMenuOpen(false);
 									}}
-									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Info className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -257,31 +268,73 @@ export function EmptyStateView({
 				</div>
 			</div>
 
-			{studio ? (
-				<div className="flex-1 flex flex-col justify-center px-6">
-					<StudioFirstRun theme={theme} onNewAgent={onNewAgent} />
-					<PluginUiItemsSlot surface="emptyState" className="mt-3 justify-center" />
-				</div>
-			) : (
-				/* Main Content: Centered Empty State */
-				<div className="flex-1 flex flex-col items-center justify-center px-4">
-					<WelcomeContent theme={theme} showGetStarted />
+			{/* Main Content: Futuristic Centered Empty State */}
+			<div className="relative flex-1 flex flex-col items-center justify-center px-4 overflow-hidden">
+				<FuturisticWarpBackdrop
+					accentColor={theme.colors.accent}
+					contained
+					wandTipRef={wandTipRef}
+					interactiveMouse
+				/>
 
-					{/* Action Button */}
-					<div className="flex items-center justify-center mt-8">
+				<div className="relative z-10 flex flex-col items-center text-center max-w-xl">
+					<InteractiveConductorWand wandTipRef={wandTipRef} />
+
+					<h1
+						className="text-3xl font-bold tracking-tight mb-3"
+						style={{
+							color: theme.colors.textMain,
+							textShadow: '0 2px 24px rgba(0, 240, 255, 0.28)',
+						}}
+					>
+						Welcome to Maestro
+					</h1>
+
+					<p
+						className="text-base font-medium tracking-wide"
+						style={{
+							color: theme.colors.textMain,
+							opacity: 0.88,
+							textShadow: '0 1px 16px rgba(0, 0, 0, 0.85)',
+						}}
+					>
+						Home of the Recursive Self Improvement Loop
+					</p>
+
+					{/* Action Buttons - Create Project Agent + Quick Chat scratchpad */}
+					<div className="flex flex-wrap items-center justify-center gap-3 mt-8">
 						<button
 							onClick={onNewAgent}
-							className="flex items-center justify-center gap-3 px-8 py-4 rounded-lg text-base font-bold transition-colors hover:opacity-90 min-w-[180px]"
-							style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
+							className="flex items-center justify-center gap-3 px-8 py-4 rounded-xl text-base font-bold text-white transition-all hover:scale-[1.03] hover:brightness-110 active:scale-[0.99] min-w-[220px] border"
+							style={{
+								background: 'linear-gradient(135deg, #7c3aed 0%, #9333ea 52%, #c026d3 100%)',
+								borderColor: 'rgba(196, 181, 253, 0.45)',
+								boxShadow:
+									'0 0 28px rgba(147, 51, 234, 0.55), 0 0 56px rgba(0, 240, 255, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.28)',
+							}}
 						>
 							<Bot className="w-5 h-5" />
 							Create your first agent
 						</button>
+						<button
+							type="button"
+							onClick={() => void openOrCreateQuickChat()}
+							className="flex items-center justify-center gap-2.5 px-6 py-4 rounded-xl text-base font-semibold transition-all hover:scale-[1.02] hover:bg-white/10 active:scale-[0.99] border"
+							style={{
+								backgroundColor: 'rgba(15, 23, 42, 0.55)',
+								backdropFilter: 'blur(10px)',
+								borderColor: 'rgba(196, 181, 253, 0.32)',
+								color: theme.colors.textMain,
+							}}
+						>
+							<MessageCircle className="w-4 h-4" style={{ color: theme.colors.accent }} />
+							Quick Chat
+						</button>
 					</div>
 
-					<PluginUiItemsSlot surface="emptyState" className="mt-3 justify-center" />
+					<PluginUiItemsSlot surface="emptyState" className="mt-4 justify-center" />
 				</div>
-			)}
+			</div>
 		</div>
 	);
 }

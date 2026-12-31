@@ -119,6 +119,8 @@ export interface NewInstanceModalData {
 	presetSshRemoteId?: string | null;
 	/** When set, pre-targets the modal to create the new agent on this connected Federation Station. */
 	targetStationRemoteId?: string | null;
+	/** Optional initial prompt pre-filled into the quick-start prompt box (e.g. Promote Quick Chat to Agent). */
+	presetInitialPrompt?: string | null;
 }
 
 /** Edit agent modal data */

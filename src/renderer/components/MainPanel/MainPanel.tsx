@@ -7,8 +7,12 @@ import React, {
 	lazy,
 	Suspense,
 } from 'react';
-import { Wand2 } from 'lucide-react';
 import { FilePreviewHandle } from '../FilePreview';
+import {
+	FuturisticWarpBackdrop,
+	type WandTipState,
+} from '../NewInstanceModal/FuturisticWarpBackdrop';
+import { InteractiveConductorWand } from '../InteractiveConductorWand';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { DataviewSourceProvider } from '../Markdown/components/DataviewSourceContext';
 
@@ -111,15 +115,29 @@ import type { AgentDiscoveryRequest } from '../../../shared/types';
  * owned elsewhere" branches render the identical clean state.
  */
 function EmptyMainPanel({ theme }: { theme: Theme }) {
+	const wandTipRef = useRef<WandTipState | null>(null);
 	return (
 		<div
-			className="flex-1 flex flex-col items-center justify-center min-w-0 relative opacity-30"
+			className="flex-1 flex flex-col items-center justify-center min-w-0 relative overflow-hidden"
 			style={{ backgroundColor: theme.colors.bgMain }}
 		>
-			<Wand2 className="w-16 h-16 mb-4" style={{ color: theme.colors.textDim }} />
-			<p className="text-sm" style={{ color: theme.colors.textDim }}>
-				No agents. Create one to get started.
-			</p>
+			<FuturisticWarpBackdrop
+				accentColor={theme.colors.accent}
+				contained
+				wandTipRef={wandTipRef}
+				interactiveMouse
+			/>
+			<div className="relative z-10 flex flex-col items-center text-center px-6 select-none">
+				<div className="mb-3">
+					<InteractiveConductorWand wandTipRef={wandTipRef} />
+				</div>
+				<p
+					className="text-sm font-medium"
+					style={{ color: '#e2e8f0', textShadow: '0 2px 14px rgba(0, 0, 0, 0.7)' }}
+				>
+					No agents selected. Create one to launch the loop.
+				</p>
+			</div>
 		</div>
 	);
 }
@@ -1543,6 +1561,22 @@ export const MainPanel = React.memo(
 						onClick={() => useUIStore.getState().setActiveFocus('main')}
 						{...chatDropZone.dragHandlers}
 					>
+						{/* Calm ambient cosmic warp canvas behind the chat workspace (omitted when
+						    a full-panel browser or terminal tab covers the view for zero overhead). */}
+						{activeSession.inputMode === 'ai' && !activeSession.activeBrowserTabId && (
+							<div
+								className="absolute inset-0 pointer-events-none z-0"
+								style={{ opacity: theme.mode === 'light' ? 0.28 : 0.88 }}
+							>
+								<FuturisticWarpBackdrop
+									accentColor={theme.colors.accent}
+									contained
+									variant="ambient"
+									activeEnergy={activeSession.state === 'busy'}
+									interactiveMouse
+								/>
+							</div>
+						)}
 						{chatDropZone.overlay}
 						{/* Top Bar (hidden in mobile landscape for focused reading) */}
 						{!isMobileLandscape && (

@@ -13,6 +13,7 @@ import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { NamedTunnelSummary } from '../../../shared/liveMode';
 import { NamedTunnelSection } from './NamedTunnelSection';
 import { StableLinkSection } from './StableLinkSection';
+import { DevServersSection } from './DevServersSection';
 import { HttpsSection } from './HttpsSection';
 import { PortField } from './PortField';
 import type { StableLinkAction, StableLinkSummary } from '../../../shared/stableLink';
@@ -94,23 +95,34 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 	const [isPersistPending, setIsPersistPending] = useState(false);
 	const [editingNamedTunnel, setEditingNamedTunnel] = useState(false);
 	const [position, setPosition] = useState<{
-		top: number;
+		top?: number;
+		bottom?: number;
 		left: number;
 		maxHeight: number;
+		openUpward: boolean;
 	} | null>(null);
 
-	// Position below the parent (LIVE button wrapper) using fixed positioning.
-	// The height budget is measured from where the panel LANDS, not from the
-	// viewport: a viewport-relative cap still ran the QR code and everything under
-	// it off the bottom of a short window, with nothing to scroll them back.
+	// Position relative to the parent (LIVE button wrapper) using fixed positioning.
+	// Opens upward when anchored near the bottom of the viewport (such as the sidebar
+	// footer) so the panel and QR code never clip off the bottom edge.
 	const measurePosition = useCallback(() => {
 		const parent = containerRef.current?.parentElement;
 		if (!parent) return;
 		const rect = parent.getBoundingClientRect();
+		const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - VIEWPORT_PADDING_PX);
+		const spaceAbove = Math.max(0, rect.top - VIEWPORT_PADDING_PX);
+		const openUpward = spaceBelow < 240 && spaceAbove > spaceBelow;
+		const panelWidth = 320;
+		const clampedLeft = Math.max(
+			VIEWPORT_PADDING_PX,
+			Math.min(rect.left, window.innerWidth - panelWidth - VIEWPORT_PADDING_PX)
+		);
 		setPosition({
-			top: rect.bottom,
-			left: rect.left,
-			maxHeight: Math.max(0, window.innerHeight - rect.bottom - VIEWPORT_PADDING_PX),
+			top: openUpward ? undefined : rect.bottom,
+			bottom: openUpward ? window.innerHeight - rect.top : undefined,
+			left: clampedLeft,
+			maxHeight: openUpward ? spaceAbove : spaceBelow,
+			openUpward,
 		});
 	}, []);
 
@@ -158,11 +170,12 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 	return (
 		<div
 			ref={containerRef}
-			className="fixed pt-2 z-50 outline-none flex flex-col"
+			className={`fixed ${position?.openUpward ? 'pb-2' : 'pt-2'} z-50 outline-none flex flex-col`}
 			style={{
 				width: '320px',
 				maxHeight: position ? `${position.maxHeight}px` : undefined,
-				top: position ? `${position.top}px` : 0,
+				top: position?.top !== undefined ? `${position.top}px` : undefined,
+				bottom: position?.bottom !== undefined ? `${position.bottom}px` : undefined,
 				left: position ? `${position.left}px` : 0,
 				visibility: position ? 'visible' : 'hidden',
 			}}
@@ -426,6 +439,9 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 						)}
 					</div>
 				</div>
+
+				{/* Dev Servers: auto-managed and detected local dev sites */}
+				<DevServersSection theme={theme} activeUrlTab={activeUrlTab} setCopyFlash={setCopyFlash} />
 
 				{/* URL and QR Code Section */}
 				<div className="p-3 border-b" style={{ borderColor: theme.colors.border }}>
