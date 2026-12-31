@@ -20,6 +20,7 @@ import {
 import { COMPOSER_CARD } from '../../../utils/composerCard';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
 import { useResizableAnchoredMenu } from '../../../hooks/ui/useResizableAnchoredMenu';
+import { ModalResizeGrip } from '../../ui/ModalResizeGrip';
 import { ResizeHandles } from '../../ui/ResizeHandles';
 import { isAutoModel } from '../../../../shared/autoModel';
 import { modelChoiceLabel } from '../../../../shared/autoTurn';
@@ -67,7 +68,7 @@ function ModelMenuPortal({
 	/** Handed the class that lets the model list fill the frame. */
 	children: (listClassName: string) => ReactNode;
 }) {
-	const { menuRef, style, handleProps } = useResizableAnchoredMenu(anchorRef, {
+	const { menuRef, style, handleProps, gripProps } = useResizableAnchoredMenu(anchorRef, {
 		resizeKey: 'model-menu',
 		defaultSize: { width: defaultWidth, height: MODEL_MENU_DEFAULT_HEIGHT },
 		minSize: MODEL_MENU_MIN_SIZE,
@@ -94,6 +95,7 @@ function ModelMenuPortal({
 				accentColor={theme.colors.accent}
 				testIdPrefix="model-menu-resize"
 			/>
+			<ModalResizeGrip theme={theme} label="Resize model menu" {...gripProps} />
 		</div>,
 		document.body
 	);

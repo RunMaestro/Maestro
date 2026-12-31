@@ -77,8 +77,15 @@ function renderModelMenu(
 	return screen.getByRole('menu', { name: 'Choose model' });
 }
 
+function resizeGrip() {
+	return screen.getByRole('separator', { name: 'Resize model menu' });
+}
+
 function dragHandle(direction: string, dx: number, dy: number) {
-	const handle = screen.getByTestId(`model-menu-resize-${direction}`);
+	drag(screen.getByTestId(`model-menu-resize-${direction}`), dx, dy);
+}
+
+function drag(handle: HTMLElement, dx: number, dy: number) {
 	fireEvent.mouseDown(handle, { clientX: 500, clientY: 300 });
 	fireEvent.mouseMove(document, { clientX: 500 + dx, clientY: 300 + dy });
 	fireEvent.mouseUp(document);
@@ -154,7 +161,6 @@ describe('ModelEffortPills model menu resize', () => {
 		const menu = renderModelMenu('start');
 		expect(screen.getByTestId('model-menu-resize-n')).toBeTruthy();
 		expect(screen.getByTestId('model-menu-resize-e')).toBeTruthy();
-		expect(screen.getByTestId('model-menu-resize-ne')).toBeTruthy();
 		expect(screen.queryByTestId('model-menu-resize-w')).toBeNull();
 		// The bottom sits the 6px gap above the pill; the left lines up with it.
 		const bottom = `${window.innerHeight - ANCHOR.top + 6}px`;
@@ -164,7 +170,7 @@ describe('ModelEffortPills model menu resize', () => {
 		const startHeight = parseFloat(menu.style.maxHeight);
 		const startWidth = parseFloat(menu.style.width);
 
-		dragHandle('ne', 30, -40);
+		drag(resizeGrip(), 30, -40);
 
 		expect(menu.style.maxHeight).toBe(`${startHeight + 40}px`);
 		expect(menu.style.width).toBe(`${startWidth + 30}px`);
@@ -180,7 +186,6 @@ describe('ModelEffortPills model menu resize', () => {
 		const menu = renderModelMenu('end');
 		expect(screen.getByTestId('model-menu-resize-n')).toBeTruthy();
 		expect(screen.getByTestId('model-menu-resize-w')).toBeTruthy();
-		expect(screen.getByTestId('model-menu-resize-nw')).toBeTruthy();
 		expect(screen.queryByTestId('model-menu-resize-e')).toBeNull();
 		const bottom = `${window.innerHeight - ANCHOR.top + 6}px`;
 		const right = `${window.innerWidth - ANCHOR.right}px`;
@@ -190,7 +195,7 @@ describe('ModelEffortPills model menu resize', () => {
 		const startHeight = parseFloat(menu.style.maxHeight);
 		const startWidth = parseFloat(menu.style.width);
 
-		dragHandle('nw', -30, -40);
+		drag(resizeGrip(), -30, -40);
 
 		expect(menu.style.maxHeight).toBe(`${startHeight + 40}px`);
 		expect(menu.style.width).toBe(`${startWidth + 30}px`);
