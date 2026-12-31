@@ -1,6 +1,10 @@
 import { useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ChatComposerFrame } from '../../src/renderer/components/ChatComposer/ChatComposerFrame';
+import { CrewSquadDraftPicker } from '../../src/renderer/components/Crew/CrewSquadDraftPicker';
+import { PromptComposerModal } from '../../src/renderer/components/PromptComposerModal';
+import { LayerStackProvider } from '../../src/renderer/contexts/LayerStackContext';
+import { useSettingsStore } from '../../src/renderer/stores/settingsStore';
 import { THEMES } from '../../src/shared/themes';
 
 const models = ['fable', 'opencode/crux-alpha-free'];
@@ -67,4 +71,77 @@ function ComposerFixture() {
 	);
 }
 
-createRoot(document.getElementById('root')!).render(<ComposerFixture />);
+function CrewComposerFixture() {
+	const [promptOpen, setPromptOpen] = useState(false);
+
+	return (
+		<LayerStackProvider>
+			<div className="flex" style={{ height: '100dvh', background: theme.colors.bgMain }}>
+				<aside
+					className="relative z-20 shrink-0 p-4 phone:hidden"
+					style={{
+						width: 459,
+						background: theme.colors.bgSidebar,
+						color: theme.colors.textMain,
+					}}
+				>
+					<p>Projects</p>
+					<p>Demo Tab</p>
+				</aside>
+				<main
+					className="relative isolate flex min-w-0 flex-1 flex-col justify-end overflow-hidden p-4"
+					style={{ maxWidth: 410 }}
+				>
+					<ChatComposerFrame
+						raised
+						theme={theme}
+						capabilities={{
+							imageAttach: true,
+							upload: false,
+							voice: false,
+							saveToHistory: false,
+							permission: false,
+							thinking: false,
+							modelEffort: false,
+						}}
+						fold={{ isFolded: false, toggle: () => {} }}
+						textarea={
+							<textarea
+								aria-label="Message"
+								placeholder="Write a message"
+								className="resize-none bg-transparent p-3"
+								style={{ color: theme.colors.textMain }}
+							/>
+						}
+						onOpenPromptComposer={() => setPromptOpen(true)}
+						onSend={() => {}}
+						toolbarExtras={<CrewSquadDraftPicker theme={theme} surface="toolbar" />}
+						sheetExtras={<CrewSquadDraftPicker theme={theme} surface="phone-sheet" />}
+					/>
+				</main>
+				<PromptComposerModal
+					isOpen={promptOpen}
+					onClose={() => setPromptOpen(false)}
+					theme={theme}
+					initialValue="Review the changes"
+					sessionName="Demo Tab"
+					onSubmit={() => {}}
+					onSend={() => {}}
+					setStagedImages={() => {}}
+					onToggleTabSaveToHistory={() => {}}
+					onToggleEnterToSend={() => {}}
+				/>
+			</div>
+		</LayerStackProvider>
+	);
+}
+
+const crew = new URLSearchParams(location.search).has('crew');
+if (crew) {
+	useSettingsStore.setState(({ encoreFeatures }) => ({
+		encoreFeatures: { ...encoreFeatures, crew: true },
+	}));
+}
+createRoot(document.getElementById('root')!).render(
+	crew ? <CrewComposerFixture /> : <ComposerFixture />
+);
