@@ -138,8 +138,30 @@ function withoutTempDir(path: string): string {
 	return `<tmp>${path.match(/[\\/][^\\/]+\.[a-z]{1,4}$/)?.[0] ?? ''}`;
 }
 
-/** Output that differs between two runs of the same failing command. */
-const VOLATILE_PATTERNS: Array<[RegExp, string | ((match: string) => string)]> = [
+type Replacement = [RegExp, string | ((match: string) => string)];
+
+/** Output that differs between two runs of the same failing command, wherever it is. */
+const VOLATILE_PATTERNS: Replacement[] = [
+	// Temp paths, up to a `:line` suffix. The directory is what changes; a file
+	// name says which file failed, so it stays.
+	[/(?:\/private)?\/(?:tmp|var\/folders)\/[^\s:'"`)]+/g, withoutTempDir],
+	[/[A-Za-z]:\\[^\s:'"`]*\\Temp\\[^\s:'"`)]+/gi, withoutTempDir],
+	[/\((node|pid):\d+\)/gi, '($1)'],
+	[/\bpid[ =:]+\d+/gi, 'pid'],
+	[/\bseed[ =:]+\d+/gi, 'seed'],
+	// `duration_ms 12.3` (node:test, TAP) carries its unit in the key.
+	[/\bduration_ms[ =:]+\d+(?:\.\d+)?/gi, 'duration'],
+	// Python's `<Foo object at 0x7f3a>`.
+	[/\bat 0x[0-9a-f]+\b/gi, 'at <addr>'],
+	// A logger's timestamp at the start of a line.
+	[
+		/^\s*\[?(?:\d{4}-\d{2}-\d{2}[T ])?\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?/,
+		'<time>',
+	],
+];
+
+/** Values that change between runs, unless a test is asserting on them. */
+const VOLATILE_VALUES: Replacement[] = [
 	// ISO timestamps, including the `10_20_30_123Z` form npm uses in log names.
 	[
 		/\d{4}-\d{2}-\d{2}[T ]\d{2}[:_]\d{2}(?:[:_]\d{2}(?:[._,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g,
@@ -149,28 +171,29 @@ const VOLATILE_PATTERNS: Array<[RegExp, string | ((match: string) => string)]> =
 	[/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>'],
 	[/\b0x[0-9a-f]+\b/gi, '<addr>'],
 	[/\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/gi, '<hash>'],
-	// Temp paths, up to a `:line` suffix. The directory is what changes; a file
-	// name says which file failed, so it stays.
-	[/(?:\/private)?\/(?:tmp|var\/folders)\/[^\s:'"`)]+/g, withoutTempDir],
-	[/[A-Za-z]:\\[^\s:'"`]*\\Temp\\[^\s:'"`)]+/gi, withoutTempDir],
-	[/\((node|pid):\d+\)/gi, '($1)'],
-	[/\bpid[ =:]+\d+/gi, 'pid'],
 	[/\b(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d+/gi, '$1:<port>'],
-	[/\bseed[ =:]+\d+/gi, 'seed'],
-	// `duration_ms 12.3` (node:test, TAP) carries its unit in the key.
-	[/\bduration_ms[ =:]+\d+(?:\.\d+)?/gi, 'duration'],
 ];
+
+const replaceAll = (line: string, replacements: Replacement[]): string =>
+	replacements.reduce(
+		(text, [pattern, to]) =>
+			typeof to === 'string' ? text.replace(pattern, to) : text.replace(pattern, to),
+		line
+	);
 
 /** How long something took: `12ms`, `1.02 s`, `3 minutes`. */
 const DURATION =
 	/\b\d+(?:\.\d+)?\s?(?:ns|[µu]s|ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b/gi;
 
 /**
- * A line that compares values. A duration in it is the failure itself:
- * "expected 100ms, got 200ms" after "got 500ms" is progress.
+ * A line that compares values. A duration, address or timestamp in it is the
+ * failure itself: "expected 100ms, got 200ms" after "got 500ms" is progress.
  */
 const ASSERTION_LINE =
 	/\b(?:assert\w*|expect\w*|received|actual|got|want(?:ed)?|to be|than|at (?:most|least)|exceed\w*|limit|budget|threshold)\b|[<>]=?\s*\d/i;
+
+/** A line of the expected/received diff that assertion libraries print. */
+const DIFF_LINE = /^\s*[+-]\s/;
 
 /** A failed test's own title line. Its duration is run time, whatever its name says. */
 const FAILED_TITLE_LINE = /^\s*(?:[✗✘✖✕×●]|FAIL(?:ED)?\b|--- FAIL\b|not ok\b)/;
@@ -181,6 +204,24 @@ const FAILED_TITLE_LINE = /^\s*(?:[✗✘✖✕×●]|FAIL(?:ED)?\b|--- FAIL\b|n
  * same failure look new.
  */
 const PASSING_LINE = /^(?:✓|✔|√|PASS\b|ok\b|--- PASS\b)|(?:\bPASSED|\.\.\. ok)$/;
+
+/** A check's output, line by line, reduced to what identifies its failure. */
+export function normalizeGoalVerifyLines(output: string): string[] {
+	const lines: string[] = [];
+	for (const raw of processCarriageReturns(stripAnsiCodes(output)).split('\n')) {
+		let line = replaceAll(raw, VOLATILE_PATTERNS);
+		const isTitle = FAILED_TITLE_LINE.test(line);
+		const asserts = !isTitle && ASSERTION_LINE.test(line);
+		if (!asserts && !(DIFF_LINE.test(line) && !isTitle)) line = replaceAll(line, VOLATILE_VALUES);
+		if (!asserts) {
+			// Jest prints its estimate on some runs and not on others.
+			line = line.replace(DURATION, '<duration>').replace(/, estimated <duration>/g, '');
+		}
+		line = line.replace(/\s+/g, ' ').trim();
+		if (line && !PASSING_LINE.test(line)) lines.push(line);
+	}
+	return lines;
+}
 
 /**
  * Reduce a check's output to what identifies its failure.
@@ -196,23 +237,7 @@ const PASSING_LINE = /^(?:✓|✔|√|PASS\b|ok\b|--- PASS\b)|(?:\bPASSED|\.\.\.
  * the iteration limit and stall detection still bound.
  */
 export function normalizeGoalVerifyOutput(output: string): string {
-	const lines = new Set<string>();
-	for (const raw of processCarriageReturns(stripAnsiCodes(output)).split('\n')) {
-		let line = raw;
-		for (const [pattern, replacement] of VOLATILE_PATTERNS) {
-			line =
-				typeof replacement === 'string'
-					? line.replace(pattern, replacement)
-					: line.replace(pattern, replacement);
-		}
-		if (FAILED_TITLE_LINE.test(line) || !ASSERTION_LINE.test(line)) {
-			// Jest prints its estimate on some runs and not on others.
-			line = line.replace(DURATION, '<duration>').replace(/, estimated <duration>/g, '');
-		}
-		line = line.replace(/\s+/g, ' ').trim();
-		if (line && !PASSING_LINE.test(line)) lines.add(line);
-	}
-	return [...lines].sort().join('\n');
+	return [...new Set(normalizeGoalVerifyLines(output))].sort().join('\n');
 }
 
 /**

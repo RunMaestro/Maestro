@@ -59,18 +59,23 @@ export function useGoalDrivenConfig({
 	// updateSessionWith helper (NOT a hand-rolled setSessions map). Debounced so
 	// typing into the goal/exit fields doesn't thrash the session store.
 	const { debouncedCallback: debouncedPersistGoalConfig, flush: flushGoalConfig } =
-		useDebouncedCallback(() => {
-			updateSessionWith(sessionId, (s) => ({
-				...s,
-				autoRunDriveMode: autoRunMode,
-				autoRunGoalConfig: {
-					goal,
-					exitCriteria,
-					...goalVerifyCommandField(verifyCommand),
-					maxIterations,
-				},
-			}));
-		}, 500);
+		useDebouncedCallback(
+			() => {
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					autoRunDriveMode: autoRunMode,
+					autoRunGoalConfig: {
+						goal,
+						exitCriteria,
+						...goalVerifyCommandField(verifyCommand),
+						maxIterations,
+					},
+				}));
+			},
+			500,
+			// The dialog is replaced when another agent becomes active.
+			{ flushOnUnmount: true }
+		);
 
 	// Save shortly after the user stops editing or switches tabs. Skip the very
 	// first run so seeding from the session doesn't immediately write the same

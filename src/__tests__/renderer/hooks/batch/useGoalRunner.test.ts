@@ -1033,6 +1033,83 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			};
 		});
 
+		it('makes a new run wait for a Kill that is still cleaning up', async () => {
+			let endCheck: (result: null) => void = () => {};
+			runVerify.mockImplementationOnce(() => new Promise((resolve) => (endCheck = resolve)));
+			cancelVerify.mockImplementation(async () => {
+				endCheck(null);
+				return true;
+			});
+			// The first Kill hangs here; a second one goes straight through.
+			let listProcesses: (list: never[]) => void = () => {};
+			const getActiveProcesses = vi
+				.fn()
+				.mockResolvedValue([])
+				.mockImplementationOnce(() => new Promise<never[]>((resolve) => (listProcesses = resolve)));
+			const realProcess = window.maestro.process;
+			window.maestro = {
+				...window.maestro,
+				process: { ...realProcess, getActiveProcesses, kill: vi.fn() },
+			};
+			const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+
+			let first!: Promise<void>;
+			let kill!: Promise<void>;
+			let second!: Promise<void>;
+			await act(async () => {
+				first = result.current.startBatchRun(SESSION_ID, verified(), '/test/folder');
+				await vi.waitFor(() => expect(runVerify).toHaveBeenCalledTimes(1));
+				kill = result.current.killBatchRun(SESSION_ID);
+				await first;
+				// The first run is over and has freed the agent; Kill is not done yet.
+				await vi.waitFor(() => expect(getActiveProcesses).toHaveBeenCalled());
+				await result.current.killBatchRun(SESSION_ID);
+				second = result.current.startBatchRun(SESSION_ID, verified(), '/test/folder');
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+
+			await act(async () => {
+				listProcesses([]);
+				await kill;
+				await second;
+			});
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+			window.maestro = { ...window.maestro, process: realProcess };
+		});
+
+		it('does not start later once it gave up waiting for a Kill', async () => {
+			const realProcess = window.maestro.process;
+			let listProcesses: (list: never[]) => void = () => {};
+			window.maestro = {
+				...window.maestro,
+				process: {
+					...realProcess,
+					kill: vi.fn(),
+					getActiveProcesses: vi.fn(
+						() => new Promise<never[]>((resolve) => (listProcesses = resolve))
+					),
+				},
+			};
+			const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+			vi.useFakeTimers();
+			try {
+				await act(async () => {
+					const kill = result.current.killBatchRun(SESSION_ID);
+					const start = result.current.startBatchRun(SESSION_ID, verified(), '/test/folder');
+					await vi.advanceTimersByTimeAsync(10_000);
+					await start;
+					listProcesses([]);
+					await kill;
+					await vi.advanceTimersByTimeAsync(1000);
+				});
+				expect(mockOnSpawnAgent).not.toHaveBeenCalled();
+			} finally {
+				vi.useRealTimers();
+				window.maestro = { ...window.maestro, process: realProcess };
+			}
+		});
+
 		it('never runs a command for a run that has none', async () => {
 			await run(goalConfig('Ship it', '', null));
 			expect(runVerify).not.toHaveBeenCalled();

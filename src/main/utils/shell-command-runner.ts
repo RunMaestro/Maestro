@@ -50,6 +50,8 @@ export interface ResolveShellSpawnOptions {
 	 * caller record the remote pid and stop the remote process later.
 	 */
 	sshViaStdin?: boolean;
+	/** Arguments for the remote `bash`. Default: `-c <command>`. */
+	remoteArgs?: string[];
 }
 
 export type ResolvedShellSpawn =
@@ -70,7 +72,7 @@ export async function resolveShellSpawn(
 			wrapped = await wrapSpawnWithSsh(
 				{
 					command: 'bash',
-					args: ['-c', command],
+					args: options.remoteArgs ?? ['-c', command],
 					cwd,
 					...(options.remoteEnv && { customEnvVars: options.remoteEnv }),
 					...(options.sshViaStdin && { viaStdin: true }),
@@ -178,6 +180,8 @@ export function runShellSpawn(
 				shell: target.shell,
 				stdio: [target.stdinScript === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
 				...(options.detached && { detached: true }),
+				// The app has no console, so Windows would open one for every command.
+				windowsHide: true,
 			});
 		} catch (error) {
 			resolve({ ...nothing, ended: 'error', error, errorPhase: 'spawn' });

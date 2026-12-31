@@ -7,37 +7,74 @@
  * `src/shared/goalDriven/goalVerification.ts`; this file only produces it.
  */
 
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import type { ChildProcess } from 'child_process';
 import type { GoalVerifyResult, GoalVerifyRunRequest } from '../../shared/goalDriven/types';
 import {
 	GOAL_VERIFY_TIMEOUT_MS,
 	goalVerifyFailureKey,
 	goalVerifyOutputTail,
+	normalizeGoalVerifyLines,
 } from '../../shared/goalDriven/goalVerification';
 import { isWindows } from '../../shared/platformDetection';
 import { effectiveAgentCustomEnvVars } from '../../shared/providerProfiles';
-import { describeSshUnreachable, isSshConnectionFailure } from '../../shared/sshConnection';
-import { tailLines } from '../../shared/stringUtils';
+import {
+	SSH_CONNECTION_FAILED_EXIT_CODE,
+	describeSshUnreachable,
+	isSshConnectionFailure,
+} from '../../shared/sshConnection';
 import { buildChildProcessEnv } from '../process-manager/utils/envBuilder';
 import { unusableCwdReason } from '../process-manager/utils/spawnCwd';
 import { getShellPath } from '../runtime/getShellPath';
 import { logger } from './logger';
 import { killProcessTreeNow } from './processTree';
-import { resolveShellSpawn, runShellSpawn } from './shell-command-runner';
+import {
+	resolveShellSpawn,
+	runShellSpawn,
+	type ShellCommandOutcome,
+	type ShellSpawn,
+} from './shell-command-runner';
 import { newRemotePidFilePath, signalRemoteAgent, withRemotePidRecord } from './ssh-remote-signal';
 import type { SshRemoteSettingsStore } from './ssh-remote-resolver';
+import {
+	REMOTE_EXIT_255_STAND_IN,
+	WINDOWS_NOT_RUN_EXIT,
+	printedMarker,
+	remoteSupervisorArgs,
+	windowsJobSpawn,
+} from './supervised-command';
 
 const LOG_CONTEXT = '[GoalVerify]';
 
-/** Output kept while the command runs. Older output is dropped first. */
+/** Output kept while the command runs. At twice this, the oldest part is dropped. */
 const MAX_RETAINED_OUTPUT_CHARS = 1_000_000;
 
+/** Distinct lines a comparison covers. It bounds memory for a command that never stops printing. */
+const MAX_COMPARED_LINES = 500_000;
+
 /**
- * Lines compared once output was dropped. Where the cut falls is chance, so
- * comparing everything that was kept would make the same failure look new.
+ * Add the lines that identify a failure to `lines`, as hashes. One rule for any
+ * amount of output: a set, so neither the order nor a repeat count matters.
  */
-const COMPARED_LINES_WHEN_CUT = 200;
+function collectComparedLines(lines: Set<string>, output: string): void {
+	for (const line of normalizeGoalVerifyLines(output)) {
+		const hash = createHash('sha256').update(line).digest('base64');
+		if (lines.size >= MAX_COMPARED_LINES && !lines.has(hash)) {
+			// What does not fit may be the part that changed, so match nothing.
+			lines.add(randomUUID());
+			return;
+		}
+		lines.add(hash);
+	}
+}
+
+/**
+ * Where to cut output that has grown too long: after the last line break in its
+ * first part, or at a fixed length when that part is one long line. It depends
+ * on the text alone, never on how the output was split into chunks.
+ */
+const cutPoint = (output: string): number =>
+	output.lastIndexOf('\n', MAX_RETAINED_OUTPUT_CHARS - 1) + 1 || MAX_RETAINED_OUTPUT_CHARS;
 
 /** Wait for output streams a finished command left open in a background process. */
 const STREAM_GRACE_MS = 2000;
@@ -93,21 +130,29 @@ async function execute(
 	const customEnvVars = effectiveAgentCustomEnvVars(request.customEnvVars, request.providerEnvVars);
 	const startTime = Date.now();
 	let output = '';
-	let outputWasCut = false;
+	// Output that is dropped still counts in the comparison.
+	const comparedLines = new Set<string>();
+	// Printed by a wrapper to say what an exit code alone cannot.
+	const marker = `maestro-verify-${randomUUID()}`;
 
 	const toResult = (
 		outcome: Pick<GoalVerifyResult, 'status' | 'exitCode' | 'error'>
 	): GoalVerifyResult => {
-		const compared = outputWasCut ? tailLines(output, COMPARED_LINES_WHEN_CUT).content : output;
+		const fingerprint = () => {
+			const hash = createHash('sha256').update(goalVerifyFailureKey(outcome, ''));
+			// A timeout is compared by being one, whatever it printed.
+			if (outcome.status !== 'timeout') {
+				collectComparedLines(comparedLines, output);
+				for (const line of [...comparedLines].sort()) hash.update(line);
+			}
+			return hash.digest('hex');
+		};
 		const result: GoalVerifyResult = {
 			command,
 			...outcome,
 			durationMs: Date.now() - startTime,
 			output: goalVerifyOutputTail(output),
-			fingerprint:
-				outcome.status === 'passed'
-					? ''
-					: createHash('sha256').update(goalVerifyFailureKey(outcome, compared)).digest('hex'),
+			fingerprint: outcome.status === 'passed' ? '' : fingerprint(),
 		};
 		logger.info(`Verify command ${result.status}`, LOG_CONTEXT, {
 			id,
@@ -138,6 +183,7 @@ async function execute(
 		sshStore,
 		remoteEnv: { ...globalShellEnvVars, ...customEnvVars },
 		sshViaStdin: true,
+		remoteArgs: remoteSupervisorArgs(command, marker),
 	});
 	if (signal.aborted) return null;
 	if (!resolved.ok) return couldNotRun(resolved.message);
@@ -162,28 +208,48 @@ async function execute(
 	};
 
 	let pid: number | undefined;
-	const outcome = await runShellSpawn(target, {
-		timeoutMs: request.timeoutMs ?? GOAL_VERIFY_TIMEOUT_MS,
-		signal,
-		kill,
-		// Its own process group, so a kill also reaches a grandchild whose parent
-		// has already gone. Windows has no groups; taskkill walks the tree.
-		detached: !isWindows(),
-		streamGraceMs: STREAM_GRACE_MS,
-		onStart: (child) => {
-			pid = child.pid;
-		},
-		onOutput: (data) => {
-			output += data;
-			if (output.length > MAX_RETAINED_OUTPUT_CHARS) {
-				output = output.slice(-MAX_RETAINED_OUTPUT_CHARS);
-				outputWasCut = true;
-			}
-		},
-	});
+	const run = (spawn: ShellSpawn) =>
+		runShellSpawn(spawn, {
+			timeoutMs: request.timeoutMs ?? GOAL_VERIFY_TIMEOUT_MS,
+			signal,
+			kill,
+			// Its own process group, so a kill also reaches a grandchild whose parent
+			// has already gone. Windows has no groups; taskkill walks the tree.
+			detached: !isWindows(),
+			streamGraceMs: STREAM_GRACE_MS,
+			onStart: (child) => {
+				pid = child.pid;
+			},
+			onOutput: (data) => {
+				output += data;
+				while (output.length > 2 * MAX_RETAINED_OUTPUT_CHARS) {
+					const cut = cutPoint(output);
+					collectComparedLines(comparedLines, output.slice(0, cut));
+					output = output.slice(cut);
+				}
+			},
+		});
+
+	let outcome: ShellCommandOutcome;
+	if (isWindows() && !target.sshRemote) {
+		outcome = await run(windowsJobSpawn(target, command, marker));
+		// No job object here: run it without one rather than not at all.
+		if (
+			outcome.ended === 'error' ||
+			(outcome.exitCode === WINDOWS_NOT_RUN_EXIT && printedMarker(output, marker))
+		) {
+			logger.warn('Verify command runs without a job object', LOG_CONTEXT, { id });
+			output = '';
+			comparedLines.clear();
+			outcome = await run(target);
+		}
+	} else {
+		outcome = await run(target);
+	}
 
 	// A check that starts a server and forgets it would leave one per iteration.
-	if (outcome.leftProcessesRunning && pid && !isWindows()) {
+	// Windows and SSH commands clean up after themselves (supervised-command.ts).
+	if (outcome.ended === 'exit' && pid && !isWindows() && !target.sshRemote) {
 		killProcessTreeNow(pid, { sessionId: id, label: 'goal verify leftovers' });
 	}
 
@@ -197,6 +263,14 @@ async function execute(
 				outcome.error instanceof Error ? outcome.error.message : String(outcome.error)
 			);
 		case 'exit':
+			if (
+				target.sshRemote &&
+				outcome.exitCode === REMOTE_EXIT_255_STAND_IN &&
+				printedMarker(output, marker)
+			) {
+				output = output.replace(marker, '').trimEnd();
+				return toResult({ status: 'failed', exitCode: SSH_CONNECTION_FAILED_EXIT_CODE });
+			}
 			if (outcome.exitCode === 0) return toResult({ status: 'passed', exitCode: 0 });
 			if (target.sshRemote && isSshConnectionFailure(outcome.exitCode ?? '')) {
 				return couldNotRun(describeSshUnreachable(target.sshRemote, output));
