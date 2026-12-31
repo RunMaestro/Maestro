@@ -1113,27 +1113,33 @@ describe('cot-export/config-store', () => {
 			store.setAgentConfig(AGENT, { enabled: true, folder: logs });
 		});
 
+		/** Lets the clock run, and waits for the save it started to reach the disk. */
+		const runClock = async (ms: number): Promise<void> => {
+			vi.advanceTimersByTime(ms);
+			await store.settled();
+		};
+
 		/** The head a start of the app would read from disk. */
 		const headOnDisk = (): string | undefined =>
 			readDisk((reader) => reader.getChainState(AGENT, logs)?.head);
 
-		it('saves a new head at the next beat, and not before', () => {
+		it('saves a new head at the next beat, and not before', async () => {
 			store.setChainHead(AGENT, { folder: logs, head: HASH_A, chainSeq: 0 });
-			vi.advanceTimersByTime(PERSIST_INTERVAL_MS - 1);
+			await runClock(PERSIST_INTERVAL_MS - 1);
 			expect(headOnDisk()).toBe(COT_GENESIS_HASH);
 
-			vi.advanceTimersByTime(1);
+			await runClock(1);
 			expect(headOnDisk()).toBe(HASH_A);
 			expect(PERSIST_INTERVAL_MS).toBe(2000);
 		});
 
-		it('saves at every beat whether or not anything changed, and never the same bytes twice', () => {
+		it('saves at every beat whether or not anything changed, and never the same bytes twice', async () => {
 			const seen = new Set([fs.readFileSync(storeFile(), 'utf8')]);
 
 			for (let beat = 0; beat < 4; beat++) {
 				// Removed, so that a file here after the beat is a file it wrote.
 				fs.rmSync(storeFile());
-				vi.advanceTimersByTime(PERSIST_INTERVAL_MS);
+				await runClock(PERSIST_INTERVAL_MS);
 				expect(fs.existsSync(storeFile())).toBe(true);
 				seen.add(fs.readFileSync(storeFile(), 'utf8'));
 			}
@@ -1143,11 +1149,11 @@ describe('cot-export/config-store', () => {
 			expect(headOnDisk()).toBe(COT_GENESIS_HASH);
 		});
 
-		it('beats the same for an agent that is switched off', () => {
+		it('beats the same for an agent that is switched off', async () => {
 			store.setAgentConfig(AGENT, { enabled: false, folder: logs });
 			fs.rmSync(storeFile());
 
-			vi.advanceTimersByTime(PERSIST_INTERVAL_MS);
+			await runClock(PERSIST_INTERVAL_MS);
 
 			expect(fs.existsSync(storeFile())).toBe(true);
 			expect(readDisk((reader) => reader.isEnabled(AGENT))).toBe(false);
@@ -1158,7 +1164,7 @@ describe('cot-export/config-store', () => {
 			store.recordError(AGENT, 'The folder is gone.', START + 6);
 			expect((await readDisk((reader) => reader.getStatus(AGENT))).lastWriteAt).toBeUndefined();
 
-			vi.advanceTimersByTime(PERSIST_INTERVAL_MS);
+			await runClock(PERSIST_INTERVAL_MS);
 			const status = await readDisk((reader) => reader.getStatus(AGENT));
 			expect(status.lastWriteAt).toBe(START + 5);
 			expect(status.lastError).toEqual({ message: 'The folder is gone.', at: START + 6 });
@@ -1170,22 +1176,22 @@ describe('cot-export/config-store', () => {
 			expect(headOnDisk()).toBe(HASH_A);
 		});
 
-		it('stops beating once it is disposed, and can still be flushed', () => {
+		it('stops beating once it is disposed, and can still be flushed', async () => {
 			store.dispose();
 			store.setChainHead(AGENT, { folder: logs, head: HASH_A, chainSeq: 0 });
 			fs.rmSync(storeFile());
 
-			vi.advanceTimersByTime(10 * PERSIST_INTERVAL_MS);
+			await runClock(10 * PERSIST_INTERVAL_MS);
 			expect(fs.existsSync(storeFile())).toBe(false);
 
 			store.flushSync();
 			expect(headOnDisk()).toBe(HASH_A);
 		});
 
-		it('does not bring back a data folder that is gone', () => {
+		it('does not bring back a data folder that is gone', async () => {
 			fs.rmSync(dataDir, { recursive: true, force: true });
 
-			vi.advanceTimersByTime(PERSIST_INTERVAL_MS);
+			await runClock(PERSIST_INTERVAL_MS);
 			store.flushSync();
 
 			expect(fs.existsSync(dataDir)).toBe(false);
@@ -1197,7 +1203,7 @@ describe('cot-export/config-store', () => {
 			store.setChainHead(AGENT, { folder: logFolder('elsewhere'), head: HASH_A, chainSeq: 0 });
 			store.recordWrite(OTHER_AGENT, START);
 			store.recordError(OTHER_AGENT, 'nothing', START);
-			vi.advanceTimersByTime(PERSIST_INTERVAL_MS);
+			await runClock(PERSIST_INTERVAL_MS);
 
 			expect(store.getChains(OTHER_AGENT)).toEqual({ current: null, past: [] });
 			expect(store.getChains(AGENT).current?.head).toBe(COT_GENESIS_HASH);
@@ -1210,16 +1216,36 @@ describe('cot-export/config-store', () => {
 			});
 		});
 
-		it('keeps a change in memory when the save fails, and saves it at the next beat', () => {
+		it('keeps a change in memory when the save fails, and saves it at the next beat', async () => {
 			electronMock.state.encryptThrows = true;
 			store.setChainHead(AGENT, { folder: logs, head: HASH_A, chainSeq: 0 });
-			expect(() => vi.advanceTimersByTime(PERSIST_INTERVAL_MS)).not.toThrow();
+			await runClock(PERSIST_INTERVAL_MS);
 			expect(store.getChainState(AGENT, logs)?.head).toBe(HASH_A);
 
 			electronMock.state.encryptThrows = false;
 			expect(headOnDisk()).toBe(COT_GENESIS_HASH);
-			vi.advanceTimersByTime(PERSIST_INTERVAL_MS);
+			await runClock(PERSIST_INTERVAL_MS);
 			expect(headOnDisk()).toBe(HASH_A);
+		});
+
+		it('drops a beat that a later save has overtaken', async () => {
+			// The beat is still on its way to disk when the person makes a change.
+			vi.advanceTimersByTime(PERSIST_INTERVAL_MS);
+			store.setAgentConfig(AGENT, { enabled: false, folder: logs });
+			await store.settled();
+
+			expect(readDisk((reader) => reader.isEnabled(AGENT))).toBe(false);
+			expect(fs.readdirSync(dataDir)).toEqual([path.basename(storeFile())]);
+		});
+
+		it('writes by the clock the bytes a save at once writes', async () => {
+			await runClock(PERSIST_INTERVAL_MS);
+			const byClock = fs.readFileSync(storeFile(), 'utf8');
+			store.flushSync();
+			const atOnce = fs.readFileSync(storeFile(), 'utf8');
+
+			const shape = (raw: string): string => raw.replace(/"[A-Za-z0-9+/=]{16,}"/, '"..."');
+			expect(shape(byClock)).toBe(shape(atOnce));
 		});
 	});
 
