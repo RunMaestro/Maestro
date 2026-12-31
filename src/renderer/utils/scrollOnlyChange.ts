@@ -3,8 +3,9 @@
  *
  * The sessions store is one file, so any save rewrites all of it: tens of
  * megabytes on a profile with a lot of history. A scroll offset is not worth
- * that on its own. `useDebouncedPersistence` asks here before it arms a save, and
- * a scroll-only change rides along with the next real one instead (issue #2520).
+ * that on its own. `useDebouncedPersistence` asks here before it arms a save and
+ * again when it picks the agents to write, so the offset rides along with the next
+ * real change to its agent instead (issue #2520).
  */
 
 import type { AITab, FilePreviewTab, Session } from '../types';

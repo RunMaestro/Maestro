@@ -29,8 +29,8 @@
  * - Flush-on-unmount to prevent data loss
  * - isPending state for UI feedback
  * - flushNow() for immediate persistence at critical moments
- * - A scroll-only change never starts a save: it goes out with the next real
- *   change, or when the app closes
+ * - A scroll-only change never saves its agent: the offset goes out with the
+ *   next real change to that agent, and is lost if the app closes first
  */
 
 import { useEffect, useRef, useCallback, useState } from 'react';
@@ -355,7 +355,9 @@ function diffSessions(
 	for (const session of curr) {
 		currIds.add(session.id);
 		const prevSession = prevById.get(session.id);
-		if (!prevSession || prevSession !== session) {
+		// An agent that only scrolled is not worth a write, and this window's copy
+		// can be older than the one another window saved.
+		if (!prevSession || !isScrollOnlyChange([prevSession], [session])) {
 			dirty.push(session);
 		}
 	}
@@ -614,7 +616,8 @@ export function useDebouncedPersistence(
 			if (state.sessions === prevState.sessions) return;
 			// Any save rewrites the whole sessions file, so a scroll does not start
 			// one, and does not push back one already armed. `sessionsRef` holds the
-			// new offset, so the next flush carries it. A crash loses only the offset.
+			// new offset, so the next real change to that agent carries it. Closing the
+			// app before then loses only the offset.
 			// After a failed save every change retries it, a scroll included.
 			if (!saveFailedRef.current && isScrollOnlyChange(prevState.sessions, state.sessions)) {
 				return;
@@ -669,11 +672,7 @@ export function useDebouncedPersistence(
 	// Flush on beforeunload (app closing)
 	useEffect(() => {
 		const handleBeforeUnload = () => {
-			// A scroll-only change leaves `isPending` false, so compare the trees too.
-			const hasUnsavedScroll =
-				previouslyPersistedRef.current !== null &&
-				previouslyPersistedRef.current !== sessionsRef.current;
-			if (isPendingRef.current || hasUnsavedScroll) {
+			if (isPendingRef.current) {
 				// Synchronous flush for beforeunload - uses the same dirty-only
 				// path as the debounce timer (see persistInternal).
 				// Swallow rejections: the window is closing, there's no caller

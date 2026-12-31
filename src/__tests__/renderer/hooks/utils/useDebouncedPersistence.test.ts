@@ -2897,14 +2897,47 @@ describe('useDebouncedPersistence', () => {
 			expect(savedTab()).toMatchObject({ scrollTop: 420, inputValue: 'draft' });
 		});
 
-		it('is saved when the app closes', async () => {
+		it('does not save when the app closes', async () => {
 			await mountWithBaseline();
 
 			patchTab({ scrollTop: 420 });
 			await act(async () => void window.dispatchEvent(new Event('beforeunload')));
 
-			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
-			expect(savedTab()).toMatchObject({ scrollTop: 420 });
+			expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+			expect(window.maestro.sessions.setAll).not.toHaveBeenCalled();
 		});
+
+		// The scrolled agent may now belong to another window, which holds newer data.
+		it.each(['debounce', 'close', 'unmount', 'flushNow'])(
+			'leaves an agent that only scrolled out of a save of another agent (%s)',
+			async (trigger) => {
+				seedSessions([
+					makeSession({ id: 's1', aiTabs: [makeTab({ id: 't1', logs })] }),
+					makeSession({ id: 's2', aiTabs: [makeTab({ id: 't2', logs })] }),
+				]);
+				const hook = renderPersistence(makeInitialLoadRef(true));
+				patchTab({ inputValue: 'baseline' });
+				await wait(DEFAULT_DEBOUNCE_DELAY);
+				vi.mocked(window.maestro.sessions.setMany).mockClear();
+
+				patchTab({ scrollTop: 420 });
+				act(() => {
+					useSessionStore.setState((state) => ({
+						sessions: state.sessions.map((session) =>
+							session.id === 's2' ? { ...session, name: 'Renamed' } : session
+						),
+					}));
+				});
+				if (trigger === 'debounce') await wait(DEFAULT_DEBOUNCE_DELAY);
+				if (trigger === 'close')
+					await act(async () => void window.dispatchEvent(new Event('beforeunload')));
+				if (trigger === 'unmount') await act(async () => hook.unmount());
+				if (trigger === 'flushNow') await act(async () => hook.result.current.flushNow());
+
+				const calls = vi.mocked(window.maestro.sessions.setMany).mock.calls;
+				expect(calls).toHaveLength(1);
+				expect(calls[0][0].map((session) => session.id)).toEqual(['s2']);
+			}
+		);
 	});
 });
