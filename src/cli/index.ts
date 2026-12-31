@@ -2787,7 +2787,8 @@ registerSubcommands(
 				'-t, --type <type>': [`Agent type (${CREATE_AGENT_TYPES.join(', ')})`, 'claude-code'],
 				'--kind <kind>': 'Session kind: agent (default) | conversation (Studio quick thread)',
 				'-g, --group <id>': 'Group ID to assign the agent to',
-				'--nudge <message>': 'Nudge message appended to every user message',
+				'--nudge <message>':
+					'Nudge message appended to every message you type (not to dispatch or automation)',
 				'--new-session-message <message>': 'Message prefixed to first message in new sessions',
 				'--custom-path <path>': 'Custom binary path for the agent',
 				'--custom-args <args>': 'Custom CLI arguments for the agent',
@@ -2919,7 +2920,8 @@ registerSubcommands(
 				'--ssh-cwd <path>': 'Working directory override on the SSH remote',
 				'--sync-history-to-remote <bool>':
 					'Sync history entries to .maestro/history/ on the remote host (true/false)',
-				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
+				'--nudge <message>':
+					'Nudge message appended to every message you type (not to dispatch or automation; empty string clears)',
 				'--new-session-message <message>':
 					'Message prefixed to the first message of new sessions (empty string clears)',
 				'--custom-path <path>': 'Override the agent binary path (empty string clears)',
