@@ -9,6 +9,7 @@
  *   - Closed/named starred sessions matched to a loaded parent agent become rows
  *   - Closed-twin suppression: a closed row is dropped when its conversation is
  *     already open as a tab (regression - duplicate row on aged-out star restore)
+ *   - A starred tab that lost its provider session is one row, and gets it back
  *   - Project-path normalization when matching a closed session to its parent
  *   - Rows are sorted by display name; section disabled yields an empty list
  *   - activateStarredItem focuses an open tab, and offers to remove an aged-out star
@@ -169,6 +170,220 @@ describe('useStarredItems', () => {
 			await Promise.resolve();
 		});
 		expect(result.current.starredItems.some((i) => i.kind === 'closed')).toBe(false);
+	});
+
+	it('gives a starred tab its lost session back and shows one row for it', async () => {
+		mockNamedSessions([makeNamed({ agentSessionId: 'asid-old', sessionName: 'Leaderboard' })]);
+		useSessionStore.setState({
+			sessions: [
+				makeSession({
+					id: 's1',
+					aiTabs: [
+						{ id: 't1', starred: true, agentSessionId: null, name: 'Leaderboard', state: 'idle' },
+					] as never,
+				}),
+			],
+		} as never);
+
+		const { result } = renderHook(() => useStarredItems({}));
+
+		await waitFor(() =>
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBe('asid-old')
+		);
+		expect(result.current.starredItems).toHaveLength(1);
+		expect(result.current.starredItems[0]).toMatchObject({ kind: 'open', tabId: 't1' });
+	});
+
+	it('does not guess a session when two closed ones share the tab name', async () => {
+		mockNamedSessions([
+			makeNamed({ agentSessionId: 'asid-a', sessionName: 'Leaderboard' }),
+			makeNamed({ agentSessionId: 'asid-b', sessionName: 'Leaderboard' }),
+		]);
+		useSessionStore.setState({
+			sessions: [
+				makeSession({
+					id: 's1',
+					aiTabs: [
+						{ id: 't1', starred: true, agentSessionId: null, name: 'Leaderboard', state: 'idle' },
+					] as never,
+				}),
+			],
+		} as never);
+
+		const { result } = renderHook(() => useStarredItems({}));
+		await act(async () => {
+			await Promise.resolve();
+		});
+
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
+		expect(result.current.starredItems.map((i) => i.kind)).toEqual(['open']);
+	});
+
+	it.each([
+		[
+			'a provider switch parked its session',
+			{ providerSessions: { codex: { agentSessionId: 'x' } } },
+			{},
+		],
+		['the agent runs over SSH', {}, { sessionSshRemoteConfig: { enabled: true, remoteId: 'r' } }],
+		['the provider cannot restore a deleted transcript', {}, { toolType: 'codex' }],
+	])('does not give a tab a session back when %s', async (_why, tab, agent) => {
+		mockNamedSessions([
+			makeNamed({
+				agentId: (agent as { toolType?: string }).toolType ?? 'claude-code',
+				agentSessionId: 'asid-old',
+				sessionName: 'Leaderboard',
+			}),
+		]);
+		useSessionStore.setState({
+			sessions: [
+				makeSession({
+					id: 's1',
+					...(agent as Partial<Session>),
+					aiTabs: [
+						{
+							id: 't1',
+							starred: true,
+							agentSessionId: null,
+							name: 'Leaderboard',
+							state: 'idle',
+							...tab,
+						},
+					] as never,
+				}),
+			],
+		} as never);
+
+		renderHook(() => useStarredItems({}));
+		await act(async () => {
+			await Promise.resolve();
+		});
+
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
+	});
+
+	const reportTab = { id: 't2', starred: true, agentSessionId: 'asid-b', name: 'Report' };
+	it.each([
+		['its own snoozed tab holds', { snoozedTabs: [{ type: 'ai', tab: reportTab }] }, null],
+		['another agent in the folder holds', {}, { aiTabs: [reportTab] }],
+		[
+			'another agent in the folder parked under a second provider',
+			{},
+			{
+				toolType: 'codex',
+				aiTabs: [
+					{
+						...reportTab,
+						agentSessionId: null,
+						providerSessions: { 'claude-code': { agentSessionId: 'asid-b' } },
+					},
+				],
+			},
+		],
+		['an agent in the folder may hold in another window', {}, { aiTabs: [] }],
+	])('does not take a session that %s', async (_why, own, other) => {
+		mockNamedSessions([makeNamed({ agentSessionId: 'asid-b', sessionName: 'Report' })]);
+		useSessionStore.setState({
+			sessions: [
+				makeSession({
+					id: 'a',
+					aiTabs: [
+						{ id: 't1', starred: true, agentSessionId: null, name: 'Report', state: 'idle' },
+					] as never,
+					...(own as unknown as Partial<Session>),
+				}),
+				...(other ? [makeSession({ id: 'b', ...(other as unknown as Partial<Session>) })] : []),
+			],
+		} as never);
+
+		renderHook(() => useStarredItems({}));
+		await act(async () => {
+			await Promise.resolve();
+		});
+
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
+	});
+
+	it('does not put back a session the provider reports missing after the listing', async () => {
+		mockNamedSessions([makeNamed({ agentSessionId: 'asid-old', sessionName: 'Leaderboard' })]);
+		const withTab = (tab: Record<string, unknown>) =>
+			useSessionStore.setState({
+				sessions: [
+					makeSession({
+						id: 's1',
+						aiTabs: [
+							{ id: 't1', starred: true, name: 'Leaderboard', state: 'idle', ...tab },
+						] as never,
+					}),
+				],
+			} as never);
+		withTab({ agentSessionId: 'asid-old' });
+
+		const { rerender } = renderHook(({ ownsSession }) => useStarredItems({ ownsSession }), {
+			initialProps: { ownsSession: () => true },
+		});
+		await act(async () => {
+			await Promise.resolve();
+		});
+		act(() => withTab({ agentSessionId: null }));
+		act(() => withTab({ agentSessionId: null, hasUnread: true }));
+		// Moving agents between windows changes ownership, not the listing.
+		rerender({ ownsSession: () => true });
+
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
+	});
+
+	it('shows only the resumable tab when its lost twin is also open', async () => {
+		mockNamedSessions([makeNamed({ agentSessionId: 'asid-old', sessionName: 'Leaderboard' })]);
+		useSessionStore.setState({
+			sessions: [
+				makeSession({
+					id: 's1',
+					aiTabs: [
+						{ id: 'lost', starred: true, agentSessionId: null, name: 'Leaderboard' },
+						{ id: 'live', starred: true, agentSessionId: 'asid-1', name: 'Leaderboard' },
+					] as never,
+				}),
+			],
+		} as never);
+
+		const { result } = renderHook(() => useStarredItems({}));
+		await act(async () => {
+			await Promise.resolve();
+		});
+
+		expect(result.current.starredItems).toHaveLength(1);
+		expect(result.current.starredItems[0]).toMatchObject({ kind: 'open', tabId: 'live' });
+	});
+
+	it('hides a closed session an open starred tab has moved on from, per agent', async () => {
+		mockNamedSessions([
+			makeNamed({ agentSessionId: 'asid-old', sessionName: 'Visualization' }),
+			makeNamed({
+				agentSessionId: 'asid-other',
+				sessionName: 'Visualization',
+				projectPath: '/proj-2',
+			}),
+		]);
+		useSessionStore.setState({
+			sessions: [
+				makeSession({
+					id: 's1',
+					aiTabs: [
+						{ id: 't1', starred: true, agentSessionId: 'asid-new', name: 'Visualization' },
+					] as never,
+				}),
+				makeSession({ id: 's2', projectRoot: '/proj-2' }),
+			],
+		} as never);
+
+		const { result } = renderHook(() => useStarredItems({}));
+
+		await waitFor(() => expect(result.current.starredItems).toHaveLength(2));
+		expect(result.current.starredItems.map((i) => [i.kind, i.parentSessionId]).sort()).toEqual([
+			['closed', 's2'],
+			['open', 's1'],
+		]);
 	});
 
 	it('matches a closed session to its parent ignoring trailing-slash differences', async () => {

@@ -322,29 +322,45 @@ export async function restoreStarredTranscript(args: {
 	const { agentId, projectPath, sessionId } = args;
 	try {
 		const dest = resolveLocalSourcePath(agentId, projectPath, sessionId);
-		if (!dest) return false;
-
-		// Provider file already present -> nothing to restore.
-		try {
-			await fs.stat(dest);
-			return false;
-		} catch {
-			// fall through to restore attempt
-		}
-
-		const mirror = mirrorFilePath(agentId, sessionId);
-		try {
-			await fs.stat(mirror);
-		} catch {
-			return false; // no mirror to restore from
-		}
-
-		await atomicCopyFile(mirror, dest);
-		logger.info(`Rehydrated aged-out transcript ${agentId}/${sessionId} from mirror`, LOG_CONTEXT);
-		return true;
+		return dest ? await restoreTranscriptMirrorTo({ agentId, sessionId, dest }) : false;
 	} catch (err) {
 		captureException(err, { extra: { context: 'restoreStarredTranscript', agentId, sessionId } });
 		return false;
+	}
+}
+
+/**
+ * {@link restoreStarredTranscript} for a caller that knows the exact file the
+ * provider will read. An agent on a non-default account keeps its transcripts
+ * under that account's directory, which `getSessionPath()` does not know.
+ *
+ * Returns false when there is nothing to restore. Throws when a mirror exists
+ * and could not be copied, so a caller never takes that for a lost conversation.
+ */
+export async function restoreTranscriptMirrorTo(args: {
+	agentId: string;
+	sessionId: string;
+	dest: string;
+}): Promise<boolean> {
+	const { agentId, sessionId, dest } = args;
+	// Provider file already present -> nothing to restore.
+	if (await fileExists(dest)) return false;
+	const mirror = mirrorFilePath(agentId, sessionId);
+	if (!(await fileExists(mirror))) return false;
+
+	await atomicCopyFile(mirror, dest);
+	logger.info(`Rehydrated aged-out transcript ${agentId}/${sessionId} from mirror`, LOG_CONTEXT);
+	return true;
+}
+
+/** Whether a file is there. Any failure other than "not found" is rethrown. */
+async function fileExists(filePath: string): Promise<boolean> {
+	try {
+		await fs.stat(filePath);
+		return true;
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw err;
 	}
 }
 
