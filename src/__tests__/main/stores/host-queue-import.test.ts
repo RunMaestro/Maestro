@@ -75,6 +75,13 @@ describe('messages a headless host left waiting', () => {
 		expect(fs.existsSync(file())).toBe(false);
 	});
 
+	it('keep the model source they were to run on', () => {
+		const runOn = { type: 'source', endpointId: 'local', model: 'qwen3:latest' };
+		leave([{ item: item('m1', { turnSettings: { model: 'opus', runOn } }) }]);
+		run();
+		expect(queue()[1]).toMatchObject({ turnSettings: { model: 'opus', runOn } });
+	});
+
 	it('are never sent twice: one that ran, one already here, and one that may have been sent', () => {
 		leave([
 			{ item: item('ran') },

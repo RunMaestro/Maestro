@@ -5,13 +5,14 @@
  * (`waiting-turns-handover.ts`) without loading the turn service.
  */
 
-import type { RunOnTarget } from '../../local-models/run-on';
+import { parseRunOnTarget, type RunOnTarget } from '../../local-models/run-on';
 import {
 	normalizeTurnOverrides,
 	parseQueuedTurnSettings,
 	type QueuedTurnSettingsWire,
 	type TurnOverrides,
 } from '../client/types';
+import { isRecord } from '../../typeGuards';
 import type { QueueItem } from '../turns/queue';
 
 /** One queued message, as the runtime holds it. */
@@ -67,15 +68,22 @@ export function parseSavedItem(raw: Record<string, unknown>): TurnItem | undefin
 	const string = (key: 'originHost' | 'agentContext' | 'agentNotes' | 'entryId' | 'byPianola') =>
 		typeof raw[key] === 'string' && raw[key] ? { [key]: raw[key] as string } : {};
 	const overrides = normalizeTurnOverrides(raw.overrides);
+	// Where it was to run is not a wire field, so the wire parser leaves it out. A row that names a
+	// place nobody can read is held: running it anywhere else would be a guess, at the user's cost.
+	const savedRunOn = isRecord(raw.turnSettings) ? raw.turnSettings.runOn : undefined;
+	const runOn = savedRunOn === undefined ? undefined : parseRunOnTarget(savedRunOn);
 	return {
 		id,
 		tabId,
 		text,
 		queuedAt: typeof queuedAt === 'number' ? queuedAt : 0,
-		turnSettings: parseQueuedTurnSettings(raw.turnSettings) ?? {},
+		turnSettings: {
+			...parseQueuedTurnSettings(raw.turnSettings),
+			...(runOn?.ok ? { runOn: runOn.target } : {}),
+		},
 		settingsProvider: typeof raw.settingsProvider === 'string' ? raw.settingsProvider : '',
 		readOnly: raw.readOnly === true,
-		...(raw.paused === true ? { paused: true } : {}),
+		...(raw.paused === true || runOn?.ok === false ? { paused: true } : {}),
 		...(raw.forceParallel === true ? { forceParallel: true } : {}),
 		...(images.length > 0
 			? { images, imageBytes: typeof raw.imageBytes === 'number' ? raw.imageBytes : 0 }

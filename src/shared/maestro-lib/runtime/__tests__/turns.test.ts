@@ -2706,6 +2706,44 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			expect(await queued(second)).toEqual([{ tabId: 't2', text: 'held', paused: true }]);
 		});
 
+		it('keeps the model source of a waiting message over a restart, and never runs it elsewhere', async () => {
+			const row = (id: string, tabId: string, runOn: unknown) => ({
+				item: {
+					id,
+					tabId,
+					text: id,
+					queuedAt: T0,
+					turnSettings: { model: 'opus', runOn },
+					settingsProvider: 'claude-code',
+					readOnly: false,
+				},
+			});
+			fs.writeFileSync(
+				path.join(dir, QUEUE_FILE),
+				JSON.stringify({
+					version: 1,
+					agents: {
+						a1: [
+							row('on a source', 't1', { type: 'source', endpointId: 'local', model: 'qwen3' }),
+							row('damaged source', 't2', { type: 'source' }),
+						],
+					},
+				})
+			);
+			const runtime = await start([seedAgent()], { deps: timedDeps() });
+
+			// This host cannot prepare a source, so the first is refused and held, not sent to Claude.
+			await vi.waitFor(
+				async () =>
+					expect(await queued(runtime)).toEqual([
+						{ tabId: 't1', text: 'on a source', paused: true },
+						{ tabId: 't2', text: 'damaged source', paused: true },
+					]),
+				POLL
+			);
+			expect(launched).toEqual([]);
+		});
+
 		it('holds a message whose start the last host did not live to record, and drops one it did', async () => {
 			const item = (id: string, tabId: string, text: string) => ({
 				id,
