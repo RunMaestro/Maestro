@@ -97,7 +97,8 @@ try {
 	$start.UseShellExecute = $false
 	$process = [Diagnostics.Process]::Start($start)
 } catch {
-	[Console]::Error.WriteLine(${psQuote(notRunMarker)})
+	# A cmdlet, because constrained language mode refuses [Console] as well.
+	Write-Output ${psQuote(notRunMarker)}
 	exit ${WINDOWS_NOT_RUN_EXIT}
 }
 $process.WaitForExit()

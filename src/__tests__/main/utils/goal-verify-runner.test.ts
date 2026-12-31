@@ -7,6 +7,7 @@
  * @file src/main/utils/goal-verify-runner.ts
  */
 
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -30,6 +31,11 @@ vi.mock('../../../main/utils/ssh-remote-signal', async (importOriginal) => ({
 }));
 
 import { isWindows } from '../../../shared/platformDetection';
+import {
+	WINDOWS_NOT_RUN_EXIT,
+	printedMarker,
+	windowsJobSpawn,
+} from '../../../main/utils/supervised-command';
 import { buildShellCommand } from '../../../main/utils/shell-escape';
 import {
 	cancelAllGoalVerify,
@@ -190,9 +196,12 @@ describe.skipIf(isWindows())('runGoalVerify', () => {
 	});
 
 	it('matches nothing when there is more output than it can compare', async () => {
-		const flood = () => runGoalVerify(request('seq 1 500010; exit 1'));
-		const [first, second] = [await flood(), await flood()];
+		const flood = (command: string) => runGoalVerify(request(`${command}; exit 1`));
+		const [first, second] = [await flood('seq 1 500010'), await flood('seq 1 500010')];
 		expect(second?.fingerprint).not.toBe(first?.fingerprint);
+		// Exactly at the limit, a repeated line is nothing new.
+		const [full, repeated] = [await flood('seq 1 500000'), await flood('seq 1 500000; echo 1')];
+		expect(repeated?.fingerprint).toBe(full?.fingerprint);
 	}, 30_000);
 
 	it('compares one very long line the same however it arrives', async () => {
@@ -372,6 +381,26 @@ if (process.argv[2] !== 'wait') process.exit(4);`
 		const result = await runGoalVerify(check('w3', 'node leave.js'));
 		expect(result).toMatchObject({ status: 'failed', exitCode: 4, output: 'left one' });
 		await vi.waitFor(() => expect(alive(childPid())).toBe(false), { timeout: 10_000 });
+	}, 60_000);
+
+	it('says so when PowerShell is locked down and the command was not run', () => {
+		const spawnable = windowsJobSpawn(
+			{ command: '', args: [], cwd: dir, env: process.env, shell: true, sshRemote: null },
+			'echo ran',
+			'NOT-RUN'
+		);
+		const script = spawnable.args[spawnable.args.length - 1];
+		const result = spawnSync(
+			spawnable.command,
+			[
+				...spawnable.args.slice(0, -1),
+				`$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n${script}`,
+			],
+			{ encoding: 'utf8', windowsHide: true }
+		);
+		expect(result.status).toBe(WINDOWS_NOT_RUN_EXIT);
+		expect(printedMarker(result.stdout, 'NOT-RUN')).toBe(true);
+		expect(result.stdout).not.toMatch(/^ran/m);
 	}, 60_000);
 
 	it('ends the whole tree on cancel', async () => {

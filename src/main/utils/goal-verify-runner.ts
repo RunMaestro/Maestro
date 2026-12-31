@@ -58,12 +58,13 @@ const MAX_COMPARED_LINES = 500_000;
  */
 function collectComparedLines(lines: Set<string>, output: string): void {
 	for (const line of normalizeGoalVerifyLines(output)) {
-		if (lines.size >= MAX_COMPARED_LINES) {
+		const hash = createHash('sha256').update(line).digest('base64');
+		if (lines.size >= MAX_COMPARED_LINES && !lines.has(hash)) {
 			// What does not fit may be the part that changed, so match nothing.
 			lines.add(randomUUID());
 			return;
 		}
-		lines.add(createHash('sha256').update(line).digest('base64'));
+		lines.add(hash);
 	}
 }
 
