@@ -237,7 +237,7 @@ Choose Goal-Driven when the user describes an open-ended objective ("keep improv
 {{MAESTRO_CLI_PATH}} goal-run {{AGENT_ID}} "Fix the failing auth tests" --verify "npm run lint && npm test"
 ```
 
-Try the command first with `{{MAESTRO_CLI_PATH}} goal-verify {{AGENT_ID}} "<command>"`. It should fail now. If it already passes, it proves nothing about the work, so pick a stricter one.
+Try the command first with `{{MAESTRO_CLI_PATH}} goal-verify {{AGENT_ID}} "<command>"`. It should fail now. If it already passes, it proves nothing about the work, so pick a stricter one. With `--verify`, `goal-run` exits 0 only when the run completed and the check passed, and 1 for every other ending; without it, the exit code is 0 however the run ended.
 
 Omit `--max-iterations` to run until the goal is reached or a deadlock is detected (infinite). Useful flags: `--json` for machine-parseable event output, `--verbose` to echo each iteration's prompt, `--no-history` to skip history entries. As with Spec-Driven runs, always pass the agent id so the run targets you, and **never** pursue the goal yourself in chat - launching via `goal-run` is the only correct path so the engine drives it, the UI shows progress, and each iteration gets fresh-context isolation.
 

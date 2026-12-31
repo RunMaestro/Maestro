@@ -466,6 +466,19 @@ program
 		'--effort <effort>',
 		"Reasoning effort for this run only, overriding the agent's configured default"
 	)
+	.addHelpText(
+		'after',
+		`
+Exit codes:
+  With --verify:     0 only when the run completed and the check passed. 1 for every
+                     other ending: verification failed, deadlock, stalled, iteration
+                     limit, safety limit.
+  Without --verify:  0 however the run ended. Read exitReason in the --json output.
+  With --visible:    0 when the run started in the app. It does not report how the
+                     run ended, with or without --verify.
+  Any run:           1 when the run could not start or broke off with an error,
+                     130 when stopped with Ctrl+C.`
+	)
 	.action(async (agentId: string, goal: string, options: Record<string, unknown>) => {
 		const { goalRun } = await import('./commands/goal-run');
 		return goalRun(agentId, goal, options);
