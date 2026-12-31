@@ -5,6 +5,7 @@
 
 import type { AITab, Session, UnifiedTabRef } from '../types';
 import { useSettingsStore } from '../stores/settingsStore';
+import { resolveNewTabDefaults } from '../../shared/newTabDefaults';
 import { generateId } from './ids';
 import { aiTabFocusFields } from './tabHelpers/focusFields';
 
@@ -57,10 +58,12 @@ export function hasUnreadVisibleTab(tabs: AITab[] | undefined): boolean {
 }
 
 /**
- * A fresh, empty AI chat tab: no provider session, no transcript, idle.
- * The one literal behind every "the agent ran out of tabs" replacement.
+ * A fresh, empty AI chat tab: no provider session, no transcript, idle, with the
+ * user's new-tab defaults (History, Thinking) applied. The one literal behind
+ * every "the agent ran out of tabs" replacement, and the base for any other tab
+ * built outside `createTab`: pass `overrides` for the fields that differ.
  */
-export function createBlankAiTab(): AITab {
+export function createBlankAiTab(overrides: Partial<AITab> = {}): AITab {
 	return {
 		id: generateId(),
 		agentSessionId: null,
@@ -71,6 +74,8 @@ export function createBlankAiTab(): AITab {
 		stagedImages: [],
 		createdAt: Date.now(),
 		state: 'idle',
+		...resolveNewTabDefaults(useSettingsStore.getState()),
+		...overrides,
 	};
 }
 
