@@ -178,6 +178,21 @@ export class BrowserTunnelService {
 		for (const [partition] of moved) {
 			this.deps.onStatus({ partition, status: await this.prepare(partition) });
 		}
+		// A machine the last agent just left keeps no connection, rather than one that waits to idle.
+		for (const key of new Set(moved.map(([, left]) => left))) {
+			const entry = this.entryOfKey(key);
+			if (entry && !this.isRouteInUse(key)) this.closeTunnel(entry);
+		}
+	}
+
+	/** Whether a partition is on this route, or on its way there. */
+	private isRouteInUse(key: string): boolean {
+		return (
+			[...this.applied.values()].includes(key) ||
+			[...this.queues.keys()].some(
+				(partition) => browserRouteKey(this.routeOf(partition).route) === key
+			)
+		);
 	}
 
 	/** Close the tunnels no page has used for a while. The next `prepare` opens them again. */

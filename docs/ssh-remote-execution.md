@@ -284,7 +284,7 @@ maestro-cli browser-tunnel --agent <agent-id>                # which machine, an
 maestro-cli browser-tunnel --agent <agent-id> --retry        # the tab's Retry button
 ```
 
-Maestro opens one SSH connection per remote for this (`ssh -D`, with the remote's own SSH options), when the first browser tab needs it. It closes when no tab has used it for ten minutes, and when Maestro quits. The proxy listens on `127.0.0.1` only. As with any `ssh -D`, other programs on your computer can use that port while it is open. The remote's sshd must allow TCP forwarding (`AllowTcpForwarding`, on by default).
+Maestro opens one SSH connection per remote for this (`ssh -D`, with the remote's own SSH options), when the first browser tab needs it. It closes when no agent uses it any more, when no tab has used it for ten minutes, and when Maestro quits. The proxy listens on `127.0.0.1` only. As with any `ssh -D`, other programs on your computer can use that port while it is open. The remote's sshd must allow TCP forwarding (`AllowTcpForwarding`, on by default).
 
 ## Status Visibility
 

@@ -181,6 +181,16 @@ describe('BrowserTunnelService', () => {
 		});
 		expect(onStatus).toHaveBeenLastCalledWith({ partition: A, status: { route: 'local' } });
 		expect(service.attachProblem(A)).toBeNull();
+		// Nobody loads through that machine now, so its connection does not wait to idle.
+		expect(tunnels.r1[0].release).toHaveBeenCalledOnce();
+	});
+
+	it('keeps the tunnel another agent of that machine still loads through', async () => {
+		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r1')];
+		await Promise.all([service.prepare(A), service.prepare(B)]);
+		agents = [remoteAgent('a', 'r1', { remoteBrowserTunnel: false }), agents[1]];
+		await service.reconcile();
+		expect(tunnels.r1[0].release).not.toHaveBeenCalled();
 	});
 
 	it('dials again when the remote is edited, on the same proxy port', async () => {
