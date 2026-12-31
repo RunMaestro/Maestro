@@ -371,6 +371,35 @@ describe('MaestroPromptsTab selection precedence', () => {
 		confirm.mockRestore();
 	});
 
+	it.each([
+		['inline', '![Diagram](https://example.invalid/image?session={{AGENT_SESSION_ID}})'],
+		[
+			'reference',
+			'![Diagram][image]\n\n[image]: https://example.invalid/image?session={{AGENT_SESSION_ID}}',
+		],
+	])('renders an edited prompt without loading its %s image', async (_kind, image) => {
+		const agentSessionId = '00000000-0000-4000-a000-000000000001';
+		mockActiveSession = {
+			id: 'agent-1',
+			name: 'Agent',
+			cwd: '/repo',
+			isGitRepo: false,
+			agentSessionId,
+		};
+		render(<MaestroPromptsTab theme={mockTheme} />);
+		await screen.findByRole('heading', { name: /^maestro-system-prompt/ });
+
+		fireEvent.change(await switchToEdit(), {
+			target: { value: `Agent session: {{AGENT_SESSION_ID}}\n\n${image}` },
+		});
+		fireEvent.click(screen.getByRole('radio', { name: 'Preview' }));
+
+		const preview = await screen.findByTestId('prompt-preview');
+		await waitFor(() => expect(preview.textContent).toContain(`Agent session: ${agentSessionId}`));
+		expect(preview.querySelector('img')).toBeNull();
+		expect(preview.textContent).toContain('Diagram');
+	});
+
 	it('rebuilds the preview when the active agent is renamed', async () => {
 		const session = { id: 'agent-1', name: 'Before', cwd: '/repo', isGitRepo: false };
 		mockActiveSession = session;

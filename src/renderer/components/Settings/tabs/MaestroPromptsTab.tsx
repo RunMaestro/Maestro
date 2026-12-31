@@ -104,6 +104,12 @@ const VIEW_MODE_OPTIONS = [
 	{ value: 'edit' as const, label: 'Edit', title: 'Syntax-highlighted source' },
 ];
 
+// A resolved prompt can contain private values in image URLs. Show the image
+// description without giving the browser a URL to load.
+function PromptPreviewImage({ alt }: { alt?: string }): JSX.Element | null {
+	return alt ? <span>{alt}</span> : null;
+}
+
 /**
  * The first line of `content` containing `query`, trimmed for a tooltip.
  *
@@ -1142,6 +1148,7 @@ export function MaestroPromptsTab({
 								isBuildingPreview && !previewContent ? 'Building preview...' : previewContent
 							}
 							theme={theme}
+							imageRenderer={PromptPreviewImage}
 							containerRef={previewScrollRef}
 							searchHighlight={
 								filterQueryTrimmed
