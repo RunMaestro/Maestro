@@ -322,8 +322,25 @@ export async function restoreStarredTranscript(args: {
 	const { agentId, projectPath, sessionId } = args;
 	try {
 		const dest = resolveLocalSourcePath(agentId, projectPath, sessionId);
-		if (!dest) return false;
+		return dest ? await restoreTranscriptMirrorTo({ agentId, sessionId, dest }) : false;
+	} catch (err) {
+		captureException(err, { extra: { context: 'restoreStarredTranscript', agentId, sessionId } });
+		return false;
+	}
+}
 
+/**
+ * {@link restoreStarredTranscript} for a caller that knows the exact file the
+ * provider will read. An agent on a non-default account keeps its transcripts
+ * under that account's directory, which `getSessionPath()` does not know.
+ */
+export async function restoreTranscriptMirrorTo(args: {
+	agentId: string;
+	sessionId: string;
+	dest: string;
+}): Promise<boolean> {
+	const { agentId, sessionId, dest } = args;
+	try {
 		// Provider file already present -> nothing to restore.
 		try {
 			await fs.stat(dest);
@@ -343,7 +360,7 @@ export async function restoreStarredTranscript(args: {
 		logger.info(`Rehydrated aged-out transcript ${agentId}/${sessionId} from mirror`, LOG_CONTEXT);
 		return true;
 	} catch (err) {
-		captureException(err, { extra: { context: 'restoreStarredTranscript', agentId, sessionId } });
+		captureException(err, { extra: { context: 'restoreTranscriptMirrorTo', agentId, sessionId } });
 		return false;
 	}
 }
