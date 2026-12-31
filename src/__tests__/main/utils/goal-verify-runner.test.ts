@@ -181,6 +181,11 @@ describe.skipIf(isWindows())('runGoalVerify', () => {
 		});
 	});
 
+	it('is a failure when the agent has no directory, never a run in this one', async () => {
+		const result = await runGoalVerify(request('true', { cwd: '' }));
+		expect(result).toMatchObject({ status: 'spawn-error', exitCode: null });
+	});
+
 	it('kills the whole process tree on timeout', async () => {
 		const running = runGoalVerify(
 			request('sleep 60 & echo $! > child.pid; wait', { timeoutMs: 400 })

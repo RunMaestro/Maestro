@@ -19,10 +19,12 @@ const FAILED: GoalVerifyResult = {
 describe('a goal verify ask', () => {
 	let dir: string;
 	const runGoalVerify = vi.fn();
+	const registerShell = vi.fn();
 
 	beforeEach(() => {
 		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-runs-'));
 		runGoalVerify.mockReset().mockResolvedValue(FAILED);
+		registerShell.mockReset();
 	});
 	afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -37,6 +39,7 @@ describe('a goal verify ask', () => {
 		const runs = createRuntimeAgentRuns({
 			paths,
 			host,
+			registry: { registerShell },
 			repository: { getAgent: () => agent },
 		} as unknown as RuntimeAgentRunsOptions);
 		return runs.ask({
@@ -70,6 +73,19 @@ describe('a goal verify ask', () => {
 		expect(await ask()).toMatchObject({ ok: false, error: { message: 'No such folder' } });
 		runGoalVerify.mockResolvedValue(null);
 		expect(await ask()).toMatchObject({ ok: false, error: { code: 'rejected' } });
+	});
+
+	it('ends when the agent is removed', async () => {
+		runGoalVerify.mockImplementation(
+			(_request, signal: AbortSignal) =>
+				new Promise((resolve) => signal.addEventListener('abort', () => resolve(null)))
+		);
+		const running = ask();
+		await vi.waitFor(() => expect(registerShell).toHaveBeenCalled(), { interval: 5 });
+		const [agentId, handle] = registerShell.mock.calls[0];
+		expect(agentId).toBe('a');
+		handle.terminate();
+		expect(await running).toMatchObject({ ok: false, error: { code: 'rejected' } });
 	});
 
 	it('is refused by a host with no runner, never run as a plain shell command', async () => {

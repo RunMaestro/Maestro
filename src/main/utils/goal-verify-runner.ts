@@ -204,6 +204,8 @@ async function execute(
 		return toResult({ status: exitCode === 0 ? 'passed' : 'failed', exitCode });
 	}
 
+	// Never this process's own directory in place of one the agent does not have.
+	if (!cwd) return couldNotRun('The agent has no working directory to run in.');
 	const isRemote = sshConfig?.enabled === true;
 	if (!isRemote) {
 		// Node reports a missing cwd as "spawn /bin/sh ENOENT", which blames the shell.
