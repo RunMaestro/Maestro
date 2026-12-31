@@ -149,7 +149,7 @@ The current agent, agent names, tab titles, and the word "Maestro" provide recog
 - **Conductor mode:** it answers you, hands work to any agent, reads a tab you ask about, and runs a Maestro command when you ask for one.
 - **Agent mode:** it only picks the tab and cleans up your request. Your agent answers.
 - **Tab mode:** your words go to the tab as you wrote them. No live model is asked.
-- Maestro itself tells you who has your work, after it is delivered. The model is not allowed to say so: a sentence that claims it is replaced with what Maestro knows. That check reads English only.
+- Maestro itself tells you who has your work, after it is delivered. The model is not allowed to say so: a sentence that claims it is replaced with what Maestro knows. It converses in English only: a line in another language, or in doubt, is handled as a command instead.
 - **Model:** `gpt-realtime-2.1`, or `gpt-realtime-2.1-mini`, which costs less but does not know what you heard after an interruption.
 - **Talk over it** and it knows which words you heard, and goes on from there. If the connection to OpenAI drops, it opens another and keeps the thread.
 - **Limit per session:** $20 unless you change it. At the limit Maestro says so and goes back to commands. `maestro-cli voice status` shows what the session has spent.

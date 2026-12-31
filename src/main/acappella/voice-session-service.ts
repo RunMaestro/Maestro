@@ -115,6 +115,7 @@ import {
 	PENDING_DROPPED_LINE,
 	THOUGHT_JUDGE_TIMEOUT_MS,
 } from '../../shared/acappella/voice-controls';
+import { isClearlyEnglish } from '../../shared/acappella/english';
 import {
 	DEFAULT_LIVE_LIMIT_USD,
 	liveLimitNotice,
@@ -2559,11 +2560,23 @@ export class VoiceSessionService {
 			const startedAt = Date.now();
 			const context = this.routeContext(roster, scope);
 			// Live mode. Typed lines only, until it is proven to be spoken to. An answer
-			// to a question the router asked, and escaped words, stay with the router.
-			const live =
+			// to a question the router asked, and escaped words, stay with the router. So
+			// does a line that is not English beyond doubt: what guards the live model
+			// reads English, and what the router answers is checked in any language.
+			const liveMode =
 				!heard && verbatim === null && !context.clarification && liveModelReaches(scope)
 					? this.openLiveMode()
 					: null;
+			const english =
+				liveMode !== null &&
+				isClearlyEnglish(
+					utterance,
+					roster.flatMap((agent) => [agent.name, ...agent.tabs.map((tab) => tab.name ?? '')])
+				);
+			if (liveMode && !english) {
+				logger.info('Not clearly English: this line goes to the router', LOG_CONTEXT);
+			}
+			const live = english ? liveMode : null;
 			if (reach === 'full' && !live) {
 				// The few controls nearest what was said, so "operate" can name one.
 				const nearest = nearestOperatorCommands(utterance, {

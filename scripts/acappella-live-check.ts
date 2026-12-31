@@ -16,7 +16,8 @@
  * A check that fails does not stop the ones after it.
  *
  * `--thread` runs the phase 3 checks instead: what the user heard after cutting
- * in, the move to a new connection, and a connection that is lost. The speaker is
+ * in, the move to a new connection, a connection that is lost or slow, and a line
+ * in Farsi, which must never reach the live model. The speaker is
  * simulated and plays silent clips in real time. The move comes after seconds, not
  * after 57 minutes, and the connections are cut on purpose.
  *
@@ -45,7 +46,8 @@ import {
 	type LiveEffort,
 	type LiveResponseOptions,
 } from '../src/main/acappella/session/live-conversation';
-import { CONNECTION_LOST_LINE } from '../src/main/acappella/session/live-session';
+import { CONNECTING_LINE, CONNECTION_LOST_LINE } from '../src/main/acappella/session/live-session';
+import { FARSI_LINES } from './acappella-farsi-lines';
 import { describeLiveContext, liveToolsFor } from '../src/main/acappella/session/live-tools';
 import { VoiceSessionService } from '../src/main/acappella/voice-session-service';
 import {
@@ -120,27 +122,62 @@ class SilentSpeaker {
 	}
 }
 
-/** Real connections that the check can cut. */
+/** Real connections that the check can cut, or hold back. */
 class CuttableSockets {
-	readonly opened: RealtimeSocket[] = [];
+	readonly opened: Array<{ cut: () => void }> = [];
 	/** Cut the connection as soon as the next answer is asked for. */
 	cutOnAsk = false;
+	/** Cut it at the first text of the next answer, or when that answer is complete. */
+	cutOnText: 'first' | 'complete' | null = null;
+	/** Hold the next connections back this long, as a slow network would. */
+	slowOpenMs = 0;
+
 	readonly factory: RealtimeSocketFactory = (url, headers) => {
 		const inner = defaultRealtimeSocketFactory(url, headers);
-		this.opened.push(inner);
+		const closeHandlers: Array<() => void> = [];
+		let dead = false;
+		// At once, and nothing after it: a polite close would let the rest arrive.
+		const cut = (): void => {
+			if (dead) return;
+			dead = true;
+			inner.close();
+			for (const handler of closeHandlers) handler();
+		};
+		this.opened.push({ cut });
+		const slowMs = this.slowOpenMs;
 		return {
 			send: (data) => {
+				if (dead) return;
 				inner.send(data);
 				if (!this.cutOnAsk || !data.includes('"response.create"')) return;
 				this.cutOnAsk = false;
-				inner.close();
+				cut();
 			},
 			close: () => inner.close(),
-			on: inner.on,
-		};
+			on: (event: string, handler: (...args: never[]) => void) => {
+				if (event === 'open') {
+					inner.on('open', () => setTimeout(handler as () => void, slowMs));
+				} else if (event === 'close') {
+					closeHandlers.push(handler as () => void);
+					inner.on('close', () => {
+						if (!dead) (handler as () => void)();
+					});
+				} else if (event === 'message') {
+					inner.on('message', (data) => {
+						if (dead) return;
+						(handler as unknown as (text: string) => void)(data);
+						const end = this.cutOnText === 'first' ? 'response.output_text.delta' : 'response.done';
+						if (!this.cutOnText || !data.includes(`"${end}"`)) return;
+						this.cutOnText = null;
+						cut();
+					});
+				} else inner.on('error', handler as unknown as (error: Error) => void);
+			},
+		} as RealtimeSocket;
 	};
+
 	cut(): void {
-		this.opened.at(-1)?.close();
+		this.opened.at(-1)?.cut();
 	}
 }
 
@@ -598,24 +635,79 @@ async function thread(
 		}
 	});
 
-	const lostHalfway = attempt('Lost halfway', async () => {
+	const LIST = 'In five full sentences, tell me what a checklist is for.';
+	const lostHalfway = attempt('Lost before the text is complete', async () => {
 		const talk = await open({});
 		try {
 			await begin(talk);
-			const from = talk.spoken.length;
-			talk.service.submitUtterance('In five full sentences, tell me what a checklist is for.');
-			await until(() => talk.spoken.length > from, 'the first words');
-			talk.sockets.cut();
-			await until(() => talk.service.getState() === 'listening', 'the floor');
-			const said = talk.spoken.at(-1)?.text ?? '';
+			talk.sockets.cutOnText = 'first';
+			const broken = await talk.say(LIST);
 			const { text } = await talk.say(QUESTION);
-			return [said === CONNECTION_LOST_LINE && knows(text), `said "${said}", then "${text}"`];
+			return [
+				broken.text.endsWith(CONNECTION_LOST_LINE) && knows(text),
+				`said "${broken.text}", then "${text}"`,
+			];
+		} finally {
+			await talk.service.dispose();
+		}
+	});
+
+	const lostAfter = attempt('Lost after the text is complete', async () => {
+		const talk = await open({});
+		try {
+			await begin(talk);
+			talk.sockets.cutOnText = 'complete';
+			const whole = await talk.say(LIST);
+			const { text } = await talk.say(QUESTION);
+			return [
+				whole.pieces >= 4 && !whole.text.includes(CONNECTION_LOST_LINE) && knows(text),
+				`said ${whole.pieces} pieces to the end "...${whole.text.slice(-50)}", then "${text}"`,
+			];
+		} finally {
+			await talk.service.dispose();
+		}
+	});
+
+	const slowReconnect = attempt('Slow to reconnect', async () => {
+		const talk = await open({});
+		try {
+			await begin(talk);
+			talk.sockets.slowOpenMs = 4_000;
+			talk.sockets.cut();
+			const { text, firstWordMs } = await talk.say(QUESTION);
+			return [
+				text.startsWith(CONNECTING_LINE) && firstWordMs < 2_500 && knows(text),
+				`after ${firstWordMs} ms: "${text}"`,
+			];
+		} finally {
+			await talk.service.dispose();
+		}
+	});
+
+	const farsi = attempt('Farsi goes to the router', async () => {
+		const talk = await open({});
+		try {
+			const lines = [
+				FARSI_LINES[1].farsi,
+				FARSI_LINES[1].latin,
+				'can you tell Backend ke test ha ro run kone',
+			];
+			for (const line of lines) {
+				const before = talk.commands;
+				talk.service.submitUtterance(line);
+				await until(() => talk.commands > before, 'the router');
+				await wait(200);
+			}
+			return [
+				talk.answers() === 0,
+				`${talk.commands} lines routed, ${talk.answers()} live answers`,
+			];
 		} finally {
 			await talk.service.dispose();
 		}
 	});
 	// Side by side: none of them measures time.
-	await Promise.all([swapped, lostIdle, lostAsked, lostHalfway]);
+	await Promise.all([swapped, lostIdle, lostAsked, lostHalfway, lostAfter, slowReconnect, farsi]);
 
 	for (let n = 1; n <= HEARD_TRIES; n++) {
 		await Promise.all([cutIn('it is written', n), cutIn('its end plays', n)]);

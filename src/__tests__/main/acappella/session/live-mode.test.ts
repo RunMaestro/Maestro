@@ -18,7 +18,15 @@ import {
 	CUT_IN_NOTE,
 	LiveConversation,
 } from '../../../../main/acappella/session/live-conversation';
-import { CONNECTION_LOST_LINE } from '../../../../main/acappella/session/live-session';
+import {
+	CONNECTING_LINE,
+	CONNECTION_LOST_LINE,
+	ENGLISH_ONLY_LINE,
+	LiveSession,
+	STILL_CONNECTING_LINE,
+	THINKING_LINE,
+	type LiveLine,
+} from '../../../../main/acappella/session/live-session';
 import {
 	VoiceDispatchBusyError,
 	VoiceDispatchError,
@@ -1306,5 +1314,148 @@ describe('a conversation longer than its connection', () => {
 		session.server().finish();
 		await session.listening();
 		expect(session.spoken.at(-1)).toBe('The tests.');
+	});
+});
+
+describe('a connection cut while an answer is written', () => {
+	const LINE = 'Tell me about release day.';
+
+	it('says so when the text was not complete', async () => {
+		const session = makeSession(LIVE);
+		await session.start();
+		session.service.submitUtterance(LINE);
+		await asked(session.server);
+		// The first text event, and nothing after it.
+		session.server().write('First');
+		session.server().close();
+		await session.listening();
+		expect(session.spoken).toEqual([CONNECTION_LOST_LINE]);
+	});
+
+	it('says nothing of it when the text was complete, and speaks all of it', async () => {
+		const session = makeSession(LIVE);
+		await session.start();
+		session.service.submitUtterance(LINE);
+		await asked(session.server);
+		session.server().write('First comes the build. Then the tests. Then the upload.');
+		session.server().finish();
+		session.server().close();
+		await session.listening();
+		expect(session.spoken.join(' ')).toBe(
+			'First comes the build. Then the tests. Then the upload.'
+		);
+	});
+});
+
+describe('a slow start', () => {
+	/** A session over a server that opens and answers when the test says so. */
+	function slow() {
+		const servers: FakeServer[] = [];
+		const live = new LiveSession(
+			(facts) =>
+				new LiveConversation(
+					{
+						model: 'gpt-realtime-2.1',
+						readCredential: () => 'key',
+						socketFactory: () => {
+							const server = new FakeServer();
+							servers.push(server);
+							return server;
+						},
+					},
+					facts
+				),
+			{
+				getRoster: async () => ROSTER,
+				readTab: () => null,
+				planCommand: () => null,
+				waits: { firstMs: 20, nextMs: 30 },
+			}
+		);
+		const line = (scope: VoiceScope): LiveLine => ({
+			utterance: 'Which day is best?',
+			scope,
+			roster: ROSTER,
+			front: null,
+			signal: new AbortController().signal,
+		});
+		return { live, servers, line };
+	}
+
+	it('says that it is connecting, then again, then the answer', async () => {
+		const { live, servers, line } = slow();
+		const said: string[] = [];
+		const done = (async () => {
+			for await (const piece of live.answer(line({ kind: 'conductor' }))) said.push(piece);
+		})();
+		await vi.waitFor(() => expect(said).toEqual([CONNECTING_LINE, STILL_CONNECTING_LINE]), {
+			interval: 2,
+		});
+		servers[0].emit('open');
+		await asked(() => servers[0]);
+		servers[0].write('Tuesday.');
+		servers[0].finish();
+		await done;
+		expect(said.filter((piece) => piece !== STILL_CONNECTING_LINE)).toEqual([
+			CONNECTING_LINE,
+			'Tuesday.',
+		]);
+		live.close();
+	});
+
+	it('says one moment, once, when only the model is slow', async () => {
+		const { live, servers, line } = slow();
+		const said: string[] = [];
+		const done = (async () => {
+			for await (const piece of live.answer(line({ kind: 'conductor' }))) said.push(piece);
+		})();
+		await vi.waitFor(() => expect(servers).toHaveLength(1), { interval: 2 });
+		servers[0].emit('open');
+		await asked(() => servers[0]);
+		await new Promise((resolve) => setTimeout(resolve, 90));
+		servers[0].write('Tuesday.');
+		servers[0].finish();
+		await done;
+		expect(said).toEqual([THINKING_LINE, 'Tuesday.']);
+		live.close();
+	});
+
+	it('sends an Agent mode request as said, rather than wait for the line', async () => {
+		const { live, servers, line } = slow();
+		const decision = await live.place(line({ kind: 'agent', sessionId: 'agent-1' }));
+		expect(decision).toMatchObject({
+			target: { sessionId: 'agent-1' },
+			tabAction: 'current',
+			prompt: 'Which day is best?',
+		});
+		expect(servers[0].sent).toEqual([]);
+		live.close();
+	});
+});
+
+describe('a language the checks cannot read', () => {
+	it.each([
+		'\u0628\u0647 Backend \u0628\u06af\u0648 \u062a\u0633\u062a \u0647\u0627 \u0631\u0648 \u0627\u062c\u0631\u0627 \u06a9\u0646\u0647',
+		'be Backend begoo test ha ro ejra kone',
+		'can you tell Backend ke test ha ro run kone',
+	])('goes to the router and never to the live model: %s', async (utterance) => {
+		const session = makeSession(LIVE);
+		await session.start();
+		session.service.submitUtterance(utterance);
+		await vi.waitFor(() => expect(session.route).toHaveBeenCalledTimes(1), { interval: 5 });
+		expect(session.server().everything).not.toContain('Backend begoo');
+		expect(session.server().lines).toEqual([]);
+		expect(session.server().count('response.create')).toBe(0);
+	});
+
+	it('is not spoken when the model answers in it', async () => {
+		const session = makeSession(LIVE);
+		await session.start();
+		session.service.submitUtterance('How do you say that I sent it in Persian?');
+		await asked(session.server);
+		session.server().write('\u0641\u0631\u0633\u062a\u0627\u062f\u0645 \u0628\u0647 Backend.');
+		session.server().finish();
+		await session.listening();
+		expect(session.spoken).toEqual([ENGLISH_ONLY_LINE]);
 	});
 });

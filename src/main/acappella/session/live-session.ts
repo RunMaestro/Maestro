@@ -9,6 +9,7 @@
 
 import { liveLimitNotice, type LiveModeUsage } from '../../../shared/acappella/live-mode';
 import { matchTerminalRunAnswer } from '../../../shared/acappella/operator';
+import { isPlainlyForeign } from '../../../shared/acappella/english';
 import type { OperatorPlan } from '../../../shared/acappella/operator-intent';
 import type { RosterAgent, VoiceScope } from '../../../shared/acappella/protocol';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
@@ -16,7 +17,7 @@ import { splitIntoSpokenSentences, streamSpokenPieces } from '../../../shared/ac
 import { serializeTabBriefing, type TabBriefing } from '../../../shared/acappella/tab-briefing';
 import { isAgentModeScope } from '../../../shared/acappella/voice-mode';
 import { logger } from '../../utils/logger';
-import { LiveConnectionLost, type LiveConversation } from './live-conversation';
+import { LATE, LiveConnectionLost, within, type LiveConversation } from './live-conversation';
 import {
 	checkLiveCall,
 	describeLiveContext,
@@ -36,6 +37,16 @@ const MAX_ROUNDS = 3;
 /** Said when an answer broke off halfway. */
 export const CONNECTION_LOST_LINE = 'I lost the connection for a moment. Ask me that again.';
 
+/** Said while nothing comes. Silence sounds like a session that did not hear. */
+export const CONNECTING_LINE = 'One moment, I am connecting.';
+export const STILL_CONNECTING_LINE = 'Still connecting.';
+export const THINKING_LINE = 'One moment.';
+const FIRST_WAIT_MS = 2_000;
+const NEXT_WAIT_MS = 6_000;
+
+/** Said when all the model had to say was in a language the checks cannot read. */
+export const ENGLISH_ONLY_LINE = 'I can only answer in English here.';
+
 export const SAY_IT_AGAIN = 'Sorry, I lost that. Say it again.';
 
 export interface LiveLine {
@@ -52,6 +63,8 @@ export interface LiveLine {
 export interface LiveDeps {
 	getRoster: () => Promise<RosterAgent[]>;
 	readTab: (tab: LiveTabRef) => TabBriefing | null;
+	/** How long nothing may be heard, first and again. Shorter in a test. */
+	waits?: { firstMs: number; nextMs: number };
 	/** What a command means here, or null when it is no command. */
 	planCommand: (command: string, roster: RosterAgent[]) => OperatorPlan | null;
 }
@@ -121,6 +134,16 @@ export class LiveSession {
 		this.sounding = { text: words, whole: true };
 	}
 
+	private get waits(): { firstMs: number; nextMs: number } {
+		return this.deps.waits ?? { firstMs: FIRST_WAIT_MS, nextMs: NEXT_WAIT_MS };
+	}
+
+	/** What to say while the user waits, or null when it was said already. */
+	private waitingLine(first: boolean): string | null {
+		if (this.conversation.connected) return first ? THINKING_LINE : null;
+		return first ? CONNECTING_LINE : STILL_CONNECTING_LINE;
+	}
+
 	private noteSaid(words: string): void {
 		const before = this.sounding?.text;
 		this.sounding = { text: before ? `${before} ${words}` : words, whole: false };
@@ -155,14 +178,31 @@ export class LiveSession {
 			// answer is whole: a call may follow, and then Maestro says what happened.
 			const held: string[] = [];
 			let junk = false;
+			let foreign = false;
 			try {
-				for await (const piece of pieces) {
+				let quietMs = this.waits.firstMs;
+				for (;;) {
+					const next = pieces.next();
+					// Nobody may be left to hear how it ended.
+					next.catch(() => {});
+					let result = said ? await next : await within(next, quietMs);
+					while (result === LATE && !signal.aborted) {
+						const line = this.waitingLine(quietMs === this.waits.firstMs);
+						quietMs = this.waits.nextMs;
+						if (line) yield line;
+						result = await within(next, quietMs);
+					}
+					if (result === LATE || result.done) break;
+					const piece = result.value;
 					// The first piece can hold two short sentences, and each is judged alone:
 					// a question behind a claim must not carry it through.
 					for (const sentence of splitIntoSpokenSentences(piece)) {
-						if (isToolJunk(sentence)) junk = true;
-						if (junk || held.length > 0 || this.truth.isClaim(sentence, roster, read)) {
-							if (!isToolJunk(sentence)) held.push(sentence);
+						const unreadable = isPlainlyForeign(sentence);
+						const leaked = isToolJunk(sentence);
+						foreign ||= unreadable;
+						junk ||= leaked;
+						if (junk || foreign || held.length > 0 || this.truth.isClaim(sentence, roster, read)) {
+							if (!leaked && !unreadable) held.push(sentence);
 						} else {
 							yield sentence;
 							said = true;
@@ -185,20 +225,23 @@ export class LiveSession {
 			const calls = this.conversation.calls;
 			if (calls.length === 0 || last) {
 				const kept = this.truth.correct(held, roster, read);
-				if (held.length > 0 || junk) {
+				if (held.length > 0 || junk || foreign) {
 					logger.info(
-						`Live answer held back: ${junk ? 'a leaked tool call' : 'a claim about work'}`,
+						`Live answer held back: ${junk ? 'a leaked tool call' : foreign ? 'not in English' : 'a claim about work'}`,
 						LOG_CONTEXT
 					);
 				}
 				// What is spoken is not what the model wrote, and it must not think it was.
-				if (held.length > 0 || junk) {
+				if (held.length > 0 || junk || foreign) {
 					for (const sentence of kept) this.noteSaid(sentence);
 					this.conversation.rewriteAnswer(this.sounding?.text ?? '');
 				}
 				yield* kept;
 				// All of it was junk, and silence would look like a session that did not hear.
-				if (junk && !said && kept.length === 0) yield SAY_IT_AGAIN;
+				if (!said && kept.length === 0) {
+					if (foreign) yield ENGLISH_ONLY_LINE;
+					else if (junk) yield SAY_IT_AGAIN;
+				}
 				return null;
 			}
 
@@ -262,6 +305,18 @@ export class LiveSession {
 	async place(line: LiveLine): Promise<RouteDecision | null> {
 		const { scope, front, utterance, signal } = line;
 		if (!isAgentModeScope(scope)) return null;
+		const asSaid: RouteDecision = {
+			target: { sessionId: scope.sessionId },
+			tabAction: 'current',
+			prompt: utterance,
+			confidence: 1,
+			intent: 'send',
+		};
+		// The model only helps to place it. A request does not wait for a slow line.
+		if (!(await this.conversation.connectsWithin(this.waits.firstMs))) {
+			logger.info('Live mode is slow to connect; the request goes as it was said', LOG_CONTEXT);
+			return signal.aborted ? null : asSaid;
+		}
 		this.hear(line);
 		const tools = liveToolsFor(scope);
 		try {
@@ -280,13 +335,6 @@ export class LiveSession {
 		this.logTiming(1);
 
 		const [call] = this.conversation.calls;
-		const asSaid: RouteDecision = {
-			target: { sessionId: scope.sessionId },
-			tabAction: 'current',
-			prompt: utterance,
-			confidence: 1,
-			intent: 'send',
-		};
 		if (!call) return asSaid;
 		const request = checkLiveCall(call, {
 			scope,

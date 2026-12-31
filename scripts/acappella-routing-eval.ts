@@ -25,6 +25,7 @@
  *
  *   npm run acappella:eval                     # the Conductor-agent Brain
  *   npm run acappella:eval -- --brain anthropic
+ *   npm run acappella:eval -- --brain openai --lines farsi   # or: latin, the same in Latin letters
  *   npm run acappella:eval -- --brain openai --model gpt-6-luna
  *   npm run acappella:eval -- --agent-type codex
  *   npm run acappella:eval -- --brain local --model-path /path/to/qwen3.gguf
@@ -78,6 +79,7 @@ import {
 	type RouteDecision,
 	type RouteTabAction,
 } from '../src/shared/acappella/route-decision';
+import { FARSI_LINES } from './acappella-farsi-lines';
 
 // ---------------------------------------------------------------------------
 // The fixture roster
@@ -376,8 +378,12 @@ const CASES: EvalCase[] = [
 
 type BrainKey = 'agent' | 'anthropic' | 'openai' | 'local';
 
+type LineSet = 'english' | 'farsi' | 'latin';
+
 interface Options {
 	brain: BrainKey;
+	/** The language of the lines. What is expected of them is the same. */
+	lines: LineSet;
 	agentType: string;
 	cwd: string;
 	modelPath?: string;
@@ -564,10 +570,30 @@ interface CaseResult {
 	tests: string;
 	expected: string;
 	actual: string;
+	/** The request or the question itself. */
+	words?: string;
 	hit: boolean;
 	confidence: number | null;
 	latencyMs: number | null;
 	note?: string;
+}
+
+/** The cases, said in another language. One with no translation is left out. */
+function casesIn(lines: LineSet): EvalCase[] {
+	if (lines === 'english') return CASES;
+	return CASES.flatMap((testCase) => {
+		const line = FARSI_LINES[testCase.n];
+		if (!line) return [];
+		return [
+			{
+				...testCase,
+				utterance: line[lines],
+				...(testCase.answer && line.answer
+					? { answer: { ...testCase.answer, text: line.answer[lines] } }
+					: {}),
+			},
+		];
+	});
 }
 
 async function run(options: Options): Promise<void> {
@@ -605,7 +631,7 @@ async function run(options: Options): Promise<void> {
 	const results: CaseResult[] = [];
 	let lastDispatchTarget: string | null = null;
 
-	for (const testCase of CASES) {
+	for (const testCase of casesIn(options.lines)) {
 		if (testCase.correction) {
 			results.push(evaluateCorrection(testCase, lastDispatchTarget));
 			continue;
@@ -649,6 +675,7 @@ async function run(options: Options): Promise<void> {
 			tests: testCase.tests,
 			expected: describeExpectation(testCase.expect),
 			actual: describeDecision(decision),
+			words: wordsOf(decision),
 			hit,
 			confidence: decision.confidence,
 			latencyMs: entry?.latencyMs ?? Date.now() - startedAt,
@@ -749,6 +776,7 @@ async function evaluateAnswer(
 		tests: 'disambiguation answer',
 		expected: answer.target,
 		actual: describeDecision(decision),
+		words: wordsOf(decision),
 		hit,
 		confidence: decision.confidence,
 		latencyMs: Date.now() - startedAt,
@@ -806,6 +834,13 @@ function describeExpectation(expected: Expectation): string {
 	return parts.join(' / ');
 }
 
+/** What the agent would get, or what the user would hear. */
+function wordsOf(decision: RouteDecision): string {
+	if (decision.clarify) return `asks: ${decision.clarify}`;
+	if (decision.reply) return `says: ${decision.reply}`;
+	return `sends: ${decision.prompt}`;
+}
+
 function describeDecision(decision: RouteDecision): string {
 	const parts = [nameOf(routeTargetSessionId(decision.target) ?? 'conductor'), decision.tabAction];
 	if (decision.tabId) parts.push(decision.tabId);
@@ -833,7 +868,14 @@ function report(
 	if (options.json) {
 		console.log(
 			JSON.stringify(
-				{ brain: brain.id, model: options.model, results, quality, firstWordMs },
+				{
+					brain: brain.id,
+					model: options.model,
+					lines: options.lines,
+					results,
+					quality,
+					firstWordMs,
+				},
 				null,
 				2
 			)
@@ -842,7 +884,7 @@ function report(
 	}
 
 	console.log('');
-	console.log(`Brain: ${brain.label} (${brain.id})`);
+	console.log(`Brain: ${brain.label} (${brain.id}), lines: ${options.lines}`);
 	console.log('');
 	console.log('| #   | Utterance | Expected | Actual | Conf | ms | Hit |');
 	console.log('| --- | --------- | -------- | ------ | ---- | -- | --- |');
@@ -852,6 +894,16 @@ function report(
 				`${result.confidence?.toFixed(2) ?? '-'} | ${result.latencyMs ?? '-'} | ` +
 				`${result.hit ? 'yes' : 'NO'} |`
 		);
+	}
+
+	if (options.lines !== 'english') {
+		// The agent gets these words, and the user hears the questions. A person has
+		// to read them: a right target with a wrong request is not a hit.
+		console.log('');
+		console.log('What each line became:');
+		for (const result of results) {
+			if (result.words) console.log(`  ${result.n}. ${result.utterance}\n     -> ${result.words}`);
+		}
 	}
 
 	const scored = results.filter((result) => !result.note);
@@ -885,6 +937,7 @@ function parseArgs(argv: string[]): Options {
 		agentType: 'claude-code',
 		cwd: process.cwd(),
 		json: false,
+		lines: 'english',
 	};
 
 	for (let i = 0; i < argv.length; i++) {
@@ -894,7 +947,13 @@ function parseArgs(argv: string[]): Options {
 		else if (arg === '--cwd') options.cwd = argv[++i];
 		else if (arg === '--model-path') options.modelPath = argv[++i];
 		else if (arg === '--model') options.model = argv[++i];
-		else if (arg === '--json') options.json = true;
+		else if (arg === '--lines') {
+			const lines = argv[++i];
+			if (lines !== 'english' && lines !== 'farsi' && lines !== 'latin') {
+				throw new Error('--lines is english, farsi or latin.');
+			}
+			options.lines = lines;
+		} else if (arg === '--json') options.json = true;
 		else throw new Error(`Unknown option: ${arg}`);
 	}
 

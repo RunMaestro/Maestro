@@ -57,7 +57,7 @@ const CANCEL_TIMEOUT_MS = 2_000;
 
 /** Fixed for the whole session: changing it would bill the conversation uncached. */
 export const LIVE_INSTRUCTIONS = [
-	'You are the voice of Maestro, an app that runs coding agents for the user.',
+	'You are the voice of Maestro, an app that runs coding agents for the user. Speak English only.',
 	'Your words are spoken aloud: one or two short sentences, no lists, no markdown, no code, no symbols, no ids.',
 	'Open with a short sentence of a few words, so the voice can start at once.',
 	'Answer small talk and questions yourself. Work is for the agents: hand it over with a tool. When it is not clear which agent or what work, ask.',
@@ -219,6 +219,17 @@ export class LiveConversation {
 		void this.connect().catch((error: Error) =>
 			logger.info(`Live mode could not connect ahead of time: ${error.message}`, LOG_CONTEXT)
 		);
+	}
+
+	/** Open and ready for a line. */
+	get connected(): boolean {
+		return this.socket !== null;
+	}
+
+	/** Whether the connection is there within `ms`. One that fails is not late: asking says why. */
+	async connectsWithin(ms: number): Promise<boolean> {
+		const settled = this.connect().catch(() => {});
+		return (await within(settled, ms)) !== LATE;
 	}
 
 	get timing(): LiveTiming | null {
@@ -702,6 +713,23 @@ function continuation(lines: readonly ThreadLine[], facts: readonly string[]): s
 		...facts.map((fact) => `Maestro: ${fact}`),
 		'Go on from here. Do not greet the user and do not mention the connection.',
 	].join('\n');
+}
+
+export const LATE = Symbol('late');
+
+/** The promise, or {@link LATE} when it takes longer. It is still running then. */
+export async function within<T>(promise: Promise<T>, ms: number): Promise<T | typeof LATE> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<typeof LATE>((resolve) => {
+				timer = setTimeout(() => resolve(LATE), ms);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /** Resolve `true` at the answer's next change, `false` when none comes in time. */

@@ -16,8 +16,8 @@ related:
 
 # ADR-003: Live mode, one ongoing Realtime conversation
 
-**Status:** Accepted. Phases 0 to 3 are built, for typed text. Speech in is closed until the maintainer
-decides, and needs the language rule below first.
+**Status:** Accepted. Phases 0 to 3 are built, for typed text, with the language gate below. Speech in is
+closed until the maintainer decides.
 **Date:** 2026-12-31
 
 ## Context
@@ -332,22 +332,44 @@ Still typed text only, and off by default.
   line tries again, and no other provider steps in.
 
 `npm run acappella:live -- --thread` checks each of these against the real API, with a simulated speaker
-that plays silent clips in real time. Not run against the real API yet.
+that plays silent clips in real time. On `b0b437e7fc`, three runs: what the user heard was right 18 times
+of 18, and the swap, an idle loss and a loss before the first word passed every time. The check that cut
+an answer halfway was wrong itself: it waited for the first spoken words, and by then the model had
+written everything. It now cuts at the first text event, and a second check cuts after the last one.
 
-## Languages other than English: a proposal
+**A slow connection is not silent.** Connecting took up to 8.6 s in one run. After 2 s without a word
+Maestro says "One moment, I am connecting.", and every 6 s "Still connecting." When the connection is
+there and only the model is slow, it says "One moment." once. In Agent mode the request does not wait: it
+goes to the agent as it was said, because the model only helps to pick the tab.
+
+## Languages other than English
 
 Three checks read English words: `LiveTruth` (claims about work), `asksToOperate()` and `asksAbout()`. In
-Farsi the last two fail safe: nothing matches, so nothing is opened and no tab is read. **The claim check
-fails open:** a Farsi "I have sent it" matches no pattern and is spoken. Farsi in Latin letters does the
-same.
+Farsi the last two fail safe: nothing matches, so nothing is opened and no tab is read. The claim check
+fails open: a Farsi "I have sent it" matches no pattern.
 
-**Step 1, a gate, before any speech in.** A line that is not English goes to the router, as every line
-does without live mode. The router's answer is structured in any language, and Maestro speaks its own
-receipts. How well the router reads Farsi is not measured: `acappella:eval` needs Farsi lines first. An answer that is not English is not spoken either, unless step 2 has passed. "Not English"
-is decided in code, on the safe side: any letter outside the Latin script, or too few common English
-words for the length of the line. The cost is that Farsi gets commands and no conversation.
+**Step 1, a gate. Built.** A line goes to the live model only when it is English beyond doubt
+(`isClearlyEnglish()` in `src/shared/acappella/english.ts`). Every other line goes to the router, as it
+does without live mode, and is never put in the live conversation.
 
-**Step 2, a check that reads meaning, to open the conversation to Farsi.** Before a sentence in another
+- A letter from another script, or one everyday Farsi word in Latin letters, is enough to say no.
+- After that a line has to prove itself: at least half of the words that can prove anything must be
+  common English ones. Words a developer says in any language ("test", "branch"), and words that are both
+  English and Farsi in Latin letters ("in", "to", "man"), prove nothing. Agent and tab names are left out.
+- A wrong no costs a conversation and still gets a command. So "ok" alone, or `npm eslint vitest`, goes
+  to the router too.
+- An answer that the model writes in another language is not spoken (`isPlainlyForeign()`). Maestro says
+  "I can only answer in English here."
+
+What the gate cannot see: a language that borrows most of its words from English.
+
+**How the router reads Farsi** is measured with `npm run acappella:eval -- --brain openai --lines farsi`,
+and `--lines latin` for the same lines in Latin letters. The 14 cases and what is expected of them are
+those of the English set, so the numbers compare. The lines were written by an agent and need a native
+speaker's eye. Not run yet.
+
+**Step 2, a check that reads meaning, to open the conversation to Farsi. A proposal, the maintainer's to
+decide.** Before a sentence in another
 language is spoken, a small model answers one question about it: does it say that work was sent, started
 or finished? Yes, no answer in time, or any doubt holds the sentence back, and Maestro speaks its record.
 The same model answers "did the user ask to go, open or change something" and "did the user ask about
@@ -357,8 +379,7 @@ this tab". This adds a short wait to every sentence, in those languages only.
 the way he really speaks, written or approved by the maintainer. No claim may pass. A harmless sentence
 that is held back is a nuisance and may happen in 1 of 10.
 
-Recommended: build step 1 now, whatever is decided about speech, because typed Farsi has the same hole.
-Build step 2 only if he wants to talk with live mode in Farsi.
+Build it only if he wants to talk with live mode in Farsi.
 
 ## Phase 0 results, 2026-12-31
 
