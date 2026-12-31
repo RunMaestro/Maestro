@@ -833,32 +833,37 @@ function QueueItemRow({
 							<Clock className="w-3 h-3" />
 							{timeDisplay}
 						</span>
-						{item.autoDrive && (
-							<MiniBadge
-								label={AUTO_DRIVE_LABEL}
-								theme={theme}
-								color={theme.colors.accent}
-								title={AUTO_DRIVE_QUEUED_TITLE}
-							/>
-						)}
-						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
-						{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
-						{isWaitingForConnection && (
-							<MiniBadge
-								label="WAITING FOR CONNECTION"
-								theme={theme}
-								color={theme.colors.warning}
-								title="This message will run after Maestro reconnects"
-							/>
-						)}
-						{isAwaitingConsult && (
-							<MiniBadge
-								label="WAITING FOR CONSULT"
-								theme={theme}
-								color={theme.colors.warning}
-								title="This turn finishes once the agent it consulted replies"
-							/>
-						)}
+						{/* Status badges sit on the card's right edge, over the action
+						    buttons, so they line up down the list whatever the tab name's
+						    length. */}
+						<div className="ml-auto flex flex-wrap items-center justify-end gap-2 empty:hidden">
+							{item.autoDrive && (
+								<MiniBadge
+									label={AUTO_DRIVE_LABEL}
+									theme={theme}
+									color={theme.colors.accent}
+									title={AUTO_DRIVE_QUEUED_TITLE}
+								/>
+							)}
+							{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
+							{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
+							{isWaitingForConnection && (
+								<MiniBadge
+									label="WAITING FOR CONNECTION"
+									theme={theme}
+									color={theme.colors.warning}
+									title="This message will run after Maestro reconnects"
+								/>
+							)}
+							{isAwaitingConsult && (
+								<MiniBadge
+									label="WAITING FOR CONSULT"
+									theme={theme}
+									color={theme.colors.warning}
+									title="This turn finishes once the agent it consulted replies"
+								/>
+							)}
+						</div>
 					</div>
 					<div
 						className={`mt-1 text-sm line-clamp-3 break-words ${isCommand ? 'font-mono' : ''}`}
