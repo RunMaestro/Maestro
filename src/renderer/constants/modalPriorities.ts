@@ -133,6 +133,9 @@ export const MODAL_PRIORITIES = {
 	/** Director's Notes modal - unified history and AI overview */
 	DIRECTOR_NOTES: 848,
 
+	/** Group picker in Director's Notes search (above it so Escape closes the picker first) */
+	DIRECTOR_NOTES_GROUP_FILTER: 849,
+
 	/** Rename group modal */
 	RENAME_GROUP: 850,
 

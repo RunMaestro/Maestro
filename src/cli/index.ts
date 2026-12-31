@@ -2379,6 +2379,8 @@ registerSubcommands(
 				'-l, --limit <n>': 'Maximum entries to show (default: 100)',
 				'-s, --search <text>':
 					'Only entries whose summary, response, tab name, agent name, or sender match <text>',
+				'-g, --group <group...>':
+					'Only agents in these Left Bar groups (name or id, or "ungrouped"); includes nested groups',
 			},
 			directorNotesHistory,
 		],

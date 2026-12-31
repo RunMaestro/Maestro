@@ -38,6 +38,7 @@ The primary view - a chronological list of all history entries from every agent,
 
 - **AUTO / USER** toggle buttons filter by entry type
 - **Search** (`Cmd+F` / `Ctrl+F`) filters by summary text or agent name
+- **Groups** (beside the search box) narrows the history, the stats, and the activity graph to one or more Left Bar groups. Each group you pick shows as a pill; a group includes the groups nested in it. Closing the search clears the selection
 - **Activity Graph** shows entry distribution over time; right-click to change the lookback window (24 hours through all time)
 
 **Stats Bar:**
@@ -222,6 +223,9 @@ maestro-cli director-notes history -f markdown -d 1
 
 # Only the work you initiated (skip AUTO entries from Auto Run)
 maestro-cli director-notes history --filter user -l 50
+
+# One or more Left Bar groups, by name or ID
+maestro-cli director-notes history --group infra research
 
 # JSON for piping into jq, a dashboard, or your own tooling
 maestro-cli director-notes history --json -d 7

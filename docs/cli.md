@@ -3285,6 +3285,9 @@ maestro-cli director-notes history --filter user -l 50
 # Search the whole lookback window (same match as the app's search box)
 maestro-cli director-notes history --search persona -d 30
 
+# Only the agents in these Left Bar groups (name or ID, or "ungrouped")
+maestro-cli director-notes history --group infra research
+
 # Markdown output for piping into a doc
 maestro-cli director-notes history -f markdown -d 1
 
