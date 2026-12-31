@@ -653,9 +653,15 @@ const MISHEARD: ReadonlyArray<[RegExp, string]> = [
  * so both tiers read the same sentence.
  */
 export function normalizeCommandText(utterance: string): string {
-	let text = normalizeSpokenPhrase(utterance);
-	for (const [heard, meant] of MISHEARD) text = text.replace(heard, meant);
-	return text.replace(LEADING_FILLER, '').replace(TRAILING_FILLER, '').trim();
+	return healMisheardCommands(normalizeSpokenPhrase(utterance))
+		.replace(LEADING_FILLER, '')
+		.replace(TRAILING_FILLER, '')
+		.trim();
+}
+
+/** Put back the Maestro words a recogniser misheard, in normalized text (`MISHEARD`). */
+export function healMisheardCommands(text: string): string {
+	return MISHEARD.reduce((healed, [heard, meant]) => healed.replace(heard, meant), text);
 }
 
 /**

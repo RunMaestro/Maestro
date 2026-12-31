@@ -451,4 +451,195 @@ describe('Tab mode at speed', () => {
 		await vi.advanceTimersByTimeAsync(3000);
 		expect(room.delivered).toEqual(['docs: fix the links']);
 	});
+
+	describe('"send this, then move" in one breath', () => {
+		const ORDER: TabId[] = ['auth', 'docs', 'search'];
+
+		/** A room where Next Unread walks the tabs in order, and the session follows. */
+		async function makeWalkingRoom(options: Partial<VoiceSessionServiceOptions> = {}) {
+			const steps: string[] = [];
+			let front: TabId = 'auth';
+			const walking = makeRoom({
+				operate: async (action) => {
+					const next = ORDER[ORDER.indexOf(front) + 1];
+					steps.push(JSON.stringify(action));
+					if (!next) return { ok: false, spoken: 'Nothing unread.' };
+					front = next;
+					walking.moveTo(next);
+					return {
+						ok: true,
+						quiet: true,
+						spoken: TABS[next],
+						landing: {
+							agentSessionId: `agent-${next}`,
+							agentName: `${TABS[next]} agent`,
+							tabId: next,
+							tabName: TABS[next],
+							action: 'recalled',
+						},
+					};
+				},
+				...options,
+			});
+			await walking.start('auth');
+			return Object.assign(walking, { steps, front: () => front });
+		}
+		let walk: Awaited<ReturnType<typeof makeWalkingRoom>>;
+		const begin = async (options?: Partial<VoiceSessionServiceOptions>) => {
+			walk = await makeWalkingRoom(options);
+			room = walk;
+		};
+		const dispatches = () =>
+			walk.events.flatMap((e) => (e.type === 'dispatch' ? [[e.tabName, e.promptSent]] : []));
+
+		it.each([
+			['a comma', ['Tell it to run the tests, next unread.']],
+			['a pause', ['Tell it to run the tests', 'next unread']],
+		])('sends the message without the command, then moves, after %s', async (_case, said) => {
+			await begin();
+			for (const words of said) walk.say(words);
+			await vi.advanceTimersByTimeAsync(3000);
+
+			expect(walk.delivered).toEqual(['auth: Tell it to run the tests']);
+			expect(walk.front()).toBe('docs');
+			// Both reach the HUD, the send first.
+			expect(dispatches()).toEqual([
+				['Auth', true],
+				['Docs', false],
+			]);
+		});
+
+		it.each([
+			'run the tests next unread',
+			'explain what the button does for next unread',
+			'literally run the tests, next unread',
+		])('sends "%s" whole and stays', async (words) => {
+			await begin();
+			walk.say(words);
+			await vi.advanceTimersByTimeAsync(3000);
+
+			expect(walk.delivered).toEqual([`auth: ${words.replace('literally ', '')}`]);
+			expect(walk.steps).toEqual([]);
+		});
+
+		it('sends the line whole when Tab mode takes no commands', async () => {
+			await begin({ getCommandsInEveryMode: () => false });
+			walk.say('run the tests, next unread');
+			await vi.advanceTimersByTimeAsync(3000);
+
+			expect(walk.delivered).toEqual(['auth: run the tests, next unread']);
+			expect(walk.steps).toEqual([]);
+		});
+
+		it('still takes the command alone', async () => {
+			await begin();
+			walk.say('next unread');
+			await soon();
+
+			expect(walk.delivered).toEqual([]);
+			expect(walk.front()).toBe('docs');
+		});
+
+		it('runs two commands in one breath as commands', async () => {
+			await begin();
+			walk.say('next unread, next unread');
+			await vi.advanceTimersByTimeAsync(3000);
+
+			expect(walk.delivered).toEqual([]);
+			expect(walk.front()).toBe('search');
+		});
+
+		it('goes through three tabs, one of them busy, and stays on the last', async () => {
+			await begin();
+			walk.busy.add('docs');
+			walk.say('run the tests, next unread');
+			await vi.advanceTimersByTimeAsync(3000);
+			walk.say('fix the links, next unread');
+			await vi.advanceTimersByTimeAsync(3000);
+			walk.say('index the wiki, next unread');
+			await vi.advanceTimersByTimeAsync(3000);
+
+			// The busy tab did not hold the walk, and its line waits for it.
+			expect(walk.delivered).toEqual(['auth: run the tests', 'search: index the wiki']);
+			// Nothing is unread after the last one: he is told, and the session goes on.
+			expect(walk.steps).toHaveLength(3);
+			expect(walk.front()).toBe('search');
+			expect(walk.spoken()).toBe('Nothing unread.');
+			expect(walk.service.getState()).toBe('listening');
+
+			walk.busy.delete('docs');
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(walk.delivered).toEqual([
+				'auth: run the tests',
+				'search: index the wiki',
+				'docs: fix the links',
+			]);
+			expect(walk.steps).toHaveLength(3);
+		});
+
+		it('adds to a line already waiting for the busy tab, then moves', async () => {
+			await begin();
+			walk.busy.add('auth');
+			walk.say('run the tests');
+			await vi.advanceTimersByTimeAsync(3000);
+			walk.say('and push it, next unread');
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(walk.front()).toBe('docs');
+
+			walk.busy.delete('auth');
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(walk.delivered.join().split(/\s+/).join(' ')).toBe('auth: run the tests and push it');
+		});
+
+		it('sends to the tab where he started, and leaves him where he went by hand', async () => {
+			await begin();
+			walk.startTalking();
+			walk.moveTo('search');
+			walk.stopTalking();
+			walk.transcribed('run the tests, next unread');
+			await vi.advanceTimersByTimeAsync(3000);
+
+			expect(walk.delivered).toEqual(['auth: run the tests']);
+			expect(walk.steps).toEqual([]);
+		});
+
+		it('stays when the message did not go', async () => {
+			await begin();
+			walk.broken.add('auth');
+			walk.say('run the tests, next unread');
+			await vi.advanceTimersByTimeAsync(3000);
+
+			expect(walk.steps).toEqual([]);
+			expect(walk.spoken()).toContain('Auth did not get your message');
+
+			// The dropped move does not come back with a later line.
+			walk.broken.clear();
+			walk.say('try again');
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(walk.delivered).toEqual(['auth: try again']);
+			expect(walk.steps).toEqual([]);
+		});
+
+		it('stays when the message was talk in the room', async () => {
+			await begin({ judgeAddressed: async () => 0 });
+			walk.say('dinner is ready, next unread');
+			await vi.advanceTimersByTimeAsync(3000);
+
+			expect(walk.delivered).toEqual([]);
+			expect(walk.steps).toEqual([]);
+		});
+
+		it('leaves the line alone in Agent mode', async () => {
+			await begin();
+			walk.service.setScope({ kind: 'agent', sessionId: 'agent-auth' });
+			walk.say('run the tests, next unread');
+			await vi.advanceTimersByTimeAsync(3000);
+
+			// The Brain that picks the tab gets the whole line.
+			expect(walk.events.flatMap((e) => (e.type === 'final-transcript' ? [e.text] : []))).toEqual([
+				'run the tests, next unread',
+			]);
+			expect(walk.steps).toEqual([]);
+		});
+	});
 });

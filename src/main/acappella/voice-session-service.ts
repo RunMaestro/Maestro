@@ -120,6 +120,7 @@ import {
 	thoughtEndFromProbability,
 	wantsThoughtJudge,
 } from '../../shared/acappella/thought-end';
+import { splitSendThenMove, type SendThenMove } from '../../shared/acappella/send-then-move';
 import { findWakeAddress } from '../../shared/acappella/wake-address';
 import { isCorrectionUtterance, planCorrection } from './router/conductor-router';
 import type {
@@ -779,6 +780,8 @@ export class VoiceSessionService {
 	 * busy hold is for waiting on an answer, and nothing was asked here.
 	 */
 	private landedOnTab = false;
+	/** The move said at the end of the line this turn is sending. */
+	private moveAfterLine: { turn: number; text: string; scope: VoiceScope } | null = null;
 	/** Assembles the fragments of one thought. See `speech/utterance-composer.ts`. */
 	private readonly composer: UtteranceComposer;
 	/** See {@link VoiceSessionServiceOptions.judgeThoughtEnd}. */
@@ -1050,7 +1053,7 @@ export class VoiceSessionService {
 			// thought rather than on the next session: a person who finds it too
 			// eager will tune it mid-conversation, which is when they notice.
 			getConfig: options.getUtteranceComposerConfig,
-			onSettled: ({ text, confidence, durationMs, sentBy, fragments }) => {
+			onSettled: ({ text, confidence, durationMs, sentBy, fragments, parts }) => {
 				// The floor can close between the last fragment and the settle. Every
 				// path that closes it cancels the composer, so this is belt and braces
 				// rather than a known race - but a fragment dispatched into a dead
@@ -1065,7 +1068,7 @@ export class VoiceSessionService {
 					`Utterance composed from ${fragments} fragment(s), sent by ${sentBy ?? 'the settle timer'}`,
 					LOG_CONTEXT
 				);
-				void this.runTurn(text, confidence, durationMs, scope);
+				this.startLine(parts, text, confidence, durationMs, scope);
 			},
 			// A command that is nothing but itself is sent the moment it is heard:
 			// "next unread" said five times in a row must not wait out the settle
@@ -1094,6 +1097,10 @@ export class VoiceSessionService {
 				// A new fragment voids any opinion still coming on the text before it.
 				this.abortThoughtJudge();
 				if (!adaptive) return baseMs;
+				// "..., next unread" says where he goes after this line, so the line is over.
+				if (this.sendThenMove(this.composer.pendingParts, this.composingScope)) {
+					return settleMsForThought('closed', baseMs);
+				}
 				if (wantsThoughtJudge(pending)) this.askThoughtJudge(pending, baseMs);
 				return settleMsForThought(thoughtEnd(pending), baseMs);
 			},
@@ -2003,14 +2010,20 @@ export class VoiceSessionService {
 		}
 	}
 
-	private takeLine({ text, confidence, durationMs, scope, ending, woke }: HeardLine): void {
+	private takeLine(line: HeardLine): void {
+		const { text, confidence, durationMs, scope, ending, woke } = line;
+		if (line.move) {
+			// He went somewhere by hand while his line was being sent. He stays there.
+			if (!this.hasMovedOnFrom(scope)) void this.runTurn(text, confidence, durationMs, scope);
+			return;
+		}
 		// An utterance that ended during a turn could not say so on the session then.
 		this.utteranceEnding ??= ending;
 		// Composed only for a recogniser that listens to a room. A text-in
 		// provider's utterance was already delimited by whoever typed it and
 		// pressed send, so holding it would be latency in exchange for nothing.
 		if (!this.providers.stt.acceptsAudio) {
-			void this.runTurn(text, confidence, durationMs, scope);
+			this.startLine([text], text, confidence, durationMs, scope);
 			return;
 		}
 		// The phrase on its own: awake, and waiting for the request.
@@ -2045,6 +2058,52 @@ export class VoiceSessionService {
 		if (!this.composer.composing) this.composingScope = scope;
 		this.composer.add(text, confidence, durationMs);
 		this.sendLeftThought();
+	}
+
+	/** Start the turn for a whole line, with the move at its end kept for after it. */
+	private startLine(
+		parts: readonly string[],
+		text: string,
+		confidence: number,
+		durationMs: number | undefined,
+		scope: VoiceScope
+	): void {
+		const split = this.sendThenMove(parts, scope);
+		void this.runTurn(split?.message ?? text, confidence, durationMs, scope, split?.move);
+	}
+
+	/**
+	 * "Run the tests, next unread" in Tab mode: the message and the move, or null for
+	 * a line that is one thing. Only where the move is a command said on its own.
+	 */
+	private sendThenMove(parts: readonly string[], scope: VoiceScope | null): SendThenMove | null {
+		if (!isTabScope(scope) || this.dictating) return null;
+		if (this.providers.stt.transcribesSpeech === false) return null;
+		const split = splitSendThenMove(parts);
+		if (!split) return null;
+		const line = parts.join(' ');
+		// "Literally ..." is words to its end, and "next tab, next unread" is two commands.
+		if (stripVerbatimEscape(line) !== null || this.isStandaloneCommand(line)) return null;
+		const plan = this.planOperator(split.move, this.knownRoster);
+		return operatorPlanActs(plan, this.operatorReachIn(scope)) ? split : null;
+	}
+
+	/**
+	 * The tab has this turn's line, delivered or waiting for the tab to be free: the
+	 * move said at its end is next. A line that did not go keeps the user on its tab.
+	 */
+	private queueMoveAfter(turn: number): void {
+		const move = this.moveAfterLine;
+		if (move?.turn !== turn) return;
+		this.moveAfterLine = null;
+		this.heard.holdFirst({
+			text: move.text,
+			confidence: 1,
+			scope: move.scope,
+			ending: null,
+			woke: false,
+			move: true,
+		});
 	}
 
 	/**
@@ -2146,9 +2205,12 @@ export class VoiceSessionService {
 		// The binding this turn runs under: the conversation the words were said to.
 		// The HUD can switch modes, and the user can move to another tab, while they
 		// are cleaned up or routed. That applies to the NEXT utterance.
-		scope: VoiceScope
+		scope: VoiceScope,
+		/** The command said at the end of the line, run once the tab has it. */
+		move?: string
 	): Promise<void> {
 		const turn = ++this.turn;
+		this.moveAfterLine = move ? { turn, text: move, scope } : null;
 		const turnStartedAt = Date.now();
 		const lineName = this.scopeName(scope);
 		this.transcriptAbort?.abort();
@@ -2271,6 +2333,7 @@ export class VoiceSessionService {
 					`Voice utterance added to the pending send (${utterance.length} chars); its destination is still busy`,
 					LOG_CONTEXT
 				);
+				this.queueMoveAfter(turn);
 				this.transition('listening');
 				this.emitListenStart();
 				return;
@@ -3737,6 +3800,7 @@ export class VoiceSessionService {
 					agentSessionId: error.agentSessionId,
 					tabId: error.tabId,
 				});
+				this.queueMoveAfter(turn);
 				if (this.acknowledgesDispatches && scope.kind === 'conductor') {
 					// Before the line: it is what sends the request, and the line can be cut off.
 					this.pendingSendQueue.schedule();
@@ -3788,6 +3852,7 @@ export class VoiceSessionService {
 		// the next one is how "now do the same for the other repo" arrives wearing
 		// the last job's context and becomes a second copy of it.
 		this.conversation.clear();
+		this.queueMoveAfter(turn);
 		const movesOn = isTabScope(scope) && (this.hasMovedOnFrom(scope) || this.heard.pending);
 		// The tab the request went to is the one in front now; the next turn reads it.
 		if (!result.groupChatId && result.tabId && !this.hasMovedOnFrom(scope)) {
@@ -4369,6 +4434,7 @@ export class VoiceSessionService {
 		this.composer.cancel();
 		this.composingScope = null;
 		this.heard.clear();
+		this.moveAfterLine = null;
 		this.landedOnTab = false;
 	}
 

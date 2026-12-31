@@ -302,6 +302,7 @@ Open an unread tab, say its next step, and move on at once. You do not have to w
 
 - **A sentence belongs to the tab where you started to say it.** Change tabs while you are still talking and the sentence finishes for the first tab. The header names that tab until the sentence is done.
 - **Moving on sends it.** The send wait is for staying on a tab. Two tabs never share one message.
+- **One breath can do both.** End the sentence with a move and it is sent first: "Tell it to run the tests, next unread" sends _Tell it to run the tests_, then opens the next unread tab. The moves are "next unread" and "previous unread" (with or without "tab" or "agent"), "next tab", "previous tab", "next agent", and "previous agent". Say one last, after a short pause or a comma. Anything else ("explain what the button does for next unread") is sent whole and you stay where you are. If the message cannot be sent, you also stay. This needs **Commands in every mode**, like a move said on its own.
 - **You can speak again straight away.** A sentence said while the last one is being sent waits its turn, with its own tab.
 - **Answers stay in their tabs.** The answer from a tab you left is not read out. The tab is marked unread.
 - **A busy tab holds its own message.** It goes when that tab is free, and other tabs do not wait for it. **Hold while busy** does not shut the microphone on a tab you have just opened.

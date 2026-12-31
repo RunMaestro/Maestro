@@ -166,6 +166,7 @@ const EMPTY_STATE: VoiceSessionStoreState = {
 	utterance: null,
 	decision: null,
 	lastDispatch: null,
+	lastSent: null,
 	working: null,
 	speech: null,
 	audioLevel: 0,
@@ -201,6 +202,7 @@ function freshSessionFields(sessionId: string): Partial<VoiceSessionStoreState> 
 		utterance: null,
 		decision: null,
 		lastDispatch: null,
+		lastSent: null,
 		working: null,
 		speech: null,
 		audioLevel: 0,
@@ -407,6 +409,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					break;
 				case 'dispatch':
 					patch.lastDispatch = event;
+					if (event.promptSent) patch.lastSent = event;
 					patch.working = event.promptSent ? workingAgentOf(event) : null;
 					break;
 				case 'route-correction':

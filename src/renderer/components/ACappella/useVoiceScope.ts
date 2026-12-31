@@ -141,9 +141,7 @@ const SENT_NOTICE_MS = 2_000;
  * is on another tab by then, and nothing is said out loud. Null the rest of the time.
  */
 export function useVoiceSentNotice(): string | null {
-	const sent = useVoiceSessionStore((s) =>
-		voiceScopeMode(s.scope) === 'tab' && s.lastDispatch?.promptSent ? s.lastDispatch : null
-	);
+	const sent = useVoiceSessionStore((s) => (voiceScopeMode(s.scope) === 'tab' ? s.lastSent : null));
 	const [shown, setShown] = useState<DispatchEvent | null>(null);
 	useEffect(() => {
 		const remainingMs = sent ? sent.ts + SENT_NOTICE_MS - Date.now() : 0;

@@ -283,6 +283,8 @@ export interface VoiceSessionProjection {
 	 * (`agentSessionId` + `tabId`).
 	 */
 	lastDispatch: DispatchEvent | null;
+	/** The last message sent. A move right after it replaces `lastDispatch`, not this. */
+	lastSent: DispatchEvent | null;
 	/**
 	 * The agent the current turn is waiting on. Beside `lastDispatch`, which
 	 * outlives its turn as a reply address, so it cannot say who works NOW. Read

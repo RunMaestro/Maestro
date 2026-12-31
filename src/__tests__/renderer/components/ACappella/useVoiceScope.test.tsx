@@ -59,6 +59,7 @@ describe('useVoiceScope', () => {
 			partialScope: null,
 			roster: [],
 			lastDispatch: null,
+			lastSent: null,
 		});
 	});
 
@@ -80,7 +81,7 @@ describe('useVoiceScope', () => {
 			// He is on the next tab by the time the send lands.
 			useVoiceSessionStore.setState({
 				scope: { kind: 'agent', sessionId: 'agent-1', tabId: 'tab-2' },
-				lastDispatch: sent,
+				lastSent: sent,
 			});
 			const { result } = renderHook(() => useVoiceSentNotice());
 			expect(result.current).toBe('✓ Sent to Migrations');
@@ -90,10 +91,38 @@ describe('useVoiceScope', () => {
 			act(() =>
 				useVoiceSessionStore.setState({
 					scope: { kind: 'conductor' },
-					lastDispatch: { ...sent, ts: Date.now() },
+					lastSent: { ...sent, ts: Date.now() },
 				})
 			);
 			expect(result.current).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('shows the send and the tab he lands on when both come in one breath', () => {
+		vi.useFakeTimers();
+		try {
+			const tab2 = { kind: 'agent' as const, sessionId: 'agent-1', tabId: 'tab-2' };
+			const { applyEvent } = useVoiceSessionStore.getState();
+			useVoiceSessionStore.setState({ scope: tab2, sessionId: 'voice-1', seq: 0 });
+			const { result } = renderHook(() => ({
+				sent: useVoiceSentNotice(),
+				scope: useVoiceScope(mockTheme),
+			}));
+			// One batch, as the detached HUD receives them.
+			act(() => {
+				applyEvent({ ...dispatchTo('agent-1', 'tab-1', 'Migrations'), ts: Date.now() });
+				applyEvent({
+					...dispatchTo('agent-1', 'tab-2', 'Docs'),
+					seq: 2,
+					ts: Date.now(),
+					promptSent: false,
+				});
+			});
+
+			expect(result.current.sent).toBe('✓ Sent to Migrations');
+			expect(result.current.scope.tabLabel).toBe('Docs');
 		} finally {
 			vi.useRealTimers();
 		}

@@ -80,6 +80,8 @@ export interface ComposedUtterance {
 	durationMs?: number;
 	/** How many recogniser finals were joined. 1 means nothing was coalesced. */
 	fragments: number;
+	/** The finals themselves, in order. The speaker paused between two of them. */
+	parts: string[];
 	/**
 	 * What ended this thought: a send phrase as configured, `'release'` for a
 	 * push-to-talk key coming up, `'command'` for a thought that was a whole
@@ -239,6 +241,11 @@ export class UtteranceComposer {
 	/** What has been collected so far. Empty when nothing is buffered. */
 	get pending(): string {
 		return this.buffer ? this.buffer.parts.join(' ') : '';
+	}
+
+	/** The finals collected so far, in order. Empty when nothing is buffered. */
+	get pendingParts(): readonly string[] {
+		return this.buffer?.parts ?? [];
 	}
 
 	/** True while a push-to-talk control is down: only its release (or a send phrase) ends the thought. */
@@ -530,6 +537,7 @@ export class UtteranceComposer {
 			confidence: buffer.confidence,
 			durationMs: buffer.sawDuration ? buffer.durationMs : undefined,
 			fragments: buffer.parts.length,
+			parts: buffer.parts,
 			sentBy,
 		});
 	}

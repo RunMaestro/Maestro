@@ -22,6 +22,8 @@ export interface HeardLine {
 	ending: SpeechEnding | null;
 	/** The wake phrase opened it, and has been taken off. */
 	woke: boolean;
+	/** The command said at the end of the line before it, whole: nothing is added to it. */
+	move?: true;
 }
 
 interface EndedUtterance {
@@ -60,6 +62,11 @@ export class HeardLines {
 	/** Keep a transcript until the session can take it. */
 	hold(line: HeardLine): void {
 		this.lines.push(line);
+	}
+
+	/** Put a line in front of the ones that wait. */
+	holdFirst(line: HeardLine): void {
+		this.lines.unshift(line);
 	}
 
 	get next(): HeardLine | null {
