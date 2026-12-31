@@ -40,6 +40,7 @@ export function toSpawnGroupChatAgentConfig(
 		maxWaitSeconds: spawn.maxWaitSeconds,
 		appendSystemPrompt: spawn.appendSystemPrompt,
 		isResume: spawn.isResume,
+		...(spawn.resumeProviderSessionId ? { agentSessionId: spawn.resumeProviderSessionId } : {}),
 		ownerAgentId: spawn.ownerAgentId,
 		launchFeature: spawn.launchFeature,
 		nativeTurn: spawn.nativeTurn,

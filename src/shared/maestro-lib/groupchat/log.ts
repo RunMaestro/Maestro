@@ -22,9 +22,23 @@ import type { GroupChatMessage } from '../../group-chat-types';
 export type { GroupChatMessage };
 
 interface CachedChatLog {
-	mtimeMs: number;
-	size: number;
+	ino: bigint;
+	mtimeNs: bigint;
+	ctimeNs: bigint;
+	size: bigint;
 	messages: GroupChatMessage[];
+}
+
+function sameFileVersion(
+	cached: Pick<CachedChatLog, 'ino' | 'mtimeNs' | 'ctimeNs' | 'size'>,
+	stat: { ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint }
+): boolean {
+	return (
+		cached.ino === stat.ino &&
+		cached.size === stat.size &&
+		cached.mtimeNs === stat.mtimeNs &&
+		cached.ctimeNs === stat.ctimeNs
+	);
 }
 
 const MAX_CACHED_CHAT_LOGS = 64;
@@ -32,6 +46,14 @@ const logCache = new Map<string, CachedChatLog>();
 
 function cacheKey(logPath: string): string {
 	return path.resolve(logPath);
+}
+
+function cloneMessages(messages: readonly GroupChatMessage[]): GroupChatMessage[] {
+	return messages.map((msg) => ({
+		...msg,
+		...(msg.images ? { images: [...msg.images] } : {}),
+		...(msg.steeredTo ? { steeredTo: [...msg.steeredTo] } : {}),
+	}));
 }
 
 function setCachedLog(key: string, entry: CachedChatLog): void {
@@ -136,38 +158,10 @@ export async function appendToLog(
 	// Ensure directory exists
 	await fs.mkdir(path.dirname(logPath), { recursive: true });
 
-	// Append to file
+	// Append to file and invalidate cached parse so concurrent or same-length
+	// external writes can never leave a stale prefix cached under new stat metadata.
 	await fs.appendFile(logPath, line, 'utf-8');
-
-	// Update in-memory cache incrementally when it still tracks the exact pre-append file size.
-	// If another process appended or truncated concurrently, invalidate so the next read re-parses.
-	const key = cacheKey(logPath);
-	const cached = logCache.get(key);
-	if (cached) {
-		try {
-			const stat = await fs.stat(logPath);
-			const appendedBytes = Buffer.byteLength(line, 'utf-8');
-			if (stat.size === cached.size + appendedBytes) {
-				cached.messages.push({
-					timestamp,
-					from,
-					content,
-					...(readOnly && { readOnly: true }),
-					...(imageFilenames && imageFilenames.length > 0 && { images: imageFilenames }),
-					...(steeredTo && steeredTo.length > 0 && { steeredTo }),
-				});
-				setCachedLog(key, {
-					mtimeMs: stat.mtimeMs,
-					size: stat.size,
-					messages: cached.messages,
-				});
-			} else {
-				logCache.delete(key);
-			}
-		} catch {
-			logCache.delete(key);
-		}
-	}
+	logCache.delete(cacheKey(logPath));
 }
 
 /**
@@ -181,18 +175,29 @@ export async function appendToLog(
 export async function readLog(logPath: string): Promise<GroupChatMessage[]> {
 	const key = cacheKey(logPath);
 	try {
-		const stat = await fs.stat(logPath);
+		const stat = await fs.stat(logPath, { bigint: true });
 		const cached = logCache.get(key);
-		if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
-			// Refresh LRU position and return a shallow copy so callers cannot mutate the cache.
+		if (cached && sameFileVersion(cached, stat)) {
+			// Refresh LRU position and return cloned message objects so callers (e.g.
+			// groupChat:getMessages replacing filenames with data URLs) cannot mutate the cache.
 			setCachedLog(key, cached);
-			return cached.messages.slice();
+			return cloneMessages(cached.messages);
 		}
 
 		const content = await fs.readFile(logPath, 'utf-8');
+		const afterStat = await fs.stat(logPath, { bigint: true });
+		const statMatchesRead = sameFileVersion(stat, afterStat);
 
 		if (!content.trim()) {
-			setCachedLog(key, { mtimeMs: stat.mtimeMs, size: stat.size, messages: [] });
+			if (statMatchesRead) {
+				setCachedLog(key, {
+					ino: stat.ino,
+					mtimeNs: stat.mtimeNs,
+					ctimeNs: stat.ctimeNs,
+					size: stat.size,
+					messages: [],
+				});
+			}
 			return [];
 		}
 
@@ -265,8 +270,16 @@ export async function readLog(logPath: string): Promise<GroupChatMessage[]> {
 			}
 		}
 
-		setCachedLog(key, { mtimeMs: stat.mtimeMs, size: stat.size, messages });
-		return messages.slice();
+		if (statMatchesRead) {
+			setCachedLog(key, {
+				ino: stat.ino,
+				mtimeNs: stat.mtimeNs,
+				ctimeNs: stat.ctimeNs,
+				size: stat.size,
+				messages,
+			});
+		}
+		return cloneMessages(messages);
 	} catch (error: unknown) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
 			logCache.delete(key);

@@ -172,6 +172,26 @@ export function markParticipantResponded(groupChatId: string, participantName: s
 	return engine.markParticipantResponded(groupChatId, participantName);
 }
 
+/**
+ * Reports that a renderer-driven Auto Run batch completed for a participant,
+ * routing through the shared engine completion path so active fan-out ownership
+ * is always respected.
+ */
+export async function autoRunCompleted(
+	groupChatId: string,
+	participantName: string,
+	summary: string,
+	processManager?: IProcessManager,
+	agentDetector?: AgentDetector
+): Promise<void> {
+	return engine.autoRunCompleted(
+		groupChatId,
+		participantName,
+		summary,
+		desktopLauncherFor(processManager, agentDetector)
+	);
+}
+
 /** The one process-manager call steering needs. */
 export interface GroupChatSteeringChannel {
 	steer(processId: string, text: string): Promise<SteeringResultFrame>;

@@ -29,6 +29,7 @@ import { formatTimestamp } from '../../shared/formatters';
 import { isDirectModeratorMessage } from '../../shared/groupChatModeratorView';
 import { MODERATOR_LIVE_OUTPUT_NAME } from '../../shared/group-chat-types';
 import { useGroupChatStore } from '../stores/groupChatStore';
+import { parsePeekOutput, formatInlinePreviewLines } from '../utils/peekOutputParser';
 import { useMessageGistStore } from '../stores/messageGistStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { isTextInputTarget } from '../utils/messageScrollNavigation';
@@ -270,6 +271,8 @@ export const GroupChatMessages = memo(
 			}
 		}, [visibleMessages, virtualizer, virtualItemCount]);
 
+		const livePreviewRef = useRef<HTMLDivElement>(null);
+
 		// Use external colors if provided, otherwise generate locally
 		// Include 'Moderator' at index 0 to match the participant panel's color assignment
 		const participantColors = useMemo(() => {
@@ -290,11 +293,48 @@ export const GroupChatMessages = memo(
 		);
 		const liveOutputPreview = useMemo(() => {
 			if (state === 'idle' || !chatId || !participantLiveOutput) return null;
+			const formatLiveTail = (raw: string, maxChars: number, stripDirectives: boolean): string => {
+				if (!raw) return '';
+				let trimmed = raw;
+				if (raw.length > 50000) {
+					const tail = raw.slice(-50000);
+					const nl = tail.indexOf('\n');
+					trimmed = nl !== -1 ? tail.slice(nl + 1) : tail;
+				}
+				// Use user-facing text/result lines only (preserving the latest tail of long
+				// assistant replies) so internal thinking blocks and literal Bash tool commands
+				// stay strictly inside the explicit Peek panel.
+				const parsed = formatInlinePreviewLines(
+					parsePeekOutput(trimmed, { maxTextChars: 4000, truncateFrom: 'end' })
+				);
+				let cleaned = parsed;
+				if (stripDirectives) {
+					// Strip complete !autorun lines using horizontal whitespace (never consuming
+					// newlines), and hide any incomplete trailing "!autorun" prefix while streaming.
+					const lines = parsed.replace(/^.*!autorun(?:[ \t]|$).*$/gm, '').split('\n');
+					while (lines.length > 0) {
+						const lastTrimmed = lines[lines.length - 1].trim().toLowerCase();
+						if (
+							lastTrimmed.length > 0 &&
+							lastTrimmed.startsWith('!') &&
+							'!autorun'.startsWith(lastTrimmed)
+						) {
+							lines.pop();
+						} else {
+							break;
+						}
+					}
+					cleaned = lines.join('\n').replace(/\n{3,}/g, '\n\n');
+				}
+				cleaned = cleaned.trim();
+				if (!cleaned) return '';
+				return cleaned.length > maxChars ? `...${cleaned.slice(-maxChars)}` : cleaned;
+			};
+
 			if (state === 'moderator-thinking') {
 				const raw = participantLiveOutput.get(`${chatId}:${MODERATOR_LIVE_OUTPUT_NAME}`) ?? '';
-				const cleaned = raw.replace(/^.*!autorun\s+@[^\s@,;!?'"<>]+.*$/gm, '').trim();
-				if (!cleaned) return null;
-				const tail = cleaned.length > 600 ? `...${cleaned.slice(-600)}` : cleaned;
+				const tail = formatLiveTail(raw, 600, true);
+				if (!tail) return null;
 				return { label: 'Moderator is thinking...', entries: [{ name: 'Moderator', text: tail }] };
 			}
 			// Agent-working state: hide participant stream details in moderator-only view.
@@ -305,9 +345,9 @@ export const GroupChatMessages = memo(
 			}
 			const entries: Array<{ name: string; text: string }> = [];
 			for (const name of workingNames) {
-				const raw = (participantLiveOutput.get(`${chatId}:${name}`) ?? '').trim();
-				if (!raw) continue;
-				const tail = raw.length > 320 ? `...${raw.slice(-320)}` : raw;
+				const raw = participantLiveOutput.get(`${chatId}:${name}`) ?? '';
+				const tail = formatLiveTail(raw, 320, false);
+				if (!tail) continue;
 				entries.push({ name, text: tail });
 			}
 			if (workingNames.length === 0 && entries.length === 0) return null;
@@ -317,6 +357,22 @@ export const GroupChatMessages = memo(
 					: 'Agent is working...';
 			return { label, entries };
 		}, [state, chatId, moderatorOnly, participantLiveOutput, liveParticipantStates]);
+
+		// Keep the live preview box pinned to its newest lines, and keep the
+		// transcript scrolled to the bottom as the typing bubble grows (respecting
+		// the user's Auto-scroll preference).
+		useEffect(() => {
+			if (!liveOutputPreview) return;
+			if (livePreviewRef.current) {
+				livePreviewRef.current.scrollTop = livePreviewRef.current.scrollHeight;
+			}
+			if (groupChatAutoScrollRef.current && containerRef.current) {
+				containerRef.current.scrollTop = containerRef.current.scrollHeight;
+				if (virtualItemCount > 0) {
+					virtualizer.scrollToIndex(virtualItemCount - 1, { align: 'end' });
+				}
+			}
+		}, [liveOutputPreview, virtualizer, virtualItemCount]);
 
 		const typingIndicatorContent = state !== 'idle' && (
 			<>
@@ -340,6 +396,7 @@ export const GroupChatMessages = memo(
 					</div>
 					{liveOutputPreview && liveOutputPreview.entries.length > 0 && (
 						<div
+							ref={livePreviewRef}
 							className="mt-2.5 pt-2 border-t space-y-1.5 max-h-36 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border }}
 						>

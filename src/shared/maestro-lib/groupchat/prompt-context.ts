@@ -22,7 +22,7 @@ import {
 } from '../../group-chat-types';
 import type { GroupChatParticipant, GroupChatSessionInfo } from './types';
 
-const AUTORUN_MENTION_PATTERN = /\b(?:auto[\s-]?run|playbook)\b|!autorun/i;
+const AUTORUN_MENTION_PATTERN = /\b(?:auto[\s-]?run|playbooks?)\b|!autorun/i;
 
 /**
  * Strip the bundled Auto Run authoring/execution sections from a continuation
@@ -44,6 +44,44 @@ export function stripUnusedAutoRunBoilerplate(
 	return stripped || template;
 }
 
+const LINE_STARTS_WITH_MENTION = /^(?:[-*+]\s+|\d+\.\s+|#{1,6}\s+)?(?:\*\*|__|`|_)?@/;
+const FENCE_LINE_RE = /^[ \t]*(`{3,}|~{3,})/;
+
+/**
+ * Strip fenced code blocks (line-by-line, fence-aware), inline code spans, and
+ * email/URL/path `@` tokens before scanning for executable participant `@mentions`
+ * so code fixtures like Python `@Frontend` decorators or `support@Backend` never
+ * trigger slicing or misclassify assignments.
+ */
+function stripNonMentionSyntax(text: string): string {
+	const keptLines: string[] = [];
+	let openFenceChar: string | null = null;
+	let openFenceLen = 0;
+
+	for (const line of text.split('\n')) {
+		const fenceMatch = line.match(FENCE_LINE_RE);
+		if (fenceMatch) {
+			const marker = fenceMatch[1];
+			if (!openFenceChar) {
+				openFenceChar = marker[0];
+				openFenceLen = marker.length;
+			} else if (marker[0] === openFenceChar && marker.length >= openFenceLen) {
+				openFenceChar = null;
+				openFenceLen = 0;
+			}
+			continue;
+		}
+		if (openFenceChar) continue;
+		keptLines.push(line);
+	}
+
+	const withoutFences = keptLines.join('\n');
+	// Remove inline code spans
+	const withoutInlineCode = withoutFences.replace(/`[^`\n]+`/g, '');
+	// Mask `@` immediately preceded by word/path/email chars (e.g. support@Backend or /@Backend)
+	return withoutInlineCode.replace(/([\w./-])@/g, '$1 ');
+}
+
 /** Resolve which canonical participant names a text block addresses. */
 function mentionedParticipantsInBlock(
 	block: string,
@@ -53,7 +91,8 @@ function mentionedParticipantsInBlock(
 ): Set<string> {
 	const found = new Set<string>();
 	const linked = sessions.filter((s) => participants.some((p) => p.sourceSessionId === s.id));
-	for (const raw of extractAllMentions(block, knownNames)) {
+	const scannable = stripNonMentionSyntax(block);
+	for (const raw of extractAllMentions(scannable, knownNames)) {
 		const cleaned = stripMarkdownFormatting(raw);
 		if (isAgentGuid(cleaned)) {
 			const lower = cleaned.toLowerCase();
@@ -76,37 +115,139 @@ function mentionedParticipantsInBlock(
 }
 
 /**
- * Split a moderator handoff into logical blocks: blank-line separated chunks,
- * further splitting a single chunk into individual lines when multiple lines
- * start with distinct `@mention` assignments (for example bullet lists).
+ * Split a moderator handoff into logical blocks while respecting fenced code
+ * blocks and indentation:
+ * - Fenced code blocks (` ``` ` / `~~~`) are never split internally.
+ * - Blank-line separated chunks outside fences form candidate paragraphs.
+ * - Within a paragraph containing 2+ top-level mention-led lines, each
+ *   mention-led line only absorbs explicitly indented continuation lines (or
+ *   lines inside an open fence). Any unindented trailing prose line (for
+ *   example "Both agents: do not commit or push.") becomes its own standalone
+ *   shared block so it is never dropped when slicing another agent's task.
  */
-function splitIntoLogicalBlocks(message: string): string[] {
-	const paragraphs = message
-		.split(/\n{2,}/)
-		.map((chunk) => chunk.trim())
-		.filter(Boolean);
+function splitIntoLogicalBlocks(message: string): string[] | null {
+	// First split into fence-aware paragraphs separated by blank lines outside fences.
+	const paragraphs: string[] = [];
+	let currentPara: string[] = [];
+	let openFenceChar: string | null = null;
+	let openFenceLen = 0;
+
+	for (const line of message.split('\n')) {
+		const fenceMatch = line.match(FENCE_LINE_RE);
+		if (fenceMatch) {
+			const marker = fenceMatch[1];
+			if (!openFenceChar) {
+				openFenceChar = marker[0];
+				openFenceLen = marker.length;
+			} else if (marker[0] === openFenceChar && marker.length >= openFenceLen) {
+				openFenceChar = null;
+				openFenceLen = 0;
+			}
+			currentPara.push(line);
+			continue;
+		}
+
+		if (!openFenceChar && line.trim() === '') {
+			if (currentPara.length > 0) {
+				paragraphs.push(currentPara.join('\n').trimEnd());
+				currentPara = [];
+			}
+			continue;
+		}
+		currentPara.push(line);
+	}
+	if (currentPara.length > 0) {
+		paragraphs.push(currentPara.join('\n').trimEnd());
+	}
+	// Ambiguous unclosed fence -> refuse to slice and keep full message verbatim.
+	if (openFenceChar) return null;
+
 	const blocks: string[] = [];
-	const lineStartsWithMention = /^(?:[-*+]\s+|\d+\.\s+|#{1,6}\s+)?(?:\*\*|__|`|_)?@/;
 	for (const para of paragraphs) {
 		const lines = para.split('\n');
+		// Count top-level (outside-fence) mention-led lines and find the shallowest
+		// indentation level among them so nested sub-bullets (e.g. `  - @Frontend must approve`)
+		// stay attached to their parent assignment rather than splitting off.
 		let mentionStartLines = 0;
+		let minMentionIndent = Number.POSITIVE_INFINITY;
+		let inFenceChar: string | null = null;
+		let inFenceLen = 0;
 		for (const line of lines) {
-			if (lineStartsWithMention.test(line.trim())) mentionStartLines++;
+			const fm = line.match(FENCE_LINE_RE);
+			if (fm) {
+				const m = fm[1];
+				if (!inFenceChar) {
+					inFenceChar = m[0];
+					inFenceLen = m.length;
+				} else if (m[0] === inFenceChar && m.length >= inFenceLen) {
+					inFenceChar = null;
+					inFenceLen = 0;
+				}
+				continue;
+			}
+			if (!inFenceChar && LINE_STARTS_WITH_MENTION.test(line.trim())) {
+				mentionStartLines++;
+				const indent = line.match(/^[ \t]*/)?.[0].length ?? 0;
+				if (indent < minMentionIndent) minMentionIndent = indent;
+			}
 		}
-		if (mentionStartLines >= 2) {
-			// Group each mention-led line with any indented/continuation lines beneath it.
+
+		// Apply indentation-aware splitting to EVERY paragraph with at least 1
+		// top-level mention-led line so an unindented trailing shared restriction
+		// (e.g. "@Frontend update form.\nBoth agents: do not commit.") is ALWAYS
+		// separated from the assignment block even when blank lines separate agents.
+		if (mentionStartLines >= 1) {
 			let current: string[] = [];
+			let currentIsMentionBlock = false;
+			inFenceChar = null;
+			inFenceLen = 0;
+
 			for (const line of lines) {
-				if (lineStartsWithMention.test(line.trim()) && current.length > 0) {
-					blocks.push(current.join('\n').trim());
+				const fm = line.match(FENCE_LINE_RE);
+				if (fm) {
+					const m = fm[1];
+					if (!inFenceChar) {
+						inFenceChar = m[0];
+						inFenceLen = m.length;
+					} else if (m[0] === inFenceChar && m.length >= inFenceLen) {
+						inFenceChar = null;
+						inFenceLen = 0;
+					}
+					current.push(line);
+					continue;
+				}
+
+				if (inFenceChar) {
+					current.push(line);
+					continue;
+				}
+
+				const lineIndent = line.match(/^[ \t]*/)?.[0].length ?? 0;
+				const isTopLevelMentionStart =
+					LINE_STARTS_WITH_MENTION.test(line.trim()) && lineIndent <= minMentionIndent;
+				const isIndentedContinuation = lineIndent > minMentionIndent;
+
+				if (isTopLevelMentionStart) {
+					if (current.length > 0) {
+						blocks.push(current.join('\n').trim());
+					}
 					current = [line];
+					currentIsMentionBlock = true;
+				} else if (currentIsMentionBlock && !isIndentedContinuation) {
+					// Unindented non-mention line after an assignment block: treat as
+					// separate shared prose so it is preserved for every participant.
+					if (current.length > 0) {
+						blocks.push(current.join('\n').trim());
+					}
+					current = [line];
+					currentIsMentionBlock = false;
 				} else {
 					current.push(line);
 				}
 			}
 			if (current.length > 0) blocks.push(current.join('\n').trim());
 		} else {
-			blocks.push(para);
+			blocks.push(para.trim());
 		}
 	}
 	return blocks;
@@ -117,10 +258,13 @@ function splitIntoLogicalBlocks(message: string): string[] {
  *
  * Conservative by design:
  * - If the message addresses fewer than 2 participants, returns `message` as-is.
- * - If no block is exclusive to another participant (e.g. a shared single-paragraph
- *   instruction mentioning `@A and @B`), returns `message` as-is.
- * - Otherwise keeps all unaddressed shared framing blocks plus every block that
- *   mentions `targetName`, dropping blocks directed solely at other participants.
+ * - A block is considered an exclusive assignment ONLY when its opening line
+ *   starts with an `@mention` (`LINE_STARTS_WITH_MENTION`). Any prose block that
+ *   merely references another agent mid-sentence (for example, "For everyone:
+ *   keep the API contract from @Backend unchanged") is treated as shared context
+ *   and always preserved.
+ * - Drops only assignment blocks explicitly opened with other participants'
+ *   `@mention`s that do not also mention `targetName`.
  */
 export function sliceMessageForParticipant(
 	message: string,
@@ -139,22 +283,28 @@ export function sliceMessageForParticipant(
 	if (allMentioned.size < 2 || !allMentioned.has(targetName)) return message;
 
 	const blocks = splitIntoLogicalBlocks(message);
-	if (blocks.length < 2) return message;
+	if (!blocks || blocks.length < 2) return message;
 
-	const classified = blocks.map((text) => ({
-		text,
-		mentions: mentionedParticipantsInBlock(text, participants, sessions, knownNames),
-	}));
+	const classified = blocks.map((text) => {
+		const firstLine = text.split('\n')[0]?.trim() ?? '';
+		const startsWithMention = LINE_STARTS_WITH_MENTION.test(firstLine);
+		const leadingMentions = startsWithMention
+			? mentionedParticipantsInBlock(firstLine, participants, sessions, knownNames)
+			: new Set<string>();
+		const mentions = mentionedParticipantsInBlock(text, participants, sessions, knownNames);
+		const exclusiveToOthers =
+			startsWithMention &&
+			leadingMentions.size > 0 &&
+			!leadingMentions.has(targetName) &&
+			!mentions.has(targetName);
+		return { text, mentions, exclusiveToOthers };
+	});
 
 	const hasTargetBlock = classified.some((b) => b.mentions.has(targetName));
-	const hasExclusiveOtherBlock = classified.some(
-		(b) => b.mentions.size > 0 && !b.mentions.has(targetName)
-	);
+	const hasExclusiveOtherBlock = classified.some((b) => b.exclusiveToOthers);
 	if (!hasTargetBlock || !hasExclusiveOtherBlock) return message;
 
-	const kept = classified
-		.filter((b) => b.mentions.size === 0 || b.mentions.has(targetName))
-		.map((b) => b.text);
+	const kept = classified.filter((b) => !b.exclusiveToOthers).map((b) => b.text);
 	return kept.length > 0 ? kept.join('\n\n') : message;
 }
 
@@ -218,9 +368,12 @@ export function buildResumedModeratorTurnPrompt(opts: {
 export function buildResumedSynthesisTurnPrompt(opts: {
 	activeWorkflowSection: string;
 	workflowCorrection?: string;
+	synthesisInstructions?: string;
 	participantContext: string;
 	routingProtocol: string;
 	deltaHistory: string;
+	imageContext?: string;
+	allowAutoRunDirective?: boolean;
 }): string {
 	const sections: string[] = ['You are reviewing responses from AI agents in a group chat.'];
 	if (opts.activeWorkflowSection.trim()) {
@@ -232,13 +385,24 @@ export function buildResumedSynthesisTurnPrompt(opts: {
 	} else if (opts.workflowCorrection) {
 		sections.push(opts.workflowCorrection);
 	}
+	if (opts.synthesisInstructions?.trim()) {
+		sections.push(opts.synthesisInstructions.trim());
+	}
 	sections.push(
 		`## Current Participants (you can @mention these for follow-up):\n${opts.participantContext}`
 	);
 	sections.push(opts.routingProtocol);
-	sections.push(`## New Responses Since Your Last Turn:\n${opts.deltaHistory}`);
 	sections.push(
-		`## Your Task:\nReview the new agent responses above. Remember the user may be in moderator-only view and see only what you write.\n1. If the request is answered, synthesize a self-contained final answer for the user (NO @mentions, NO !autorun).\n2. If more work or follow-up is needed, @mention the specific agent(s).\n\n**IMPORTANT: Do NOT include any !autorun directives in this synthesis response.**`
+		`## New Responses Since Your Last Turn:\n${opts.deltaHistory}${opts.imageContext ?? ''}`
 	);
+	if (opts.allowAutoRunDirective) {
+		sections.push(
+			`## Your Task:\nReview the new agent responses above and follow the active workflow stage instructions exactly (including any required \`!autorun\` directive).`
+		);
+	} else {
+		sections.push(
+			`## Your Task:\nReview the new agent responses above. Remember the user may be in moderator-only view and see only what you write.\n1. If the request is answered, synthesize a self-contained final answer for the user (NO @mentions, NO !autorun).\n2. If more work or follow-up is needed, @mention the specific agent(s).\n\n**IMPORTANT: Do NOT include any !autorun directives in this synthesis response.**`
+		);
+	}
 	return sections.join('\n\n');
 }
