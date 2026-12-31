@@ -48,11 +48,17 @@ export interface CodexCallOccupancy {
 	reasoningTokens: number;
 }
 
-/** One Codex model call's usage as an occupancy snapshot, or null when it is empty. */
+/**
+ * One Codex model call's usage as an occupancy snapshot, or null when it is empty.
+ *
+ * After it compacts a conversation, Codex writes a record that is no call at all:
+ * every field is zero except `total_tokens`, its estimate of what is left. Taking
+ * that for an empty record would report the nearly full call before it.
+ */
 export function codexCallOccupancy(
 	call: CodexUsageRecord | null | undefined
 ): CodexCallOccupancy | null {
-	const inputTokens = num(call?.input_tokens);
+	const inputTokens = num(call?.input_tokens) || num(call?.total_tokens);
 	if (!call || inputTokens <= 0) return null;
 	return {
 		inputTokens,

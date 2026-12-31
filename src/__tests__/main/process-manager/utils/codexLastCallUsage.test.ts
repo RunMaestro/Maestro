@@ -67,6 +67,22 @@ describe('readCodexLastCallUsage', () => {
 		});
 	});
 
+	it('reports what is left after a compaction, not the full call before it', () => {
+		// As Codex writes it: only `total_tokens` is set.
+		const compacted = JSON.stringify({
+			type: 'event_msg',
+			payload: {
+				type: 'token_count',
+				info: { last_token_usage: { input_tokens: 0, output_tokens: 0, total_tokens: 42_119 } },
+			},
+		});
+		writeLog([tokenCount(249_969, 900_000), compacted]);
+		expect(readCodexLastCallUsage(threadId, home)).toMatchObject({
+			inputTokens: 42_119,
+			outputTokens: 0,
+		});
+	});
+
 	it('skips records with no usage, text that only quotes one, and a half-written line', () => {
 		writeLog([
 			tokenCount(16_692, 33_215),

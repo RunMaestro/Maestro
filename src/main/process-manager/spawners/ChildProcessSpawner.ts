@@ -546,7 +546,9 @@ export class ChildProcessSpawner {
 				// `StdoutHandler.emitSessionIdIfNeeded` remains the source of
 				// truth for fresh sessions.
 				agentSessionId: config.agentSessionId,
-				codexHome: toolType === 'codex' ? env.CODEX_HOME || undefined : undefined,
+				// Codex resolves a relative value against its own working directory.
+				codexHome:
+					toolType === 'codex' && env.CODEX_HOME ? path.resolve(cwd, env.CODEX_HOME) : undefined,
 				maestroEnvVars: collectMaestroEnvVars(
 					shellEnvVars,
 					customEnvVars,
