@@ -793,6 +793,9 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			{/* --- BATCH RUNNER MODAL --- */}
 			{batchRunnerModalOpen && activeSession && activeSession.autoRunFolderPath && (
 				<BatchRunnerModal
+					// One dialog per agent: its inputs, the verify command among them, must
+					// never carry over to the agent that becomes active while it is open.
+					key={activeSession.id}
 					theme={theme}
 					onClose={onCloseBatchRunner}
 					onGo={onStartBatchRun}

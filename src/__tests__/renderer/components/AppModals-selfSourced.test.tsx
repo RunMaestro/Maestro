@@ -15,6 +15,7 @@ import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useComposerInputStore } from '../../../renderer/stores/composerInputStore';
 import type { Session, Shortcut, Group, GroupChat } from '../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { getModalActions } from '../../../renderer/stores/modalStore';
 
 import { mockTheme } from '../../helpers/mockTheme';
 // Track props passed to sub-components
@@ -81,7 +82,16 @@ vi.mock('../../../renderer/components/PromptComposerModal', () => ({
 vi.mock('../../../renderer/components/ExecutionQueueBrowser', () => ({
 	ExecutionQueueBrowser: () => null,
 }));
-vi.mock('../../../renderer/components/BatchRunnerModal', () => ({ BatchRunnerModal: () => null }));
+// Shows the agent it was mounted for, as the real one does through its seeded inputs.
+vi.mock('../../../renderer/components/BatchRunnerModal', async () => {
+	const { useState } = await import('react');
+	return {
+		BatchRunnerModal: ({ sessionId }: { sessionId: string }) => {
+			const [mountedFor] = useState(sessionId);
+			return <div data-testid="batch-runner">{mountedFor}</div>;
+		},
+	};
+});
 vi.mock('../../../renderer/components/AutoRunSetupModal', () => ({
 	AutoRunSetupModal: () => null,
 }));
@@ -447,6 +457,20 @@ describe('AppModals (Tier 1B self-sourcing)', () => {
 
 			unmount();
 		});
+	});
+
+	it('gives each agent its own Auto Run dialog when the active agent changes', () => {
+		useSessionStore.setState({
+			sessions: ['s1', 's2'].map((id) => createMockSession({ id, autoRunFolderPath: `/${id}` })),
+			activeSessionId: 's1',
+		});
+		getModalActions().setBatchRunnerModalOpen(true);
+		const { getByTestId, unmount } = render(<AppModals {...createDefaultProps()} />);
+		expect(getByTestId('batch-runner').textContent).toBe('s1');
+		act(() => useSessionStore.setState({ activeSessionId: 's2' }));
+		expect(getByTestId('batch-runner').textContent).toBe('s2');
+		unmount();
+		getModalActions().setBatchRunnerModalOpen(false);
 	});
 
 	describe('groupChatStore self-sourcing', () => {

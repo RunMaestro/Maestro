@@ -1,8 +1,8 @@
 /**
  * Tests for the verify-command runner. The local cases run real processes: the
  * contract is about exit codes, process trees and output, which a mocked spawn
- * cannot show. They need a POSIX shell, so Windows skips them; the SSH cases
- * drive a stand-in for the ssh client.
+ * cannot show. Most need a POSIX shell; Windows has its own set at the end. The
+ * SSH cases drive a stand-in for the ssh client.
  *
  * @file src/main/utils/goal-verify-runner.ts
  */
@@ -29,6 +29,7 @@ vi.mock('../../../main/utils/ssh-remote-signal', async (importOriginal) => ({
 	signalRemoteAgent: (...args: unknown[]) => mockSignalRemote(...args),
 }));
 
+import { buildShellCommand } from '../../../main/utils/shell-escape';
 import {
 	cancelAllGoalVerify,
 	cancelGoalVerify,
@@ -161,6 +162,29 @@ describe.skipIf(process.platform === 'win32')('runGoalVerify', () => {
 		await vi.waitFor(() => expect(alive(child)).toBe(false));
 	});
 
+	it('ends a process it left behind even when that process holds no output open', async () => {
+		await runGoalVerify(request('sleep 60 >/dev/null 2>&1 & echo $! > child.pid; exit 1'));
+		const child = await readPid('child.pid');
+		await vi.waitFor(() => expect(alive(child)).toBe(false));
+	});
+
+	it('compares all of a very long output, whatever its end looks like', async () => {
+		// Over 2 MB, so the assertion at the top is dropped from what is kept.
+		const check = (got: number, noise: number) =>
+			runGoalVerify(
+				request(
+					`echo 'expected 100, got ${got}'; echo 'took ${noise}ms'; yes 'cleaning up the same thing again' | head -80000; exit 1`
+				)
+			);
+		const [first, same, changed] = await Promise.all([
+			check(500, 7),
+			check(500, 12345),
+			check(200, 7),
+		]);
+		expect(same?.fingerprint).toBe(first?.fingerprint);
+		expect(changed?.fingerprint).not.toBe(first?.fingerprint);
+	});
+
 	describe('for an SSH agent', () => {
 		const sshConfig = { enabled: true, remoteId: 'r1' };
 		const remote = { id: 'r1', name: 'Build box', host: 'build' };
@@ -181,12 +205,57 @@ describe.skipIf(process.platform === 'win32')('runGoalVerify', () => {
 			);
 			expect(mockWrap.mock.calls[0][0]).toEqual({
 				command: 'bash',
-				args: ['-c', 'npm test'],
+				args: ['-c', expect.any(String), 'maestro-verify', 'npm test', expect.any(String)],
 				cwd: '/srv/app',
 				customEnvVars: { CI: '1' },
 				viaStdin: true,
 			});
 			expect(result).toMatchObject({ status: 'failed', exitCode: 4, output: 'from remote' });
+		});
+
+		/** The script a real SSH run sends, run by a local bash that leads its own group. */
+		const viaRealScript = () =>
+			mockWrap.mockImplementation(async (config: { args: string[] }) => ({
+				command: '/bin/bash',
+				args: ['-s'],
+				cwd: dir,
+				sshStdinScript: `exec ${buildShellCommand('bash', config.args)}\n`,
+				sshRemoteUsed: remote,
+			}));
+
+		it('ends processes the command left behind on the remote', async () => {
+			viaRealScript();
+			const result = await runGoalVerify(
+				request(
+					'sleep 60 & echo $! > a.pid; sleep 60 >/dev/null 2>&1 & echo $! > b.pid; echo "it\'s done"; exit 3',
+					{ sshConfig }
+				)
+			);
+			expect(result).toMatchObject({ status: 'failed', exitCode: 3, output: "it's done" });
+			for (const name of ['a.pid', 'b.pid']) {
+				const pid = await readPid(name);
+				await vi.waitFor(() => expect(alive(pid)).toBe(false));
+			}
+		});
+
+		it('keeps the recorded process alive while the command runs, so Stop can reach it', async () => {
+			viaRealScript();
+			const check = request('echo $PPID > parent.pid; sleep 60', { sshConfig });
+			const running = runGoalVerify(check);
+			const parent = await readPid('parent.pid');
+			const recorded = fs
+				.readdirSync('/tmp')
+				.filter((name) => /^maestro-agent-.*\.pid$/.test(name))
+				.map((name) => Number(fs.readFileSync(path.join('/tmp', name), 'utf8').split(' ')[0]));
+			expect(recorded).toContain(parent);
+			cancelGoalVerify(check.id);
+			expect(await running).toBeNull();
+		});
+
+		it("does not take a command's own exit 255 for an unreachable host", async () => {
+			viaRealScript();
+			const result = await runGoalVerify(request('echo broken; exit 255', { sshConfig }));
+			expect(result).toMatchObject({ status: 'failed', exitCode: 255, output: 'broken' });
 		});
 
 		it('never runs here when the remote cannot be resolved', async () => {
@@ -223,4 +292,54 @@ describe.skipIf(process.platform === 'win32')('runGoalVerify', () => {
 			);
 		});
 	});
+});
+
+describe.runIf(process.platform === 'win32')('runGoalVerify on Windows', () => {
+	let dir: string;
+	const check = (id: string, command: string): GoalVerifyRequest => ({
+		id,
+		command,
+		toolType: 'claude-code',
+		cwd: dir,
+		sshStore: { getSshRemotes: () => [] },
+	});
+
+	beforeEach(() => {
+		dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'goal-verify-')));
+		// Starts a background process that shares its output, records it, and ends.
+		fs.writeFileSync(
+			path.join(dir, 'leave.js'),
+			`const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
+require('fs').writeFileSync('child.pid', String(c.pid));
+console.log('left one');
+if (process.argv[2] !== 'wait') process.exit(4);`
+		);
+	});
+	afterEach(async () => {
+		cancelAllGoalVerify();
+		await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+	});
+	const childPid = () => Number(fs.readFileSync(path.join(dir, 'child.pid'), 'utf8'));
+
+	it('reports the exit code and output, and keeps the quoting', async () => {
+		const passed = await runGoalVerify(check('w1', `node -e "console.log('a  b')" && echo ok`));
+		expect(passed).toMatchObject({ status: 'passed', exitCode: 0 });
+		expect(passed?.output).toMatch(/a {2}b\s+ok/);
+		const failed = await runGoalVerify(check('w2', 'node -e "process.exit(7)"'));
+		expect(failed).toMatchObject({ status: 'failed', exitCode: 7, output: '' });
+	}, 60_000);
+
+	it('ends a process that a finished command left behind', async () => {
+		const result = await runGoalVerify(check('w3', 'node leave.js'));
+		expect(result).toMatchObject({ status: 'failed', exitCode: 4, output: 'left one' });
+		await vi.waitFor(() => expect(alive(childPid())).toBe(false), { timeout: 10_000 });
+	}, 60_000);
+
+	it('ends the whole tree on cancel', async () => {
+		const running = runGoalVerify(check('w4', 'node leave.js wait'));
+		await vi.waitFor(() => expect(childPid()).toBeGreaterThan(0), { timeout: 30_000 });
+		cancelGoalVerify('w4');
+		expect(await running).toBeNull();
+		await vi.waitFor(() => expect(alive(childPid())).toBe(false), { timeout: 10_000 });
+	}, 60_000);
 });

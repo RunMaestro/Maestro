@@ -197,6 +197,29 @@ describe('normalizeGoalVerifyOutput', () => {
 		different('expected 200, got 500', 'expected 200, got 404');
 	});
 
+	it('keeps an address, time, id or port that is the asserted value', () => {
+		different("AssertionError: '0x2' == '0x1'", "AssertionError: '0x3' == '0x1'");
+		different("+ '0x2'\n- '0x1'", "+ '0x3'\n- '0x1'");
+		different(
+			'Expected: 2026-01-01T00:00:00Z Received: 2026-01-02T00:00:00Z',
+			'Expected: 2026-01-01T00:00:00Z Received: 2026-01-03T00:00:00Z'
+		);
+		different(
+			'expected port localhost:3000, got localhost:3001',
+			'expected port localhost:3000, got localhost:3002'
+		);
+	});
+
+	it('still ignores what a log line or a Python repr adds to an assertion', () => {
+		same('[10:20:31] error: expected ;', '[10:21:07] error: expected ;');
+		same(
+			'2026-01-02T10:20:31.123Z expected 1, got 2',
+			'2026-01-02T10:22:09.456Z expected 1, got 2'
+		);
+		same('assert <Foo object at 0x7f3a> is None', 'assert <Foo object at 0x7f99> is None');
+		same('segfault address 0x7f3a', 'segfault address 0x7f99');
+	});
+
 	it('keeps a duration that is the asserted value, not one that is run time', () => {
 		different('expected 100ms, got 500ms', 'expected 100ms, got 200ms');
 		different('AssertionError: 500ms > 100ms', 'AssertionError: 200ms > 100ms');

@@ -268,7 +268,7 @@ export function useBatchProcessor({
 	// Force-kill action with kill-vs-natural-completion arbitration.
 	// Must follow `useTimeTracking` because it captures elapsed time from the
 	// live tracker before tearing it down.
-	const { killBatchRun } = useBatchKillAction({
+	const { killBatchRun: runKill } = useBatchKillAction({
 		broadcastAutoRunState,
 		flushDebouncedUpdate,
 		dispatch,
@@ -280,6 +280,22 @@ export function useBatchProcessor({
 		onAddHistoryEntry,
 		onComplete,
 	});
+
+	// Kill keeps working after the run's own loop has ended and freed the agent, and
+	// what it still does (end the agent's processes, clear its run state) would hit
+	// a run started in between. A new start waits for it.
+	const pendingKillsRef = useRef(new Map<string, Promise<void>>());
+	const killBatchRun = useCallback(
+		(sessionId: string) => {
+			const pending = pendingKillsRef.current;
+			const kill = runKill(sessionId).finally(() => {
+				if (pending.get(sessionId) === kill) pending.delete(sessionId);
+			});
+			pending.set(sessionId, kill);
+			return kill;
+		},
+		[runKill]
+	);
 
 	// Use extracted worktree manager hook for git worktree operations
 	const worktreeManager = useWorktreeManager();
@@ -346,7 +362,10 @@ export function useBatchProcessor({
 	// mode; otherwise we run the existing document/task loop. The signature is
 	// unchanged so no caller breaks.
 	const startBatchRun = useCallback(
-		(sessionId: string, config: BatchRunConfig, folderPath: string) => {
+		async (sessionId: string, config: BatchRunConfig, folderPath: string) => {
+			const pendingKill = pendingKillsRef.current.get(sessionId);
+			// A Kill that failed is reported to whoever asked for it.
+			if (pendingKill) await pendingKill.catch(() => undefined);
 			if (config.goalConfig) {
 				return startGoalRun(sessionId, config, folderPath);
 			}
