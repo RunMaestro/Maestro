@@ -964,7 +964,8 @@ entry needs a stated reason, the same way a Covered row needs a verb.
 - **Drag-resized pane sizes and phone composer folds kept in renderer
   localStorage** (the Auto Run document dropdown's height via
   `useResizableDropdownHeight`, the Document Graph preview width and Search's
-  facet rail and preview widths via `usePersistedPanelWidth`, a web-desktop
+  facet rail and preview widths and the SQLite viewer's object rail width via
+  `usePersistedPanelWidth`, a web-desktop
   browser's own Left Bar and Right Bar widths via `sidePanelWidth.ts`, and the
   phone composer fold in `InputArea` and
   `GroupChatInput` via `usePersistedToggle` under `phone.composer.collapsed` and
