@@ -775,13 +775,11 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// dead space under them.
 	return (
 		<div className="mt-auto flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
-			{/* The pills must not shrink below their labels: with `min-w-0` here they
-			    overflowed under the toggle group, which painted "default" through
-			    "History" on a narrow main panel. The toggle group beside it takes
-			    what is left and drops its labels to icons instead. Terminal mode
-			    keeps `min-w-0 flex-1` so a long cwd truncates. */}
+			{/* Keep the primary group at its natural width so the toggles wrap when
+			    needed, but cap it at the card width so a long model cannot cross
+			    into the Send column. Only the model label gives up space. */}
 			<div
-				className={`flex gap-1 items-center ${isTerminalMode ? 'min-w-0 flex-1' : 'shrink-0'}`}
+				className={`flex gap-1 items-center ${isTerminalMode ? 'min-w-0 flex-1' : 'max-w-full shrink-0'}`}
 				data-testid="toolbar-primary-group"
 			>
 				{isTerminalMode && (

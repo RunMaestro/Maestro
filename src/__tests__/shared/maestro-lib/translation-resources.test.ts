@@ -167,9 +167,10 @@ describe('project resource translation', () => {
 						provider: 'claude-code',
 					})
 				).resolves.toMatchObject({ projections: [] });
-				expect(await fs.readlink(link)).toBe(
-					process.platform === 'win32' ? await fs.realpath(target) : target
-				);
+				const rawLinkTarget = await fs.readlink(link);
+				expect(
+					process.platform === 'win32' ? await fs.realpath(rawLinkTarget) : rawLinkTarget
+				).toBe(process.platform === 'win32' ? await fs.realpath(target) : target);
 			} finally {
 				// Reset returns the mock to the real readdir it wraps.
 				vi.mocked(fs.readdir).mockReset();

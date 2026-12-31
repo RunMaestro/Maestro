@@ -66,7 +66,13 @@ describe('resolveMemoryLayout', () => {
 
 	it('shows the project memory an agent shares with Claude over its native store', async () => {
 		const projectPath = path.join(tempDir, 'project');
-		const shared = path.join(fs.realpathSync(tempDir), 'claude', 'projects', '-project', 'memory');
+		const shared = path.join(
+			fs.realpathSync.native(tempDir),
+			'claude',
+			'projects',
+			'-project',
+			'memory'
+		);
 		sessions = [
 			{
 				id: 'a1',
