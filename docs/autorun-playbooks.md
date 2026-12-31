@@ -200,7 +200,7 @@ When the agent claims completion, Maestro runs the command in the agent's workin
 - **The same failure twice in a row** stops the run. Maestro ignores details that change on every run, such as timings, timestamps, and temp paths, when it compares two failures.
 - **The iteration limit still applies.** If the check fails on the last allowed iteration, the run ends as not completed.
 
-Progress shows at most 99% until the command passes. The command is fixed when the run starts. The agent is told what it is, and told not to weaken, skip, or edit the tests or scripts behind it. That instruction is part of the prompt, so Maestro cannot enforce it: look at changes to test files before you trust a pass.
+Progress stays below 100% until the command passes. The command is fixed when the run starts. The agent is told what it is, and told not to weaken, skip, or edit the tests or scripts behind it. That instruction is part of the prompt, so Maestro cannot enforce it: look at changes to test files before you trust a pass.
 
 Click **Test** to run the command before you launch. A failure is the result you want, because the work is not done yet. If it already passes, the dialog warns you that it proves nothing about the work. You can launch either way.
 

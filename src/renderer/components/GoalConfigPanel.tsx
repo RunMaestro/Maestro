@@ -153,7 +153,9 @@ export function GoalConfigPanel({
 				</div>
 			</div>
 
+			{/* Keyed by where the command runs: a result from another checkout is void. */}
 			<GoalVerifyCommandField
+				key={`${agent?.id}:${agent?.cwd}`}
 				theme={theme}
 				agent={agent}
 				value={verifyCommand}

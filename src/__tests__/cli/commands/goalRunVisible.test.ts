@@ -336,11 +336,15 @@ describe('goal-run --visible', () => {
 		expect(sendCommand.mock.calls[0][0]).not.toHaveProperty('verifyCommand');
 	});
 
-	it('fails when an older desktop drops the verify command', async () => {
-		mockDesktop({ success: true, tabId: 't' });
+	it('stops the run and fails when an older desktop drops the verify command', async () => {
+		const sendCommand = mockDesktop({ success: true, tabId: 't' });
 		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true, verify: 'x' }));
 		expect(jsonLines(consoleErrorSpy).concat(jsonLines(consoleSpy))).toContainEqual(
 			expect.objectContaining({ code: 'VERIFY_UNSUPPORTED' })
+		);
+		expect(sendCommand).toHaveBeenLastCalledWith(
+			{ type: 'stop_auto_run', sessionId: 'agent-123' },
+			'stop_auto_run_result'
 		);
 	});
 

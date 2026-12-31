@@ -93,14 +93,15 @@ export function goalClaimNeedsCheck(
 }
 
 /**
- * Hold a progress value under 100 until a check has passed. Returns `value`
+ * Hold a progress value under 100 until a check has passed. Only a claim of 100
+ * is lowered: flattening 99.1 and 99.4 would read as a stall. Returns `value`
  * unchanged for a run with no verify command.
  */
 export function capUnverifiedProgress(
 	value: number,
 	config: Pick<GoalRunConfig, 'verifyCommand'>
 ): number {
-	return goalVerifyCommand(config) ? Math.min(value, GOAL_UNVERIFIED_PROGRESS_CAP) : value;
+	return value >= 100 && goalVerifyCommand(config) ? GOAL_UNVERIFIED_PROGRESS_CAP : value;
 }
 
 /** True when the check accepted the claim. */
@@ -132,8 +133,13 @@ export function isRepeatedGoalVerifyFailure(history: GoalIterationRecord[]): boo
 // Comparing failures
 // ---------------------------------------------------------------------------
 
+/** `/tmp/run-81/src/a.test.ts` becomes `<tmp>/a.test.ts`; a bare temp name goes entirely. */
+function withoutTempDir(path: string): string {
+	return `<tmp>${path.match(/[\\/][^\\/]+\.[a-z]{1,4}$/)?.[0] ?? ''}`;
+}
+
 /** Output that differs between two runs of the same failing command. */
-const VOLATILE_PATTERNS: Array<[RegExp, string]> = [
+const VOLATILE_PATTERNS: Array<[RegExp, string | ((match: string) => string)]> = [
 	// ISO timestamps, including the `10_20_30_123Z` form npm uses in log names.
 	[
 		/\d{4}-\d{2}-\d{2}[T ]\d{2}[:_]\d{2}(?:[:_]\d{2}(?:[._,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g,
@@ -143,9 +149,10 @@ const VOLATILE_PATTERNS: Array<[RegExp, string]> = [
 	[/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>'],
 	[/\b0x[0-9a-f]+\b/gi, '<addr>'],
 	[/\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/gi, '<hash>'],
-	// Temp paths, up to a `:line` suffix.
-	[/(?:\/private)?\/(?:tmp|var\/folders)\/[^\s:'"`)]+/g, '<tmp>'],
-	[/[A-Za-z]:\\[^\s:'"`]*\\Temp\\[^\s:'"`)]+/gi, '<tmp>'],
+	// Temp paths, up to a `:line` suffix. The directory is what changes; a file
+	// name says which file failed, so it stays.
+	[/(?:\/private)?\/(?:tmp|var\/folders)\/[^\s:'"`)]+/g, withoutTempDir],
+	[/[A-Za-z]:\\[^\s:'"`]*\\Temp\\[^\s:'"`)]+/gi, withoutTempDir],
 	[/\((node|pid):\d+\)/gi, '($1)'],
 	[/\bpid[ =:]+\d+/gi, 'pid'],
 	[/\b(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d+/gi, '$1:<port>'],
@@ -193,7 +200,10 @@ export function normalizeGoalVerifyOutput(output: string): string {
 	for (const raw of processCarriageReturns(stripAnsiCodes(output)).split('\n')) {
 		let line = raw;
 		for (const [pattern, replacement] of VOLATILE_PATTERNS) {
-			line = line.replace(pattern, replacement);
+			line =
+				typeof replacement === 'string'
+					? line.replace(pattern, replacement)
+					: line.replace(pattern, replacement);
 		}
 		if (FAILED_TITLE_LINE.test(line) || !ASSERTION_LINE.test(line)) {
 			// Jest prints its estimate on some runs and not on others.

@@ -241,10 +241,21 @@ async function runVisibleGoalRun(
 	// An app from before the check existed drops the field and starts the run
 	// anyway, and the caller would trust a completion nobody verified.
 	if (goalConfig.verifyCommand && result.verifyCommand !== goalConfig.verifyCommand) {
+		const stopped = await withMaestroClient((client) =>
+			client.sendCommand<{ success: boolean }>(
+				{ type: 'stop_auto_run', sessionId: agent.id },
+				'stop_auto_run_result'
+			)
+		).then(
+			(reply) => reply.success,
+			() => false
+		);
 		failVisibleLaunch(
-			'The goal run started, but the running Maestro app does not support --verify, so ' +
-				`nothing will check its result. Stop it with: maestro-cli stop-auto-run -a ${agent.id}. ` +
-				'Then restart Maestro to finish its update.',
+			'The running Maestro app does not support --verify, so nothing would check the result. ' +
+				(stopped
+					? 'The goal run was stopped. '
+					: `The goal run is still going. Stop it with: maestro-cli stop-auto-run -a ${agent.id}. `) +
+				'Restart Maestro to finish its update.',
 			'VERIFY_UNSUPPORTED',
 			useJson
 		);

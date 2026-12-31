@@ -171,7 +171,8 @@ describe('normalizeGoalVerifyOutput', () => {
 			'log: /Users/x/.npm/_logs/2026-12-31T10_20_30_123Z-debug-0.log',
 			'log: /Users/x/.npm/_logs/2026-12-31T11_00_00_456Z-debug-0.log'
 		);
-		same('at /private/var/folders/ab/T/run-1/x.js:4', 'at /private/var/folders/ab/T/run-2/y.js:4');
+		same('at /private/var/folders/ab/T/run-1/x.js:4', 'at /private/var/folders/ab/T/run-2/x.js:4');
+		same('log in /tmp/tmp.aB3dE9', 'log in /tmp/tmp.Zq81kk');
 		same('(node:123) Warning: boom', '(node:456) Warning: boom');
 		same('refused 127.0.0.1:51234', 'refused 127.0.0.1:60001');
 		same('Randomized with seed 123', 'Randomized with seed 98765');
@@ -192,6 +193,7 @@ describe('normalizeGoalVerifyOutput', () => {
 		different('FAIL a.test', 'FAIL b.test');
 		different('expected 5 to be 4', 'expected 6 to be 4');
 		different('src/a.ts:10:3 error', 'src/a.ts:12:3 error');
+		different('/tmp/ci-1/src/a.ts: error', '/tmp/ci-1/src/b.ts: error');
 		different('expected 200, got 500', 'expected 200, got 404');
 	});
 
@@ -237,6 +239,7 @@ describe('the claim and its progress', () => {
 	it('holds progress under 100 only when a command is set', () => {
 		expect(capUnverifiedProgress(100, config())).toBe(99);
 		expect(capUnverifiedProgress(48.27, config())).toBe(48.27);
+		expect(capUnverifiedProgress(99.4, config())).toBe(99.4);
 		expect(capUnverifiedProgress(100, config({ verifyCommand: undefined }))).toBe(100);
 	});
 });

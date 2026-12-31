@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
 	X,
 	RotateCcw,
@@ -158,6 +158,17 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		worktreeChildren,
 		handleOpenWorktreeConfig,
 	} = useWorktreeRunTarget({ activeSession, sessions, sessionId });
+	// Test runs the verify command where the run will: in the chosen worktree. One
+	// that does not exist yet starts as a copy of this checkout, so test here.
+	const verifyAgent = useMemo(() => {
+		if (worktreeTarget?.mode === 'existing-open') {
+			return sessions.find((s) => s.id === worktreeTarget.sessionId) ?? activeSession;
+		}
+		if (worktreeTarget?.mode === 'existing-closed' && worktreeTarget.worktreePath) {
+			return activeSession && { ...activeSession, cwd: worktreeTarget.worktreePath };
+		}
+		return activeSession;
+	}, [worktreeTarget, sessions, activeSession]);
 
 	// Per-run model / effort override. Empty string means "Use agent default",
 	// which is the state the modal always opens in: the override is scoped to a
@@ -908,7 +919,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 					{goalMode ? (
 						<GoalConfigPanel
 							theme={theme}
-							agent={activeSession}
+							agent={verifyAgent}
 							goal={goal}
 							exitCriteria={exitCriteria}
 							verifyCommand={verifyCommand}
