@@ -728,6 +728,9 @@ both `CLAUDE.md` and `AGENTS.md`, so a converted instruction file keeps its own
 name, and Grok skills go under `.agents/skills`, which Grok shares with Codex.
 Unsupported definitions remain listed as limitations.
 
+If you edited an installed skill or subagent, Maestro does not overwrite it: a later
+switch that would replace your edit stops and names the file.
+
 Maestro adds each installed path to a marked block in Git's repository-local
 `info/exclude`, using the shared Git directory for worktrees. For SSH agents,
 this file and the installed resources are on the remote host. It does not change

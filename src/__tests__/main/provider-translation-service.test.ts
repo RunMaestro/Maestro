@@ -2014,6 +2014,74 @@ describe('provider translation read scope', () => {
 			}
 		}
 	);
+	it('keeps a skill edited on the other provider when a later switch installs resources', async () => {
+		// Installed for Codex, edited there, carried back by a send, then installed again.
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'translation-owned-edit-'))
+		);
+		try {
+			const source = {
+				provider: 'claude-code',
+				version: '2.1.296',
+				accountRoot: path.join(root, 'account'),
+				projectRoot: path.join(root, 'project'),
+			};
+			const key = '.claude/skills/topic/SKILL.md';
+			const authored = path.join(source.projectRoot, key);
+			const installed = path.join(source.projectRoot, '.agents/skills/topic/SKILL.md');
+			const original = Buffer.from('---\nname: topic\ndescription: Topic\n---\nOriginal body.');
+			const edit = Buffer.concat([original, Buffer.from('\nWritten by the user.')]);
+			for (const [file, bytes] of [
+				[authored, original],
+				[installed, edit],
+			] as const) {
+				await fs.mkdir(path.dirname(file), { recursive: true });
+				await fs.writeFile(file, bytes);
+			}
+			vi.spyOn(TranslationArchive.prototype, 'checkpoint').mockResolvedValue({
+				observed: {},
+				lineage: {},
+				conversations: [],
+				resources: [translationArtifact('skill', authored, key, edit)],
+				resourceBases: {},
+				providerRoots: {},
+				ownedResources: {
+					[installed]: {
+						sha256: translationArtifact('skill', installed, key, original).sha256,
+						resourceKey: key,
+						format: 'markdown',
+					},
+				},
+			});
+			const session = createMockSession({ id: 'agent', toolType: 'claude-code' });
+			const service = new ProviderTranslationService({
+				agentConfigsStore: { get: () => ({}) },
+				sessionsStore: { get: vi.fn(() => [session]) },
+				getProcessManager: () => ({ get: () => undefined }),
+			} as unknown as ProviderTranslationDependencies);
+			vi.spyOn(service as any, 'identity').mockImplementation(
+				async (_session: unknown, provider: unknown) => ({
+					...source,
+					provider,
+					version: provider === 'codex' ? '0.162.1' : source.version,
+				})
+			);
+			vi.spyOn(service as any, 'resolveProjectGit').mockResolvedValue(undefined);
+			vi.mocked(getHistoryManager).mockReturnValue({ getEntries: vi.fn(async () => []) } as any);
+			const journal = await (service as any).prepare({
+				agentId: 'agent',
+				destination: 'codex',
+				action: 'plan',
+				projectResourcesIntoRepo: true,
+			});
+			expect(journal.projections).toEqual([]);
+			expect(journal.plan.limitations).toContainEqual(
+				expect.objectContaining({ code: 'native-resource-conflict', severity: 'block' })
+			);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
 	it('keeps project resource limitations in the return-trip preflight', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-return-limitations-'));
 		try {
