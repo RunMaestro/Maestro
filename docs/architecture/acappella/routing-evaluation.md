@@ -255,13 +255,20 @@ reads English, Farsi and Farsi in Latin letters:
   the user goes back to something ("back to the auth thing" means the last of them), names the agent, or
   answers the tab in front, which just offered "the auth one".
 
-- **Asking an agent something is a request.** "Az agent frontend darbareye checkout flow bepors" was read
-  once as going to that agent, or as a command for Maestro (the log did not say which). Going there sends
-  nothing, so the question would have been lost while the target still counted as a match. A line that
-  says "ask" or "tell" to an agent is sent now, whatever the model calls it.
+- **Only a plain move sends nothing.** A model sometimes reads a question as going to a tab ("what did we
+  decide about webhook retries", once in Farsi and once in Latin letters on `fe6554ee4e`). The tab
+  opened, the question was lost, and the set counted a match. `onlyGoesThere()` now has to agree: the
+  line says to go, show or open and adds nothing ("back to the auth thing"), or it only names a place
+  ("the gateway one"). Any other line opens the tab and is sent with it. So a wrong guess costs an agent
+  one needless line, and never the user's words.
+- **A line that would be left as a fragment is kept whole.** "Ask the frontend agent about the checkout
+  flow" without its address is "about the checkout flow".
 - **Fillers are dropped at a pause:** "um", "uh", "اممم", and between two commas "you know", "می‌دونی",
   "khob", "chiz". Inside a sentence, in a quotation, or in doubt they stay. Tab mode still sends the
   words exactly as they were said.
+
+The table counts a question that sent nothing as a match. The eval counts it as a miss now. Counted that
+way, the runs on `fe6554ee4e` are English 34, Farsi 38 and Latin letters 36 of 42.
 
 The rate limiter and "do the auth one" are right 9 times of 9 since. What is left is "make the dark mode
 toggle stick" (the right agent in the wrong tab, 9 of 9), "the gateway one", which asks 3 times of 9, and

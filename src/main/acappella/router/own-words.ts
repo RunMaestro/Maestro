@@ -100,11 +100,15 @@ export function requestInOwnWords(
 		}
 	}
 
-	const start = addressEnd(utterance, said, wanted, agent);
+	const end = addressEnd(utterance, said, wanted, agent);
+	// "About the checkout flow" says nothing without the "ask" in front of it.
+	const start = ABOUT.has(said[end]?.text ?? '') ? 0 : end;
 	const request = utterance.slice(said[start]?.start ?? 0).trim();
 	const place = request.replace(IN_A_NEW_TAB, '').trim();
 	return withoutFillers(place || request);
 }
+
+const ABOUT = setOf('about regarding درباره دربارهی راجع darbare darbareye darbareh raje rajebe');
 
 /** "Ask" and "tell", which say that somebody is to get words. */
 const TELLS = setOf('ask tell بگو بپرس begoo begu bego bepors');
@@ -124,6 +128,101 @@ export function tellsAnAgent(utterance: string): boolean {
 		const toMe = `${said[at - 2] ?? ''}${said[at - 1] ?? ''}`;
 		return !TO_ME_FARSI.has(said[at - 1] ?? '') && !TO_ME_FARSI.has(toMe);
 	});
+}
+
+// ---------------------------------------------------------------------------
+// Going somewhere, and nothing else
+// ---------------------------------------------------------------------------
+
+/** What people put in front of what they want. */
+const POLITE = setOf(
+	`hey ok okay um uh so well now just please can could would will you i id want wanna need like to lets let me s d ll
+	لطفا میشه خب lotfan mishe khob`
+);
+const POLITE_END = setOf('please thanks now لطفا lotfan merci mersi');
+/** A word that goes somewhere, with what has to follow it. Null: nothing has to. */
+const ENGLISH_MOVES: ReadonlyMap<string, ReadonlySet<string> | null> = new Map([
+	['open', null],
+	['reopen', null],
+	['see', null],
+	['go', setOf('to back over into there')],
+	['back', setOf('to')],
+	['return', setOf('to')],
+	['take', setOf('me us')],
+	['bring', setOf('me us up')],
+	['get', setOf('me back')],
+	['show', setOf('me us')],
+	['switch', setOf('to over back')],
+	['jump', setOf('to over back into')],
+	['move', setOf('to over back')],
+]);
+const FARSI_MOVES = setOf(
+	`برگرد برگردیم برو بریم نشون نشونم سوییچ
+	bargard bargardim boro berim neshoon neshoonam neshun`
+);
+/** Two words together: "باز" alone is "again", and "ببر" alone can be "raise it". */
+const FARSI_MOVES_WITH: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	['باز', setOf('کن')],
+	['baz', setOf('kon')],
+	['منو', setOf('ببر')],
+	['mano', setOf('bebar')],
+]);
+/** More follows, or something is asked. */
+const ADDS = setOf('and then و بعد va baad');
+const ASKS_FARSI = setOf(
+	`چی چه چیه چرا چطور چطوری چجوری کی کجا کدوم کدام آیا چند
+	chi che chie chera chetor chetori chejoori ki koja kodoom kodum aya chand`
+);
+/** "Show me why" is a question. "Take me to what we did" and "show me where" are not. */
+const ASKS_TO_BE_SHOWN = setOf('what which how why who when whether if');
+/** Words that stand around a name and say nothing by themselves. */
+const AROUND_NAME = setOf(
+	`the a that this one thing stuff tab agent to in on at of my
+	اون آن این همون که مال بود رو را تب ایجنت
+	oon un in hamoon hamun ke mal male bood bud ro ra`
+);
+
+/**
+ * Whether a line only asks to be taken somewhere, or only names a place.
+ *
+ * Going somewhere sends nothing, so a request read as a move is lost without a
+ * sign. This therefore has to be plain to be believed: a question, a second thing
+ * to do, or any doubt is no, and then the tab opens and the words go with it.
+ */
+export function onlyGoesThere(utterance: string, agent: RosterAgent | null): boolean {
+	if (tellsAnAgent(utterance)) return false;
+	const all = words(utterance);
+	let end = all.length;
+	while (end > 0 && POLITE_END.has(all[end - 1].text)) end--;
+	const said = all.slice(0, end);
+	if (said.length === 0) return false;
+
+	const names = new Set([
+		...words(agent?.name ?? '').map((word) => word.text),
+		...(agent?.tabs ?? []).flatMap(nameWords),
+	]);
+	const saysOnlyNames =
+		said.some((word) => names.has(word.text)) &&
+		said.every((word) => names.has(word.text) || AROUND_NAME.has(word.text));
+	if (saysOnlyNames) return true;
+
+	let at = 0;
+	while (at < said.length && POLITE.has(said[at].text)) at++;
+	const first = said[at]?.text ?? '';
+	const needs = ENGLISH_MOVES.get(first);
+	const next = said[at + 1]?.text ?? '';
+	const inEnglish = needs === null || (needs?.has(next) ?? false);
+	const inFarsi = said.some(
+		(word, n) =>
+			FARSI_MOVES.has(word.text) || FARSI_MOVES_WITH.get(word.text)?.has(said[n + 1]?.text ?? '')
+	);
+	if (!inEnglish && !inFarsi) return false;
+
+	if (said.some((word) => ADDS.has(word.text) || ASKS_FARSI.has(word.text))) return false;
+	if (first === 'show' && said.some((word) => ASKS_TO_BE_SHOWN.has(word.text))) return false;
+	// "Go back to auth. What broke?" A pause with more behind it is more to do.
+	const from = inEnglish ? said[at].start : 0;
+	return !PAUSE.test(utterance.slice(from, said[said.length - 1].start));
 }
 
 // ---------------------------------------------------------------------------

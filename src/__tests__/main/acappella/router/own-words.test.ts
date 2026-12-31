@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
 	asksForOldTab,
+	onlyGoesThere,
 	requestInOwnWords,
 	tellsAnAgent,
 	vagueMatches,
@@ -67,7 +68,7 @@ describe('requestInOwnWords', () => {
 
 	it.each<[string, RosterAgent, string, string]>([
 		['tell infra to bump the cluster version', INFRA, 'Bump it', 'bump the cluster version'],
-		['ask the frontend agent about dark mode', FRONTEND, '?', 'about dark mode'],
+		['ask the frontend agent to fix dark mode', FRONTEND, '?', 'fix dark mode'],
 		['Backend, run the tests.', BACKEND, '?', 'run the tests.'],
 		['Go to the backend agent and run the tests', BACKEND, '?', 'run the tests'],
 		['in the auth tab, clean up the imports', BACKEND, '?', 'clean up the imports'],
@@ -76,12 +77,7 @@ describe('requestInOwnWords', () => {
 		['be infra begoo version cluster ro bebare bala', INFRA, '?', 'version cluster ro bebare bala'],
 		['به infra بگو نسخه‌ی کلاستر رو ببره بالا', INFRA, '?', 'نسخه‌ی کلاستر رو ببره بالا'],
 		// The name is in another script, and the model's words show where it ends.
-		[
-			'از ایجنت فرانت‌اند درباره‌ی checkout flow بپرس',
-			FRONTEND,
-			'درباره‌ی checkout flow بپرس',
-			'درباره‌ی checkout flow بپرس',
-		],
+		['به ایجنت فرانت‌اند بگو تست بنویسه', FRONTEND, 'تست بنویسه', 'تست بنویسه'],
 	])('takes only the address off "%s"', (utterance, to, modelPrompt, expected) => {
 		expect(send(utterance, to, modelPrompt)).toBe(expected);
 	});
@@ -95,6 +91,14 @@ describe('requestInOwnWords', () => {
 		const sent = send(utterance, to, modelPrompt);
 		expect(utterance).toContain(sent);
 		expect(sent).toMatch(/middleware|docs|tests fail|Backend/);
+	});
+
+	it.each([
+		['ask the frontend agent about the checkout flow', 'about the checkout flow'],
+		[FARSI_LINES[4].farsi, 'درباره‌ی checkout flow بپرس'],
+		[FARSI_LINES[4].latin, 'darbareye checkout flow bepors'],
+	])('keeps the whole line when what is left would be a fragment: %s', (utterance, modelPrompt) => {
+		expect(send(utterance, FRONTEND, modelPrompt)).toBe(utterance);
 	});
 
 	it('always sends a piece of what was said, whatever the model wrote', () => {
@@ -198,6 +202,64 @@ describe('tellsAnAgent', () => {
 		FARSI_LINES[6].latin,
 	])('does not take going somewhere for it: %s', (utterance) => {
 		expect(tellsAnAgent(utterance)).toBe(false);
+	});
+});
+
+describe('onlyGoesThere', () => {
+	const goes = (utterance: string, to: RosterAgent | null = BACKEND) =>
+		onlyGoesThere(utterance, to);
+
+	it.each([
+		'back to the auth thing',
+		'go back to the old auth spike',
+		'Take me to the backend agent, please.',
+		'can you open the auth tab?',
+		"let's go over to backend",
+		'show me the auth tab',
+		'show me where the auth tab is',
+		'take me back to what we did yesterday',
+		'open a new tab on backend',
+		'um, switch to auth',
+		'auth refactor',
+		'the auth one',
+		'تب auth رو باز کن',
+		'منو ببر به backend',
+		'tab auth ro baz kon',
+		FARSI_LINES[6].farsi,
+		FARSI_LINES[6].latin,
+		FARSI_LINES[10].farsi,
+		FARSI_LINES[10].latin,
+	])('is a bare move: %s', (utterance) => {
+		expect(goes(utterance)).toBe(true);
+	});
+
+	it('is a bare move when it only names a tab, in any of the three', () => {
+		for (const line of ['the gateway one', FARSI_LINES[8].farsi, FARSI_LINES[8].latin]) {
+			expect(goes(line, API)).toBe(true);
+		}
+	});
+
+	it.each([
+		'what did we decide about the webhook retries',
+		'is the auth work done',
+		'how far is the auth refactor',
+		'where are we with auth',
+		'show me why the auth tests fail',
+		'go to backend and run the tests',
+		'open the auth tab, then clean it up',
+		'go back to auth. What broke?',
+		'go ahead with the auth refactor',
+		'move the auth button to the left',
+		'switch the auth database to postgres',
+		'get the auth tests passing',
+		'pick up that rate limit spike again',
+		'auth is broken',
+		'برو تو تب auth و تست‌ها رو اجرا کن',
+		'برگرد به auth، چی خراب شد',
+		'باز تست‌ها خراب شد',
+		...[2, 4, 5, 7, 9, 13].flatMap((n) => [FARSI_LINES[n].farsi, FARSI_LINES[n].latin]),
+	])('holds something to send, or may: %s', (utterance) => {
+		expect(goes(utterance)).toBe(false);
 	});
 });
 

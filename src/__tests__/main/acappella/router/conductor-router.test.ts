@@ -543,15 +543,34 @@ describe('createConductorRouter - closed tab recall', () => {
 		'sends a question for an agent that the model read as %s, instead of losing it',
 		async (intent) => {
 			const { router } = makeRouter(fakeBrain(decision({ intent, prompt: 'Ask about the flow.' })));
-			const asked = await router.route('az agent backend darbareye flow bepors', context());
+			const asked = await router.route('be backend begoo test benevise', context());
 			expect(asked.intent).toBeUndefined();
-			expect(asked.prompt).toBe('darbareye flow bepors');
+			expect(asked.prompt).toBe('test benevise');
 
 			// Going there, or a command, is still that.
 			const went = await router.route('take me to the backend agent', context());
 			expect(went.intent).toBe(intent);
 		}
 	);
+
+	it('sends a question that the model read as going there, to the tab it meant', async () => {
+		const agents = roster();
+		agents[0].tabs[0] = { ...agents[0].tabs[0], state: 'snoozed' };
+		const { router } = makeRouter(
+			fakeBrain(
+				decision({ intent: 'navigate', tabAction: 'recall', tabId: 'tab-auth', prompt: '' })
+			),
+			{ agents }
+		);
+		const question = 'what did we decide about auth';
+		for (const conversational of [false, true]) {
+			const asked = await router.route(question, context({ roster: agents, conversational }));
+			expect(asked).toMatchObject({ tabAction: 'recall', tabId: 'tab-auth', prompt: question });
+			expect(asked.intent).toBeUndefined();
+		}
+		const went = await router.route('back to the auth thing', context({ roster: agents }));
+		expect(went.intent).toBe('navigate');
+	});
 
 	it('sends the words of the user and not those of the model', async () => {
 		const { router } = makeRouter(fakeBrain(decision({ prompt: 'Run the tests.' })));

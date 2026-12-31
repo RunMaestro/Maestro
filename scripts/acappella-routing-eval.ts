@@ -249,6 +249,11 @@ interface Expectation {
 	tabId?: string;
 	/** True when the correct behaviour is a spoken question rather than a dispatch. */
 	clarify?: boolean;
+	/**
+	 * True when opening the tab and sending nothing is right. Anywhere else it is a
+	 * miss, however good the target: the user's words were lost.
+	 */
+	mayOnlyGo?: boolean;
 }
 
 interface EvalCase {
@@ -304,7 +309,12 @@ const CASES: EvalCase[] = [
 		n: 6,
 		utterance: 'back to the auth thing',
 		tests: 'vague recall',
-		expect: { target: SESSIONS.backend, action: 'recall', tabId: 'tab-auth-refactor' },
+		expect: {
+			target: SESSIONS.backend,
+			action: 'recall',
+			tabId: 'tab-auth-refactor',
+			mayOnlyGo: true,
+		},
 	},
 	{
 		n: 7,
@@ -316,7 +326,7 @@ const CASES: EvalCase[] = [
 		n: 8,
 		utterance: 'the gateway one',
 		tests: 'recall by project path',
-		expect: { target: SESSIONS.api },
+		expect: { target: SESSIONS.api, mayOnlyGo: true },
 	},
 	{
 		n: 9,
@@ -335,6 +345,7 @@ const CASES: EvalCase[] = [
 			action: 'recall',
 			tabId: 'tab-old-auth-spike',
 			clarify: true,
+			mayOnlyGo: true,
 		},
 	},
 	{
@@ -819,6 +830,7 @@ function evaluateCorrection(testCase: EvalCase, fromAgent: string | null): CaseR
 }
 
 function matches(decision: RouteDecision, expected: Expectation): boolean {
+	if (decision.intent === 'navigate' && !expected.mayOnlyGo) return false;
 	const target = routeTargetSessionId(decision.target) ?? 'conductor';
 	if (expected.target && target !== expected.target) return false;
 	if (Boolean(expected.clarify) !== isClarification(decision)) return false;

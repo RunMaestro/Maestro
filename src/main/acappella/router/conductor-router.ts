@@ -44,6 +44,7 @@ import { validateRouteDecision } from './grammar';
 import {
 	asksForOldTab,
 	requestInOwnWords,
+	onlyGoesThere,
 	tellsAnAgent,
 	vagueMatches,
 	type NamedTab,
@@ -134,8 +135,10 @@ export function createConductorRouter(options: ConductorRouterOptions): Conducto
 				logger.warn(`Route decision rejected twice: ${validation.errors.join('; ')}`, LOG_CONTEXT);
 				decision = fallbackClarification(input, roster, enriched.candidates, defaultAgentId);
 			} else {
-				decision = applyOwnWordsPolicy(decision, input, roster, context);
+				// Before a move can turn into a request: one that was going to an old tab
+				// is about that tab, and belongs in it.
 				decision = applyOldTabPolicy(decision, input, roster, context);
+				decision = applyOwnWordsPolicy(decision, input, roster, context);
 				decision = applyRecallPolicy(decision, roster, context);
 				decision = applyVaguePolicy(decision, input, roster, context);
 				decision = applyConfidencePolicy(
@@ -262,9 +265,12 @@ async function enrichContext(
 /**
  * Send what the user said, not what the model made of it.
  *
- * Left alone: a command for Maestro and a navigation, which are not requests; a
+ * Left alone: a command for Maestro and a bare move, which are not requests; a
  * document, whose request has to name what in it is meant; and a talked-through
  * request, which nobody said in one sentence.
+ *
+ * A move sends nothing. So a line that is not plainly one is sent, to the tab the
+ * model meant to go to, whatever the model calls it.
  */
 function applyOwnWordsPolicy(
 	decision: RouteDecision,
@@ -273,18 +279,24 @@ function applyOwnWordsPolicy(
 	context: VoiceRouteContext
 ): RouteDecision {
 	const targetId = routeTargetSessionId(decision.target);
+	const agent = roster.find((candidate) => candidate.sessionId === targetId) ?? null;
+	const asked = context.clarification?.utterance;
 	if (decision.intent === 'operate' || decision.intent === 'navigate') {
-		if (!targetId || !tellsAnAgent(utterance)) return decision;
-		logger.info(`Asking an agent something is a request, not '${decision.intent}'`, LOG_CONTEXT);
-	}
-	if (context.conversational || isDocumentScope(context.scope)) return decision;
+		const isMeant =
+			decision.intent === 'operate'
+				? !tellsAnAgent(utterance)
+				: onlyGoesThere(asked ?? utterance, agent);
+		if (!agent || isMeant) return decision;
+		logger.info(`A line read as '${decision.intent}' holds a request; it is sent`, LOG_CONTEXT);
+	} else if (context.conversational) return decision;
+	if (isDocumentScope(context.scope)) return decision;
 	const { intent: _intent, ...request } = decision;
 	return {
 		...request,
 		prompt: requestInOwnWords(utterance, {
-			agent: roster.find((agent) => agent.sessionId === targetId) ?? null,
+			agent,
 			modelPrompt: decision.prompt,
-			asked: context.clarification?.utterance,
+			asked,
 			recentUtterances: context.recentUtterances,
 		}),
 	};
