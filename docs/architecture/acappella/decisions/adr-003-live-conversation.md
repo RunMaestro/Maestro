@@ -16,7 +16,7 @@ related:
 
 # ADR-003: Live mode, one ongoing Realtime conversation
 
-**Status:** Accepted. Phases 0 and 1 are built. Phase 2 waits for the maintainer's go.
+**Status:** Accepted. Phases 0, 1 and 2 are built. Phase 3, and speech in, wait for the maintainer's go.
 **Date:** 2026-12-31
 
 ## Context
@@ -77,17 +77,18 @@ Live mode has to keep that: note the scope at speech start and send the words th
 Two locks, and the prompt is neither of them:
 
 1. **The model is offered only what its mode allows.** A tool that is not in the list cannot be called.
-   In Agent and Tab mode the send tool has no agent parameter at all.
+   In Agent mode the send tool has no agent parameter at all. Tab mode has no tools, because it asks no
+   model.
 2. **Every call is checked in code before it runs.** `scopeAllowsTarget()` in
    `src/shared/acappella/voice-mode.ts` is the one test, already used by corrections. A call that
    fails it runs nothing and returns the refusal to the conversation.
 
-| Tool            | Conductor          | Agent                             | Tab           | Runs through                                   |
-| --------------- | ------------------ | --------------------------------- | ------------- | ---------------------------------------------- |
-| `send_to_agent` | any agent, any tab | a tab of this agent, or a new one | this tab only | `validateRouteDecision()`, then `executeRoute` |
-| `read_tab`      | any tab            | this agent's tabs                 | this tab      | `readTabBriefing()`                            |
-| `list_working`  | yes                | no                                | no            | the Operator's `report-working` action         |
-| `use_maestro`   | yes                | no                                | no            | `operator-executor.ts`                         |
+| Tool            | Conductor          | Agent                             | Tab | Runs through                                   |
+| --------------- | ------------------ | --------------------------------- | --- | ---------------------------------------------- |
+| `send_to_agent` | any agent, any tab | a tab of this agent, or a new one | no  | `validateRouteDecision()`, then `executeRoute` |
+| `read_tab`      | any tab            | no                                | no  | `readTabBriefing()`                            |
+| `list_working`  | yes                | no                                | no  | the Operator's `report-working` action         |
+| `use_maestro`   | yes                | no                                | no  | `operator-executor.ts`                         |
 
 Certain interface commands ("next tab") still work in Agent and Tab mode. They are matched before any
 model runs, as today, so the model needs no tool for them.
@@ -133,8 +134,8 @@ The model must not say work started or finished before Maestro knows.
   receipt, never the ones the model asked for.
 - Text that arrives in the same response as a `send_to_agent` call is held until the result is back.
   On a refusal it is dropped, and the next response states the refusal.
-- A finished or failed agent becomes a system item, then a `response.create` at the next quiet
-  moment (`isFloorQuiet()`). A failure is also spoken word for word if that response fails.
+- A finished or failed agent becomes a system item: that it ended, and nothing it wrote. Maestro
+  announces it, as in command mode, so the model has nothing to claim.
 
 ## Interruption
 
@@ -212,12 +213,15 @@ machine, because Maestro sends only the utterances its own detector heard.
   next to it that it does not know what the user heard after an interruption (0 of 5 in phase 0).
 - **Spending limit:** $20 a session by default, confirmed.
 - **The mode limits hold in live mode too,** checked in code.
-- **Transcription stays on `gpt-4o-mini-transcribe`** (ends 2027-02-26) until a comparison is in.
+- **Transcription stays on `gpt-4o-mini-transcribe`** (ends 2027-02-26). In English, on ten 20 s clips,
+  `gpt-transcribe` is about as accurate and slower (1.83 s against 1.52 s, median). It takes the same
+  prompt field and works with server turn detection. No switch until Farsi is tested.
 - **Tab text:** the model reads a tab only when the user asks about it.
 
 ## Phase 1, as built, 2026-12-31
 
-Typed text in, no tools, behind `acappella.controls.liveMode`, off by default.
+Typed text in, no tools, behind `acappella.controls.liveMode`, off by default. Phase 2 below replaces
+what it says about tools.
 
 - **The driver** is `src/main/acappella/session/live-conversation.ts`: one connection, opened by the
   first line and not before. It keeps the thread, streams the answer, cancels an answer nobody will
@@ -226,10 +230,8 @@ Typed text in, no tools, behind `acappella.controls.liveMode`, off by default.
   answers to a question Maestro asked, and escaped words ("literally ...") are taken out first.
 - **Typed lines only.** Without tools a spoken request would get talk where it needs an agent, so
   speech keeps running as commands until phase 2. Only the development harness can type a line today.
-- **The mode limit** is `liveModelAnswers()` in `voice-mode.ts`: Conductor mode and nothing else. In
-  Agent and Tab mode no connection is opened.
-- **Truth.** The model has no tools, and its instructions say that it cannot send work and must never
-  say that work was sent, started or finished. That is a prompt, not a lock. The lock is phase 2.
+- **The mode limit** was Conductor mode and nothing else. Phase 2 added Agent mode
+  (`liveModelReaches()` in `voice-mode.ts`).
 - **Voice.** `SpeechOutputCoordinator.speakStream()` speaks from the first pause of the answer.
 - **The limit** is checked before every line. The answer that reaches it is finished, the notice is
   said after it, and the next line is a command again. One answer can go over the limit.
@@ -238,7 +240,45 @@ Typed text in, no tools, behind `acappella.controls.liveMode`, off by default.
   an interruption the model believes the user heard the whole answer.
 
 `npm run acappella:live` (`scripts/acappella-live-check.ts`, needs `OPENAI_API_KEY`) runs the real
-session and driver against the real API in typed text. Not run against the real API yet.
+session and driver against the real API in typed text. Phase 1 passed 10 of 10 on `gpt-realtime-2.1`,
+at $0.0026 an answer.
+
+## Phase 2, as built, 2026-12-31
+
+Still typed text only, and off by default.
+
+- **The check** is `checkLiveCall()` in `session/live-tools.ts`. It runs when the call arrives, against
+  the roster read at that moment and the mode the turn started in. A refusal goes back with the reason,
+  and the model may try again, three answers a line at most.
+- **Agent mode** must call the send tool and none of its words are spoken. When it does not, or names
+  another agent, the user's words go to the bound agent as they were said.
+- **A tab is read** only when the user's own words name its agent or the tab, point at the tab in
+  front, or say yes to being asked. `asksAbout()` decides that, not the model. The text arrives fenced
+  as content.
+- **What a tab says cannot act.** After a read, every tool but `read_tab` is gone until the user's next
+  line. "Read it and pass it on" therefore takes two lines.
+- **The model never says that work was sent.** Maestro says it, from the delivery receipt, as command
+  mode does. `LiveTruth` (`session/live-truth.ts`) holds back a sentence that claims work was sent,
+  started or finished, and says what the record holds in its place. A tool call that follows the claim
+  replaces it. The check reads English; in any other language the prompt is the only guard.
+- **An unanswered call** (cut off, failed, session moved on) is answered as not done before the next
+  line, so the thread never holds an open promise.
+- **What leaves the machine:** the lines, agent and tab names and ids, and a tab the user asked about.
+  Not the working folders and not the summaries of recent work, which the router does get.
+- **`list_working` and `use_maestro`** run through the Operator, which speaks for itself and asks
+  before anything it would ask about in command mode.
+
+### The first words
+
+The live check of phase 1 measured 1550 ms to the first words, against 482 ms in phase 0.
+
+- 270 ms was the script: its typed-text recogniser pretends to type. Removed.
+- The connection was open and the prompt is short, so neither explains the rest.
+- The pieces after the first arrived within 367 ms, so writing is fast and most of the wait came
+  before the first word. `reasoning.effort` was not set, and the API's default is `low`. Live mode now
+  asks for `minimal`, and is told to open with a short sentence, which shortens the wait for a pause.
+- `npm run acappella:live -- --latency` measures each part apart, at both efforts. Until it has run,
+  the effort is the likely cause and not the proven one.
 
 ## Phase 0 results, 2026-12-31
 

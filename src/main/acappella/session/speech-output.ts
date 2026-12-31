@@ -5,7 +5,7 @@
  */
 
 import type { SpeakEndReason } from '../../../shared/acappella/protocol';
-import { endsAtPause, streamSpokenPieces } from '../../../shared/acappella/sentences';
+import { endsAtPause } from '../../../shared/acappella/sentences';
 import type { TtsChunk, TtsProvider } from '../../../shared/acappella/providers';
 import {
 	isVoiceProviderError,
@@ -121,6 +121,8 @@ export class SpeechOutputCoordinator {
 	private speechTeardown = false;
 	private speechError: Error | null = null;
 	private translationAbort: AbortController | null = null;
+	/** Set while an answer that may end in something to do is on its last words. */
+	private keepsFloor: (() => boolean) | null = null;
 
 	private streamTarget: StreamTarget | null = null;
 	private streamChain: Promise<void> = Promise.resolve();
@@ -289,17 +291,20 @@ export class SpeechOutputCoordinator {
 
 	/**
 	 * Speak an answer while it is still being written, from its first pause on.
-	 * Nothing is dispatched and nothing is parked: the floor comes back when the
-	 * last word is said.
+	 * The floor comes back when the last word is said, unless the caller keeps it.
 	 *
-	 * @param write Opens the answer. Its signal aborts when the user talks over it
-	 *   or the turn is cancelled, and the writer stops writing.
+	 * @param write The answer, cut into pieces a voice can say (`streamSpokenPieces`).
+	 *   Its signal aborts when the user talks over it or the turn is cancelled, and
+	 *   the writer stops writing.
+	 * @param keepsFloor Asked when the last word is said. True leaves the session
+	 *   `dispatching`, for an answer that ends in something to do.
 	 * @returns What was handed to the voice, and whether it was cut off. An answer
 	 *   with no words that was not cut off leaves the floor with the caller.
 	 */
 	async speakStream(
 		write: (signal: AbortSignal) => AsyncIterable<string>,
-		turn: number
+		turn: number,
+		keepsFloor: () => boolean = () => false
 	): Promise<{ said: string; cutOff: boolean }> {
 		if (!this.parkStream()) this.stopStreaming();
 		this.streamSpoken = 0;
@@ -310,10 +315,7 @@ export class SpeechOutputCoordinator {
 		let scheduler: SpeechScheduler | null = null;
 		const said: string[] = [];
 		try {
-			for await (const piece of streamSpokenPieces(write(abort.signal), {
-				openAtPause: true,
-				signal: abort.signal,
-			})) {
+			for await (const piece of write(abort.signal)) {
 				if (over()) break;
 				if (!scheduler) {
 					this.deps.transition('speaking');
@@ -327,8 +329,10 @@ export class SpeechOutputCoordinator {
 			if (!over()) throw error;
 		}
 		if (scheduler && !over()) {
+			this.keepsFloor = keepsFloor;
 			scheduler.close();
 			await scheduler.drained();
+			this.keepsFloor = null;
 		}
 		return { said: said.join(' '), cutOff: over() };
 	}
@@ -538,10 +542,14 @@ export class SpeechOutputCoordinator {
 			this.deps.getState() === 'speaking';
 		// An aside answers nothing, so the session goes on waiting as it was before it.
 		const waitsOn = replyOpen && (aside || !this.deps.parksReplies?.());
+		const kept =
+			result.reason === 'completed' &&
+			this.deps.isCurrentTurn(turn) &&
+			(this.keepsFloor?.() ?? false);
 		this.deps.emitSpeakEnd({
 			utteranceId: result.utteranceId,
 			reason: speakEndReason(result),
-			...(waitsOn ? { replyOpen: true } : {}),
+			...(waitsOn || kept ? { replyOpen: true } : {}),
 		});
 		if (waitsOn) {
 			this.deps.transition('dispatching');
@@ -549,6 +557,10 @@ export class SpeechOutputCoordinator {
 		}
 		if (replyOpen) {
 			this.releaseFloor();
+			return;
+		}
+		if (kept) {
+			this.deps.transition('dispatching');
 			return;
 		}
 

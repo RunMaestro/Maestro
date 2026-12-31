@@ -143,11 +143,13 @@ The current agent, agent names, tab titles, and the word "Maestro" provide recog
 
 ### Live mode (early version)
 
-**Live mode** in **Voice setup** is off by default and not ready for daily use. With it on, a line you type in Conductor mode is answered in one ongoing OpenAI conversation, which remembers what you said before. The text of those lines is sent to OpenAI, and the privacy statement says so.
+**Live mode** in **Voice setup** is off by default and not ready for daily use. With it on, a line you type in Conductor or Agent mode goes to one ongoing OpenAI conversation, which remembers what you said before. OpenAI receives those lines, the names of your agents and tabs, and the text of a tab only when you ask about that tab. The privacy statement names OpenAI.
 
 - Only a development build has a place to type a line today. What you say out loud still runs as a command.
-- It can talk, but it cannot send work to an agent yet.
-- It answers in Conductor mode only. In Agent and Tab mode your words go to the agent.
+- **Conductor mode:** it answers you, hands work to any agent, reads a tab you ask about, and runs Maestro commands.
+- **Agent mode:** it only picks the tab and cleans up your request. Your agent answers.
+- **Tab mode:** your words go to the tab as you wrote them. No live model is asked.
+- Maestro itself tells you who has your work, after it is delivered. The model is not allowed to say so: a sentence that claims it is replaced with what Maestro knows. That check reads English only.
 - **Model:** `gpt-realtime-2.1`, or `gpt-realtime-2.1-mini`, which costs less but does not know what you heard after an interruption.
 - **Limit per session:** $20 unless you change it. At the limit Maestro says so and goes back to commands. `maestro-cli voice status` shows what the session has spent.
 

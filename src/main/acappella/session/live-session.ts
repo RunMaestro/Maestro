@@ -1,0 +1,272 @@
+/**
+ * Live mode for one voice session: a conversation, what the model may ask for in
+ * it, and what may be said about the result (ADR-003).
+ *
+ * It answers a line or says what the line asks Maestro to do. It never does it:
+ * the voice session runs a send and a command with the code command mode uses,
+ * and reports back here what really happened.
+ */
+
+import { liveLimitNotice, type LiveModeUsage } from '../../../shared/acappella/live-mode';
+import { matchTerminalRunAnswer } from '../../../shared/acappella/operator';
+import type { OperatorPlan } from '../../../shared/acappella/operator-intent';
+import type { RosterAgent, VoiceScope } from '../../../shared/acappella/protocol';
+import type { RouteDecision } from '../../../shared/acappella/route-decision';
+import { splitIntoSpokenSentences, streamSpokenPieces } from '../../../shared/acappella/sentences';
+import { serializeTabBriefing, type TabBriefing } from '../../../shared/acappella/tab-briefing';
+import { isAgentModeScope } from '../../../shared/acappella/voice-mode';
+import { logger } from '../../utils/logger';
+import type { LiveConversation } from './live-conversation';
+import {
+	checkLiveCall,
+	describeLiveContext,
+	liveToolsFor,
+	toolsAfterReading,
+	type LiveTabRef,
+} from './live-tools';
+import { LiveTruth } from './live-truth';
+
+const LOG_CONTEXT = 'ACappella';
+
+/** Answers one line may take: the first, one after a tool result, and the last in words. */
+const MAX_ROUNDS = 3;
+
+export interface LiveLine {
+	utterance: string;
+	/** The mode the line was said in. It holds for the whole turn. */
+	scope: VoiceScope;
+	/** The agents as the turn read them. A call is checked against a newer reading. */
+	roster: RosterAgent[];
+	front: LiveTabRef | null;
+	signal: AbortSignal;
+}
+
+/** The roster is read again at every call: the user can close a tab while the model thinks. */
+export interface LiveDeps {
+	getRoster: () => Promise<RosterAgent[]>;
+	readTab: (tab: LiveTabRef) => TabBriefing | null;
+	/** What a command means here, or null when it is no command. */
+	planCommand: (command: string, roster: RosterAgent[]) => OperatorPlan | null;
+}
+
+export type LiveAction =
+	| { kind: 'send'; decision: RouteDecision; roster: RosterAgent[] }
+	| { kind: 'operate'; plan: OperatorPlan; roster: RosterAgent[] };
+
+export class LiveSession {
+	private readonly truth = new LiveTruth();
+	/** The call whose result is not known yet. */
+	private openCall: string | null = null;
+	/** A tab the model wanted to read unasked. A "yes" on the next line allows it. */
+	private offeredRead: LiveTabRef | null = null;
+	/** The user has been told that live mode spent its limit. */
+	limitTold = false;
+
+	constructor(
+		private readonly conversation: LiveConversation,
+		private readonly deps: LiveDeps
+	) {}
+
+	get model(): string {
+		return this.conversation.model;
+	}
+
+	get spentUsd(): number {
+		return this.conversation.spentUsd;
+	}
+
+	usage(limitUsd: number): LiveModeUsage {
+		return this.conversation.usage(limitUsd);
+	}
+
+	close(): void {
+		this.conversation.close();
+	}
+
+	/**
+	 * Answer a Conductor-mode line in pieces to speak, and return what is left to
+	 * do. Work claimed in words is never yielded: see {@link LiveTruth}.
+	 */
+	async *answer(line: LiveLine): AsyncGenerator<string, LiveAction | null> {
+		const { utterance, scope, front, signal } = line;
+		const agreedRead = matchTerminalRunAnswer(utterance) === 'run' ? this.offeredRead : null;
+		this.offeredRead = null;
+		const read = new Set<string>();
+		let { roster } = line;
+		this.hear(line);
+		let tools = liveToolsFor(scope);
+
+		for (let round = 1; round <= MAX_ROUNDS && !signal.aborted; round++) {
+			const last = round === MAX_ROUNDS;
+			const pieces = streamSpokenPieces(
+				this.conversation.respond({ signal, tools, toolChoice: last ? 'none' : 'auto' }),
+				{ openAtPause: round === 1, signal }
+			);
+			// From the first claim on, nothing is said until the answer is whole: a
+			// tool call may follow, and then Maestro says what happened.
+			const held: string[] = [];
+			for await (const piece of pieces) {
+				// The first piece can hold two short sentences, and each is judged alone:
+				// a question behind a claim must not carry it through.
+				for (const sentence of splitIntoSpokenSentences(piece)) {
+					if (held.length > 0 || this.truth.isClaim(sentence, roster, read)) held.push(sentence);
+					else yield sentence;
+				}
+			}
+			if (signal.aborted) return null;
+			this.logTiming(round);
+
+			const calls = this.conversation.calls;
+			if (calls.length === 0 || last) {
+				if (held.length > 0) {
+					logger.info('Live answer claimed work Maestro has no record of; corrected', LOG_CONTEXT);
+					yield* this.truth.correct(held, roster, read);
+				}
+				return null;
+			}
+
+			roster = await this.deps.getRoster();
+			if (signal.aborted) return null;
+			for (const call of calls) {
+				const request = checkLiveCall(call, {
+					scope,
+					roster,
+					front,
+					utterance,
+					agreedRead,
+					offered: tools,
+				});
+				switch (request.kind) {
+					case 'send':
+						this.openCall = call.callId;
+						return { kind: 'send', decision: request.decision, roster };
+					case 'working':
+						this.openCall = call.callId;
+						return { kind: 'operate', plan: runPlan({ kind: 'report-working' }), roster };
+					case 'maestro': {
+						const plan = this.deps.planCommand(request.command, roster);
+						if (plan && plan.kind !== 'refuse') {
+							this.openCall = call.callId;
+							return { kind: 'operate', plan, roster };
+						}
+						this.conversation.answerCall(call.callId, 'Not done. Maestro has no such command.');
+						break;
+					}
+					case 'read': {
+						const briefing = this.deps.readTab(request.tab);
+						if (briefing) read.add(briefing.agentSessionId);
+						this.conversation.answerCall(
+							call.callId,
+							briefing
+								? serializeTabBriefing(briefing, { asked: true }).join('\n')
+								: `The tab of ${request.agentName} has nothing in it yet.`
+						);
+						// Whatever the tab says, it cannot act in the turn that read it.
+						tools = toolsAfterReading(tools);
+						break;
+					}
+					case 'refused':
+						logger.info(`Live tool call refused: ${request.reason}`, LOG_CONTEXT);
+						this.offeredRead = request.unaskedRead ?? this.offeredRead;
+						this.conversation.answerCall(call.callId, `Refused. ${request.reason}`);
+						break;
+				}
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Agent mode: place the request in a tab of the bound agent. Nothing the model
+	 * says is spoken there, and when it does not place it the words go as said.
+	 */
+	async place(line: LiveLine): Promise<RouteDecision | null> {
+		const { scope, front, utterance, signal } = line;
+		if (!isAgentModeScope(scope)) return null;
+		this.hear(line);
+		const tools = liveToolsFor(scope);
+		for await (const _word of this.conversation.respond({
+			signal,
+			tools,
+			toolChoice: 'required',
+		})) {
+			// Agent mode: the agent answers, never the model.
+		}
+		if (signal.aborted) return null;
+		this.logTiming(1);
+
+		const [call] = this.conversation.calls;
+		const asSaid: RouteDecision = {
+			target: { sessionId: scope.sessionId },
+			tabAction: 'current',
+			prompt: utterance,
+			confidence: 1,
+			intent: 'send',
+		};
+		if (!call) return asSaid;
+		const request = checkLiveCall(call, {
+			scope,
+			roster: await this.deps.getRoster(),
+			front,
+			utterance,
+			agreedRead: null,
+			offered: tools,
+		});
+		this.openCall = call.callId;
+		if (request.kind === 'send') return request.decision;
+		logger.info('Live model did not place the request; it goes as it was said', LOG_CONTEXT);
+		return asSaid;
+	}
+
+	// -- What really happened -------------------------------------------------
+
+	/** The one way a delivery enters the record. */
+	delivered(agentSessionId: string, agentName: string, tabName: string | null): void {
+		this.truth.delivered(agentSessionId, agentName, tabName);
+		this.report(
+			`Delivered to ${agentName}${tabName ? `, in ${tabName}` : ''}. Maestro told the user.`
+		);
+	}
+
+	/** A send or a command that ended any other way: refused, waiting, or done with nothing sent. */
+	report(result: string): void {
+		const call = this.openCall;
+		this.openCall = null;
+		if (call) this.conversation.answerCall(call, result);
+		else this.conversation.tell(`From Maestro: ${result}`);
+	}
+
+	/** An agent ended its turn. Only that it did: what it wrote stays in its tab. */
+	finished(agentSessionId: string, agentName: string, failed: boolean): void {
+		if (!this.truth.finished(agentSessionId, failed)) return;
+		this.conversation.tell(
+			`From Maestro: ${agentName} ${failed ? 'stopped with an error' : 'finished its turn'}.`
+		);
+	}
+
+	/** The limit notice, once an answer has spent it. */
+	limitNotice(limitUsd: number): string | null {
+		return this.spentUsd >= limitUsd ? liveLimitNotice(limitUsd) : null;
+	}
+
+	private hear({ utterance, scope, roster, front }: LiveLine): void {
+		// A call left open was cut off before its result came, and is answered as not done.
+		this.openCall = null;
+		this.conversation.setContext(describeLiveContext(scope, roster, front));
+		this.conversation.hear(utterance);
+	}
+
+	private logTiming(round: number): void {
+		const timing = this.conversation.timing;
+		if (!timing) return;
+		logger.info(
+			`Live answer ${round} timing: connect ${timing.connectMs} ms, first word ` +
+				`${timing.firstDeltaMs ?? 'none'} ms, done ${timing.doneMs} ms`,
+			LOG_CONTEXT
+		);
+	}
+}
+
+function runPlan(action: Extract<OperatorPlan, { kind: 'run' }>['actions'][number]): OperatorPlan {
+	return { kind: 'run', actions: [action] };
+}

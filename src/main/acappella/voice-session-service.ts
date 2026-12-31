@@ -78,7 +78,7 @@ import {
 	isAgentModeScope,
 	isSameVoiceScope,
 	isTabScope,
-	liveModelAnswers,
+	liveModelReaches,
 	operatorPlanActs,
 	operatorReach,
 	scopeAllowsTarget,
@@ -190,7 +190,8 @@ import type { TabBriefing } from '../../shared/acappella/tab-briefing';
 import { describeWorkspaceOverview, type WorkspaceOverview } from '../../shared/workspaceOverview';
 import { HeardLines, type HeardLine } from './session/heard-lines';
 import { PendingSendQueue } from './session/pending-send-queue';
-import { LiveConversation } from './session/live-conversation';
+import { LIVE_CONVERSATION_ID, LiveConversation } from './session/live-conversation';
+import { LiveSession, type LiveAction, type LiveLine } from './session/live-session';
 import { SpeechOutputCoordinator } from './session/speech-output';
 import {
 	carryOutOperatorPlan,
@@ -868,11 +869,9 @@ export class VoiceSessionService {
 	private readonly getLiveMode: () => LiveModeConfig | null;
 	private readonly createLiveConversation: (model: LiveModeConfig['model']) => LiveConversation;
 	/** This session's live conversation. Null until a line first needs it. */
-	private live: LiveConversation | null = null;
+	private live: LiveSession | null = null;
 	/** The limit its last line ran under, still true to report once live mode is off. */
 	private liveLimitUsd = DEFAULT_LIVE_LIMIT_USD;
-	/** The user has been told that live mode spent its limit. */
-	private liveLimitTold = false;
 	private readonly getCommandSounds: () => boolean;
 	private readonly playCommandSound?: () => void;
 	private readonly getListenMode: () => VoiceListenMode;
@@ -1244,8 +1243,10 @@ export class VoiceSessionService {
 				this.emitListenStart();
 			},
 			onRetryError: (error, item) => {
-				if (error instanceof VoiceDispatchError) this.failSend(error.message, item.scope);
-				else this.closeFloorOnUnexpectedError(error, 'acappella.pendingSend');
+				if (error instanceof VoiceDispatchError) {
+					this.live?.report(`The request that waited was not delivered. ${error.message}`);
+					this.failSend(error.message, item.scope);
+				} else this.closeFloorOnUnexpectedError(error, 'acappella.pendingSend');
 			},
 			onSendStateChange: (sendState) => this.emit('send-state', sendState),
 		});
@@ -1725,6 +1726,10 @@ export class VoiceSessionService {
 	 * second thought overtakes its first is worse than a slow one.
 	 */
 	pushAgentOutput(chunk: AgentOutputChunk): void {
+		if (chunk.kind === 'final') {
+			const agent = this.knownRoster.find((entry) => entry.sessionId === chunk.agentSessionId);
+			this.live?.finished(chunk.agentSessionId, agent?.name ?? 'The agent', false);
+		}
 		this.speechOutput.pushAgentOutput(chunk);
 	}
 
@@ -1740,6 +1745,11 @@ export class VoiceSessionService {
 	 */
 	noteAgentCompletion(completion: BackgroundCompletion): boolean {
 		if (!this.sessionId) return false;
+		this.live?.finished(
+			completion.agentSessionId,
+			completion.agentName,
+			completion.failed === true
+		);
 		const queued = this.announcer.queue(completion) !== null;
 		// The floor may already be quiet, in which case there is no later pause to
 		// wait for and holding it back would be silence for no reason.
@@ -2455,7 +2465,7 @@ export class VoiceSessionService {
 
 			this.transition('routing');
 
-			const roster = await this.publishRoster();
+			let roster = await this.publishRoster();
 			if (!this.isCurrentTurn(turn)) return;
 
 			// Tab mode and a Quick Chat session send the utterance as the message:
@@ -2521,17 +2531,13 @@ export class VoiceSessionService {
 
 			const startedAt = Date.now();
 			const context = this.routeContext(roster, scope);
-			// Live mode. Typed lines only: it has no tools yet, so a spoken request
-			// would get talk where it needs an agent. An answer to a question Maestro
-			// asked, and escaped words, are requests too, and stay with the router.
-			if (!heard && verbatim === null && !context.clarification && liveModelAnswers(scope)) {
-				const live = this.openLiveMode();
-				if (live) {
-					await this.answerLive(live, utterance, turn);
-					return;
-				}
-			}
-			if (reach === 'full') {
+			// Live mode. Typed lines only, until it is proven to be spoken to. An answer
+			// to a question the router asked, and escaped words, stay with the router.
+			const live =
+				!heard && verbatim === null && !context.clarification && liveModelReaches(scope)
+					? this.openLiveMode()
+					: null;
+			if (reach === 'full' && !live) {
 				// The few controls nearest what was said, so "operate" can name one.
 				const nearest = nearestOperatorCommands(utterance, {
 					roster,
@@ -2566,7 +2572,25 @@ export class VoiceSessionService {
 				// The conversation owns delivery; its scope already says where the words go.
 				decision = conversationScopeDecision(utterance);
 			} else {
-				decision = await this.providers.brain.route(utterance, context);
+				if (live) {
+					// The tab in front by its id. What it says is read only when he asks.
+					const front = context.frontTab ?? this.frontTabRef;
+					const next = await this.routeLive(
+						live,
+						{
+							utterance,
+							scope,
+							roster,
+							front: front && { agentSessionId: front.agentSessionId, tabId: front.tabId },
+						},
+						turn
+					);
+					if (!next) return;
+					decision = next.decision;
+					roster = next.roster ?? roster;
+				} else {
+					decision = await this.providers.brain.route(utterance, context);
+				}
 				if (!this.isCurrentTurn(turn)) return;
 				// Agent mode: the Brain picks the tab, never the agent.
 				if (isAgentModeScope(scope)) {
@@ -2598,7 +2622,8 @@ export class VoiceSessionService {
 
 			this.timer?.mark('routeDecision');
 			this.lastDecision = decision;
-			const brainProviderId = scopeRouter ?? this.providers.brain.id;
+			const brainProviderId =
+				scopeRouter ?? (live ? LIVE_CONVERSATION_ID : this.providers.brain.id);
 			const latencyMs = Date.now() - startedAt;
 			logger.info(
 				`Voice turn routed by ${brainProviderId}: ${describeRouteOutcome(decision, roster)} ` +
@@ -2648,7 +2673,8 @@ export class VoiceSessionService {
 				return;
 			}
 
-			this.transition('dispatching');
+			// A live answer that spoke before it asked for this is there already.
+			this.walkTo(['dispatching']);
 			await this.dispatch(decision, roster, turn, scope);
 		} catch (error) {
 			// A provider that predicted its own failure is announced, not reported: it
@@ -3358,38 +3384,87 @@ export class VoiceSessionService {
 		const config = this.getLiveMode();
 		if (!config) return null;
 		if (!this.live || this.live.spentUsd < config.limitUsd) return config;
-		// The limit was reached by an answer the user cut off, notice and all.
-		if (!this.liveLimitTold) this.flash?.(liveLimitNotice(config.limitUsd));
-		this.liveLimitTold = true;
+		// The limit was reached by an answer the user cut off, or one that spoke no words.
+		if (!this.live.limitTold) this.flash?.(liveLimitNotice(config.limitUsd));
+		this.live.limitTold = true;
 		return null;
 	}
 
-	/** Answer a line in the live conversation, spoken as it is written. Nothing is sent anywhere. */
-	private async answerLive(
-		{ model, limitUsd }: LiveModeConfig,
-		utterance: string,
-		turn: number
-	): Promise<void> {
-		// The clients' "where your words go" was written when the session started.
-		if (!this.live) this.publishProviderState();
-		const live = (this.live ??= this.createLiveConversation(model));
+	/** This session's live conversation, opened by the first line that needs it. */
+	private liveSession({ model, limitUsd }: LiveModeConfig): LiveSession {
 		this.liveLimitUsd = limitUsd;
-		const limitReached = (): boolean => live.spentUsd >= limitUsd;
+		if (this.live) return this.live;
+		// The clients' "where your words go" was written when the session started.
+		this.publishProviderState();
+		this.live = new LiveSession(this.createLiveConversation(model), {
+			getRoster: () => this.publishRoster(),
+			readTab: (tab) => this.readTabBriefing(tab),
+			planCommand: (command, roster) => {
+				const plan = this.planOperator(command, roster);
+				return plan && this.confirmModelPlan(plan);
+			},
+		});
+		return this.live;
+	}
 
-		const { said, cutOff } = await this.speechOutput.speakStream(async function* (signal) {
-			yield* live.ask(utterance, signal);
-			if (!signal.aborted && limitReached()) yield ` ${liveLimitNotice(limitUsd)}`;
-		}, turn);
+	/**
+	 * Take a line through the live conversation.
+	 *
+	 * @returns The request to deliver, or null when the turn is over: it was
+	 *   answered, it was a command and that ran, or the user cut it off.
+	 */
+	private async routeLive(
+		config: LiveModeConfig,
+		line: Omit<LiveLine, 'signal'>,
+		turn: number
+	): Promise<{ decision: RouteDecision; roster?: RosterAgent[] } | null> {
+		const live = this.liveSession(config);
+		const { limitUsd } = config;
 
+		if (isAgentModeScope(line.scope)) {
+			this.routeAbort?.abort();
+			const abort = (this.routeAbort = new AbortController());
+			const decision = await live.place({ ...line, signal: abort.signal });
+			return decision && this.isCurrentTurn(turn) ? { decision } : null;
+		}
+
+		let action: LiveAction | null = null;
+		const { said, cutOff } = await this.speechOutput.speakStream(
+			async function* (signal) {
+				action = yield* live.answer({ ...line, signal });
+				const notice = action || signal.aborted ? null : live.limitNotice(limitUsd);
+				if (notice) yield notice;
+			},
+			turn,
+			() => action !== null
+		);
 		logger.info(
 			`Live answer by ${live.model}: ${said.length} chars, $${live.spentUsd.toFixed(4)} this session`,
 			LOG_CONTEXT
 		);
 		if (said && this.conversationalMode()) this.conversation.add('conductor', said);
-		if (cutOff) return;
-		if (limitReached()) this.liveLimitTold = true;
-		// An answer with no words still gives the floor back.
-		if (!said) await this.speakLine('', turn, 'acappella.answerLive');
+		if (cutOff) return null;
+
+		// Assigned inside the generator, where the compiler does not follow it.
+		const next = action as LiveAction | null;
+		if (!next) {
+			if (live.limitNotice(limitUsd)) live.limitTold = true;
+			// An answer with no words still gives the floor back.
+			if (!said) {
+				this.walkTo(['dispatching']);
+				await this.speakLine('', turn, 'acappella.routeLive');
+			}
+			return null;
+		}
+		this.walkTo(['transcribing', 'routing', 'dispatching']);
+		if (next.kind === 'send') return next;
+		const ran = await this.runOperatorPlan(next.plan, next.roster, turn, line.utterance);
+		live.report(
+			ran
+				? 'Done. Maestro told the user the result.'
+				: 'Not done yet, or not possible. Maestro told the user.'
+		);
+		return null;
 	}
 
 	private liveUsage(): LiveModeUsage | null {
@@ -3399,7 +3474,6 @@ export class VoiceSessionService {
 	private endLiveConversation(): void {
 		this.live?.close();
 		this.live = null;
-		this.liveLimitTold = false;
 	}
 
 	/**
@@ -3891,6 +3965,7 @@ export class VoiceSessionService {
 					agentSessionId: error.agentSessionId,
 					tabId: error.tabId,
 				});
+				this.live?.report(`Not delivered yet. ${agentName} is busy, so it waits.`);
 				this.queueMoveAfter(turn);
 				if (this.acknowledgesDispatches && scope.kind === 'conductor') {
 					// Before the line: it is what sends the request, and the line can be cut off.
@@ -3904,6 +3979,7 @@ export class VoiceSessionService {
 				return;
 			}
 			if (!(error instanceof VoiceDispatchError)) throw error;
+			this.live?.report(`Not delivered. ${error.message}`);
 			this.failSend(error.message, scope);
 			return;
 		}
@@ -3924,6 +4000,12 @@ export class VoiceSessionService {
 		turn: number,
 		scope: VoiceScope
 	): void {
+		// Before the turn is asked about: the request is there even when the user moved on.
+		if (!result.groupChatId) {
+			if (result.promptSent) {
+				this.live?.delivered(result.agentSessionId, result.agentName, this.landedTabName(result));
+			} else this.live?.report('Nothing was sent.');
+		}
 		if (!this.isCurrentTurn(turn)) return;
 		this.dispatchReadyForInput = true;
 		logger.info(
@@ -4185,13 +4267,18 @@ export class VoiceSessionService {
 	private acknowledgement(result: VoiceDispatchResult, scope: VoiceScope): string | null {
 		if (!this.acknowledgesDispatches || scope.kind !== 'conductor') return null;
 		if (result.action === 'created') return `${result.agentName} is on it, in a new tab.`;
-		const tab = this.knownRoster
-			.find((agent) => agent.sessionId === result.agentSessionId)
-			?.tabs.find((candidate) => candidate.id === result.tabId);
-		const tabName = result.tabName || tab?.name;
+		const tabName = this.landedTabName(result);
 		return tabName
 			? `${result.agentName} is on it, in ${tabName}.`
 			: `${result.agentName} is on it.`;
+	}
+
+	/** The name of the tab a request landed in, when it has one. */
+	private landedTabName(result: VoiceDispatchResult): string | null {
+		const tab = this.knownRoster
+			.find((agent) => agent.sessionId === result.agentSessionId)
+			?.tabs.find((candidate) => candidate.id === result.tabId);
+		return result.tabName || tab?.name || null;
 	}
 
 	/**

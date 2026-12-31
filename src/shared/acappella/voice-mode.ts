@@ -122,12 +122,13 @@ export function isAgentModeScope(scope: VoiceScope | null | undefined): scope is
 }
 
 /**
- * Whether the live model may answer in this scope (ADR-003). Conductor mode
- * only: in Agent and Tab mode, and in a document, Quick Chat or Group Chat, the
- * one who answers is the one the user bound, and the words go there.
+ * Whether a line said in this scope may go to the live model (ADR-003). In
+ * Conductor mode it answers. In Agent mode it only places the request in a tab of
+ * the bound agent, and says nothing. Everywhere else the words go as they were
+ * said: Tab mode, a document, Quick Chat and Group Chat ask no model.
  */
-export function liveModelAnswers(scope: VoiceScope | null | undefined): boolean {
-	return scope?.kind === 'conductor';
+export function liveModelReaches(scope: VoiceScope | null | undefined): boolean {
+	return scope?.kind === 'conductor' || isAgentModeScope(scope);
 }
 
 /**
