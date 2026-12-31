@@ -272,6 +272,10 @@ Output is always JSON. `sessionId` and `tabId` are the same value, duplicated so
 | `--if-last-message <message-id>` | Deliver only if this is still the tab's last message and no turn is running. Requires `-t`. Cannot be combined with `--new-tab`, `--queue`, `--held`, `-f` or `--shell`                                                                                                                                                                                                                                                                                                                                                                    |
 | `--routing <mode>`               | How the message's `@mentions` run, the same pick as the composer's routing strip: `parallel` (both answer; this agent waits for the reply), `consult-first` (the mentioned agent answers first), `handoff` (this agent's answer is sent on), or `only` (just the mentioned agents answer). Overrides what the wording implies. Works with `--queue` and `--new-tab`. Errors with `INVALID_OPTIONS` for an unknown mode or a message that mentions no other agent. Read it back with `queue list`, which shows each item's `mentionRouting` |
 
+#### How the new tab is named
+
+When an agent runs `dispatch --new-tab` from its own shell, the new tab is named after that agent and the subject of the prompt, for example `↩ Research Checkout Bug Fix`. If [automatic tab naming](./general-usage#automatic-tab-naming) is on, a generated title replaces the subject and the `↩ <Agent>` part stays. A dispatch from your own terminal, or from an agent to itself, opens a tab that is named like any other. A dispatch into an existing tab never renames it. To choose the name yourself, run `maestro-cli tab rename` with the returned tab id.
+
 #### Answer one specific message
 
 A tool that reads a tab, asks someone, and sends the answer back must not land that answer on a newer question. Name the message you are answering:
@@ -1153,6 +1157,17 @@ The stop goes through the same code as the desktop: it signals the tab's own pro
 The verb is safe to re-run. When nothing is running it prints `Nothing to stop` and exits 0 (`wasBusy: false` in JSON). A failed stop exits 1, and a desktop that never answered exits 5. The JSON payload is `{ success, agentId, tabId, wasBusy, interrupted, stoppedTabIds, exited }`. `exited: true` means the stopped processes are gone, so `maestro-cli tab show <tab-id>` (the `State` row) and `maestro-cli session list --json` (field `state`) already read idle; when it is `false`, the CLI prints the `tab show` command to check again.
 
 An agent cannot interrupt itself from inside its own turn: the verb refuses the caller's own agent, or `--tab` naming the caller's own tab. A sibling tab of the same agent is allowed.
+
+### Clearing an Agent's Errors (`clear-error`)
+
+Clear the error on every tab of an agent, the same as right-clicking it in the Left Bar and choosing **Clear Error**. It requires the desktop app to be running.
+
+```bash
+maestro-cli clear-error <agent-id>
+maestro-cli clear-error <agent-id> --json
+```
+
+The verb is safe to re-run. With nothing to clear it exits 0 (`cleared: false` in JSON). The JSON payload is `{ success, agentId, cleared, tabIds }`. Messages that waited behind the error are sent. An Auto Run paused on an error stays paused: use `maestro-cli resume-auto-run`, `skip-auto-run`, or `abort-auto-run`.
 
 ### Live Mode (`live`)
 
@@ -2675,7 +2690,7 @@ Prints the endpoint of the host serving the data directory, for [Federation](/fe
 
 ### `host stop`
 
-Asks the host to stop and waits for its process to exit. With work in flight (a chat turn, an Auto Run, a group chat round, a consult, or a Cue run) it refuses, names the work, and exits `1`, unless `--wait` or `--force` says otherwise. It does not stop the desktop app: while the app is the host, it says so and exits `1`.
+Asks the host to stop and waits for its process to exit. While `--wait` waits, the host starts nothing new: messages stay in its queue, Auto Runs are refused, and Cue pauses. If the wait ends without a stop, the host picks all of that up again within about 10 seconds. With work in flight (a chat turn, an Auto Run, a group chat round, a consult, or a Cue run) it refuses, names the work, and exits `1`, unless `--wait` or `--force` says otherwise. It does not stop the desktop app: while the app is the host, it says so and exits `1`.
 
 | Flag                | Description                                                                                                                                                        | Default                       |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
@@ -2828,7 +2843,21 @@ The desktop app runs the same steps: right-click a hosted agent and choose **Mov
 
 ### One Host Per Data Directory
 
-A data directory has one owner at a time: a lock file (`maestro-runtime.lock`) in the directory says who. `host start` refuses a directory the desktop app or another host already holds, and says which. The desktop app will not open on a directory a headless host holds: it shows a dialog naming the host and quits, because loading its stores on top of the host's would overwrite the host's writes. Stop the host with `maestro-cli host stop`, then open Maestro.
+A data directory has one owner at a time: a lock file (`maestro-runtime.lock`) in the directory says who. `host start` refuses a directory the desktop app or another host already holds, and says which. The desktop app never loads on top of a headless host, because its stores would overwrite the host's writes. It takes the directory over instead:
+
+- **The host is idle:** Maestro stops it and opens. There is nothing to answer.
+- **The host is busy:** a window lists the work in flight. **Take over when finished** waits and opens Maestro by itself, the same as `host stop --wait`. **Stop work and take over** ends the work now, the same as `host stop --force`. **Open alongside** opens Maestro and leaves the host running (below). **Leave it running** closes the window and changes nothing.
+- **A TUI holds the directory:** the window says so, and Maestro opens once you quit the TUI.
+
+Messages still waiting in the host's queue move to the desktop and run there. For up to a minute while Maestro restarts, `host start` refuses the directory, so nothing takes it in between.
+
+**Open alongside** shows the host's agents in the desktop app as hosted agents, in a **Background Host** group. The host goes on running every turn, and an agent you create goes to the host. To ask for it without the window, start the app with `--attach-host`: on macOS, `open -a Maestro --args --attach-host`. The flag does nothing when no headless host is running.
+
+- **Its own profile:** the app keeps its state in `attached-desktop` inside the data directory. It copies your settings from the host each time it opens. A setting you change while it is open alongside stays in that copy and is replaced the next time.
+- **Off while alongside:** Cue, Pianola, Computer History, and the persistent web link. The host does its own work, and nothing runs twice.
+- **Not shown:** agents that the host has moved to another computer, and the host's group chats and usage statistics.
+- **`maestro-cli` talks to the host,** so commands that open something in the desktop app do not reach this window.
+- **Take over later:** choose **Take Over From Background Host** in the command palette or on the **Background Host** group. Maestro restarts and takes the directory over as described above. Messages you typed and did not send stay in the attached profile.
 
 The data directory is resolved the way the desktop app resolves it (under `~/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `%APPDATA%` on Windows). `--data-dir <path>` or the `MAESTRO_USER_DATA` environment variable points the host somewhere else, and every other `maestro-cli` command honors the same variable, so set it in the environment of the commands that should reach that host. A directory that settings sync through a custom sync path is refused: the lock cannot see another machine writing there.
 
@@ -3255,6 +3284,9 @@ maestro-cli director-notes history --filter user -l 50
 
 # Search the whole lookback window (same match as the app's search box)
 maestro-cli director-notes history --search persona -d 30
+
+# Only the agents in these Left Bar groups (name or ID, or "ungrouped")
+maestro-cli director-notes history --group infra research
 
 # Markdown output for piping into a doc
 maestro-cli director-notes history -f markdown -d 1

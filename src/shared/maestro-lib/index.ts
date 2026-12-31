@@ -20,6 +20,7 @@ export * from './paths/complete';
 // The lock primitive and the data-dir lock built on it
 export * from './runtime/lock';
 export * from './runtime/data-dir-lock';
+export * from './runtime/takeover-reservation';
 
 // The runtime: the in-process MaestroClient that owns writes to a data directory (L1a, L2, L4, L5)
 export * from './runtime/index';

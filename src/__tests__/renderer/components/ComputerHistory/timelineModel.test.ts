@@ -10,7 +10,11 @@ import {
 	isTitleRedundant,
 	kindsForFilters,
 	limitStory,
+	overviewRangeId,
+	overviewSinceMs,
+	rangeReaching,
 	rangeStartMs,
+	spanLabel,
 	sumStoryApps,
 	summarizeWindowPlaces,
 	urlHostLabel,
@@ -97,6 +101,30 @@ describe('filters and ranges', () => {
 		midnight.setHours(0, 0, 0, 0);
 		expect(rangeStartMs('today', now)).toBe(midnight.getTime());
 		expect(rangeStartMs('30d', now)).toBe(now - 30 * 86_400_000);
+	});
+
+	it('the overview shows whole local days, a rolling range as today', () => {
+		expect(overviewRangeId('1h')).toBe('today');
+		expect(overviewRangeId('30d')).toBe('30d');
+		const now = new Date(2026, 9, 10, 15).getTime();
+		expect(overviewSinceMs('today', now)).toBe(new Date(2026, 9, 10).getTime());
+		expect(overviewSinceMs('7d', now)).toBe(new Date(2026, 9, 4).getTime());
+	});
+
+	it('a jump to any day of an overview lands on a range that reaches it', () => {
+		const now = new Date(2026, 9, 31, 0, 5).getTime();
+		for (const range of ['today', '7d', '30d'] as const) {
+			const oldest = overviewSinceMs(range, now);
+			expect(rangeStartMs(rangeReaching(oldest, now), now)).toBeLessThanOrEqual(oldest);
+		}
+	});
+
+	it('a whole day is named without its midnights', () => {
+		const start = new Date(2026, 9, 6).getTime();
+		const now = new Date(2026, 9, 10, 15).getTime();
+		const whole = spanLabel(start, new Date(2026, 9, 7).getTime(), now);
+		expect(whole).not.toContain(' - ');
+		expect(spanLabel(start, start + 900_000, now)).toMatch(new RegExp(`^${whole} .+ - .+`));
 	});
 
 	it('urlHostLabel never throws', () => {

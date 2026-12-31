@@ -7,11 +7,12 @@ import {
 	type AgentPianola,
 } from '../../services/pianolaAgentSwitch';
 import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import type { Session } from '../../types';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 
 export interface AgentPianolaForm {
-	/** Pianola has this choice for the agent. A worktree goes with its parent. */
+	/** Pianola is switched on and has this choice for the agent. A worktree goes with its parent. */
 	offered: boolean;
 	/** Null until it is known. */
 	value: AgentPianola | null;
@@ -25,7 +26,8 @@ export function useAgentPianola(agent: Session | null, isOpen: boolean): AgentPi
 	const [was, setWas] = useState<AgentPianola | null>(null);
 	const [value, setValue] = useState<AgentPianola | null>(null);
 	const [error, setError] = useState('');
-	const offered = !!agent && !agent.isPianola && !agent.parentSessionId;
+	const enabled = useSettingsStore((s) => s.encoreFeatures.pianola);
+	const offered = enabled && !!agent && !agent.isPianola && !agent.parentSessionId;
 	const id = offered && isOpen ? agent.id : null;
 
 	useEffect(() => {

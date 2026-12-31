@@ -10,6 +10,7 @@ import {
 } from '../../../renderer/hooks/agent/useCrossAgentDispatch';
 import { useCrossAgentInFlightStore } from '../../../renderer/stores/crossAgentInFlightStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
 	buildUnifiedTabs,
 	getNavigableTabs,
@@ -158,6 +159,10 @@ describe('buildConsultTabName', () => {
 	it('labels the consult tab with an inbound marker and the caller name', () => {
 		expect(buildConsultTabName('Scratch')).toBe('↩ Scratch');
 	});
+
+	it('puts the subject after the caller name', () => {
+		expect(buildConsultTabName('Scratch', 'export timeout')).toBe('↩ Scratch export timeout');
+	});
 });
 
 describe('ensureConsultTab', () => {
@@ -209,10 +214,45 @@ describe('ensureConsultTab', () => {
 			sourceSessionId: 'scratch',
 			sourceTabId: 'scratch-tab-1',
 		});
-		expect(consult.name).toBe('↩ Scratch');
+		expect(consult.name).toBe('↩ Scratch what is the status?');
 		expect(consult.logs.map((l) => l.text)).toEqual(['what is the status?']);
 		// First mention has no session to resume yet.
 		expect(result!.resumeAgentSessionId).toBeUndefined();
+	});
+
+	const createConsult = (question: string) => {
+		const result = ensureConsultTab({
+			targetSessionId: 'target',
+			sourceSessionId: 'scratch',
+			sourceTabId: 'scratch-tab-1',
+			sourceAgentName: 'Scratch',
+			question,
+		})!;
+		const target = useSessionStore.getState().sessions.find((s) => s.id === 'target')!;
+		return { result, name: target.aiTabs.find((t) => t.id === result.targetTabId)!.name };
+	};
+
+	it('describes the tab with a short subject and leaves the mention out', () => {
+		seedTarget();
+		const { result, name } = createConsult(
+			'@Maestro why does the nightly export time out when the archive holds more than ten thousand rows?'
+		);
+		expect(name).toMatch(/^↩ Scratch why does the nightly export time out .*…$/);
+		expect(name!.length).toBeLessThanOrEqual('↩ Scratch '.length + 61);
+		expect(result.createdName).toBe(name);
+	});
+
+	it('names the tab after the caller alone when the question has no subject', () => {
+		seedTarget();
+		expect(createConsult('@Maestro').name).toBe('↩ Scratch');
+	});
+
+	it('keeps the first description when the tab is reused', () => {
+		seedTarget();
+		createConsult('first question');
+		const { result, name } = createConsult('second question');
+		expect(name).toBe('↩ Scratch first question');
+		expect(result.createdName).toBeUndefined();
 	});
 
 	it('creates the consult tab hidden, so a mention never opens a tab on the target', () => {
@@ -587,5 +627,92 @@ describe('sendCrossAgentRequest in-flight registration', () => {
 			expect(onComplete).toHaveBeenCalledTimes(1);
 		});
 		expect(onComplete.mock.calls[0][0]).toMatchObject({ text: '', error: 'bridge down' });
+	});
+});
+
+describe('sendCrossAgentRequest consult tab naming', () => {
+	const generateTabName = vi.fn<(config: unknown) => Promise<string | null>>();
+
+	beforeEach(() => {
+		generateTabName.mockReset();
+		generateTabName.mockResolvedValue('Refusal Side-Step on Cue');
+		useSettingsStore.setState({ automaticTabNamingEnabled: true } as never);
+		useCrossAgentInFlightStore.setState({ requests: {} });
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'target', name: 'Maestro' }),
+				createMockSession({ id: 'src', name: 'Pedsidian' }),
+			],
+		} as never);
+		(globalThis as unknown as { window: Record<string, unknown> }).window.maestro = {
+			crossAgent: { send: vi.fn().mockResolvedValue({ requestId: 'req-name' }) },
+			tabNaming: { generateTabName },
+			logger: { log: vi.fn() },
+		} as never;
+	});
+
+	const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+	const consultTab = () =>
+		useSessionStore
+			.getState()
+			.sessions.find((s) => s.id === 'target')!
+			.aiTabs.find((t) => t.consultOrigin)!;
+	const ask = (userPrompt: string) =>
+		sendCrossAgentRequest({
+			sourceSessionId: 'src',
+			sourceAgentName: 'Pedsidian',
+			sourceTabId: 'src-tab',
+			sourceLogs: [],
+			targetSessionId: 'target',
+			userPrompt,
+		});
+
+	it('replaces only the description with the generated name', async () => {
+		ask('@Maestro how do we stop the refusal on the overnight run?');
+		expect(consultTab().name).toBe('↩ Pedsidian how do we stop the refusal on the overnight run?');
+		await flush();
+
+		expect(consultTab().name).toBe('↩ Pedsidian Refusal Side-Step on Cue');
+		expect(consultTab().isGeneratingName).toBe(false);
+		// The mention names the agent being asked, not the topic.
+		expect(generateTabName.mock.calls[0][0]).toMatchObject({
+			userMessage: 'how do we stop the refusal on the overnight run?',
+		});
+	});
+
+	it('keeps the derived subject when automatic naming is off', async () => {
+		useSettingsStore.setState({ automaticTabNamingEnabled: false } as never);
+		ask('how does the gate work?');
+		await flush();
+
+		expect(generateTabName).not.toHaveBeenCalled();
+		expect(consultTab().name).toBe('↩ Pedsidian how does the gate work?');
+	});
+
+	it('names the tab once, not on every later consult', async () => {
+		ask('first question');
+		await flush();
+		generateTabName.mockResolvedValue('Something Else');
+		ask('second question');
+		await flush();
+
+		expect(generateTabName).toHaveBeenCalledTimes(1);
+		expect(consultTab().name).toBe('↩ Pedsidian Refusal Side-Step on Cue');
+	});
+
+	it('leaves a name the user typed while the namer ran', async () => {
+		ask('first question');
+		useSessionStore.setState({
+			sessions: useSessionStore.getState().sessions.map((s) => ({
+				...s,
+				aiTabs: s.aiTabs.map((t) => (t.consultOrigin ? { ...t, name: 'Typed By User' } : t)),
+			})),
+		} as never);
+		await flush();
+		ask('second question');
+		await flush();
+
+		expect(consultTab().name).toBe('Typed By User');
+		expect(consultTab().isGeneratingName).toBe(false);
 	});
 });

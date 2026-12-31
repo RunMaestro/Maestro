@@ -1,7 +1,7 @@
 {
 	"name": "maestro",
 	"version": "1.1.6-RC",
-	"description": "Maestro hones fractured attention into focused intent.",
+	"description": "Run Claude Code, Codex, OpenCode, and more side by side, from one keyboard-first app.",
 	"main": "dist/main/bootstrap.js",
 	"author": {
 		"name": "Pedram Amini",
@@ -85,6 +85,7 @@
 		"refresh-bmad": "node scripts/refresh-bmad.mjs",
 		"refresh-model-pricing": "node scripts/refresh-model-pricing.mjs",
 		"dmg:background": "node scripts/render-dmg-background.mjs",
+		"pr:upload-screenshot": "node scripts/upload-pr-screenshot.mjs",
 		"fonts:fetch": "node scripts/fetch-webfonts.mjs",
 		"fonts:check": "node scripts/fetch-webfonts.mjs --check"
 	},
@@ -647,7 +648,7 @@
 		"*.{js,cjs,mjs,jsx,ts,tsx,mts,cts}": [
 			"eslint --fix"
 		],
-		"{CLAUDE.md,docs/agent-guides/{CANONICAL-UTILITIES,FEDERATION,SQLITE-VIEWER,STATS-ANALYTICS,CUE-PIPELINE,GROUP-CHAT,DATAVIEW,WEB-MOBILE}.md}": [
+		"{CLAUDE.md,docs/agent-guides/*.md}": [
 			"node scripts/verify-docs-paths.mjs"
 		]
 	},

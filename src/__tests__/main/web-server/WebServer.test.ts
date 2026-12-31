@@ -27,7 +27,7 @@ import {
 import { WEB_LOGIN_COOKIE, WEB_LOGIN_WS_CLOSE_CODE } from '../../../shared/webLogin';
 import { PairingHost } from '../../../main/lite/pairing/host';
 import { PairedDevices } from '../../../main/lite/pairing/paired-devices';
-import { HostPairingWindow } from '../../../main/lite/pairing/host-window';
+import { HostAccess } from '../../../main/lite/pairing/host-access';
 import { ADMISSION_HEADER, CONNECT_PATH } from '../../../main/lite/pairing/protocol';
 
 const isolated = vi.hoisted(() => ({ directory: '' }));
@@ -215,7 +215,7 @@ describe('independent browser-account and paired-device revocation', () => {
 			true,
 			new PairedDevices(isolated.directory)
 		);
-		vi.spyOn(HostPairingWindow.prototype, 'host', 'get').mockReturnValue(host);
+		vi.spyOn(HostAccess.prototype, 'host', 'get').mockReturnValue(host);
 		const server = new WebServer(0);
 		const sockets: WebSocket[] = [];
 		try {

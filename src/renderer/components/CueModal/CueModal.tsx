@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../../types';
 import type { SshRemoteConfig } from '../../../shared/types';
+import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import { hostVisibleProjectRoot } from '../../../shared/hostVisibleProjectRoot';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useLayerStack } from '../../contexts/LayerStackContext';
@@ -47,6 +48,7 @@ import { ScheduledTasksTab } from './ScheduledTasksTab';
 import { BackupTab } from './BackupTab';
 import { CueSafetyTab } from './CueSafetyTab';
 import { CueSafetyAttention } from './safety/CueSafetyAttention';
+import { CueSafetyFindings } from './safety/CueSafetyFindings';
 import { CueErrorBanner } from './CueErrorBanner';
 import { ResizeHandles } from '../ui/ResizeHandles';
 
@@ -152,6 +154,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 	// Policy state & runtime escalation slide-over drawer
 	const cuePolicy = useCuePolicy();
+	const { presetState, waivers } = cuePolicy;
+	const policyRevision = useMemo(() => ({ presetState, waivers }), [presetState, waivers]);
 	const layerStack = useLayerStack();
 	const layerStackRef = useRef(layerStack);
 	layerStackRef.current = layerStack;
@@ -313,9 +317,9 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	// Jump to the graph tab with a specific pipeline pre-selected. The nonce is
 	// what lets the editor re-apply the same target on a repeat click.
 	const handleViewInGraph = useCallback(
-		(pipelineId: string | null) => {
+		(pipelineId: string | null, violation?: CuePolicyViolation) => {
 			handleSetActiveTab('pipeline');
-			setPendingGraphTarget({ id: pipelineId, nonce: generateId() });
+			setPendingGraphTarget({ id: pipelineId, nonce: generateId(), violation });
 		},
 		[handleSetActiveTab]
 	);
@@ -688,6 +692,20 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								auditSearchQuery={auditSearchQuery}
 								setAuditSearchQuery={setAuditSearchQuery}
 								auditSearchInputRef={auditSearchInputRef}
+								findings={
+									<CueSafetyFindings
+										theme={theme}
+										graphSessions={graphSessions}
+										graphLoading={graphInitialLoading}
+										graphError={graphError}
+										onRetryGraph={refreshGraphData}
+										agents={sessionInfoList}
+										pipelines={dashboardPipelines}
+										policyRevision={policyRevision}
+										onViewInGraph={handleViewInGraph}
+										onGranted={() => void cuePolicy.refresh()}
+									/>
+								}
 							/>
 						) : (
 							<>

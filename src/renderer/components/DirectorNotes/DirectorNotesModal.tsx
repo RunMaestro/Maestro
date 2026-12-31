@@ -1,5 +1,13 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
-import { X, History, Sparkles, Clapperboard, HelpCircle, AlertTriangle } from 'lucide-react';
+import {
+	X,
+	History,
+	Sparkles,
+	Clapperboard,
+	HelpCircle,
+	AlertTriangle,
+	ScanEye,
+} from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { Modal } from '../ui/Modal';
 import { Spinner } from '../ui/Spinner';
@@ -10,6 +18,7 @@ import { OverviewTab, type TabFocusHandle } from './OverviewTab';
 import { hasCachedSynopsis } from './synopsisCache';
 import { useSettings } from '../../hooks/settings/useSettings';
 import { useModalStore, selectModalData } from '../../stores/modalStore';
+import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { daysToLookbackHours, formatLookbackSinceDate } from './lookback';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
@@ -21,6 +30,9 @@ const UnifiedHistoryTab = lazy(() =>
 );
 const AIOverviewTab = lazy(() =>
 	import('./AIOverviewTab').then((m) => ({ default: m.AIOverviewTab }))
+);
+const ComputerHistoryTab = lazy(() =>
+	import('./ComputerHistoryTab').then((m) => ({ default: m.ComputerHistoryTab }))
 );
 
 interface DirectorNotesModalProps {
@@ -35,7 +47,7 @@ interface DirectorNotesModalProps {
 	onFileClick?: (path: string) => void;
 }
 
-type TabId = 'overview' | 'history' | 'ai-overview';
+type TabId = 'overview' | 'history' | 'ai-overview' | 'computer-history';
 
 const TABS: {
 	id: TabId;
@@ -54,6 +66,12 @@ const TABS: {
 		icon: Sparkles,
 		disabledKey: 'aiOverview',
 	},
+	{
+		id: 'computer-history',
+		label: 'Computer History',
+		shortLabel: 'Computer',
+		icon: ScanEye,
+	},
 ];
 
 export function DirectorNotesModal({
@@ -65,7 +83,13 @@ export function DirectorNotesModal({
 	projectRoot,
 	onFileClick,
 }: DirectorNotesModalProps) {
-	const { directorNotesSettings, shortcuts } = useSettings();
+	const { directorNotesSettings, encoreFeatures, shortcuts } = useSettings();
+	// Two features, one tab: gone entirely while Computer History is off, and on the web.
+	const computerHistoryOffered = canOpenComputerHistory(encoreFeatures);
+	const tabs = useMemo(
+		() => TABS.filter((t) => t.id !== 'computer-history' || computerHistoryOffered),
+		[computerHistoryOffered]
+	);
 	const directorNotesData = useModalStore(selectModalData('directorNotes'));
 	const cached = hasCachedSynopsis();
 	const [activeTab, setActiveTab] = useState<TabId>(directorNotesData?.initialTab ?? 'history');
@@ -102,6 +126,7 @@ export function DirectorNotesModal({
 	const overviewTabRef = useRef<TabFocusHandle>(null);
 	const historyTabRef = useRef<TabFocusHandle>(null);
 	const aiOverviewTabRef = useRef<TabFocusHandle>(null);
+	const computerHistoryTabRef = useRef<TabFocusHandle>(null);
 
 	// Focus the active tab's content area
 	const focusActiveTab = useCallback(
@@ -114,6 +139,7 @@ export function DirectorNotesModal({
 				// Focuses the tab's own scroll region, not a wrapper: its table-of-
 				// contents hotkey is handled there, and keys don't travel downward.
 				else if (target === 'ai-overview') aiOverviewTabRef.current?.focus();
+				else computerHistoryTabRef.current?.focus();
 			});
 		},
 		[activeTab]
@@ -185,8 +211,8 @@ export function DirectorNotesModal({
 	// Cmd/Ctrl+Shift+[ / ] walks the tabs that can be opened right now, so the
 	// AI Overview is skipped until its generation settles.
 	const navigableTabIds = useMemo(
-		() => TABS.map((t) => t.id).filter((id) => isTabEnabled(id)),
-		[isTabEnabled]
+		() => tabs.map((t) => t.id).filter((id) => isTabEnabled(id)),
+		[tabs, isTabEnabled]
 	);
 	useBracketTabCycle({
 		enabled: true,
@@ -249,7 +275,7 @@ export function DirectorNotesModal({
 				className="flex items-center gap-1 px-4 py-2 border-b overflow-x-auto no-scrollbar"
 				style={{ borderColor: theme.colors.border }}
 			>
-				{TABS.map((tab) => {
+				{tabs.map((tab) => {
 					const Icon = tab.icon;
 					const isActive = activeTab === tab.id;
 					const isDisabled = !isTabEnabled(tab.id);
@@ -334,6 +360,15 @@ export function DirectorNotesModal({
 							onSynopsisError={handleSynopsisError}
 						/>
 					</div>
+					{computerHistoryOffered && activeTab === 'computer-history' && (
+						<ComputerHistoryTab
+							ref={computerHistoryTabRef}
+							theme={theme}
+							lookbackHours={lookbackHours}
+							onClose={onClose}
+							onOpenSetting={openSetting}
+						/>
+					)}
 				</Suspense>
 			</div>
 		</Modal>

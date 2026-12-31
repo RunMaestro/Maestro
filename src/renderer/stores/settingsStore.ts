@@ -336,6 +336,7 @@ const DEFAULT_DIRECTOR_NOTES_SETTINGS: DirectorNotesSettings = {
 	autoSelectProvider: true,
 	defaultLookbackDays: 7,
 	defaultMode: 'rich',
+	includeComputerHistory: false,
 };
 
 // Uses `let` so the binding updates after loadSettingsStorePrompts() populates the cache

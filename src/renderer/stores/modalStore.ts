@@ -309,6 +309,12 @@ export interface DirectorNotesData {
 	initialTab?: 'overview' | 'history' | 'ai-overview';
 }
 
+/** Computer History viewer data */
+export interface ComputerHistoryViewerData {
+	/** Open on the Timeline tab, on this span. */
+	timelineFocus?: { startMs: number; endMs: number };
+}
+
 /** Quit confirmation modal data */
 export interface QuitConfirmModalData {
 	activeTerminalTasks?: string[];
@@ -469,6 +475,7 @@ export type ModalId =
 	| 'moveToHost'
 	| 'addHostedAgent'
 	| 'linkStation'
+	| 'remoteDesktopAccess'
 	| 'renameInstance'
 	| 'agentError'
 	| 'reauth'
@@ -480,6 +487,8 @@ export type ModalId =
 	// Search: message search across every agent. The id stays `recall` (the
 	// feature's internal name); the user-facing name is Search.
 	| 'recall'
+	// Quick Chat in a browser. The desktop has a window for it instead.
+	| 'quickChat'
 	// Tasks: every Obsidian-style task in the active agent's vault (Dataview Encore Feature).
 	| 'taskBrowser'
 	| 'fuzzyFileSearch'
@@ -724,6 +733,7 @@ export interface ModalDataMap {
 	keyboardMastery: KeyboardMasteryData;
 	lightbox: LightboxData;
 	directorNotes: DirectorNotesData;
+	computerHistory: ComputerHistoryViewerData;
 	cueModal: CueModalData;
 	cueYamlEditor: CueYamlEditorData;
 	quitConfirm: QuitConfirmModalData;

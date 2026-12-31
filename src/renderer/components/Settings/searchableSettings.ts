@@ -196,7 +196,11 @@ export function searchSettings(
 
 	const candidates = [...ALL_SEARCHABLE_SETTINGS, ...additional].filter(
 		(setting) =>
-			!encoreFeatures || !setting.requiresEncore || encoreFeatures[setting.requiresEncore] === true
+			!encoreFeatures ||
+			!setting.requiresEncore ||
+			(encoreFeatures[setting.requiresEncore] === true &&
+				// A setting that needs one feature but sits in another's tile needs both.
+				(!setting.encoreTile || encoreFeatures[setting.encoreTile] === true))
 	);
 	if (q.length < MIN_SUBSTRING_QUERY_LENGTH) {
 		return searchShortQuery(terms, candidates, encoreFeatures);

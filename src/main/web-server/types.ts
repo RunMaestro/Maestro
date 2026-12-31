@@ -44,6 +44,7 @@ import type {
 import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../shared/messageDeletion';
 import type { SessionRefreshRequest, SessionRefreshResult } from '../../shared/sessionRefresh';
+import type { AgentErrorClearRequest, AgentErrorClearResult } from '../../shared/agentErrorClear';
 import type {
 	AccountCommandRequest,
 	AccountCommandResult,
@@ -595,6 +596,13 @@ export type MessageDeleteCallback = (request: MessageDeleteRequest) => Promise<M
 export type SessionRefreshCallback = (
 	request: SessionRefreshRequest
 ) => Promise<SessionRefreshResult>;
+/**
+ * Clear an agent's errors (`clear_agent_errors`), forwarded to the renderer that owns the agent.
+ * Resolves rather than rejects on a miss.
+ */
+export type AgentErrorClearCallback = (
+	request: AgentErrorClearRequest
+) => Promise<AgentErrorClearResult>;
 /**
  * One Auto Run steering verb, forwarded to the renderer - which holds the notes
  * its run loop reads - and answered with whatever it did. Resolves rather than
@@ -1926,7 +1934,9 @@ export type DirectorNotesSynopsisResult = SynopsisResult;
 
 export type GenerateDirectorNotesSynopsisCallback = (
 	lookbackDays: number,
-	provider: string
+	provider: string,
+	/** The caller is a browser or another machine, so nothing it may not read goes in. */
+	remoteCaller: boolean
 ) => Promise<DirectorNotesSynopsisResult>;
 
 // =============================================================================

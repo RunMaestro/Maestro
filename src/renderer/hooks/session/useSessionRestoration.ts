@@ -45,9 +45,11 @@ import { fetchLiveAiTurns } from '../../services/process';
 import { useOwnedSessionGate } from '../agent/internal/useOwnedSessionGate';
 import {
 	ensureAgentHasVisibleTab,
+	focusAiTabInSession,
 	getRepairedUnifiedTabOrder,
 	getValidTabSelection,
 } from '../../utils/tabHelpers';
+import { foldParkedIntoOpenTabs, withRestingOrphans } from '../../../shared/aiTabTurnState';
 import { ownWizardState } from '../../utils/wizardMirror';
 import {
 	collectLeafTabRefs,
@@ -65,6 +67,7 @@ import { captureException } from '../../utils/sentry';
 import {
 	readPersistedActiveSessionId,
 	restoreClientSessionView,
+	takeRequestedActiveTabId,
 } from '../../utils/activeSessionPersistence';
 import { useSessionLifecycleSync } from './useSessionLifecycleSync';
 import { applyRuntime } from './useSessionTranscriptSync';
@@ -923,6 +926,9 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// A tab collection persisted as a non-array would throw in every helper
 			// below and then in the tab strip, so coerce it before anything reads it.
 			session = withArrayTabCollections(session);
+			// A closed tab stored for its running turn has no turn any more. One that is open as well
+			// first hands over the rows only it received.
+			session = withRestingOrphans(session);
 			session = restoreClientSessionView(session);
 
 			// Migration: tag snoozes parked before SnoozedTabEntry carried a kind.
@@ -1553,7 +1559,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							};
 							Object.assign(updated, getValidTabSelection(updated, current));
 							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
-							return [normalizeTabGroups(updated)];
+							return [normalizeTabGroups(foldParkedIntoOpenTabs(updated))];
 						});
 						return {
 							sessions,
@@ -1673,7 +1679,17 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								logger.warn('[Restore] Failed to prune terminal scrollback:', undefined, err);
 							});
 					}
+					const requestedTabId = takeRequestedActiveTabId();
 					if (savedActiveSessionId && restoredSessions.find((s) => s.id === savedActiveSessionId)) {
+						// A deep link can name the tab too. Focus it before the agent, so the
+						// deferred load fetches that conversation and not the stored tab's.
+						if (requestedTabId) {
+							updateSessionWith(savedActiveSessionId, (s) =>
+								s.aiTabs.some((tab) => tab.id === requestedTabId)
+									? focusAiTabInSession(s, requestedTabId)
+									: s
+							);
+						}
 						// Saved ID is valid - hydrate locally without writing back to disk
 						hydrateActiveSessionId(savedActiveSessionId);
 					} else if (restoredSessions[0]?.id) {

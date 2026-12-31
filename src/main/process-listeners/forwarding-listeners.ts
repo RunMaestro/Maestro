@@ -7,6 +7,7 @@ import type { ProcessManager } from '../process-manager';
 import type { ProcessListenerDependencies, ToolExecution } from './types';
 import type { CallUsage } from '../../shared/types';
 import type { SteeringResultFrame } from '../../shared/chatSteering';
+import { isGroomerSessionId } from '../../shared/groomerSession';
 
 /** Coalesce thinking chunks for this long before flushing to the renderer. */
 const THINKING_CHUNK_FLUSH_INTERVAL_MS = 50;
@@ -47,8 +48,12 @@ export function setupForwardingListeners(
 	const { REGEX_AI_SUFFIX, REGEX_AI_TAB_ID, REGEX_BATCH_SESSION, REGEX_SYNOPSIS_SESSION } =
 		patterns;
 
-	/** The web server when a typed (non-bridge) client may be listening, else null. */
-	const getTypedClientServer = () => {
+	/**
+	 * The web server when a typed (non-bridge) client may be listening, else null.
+	 * Null for a background turn too: what it reads and says is its asker's alone.
+	 */
+	const getTypedClientServer = (sessionId: string) => {
+		if (isGroomerSessionId(sessionId)) return null;
 		const webServer = getWebServer();
 		if (!webServer) return null;
 		const hasListeners =
@@ -100,7 +105,7 @@ export function setupForwardingListeners(
 			// only push deliverable frames out of the replay.
 			const background =
 				REGEX_BATCH_SESSION.test(sessionId) || REGEX_SYNOPSIS_SESSION.test(sessionId);
-			const webServer = background ? null : getTypedClientServer();
+			const webServer = background ? null : getTypedClientServer(sessionId);
 			if (webServer) {
 				const { baseSessionId, tabId } = toTypedFrameIds(sessionId);
 				webServer.broadcastThinkingChunk(baseSessionId, tabId, content, entry.answer);
@@ -182,7 +187,7 @@ export function setupForwardingListeners(
 		}
 
 		// Broadcast to legacy non-bridge web clients for UX parity with desktop thinking stream
-		const webServer = getTypedClientServer();
+		const webServer = getTypedClientServer(sessionId);
 		if (webServer) {
 			const { baseSessionId, tabId } = toTypedFrameIds(sessionId);
 

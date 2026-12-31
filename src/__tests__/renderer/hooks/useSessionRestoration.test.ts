@@ -79,6 +79,11 @@ import {
 	createMirroredPeer,
 	replacePeerAgents,
 } from '../../../shared/maestro-lib/client/peer-mirror';
+import {
+	WEB_ACTIVE_SESSION_STORAGE_KEY,
+	WEB_REQUESTED_TAB_STORAGE_KEY,
+} from '../../../renderer/utils/activeSessionPersistence';
+import { installLocalStorageMock, installSessionStorageMock } from '../../helpers/mockLocalStorage';
 
 const mockGitService = gitService as {
 	isRepo: ReturnType<typeof vi.fn>;
@@ -747,9 +752,17 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(restored.unifiedTabOrder).toEqual([]);
 	});
 
-	it('creates default tab when aiTabs is undefined', async () => {
-		const restored = await runRestore({ aiTabs: undefined as any, activeTabId: null as any });
+	it.each([
+		['no parked tabs', undefined],
+		['a parked tab and an invalid one', [null, createMockAITab({ id: 'parked', state: 'busy' })]],
+	])('creates default tab when aiTabs is undefined, with %s', async (_label, parked) => {
+		const restored = await runRestore({
+			aiTabs: undefined as any,
+			activeTabId: null as any,
+			orphanedThinkingTabs: parked as any,
+		});
 
+		expect(restored.orphanedThinkingTabs).toBeUndefined();
 		expect(restored.aiTabs).toHaveLength(1);
 		expect(restored.state).toBe('error');
 	});
@@ -784,6 +797,51 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(fresh.hidden).toBeFalsy();
 		expect(restored.activeTabId).toBe(fresh.id);
 		expect(restored.state).not.toBe('error');
+	});
+
+	it('keeps the rows only the parked copy of an open tab received', async () => {
+		const row = (id: string) => ({ id, timestamp: 1, source: 'stdout' as const, text: id });
+		const restored = await runRestore({
+			aiTabs: [createMockAITab({ id: 'open', logs: [row('asked')] })],
+			activeTabId: 'open',
+			orphanedThinkingTabs: [
+				createMockAITab({ id: 'open', state: 'busy', logs: [row('asked'), row('reply')] }),
+			],
+		});
+
+		expect(restored.orphanedThinkingTabs).toBeUndefined();
+		expect(restored.aiTabs[0].state).toBe('idle');
+		expect(restored.aiTabs[0].logs.map((log) => log.id)).toEqual(['asked', 'reply']);
+	});
+
+	it('clears a parked list that is no list', async () => {
+		const restored = await runRestore({
+			aiTabs: [createMockAITab({ id: 'open' })],
+			activeTabId: 'open',
+			orphanedThinkingTabs: {} as any,
+		});
+
+		expect(restored.orphanedThinkingTabs).toBeUndefined();
+		expect(restored.aiTabs.map((tab) => tab.id)).toEqual(['open']);
+	});
+
+	it('restores no closed tab as running, and none that is open too', async () => {
+		const parked = (id: string) =>
+			createMockAITab({ id, state: 'busy', thinkingStartTime: 1_798_529_059_000 });
+		const restored = await runRestore({
+			aiTabs: [createMockAITab({ id: 'open' })],
+			activeTabId: 'open',
+			orphanedThinkingTabs: [parked('open'), parked('finished'), parked('queued')],
+			executionQueue: [
+				{ id: 'item', timestamp: 1, tabId: 'queued', type: 'message', text: 'next' },
+			] as Session['executionQueue'],
+		});
+
+		expect(restored.aiTabs.map((tab) => [tab.id, tab.state])).toEqual([['open', 'idle']]);
+		expect(restored.orphanedThinkingTabs?.map((tab) => [tab.id, tab.state])).toEqual([
+			['queued', 'idle'],
+		]);
+		expect(restored.orphanedThinkingTabs?.[0].thinkingStartTime).toBeUndefined();
 	});
 
 	it('sets up unifiedTabOrder for recovered session', async () => {
@@ -1605,6 +1663,54 @@ describe('Session & Group loading effect', () => {
 			expect(session[field]).toEqual(localRows);
 		}
 	);
+
+	it.each([
+		['the tab a deep link names', 'tab-1', 'tab-1'],
+		['the stored tab when the agent does not have the named one', 'other-tab', 'tab-2'],
+	])('opens a browser client on %s (issue #2506)', async (_label, requested, expected) => {
+		runtime.web = true;
+		installLocalStorageMock();
+		installSessionStorageMock();
+		localStorage.setItem(WEB_ACTIVE_SESSION_STORAGE_KEY, 'web-agent');
+		localStorage.setItem(WEB_REQUESTED_TAB_STORAGE_KEY, requested);
+		const tab = createMockSession().aiTabs[0];
+		mockGetBootstrap.mockResolvedValueOnce([
+			createMockSession({ id: 'first-agent' }),
+			createMockSession({
+				id: 'web-agent',
+				aiTabs: [tab, { ...tab, id: 'tab-2' }],
+				activeTabId: 'tab-2',
+				// The desktop shows a browser tab: the link has to win over that view too.
+				browserTabs: [{ id: 'browser-1', url: 'https://example.com' } as BrowserTab],
+				activeBrowserTabId: requested === 'tab-1' ? 'browser-1' : null,
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'tab-1' },
+					{ type: 'ai', id: 'tab-2' },
+					{ type: 'browser', id: 'browser-1' },
+				],
+				deferredContent: { tabIds: ['tab-1', 'tab-2'], commands: true },
+			}),
+		]);
+		mockGetDeferredContent.mockResolvedValue({
+			logs: [],
+			shellLogs: [],
+			agentCommands: [],
+			aiCommandHistory: [],
+		});
+
+		renderHook(() => useSessionRestoration());
+
+		await vi.waitFor(() => expect(mockGetDeferredContent).toHaveBeenCalled(), { interval: 5 });
+		const { activeSessionId, sessions } = useSessionStore.getState();
+		const agent = sessions.find((s) => s.id === 'web-agent')!;
+		expect(activeSessionId).toBe('web-agent');
+		expect(agent.activeTabId).toBe(expected);
+		expect(agent.activeBrowserTabId ?? null).toBeNull();
+		// The conversation fetched first is the one on screen.
+		expect(mockGetDeferredContent.mock.calls[0].slice(0, 2)).toEqual(['web-agent', expected]);
+		// Used up: a reload must not pull the user back to the link's tab.
+		expect(localStorage.getItem(WEB_REQUESTED_TAB_STORAGE_KEY)).toBeNull();
+	});
 
 	it('retries a failed deferred read only after the bridge reconnects', async () => {
 		runtime.web = true;
