@@ -14,7 +14,7 @@
  * deps.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
@@ -23,6 +23,7 @@ import { focusAiTabInSession, getTabDisplayName } from '../../utils/tabHelpers';
 import { onStarredSessionsChanged, persistSessionStarred } from '../../utils/starredSessions';
 import { captureException } from '../../utils/sentry';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
+import { collectSnoozedAiTabs } from '../../utils/snoozeHelpers';
 import type { AITab, Session } from '../../types';
 
 // ============================================================================
@@ -132,14 +133,20 @@ function findTabsToRelink(
 	sessions: Session[],
 	closedSessions: StarredNamedSession[]
 ): Array<{ parentSessionId: string; tabId: string; agentSessionId: string }> {
+	// Held by any tab of any agent, asleep or not: two agents can share a folder,
+	// and a session another tab already holds is that tab's conversation.
+	const heldIds = new Set(
+		sessions
+			.flatMap((s) => [...(s.aiTabs ?? []), ...(s.snoozedTabs ?? []).flatMap(collectSnoozedAiTabs)])
+			.map((t) => t.agentSessionId)
+	);
 	return sessions.flatMap((session) => {
 		const tabs = session.aiTabs ?? [];
 		const unlinked = tabs.filter(isUnlinkedStar);
 		if (unlinked.length === 0) return [];
 		if (session.toolType !== 'claude-code' || session.sessionSshRemoteConfig?.enabled) return [];
-		const openIds = new Set(tabs.map((t) => t.agentSessionId));
 		const closed = closedSessions.filter(
-			(c) => !openIds.has(c.agentSessionId) && findParentAgent(sessions, c)?.id === session.id
+			(c) => !heldIds.has(c.agentSessionId) && findParentAgent(sessions, c)?.id === session.id
 		);
 		return unlinked.flatMap((tab) => {
 			if (tab.state === 'busy' || tab.awaitingSessionId) return [];
@@ -231,11 +238,15 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 	//
 	// Runs only on a fresh disk listing, never on a tab change: a session the
 	// provider has just reported missing can still be in the cached list, and
-	// putting its id back would fail the next message the same way.
+	// putting its id back would fail the next message the same way. Ownership is
+	// read through a ref for that reason: moving an agent between windows must not
+	// run this against the cached list.
+	const ownsSessionRef = useRef(ownsSession);
+	ownsSessionRef.current = ownsSession;
 	useEffect(() => {
 		const { sessions } = useSessionStore.getState();
 		for (const link of findTabsToRelink(sessions, starredNamedSessions)) {
-			if (ownsSession && !ownsSession(link.parentSessionId)) continue;
+			if (ownsSessionRef.current?.(link.parentSessionId) === false) continue;
 			updateSessionWith(link.parentSessionId, (s) => ({
 				...s,
 				aiTabs: s.aiTabs.map((t) =>
@@ -245,7 +256,7 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 				),
 			}));
 		}
-	}, [starredNamedSessions, ownsSession]);
+	}, [starredNamedSessions]);
 
 	// Combine open starred AI tabs with closed starred named sessions into the
 	// flat list rendered by the "Starred Sessions" Left Bar section.

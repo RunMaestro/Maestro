@@ -262,6 +262,44 @@ describe('useStarredItems', () => {
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
 	});
 
+	it.each([
+		['open', { aiTabs: [{ id: 't2', starred: true, agentSessionId: 'asid-b', name: 'Report' }] }],
+		[
+			'snoozed',
+			{
+				snoozedTabs: [
+					{
+						type: 'ai',
+						tab: { id: 't2', starred: true, agentSessionId: 'asid-b', name: 'Report' },
+					},
+				],
+			},
+		],
+	])(
+		'does not take a session held by an %s tab of an agent in the same folder',
+		async (_s, other) => {
+			mockNamedSessions([makeNamed({ agentSessionId: 'asid-b', sessionName: 'Report' })]);
+			useSessionStore.setState({
+				sessions: [
+					makeSession({
+						id: 'a',
+						aiTabs: [
+							{ id: 't1', starred: true, agentSessionId: null, name: 'Report', state: 'idle' },
+						] as never,
+					}),
+					makeSession({ id: 'b', ...(other as unknown as Partial<Session>) }),
+				],
+			} as never);
+
+			renderHook(() => useStarredItems({}));
+			await act(async () => {
+				await Promise.resolve();
+			});
+
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
+		}
+	);
+
 	it('does not put back a session the provider reports missing after the listing', async () => {
 		mockNamedSessions([makeNamed({ agentSessionId: 'asid-old', sessionName: 'Leaderboard' })]);
 		const withTab = (tab: Record<string, unknown>) =>
@@ -277,12 +315,16 @@ describe('useStarredItems', () => {
 			} as never);
 		withTab({ agentSessionId: 'asid-old' });
 
-		renderHook(() => useStarredItems({}));
+		const { rerender } = renderHook(({ ownsSession }) => useStarredItems({ ownsSession }), {
+			initialProps: { ownsSession: () => true },
+		});
 		await act(async () => {
 			await Promise.resolve();
 		});
 		act(() => withTab({ agentSessionId: null }));
 		act(() => withTab({ agentSessionId: null, hasUnread: true }));
+		// Moving agents between windows changes ownership, not the listing.
+		rerender({ ownsSession: () => true });
 
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
 	});
