@@ -35,14 +35,38 @@ export function withRestingTurnStates<T extends AiTabTurnState>(tabs: readonly T
 interface AgentTurnState extends AiTabTurnState {
 	busySource?: string;
 	aiTabs?: unknown;
+	orphanedThinkingTabs?: unknown;
+	executionQueue?: unknown;
 }
 
 /**
- * A stored agent at rest: every AI tab idle, and the agent itself with no turn. `error` stays,
+ * `session` with the closed tabs a stored record may hold (`orphanedThinkingTabs`): the target of
+ * a message still queued, idle, and not open as well. A closed tab is otherwise kept only for its
+ * running turn, and no turn outlives the app: one stored for it came back after a restart as a tab
+ * that runs forever, with no process whose exit could end it. The same object when nothing changes.
+ */
+export function withRestingOrphans<S extends object>(session: S): S {
+	const { orphanedThinkingTabs: parked, aiTabs, executionQueue } = session as AgentTurnState;
+	if (parked === undefined) return session;
+	const tabs = Array.isArray(parked) ? (parked as (AiTabTurnState & { id?: string })[]) : [];
+	const open = new Set(Array.isArray(aiTabs) ? aiTabs.map((tab) => tab?.id) : []);
+	const queued = new Set(
+		Array.isArray(executionQueue) ? executionQueue.map((item) => item?.tabId) : []
+	);
+	const kept = tabs.filter((tab) => tab && queued.has(tab.id) && !open.has(tab.id));
+	const rested = withRestingTurnStates(kept);
+	if (kept.length === tabs.length && rested === kept && kept.length > 0) return session;
+	return { ...session, orphanedThinkingTabs: rested.length > 0 ? rested : undefined };
+}
+
+/**
+ * A stored agent at rest: every AI tab idle, closed ones as `withRestingOrphans()` keeps them, and
+ * the agent itself with no turn. `error` stays,
  * because a limit pause is stored on purpose (Auto-Resume finds it after a restart). An absent
  * `state` stays absent. The same object when nothing changes.
  */
-export function withRestingAgent<S extends object>(session: S): S {
+export function withRestingAgent<S extends object>(agent: S): S {
+	const session = withRestingOrphans(agent);
 	const { state, busySource, thinkingStartTime, aiTabs: tabs } = session as AgentTurnState;
 	const aiTabs = Array.isArray(tabs) ? withRestingTurnStates(tabs as AiTabTurnState[]) : tabs;
 	const running = state !== undefined && state !== 'idle' && state !== 'error';

@@ -43,6 +43,7 @@ import {
 	getActiveTab,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
+	foldParkedIntoOpenTabs,
 	settleClosedTabCopy,
 } from '../../../utils/tabHelpers';
 import { summarizeAnswer } from '../../../../shared/maestro-lib/turns/summary';
@@ -478,7 +479,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				const turnSucceeded = code === 0 && !turnRaisedError(exitingTab);
 
 				// Update state (pure function - no side effects)
-				updateSessionWith(actualSessionId, (current) => {
+				updateSessionWith(actualSessionId, (live) => {
+					const current = foldParkedIntoOpenTabs(live);
 					// A tab closed mid-turn: its history entry takes over what the turn wrote.
 					const s =
 						isFromAi && tabIdFromSession

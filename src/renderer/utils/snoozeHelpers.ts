@@ -29,6 +29,7 @@ import type { SnoozedTabSummary } from '../../shared/snoozeCommands';
 import { generateId } from './ids';
 import {
 	closeTab,
+	foldParkedIntoOpenTabs,
 	closeFileTab,
 	closeBrowserTab,
 	getRepairedUnifiedTabOrder,
@@ -580,7 +581,8 @@ export function wakeSnoozedTab(
 	const tabRef: UnifiedTabRef = { type: entry.type, id: entry.tab.id };
 
 	return {
-		session: {
+		// Snoozed mid-turn, the tab is parked until that turn ends: it takes the turn back.
+		session: foldParkedIntoOpenTabs({
 			...session,
 			snoozedTabs: remaining,
 			...tabsPatch,
@@ -589,7 +591,7 @@ export function wakeSnoozedTab(
 				tabRef,
 				...order.slice(targetUnifiedIndex),
 			],
-		},
+		}),
 		entry,
 		tabId: entry.tab.id,
 		wasDuplicate: false,
@@ -1044,7 +1046,7 @@ export function wakeSnoozedTabGroup(
 	nextOrder.splice(at, 0, { type: 'group', id: group.id });
 
 	return {
-		session: {
+		session: foldParkedIntoOpenTabs({
 			...session,
 			// Unmarked, as a single tab wakes: one closed on another computer meanwhile still comes back.
 			aiTabs: [
@@ -1058,7 +1060,7 @@ export function wakeSnoozedTabGroup(
 			unifiedTabOrder: nextOrder,
 			activeGroupId: group.id,
 			snoozedTabs: remaining,
-		},
+		}),
 		entry,
 		groupId: group.id,
 		droppedMembers,

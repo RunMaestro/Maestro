@@ -33,7 +33,7 @@ import {
 	samePersistedValue,
 } from '../../../shared/sessionPersistenceMerge';
 import { isWebDesktop } from '../../utils/runtimeContext';
-import { getValidTabSelection } from '../../utils/tabHelpers';
+import { foldParkedIntoOpenTabs, getValidTabSelection } from '../../utils/tabHelpers';
 import { keepLiveWizardTabs } from '../../utils/wizardMirror';
 import {
 	SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
@@ -218,6 +218,8 @@ export function useSessionLifecycleSync(
 						),
 						session
 					);
+					// Another client can reopen a tab that was closed mid-turn here.
+					merged = foldParkedIntoOpenTabs(merged);
 					merged = { ...merged, ...getValidTabSelection(merged, session) };
 					if (isWebDesktop()) {
 						const previousIds = new Set(session.aiTabs.map((tab) => tab.id));

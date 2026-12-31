@@ -41,7 +41,11 @@ import {
 	isCueAssistSession,
 	isSynopsisSession,
 } from '../../../utils/sessionIdParser';
-import { getActiveTab, settleClosedTabCopy } from '../../../utils/tabHelpers';
+import {
+	foldParkedIntoOpenTabs,
+	getActiveTab,
+	settleClosedTabCopy,
+} from '../../../utils/tabHelpers';
 import { resolveTurnProvider } from '../../../utils/providerTabSessions';
 import { generateId } from '../../../utils/ids';
 import { logger } from '../../../utils/logger';
@@ -374,7 +378,8 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				) {
 					settleInFlightProviderHandoff(actualSessionId, tabIdFromSession, false);
 				}
-				updateSessionWith(actualSessionId, (s) => {
+				updateSessionWith(actualSessionId, (live) => {
+					const s = foldParkedIntoOpenTabs(live);
 					// If the error is for a tab the user closed mid-thinking, drop the
 					// orphan entry - there's no tab UI to surface the error on, and the
 					// pill should stop showing this thinking item. What the turn wrote before

@@ -791,6 +791,25 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(restored.state).not.toBe('error');
 	});
 
+	it('restores no closed tab as running, and none that is open too', async () => {
+		const parked = (id: string) =>
+			createMockAITab({ id, state: 'busy', thinkingStartTime: 1_798_529_059_000 });
+		const restored = await runRestore({
+			aiTabs: [createMockAITab({ id: 'open' })],
+			activeTabId: 'open',
+			orphanedThinkingTabs: [parked('open'), parked('finished'), parked('queued')],
+			executionQueue: [
+				{ id: 'item', timestamp: 1, tabId: 'queued', type: 'message', text: 'next' },
+			] as Session['executionQueue'],
+		});
+
+		expect(restored.aiTabs.map((tab) => [tab.id, tab.state])).toEqual([['open', 'idle']]);
+		expect(restored.orphanedThinkingTabs?.map((tab) => [tab.id, tab.state])).toEqual([
+			['queued', 'idle'],
+		]);
+		expect(restored.orphanedThinkingTabs?.[0].thinkingStartTime).toBeUndefined();
+	});
+
 	it('sets up unifiedTabOrder for recovered session', async () => {
 		const restored = await runRestore({ aiTabs: [], activeTabId: null as any });
 

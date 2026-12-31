@@ -1210,7 +1210,7 @@ export function markTabRunningTurn(tab: AITab, item: QueuedItem, session: Sessio
  * its closed-tab history entry keeps (`settleClosedTabCopy`).
  */
 export function settleTabThinkingState(current: Session, tabId: string): Session {
-	const session = settleClosedTabCopy(current, tabId);
+	const session = settleClosedTabCopy(foldParkedIntoOpenTabs(current), tabId);
 	const settle = (tab: AITab): AITab =>
 		tab.id === tabId ? { ...tab, state: 'idle', thinkingStartTime: undefined } : tab;
 	const aiTabs = session.aiTabs.map(settle);
@@ -1725,7 +1725,7 @@ export function closeTab(
 	const shouldOrphanClosedTab = closedTabWasBusy || closedTabHasQueuedItems;
 	const anyRemainingTabBusy = updatedTabs.some((tab) => tab.state === 'busy');
 	const updatedOrphans: AITab[] | undefined = shouldOrphanClosedTab
-		? [...(session.orphanedThinkingTabs ?? []), tabToClose]
+		? [...(session.orphanedThinkingTabs ?? []).filter((tab) => tab.id !== tabId), tabToClose]
 		: session.orphanedThinkingTabs;
 	const hasOrphans = (updatedOrphans?.length ?? 0) > 0;
 	const sessionWithOrphans: Session =
@@ -1769,6 +1769,41 @@ export function closeTab(
 }
 
 /**
+ * A tab id is open (`aiTabs`) or parked (`orphanedThinkingTabs`), never both. With two copies, what
+ * looks a tab up by id finds the idle open one, while the pill lists the busy parked one and nothing
+ * can stop it. Whatever puts a tab into `aiTabs` under an id that can be parked goes through here:
+ * the open copy takes over the parked one's running turn and the rows only the parked one received.
+ * The same object when no tab is in both.
+ */
+export function foldParkedIntoOpenTabs(session: Session): Session {
+	const orphans = session.orphanedThinkingTabs;
+	if (!orphans?.length) return session;
+	const openIds = new Set(session.aiTabs.map((tab) => tab.id));
+	const parked = new Map(orphans.filter((tab) => openIds.has(tab.id)).map((tab) => [tab.id, tab]));
+	if (parked.size === 0) return session;
+	const remaining = orphans.filter((tab) => !openIds.has(tab.id));
+	return {
+		...session,
+		aiTabs: session.aiTabs.map((tab) => {
+			const copy = parked.get(tab.id);
+			if (!copy) return tab;
+			const copied = new Set(copy.logs.map((log) => log.id));
+			return {
+				...tab,
+				agentSessionId: tab.agentSessionId ?? copy.agentSessionId,
+				logs: [...copy.logs, ...tab.logs.filter((log) => !copied.has(log.id))],
+				...(tab.state !== 'busy' &&
+					copy.state === 'busy' && {
+						state: copy.state,
+						thinkingStartTime: copy.thinkingStartTime,
+					}),
+			};
+		}),
+		orphanedThinkingTabs: remaining.length > 0 ? remaining : undefined,
+	};
+}
+
+/**
  * Result of restoring an orphaned (still-thinking) tab back into aiTabs.
  */
 export interface RestoreOrphanedTabResult {
@@ -1790,14 +1825,17 @@ export function restoreOrphanedTab(
 	session: Session,
 	tabId: string
 ): RestoreOrphanedTabResult | null {
-	const orphan = session.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
-	if (!orphan) return null;
-	const remainingOrphans = (session.orphanedThinkingTabs ?? []).filter((tab) => tab.id !== tabId);
+	const parked = session.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
+	if (!parked) return null;
+	const folded = foldParkedIntoOpenTabs(session);
+	const open = folded.aiTabs.find((tab) => tab.id === tabId);
+	const orphan = open ?? parked;
+	const remainingOrphans = (folded.orphanedThinkingTabs ?? []).filter((tab) => tab.id !== tabId);
 	return {
 		tab: orphan,
 		session: {
-			...session,
-			aiTabs: [...session.aiTabs, orphan],
+			...folded,
+			aiTabs: open ? folded.aiTabs : [...folded.aiTabs, orphan],
 			activeTabId: orphan.id,
 			activeFileTabId: null,
 			activeBrowserTabId: null,
@@ -1824,11 +1862,15 @@ function restoreTabAs(tab: AITab, id: string): AITab {
 
 /**
  * The tab a turn writes to: an open one, or one closed mid-turn and still parked in
- * `orphanedThinkingTabs`. Pairs with {@link updateChatTabs}.
+ * `orphanedThinkingTabs`. Pairs with {@link updateChatTabs}. Should both exist, the busy one is
+ * the tab: its turn is what a caller acts on (see {@link foldParkedIntoOpenTabs}).
  */
 export function findChatTab(session: Session, tabId: string): AITab | undefined {
 	const isTab = (tab: AITab) => tab.id === tabId;
-	return session.aiTabs.find(isTab) ?? session.orphanedThinkingTabs?.find(isTab);
+	const open = session.aiTabs.find(isTab);
+	if (open?.state === 'busy') return open;
+	const parked = session.orphanedThinkingTabs?.find(isTab);
+	return parked?.state === 'busy' ? parked : (open ?? parked);
 }
 
 /**
@@ -2281,12 +2323,12 @@ function restoreClosedAiTab(
 	return {
 		tabType: 'ai',
 		tabId: restoredTab.id,
-		session: {
+		session: foldParkedIntoOpenTabs({
 			...session,
 			...placed,
 			activeTabId: restoredTab.id,
 			activeFileTabId: null,
-		},
+		}),
 		wasDuplicate: false,
 	};
 }
