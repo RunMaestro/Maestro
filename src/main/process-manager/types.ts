@@ -134,6 +134,11 @@ export interface ProcessConfig extends BaseProcessConfig {
 	noPromptSeparator?: boolean;
 	sshRemoteId?: string;
 	sshRemoteHost?: string;
+	/**
+	 * SSH spawns only: the agent's own account folder on the remote (`COPILOT_HOME`),
+	 * whose env vars never reach this config. A local spawn's is read from its env.
+	 */
+	accountDir?: string;
 	projectPath?: string;
 	/**
 	 * Identity key for the omp model->context-window catalog (see
@@ -280,6 +285,8 @@ export interface ManagedProcess {
 	projectPath?: string;
 	sshRemoteId?: string;
 	sshRemoteHost?: string;
+	/** The provider account folder this turn runs in, on the host it runs on. */
+	accountDir?: string;
 	/** Human-readable remote command line for SSH spawns (the agent invocation that
 	 *  runs on the remote host). Shown in Process Details above the local SSH command. */
 	sshRemoteCommand?: string;

@@ -52,6 +52,7 @@ export interface DurableTurnRecord extends DurableTurnOffsets {
 	projectPath?: string;
 	sshRemoteId?: string;
 	sshRemoteHost?: string;
+	accountDir?: string;
 	agentSessionId?: string;
 	contextWindow?: number;
 	querySource?: ManagedProcess['querySource'];

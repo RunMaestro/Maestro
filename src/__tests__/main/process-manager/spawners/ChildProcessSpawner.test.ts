@@ -1204,7 +1204,8 @@ describe('ChildProcessSpawner', () => {
 				const { processes, spawner, emitter } = createTestContext();
 				const onExit = vi.fn();
 				emitter.on('exit', onExit);
-				spawner.spawn(sshConfig(true));
+				const accountDir = '~/copilot-work';
+				spawner.spawn({ ...sshConfig(true), accountDir });
 				const managed = processes.get('test-session')!;
 				mockChildProcess.stderr.emit('data', Buffer.from(`${RS}S\n${RS}D3\nabc\x1f`));
 				mockChildProcess.stdout.emit('data', Buffer.from(OUT_START + 'line one\nline tw'));
@@ -1215,6 +1216,7 @@ describe('ChildProcessSpawner', () => {
 				expect(durableRecords.get('test-session')).toMatchObject({
 					outOffset: 'line one\n'.length,
 					errOffset: 3,
+					accountDir,
 				});
 				expect(onExit).not.toHaveBeenCalled();
 				expect(mockSpawn).toHaveBeenCalledTimes(1);
@@ -1223,7 +1225,13 @@ describe('ChildProcessSpawner', () => {
 
 			it('the next launch shows the turn busy at once, reattaches from its offsets, and settles with the agent', async () => {
 				const { processes, spawner, emitter } = createTestContext();
-				const record = makeDurableRecord({ outOffset: 120, errOffset: 4, tabId: 'tab-1' });
+				const accountDir = '~/copilot-work';
+				const record = makeDurableRecord({
+					outOffset: 120,
+					errOffset: 4,
+					tabId: 'tab-1',
+					accountDir,
+				});
 				const { dir, pidFile } = record;
 				durableRecords.set('agent-1-ai-tab-1', record);
 				const onExit = vi.fn();
@@ -1234,7 +1242,7 @@ describe('ChildProcessSpawner', () => {
 				expect(spawner.restoreRecordedDurableTurns()).toBe(1);
 				// Busy (and refusing a second writer) before anything reaches the host.
 				const managed = processes.get('agent-1-ai-tab-1')!;
-				expect(managed).toMatchObject({ sshRemotePidFile: pidFile, tabId: 'tab-1' });
+				expect(managed).toMatchObject({ sshRemotePidFile: pidFile, tabId: 'tab-1', accountDir });
 				expect(mockSpawn).not.toHaveBeenCalled();
 
 				const handled = vi.spyOn(StdoutHandler.prototype, 'handleData');
@@ -1744,6 +1752,28 @@ describe('ChildProcessSpawner', () => {
 			expect(onExit).not.toHaveBeenCalled();
 			expect(onAgentError).not.toHaveBeenCalled();
 			expect(processes.get(config.sessionId)).toBe(second);
+		});
+
+		it.each([
+			['its own', { customEnvVars: { COPILOT_HOME: '/work/copilot' } }, '/work/copilot'],
+			[
+				'the default, when its own is blank',
+				{ customEnvVars: { COPILOT_HOME: '' }, shellEnvVars: { COPILOT_HOME: '/shared/copilot' } },
+				nodePath.join(nodeOs.homedir(), '.copilot'),
+			],
+			[
+				"the remote's",
+				{ sshRemoteId: 'pve', accountDir: '~/copilot-work', shellEnvVars: { COPILOT_HOME: '/x' } },
+				'~/copilot-work',
+			],
+		])('records the Copilot folder a turn runs in: %s', async (_name, config, expected) => {
+			const actual = await vi.importActual<
+				typeof import('../../../../main/process-manager/utils/envBuilder')
+			>('../../../../main/process-manager/utils/envBuilder');
+			vi.mocked(buildChildProcessEnv).mockImplementationOnce(actual.buildChildProcessEnv);
+			const manager = new ProcessManager();
+			manager.spawn(createBaseConfig({ toolType: 'copilot-cli', ...config }));
+			expect(manager.get('test-session')!.accountDir).toBe(expected);
 		});
 
 		it.each(['kill', 'stale'])(

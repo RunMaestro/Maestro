@@ -11,26 +11,26 @@ const LOG_CONTEXT = 'CopilotEvents';
 
 /**
  * Resolve the on-disk path Copilot uses for a given agent session's
- * append-only event log. Honors `$COPILOT_CONFIG_DIR` (or a test override)
- * and falls back to `~/.copilot`.
+ * append-only event log. `copilotHome` is the `COPILOT_HOME` the agent's turn
+ * ran with (`ManagedProcess.copilotHome`); without one this reads Maestro's own
+ * `COPILOT_HOME`, then `~/.copilot`.
  *
  * NOTE: this resolves a LOCAL path only. For SSH-remote sessions the file
  * lives on the remote host; use `readCopilotEventsContent` with the SSH
  * config instead of building a local path.
  */
-export function resolveCopilotEventsPath(agentSessionId: string, configDir?: string): string {
-	const root = configDir || process.env.COPILOT_CONFIG_DIR || path.join(os.homedir(), '.copilot');
+export function resolveCopilotEventsPath(agentSessionId: string, copilotHome?: string): string {
+	const root = copilotHome || process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot');
 	return path.join(root, 'session-state', agentSessionId, 'events.jsonl');
 }
 
 /**
  * Build the remote-shell path to a Copilot session's event log. Uses `$HOME`
- * so it expands on the remote shell regardless of remote user; the remote side
- * always lives at the default `~/.copilot` location (a local
- * `$COPILOT_CONFIG_DIR` override does not apply to the remote host).
+ * so it expands on the remote shell regardless of remote user. `copilotHome` is
+ * a path on that host: the agent's own `COPILOT_HOME`, never Maestro's.
  */
-export function copilotRemoteEventsPath(agentSessionId: string): string {
-	return `$HOME/.copilot/session-state/${agentSessionId}/events.jsonl`;
+export function copilotRemoteEventsPath(agentSessionId: string, copilotHome?: string): string {
+	return `${copilotHome || '$HOME/.copilot'}/session-state/${agentSessionId}/events.jsonl`;
 }
 
 /**
@@ -48,10 +48,10 @@ export function copilotRemoteEventsPath(agentSessionId: string): string {
 export async function readCopilotEventsContent(
 	agentSessionId: string,
 	sshRemote: SshRemoteConfig | null = null,
-	configDir?: string
+	copilotHome?: string
 ): Promise<string | null> {
 	if (sshRemote) {
-		const remotePath = copilotRemoteEventsPath(agentSessionId);
+		const remotePath = copilotRemoteEventsPath(agentSessionId, copilotHome);
 		const result = await readFileRemote(remotePath, sshRemote);
 		if (!result.success || result.data === undefined) {
 			logger.debug('Remote events.jsonl unavailable', LOG_CONTEXT, {
@@ -64,7 +64,7 @@ export async function readCopilotEventsContent(
 		return result.data;
 	}
 
-	const filePath = resolveCopilotEventsPath(agentSessionId, configDir);
+	const filePath = resolveCopilotEventsPath(agentSessionId, copilotHome);
 	try {
 		return await fs.readFile(filePath, 'utf8');
 	} catch (err) {

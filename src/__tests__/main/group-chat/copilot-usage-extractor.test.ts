@@ -25,18 +25,18 @@ const SHUTDOWN_LINE = (currentTokens: number): string =>
 
 describe('extractCopilotUsageFromDisk', () => {
 	let tmpDir: string;
-	let originalConfigDir: string | undefined;
+	let originalHome: string | undefined;
 
 	beforeEach(async () => {
 		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'copilot-usage-test-'));
-		originalConfigDir = process.env.COPILOT_CONFIG_DIR;
-		process.env.COPILOT_CONFIG_DIR = tmpDir;
+		originalHome = process.env.COPILOT_HOME;
+		process.env.COPILOT_HOME = tmpDir;
 		vi.mocked(readFileRemote).mockReset();
 	});
 
 	afterEach(async () => {
-		if (originalConfigDir === undefined) delete process.env.COPILOT_CONFIG_DIR;
-		else process.env.COPILOT_CONFIG_DIR = originalConfigDir;
+		if (originalHome === undefined) delete process.env.COPILOT_HOME;
+		else process.env.COPILOT_HOME = originalHome;
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	});
 
@@ -57,6 +57,18 @@ describe('extractCopilotUsageFromDisk', () => {
 		const usage = await extractCopilotUsageFromDisk(sessionId, 200000, null);
 
 		expect(usage).toEqual({ contextUsage: 23, tokenCount: 45000 });
+	});
+
+	it("reads the participant's own Copilot folder over Maestro's", async () => {
+		const sessionId = 'own-home';
+		await writeLocalEvents(sessionId, [SHUTDOWN_LINE(50000)]);
+		process.env.COPILOT_HOME = path.join(tmpDir, 'elsewhere');
+
+		expect(await extractCopilotUsageFromDisk(sessionId, 200000, null)).toBeNull();
+		expect(await extractCopilotUsageFromDisk(sessionId, 200000, null, tmpDir)).toEqual({
+			contextUsage: 25,
+			tokenCount: 50000,
+		});
 	});
 
 	it('returns null when no shutdown event is present', async () => {

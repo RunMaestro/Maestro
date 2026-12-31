@@ -56,6 +56,7 @@ vi.mock('../../main/agents/capability-snapshot', () => ({
 	capabilitySnapshots: { get: vi.fn() },
 }));
 vi.mock('../../main/agents/definitions', () => ({ getAgentDefinition: vi.fn() }));
+vi.mock('../../main/agents/provider-account-dirs', () => ({ resolveAgentAccountDir: vi.fn() }));
 
 import {
 	wireProcessListeners,
@@ -64,6 +65,8 @@ import {
 import { setupProcessListeners } from '../../main/process-listeners';
 import { capabilitySnapshots } from '../../main/agents/capability-snapshot';
 import { getAgentDefinition } from '../../main/agents/definitions';
+import { resolveAgentAccountDir } from '../../main/agents/provider-account-dirs';
+import { getSessionsStore } from '../../main/stores/getters';
 import { FALLBACK_CONTEXT_WINDOW } from '../../shared/agentConstants';
 
 describe('wireProcessListeners context-window resolution', () => {
@@ -188,6 +191,20 @@ describe('wireProcessListeners context-window resolution', () => {
 	it('uses the definition default when neither snapshot nor table supplies a window', () => {
 		expect(getAgentContextWindow('fixture-provider')).toBe(64_000);
 		expect(getAgentDefinition).toHaveBeenCalledExactlyOnceWith('fixture-provider');
+	});
+
+	it("reads a participant's account folder from the agent it was made from", () => {
+		vi.mocked(getSessionsStore).mockReturnValue({
+			get: () => [
+				{ id: 'agent-1', name: 'Reviewer' },
+				{ id: 'agent-2', name: 'Copilot Work' },
+			],
+		} as unknown as ReturnType<typeof getSessionsStore>);
+		vi.mocked(resolveAgentAccountDir).mockImplementation((id) => `/accounts/${id}`);
+		const { getParticipantAccountDir } = vi.mocked(setupProcessListeners).mock.calls[0][1];
+
+		expect(getParticipantAccountDir!('Copilot Work')).toBe('/accounts/agent-2');
+		expect(getParticipantAccountDir!('Nobody')).toBeUndefined();
 	});
 
 	it('uses the global fallback when no definition exists', () => {

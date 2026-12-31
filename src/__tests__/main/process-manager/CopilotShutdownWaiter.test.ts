@@ -31,22 +31,22 @@ const SSH_REMOTE = {
 } as never;
 
 describe('CopilotShutdownWaiter', () => {
-	let configDir: string;
+	let copilotHome: string;
 	let eventsPath: string;
 
 	beforeEach(async () => {
-		configDir = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-cpshutdown-'));
-		eventsPath = path.join(configDir, 'session-state', AGENT_SESSION_ID, 'events.jsonl');
+		copilotHome = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-cpshutdown-'));
+		eventsPath = path.join(copilotHome, 'session-state', AGENT_SESSION_ID, 'events.jsonl');
 		await fs.mkdir(path.dirname(eventsPath), { recursive: true });
 	});
 
 	afterEach(async () => {
-		await fs.rm(configDir, { recursive: true, force: true });
+		await fs.rm(copilotHome, { recursive: true, force: true });
 	});
 
 	describe('resolveCopilotEventsPath', () => {
 		it('builds the canonical session-state path', () => {
-			const p = resolveCopilotEventsPath(AGENT_SESSION_ID, configDir);
+			const p = resolveCopilotEventsPath(AGENT_SESSION_ID, copilotHome);
 			expect(p).toBe(eventsPath);
 		});
 	});
@@ -62,7 +62,7 @@ describe('CopilotShutdownWaiter', () => {
 			);
 
 			const result = await waitForCopilotShutdown(AGENT_SESSION_ID, {
-				configDir,
+				copilotHome,
 				maxWaitMs: 1000,
 				inactivityMs: 500,
 				pollIntervalMs: 25,
@@ -78,7 +78,7 @@ describe('CopilotShutdownWaiter', () => {
 			);
 
 			const waitPromise = waitForCopilotShutdown(AGENT_SESSION_ID, {
-				configDir,
+				copilotHome,
 				maxWaitMs: 2000,
 				inactivityMs: 1500,
 				pollIntervalMs: 25,
@@ -101,7 +101,7 @@ describe('CopilotShutdownWaiter', () => {
 			);
 
 			const result = await waitForCopilotShutdown(AGENT_SESSION_ID, {
-				configDir,
+				copilotHome,
 				maxWaitMs: 2000,
 				inactivityMs: 150,
 				pollIntervalMs: 25,
@@ -113,7 +113,7 @@ describe('CopilotShutdownWaiter', () => {
 		it('returns "missing" when the events file never appears', async () => {
 			// Don't write anything - the events.jsonl never materializes.
 			const result = await waitForCopilotShutdown(AGENT_SESSION_ID, {
-				configDir,
+				copilotHome,
 				maxWaitMs: 2000,
 				inactivityMs: 150,
 				pollIntervalMs: 25,
@@ -142,7 +142,7 @@ describe('CopilotShutdownWaiter', () => {
 			})();
 
 			const result = await waitForCopilotShutdown(AGENT_SESSION_ID, {
-				configDir,
+				copilotHome,
 				maxWaitMs: 250,
 				inactivityMs: 10_000, // never trip the inactivity check
 				pollIntervalMs: 25,
@@ -174,7 +174,7 @@ describe('CopilotShutdownWaiter', () => {
 			);
 
 			const result = await waitForCopilotShutdown(AGENT_SESSION_ID, {
-				configDir,
+				copilotHome,
 				maxWaitMs: 2000,
 				inactivityMs: 150,
 				pollIntervalMs: 25,
@@ -196,7 +196,7 @@ describe('CopilotShutdownWaiter', () => {
 			);
 
 			const waitPromise = waitForCopilotShutdown(AGENT_SESSION_ID, {
-				configDir,
+				copilotHome,
 				maxWaitMs: 2000,
 				inactivityMs: 1500,
 				pollIntervalMs: 25,
@@ -219,7 +219,7 @@ describe('CopilotShutdownWaiter', () => {
 			);
 
 			const result = await waitForCopilotShutdown(AGENT_SESSION_ID, {
-				configDir,
+				copilotHome,
 				maxWaitMs: 500,
 				inactivityMs: 250,
 				pollIntervalMs: 25,
@@ -254,7 +254,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({ content: 'Subagent finished. Here is the final answer.' });
 		});
@@ -274,7 +274,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({ content: 'real answer' });
 		});
@@ -285,7 +285,7 @@ describe('CopilotShutdownWaiter', () => {
 				JSON.stringify({ type: 'session.start', data: { sessionId: AGENT_SESSION_ID } }) + '\n'
 			);
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toBeNull();
 		});
@@ -293,7 +293,7 @@ describe('CopilotShutdownWaiter', () => {
 		it('returns null when events.jsonl is missing', async () => {
 			await fs.rm(eventsPath, { force: true });
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toBeNull();
 		});
@@ -311,7 +311,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({ content: 'good final' });
 		});
@@ -341,7 +341,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({ content: 'Final summary from task_complete tool.' });
 		});
@@ -362,7 +362,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({ content: 'newer assistant final answer' });
 		});
@@ -389,7 +389,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({ content: 'real parent final answer' });
 		});
@@ -417,7 +417,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toBeNull();
 		});
@@ -439,7 +439,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({ content: "This turn's real conclusion." });
 		});
@@ -456,7 +456,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotFinalAnswer(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({ content: 'real answer' });
 		});
@@ -493,7 +493,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({
 				inputTokens: 125412,
@@ -528,7 +528,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({
 				inputTokens: 5000,
@@ -542,7 +542,7 @@ describe('CopilotShutdownWaiter', () => {
 		it('returns null when events.jsonl is missing', async () => {
 			await fs.rm(eventsPath, { force: true });
 
-			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toBeNull();
 		});
@@ -553,7 +553,7 @@ describe('CopilotShutdownWaiter', () => {
 				JSON.stringify({ type: 'session.start', data: { sessionId: AGENT_SESSION_ID } }) + '\n'
 			);
 
-			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toBeNull();
 		});
@@ -567,7 +567,7 @@ describe('CopilotShutdownWaiter', () => {
 				}) + '\n'
 			);
 
-			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toBeNull();
 		});
@@ -591,7 +591,7 @@ describe('CopilotShutdownWaiter', () => {
 				}) + '\n'
 			);
 
-			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({
 				inputTokens: 9999,
@@ -617,7 +617,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({
 				inputTokens: 200,
@@ -647,7 +647,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toEqual({
 				inputTokens: 5000,
@@ -676,7 +676,7 @@ describe('CopilotShutdownWaiter', () => {
 				].join('\n') + '\n'
 			);
 
-			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, configDir);
+			const result = await readCopilotShutdownUsage(AGENT_SESSION_ID, copilotHome);
 
 			expect(result).toBeNull();
 		});
@@ -765,6 +765,21 @@ describe('CopilotShutdownWaiter', () => {
 				SSH_REMOTE,
 				0
 			);
+		});
+
+		it("reads a remote agent's own Copilot folder", async () => {
+			const shutdown =
+				JSON.stringify({ type: 'session.shutdown', data: { currentTokens: 1234 } }) + '\n';
+			vi.mocked(readFileTailRemote).mockResolvedValue({ success: true, data: shutdown });
+			vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: shutdown });
+			const copilotHome = '~/copilot-work';
+			const file = `~/copilot-work/session-state/${AGENT_SESSION_ID}/events.jsonl`;
+
+			await waitForCopilotShutdown(AGENT_SESSION_ID, { sshRemote: SSH_REMOTE, copilotHome });
+			await readCopilotShutdownUsage(AGENT_SESSION_ID, copilotHome, SSH_REMOTE);
+
+			expect(readFileTailRemote).toHaveBeenCalledWith(file, SSH_REMOTE, 0);
+			expect(readFileRemote).toHaveBeenCalledWith(file, SSH_REMOTE);
 		});
 
 		it('waitForCopilotShutdown reports "missing" when the remote file never appears', async () => {

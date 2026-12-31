@@ -5168,6 +5168,26 @@ describe('process IPC handlers', () => {
 			expect(spawnCall.sshStdinScript).toContain('# User Request');
 		});
 
+		it("passes a remote agent's own Copilot folder, and nothing for a local one", async () => {
+			const turn = {
+				toolType: 'copilot-cli',
+				cwd: '/home/user/project',
+				command: 'copilot',
+				prompt: 'hi',
+				sessionCustomEnvVars: { COPILOT_HOME: '~/copilot-work' },
+			};
+			const local = await spawnAndCapture(copilotNoSysPromptAgent, turn);
+			expect(local.accountDir).toBeUndefined();
+
+			mockProcessManager.spawn.mockClear();
+			setSettings({ sshRemotes: [{ ...DEFAULT_SSH_REMOTE, privateKeyPath: '' }] });
+			const remote = await spawnAndCapture(copilotNoSysPromptAgent, {
+				...turn,
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			});
+			expect(remote.accountDir).toBe('~/copilot-work');
+		});
+
 		it('should skip embedding system prompt on resume for unsupported agents', async () => {
 			const spawnCall = await spawnAndCapture(copilotNoSysPromptAgent, {
 				toolType: 'copilot-cli',

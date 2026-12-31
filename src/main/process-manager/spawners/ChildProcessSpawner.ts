@@ -20,6 +20,7 @@ import {
 	promptGoesOverStdin,
 } from '../../../shared/maestro-lib/launch/prompt-delivery';
 import { DEFAULT_QUERY_SOURCE } from '../../../shared/querySource';
+import { resolveAgentAccountDir } from '../../../shared/agentAccountDir';
 import { readClaudeTurnBaseline } from '../../../shared/claudeCostTracker';
 import {
 	saveImageToTempFile,
@@ -765,6 +766,9 @@ export class ChildProcessSpawner {
 				projectPath: config.projectPath,
 				sshRemoteId: config.sshRemoteId,
 				sshRemoteHost: config.sshRemoteHost,
+				accountDir: config.sshRemoteId
+					? config.accountDir
+					: resolveAgentAccountDir({ toolType }, { env, homeDir: os.homedir() }),
 				sshRemoteCommand: promptArtifact ? undefined : config.sshRemoteCommand,
 				sshRemotePidFile,
 				sshRemotePromptArtifactPath: remoteArtifactPath,
@@ -824,6 +828,7 @@ export class ChildProcessSpawner {
 					projectPath: config.projectPath,
 					sshRemoteId: config.sshRemoteId,
 					sshRemoteHost: config.sshRemoteHost,
+					accountDir: config.accountDir,
 					agentSessionId: managedProcess.agentSessionId,
 					contextWindow,
 					querySource: config.querySource,
@@ -1264,6 +1269,7 @@ export class ChildProcessSpawner {
 				projectPath: record.projectPath,
 				sshRemoteId: record.sshRemoteId,
 				sshRemoteHost: record.sshRemoteHost,
+				accountDir: record.accountDir,
 				sshRemotePidFile: record.pidFile,
 				agentSessionId: record.agentSessionId,
 				durableSshTurn: true,

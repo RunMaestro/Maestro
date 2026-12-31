@@ -56,12 +56,14 @@ import {
 import { logger } from '../utils/logger';
 import { capabilitySnapshots } from '../agents/capability-snapshot';
 import { getAgentDefinition } from '../agents/definitions';
+import { resolveAgentAccountDir } from '../agents/provider-account-dirs';
 import {
 	DEFAULT_CONTEXT_WINDOWS,
 	FALLBACK_CONTEXT_WINDOW,
 	getContextWindowForAgent,
 } from '../../shared/agentConstants';
 import type { AgentId } from '../../shared/agentIds';
+import { findSessionForParticipantName } from '../../shared/group-chat-types';
 
 export interface ProcessListenersWiringDependencies {
 	getProcessManager: () => ProcessManager | null;
@@ -116,6 +118,11 @@ export function wireProcessListeners(deps: ProcessListenersWiringDependencies): 
 		getSshRemoteByName: (name: string) => {
 			const remotes = deps.settingsStore.get('sshRemotes', []);
 			return remotes.find((r) => r.name === name) ?? null;
+		},
+		getParticipantAccountDir: (participantName: string) => {
+			const sessions = getSessionsStore().get('sessions', []);
+			const agent = findSessionForParticipantName(participantName, sessions);
+			return agent && resolveAgentAccountDir(agent.id);
 		},
 		getAgentContextWindow: (agentId: string) => {
 			// This provider-only callback cannot bind Grok metadata to the selected

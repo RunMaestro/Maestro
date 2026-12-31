@@ -100,6 +100,7 @@ import { getWindowsShellForAgentExecution } from '../../../process-manager/utils
 import { buildChildProcessEnv } from '../../../process-manager/utils/envBuilder';
 import { awaitSynopsisWriters } from '../../../process-manager/utils/synopsisWriterGate';
 import { probeClaudeSlashCommandsCached } from '../../../agents/claude-slash-command-probe';
+import { resolveLiveAgentAccountDir } from '../../../agents/provider-account-dirs';
 import { buildExpandedEnv } from '../../../../shared/pathUtils';
 import { observeGrokLaunchScope as observeSharedGrokLaunchScope } from '../../../../shared/agentAccountDir';
 import type {
@@ -1800,6 +1801,13 @@ async function handleProcessSpawnImpl(
 		projectPath: config.cwd,
 		// SSH remote context (for SSH-specific error messages)
 		sshRemoteId: sshRemoteUsed?.id,
+		accountDir: sshRemoteUsed
+			? resolveLiveAgentAccountDir({
+					toolType: config.toolType,
+					customEnvVars: effectiveCustomEnvVars,
+					sshRemote: true,
+				})
+			: undefined,
 		sshRemoteHost: sshRemoteUsed?.host,
 		// SSH stdin script - the entire command is sent via stdin to /bin/bash on remote
 		sshStdinScript,

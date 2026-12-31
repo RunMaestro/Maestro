@@ -664,7 +664,7 @@ export class ExitHandler {
 	): Promise<void> {
 		if (managedProcess.toolType !== 'copilot-cli') return;
 		if (managedProcess.skipCopilotShutdownWait) return;
-		const agentSessionId = managedProcess.agentSessionId;
+		const { agentSessionId, accountDir: copilotHome } = managedProcess;
 		if (!agentSessionId) return;
 
 		// Resolve the full SSH config for remote sessions. If the agent was
@@ -685,7 +685,7 @@ export class ExitHandler {
 
 		let result: CopilotShutdownWaitResult;
 		try {
-			result = await waitForCopilotShutdown(agentSessionId, { sshRemote });
+			result = await waitForCopilotShutdown(agentSessionId, { sshRemote, copilotHome });
 		} catch (err) {
 			logger.warn('[ProcessManager] Copilot shutdown wait threw', 'ProcessManager', {
 				sessionId,
@@ -704,7 +704,7 @@ export class ExitHandler {
 		if (result !== 'observed') return;
 
 		try {
-			const finalAnswer = await readCopilotFinalAnswer(agentSessionId, undefined, sshRemote);
+			const finalAnswer = await readCopilotFinalAnswer(agentSessionId, copilotHome, sshRemote);
 			if (finalAnswer && finalAnswer.content) {
 				managedProcess.streamedText = finalAnswer.content;
 			}
@@ -725,7 +725,7 @@ export class ExitHandler {
 		// session.shutdown had appeared on stdout. See the docstring on
 		// `readCopilotShutdownUsage` for the field-mapping rationale.
 		try {
-			const usage = await readCopilotShutdownUsage(agentSessionId, undefined, sshRemote);
+			const usage = await readCopilotShutdownUsage(agentSessionId, copilotHome, sshRemote);
 			if (usage) {
 				const contextWindow =
 					managedProcess.contextWindow && managedProcess.contextWindow > 0

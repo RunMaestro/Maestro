@@ -153,6 +153,11 @@ export interface ProcessListenerDependencies {
 	 */
 	getSshRemoteByName?: (name: string) => SshRemoteConfig | null;
 	/**
+	 * The provider account folder a group chat participant's agent runs in, on the
+	 * host it runs on. Undefined when no agent matches or an SSH agent sets none.
+	 */
+	getParticipantAccountDir?: (participantName: string) => string | undefined;
+	/**
 	 * Resolve an agent's configured context window in tokens. Used to convert
 	 * the raw token count from copilot-cli's session.shutdown into a
 	 * percentage gauge.
