@@ -1066,6 +1066,8 @@ export async function sendHostedTurn(
 		entryId?: string;
 		/** The computer that sent it, when this one only passes it on (`QueuedItem.originHost`). */
 		originHost?: string;
+		/** No person typed it (`QueuedItem.automated`): the host leaves the nudge off. */
+		automated?: boolean;
 	} = {}
 ): Promise<TurnSendReceipt | null> {
 	const target = hostedTargetOf(session);
@@ -1165,6 +1167,7 @@ export async function sendHostedTurn(
 			...(opts.agentNotes ? { agentNotes: opts.agentNotes } : {}),
 			...(opts.entryId || sentBubbleId ? { entryId: opts.entryId ?? sentBubbleId } : {}),
 			...(opts.originHost ? { originHost: opts.originHost } : {}),
+			...(opts.automated ? { automated: true } : {}),
 		},
 		opts.onHostUnavailable,
 		(message, answer) => {

@@ -151,6 +151,8 @@ describe('runtime/pianola', () => {
 				byPianola: expect.any(String),
 				expectedLastMessageId: 'a1',
 				overrides: { readOnly: true },
+				// Pianola wrote it, not a person: the agent's Nudge Message stays off.
+				automated: true,
 			})
 		);
 

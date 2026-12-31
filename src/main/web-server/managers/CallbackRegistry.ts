@@ -710,7 +710,8 @@ export class CallbackRegistry {
 		turnOverrides?: Parameters<EnqueueCommandCallback>[10],
 		agentText?: Parameters<EnqueueCommandCallback>[11],
 		entryId?: string,
-		originHost?: string
+		originHost?: string,
+		automated?: boolean
 	): Promise<EnqueueCommandResult> {
 		if (!this.callbacks.enqueueCommand) return notConfigured('not configured');
 		const args: Parameters<EnqueueCommandCallback> = [
@@ -729,6 +730,7 @@ export class CallbackRegistry {
 		if (agentText || entryId || originHost) args.push(agentText);
 		if (entryId || originHost) args.push(entryId);
 		if (originHost) args.push(originHost);
+		if (originHost && automated) args.push(true);
 		return this.callbacks.enqueueCommand(...args);
 	}
 

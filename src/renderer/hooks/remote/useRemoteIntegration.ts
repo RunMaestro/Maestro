@@ -1981,15 +1981,19 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// user entry takes it when the item runs, as a headless host writes it.
 				entryId?: string,
 				// The computer the person sent it from: the message and its History entry name it.
-				originHost?: string
+				originHost?: string,
+				// Said only beside `originHost`: a dispatch from another computer.
+				automatedThere?: boolean
 			) => {
+				// Only a Federation sender names the person's computer. The rest is `dispatch`.
+				const automated = automatedThere === true || !originHost;
 				const withAgentText = (item: QueuedItem): QueuedItem => ({
 					...item,
 					...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 					...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 					...(entryId ? { entryId } : {}),
-					// Only a Federation sender names the person's computer. The rest is `dispatch`.
-					...(originHost ? { originHost } : { automated: true }),
+					...(originHost ? { originHost } : {}),
+					...(automated ? { automated: true } : {}),
 				});
 				const reply = (result: {
 					success: boolean;
@@ -2154,6 +2158,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 							...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 							...(originHost ? { originHost } : {}),
+							...(automated ? { automated: true } : {}),
 						});
 						if (!receipt) {
 							reply({

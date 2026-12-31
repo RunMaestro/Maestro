@@ -3322,10 +3322,11 @@ describe('useRemoteHandlers', () => {
 				const hosted = hostSends().map(([, , action]) => ({
 					tabId: action.tabId,
 					text: action.text,
+					automated: action.automated,
 				}));
 				if (mode === 'hosted') {
 					expect(spawned).toEqual([]);
-					expect(hosted).toEqual([{ tabId: 'tab-1', text: 'hello' }]);
+					expect(hosted).toEqual([{ tabId: 'tab-1', text: 'hello', automated: true }]);
 				} else {
 					expect(spawned).toEqual([
 						expect.objectContaining({ sessionId: `${session.id}-ai-tab-1` }),
