@@ -6,10 +6,17 @@ import { expect, FIRST_RUN_SEEN_SETTINGS, test as base } from './fixtures/electr
 const test = base.extend({
 	electronLaunchEnv: async ({ testDataDir }, use) => {
 		const worktreeDir = path.join(testDataDir, 'worktree');
+		const group = {
+			id: 'studio-worktree-group',
+			name: 'Worktree agents',
+			emoji: '📁',
+			collapsed: false,
+		};
 		fs.mkdirSync(worktreeDir);
 		const parent = createMockSessionWithTab({
 			id: 'studio-worktree-parent',
 			name: 'Studio worktree parent',
+			groupId: group.id,
 			cwd: testDataDir,
 			fullPath: testDataDir,
 			projectRoot: testDataDir,
@@ -23,9 +30,21 @@ const test = base.extend({
 			parentSessionId: parent.id,
 			worktreeBranch: 'feature/sidebar',
 		});
+		const thread = createMockSessionWithTab({
+			id: 'studio-project-thread',
+			name: 'Studio project thread',
+			sessionKind: 'conversation',
+			cwd: testDataDir,
+			fullPath: testDataDir,
+			projectRoot: testDataDir,
+		});
+		fs.writeFileSync(
+			path.join(testDataDir, 'maestro-groups.json'),
+			JSON.stringify({ groups: [group] })
+		);
 		fs.writeFileSync(
 			path.join(testDataDir, 'maestro-sessions.json'),
-			JSON.stringify({ sessions: [parent, child], activeSessionId: parent.id })
+			JSON.stringify({ sessions: [parent, child, thread], activeSessionId: parent.id })
 		);
 		fs.writeFileSync(
 			path.join(testDataDir, 'maestro-settings.json'),
@@ -35,16 +54,33 @@ const test = base.extend({
 	},
 });
 
-test('the Studio sidebar worktree button collapses and expands its rows', async ({ window }) => {
+test('Studio sidebar controls are visible and usable without hovering first', async ({
+	window,
+}) => {
 	await expect(window.locator('html[data-studio]')).toBeAttached();
-	const rows = window.locator('[data-panel="left"] [data-studio-row]');
+	const sidebar = window.locator('[data-panel="left"]');
+	const rows = sidebar.locator('[data-studio-row]');
 	const parent = rows.filter({ hasText: 'Studio worktree parent' });
 	const child = rows.filter({ hasText: 'Studio worktree child' });
 	const toggle = parent.locator('[data-studio-row-branches]');
+	const menu = parent.getByRole('button', { name: 'More actions for Studio worktree parent' });
+	const group = sidebar.getByRole('button', { name: 'Worktree agents' });
+	const project = sidebar.locator('[data-studio-project-header] > button[aria-expanded]');
 
 	await expect(child).toBeVisible();
-	await parent.hover();
 	await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+	await expect(toggle).toBeVisible();
+	await expect(toggle).toHaveCSS('opacity', '1');
+	await expect(child.locator('[data-studio-mark="branch"]')).toBeVisible();
+	await expect(group.locator('svg').first()).toHaveCSS('opacity', '1');
+	await expect(project.locator('svg').first()).toHaveCSS('opacity', '1');
+	await expect(menu).toBeInViewport();
+	await menu.click();
+	await expect(window.getByRole('menu', { name: 'Agent actions' })).toBeVisible();
+	await expect(window.getByRole('menuitem', { name: 'Git', exact: true })).toBeVisible();
+	await window.keyboard.press('Escape');
+	await window.mouse.move(0, 0);
+
 	await toggle.click();
 	await expect(child).toBeHidden();
 	await expect(toggle).toHaveAttribute('aria-expanded', 'false');
