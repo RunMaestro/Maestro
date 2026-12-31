@@ -9,6 +9,7 @@
 import type { AITab, LogEntry, Theme, UsageStats } from '../types';
 import { getTabDisplayName } from './tabHelpers';
 import { formatTimestamp } from '../../shared/formatters';
+import { reportedInputTokens } from '../../shared/modelUsage';
 import {
 	computeTabConversationStats,
 	formatConversationDuration,
@@ -75,7 +76,8 @@ function formatUsageStats(stats: UsageStats | undefined): string {
 	if (!stats) return 'N/A';
 
 	const parts: string[] = [];
-	if (stats.inputTokens) parts.push(`${stats.inputTokens.toLocaleString()} input`);
+	const inputTokens = reportedInputTokens(stats);
+	if (inputTokens) parts.push(`${inputTokens.toLocaleString()} input`);
 	if (stats.outputTokens) parts.push(`${stats.outputTokens.toLocaleString()} output`);
 	if (stats.totalCostUsd) parts.push(`$${stats.totalCostUsd.toFixed(4)}`);
 

@@ -33,6 +33,7 @@ function fixture() {
 		getActiveSessionId: () => store.get('activeSessionId'),
 		setActiveSessionId: (id) => store.set('activeSessionId', id),
 		getSupervisor: () => ({ autoWatchNewSessions }),
+		getNewTabSettings: () => ({ defaultSaveToHistory: false, defaultShowThinking: 'sticky' }),
 	});
 	return { store, flush, autoWatchNewSessions, adapter, directory };
 }
@@ -70,6 +71,14 @@ describe('production plugin session lifecycle', () => {
 		});
 		expect(f.autoWatchNewSessions).toHaveBeenCalledOnce();
 		expect(f.store.get('sessions')).toHaveLength(1);
+	});
+
+	it("starts the session's tab with the user's new-tab defaults", async () => {
+		const f = fixture();
+		await f.adapter.create({ id: 'fresh' });
+		expect(f.store.get('sessions')[0].aiTabs).toEqual([
+			expect.objectContaining({ saveToHistory: false, showThinking: 'sticky' }),
+		]);
 	});
 
 	it('does not reactivate a session deleted while creation awaits its flush', async () => {

@@ -567,10 +567,10 @@ describe('an agent edit, through the real deferred sessions store', () => {
 		nudge = vi.spyOn(AutoFederationCoordinator.prototype, 'nudge');
 		vi.useFakeTimers();
 	});
-	afterEach(() => {
+	afterEach(async () => {
 		nudge.mockRestore();
 		vi.useRealTimers();
-		stored.cleanup();
+		await stored.cleanup();
 	});
 
 	const agents = () => stored.store.get('sessions') as AgentRecord[];

@@ -374,9 +374,9 @@ export interface SignalDrainDeps {
  * The SIGTERM / SIGINT handler of a foreground host. The first signal drains: it waits up to
  * `graceMs` for the work in flight (chat turns, Auto Runs, group chat rounds, consults, Cue runs)
  * and then stops, so `systemctl stop` or `restart` does not cut a turn off part way. A second
- * signal stops at once. Nothing new is turned away while it waits: the runtime has no switch that
- * refuses new work, so a turn that starts during the grace period is waited for too, up to the
- * same deadline.
+ * signal stops at once. Chat turns and Auto Runs are not held back while it waits (only a
+ * hand-over does that, `requestHostStop` with `hold`), so a turn that starts during the grace
+ * period is waited for too, up to the same deadline.
  *
  * Cue is the exception, because its triggers start work on their own: the first signal starts its
  * drain at once, with the same grace, so no trigger fires while the host waits, and what is queued
@@ -726,14 +726,18 @@ export async function hostStop(
 		return;
 	}
 
-	// With `--wait` a refusal is asked again until the work is gone or the time is up. The host
-	// decides each time, so work that starts while this waits is waited for too.
+	// With `--wait` a refusal is asked again until the work is gone or the time is up. Each ask also
+	// holds new work back (`HAND_OVER_HOLD_MS`); a host that predates the hold is waited for as is.
 	const deadline = deps.now() + (waitSeconds ?? 0) * 1000;
 	let said = false;
 	let reply: HostStopReply;
 	for (;;) {
 		try {
-			reply = await deps.requestStop(userDataDir, { force: options.force });
+			reply = await deps.requestStop(userDataDir, {
+				force: options.force,
+				// A waited-for host starts nothing new, or the wait might never end.
+				...(waitSeconds !== undefined ? { hold: true } : {}),
+			});
 		} catch (error) {
 			fail(
 				options,

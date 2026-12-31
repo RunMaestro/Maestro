@@ -850,6 +850,16 @@ describe('hostedQueuedTurn: @mentions (M7)', () => {
 		expect(sendCrossAgentRequest).not.toHaveBeenCalled();
 	});
 
+	it('hosted: only a message no person typed reaches the host as automated', async () => {
+		seedWithBackend('hosted');
+		for (const automated of [undefined, true]) {
+			const item = queuedMessage({ text: 'hello', automated });
+			await useAgentStore.getState().processQueuedItem('row', item, drainDeps);
+			await flush();
+		}
+		expect(sends().map(([, , action]) => action.automated)).toEqual([undefined, true]);
+	});
+
 	it("hosted: a hand-off goes out when the host's turn ends, with its answer", async () => {
 		seedWithBackend('hosted');
 		const item = queuedMessage({

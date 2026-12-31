@@ -12,7 +12,12 @@ import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { createSafeSend, SafeSendFn } from '../../utils/safe-send';
 import { getStatsDB } from '../../stats';
 import { isStatsCollectionEnabled } from '../../stats/utils';
-import { getDelegationByDay, getDelegationTotals } from '../../stats/usage-dashboard-reads';
+import {
+	getDelegationByDay,
+	getDelegationTotals,
+	getSeasonReview,
+} from '../../stats/usage-dashboard-reads';
+import type { SeasonReviewStats } from '../../../shared/seasonReview';
 import { flushQueryEventsSync, setQueryEventsFlushListener } from '../../stats/query-events-buffer';
 import { recordQueryEvent } from '../../stats/record-query';
 import type {
@@ -322,6 +327,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		'stats:get-delegation-totals',
 		'getDelegationTotals',
 		(range: StatsTimeRange = 'all'): DelegationTotals => getDelegationTotals(range)
+	);
+	registerStatsRead('stats:get-season-review', 'getSeasonReview', (): SeasonReviewStats | null =>
+		settingsStore ? getSeasonReview(settingsStore) : null
 	);
 	registerStatsRead(
 		'stats:get-delegation-by-day',

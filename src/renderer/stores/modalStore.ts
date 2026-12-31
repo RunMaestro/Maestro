@@ -469,6 +469,8 @@ export type ModalId =
 	| 'moveToHost'
 	| 'addHostedAgent'
 	| 'linkStation'
+	| 'remoteDesktopAccess'
+	| 'seasonReview'
 	| 'renameInstance'
 	| 'agentError'
 	| 'reauth'
@@ -480,6 +482,8 @@ export type ModalId =
 	// Search: message search across every agent. The id stays `recall` (the
 	// feature's internal name); the user-facing name is Search.
 	| 'recall'
+	// Quick Chat in a browser. The desktop has a window for it instead.
+	| 'quickChat'
 	// Tasks: every Obsidian-style task in the active agent's vault (Dataview Encore Feature).
 	| 'taskBrowser'
 	| 'fuzzyFileSearch'

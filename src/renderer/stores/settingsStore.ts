@@ -336,6 +336,7 @@ const DEFAULT_DIRECTOR_NOTES_SETTINGS: DirectorNotesSettings = {
 	autoSelectProvider: true,
 	defaultLookbackDays: 7,
 	defaultMode: 'rich',
+	includeComputerHistory: false,
 };
 
 // Uses `let` so the binding updates after loadSettingsStorePrompts() populates the cache
@@ -1944,6 +1945,22 @@ export async function loadAllSettings(): Promise<void> {
 		// Mark settings as loaded even if there was an error (use defaults)
 		useSettingsStore.setState({ settingsLoaded: true });
 	}
+}
+
+/**
+ * Resolves once the first settings load has finished (at once if it already
+ * has). For startup code that runs in parallel with {@link loadAllSettings} and
+ * must not act on the store's initial values. A failed load also settles it.
+ */
+export function whenSettingsLoaded(): Promise<void> {
+	if (useSettingsStore.getState().settingsLoaded) return Promise.resolve();
+	return new Promise((resolve) => {
+		const unsubscribe = useSettingsStore.subscribe((state) => {
+			if (!state.settingsLoaded) return;
+			unsubscribe();
+			resolve();
+		});
+	});
 }
 
 /**

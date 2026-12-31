@@ -9,6 +9,8 @@ import {
 	ModelUsageAccumulator,
 	claudeModelUsage,
 	repriceableSplits,
+	reportedInputTokens,
+	storedReportedInputTokens,
 	withCurrentPrices,
 } from '../../shared/modelUsage';
 import type { ModelTokenUsage, SessionTokenBreakdown } from '../../shared/tokenUsage';
@@ -50,6 +52,24 @@ describe('ModelUsageAccumulator', () => {
 			cacheReadTokens: 10,
 			cacheCreationTokens: 5,
 		});
+	});
+
+	it('prices cache reads once when the records count them inside the input', () => {
+		const record = { inputTokens: 100_000, outputTokens: 500, cacheReadTokens: 90_000 };
+		const cost = (model: string) => {
+			const acc = new ModelUsageAccumulator({ cacheReadsInsideInput: true });
+			acc.add(model, record);
+			const [bucket] = acc.finalize();
+			// The tokens stay as reported; only the price knows better.
+			expect(bucket).toMatchObject({ inputTokens: 100_000, cacheReadTokens: 90_000 });
+			return bucket.costUsd;
+		};
+		// Anthropic bills reads beside the input, OpenAI as a part of it.
+		expect(cost('claude-haiku-4.5')).toBeCloseTo(
+			calculateModelCost({ ...record, inputTokens: 10_000 }, 'claude-haiku-4.5'),
+			12
+		);
+		expect(cost('gpt-5-mini')).toBeCloseTo(calculateModelCost(record, 'gpt-5-mini'), 12);
 	});
 
 	it('merges records whose raw model id normalizes to the same value', () => {
@@ -279,5 +299,39 @@ describe('repriceableSplits', () => {
 			repriceableSplits([bucket(), bucket({ cacheCreation1hTokens: undefined })], false)
 		).toBeUndefined();
 		expect(repriceableSplits([], false)).toBeUndefined();
+	});
+});
+
+describe('reportedInputTokens', () => {
+	it('puts back the cache writes the record says were taken out of its input', () => {
+		expect(reportedInputTokens({ inputTokens: 700, inputCacheWriteTokens: 300 })).toBe(1000);
+	});
+
+	it('returns the stored input for a record without them', () => {
+		const usage = { inputTokens: 700, cacheCreationInputTokens: 300 };
+		expect(reportedInputTokens(usage)).toBe(700);
+	});
+
+	it('is 0 without usage', () => {
+		expect(reportedInputTokens(undefined)).toBe(0);
+	});
+});
+
+describe('storedReportedInputTokens', () => {
+	it.each([
+		['codex', 1000],
+		['copilot-cli', 1000],
+		['claude-code', 700],
+		['opencode', 700],
+		[undefined, 700],
+		[null, 700],
+	])('reads the stored tokens of %s', (agentType, expected) => {
+		expect(
+			storedReportedInputTokens(agentType, { inputTokens: 700, cacheCreationTokens: 300 })
+		).toBe(expected);
+	});
+
+	it('is 0 without tokens', () => {
+		expect(storedReportedInputTokens('codex', undefined)).toBe(0);
 	});
 });

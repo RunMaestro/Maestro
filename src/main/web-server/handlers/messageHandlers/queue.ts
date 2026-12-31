@@ -312,6 +312,7 @@ export function handleEnqueueCommand(
 		// headless host does, so the client's kept bubble and the host's copy are one entry.
 		if (entryId || originHost) enqueueArgs.push(entryId);
 		if (originHost) enqueueArgs.push(originHost);
+		if (originHost && message.automated === true) enqueueArgs.push(true);
 
 		enqueueCommand(...enqueueArgs)
 			.then((result) => {

@@ -161,6 +161,7 @@ type StubUsage = {
 	outputTokens: number;
 	cacheReadTokens?: number;
 	cacheCreationTokens?: number;
+	inputCacheWriteTokens?: number;
 	costUsd?: number;
 	contextWindow?: number;
 	contextWindowReported?: boolean;
@@ -1617,6 +1618,18 @@ describe('StdoutHandler', () => {
 			});
 		});
 
+		it('reports the cache writes each turn took out of its input', () => {
+			const total = (turns: number): StubUsage => ({
+				inputTokens: 700 * turns,
+				outputTokens: 50 * turns,
+				cacheCreationTokens: 300 * turns,
+				inputCacheWriteTokens: 300 * turns,
+			});
+			const { calls } = runUsageSequence('codex', [total(1), total(3)]);
+
+			expect(calls().map((usage) => usage.inputCacheWriteTokens)).toEqual([300, 600]);
+		});
+
 		it('should compute delta on second cumulative call (monotonically increasing)', () => {
 			const { usageSpy, calls, proc } = runUsageSequence('claude-code', [
 				{
@@ -1668,6 +1681,7 @@ describe('StdoutHandler', () => {
 					outputTokens: 900,
 					cacheReadTokens: 350,
 					cacheCreationTokens: 180,
+					inputCacheWriteTokens: 180,
 					costUsd: 0.09,
 					contextWindow: 200000,
 				},
@@ -1682,6 +1696,7 @@ describe('StdoutHandler', () => {
 				outputTokens: 900,
 				cacheReadInputTokens: 350,
 				cacheCreationInputTokens: 180,
+				inputCacheWriteTokens: 180,
 				reasoningTokens: 0,
 			});
 		});
@@ -1753,6 +1768,7 @@ describe('StdoutHandler', () => {
 				outputTokens: 0,
 				cacheReadInputTokens: 0,
 				cacheCreationInputTokens: 0,
+				inputCacheWriteTokens: 0,
 				totalCostUsd: 0,
 				reasoningTokens: 0,
 				contextWindowCorrectionOnly: true,

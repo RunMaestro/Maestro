@@ -26,8 +26,10 @@
 import { canonicalJson } from '../../../shared/canonicalJson';
 import {
 	calculateModelCost,
+	inputForPricing,
 	priceModelSplits,
 	providerDefaultModel,
+	resolveModelPricing,
 	type ModelTokenSplit,
 } from '../../../shared/modelPricing';
 import type { ProviderTokenTotals } from '../../../shared/leaderboardActivity';
@@ -148,6 +150,37 @@ export function upgradeLegacyCodexEntry(entry: CachedSessionStats): CachedSessio
 	};
 }
 
+/** Whether a Copilot reading still holds its cache reads and writes inside the input. */
+function isLegacyCopilotSighting(observed: ObservedSessionStats): boolean {
+	return observed.provider === 'copilot-cli' && !observed.freshInput;
+}
+
+/**
+ * A legacy Copilot reading with fresh input, as a new one has it. Its cost follows
+ * the corrected split when it has one. Without a split the model is unknown, so
+ * the stored cost stands until the conversation is seen again.
+ */
+export function upgradeCopilotSighting(observed: ObservedSessionStats): ObservedSessionStats {
+	if (!isLegacyCopilotSighting(observed)) return observed;
+	const freshInput = (
+		t: Pick<TokenReading, 'inputTokens' | 'cacheReadTokens' | 'cacheCreationTokens'>
+	) => Math.max(0, t.inputTokens - t.cacheReadTokens - t.cacheCreationTokens);
+	const byModel = observed.byModel?.map((split) => ({
+		...split,
+		inputTokens: inputForPricing(
+			freshInput(split),
+			split.cacheReadTokens,
+			resolveModelPricing(split.model)
+		),
+	}));
+	return {
+		...observed,
+		inputTokens: freshInput(observed),
+		...(byModel ? { byModel, costUsd: priceModelSplits(byModel) } : { legacyCost: true as const }),
+		freshInput: true,
+	};
+}
+
 /** An observed dashboard record as a lifetime entry. The dashboard keeps no message count. */
 export function observedAsEntry(observed: ObservedSessionStats): CachedSessionStats {
 	return {
@@ -192,10 +225,27 @@ interface TokenReading {
 	byModel?: ModelTokenSplit[];
 }
 
-/** Whether `a` holds at least every token `b` does. */
-function coversTokens(a: TokenReading, b: TokenReading): boolean {
+/** The two fields a conversation's input and cache writes are counted in. */
+type InputReading = Pick<TokenReading, 'inputTokens' | 'cacheCreationTokens'>;
+
+/**
+ * The input of two merged readings: the larger one. A Codex reading from before
+ * v10 holds its cache writes inside the input, so next to the write count of a
+ * later reading they would be counted twice. For Codex the larger input and
+ * writes TOGETHER are kept, less the writes the merged reading names.
+ */
+function mergedInputTokens(a: InputReading, b: InputReading, provider: string): number {
+	if (provider !== 'codex') return Math.max(a.inputTokens, b.inputTokens);
 	return (
-		a.inputTokens >= b.inputTokens &&
+		Math.max(a.inputTokens + a.cacheCreationTokens, b.inputTokens + b.cacheCreationTokens) -
+		Math.max(a.cacheCreationTokens, b.cacheCreationTokens)
+	);
+}
+
+/** Whether `a` holds at least every token `b` does. */
+function coversTokens(a: TokenReading, b: TokenReading, provider: string): boolean {
+	return (
+		a.inputTokens >= mergedInputTokens(a, b, provider) &&
 		a.outputTokens >= b.outputTokens &&
 		a.cacheReadTokens >= b.cacheReadTokens &&
 		a.cacheCreationTokens >= b.cacheCreationTokens
@@ -208,7 +258,11 @@ function coversTokens(a: TokenReading, b: TokenReading): boolean {
  * a split only when that one holds every token it does; otherwise there is no
  * split to price the merged reading by (undefined), and the larger cost stands.
  */
-export function mergeModelSplits(a: TokenReading, b: TokenReading): ModelTokenSplit[] | undefined {
+export function mergeModelSplits(
+	a: TokenReading,
+	b: TokenReading,
+	provider: string
+): ModelTokenSplit[] | undefined {
 	if (a.byModel && b.byModel) {
 		const byModel = new Map<string, ModelTokenSplit>();
 		for (const split of [...a.byModel, ...b.byModel]) {
@@ -218,7 +272,7 @@ export function mergeModelSplits(a: TokenReading, b: TokenReading): ModelTokenSp
 				kept
 					? {
 							model: split.model,
-							inputTokens: Math.max(kept.inputTokens, split.inputTokens),
+							inputTokens: mergedInputTokens(kept, split, provider),
 							outputTokens: Math.max(kept.outputTokens, split.outputTokens),
 							cacheReadTokens: Math.max(kept.cacheReadTokens, split.cacheReadTokens),
 							cacheCreationTokens: Math.max(kept.cacheCreationTokens, split.cacheCreationTokens),
@@ -232,8 +286,8 @@ export function mergeModelSplits(a: TokenReading, b: TokenReading): ModelTokenSp
 		}
 		return [...byModel.values()];
 	}
-	if (a.byModel) return coversTokens(a, b) ? a.byModel : undefined;
-	if (b.byModel) return coversTokens(b, a) ? b.byModel : undefined;
+	if (a.byModel) return coversTokens(a, b, provider) ? a.byModel : undefined;
+	if (b.byModel) return coversTokens(b, a, provider) ? b.byModel : undefined;
 	return undefined;
 }
 
@@ -251,12 +305,12 @@ export function mergeEntryReadings(
 ): CachedSessionStats {
 	const costA = entryCostUsd(provider, a);
 	const costB = entryCostUsd(provider, b);
-	const byModel = a.cost || b.cost ? undefined : mergeModelSplits(a, b);
+	const byModel = a.cost || b.cost ? undefined : mergeModelSplits(a, b, provider);
 	const { byModel: _byModel, ...rest } = a;
 	return {
 		...rest,
 		messages: Math.max(a.messages, b.messages),
-		inputTokens: Math.max(a.inputTokens, b.inputTokens),
+		inputTokens: mergedInputTokens(a, b, provider),
 		outputTokens: Math.max(a.outputTokens, b.outputTokens),
 		cacheReadTokens: Math.max(a.cacheReadTokens, b.cacheReadTokens),
 		cacheCreationTokens: Math.max(a.cacheCreationTokens, b.cacheCreationTokens),
@@ -303,7 +357,8 @@ export function collectLifetimeConversations(cache: GlobalStatsCache): Map<strin
 			);
 		}
 	}
-	for (const observed of Object.values(cache.observed ?? {})) {
+	for (const stored of Object.values(cache.observed ?? {})) {
+		const observed = upgradeCopilotSighting(stored);
 		const id = observedConversationId(observed);
 		const entry = observedAsEntry(observed);
 		const source: LifetimeUsageSource = observed.origin === 'remote' ? 'remote' : 'local';
@@ -637,7 +692,12 @@ export function mergeObservedSessions(
 			changed = true;
 			continue;
 		}
-		const merged = mergeObservedReadings(previous, record);
+		const upgraded = upgradeCopilotSighting(previous);
+		const merged = mergeObservedReadings(upgraded, record);
+		if (upgraded.legacyCost && !merged.byModel) {
+			if (coversTokens(record, upgraded, record.provider)) merged.costUsd = record.costUsd;
+			else merged.legacyCost = true;
+		}
 		if (sameObservedReading(previous, merged)) {
 			// Nothing new; still note when it was last seen, without a write.
 			previous.observedAt = Math.max(previous.observedAt, record.observedAt);
@@ -659,11 +719,11 @@ function mergeObservedReadings(
 	previous: ObservedSessionStats,
 	record: ObservedSessionStats
 ): ObservedSessionStats {
-	const byModel = mergeModelSplits(previous, record);
+	const byModel = mergeModelSplits(previous, record, record.provider);
 	const { byModel: _byModel, ...rest } = record;
 	return {
 		...rest,
-		inputTokens: Math.max(previous.inputTokens, record.inputTokens),
+		inputTokens: mergedInputTokens(previous, record, record.provider),
 		outputTokens: Math.max(previous.outputTokens, record.outputTokens),
 		cacheReadTokens: Math.max(previous.cacheReadTokens, record.cacheReadTokens),
 		cacheCreationTokens: Math.max(previous.cacheCreationTokens, record.cacheCreationTokens),
@@ -685,6 +745,8 @@ function sameObservedReading(kept: ObservedSessionStats, merged: ObservedSession
 		// A cent of float noise between two pricings of the same conversation is no news.
 		Math.abs(merged.costUsd - kept.costUsd) <= 0.005 &&
 		merged.lastActiveMs === kept.lastActiveMs &&
+		merged.freshInput === kept.freshInput &&
+		merged.legacyCost === kept.legacyCost &&
 		canonicalJson(merged.byModel ?? null) === canonicalJson(kept.byModel ?? null) &&
 		canonicalJson(merged.cost ?? null) === canonicalJson(kept.cost ?? null)
 	);

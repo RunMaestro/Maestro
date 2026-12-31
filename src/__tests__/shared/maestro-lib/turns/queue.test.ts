@@ -118,6 +118,16 @@ describe('decideSubmit', () => {
 		).toBe('queue');
 	});
 
+	it('starts nothing while the host hands its directory over, and runs the head once that clears', () => {
+		const forced = item('a', 't1', { forceParallel: true, readOnly: true });
+		expect(decideSubmit(forced, { ...view(), holdsAll: true })).toBe('queue');
+		expect(chooseNext({ ...view([], [forced]), holdsAll: true })).toEqual({
+			action: 'wait',
+			item: forced,
+		});
+		expect(chooseNext(view([], [forced]))).toEqual({ action: 'dispatch', item: forced });
+	});
+
 	it('queues behind a busy tab, forced parallel or not', () => {
 		expect(decideSubmit(item('a', 't1'), view([{ tabId: 't1' }]))).toBe('queue');
 		expect(decideSubmit(item('a', 't1', { forceParallel: true }), view([{ tabId: 't1' }]))).toBe(

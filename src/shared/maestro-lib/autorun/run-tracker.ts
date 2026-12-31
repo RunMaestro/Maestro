@@ -18,6 +18,7 @@
  *     tokens again with each one.
  */
 
+import { reportedInputTokens } from '../../modelUsage';
 import { stripAnsiCodes } from '../../stringUtils';
 import { describeToolActivity } from '../../toolActivityLabel';
 import { asRecord } from '../../typeGuards';
@@ -168,7 +169,7 @@ export function runUsageTotals(run: AutoRunRun): AutoRunUsageTotals {
 		costUsd: 0,
 	};
 	for (const usage of Object.values(run.usageByProcess)) {
-		totals.inputTokens += usage.inputTokens || 0;
+		totals.inputTokens += reportedInputTokens(usage);
 		totals.outputTokens += usage.outputTokens || 0;
 		totals.cacheReadTokens += usage.cacheReadInputTokens || 0;
 		totals.costUsd += usage.totalCostUsd || 0;

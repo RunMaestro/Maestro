@@ -248,10 +248,11 @@ describe('useAgentExecution', () => {
 			onDataHandler?.(targetSessionId, 'Hello ');
 			onDataHandler?.(targetSessionId, 'world');
 			onSessionIdHandler?.(targetSessionId, 'agent-session-123');
-			onUsageHandler?.(targetSessionId, baseUsage);
+			onUsageHandler?.(targetSessionId, { ...baseUsage, inputCacheWriteTokens: 5 });
 			onUsageHandler?.(targetSessionId, {
 				...baseUsage,
 				inputTokens: 2,
+				inputCacheWriteTokens: 7,
 				outputTokens: 3,
 				totalCostUsd: 0.02,
 			});
@@ -268,6 +269,7 @@ describe('useAgentExecution', () => {
 			usageStats: {
 				...baseUsage,
 				inputTokens: 3,
+				inputCacheWriteTokens: 12,
 				outputTokens: 5,
 				totalCostUsd: 0.03,
 				reasoningTokens: undefined,

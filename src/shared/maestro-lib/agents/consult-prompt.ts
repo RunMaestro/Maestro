@@ -198,9 +198,13 @@ export function crossAgentTerminationNote(
 	return null;
 }
 
-/** Label for a consult tab on the target: signals an inbound consult + who from. */
-export function buildConsultTabName(sourceAgentName: string): string {
-	return `↩ ${sourceAgentName}`;
+/**
+ * Label for a consult tab on the target: signals an inbound consult, who it is
+ * from, and (when known) what it is about, e.g. `↩ Pedsidian Refusal Side-Step`.
+ * A tab opened by another agent's `dispatch --new-tab` carries the same label.
+ */
+export function buildConsultTabName(sourceAgentName: string, subject = ''): string {
+	return subject ? `↩ ${sourceAgentName} ${subject}` : `↩ ${sourceAgentName}`;
 }
 
 /** What {@link buildConsultHistoryEntry} derives the target's History entry from. */

@@ -25,7 +25,7 @@ const bool = (value: unknown): boolean | undefined =>
 const num = (value: unknown): number | undefined =>
 	typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
-function stringMap(value: unknown): Record<string, string> | undefined {
+export function stringMap(value: unknown): Record<string, string> | undefined {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
 	const entries = Object.entries(value).filter(
 		(entry): entry is [string, string] => typeof entry[1] === 'string'

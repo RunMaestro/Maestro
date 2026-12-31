@@ -390,14 +390,23 @@ export function Modal({
 	// the app beside it, and stealing the caret out of the composer would undo that.
 	useEffect(() => {
 		if (hidden || isFloating) return;
-		requestAnimationFrame(() => {
+		const focusedAtOpen = document.activeElement;
+		const frame = requestAnimationFrame(() => {
+			// The content can move focus before this frame runs (a step that hands
+			// focus to its heading). That choice is newer than this one, so it stands.
+			const container = containerRef.current;
+			const focused = document.activeElement;
+			const contentTookFocus =
+				focused !== focusedAtOpen && focused !== container && container?.contains(focused);
+			if (contentTookFocus) return;
 			if (initialFocusRef?.current) {
 				initialFocusRef.current.focus();
 			} else {
 				// Focus the container for keyboard accessibility
-				containerRef.current?.focus();
+				container?.focus();
 			}
 		});
+		return () => cancelAnimationFrame(frame);
 	}, [hidden, isFloating, initialFocusRef]);
 
 	const handleBackdropClick = (e: React.MouseEvent) => {

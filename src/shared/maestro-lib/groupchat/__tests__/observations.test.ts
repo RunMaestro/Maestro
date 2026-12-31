@@ -531,7 +531,15 @@ describe('group chat engine: observations of a running turn', () => {
 						agentId: role === 'participant' ? agentId : 'grok',
 					})),
 				});
-				engine.usageReported(processId, usage({ contextWindow, inputTokens: 100000 }));
+				engine.usageReported(
+					processId,
+					usage({
+						contextWindow,
+						inputTokens: 100000,
+						// The Codex parser takes its cache writes out of the input and says how many.
+						...(agentId === 'codex' ? { inputCacheWriteTokens: 100 } : {}),
+					})
+				);
 				await engine.drainUsageUpdates();
 
 				const observed =

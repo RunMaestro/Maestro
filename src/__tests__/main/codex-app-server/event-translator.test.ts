@@ -142,6 +142,7 @@ describe('CodexAppServerEventTranslator', () => {
 					usage: {
 						input_tokens: total.inputTokens,
 						cached_input_tokens: total.cachedInputTokens,
+						cache_write_input_tokens: total.cacheWriteInputTokens,
 						output_tokens: total.outputTokens,
 						reasoning_output_tokens: total.reasoningOutputTokens,
 					},
@@ -257,6 +258,7 @@ describe('CodexAppServerEventTranslator', () => {
 				usage: {
 					input_tokens: total.inputTokens - baseline.inputTokens,
 					cached_input_tokens: total.cachedInputTokens - baseline.cachedInputTokens,
+					cache_write_input_tokens: total.cacheWriteInputTokens - baseline.cacheWriteInputTokens,
 					output_tokens: total.outputTokens - baseline.outputTokens,
 					reasoning_output_tokens: total.reasoningOutputTokens - baseline.reasoningOutputTokens,
 				},
@@ -375,24 +377,32 @@ describe('CodexAppServerEventTranslator', () => {
 					usage: {
 						input_tokens: 100,
 						cached_input_tokens: 0,
+						cache_write_input_tokens: 0,
 						output_tokens: 40,
 						reasoning_output_tokens: 10,
 					},
 				},
 			]);
-			expect(update({ inputTokens: 1300, cachedInputTokens: 150, outputTokens: 90 })).toEqual([
+			const second = {
+				inputTokens: 1300,
+				cachedInputTokens: 150,
+				cacheWriteInputTokens: 30,
+				outputTokens: 90,
+			};
+			expect(update(second)).toEqual([
 				{
 					type: CODEX_CALL_USAGE_LINE_TYPE,
 					usage: {
 						input_tokens: 200,
 						cached_input_tokens: 150,
+						cache_write_input_tokens: 30,
 						output_tokens: 50,
 						reasoning_output_tokens: 0,
 					},
 				},
 			]);
 			// A repeat of the same total spent nothing new.
-			expect(update({ inputTokens: 1300, cachedInputTokens: 150, outputTokens: 90 })).toEqual([]);
+			expect(update(second)).toEqual([]);
 		});
 
 		it('sends nothing for an update outside the active turn', () => {
@@ -442,6 +452,7 @@ describe('CodexAppServerEventTranslator', () => {
 					usage: {
 						input_tokens: 200,
 						cached_input_tokens: 150,
+						cache_write_input_tokens: 30,
 						output_tokens: 50,
 						reasoning_output_tokens: 7,
 					},
@@ -450,10 +461,10 @@ describe('CodexAppServerEventTranslator', () => {
 			expect(event).toMatchObject({
 				type: 'system',
 				callUsage: {
-					inputTokens: 200,
+					inputTokens: 170,
 					outputTokens: 50,
 					cacheReadInputTokens: 150,
-					cacheCreationInputTokens: 0,
+					cacheCreationInputTokens: 30,
 				},
 			});
 			expect(event?.usage).toBeUndefined();
@@ -718,6 +729,7 @@ describe('CodexAppServerEventTranslator', () => {
 					usage: {
 						input_tokens: 10,
 						cached_input_tokens: 0,
+						cache_write_input_tokens: 0,
 						output_tokens: 0,
 						reasoning_output_tokens: 0,
 					},

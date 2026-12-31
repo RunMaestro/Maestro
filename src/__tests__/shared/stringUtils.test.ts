@@ -10,6 +10,7 @@ import {
 	safeDecodeURIComponent,
 	stripAnsiCodes,
 	stripBlankLineEdges,
+	markdownFenceFor,
 } from '../../shared/stringUtils';
 
 describe('stripBlankLineEdges', () => {
@@ -386,5 +387,12 @@ describe('revealHiddenCharacters', () => {
 	it('keeps visible characters, including non-ASCII ones and plain spaces', () => {
 		const visible = `caf${ch(0xe9)} ${ch(0x65e5)}${ch(0x672c)} ${ch(0x1f600)}${ch(0xa0)}x`;
 		expect(revealHiddenCharacters(visible)).toEqual({ text: visible, hiddenCount: 0 });
+	});
+});
+
+describe('markdownFenceFor', () => {
+	it('is three backticks unless the body has a longer run', () => {
+		expect(markdownFenceFor('plain')).toBe('```');
+		expect(markdownFenceFor('a ```` b')).toBe('`````');
 	});
 });

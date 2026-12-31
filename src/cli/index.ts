@@ -56,7 +56,7 @@ import type * as HostChunk from './commands/chunks/host';
 import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
 import type * as RunnersChunk from './commands/chunks/runners';
-import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
+import { isSeasonReviewOpen, resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
 
 const EXIT_INVALID_USAGE = 2;
 
@@ -285,6 +285,7 @@ const switchMode = lazyFn('core', 'switchMode');
 const interrupt = lazyFn('peer', 'interrupt');
 const tabCmd = lazyNs('peer', 'tabCmd');
 const setBookmark = lazyFn('extra', 'setBookmark');
+const clearError = lazyFn('extra', 'clearError');
 const setTheme = lazyFn('extra', 'setTheme');
 const gloss = lazyFn('extra', 'gloss');
 const themeCmd = lazyNs('extra', 'themeCmd');
@@ -309,6 +310,7 @@ const runLiteCommand = lazyFn('core', 'runLiteCommand');
 const gitCommand = lazyFn('core', 'gitCommand');
 const runPlaybookLazy = lazyFn('runners', 'runPlaybookLazy');
 const goalRunLazy = lazyFn('runners', 'goalRunLazy');
+const goalVerifyLazy = lazyFn('runners', 'goalVerifyLazy');
 const runDocLazy = lazyFn('runners', 'runDocLazy');
 // Injected at build time by scripts/build-cli.mjs via esbuild `define`.
 // The typeof guard keeps non-esbuild execution paths (ts-node, plain tsc output) from
@@ -542,10 +544,13 @@ registerSubcommands(program, {
 	'goal-run <agent-id> <goal>': [
 		'Launch a Goal-Driven Auto Run: pursue a free-text goal until done',
 		{
-			'--exit-criteria <text>': 'What "done" looks like and when to declare a deadlock',
+			'--exit-criteria <text>':
+				'What "done" looks like and when to declare a deadlock (guides the agent; not enforced)',
+			'--verify <command>':
+				'Command Maestro runs when the agent says it is done; only exit code 0 completes the run',
 			'--max-iterations <n>': 'Cap iterations (default: infinite)',
 			'--persist <window>':
-				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap)',
+				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap). With --verify, each claim is still checked and the last one decides how the run ends',
 			'--no-history': 'Do not write history entries',
 			'--json': JSONL_DESC,
 			'--verbose': 'Show full prompt sent to agent on each iteration',
@@ -555,6 +560,13 @@ registerSubcommands(program, {
 		},
 		(agentId: string, goal: string, options: Record<string, unknown>) =>
 			goalRunLazy(agentId, goal, options),
+	],
+	// Try a goal run's --verify command first
+	'goal-verify <agent-id> <command>': [
+		"Test a goal run's --verify command in the agent's directory, on its own host",
+		{ '--json': 'Output as a JSON line (for scripting)' },
+		(agentId: string, command: string, options: Record<string, unknown>) =>
+			goalVerifyLazy(agentId, command, options),
 	],
 	'run-doc <docs...>': [
 		'Run one or more Auto Run documents headlessly (no saved playbook required)',
@@ -2378,6 +2390,8 @@ registerSubcommands(
 				'-l, --limit <n>': 'Maximum entries to show (default: 100)',
 				'-s, --search <text>':
 					'Only entries whose summary, response, tab name, agent name, or sender match <text>',
+				'-g, --group <group...>':
+					'Only agents in these Left Bar groups (name or id, or "ungrouped"); includes nested groups',
 			},
 			directorNotesHistory,
 		],
@@ -2784,7 +2798,8 @@ registerSubcommands(
 				'-t, --type <type>': [`Agent type (${CREATE_AGENT_TYPES.join(', ')})`, 'claude-code'],
 				'--kind <kind>': 'Session kind: agent (default) | conversation (Studio quick thread)',
 				'-g, --group <id>': 'Group ID to assign the agent to',
-				'--nudge <message>': 'Nudge message appended to every user message',
+				'--nudge <message>':
+					'Nudge message appended to every message you type (not to dispatch or automation)',
 				'--new-session-message <message>': 'Message prefixed to first message in new sessions',
 				'--custom-path <path>': 'Custom binary path for the agent',
 				'--custom-args <args>': 'Custom CLI arguments for the agent',
@@ -2916,7 +2931,8 @@ registerSubcommands(
 				'--ssh-cwd <path>': 'Working directory override on the SSH remote',
 				'--sync-history-to-remote <bool>':
 					'Sync history entries to .maestro/history/ on the remote host (true/false)',
-				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
+				'--nudge <message>':
+					'Nudge message appended to every message you type (not to dispatch or automation; empty string clears)',
 				'--new-session-message <message>':
 					'Message prefixed to the first message of new sessions (empty string clears)',
 				'--custom-path <path>': 'Override the agent binary path (empty string clears)',
@@ -2987,6 +3003,10 @@ registerSubcommands(
 			"Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's with --tab",
 			{ '--tab <tab-id>': 'Stop only this tab (exact id, unique prefix, or "active")' },
 			(agentId, options) => interrupt(agentId, options),
+		],
+		'clear-error <agent-id>': [
+			"Clear an agent's errors on every tab, like Clear Error in the Left Bar right-click menu",
+			(agentId, options) => clearError(agentId, options),
 		],
 	},
 	{ json: true }
@@ -3617,12 +3637,21 @@ registerSubcommands(
 			},
 			(options) => chCmd.computerHistoryApps(options),
 		],
+		overview: [
+			'What you worked on, day by day: time per app, threads of work, open items (untrusted content)',
+			{
+				'--since <time>':
+					'Start, widened to its whole local day: 1d, 1w, ISO-8601, or epoch (default today)',
+				'--until <time>': 'End (default now)',
+			},
+			(options) => chCmd.computerHistoryOverview(options),
+		],
 		digests: [
-			'List 15-minute digests and 6-hour roll-ups (agent-written, untrusted content)',
+			'List 15-minute digests, 6-hour roll-ups, and daily digests (agent-written, untrusted content)',
 			{
 				'--since <time>': 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)',
 				'--until <time>': 'End (default now)',
-				'--kind <kind>': '15m | 6h (default both)',
+				'--kind <kind>': '15m | 6h | day (default all)',
 				'--grep <regex>': 'Case-insensitive regex over each digest summary (literal when invalid)',
 			},
 			(options) => chCmd.computerHistoryDigests(options),
@@ -3705,7 +3734,7 @@ registerSubcommands(
 				'--digests <on|off>': 'Have an agent write 15-minute digests (off by default)',
 				'--digest-agent <id>': 'Agent that writes digests (empty string clears it)',
 				'--digest-rollup <on|off>':
-					'Also write 6-hour roll-ups from the 15-minute digests (default on)',
+					'Also write 6-hour roll-ups and daily digests from the 15-minute digests (default on)',
 			},
 			(options) => chCmd.computerHistoryConfig(options),
 		],
@@ -3982,6 +4011,9 @@ registerSubcommands(pianola, {
 			'--tab <id>': undefined,
 			'--severity <level>': undefined,
 			'--requested-action <text>': undefined,
+			'+--option <label:value>':
+				'An answer button on the card (repeatable); choosing it resolves the ask with value (on a high or critical ask it fills the answer, and Decide resolves it)',
+			'--recommended <value>': 'Mark the --option that has this value as recommended',
 			'--distinct': undefined,
 			'--json': undefined,
 		},
@@ -4967,6 +4999,17 @@ withJson(
 		),
 	'Output rows as JSON instead of a tab-separated table'
 ).action(statsCmd.statsQuery);
+
+// Offered from December 1 to January 15 only, so the rest of the year no help lists it.
+withJson(
+	encoreCommand(program, 'stats-season', 'usageStats', {
+		...encoreFlags,
+		usageStats: encoreFlags.usageStats && isSeasonReviewOpen(),
+	}).description(
+		"Show the year's stats and cast behind the Season in Review film (December 1 to January 15)"
+	),
+	'Output the stats and the film plan as JSON'
+).action(statsCmd.statsSeason);
 
 const statsCommands: SubcommandMap = {
 	'stats-delegation': [

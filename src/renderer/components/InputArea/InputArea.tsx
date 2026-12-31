@@ -113,6 +113,7 @@ function liveContextUsageSliceEqual(
 		ua.outputTokens === ub.outputTokens &&
 		ua.cacheReadInputTokens === ub.cacheReadInputTokens &&
 		ua.cacheCreationInputTokens === ub.cacheCreationInputTokens &&
+		ua.inputCacheWriteTokens === ub.inputCacheWriteTokens &&
 		ua.contextWindow === ub.contextWindow &&
 		ua.contextWindowResolved === ub.contextWindowResolved &&
 		ua.absoluteUsage?.inputTokens === ub.absoluteUsage?.inputTokens &&

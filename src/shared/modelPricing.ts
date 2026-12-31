@@ -106,10 +106,9 @@ function round6(n: number): number {
  * - `anthropic`: cache reads BESIDE input. A missing write rate is 1.25x input
  *   (5-minute) and 2x input (1-hour, which Claude Code writes).
  * - `openai`, `xai`: cache reads INSIDE input (`CACHE_READ_SUBSET_OF_INPUT`).
- *   OpenAI publishes a write rate for GPT-6 / 5.6; Codex reports
- *   `cache_write_input_tokens`, but its parser does not carry the field yet, so
- *   that rate is inert until it does (and whether those writes are also a
- *   subset of input must be checked then).
+ *   OpenAI publishes a cache write rate for most models from GPT-5.6 on. Codex counts the
+ *   writes inside `input_tokens` as well, and `splitCodexInput` takes them out, so
+ *   a model with no write rate bills them as the ordinary input they are.
  * - `google`: reads BESIDE input, as Antigravity's envelope reports them
  *   (verified on a live `agy` 1.5.20 run: `input_tokens: 2209,
  *   cache_read_tokens: 12968, total_tokens: 2248`). The raw Gemini API counts
@@ -135,7 +134,7 @@ export function buildPricing(rates: ModelRates): PricingConfig {
 		INPUT_PER_MILLION: input,
 		OUTPUT_PER_MILLION: output,
 		CACHE_READ_PER_MILLION: cacheRead,
-		CACHE_CREATION_PER_MILLION: rates.cacheWrite ?? 0,
+		CACHE_CREATION_PER_MILLION: rates.cacheWrite ?? (provider === 'openai' ? input : 0),
 	};
 	if (provider === 'openai' || provider === 'xai') pricing.CACHE_READ_SUBSET_OF_INPUT = true;
 	return pricing;
@@ -310,6 +309,17 @@ export function resolveModelPricing(modelId?: string | null): PricingConfig {
 }
 
 /**
+ * Agents whose usage records count cached input tokens INSIDE `inputTokens`,
+ * whatever model they run. A dashboard breakdown reduces their input to the fresh
+ * part (so every provider's token fields add up the same way); pricing puts the
+ * reads back where the model's rates expect them ({@link inputForPricing}).
+ */
+export const CACHE_READ_INSIDE_INPUT_AGENTS: ReadonlySet<string> = new Set([
+	'codex',
+	'copilot-cli',
+]);
+
+/**
  * The model a provider's turns ran when the stats row names none: an agent with
  * no `customModel` runs the provider's own default, and a deleted agent leaves
  * only its agent type in the stats rows.
@@ -341,11 +351,29 @@ export function resolveAgentPricing(
 	agentType?: string | null
 ): PricingConfig {
 	const providerDefault = agentType ? PROVIDER_DEFAULT_MODEL[agentType] : undefined;
-	return (
+	const pricing =
 		matchModelPricing(modelId) ??
 		(providerDefault ? MODEL_PRICING[providerDefault] : undefined) ??
-		DEFAULT_MODEL_PRICING
-	);
+		DEFAULT_MODEL_PRICING;
+	// The rates belong to the model, the way tokens are counted to the agent:
+	// Copilot counts a Claude model's cache reads inside the input as well.
+	return !pricing.CACHE_READ_SUBSET_OF_INPUT &&
+		agentType &&
+		CACHE_READ_INSIDE_INPUT_AGENTS.has(agentType)
+		? { ...pricing, CACHE_READ_SUBSET_OF_INPUT: true }
+		: pricing;
+}
+
+/**
+ * The input count `pricing` bills correctly, from one with the cache reads taken
+ * out: they go back in for a model whose rates expect them there.
+ */
+export function inputForPricing(
+	freshInputTokens: number,
+	cacheReadTokens: number,
+	pricing: PricingConfig
+): number {
+	return pricing.CACHE_READ_SUBSET_OF_INPUT ? freshInputTokens + cacheReadTokens : freshInputTokens;
 }
 
 /**

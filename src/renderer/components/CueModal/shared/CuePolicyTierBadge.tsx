@@ -1,7 +1,7 @@
 /**
  * CuePolicyTierBadge + getPolicyTierMeta - single source of truth for Cue
  * policy tier labels, colors, border styles, and icons across CueSafetyTab,
- * CueEscalationDrawer, PolicyDiagnosticChip, and CuePolicyConsentModal.
+ * CueSafetyFindings, CueEscalationDrawer, and CuePolicyConsentModal.
  */
 
 import { memo } from 'react';

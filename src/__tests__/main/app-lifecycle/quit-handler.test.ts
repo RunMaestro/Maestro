@@ -90,6 +90,11 @@ vi.mock('../../../main/cue/cue-executor', () => ({
 	stopAllCueRuns: (...args: unknown[]) => mockStopAllCueRuns(...args),
 }));
 
+const mockCancelAllGoalVerify = vi.fn();
+vi.mock('../../../main/utils/goal-verify-runner', () => ({
+	cancelAllGoalVerify: (...args: unknown[]) => mockCancelAllGoalVerify(...args),
+}));
+
 // Mock the multi-window persistence helper so we can assert the quit handler
 // snapshots the layout during cleanup without exercising the helper internals
 // (those are covered by window-state-persistence.test.ts).
@@ -601,6 +606,7 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(deps.stopSessionCleanup).toHaveBeenCalled();
 			// Cue processes (tracked separately) must be killed before ProcessManager.killAll
 			expect(mockStopAllCueRuns).toHaveBeenCalled();
+			await vi.waitFor(() => expect(mockCancelAllGoalVerify).toHaveBeenCalled(), { interval: 5 });
 			expect(mockProcessManager.killAll).toHaveBeenCalled();
 			const cueOrder = mockStopAllCueRuns.mock.invocationCallOrder[0];
 			const killOrder = mockProcessManager.killAll.mock.invocationCallOrder[0];
@@ -1341,6 +1347,18 @@ describe('app-lifecycle/quit-handler', () => {
 				args: ['--flag'],
 				targetPath: '/usr/bin/maestro',
 			});
+		});
+
+		it('drops --attach-host, so restarting an attached app takes the host over', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '',
+					argv: ['--flag', '--attach-host'],
+				}).args
+			).toEqual(['--flag']);
 		});
 
 		it('drops maestro:// and maestro: deep link URLs from relaunch args while keeping persistent flags like --lite', async () => {

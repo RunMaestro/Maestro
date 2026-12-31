@@ -52,7 +52,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { releaseCascadeLock, takeCascadeLock } from './lib/cascade-lock.mjs';
+import {
+	LAND_LOCK,
+	releaseCascadeLock,
+	runningCascadePid,
+	takeCascadeLock,
+} from './lib/cascade-lock.mjs';
 import {
 	COMMAND_TURN,
 	STAGES,
@@ -66,7 +71,13 @@ import {
 	syncProblem,
 	unpushedProblem,
 } from './lib/cascade-plan.mjs';
-import { PR_FIELDS, recentPrSearch, reviewPrompt, triagePrs } from './lib/cascade-prs.mjs';
+import {
+	PR_FIELDS,
+	recentPrSearch,
+	reviewPrompt,
+	settlePrs,
+	triagePrs,
+} from './lib/cascade-prs.mjs';
 import { newRun, reportBlocks, runNotes } from './lib/cascade-report.mjs';
 import { agentsIn } from './lib/checkout-agents.mjs';
 import { kickoffArgs, takeQueuedRelease } from './lib/release-queue.mjs';
@@ -80,6 +91,8 @@ const TAB_NAME = 'Cascade';
 const TAB_VISIBLE_TIMEOUT_MS = 30_000;
 const PUSH_TIMEOUT_MS = 60 * 60 * 1000;
 const MERGEABLE_TIMEOUT_MS = 60_000;
+/** The queue gives CI an hour per group of PRs, and a failed group is tested again. */
+const QUEUE_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 const MODAL_ID = 'cascade';
 /** Cue holds a slot for as long as a stopped cascade waits for an answer. */
 const RETRY_WAIT_MS = 30 * 60 * 1000;
@@ -267,6 +280,15 @@ function isPushRunning() {
 	});
 }
 
+/** A lander that started first may still land commits. A new one does not start during a cascade. */
+function waitForLander(stage) {
+	const deadline = Date.now() + WAIT_TIMEOUT_SEC * 1000;
+	for (let pid; (pid = runningCascadePid(LAND_LOCK)); spawnSync('sleep', ['10'])) {
+		report(stage, { activity: `Waiting for the lander (pid ${pid})` });
+		if (Date.now() >= deadline) throw new Stop(`the lander (pid ${pid}) did not finish`);
+	}
+}
+
 /** Until a running push ends, git cannot say whether a stage passed or what it still needs. */
 function waitForPush(stage) {
 	const deadline = Date.now() + PUSH_TIMEOUT_MS;
@@ -309,19 +331,52 @@ function readPrs({ branch }) {
 	return triagePrs(prs, writers);
 }
 
-const isMerged = (pr) =>
-	gh('pr', 'view', String(pr.number), '--json', 'state', '--jq', '.state') === 'MERGED';
+/** Each PR's state and its place in the merge queue, by number. */
+function prStates(prs) {
+	const fields = `number state isInMergeQueue
+		timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+			nodes { ... on RemovedFromMergeQueueEvent { createdAt } }
+		}`;
+	const query = `query($owner: String!, $repo: String!) {
+		repository(owner: $owner, name: $repo) {
+			${prs.map((pr) => `pr${pr.number}: pullRequest(number: ${pr.number}) { ${fields} }`).join('\n')}
+		}
+	}`;
+	const vars = ['-F', 'owner={owner}', '-F', 'repo={repo}'];
+	const { data } = JSON.parse(gh('api', 'graphql', ...vars, '-f', `query=${query}`));
+	return new Map(
+		Object.values(data.repository).map((pr) => [
+			pr.number,
+			{ ...pr, leftQueueAt: pr.timelineItems.nodes[0]?.createdAt },
+		])
+	);
+}
+
+/** Wait until the merge queue has merged or dropped every PR it holds. */
+function waitForMergeQueue(stage, prs) {
+	const deadline = Date.now() + QUEUE_TIMEOUT_MS;
+	for (;;) {
+		const states = prStates(prs);
+		const queued = prs.filter((pr) => states.get(pr.number).isInMergeQueue);
+		if (queued.length === 0 || Date.now() >= deadline) return states;
+		const activity = `Waiting for the merge queue (${queued.map((pr) => `#${pr.number}`).join(', ')})`;
+		log(`${stage.branch}: ${activity}`);
+		report(stage, { activity });
+		spawnSync('sleep', ['30']);
+	}
+}
 
 /** Have the agent review the branch's PRs and merge the good ones. */
 function takePrs(stage) {
 	const { review, held } = readPrs(stage);
+	let prs = { merged: [], declined: [], held };
 	if (review.length > 0) {
+		const since = Date.now();
 		sendCommand(stage, reviewPrompt(stage.branch, review), `PR review (${review.length})`);
+		prs = settlePrs(review, held, waitForMergeQueue(stage, review), since);
 		waitForPush(stage);
 	}
-	const merged = review.filter(isMerged);
-	const declined = review.filter((pr) => !merged.includes(pr));
-	report(stage, { prs: { merged: [...stage.run.prs.merged, ...merged], declined, held } });
+	report(stage, { prs: { ...prs, merged: [...stage.run.prs.merged, ...prs.merged] } });
 }
 
 /** Bring the checkout up to origin. Git refuses when that would touch uncommitted work. */
@@ -365,6 +420,7 @@ function runStage(stage) {
 		if (problem) throw new Stop(problem, { agentId: stage.agent.id, tabId: stage.tabId });
 	};
 	report(stage, { status: 'active', startedAt: Date.now() });
+	waitForLander(stage);
 	for (const agent of [...stage.neighbors, stage.agent]) {
 		report(stage, { activity: `Waiting for ${agent.name} to go idle` });
 		waitForIdle(agent);

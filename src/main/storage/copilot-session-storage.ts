@@ -28,6 +28,7 @@ import { BaseSessionStorage } from './base-session-storage';
 import { isExpectedRemoteError } from './remote-error-utils';
 import { ModelUsageAccumulator } from '../../shared/modelUsage';
 import type { ModelTokenUsage } from '../../shared/tokenUsage';
+import { splitCopilotInput } from '../../shared/copilotTokenUsage';
 
 const LOG_CONTEXT = '[CopilotSessionStorage]';
 
@@ -241,7 +242,7 @@ function parseEvents(content: string): ParsedCopilotSessionData {
 		cacheCreationTokens: 0,
 		durationSeconds: 0,
 	};
-	const modelAcc = new ModelUsageAccumulator();
+	const modelAcc = new ModelUsageAccumulator({ cacheReadsInsideInput: true });
 
 	for (const line of content.split(/\r?\n/)) {
 		if (!line.trim()) continue;
@@ -285,16 +286,15 @@ function parseEvents(content: string): ParsedCopilotSessionData {
 			if (entry.type === 'session.shutdown') {
 				const modelMetrics = entry.data?.modelMetrics || {};
 				for (const [modelId, metric] of Object.entries(modelMetrics)) {
-					stats.inputTokens += metric.usage?.inputTokens || 0;
-					stats.outputTokens += metric.usage?.outputTokens || 0;
-					stats.cacheReadTokens += metric.usage?.cacheReadTokens || 0;
-					stats.cacheCreationTokens += metric.usage?.cacheWriteTokens || 0;
-					modelAcc.add(modelId, {
-						inputTokens: metric.usage?.inputTokens || 0,
+					const tokens = {
+						...splitCopilotInput(metric.usage),
 						outputTokens: metric.usage?.outputTokens || 0,
-						cacheReadTokens: metric.usage?.cacheReadTokens || 0,
-						cacheCreationTokens: metric.usage?.cacheWriteTokens || 0,
-					});
+					};
+					stats.inputTokens += tokens.inputTokens;
+					stats.outputTokens += tokens.outputTokens;
+					stats.cacheReadTokens += tokens.cacheReadTokens;
+					stats.cacheCreationTokens += tokens.cacheCreationTokens;
+					modelAcc.add(modelId, tokens);
 				}
 				if (entry.data?.sessionDurationMs) {
 					stats.durationSeconds = Math.max(0, Math.floor(entry.data.sessionDurationMs / 1000));

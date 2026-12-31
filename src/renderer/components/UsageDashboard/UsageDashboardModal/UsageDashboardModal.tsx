@@ -99,6 +99,7 @@ export function UsageDashboardModal({
 	const cueTabEnabled = useSettingsStore(
 		(s) => s.encoreFeatures.maestroCue && s.encoreFeatures.usageStats
 	);
+	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures.pianola);
 	const hasProviderUsage = useAvailableQuotaSources().length > 0 && usageStatsTabEnabled;
 	useQuotaTabDiscovery(isOpen, usageStatsTabEnabled);
 
@@ -248,8 +249,9 @@ export function UsageDashboardModal({
 				// `byLocation` may be absent from a payload cached or served by an
 				// older main; it must not take the whole dashboard down.
 				hasRemoteQueries: (data?.byLocation?.remote ?? 0) > 0,
+				pianolaEnabled,
 			}),
-		[viewMode, hasWorktreeAnalytics, data]
+		[viewMode, hasWorktreeAnalytics, data, pianolaEnabled]
 	);
 	const { handleTabKeyDown, handleSectionKeyDown, navigateToSection, setSectionRef } =
 		useUsageDashboardKeyboard({

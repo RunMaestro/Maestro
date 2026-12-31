@@ -155,7 +155,12 @@ export function QueuedItemEditModal({
 			turnSettings.effort,
 		]
 	);
-	const providerOptions = useAgentModelEffortOptions(session?.toolType, discoveryContext, session);
+	const providerOptions = useAgentModelEffortOptions(session?.toolType, discoveryContext, session, {
+		// Only this message's own capture. A field it leaves out means the provider
+		// default, not whatever the live agent is set to now.
+		model: turnSettings.model,
+		effort: turnSettings.effort,
+	});
 	const inheritedModel = providerOptions.defaultModel;
 	const shownSettings = shownModelEffort(session?.toolType, {
 		model: turnSettings.model ?? providerOptions.defaultModel,

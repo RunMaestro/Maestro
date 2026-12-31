@@ -2,6 +2,7 @@ import { useRef, useImperativeHandle, forwardRef } from 'react';
 import {
 	History,
 	Sparkles,
+	ScanEye,
 	Search,
 	Keyboard,
 	Layers,
@@ -20,6 +21,7 @@ import { formatCount } from '../../../shared/formatters';
 import { IDEAL_END_STATE_MAX_LENGTH } from '../../../shared/directorNotesEndState';
 import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 
 export interface TabFocusHandle {
 	focus: () => void;
@@ -45,6 +47,7 @@ export const OverviewTab = forwardRef<TabFocusHandle, OverviewTabProps>(function
 ) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures?.maestroCue === true);
+	const computerHistoryOffered = useSettingsStore((s) => canOpenComputerHistory(s.encoreFeatures));
 
 	useImperativeHandle(ref, () => ({
 		focus: () => containerRef.current?.focus(),
@@ -243,6 +246,24 @@ export const OverviewTab = forwardRef<TabFocusHandle, OverviewTabProps>(function
 						</p>
 					</div>
 				</section>
+
+				{/* Computer History */}
+				{computerHistoryOffered && (
+					<section>
+						<div className={sectionHeaderClass}>
+							<ScanEye className="w-5 h-5" style={{ color: theme.colors.accent }} />
+							<h3 className="font-bold">Computer History</h3>
+						</div>
+						<div className={sectionContentClass} style={{ color: theme.colors.textDim }}>
+							<p>
+								The AI Overview can read your Computer History digests too. It then knows what
+								became of your agents' work, what held you up, and what is still open, and it groups
+								the work no agent did under "Outside Maestro". Turn it on with the Computer History
+								button on that tab. It is off by default.
+							</p>
+						</div>
+					</section>
+				)}
 
 				{/* Search */}
 				<section>

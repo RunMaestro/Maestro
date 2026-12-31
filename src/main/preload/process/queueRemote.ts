@@ -37,7 +37,9 @@ export function createQueueRemoteApi() {
 				/** The id a Federation sender named for the message's entry (`TurnInput.entryId`). */
 				entryId?: string,
 				/** The computer the person sent it from (`TurnInput.originHost`). */
-				originHost?: string
+				originHost?: string,
+				/** No person typed it (`TurnInput.automated`). Said only beside `originHost`. */
+				automated?: boolean
 			) => void
 		): (() => void) =>
 			subscribeIpc<Parameters<typeof callback>>(
@@ -57,7 +59,8 @@ export function createQueueRemoteApi() {
 					turnOverrides,
 					agentText,
 					entryId,
-					originHost
+					originHost,
+					automated
 				) => {
 					try {
 						const args: Parameters<typeof callback> = [
@@ -77,6 +80,7 @@ export function createQueueRemoteApi() {
 						if (agentText || entryId || originHost) args.push(agentText);
 						if (entryId || originHost) args.push(entryId);
 						if (originHost) args.push(originHost);
+						if (originHost && automated) args.push(true);
 						callback(...args);
 					} catch (error) {
 						ipcRenderer.send(responseChannel, { success: false });

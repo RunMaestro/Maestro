@@ -64,6 +64,9 @@ export class AcpOutputParser implements AgentOutputParser {
 						cacheReadTokens: typeof usage.cacheReadTokens === 'number' ? usage.cacheReadTokens : 0,
 						cacheCreationTokens:
 							typeof usage.cacheCreationTokens === 'number' ? usage.cacheCreationTokens : 0,
+						...(typeof usage.inputCacheWriteTokens === 'number'
+							? { inputCacheWriteTokens: usage.inputCacheWriteTokens }
+							: {}),
 						reasoningTokens: typeof usage.reasoningTokens === 'number' ? usage.reasoningTokens : 0,
 						contextWindow:
 							typeof usage.contextWindow === 'number' ? usage.contextWindow : undefined,
