@@ -192,6 +192,7 @@ export function registerCommandCallbacks(
 					withContext: params.withContext,
 					sideQuestion: params.sideQuestion,
 					targetTabId: params.targetTabId,
+					timeoutMs: params.timeoutMs,
 				},
 			],
 		});
