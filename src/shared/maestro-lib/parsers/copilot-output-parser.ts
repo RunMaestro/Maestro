@@ -27,6 +27,7 @@
 import type { ToolType, AgentError } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
 import type { CallTimingSignal } from '../../tokenSpeed';
+import { splitCopilotInput } from '../../copilotTokenUsage';
 import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
 
 interface CopilotToolRequest {
@@ -414,10 +415,11 @@ export class CopilotOutputParser extends BaseOutputParser {
 		let cacheCreationTokens = 0;
 
 		for (const metric of Object.values(modelMetrics)) {
-			inputTokens += metric.usage?.inputTokens || 0;
+			const split = splitCopilotInput(metric.usage);
+			inputTokens += split.inputTokens;
 			outputTokens += metric.usage?.outputTokens || 0;
-			cacheReadTokens += metric.usage?.cacheReadTokens || 0;
-			cacheCreationTokens += metric.usage?.cacheWriteTokens || 0;
+			cacheReadTokens += split.cacheReadTokens;
+			cacheCreationTokens += split.cacheCreationTokens;
 		}
 
 		if (
@@ -438,6 +440,7 @@ export class CopilotOutputParser extends BaseOutputParser {
 				outputTokens,
 				cacheReadTokens,
 				cacheCreationTokens,
+				...(cacheCreationTokens > 0 ? { inputCacheWriteTokens: cacheCreationTokens } : {}),
 			},
 			raw: msg,
 		};

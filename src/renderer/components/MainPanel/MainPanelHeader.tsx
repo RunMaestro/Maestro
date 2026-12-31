@@ -45,6 +45,7 @@ import {
 	useResolvedClaudeConfigDirKey,
 } from '../../stores/claudeUsageStore';
 import { formatCost, formatFutureTime } from '../../../shared/formatters';
+import { reportedInputTokens } from '../../../shared/modelUsage';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { autoRunTaskCounts } from '../../../shared/autorunProgress';
 import {
@@ -1214,7 +1215,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 													className="font-mono tabular-nums"
 													style={{ color: theme.colors.textMain }}
 												>
-													{(activeTabUsageStats.inputTokens ?? 0).toLocaleString()}
+													{reportedInputTokens(activeTabUsageStats).toLocaleString()}
 												</div>
 											</div>
 											<div>

@@ -1673,7 +1673,13 @@ describe('ExitHandler', () => {
 						type: 'assistant.message',
 						data: { content: 'Final: I did the thing.', toolRequests: [] },
 					}),
-					JSON.stringify({ type: 'session.shutdown', data: { currentTokens: 42 } }),
+					JSON.stringify({
+						type: 'session.shutdown',
+						data: {
+							currentTokens: 42,
+							modelMetrics: { 'claude-haiku-4.5': { usage: { cacheWriteTokens: 12 } } },
+						},
+					}),
 				].join('\n') + '\n'
 			);
 
@@ -1692,14 +1698,19 @@ describe('ExitHandler', () => {
 
 				const dataEvents: string[] = [];
 				const exitEvents: number[] = [];
+				const usageEvents: unknown[] = [];
 				emitter.on('data', (_sid: string, data: string) => dataEvents.push(data));
 				emitter.on('exit', (_sid: string, code: number) => exitEvents.push(code));
+				emitter.on('usage', (_sid: string, usage: unknown) => usageEvents.push(usage));
 
 				await exitHandler.handleExit('test-session', 0);
 
 				expect(dataEvents).toContain('Final: I did the thing.');
 				expect(dataEvents).not.toContain("I'll run this end-to-end.");
 				expect(exitEvents).toEqual([0]);
+				expect(usageEvents).toMatchObject([
+					{ inputTokens: 30, cacheCreationInputTokens: 12, inputCacheWriteTokens: 12 },
+				]);
 				expect(processes.has('test-session')).toBe(false);
 			} finally {
 				if (prevConfigDir === undefined) {

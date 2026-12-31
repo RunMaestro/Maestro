@@ -17,12 +17,7 @@
 import type { UsageStats } from './types';
 import type { SessionTokenTotals } from './stats-types';
 import type { AgentTypeTokenTotals } from './leaderboardActivity';
-import {
-	billableInputTokens,
-	calculateModelCost,
-	calculateWithPricing,
-	resolveAgentPricing,
-} from './modelPricing';
+import { billableInputTokens, calculateWithPricing, resolveAgentPricing } from './modelPricing';
 
 /** Sum of the four token buckets (input + output + cache read + cache creation). */
 export function sumUsageTokens(usage?: UsageStats | null): number {
@@ -35,6 +30,17 @@ export function sumUsageTokens(usage?: UsageStats | null): number {
 	);
 }
 
+/**
+ * `inputCacheWriteTokens` added up over usage records, as a field to spread into
+ * the sum. Empty when no record has it, so other providers' records stay as they are.
+ */
+export function sumInputCacheWrites(
+	...usages: Array<Pick<UsageStats, 'inputCacheWriteTokens'> | null | undefined>
+): Pick<UsageStats, 'inputCacheWriteTokens'> {
+	const total = usages.reduce((sum, usage) => sum + (usage?.inputCacheWriteTokens || 0), 0);
+	return total > 0 ? { inputCacheWriteTokens: total } : {};
+}
+
 /** True when a usage record carries any tokens at all. */
 export function hasUsage(usage?: UsageStats | null): boolean {
 	return sumUsageTokens(usage) > 0;
@@ -42,25 +48,27 @@ export function hasUsage(usage?: UsageStats | null): boolean {
 
 /**
  * Resolve a usage record's cost: the provider-reported `totalCostUsd` when it's
- * present and non-zero, otherwise a rate-table estimate for `model`. Returns
- * `{ costUsd, estimated }` so callers can flag estimates in the UI.
+ * present and non-zero, otherwise a rate-table estimate for `model` as
+ * `agentType` counts its tokens. Returns `{ costUsd, estimated }` so callers can
+ * flag estimates in the UI.
  */
 export function resolveUsageCost(
 	usage?: UsageStats | null,
-	model?: string | null
+	model?: string | null,
+	agentType?: string | null
 ): { costUsd: number; estimated: boolean } {
 	if (!usage) return { costUsd: 0, estimated: false };
 	if (typeof usage.totalCostUsd === 'number' && usage.totalCostUsd > 0) {
 		return { costUsd: usage.totalCostUsd, estimated: false };
 	}
-	const costUsd = calculateModelCost(
+	const costUsd = calculateWithPricing(
 		{
 			inputTokens: usage.inputTokens || 0,
 			outputTokens: usage.outputTokens || 0,
 			cacheReadTokens: usage.cacheReadInputTokens || 0,
 			cacheCreationTokens: usage.cacheCreationInputTokens || 0,
 		},
-		model
+		resolveAgentPricing(model, agentType)
 	);
 	return { costUsd, estimated: costUsd > 0 };
 }

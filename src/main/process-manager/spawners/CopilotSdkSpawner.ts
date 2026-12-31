@@ -12,6 +12,7 @@ import { harnessInteractionBroker } from '../../harness-control/integration';
 import { CopilotConnectionManager, type CopilotConnectionLease } from './CopilotConnectionManager';
 import type { HarnessControlCapabilities } from '../../../shared/harness-control/types';
 import type { SteeringResultFrame } from '../../../shared/chatSteering';
+import { splitCopilotInput } from '../../../shared/copilotTokenUsage';
 import {
 	copilotElicitationQuestions,
 	copilotElicitationResult,
@@ -199,13 +200,11 @@ class CopilotTurn extends NativeTurnBase<CopilotTurnContext> {
 					JSON.stringify({
 						type: 'acp.usage',
 						usage: {
-							inputTokens: event.data.inputTokens,
+							...splitCopilotInput(event.data),
 							outputTokens: event.data.outputTokens,
-							cacheReadTokens: event.data.cacheReadTokens,
-							cacheCreationTokens: event.data.cacheWriteTokens,
 							reasoningTokens: event.data.reasoningTokens,
 							contextWindow: event.data.maxPromptTokens,
-							costUsd: event.data.cost,
+							// `event.data.cost` is the premium-request multiplier, not dollars.
 						},
 					})
 				);

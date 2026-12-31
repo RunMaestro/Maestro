@@ -19,6 +19,8 @@ vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).create
 
 import { CopilotSessionStorage } from '../../../main/storage/copilot-session-storage';
 import { setSessionInfoCacheForTest } from '../../../main/storage/session-info-cache';
+import { toBreakdown } from '../../../main/stats/token-usage/project-breakdowns';
+import { calculateModelCost } from '../../../shared/modelPricing';
 import * as remoteFs from '../../../main/utils/remote-fs';
 import fs from 'fs/promises';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -457,6 +459,70 @@ describe('CopilotSessionStorage - paginated listing', () => {
 		expect(page.hasMore).toBe(false);
 		expect(page.nextCursor).toBeNull();
 		expect(page.totalCount).toBe(3);
+	});
+
+	it('counts and prices the cache tokens Copilot reports inside its input once', async () => {
+		const usage = (input: number, read: number, write: number) => ({
+			usage: {
+				inputTokens: input,
+				outputTokens: 500,
+				cacheReadTokens: read,
+				cacheWriteTokens: write,
+			},
+		});
+		vi.mocked(fs.readdir).mockResolvedValue([
+			{ name: 'sess-a', isDirectory: () => true, isFile: () => false },
+		] as never);
+		vi.mocked(fs.stat).mockResolvedValue({
+			size: 2048,
+			mtimeMs: 1_776_000_000_000,
+			mtime: new Date(),
+		} as never);
+		vi.mocked(fs.readFile).mockImplementation(async (filePath) =>
+			String(filePath).endsWith('workspace.yaml')
+				? workspaceYaml('sess-a', '/local/project')
+				: [
+						eventsJsonl(),
+						JSON.stringify({
+							type: 'session.shutdown',
+							data: {
+								modelMetrics: {
+									'claude-haiku-4.5': usage(100_010, 60_000, 40_000),
+									'gpt-5-mini': usage(14_786, 1_024, 0),
+								},
+							},
+						}),
+					].join('\n')
+		);
+
+		const page = await new CopilotSessionStorage().listSessionsPaginated('/local/project', {
+			limit: 10,
+		});
+		const breakdown = toBreakdown('copilot-cli', page.sessions[0]);
+
+		expect(breakdown).toMatchObject({
+			inputTokens: 10 + 13_762,
+			cacheReadTokens: 61_024,
+			cacheCreationTokens: 40_000,
+			outputTokens: 1_000,
+		});
+		// The same calls priced as each provider bills them.
+		expect(breakdown.costUsd).toBeCloseTo(
+			calculateModelCost(
+				{
+					inputTokens: 10,
+					outputTokens: 500,
+					cacheReadTokens: 60_000,
+					cacheCreationTokens: 40_000,
+				},
+				'claude-haiku-4.5'
+			) +
+				calculateModelCost(
+					{ inputTokens: 14_786, outputTokens: 500, cacheReadTokens: 1_024 },
+					'gpt-5-mini'
+				),
+			12
+		);
 	});
 
 	it('serves unchanged remote Copilot sessions from SessionInfoCache with 0 SSH file reads on repeat list', async () => {

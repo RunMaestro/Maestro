@@ -486,6 +486,23 @@ describe('tabExport', () => {
 				expect(html).toContain('6,789 output');
 			});
 
+			it('shows the input a codex tab reported, cache writes included', () => {
+				const tab = createMockTab({
+					usageStats: {
+						inputTokens: 700,
+						outputTokens: 50,
+						cacheReadInputTokens: 0,
+						cacheCreationInputTokens: 200,
+						inputCacheWriteTokens: 200,
+						totalCostUsd: 0,
+						contextWindow: 200000,
+					},
+				});
+				const html = generateTabExportHtml(tab, mockSession, mockTheme);
+
+				expect(html).toContain(`${(900).toLocaleString()} input`);
+			});
+
 			it('formats cost with 4 decimal places', () => {
 				const tab = createMockTab({
 					usageStats: {

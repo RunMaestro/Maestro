@@ -13,6 +13,7 @@
 // same cumulative stats. One difference: the desktop's clock carries over a
 // restart by itself, so the desktop keeps its own time (`reconcileFinalTotals`).
 
+import { reportedInputTokens } from './modelUsage';
 import type { HistoryEntry } from './types';
 
 // Only the fields reconciliation needs. Accepts both the shared HistoryEntry
@@ -134,7 +135,7 @@ export function aggregateAutoRunHistoryTotals(
 			// written by current code always carry the exact count.
 			totals.totalCompletedTasks += Math.max(0, entry.completedTaskCount ?? 1);
 			totals.totalElapsedMs += entry.elapsedTimeMs || 0;
-			totals.totalInputTokens += usageStats?.inputTokens || 0;
+			totals.totalInputTokens += reportedInputTokens(usageStats);
 			totals.totalOutputTokens += usageStats?.outputTokens || 0;
 			totals.totalCost += usageStats?.totalCostUsd || 0;
 			totals.entryCount += 1;

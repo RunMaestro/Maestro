@@ -3294,6 +3294,37 @@ describe('useBatchProcessor hook', () => {
 		});
 	});
 
+	describe('token totals of a run', () => {
+		it('counts each turn as its own provider reported it when the agent switches mid-run', async () => {
+			const usageStats = {
+				inputTokens: 700,
+				outputTokens: 50,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 300,
+				totalCostUsd: 0,
+				contextWindow: 0,
+			};
+			const claudeTurn = { success: true, agentSessionId: 'claude-session', usageStats };
+			const codexTurn = {
+				success: true,
+				agentSessionId: 'codex-session',
+				usageStats: { ...usageStats, inputCacheWriteTokens: 300 },
+			};
+			mockOnSpawnAgent.mockResolvedValueOnce(claudeTurn).mockResolvedValueOnce(codexTurn);
+			// Each turn ticks one of the two tasks.
+			mockReadDoc.mockImplementation(async () => {
+				const done = mockOnSpawnAgent.mock.calls.length;
+				const tasks = ['one', 'two'].map((task, i) => `- [${i < done ? 'x' : ' '}] ${task}`);
+				return { success: true, content: tasks.join('\n') };
+			});
+
+			await runBatch({ session: { toolType: 'claude-code' } });
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+			expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ inputTokens: 1700 });
+		});
+	});
+
 	describe('elapsed time tracking', () => {
 		it('should track elapsed time for each task', async () => {
 			mockSingleTaskDoc(2);

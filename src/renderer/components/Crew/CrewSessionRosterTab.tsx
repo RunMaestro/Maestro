@@ -37,6 +37,7 @@ import type {
 	CrewTaskSession,
 } from '../../../shared/crew/types';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { reportedInputTokens } from '../../../shared/modelUsage';
 import {
 	formatCost,
 	formatRelativeTime,
@@ -376,7 +377,7 @@ export function buildSessionRosterMembers(args: {
 				: [];
 			const queuedItems = tab ? (s.executionQueue ?? []).filter((q) => q.tabId === tab.id) : [];
 			const tabTokens = tab
-				? (tab.usageStats?.inputTokens ?? 0) + (tab.usageStats?.outputTokens ?? 0)
+				? reportedInputTokens(tab.usageStats) + (tab.usageStats?.outputTokens ?? 0)
 				: 0;
 			const tokensTotal = Math.max(tabTokens, node?.tokensTotal ?? 0);
 			const isTabBusy = Boolean(op.isWorking || tab?.state === 'busy');
@@ -609,7 +610,7 @@ export function buildSessionRosterMembers(args: {
 			);
 			const providerLabel = getAgentDisplayName(tab.turnProvider ?? session.toolType);
 			const modelLabel = tab.turnModel ?? tab.customModel ?? null;
-			const tabTokens = (tab.usageStats?.inputTokens ?? 0) + (tab.usageStats?.outputTokens ?? 0);
+			const tabTokens = reportedInputTokens(tab.usageStats) + (tab.usageStats?.outputTokens ?? 0);
 
 			if (hasFlashMobTeam) {
 				if (coordinatorMember) {

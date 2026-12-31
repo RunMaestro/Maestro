@@ -25,6 +25,7 @@
  */
 
 import { describeCodexModelReroute } from '../../codexCyberAccess';
+import { splitCodexInput } from '../../codexTokenUsage';
 import type { ToolType, AgentError } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
 import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
@@ -258,6 +259,7 @@ interface CodexPayload {
 interface CodexTokenUsage {
 	input_tokens?: number;
 	cached_input_tokens?: number;
+	cache_write_input_tokens?: number;
 	output_tokens?: number;
 	reasoning_output_tokens?: number;
 	total_tokens?: number;
@@ -266,6 +268,7 @@ interface CodexTokenUsage {
 type CodexTokenField =
 	| 'input_tokens'
 	| 'cached_input_tokens'
+	| 'cache_write_input_tokens'
 	| 'output_tokens'
 	| 'reasoning_output_tokens';
 
@@ -322,6 +325,7 @@ interface CodexUsage {
 	input_tokens?: number;
 	output_tokens?: number;
 	cached_input_tokens?: number;
+	cache_write_input_tokens?: number;
 	reasoning_output_tokens?: number;
 }
 
@@ -607,16 +611,17 @@ export class CodexOutputParser extends BaseOutputParser {
 
 		if (msg.type === CODEX_CALL_USAGE_LINE_TYPE) {
 			const usage = msg.usage ?? {};
+			const { inputTokens, cachedTokens, cacheWriteTokens } = splitCodexInput(usage);
 			return {
 				type: 'system',
 				callUsage: {
-					inputTokens: usage.input_tokens || 0,
+					inputTokens,
 					// Output counted the way extractUsageFromRaw counts it, so the
 					// turn's report nets these out exactly. `reasoning_output_tokens`
 					// is a subset of `output_tokens`, so it is never added to output.
 					outputTokens: usage.output_tokens || 0,
-					cacheReadInputTokens: usage.cached_input_tokens || 0,
-					cacheCreationInputTokens: 0,
+					cacheReadInputTokens: cachedTokens,
+					cacheCreationInputTokens: cacheWriteTokens,
 				},
 				raw: msg,
 			};
@@ -715,9 +720,8 @@ export class CodexOutputParser extends BaseOutputParser {
 				payload.info.total_token_usage,
 				payload.info.last_token_usage
 			);
-			const inputTokens = tokenUsage.input_tokens || 0;
+			const { inputTokens, cachedTokens, cacheWriteTokens } = splitCodexInput(tokenUsage);
 			const outputTokens = tokenUsage.output_tokens || 0;
-			const cachedInputTokens = tokenUsage.cached_input_tokens || 0;
 			// A subset of `output_tokens` (Codex's `total_tokens` is input plus
 			// output), so it is reported on its own and never added to output.
 			const reasoningOutputTokens = tokenUsage.reasoning_output_tokens || 0;
@@ -740,8 +744,9 @@ export class CodexOutputParser extends BaseOutputParser {
 				usage: {
 					inputTokens,
 					outputTokens,
-					cacheReadTokens: cachedInputTokens,
-					cacheCreationTokens: 0,
+					cacheReadTokens: cachedTokens,
+					cacheCreationTokens: cacheWriteTokens,
+					...(cacheWriteTokens > 0 ? { inputCacheWriteTokens: cacheWriteTokens } : {}),
 					contextWindow: payload.info.model_context_window || this.contextWindow,
 					// Authoritative when this payload carried the window itself, or when an
 					// earlier turn_context reported the cached one. A config / static-table
@@ -1237,6 +1242,7 @@ export class CodexOutputParser extends BaseOutputParser {
 			this.usageBaseline = {
 				input_tokens: before('input_tokens'),
 				cached_input_tokens: before('cached_input_tokens'),
+				cache_write_input_tokens: before('cache_write_input_tokens'),
 				output_tokens: before('output_tokens'),
 				reasoning_output_tokens: before('reasoning_output_tokens'),
 			};
@@ -1247,6 +1253,7 @@ export class CodexOutputParser extends BaseOutputParser {
 		return {
 			input_tokens: since('input_tokens'),
 			cached_input_tokens: since('cached_input_tokens'),
+			cache_write_input_tokens: since('cache_write_input_tokens'),
 			output_tokens: since('output_tokens'),
 			reasoning_output_tokens: since('reasoning_output_tokens'),
 		};
@@ -1254,7 +1261,7 @@ export class CodexOutputParser extends BaseOutputParser {
 
 	/**
 	 * Extract usage statistics from raw Codex message
-	 * Codex usage structure: { input_tokens, output_tokens, cached_input_tokens, reasoning_output_tokens }
+	 * Codex usage structure: { input_tokens, output_tokens, cached_input_tokens, cache_write_input_tokens, reasoning_output_tokens }
 	 * Note: Cost tracking is not supported - Codex doesn't provide cost and pricing varies by model
 	 */
 	private extractUsageFromRaw(msg: CodexRawMessage): ParsedEvent['usage'] | null {
@@ -1264,9 +1271,8 @@ export class CodexOutputParser extends BaseOutputParser {
 
 		const usage = msg.usage;
 
-		const inputTokens = usage.input_tokens || 0;
+		const { inputTokens, cachedTokens, cacheWriteTokens } = splitCodexInput(usage);
 		const outputTokens = usage.output_tokens || 0;
-		const cachedInputTokens = usage.cached_input_tokens || 0;
 		// `reasoning_output_tokens` is a SUBSET of `output_tokens` (Codex's
 		// `total_tokens` is input plus output), so it is never added to output.
 		const reasoningOutputTokens = usage.reasoning_output_tokens || 0;
@@ -1277,10 +1283,12 @@ export class CodexOutputParser extends BaseOutputParser {
 			// Note: For OpenAI/Codex, cached_input_tokens is a SUBSET of input_tokens (already included)
 			// Unlike Claude where cache tokens are separate and need to be added to get total context.
 			// We still report cacheReadTokens for display purposes (shows cache efficiency).
-			// Context calculations should use inputTokens + outputTokens, not add cache tokens again.
-			cacheReadTokens: cachedInputTokens,
-			// Note: Codex doesn't report cache creation tokens
-			cacheCreationTokens: 0,
+			// Context calculations must not add the cache reads again.
+			cacheReadTokens: cachedTokens,
+			// Codex counts cache writes inside input_tokens too, but these are split out of
+			// `inputTokens` (see `splitCodexInput`), so context calculations do add them.
+			cacheCreationTokens: cacheWriteTokens,
+			...(cacheWriteTokens > 0 ? { inputCacheWriteTokens: cacheWriteTokens } : {}),
 			// Note: costUsd omitted - Codex doesn't provide cost and pricing varies by model
 			// Context window from Codex config (~/.codex/config.toml) or model lookup
 			// table, unless a turn_context or token_count already replaced it with

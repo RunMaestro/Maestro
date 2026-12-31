@@ -30,6 +30,7 @@ import { PROMPT_IDS } from '../../promptDefinitions';
 import { isFailedSynopsisResponse, parseSynopsis } from '../../synopsis';
 import { substituteTemplateVariables, type TemplateContext } from '../../templateVariables';
 import type { Playbook, SessionInfo, UsageStats } from '../../types';
+import { reportedInputTokens } from '../../modelUsage';
 import type { AutoRunDeps, AutoRunEvent } from './engine-types';
 import {
 	buildAutoRunSummaryEntry,
@@ -810,11 +811,12 @@ export async function* runPlaybook(
 
 					// Track usage
 					if (result.usageStats) {
-						loopTotalInputTokens += result.usageStats.inputTokens || 0;
+						const inputTokens = reportedInputTokens(result.usageStats);
+						loopTotalInputTokens += inputTokens;
 						loopTotalOutputTokens += result.usageStats.outputTokens || 0;
 						loopTotalCost += result.usageStats.totalCostUsd || 0;
 						totalCost += result.usageStats.totalCostUsd || 0;
-						totalInputTokens += result.usageStats.inputTokens || 0;
+						totalInputTokens += inputTokens;
 						totalOutputTokens += result.usageStats.outputTokens || 0;
 					}
 

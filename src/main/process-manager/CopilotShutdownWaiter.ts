@@ -2,6 +2,8 @@
 
 import fs from 'fs/promises';
 import type { SshRemoteConfig } from '../../shared/types';
+import { splitCopilotInput } from '../../shared/copilotTokenUsage';
+import { sumInputCacheWrites } from '../../shared/usageStats';
 import {
 	copilotRemoteEventsPath,
 	readCopilotEventsContent,
@@ -101,11 +103,12 @@ export interface CopilotFinalAnswer {
  * Token usage snapshot extracted from a Copilot CLI `session.shutdown` event.
  *
  * Field semantics:
- *  - `inputTokens` carries Copilot's `currentTokens` (live context-window
- *    occupancy: system + tools + conversation), not the per-API-call input.
- *    Treating it as the cumulative input under the combined-context formula
- *    yields a gauge that tracks "how full is the window right now".
- *  - `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens`, and
+ *  - `inputTokens` and `inputCacheWriteTokens` together are Copilot's
+ *    `currentTokens` (live context-window occupancy: system + tools +
+ *    conversation), not the per-API-call input. The combined-context formula
+ *    adds the two, which yields a gauge that tracks "how full is the window
+ *    right now".
+ *  - `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens` and
  *    `reasoningTokens` come straight from `modelMetrics.<currentModel>.usage`
  *    and are cumulative across the session. They drive the tooltip lines.
  *
@@ -118,6 +121,7 @@ export interface CopilotShutdownUsage {
 	outputTokens: number;
 	cacheReadInputTokens: number;
 	cacheCreationInputTokens: number;
+	inputCacheWriteTokens?: number;
 	reasoningTokens: number;
 }
 
@@ -477,11 +481,18 @@ export async function readCopilotShutdownUsage(
 		return null;
 	}
 
-	return {
+	// The writes the window holds come out of it here and the gauge adds them back.
+	// Those of the whole turn can be more than fit in the window.
+	const window = splitCopilotInput({
 		inputTokens: currentTokens,
+		cacheWriteTokens: cacheCreationInputTokens,
+	});
+	return {
+		inputTokens: window.inputTokens,
 		outputTokens,
 		cacheReadInputTokens,
 		cacheCreationInputTokens,
+		...sumInputCacheWrites(window),
 		reasoningTokens,
 	};
 }

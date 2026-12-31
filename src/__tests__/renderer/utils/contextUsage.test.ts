@@ -239,10 +239,12 @@ describe('calculateContextTokens', () => {
 
 	describe('OpenAI agents (includes output tokens)', () => {
 		it('should include input, output, and cacheCreation tokens for codex', () => {
-			const stats = createStats();
+			const stats = createStats({ inputCacheWriteTokens: 1000 });
 			const result = calculateContextTokens(stats, 'codex');
 			// 10000 + 5000 + 1000 = 16000 (input + output + cacheCreation, excludes cacheRead)
 			expect(result).toBe(16000);
+			// Saved while the writes were still inside the input: they are there already.
+			expect(calculateContextTokens(createStats(), 'copilot-cli')).toBe(15000);
 		});
 	});
 
@@ -471,7 +473,12 @@ describe('calculateContextDisplay', () => {
 
 	it('should use Codex semantics (includes output tokens)', () => {
 		const result = calculateContextDisplay(
-			{ inputTokens: 50000, outputTokens: 30000, cacheCreationInputTokens: 20000 },
+			{
+				inputTokens: 50000,
+				outputTokens: 30000,
+				cacheCreationInputTokens: 20000,
+				inputCacheWriteTokens: 20000,
+			},
 			200000,
 			'codex'
 		);
@@ -704,6 +711,22 @@ describe('calculateDisplayInputTokens', () => {
 			cacheCreationInputTokens: 0,
 		};
 		expect(calculateDisplayInputTokens(stats, 'codex')).toBe(12_000);
+	});
+
+	it("adds back Codex's and Copilot's cache writes, which are split out of the input", () => {
+		const stats: Partial<UsageStats> = {
+			inputTokens: 9_000,
+			cacheReadInputTokens: 8_000,
+			cacheCreationInputTokens: 3_000,
+			inputCacheWriteTokens: 3_000,
+		};
+		expect(calculateDisplayInputTokens(stats, 'codex')).toBe(12_000);
+		expect(calculateDisplayInputTokens(stats, 'copilot-cli')).toBe(12_000);
+	});
+
+	it('does not add cache writes to a record saved with them inside the input', () => {
+		const saved = { inputTokens: 1_000, cacheCreationInputTokens: 300 };
+		expect(calculateDisplayInputTokens(saved, 'copilot-cli')).toBe(1_000);
 	});
 
 	it('handles all-zero / empty stats without throwing', () => {
