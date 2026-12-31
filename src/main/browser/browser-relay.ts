@@ -3,6 +3,7 @@ import { BrowserWindow, ipcMain } from 'electron';
 import type { WebContents } from 'electron';
 import type {
 	BrowserRelayTarget,
+	BrowserRelayView,
 	BrowserRelayViewport,
 	BrowserRelayInput,
 	BrowserRelayAction,
@@ -22,7 +23,7 @@ interface Lease extends BrowserRelayTarget {
 	lastUsed: number;
 	busy: boolean;
 	lastFrame: number;
-	viewport: BrowserRelayViewport;
+	viewport: BrowserRelayView;
 }
 
 type BrowserRelayInternalRequest = Omit<BrowserRelayRequest, 'requestId'> & {
@@ -65,7 +66,7 @@ export class BrowserRelay {
 	async open(
 		clientId: string,
 		target: BrowserRelayTarget,
-		viewport: BrowserRelayViewport
+		viewport: BrowserRelayView
 	): Promise<string> {
 		this.expire();
 		if (
@@ -110,7 +111,7 @@ export class BrowserRelay {
 		clientId: string,
 		id: string,
 		kind: 'frame' | 'resolve' | 'action',
-		viewport?: BrowserRelayViewport,
+		viewport?: BrowserRelayView,
 		action?: BrowserRelayAction,
 		lastFrameRevision?: number
 	): Promise<BrowserRelayHostResult> {
@@ -336,17 +337,12 @@ export function registerBrowserRelayHandlers(deps: {
 	);
 	ipcMain.handle(
 		'browser:relayOpen',
-		(event: RelayEvent, target: BrowserRelayTarget, viewport: BrowserRelayViewport) =>
+		(event: RelayEvent, target: BrowserRelayTarget, viewport: BrowserRelayView) =>
 			relay!.open(client(event), target, viewport)
 	);
 	ipcMain.handle(
 		'browser:relayFrame',
-		async (
-			event: RelayEvent,
-			id: string,
-			viewport: BrowserRelayViewport,
-			lastFrameRevision?: number
-		) =>
+		async (event: RelayEvent, id: string, viewport: BrowserRelayView, lastFrameRevision?: number) =>
 			(await relay!.run(client(event), id, 'frame', viewport, undefined, lastFrameRevision)).frame
 	);
 	ipcMain.handle(
