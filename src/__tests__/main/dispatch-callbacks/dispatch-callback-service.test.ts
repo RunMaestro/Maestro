@@ -109,21 +109,45 @@ describe('dispatch callback service', () => {
 		expect(enqueue.mock.calls[0][1]).toContain('the review verdict');
 	});
 
-	it('reads history from the start of a queued turn, not from the dispatch', async () => {
+	it('never takes tab history for the result of a queued turn', async () => {
 		disposeDispatchCallbacks();
-		const getTargetOutput = vi.fn(async () => undefined);
+		// A synopsis of the message before this one, saved after this turn began.
+		const getTargetOutput = vi.fn(async () => 'the answer to another message');
 		initDispatchCallbacks({ enqueue, getTargetOutput });
 		const registry = getDispatchCallbackRegistry()!;
 		const entry = armOne();
 		registry.bindQueuedItem(entry.callbackId, 'item-ours');
-
-		await vi.advanceTimersByTimeAsync(20_000);
-		const startedAt = Date.now();
 		registry.noteSpawn(KEY, 'item-ours');
 		registry.noteExit(KEY, 1);
 		await vi.advanceTimersByTimeAsync(5000);
 		await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
-		expect(getTargetOutput).toHaveBeenCalledWith('target', startedAt, expect.anything());
+		expect(getTargetOutput).not.toHaveBeenCalled();
+		expect(enqueue.mock.calls[0][1]).not.toContain('the answer to another message');
+	});
+
+	it('still reads the batch summary when a queued turn started an Auto Run', async () => {
+		disposeDispatchCallbacks();
+		const getTargetOutput = vi.fn(async () => 'batch summary: 3 tasks done');
+		initDispatchCallbacks({ enqueue, getTargetOutput });
+		const registry = getDispatchCallbackRegistry()!;
+		const tracker = getAutoRunStateTracker();
+		const entry = armOne();
+		registry.bindQueuedItem(entry.callbackId, 'item-ours');
+		await vi.advanceTimersByTimeAsync(20_000);
+		const startedAt = Date.now();
+		registry.noteSpawn(KEY, 'item-ours');
+		tracker.update('target', { isRunning: true, completedTasks: 0, totalTasks: 3 });
+		registry.noteExit(KEY, 0);
+		await vi.advanceTimersByTimeAsync(5000);
+		tracker.update('target', { isRunning: false, completedTasks: 3, totalTasks: 3 });
+		await vi.advanceTimersByTimeAsync(5000);
+		await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+		expect(getTargetOutput).toHaveBeenCalledWith(
+			'target',
+			startedAt,
+			expect.objectContaining({ autoRun: true })
+		);
+		expect(enqueue.mock.calls[0][1]).toContain('batch summary: 3 tasks done');
 	});
 
 	it('reports no output for a queued message that never started', async () => {
