@@ -2899,8 +2899,8 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 - **Honoring the user's settings in a secondary window:** `useWindowSettingsSync()`, `usePublishTypographyVars()`, `useReloadSettingsOnExternalChange()` in `src/renderer/hooks/settings/useWindowSettingsSync.ts`
 - **Reading settings without the lifecycle effects:** `useSettingsValues()` in `src/renderer/hooks/settings/useSettings.ts`
 
-If your use case does NOT match an existing utility, prefer extending the canonical file over creating a new one. If you genuinely need something new, add the full entry to [CANONICAL-UTILITIES.md](docs/agent-guides/CANONICAL-UTILITIES.md) and a one-line index entry above so the next person can find it.
+If your use case does NOT match an existing utility, prefer extending the canonical file over creating a new one. If you genuinely need something new, add the full entry to [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md) and a one-line index entry above so the next person can find it.
 
-Known duplication: [DEDUP-TRACKER.md](docs/agent-guides/DEDUP-TRACKER.md).
+Known duplication: [DEDUP-TRACKER.md](DEDUP-TRACKER.md).
 
 ---

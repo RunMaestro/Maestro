@@ -59,6 +59,7 @@ None of these load automatically. Read the one that matches the task before you 
 | SQLite viewer (a user's database in a file tab)                 | [SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)           |
 | Agent or tab setting, or an action on an agent                  | [FEDERATION.md](docs/agent-guides/FEDERATION.md)                 |
 | Claude TUI dialog rule or harness rules pack                    | [HARNESS-RULES.md](docs/agent-guides/HARNESS-RULES.md)           |
+| Parked / cold transcripts not loaded in memory                  | [PARKED-TRANSCRIPTS.md](docs/agent-guides/PARKED-TRANSCRIPTS.md) |
 
 ### Commonly-reimplemented functions (do NOT add new copies)
 

@@ -358,7 +358,20 @@ curated demo data, in a specific theme, at a screenshot-ready window size), see
 
 Maestro prioritizes a snappy interface and minimal battery consumption: memoize expensive work, use `Map` for O(1) lookups, batch IPC updates, clean up listeners/timers, and avoid tight polling intervals.
 
-See [CLAUDE-PERFORMANCE.md](CLAUDE-PERFORMANCE.md) for renderer optimization patterns, React DevTools profiling, and Chromium field trace capture (`scripts/analyze-perf-trace.mjs`).
+See [CLAUDE-PERFORMANCE.md](CLAUDE-PERFORMANCE.md) for renderer optimization patterns and Chromium field trace capture (`scripts/analyze-perf-trace.mjs`).
+
+### Profiling
+
+**React DevTools (Standalone):**
+
+```bash
+npm install -g react-devtools
+npx react-devtools
+```
+
+Then run `npm run dev` (auto-connects via `src/renderer/index.html`). Use the **Components** tab to inspect props/state/hooks and the **Profiler** tab to record flame graphs and find unnecessary re-renders.
+
+**Chrome DevTools Performance tab** (`Cmd+Option+I` -> Performance): record during a slow interaction and inspect long tasks (`>50ms`) or layout thrashing.
 
 ## Debugging Guide
 
