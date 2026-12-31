@@ -315,7 +315,9 @@ export interface MessageHandlerCallbacks {
 		/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
 		entryId?: string,
 		/** The computer the person sent it from (`TurnInput.originHost`). */
-		originHost?: string
+		originHost?: string,
+		/** No person typed it (`TurnInput.automated`). Said only beside `originHost`. */
+		automated?: boolean
 	) => Promise<EnqueueCommandResult>;
 	confirmQueueItem?: import('../../../stores/queue-item-receipt').ConfirmQueueItem;
 	releaseQueueItem?: import('../../../stores/queue-item-receipt').ReleaseQueueItem;

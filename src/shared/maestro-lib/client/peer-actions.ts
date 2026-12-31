@@ -100,6 +100,8 @@ export type PeerAgentAction =
 			entryId?: string;
 			/** The computer it came from, when this machine only passes it on (`TurnInput.originHost`). */
 			originHost?: string;
+			/** No person typed it (`TurnInput.automated`). */
+			automated?: boolean;
 	  }
 	/** Stop a tab's turn; without `tabId`, every busy tab of the agent (the Stop pill). */
 	| { kind: 'interrupt'; tabId?: string }
@@ -388,6 +390,7 @@ export async function runPeerAgentAction(
 				...(action.agentContext ? { agentContext: action.agentContext } : {}),
 				...(action.agentNotes ? { agentNotes: action.agentNotes } : {}),
 				...(action.entryId ? { entryId: action.entryId } : {}),
+				...(action.automated === true ? { automated: true } : {}),
 			});
 			return sent.ok ? { ok: true, value: { kind: 'send', receipt: sent.value } } : sent;
 		}
@@ -750,6 +753,7 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 				...(agentNotes.value ? { agentNotes: agentNotes.value } : {}),
 				...(entryId ? { entryId } : {}),
 				...(originHost ? { originHost } : {}),
+				...(value.automated === true ? { automated: true } : {}),
 			};
 		}
 		case 'interrupt':
