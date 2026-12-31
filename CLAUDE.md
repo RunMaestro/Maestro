@@ -169,7 +169,12 @@ After refactoring, identify now-unreachable code and list it in your summary. De
 
 ### Validate Before Push
 
-Before pushing any branch, re-run the relevant formatting, lint, type-check, and test commands for the changes you made. Fix any issues those commands surface, include the fixes in the branch, and only then push or update the PR.
+Several agents share this machine, and each full test suite, `tsc` or ESLint run takes many cores for minutes.
+
+- **While working, run only the test files for what you changed:** `npx vitest run src/path/to/file.test.ts`. Format and lint the changed files with `npx prettier --check <files>` and `npx eslint <files>`.
+- **Do not run the full suite by hand just before a push.** The pre-push hook runs all of it (`validate:push`: Prettier, type checks, ESLint, tests). If it fails, fix the cause, re-run the failed files, and push again.
+- **Do not start a second full suite, `tsc` or ESLint run while one is running.** `npm run test`, `npm run lint`, `npm run lint:eslint` and `npm run validate:push` share one machine-wide lock and queue; the waiting one prints who holds it. That wait is normal: do not kill the holder or go around the lock with a bare `npx vitest run` or `npx tsc`.
+- A tree that passed `validate:push` from a clean checkout is remembered, so pushing it again skips the run.
 
 Local validation runs on a single OS and cannot catch platform-specific breakage (path separators, home directories, drive letters). A branch is not mergeable until both CI matrix legs, `test (ubuntu-latest)` and `test (windows-latest)`, are green; never merge on a local single-OS pass alone.
 
