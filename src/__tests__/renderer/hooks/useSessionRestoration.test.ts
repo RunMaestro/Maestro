@@ -752,9 +752,17 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(restored.unifiedTabOrder).toEqual([]);
 	});
 
-	it('creates default tab when aiTabs is undefined', async () => {
-		const restored = await runRestore({ aiTabs: undefined as any, activeTabId: null as any });
+	it.each([
+		['no parked tabs', undefined],
+		['a parked tab and an invalid one', [null, createMockAITab({ id: 'parked', state: 'busy' })]],
+	])('creates default tab when aiTabs is undefined, with %s', async (_label, parked) => {
+		const restored = await runRestore({
+			aiTabs: undefined as any,
+			activeTabId: null as any,
+			orphanedThinkingTabs: parked as any,
+		});
 
+		expect(restored.orphanedThinkingTabs).toBeUndefined();
 		expect(restored.aiTabs).toHaveLength(1);
 		expect(restored.state).toBe('error');
 	});
@@ -789,6 +797,51 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(fresh.hidden).toBeFalsy();
 		expect(restored.activeTabId).toBe(fresh.id);
 		expect(restored.state).not.toBe('error');
+	});
+
+	it('keeps the rows only the parked copy of an open tab received', async () => {
+		const row = (id: string) => ({ id, timestamp: 1, source: 'stdout' as const, text: id });
+		const restored = await runRestore({
+			aiTabs: [createMockAITab({ id: 'open', logs: [row('asked')] })],
+			activeTabId: 'open',
+			orphanedThinkingTabs: [
+				createMockAITab({ id: 'open', state: 'busy', logs: [row('asked'), row('reply')] }),
+			],
+		});
+
+		expect(restored.orphanedThinkingTabs).toBeUndefined();
+		expect(restored.aiTabs[0].state).toBe('idle');
+		expect(restored.aiTabs[0].logs.map((log) => log.id)).toEqual(['asked', 'reply']);
+	});
+
+	it('clears a parked list that is no list', async () => {
+		const restored = await runRestore({
+			aiTabs: [createMockAITab({ id: 'open' })],
+			activeTabId: 'open',
+			orphanedThinkingTabs: {} as any,
+		});
+
+		expect(restored.orphanedThinkingTabs).toBeUndefined();
+		expect(restored.aiTabs.map((tab) => tab.id)).toEqual(['open']);
+	});
+
+	it('restores no closed tab as running, and none that is open too', async () => {
+		const parked = (id: string) =>
+			createMockAITab({ id, state: 'busy', thinkingStartTime: 1_798_529_059_000 });
+		const restored = await runRestore({
+			aiTabs: [createMockAITab({ id: 'open' })],
+			activeTabId: 'open',
+			orphanedThinkingTabs: [parked('open'), parked('finished'), parked('queued')],
+			executionQueue: [
+				{ id: 'item', timestamp: 1, tabId: 'queued', type: 'message', text: 'next' },
+			] as Session['executionQueue'],
+		});
+
+		expect(restored.aiTabs.map((tab) => [tab.id, tab.state])).toEqual([['open', 'idle']]);
+		expect(restored.orphanedThinkingTabs?.map((tab) => [tab.id, tab.state])).toEqual([
+			['queued', 'idle'],
+		]);
+		expect(restored.orphanedThinkingTabs?.[0].thinkingStartTime).toBeUndefined();
 	});
 
 	it('sets up unifiedTabOrder for recovered session', async () => {

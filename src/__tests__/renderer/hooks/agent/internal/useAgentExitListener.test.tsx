@@ -431,6 +431,31 @@ describe('useAgentExitListener', () => {
 		expect(processQueuedItem.mock.calls[0][1].id).toBe('item-B');
 	});
 
+	it('idles the open copy as well when the exiting tab is also parked', async () => {
+		const busy = { id: 'tab-A', state: 'busy' as const, thinkingStartTime: 1 };
+		const session = createMockSession({
+			id: 'sess-1',
+			aiTabs: [createMockAITab(busy)],
+			orphanedThinkingTabs: [createMockAITab(busy)],
+			activeTabId: 'tab-A',
+			state: 'busy',
+			busySource: 'ai',
+			executionQueue: [],
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentExitListener(makeDeps()));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-A', 0);
+			await new Promise((r) => setTimeout(r, 0));
+		});
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.orphanedThinkingTabs).toBeUndefined();
+		expect(updated.aiTabs.map((t) => [t.id, t.state])).toEqual([['tab-A', 'idle']]);
+		expect(updated.state).toBe('idle');
+	});
+
 	it('retires a finished orphan with no queued work and goes idle', async () => {
 		const orphanA = createMockAITab({ id: 'tab-A', state: 'busy', thinkingStartTime: 0 });
 		const session = createMockSession({
