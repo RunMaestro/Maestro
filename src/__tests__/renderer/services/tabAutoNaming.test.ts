@@ -309,8 +309,8 @@ describe('requestTabAutoNameForMessage', () => {
 		expect(generateTabName).not.toHaveBeenCalled();
 	});
 
-	it('never names a hidden consult tab', () => {
-		// A consult tab has no chip, and its text was written by the asking agent.
+	it('leaves a hidden consult tab to requestConsultTabAutoName', () => {
+		// This path would write a name without the `↩ <Agent>` prefix.
 		const tab = createMockAITab({ id: 'tab-1', name: null, hidden: true });
 		const session = createMockSession({ aiTabs: [tab], activeTabId: tab.id });
 		seedStore(session);

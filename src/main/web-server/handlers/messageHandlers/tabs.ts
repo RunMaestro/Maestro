@@ -14,6 +14,7 @@ import { isRemoteMediaUrl, type MediaOpenMode } from '../../../../shared/mediaTy
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
 import { validateCallbackRequest, armDispatchCallback } from './dispatchCallbacks';
+import { readCallerMessageFields } from '../../../../shared/agentDelegation';
 import { noteDispatchDelegation } from './agentDelegation';
 import { LOG_CONTEXT } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
@@ -977,7 +978,12 @@ export function handleNewAITabWithPrompt(
 	}
 
 	ctx.callbacks
-		.newAITabWithPrompt(sessionId, prompt, background)
+		.newAITabWithPrompt(
+			sessionId,
+			prompt,
+			background,
+			readCallerMessageFields(message)?.fromSessionId
+		)
 		.then((result) => {
 			// Arm the callback only once the fresh tab id is known - that id is
 			// the correlation key. `isNewTab` lets the registry adopt a spawn the

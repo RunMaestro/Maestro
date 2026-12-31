@@ -26,7 +26,9 @@
  *   consult resumes (the target remembers prior consults from that source tab)
  *   while the forwarded transcript still supplies the source's latest context.
  *   We capture the target's provider session id off its output stream (the
- *   `session-id` event) and hand it back on the terminal chunk.
+ *   `session-id` event) and hand it back on the terminal chunk. When the provider
+ *   no longer has that session (its transcript was pruned), the consult runs once
+ *   more on a fresh one, whose id then replaces the dead one.
  * - Non-blocking by contract: `startCrossAgentRequest` returns once the spawn is
  *   initiated; the response arrives later via `onChunk`.
  */
@@ -34,7 +36,7 @@
 import type { ProcessManager } from '../process-manager';
 import type { AgentDetector } from '../agents';
 import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
-import type { AgentSshRemoteConfig, ToolType } from '../../shared/types';
+import type { AgentError, AgentSshRemoteConfig, ToolType } from '../../shared/types';
 import type {
 	CrossAgentRequest,
 	CrossAgentResponseChunk,
@@ -241,9 +243,18 @@ function cwdGrant(sourceCwd: string, writable: boolean): string {
 /**
  * The error a failed consult reports. maestro-p's exit 7 gets its own message:
  * it names the folder claude has not trusted and how to fix it, where the
- * generic "no visible output" left the caller guessing (#1872).
+ * generic "no visible output" left the caller guessing (#1872). A resume whose
+ * session is gone says so for the same reason (#2487).
  */
-function consultExitError(target: CrossAgentTargetSession, code: number, text: string): string {
+function consultExitError(
+	target: CrossAgentTargetSession,
+	code: number,
+	text: string,
+	sessionLost: boolean
+): string {
+	if (sessionLost) {
+		return `${target.name} could not resume its consult session: the saved conversation transcript no longer exists (exit code ${code}).`;
+	}
 	if (target.toolType === 'claude-code' && code === MAESTRO_P_WORKSPACE_UNTRUSTED_EXIT_CODE) {
 		return `${target.name} could not start: Claude Code has not trusted the folder ${target.cwd} (exit code ${code}). Open claude in that folder once and choose "Yes, I trust this folder".`;
 	}
@@ -463,36 +474,38 @@ export async function startCrossAgentRequest(
 	// (`--resume <id>` etc.), so the target keeps memory of prior consults from the
 	// same source tab. Absent on the first mention (fresh session), exactly like a
 	// Group Chat participant's first turn.
-	const baseArgs = buildAgentArgs(agent, {
-		baseArgs: [...agent.args],
-		prompt: fullPrompt,
-		cwd: target.cwd,
-		// A DELEGATION must ask for full access, never merely "not read-only".
-		//
-		// `readOnlyMode: false` selects `buildAgentArgs`' STANDARD branch, which
-		// emits no permission flags at all and leaves the agent on its interactive
-		// default. There is no approver in a `--print` run, so the first write tool
-		// call blocks forever: no output, no exit, no child process, and nothing on
-		// screen until the 10-minute idle watchdog kills it and throws the work
-		// away. That is strictly worse than read-only, which at least declines
-		// promptly - and the prompt has meanwhile TOLD the agent it "may apply
-		// changes directly", so it is guaranteed to try.
-		//
-		// `permissionMode` is therefore stated explicitly at both ends, keeping the
-		// args in agreement with the cwdGrant text above.
-		permissionMode: writable ? 'full' : 'readonly',
-		agentSessionId: request.resumeAgentSessionId,
-	});
-	const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
-		agentConfigValues,
-		sessionCustomModel: target.customModel,
-		sessionCustomEffort: target.customEffort,
-		sessionCustomArgs: target.customArgs,
-		sessionCustomEnvVars: target.customEnvVars,
-		sessionCyberAccessProgram: target.cyberAccessProgram,
-		readOnlyMode: !writable,
-		inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
-	});
+	const resolveConfig = (resumeAgentSessionId: string | undefined) => {
+		const baseArgs = buildAgentArgs(agent, {
+			baseArgs: [...agent.args],
+			prompt: fullPrompt,
+			cwd: target.cwd,
+			// A DELEGATION must ask for full access, never merely "not read-only".
+			//
+			// `readOnlyMode: false` selects `buildAgentArgs`' STANDARD branch, which
+			// emits no permission flags at all and leaves the agent on its interactive
+			// default. There is no approver in a `--print` run, so the first write tool
+			// call blocks forever: no output, no exit, no child process, and nothing on
+			// screen until the 10-minute idle watchdog kills it and throws the work
+			// away. That is strictly worse than read-only, which at least declines
+			// promptly - and the prompt has meanwhile TOLD the agent it "may apply
+			// changes directly", so it is guaranteed to try.
+			//
+			// `permissionMode` is therefore stated explicitly at both ends, keeping the
+			// args in agreement with the cwdGrant text above.
+			permissionMode: writable ? 'full' : 'readonly',
+			agentSessionId: resumeAgentSessionId,
+		});
+		return applyAgentConfigOverrides(agent, baseArgs, {
+			agentConfigValues,
+			sessionCustomModel: target.customModel,
+			sessionCustomEffort: target.customEffort,
+			sessionCustomArgs: target.customArgs,
+			sessionCustomEnvVars: target.customEnvVars,
+			sessionCyberAccessProgram: target.cyberAccessProgram,
+			readOnlyMode: !writable,
+			inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
+		});
+	};
 
 	const sessionId = `${CROSS_AGENT_SESSION_PREFIX}${request.requestId}`;
 
@@ -526,6 +539,24 @@ export async function startCrossAgentRequest(
 		watch.dog?.touch();
 	};
 
+	// Whether the current attempt resumed a session the provider no longer has, and
+	// whether the target ran a tool, after which the consult must not be repeated.
+	let resumedSessionId = request.resumeAgentSessionId;
+	let sessionLost = false;
+	// Sticky once a lost session was seen, so a failed fresh retry still names it.
+	let recoveredFromLostSession = false;
+	let ranTool = false;
+
+	const onAgentError = (sid: string, error: AgentError): void => {
+		if (sid === sessionId && resumedSessionId && error.type === 'session_not_found') {
+			sessionLost = true;
+		}
+	};
+
+	const onToolExecution = (sid: string): void => {
+		if (sid === sessionId) ranTool = true;
+	};
+
 	const onSessionId = (sid: string, agentSessionId: string): void => {
 		if (sid === sessionId && agentSessionId) capturedAgentSessionId = agentSessionId;
 	};
@@ -536,11 +567,31 @@ export async function startCrossAgentRequest(
 		for (const evt of LIVENESS_EVENTS) processManager.off(evt, onLiveness);
 		processManager.off('exit', onExit);
 		processManager.off('session-id', onSessionId);
+		processManager.off('agent-error', onAgentError);
+		processManager.off('tool-execution', onToolExecution);
 		watch.dog?.disarm();
 	};
 
 	const onExit = (sid: string, code: number): void => {
 		if (sid !== sessionId || settled) return;
+		// The saved session is gone, so every later resume of it fails too. Nothing
+		// ran yet: start over on a fresh session. The listeners and the watchdog stay
+		// on, and `resumedSessionId` is now unset, so this happens at most once.
+		if (code !== 0 && sessionLost && !ranTool) {
+			logger.info(
+				`${LOG_CONTEXT} Consult session of ${target.name} no longer exists, starting a fresh one`,
+				LOG_CONTEXT,
+				{ requestId: request.requestId, targetSessionId: request.targetSessionId }
+			);
+			buffer = '';
+			resumedSessionId = undefined;
+			capturedAgentSessionId = undefined;
+			sessionLost = false;
+			recoveredFromLostSession = true;
+			watch.dog?.touch();
+			void launch();
+			return;
+		}
 		settled = true;
 		cleanup();
 		try {
@@ -562,7 +613,7 @@ export async function startCrossAgentRequest(
 					baseChunk({
 						chunk: text,
 						done: true,
-						error: consultExitError(target, code, text),
+						error: consultExitError(target, code, text, sessionLost || recoveredFromLostSession),
 					})
 				);
 			} else if (text) {
@@ -631,12 +682,89 @@ export async function startCrossAgentRequest(
 		);
 	};
 
+	/** Spawn the target, resuming `resumedSessionId` when it is set. Never rejects. */
+	const launch = async (): Promise<void> => {
+		try {
+			const configResolution = resolveConfig(resumedSessionId);
+			const spawnResult = await spawnGroupChatAgent({
+				sessionId,
+				agentId: target.toolType,
+				agent,
+				command,
+				args: configResolution.args,
+				cwd: target.cwd,
+				prompt: fullPrompt,
+				customEnvVars:
+					configResolution.effectiveCustomEnvVars ?? opts.getCustomEnvVars?.(target.toolType),
+				agentConfigValues,
+				sshRemoteConfig: target.sshRemoteConfig,
+				sshStore,
+				tokenMode: getClaudeTokenMode(target, {
+					sshEnabled: !!target.sshRemoteConfig?.enabled,
+				}),
+				maestroPPath: target.maestroPPath,
+				processManager,
+				readOnlyMode: !writable,
+				// Background/orchestrated caller: maestro-p otherwise applies its own 300s
+				// idle default and kills a still-working consult long before our budget.
+				maxWaitSeconds: Math.ceil(CROSS_AGENT_IDLE_TIMEOUT_MS / 1000),
+				// The consult runs in the target agent's own cwd, so a TUI target may
+				// accept claude's folder-trust prompt there (#1872).
+				acceptWorkspaceTrust: true,
+				debugLabel: `cross-agent:${target.name}`,
+			});
+			// The spawners CATCH their own failures and return `{ pid: -1, success: false }`
+			// rather than throwing (see ChildProcessSpawner). Such a process emits no
+			// 'exit' event, so without this check the only listener that ever fires is the
+			// timeout - the user waits the full budget for a process that never existed.
+			if (!spawnResult.success) {
+				if (!settled) {
+					settled = true;
+					cleanup();
+					emitError(`${target.name} could not be started.`);
+				}
+				return;
+			}
+			// Stop can land between `registration.cancel` going live and the spawn
+			// resolving. `settleTerminated` already killed a process id that did not
+			// exist yet, so the one we just created has to be killed here or it survives
+			// the Stop that was meant to end it.
+			if (settled) {
+				try {
+					processManager.kill(sessionId);
+				} catch {
+					// Already gone - nothing to kill.
+				}
+				return;
+			}
+			logger.info(`${LOG_CONTEXT} Dispatched to ${target.name}`, LOG_CONTEXT, {
+				requestId: request.requestId,
+				targetToolType: target.toolType,
+				transcriptEntries: request.transcript.length,
+			});
+		} catch (err) {
+			// Spawn failed - tear down listeners and surface a single error chunk.
+			if (!settled) {
+				settled = true;
+				cleanup();
+				captureException(err, {
+					operation: 'crossAgent:spawn',
+					requestId: request.requestId,
+					targetSessionId: request.targetSessionId,
+				});
+				emitError(err instanceof Error ? err.message : String(err));
+			}
+		}
+	};
+
 	processManager.on('data', onData);
 	// Re-arm the silence budget on every proof-of-life, not just `data` - a
 	// claude-code consult emits `data` only once, at the very end.
 	for (const evt of LIVENESS_EVENTS) processManager.on(evt, onLiveness);
 	processManager.on('exit', onExit);
 	processManager.on('session-id', onSessionId);
+	processManager.on('agent-error', onAgentError);
+	processManager.on('tool-execution', onToolExecution);
 
 	// Safety net: never leave the listeners attached forever. The idle budget covers
 	// a wedged target; the hard ceiling covers one that chatters without finishing.
@@ -662,74 +790,5 @@ export async function startCrossAgentRequest(
 		return;
 	}
 
-	try {
-		const spawnResult = await spawnGroupChatAgent({
-			sessionId,
-			agentId: target.toolType,
-			agent,
-			command,
-			args: configResolution.args,
-			cwd: target.cwd,
-			prompt: fullPrompt,
-			customEnvVars:
-				configResolution.effectiveCustomEnvVars ?? opts.getCustomEnvVars?.(target.toolType),
-			agentConfigValues,
-			sshRemoteConfig: target.sshRemoteConfig,
-			sshStore,
-			tokenMode: getClaudeTokenMode(target, {
-				sshEnabled: !!target.sshRemoteConfig?.enabled,
-			}),
-			maestroPPath: target.maestroPPath,
-			processManager,
-			readOnlyMode: !writable,
-			// Background/orchestrated caller: maestro-p otherwise applies its own 300s
-			// idle default and kills a still-working consult long before our budget.
-			maxWaitSeconds: Math.ceil(CROSS_AGENT_IDLE_TIMEOUT_MS / 1000),
-			// The consult runs in the target agent's own cwd, so a TUI target may
-			// accept claude's folder-trust prompt there (#1872).
-			acceptWorkspaceTrust: true,
-			debugLabel: `cross-agent:${target.name}`,
-		});
-		// The spawners CATCH their own failures and return `{ pid: -1, success: false }`
-		// rather than throwing (see ChildProcessSpawner). Such a process emits no
-		// 'exit' event, so without this check the only listener that ever fires is the
-		// timeout - the user waits the full budget for a process that never existed.
-		if (!spawnResult.success) {
-			if (!settled) {
-				settled = true;
-				cleanup();
-				emitError(`${target.name} could not be started.`);
-			}
-			return;
-		}
-		// Stop can land between `registration.cancel` going live and the spawn
-		// resolving. `settleTerminated` already killed a process id that did not
-		// exist yet, so the one we just created has to be killed here or it survives
-		// the Stop that was meant to end it.
-		if (settled) {
-			try {
-				processManager.kill(sessionId);
-			} catch {
-				// Already gone - nothing to kill.
-			}
-			return;
-		}
-		logger.info(`${LOG_CONTEXT} Dispatched to ${target.name}`, LOG_CONTEXT, {
-			requestId: request.requestId,
-			targetToolType: target.toolType,
-			transcriptEntries: request.transcript.length,
-		});
-	} catch (err) {
-		// Spawn failed - tear down listeners and surface a single error chunk.
-		if (!settled) {
-			settled = true;
-			cleanup();
-			captureException(err, {
-				operation: 'crossAgent:spawn',
-				requestId: request.requestId,
-				targetSessionId: request.targetSessionId,
-			});
-			emitError(err instanceof Error ? err.message : String(err));
-		}
-	}
+	await launch();
 }

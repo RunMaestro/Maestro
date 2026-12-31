@@ -145,7 +145,13 @@ describe('useRemoteIntegration', () => {
 		  ) => void)
 		| undefined;
 	let onRemoteNewAITabWithPromptHandler:
-		| ((sessionId: string, prompt: string, responseChannel: string, background?: boolean) => void)
+		| ((
+				sessionId: string,
+				prompt: string,
+				responseChannel: string,
+				background?: boolean,
+				fromSessionId?: string
+		  ) => void)
 		| undefined;
 	let onRemoteEnqueueCommandHandler:
 		| ((
@@ -1635,6 +1641,95 @@ describe('useRemoteIntegration', () => {
 			expect(updated?.activeTabId).toBe(originalActiveTabId);
 
 			dispatchEventSpy.mockRestore();
+		});
+	});
+
+	describe('naming a tab another agent dispatched', () => {
+		const generateTabName = vi.fn<(config: unknown) => Promise<string | null>>();
+		const flush = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+		beforeEach(() => {
+			generateTabName.mockReset();
+			generateTabName.mockResolvedValue('Checkout Bug Fix');
+			useSettingsStore.setState({ automaticTabNamingEnabled: true });
+			window.maestro = {
+				...window.maestro,
+				tabNaming: { generateTabName },
+			} as typeof window.maestro;
+			renderHook(() =>
+				useRemoteIntegration(
+					createDeps({
+						sessions: [
+							createMockSession({ id: 'target', name: 'Maestro' }),
+							createMockSession({ id: 'source', name: 'Pedsidian' }),
+						],
+					})
+				)
+			);
+		});
+
+		const dispatchNewTab = (prompt: string, fromSessionId?: string) =>
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.('target', prompt, 'chan', true, fromSessionId);
+			});
+		const newTab = () =>
+			useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'target')!
+				.aiTabs.at(-1)!;
+
+		it('names it after the sender and the subject, then swaps in the generated title', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			expect(newTab().name).toBe('↩ Pedsidian fix the checkout bug');
+			// Visible work, not a consult: it must keep its chip in the tab strip.
+			expect(newTab().consultOrigin).toBeUndefined();
+			expect(newTab().hidden).toBeFalsy();
+
+			await flush();
+			expect(newTab().name).toBe('↩ Pedsidian Checkout Bug Fix');
+			expect(generateTabName).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps the derived subject when automatic naming is off', async () => {
+			useSettingsStore.setState({ automaticTabNamingEnabled: false });
+			dispatchNewTab('fix the checkout bug', 'source');
+			await flush();
+
+			expect(generateTabName).not.toHaveBeenCalled();
+			expect(newTab().name).toBe('↩ Pedsidian fix the checkout bug');
+		});
+
+		it.each([
+			['no sender', undefined],
+			['a sender that is not a known agent', 'gone'],
+			['the agent itself', 'target'],
+		])('leaves the tab for ordinary naming with %s', async (_case, fromSessionId) => {
+			dispatchNewTab('fix the checkout bug', fromSessionId);
+			await flush();
+
+			expect(newTab().name).toBeNull();
+			expect(generateTabName).not.toHaveBeenCalled();
+		});
+
+		it('does not rename the tab when a later dispatch lands in it', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			await flush();
+			const { id } = newTab();
+			act(() => {
+				onRemoteCommandHandler?.('target', 'now write the release notes', 'ai', id);
+			});
+			await flush();
+
+			expect(newTab().name).toBe('↩ Pedsidian Checkout Bug Fix');
+			expect(generateTabName).toHaveBeenCalledTimes(1);
+		});
+
+		it('never replaces a name the user typed while the namer ran', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			act(() => updateAiTab('target', newTab().id, (tab) => ({ ...tab, name: 'Mine' })));
+			await flush();
+
+			expect(newTab().name).toBe('Mine');
 		});
 	});
 

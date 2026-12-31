@@ -958,6 +958,8 @@ When you send your first message to a new tab, Maestro automatically generates a
 
 **Wizard tabs:** a tab started with `/wizard` opens as `Wizard`, because it exists before anyone knows what you are planning. It renames itself to `wizard: <topic>` as soon as you say what you want (from the `/wizard <topic>` argument, or from your first message), and to the generated playbook folder once the wizard finishes. Rename it yourself at any point and Maestro leaves your name alone.
 
+**Tabs another agent opens:** when an agent hands work to another agent in a new tab (`maestro-cli dispatch --new-tab`), the tab is named after the agent that sent it and what it asked for, such as `↩ Research Checkout Bug Fix`. With automatic tab naming off, the start of the prompt takes the place of the generated name.
+
 <Note>
 Automatic tab naming uses the same AI agent as your session, including SSH remote configurations. The naming request runs in parallel with your main prompt, so there's no delay to your workflow.
 </Note>
