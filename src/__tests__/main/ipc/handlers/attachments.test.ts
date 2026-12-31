@@ -1,6 +1,6 @@
 import path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ipcMain } from 'electron';
+import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 // Mock electron
@@ -20,6 +20,15 @@ vi.mock('fs/promises', async () =>
 	})
 );
 
+vi.mock('../../../../main/utils/station-chat-attachments', () => ({
+	stationAttachmentTarget: vi.fn(),
+	uploadStationChatAttachments: vi.fn(),
+}));
+
+import {
+	stationAttachmentTarget,
+	uploadStationChatAttachments,
+} from '../../../../main/utils/station-chat-attachments';
 import { registerAttachmentsHandlers } from '../../../../main/ipc/handlers/attachments';
 import fs from 'fs/promises';
 
@@ -35,6 +44,49 @@ describe('attachments handlers', () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+	});
+
+	describe('attachments:uploadToStation', () => {
+		const request = { sessionId: 'agent', tabId: 'tab', files: [path.resolve('report.pdf')] };
+		beforeEach(() => {
+			vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as BrowserWindow);
+			vi.mocked(stationAttachmentTarget).mockReturnValue({
+				agentName: 'Station',
+				projectRoot: '/project',
+				remote: {
+					id: 'ssh',
+					name: 'Station',
+					host: 'station',
+					port: 22,
+					username: 'test',
+					enabled: true,
+				},
+			});
+		});
+
+		it('does not upload if the file placement dialog is cancelled', async () => {
+			vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({
+				response: 0,
+				checkboxChecked: false,
+			});
+			const upload = registeredHandlers.get('attachments:uploadToStation')!;
+			expect(await upload({}, request)).toEqual({ paths: [], errors: [] });
+			expect(uploadStationChatAttachments).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			[1, 'temporary'],
+			[2, 'project'],
+		])('uploads to placement selected by dialog button %s', async (response, placement) => {
+			vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response, checkboxChecked: false });
+			const upload = registeredHandlers.get('attachments:uploadToStation')!;
+			await upload({}, request);
+			expect(uploadStationChatAttachments).toHaveBeenCalledWith(
+				request,
+				placement,
+				expect.objectContaining({ projectRoot: '/project' })
+			);
+		});
 	});
 
 	describe('attachments:save', () => {

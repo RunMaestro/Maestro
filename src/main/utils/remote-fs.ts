@@ -1900,6 +1900,46 @@ export async function writeFileRemote(
 	return { success: true };
 }
 
+/**
+ * Write a chat attachment with private permissions. Project copies become
+ * visible only after the whole file has arrived and never replace an entry.
+ */
+export async function uploadChatAttachmentRemote(
+	name: string,
+	bytes: Buffer,
+	projectRoot: string | undefined,
+	sshRemote: SshRemoteConfig,
+	deps: RemoteFsDeps = defaultDeps
+): Promise<RemoteFsResult<string>> {
+	const script = [
+		'umask 077',
+		`name=${shellEscape(name)}`,
+		projectRoot
+			? `cd ${shellEscapeRemotePath(projectRoot)} || exit 1`
+			: 'cd "${TMPDIR:-/tmp}" || exit 1',
+		'root=$(pwd -P) || exit 1',
+		'stage=$(mktemp -d ./.maestro-chat.XXXXXXXXXX) || exit 1',
+		`trap 'rm -f "$stage/$name"; rmdir "$stage"' 0`,
+		"trap 'exit 1' 1 2 15",
+		'base64 -d > "$stage/$name" || exit 1',
+		...(projectRoot
+			? ['ln "$stage/$name" . || exit 1', 'printf "%s/%s" "${root%/}" "$name"']
+			: ['trap - 0', 'printf "%s/%s/%s" "${root%/}" "${stage#./}" "$name"']),
+	].join('\n');
+	const result = await execRemoteCommand(
+		sshRemote,
+		`sh -c ${shellEscape(script)}`,
+		deps,
+		bytes.toString('base64'),
+		{ retry: false }
+	);
+	if (result.exitCode !== 0 || !result.stdout.startsWith('/')) {
+		return remoteFsFailure(result.stderr, name, `Could not upload ${name}`, 'file-write');
+	}
+	if (projectRoot) invalidateGitignoreCache(sshRemote.id, result.stdout);
+	return { success: true, data: result.stdout };
+}
+
 /** Exit status of {@link replaceFileRemoteIfUnchanged}'s script when the remote file is not the expected one. */
 const REPLACE_IF_UNCHANGED_CHANGED = 3;
 /** Exit status of a remote hash script when the remote has no SHA-256 tool. */

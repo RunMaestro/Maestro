@@ -10,6 +10,7 @@ import type {
 	AITab,
 	StagedDesignPick,
 } from '../../types';
+import { isStationAttachmentPending } from '../../services/draftMessages';
 import {
 	getActiveTab,
 	getBusyTabs,
@@ -706,6 +707,21 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// text in. Only a composer submit consumes the composer: the others never
 			// read the draft, so its text, staged images, and command mode stay put.
 			const isComposerSubmit = overrideInputValue === undefined;
+			if (
+				isComposerSubmit &&
+				activeSession?.inputMode === 'ai' &&
+				isCommandMode() === 'off' &&
+				targetTabId &&
+				isStationAttachmentPending(targetTabId)
+			) {
+				notifyToast({
+					color: 'yellow',
+					title: 'Station attachment pending',
+					message: 'Wait for the file reference to appear before sending.',
+					flashWhenToastsOff: true,
+				});
+				return;
+			}
 			// A macro or a transfer sends text that nobody typed for this chat just now. A message
 			// that is sent again keeps the words it had, and gets none it had not.
 			const typedOf = (text: string): string | undefined => {

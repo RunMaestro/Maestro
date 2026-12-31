@@ -34,6 +34,42 @@ describe('draft_command handler', () => {
 		handler.setCallbacks({ draftCommand, getSessionDetail } as never);
 	});
 
+	it('only routes local file attachments from the authenticated desktop CLI', async () => {
+		const attachment = {
+			sessionId: 'session-1',
+			tabId: 'tab-1',
+			files: ['/local/report.pdf'],
+			placement: 'temporary',
+		};
+		const request = {
+			type: 'draft_command',
+			action: 'attach',
+			sessionId: 'session-1',
+			attachment,
+			requestId: 'attach-1',
+		};
+		handler.handleMessage(client, request);
+		await flush();
+		expect(draftCommand).not.toHaveBeenCalled();
+		expect(lastResponse(client)).toMatchObject({ success: false, requestId: 'attach-1' });
+
+		client.cliAuthenticated = true;
+		client.federationPeer = true;
+		handler.handleMessage(client, request);
+		await flush();
+		expect(draftCommand).not.toHaveBeenCalled();
+
+		client.federationPeer = false;
+		handler.handleMessage(client, request);
+		await flush();
+		expect(draftCommand).toHaveBeenCalledWith({
+			action: 'attach',
+			sessionId: 'session-1',
+			attachment,
+		});
+		expect(lastResponse(client)).toMatchObject({ success: true, requestId: 'attach-1' });
+	});
+
 	it('forwards a valid request and echoes the request id', async () => {
 		handler.handleMessage(client, {
 			type: 'draft_command',
