@@ -1034,7 +1034,7 @@ failure codes: `AGENT_BUSY` (the agent already has an Auto Run going - pass
 `--wait` to queue instead), `AUTO_RUN_DISABLED`, `SESSION_NOT_FOUND`,
 `LAUNCH_TIMEOUT`, `UNSUPPORTED_COMMAND` (the desktop app is an older build
 than the CLI - rebuild and restart it), and `VERIFY_UNSUPPORTED` (that older
-build ignores `--verify`, so the CLI stops the run it started).
+build ignores `--verify`, so the CLI tries to stop the run it started; if that fails, the error gives the command to stop it).
 
 With `--json`, a successful launch emits a single `visible_launch` event:
 

@@ -104,6 +104,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Shell escape:** `shellEscape()`, `shellEscapeArgs()`, `shellEscapeForDoubleQuotes()` in `src/main/utils/shell-escape.ts`
 - **A path handed to a REMOTE shell (`cd`, `ls`, `stat` over SSH):** `shellEscapeRemotePath()` in `src/main/utils/shell-escape.ts`.
 - **OpenCode config paths and JSONC (`opencode.json` / `opencode.jsonc`):** `withOpenCodeJsoncVariants()`, `stripJsonc()` in `src/main/agents/opencode-config.ts`
+- **OpenCode effort levels (`provider/model#variant` on 2.x, `--variant` on 1.x):** `withEffortSupport()`, `getOpenCodeEffortSupport()` in `src/main/agents/opencode-effort.ts`, over `openCodeModelEffortArgs()`, `splitOpenCodeVariant()`, `hasPerModelEffort()` in `src/shared/opencodeModelVariant.ts`
 - **SSH connection options (`ssh -o`):** `resolveSshOptions()` / `buildSshOptionArgs()` / `validateSshOption()` in `src/shared/sshOptions.ts`.
 - **HTTP request from the main process:** `fetchWithTimeout(url, options?, timeoutMs?)` and `fetchWithBodyTimeout(url, consume, options?, timeoutMs?)` in `src/main/utils/fetchWithTimeout.ts`, with `isFetchTimeoutError()` and `DEFAULT_FETCH_TIMEOUT_MS`.
 - **Timing out a supervised agent process:** `createIdleWatchdog({ idleMs, maxMs?, onIdle, onMax? })` in `src/main/utils/idle-watchdog.ts`, fed by the event list in `src/main/utils/agent-liveness.ts`.
@@ -493,7 +494,16 @@ Several agents share this machine, and each full test suite, `tsc` or ESLint run
 - **Do not start a second full suite, `tsc` or ESLint run while one is running.** `npm run test`, `npm run lint`, `npm run lint:eslint` and `npm run validate:push` share one machine-wide lock and queue; the waiting one prints who holds it. That wait is normal: do not kill the holder or go around the lock with a bare `npx vitest run` or `npx tsc`.
 - A tree that passed `validate:push` from a clean checkout is remembered, so pushing it again skips the run.
 
-Local validation runs on a single OS and cannot catch platform-specific breakage (path separators, home directories, drive letters). A branch is not mergeable until both CI matrix legs, `test (ubuntu-latest)` and `test (windows-latest)`, are green; never merge on a local single-OS pass alone.
+Local validation runs on a single OS and cannot catch platform-specific breakage (path separators, home directories, drive letters). A branch is not mergeable until the `CI passed` check is green, which needs every Linux and Windows test job to pass; never merge on a local single-OS pass alone.
+
+### While the Lander Is On, Commit and Do Not Push
+
+`maestro-cli cue pipelines` lists a pipeline named `Lander`. While it is suspended or missing, skip this section: the rules above and below hold. While it is on, `scripts/land.mjs` lands `main`, `rc` and `acappella` every four hours, with one full check per branch, and this replaces the PR and push steps for work committed in those three checkouts:
+
+- **Commit on the branch in its checkout, and stop there.** Run the tests for the files you changed first. Do not push the branch or open a PR for it. Uncommitted files never land. Work on a feature branch still goes through its own PR, and the branch cascade, `scripts/release.mjs` and a push the maintainer asks for work as before.
+- **A failure comes back to you.** The lander names the commit that broke the check and messages the tab that made it. Fix the cause in a new commit on the same branch. It looks for one every 15 minutes, and until then nothing on that branch lands.
+- **Urgent fix or release:** `maestro-cli cue trigger maestro-lander` runs the same path now for every branch, or `node scripts/land.mjs --branch <name>` for one. Both can take over an hour, so do not wait for them inside a turn.
+- **`refs/backup/<branch>` holds commits that no full check has passed.** The lander copies unpushed commits there. Never merge, tag or build from it; to restore a lost checkout, `git fetch origin refs/backup/<branch>`.
 
 ### Fix on the Lowest Branch
 

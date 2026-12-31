@@ -3479,6 +3479,37 @@ describe('BatchRunnerModal - per-run model/effort override', () => {
 		expect(config).not.toHaveProperty('effort');
 	});
 
+	it('keeps a picked effort while the levels of a newly picked OpenCode model load', async () => {
+		const { useSessionStore } = await import('../../../renderer/stores/sessionStore');
+		useSessionStore.setState((state) => ({
+			sessions: state.sessions.map((s) => ({ ...s, toolType: 'opencode' as const })),
+		}));
+		window.maestro.agents.getModels = vi.fn().mockResolvedValue(['a/ergo', 'b/nano', 'c/plain']);
+		window.maestro.agents.getConfigOptions = vi
+			.fn()
+			.mockImplementation(async (_agentId: string, key: string, _force: boolean, model?: string) =>
+				key === 'reasoningEffort' && model && model !== 'c/plain' ? ['', 'low', 'high'] : []
+			);
+		render(<BatchRunnerModal {...createDefaultProps()} />);
+		const pickModel = (value: string) =>
+			fireEvent.change(screen.getByLabelText('Model for this run'), { target: { value } });
+		await screen.findByLabelText('Model for this run');
+
+		pickModel('a/ergo');
+		fireEvent.change(await screen.findByLabelText('Reasoning effort for this run'), {
+			target: { value: 'high' },
+		});
+		pickModel('b/nano');
+		expect(await screen.findByLabelText('Reasoning effort for this run')).toHaveValue('high');
+
+		pickModel('c/plain');
+		await waitFor(() =>
+			expect(screen.queryByLabelText('Reasoning effort for this run')).not.toBeInTheDocument()
+		);
+		pickModel('a/ergo');
+		expect(await screen.findByLabelText('Reasoning effort for this run')).toHaveValue('');
+	});
+
 	it('leaves document model hints in charge unless the toggle is switched on', async () => {
 		const props = createDefaultProps();
 		render(<BatchRunnerModal {...props} />);

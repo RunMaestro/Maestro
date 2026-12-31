@@ -19,6 +19,7 @@ import {
 	requireDependency,
 	CreateHandlerOptions,
 } from '../../utils/ipcHandler';
+import { withEffortSupport } from '../../agents/opencode-effort';
 import { buildAgentArgs, applyAgentConfigOverrides } from '../../utils/agent-args';
 import { createOutputParser } from '../../parsers/parser-factory';
 import {
@@ -217,12 +218,21 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 						: cheapSettings;
 					const allConfigs = agentConfigsStore.get('configs', {});
 					const agentConfigValues = allConfigs[effectiveAgentType] || {};
-					const configResolution = applyAgentConfigOverrides(agent, finalArgs, {
-						agentConfigValues,
-						readOnlyMode: true,
-						sessionCustomModel: cheapNaming.model,
-						sessionCustomEffort: cheapNaming.effort,
-					});
+					let command = agent.path || agent.command;
+					const configResolution = applyAgentConfigOverrides(
+						agent,
+						finalArgs,
+						await withEffortSupport(
+							effectiveAgentType,
+							{ command, remote: !!config.sessionSshRemoteConfig?.enabled },
+							{
+								agentConfigValues,
+								readOnlyMode: true,
+								sessionCustomModel: cheapNaming.model,
+								sessionCustomEffort: cheapNaming.effort,
+							}
+						)
+					);
 					finalArgs = configResolution.args;
 
 					// Disable all tools for tab naming. A tab name is a pure text transform
@@ -237,8 +247,7 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 						finalArgs = [...finalArgs, ...agent.noToolsArgs];
 					}
 
-					// Determine command and working directory
-					let command = agent.path || agent.command;
+					// Determine working directory
 					let cwd = config.cwd;
 					// Match the chat spawn's env layering so naming uses the SAME provider
 					// auth. The chat merges global shell env (Settings) -> agent-level ->

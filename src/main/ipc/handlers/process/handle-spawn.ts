@@ -28,6 +28,7 @@ import { noteTurnActor } from '../../../web-server/auth/turn-attribution';
 import { REGEX_AI_SUFFIX } from '../../../constants';
 import { addBreadcrumb } from '../../../utils/sentry';
 import { isWebContentsAvailable } from '../../../utils/safe-send';
+import { withEffortSupport } from '../../../agents/opencode-effort';
 import { inheritedSpawnEnv, getContextWindowValue } from '../../../utils/agent-args';
 import { requireProcessManager, requireDependency } from '../../../utils/ipcHandler';
 import { getPrompt } from '../../../prompt-manager';
@@ -233,20 +234,29 @@ export async function handleProcessSpawn(
 		config.permissionMode === 'readonly' ||
 		(!hasExplicitPermissionMode && config.readOnlyMode === true);
 
+	// The agent binary, before any TUI, shell or SSH transform further down.
+	const agentBinary =
+		config.sessionCustomPath ||
+		(invalidLocalCustomPath ? agent?.path : undefined) ||
+		config.command;
 	const assembleInput: AssembleTurnArgsInput = {
 		config,
 		agent,
 		claudeContext,
-		overrides: {
-			agentConfigValues,
-			sessionCustomModel: config.sessionCustomModel,
-			sessionCustomEffort: config.sessionCustomEffort,
-			sessionCustomArgs: config.sessionCustomArgs,
-			sessionCustomEnvVars: config.sessionCustomEnvVars,
-			sessionCyberAccessProgram: config.sessionCyberAccessProgram,
-			readOnlyMode: isReadOnly,
-			inheritedEnv: inheritedSpawnEnv({ remote: isSshEnabled, globalShellEnvVars }),
-		},
+		overrides: await withEffortSupport(
+			config.toolType,
+			{ command: agentBinary, remote: isSshEnabled },
+			{
+				agentConfigValues,
+				sessionCustomModel: config.sessionCustomModel,
+				sessionCustomEffort: config.sessionCustomEffort,
+				sessionCustomArgs: config.sessionCustomArgs,
+				sessionCustomEnvVars: config.sessionCustomEnvVars,
+				sessionCyberAccessProgram: config.sessionCyberAccessProgram,
+				readOnlyMode: isReadOnly,
+				inheritedEnv: inheritedSpawnEnv({ remote: isSshEnabled, globalShellEnvVars }),
+			}
+		),
 		pluginToolCount:
 			MCP_CONFIG_BY_AGENT[config.toolType]?.verified && isPluginsFeatureEnabled()
 				? (getActivePluginManager()?.getContributions().tools?.length ?? 0)
@@ -592,10 +602,7 @@ export async function handleProcessSpawn(
 	// so PATH and other environment variables are available. This ensures cross-platform
 	// compatibility and correct agent behavior.
 	// ========================================================================
-	let commandToSpawn =
-		config.sessionCustomPath ||
-		(invalidLocalCustomPath ? agent?.path : undefined) ||
-		config.command;
+	let commandToSpawn = agentBinary;
 	let argsToSpawn = finalArgs;
 	let useShell = false;
 	let sshRemoteUsed: SshRemoteConfig | null = null;

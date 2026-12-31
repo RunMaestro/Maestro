@@ -77,6 +77,7 @@ import { useTabStore } from '../stores/tabStore';
 import { useCodexDaybreak, useDaybreakSwitch } from '../hooks/agent/useCodexDaybreak';
 import { pickTabModel } from '../services/codexDaybreak';
 import { DaybreakModelMark, DaybreakSwitchRow } from './shared/CodexDaybreak';
+import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
 import { Keycap } from './ui/Keycap';
 import { ShortcutKeys } from './ui/ShortcutKeys';
 
@@ -179,6 +180,15 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	const tab = activeSession?.aiTabs.find((t) => t.id === tabId);
 	const agentId = activeSession?.toolType;
 
+	// State holds only what the USER picked; until they move, the selection IS
+	// the tab's current value. Seeding an index from an effect instead would
+	// leave a window right after open where the highlight sits on '(default)'
+	// because the option lists hadn't landed yet - and an Enter inside that
+	// window would clear the override the user came here to nudge.
+	const [pickedModel, setPickedModel] = useState<string | null>(null);
+	const [pickedEffort, setPickedEffort] = useState<string | null>(null);
+	const [pickedDaybreak, setPickedDaybreak] = useState<boolean | null>(null);
+
 	const {
 		models: offeredModels,
 		codexAccess,
@@ -188,7 +198,12 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		loaded,
 		refreshModels,
 		refreshingModels,
-	} = useAgentModelEffortOptions(agentId, activeSession);
+	} = useAgentModelEffortOptions(agentId, activeSession, {
+		// The highlighted model, so the levels follow it before it is applied.
+		model: (pickedModel ?? tab?.customModel) || activeSession?.customModel,
+		// A level kept from the old model must not follow the user to a new one.
+		effort: pickedModel === null ? tab?.customEffort || activeSession?.customEffort : undefined,
+	});
 	const { model: currentModel, effort: currentEffort } = resolveModelEffort(tab, activeSession, {
 		defaultModel,
 		defaultEffort,
@@ -209,15 +224,6 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		if (efforts.length === 0) return [];
 		return efforts.includes('') ? efforts : ['', ...efforts];
 	}, [efforts]);
-
-	// State holds only what the USER picked; until they move, the selection IS
-	// the tab's current value. Seeding an index from an effect instead would
-	// leave a window right after open where the highlight sits on '(default)'
-	// because the option lists hadn't landed yet - and an Enter inside that
-	// window would clear the override the user came here to nudge.
-	const [pickedModel, setPickedModel] = useState<string | null>(null);
-	const [pickedEffort, setPickedEffort] = useState<string | null>(null);
-	const [pickedDaybreak, setPickedDaybreak] = useState<boolean | null>(null);
 
 	const selectedModel = pickedModel ?? currentModel;
 	const selectedEffort = pickedEffort ?? currentEffort;
@@ -299,14 +305,36 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	 */
 	const handleConfirm = useCallback(
 		(overrides?: { model?: string; effort?: string }) => {
-			pickTabModel(tabId, overrides?.model ?? selectedModel, daybreak, draftDaybreak?.on);
-			if (effortOptions.length > 0) {
-				const { setTabEffort } = useTabStore.getState();
+			const model = overrides?.model ?? selectedModel;
+			pickTabModel(tabId, model, daybreak, draftDaybreak?.on);
+			const { setTabEffort } = useTabStore.getState();
+			if (hasPerModelEffort(agentId)) {
+				// Write only a level the user picked here and the committed model is
+				// known to list ('' clears, which fits any model). Otherwise the saved
+				// level stays: turns leave it off while the model does not list it, and
+				// it applies again when the user goes back to a model that does.
+				const picked = overrides?.effort ?? pickedEffort;
+				const listed = loaded && model === selectedModel && effortOptions.includes(picked ?? '');
+				if (picked === '' || (picked !== null && listed)) {
+					setTabEffort(tabId, picked || undefined);
+				}
+			} else if (effortOptions.length > 0) {
 				setTabEffort(tabId, (overrides?.effort ?? selectedEffort) || undefined);
 			}
 			onClose();
 		},
-		[tabId, selectedModel, selectedEffort, effortOptions.length, daybreak, draftDaybreak, onClose]
+		[
+			agentId,
+			tabId,
+			selectedModel,
+			selectedEffort,
+			pickedEffort,
+			effortOptions,
+			loaded,
+			daybreak,
+			draftDaybreak,
+			onClose,
+		]
 	);
 
 	const handleKeyDown = useCallback(

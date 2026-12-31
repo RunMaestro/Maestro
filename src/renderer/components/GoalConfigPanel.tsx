@@ -155,7 +155,12 @@ export function GoalConfigPanel({
 
 			{/* Keyed by where the command runs: a result from another checkout is void. */}
 			<GoalVerifyCommandField
-				key={`${agent?.id}:${agent?.cwd}`}
+				key={JSON.stringify([
+					agent?.id,
+					agent?.cwd,
+					agent?.customEnvVars,
+					agent?.sessionSshRemoteConfig,
+				])}
 				theme={theme}
 				agent={agent}
 				value={verifyCommand}

@@ -254,7 +254,7 @@ When making changes that involve any of the above areas, verify:
 - [ ] Shell commands use platform-appropriate lookup (`which`/`where`)
 - [ ] Agent-specific code handles all supported agents, not just Claude
 - [ ] Path assertions in tests use the `path`/`os` API (`path.isAbsolute`, `path.join`, `path.resolve`, `os.homedir`, `os.tmpdir`), never literal `/`, `\`, or `process.env.HOME`
-- [ ] Both CI matrix legs (`test (ubuntu-latest)` and `test (windows-latest)`) are green before merge; a local single-OS run is not sufficient
+- [ ] The `CI passed` check is green before merge (it needs every Linux and Windows test job to pass); a local single-OS run is not sufficient
 
 ---
 
