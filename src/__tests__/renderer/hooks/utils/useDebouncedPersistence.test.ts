@@ -2953,6 +2953,19 @@ describe('useDebouncedPersistence', () => {
 				expect(hook.result.current.isPending).toBe(false);
 			});
 
+			it('is sent once when the hook unmounts before that save ends', async () => {
+				const hook = await mountWithBaseline();
+				const finishSave = await startSlowSave();
+
+				patchTab({ inputValue: 'second' });
+				await act(async () => hook.unmount());
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
+				expect(savedTab()).toMatchObject({ inputValue: 'second' });
+
+				await finishSave();
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
+			});
+
 			it('does not save again when the change was only a scroll', async () => {
 				const hook = await mountWithBaseline();
 				const finishSave = await startSlowSave();

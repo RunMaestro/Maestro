@@ -404,6 +404,10 @@ export function useDebouncedPersistence(
 	// The last save failed, so real changes wait for any store write to retry them.
 	const saveFailedRef = useRef(false);
 
+	// The unmount flush sends the last copy, so a save still running then must not
+	// send another: it could land after a newer save from elsewhere.
+	const unmountedRef = useRef(false);
+
 	// Snapshot of the sessions array as it existed at the previous flush.
 	// Captured from the successful initial load. If this hook did not observe
 	// that load, the first flush establishes the baseline instead.
@@ -516,7 +520,7 @@ export function useDebouncedPersistence(
 				const { dirty, tombstones } =
 					saved && saved !== latest ? diffSessions(saved, latest) : { dirty: [], tombstones: [] };
 				hasUnsavedChanges = dirty.length > 0 || tombstones.length > 0;
-			} while (hasUnsavedChanges && timerRef.current === null);
+			} while (hasUnsavedChanges && timerRef.current === null && !unmountedRef.current);
 			if (!hasUnsavedChanges) {
 				isPendingRef.current = false;
 				setIsPending(false);
@@ -648,7 +652,9 @@ export function useDebouncedPersistence(
 
 	// Flush on unmount to prevent data loss
 	useEffect(() => {
+		unmountedRef.current = false;
 		return () => {
+			unmountedRef.current = true;
 			// On unmount, if there are pending changes, persist immediately
 			if (timerRef.current) {
 				clearTimeout(timerRef.current);
