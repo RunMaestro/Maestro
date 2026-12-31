@@ -216,6 +216,63 @@ describe('switchAgentAccount', () => {
 		expect(blocked()).toBe(1);
 	});
 
+	it('does not let a failed default-account save release the agent on retry', async () => {
+		seed({ customEnvVars: undefined });
+		// A blank override resolves to the default dir, as the main process does.
+		vi.mocked(window.maestro.agents.resolveAccountDir).mockImplementation(
+			async (input) =>
+				resolveAgentAccountDir(input, { globalShellEnvVars: {}, env: {}, homeDir: HOME }) ?? null
+		);
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+
+		const failed = await switchAgentAccount('s1', `${HOME}/.claude`);
+		expect(failed.ok).toBe(false);
+
+		// The default account never changed, so the retry is the same rejected login.
+		const retried = await switchAgentAccount('s1', `${HOME}/.claude`);
+		expect(retried.ok).toBe(true);
+		expect(blocked()).toBe(1);
+	});
+
+	it('does not release an outage that starts after a save failed outside it', async () => {
+		seed();
+		const now = vi.spyOn(Date, 'now');
+		now.mockReturnValue(1_000);
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+		// No outage holds the agent while the move's save fails.
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+
+		now.mockReturnValue(2_000);
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+
+		// The live account is already B, so this is the rejected login again.
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(blocked()).toBe(1);
+		now.mockRestore();
+	});
+
+	it('does not let a save failure from an earlier outage release a later one', async () => {
+		seed();
+		const now = vi.spyOn(Date, 'now');
+		now.mockReturnValue(1_000);
+		reportAuthFailure({ sessionId: 's1', message: 'expired' });
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+
+		// The first outage ends without the agent being repaired, and a new one opens.
+		useAuthOutageStore.setState({ outages: {} });
+		now.mockReturnValue(2_000);
+		reportAuthFailure({ sessionId: 's1', message: 'expired again' });
+		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(blocked()).toBe(1);
+		now.mockRestore();
+	});
+
 	it('refuses an agent that bills an API key', async () => {
 		seed({ customEnvVars: { ANTHROPIC_API_KEY: 'sk-1' } });
 		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
