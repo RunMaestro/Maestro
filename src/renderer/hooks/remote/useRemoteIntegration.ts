@@ -73,6 +73,7 @@ import {
 } from '../../services/hostedTurns';
 import { queuedItemHostText } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
+import { tabRunsUserEntry } from '../../../shared/maestro-lib/agents/rules';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { runRemoteSnoozeCommand } from '../../services/snoozeActions';
 import {
@@ -2088,6 +2089,22 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							queueLength: queueNow.length,
 							itemId: queueNow[waitingAt].id,
 						});
+						return;
+					}
+					// The line drained that copy after the main process read the transcript for it: it
+					// runs now. Its own images are named, since this tab keeps them as store refs.
+					const running = entryId
+						? targetTab.logs.find((entry) => entry.id === entryId && entry.source === 'user')
+						: undefined;
+					if (
+						running &&
+						tabRunsUserEntry(
+							targetTab.logs,
+							{ id: running.id, text: command, images: running.images },
+							{ busy: targetTab.state === 'busy', startedAt: targetTab.thinkingStartTime }
+						)
+					) {
+						reply({ success: true, tabId: resolvedTabId, queued: false });
 						return;
 					}
 

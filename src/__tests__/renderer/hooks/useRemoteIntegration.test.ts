@@ -3470,6 +3470,26 @@ describe('useRemoteIntegration', () => {
 					'chan-second-copy',
 					expect.objectContaining({ success: true, queued: true, itemId: copies?.[0].id })
 				);
+			});
+
+			it('queues no second copy of a message whose first copy just left the queue to run', () => {
+				const startedAt = Date.now();
+				mountQueuedSession(
+					{ state: 'busy' },
+					{
+						state: 'busy',
+						thinkingStartTime: startedAt,
+						logs: [{ id: 'kept-1', timestamp: startedAt, source: 'user', text: 'continue' }],
+					}
+				);
+				enqueue('chan-running-copy');
+				expect(getSession()?.executionQueue).toEqual([]);
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenLastCalledWith(
+					'chan-running-copy',
+					expect.objectContaining({ success: true, queued: false })
+				);
+			});
+
 			it('marks a dispatch from the other computer, and still names that computer', () => {
 				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
 				enqueue('chan-dispatched-busy', true);

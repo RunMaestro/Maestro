@@ -883,36 +883,49 @@ interface UnconfirmedSend {
 	images: readonly string[];
 	at: number;
 }
-/** The newest unconfirmed message of each host tab, by `hostTabKey()`. */
-const unconfirmedSends = new Map<string, UnconfirmedSend>();
+/** The unconfirmed messages of each host tab, by `hostTabKey()`. */
+const unconfirmedSends = new Map<string, UnconfirmedSend[]>();
 /** How long the same words sent again are taken as that message, not as a new one. */
 export const UNCONFIRMED_SEND_MS = 10 * 60_000;
 
+/** Forget the unconfirmed messages of a tab that `settled` names. */
+function settleUnconfirmed(key: string, settled: (sent: UnconfirmedSend) => boolean): void {
+	const left = (unconfirmedSends.get(key) ?? []).filter((sent) => !settled(sent));
+	if (left.length > 0) unconfirmedSends.set(key, left);
+	else unconfirmedSends.delete(key);
+}
+
 /**
- * The entry id a message must go out under when it is the tab's unconfirmed one sent again: the
- * host knows the id and never runs that message twice. Undefined for any other message, and once
- * the tab shows the first copy, since the same words after that are a new message.
+ * The entry id a message must go out under when it is one of the tab's unconfirmed ones sent again:
+ * the host knows the id and never runs that message twice. Undefined for any other message, and
+ * once the tab shows the first copy, since the same words after that are a new message. Read by a
+ * send, and by a message kept while the host is away (`keepTurnForHost()`).
  */
-function unconfirmedEntryId(
-	key: string,
-	tab: Pick<AITab, 'logs'> | undefined,
+export function unconfirmedEntryId(
+	session: Pick<Session, 'id' | 'liftedTo' | 'sessionSshRemoteConfig'>,
+	tabId: string,
 	text: string,
 	images: readonly string[]
 ): string | undefined {
-	const sent = unconfirmedSends.get(key);
-	if (!sent) return undefined;
-	if (
-		Date.now() - sent.at > UNCONFIRMED_SEND_MS ||
-		tab?.logs.some((entry) => entry.id === sent.entryId)
-	) {
-		unconfirmedSends.delete(key);
-		return undefined;
-	}
-	const same =
-		sent.text === text &&
-		sent.images.length === images.length &&
-		sent.images.every((image, index) => image === images[index]);
-	return same ? sent.entryId : undefined;
+	const target = hostedTargetOf(session);
+	if (!target) return undefined;
+	const key = hostTabKey(target, tabId);
+	if (!unconfirmedSends.has(key)) return undefined;
+	const shown = new Set(
+		selectSessionById(session.id)(useSessionStore.getState())
+			?.aiTabs.find((tab) => tab.id === tabId)
+			?.logs.map((entry) => entry.id)
+	);
+	const now = Date.now();
+	settleUnconfirmed(key, (sent) => now - sent.at > UNCONFIRMED_SEND_MS || shown.has(sent.entryId));
+	return unconfirmedSends
+		.get(key)
+		?.find(
+			(sent) =>
+				sent.text === text &&
+				sent.images.length === images.length &&
+				sent.images.every((image, index) => image === images[index])
+		)?.entryId;
 }
 
 /**
@@ -1120,14 +1133,7 @@ export async function sendHostedTurn(
 					text,
 					images,
 					opts.originHost,
-					unconfirmedEntryId(
-						sendKey,
-						selectSessionById(session.id)(useSessionStore.getState())?.aiTabs.find(
-							(candidate) => candidate.id === hostTabId
-						),
-						text,
-						images
-					)
+					unconfirmedEntryId(session, hostTabId as string, text, images)
 				);
 	// Merge context, Send to Agent, and session recovery leave context for the tab's next turn. A
 	// local send prepends it to the prompt (`takePendingMergedContext()`); the host does the same
@@ -1172,13 +1178,17 @@ export async function sendHostedTurn(
 		opts.onHostUnavailable,
 		(message, answer) => {
 			if (sentBubbleId && mayHaveBeenDone(answer)) {
-				unconfirmedSends.set(sendKey, { entryId: sentBubbleId, text, images, at: Date.now() });
+				settleUnconfirmed(sendKey, (sent) => sent.entryId === sentBubbleId);
+				unconfirmedSends.set(sendKey, [
+					...(unconfirmedSends.get(sendKey) ?? []),
+					{ entryId: sentBubbleId, text, images, at: Date.now() },
+				]);
 			}
 			opts.onRefused?.(message);
 		}
 	);
-	if (receipt && unconfirmedSends.get(sendKey)?.entryId === sentBubbleId) {
-		unconfirmedSends.delete(sendKey);
+	if (receipt) {
+		settleUnconfirmed(sendKey, (sent) => sent.entryId === (opts.entryId ?? sentBubbleId));
 	}
 	// Only a turn that started keeps the bubble: the host writes the message under its id, and that
 	// copy takes its place. A message the host already had (its first receipt was lost) is there too. Queued, the host's queue card shows it, as a local queued message is a

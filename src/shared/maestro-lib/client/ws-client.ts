@@ -1823,7 +1823,7 @@ class WsMaestroClient implements MaestroClient {
 	private handleDrop(reason: string): void {
 		if (this.closedByCaller || this.state !== 'connected') return;
 		this.stopTimers();
-		this.conn?.disconnect();
+		this.conn?.disconnect({ lost: true });
 		this.conn = undefined;
 		this.hostInfo = undefined;
 		this.state = 'reconnecting';
@@ -2496,8 +2496,7 @@ class WsMaestroClient implements MaestroClient {
 					dispatchId,
 					admission,
 					unknown: true,
-					message:
-						'Queue admission unknown. Reconcile with the same dispatchId; do not resend with a new ID.',
+					message: 'The Maestro desktop could not confirm that it took the message.',
 				},
 			};
 		const checked = this.checkResult('turns.send', sent.value);

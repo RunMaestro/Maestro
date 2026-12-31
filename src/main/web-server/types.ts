@@ -787,6 +787,8 @@ export type EnqueueCommandResult = {
 	 */
 	ran?: boolean;
 	error?: string;
+	/** The window did not answer in time. It still has the request, so it may take it later. */
+	unknown?: boolean;
 	/**
 	 * Machine-readable cause of a failure, so callers can react to a specific
 	 * one without parsing `error`. Dispatch callbacks use `tab-not-found` to

@@ -3322,6 +3322,17 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		it('reports a send the dead link cut as one the host may have', async () => {
+			client = makeClient({ heartbeatIntervalMs: 30, heartbeatTimeoutMs: 40 });
+			await connect();
+			bridge.typed.set('enqueue_command', () => 'silent');
+			bridge.answerPings = false;
+			expect(await client.turns.send(A1, A1_TAB, { text: 'cut' })).toMatchObject({
+				ok: false,
+				error: { code: 'host-lost', unknown: true },
+			});
+		});
+
 		it('stays connected while pings are answered', async () => {
 			client = makeClient({ heartbeatIntervalMs: 20, heartbeatTimeoutMs: 40 });
 			await connect();

@@ -1229,6 +1229,14 @@ describe('web-server/web-server-factory', () => {
 
 			await expect(resultPromise).resolves.toEqual(expect.objectContaining(expected));
 		});
+
+		it('says a window that does not answer in time may still take the message', async () => {
+			await withFakeTimers(async () => {
+				const resultPromise = callbackOf('enqueueCommand')('session-1', 'wake up', 'ai', 'tab-1');
+				await vi.advanceTimersByTimeAsync(5000);
+				await expect(resultPromise).resolves.toMatchObject({ success: false, unknown: true });
+			});
+		});
 	});
 
 	describe('interruptSessionCallback behavior', () => {

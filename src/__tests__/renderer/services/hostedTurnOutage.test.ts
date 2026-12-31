@@ -18,6 +18,7 @@ import {
 	sendTakenItemToHost,
 } from '../../../renderer/services/hostedQueuedTurn';
 import { interruptTurn } from '../../../renderer/services/turnInterrupt';
+import { sendHostedTurn } from '../../../renderer/services/hostedTurns';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import {
 	getRetryEntry,
@@ -483,6 +484,16 @@ describe('a message sent while the link is down is kept for a retry', () => {
 		expect(raised).toHaveLength(0);
 		expect(queue().map((queued) => [queued.id, queued.paused === true])).toEqual([['q1', true]]);
 		expect(useNotificationStore.getState().toasts[0]?.message).toContain('may have taken it');
+	});
+
+	it('keeps a message under the id of its first copy when that receipt was lost', async () => {
+		const session = seed('hosted');
+		act$.mockResolvedValue({ ok: false, code: 'timeout', unknown: true, error: 'No answer.' });
+		await sendHostedTurn(session, 't1', 'sent before the drop', []);
+		const { entryId } = act$.mock.calls[0][2] as { entryId: string };
+
+		keepTurnForHost(session.id, message('m1', 'sent before the drop'), UNAVAILABLE.error);
+		expect(queue()[0]).toMatchObject({ id: 'm1', keptEntryId: entryId });
 	});
 
 	it('a second message of the same tab waits behind the kept one, in order, and is not sent', async () => {

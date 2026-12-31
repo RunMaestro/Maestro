@@ -268,6 +268,16 @@ describe('hostedTurns', () => {
 			expect(sentIds()[3]).not.toBe(sentIds()[0]);
 		});
 
+		it('keeps the id of each lost message, not only of the newest', async () => {
+			const session = seed();
+			act$.mockResolvedValueOnce(LOST).mockResolvedValueOnce(LOST);
+			await sendHostedTurn(session, 't1', 'first lost', []);
+			await sendHostedTurn(session, 't1', 'second lost', []);
+			await sendHostedTurn(session, 't1', 'first lost', []);
+			await sendHostedTurn(session, 't1', 'second lost', []);
+			expect(sentIds().slice(2)).toEqual(sentIds().slice(0, 2));
+		});
+
 		it('gives other words, or other images, an id of their own', async () => {
 			const session = seed();
 			act$.mockResolvedValueOnce(LOST);
