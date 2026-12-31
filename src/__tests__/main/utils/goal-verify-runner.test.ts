@@ -189,6 +189,12 @@ describe.skipIf(isWindows())('runGoalVerify', () => {
 		expect(changed?.fingerprint).not.toBe(first?.fingerprint);
 	});
 
+	it('matches nothing when there is more output than it can compare', async () => {
+		const flood = () => runGoalVerify(request('seq 1 500010; exit 1'));
+		const [first, second] = [await flood(), await flood()];
+		expect(second?.fingerprint).not.toBe(first?.fingerprint);
+	}, 30_000);
+
 	it('compares one very long line the same however it arrives', async () => {
 		fs.writeFileSync(
 			path.join(dir, 'long.js'),
@@ -269,6 +275,17 @@ process.exitCode = 1;`
 			expect(recorded).toContain(parent);
 			cancelGoalVerify(check.id);
 			expect(await running).toBeNull();
+		});
+
+		it('accepts a passing command that prints the arguments of its own wrapper', async () => {
+			viaRealScript();
+			for (const code of [0, 254]) {
+				const result = await runGoalVerify(
+					request(`ps -o args= -p $PPID; exit ${code}`, { sshConfig })
+				);
+				expect(result?.output).toContain('maestro-verify');
+				expect(result?.exitCode).toBe(code);
+			}
 		});
 
 		it("does not take a command's own exit 255 for an unreachable host", async () => {

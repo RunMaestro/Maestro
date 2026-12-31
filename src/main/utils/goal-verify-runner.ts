@@ -36,7 +36,13 @@ import {
 } from './shell-command-runner';
 import { newRemotePidFilePath, signalRemoteAgent, withRemotePidRecord } from './ssh-remote-signal';
 import type { SshRemoteSettingsStore } from './ssh-remote-resolver';
-import { remoteSupervisorArgs, windowsJobSpawn } from './supervised-command';
+import {
+	REMOTE_EXIT_255_STAND_IN,
+	WINDOWS_NOT_RUN_EXIT,
+	printedMarker,
+	remoteSupervisorArgs,
+	windowsJobSpawn,
+} from './supervised-command';
 
 const LOG_CONTEXT = '[GoalVerify]';
 
@@ -52,7 +58,11 @@ const MAX_COMPARED_LINES = 500_000;
  */
 function collectComparedLines(lines: Set<string>, output: string): void {
 	for (const line of normalizeGoalVerifyLines(output)) {
-		if (lines.size >= MAX_COMPARED_LINES) return;
+		if (lines.size >= MAX_COMPARED_LINES) {
+			// What does not fit may be the part that changed, so match nothing.
+			lines.add(randomUUID());
+			return;
+		}
 		lines.add(createHash('sha256').update(line).digest('base64'));
 	}
 }
@@ -223,7 +233,10 @@ async function execute(
 	if (isWindows() && !target.sshRemote) {
 		outcome = await run(windowsJobSpawn(target, command, marker));
 		// No job object here: run it without one rather than not at all.
-		if (outcome.ended === 'error' || (outcome.ended === 'exit' && output.includes(marker))) {
+		if (
+			outcome.ended === 'error' ||
+			(outcome.exitCode === WINDOWS_NOT_RUN_EXIT && printedMarker(output, marker))
+		) {
 			logger.warn('Verify command runs without a job object', LOG_CONTEXT, { id });
 			output = '';
 			comparedLines.clear();
@@ -249,7 +262,11 @@ async function execute(
 				outcome.error instanceof Error ? outcome.error.message : String(outcome.error)
 			);
 		case 'exit':
-			if (target.sshRemote && output.includes(marker)) {
+			if (
+				target.sshRemote &&
+				outcome.exitCode === REMOTE_EXIT_255_STAND_IN &&
+				printedMarker(output, marker)
+			) {
 				output = output.replace(marker, '').trimEnd();
 				return toResult({ status: 'failed', exitCode: SSH_CONNECTION_FAILED_EXIT_CODE });
 			}

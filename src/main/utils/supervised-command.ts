@@ -10,6 +10,20 @@
 
 import type { ShellSpawn } from './shell-command-runner';
 
+/** The exit code that, with its marker, stands for a remote command's own 255. */
+export const REMOTE_EXIT_255_STAND_IN = 254;
+
+/** The exit code that, with its marker, says a Windows command was not run. */
+export const WINDOWS_NOT_RUN_EXIT = 1;
+
+/**
+ * True when the wrapper printed `marker`. Only a line of its own counts: a
+ * command that lists processes prints the wrapper's arguments, marker included.
+ */
+export function printedMarker(output: string, marker: string): boolean {
+	return output.split(/\r?\n/).includes(marker);
+}
+
 /** How long background processes get to finish by themselves over SSH, in quarter seconds. */
 const REMOTE_GRACE_TRIES = 8;
 
@@ -17,7 +31,7 @@ const REMOTE_GRACE_TRIES = 8;
  * `$1` is the command, `$2` the marker. Runs as the recorded remote pid and
  * stays alive for the whole command, so a Stop always finds a live group to
  * signal. ssh also uses 255 for "could not connect", so a command's own 255 is
- * reported as 254 plus the marker.
+ * reported as another code plus the marker.
  */
 const REMOTE_SUPERVISOR = `bash -c "$1"
 code=$?
@@ -34,7 +48,7 @@ left() {
 tries=0
 while [ $tries -lt ${REMOTE_GRACE_TRIES} ] && left; do sleep 0.25; tries=$((tries+1)); done
 left kill
-[ "$code" = 255 ] && { printf '\\n%s\\n' "$2" >&2; code=254; }
+[ "$code" = 255 ] && { printf '\\n%s\\n' "$2" >&2; code=${REMOTE_EXIT_255_STAND_IN}; }
 exit "$code"`;
 
 /** Arguments for a remote `bash` that supervises `command`. */
@@ -84,7 +98,7 @@ try {
 	$process = [Diagnostics.Process]::Start($start)
 } catch {
 	[Console]::Error.WriteLine(${psQuote(notRunMarker)})
-	exit 1
+	exit ${WINDOWS_NOT_RUN_EXIT}
 }
 $process.WaitForExit()
 exit $process.ExitCode`;
