@@ -79,6 +79,11 @@ export function runProviderCli(
 		);
 		// Always closed: an open pipe makes Codex wait for a prompt it was given as
 		// an argument.
+		// A command that exits without reading it breaks the pipe (EOF on Windows). That is no failure of
+		// the run: its exit code says how it ended.
+		child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+			if (error.code !== 'EPIPE' && error.code !== 'EOF') throw error;
+		});
 		child.stdin?.end(options.stdin ?? '');
 	});
 }
