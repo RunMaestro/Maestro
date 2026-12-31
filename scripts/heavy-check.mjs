@@ -19,10 +19,11 @@
  * the tests use them to stay clear of the real ones.
  */
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { acquireHeavyLock } from './lib/heavy-lock.mjs';
 import { cleanPassKey, hasPass, passFile, passKey, recordPass } from './lib/push-pass.mjs';
+import { signalTree } from './lib/process-tree.mjs';
 
 const GATE = 'validate:push:run';
 const TOKEN_VAR = 'MAESTRO_HEAVY_LOCK_TOKEN';
@@ -44,17 +45,6 @@ if (!script || !runner) {
 	process.exit(2);
 }
 
-/** Every process below `pid`: npm and sh do not pass a signal on to all of theirs. */
-function descendants(pid) {
-	const { stdout } = spawnSync('ps', ['-ax', '-o', 'pid=', '-o', 'ppid='], { encoding: 'utf-8' });
-	const pairs = (stdout ?? '').split('\n').map((line) => line.trim().split(/\s+/).map(Number));
-	const found = [pid];
-	for (const parent of found) {
-		for (const [child, ppid] of pairs) if (ppid === parent) found.push(child);
-	}
-	return found.slice(1);
-}
-
 /** Run the npm script and resolve its exit code. */
 function runScript(env) {
 	const isBun = /bun(\.exe)?$/i.test(runner);
@@ -66,17 +56,7 @@ function runScript(env) {
 	});
 	// Stop the work before letting go of the lock, or it would run on unlocked.
 	for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-		process.on(signal, () => {
-			const children = process.platform === 'win32' ? [] : descendants(child.pid);
-			child.kill(signal);
-			for (const pid of children) {
-				try {
-					process.kill(pid, signal);
-				} catch {
-					// Already gone.
-				}
-			}
-		});
+		process.on(signal, () => signalTree(child, signal));
 	}
 	return new Promise((resolve, reject) => {
 		child.once('error', reject);
