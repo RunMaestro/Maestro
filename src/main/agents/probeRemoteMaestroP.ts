@@ -23,11 +23,7 @@
  * probe or config modal ran first (the cold-cache first-spawn case).
  */
 
-import {
-	buildSshCommand,
-	execSshCommand,
-	RemoteCommandOptions,
-} from '../utils/ssh-command-builder';
+import { buildSshCommand, execSshProbe, RemoteCommandOptions } from '../utils/ssh-command-builder';
 import { stripAnsi } from '../utils/stripAnsi';
 import { logger } from '../utils/logger';
 import type { SshRemoteConfig } from '../../shared/types';
@@ -63,16 +59,12 @@ export async function probeRemoteMaestroP(sshRemote: SshRemoteConfig): Promise<b
 
 	try {
 		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		const resultPromise = execSshCommand(sshRemote, sshCommand);
-		const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-			(_, reject) => {
-				setTimeout(
-					() => reject(new Error(`SSH connection timed out after ${SSH_TIMEOUT_MS / 1000}s`)),
-					SSH_TIMEOUT_MS
-				);
-			}
+		const result = await execSshProbe(
+			sshRemote,
+			sshCommand,
+			SSH_TIMEOUT_MS,
+			`SSH connection timed out after ${SSH_TIMEOUT_MS / 1000}s`
 		);
-		const result = await Promise.race([resultPromise, timeoutPromise]);
 
 		// A connection-level failure tells us nothing about maestro-p - leave it
 		// unknown so we don't disable the TUI option on a flaky network.

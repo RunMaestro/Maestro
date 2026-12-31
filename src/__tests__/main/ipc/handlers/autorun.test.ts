@@ -109,6 +109,7 @@ const {
 	mockMkdirRemote,
 	mockDeleteRemote,
 	mockListTreeRemote,
+	mockReadManyFilesRemote,
 } = vi.hoisted(() => ({
 	mockReadDirRemote: vi.fn(),
 	mockReadFileRemote: vi.fn(),
@@ -117,11 +118,13 @@ const {
 	mockMkdirRemote: vi.fn(),
 	mockDeleteRemote: vi.fn(),
 	mockListTreeRemote: vi.fn(),
+	mockReadManyFilesRemote: vi.fn(),
 }));
 
 vi.mock('../../../../main/utils/remote-fs', () => ({
 	readDirRemote: mockReadDirRemote,
 	readFileRemote: mockReadFileRemote,
+	readManyFilesRemote: mockReadManyFilesRemote,
 	writeFileRemote: mockWriteFileRemote,
 	existsRemote: mockExistsRemote,
 	mkdirRemote: mockMkdirRemote,
@@ -896,26 +899,42 @@ describe('autorun IPC handlers', () => {
 			expect(result.unreadable.sort()).toEqual(['../escape', 'locked']);
 		});
 
-		it('reads remote documents over SSH', async () => {
-			mockReadFileRemote.mockImplementation(async (remotePath: string) =>
-				remotePath === '/remote/folder/doc.md'
-					? { success: true, data: '- [x] done\n- [ ] todo' }
-					: { success: false, error: 'No such file' }
+		it('reads all remote documents in one batched SSH read', async () => {
+			mockReadManyFilesRemote.mockImplementation(
+				async (
+					remotePaths: string[],
+					_remote: unknown,
+					onFile: (result: unknown, index: number) => void
+				) =>
+					remotePaths.forEach((remotePath, i) =>
+						onFile(
+							remotePath === '/remote/folder/doc.md'
+								? { success: true, data: '- [x] done\n- [ ] todo' }
+								: { success: false, error: 'No such file' },
+							i
+						)
+					)
 			);
 
 			const handler = handlers.get('autorun:countTasks');
 			const result = await handler!(
 				{} as any,
 				'/remote/folder',
-				['doc', 'missing'],
+				['../escape', 'doc', 'missing'],
 				'ssh-remote-1',
 				'doc'
 			);
 
 			expect(result.counts).toEqual({ doc: { completed: 1, total: 2 } });
-			expect(result.unreadable).toEqual(['missing']);
+			expect(result.unreadable).toEqual(['../escape', 'missing']);
 			expect(result.capturedContent).toBe('- [x] done\n- [ ] todo');
-			expect(mockReadFileRemote).toHaveBeenCalledWith('/remote/folder/doc.md', sampleSshRemote);
+			expect(mockReadManyFilesRemote).toHaveBeenCalledTimes(1);
+			expect(mockReadManyFilesRemote).toHaveBeenCalledWith(
+				['/remote/folder/doc.md', '/remote/folder/missing.md'],
+				sampleSshRemote,
+				expect.any(Function)
+			);
+			expect(mockReadFileRemote).not.toHaveBeenCalled();
 			expect(fs.readFile).not.toHaveBeenCalled();
 		});
 

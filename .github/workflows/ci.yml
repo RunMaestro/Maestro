@@ -5,6 +5,8 @@ on:
     branches: [main, rc, '*-RC']
   push:
     branches: [main, rc]
+  # GitHub's merge queue tests each PR combined with the latest base branch.
+  merge_group:
 
 jobs:
   lint-and-format:
@@ -46,3 +48,20 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: npm run test -- --shard=${{ matrix.shard }}/2
+
+  # The one check the merge queue requires, so renaming or resharding the jobs
+  # above never leaves the queue waiting for a check that no longer exists.
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [lint-and-format, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = "success" ] || exit 1
+          done

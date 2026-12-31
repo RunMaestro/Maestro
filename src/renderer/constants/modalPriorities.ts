@@ -307,6 +307,9 @@ export const MODAL_PRIORITIES = {
 	/** Update check modal */
 	UPDATE_CHECK: 610,
 
+	/** One-time announcement of major news. Only ever opens over a clear screen. */
+	ONE_TIME_ANNOUNCEMENT: 590,
+
 	/** Feedback modal */
 	FEEDBACK: 595,
 

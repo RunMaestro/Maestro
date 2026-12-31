@@ -16,11 +16,8 @@ import {
 } from './opencode-config';
 import type { AgentDetector } from './detector';
 import { logger } from '../utils/logger';
-import {
-	buildSshCommand,
-	execSshCommand,
-	RemoteCommandOptions,
-} from '../utils/ssh-command-builder';
+import { buildSshCommand, execSshProbe, RemoteCommandOptions } from '../utils/ssh-command-builder';
+import { createSingleFlight } from '../utils/concurrency';
 import { stripAnsi } from '../utils/stripAnsi';
 import type { SshRemoteConfig } from '../../shared/types';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
@@ -35,6 +32,8 @@ const LOG_CONTEXT = '[AgentDetector]';
 const remoteModelCache = new Map<string, { models: string[]; timestamp: number }>();
 const REMOTE_MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 export const SSH_MODEL_TIMEOUT_MS = 10000;
+
+const shareRemoteDiscovery = createSingleFlight<string[]>();
 
 /**
  * Read OpenCode config files from a remote SSH host and extract model IDs.
@@ -71,14 +70,12 @@ async function discoverModelsFromRemoteConfigs(sshRemote: SshRemoteConfig): Prom
 
 	try {
 		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		const resultPromise = execSshCommand(sshRemote, sshCommand);
-		const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-			(_, reject) => {
-				setTimeout(() => reject(new Error('SSH config read timed out')), SSH_MODEL_TIMEOUT_MS);
-			}
+		const result = await execSshProbe(
+			sshRemote,
+			sshCommand,
+			SSH_MODEL_TIMEOUT_MS,
+			'SSH config read timed out'
 		);
-
-		const result = await Promise.race([resultPromise, timeoutPromise]);
 
 		if (result.exitCode !== 0 || !result.stdout.includes('___OPENCODE_CONFIG_START___')) {
 			return [];
@@ -133,6 +130,9 @@ async function discoverModelsFromRemoteConfigs(sshRemote: SshRemoteConfig): Prom
  * from remote opencode.json config files for OpenCode agents.
  * Returns an empty array on timeout, non-zero exit, or unknown agent.
  * Throws on unexpected errors (e.g., SSH config issues, parsing bugs).
+ *
+ * Callers that arrive while the same discovery is running share its result. A
+ * forced refresh can join too: a running discovery is already reading live.
  */
 export async function discoverModelsRemote(
 	agentId: string,
@@ -150,6 +150,17 @@ export async function discoverModelsRemote(
 		}
 	}
 
+	return shareRemoteDiscovery(`${agentId}\0${JSON.stringify(sshRemote)}`, () =>
+		runRemoteModelDiscovery(agentId, sshRemote, cacheKey)
+	);
+}
+
+/** Run one live discovery for {@link discoverModelsRemote} and cache its result. */
+async function runRemoteModelDiscovery(
+	agentId: string,
+	sshRemote: SshRemoteConfig,
+	cacheKey: string
+): Promise<string[]> {
 	// Look up the agent's binary name
 	const agentDef = AGENT_DEFINITIONS.find((a) => a.id === agentId);
 	if (!agentDef) {
@@ -170,21 +181,12 @@ export async function discoverModelsRemote(
 			LOG_CONTEXT
 		);
 
-		// Execute with timeout matching detectAgentsRemote pattern
-		const resultPromise = execSshCommand(sshRemote, sshCommand);
-		const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-			(_, reject) => {
-				setTimeout(
-					() =>
-						reject(
-							new Error(`SSH model discovery timed out after ${SSH_MODEL_TIMEOUT_MS / 1000}s`)
-						),
-					SSH_MODEL_TIMEOUT_MS
-				);
-			}
+		const result = await execSshProbe(
+			sshRemote,
+			sshCommand,
+			SSH_MODEL_TIMEOUT_MS,
+			`SSH model discovery timed out after ${SSH_MODEL_TIMEOUT_MS / 1000}s`
 		);
-
-		const result = await Promise.race([resultPromise, timeoutPromise]);
 
 		if (result.exitCode !== 0) {
 			logger.warn(
