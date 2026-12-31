@@ -19,6 +19,7 @@ This file is short so Codex can load it in full. `CLAUDE.md` holds the detailed 
 ## Branch and validation rules
 
 - Fix on the lowest branch containing the fault. Changes flow `main` to `rc` to `acappella`; the maintainer handles merges. Do not separately port a fix to higher branches unless the maintainer directs it.
+- Do not push to `main` or `rc`. Open a PR, and when `CI passed` is green, queue it yourself with `node scripts/merge-pr.mjs <number> <full head commit>`. The exceptions are in "Fix on the Lowest Branch" in `CLAUDE.md`.
 - Create worktrees through `maestro-cli create-worktree`, so they remain visible in Maestro.
 - Before pushing, run relevant formatting, lint, type checks, and tests. Both Ubuntu and Windows CI test jobs must pass before merging.
 - Use tabs for code indentation where the file does. Do not use em dashes or en dashes in any text you write.

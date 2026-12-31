@@ -500,6 +500,8 @@ Changes move one way: `main` -> `rc` -> `acappella`. The maintainer does those m
 - **Do not carry the fix up.** No cherry-pick, no port, no dispatch to the agent that owns the higher branch, and no reminder that the higher branch still needs it. A second copy of the fix only adds merge conflicts.
 - **Not sitting on that branch?** Hand the fix to the agent that owns it. Do not patch the branch you happen to be on.
 - **Never move a fix down** to a lower branch unless the maintainer asks.
+- **Land it through a PR and the merge queue.** Do not push to `main` or `rc`. Push a branch, open a PR into the branch you fixed, and when its `CI passed` check is green, queue it yourself with `node scripts/merge-pr.mjs <number> <full head commit>` (this needs write access). Do not wait for the maintainer to review it, and do not leave it parked. The queue tests the PR on top of the latest base on Linux and Windows, which a local run cannot do. If the queue drops the PR, fix the cause and queue it again.
+- **A push that GitHub accepts is not permission.** Repository admins bypass the queue, so nothing stops a direct push from an admin's login. The only direct pushes are the ones from `scripts/release.mjs`, from the branch cascade (`scripts/cascade.mjs`) and the commands it sends, and one the maintainer asks for. `acappella` has no queue, so work there is pushed directly.
 
 This applies to every agent and every worktree of this repository. A direct instruction from the maintainer overrides it.
 
