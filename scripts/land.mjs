@@ -411,9 +411,13 @@ async function landThroughQueue({ branch, commit, commits, pr }) {
 	);
 	// A lander that was stopped may have queued it already.
 	if (state === 'OPEN' && !isInMergeQueue) {
-		if (ci !== 'SUCCESS') fail(ci ? 'it passed on this Mac and failed in CI' : 'CI did not finish');
+		// Neither of these says anything about the commit. The PR stays, and the next run follows it.
+		if (!ci) throw new NotLanded(`CI did not finish on ${pr.url}`);
+		if (ci !== 'SUCCESS') fail('it passed on this Mac and failed in CI');
 		const mergeArgs = [path.join(ROOT, 'scripts', 'merge-pr.mjs'), pr.number, commit];
-		if (!succeeds(() => exec(process.execPath, mergeArgs))) fail('GitHub refused to queue it');
+		if (!succeeds(() => exec(process.execPath, mergeArgs))) {
+			throw new NotLanded(`GitHub did not queue ${pr.url}`);
+		}
 	}
 	log(`${branch}: ${pr.url} is in the merge queue`);
 	// A PR leaves the queue a moment before it reads as merged, so ask twice.

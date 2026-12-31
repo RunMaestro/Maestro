@@ -56,7 +56,7 @@ else if (args[1] === 'create') {
 } else if (args[1] === 'close') save({ ...state, state: 'CLOSED' });
 else if (args[1] === 'graphql') {
 	const query = args.find((arg) => arg.startsWith('query='));
-	if (query.includes('enqueuePullRequest') && state.isInMergeQueue) process.exit(1);
+	if (query.includes('enqueuePullRequest') && (state.isInMergeQueue || process.env.QUEUE_DOWN)) process.exit(1);
 	else if (query.includes('enqueuePullRequest')) {
 		execFileSync('git', ['-C', ORIGIN, 'update-ref', 'refs/heads/' + state.base, state.headRefOid]);
 		save({ ...state, state: 'MERGED' });
@@ -501,6 +501,21 @@ describe.skipIf(process.platform === 'win32')('land.mjs', () => {
 			// Already queued by the run that was stopped: GitHub would refuse to queue it twice.
 			const queued = JSON.parse(fs.readFileSync(at('gh.json'), 'utf-8'));
 			fs.writeFileSync(at('gh.json'), JSON.stringify({ ...queued, isInMergeQueue: true }));
+
+			expect((await land([])).code).toBe(0);
+			expect(originHas('refs/heads/main')).toBe(tip);
+			expect(fullChecks()).toHaveLength(1);
+		},
+		TIMEOUT
+	);
+
+	it(
+		'blames nobody when GitHub does not queue the PR, and finishes it next time',
+		async () => {
+			const tip = commit(at('main'), { 'mine.txt': 'mine' }, 'mine');
+
+			expect((await land([], { QUEUE_DOWN: '1' })).code).toBe(1);
+			expect(sent('dispatch')).toEqual([]);
 
 			expect((await land([])).code).toBe(0);
 			expect(originHas('refs/heads/main')).toBe(tip);
