@@ -2093,6 +2093,36 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 				expect(sentPrompt(0)).toContain('BACKEND IS CONSULTING');
 			});
 
+			it('keeps the nudge off a dispatched message, sent at once or after it waited', async () => {
+				const runtime = await start();
+				value(await runtime.agents.update('a1', { nudgeMessage: 'BE BRIEF' }));
+				const typed = watch(runtime);
+				value(await runtime.turns.send('a1', 't1', { text: 'typed' }));
+				await typed.outcome();
+				expect(sentPrompt(0)).toContain('typed\n\n---\n\nBE BRIEF');
+
+				const dispatched = watch(runtime);
+				value(await runtime.turns.send('a1', 't1', { text: 'dispatched', automated: true }));
+				await dispatched.outcome();
+				expect(sentPrompt(1)).toContain('dispatched');
+				expect(sentPrompt(1)).not.toContain('BE BRIEF');
+
+				const waited = watch(runtime);
+				// Merged into a typed message, as on a desktop: the whole message counts as dispatched.
+				const typedToo = value(await runtime.turns.send('a1', 't1', { text: 'mine', held: true }));
+				const held = value(
+					await runtime.turns.send('a1', 't1', { text: 'later', held: true, automated: true })
+				);
+				if (typedToo.status !== 'queued' || held.status !== 'queued') {
+					throw new Error('expected queued');
+				}
+				expect(value(await runtime.turns.queue.merge('a1', held.itemId)).merged).toBe(true);
+				value(await runtime.turns.queue.setPaused('a1', typedToo.itemId, false));
+				await waited.outcome();
+				expect(sentPrompt(2)).toContain('later');
+				expect(sentPrompt(2)).not.toContain('BE BRIEF');
+			});
+
 			it('refuses text it cannot take instead of running the turn without it', async () => {
 				const runtime = await start();
 				const long = 'x'.repeat(MAX_TURN_AGENT_TEXT_CHARS + 1);

@@ -29,6 +29,7 @@ src/cli/
 │   ├── create-worktree.ts    # Create worktree agent off a parent via WebSocket (requires running app)
 │   ├── create-ssh-remote.ts  # Create SSH remote via disk I/O
 │   ├── goal-run.ts            # Goal-Driven Auto Run (free-text objective)
+│   ├── goal-verify.ts         # Try a goal run's verify command (the dialog's Test button)
 │   ├── list-agents.ts
 │   ├── list-groups.ts
 │   ├── list-playbooks.ts
@@ -68,6 +69,7 @@ src/cli/
 │   ├── agent-spawner.ts     # Spawn agent CLIs
 │   ├── batch-processor.ts   # Playbook (Spec-Driven) execution engine
 │   ├── goal-runner.ts       # Goal-Driven Auto Run engine (shared goalDriven core)
+│   ├── goal-verify.ts       # Runs a verify command for an agent; Ctrl+C cancels it
 │   ├── maestro-client.ts    # IPC client to running Maestro desktop app
 │   ├── maestro-bridge-errors.ts # MaestroNotRunningError / UnsupportedCommandError / CommandTimeoutError (no imports)
 │   ├── session-command.ts   # Shared helpers for desktop-driving commands (see below)
@@ -275,20 +277,25 @@ This command is lazy-loaded to avoid eager resolution of prompt templates.
 Launch a Goal-Driven Auto Run: instead of working through a checklist of documents (the `playbook` command), pursue a single free-text objective. Each iteration spawns a FRESH agent that makes one increment of progress, self-reports how far along it is via Maestro markers, and exits, repeating until the goal is reached, a deadlock is declared, the iteration limit is hit, or progress stalls.
 
 ```bash
-maestro-cli goal-run <agent-id> "<goal>" [--exit-criteria <text>] [--max-iterations <n> | --persist <window>] [--no-history] [--json] [--verbose] [--model <model>] [--effort <effort>]
+maestro-cli goal-run <agent-id> "<goal>" [--exit-criteria <text>] [--verify <command>] [--max-iterations <n> | --persist <window>] [--no-history] [--json] [--verbose] [--model <model>] [--effort <effort>]
 ```
 
 Options:
 
-- `--exit-criteria <text>` - What "done" looks like and when to declare a deadlock (guides the agent; not matched automatically)
+- `--exit-criteria <text>` - What "done" looks like and when to declare a deadlock (guides the agent; not enforced)
+- `--verify <command>` - Command Maestro runs when the agent claims completion; only exit code 0 completes the run
 - `--max-iterations <n>` - Cap iterations (default: infinite, bounded by `GOAL_RUN_HARD_ITERATION_CAP`)
 - `--persist <window>` - Persist for `6h`, `12h`, `18h`, or `1d`-`7d` (stored as `persistHours`, one of `GOAL_PERSIST_HOURS_STEPS`): the run does not stop on a completion, deadlock or stall until the window closes, then ends as `completed` or `persisted`. Has no iteration cap, so it cannot be combined with `--max-iterations`. Helpers in `src/shared/goalDriven/goalPersistence.ts`
 - `--no-history` - Skip writing history entries
-- `--json` - Output as JSON Lines (events: `goal_start`, `goal_iteration_start`, `goal_iteration_complete`, `goal_complete`)
+- `--json` - Output as JSON Lines (events: `goal_start`, `goal_iteration_start`, `goal_iteration_complete`, `goal_verify_start`, `goal_verify_complete`, `goal_complete`)
 - `--verbose` - Show full prompt sent to agent on each iteration
 - `--model <model>` / `--effort <effort>` - Run-scoped model/effort override (see [Per-run model override](#per-run-model-override))
 
-Implemented by `services/goal-runner.ts` (`runGoal`), the CLI counterpart to the desktop `useGoalRunner` hook. Both drive the SAME pure engine in `src/shared/goalDriven/*` (marker parsing + exit evaluation) so CLI and desktop behave identically. Like `playbook`, it is lazy-loaded, refuses to start when the agent is busy (`services/agent-busy.ts`), and threads per-agent SSH remote + model/effort/args/env overrides into every spawn.
+Implemented by `services/goal-runner.ts` (`runGoal`), a thin adapter over the library engine `src/shared/maestro-lib/autorun/run-goal.ts` and the CLI counterpart to the desktop `useGoalRunner` hook. Both drive the SAME pure engine in `src/shared/goalDriven/*` (marker parsing, exit evaluation, verification) so CLI and desktop behave identically. A verify command runs through `runGoalVerify()` (`src/main/utils/goal-verify-runner.ts`) in both (the engine takes it as the `AutoRunDeps.verify` port); its result is stored on the iteration record, and `evaluateGoalExit()` decides from the record. Like `playbook`, it is lazy-loaded, refuses to start when the agent is busy (`services/agent-busy.ts`), and threads per-agent SSH remote + model/effort/args/env overrides into every spawn.
+
+### `goal-verify <agent-id> <command>`
+
+Run a verify command once, the way a goal run would, and say what the result means before a run exists. The CLI side of the dialog's **Test** button. Exits 0 whenever the check was made; `--json` prints one `goal_verify_test` line. A hosted agent's command runs on its host, from the CLI and from the button: an `agent-run` ask with `shell.goalVerify` makes the host use its own `runGoalVerify()`, with its own settings and the agent's environment there.
 
 ### `run-doc <docs...>`
 
@@ -1165,6 +1172,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Paths, files, and strings
 
+- **Whether a goal run's completion claim is accepted (verify command):** `goalClaimNeedsCheck()`, `lastGoalVerification()`, `formatGoalVerification()` in `src/shared/goalDriven/goalVerification.ts`; run it with `runGoalVerify()` in `src/main/utils/goal-verify-runner.ts`.
 - **Asking before a CLI write that cannot be undone (`--yes`):** `confirmOrFail(question, { yes, json })` in `src/cli/utils/confirm-write.ts`, over `confirmOnTerminal()` in `src/cli/utils/confirm.ts`
 - **Reading standard input in a CLI verb:** `readStdinText()`, `readStdinIfReady(timeoutMs?)`, `isStdinTerminal()` in `src/cli/services/stdin.ts` (never a bare `fs.readFileSync(0)` for input nobody was told to pipe)
 - **The per-agent setting flags of a CLI verb (`--model`, `--env`, `--tier`, ...):** `buildConfigPatch()`, `buildSshPatch()`, `hasSshFlags()` in `src/cli/services/agent-setting-flags.ts`; peers in `peer-flags.ts`

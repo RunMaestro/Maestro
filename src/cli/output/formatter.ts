@@ -698,6 +698,14 @@ export function formatRunEvent(event: RunEvent, options?: { debug?: boolean }): 
 			return `${timeStr}    ${c('green', '✓')} Iteration ${iteration} ${bold(`${progress}%`)} ${dim(summary)}`;
 		}
 
+		case 'goal_verify_start':
+			return `${timeStr}    ${c('yellow', '⏳')} Verifying: ${truncate((event.command as string) || '', 70)}`;
+
+		case 'goal_verify_complete': {
+			const icon = event.passed ? c('green', '✓') : c('red', '✗');
+			return `${timeStr}    ${icon} ${truncate((event.summary as string) || '', 90)}`;
+		}
+
 		case 'goal_complete': {
 			const success = event.success as boolean;
 			const finalProgress = event.finalProgress as number;

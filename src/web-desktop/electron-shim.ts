@@ -29,6 +29,7 @@ import {
 } from '../shared/webClientConfig';
 import { WEB_LOGIN_PATHS, WEB_LOGIN_WS_CLOSE_CODE } from '../shared/webLogin';
 import { SQLITE_EXPORT_TIMEOUT_MS } from '../shared/sqlite/query';
+import { GOAL_VERIFY_TIMEOUT_MS } from '../shared/goalDriven/goalVerification';
 import { SIDE_QUESTION_TIMEOUT_MS } from '../shared/sideQuestion';
 import { selectHostFolder, selectHostSaveFile } from './remote-file-dialog';
 import {
@@ -448,6 +449,8 @@ export function requestTimeoutMs(channel: string): number {
 	// One-shot turns main stops at its own timeout (a /btw answer, a tab name, a
 	// summary); leave room for the reply.
 	if (channel === 'sideQuestion:ask') return SIDE_QUESTION_TIMEOUT_MS + 30_000;
+	// Main stops a verify command at its own limit; a hosted agent's host adds time to answer.
+	if (channel === 'autorun:runVerifyCommand') return GOAL_VERIFY_TIMEOUT_MS + 2 * 60_000;
 	if (channel === 'tabNaming:generateTabName') return BRIDGE_MUTATION_TIMEOUT_MS + 30_000;
 	if (channel === 'context:groomContext') return 6 * 60_000;
 	return isSubmissionChannel(channel) ? BRIDGE_MUTATION_TIMEOUT_MS : BRIDGE_READ_TIMEOUT_MS;

@@ -44,7 +44,7 @@ import {
 	recoverQueuedItem,
 	type ReplayBlockedReason,
 } from '../utils/executionQueue';
-import { settleTabThinkingState } from '../utils/tabHelpers';
+import { findChatTab, settleTabThinkingState } from '../utils/tabHelpers';
 import {
 	canCompactTabContext,
 	compactTabContext,
@@ -76,6 +76,7 @@ import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
 import type {
 	AgentError,
+	AITab,
 	LogEntry,
 	QueuedItem,
 	QueuedTurnSettings,
@@ -236,13 +237,22 @@ function markRetryCardStopped(sessionId: string, tabId: string, outageId: string
 
 /** Drop the tab's `agentError` after a retry succeeds, if it still matches `retriedMessage`. */
 function clearTabAgentError(sessionId: string, tabId: string, retriedMessage: string): void {
-	const tab = getSessionAiTab(sessionId, tabId);
+	const session = getSessionById(sessionId);
+	const tab = session && findChatTab(session, tabId);
 	if (!tab?.agentError || tab.agentError.message !== retriedMessage) return;
 
+	const withoutError = (t: AITab): AITab => (t.id === tabId ? { ...t, agentError: undefined } : t);
 	updateSessionWith(sessionId, (s) => ({
 		...s,
-		...(s.state === 'error' ? { state: 'idle' as const, agentError: undefined } : {}),
-		aiTabs: mapSessionTab(s.aiTabs, tabId, { agentError: undefined }),
+		// Only when this tab owns the agent-level error: a parked tab's recovery must
+		// not clear another tab's error.
+		...(s.state === 'error' && s.agentErrorTabId === tabId
+			? { state: 'idle' as const, agentError: undefined }
+			: {}),
+		aiTabs: s.aiTabs.map(withoutError),
+		...(s.orphanedThinkingTabs && {
+			orphanedThinkingTabs: s.orphanedThinkingTabs.map(withoutError),
+		}),
 	}));
 }
 
@@ -260,7 +270,8 @@ function clearTabAgentError(sessionId: string, tabId: string, retriedMessage: st
 function onCurrentModel(sessionId: string, tabId: string, item: QueuedItem): QueuedItem {
 	const session = getSessionById(sessionId);
 	if (!session) return item;
-	const tab = session.aiTabs?.find((t) => t.id === tabId);
+	// A tab closed mid-turn is parked and keeps its own model and effort there.
+	const tab = findChatTab(session, tabId);
 	const projected = projectTabProvider(
 		session,
 		tab,

@@ -64,6 +64,11 @@ export interface SessionTokenSummary {
 	outputTokens: number;
 	cacheReadTokens: number;
 	cacheCreationTokens: number;
+	/**
+	 * Set when the run's own usage was read: the cache writes taken out of its
+	 * input. 0 for a run saved while they were still inside it.
+	 */
+	inputCacheWriteTokens?: number;
 	/** USD cost. `null` when the agent doesn't track cost. */
 	costUsd: number | null;
 	/** Original stream evidence, including partial cost and model detail. */
@@ -81,7 +86,7 @@ export interface SessionTokenSummary {
  * - `full` → all 4 token fields populated; `costUsd` present when the agent
  *   tracks cost (claude-code, opencode, kilo), otherwise absent (factory-droid).
  * - `partial` → at least one structural gap:
- *     - `codex`: `cacheCreationTokens` always 0; no `costUsd`.
+ *     - `codex`: no `costUsd`.
  *     - `copilot-cli`: tokens only emitted at `session.shutdown`; in-flight
  *       sessions report zeros.
  *

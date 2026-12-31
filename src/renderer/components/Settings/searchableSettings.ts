@@ -223,7 +223,9 @@ export function searchSettings(
 		(setting) =>
 			(!encoreFeatures ||
 				!setting.requiresEncore ||
-				encoreFeatures[setting.requiresEncore] === true) &&
+				(encoreFeatures[setting.requiresEncore] === true &&
+					// A setting that needs one feature but sits in another's tile needs both.
+					(!setting.encoreTile || encoreFeatures[setting.encoreTile] === true))) &&
 			(!installedPlugins || !setting.requiresPlugin || installedPlugins.has(setting.requiresPlugin))
 	);
 	if (q.length < MIN_SUBSTRING_QUERY_LENGTH) {

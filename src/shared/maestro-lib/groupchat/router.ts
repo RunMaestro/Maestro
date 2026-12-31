@@ -56,6 +56,7 @@ import {
 import { getClaudeTokenMode } from '../../claudeTokenMode';
 import type { UsageStats } from '../../types';
 import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../launch/agent-args';
+import { withEffortSupport } from '../launch/opencode-effort';
 import { groupChatNativeTurn } from './spawn';
 import { resolveAgentBinary } from '../launch/agent-binary';
 import type { AgentConfig } from '../providers/definitions';
@@ -1375,14 +1376,18 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			cwd: moderatorWorkingDir,
 			readOnlyMode: true,
 		});
-		const configOverrides = {
-			agentConfigValues,
-			sessionCustomModel: chat.moderatorConfig?.customModel,
-			sessionCustomArgs: chat.moderatorConfig?.customArgs,
-			sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
-			readOnlyMode: true,
-			inheritedEnv: inheritedSpawnEnv({ remote: !!moderatorSsh?.enabled }),
-		};
+		const configOverrides = await withEffortSupport(
+			agent.id,
+			{ command, remote: !!moderatorSsh?.enabled },
+			{
+				agentConfigValues,
+				sessionCustomModel: chat.moderatorConfig?.customModel,
+				sessionCustomArgs: chat.moderatorConfig?.customArgs,
+				sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
+				readOnlyMode: true,
+				inheritedEnv: inheritedSpawnEnv({ remote: !!moderatorSsh?.enabled }),
+			}
+		);
 		const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
 
 		// For Gemini CLI: only disable workspace sandbox when read-only mode is CLI-enforced.
@@ -1494,21 +1499,25 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			permissionMode: readOnly ? 'readonly' : 'full',
 			...(opts.agentSessionId !== undefined ? { agentSessionId: opts.agentSessionId } : {}),
 		});
-		const configOverrides = {
-			agentConfigValues,
-			sessionCustomModel: matchingSession?.customModel,
-			sessionCustomEffort: matchingSession?.customEffort,
-			sessionCustomArgs: matchingSession?.customArgs,
-			sessionCustomEnvVars: matchingSession?.customEnvVars,
-			sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
-			readOnlyMode: readOnly,
-			inheritedEnv: inheritedSpawnEnv({ remote: !!matchingSession?.sshRemoteConfig?.enabled }),
-		};
+		const binary = await participantBinary(agent, matchingSession);
+		const configOverrides = await withEffortSupport(
+			agent.id,
+			{ command: binary.command, remote: !!matchingSession?.sshRemoteConfig?.enabled },
+			{
+				agentConfigValues,
+				sessionCustomModel: matchingSession?.customModel,
+				sessionCustomEffort: matchingSession?.customEffort,
+				sessionCustomArgs: matchingSession?.customArgs,
+				sessionCustomEnvVars: matchingSession?.customEnvVars,
+				sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
+				readOnlyMode: readOnly,
+				inheritedEnv: inheritedSpawnEnv({ remote: !!matchingSession?.sshRemoteConfig?.enabled }),
+			}
+		);
 		const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
 
 		events.participantState(groupChatId, participant.name, 'working');
 
-		const binary = await participantBinary(agent, matchingSession);
 		logger.debug(
 			`[GroupChat:Debug] Spawn ${debugLabel}: cmd=${binary.command}, promptLen=${prompt.length}`
 		);
@@ -3430,6 +3439,7 @@ Review the agent responses above. Either:
 					outputTokens: occupancy.outputTokens ?? 0,
 					cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
 					cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
+					inputCacheWriteTokens: occupancy.inputCacheWriteTokens,
 				});
 				const windowKnown = effectiveWindow > 0;
 				const fits = windowKnown && totalContextTokens <= effectiveWindow;

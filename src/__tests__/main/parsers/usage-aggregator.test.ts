@@ -239,10 +239,12 @@ describe('calculateContextTokens', () => {
 	});
 
 	it('should include input + cacheCreation + output for Codex agents', () => {
-		const stats = createStats();
+		const stats = createStats({ inputCacheWriteTokens: 1000 });
 		const result = calculateContextTokens(stats, 'codex');
 		// 10000 + 1000 + 5000 = 16000 (combined input+output window)
 		expect(result).toBe(16000);
+		// Saved while the writes were still inside the input: they are there already.
+		expect(calculateContextTokens(createStats(), 'copilot-cli')).toBe(15000);
 	});
 
 	it('should default to Claude behavior when agent is undefined', () => {

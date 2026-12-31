@@ -342,6 +342,8 @@ export interface MessageHandlerCallbacks {
 		entryId?: string,
 		/** The computer the person sent it from (`TurnInput.originHost`). */
 		originHost?: string,
+		/** No person typed it (`TurnInput.automated`). Said only beside `originHost`. */
+		automated?: boolean,
 		/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
 		hostedTurn?: boolean
 	) => Promise<EnqueueCommandResult>;
@@ -586,7 +588,8 @@ export interface MessageHandlerCallbacks {
 	getAchievements: () => Promise<AchievementData[]>;
 	generateDirectorNotesSynopsis: (
 		lookbackDays: number,
-		provider: string
+		provider: string,
+		remoteCaller: boolean
 	) => Promise<DirectorNotesSynopsisResult>;
 	writeToTerminal: (sessionId: string, data: string) => boolean;
 	resizeTerminal: (sessionId: string, cols: number, rows: number) => boolean;

@@ -457,6 +457,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Main process: stores, persistence, platform
 
+- **Running one shell command string, here or on an agent's SSH host:** `resolveShellSpawn()`, `runShellSpawn()` in `src/main/utils/shell-command-runner.ts`.
 - **Memory and CPU of a process tree:** `readProcessTreeUsage(roots)`, `summarizeProcessTrees()` in `src/main/utils/process-usage.ts`, over `descendantsOf()` in `src/shared/maestro-lib/control/process-tree.ts`
 - **What Maestro costs this computer (Application Stats):** `collectAppStats()` in `src/main/app-stats.ts`, `collectLocalModelResources()` in `src/main/local-models/resource-report.ts`; `AppStatsSnapshot` in `src/shared/appStats.ts`
 - **Serializing a read-modify-write across PROCESSES:** `withDirectoryLock(lockDir, fn, opts?)`, `sleepSync(ms)` in `src/shared/directoryLock.ts` (for a file the app AND `maestro-cli` write; `createKeyedWriteQueue()` covers one process only)

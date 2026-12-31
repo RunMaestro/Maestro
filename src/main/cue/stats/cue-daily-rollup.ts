@@ -23,6 +23,7 @@
 import { isCueRunSkipped } from '../../../shared/cue/contracts';
 import { parseLocalYmd } from '../../../shared/localDay';
 import type { CueSlowRun } from '../../../shared/cue-stats-types';
+import { storedReportedInputTokens } from '../../../shared/modelUsage';
 import type { CueStatsEventRecord } from '../cue-db';
 import type { CueRunAttribution } from './cue-run-attribution';
 import {
@@ -141,7 +142,7 @@ function buildProfile(
 			successCount: isSuccess ? 1 : 0,
 			failureCount: isFailure ? 1 : 0,
 			refusedCount: isRefused ? 1 : 0,
-			inputTokens: tokens?.inputTokens ?? 0,
+			inputTokens: storedReportedInputTokens(tokens?.agentType, tokens),
 			outputTokens: tokens?.outputTokens ?? 0,
 		});
 		const durationMs = computeDuration(event);
@@ -163,7 +164,9 @@ function buildProfile(
 				refusal: event.refusal ?? null,
 				startedAtMs: event.createdAt,
 				durationMs,
-				tokens: tokens ? tokens.inputTokens + tokens.outputTokens : 0,
+				tokens: tokens
+					? storedReportedInputTokens(tokens.agentType, tokens) + tokens.outputTokens
+					: 0,
 			};
 		}),
 	};

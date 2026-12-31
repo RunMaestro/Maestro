@@ -79,6 +79,7 @@ export function registerQueueCallbacks(
 			agentText?: TurnAgentText,
 			entryId?: string,
 			originHost?: string,
+			automated?: boolean,
 			hostedTurn?: boolean
 		) =>
 			sessionBridge(sessionId).request<EnqueueCommandResult>(
@@ -121,7 +122,7 @@ export function registerQueueCallbacks(
 							dispatchCallback,
 							// Positional: overrides follow `control`, agent-only text follows
 							// overrides, entry id follows agent-only text, then the sender's
-							// computer, and the hosted-turn mark is last; a slot before a sent
+							// computer, its automated mark, and the hosted-turn mark; a slot before a sent
 							// one is sent as undefined.
 							...(control || turnOverrides || agentText || entryId || originHost || hostedTurn
 								? [control]
@@ -132,6 +133,9 @@ export function registerQueueCallbacks(
 							...(agentText || entryId || originHost || hostedTurn ? [agentText] : []),
 							...(entryId || originHost || hostedTurn ? [entryId] : []),
 							...(originHost || hostedTurn ? [originHost] : []),
+							...((originHost && automated) || hostedTurn
+								? [originHost && automated ? true : undefined]
+								: []),
 							...(hostedTurn ? [true] : [])
 						),
 				}

@@ -908,6 +908,11 @@ export type EnqueueCommandCallback = (
 	entryId?: string,
 	/** The computer the person sent it from (`TurnInput.originHost`). */
 	originHost?: string,
+	/**
+	 * A message with an `originHost` that no person typed (`TurnInput.automated`). Without an
+	 * `originHost` the renderer already takes the message for a dispatch.
+	 */
+	automated?: boolean,
 	/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
 	hostedTurn?: boolean
 ) => Promise<EnqueueCommandResult>;
@@ -2107,7 +2112,9 @@ export type DirectorNotesSynopsisResult = SynopsisResult;
 
 export type GenerateDirectorNotesSynopsisCallback = (
 	lookbackDays: number,
-	provider: string
+	provider: string,
+	/** The caller is a browser or another machine, so nothing it may not read goes in. */
+	remoteCaller: boolean
 ) => Promise<DirectorNotesSynopsisResult>;
 
 // =============================================================================

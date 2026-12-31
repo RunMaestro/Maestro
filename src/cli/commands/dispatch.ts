@@ -789,6 +789,7 @@ async function deliverDispatch(
 					{
 						type: 'new_ai_tab_with_prompt',
 						dispatchId: dispatchId,
+						automated: true,
 						sessionId: agentId,
 						prompt: message,
 						// Background by default: a dispatched prompt is an agent talking to
@@ -861,6 +862,7 @@ async function deliverDispatch(
 							}
 						: { type: 'send_command' }),
 					sessionId: agentId,
+					automated: true,
 					command: message,
 					inputMode: 'ai',
 					...(options.tab ? { tabId: options.tab } : {}),
@@ -1015,6 +1017,7 @@ async function runQueueDispatch(
 				{
 					type: 'enqueue_command',
 					dispatchId,
+					automated: true,
 					sessionId: agentId,
 					command: message,
 					inputMode: 'ai',

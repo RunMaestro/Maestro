@@ -966,6 +966,19 @@ describe('origin host on a send', () => {
 		]);
 	});
 
+	it('passes the automated mark of a dispatch to turns.send on every dispatch path', async () => {
+		const host = recordingClient({ activeTabId: 't-active' });
+		const mark = { sessionId: 'a1', automated: true };
+		await host.handle({ type: 'enqueue_command', command: 'one', inputMode: 'ai', ...mark });
+		await host.handle({ type: 'send_command', command: 'two', inputMode: 'ai', ...mark });
+		await host.handle({ type: 'new_ai_tab_with_prompt', prompt: 'three', ...mark });
+		expect(host.named('turns.send').map((call) => call.args[2])).toEqual([
+			{ text: 'one', automated: true },
+			{ text: 'two', automated: true },
+			{ text: 'three', automated: true },
+		]);
+	});
+
 	it('leaves out an originHost that is not a printable hostname', async () => {
 		const host = recordingClient({ activeTabId: 't-active' });
 		for (const originHost of [42, '', '   ', 'a\u0001b', 'x'.repeat(254)]) {
@@ -1117,6 +1130,7 @@ describe('host_capabilities (M16)', () => {
 				'shell-command',
 				'message-pins',
 				'agent-run-settings',
+				'goal-verify',
 			],
 		});
 	});

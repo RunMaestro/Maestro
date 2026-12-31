@@ -60,6 +60,7 @@ None of these load automatically. Read the one that matches the task before you 
 | SQLite viewer (a user's database in a file tab)                 | [SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)           |
 | Agent or tab setting, or an action on an agent                  | [FEDERATION.md](docs/agent-guides/FEDERATION.md)                 |
 | Claude TUI dialog rule or harness rules pack                    | [HARNESS-RULES.md](docs/agent-guides/HARNESS-RULES.md)           |
+| Parked / cold transcripts not loaded in memory                  | [PARKED-TRANSCRIPTS.md](docs/agent-guides/PARKED-TRANSCRIPTS.md) |
 
 ### Commonly-reimplemented functions (do NOT add new copies)
 
@@ -176,7 +177,16 @@ Several agents share this machine, and each full test suite, `tsc` or ESLint run
 - **Do not start a second full suite, `tsc` or ESLint run while one is running.** `npm run test`, `npm run lint`, `npm run lint:eslint` and `npm run validate:push` share one machine-wide lock and queue; the waiting one prints who holds it. That wait is normal: do not kill the holder or go around the lock with a bare `npx vitest run` or `npx tsc`.
 - A tree that passed `validate:push` from a clean checkout is remembered, so pushing it again skips the run.
 
-Local validation runs on a single OS and cannot catch platform-specific breakage (path separators, home directories, drive letters). A branch is not mergeable until both CI matrix legs, `test (ubuntu-latest)` and `test (windows-latest)`, are green; never merge on a local single-OS pass alone.
+Local validation runs on a single OS and cannot catch platform-specific breakage (path separators, home directories, drive letters). A branch is not mergeable until the `CI passed` check is green, which needs every Linux and Windows test job to pass; never merge on a local single-OS pass alone.
+
+### While the Lander Is On, Commit and Do Not Push
+
+`maestro-cli cue pipelines` lists a pipeline named `Lander`. While it is suspended or missing, skip this section: the rules above and below hold. While it is on, `scripts/land.mjs` lands `main`, `rc` and `acappella` every four hours, with one full check per branch, and this replaces the PR and push steps for work committed in those three checkouts:
+
+- **Commit on the branch in its checkout, and stop there.** Run the tests for the files you changed first. Do not push the branch or open a PR for it. Uncommitted files never land. Work on a feature branch still goes through its own PR, and the branch cascade, `scripts/release.mjs` and a push the maintainer asks for work as before.
+- **A failure comes back to you.** The lander names the commit that broke the check and messages the tab that made it. Fix the cause in a new commit on the same branch. It looks for one every 15 minutes, and until then nothing on that branch lands.
+- **Urgent fix or release:** `maestro-cli cue trigger maestro-lander` runs the same path now for every branch, or `node scripts/land.mjs --branch <name>` for one. Both can take over an hour, so do not wait for them inside a turn.
+- **`refs/backup/<branch>` holds commits that no full check has passed.** The lander copies unpushed commits there. Never merge, tag or build from it; to restore a lost checkout, `git fetch origin refs/backup/<branch>`.
 
 ### Fix on the Lowest Branch
 
@@ -186,6 +196,8 @@ Changes move one way: `main` -> `rc` -> `acappella`. The maintainer does those m
 - **Do not carry the fix up.** No cherry-pick, no port, no dispatch to the agent that owns the higher branch, and no reminder that the higher branch still needs it. A second copy of the fix only adds merge conflicts.
 - **Not sitting on that branch?** Hand the fix to the agent that owns it. Do not patch the branch you happen to be on.
 - **Never move a fix down** to a lower branch unless the maintainer asks.
+- **Land it through a PR and the merge queue.** Do not push to `main` or `rc`. Push a branch, open a PR into the branch you fixed, and when its `CI passed` check is green, queue it yourself with `node scripts/merge-pr.mjs <number> <full head commit>` (this needs write access). Do not wait for the maintainer to review it, and do not leave it parked. The queue tests the PR on top of the latest base on Linux and Windows, which a local run cannot do. If the queue drops the PR, fix the cause and queue it again.
+- **A push that GitHub accepts is not permission.** Repository admins bypass the queue, so nothing stops a direct push from an admin's login. The only direct pushes are the ones from `scripts/release.mjs`, from the branch cascade (`scripts/cascade.mjs`) and the commands it sends, and one the maintainer asks for. `acappella` has no queue, so work there is pushed directly.
 
 This applies to every agent and every worktree of this repository. A direct instruction from the maintainer overrides it.
 
@@ -365,58 +377,7 @@ docs/                       # Mintlify documentation (docs.runmaestro.ai) + docs
 
 ## Key Files for Common Tasks
 
-| Task                                | Primary Files                                                                                                                                                                 |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Add IPC handler                     | `src/main/ipc/handlers/` (handler module), `src/main/ipc/bootstrap/index.ts` (`setupIpcHandlers`), `src/main/preload/` (one module per namespace)                             |
-| Add UI component                    | `src/renderer/components/`                                                                                                                                                    |
-| Add browser/mobile touch affordance | `src/renderer/components/`, `src/renderer/utils/touch.ts`, `src/renderer/hooks/utils/` (gate on `isCoarsePointer()`; PWA assets in `src/web/public/`)                         |
-| Add keyboard shortcut               | `src/renderer/constants/shortcuts.ts`, `App.tsx`                                                                                                                              |
-| Add theme                           | `src/renderer/constants/themes.ts`                                                                                                                                            |
-| Add modal                           | Component + `src/renderer/constants/modalPriorities.ts`                                                                                                                       |
-| Add tab overlay menu                | See Tab Hover Overlay Menu pattern in [[CLAUDE-PATTERNS.md]]                                                                                                                  |
-| Add setting                         | `src/shared/settingsMetadata.ts`, `src/renderer/stores/settingsStore.ts`, `searchableSettings.ts` + a `data-setting-id` wrapper (checklist: [[CLAUDE-SETTINGS.md]] §9)        |
-| Add template variable               | `src/shared/templateVariables.ts`, `src/renderer/utils/templateVariables.ts`                                                                                                  |
-| Modify system prompts               | `src/prompts/*.md` (wizard, Auto Run, etc.) or edit via **Maestro Prompts** tab in Settings                                                                                   |
-| Customize prompts                   | Use **Maestro Prompts** tab in Settings, or edit `userData/core-prompts-customizations.json`                                                                                  |
-| Add new prompt                      | `src/prompts/*.md`, `src/shared/promptDefinitions.ts` (add to `CORE_PROMPTS` array and `PROMPT_IDS`)                                                                          |
-| Add Spec-Kit command                | `src/prompts/speckit/`, `src/main/speckit-manager.ts`                                                                                                                         |
-| Add OpenSpec command                | `src/prompts/openspec/`, `src/main/openspec-manager.ts`                                                                                                                       |
-| Add CLI command                     | `src/cli/commands/`, `src/cli/index.ts`, and an example in `src/cli/command-examples.ts` (`src/__tests__/cli/command-tree.test.ts` fails a verb without one)                  |
-| Add new agent                       | `src/shared/agentIds.ts`, `src/main/agents/definitions.ts`, `src/main/agents/capabilities.ts`, `src/shared/agentMetadata.ts` - see [PROVIDER-SUPPORT.md](PROVIDER-SUPPORT.md) |
-| Add agent output parser             | `src/main/parsers/`, `src/main/parsers/index.ts`                                                                                                                              |
-| Add parquet viewer feature          | `src/renderer/components/ParquetViewer/` (UI), `src/main/parquet/` (query engine), `src/shared/parquet/` (filter language + wire types)                                       |
-| Add agent session storage           | `src/main/storage/` (extend `BaseSessionStorage`), `src/main/storage/index.ts`                                                                                                |
-| Add agent error patterns            | `src/shared/agentErrorPatterns.ts`                                                                                                                                            |
-| Add agent context window            | `src/shared/agentConstants.ts` (`DEFAULT_CONTEXT_WINDOWS`, `FALLBACK_CONTEXT_WINDOW`)                                                                                         |
-| Add playbook feature                | `src/cli/services/playbooks.ts`                                                                                                                                               |
-| Add marketplace playbook            | `src/main/ipc/handlers/marketplace.ts` (import from GitHub)                                                                                                                   |
-| Playbook import/export              | `src/main/ipc/handlers/playbooks.ts` (ZIP handling with assets)                                                                                                               |
-| Modify wizard flow                  | `src/renderer/components/Wizard/` (see [[CLAUDE-WIZARD.md]])                                                                                                                  |
-| Add tour step                       | `src/renderer/components/Wizard/tour/tourSteps.tsx`                                                                                                                           |
-| Modify file linking                 | `src/renderer/utils/remarkFileLinks.ts` (remark plugin for `[[wiki]]` and path links)                                                                                         |
-| Add documentation page              | `docs/*.md`, `docs/docs.json` (navigation)                                                                                                                                    |
-| Add documentation screenshot        | `docs/screenshots/` (PNG, kebab-case naming)                                                                                                                                  |
-| MCP server integration              | See [MCP Server docs](https://docs.runmaestro.ai/mcp-server)                                                                                                                  |
-| Add stats/analytics feature         | `src/main/stats/stats-db.ts`, `src/main/ipc/handlers/stats.ts`                                                                                                                |
-| Add Usage Dashboard chart           | `src/renderer/components/UsageDashboard/`                                                                                                                                     |
-| Add Document Graph feature          | `src/renderer/components/DocumentGraph/`, `src/main/ipc/handlers/documentGraph.ts`                                                                                            |
-| Add colorblind palette              | `src/renderer/constants/colorblindPalettes.ts`                                                                                                                                |
-| Add performance metrics             | `src/shared/performance-metrics.ts`                                                                                                                                           |
-| Capture/analyze perf trace          | `src/main/profiling/` (Chromium contentTracing capture), `scripts/analyze-perf-trace.mjs` (offline analysis), `CLAUDE-PERFORMANCE.md` -> Field Performance Traces             |
-| Add power management                | `src/main/power-manager.ts`, `src/main/ipc/handlers/system.ts`                                                                                                                |
-| Spawn agent with SSH support        | `src/main/utils/ssh-spawn-wrapper.ts` (required for SSH remote execution)                                                                                                     |
-| Modify file preview tabs            | `TabBar.tsx`, `FilePreview.tsx`, `MainPanel.tsx` (see ARCHITECTURE.md → File Preview Tab System)                                                                              |
-| Add Director's Notes feature        | `src/renderer/components/DirectorNotes/`, `src/shared/directorNotesNarrative.ts`, `src/shared/directorNotesGrouping.ts`, `src/main/ipc/handlers/director-notes.ts`            |
-| Add Encore Feature                  | `src/renderer/types/index.ts` (flag), `src/shared/plugins/first-party.ts` (tile + settings body), gating checklist in [[CLAUDE-PATTERNS.md]] §12                              |
-| Modify history components           | `src/renderer/components/History/`                                                                                                                                            |
-| Modify history activity graph       | `src/renderer/components/History/ActivityGraph.tsx`, `src/main/utils/history-bucket-cache.ts` (disk-cached aggregates), `src/main/utils/history-bucket-builder.ts`            |
-| Modify Auto Run Thought Stream      | `src/renderer/stores/thoughtStreamStore.ts`, `ThoughtStreamPanel.tsx`, `useThoughtStream{Capture,Tool}Listener.ts`, `src/renderer/utils/toolActivityLabel.ts`                 |
-| Add Cue event type                  | `src/main/cue/cue-types.ts`, `src/main/cue/cue-engine.ts`                                                                                                                     |
-| Add Cue template variable           | `src/shared/templateVariables.ts`, `src/main/cue/cue-executor.ts`                                                                                                             |
-| Modify Cue modal                    | `src/renderer/components/CueModal/`                                                                                                                                           |
-| Configure Cue engine                | `src/main/cue/cue-engine.ts`, `src/main/ipc/handlers/cue.ts`                                                                                                                  |
-| Add terminal feature                | `src/renderer/components/XTerminal.tsx`, `src/renderer/components/TerminalView.tsx`                                                                                           |
-| Modify terminal tabs                | `src/renderer/utils/terminalTabHelpers.ts`, `src/renderer/stores/tabStore.ts`                                                                                                 |
+See [ARCHITECTURE.md](ARCHITECTURE.md#key-files-for-common-tasks) for the full task-to-file directory.
 
 ---
 
@@ -444,10 +405,7 @@ If a modal is for _clicking_ (buttons, tabs, rows), put `select-none` on its roo
 
 ### UI / UX Changes Require Screenshots
 
-Any PR that adds a new UI / UX component or changes existing UI / UX (modals, panels, layouts, controls, visual hierarchy, or interactive flows) MUST include rendered screenshots in the PR description or review comment before opening or requesting review.
-
-- **Show the surface and the flow:** Capture every added or changed surface plus the key states of the user flow (for example initial state, active/in-progress interaction, and resulting state). Include both desktop and `web-desktop` views when both are affected, and before/after shots for visual refactors.
-- **Capture real renders:** Photograph the live app or rendered Vite build (not ASCII mockups). For permanent documentation screenshots, follow [SCREENSHOT-CAPTURE.md](docs/agent-guides/SCREENSHOT-CAPTURE.md) and place them in `docs/screenshots/`; keep PR-only review screenshots out of git history (embed them in the PR description instead).
+Any PR adding or changing UI / UX MUST embed real rendered screenshots (all changed surfaces, key states, desktop + `web-desktop` when affected, before/after for refactors) in the PR description or comment. Keep PR-only shots out of git history; upload them from any CLI or agent with `node scripts/upload-pr-screenshot.mjs --pr <number> <images...>` (`--comment` posts directly; `--json` returns URLs). Never skip screenshots because `gh` cannot upload images. Full upload & showcase guide: [SCREENSHOT-CAPTURE.md](docs/agent-guides/SCREENSHOT-CAPTURE.md).
 
 ### Error Handling & Sentry
 

@@ -18,11 +18,12 @@
  *    once the table view's converging count settles.
  *
  * The strip above both shows the database as a whole: object counts, file
- * size, and the header facts and integrity flag (SqliteDatabaseFacts).
+ * size, and the integrity flag (SqliteIntegrityStatus).
  *
  * The content pane shows the selected object: its counts, then either its
  * rows (SqliteTableView, for a table or view) or its schema
- * (SqliteSchemaPanel), chosen by a Data / Schema switch the viewer remembers.
+ * (SqliteSchemaPanel), chosen by a Data / Schema switch in the summary strip
+ * that the viewer remembers.
  * An index or trigger has no rows of its own, so it always shows its schema.
  *
  * Each table's or view's filter text is kept here, keyed by object, so going
@@ -129,8 +130,8 @@ import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { MiniBadge } from '../ui/MiniBadge';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { Spinner } from '../ui/Spinner';
-import { SqliteDatabaseFacts } from './SqliteDatabaseFacts';
 import { SqliteEditingSwitch } from './SqliteEditingSwitch';
+import { SqliteIntegrityStatus } from './SqliteIntegrityStatus';
 import { SqliteObjectRail } from './SqliteObjectRail';
 import { SqliteQueryPanel, type SqliteQueryRunState } from './SqliteQueryPanel';
 import { SqliteSchemaPanel } from './SqliteSchemaPanel';
@@ -618,8 +619,8 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 			onKeyDown={handleViewerKeyDown}
 			data-testid="sqlite-viewer"
 		>
-			{/* Database summary: one row, the mode controls pinned right. Only the
-			    left side wraps, so they never move under it. */}
+			{/* Database summary: the mode controls at the right, on a line of their
+			    own when the pane is too narrow for both sides. */}
 			<DataSummaryStrip
 				theme={theme}
 				icon={<Database />}
@@ -637,6 +638,18 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 						>
 							Log
 						</HeaderActionButton>
+						{/* Left of Browse / Query, so that switch stays put when an
+						    index, a trigger, or Query mode has no Data / Schema choice. */}
+						{viewerMode.value === 'browse' && hasRows && (
+							<SegmentedControl
+								value={objectView.value}
+								onChange={objectView.setValue}
+								options={OBJECT_VIEW_OPTIONS}
+								theme={theme}
+								ariaLabel="Show the rows or the schema"
+								testId="sqlite-object-view"
+							/>
+						)}
 						<SegmentedControl
 							value={viewerMode.value}
 							onChange={viewerMode.setValue}
@@ -690,7 +703,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 						theme={theme}
 					/>
 				)}
-				<SqliteDatabaseFacts
+				<SqliteIntegrityStatus
 					// One mount per open database, so the auto-check rule and the
 					// verdict never carry over from another file.
 					key={info.handle}
@@ -756,7 +769,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 						{selected ? (
 							<>
 								{/* Object header: one row, the same padding as the summary strip
-								    above. The name truncates before the Data / Schema switch moves. */}
+								    above. */}
 								<div
 									className="shrink-0 flex flex-col gap-1 px-3 py-1.5"
 									data-testid="sqlite-object-header"
@@ -794,18 +807,6 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 													)}
 											</span>
 										</div>
-										{hasRows && (
-											<div className="shrink-0 select-none">
-												<SegmentedControl
-													value={objectView.value}
-													onChange={objectView.setValue}
-													options={OBJECT_VIEW_OPTIONS}
-													theme={theme}
-													ariaLabel="Show the rows or the schema"
-													testId="sqlite-object-view"
-												/>
-											</div>
-										)}
 									</div>
 									{selectedStats?.error && (
 										<div

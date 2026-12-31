@@ -2,6 +2,9 @@ import { Check, ChevronDown, Settings } from 'lucide-react';
 import { getAgentDisplayName, isBetaAgent } from '../../../../../../shared/agentMetadata';
 import type { AgentConfig, ToolType } from '../../../../../types';
 import { IDEAL_END_STATE_MAX_LENGTH } from '../../../../../../shared/directorNotesEndState';
+import { isWebDesktop } from '../../../../../utils/runtimeContext';
+import { INCLUDE_COMPUTER_HISTORY_COPY } from '../../../../DirectorNotes/computerHistoryCopy';
+import { ToggleSettingRow } from '../../../primitives/ToggleSettingRow';
 import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { useResizableTextarea } from '../../../../../hooks/ui/useResizableTextarea';
 import { AgentConfigPanel } from '../../../../shared/AgentConfigPanel';
@@ -366,6 +369,28 @@ export function DirectorNotesSection({ theme, isOpen }: SettingsSectionProps) {
 					{directorNotesSettings.idealEndState?.length ?? 0}/{IDEAL_END_STATE_MAX_LENGTH}
 				</div>
 			</div>
+
+			{encoreFeatures.computerHistory && (
+				<ToggleSettingRow
+					data-setting-id="encore-director-notes-computer-history"
+					theme={theme}
+					title={INCLUDE_COMPUTER_HISTORY_COPY.title}
+					description={
+						isWebDesktop()
+							? 'Can only be changed in the Maestro desktop app.'
+							: INCLUDE_COMPUTER_HISTORY_COPY.description
+					}
+					checked={directorNotesSettings.includeComputerHistory === true}
+					onChange={(checked) =>
+						setDirectorNotesSettings({
+							...directorNotesSettings,
+							includeComputerHistory: checked,
+						})
+					}
+					disabled={isWebDesktop()}
+					clickableRow
+				/>
+			)}
 
 			{/* Default Reading Mode (Rich widget dashboard vs Plain markdown) */}
 			<div data-setting-id="encore-director-notes-default-mode">

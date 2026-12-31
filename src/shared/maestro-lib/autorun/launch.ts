@@ -15,6 +15,10 @@ import type { AutoResumeConfigFields } from '../../autorunAutoResume';
 import { isTaskSelectionMode, type TaskSelectionMode } from '../../types';
 import { parseRunOnTarget, type RunOnTarget } from '../../local-models/run-on';
 import { goalPersistHoursProblem } from '../../goalDriven/goalPersistence';
+import {
+	goalVerifyCommandField,
+	goalVerifyCommandProblem,
+} from '../../goalDriven/goalVerification';
 
 /** The cap the desktop's goal panel starts at when "Infinite" is turned off. */
 export const DEFAULT_GOAL_MAX_ITERATIONS = 10;
@@ -56,6 +60,11 @@ export interface AutoRunLaunchInput extends AutoResumeConfigFields {
 export interface GoalRunLaunchInput {
 	goal: string;
 	exitCriteria?: string;
+	/**
+	 * Shell command the host runs when the agent claims completion; exit code 0 is the only result
+	 * that counts as done (`goalVerification.ts`). Absent or blank = the agent's own report decides.
+	 */
+	verifyCommand?: string;
 	/** `null` runs until the goal is met, a deadlock, a stall, or the engine's hard cap. */
 	maxIterations?: number | null;
 	/**
@@ -152,6 +161,8 @@ export function validateGoalRunLaunch(
 	if (capProblem) return { ok: false, reason: capProblem };
 	const persistProblem = goalPersistHoursProblem(input.persistHours);
 	if (persistProblem) return { ok: false, reason: persistProblem };
+	const verifyProblem = goalVerifyCommandProblem(input.verifyCommand);
+	if (verifyProblem) return { ok: false, reason: verifyProblem };
 	const exitCriteria = blankToUndefined(input.exitCriteria);
 	const model = blankToUndefined(input.model);
 	const effort = blankToUndefined(input.effort);
@@ -162,6 +173,7 @@ export function validateGoalRunLaunch(
 		value: {
 			goal,
 			...(exitCriteria ? { exitCriteria } : {}),
+			...goalVerifyCommandField(input.verifyCommand),
 			// `null` is a real answer (no cap), so it survives; only an absent cap is left out.
 			...(input.maxIterations !== undefined ? { maxIterations: input.maxIterations } : {}),
 			...(typeof input.persistHours === 'number' ? { persistHours: input.persistHours } : {}),

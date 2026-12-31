@@ -1,20 +1,18 @@
 /**
- * SqliteDatabaseFacts - the database-wide half of the SQLite viewer's summary
- * strip: page size and count, free pages, encoding, journal mode,
- * user_version, application_id, and the integrity flag.
+ * SqliteIntegrityStatus - the integrity flag in the SQLite viewer's summary
+ * strip.
  *
- * The header facts are pragmas, read once per open (`sqlite:readSummary`).
- * The integrity flag is a check that reads every page, run in a child process
- * of the main process (`sqlite:checkIntegrity`): a quick check starts on its
- * own for a database up to `SQLITE_AUTO_INTEGRITY_MAX_BYTES`, and a larger one
- * waits for the user to ask. After a quick check, a full check (indexes
- * against their tables) is one click away.
+ * The check reads every page, so it runs in a child process of the main
+ * process (`sqlite:checkIntegrity`): a quick check starts on its own for a
+ * database up to `SQLITE_AUTO_INTEGRITY_MAX_BYTES`, and a larger one waits for
+ * the user to ask. After a quick check, a full check (indexes against their
+ * tables) is one click away.
  *
- * Renders as items of the strip's wrapping flex row (`DataSummaryStrip`). The
- * integrity flag comes first and the header facts last (`DataSummaryFacts`):
- * they are the least urgent, so they take only the room that is left, and a
- * fact that does not fit is dropped whole rather than given a second row. A
+ * Renders as items of the strip's wrapping flex row (`DataSummaryStrip`). A
  * failed check's problem list takes a line of its own below them.
+ *
+ * The header pragmas (page size, encoding, journal mode...) are not shown
+ * here; `maestro-cli sqlite info` prints them.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -24,20 +22,14 @@ import {
 	SQLITE_AUTO_INTEGRITY_MAX_BYTES,
 	SQLITE_INTEGRITY_MODE_LABELS,
 	formatSqliteIntegrity,
-	sqliteSummaryFacts,
 } from '../../../shared/sqlite/summary';
-import type {
-	SqliteDatabaseSummary,
-	SqliteIntegrityMode,
-	SqliteIntegrityResult,
-} from '../../../shared/sqlite/types';
+import type { SqliteIntegrityMode, SqliteIntegrityResult } from '../../../shared/sqlite/types';
 import type { Theme } from '../../types';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { DataSummaryFacts } from '../ui/DataSummaryStrip';
 import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { Spinner } from '../ui/Spinner';
 
-interface SqliteDatabaseFactsProps {
+interface SqliteIntegrityStatusProps {
 	handle: string;
 	/** Size of the file at open; decides whether a quick check starts on its own. */
 	fileBytes: number;
@@ -50,9 +42,7 @@ type IntegrityState =
 	| { status: 'done'; result: SqliteIntegrityResult }
 	| { status: 'error'; mode: SqliteIntegrityMode; message: string };
 
-export function SqliteDatabaseFacts({ handle, fileBytes, theme }: SqliteDatabaseFactsProps) {
-	const [summary, setSummary] = useState<SqliteDatabaseSummary | null>(null);
-	const [summaryError, setSummaryError] = useState<string | null>(null);
+export function SqliteIntegrityStatus({ handle, fileBytes, theme }: SqliteIntegrityStatusProps) {
 	const [integrity, setIntegrity] = useState<IntegrityState>({ status: 'idle' });
 	const [showProblems, setShowProblems] = useState(false);
 	/**
@@ -63,23 +53,6 @@ export function SqliteDatabaseFacts({ handle, fileBytes, theme }: SqliteDatabase
 	const [requested, setRequested] = useState<{ mode: SqliteIntegrityMode } | null>(() =>
 		fileBytes <= SQLITE_AUTO_INTEGRITY_MAX_BYTES ? { mode: 'quick' } : null
 	);
-
-	useEffect(() => {
-		let cancelled = false;
-		setSummary(null);
-		setSummaryError(null);
-		window.maestro.sqlite
-			.readSummary(handle)
-			.then((next) => {
-				if (!cancelled) setSummary(next);
-			})
-			.catch((error: unknown) => {
-				if (!cancelled) setSummaryError(ipcErrorMessage(error));
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [handle]);
 
 	useEffect(() => {
 		if (!requested) return;
@@ -187,24 +160,6 @@ export function SqliteDatabaseFacts({ handle, fileBytes, theme }: SqliteDatabase
 					</>
 				)}
 			</span>
-
-			{summary && (
-				<DataSummaryFacts
-					theme={theme}
-					facts={sqliteSummaryFacts(summary)}
-					testId="sqlite-facts"
-					factTestIdPrefix="sqlite-fact"
-				/>
-			)}
-			{summaryError && (
-				<span
-					className="text-xs-plus"
-					style={{ color: theme.colors.warning }}
-					data-testid="sqlite-summary-error"
-				>
-					{summaryError}
-				</span>
-			)}
 
 			{integrity.status === 'done' && !integrity.result.ok && showProblems && (
 				<ul

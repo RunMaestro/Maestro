@@ -10,6 +10,7 @@ import type {
 	WsMaestroClientTransportOptions,
 } from '../types';
 import { CLI_SECRET, FakeBridge, TOKEN, agentRecord, tabProcessId, type Frame } from './fakeBridge';
+import { SlowLink } from './slowLink';
 
 const A1 = 'a1';
 const A1_TAB = 'a1-t1';
@@ -1117,12 +1118,21 @@ describe('createWsMaestroClient', () => {
 
 		it('sends the origin host on enqueue_command, trimmed, and leaves out one that is not a hostname', async () => {
 			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
-			await client.turns.send(A1, A1_TAB, { text: 'one', originHost: '  laptop.local ' });
+			await client.turns.send(A1, A1_TAB, {
+				text: 'one',
+				originHost: '  laptop.local ',
+				automated: true,
+			});
 			await client.turns.send(A1, A1_TAB, { text: 'two', originHost: 'bad\nhost' });
 			await client.turns.send(A1, A1_TAB, { text: 'three' });
 			const sent = bridge.sent('enqueue_command');
-			expect(sent[0]).toMatchObject({ command: 'one', originHost: 'laptop.local' });
+			expect(sent[0]).toMatchObject({
+				command: 'one',
+				originHost: 'laptop.local',
+				automated: true,
+			});
 			expect(sent[1]).not.toHaveProperty('originHost');
+			expect(sent[1]).not.toHaveProperty('automated');
 			expect(sent[2]).not.toHaveProperty('originHost');
 		});
 
@@ -2944,6 +2954,31 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('launch_goal_run')[0]).toMatchObject({ persistHours: 168 });
 		});
 
+		it('sends a verify command only to a host that runs one', async () => {
+			setReply('launch_goal_run', { tabId: A1_TAB });
+			setReply('host_capabilities', { capabilities: ['agent-run'] });
+			const input = { goal: 'g', verifyCommand: 'npm test' };
+			expect(await client.autoRun.launchGoal(A1, input)).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported' },
+			});
+			expect(bridge.sent('launch_goal_run')).toHaveLength(0);
+		});
+
+		it('sends the verify command, next to the persistence window', async () => {
+			setReply('launch_goal_run', { tabId: A1_TAB });
+			setReply('host_capabilities', { capabilities: ['goal-verify'] });
+			await client.autoRun.launchGoal(A1, {
+				goal: 'g',
+				verifyCommand: ' npm test ',
+				persistHours: 6,
+			});
+			expect(bridge.sent('launch_goal_run')[0]).toMatchObject({
+				verifyCommand: 'npm test',
+				persistHours: 6,
+			});
+		});
+
 		it('says a busy agent is rejected', async () => {
 			setFail('launch_goal_run', {
 				code: 'AGENT_BUSY',
@@ -3313,6 +3348,70 @@ describe('createWsMaestroClient', () => {
 			await new Promise((resolve) => setTimeout(resolve, 150));
 			expect(types()).not.toContain('host.lost');
 			expect(bridge.sent('ping').length).toBeGreaterThanOrEqual(2);
+		});
+
+		describe('on a slow link (#2526)', () => {
+			/** At 4 KB per 10 ms this takes about 600 ms, six times the limits below. */
+			const LARGE = 'x'.repeat(240_000);
+			const SLOW_BYTES_PER_TICK = 4_000;
+			let link: SlowLink;
+
+			beforeEach(async () => {
+				link = await SlowLink.start(bridge.port);
+				bridge.writeDiscovery({ port: link.port });
+				client = makeClient({
+					requestTimeoutMs: 100,
+					heartbeatIntervalMs: 20,
+					heartbeatTimeoutMs: 100,
+				});
+			});
+
+			afterEach(async () => {
+				await client.connection.close();
+				await link.stop();
+			});
+
+			it('keeps the link while one large frame is still arriving', async () => {
+				await connect();
+				link.bytesPerTick = SLOW_BYTES_PER_TICK;
+				bridge.push({ type: 'padding', data: LARGE });
+				await new Promise((resolve) => setTimeout(resolve, 900));
+				expect(types()).not.toContain('host.lost');
+				expect(client.connection.state()).toBe('connected');
+			});
+
+			it('attaches when the agent list takes longer than the request timeout to arrive', async () => {
+				agents = [agentRecord(A1, { newSessionMessage: LARGE }), agentRecord('a2')];
+				link.bytesPerTick = SLOW_BYTES_PER_TICK;
+				const result = await client.connection.connect();
+				expect(result).toMatchObject({ ok: true });
+			});
+
+			it('still declares the host lost when a frame stops part way', async () => {
+				await connect();
+				link.bytesPerTick = SLOW_BYTES_PER_TICK;
+				bridge.push({ type: 'padding', data: LARGE });
+				await new Promise((resolve) => setTimeout(resolve, 200));
+				expect(types()).not.toContain('host.lost');
+				link.bytesPerTick = 0;
+				await vi.waitFor(() => expect(types()).toContain('host.lost'), { timeout: 2000 });
+			});
+
+			it('does not wait longer for an unanswered call because other frames arrive', async () => {
+				await connect();
+				bridge.typed.set('rename_session', () => 'silent');
+				const chatter = setInterval(() => bridge.push({ type: 'padding' }), 15);
+				const startedAt = Date.now();
+				try {
+					expect(await client.agents.rename(A1, 'New')).toMatchObject({
+						ok: false,
+						error: { code: 'timeout' },
+					});
+				} finally {
+					clearInterval(chatter);
+				}
+				expect(Date.now() - startedAt).toBeLessThan(600);
+			});
 		});
 
 		it('ends a call in flight with host-lost when the socket drops', async () => {
@@ -3696,6 +3795,19 @@ describe('createWsMaestroClient', () => {
 				error: { code: 'unsupported', message: expect.stringContaining('Update Maestro') },
 			});
 			expect(bridge.sent('cross_agent_ask')).toHaveLength(0);
+		});
+
+		it('asks only a host that runs verify commands for one, never as a plain shell run', async () => {
+			const ask = () =>
+				client.consults.ask({
+					targetAgentId: 'a2',
+					question: 'npm test',
+					agentRun: { permissionMode: 'full', shell: { goalVerify: true } },
+				});
+			setReply('cross_agent_ask', { answer: '', shell: { exitCode: 0, stdout: '', stderr: '' } });
+			setReply('host_capabilities', { capabilities: ['agent-run', 'shell-command'] });
+			expect(await ask()).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+			expect(bridge.sent('cross_agent_ask')).toEqual([]);
 		});
 
 		it('reads the provider session and usage an agent run answers with', async () => {

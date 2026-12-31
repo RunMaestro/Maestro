@@ -53,8 +53,10 @@ const PERSIST_DEBOUNCE_MS = 50;
  * v9 bucket cannot be, and would keep the price it was parsed at forever.
  * main shipped its 1-hour cache-write repricing as its v9; v10 covers it, since
  * every cached session is priced again at today's table.
+ * v11 counts Codex cache writes in `cacheCreationTokens` instead of as input.
+ * v12 counts Copilot cache reads and writes once: both were inside the input too.
  */
-export const TOKEN_USAGE_CACHE_VERSION = 10;
+export const TOKEN_USAGE_CACHE_VERSION = 12;
 
 /** One cached session: the fingerprint it was derived at plus the derived breakdown. */
 interface CachedSession {

@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { CopilotClient } from '@github/copilot-sdk';
 import { spawnNativeSdkAgent, withNativeTimeout } from '../../../cli/services/native-sdk-agent';
 import { initializeOutputParsers } from '../../../main/parsers';
 
@@ -521,6 +522,55 @@ describe('CLI native SDK ownership', () => {
 		expect(run).not.toHaveBeenCalled();
 		expect(result.success).toBe(false);
 		expect(result.outcome).toBe('interrupted');
+	});
+
+	it("counts Copilot's cache writes once and never reads its request multiplier as dollars", async () => {
+		let emit: (event: unknown) => void = () => {};
+		const session = {
+			sessionId: 'copilot-session',
+			on: (listener: (event: unknown) => void) => {
+				emit = listener;
+				return () => {};
+			},
+			send: async () => {
+				emit({
+					type: 'assistant.usage',
+					data: {
+						model: 'claude-haiku-4.5',
+						inputTokens: 100_010,
+						outputTokens: 500,
+						cacheReadTokens: 60_000,
+						cacheWriteTokens: 40_000,
+						cost: 0.33,
+					},
+				});
+				emit({ type: 'assistant.message', data: { content: 'DONE' } });
+				emit({ type: 'session.idle', data: {} });
+			},
+			abort: async () => {},
+			disconnect: async () => {},
+		};
+		vi.mocked(CopilotClient).mockImplementation(function () {
+			return {
+				start: async () => {},
+				stop: async () => [],
+				forceStop: async () => {},
+				createSession: async () => session,
+			} as never;
+		});
+
+		const result = await spawnNativeSdkAgent('copilot-cli', process.cwd(), 'test', undefined, {
+			harnessControlMode: 'native',
+		});
+
+		expect(result.success).toBe(true);
+		expect(result.usageStats).toMatchObject({
+			inputTokens: 60_010,
+			cacheReadInputTokens: 60_000,
+			cacheCreationInputTokens: 40_000,
+			inputCacheWriteTokens: 40_000,
+			totalCostUsd: 0,
+		});
 	});
 
 	it('preserves session identity and usage when a started turn is cancelled', async () => {

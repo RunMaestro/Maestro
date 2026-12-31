@@ -34,6 +34,7 @@ import { canonicalJson } from '../../../shared/canonicalJson';
 import type { UsageAccounting, UsageCost } from '../../../shared/types';
 import { getAgentCapabilities } from '../../agents/capabilities';
 import { StreamCallTimer } from '../../../shared/tokenSpeed';
+import { sumInputCacheWrites } from '../../../shared/usageStats';
 import type { ManagedProcess, UsageStats, AgentError } from '../types';
 import type { DataBufferManager } from './DataBufferManager';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
@@ -394,6 +395,7 @@ function normalizeUsageToDelta(
 		outputTokens: number;
 		cacheReadInputTokens: number;
 		cacheCreationInputTokens: number;
+		inputCacheWriteTokens?: number;
 		totalCostUsd: number;
 		contextWindow: number;
 		reasoningTokens?: number;
@@ -602,6 +604,7 @@ export function pushResolvedOmpContextWindow(
 		outputTokens: 0,
 		cacheReadInputTokens: 0,
 		cacheCreationInputTokens: 0,
+		inputCacheWriteTokens: 0,
 		totalCostUsd: 0,
 		reasoningTokens: 0,
 		contextWindow: resolved,
@@ -1539,6 +1542,7 @@ export class StdoutHandler {
 			outputTokens: number;
 			cacheReadTokens?: number;
 			cacheCreationTokens?: number;
+			inputCacheWriteTokens?: number;
 			costUsd?: number;
 			contextWindow?: number;
 			contextWindowReported?: boolean;
@@ -1552,6 +1556,7 @@ export class StdoutHandler {
 			outputTokens: usage.outputTokens,
 			cacheReadInputTokens: usage.cacheReadTokens || 0,
 			cacheCreationInputTokens: usage.cacheCreationTokens || 0,
+			...sumInputCacheWrites(usage),
 			totalCostUsd: usage.costUsd || 0,
 			// Occupancy snapshot the parser attached (claude-code's last-call usage).
 			// This object is CONSTRUCTED rather than spread, so anything the parser

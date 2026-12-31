@@ -645,6 +645,30 @@ Every figure on the dashboard is also available from `maestro-cli`, which reads 
 | `maestro-cli stats-indexing`        | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)                          |
 | `maestro-cli stats-query`           | A read-only SQL query against the stats database                                                              |
 
+## Season in Review
+
+From December 1 to January 15, Maestro turns your year into a film of about 100 seconds: you, the
+conductor, and the agents who played for you. The rest of the year it is not offered.
+
+Open it with `Opt+Cmd+Shift+R` (`Alt+Ctrl+Shift+R` on Windows and Linux), from the command palette
+("Season in Review"), or from the hamburger menu. The film covers the calendar year, so in January
+you still see the whole year before.
+
+- **It is made on your computer.** The film is drawn live from the same local statistics as the Usage
+  Dashboard. Nothing is uploaded, no video file is made, and it shows no cost figures.
+- **It is yours.** The cast, the acts and the title you are given at the end depend on your numbers.
+- **It needs a little of the year.** At least 25 turns on 3 different days. Until then it tells you how
+  far along you are.
+- **Reduced motion.** With your system's reduced motion setting on, the film waits for you to press
+  Play, the camera stays steady, and the flashes are dimmed.
+
+`maestro-cli open season-review` opens the film, and `maestro-cli stats-season` prints the stats and
+the figures it shows (`--json` for all of them).
+
+Music: Beethoven, Symphony No. 5, first movement (excerpt). (O) Fulda Symphonic Orchestra,
+"Symphonie Nr. 5 c-moll", 2002, V.1.0, http://www-plan.cs.colorado.edu/henkel/fso/, under the
+[EFF Open Audio License 1.0](https://web.archive.org/web/20041204014314/http://www.eff.org/IP/Open_licenses/eff_oal.php).
+
 ## Reopening the Dashboard
 
 The dashboard keeps the last result for each time range. When you close it and open it again, the last numbers show at once and then refresh in place.

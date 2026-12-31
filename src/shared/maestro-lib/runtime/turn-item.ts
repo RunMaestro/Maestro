@@ -52,6 +52,8 @@ export interface TurnItem extends QueueItem {
 	entryId?: string;
 	/** Decision id when Pianola sent this turn automatically (`LogEntryRecord.byPianola`). */
 	byPianola?: string;
+	/** No person typed it (`TurnInput.automated`): it runs without the agent's Nudge Message. */
+	automated?: true;
 	/** Its turn began and failed on a provider error, and an automatic retry put it back to run again. */
 	resend?: true;
 }
@@ -94,6 +96,7 @@ export function parseSavedItem(raw: Record<string, unknown>): TurnItem | undefin
 		...string('agentNotes'),
 		...string('entryId'),
 		...string('byPianola'),
+		...(raw.automated === true ? { automated: true } : {}),
 		...(raw.resend === true ? { resend: true } : {}),
 	};
 }

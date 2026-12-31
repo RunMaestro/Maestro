@@ -554,7 +554,7 @@ describe('CopilotOutputParser', () => {
 				modelMetrics: {
 					'claude-sonnet-4.6': {
 						usage: {
-							inputTokens: 100,
+							inputTokens: 1100,
 							outputTokens: 50,
 							cacheReadTokens: 800,
 							cacheWriteTokens: 200,
@@ -564,11 +564,13 @@ describe('CopilotOutputParser', () => {
 			},
 		});
 
+		// Copilot's input holds the reads and the writes; only the writes come out.
 		expect(event && parser.extractUsage(event)).toEqual({
-			inputTokens: 100,
+			inputTokens: 900,
 			outputTokens: 50,
 			cacheReadTokens: 800,
 			cacheCreationTokens: 200,
+			inputCacheWriteTokens: 200,
 		});
 	});
 

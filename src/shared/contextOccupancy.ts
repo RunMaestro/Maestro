@@ -14,6 +14,7 @@ export interface GaugeTokenStats {
 	outputTokens?: number;
 	cacheReadInputTokens?: number;
 	cacheCreationInputTokens?: number;
+	inputCacheWriteTokens?: number;
 }
 
 /**

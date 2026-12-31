@@ -290,6 +290,14 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../../autorun-restart-resume') as typeof import('../../autorun-restart-resume');
 	registerAutoRunRestartResumeHandlers(deps.app.getPath('userData'));
 
+	// Goal-run verify command - src/main/ipc/handlers/goalVerify.ts
+	const { registerGoalVerifyHandlers } =
+		require('../handlers/goalVerify') as typeof import('../handlers/goalVerify');
+	registerGoalVerifyHandlers({
+		settingsStore: deps.settingsStore,
+		getCustomEnvVarsForAgent: deps.getCustomEnvVarsForAgent,
+	});
+
 	// Playbook operations - extracted to src/main/ipc/handlers/playbooks.ts
 	const { registerPlaybooksHandlers } =
 		require('../handlers/playbooks') as typeof import('../handlers/playbooks');

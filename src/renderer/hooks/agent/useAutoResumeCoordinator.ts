@@ -288,6 +288,10 @@ function findCapturedPrompt(session: Session): CapturedPrompt | null {
 	if (!tab) return null;
 	for (let i = tab.logs.length - 1; i >= 0; i--) {
 		const log = tab.logs[i];
+		// The stash always sits after the message it captured, so nothing older than
+		// the newest user message or retry card is still owed. A retry owns its own
+		// prompt, and cards saved by older versions carry a stash as well.
+		if (log.source === 'user' || log.retryOutageId) return null;
 		const prompt = log.recoveryAction?.lastUserPrompt;
 		// A newer safe pause cannot authorize an older captured Grok turn. Error
 		// logs retain their own failure; require its evidence and pause identity.

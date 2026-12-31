@@ -33,11 +33,7 @@ import { historySummaryLine } from '../../../../shared/history';
 import { clearAutoResume } from '../../../stores/autoRunResumeStore';
 import { DEFAULT_BATCH_STATE, type BatchAction } from '../batchReducer';
 import { createLoopSummaryEntry } from './batchLoopSummary';
-import {
-	aggregateAutoRunHistoryTotals,
-	buildFinalSummary,
-	mergeFinalSummaryTotals,
-} from './batchFinalSummary';
+import { buildFinalSummary, reconcileFinalTotals } from './batchFinalSummary';
 import {
 	MAX_CONSECUTIVE_NO_CHANGES,
 	describeStall,
@@ -80,6 +76,7 @@ import {
 	formatDelegationHistory,
 	type AutoRunDelegation,
 } from '../../../../shared/autoRunDelegation';
+import { reportedInputTokens } from '../../../../shared/modelUsage';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
 import type { BatchCompleteInfo, NewAutoRunHistoryEntry, PRResultInfo } from '../useBatchProcessor';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
@@ -1205,6 +1202,7 @@ export function useBatchRunner({
 								usageStats,
 								contextUsage,
 								elapsedTimeMs,
+								completedAt,
 								agentSessionId,
 								success,
 								errorKind,
@@ -1309,11 +1307,12 @@ export function useBatchRunner({
 
 							// Track token usage for loop summary and cumulative totals
 							if (usageStats) {
-								loopTotalInputTokens += usageStats.inputTokens || 0;
+								const inputTokens = reportedInputTokens(usageStats);
+								loopTotalInputTokens += inputTokens;
 								loopTotalOutputTokens += usageStats.outputTokens || 0;
 								loopTotalCost += usageStats.totalCostUsd || 0;
 								// Also track cumulative totals for final summary
-								totalInputTokens += usageStats.inputTokens || 0;
+								totalInputTokens += inputTokens;
 								totalOutputTokens += usageStats.outputTokens || 0;
 								totalCost += usageStats.totalCostUsd || 0;
 							}
@@ -1404,7 +1403,7 @@ export function useBatchRunner({
 							try {
 								await onAddHistoryEntry({
 									type: 'AUTO',
-									timestamp: Date.now(),
+									timestamp: completedAt,
 									summary: shortSummary,
 									fullResponse: fullSynopsis,
 									agentSessionId,
@@ -1926,10 +1925,7 @@ export function useBatchRunner({
 
 			try {
 				const historyEntries = await window.maestro.history.getAll(undefined, sessionId);
-				finalTotals = mergeFinalSummaryTotals(
-					finalTotals,
-					aggregateAutoRunHistoryTotals(historyEntries)
-				);
+				finalTotals = reconcileFinalTotals(finalTotals, historyEntries);
 			} catch (historyError) {
 				logger.warn('[BatchProcessor] Failed to aggregate Auto Run history totals:', undefined, {
 					sessionId,

@@ -46,7 +46,11 @@ import { useSessionStore, mapSessionTab } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
-import { withRestingTurnState } from '../../../shared/aiTabTurnState';
+import {
+	foldParkedIntoOpenTabs,
+	withRestingOrphans,
+	withRestingTurnState,
+} from '../../../shared/aiTabTurnState';
 import {
 	compactRemoteSessionPairForWire,
 	trimPersistedTabLogs,
@@ -132,7 +136,8 @@ const prepareParkedAiTab = (tab: AITab): AITab => ({
  *
  * This is a local copy to avoid circular imports in session persistence logic.
  */
-export const prepareSessionForPersistence = (session: Session): Session => {
+export const prepareSessionForPersistence = (live: Session): Session => {
+	const session = foldParkedIntoOpenTabs(live);
 	// Filter out tabs with active wizard state - incomplete wizards should not persist
 	// When a wizard completes, wizardState is cleared (set to undefined) and the tab
 	// becomes a regular session that should persist.
@@ -320,11 +325,12 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 	// The queue persists, so a closed tab it still points at has to persist too.
 	// Without it a restart strands the message on a tab id nothing can resolve:
 	// it shows under no tab, and dispatch sends it to whichever tab is active.
-	const queuedTabIds = new Set((session.executionQueue ?? []).map((item) => item.tabId));
-	const openTabIds = new Set(truncatedTabs.map((tab) => tab.id));
-	const queuedOrphans = (orphanedThinkingTabs ?? [])
-		.filter((tab) => queuedTabIds.has(tab.id) && !openTabIds.has(tab.id))
-		.map(prepareParkedAiTab);
+	const queuedOrphans = (
+		withRestingOrphans({
+			orphanedThinkingTabs,
+			executionQueue: session.executionQueue,
+		}).orphanedThinkingTabs ?? []
+	).map(prepareParkedAiTab);
 
 	const prepared = {
 		...sessionWithoutRuntimeFields,

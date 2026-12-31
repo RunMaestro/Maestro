@@ -16,7 +16,9 @@ import {
 	getDelegationByDay,
 	getDelegationTotals,
 	getRefusalStats,
+	getSeasonReview,
 } from '../../stats/usage-dashboard-reads';
+import type { SeasonReviewStats } from '../../../shared/seasonReview';
 import { setRefusalRecordedListener } from '../../stats/record-refusal';
 import {
 	cancelRefusalImport,
@@ -360,6 +362,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		'stats:get-delegation-totals',
 		'getDelegationTotals',
 		(range: StatsTimeRange = 'all'): DelegationTotals => getDelegationTotals(range)
+	);
+	registerStatsRead('stats:get-season-review', 'getSeasonReview', (): SeasonReviewStats | null =>
+		settingsStore ? getSeasonReview(settingsStore) : null
 	);
 	registerStatsRead(
 		'stats:get-delegation-by-day',

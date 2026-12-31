@@ -15,9 +15,11 @@
  *
  * The optional Ideal End State (see `shared/directorNotesEndState`) is folded in
  * here too: blank leaves the prompt untouched, set adds a reading-priority and
- * `progress`-section block between the base prompt and the manifest.
+ * `progress`-section block between the base prompt and the manifest. So are the
+ * opt-in Computer History digests (see `shared/directorNotesComputerHistory`).
  */
 
+import { buildComputerHistoryBlock } from '../../shared/directorNotesComputerHistory';
 import {
 	buildIdealEndStateBlock,
 	normalizeIdealEndState,
@@ -98,28 +100,39 @@ function synopsisWindow(lookbackDays: number): { cutoffTime: number; windowLabel
 }
 
 /**
- * The Ideal End State block that goes before the history, and the reminder
- * that goes after it. Both are empty arrays when no end state is set.
+ * The end-state block of a synopsis prompt, and the closing reminder.
+ *
+ * The base prompt's output contract is its closing section, and the history
+ * (plus any end-state or Computer History block) sits after it. The reminder
+ * restates it last so the JSON rule is still the final thing read - free-form
+ * user prose landing between the contract and the response is exactly how a
+ * model talks itself into a preamble. Both are empty when there is nothing to add.
  */
-function endStateSections(endState: string): {
-	endStateBlock: string[];
-	endStateContractReminder: string[];
-} {
-	if (!endState) return { endStateBlock: [], endStateContractReminder: [] };
+function referenceSections(
+	endState: string,
+	hasDigests = false
+): { endStateBlock: string[]; contractReminder: string[] } {
+	const endStateBlock = endState ? ['---', '', buildIdealEndStateBlock(endState), ''] : [];
+	const reference = [
+		...(endState ? ['the Ideal End State'] : []),
+		...(hasDigests ? ['the Computer History digests'] : []),
+	];
+	if (reference.length === 0) return { endStateBlock, contractReminder: [] };
+	const sections = [
+		'accomplishments',
+		'challenges',
+		'nextSteps',
+		...(endState ? ['progress'] : []),
+	];
 	return {
-		endStateBlock: ['---', '', buildIdealEndStateBlock(endState), ''],
-		// The base prompt's output contract is its closing section, and the
-		// history (plus the end-state block) sits after it. Restate it last so the
-		// JSON rule is still the final thing read - free-form user prose landing
-		// between the contract and the response is exactly how a model talks
-		// itself into a preamble.
-		endStateContractReminder: [
+		endStateBlock,
+		contractReminder: [
 			'',
 			'---',
 			'',
-			'Reminder: the Ideal End State above is reference material. Your final',
-			'message is still a single JSON object and nothing else, now carrying four',
-			'sections: accomplishments, challenges, nextSteps, progress.',
+			`Reminder: ${reference.join(' and ')} above ${hasDigests ? 'are' : 'is'} reference material. Your final`,
+			`message is still a single JSON object and nothing else, ${endState ? 'now carrying four' : 'carrying three'}`,
+			`sections: ${sections.join(', ')}.`,
 		],
 	};
 }
@@ -147,6 +160,11 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 	 * byte-for-byte what it was before shared history was folded in.
 	 */
 	sharedHistoryFile?: DirectorNotesSharedHistoryFile | null;
+	/**
+	 * Absolute paths of the Computer History digests of the window, when the
+	 * user lets the synopsis read them. Empty or absent leaves the prompt as it was.
+	 */
+	computerHistoryDigests?: readonly string[];
 	/**
 	 * Agents whose history must stay out of the synopsis: dormant ones (a
 	 * Pianola whose Encore flag is off). Their files stay on disk.
@@ -205,7 +223,10 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 	// Every `''` below is a blank line in the assembled prompt; the end-state
 	// sections collapse to nothing when no end state is configured, so the
 	// prompt for an unset end state is byte-for-byte the pre-feature prompt.
-	const { endStateBlock, endStateContractReminder } = endStateSections(endState);
+	const digests = params.computerHistoryDigests ?? [];
+	const computerHistoryBlock =
+		digests.length > 0 ? ['', '---', '', buildComputerHistoryBlock(digests)] : [];
+	const { endStateBlock, contractReminder } = referenceSections(endState, digests.length > 0);
 
 	// Runs performed by another Maestro instance against the same project (an
 	// agent living on the remote box, rather than one this machine drives over
@@ -238,7 +259,8 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 		'',
 		manifestLines,
 		...sharedHistoryBlock,
-		...endStateContractReminder,
+		...computerHistoryBlock,
+		...contractReminder,
 	].join('\n');
 
 	return {
@@ -342,7 +364,7 @@ export async function buildDirectorNotesLocalSynopsisPrompt(params: {
 	const agentBlocks = [...kept.entries()]
 		.sort((a, b) => b[1].length - a[1].length)
 		.flatMap(([agentName, lines]) => ['', `### Session "${agentName}"`, '', ...lines]);
-	const { endStateBlock, endStateContractReminder } = endStateSections(endState);
+	const { endStateBlock, contractReminder } = referenceSections(endState);
 	const otherHosts = params.sharedEntries?.hosts.length
 		? [`Entries from other hosts (${params.sharedEntries.hosts.join(', ')}) are included.`]
 		: [];
@@ -363,7 +385,7 @@ export async function buildDirectorNotesLocalSynopsisPrompt(params: {
 		...omitted,
 		'Each line is: date | entry type | outcome | summary.',
 		...agentBlocks,
-		...endStateContractReminder,
+		...contractReminder,
 	].join('\n');
 
 	return { prompt, agentCount, entryCount: inWindow.length, omittedCount };

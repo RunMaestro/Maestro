@@ -100,6 +100,8 @@ import type {
 	CueStatsTotals,
 } from '../../shared/cue-stats-types';
 import { cueAggregationStartNote } from '../../shared/cue/stats-since';
+import type { SeasonReviewStats } from '../../shared/seasonReview';
+import type { SeasonReviewPlan } from '../../shared/seasonReviewPlan';
 import type {
 	AgentCountStats,
 	DelegationStats,
@@ -1270,4 +1272,56 @@ export async function statsExport(options: StatsExportOptions): Promise<void> {
 			console.log(lines.join('\n'));
 		},
 	});
+}
+
+/** One figure of the film as a line: `Your longest solo: 14.5 hours`. */
+function figureLine(label: string, value: number | string, unit: string): string {
+	const shown = typeof value === 'number' ? value.toLocaleString('en-US') : value;
+	return `    ${label ? `${label}: ` : ''}${shown} ${unit}`;
+}
+
+/**
+ * `maestro-cli stats-season` - what the Season in Review film is made from: the
+ * calendar year's stats, and the cast and figures it shows. Read from the app,
+ * by the same function the player calls.
+ */
+export async function statsSeason(options: { json?: boolean }): Promise<void> {
+	try {
+		const data = await readFromApp<{ stats: SeasonReviewStats; film: SeasonReviewPlan | null }>(
+			{ type: 'get_season_review' },
+			'season_review',
+			SLOW_READ_TIMEOUT_MS
+		);
+		if (options.json) {
+			console.log(JSON.stringify(data, null, 2));
+			return;
+		}
+		const { stats, film } = data;
+		const lines = [
+			`Season in Review ${stats.year} (through ${formatCalendarDay(stats.throughDay)})`,
+			`  Turns:           ${formatCount(stats.turns)} on ${stats.activeDays} days`,
+			`  Agents:          ${formatCount(stats.agents)} in ${formatCount(stats.projects)} projects, ${formatCount(Math.round(stats.agentHours))} agent-hours`,
+			`  Auto Run:        ${formatCount(stats.autoRun.tasks)} tasks in ${formatCount(stats.autoRun.runs)} runs, longest ${stats.autoRun.longestHours.toFixed(1)} h`,
+			`  Shortcuts:       ${formatCount(stats.shortcuts)}`,
+		];
+		if (!film) {
+			lines.push('  Film:            not yet, the year holds too little to show');
+		} else {
+			const { loud, solo, climax } = film;
+			lines.push(
+				`  Film:            The ${film.persona.title}`,
+				...film.cast.map((p) => figureLine(`${p.role} ${p.name}`, p.turns, 'turns')),
+				figureLine(loud.day.label, loud.day.value, loud.day.unit),
+				figureLine(loud.second.label, loud.second.value, loud.second.unit),
+				figureLine(solo.label, solo.value, solo.unit),
+				...film.tools.map((tool) => figureLine('', tool.value, tool.label)),
+				figureLine(climax.first.label, climax.first.value, climax.first.unit),
+				figureLine(climax.second.label, climax.second.value, climax.second.unit)
+			);
+		}
+		console.log(lines.join('\n'));
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json, stderrJson: true });
+		handleCommandError(error, options.json);
+	}
 }

@@ -36,9 +36,9 @@ beforeEach(() => {
 	} as never);
 });
 
-afterEach(() => {
+afterEach(async () => {
 	handlers.clear();
-	sessions.cleanup();
+	await sessions.cleanup();
 });
 
 it('heals a record written from outside, also when a save lands before the next load', async () => {

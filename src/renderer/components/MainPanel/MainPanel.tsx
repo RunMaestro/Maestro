@@ -573,7 +573,11 @@ export const MainPanel = React.memo(
 			composerProvider?.agent.toolType,
 			getSessionSshRemoteId(activeSession),
 			discoveryContext,
-			activeSession
+			activeSession,
+			{
+				model: composerProvider?.tab?.customModel || composerProvider?.agent.customModel,
+				effort: composerProvider?.tab?.customEffort || composerProvider?.agent.customEffort,
+			}
 		);
 		const setSessions = useSessionStore((s) => s.setSessions);
 

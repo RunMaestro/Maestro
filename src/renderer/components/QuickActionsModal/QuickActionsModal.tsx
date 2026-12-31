@@ -86,6 +86,8 @@ import { buildDelegationGraphCommands } from './commands/delegationGraphCommands
 import { buildAgentModalCommands } from './commands/agentModalCommands';
 import { buildCurtainsCommands } from './commands/curtainsCommands';
 import { buildRemoteAccessCommands } from './commands/remoteAccessCommands';
+import { buildSeasonReviewCommands } from './commands/seasonReviewCommands';
+import { canOpenSeasonReview } from '../../utils/seasonReviewAvailability';
 import { closeCurtains } from '../../services/curtains';
 import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -883,6 +885,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				openRemoteAccess: () => openModal('remoteDesktopAccess'),
 				setQuickActionOpen,
 				shortcut: shortcuts.remoteDesktopAccess,
+			}),
+			...buildSeasonReviewCommands({
+				available: canOpenSeasonReview(useSettingsStore.getState().encoreFeatures),
+				openSeasonReview: () => openModal('seasonReview'),
+				setQuickActionOpen,
+				shortcut: shortcuts.seasonReview,
 			}),
 			...buildCurtainsCommands({
 				closeCurtains: () => void closeCurtains(),

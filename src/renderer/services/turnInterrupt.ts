@@ -50,6 +50,7 @@ import {
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
 	runningQueuedItemIds,
+	findChatTab,
 	settleTabThinkingState,
 	syncAgentStateToTabs,
 } from '../utils/tabHelpers';
@@ -194,9 +195,7 @@ export async function interruptTurn(
 
 	let scopedTab: AITab | undefined;
 	if (tabId !== null) {
-		scopedTab =
-			session.aiTabs.find((t) => t.id === tabId) ??
-			session.orphanedThinkingTabs?.find((t) => t.id === tabId);
+		scopedTab = findChatTab(session, tabId);
 		if (!scopedTab) {
 			return interruptTurnFailure(sessionId, tabId, 'TAB_NOT_FOUND', `Tab not found: ${tabId}`);
 		}
@@ -395,6 +394,17 @@ export async function interruptTurn(
 	});
 	if (results[0].status === 'fulfilled') {
 		interrupted = interrupted || results.some((r) => r.status === 'fulfilled' && r.value === true);
+		const [gone, maybeRunning] = [new Set<string>(), new Set<string>()];
+		results.forEach((result, i) => {
+			const target = parseSessionId(targets[i]).tabId;
+			if (!target) return;
+			const noProcess = result.status === 'fulfilled' && result.value === false;
+			(noProcess ? gone : maybeRunning).add(target);
+		});
+		retireParkedTabsWithNoProcess(
+			session,
+			[...gone].filter((id) => !maybeRunning.has(id))
+		);
 		settle(systemLog(TURN_CANCELED_NOTE), true);
 		return done(interrupted);
 	}
@@ -579,10 +589,30 @@ function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
 }
 
 /**
+ * Retire the closed tabs of `tabIds` that Stop found drawn as running: main has no process for
+ * them, so no exit will ever come and nothing else would take them off the Thinking pill. `before`
+ * is the agent as Stop found it: a closed tab that has started another turn since is left alone.
+ */
+function retireParkedTabsWithNoProcess(before: Session, tabIds: readonly string[]): void {
+	const running = (session: Session, tabId: string) =>
+		session.orphanedThinkingTabs?.find((tab) => tab.id === tabId && tab.state === 'busy');
+	const parkedIds = tabIds.filter((tabId) => running(before, tabId));
+	if (parkedIds.length === 0) return;
+	updateSessionWith(before.id, (session) =>
+		parkedIds.reduce((next, tabId) => {
+			const parked = running(next, tabId);
+			return parked && parked.thinkingStartTime === running(before, tabId)?.thinkingStartTime
+				? settleTabThinkingState(next, tabId)
+				: next;
+		}, session)
+	);
+}
+
+/**
  * Tabs Stop ended (one for a tab stop; a hosted agent's tabs whose turn or consult ended here):
  * idle each, with `note`, and recompute the agent from what is still running. The queue is left
  * to the exit listener and the idle drain, exactly as when a turn ends on its own. An orphan is
- * only signalled: the exit listener retires it.
+ * only signalled: the exit listener retires it, or `retireParkedTabsWithNoProcess()` does.
  *
  * That drain can win: by the time a browser hears that its Stop went through, the host may have
  * started the next queued message on the same tab. `before` is the agent as Stop found it; where a

@@ -59,7 +59,7 @@ import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
 import type * as RunnersChunk from './commands/chunks/runners';
 import type * as ModelsChunk from './commands/chunks/models';
-import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
+import { isSeasonReviewOpen, resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
 import { applyCommandExamples } from './command-examples';
 import { ExitCode, exitWith } from './exit-status';
 import { formatStdinPipeHint } from './services/stdin';
@@ -354,6 +354,7 @@ const runLiteCommand = lazyFn('core', 'runLiteCommand');
 const gitCommand = lazyFn('core', 'gitCommand');
 const runPlaybookLazy = lazyFn('runners', 'runPlaybookLazy');
 const goalRunLazy = lazyFn('runners', 'goalRunLazy');
+const goalVerifyLazy = lazyFn('runners', 'goalVerifyLazy');
 const runDocLazy = lazyFn('runners', 'runDocLazy');
 
 // The acappella branch's verbs: Local Models, System One and A Cappella in the
@@ -733,10 +734,13 @@ registerSubcommands(program, {
 	'goal-run <agent-id> <goal>': [
 		'Launch a Goal-Driven Auto Run: pursue a free-text goal until done',
 		{
-			'--exit-criteria <text>': 'What "done" looks like and when to declare a deadlock',
+			'--exit-criteria <text>':
+				'What "done" looks like and when to declare a deadlock (guides the agent; not enforced)',
+			'--verify <command>':
+				'Command Maestro runs when the agent says it is done; only exit code 0 completes the run',
 			'--max-iterations <n>': 'Cap iterations (default: infinite)',
 			'--persist <window>':
-				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap)',
+				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap). With --verify, each claim is still checked and the last one decides how the run ends',
 			'--no-history': 'Do not write history entries',
 			'--json': JSONL_DESC,
 			'--verbose': 'Show full prompt sent to agent on each iteration',
@@ -749,6 +753,13 @@ registerSubcommands(program, {
 		},
 		(agentId: string, goal: string, options: Record<string, unknown>) =>
 			goalRunLazy(agentId, goal, options),
+	],
+	// Try a goal run's --verify command first
+	'goal-verify <agent-id> <command>': [
+		"Test a goal run's --verify command in the agent's directory, on its own host",
+		{ '--json': 'Output as a JSON line (for scripting)' },
+		(agentId: string, command: string, options: Record<string, unknown>) =>
+			goalVerifyLazy(agentId, command, options),
 	],
 	'run-doc <docs...>': [
 		'Run one or more Auto Run documents headlessly (no saved playbook required)',
@@ -2838,6 +2849,8 @@ registerSubcommands(
 				'-l, --limit <n>': 'Maximum entries to show (default: 100)',
 				'-s, --search <text>':
 					'Only entries whose summary, response, tab name, agent name, or sender match <text>',
+				'-g, --group <group...>':
+					'Only agents in these Left Bar groups (name or id, or "ungrouped"); includes nested groups',
 			},
 			directorNotesHistory,
 		],
@@ -3254,7 +3267,8 @@ registerSubcommands(
 					"Group to assign the agent to. The agent starts from the group's defaults (provider, model, environment variables, peers, ...), and every flag below overrides one",
 				'--no-group-defaults':
 					"Create a bare agent in --group, ignoring the group's defaults (no effect without --group)",
-				'--nudge <message>': 'Nudge message appended to every user message',
+				'--nudge <message>':
+					'Nudge message appended to every message you type (not to dispatch or automation)',
 				'--auto-drive <instructions>':
 					'What a model answers for you when a turn ends; "on" starts from a default',
 				'--auto-drive-model <source>':
@@ -3413,7 +3427,8 @@ registerSubcommands(
 				'--ssh-cwd <path>': 'Working directory override on the SSH remote',
 				'--sync-history-to-remote <bool>':
 					'Sync history entries to .maestro/history/ on the remote host (true/false)',
-				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
+				'--nudge <message>':
+					'Nudge message appended to every message you type (not to dispatch or automation; empty string clears)',
 				'--auto-drive <instructions>':
 					'What a model answers for you when a turn ends, or "on" / "off" (empty string removes it)',
 				'--auto-drive-model <source>':
@@ -4401,12 +4416,21 @@ registerSubcommands(
 			},
 			(options) => chCmd.computerHistoryApps(options),
 		],
+		overview: [
+			'What you worked on, day by day: time per app, threads of work, open items (untrusted content)',
+			{
+				'--since <time>':
+					'Start, widened to its whole local day: 1d, 1w, ISO-8601, or epoch (default today)',
+				'--until <time>': 'End (default now)',
+			},
+			(options) => chCmd.computerHistoryOverview(options),
+		],
 		digests: [
-			'List 15-minute digests and 6-hour roll-ups (model-written, untrusted content)',
+			'List 15-minute digests, 6-hour roll-ups, and daily digests (model-written, untrusted content)',
 			{
 				'--since <time>': 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)',
 				'--until <time>': 'End (default now)',
-				'--kind <kind>': '15m | 6h (default both)',
+				'--kind <kind>': '15m | 6h | day (default all)',
 				'--grep <regex>': 'Case-insensitive regex over each digest summary (literal when invalid)',
 			},
 			(options) => chCmd.computerHistoryDigests(options),
@@ -4492,7 +4516,7 @@ registerSubcommands(
 				'--digest-agent <id>':
 					'Agent that writes digests; also sets the source to agent (empty string clears it)',
 				'--digest-rollup <on|off>':
-					'Also write 6-hour roll-ups from the 15-minute digests (default on)',
+					'Also write 6-hour roll-ups and daily digests from the 15-minute digests (default on)',
 			},
 			(options) => chCmd.computerHistoryConfig(options),
 		],
@@ -4772,6 +4796,9 @@ registerSubcommands(pianola, {
 			'--tab <id>': undefined,
 			'--severity <level>': undefined,
 			'--requested-action <text>': undefined,
+			'+--option <label:value>':
+				'An answer button on the card (repeatable); choosing it resolves the ask with value (on a high or critical ask it fills the answer, and Decide resolves it)',
+			'--recommended <value>': 'Mark the --option that has this value as recommended',
 			'--distinct': undefined,
 			'--json': undefined,
 		},
@@ -7289,6 +7316,17 @@ withJson(
 		),
 	'Output rows as JSON instead of a tab-separated table'
 ).action(statsCmd.statsQuery);
+
+// Offered from December 1 to January 15 only, so the rest of the year no help lists it.
+withJson(
+	encoreCommand(program, 'stats-season', 'usageStats', {
+		...encoreFlags,
+		usageStats: encoreFlags.usageStats && isSeasonReviewOpen(),
+	}).description(
+		"Show the year's stats and cast behind the Season in Review film (December 1 to January 15)"
+	),
+	'Output the stats and the film plan as JSON'
+).action(statsCmd.statsSeason);
 
 const statsCommands: SubcommandMap = {
 	'stats-delegation': [

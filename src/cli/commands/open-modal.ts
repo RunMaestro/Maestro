@@ -20,6 +20,7 @@ import type { Shortcut } from '../../shared/shortcut-types';
 import {
 	UI_SURFACES,
 	describeSurfaceAccess,
+	isSurfaceInSeason,
 	resolveUiSurface,
 	resolveUiSurfaceTarget,
 	surfaceSubTabIds,
@@ -57,13 +58,13 @@ function shortcutFor(surface: UiSurface): string | undefined {
 
 /**
  * The surfaces, and their tabs, that exist right now: a switched-off Encore
- * Feature's are left out, the same as in the app.
+ * Feature's are left out, and a seasonal one out of season, the same as in the app.
  */
 function availableSurfaces(): UiSurface[] {
 	const flags = readEncoreFlags();
 	const exists = (entry: { encore?: UiSurface['encore'] }) => !entry.encore || flags[entry.encore];
-	return UI_SURFACES.filter(exists).map((surface) =>
-		surface.tabs ? { ...surface, tabs: surface.tabs.filter(exists) } : surface
+	return UI_SURFACES.filter((surface) => exists(surface) && isSurfaceInSeason(surface)).map(
+		(surface) => (surface.tabs ? { ...surface, tabs: surface.tabs.filter(exists) } : surface)
 	);
 }
 
@@ -139,6 +140,8 @@ export async function openModal(
 			.join(', ');
 		failCommand(`Unknown surface "${surfaceName}". Valid surfaces: ${valid}`, options.json);
 	}
+	if (surface.season && !isSurfaceInSeason(surface))
+		failCommand(surface.season.closedMessage, options.json);
 	if (surface.encore) requireEncore(surface.encore, options.json);
 
 	// Whether the surface takes a group or an agent is checked before either is

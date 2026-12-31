@@ -278,7 +278,10 @@ export function codexSessionInfoFold(
 					inputTokens: tokenCounts.inputTokens,
 					outputTokens: tokenCounts.outputTokens,
 					cacheReadTokens: tokenCounts.cachedTokens,
-					cacheCreationTokens: 0,
+					cacheCreationTokens: tokenCounts.cacheWriteTokens,
+					// OpenAI has no 1-hour tier. Saying so keeps the split complete, so the
+					// session can be priced again at today's rates.
+					cacheCreation1hTokens: 0,
 				});
 			}
 
@@ -294,7 +297,7 @@ export function codexSessionInfoFold(
 				inputTokens: tokenCounts.inputTokens,
 				outputTokens: tokenCounts.outputTokens,
 				cacheReadTokens: tokenCounts.cachedTokens,
-				cacheCreationTokens: 0, // Codex doesn't report cache creation separately
+				cacheCreationTokens: tokenCounts.cacheWriteTokens,
 				durationSeconds,
 				byModel: modelAcc.isEmpty ? undefined : modelAcc.finalize(),
 				speed: speedTracker.result(),

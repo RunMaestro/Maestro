@@ -42,6 +42,7 @@ import type { SystemOnePromptVariables } from './local-models/system-one-prompt'
  *   {{GOAL}}              - Goal-Driven Auto Run: the free-text objective the agent pursues
  *   {{GOAL_EXIT_CRITERIA}} - Goal-Driven Auto Run: free-text description of what "done" looks like
  *   {{GOAL_PERSISTENCE}}  - Goal-Driven Auto Run: the persistence window brief (empty when persistence is off)
+ *   {{GOAL_VERIFICATION}} - Goal-Driven Auto Run: the verify command and the last rejected check
  *
  * Date/Time Variables:
  *   {{DATE}}              - Current date (YYYY-MM-DD)
@@ -248,6 +249,12 @@ export interface TemplateContext {
 	 * src/shared/goalDriven/goalPersistence.ts). Empty when persistence is off.
 	 */
 	goalPersistence?: string;
+	/**
+	 * Pre-formatted verify-command block (see
+	 * src/shared/goalDriven/goalVerification.ts). Empty when the run has no
+	 * verify command.
+	 */
+	goalVerification?: string;
 	// History file path for task recall
 	historyFilePath?: string;
 	/**
@@ -695,6 +702,12 @@ export const TEMPLATE_VARIABLES = [
 		description: "Goal-Driven Auto Run: previous iteration's handoff note (empty on the first)",
 		autoRunOnly: true,
 	},
+	{
+		variable: '{{GOAL_VERIFICATION}}',
+		description:
+			'Goal-Driven Auto Run: the verify command, its rules and the last rejected check (empty without one)',
+		autoRunOnly: true,
+	},
 	{ variable: '{{GROUP_DEEP_LINK}}', description: 'Deep link to agent group (maestro://)' },
 	{ variable: '{{IS_GIT_REPO}}', description: 'Is git repo (true/false)' },
 	{ variable: '{{MAESTRO_CLI_PATH}}', description: 'Path to maestro-cli' },
@@ -911,6 +924,7 @@ export function substituteTemplateVariables(
 		goalExitCriteria,
 		predecessorHandoff,
 		goalPersistence,
+		goalVerification,
 		historyFilePath,
 		journeyFilePath,
 		computerHistoryDir,
@@ -1113,6 +1127,10 @@ export function substituteTemplateVariables(
 		CUE_WEBHOOK_DELIVERY_ID: context.cue?.webhookDeliveryId || '',
 		CUE_WEBHOOK_BODY: context.cue?.webhookBody || '',
 		CUE_WEBHOOK_HEADERS: context.cue?.webhookHeaders || '',
+
+		// Last on purpose: it carries raw command output, and a value is scanned for
+		// every variable listed after it.
+		GOAL_VERIFICATION: goalVerification || '',
 	};
 
 	// Add dynamic per-source output variables from the Cue context.

@@ -594,6 +594,26 @@ describe('broadcastBridgeEvent', () => {
 		uninstallWebContentsBridgeHook();
 	});
 
+	// A Director's Notes synopsis may read Computer History, which no browser may.
+	it.each([
+		'process:data',
+		'process:thinking-chunk',
+		'process:tool-execution',
+		'process:stderr',
+		'process:exit',
+		'agent:error',
+	])('never fans out %s of a background turn', (channel) => {
+		const broadcastToAll = vi.fn();
+		installWebContentsBridgeHook({
+			broadcastToAll,
+		} as unknown as Parameters<typeof installWebContentsBridgeHook>[0]);
+
+		broadcastBridgeEvent(channel, ['groomer-1234', 'what the digest said']);
+
+		expect(broadcastToAll).not.toHaveBeenCalled();
+		uninstallWebContentsBridgeHook();
+	});
+
 	it('delivers and replays the right lifecycle projection for each client', () => {
 		const service = new BroadcastService();
 		const legacyBrowser = { ...makeClient(), bridgeClient: true };

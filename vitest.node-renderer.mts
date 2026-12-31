@@ -66,6 +66,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/hooks/batch/useDocumentProcessor.steering.test.ts',
 	'src/__tests__/renderer/hooks/batch/useDocumentProcessor.taskPlumbing.test.ts',
 	'src/__tests__/renderer/hooks/batch/useDocumentProcessor.tierTargets.test.ts',
+	'src/__tests__/renderer/hooks/batch/useGoalDrivenConfig.test.ts',
 	'src/__tests__/renderer/hooks/batch/useGoalRunner.test.ts',
 	'src/__tests__/renderer/hooks/batch/useTierPillLabel.test.ts',
 	'src/__tests__/renderer/hooks/batch/useTimeTracking.test.ts',

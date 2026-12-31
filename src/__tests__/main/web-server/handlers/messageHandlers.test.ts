@@ -5214,6 +5214,7 @@ describe('WebSocketMessageHandler', () => {
 					undefined,
 					undefined,
 					undefined,
+					undefined,
 					true
 				);
 			});
@@ -5268,6 +5269,23 @@ describe('WebSocketMessageHandler', () => {
 			const [named, unnamed] = vi.mocked(callbacks.enqueueCommand).mock.calls;
 			expect(named[14]).toBe('laptop.local');
 			expect(unnamed[14]).toBeUndefined();
+		});
+
+		it('says a message from another computer was dispatched, and leaves a typed one unmarked', async () => {
+			for (const automated of [true, undefined, 'yes']) {
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command: 'hello',
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					originHost: 'laptop.local',
+					automated,
+				});
+			}
+			await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalledTimes(3));
+			const calls = vi.mocked(callbacks.enqueueCommand).mock.calls;
+			expect(calls.map((call) => call[15])).toEqual([true, undefined, undefined]);
 		});
 
 		// Parity R19: the resend of a message this tab already answered (the client lost track of
@@ -5571,6 +5589,7 @@ describe('WebSocketMessageHandler', () => {
 					'shell-command',
 					'message-pins',
 					'agent-run-settings',
+					'goal-verify',
 				],
 			});
 		});
@@ -9316,6 +9335,48 @@ describe('WebSocketMessageHandler', () => {
 				message: expect.stringContaining('Missing subscriptionId'),
 			});
 			expect(callbacks.setCueSubscriptionInjectionScreen).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('launch_goal_run verify command', () => {
+		const launch = (extra: Record<string, unknown>) =>
+			handler.handleMessage(client, {
+				type: 'launch_goal_run',
+				sessionId: 'session-1',
+				goal: 'ship it',
+				...extra,
+			});
+		const replies = () =>
+			vi.mocked(client.socket.send).mock.calls.map((call) => JSON.parse(String(call[0])));
+		let launchGoalRun: ReturnType<typeof vi.fn>;
+
+		beforeEach(() => {
+			launchGoalRun = vi.fn().mockResolvedValue({ success: true, tabId: 't' });
+			handler.setCallbacks({ ...callbacks, launchGoalRun });
+		});
+
+		it('passes it on trimmed and echoes it, so the caller knows it is enforced', async () => {
+			launch({ verifyCommand: ' npm test ' });
+			expect(launchGoalRun).toHaveBeenCalledWith(
+				'session-1',
+				expect.objectContaining({ verifyCommand: 'npm test' })
+			);
+			await vi.waitFor(() =>
+				expect(replies()).toContainEqual(
+					expect.objectContaining({ type: 'launch_goal_run_result', verifyCommand: 'npm test' })
+				)
+			);
+		});
+
+		it('adds nothing to a launch without one', () => {
+			launch({});
+			expect(launchGoalRun.mock.calls[0][1]).not.toHaveProperty('verifyCommand');
+		});
+
+		it.each([42, 'a\nb'])('refuses %j', (verifyCommand) => {
+			launch({ verifyCommand });
+			expect(launchGoalRun).not.toHaveBeenCalled();
+			expect(replies()[0].type).toBe('error');
 		});
 	});
 });

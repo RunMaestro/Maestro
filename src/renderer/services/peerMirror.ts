@@ -311,7 +311,10 @@ export async function sendToMirroredTab(
 	overrides?: TurnOverrides,
 	images?: readonly string[],
 	held?: boolean,
-	agentText: Pick<TurnInput, 'agentContext' | 'agentNotes' | 'entryId' | 'originHost'> = {},
+	agentText: Pick<
+		TurnInput,
+		'agentContext' | 'agentNotes' | 'entryId' | 'originHost' | 'automated'
+	> = {},
 	/**
 	 * Takes a refusal that sent nothing because the peer is not connected
 	 * (`isHostUnavailableAnswer()`), instead of the red toast: the caller keeps the message for a
@@ -333,6 +336,7 @@ export async function sendToMirroredTab(
 		...(agentText.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 		...(agentText.entryId ? { entryId: agentText.entryId } : {}),
 		...(agentText.originHost ? { originHost: agentText.originHost } : {}),
+		...(agentText.automated ? { automated: true } : {}),
 	};
 	const answer = await callMirroredAgentAction(peerId, agentId, action);
 	if (onHostUnavailable && answer && !answer.ok && isHostUnavailableAnswer(answer)) {

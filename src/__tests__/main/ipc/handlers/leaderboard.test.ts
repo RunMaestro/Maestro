@@ -42,6 +42,7 @@ const mockFetch = vi.fn();
 global.fetch = mockFetch;
 
 import { registerLeaderboardHandlers } from '../../../../main/ipc/handlers/leaderboard';
+import { DEFAULT_FETCH_TIMEOUT_MS } from '../../../../main/utils/fetchWithTimeout';
 
 describe('Leaderboard IPC Handlers', () => {
 	const mockApp = {
@@ -947,6 +948,39 @@ describe('Leaderboard IPC Handlers', () => {
 	});
 
 	describe('timeout handling in handlers', () => {
+		/** The server sends a status, but the body of its response never arrives. */
+		async function callWithStalledBody(channel: string, ok: boolean, data = {}) {
+			vi.useFakeTimers();
+			try {
+				mockFetch.mockResolvedValue({ ok, json: () => new Promise(() => {}) });
+				const pending = handlers.get(channel)!(
+					{},
+					{ email: 'test@example.com', authToken: 'token', ...data }
+				);
+				await vi.advanceTimersByTimeAsync(DEFAULT_FETCH_TIMEOUT_MS);
+				return await pending;
+			} finally {
+				vi.useRealTimers();
+			}
+		}
+
+		it.each(['leaderboard:submit', 'leaderboard:sync'])(
+			'gives up in %s when the response body never arrives',
+			async (channel) => {
+				expect((await callWithStalledBody(channel, true)).success).toBe(false);
+			}
+		);
+
+		// Called failed, a delta the server took would be queued and added a second time.
+		it.each([true, false])(
+			'goes by the status (ok: %s) of a delta whose response body never arrives',
+			async (ok) => {
+				const result = await callWithStalledBody('leaderboard:submit', ok, { deltaMs: 60_000 });
+
+				expect(result.success).toBe(ok);
+			}
+		);
+
 		it('should handle timeout in leaderboard:submit', async () => {
 			const abortError = new Error('Aborted');
 			abortError.name = 'AbortError';

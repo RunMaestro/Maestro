@@ -45,6 +45,7 @@ import { logger } from '../../utils/logger';
 import { AUTO_RUN_TURN_ABORTED } from '../batch/internal/autoRunTurnAbort';
 import { armEffortFallback, settleEffortFallback } from '../../services/effortRejection';
 import { closestSupportedEffort } from '../../../shared/effortRejection';
+import { sumInputCacheWrites } from '../../../shared/usageStats';
 
 /**
  * Result from agent spawn operations.
@@ -256,6 +257,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 			cacheReadInputTokens: (current?.cacheReadInputTokens || 0) + usageStats.cacheReadInputTokens,
 			cacheCreationInputTokens:
 				(current?.cacheCreationInputTokens || 0) + usageStats.cacheCreationInputTokens,
+			...sumInputCacheWrites(current, usageStats),
 			totalCostUsd: (current?.totalCostUsd || 0) + usageStats.totalCostUsd,
 			reasoningTokens:
 				current?.reasoningTokens || usageStats.reasoningTokens

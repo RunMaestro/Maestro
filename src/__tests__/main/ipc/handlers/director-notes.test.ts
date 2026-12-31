@@ -791,6 +791,63 @@ describe('director-notes IPC handlers', () => {
 	// CUE-HISTORY-02 and now live only in `cue_events`. Every Director's Notes
 	// surface counted `entry.type === 'CUE'` over those files, so without the
 	// database read below a fleet doing thousands of runs a day reports zero.
+	describe('narrowed to agents (group filter)', () => {
+		const now = Date.now();
+		const graphCacheDir = path.join(os.tmpdir(), `maestro-dn-group-test-${process.pid}`);
+		const getCueHistoryBuckets = vi.fn(({ sessionId }: { sessionId?: string }) =>
+			sessionId === 'session-1' ? [{ timestamp: now - 1000, count: 2 }] : []
+		);
+
+		beforeEach(() => {
+			setHistoryBucketCacheForTest(new HistoryBucketCache(graphCacheDir));
+			vi.mocked(mockHistoryManager.listSessionsWithHistory!).mockReturnValue([
+				'session-1',
+				'session-2',
+			] as any);
+			vi.mocked(mockHistoryManager.getEntries!).mockImplementation(((sid: string) => [
+				createMockEntry({ id: `${sid}-new`, sessionId: sid, type: 'USER', timestamp: now - 1000 }),
+				createMockEntry({ id: `${sid}-old`, sessionId: sid, type: 'USER', timestamp: now - 5000 }),
+			]) as any);
+			registerDirectorNotesHandlers({
+				getProcessManager: () => mockProcessManager,
+				getAgentDetector: () => mockAgentDetector,
+				agentConfigsStore: { get: vi.fn(() => ({})) } as any,
+				getMainWindow: () => null,
+				getCueHistoryBuckets,
+			} as any);
+		});
+
+		afterEach(() => setHistoryBucketCacheForTest(null));
+
+		it('lists and counts only those agents, and nothing for an empty selection', async () => {
+			const list = handlers.get('director-notes:getUnifiedHistory')!;
+
+			const one = await list({} as any, { lookbackDays: 0, agentIds: ['session-1'] });
+			expect(one.entries.map((e: any) => e.id)).toEqual(['session-1-new', 'session-1-old']);
+			expect(one.stats).toMatchObject({ agentCount: 1, userCount: 2, totalCount: 2 });
+
+			const none = await list({} as any, { lookbackDays: 0, agentIds: [] });
+			expect(none.total).toBe(0);
+			expect((await list({} as any, { lookbackDays: 0 })).total).toBe(4);
+		});
+
+		it('resolves the jump offset within the narrowed list', async () => {
+			const offset = handlers.get('director-notes:getOffsetForTimestamp')!;
+			expect(await offset({} as any, now - 5000, { agentIds: ['session-1'] })).toBe(1);
+			expect(await offset({} as any, now - 5000, {})).toBe(2);
+		});
+
+		it('draws the graph from those agents without touching the fleet-wide cache', async () => {
+			const graph = handlers.get('director-notes:getGraphData')!;
+
+			const narrowed = await graph({} as any, 10, null, ['session-1']);
+			expect(narrowed).toMatchObject({ userCount: 2, cueCount: 2, cached: false });
+
+			const fleet = await graph({} as any, 10, null);
+			expect(fleet).toMatchObject({ userCount: 4, cached: false });
+		});
+	});
+
 	describe('Cue runs sourced from cue_events', () => {
 		/** Temp dir for the activity-graph bucket cache. */
 		const GRAPH_CACHE_DIR = path.join(os.tmpdir(), `maestro-dn-cue-test-${process.pid}`);

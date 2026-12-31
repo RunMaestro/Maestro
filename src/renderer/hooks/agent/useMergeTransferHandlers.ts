@@ -12,7 +12,7 @@
  */
 
 import { useState, useCallback, useMemo } from 'react';
-import type { Session, ToolType, LogEntry, AITab, QueuedItem } from '../../types';
+import type { Session, ToolType, LogEntry, QueuedItem } from '../../types';
 import type { GroomingProgress } from '../../types/contextMerge';
 import type { MergeOptions } from '../../components/MergeSessionModal';
 import type { SendToAgentOptions } from '../../components/SendToAgentModal';
@@ -37,6 +37,7 @@ import { useSendToAgentWithSessions } from './useSendToAgent';
 import { captureException } from '../../utils/sentry';
 import {
 	aiTabFocusFields,
+	createBlankAiTab,
 	getActiveTab,
 	permissionModeFields,
 	settleTabThinkingState,
@@ -584,19 +585,13 @@ You are taking over this conversation. Based on the context above, provide a bri
 			const forceParallel =
 				options.forceSend === true && useSettingsStore.getState().forcedParallelExecution;
 			if (targetSession.state === 'busy' && !forceParallel) {
-				const queuedTab: AITab = {
+				const queuedTab = createBlankAiTab({
 					id: newTabId,
 					name: `From: ${sourceName}`,
 					// The user entry is appended when the queue dispatches the item.
 					logs: [transferNotice],
-					agentSessionId: null,
-					starred: false,
-					inputValue: '',
-					stagedImages: [],
-					createdAt: Date.now(),
-					state: 'idle',
 					...permissionModeFields(transferPermissionMode),
-				};
+				});
 				const queuedItem: QueuedItem = {
 					id: generateId(),
 					timestamp: Date.now(),
@@ -647,20 +642,15 @@ You are taking over this conversation. Based on the context above, provide a bri
 				text: contextMessage,
 			};
 
-			const newTab: AITab = {
+			const newTab = createBlankAiTab({
 				id: newTabId,
 				name: `From: ${sourceName}`,
 				logs: [transferNotice, userContextMessage],
-				agentSessionId: null,
-				starred: false,
-				inputValue: '',
-				stagedImages: [],
-				createdAt: Date.now(),
 				state: 'busy', // Start in busy state since we're spawning immediately
 				thinkingStartTime: Date.now(),
 				awaitingSessionId: true, // Mark as awaiting session ID
 				...permissionModeFields(transferPermissionMode),
-			};
+			});
 
 			Object.assign(newTab, codifyTurnSettings(newTab, targetSession));
 			const launchSession = projectTabProvider(targetSession, newTab).agent;

@@ -49,6 +49,7 @@ import { getAgentCapabilities, getAgentDefinition } from '../agents';
 import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
 import { createOutputParser } from '../parsers';
 import { planSpawnShell } from '../process-manager/utils/windowsSpawnShell';
+import { withEffortSupport } from '../agents/opencode-effort';
 import { applyAgentConfigOverrides, buildAgentArgs } from '../utils/agent-args';
 import { logger } from '../utils/logger';
 import { buildSpawnPath } from '../utils/spawnPath';
@@ -248,12 +249,20 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 	});
 	// The agent's own arguments and config options, as its turns get them. Its
 	// model is left to the target, which replaces whatever is named here.
-	args = applyAgentConfigOverrides(agent, args, {
-		agentConfigValues,
-		sessionCustomArgs,
-		sessionCustomEnvVars: sessionEnvVars,
-		readOnlyMode: true,
-	}).args;
+	args = applyAgentConfigOverrides(
+		agent,
+		args,
+		await withEffortSupport(
+			toolType,
+			{ command, remote: sshEnabled },
+			{
+				agentConfigValues,
+				sessionCustomArgs,
+				sessionCustomEnvVars: sessionEnvVars,
+				readOnlyMode: true,
+			}
+		)
+	).args;
 
 	const sshStore = resolver.sshStore();
 	const prepared = await prepareLaunchRunOn({

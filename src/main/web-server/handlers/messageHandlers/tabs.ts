@@ -54,6 +54,7 @@ import {
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 import {
 	UI_SURFACES,
+	isSurfaceInSeason,
 	resolveUiSurface,
 	resolveUiSurfaceTarget,
 	uiSurfaceRefusal,
@@ -1469,7 +1470,11 @@ export function handleOpenModal(
 	if (!surface) {
 		sendResult(
 			false,
-			`Unknown surface "${surfaceName}". Valid surfaces: ${UI_SURFACES.map((s) => s.id).join(', ')}`
+			`Unknown surface "${surfaceName}". Valid surfaces: ${UI_SURFACES.filter((s) =>
+				isSurfaceInSeason(s)
+			)
+				.map((s) => s.id)
+				.join(', ')}`
 		);
 		return;
 	}

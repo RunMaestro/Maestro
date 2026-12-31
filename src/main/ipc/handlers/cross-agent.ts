@@ -286,6 +286,7 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 					// Data from the renderer: anything that is not a chain reads as none.
 					consultChain: parseConsultChain(payload.consultChain),
 					sourceConsultChain: parseConsultChain(payload.sourceConsultChain),
+					startWithinMs: payload.startWithinMs,
 					createdAt: Date.now(),
 				};
 

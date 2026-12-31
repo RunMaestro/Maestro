@@ -90,6 +90,8 @@ import {
 } from '../client/types';
 import { logger } from '../host';
 import { fail, ok } from './result';
+import type { GoalVerifyResult, GoalVerifyRunRequest } from '../../goalDriven/types';
+import type { SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
 import { admitTurnImages, turnImageBoundsError } from '../launch/image-delivery';
 import { inlineImageList, withInlineEntryImages } from '../launch/image-refs';
 import type { SessionImageStore } from '../store/session-images';
@@ -117,8 +119,9 @@ import {
 	type AssembledTurn,
 	type TurnMessage,
 	type TurnTab,
+	turnModelEffort,
 } from '../turns/assemble';
-import { loadTurnContext } from '../turns/context';
+import { loadTurnContext, readTurnEffortSupport } from '../turns/context';
 import { resolveSlashCommand, turnAgentNotes } from '../turns/prompt';
 import {
 	buildUserTranscriptEntry,
@@ -154,6 +157,15 @@ import { createWaitingTurnsStore, type TurnRetry } from './waiting-turns-store';
 const LOG_CONTEXT = '[RuntimeTurns]';
 
 /** What the host passes the runtime so it can run turns. Every field is optional. */
+/** One run of a goal's verify command, with the settings of the data directory the host serves. */
+export interface RuntimeGoalVerifyRequest extends Omit<GoalVerifyRunRequest, 'id'> {
+	/** The provider's environment from its settings, used when the agent sets none. */
+	providerEnvVars?: Record<string, string>;
+	/** The user's global environment variables from Settings. */
+	globalShellEnvVars?: Record<string, string>;
+	sshStore: SshRemoteSettingsStore;
+}
+
 export interface RuntimeTurnOptions {
 	/** Host directory/endpoint observations; composed by the production runtime. */
 	grokLaunchScope?: GrokLaunchScopePorts;
@@ -170,6 +182,14 @@ export interface RuntimeTurnOptions {
 	bundledPromptsDir?: string;
 	/** The `maestro-p` script for a Claude agent whose token source is the TUI. None: `claude --print`. */
 	maestroPBinPath?: string | null;
+	/**
+	 * Runs a goal run's verify command on this machine; `null` when `signal` ended it. Absent: a
+	 * goal run that asks for a check is refused.
+	 */
+	runGoalVerify?(
+		request: RuntimeGoalVerifyRequest,
+		signal: AbortSignal
+	): Promise<GoalVerifyResult | null>;
 }
 
 /** Seams for tests: the provider launch and the probes `loadTurnContext` makes. */
@@ -847,9 +867,15 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			...(item.overrides?.readOnly !== undefined ? { tabReadOnly: item.overrides.readOnly } : {}),
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
 			...(agentNotes ? { agentNotes } : {}),
+			...(item.automated ? { automated: true } : {}),
 		};
 		const assembled = assembleTurn(agent, tab, message, {
 			...loaded.context,
+			...(await readTurnEffortSupport(
+				agent,
+				loaded.context,
+				turnModelEffort(agent, tab, message.turnSettings)
+			)),
 			// A run that started between this message being queued and now makes it read-only instead.
 			autoRunHoldsTree: options.autoRunHolds?.(agentId) ?? false,
 		});
@@ -1537,6 +1563,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		};
 		// Queue Held: queued paused, even on an idle tab, until someone resumes it.
 		if (input.held === true) item.paused = true;
+		if (input.automated === true) item.automated = true;
 		const originHost = normalizeOriginHost(input.originHost);
 		if (originHost) item.originHost = originHost;
 		if (overrides) item.overrides = overrides;
@@ -1647,6 +1674,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 						return {
 							...rest,
 							text: joinMergedQueueText(upper.text, lower.text),
+							...(upper.automated || lower.automated ? { automated: true as const } : {}),
 							...(images
 								? { images, imageBytes: (upper.imageBytes ?? 0) + (lower.imageBytes ?? 0) }
 								: {}),

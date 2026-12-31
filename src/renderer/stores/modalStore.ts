@@ -544,6 +544,7 @@ export type ModalId =
 	| 'moveToHost'
 	| 'linkStation'
 	| 'remoteDesktopAccess'
+	| 'seasonReview'
 	| 'renameInstance'
 	| 'agentError'
 	| 'reauth'

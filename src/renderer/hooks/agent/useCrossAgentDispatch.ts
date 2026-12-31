@@ -135,6 +135,8 @@ export interface SendCrossAgentRequestOptions {
 	 * transcript BEFORE that turn, so the answer is not sent twice.
 	 */
 	handoffAnswer?: string;
+	/** Drop the request unasked if it is still waiting its turn after this long. */
+	startWithinMs?: number;
 	/**
 	 * The context, already windowed, for an asker this machine does not hold (a consult a
 	 * Federation peer asked of this desktop). Wins over windowing `sourceLogs`.
@@ -894,6 +896,7 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): Promi
 			strategy,
 			sourceCwd: opts.sourceCwd,
 			...(opts.handoffAnswer !== undefined && { handoffAnswer: opts.handoffAnswer }),
+			...(opts.startWithinMs !== undefined && { startWithinMs: opts.startWithinMs }),
 			...(opts.consultChain && { consultChain: opts.consultChain }),
 			...(opts.sourceConsultChain && { sourceConsultChain: opts.sourceConsultChain }),
 		});

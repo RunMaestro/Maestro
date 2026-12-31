@@ -25,6 +25,7 @@ vi.mock('fs', async () => {
 	});
 });
 import { CodexOutputParser, unwrapShellCommand } from '../../../main/parsers/codex-output-parser';
+import { calculateContextTokens } from '../../../main/parsers/usage-aggregator';
 import {
 	classifyRetryableError,
 	tokenExhaustionResetAt,
@@ -613,7 +614,39 @@ describe('CodexOutputParser', () => {
 			expect(usage?.inputTokens).toBe(100);
 			expect(usage?.outputTokens).toBe(50);
 			expect(usage?.cacheReadTokens).toBe(20);
-			expect(usage?.cacheCreationTokens).toBe(0); // Codex doesn't report this
+			expect(usage?.cacheCreationTokens).toBe(0);
+		});
+
+		it('takes cache writes out of the input, so the context size counts them once', () => {
+			const event = parseLine({
+				type: 'turn.completed',
+				usage: {
+					input_tokens: 1000,
+					output_tokens: 50,
+					cached_input_tokens: 200,
+					cache_write_input_tokens: 700,
+				},
+			});
+
+			const usage = parser.extractUsage(event!)!;
+			expect(usage).toMatchObject({
+				inputTokens: 300,
+				cacheReadTokens: 200,
+				cacheCreationTokens: 700,
+				inputCacheWriteTokens: 700,
+			});
+			expect(
+				calculateContextTokens(
+					{
+						inputTokens: usage.inputTokens,
+						outputTokens: usage.outputTokens,
+						cacheReadInputTokens: usage.cacheReadTokens ?? 0,
+						cacheCreationInputTokens: usage.cacheCreationTokens ?? 0,
+						inputCacheWriteTokens: usage.inputCacheWriteTokens,
+					},
+					'codex'
+				)
+			).toBe(1050);
 		});
 
 		it('should return null when no usage stats', () => {
@@ -2382,6 +2415,27 @@ describe('Codex token_count totals are measured from the start of the process', 
 			cacheReadTokens: 25000,
 			outputTokens: 150,
 			reasoningTokens: 30,
+		});
+	});
+
+	it('leaves the cache writes of earlier turns out of a resumed process too', () => {
+		const parser = new CodexOutputParser();
+		const prior = { ...PRIOR, cache_write_input_tokens: 2500 };
+		const call1 = { ...CALL_1, cache_write_input_tokens: 900 };
+		const call2 = { ...CALL_2, cache_write_input_tokens: 400 };
+
+		const first = parser.parseJsonLine(tokenCount(sum(prior, call1), call1));
+		const second = parser.parseJsonLine(tokenCount(sum(prior, call1, call2), call2));
+
+		expect(first?.usage).toMatchObject({
+			inputTokens: 12100,
+			cacheCreationTokens: 900,
+			inputCacheWriteTokens: 900,
+		});
+		expect(second?.usage).toMatchObject({
+			inputTokens: 25200,
+			cacheCreationTokens: 1300,
+			inputCacheWriteTokens: 1300,
 		});
 	});
 

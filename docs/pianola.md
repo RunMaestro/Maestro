@@ -298,7 +298,13 @@ maestro-cli pianola resolve <ask-id> --option "Next Tuesday" --json
 maestro-cli pianola dismiss <ask-id> --json
 ```
 
-An open ask from the same agent and program is updated, preserving the higher severity; pass --distinct to record a separate ask. Founder asks can be resolved or dismissed under **Needs you** too. Pianola still asks before creating agents or dispatching plans on the founder's behalf.
+When the choices are known, give each one as a repeatable `--option "Label:value"`, and name the one you advise with `--recommended <value>`. Each option is a button on the card under **Needs you**. One click records its value as the decision. On a high or critical ask, the click only selects the option, and **Decide** records it. You can still type another decision or add a note. The detail and the requested action render as Markdown, including `https://` and `maestro://` links.
+
+```bash
+maestro-cli pianola escalate --title "Where should build 42 go?" --detail "Tests pass. See the [release chat](maestro://session/<agent-id>/tab/<tab-id>)." --agent <agent-id> --tab <tab-id> --option "Deploy to staging:staging" --option "Hold:hold" --recommended staging --json
+```
+
+An open ask from the same agent and program is updated, preserving the higher severity and replacing its options; pass --distinct to record a separate ask. Founder asks can be resolved or dismissed under **Needs you** too. Pianola still asks before creating agents or dispatching plans on the founder's behalf.
 
 ## Program loop
 

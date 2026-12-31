@@ -33,6 +33,7 @@ import { FALLBACK_CONTEXT_WINDOW } from '../../../shared/agentConstants';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { isSupersededGeneration } from '../generation';
 import { redactAnswerTail, redactSecrets } from '../../../shared/agent-run/redact';
+import { sumInputCacheWrites } from '../../../shared/usageStats';
 import {
 	resolveTurnOutcome,
 	type TurnFacts,
@@ -764,6 +765,7 @@ export class ExitHandler {
 					outputTokens: usage.outputTokens,
 					cacheReadInputTokens: usage.cacheReadInputTokens,
 					cacheCreationInputTokens: usage.cacheCreationInputTokens,
+					...sumInputCacheWrites(usage),
 					totalCostUsd: 0,
 					contextWindow,
 					reasoningTokens: usage.reasoningTokens,

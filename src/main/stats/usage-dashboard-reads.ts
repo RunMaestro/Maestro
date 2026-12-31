@@ -55,7 +55,7 @@ import {
 	buildAgentLifespans,
 	type LiveAgentRecord,
 } from '../../shared/agentCountTimeline';
-import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
+import { isEncoreFeatureEnabled, resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
 import {
 	buildUsageActivityStats,
 	fillDelegationDays,
@@ -65,6 +65,12 @@ import {
 	type PlanUsageReport,
 	type UsageActivityStats,
 } from '../../shared/usageDashboardReads';
+import {
+	buildSeasonReviewStats,
+	calendarYearBounds,
+	seasonReviewYear,
+	type SeasonReviewStats,
+} from '../../shared/seasonReview';
 
 /** The settings store slice these reads need. */
 export interface UsageReadSettings {
@@ -271,6 +277,40 @@ export function getAgentCountStats(
 		liveAgents: liveAgents.filter((agent) => agent.toolType !== 'terminal').length,
 		...timeline,
 	};
+}
+
+// ============================================================================
+// Season in Review
+// ============================================================================
+
+/**
+ * The calendar year the Season in Review film is made from, or null when there
+ * is no season to show: outside December 1 to January 15, or with the Usage
+ * Dashboard off. Reads every row and keeps the year's, because a film watched in
+ * January covers the year before, which no `StatsTimeRange` does.
+ */
+export function getSeasonReview(
+	settingsStore: UsageReadSettings,
+	now: number = Date.now()
+): SeasonReviewStats | null {
+	const year = seasonReviewYear(now);
+	if (year === null || !isEncoreFeatureEnabled(settingsStore, 'usageStats')) return null;
+	const db = getStatsDB();
+	const { start, end } = calendarYearBounds(year);
+	const registration = settingsStore.get('leaderboardRegistration') as
+		| { displayName?: unknown }
+		| null
+		| undefined;
+	const name = registration?.displayName;
+	return buildSeasonReviewStats({
+		year,
+		now,
+		name: typeof name === 'string' ? name : null,
+		queryEvents: db.getQueryEvents('all'),
+		autoRunSessions: db.getAutoRunSessions('all'),
+		shortcutUsageByDay: db.getShortcutUsageByDay('all'),
+		imageAnnotations: db.countImageAnnotationsSince(start) - db.countImageAnnotationsSince(end),
+	});
 }
 
 // ============================================================================

@@ -324,6 +324,9 @@ export function handleEnqueueCommand(
 		if (agentText || entryId || originHost || hostedTurn) enqueueArgs.push(agentText);
 		if (entryId || originHost || hostedTurn) enqueueArgs.push(entryId);
 		if (originHost || hostedTurn) enqueueArgs.push(originHost);
+		if ((originHost && message.automated === true) || hostedTurn) {
+			enqueueArgs.push(originHost && message.automated === true ? true : undefined);
+		}
 		if (hostedTurn) enqueueArgs.push(true);
 
 		enqueueCommand(...enqueueArgs)

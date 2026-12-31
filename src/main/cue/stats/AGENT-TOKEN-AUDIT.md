@@ -105,8 +105,8 @@ Proceeding with implementation in the next subtask.
     total - never sum it; use `CodexTokenCounts`).
   - **Cost:** **absent** - Codex doesn't emit cost and the storage
     explicitly omits `costUsd` (`codex-session-storage.ts:440`).
-  - **`cacheCreationTokens`:** **always 0** - Codex doesn't report
-    cache-creation separately (`codex-session-storage.ts:444`).
+  - **`cacheCreationTokens`:** Codex's `cache_write_input_tokens`, taken
+    out of `inputTokens` by `splitCodexInput`; 0 for models that report none.
 - **Aggregation level:** per-event in JSONL (multiple turn events);
   folded to per-session by `parseSessionContent` via
   `CodexTokenCounts`. `turn.completed.usage` is per-turn;
@@ -175,11 +175,13 @@ Proceeding with implementation in the next subtask.
 - **Token field names (parsed events):**
   - Tokens are emitted **only on the `session.shutdown` event**, in
     `data.modelMetrics[<modelId>].usage`:
-    - `inputTokens` → `inputTokens`
+    - `inputTokens` → `inputTokens`, less the cache writes. Copilot counts cache
+      reads **and** writes inside it for every model, Claude included.
     - `outputTokens` → `outputTokens`
-    - `cacheReadTokens` → `cacheReadTokens`
+    - `cacheReadTokens` → `cacheReadTokens` (still inside `inputTokens`)
     - `cacheWriteTokens` → `cacheCreationTokens`
-  - **Cost:** **absent**.
+  - **Cost:** **absent**. The `cost` fields are premium-request multipliers, not
+    dollars.
 - **Aggregation level:** per-shutdown-event (effectively per-session).
   **Sessions still in flight have zero tokens until shutdown.** This is
   a real partial-data case - the `coverage: 'partial'` flag in Phase 02
@@ -191,13 +193,13 @@ Proceeding with implementation in the next subtask.
 
 ## Cross-Agent Comparison
 
-| Agent         | Tokens (in/out/cache)    | Cost (`costUsd`) | Per-session pre-aggregated? | Cheapest single-session read | SSH |
-| ------------- | ------------------------ | ---------------- | --------------------------- | ---------------------------- | --- |
-| claude-code   | yes                      | yes (computed)   | no - full-file regex scan   | known path, full file        | yes |
-| codex         | yes (cache-creation = 0) | no               | no - full-file scan         | requires dir scan to find    | yes |
-| opencode      | yes                      | yes (data)       | no - sum across messages    | one SQL query (modern)       | yes |
-| factory-droid | yes                      | no               | **yes - settings.json**     | tiny settings.json read      | yes |
-| copilot-cli   | yes (only at shutdown)   | no               | yes (single event)          | known path, full file        | yes |
+| Agent         | Tokens (in/out/cache)  | Cost (`costUsd`) | Per-session pre-aggregated? | Cheapest single-session read | SSH |
+| ------------- | ---------------------- | ---------------- | --------------------------- | ---------------------------- | --- |
+| claude-code   | yes                    | yes (computed)   | no - full-file regex scan   | known path, full file        | yes |
+| codex         | yes                    | no               | no - full-file scan         | requires dir scan to find    | yes |
+| opencode      | yes                    | yes (data)       | no - sum across messages    | one SQL query (modern)       | yes |
+| factory-droid | yes                    | no               | **yes - settings.json**     | tiny settings.json read      | yes |
+| copilot-cli   | yes (only at shutdown) | no               | yes (single event)          | known path, full file        | yes |
 
 ## Lookup Chain for `getSessionTokenSummaries(sessionIds)`
 
@@ -225,7 +227,7 @@ Per Phase 02 task #2:
 - `'full'` → all 4 token fields populated, cost where the agent supports
   it. Applies to: `claude-code`, `opencode`, `factory-droid`.
 - `'partial'` → some fields are structurally absent. Applies to:
-  - `codex` - `cacheCreationTokens` is always 0, no `costUsd` (cost is
+  - `codex` - no `costUsd` (cost is
     rate-table estimated from the GPT-5 tiers in `modelPricing`, where
     `CACHE_READ_SUBSET_OF_INPUT` accounts for OpenAI counting cached
     tokens INSIDE `input_tokens`).

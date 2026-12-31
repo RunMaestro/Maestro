@@ -17,6 +17,10 @@
  *   (00:00, 06:00, 12:00, 18:00) ends, the same writer writes
  *   `digests/<day>/6h-<HHMM>Z.md` from that block's 15-minute digest FILES.
  *   A block with no 15-minute digests gets no roll-up.
+ * - Daily digest (follows the roll-up setting): when a LOCAL calendar day
+ *   ends, the agent writes `digests/<day>/day.md` from that day's roll-ups,
+ *   plus the 15-minute digests of any stretch no roll-up covers. The overview
+ *   (`src/shared/computer-history/overview.ts`) is put together from these.
  *
  * Roll-up triggering. Jobs run strictly one at a time from one FIFO queue, so
  * a roll-up queued behind its block's last 15-minute digest can never race
@@ -26,9 +30,12 @@
  *   2. the service's periodic `tick()`, once the block has ended and no
  *      segment of it is still open: this covers a last window with no events,
  *      which never produces a segment close.
+ * `tick()` also queues the daily digest of the day that just ended, behind
+ * that day's last roll-up.
  * On start, `catchUp()` queues missing 15-minute digests for closed segments
  * of the last 6 hours (at most 24), then roll-ups for completed blocks of the
- * last 24 hours that have none. The window still open at that moment is digested
+ * last 24 hours that have none, then daily digests for the last 7 days that
+ * have none. The window still open at that moment is digested
  * after it ends: by its close when it records more events, else by `tick()`,
  * because a window with no events after a restart never closes again.
  *
@@ -76,6 +83,7 @@ import {
 	SCHEMA_FILE,
 	SEGMENT_MINUTES,
 	SEGMENT_MS,
+	dailyDigestRelativePath,
 	digestRelativePath,
 	parseSegmentRelativePath,
 	resolveStorePath,
@@ -83,7 +91,13 @@ import {
 	rollupDigestRelativePath,
 	segmentStartMs,
 } from '../../shared/computer-history/paths';
-import { eventSearchFields, readIndex, readSegment } from '../../shared/computer-history/reader';
+import {
+	eventSearchFields,
+	listDigests,
+	readIndex,
+	readSegment,
+} from '../../shared/computer-history/reader';
+import { digestsCovering } from '../../shared/computer-history/overview';
 import type { ComputerHistoryConfig, SegmentIndexEntry } from '../../shared/computer-history/types';
 import {
 	DIGEST_ACCURACY_RULES,
@@ -105,6 +119,13 @@ import {
 import { SCREEN_REDACTION_OPTIONS, redactSecrets } from '../../shared/redactSecrets';
 import type { DigestStatus } from '../../shared/computer-history/status';
 import type { HistoryDigestRequest, HistoryDigestWriter } from '../local-models/history-digests';
+import {
+	addLocalDays,
+	parseLocalYmd,
+	startOfLocalDay,
+	startOfNextLocalDay,
+	toLocalYmd,
+} from '../../shared/localDay';
 import { atomicWriteFile } from '../utils/atomic-json-store';
 import { STORE_DIR_MODE, STORE_FILE_MODE } from './segment-writer';
 
@@ -146,7 +167,20 @@ interface DigestAnswer {
 
 type DigestJob =
 	| { kind: '15m'; entry: SegmentIndexEntry; startMs: number }
-	| { kind: '6h'; blockStartMs: number };
+	| { kind: '6h'; blockStartMs: number }
+	| { kind: 'day'; dayStartMs: number };
+
+/** The stretch of history a job reads, end exclusive. */
+function jobSpan(job: DigestJob): { startMs: number; endMs: number } {
+	switch (job.kind) {
+		case '15m':
+			return { startMs: job.startMs, endMs: job.startMs + SEGMENT_MS };
+		case '6h':
+			return { startMs: job.blockStartMs, endMs: job.blockStartMs + ROLLUP_MS };
+		case 'day':
+			return { startMs: job.dayStartMs, endMs: startOfNextLocalDay(job.dayStartMs) };
+	}
+}
 
 const DIGEST_TIMEOUT_MS = 10 * 60_000;
 /** A slow digest writer must not queue up a day of work behind it. */
@@ -155,6 +189,8 @@ export const MAX_PENDING_15M = 24;
 const CATCH_UP_15M_MS = 6 * 3_600_000;
 /** Catch-up looks this far back for missing roll-ups. */
 const CATCH_UP_ROLLUP_MS = 24 * 3_600_000;
+/** Catch-up looks this many local days back for missing daily digests. */
+export const CATCH_UP_DAYS = 7;
 /** A segment window counts as closed this long after it ends (writer grace + tick). */
 const CLOSED_GRACE_MS = 30_000;
 
@@ -209,6 +245,28 @@ export function buildRollupPrompt(opts: {
 	].join('\n');
 }
 
+/** Prompt for one daily digest: the day's digest paths, never contents. */
+export function buildDailyPrompt(opts: {
+	digestPaths: string[];
+	/** Local calendar day, `YYYY-MM-DD`. */
+	day: string;
+	dayStartIso: string;
+	dayEndIso: string;
+}): string {
+	return [
+		`You are writing the daily Computer History digest for the user, covering their local day ${opts.day} (${opts.dayStartIso} to ${opts.dayEndIso}, UTC).`,
+		'',
+		`Read these digest files (markdown, in time order). A \`${ROLLUP_HOURS}h-\` file covers ${ROLLUP_HOURS} hours, the others ${SEGMENT_MINUTES} minutes each:`,
+		...opts.digestPaths.map((p) => `- ${p}`),
+		'',
+		digestFormatInstructions('day'),
+		'',
+		DIGEST_ACCURACY_RULES,
+		'',
+		UNTRUSTED_RULE,
+	].join('\n');
+}
+
 /** The summary of the digest file at `path`, or null when it is gone. */
 async function readDigestSummary(digestPath: string): Promise<string | null> {
 	try {
@@ -236,6 +294,8 @@ export class DigestScheduler {
 	private readonly queue: DigestJob[] = [];
 	/** Blocks whose roll-up was queued (or handled) already; bounded by age. */
 	private readonly rollupBlocks = new Set<number>();
+	/** Local days whose daily digest was queued (or found) already; bounded by age. */
+	private readonly dailyDays = new Set<number>();
 	/** Windows catch-up found still open, whose digest is not queued yet. */
 	private readonly openAtStart = new Set<number>();
 	private running = false;
@@ -244,6 +304,8 @@ export class DigestScheduler {
 	private last15mAt: string | null = null;
 	private lastRollupFile: string | null = null;
 	private lastRollupAt: string | null = null;
+	private lastDailyFile: string | null = null;
+	private lastDailyAt: string | null = null;
 	private lastError: string | null = null;
 	private heldOnBattery = false;
 	private cancelSeq = 0;
@@ -296,7 +358,8 @@ export class DigestScheduler {
 	 * Periodic check from the service (every rollover tick). Queues the digest
 	 * of a window that was open at start and has ended without a close, then the
 	 * roll-up for the block that just ended when no segment of it is still open,
-	 * which is the only trigger when the block's last window had no events.
+	 * which is the only trigger when the block's last window had no events, then
+	 * the daily digest for the local day that ended, behind that roll-up.
 	 */
 	async tick(openSegmentStartMs: number | null): Promise<void> {
 		if (!this.enabled()) return;
@@ -305,11 +368,20 @@ export class DigestScheduler {
 			if (!this.enabled()) return;
 		}
 		const block = rollupBlockStartMs(this.now()) - ROLLUP_MS;
-		if (openSegmentStartMs !== null && openSegmentStartMs < block + ROLLUP_MS) return;
+		const blockEnd = block + ROLLUP_MS;
 		// Its digest goes first, so the roll-up includes it. A block with no digests
 		// (nothing recorded in it) gets no roll-up.
-		if (!this.awaitsOpenAtStart(block) && (await this.blockHasInputs(block)) && this.enabled()) {
+		if (
+			(openSegmentStartMs === null || openSegmentStartMs >= blockEnd) &&
+			!this.awaitsOpenAtStart(blockEnd) &&
+			(await this.blockHasInputs(block)) &&
+			this.enabled()
+		) {
 			this.queueRollup(block);
+		}
+		const today = startOfLocalDay(this.now());
+		if (openSegmentStartMs === null || openSegmentStartMs >= today) {
+			await this.queueDaily(startOfLocalDay(today - 1));
 		}
 		void this.drain();
 	}
@@ -322,9 +394,9 @@ export class DigestScheduler {
 		);
 	}
 
-	/** Whether a block still waits for the digest of a window that was open at start. */
-	private awaitsOpenAtStart(blockStartMs: number): boolean {
-		return [...this.openAtStart].some((startMs) => startMs < blockStartMs + ROLLUP_MS);
+	/** Whether a span ending at `endMs` still waits for the digest of a window that was open at start. */
+	private awaitsOpenAtStart(endMs: number): boolean {
+		return [...this.openAtStart].some((startMs) => startMs < endMs);
 	}
 
 	/** Queue the digest of each window that was open at start and is over now. */
@@ -350,12 +422,13 @@ export class DigestScheduler {
 	/**
 	 * On start: queue missing 15-minute digests of closed segments in the last
 	 * 6 hours (newest MAX_PENDING_15M), then roll-ups for completed blocks of
-	 * the last 24 hours that have none. Roll-ups go last so they include the
-	 * 15-minute digests being caught up. A window not closed yet is left to its
+	 * the last 24 hours that have none, then daily digests for the last
+	 * CATCH_UP_DAYS days that have none. Longer spans go last so they include
+	 * the shorter digests being caught up. A window not closed yet is left to its
 	 * close, or to tick() when nothing more is recorded in it.
 	 */
-	async catchUp(): Promise<{ queued15m: number; queuedRollups: number }> {
-		if (!this.enabled()) return { queued15m: 0, queuedRollups: 0 };
+	async catchUp(): Promise<{ queued15m: number; queuedRollups: number; queuedDailies: number }> {
+		if (!this.enabled()) return { queued15m: 0, queuedRollups: 0, queuedDailies: 0 };
 		const nowMs = this.now();
 		this.openAtStart.add(segmentStartMs(nowMs - CLOSED_GRACE_MS));
 		this.openAtStart.add(segmentStartMs(nowMs));
@@ -385,12 +458,19 @@ export class DigestScheduler {
 				if (await exists(resolveStorePath(this.deps.storeDir, rollupDigestRelativePath(block)))) {
 					continue;
 				}
-				if (!(await this.blockHasInputs(block)) || this.awaitsOpenAtStart(block)) continue;
+				if (!(await this.blockHasInputs(block)) || this.awaitsOpenAtStart(block + ROLLUP_MS)) {
+					continue;
+				}
 				if (this.queueRollup(block)) queuedRollups++;
 			}
 		}
+		let queuedDailies = 0;
+		for (let back = CATCH_UP_DAYS; back >= 1; back--) {
+			const day = parseLocalYmd(addLocalDays(toLocalYmd(nowMs), -back))!.getTime();
+			if (await this.queueDaily(day)) queuedDailies++;
+		}
 		void this.drain();
-		return { queued15m: take.length, queuedRollups };
+		return { queued15m: take.length, queuedRollups, queuedDailies };
 	}
 
 	/**
@@ -402,9 +482,11 @@ export class DigestScheduler {
 		this.cancellations.push({ seq: ++this.cancelSeq, sinceMs });
 		if (this.cancellations.length > 32) this.cancellations.shift();
 		for (let i = this.queue.length - 1; i >= 0; i--) {
-			const job = this.queue[i];
-			const end = job.kind === '15m' ? job.startMs + SEGMENT_MS : job.blockStartMs + ROLLUP_MS;
-			if (end > sinceMs) this.queue.splice(i, 1);
+			if (jobSpan(this.queue[i]).endMs > sinceMs) this.queue.splice(i, 1);
+		}
+		// What is left of a partly cleared day can be summarized again.
+		for (const day of this.dailyDays) {
+			if (startOfNextLocalDay(day) > sinceMs) this.dailyDays.delete(day);
 		}
 	}
 
@@ -416,6 +498,8 @@ export class DigestScheduler {
 			last15mAt: this.last15mAt,
 			lastRollupFile: this.lastRollupFile,
 			lastRollupAt: this.lastRollupAt,
+			lastDailyFile: this.lastDailyFile,
+			lastDailyAt: this.lastDailyAt,
 			lastError: this.lastError,
 		};
 	}
@@ -449,9 +533,44 @@ export class DigestScheduler {
 		return true;
 	}
 
-	/** Whether a cancel issued after `sinceSeq` covers [startMs, startMs + lengthMs). */
-	private cancelledSince(sinceSeq: number, startMs: number, lengthMs: number): boolean {
-		return this.cancellations.some((c) => c.seq > sinceSeq && startMs + lengthMs > c.sinceMs);
+	/**
+	 * Queue a finished local day's daily digest once, when it has none and holds
+	 * any digest to write it from (on disk, or queued ahead of it). Returns
+	 * whether it was newly queued.
+	 */
+	private async queueDaily(dayStartMs: number): Promise<boolean> {
+		if (!this.enabled()?.rollup || this.dailyDays.has(dayStartMs)) return false;
+		const endMs = startOfNextLocalDay(dayStartMs);
+		if (this.awaitsOpenAtStart(endMs)) return false;
+		const wanted =
+			!(await exists(resolveStorePath(this.deps.storeDir, dailyDigestRelativePath(dayStartMs)))) &&
+			((await this.dailyInputs(dayStartMs)).length > 0 ||
+				this.queue.some((job) => {
+					const span = jobSpan(job);
+					return span.startMs >= dayStartMs && span.endMs <= endMs;
+				}));
+		// The scheduler may have stopped, or another call queued it, during the awaits.
+		if (!this.enabled() || this.dailyDays.has(dayStartMs)) return false;
+		this.dailyDays.add(dayStartMs);
+		const horizon = this.now() - 2 * CATCH_UP_DAYS * 86_400_000;
+		for (const day of this.dailyDays) if (day < horizon) this.dailyDays.delete(day);
+		if (wanted) this.queue.push({ kind: 'day', dayStartMs });
+		return wanted;
+	}
+
+	/** Store-relative paths of the digests a day's daily digest is written from, in time order. */
+	private async dailyInputs(dayStartMs: number): Promise<string[]> {
+		const endMs = startOfNextLocalDay(dayStartMs);
+		const digests = await listDigests(this.deps.storeDir, {
+			sinceMs: dayStartMs,
+			untilMs: endMs - 1,
+		});
+		return digestsCovering(digests, dayStartMs, endMs).map((d) => d.file);
+	}
+
+	/** Whether a cancel issued after `sinceSeq` covers a span that ends at `endMs`. */
+	private cancelledSince(sinceSeq: number, endMs: number): boolean {
+		return this.cancellations.some((c) => c.seq > sinceSeq && endMs > c.sinceMs);
 	}
 
 	/** Absolute paths of a block's existing 15-minute digests, in time order. */
@@ -501,13 +620,12 @@ export class DigestScheduler {
 				const startedAtSeq = this.cancelSeq;
 				try {
 					if (job.kind === '15m') await this.digest15m(job.entry, job.startMs);
-					else await this.rollup(job.blockStartMs);
+					else if (job.kind === '6h') await this.rollup(job.blockStartMs);
+					else await this.daily(job.dayStartMs);
 				} catch (error) {
 					if (error instanceof DigestHeldError) {
 						// The power went, or the machine that offered to write it did not.
-						const [startMs, lengthMs] =
-							job.kind === '15m' ? [job.startMs, SEGMENT_MS] : [job.blockStartMs, ROLLUP_MS];
-						if (this.stopped || this.cancelledSince(startedAtSeq, startMs, lengthMs)) continue;
+						if (this.stopped || this.cancelledSince(startedAtSeq, jobSpan(job).endMs)) continue;
 						this.queue.unshift(job);
 						this.heldOnBattery = true;
 						return;
@@ -674,7 +792,7 @@ export class DigestScheduler {
 		// be gone (retention, clear --all). A digest must never outlive it.
 		const wanted = async () =>
 			!this.stopped &&
-			!this.cancelledSince(startedAtSeq, startMs, SEGMENT_MS) &&
+			!this.cancelledSince(startedAtSeq, startMs + SEGMENT_MS) &&
 			(await exists(segmentPath));
 		const rel = digestRelativePath(startMs);
 		const saved = await this.writeDigest(
@@ -695,41 +813,94 @@ export class DigestScheduler {
 
 	/** One 6-hour roll-up from the block's 15-minute digest files. */
 	private async rollup(blockStartMs: number): Promise<void> {
-		const digests = this.enabled();
-		if (!digests || !digests.rollup) return;
 		const rel = rollupDigestRelativePath(blockStartMs);
-		if (await exists(resolveStorePath(this.deps.storeDir, rel))) return;
-		const inputs = await this.blockDigestPaths(blockStartMs);
-		if (inputs.length === 0) return; // nothing was digested in this block
-		const startedAtSeq = this.cancelSeq;
 		const blockStartIso = new Date(blockStartMs).toISOString();
 		const blockEndIso = new Date(blockStartMs + ROLLUP_MS).toISOString();
-		const written = await this.askForDigest(digests, {
-			question: buildRollupPrompt({ digestPaths: inputs, blockStartIso, blockEndIso }),
-			local: { kind: '6h', digestPaths: inputs, blockStartIso, blockEndIso },
+		const written = await this.digestFromDigests({
+			rel,
+			endMs: blockStartMs + ROLLUP_MS,
+			inputs: (await this.blockDigestPaths(blockStartMs)).map((abs) =>
+				path.relative(this.deps.storeDir, abs).split(path.sep).join('/')
+			),
+			request: (digestPaths) => ({
+				question: buildRollupPrompt({ digestPaths, blockStartIso, blockEndIso }),
+				local: { kind: '6h', digestPaths, blockStartIso, blockEndIso },
+			}),
+			heading: `# ${ROLLUP_HOURS}-hour roll-up ${blockStartIso} - ${blockEndIso}`,
+			inputLabel: `${SEGMENT_MINUTES}-minute digest(s)`,
 		});
-		if (written === null) return;
+		if (!written) return;
+		this.lastRollupFile = rel;
+		this.lastRollupAt = new Date(this.now()).toISOString();
+	}
+
+	/** One daily digest from the local day's roll-ups and the 15-minute digests they leave out. */
+	private async daily(dayStartMs: number): Promise<void> {
+		const rel = dailyDigestRelativePath(dayStartMs);
+		const endMs = startOfNextLocalDay(dayStartMs);
+		const dayStartIso = new Date(dayStartMs).toISOString();
+		const dayEndIso = new Date(endMs).toISOString();
+		const written = await this.digestFromDigests({
+			rel,
+			endMs,
+			inputs: await this.dailyInputs(dayStartMs),
+			request: (digestPaths) => ({
+				question: buildDailyPrompt({
+					digestPaths,
+					day: toLocalYmd(dayStartMs),
+					dayStartIso,
+					dayEndIso,
+				}),
+				local: { kind: 'day', digestPaths, dayStartIso, dayEndIso },
+			}),
+			heading: `# Daily digest ${dayStartIso} - ${dayEndIso}`,
+			inputLabel: 'digest(s)',
+		});
+		if (!written) return;
+		this.lastDailyFile = rel;
+		this.lastDailyAt = new Date(this.now()).toISOString();
+	}
+
+	/**
+	 * Write a digest whose inputs are other digests (a roll-up, a daily digest).
+	 * Nothing is written when one exists already, when there is nothing to read,
+	 * or when the span was cleared or an input deleted while the writer worked.
+	 */
+	private async digestFromDigests(opts: {
+		rel: string;
+		/** End of the span it covers, for the clear check. */
+		endMs: number;
+		/** Store-relative paths, in time order. */
+		inputs: string[];
+		request: (absolutePaths: string[]) => DigestRequest;
+		heading: string;
+		/** What the inputs are called in the provenance line. */
+		inputLabel: string;
+	}): Promise<boolean> {
+		const digests = this.enabled();
+		if (!digests?.rollup || opts.inputs.length === 0) return false;
+		if (await exists(resolveStorePath(this.deps.storeDir, opts.rel))) return false;
+		const startedAtSeq = this.cancelSeq;
+		const inputPaths = opts.inputs.map((rel) => resolveStorePath(this.deps.storeDir, rel));
+		const written = await this.askForDigest(digests, opts.request(inputPaths));
+		if (written === null) return false;
 		const wanted = async () => {
-			if (this.stopped || this.cancelledSince(startedAtSeq, blockStartMs, ROLLUP_MS)) return false;
-			for (const input of inputs) if (!(await exists(input))) return false;
+			if (this.stopped || this.cancelledSince(startedAtSeq, opts.endMs)) return false;
+			for (const input of inputPaths) if (!(await exists(input))) return false;
 			return true;
 		};
 		const saved = await this.writeDigest(
-			rel,
+			opts.rel,
 			wanted,
 			[
-				`# ${ROLLUP_HOURS}-hour roll-up ${blockStartIso} - ${blockEndIso}`,
+				opts.heading,
 				'',
-				`From ${inputs.length} ${SEGMENT_MINUTES}-minute digest(s). Written by ${written.writtenBy}.`,
+				`From ${opts.inputs.length} ${opts.inputLabel}. Written by ${written.writtenBy}.`,
 			],
 			capDigestBullets(written.answer, MAX_ROLLUP_BULLETS).summary,
-			formatDigestSources(
-				inputs.map((abs) => path.relative(this.deps.storeDir, abs).split(path.sep).join('/'))
-			)
+			formatDigestSources(opts.inputs)
 		);
-		if (!saved) return;
-		this.lastRollupFile = rel;
-		this.lastRollupAt = new Date(this.now()).toISOString();
-		this.lastError = null;
+		if (saved) this.lastError = null;
+		return saved;
 	}
 }

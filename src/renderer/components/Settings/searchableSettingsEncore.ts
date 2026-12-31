@@ -417,6 +417,17 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-director-notes-computer-history',
+		requiresEncore: 'computerHistory',
+		encoreTile: 'directorNotes',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: "Use Computer History in the AI Overview (Director's Notes)",
+		description:
+			'Let the synopsis provider read your Computer History digests for a more informed AI Overview (off by default)',
+		keywords: ['computer history', 'digests', 'outside maestro', 'director', 'notes', 'privacy'],
+	},
+	{
 		id: 'encore-pianola',
 		tab: 'encore',
 		tabLabel: 'Plugins',

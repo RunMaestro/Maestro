@@ -20,7 +20,8 @@ import { useCodexUsageStore } from '../stores/codexUsageStore';
 import { getRetryEntry } from '../stores/retryStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
-import { collectSnoozedAiTabs, isSnoozedGroup } from '../utils/snoozeHelpers';
+import { mapSnoozedAiTabs } from '../utils/snoozedAiTabs';
+import { collectSnoozedAiTabs } from '../utils/snoozeHelpers';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { prepareSessionForPersistence } from '../hooks/utils/useDebouncedPersistence';
 import { resolveAgentEnvironment } from '../../shared/agentEnvironment';
@@ -35,7 +36,7 @@ import {
 	accountSwitchEnv,
 	type ProviderAccountIdentity,
 } from '../../shared/providerAccountSwitch';
-import type { AITab, Session, SnoozedTabEntry } from '../types';
+import type { AITab, Session } from '../types';
 
 export interface AgentAccountContext {
 	/** Why this agent cannot switch accounts, or null when it can. */
@@ -143,23 +144,6 @@ function forgetMissingConversation(tab: AITab, missing: Set<string>): AITab {
 	return tab.agentSessionId && missing.has(tab.agentSessionId)
 		? { ...tab, agentSessionId: null }
 		: tab;
-}
-
-/** Clears a missing conversation wherever a snoozed entry holds it: standalone or inside a group. */
-function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): SnoozedTabEntry {
-	if (isSnoozedGroup(entry)) {
-		return {
-			...entry,
-			members: entry.members.map((member) =>
-				member.type === 'ai'
-					? { ...member, tab: forgetMissingConversation(member.tab, missing) }
-					: member
-			),
-		};
-	}
-	return entry.type === 'ai'
-		? { ...entry, tab: forgetMissingConversation(entry.tab, missing) }
-		: entry;
 }
 
 /**
@@ -297,7 +281,9 @@ async function moveAgentToAccount(
 				: s.aiTabs,
 			snoozedTabs:
 				missing.size && s.snoozedTabs
-					? s.snoozedTabs.map((entry) => forgetMissingInSnoozed(entry, missing))
+					? s.snoozedTabs.map((entry) =>
+							mapSnoozedAiTabs(entry, (tab) => forgetMissingConversation(tab, missing))
+						)
 					: s.snoozedTabs,
 			// Both fields describe the account being left. The header's quota bars
 			// prefer the stamped snapshot key, so a stale one keeps drawing the old

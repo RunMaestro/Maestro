@@ -52,13 +52,19 @@ vi.mock('../../../renderer/hooks/batch/useBatchProcessor', () => ({
 
 // ============================================================================
 // Mock the leaderboard service - the server accumulates deltas, so a delta that
-// is never sent is lost for good. Every completion path must ship it or queue
-// it, and the completing run must always retire its uncommitted counter.
+// is never sent is lost for good. The service decides the delta and queues it
+// whenever the submission did not land, so every completion path must hand its
+// run to shipAutoRunCredit and answer truthfully.
 // ============================================================================
 
-const mockQueueLeaderboardDelta = vi.fn(() => Promise.resolve());
-const mockNoteAutoRunCreditSettled = vi.fn(() => Promise.resolve());
-const mockFlushLeaderboardOutbox = vi.fn(() => Promise.resolve({ sent: 0, pending: 0 }));
+const mockShipAutoRunCredit = vi.fn(
+	(
+		elapsedMs: number,
+		post: Parameters<typeof import('../../../renderer/services/leaderboard').shipAutoRunCredit>[1]
+	) => post(elapsedMs, 'delta-1')
+);
+
+const mockRetireAutoRunTicks = vi.fn();
 
 const mockSaveAutoRunsForRestart = vi.fn(() => Promise.resolve(0));
 
@@ -68,13 +74,11 @@ vi.mock('../../../renderer/services/autoRunRestartResume', async (importOriginal
 }));
 
 vi.mock('../../../renderer/services/leaderboard', async (importOriginal) => ({
-	queueLeaderboardDelta: (args: unknown) => mockQueueLeaderboardDelta(args as never),
-	flushLeaderboardOutbox: () => mockFlushLeaderboardOutbox(),
-	noteAutoRunCreditSettled: (ms: unknown) => mockNoteAutoRunCreditSettled(ms as never),
-	// The real payload builder: the submit tests assert on what it produces.
-	leaderboardProfileFields: (
-		await importOriginal<typeof import('../../../renderer/services/leaderboard')>()
-	).leaderboardProfileFields,
+	// Keeps the real payload builder: the submit tests assert on what it produces.
+	...(await importOriginal<typeof import('../../../renderer/services/leaderboard')>()),
+	shipAutoRunCredit: (...args: Parameters<typeof mockShipAutoRunCredit>) =>
+		mockShipAutoRunCredit(...args),
+	retireAutoRunTicks: (elapsedMs: number) => mockRetireAutoRunTicks(elapsedMs),
 }));
 
 // ============================================================================
@@ -2081,6 +2085,9 @@ describe('useBatchHandlers', () => {
 			});
 		}
 
+		/** What the last completion told the service: `landed: false` makes it queue the delta. */
+		const outcome = () => mockShipAutoRunCredit.mock.results.at(-1)?.value;
+
 		it('sends the run kind next to currentRunMs', async () => {
 			vi.mocked(window.maestro.leaderboard.submit).mockResolvedValue({ success: true } as never);
 
@@ -2107,19 +2114,23 @@ describe('useBatchHandlers', () => {
 			expect(window.maestro.leaderboard.submit).not.toHaveBeenCalled();
 		});
 
+		it('only retires the ticks of this launch when the user is not registered', async () => {
+			await completeRun(
+				{ leaderboardRegistration: null },
+				{ elapsedTimeMs: 90_000, carriedElapsedMs: 30_000 }
+			);
+
+			expect(mockRetireAutoRunTicks).toHaveBeenCalledExactlyOnceWith(60_000);
+			expect(mockShipAutoRunCredit).not.toHaveBeenCalled();
+		});
+
 		it('queues the delta when the auth token has not arrived yet', async () => {
 			await completeRun({
 				leaderboardRegistration: { ...REGISTRATION, authToken: undefined },
 			});
 
 			expect(window.maestro.leaderboard.submit).not.toHaveBeenCalled();
-			expect(mockQueueLeaderboardDelta).toHaveBeenCalledWith({
-				deltaMs: 60000,
-				deltaRuns: 1,
-				source: 'auto-run',
-				// Never sent, so it may be merged with other unsent time.
-				posted: false,
-			});
+			expect(await outcome()).toEqual({ landed: false, posted: false });
 		});
 
 		it('submits every profile handle in the registration', async () => {
@@ -2155,16 +2166,7 @@ describe('useBatchHandlers', () => {
 
 			await completeRun({ leaderboardRegistration: REGISTRATION });
 
-			// Queued under the id the failed request carried: the server may hold it already.
-			const { deltaId } = vi.mocked(window.maestro.leaderboard.submit).mock.calls[0][0];
-			expect(deltaId).toEqual(expect.any(String));
-			expect(mockQueueLeaderboardDelta).toHaveBeenCalledWith({
-				deltaMs: 60000,
-				deltaRuns: 1,
-				source: 'auto-run',
-				deltaId,
-				posted: true,
-			});
+			expect(await outcome()).toEqual({ landed: false, posted: true });
 		});
 
 		it('queues the delta when the submission throws', async () => {
@@ -2172,16 +2174,7 @@ describe('useBatchHandlers', () => {
 
 			await completeRun({ leaderboardRegistration: REGISTRATION });
 
-			// Queued under the id the failed request carried: the server may hold it already.
-			const { deltaId } = vi.mocked(window.maestro.leaderboard.submit).mock.calls[0][0];
-			expect(deltaId).toEqual(expect.any(String));
-			expect(mockQueueLeaderboardDelta).toHaveBeenCalledWith({
-				deltaMs: 60000,
-				deltaRuns: 1,
-				source: 'auto-run',
-				deltaId,
-				posted: true,
-			});
+			expect(await outcome()).toEqual({ landed: false, posted: true });
 		});
 
 		it('does not queue when the submission succeeds', async () => {
@@ -2191,17 +2184,70 @@ describe('useBatchHandlers', () => {
 
 			await completeRun({ leaderboardRegistration: REGISTRATION });
 
-			expect(mockQueueLeaderboardDelta).not.toHaveBeenCalled();
-			// A server that answers again sends what earlier failures queued.
-			expect(mockFlushLeaderboardOutbox).toHaveBeenCalledTimes(1);
+			expect(await outcome()).toEqual({ landed: true, posted: true });
+			// The id the service queues under is the one the server saw.
+			expect(window.maestro.leaderboard.submit).toHaveBeenCalledWith(
+				expect.objectContaining({ deltaId: 'delta-1' })
+			);
 		});
 
-		it('retires the uncommitted counter on every completion path', async () => {
+		it('submits the delta the service hands it, not the raw elapsed time', async () => {
+			// Part of the run was already pushed by hand while it was going.
+			mockShipAutoRunCredit.mockImplementationOnce((_elapsedMs, post) => post(15_000, 'delta-1'));
+			vi.mocked(window.maestro.leaderboard.submit).mockResolvedValue({ success: true } as never);
+
 			await completeRun({ leaderboardRegistration: REGISTRATION });
 
-			// The 60s timer already credited this time locally; the completion now
-			// owns the delta, so the crash-recovery counter must give it back.
-			expect(mockNoteAutoRunCreditSettled).toHaveBeenCalledWith(60000);
+			expect(mockShipAutoRunCredit).toHaveBeenCalledWith(60000, expect.any(Function));
+			expect(window.maestro.leaderboard.submit).toHaveBeenCalledWith(
+				expect.objectContaining({ deltaMs: 15_000, deltaRuns: 1, currentRunMs: 60000 })
+			);
+		});
+
+		it('reports the local total as it is, without adding the run a second time', async () => {
+			vi.mocked(window.maestro.leaderboard.submit).mockResolvedValue({ success: true } as never);
+
+			await completeRun({
+				leaderboardRegistration: REGISTRATION,
+				// The 60s timer has already credited the run here.
+				autoRunStats: { cumulativeTimeMs: 500_000, totalRuns: 1, longestRunMs: 0 },
+			});
+
+			expect(window.maestro.leaderboard.submit).toHaveBeenCalledWith(
+				expect.objectContaining({ cumulativeTimeMs: 500_000, clientTotalTimeMs: 500_000 })
+			);
+		});
+
+		it('submits nothing when the user opted out while the submission waited its turn', async () => {
+			mockShipAutoRunCredit.mockImplementationOnce((elapsedMs, post) => {
+				useSettingsStore.setState({ leaderboardRegistration: null } as never);
+				return post(elapsedMs, 'delta-1');
+			});
+
+			await completeRun({ leaderboardRegistration: REGISTRATION });
+
+			expect(mockShipAutoRunCredit).toHaveBeenCalled();
+			expect(window.maestro.leaderboard.submit).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			['opted out', null],
+			// The answer is about the old email, so it must not confirm the new one.
+			[
+				'moved to another email',
+				{ ...REGISTRATION, email: 'other@example.com', emailConfirmed: false },
+			],
+		])('leaves the registration alone when the user %s meanwhile', async (_label, now) => {
+			const setLeaderboardRegistration = vi.fn();
+			vi.mocked(window.maestro.leaderboard.submit).mockImplementation(async () => {
+				useSettingsStore.setState({ leaderboardRegistration: now } as never);
+				return { success: true } as never;
+			});
+
+			await completeRun({ leaderboardRegistration: REGISTRATION, setLeaderboardRegistration });
+
+			expect(await outcome()).toEqual({ landed: true, posted: true });
+			expect(setLeaderboardRegistration).not.toHaveBeenCalled();
 		});
 
 		describe('a run resumed after a quit or update restart', () => {
@@ -2235,12 +2281,6 @@ describe('useBatchHandlers', () => {
 				);
 			});
 
-			it('retires only the post-relaunch time from the uncommitted counter', async () => {
-				await completeRun({ leaderboardRegistration: REGISTRATION }, resumed);
-
-				expect(mockNoteAutoRunCreditSettled).toHaveBeenCalledWith(NEW_MS);
-			});
-
 			it.each([
 				['the auth token has not arrived yet', { ...REGISTRATION, authToken: undefined }, 'none'],
 				['the server rejects the submission', REGISTRATION, 'reject'],
@@ -2259,9 +2299,9 @@ describe('useBatchHandlers', () => {
 
 					await completeRun({ leaderboardRegistration: registration }, resumed);
 
-					expect(mockQueueLeaderboardDelta).toHaveBeenCalledWith(
-						expect.objectContaining({ deltaMs: NEW_MS, deltaRuns: 1, source: 'auto-run' })
-					);
+					// The service queues what it was handed when it did not land.
+					expect(mockShipAutoRunCredit).toHaveBeenCalledWith(NEW_MS, expect.any(Function));
+					expect(await outcome()).toMatchObject({ landed: false });
 				}
 			);
 

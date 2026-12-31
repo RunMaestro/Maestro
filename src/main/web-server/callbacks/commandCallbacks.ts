@@ -201,6 +201,7 @@ export function registerCommandCallbacks(
 							...(params.consultChain ? { consultChain: params.consultChain } : {}),
 							sideQuestion: params.sideQuestion,
 							targetTabId: params.targetTabId,
+							timeoutMs: params.timeoutMs,
 							transcript: params.transcript,
 							fromAgentName: params.fromAgentName,
 							askerKey: params.askerKey,

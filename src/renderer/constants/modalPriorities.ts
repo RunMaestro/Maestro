@@ -151,6 +151,9 @@ export const MODAL_PRIORITIES = {
 	/** Director's Notes modal - unified history and AI overview */
 	DIRECTOR_NOTES: 848,
 
+	/** Group picker in Director's Notes search (above it so Escape closes the picker first) */
+	DIRECTOR_NOTES_GROUP_FILTER: 849,
+
 	/** Rename group modal */
 	RENAME_GROUP: 850,
 
@@ -175,6 +178,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Link a Federation host as a station in the Left Bar. */
 	LINK_STATION: 825,
+
+	/** Season in Review: the year's film, playing. */
+	SEASON_REVIEW: 823,
 
 	/** Remote Desktop Access: let another Maestro control this computer */
 	REMOTE_DESKTOP_ACCESS: 824,
@@ -435,6 +441,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Update check modal */
 	UPDATE_CHECK: 610,
+
+	/** One-time announcement of major news. Only ever opens over a clear screen. */
+	ONE_TIME_ANNOUNCEMENT: 590,
 
 	/** Feedback modal */
 	FEEDBACK: 595,

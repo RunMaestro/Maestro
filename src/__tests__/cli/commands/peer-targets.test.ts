@@ -955,6 +955,7 @@ describe('peer:agent targets', () => {
 			expect(peer.client.turns.send).toHaveBeenCalledWith(AGENT_ID, 'tab-new', {
 				text: 'Status?',
 				originHost: os.hostname(),
+				automated: true,
 			});
 			expect(printedJson(logSpy)[0]).toMatchObject({
 				agentId: AGENT_ID,
@@ -1032,6 +1033,7 @@ describe('peer:agent targets', () => {
 			expect(idle.client.turns.send).toHaveBeenCalledWith(AGENT_ID, 'tab-s', {
 				text: 'again',
 				originHost: os.hostname(),
+				automated: true,
 			});
 
 			logSpy.mockClear();

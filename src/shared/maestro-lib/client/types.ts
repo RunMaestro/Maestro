@@ -592,6 +592,11 @@ export interface TurnInput {
 	 * profile, nudge, and template variables (CH-2).
 	 */
 	text: string;
+	/**
+	 * No person typed it (`maestro-cli dispatch`): the host leaves the agent's Nudge Message off.
+	 * A host that does not know the field ignores it, and adds the nudge.
+	 */
+	automated?: boolean;
 	/** P2 (CH-8): images as data URLs. */
 	images?: string[];
 	/**
@@ -703,6 +708,8 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  * - `agent-run-settings`: it stores the settings in `AGENT_RUN_SETTINGS` (additional directories,
  *   Agent Resilience, two Codex choices); a host without it drops them and still answers that they
  *   were applied.
+ * - `goal-verify`: it enforces a goal run's verify command (`GoalRunLaunchInput.verifyCommand`); a
+ *   host without it would drop the command and end the run on the agent's word.
  */
 export type HostCapability =
 	| 'turn-agent-text'
@@ -714,7 +721,8 @@ export type HostCapability =
 	| 'agent-run-images'
 	| 'shell-command'
 	| 'message-pins'
-	| 'agent-run-settings';
+	| 'agent-run-settings'
+	| 'goal-verify';
 
 /** Every capability a host of this build has: both host kinds answer `host_capabilities` with it. */
 export const HOST_CAPABILITIES: readonly HostCapability[] = [
@@ -728,6 +736,7 @@ export const HOST_CAPABILITIES: readonly HostCapability[] = [
 	'shell-command',
 	'message-pins',
 	'agent-run-settings',
+	'goal-verify',
 ];
 
 /** The capabilities a host's `host_capabilities_result` names; anything this build does not know goes. */
@@ -1555,13 +1564,13 @@ export type WsMaestroClientOptions = WsMaestroClientTransportOptions &
 	);
 
 export interface WsMaestroClientTransportOptions {
-	/** Per call. Default 10000. */
+	/** Per call. Default 10000. A call waits longer while a frame is part way in. */
 	requestTimeoutMs?: number;
 	/** Default 500, doubling to 15000, with 20% jitter. */
 	reconnect?: { initialDelayMs?: number; maxDelayMs?: number };
 	/** A `ping` every this many ms. Default 15000. */
 	heartbeatIntervalMs?: number;
-	/** Silence after which the host counts as lost. Default 10000. */
+	/** Time with no byte received after which the host counts as lost. Default 10000. */
 	heartbeatTimeoutMs?: number;
 	/** The reconcile poll's period. Default 5000. 0 turns the poll off. */
 	reconcileIntervalMs?: number;

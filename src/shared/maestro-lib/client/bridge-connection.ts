@@ -10,7 +10,7 @@
 
 import WebSocket from 'ws';
 import { readFileSync } from 'fs';
-import { isIP } from 'net';
+import { isIP, type Socket } from 'net';
 import { CALLER_RUN_PROOF_FILE_ENV_VAR, CALLER_RUN_PROOF_HEADER } from '../../agentDelegation';
 import {
 	readCliServerInfo,
@@ -22,6 +22,7 @@ import {
 	type ExplicitHostEndpoint,
 	type PairedHostEndpoint,
 } from './discovery';
+import { FrameProgress } from './frame-progress';
 import { CLI_SECRET_HEADER } from '../../webLogin';
 import {
 	CALLER_RUN_UNAVAILABLE_CLOSE_CODE,
@@ -42,6 +43,8 @@ export {
 
 const CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
+/** How many more timeouts `waitWhileReceiving` grants: about two minutes at the 10 s default. */
+const MAX_RECEIVING_EXTENSIONS = 11;
 
 import {
 	CommandRefusedError,
@@ -98,6 +101,11 @@ export interface BridgeConnectionOptions {
 	 * sends without a request id.
 	 */
 	strictReplies?: boolean;
+	/**
+	 * Do not time a call out while a message is part way in. On a slow link one large message can
+	 * take longer than the timeout, and the reply is that message or is queued behind it.
+	 */
+	waitWhileReceiving?: boolean;
 	/** Every parsed frame that is not the reply to a pending call. */
 	onFrame?: (frame: Record<string, unknown>) => void;
 	/** The socket closed (not called for `disconnect()`). */
@@ -129,6 +137,10 @@ export class BridgeConnection {
 	private pendingRequests: Map<string, PendingRequest> = new Map();
 	/** What kind of peer the discovery file named, so an error can say who refused. */
 	private hostKind: CliServerInfo['hostKind'];
+	/** The TCP socket under `ws`, for its byte count. */
+	private transport: Socket | undefined;
+	/** Where the incoming messages stand. Fed only with `waitWhileReceiving`. */
+	private progress = new FrameProgress();
 
 	constructor(private readonly options: BridgeConnectionOptions = {}) {}
 
@@ -261,6 +273,10 @@ export class BridgeConnection {
 			// server never exempts a caller by address (the tunnel is loopback too).
 			const ws = new WebSocketCtor(url, Object.keys(headers).length ? { headers } : undefined);
 
+			ws.on('upgrade', (response) => {
+				this.transport = response.socket;
+			});
+
 			const timeout = setTimeout(() => {
 				if (!settled) {
 					settled = true;
@@ -314,6 +330,12 @@ export class BridgeConnection {
 					return;
 				}
 				this.ws = ws;
+				// Not in `upgrade`: a listener there starts the flow before `ws` has put back the bytes
+				// that came with the upgrade response, and `ws` would never see them.
+				if (this.options.waitWhileReceiving) {
+					const progress = (this.progress = new FrameProgress());
+					this.transport?.on('data', (chunk: Buffer) => progress.push(chunk));
+				}
 				this.setupMessageHandler();
 				resolve();
 			});
@@ -363,19 +385,28 @@ export class BridgeConnection {
 		const sentType = typeof message.type === 'string' ? message.type : 'unknown';
 
 		return new Promise<T>((resolve, reject) => {
-			const timeout = setTimeout(() => {
+			let extensions = 0;
+			let seenBytes = this.progress.dataBytes;
+			const onTimeout = (): void => {
+				const { dataBytes, messagePartWay } = this.progress;
+				if (extensions < MAX_RECEIVING_EXTENSIONS && messagePartWay && dataBytes > seenBytes) {
+					extensions++;
+					seenBytes = dataBytes;
+					pending.timeout = setTimeout(onTimeout, timeoutMs);
+					return;
+				}
 				this.pendingRequests.delete(requestId);
 				reject(new CommandTimeoutError(responseType));
-			}, timeoutMs);
-
-			this.pendingRequests.set(requestId, {
+			};
+			const pending: PendingRequest = {
 				resolve: resolve as (value: unknown) => void,
 				reject,
-				timeout,
+				timeout: setTimeout(onTimeout, timeoutMs),
 				expectedType: responseType,
 				sentType,
 				matchByType: !this.options.strictReplies || commandOptions.matchByType === true,
-			});
+			};
+			this.pendingRequests.set(requestId, pending);
 
 			this.ws!.send(JSON.stringify({ ...message, requestId }));
 		});
@@ -391,6 +422,11 @@ export class BridgeConnection {
 	/** Whether the socket is open. */
 	get isOpen(): boolean {
 		return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+	}
+
+	/** Bytes read off the socket so far, those of a frame that is still arriving included. */
+	get bytesReceived(): number {
+		return this.transport?.bytesRead ?? 0;
 	}
 
 	/**

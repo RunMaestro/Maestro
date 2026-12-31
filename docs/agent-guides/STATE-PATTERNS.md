@@ -741,6 +741,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Agents (renderer state and navigation)
 
+- **The History / Thinking defaults a new AI tab starts with:** `resolveNewTabDefaults(settings)` in `src/shared/newTabDefaults.ts`, already applied by `createBlankAiTab(overrides?)` (renderer) and `createPluginAiTab()` in `src/main/plugins/plugin-ai-tab.ts` (main); never a bare `AITab` literal.
 - **Caching a value derived from an object that is replaced, never mutated:** `memoizeByIdentity(compute, inputsOf?)` in `src/shared/memoizeByIdentity.ts`
 - **Resolving a newly created agent for a desktop command:** `resolveDesktopAgentId()` in `src/cli/services/session-command.ts`
 - **Bridge transport errors and readiness:** `BridgeTransportError`, `isBridgeTransportError()`, `isExpectedBridgeError()`, `isBridgeTransportReady()`, `isBridgeNotSentError()`, `waitForBridgeTransportReady()`, `WEB_BRIDGE_STATE_EVENT` in `src/shared/bridgeError.ts`

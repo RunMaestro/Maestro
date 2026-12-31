@@ -280,6 +280,7 @@ function claudeUsageStatsFold(sizeBytes: number): ClaudeSessionFold<UsageStatsPa
  * price one rollout identically: cost per model from `modelPricing`, and input
  * reduced to its fresh part (Codex counts cached input INSIDE `input_tokens`),
  * with the cached part in `cacheReadTokens`, as the dashboard's `withFreshInput`.
+ * Cache writes are already outside that input (`splitCodexInput`).
  */
 function codexUsageStatsFold(sizeBytes: number): {
 	line(line: string): void;
@@ -307,7 +308,7 @@ export function codexUsageStatsFromInfo(
 		inputTokens: Math.max(0, (info?.inputTokens ?? 0) - cachedTokens),
 		outputTokens: info?.outputTokens ?? 0,
 		cacheReadTokens: cachedTokens,
-		cacheCreationTokens: 0,
+		cacheCreationTokens: info?.cacheCreationTokens ?? 0,
 		cachedInputTokens: 0,
 		sizeBytes,
 		costUsd: (info?.byModel ?? []).reduce((sum, model) => sum + model.costUsd, 0),

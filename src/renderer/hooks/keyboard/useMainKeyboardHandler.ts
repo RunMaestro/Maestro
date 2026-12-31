@@ -17,6 +17,7 @@ import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { reopenDesktopTabIfNeeded } from '../../services/desktopTabClose';
 import { isPromptLinksEnabled, openPromptLinks } from '../../services/promptLinks';
+import { canOpenSeasonReview } from '../../utils/seasonReviewAvailability';
 import { requestEditLastQueuedMessage } from '../../services/editQueuedMessage';
 import { requestOpenStagedImagesOrganizer } from '../../services/stagedImagesOrganizer';
 import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
@@ -913,6 +914,13 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('remoteDesktopAccess');
 				trackShortcut('remoteDesktopAccess');
+			} else if (
+				ctx.isShortcut(e, 'seasonReview') &&
+				canOpenSeasonReview(useSettingsStore.getState().encoreFeatures)
+			) {
+				e.preventDefault();
+				useModalStore.getState().openModal('seasonReview');
+				trackShortcut('seasonReview');
 			} else if (ctx.isShortcut(e, 'clearAllNotifications')) {
 				e.preventDefault();
 				useNotificationStore.getState().clearToasts();

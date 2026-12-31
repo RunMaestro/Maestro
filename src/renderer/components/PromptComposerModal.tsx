@@ -20,9 +20,13 @@ import { composerToggleClass, composerToggleStyle } from './ChatComposer/compose
 import type { Theme, ThinkingMode, Session, Group } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
-import { useCrewStore } from '../stores/crewStore';
+import { crewDraftForScope, useCrewStore } from '../stores/crewStore';
 import { useSettingsStore } from '../stores/settingsStore';
-import { computeCrewWorkspaceHash, useResolvedCrewWorkspaceHash } from '../utils/crewWorkspaceHash';
+import {
+	computeCrewWorkspaceHash,
+	crewComposerDraftScopeKey,
+	useResolvedCrewWorkspaceHash,
+} from '../utils/crewWorkspaceHash';
 import { isSessionRemote } from '../utils/sessionHelpers';
 import { estimateTokenCount } from '../../shared/formatters';
 import { getReadOnlyModeLabel, getReadOnlyModeTooltip } from '../../shared/agentMetadata';
@@ -136,9 +140,7 @@ export function PromptComposerModal({
 	const hasAgentMentions = sessions != null && sessions.length > 0;
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
 	const composerWorkspacePath = activeSession?.cwd || activeSession?.projectRoot || null;
-	const composerWorkspaceScopeKey = activeSession
-		? `${activeSession.id}::${composerWorkspacePath ?? ''}`
-		: '';
+	const composerWorkspaceScopeKey = activeSession ? crewComposerDraftScopeKey(activeSession) : '';
 	const composerSessionIsRemote = isSessionRemote(activeSession);
 	const { hash: resolvedComposerWorkspaceHash } = useResolvedCrewWorkspaceHash({
 		path: composerWorkspacePath,
@@ -166,16 +168,6 @@ export function PromptComposerModal({
 			pendingSendRef.current = false;
 		}
 	}, [isOpen]);
-
-	// Invalidate any stale or in-flight shared squad draft when the recipient session/workspace changes.
-	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);
-	useEffect(() => {
-		if (prevComposerScopeRef.current === composerWorkspaceScopeKey) return;
-		prevComposerScopeRef.current = composerWorkspaceScopeKey;
-		if (crewEnabled && isOpen && activeSession) {
-			useCrewStore.getState().clearActiveDraft();
-		}
-	}, [crewEnabled, isOpen, activeSession, composerWorkspaceScopeKey]);
 
 	// File @mention completion (same as InputArea)
 	const { getSuggestions: getFileSuggestions } = useAtMentionCompletion(activeSession ?? null);
@@ -372,17 +364,20 @@ export function PromptComposerModal({
 		if (!value.trim() || pendingSendRef.current) return;
 
 		const finishSend = (resolvedHash: string | null, hadWorkspacePath: boolean) => {
-			// Verify shared Crew draft ownership before direct send consumes activeDraft.
+			// Verify the selected composer draft against the resolved workspace before sending.
 			if (crewEnabled && activeSession) {
 				const crewState = useCrewStore.getState();
-				const draft = crewState.activeDraft;
+				const draft = crewDraftForScope(crewState, composerWorkspaceScopeKey);
 				if (draft?.workspaceHash) {
 					if (hadWorkspacePath && !resolvedHash) {
 						// Ownership could not be verified: keep the modal open and preserve the draft
 						// rather than silently discarding the squad selection and sending without Crew.
 						return;
 					}
-					if (!resolvedHash || draft.workspaceHash !== resolvedHash) {
+					if (
+						(!resolvedHash || draft.workspaceHash !== resolvedHash) &&
+						crewState.activeDraftScopeKey === composerWorkspaceScopeKey
+					) {
 						crewState.clearActiveDraft();
 					}
 				}
@@ -395,7 +390,7 @@ export function PromptComposerModal({
 		// workspace hash is still resolving, await resolution before deciding ownership
 		// instead of silently clearing a valid matching draft.
 		if (crewEnabled && activeSession) {
-			const draft = useCrewStore.getState().activeDraft;
+			const draft = crewDraftForScope(useCrewStore.getState(), composerWorkspaceScopeKey);
 			if (draft?.workspaceHash && !composerWorkspaceHash && composerWorkspacePath) {
 				const sendScopeKey = composerWorkspaceScopeKey;
 				pendingSendRef.current = true;

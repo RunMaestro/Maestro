@@ -62,8 +62,10 @@ import { useModelEffortMenus } from './hooks/useModelEffortMenus';
 import { AtMentionPopover } from './overlays/AtMentionPopover';
 import { CommandHistoryPopover } from './overlays/CommandHistoryPopover';
 import { CrewSquadDraftPicker } from '../Crew/CrewSquadDraftPicker';
-import { useCrewStore } from '../../stores/crewStore';
-import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import {
+	crewComposerDraftScopeKey,
+	useResolvedCrewWorkspaceHash,
+} from '../../utils/crewWorkspaceHash';
 import { isSessionRemote } from '../../utils/sessionHelpers';
 import { SlashCommandPopover } from './overlays/SlashCommandPopover';
 import { TabCompletionPopover } from './overlays/TabCompletionPopover';
@@ -125,6 +127,7 @@ function liveContextUsageSliceEqual(
 		ua.outputTokens === ub.outputTokens &&
 		ua.cacheReadInputTokens === ub.cacheReadInputTokens &&
 		ua.cacheCreationInputTokens === ub.cacheCreationInputTokens &&
+		ua.inputCacheWriteTokens === ub.inputCacheWriteTokens &&
 		ua.contextWindow === ub.contextWindow &&
 		ua.contextWindowResolved === ub.contextWindowResolved &&
 		ua.absoluteUsage?.inputTokens === ub.absoluteUsage?.inputTokens &&
@@ -879,7 +882,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// working directory never reuses a cached Crew task's workspace hash from an old checkout.
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
 	const composerWorkspacePath = session.cwd || session.projectRoot || null;
-	const composerWorkspaceScopeKey = `${session.id}::${composerWorkspacePath ?? ''}`;
+	const composerWorkspaceScopeKey = crewComposerDraftScopeKey(session);
 	const composerSessionIsRemote = isSessionRemote(session);
 	const { hash: resolvedComposerWorkspaceHash } = useResolvedCrewWorkspaceHash({
 		path: composerWorkspacePath,
@@ -887,16 +890,6 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		enabled: crewEnabled && !isTerminalMode,
 	});
 	const composerWorkspaceHash = resolvedComposerWorkspaceHash ?? null;
-
-	// Invalidate any stale or in-flight composer squad draft when the session or workspace changes.
-	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);
-	useEffect(() => {
-		if (prevComposerScopeRef.current === composerWorkspaceScopeKey) return;
-		prevComposerScopeRef.current = composerWorkspaceScopeKey;
-		if (crewEnabled) {
-			useCrewStore.getState().clearActiveDraft();
-		}
-	}, [crewEnabled, composerWorkspaceScopeKey]);
 
 	const crewToolbarExtra = useMemo(
 		() =>

@@ -40,6 +40,8 @@ export function createQueueRemoteApi() {
 				entryId?: string,
 				/** The computer the person sent it from (`TurnInput.originHost`). */
 				originHost?: string,
+				/** No person typed it (`TurnInput.automated`). Said only beside `originHost`. */
+				automated?: boolean,
 				/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
 				hostedTurn?: boolean
 			) => void
@@ -63,6 +65,7 @@ export function createQueueRemoteApi() {
 					agentText,
 					entryId,
 					originHost,
+					automated,
 					hostedTurn
 				) => {
 					try {
@@ -85,6 +88,9 @@ export function createQueueRemoteApi() {
 						if (agentText || entryId || originHost || hostedTurn) args.push(agentText);
 						if (entryId || originHost || hostedTurn) args.push(entryId);
 						if (originHost || hostedTurn) args.push(originHost);
+						if ((originHost && automated) || hostedTurn) {
+							args.push(originHost && automated ? true : undefined);
+						}
 						if (hostedTurn) args.push(true);
 						callback(...args);
 					} catch (error) {

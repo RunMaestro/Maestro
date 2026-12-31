@@ -177,7 +177,13 @@ export function QueuedItemEditModal({
 		nativeAgent?.toolType,
 		getSessionSshRemoteId(session),
 		discoveryContext,
-		session
+		session,
+		{
+			// Only this message's own capture. A field it leaves out means the provider
+			// default, not whatever the live agent is set to now.
+			model: turnSettings.model,
+			effort: turnSettings.effort,
+		}
 	);
 	const shownSettings = shownModelEffort(nativeAgent?.toolType, {
 		model: turnSettings.model ?? providerOptions.defaultModel,

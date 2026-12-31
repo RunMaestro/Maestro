@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 
 let webDesktop = false;
 vi.mock('../../../renderer/utils/runtimeContext', () => ({
@@ -26,6 +26,14 @@ const ALL_ON = Object.fromEntries(
 ) as Record<keyof typeof ENCORE_FEATURE_DEFAULTS, boolean>;
 
 describe('encoreShortcuts', () => {
+	// Season in Review is only offered from December 1 to January 15.
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 20) });
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
 	it('names only shortcuts and flags that exist', () => {
 		const known = { ...DEFAULT_SHORTCUTS, ...TAB_SHORTCUTS, ...FIXED_SHORTCUTS };
 		for (const [id, flag] of Object.entries(SHORTCUT_ENCORE_FLAGS)) {
@@ -117,6 +125,13 @@ describe('encoreShortcuts', () => {
 			expect(clashes.map((shortcut) => shortcut.id)).toEqual([]);
 		}
 	);
+
+	it('lists Season in Review only in season', () => {
+		expect(isShortcutAvailable('seasonReview', ALL_ON)).toBe(true);
+		vi.setSystemTime(new Date(2027, 0, 16));
+		expect(isShortcutAvailable('seasonReview', ALL_ON)).toBe(false);
+		expect(availableShortcuts(DEFAULT_SHORTCUTS, ALL_ON).seasonReview).toBeUndefined();
+	});
 
 	it('treats a missing flag map as everything off', () => {
 		expect(isShortcutAvailable('openCue', undefined)).toBe(false);

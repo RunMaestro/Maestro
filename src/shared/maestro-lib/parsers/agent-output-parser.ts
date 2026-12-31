@@ -216,6 +216,8 @@ export interface ParsedEvent {
 		outputTokens: number;
 		cacheReadTokens?: number;
 		cacheCreationTokens?: number;
+		/** See `UsageStats.inputCacheWriteTokens`. */
+		inputCacheWriteTokens?: number;
 		contextWindow?: number;
 		/**
 		 * Authority marker for `contextWindow`: true only when the window value

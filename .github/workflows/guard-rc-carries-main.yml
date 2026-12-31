@@ -19,7 +19,9 @@ name: Guard - rc must carry main
 #     git fetch origin
 #     git switch -c rc-sync-main origin/rc     # never work in the rc worktree
 #     git merge origin/main
-#     # resolve, verify, then: git push origin HEAD:rc
+#     # resolve, verify, then: git push -u origin rc-sync-main
+#     # open a PR into rc, and when its `CI passed` check is green, queue it:
+#     node scripts/merge-pr.mjs <number> <full head commit>
 #
 # Deliberately NOT run on push to main: rc is legitimately behind for the few
 # minutes between a main landing and the follow-up merge, and a check that is

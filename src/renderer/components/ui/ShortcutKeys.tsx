@@ -14,6 +14,7 @@
 
 import { Fragment } from 'react';
 import { isReadableOn, readableTextOn, transparentize } from '../../../shared/colorContrast';
+import { formatKeyFor } from '../../../shared/shortcutKeys';
 import type { Theme } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 
@@ -37,10 +38,8 @@ export function toShortcutChords(keys: ShortcutChords | undefined): string[][] {
  */
 const MAC_CAP_WORDS: Record<string, string> = { Escape: 'esc', Esc: 'esc', Space: 'space' };
 
-function capFace(key: string, mac: boolean): string {
-	// One key at a time through the chord formatter, so a cap reads exactly as
-	// that key does in a formatted chord.
-	return (mac && MAC_CAP_WORDS[key]) || formatShortcutKeys([key]);
+function capFace(key: string, mac: boolean, chord: readonly string[]): string {
+	return (mac && MAC_CAP_WORDS[key]) || formatKeyFor(key, mac, chord);
 }
 
 export interface ShortcutKeysProps {
@@ -141,7 +140,7 @@ export function ShortcutKeys({
 									className={`inline-flex shrink-0 items-center justify-center font-sans font-semibold leading-none ${capSize}`}
 									style={style}
 								>
-									{capFace(key, mac)}
+									{capFace(key, mac, chord)}
 								</kbd>
 							</Fragment>
 						))}

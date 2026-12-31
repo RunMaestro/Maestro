@@ -71,6 +71,7 @@ function toDesktopItem(
 		...(item.originHost ? { originHost: item.originHost } : {}),
 		...(item.agentContext ? { agentContext: item.agentContext } : {}),
 		...(item.agentNotes ? { agentNotes: item.agentNotes } : {}),
+		...(item.automated ? { automated: true } : {}),
 		// The host planned no mention from this text, so running it here must not start one.
 		mentionsDisabled: true,
 		// A model name means nothing to another provider (`TurnItem.settingsProvider`).

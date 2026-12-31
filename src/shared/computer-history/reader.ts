@@ -24,8 +24,9 @@ import { normalizeConfig } from './config';
 import {
 	CONFIG_FILE,
 	DIGESTS_DIR,
+	DIGEST_KINDS,
 	INDEX_FILE,
-	ROLLUP_MS,
+	digestEndMs,
 	parseDigestRelativePath,
 	type DigestKind,
 	SEGMENTS_DIR,
@@ -538,14 +539,21 @@ export interface DigestInfo {
 	kind: DigestKind;
 	/** Store-relative path, forward slashes. */
 	file: string;
-	/** Window (15m) or block (6h) start / end, ms. */
+	/** Start / end of the window (15m), block (6h), or local day, ms. */
 	startMs: number;
 	endMs: number;
 }
 
 /**
- * Digest files whose window overlaps `range`, ascending by start (a block's
- * roll-up sorts after the 15-minute digests that start with it). Reads only
+ * How far a digest in a day folder can start before that UTC day (a daily
+ * digest east of Greenwich) or end after it (a daily digest west of it), with
+ * room for a 25-hour day.
+ */
+const DAY_FOLDER_SLACK_MS = 15 * 3_600_000;
+
+/**
+ * Digest files whose window overlaps `range`, ascending by start (among
+ * digests that start together, the shorter span first). Reads only
  * directory listings; bodies are read on demand with `readDigest`.
  */
 export async function listDigests(
@@ -557,25 +565,27 @@ export async function listDigests(
 		.sort();
 	const out: DigestInfo[] = [];
 	for (const day of days) {
-		// A day folder can hold digests for blocks that end the next day; skip
-		// only folders that start after the range ends.
+		// Skip only folders that cannot hold a digest of the range.
 		const dayStart = Date.parse(`${day}T00:00:00.000Z`);
-		if (options.untilMs !== undefined && dayStart > options.untilMs) continue;
-		if (options.sinceMs !== undefined && dayStart + 86_400_000 + ROLLUP_MS <= options.sinceMs)
+		if (options.untilMs !== undefined && dayStart - DAY_FOLDER_SLACK_MS > options.untilMs) continue;
+		if (
+			options.sinceMs !== undefined &&
+			dayStart + 86_400_000 + DAY_FOLDER_SLACK_MS <= options.sinceMs
+		)
 			continue;
 		for (const name of await listDir(resolveStorePath(storeDir, `${DIGESTS_DIR}/${day}`))) {
 			const file = `${DIGESTS_DIR}/${day}/${name}`;
 			const parsed = parseDigestRelativePath(file);
 			if (!parsed) continue;
 			if (options.kind && parsed.kind !== options.kind) continue;
-			const endMs = parsed.startMs + (parsed.kind === '6h' ? ROLLUP_MS : SEGMENT_MS);
+			const endMs = digestEndMs(parsed.kind, parsed.startMs);
 			if (options.sinceMs !== undefined && endMs <= options.sinceMs) continue;
 			if (options.untilMs !== undefined && parsed.startMs > options.untilMs) continue;
 			out.push({ kind: parsed.kind, file, startMs: parsed.startMs, endMs });
 		}
 	}
 	return out.sort(
-		(a, b) => a.startMs - b.startMs || (a.kind === '6h' ? 1 : 0) - (b.kind === '6h' ? 1 : 0)
+		(a, b) => a.startMs - b.startMs || DIGEST_KINDS.indexOf(a.kind) - DIGEST_KINDS.indexOf(b.kind)
 	);
 }
 

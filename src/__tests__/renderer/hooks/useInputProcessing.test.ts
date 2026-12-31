@@ -110,6 +110,7 @@ import {
 import { useAutoRunSteeringStore } from '../../../renderer/stores/autoRunSteeringStore';
 import { useCrewStore } from '../../../renderer/stores/crewStore';
 import {
+	crewComposerDraftScopeKey,
 	clearCrewWorkspaceHashCache,
 	computeCrewWorkspaceHashSync,
 } from '../../../renderer/utils/crewWorkspaceHash';
@@ -4856,6 +4857,7 @@ describe('useInputProcessing', () => {
 				encoreFeatures: { ...originalEncore, crew: true },
 			});
 			useCrewStore.setState({
+				activeDraftScopeKey: crewComposerDraftScopeKey(createMockSession()),
 				activeDraft: {
 					preamble: crewPreamble,
 				} as never,
@@ -4865,7 +4867,11 @@ describe('useInputProcessing', () => {
 		afterEach(() => {
 			vi.useRealTimers();
 			useSettingsStore.setState({ encoreFeatures: originalEncore });
-			useCrewStore.setState({ activeDraft: null });
+			useCrewStore.setState({
+				activeDraft: null,
+				activeDraftScopeKey: null,
+				inactiveComposerDrafts: new Map(),
+			});
 		});
 
 		it('attaches Crew agentContext to prompt-backed custom slash commands on idle sends', async () => {
@@ -5032,6 +5038,25 @@ describe('useInputProcessing', () => {
 			expect(updatedB?.executionQueue[0].agentContext).toBeUndefined();
 		});
 
+		it('does not attach another agent’s Crew draft in the same working directory', async () => {
+			const tab = createMockTab({ state: 'busy' });
+			const session = createMockSession({
+				id: 'other-agent',
+				state: 'busy',
+				aiTabs: [tab],
+				activeTabId: tab.id,
+			});
+
+			const deps = createDeps({ inputValue: 'Send from the other agent', activeSession: session });
+			const { result } = renderHook(() => useInputProcessing(deps));
+			await act(async () => {
+				await result.current.processInput();
+			});
+			const queuedItem = useSessionStore.getState().sessions[0].executionQueue[0];
+			expect(queuedItem).toBeDefined();
+			expect(queuedItem.agentContext).toBeUndefined();
+		});
+
 		it('uses explicit options.crewContext for non-composer sends without reading activeDraft and rejects mismatched workspace drafts on composer submits', async () => {
 			clearCrewWorkspaceHashCache();
 			const tabB = createMockTab({ id: 'tab-b-explicit', state: 'busy' });
@@ -5046,6 +5071,7 @@ describe('useInputProcessing', () => {
 
 			const hashA = computeCrewWorkspaceHashSync('/tmp/workspace-a-other')!;
 			useCrewStore.setState({
+				activeDraftScopeKey: crewComposerDraftScopeKey(sessionB),
 				activeDraft: {
 					preamble: '[CREW-DRAFT preset=core-build personas=neckbeard]\nWrong workspace draft.',
 					workspaceHash: hashA,

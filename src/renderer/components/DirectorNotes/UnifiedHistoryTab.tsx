@@ -35,12 +35,15 @@ import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
+import { HistoryGroupFilter } from './HistoryGroupFilter';
 import type { TabFocusHandle } from './OverviewTab';
 import { lookbackHoursToDays } from './lookback';
 import { logger } from '../../utils/logger';
+import { isTextEntryTarget } from '../../utils/messageScrollNavigation';
 import { trackShortcutUsage } from '../../utils/shortcutTracking';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { createHistorySearchMatcher, visibleHistoryEntryTypes } from '../../../shared/history';
+import { agentIdsInGroups } from '../../../shared/groupHierarchy';
 import type { UnifiedHistoryEntry } from '../../../shared/directorNotesTypes';
 import type { ResumeSessionOptions } from '../../hooks/agent/useAgentSessionManagement';
 
@@ -125,6 +128,20 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		const debouncedSearch = useDebouncedValue(searchQuery.trim(), SEARCH_DEBOUNCE_MS);
 		const searchMatcher = useMemo(() => createHistorySearchMatcher(searchQuery), [searchQuery]);
 
+		// Left Bar groups the whole view is narrowed to; none means every agent.
+		// The selector returns one string so that only a change of membership
+		// reloads the history, not every write to the session store.
+		const [groupIds, setGroupIds] = useState<string[]>([]);
+		const agentIdsKey = useSessionStore((s) =>
+			groupIds.length === 0
+				? null
+				: agentIdsInGroups(groupIds, s.groups, s.sessions).sort().join('\n')
+		);
+		const agentIds = useMemo(
+			() => (agentIdsKey === null ? undefined : agentIdsKey.split('\n').filter(Boolean)),
+			[agentIdsKey]
+		);
+
 		// Pre-computed graph buckets from backend (covers all entries in
 		// the lookback window - server-cached). Independent from the
 		// paginated entry list below.
@@ -139,7 +156,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		const searchInputRef = useRef<HTMLInputElement>(null);
 
 		// Page loader for the shared pagination hook. Memoized on
-		// `lookbackHours` and the search so changing either resets the window
+		// `lookbackHours`, the search and the groups so changing any resets the window
 		// (the hook re-runs its initial load when this identity changes).
 		// Side effect: keeps `historyStats` in sync from the same IPC
 		// response so we don't fan out to a second call.
@@ -151,6 +168,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 					limit,
 					offset,
 					search: debouncedSearch || undefined,
+					agentIds,
 				});
 				if (result.stats) {
 					setHistoryStats(result.stats);
@@ -161,7 +179,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 					total: result.total,
 				};
 			},
-			[lookbackHours, activeFilterArray, debouncedSearch]
+			[lookbackHours, activeFilterArray, debouncedSearch, agentIds]
 		);
 
 		const getEntryId = useCallback((entry: UnifiedHistoryEntry) => entry.id, []);
@@ -186,10 +204,17 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 
 		// --- Live agent activity from Zustand (primitive selectors for efficient re-renders) ---
 		const activeAgentCount = useSessionStore(
-			(s) => s.sessions.filter((sess) => sess.state === 'busy').length
+			(s) =>
+				s.sessions.filter(
+					(sess) => sess.state === 'busy' && (!agentIds || agentIds.includes(sess.id))
+				).length
 		);
 		const totalQueuedItems = useSessionStore((s) =>
-			s.sessions.reduce((sum, sess) => sum + (sess.executionQueue?.length || 0), 0)
+			s.sessions.reduce(
+				(sum, sess) =>
+					agentIds && !agentIds.includes(sess.id) ? sum : sum + (sess.executionQueue?.length || 0),
+				0
+			)
 		);
 
 		// Merge live counts into history stats for the stats bar
@@ -222,6 +247,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 					if (searchExpanded) {
 						setSearchExpanded(false);
 						setSearchQuery('');
+						setGroupIds([]);
 						listRef.current?.focus();
 						return true;
 					}
@@ -239,7 +265,8 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 			try {
 				const data = await window.maestro.directorNotes.getGraphData(
 					bucketCountForLookback(lookbackHours),
-					lookbackHours
+					lookbackHours,
+					agentIds
 				);
 				setGraphBuckets(data.buckets);
 				setGraphRange({ start: data.earliestTimestamp, end: data.latestTimestamp });
@@ -250,15 +277,16 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 				setGraphRange(undefined);
 				setRelayCount(undefined);
 			}
-		}, [lookbackHours]);
+		}, [lookbackHours, agentIds]);
 
 		useEffect(() => {
 			refreshGraphData();
 		}, [refreshGraphData]);
 
-		// Auto-focus the list after initial loading completes
+		// Auto-focus the list after a load completes, unless the user is typing in
+		// the search box or the group picker: each new query is a load of its own.
 		useEffect(() => {
-			if (!isLoading) {
+			if (!isLoading && !isTextEntryTarget(document.activeElement)) {
 				listRef.current?.focus();
 			}
 		}, [isLoading]);
@@ -345,8 +373,9 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 				window.maestro.directorNotes.getOffsetForTimestamp(timestampMs, {
 					lookbackDays: lookbackHoursToDays(lookbackHours),
 					filter: activeFilterArray,
+					agentIds,
 				}),
-			[lookbackHours, activeFilterArray]
+			[lookbackHours, activeFilterArray, agentIds]
 		);
 
 		const {
@@ -386,7 +415,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		// Reset viewport indicator when filters or lookback change
 		useEffect(() => {
 			setGraphViewportRange(undefined);
-		}, [activeFilters, searchQuery, lookbackHours, setGraphViewportRange]);
+		}, [activeFilters, searchQuery, lookbackHours, agentIds, setGraphViewportRange]);
 
 		useEffect(() => {
 			const flushPending = () => {
@@ -438,6 +467,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 
 			const cleanup = window.maestro.directorNotes.onHistoryEntryAdded(
 				(rawEntry, sourceSessionId) => {
+					if (agentIds && !agentIds.includes(sourceSessionId)) return;
 					if (lookbackHours !== null) {
 						const cutoff = Date.now() - lookbackHours * 60 * 60 * 1000;
 						if (rawEntry.timestamp < cutoff) return;
@@ -464,7 +494,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 				}
 				pendingEntriesRef.current = [];
 			};
-		}, [lookbackHours, prependLiveEntry, scheduleGraphRefresh]);
+		}, [lookbackHours, agentIds, prependLiveEntry, scheduleGraphRefresh]);
 
 		// Search toggle
 		const openSearch = useCallback(() => {
@@ -475,6 +505,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		const closeSearch = useCallback(() => {
 			setSearchExpanded(false);
 			setSearchQuery('');
+			setGroupIds([]);
 			listRef.current?.focus();
 		}, []);
 
@@ -513,42 +544,48 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 
 		return (
 			<div className="flex flex-col h-full p-4">
-				{/* Search bar (above filter row) */}
+				{/* Search bar and group filter (above filter row) */}
 				{searchExpanded && (
-					<div
-						className="flex items-center gap-2 px-3 py-1.5 mb-2 rounded-full border"
-						style={{
-							backgroundColor: theme.colors.bgActivity,
-							borderColor: theme.colors.accent + '40',
-						}}
-					>
-						<Search className="w-3.5 h-3.5 flex-shrink-0" style={{ color: theme.colors.accent }} />
-						<input
-							ref={searchInputRef}
-							type="text"
-							value={searchQuery}
-							onChange={(e) => setSearchQuery(e.target.value)}
-							placeholder="Search summaries, responses, tab and agent names..."
-							className="flex-1 bg-transparent outline-none text-xs"
-							style={{ color: theme.colors.textMain }}
-							autoFocus
-						/>
-						{searchQuery && (
-							<span
-								className="text-2xs font-mono whitespace-nowrap flex-shrink-0"
-								style={{ color: theme.colors.textDim }}
-							>
-								{/* Matches across the whole window, not just the loaded page */}
-								{totalEntries}
-							</span>
-						)}
-						<button
-							onClick={closeSearch}
-							className="p-0.5 rounded hover:bg-white/10 transition-colors flex-shrink-0"
-							title="Close search (Esc)"
+					<div className="flex flex-wrap items-center gap-2 mb-2">
+						<div
+							className="flex flex-1 basis-64 min-w-0 items-center gap-2 px-3 py-1.5 rounded-full border"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.accent + '40',
+							}}
 						>
-							<X className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-						</button>
+							<Search
+								className="w-3.5 h-3.5 flex-shrink-0"
+								style={{ color: theme.colors.accent }}
+							/>
+							<input
+								ref={searchInputRef}
+								type="text"
+								value={searchQuery}
+								onChange={(e) => setSearchQuery(e.target.value)}
+								placeholder="Search summaries, responses, tab and agent names..."
+								className="flex-1 bg-transparent outline-none text-xs"
+								style={{ color: theme.colors.textMain }}
+								autoFocus
+							/>
+							{searchQuery && (
+								<span
+									className="text-2xs font-mono whitespace-nowrap flex-shrink-0"
+									style={{ color: theme.colors.textDim }}
+								>
+									{/* Matches across the whole window, not just the loaded page */}
+									{totalEntries}
+								</span>
+							)}
+							<button
+								onClick={closeSearch}
+								className="p-0.5 rounded hover:bg-white/10 transition-colors flex-shrink-0"
+								title="Close search (Esc)"
+							>
+								<X className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+							</button>
+						</div>
+						<HistoryGroupFilter theme={theme} groupIds={groupIds} onChange={setGroupIds} />
 					</div>
 				)}
 
@@ -637,7 +674,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 										// means "the filter hid everything", not "there is nothing".
 										// Since CUE-HISTORY-02 that is the common case: Cue rows come
 										// from `cue_events` and are not queried at all when CUE is off.
-										entries.length === 0 && !hasNarrowingTypeFilter
+										entries.length === 0 && !hasNarrowingTypeFilter && !agentIds
 										? lookbackHours !== null
 											? 'No history entries in this time range. Try expanding the lookback period.'
 											: 'No history entries found across any agents.'

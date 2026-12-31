@@ -865,6 +865,20 @@ describe('useDebouncedPersistence', () => {
 		});
 
 		describe('session runtime fields removal', () => {
+			it('should save the rows only the parked copy of an open tab received', () => {
+				const [asked, reply] = [makeLog('asked'), makeLog('reply')];
+				const [saved] = flushAndGetPersisted(
+					makeSession({
+						aiTabs: [makeTab({ id: 'dup', logs: [asked] })],
+						activeTabId: 'dup',
+						orphanedThinkingTabs: [makeTab({ id: 'dup', state: 'busy', logs: [asked, reply] })],
+					})
+				);
+				expect(saved.orphanedThinkingTabs).toBeUndefined();
+				expect(saved.aiTabs[0].state).toBe('idle');
+				expect(saved.aiTabs[0].logs.map((log) => log.id)).toEqual([asked.id, reply.id]);
+			});
+
 			it('should keep a closed tab only while the queue still points at it', () => {
 				const queuedTab = makeTab({
 					id: 'closed-queued',

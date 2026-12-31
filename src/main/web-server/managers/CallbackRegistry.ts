@@ -747,6 +747,7 @@ export class CallbackRegistry {
 		agentText?: Parameters<EnqueueCommandCallback>[12],
 		entryId?: string,
 		originHost?: string,
+		automated?: boolean,
 		hostedTurn?: boolean
 	): Promise<EnqueueCommandResult> {
 		if (!this.callbacks.enqueueCommand) return notConfigured('not configured');
@@ -767,6 +768,9 @@ export class CallbackRegistry {
 		if (agentText || entryId || originHost || hostedTurn) args.push(agentText);
 		if (entryId || originHost || hostedTurn) args.push(entryId);
 		if (originHost || hostedTurn) args.push(originHost);
+		if ((originHost && automated) || hostedTurn) {
+			args.push(originHost && automated ? true : undefined);
+		}
 		if (hostedTurn) args.push(true);
 		return this.callbacks.enqueueCommand(...args);
 	}

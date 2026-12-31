@@ -30,9 +30,15 @@ import {
 	goalPersistHoursProblem,
 	parseGoalPersistWindow,
 } from '../../shared/goalDriven/goalPersistence';
+import {
+	goalVerifyCommandField,
+	goalVerifyCommandProblem,
+} from '../../shared/goalDriven/goalVerification';
 
 interface GoalRunOptions {
 	exitCriteria?: string;
+	/** Command Maestro runs to check a completion claim; exit 0 ends the run. */
+	verify?: string;
 	maxIterations?: string; // commander passes option values as strings
 	/** How long the run persists whatever the agent reports (`--persist 6h|12h|18h|1d..7d`). */
 	persist?: string;
@@ -122,9 +128,15 @@ function buildGoalConfig(
 	useJson: boolean
 ): GoalRunConfig {
 	const persistHours = parsePersistHours(options, useJson);
+	const verifyProblem =
+		options.verify !== undefined && !options.verify.trim()
+			? '--verify needs a command. Leave the flag out to run without a check.'
+			: goalVerifyCommandProblem(options.verify);
+	if (verifyProblem) failJsonl(verifyProblem, 'INVALID_VERIFY_COMMAND', useJson);
 	return {
 		goal: trimmedGoal,
 		exitCriteria: options.exitCriteria?.trim() ?? '',
+		...goalVerifyCommandField(options.verify),
 		maxIterations: parseMaxIterations(options.maxIterations, useJson),
 		...(persistHours !== null && { persistHours }),
 	};
@@ -136,6 +148,8 @@ interface LaunchGoalRunResult {
 	success: boolean;
 	sessionId?: string;
 	tabId?: string;
+	/** The verify command the desktop will enforce, echoed back. */
+	verifyCommand?: string;
 	code?: string;
 	error?: string;
 }
@@ -185,6 +199,9 @@ async function runVisibleGoalRun(
 		if (goalConfig.exitCriteria) {
 			console.log(formatInfo(`Exit criteria: ${goalConfig.exitCriteria}`));
 		}
+		if (goalConfig.verifyCommand) {
+			console.log(formatInfo(`Verify command: ${goalConfig.verifyCommand}`));
+		}
 		console.log(formatInfo(describeRunLimit(goalConfig)));
 		console.log('');
 	}
@@ -198,6 +215,7 @@ async function runVisibleGoalRun(
 					sessionId: agent.id,
 					goal: goalConfig.goal,
 					exitCriteria: goalConfig.exitCriteria || undefined,
+					...goalVerifyCommandField(goalConfig.verifyCommand),
 					maxIterations: goalConfig.maxIterations,
 					...(typeof goalConfig.persistHours === 'number' && {
 						persistHours: goalConfig.persistHours,
@@ -260,6 +278,29 @@ async function runVisibleGoalRun(
 		);
 	}
 
+	// An app from before the check existed drops the field and starts the run
+	// anyway, and the caller would trust a completion nobody verified.
+	if (goalConfig.verifyCommand && result.verifyCommand !== goalConfig.verifyCommand) {
+		const stopped = await withMaestroClient((client) =>
+			client.sendCommand<{ success: boolean }>(
+				{ type: 'stop_auto_run', sessionId: agent.id },
+				'stop_auto_run_result'
+			)
+		).then(
+			(reply) => reply.success,
+			() => false
+		);
+		failJsonl(
+			'The running Maestro app does not support --verify, so nothing would check the result. ' +
+				(stopped
+					? 'The goal run was stopped. '
+					: `The goal run is still going. Stop it with: maestro-cli stop-auto-run -a ${agent.id}. `) +
+				'Restart Maestro to finish its update.',
+			'VERIFY_UNSUPPORTED',
+			useJson
+		);
+	}
+
 	const tabId = result.tabId;
 	const uri = goalRunDeepLink(agent.id, tabId);
 
@@ -277,6 +318,7 @@ async function runVisibleGoalRun(
 			tabId: tabId ?? null,
 			status: 'running',
 			uri,
+			...goalVerifyCommandField(goalConfig.verifyCommand),
 		});
 	} else {
 		console.log(formatSuccess(`Goal run started in Maestro on agent "${agent.name}"`));
@@ -351,6 +393,9 @@ export async function goalRun(
 			console.log(formatInfo(`Goal: ${goalConfig.goal}`));
 			if (goalConfig.exitCriteria) {
 				console.log(formatInfo(`Exit criteria: ${goalConfig.exitCriteria}`));
+			}
+			if (goalConfig.verifyCommand) {
+				console.log(formatInfo(`Verify command: ${goalConfig.verifyCommand}`));
 			}
 			console.log(formatInfo(describeRunLimit(goalConfig)));
 			printRunOverrideInfo({ model: options.model, effort: options.effort });

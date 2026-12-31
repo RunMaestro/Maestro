@@ -82,9 +82,10 @@ import { probeSessionAiProcesses } from '../../services/process';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
 import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
-import { useCrewStore } from '../../stores/crewStore';
+import { crewDraftForScope, useCrewStore } from '../../stores/crewStore';
 import { prependCrewDraftPreamble } from '../../components/Crew/CrewSquadDraftPicker';
 import {
+	crewComposerDraftScopeKey,
 	getCachedCrewWorkspaceHash,
 	resolveCrewWorkspaceHash,
 } from '../../utils/crewWorkspaceHash';
@@ -767,17 +768,26 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				targetsActiveComposerSession &&
 				targetsActiveComposerTab;
 
-			const capturedCrewCandidate: { preamble: string; workspaceHash: string } | null = (() => {
+			const capturedCrewCandidate: {
+				preamble: string;
+				workspaceHash: string;
+				scopeKey?: string;
+			} | null = (() => {
 				if (!crewFeatureEnabled || !activeSession) return null;
 				if (options?.crewContext !== undefined) {
 					const explicit = options.crewContext?.trim() || null;
 					return explicit ? { preamble: explicit, workspaceHash: '' } : null;
 				}
 				if (!ownsComposerCrewDraft) return null;
-				const liveDraft = useCrewStore.getState().activeDraft;
+				const scopeKey = crewComposerDraftScopeKey(activeSession);
+				const liveDraft = crewDraftForScope(useCrewStore.getState(), scopeKey);
 				const draftPreamble = liveDraft?.preamble?.trim() || null;
 				if (!draftPreamble) return null;
-				return { preamble: draftPreamble, workspaceHash: liveDraft?.workspaceHash?.trim() || '' };
+				return {
+					preamble: draftPreamble,
+					workspaceHash: liveDraft?.workspaceHash?.trim() || '',
+					scopeKey,
+				};
 			})();
 
 			// Re-verify the Crew draft against the target session's live cwd at dispatch time
@@ -789,6 +799,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				if (!capturedCrewCandidate || !sessionToVerify) return null;
 				if (useSettingsStore.getState().encoreFeatures.crew !== true) return null;
 				if (sessionToVerify.inputMode !== 'ai') return null;
+				if (
+					capturedCrewCandidate.scopeKey &&
+					crewComposerDraftScopeKey(sessionToVerify) !== capturedCrewCandidate.scopeKey
+				)
+					return null;
 				if (!capturedCrewCandidate.workspaceHash) return capturedCrewCandidate.preamble;
 				const targetWorkspacePath = sessionToVerify.cwd || sessionToVerify.projectRoot || null;
 				if (!targetWorkspacePath) return null;

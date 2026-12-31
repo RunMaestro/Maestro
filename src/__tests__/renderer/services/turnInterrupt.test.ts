@@ -557,6 +557,56 @@ describe('interruptTurn: nothing to stop', () => {
 	});
 });
 
+describe('interruptTurn: a closed tab still drawn as running', () => {
+	const parked = (id: string) => createMockAITab({ id, state: 'busy', thinkingStartTime: 5 });
+	const seedParked = (aiTabs = [createMockAITab({ id: 'tab-a' })]) =>
+		seedAgent({ aiTabs, orphanedThinkingTabs: [parked('tab-gone')], thinkingStartTime: 5 });
+
+	it('stops the busy copy of a tab that is open and idle too', async () => {
+		seedParked([createMockAITab({ id: 'tab-a' }), createMockAITab({ id: 'tab-gone' })]);
+		processApi.interrupt.mockResolvedValue(false);
+
+		const result = await interruptTurn('agent-1', { tabId: 'tab-gone' });
+
+		expect(result).toMatchObject({ wasBusy: true, stoppedTabIds: ['tab-gone'] });
+		expect(processApi.interrupt).toHaveBeenCalledWith('agent-1-ai-tab-gone');
+		expect(agent().orphanedThinkingTabs).toBeUndefined();
+		expect(tab('tab-gone').state).toBe('idle');
+		expect(agent().state).toBe('idle');
+	});
+
+	it.each([
+		['its own Stop', { tabId: 'tab-gone' }],
+		['the whole agent Stop', {}],
+	])('retires one with no process left, on %s', async (_label, options) => {
+		seedParked();
+		processApi.interrupt.mockResolvedValue(false);
+
+		expect(await interruptTurn('agent-1', options)).toMatchObject({ wasBusy: true });
+
+		expect(agent().orphanedThinkingTabs).toBeUndefined();
+		expect(agent().state).toBe('idle');
+	});
+
+	it('leaves one that still runs as a forced-parallel turn', async () => {
+		seedParked();
+		processApi.getActiveProcesses.mockResolvedValue([{ sessionId: 'agent-1-ai-tab-gone-fp-1' }]);
+		processApi.interrupt.mockImplementation(async (id: string) => id.endsWith('-fp-1'));
+
+		await interruptTurn('agent-1', { tabId: 'tab-gone' });
+
+		expect(agent().orphanedThinkingTabs?.map((t) => t.state)).toEqual(['busy']);
+	});
+
+	it('leaves one whose process took the signal to its exit', async () => {
+		seedParked();
+
+		await interruptTurn('agent-1', { tabId: 'tab-gone' });
+
+		expect(agent().orphanedThinkingTabs?.map((t) => t.state)).toEqual(['busy']);
+	});
+});
+
 describe('interruptTurn: a signal that fails', () => {
 	it('reports SIGNAL_FAILED to a remote caller and settles nothing', async () => {
 		seedAgent();

@@ -27,6 +27,7 @@
  */
 
 import { canonicalJson } from '../../canonicalJson';
+import { sumInputCacheWrites } from '../../usageStats';
 import {
 	addUsageStats,
 	mergeUsageCost,
@@ -41,6 +42,7 @@ interface UsageTotals {
 	outputTokens: number;
 	cacheReadInputTokens: number;
 	cacheCreationInputTokens: number;
+	inputCacheWriteTokens?: number;
 	reasoningTokens: number;
 }
 
@@ -298,6 +300,7 @@ export class UsageAccumulator {
 			outputTokens: usageStats.outputTokens,
 			cacheReadInputTokens: usageStats.cacheReadInputTokens,
 			cacheCreationInputTokens: usageStats.cacheCreationInputTokens,
+			...sumInputCacheWrites(usageStats),
 			reasoningTokens: usageStats.reasoningTokens || 0,
 		};
 
@@ -350,6 +353,11 @@ export class UsageAccumulator {
 			outputTokens: delta.outputTokens,
 			cacheReadInputTokens: delta.cacheReadInputTokens,
 			cacheCreationInputTokens: delta.cacheCreationInputTokens,
+			...(totals.inputCacheWriteTokens === undefined
+				? {}
+				: {
+						inputCacheWriteTokens: totals.inputCacheWriteTokens - (last.inputCacheWriteTokens ?? 0),
+					}),
 			reasoningTokens: delta.reasoningTokens,
 			...(this.attachesAbsoluteUsage
 				? {
@@ -358,6 +366,7 @@ export class UsageAccumulator {
 							outputTokens: totals.outputTokens,
 							cacheReadInputTokens: totals.cacheReadInputTokens,
 							cacheCreationInputTokens: totals.cacheCreationInputTokens,
+							...sumInputCacheWrites(totals),
 							reasoningTokens: totals.reasoningTokens,
 						},
 					}

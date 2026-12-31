@@ -67,6 +67,7 @@ describe('withHostHelperTurnEnv', () => {
 	it.each([
 		{ channel: 'aiCommand:suggest', arg: 0, field: 'customEnvVars' },
 		{ channel: 'sideQuestion:ask', arg: 0, field: 'customEnvVars' },
+		{ channel: 'autorun:runVerifyCommand', arg: 0, field: 'customEnvVars' },
 		{ channel: 'tabNaming:generateTabName', arg: 0, field: 'sessionCustomEnvVars' },
 		{ channel: 'context:groomContext', arg: 3, field: 'customEnvVars' },
 	])("restores the owner's saved env on $channel", ({ channel, arg, field }) => {

@@ -23,6 +23,7 @@ import {
 } from '../../shared/maestro-lib/parsers/agent-output-parser';
 import { ClaudeOutputParser } from '../../shared/maestro-lib/parsers/claude-output-parser';
 import { readClaudeTurnBaseline } from '../../shared/claudeCostTracker';
+import { withEffortSupport } from '../../shared/maestro-lib/launch/opencode-effort';
 import {
 	getAgentDefinition,
 	type AgentDefinition,
@@ -599,32 +600,42 @@ function buildPromptFileArgs(
  * `buildSshEnvForRemote()` with "shell wins" semantics, and treating them as
  * user overrides would clobber explicit shell env.
  */
-function resolveAgentOverrides(
+async function resolveAgentOverrides(
 	toolType: ToolType,
 	def: ReturnType<typeof getAgentDefinition>,
 	baseArgs: string[],
 	overrides: SpawnOverrides,
 	readOnlyMode: boolean | undefined,
-	remote: boolean
-): {
+	remote: boolean,
+	/** The binary the turn runs. It decides how, and whether, an OpenCode effort is sent. */
+	command: string
+): Promise<{
 	args: string[];
 	userCustomEnvVars?: Record<string, string>;
 	agentCustomEnvVars?: Record<string, string>;
-} {
+}> {
 	const agentConfigValues = overrides.agentConfigValues ?? readAgentConfig(toolType);
-	const result = applyAgentConfigOverrides(def ?? null, baseArgs, {
-		agentConfigValues,
-		sessionCustomModel: overrides.customModel,
-		sessionCustomEffort: overrides.customEffort,
-		sessionCustomArgs: overrides.customArgs,
-		sessionCustomEnvVars: overrides.customEnvVars,
-		sessionCyberAccessProgram: overrides.cyberAccessProgram,
-		readOnlyMode,
-		inheritedEnv: inheritedSpawnEnv({
-			remote,
-			globalShellEnvVars: remote ? undefined : overrides.globalEnvVars,
-		}),
-	});
+	const result = applyAgentConfigOverrides(
+		def ?? null,
+		baseArgs,
+		await withEffortSupport(
+			toolType,
+			{ command, remote },
+			{
+				agentConfigValues,
+				sessionCustomModel: overrides.customModel,
+				sessionCustomEffort: overrides.customEffort,
+				sessionCustomArgs: overrides.customArgs,
+				sessionCustomEnvVars: overrides.customEnvVars,
+				sessionCyberAccessProgram: overrides.cyberAccessProgram,
+				readOnlyMode,
+				inheritedEnv: inheritedSpawnEnv({
+					remote,
+					globalShellEnvVars: remote ? undefined : overrides.globalEnvVars,
+				}),
+			}
+		)
+	);
 	const agentCustomEnvVars = agentConfigValues.customEnvVars as Record<string, string> | undefined;
 	const userCustomEnvVars = overrides.customEnvVars ?? agentCustomEnvVars;
 	return { args: result.args, userCustomEnvVars, agentCustomEnvVars };
@@ -1231,17 +1242,22 @@ async function prepareCliLaunch(input: {
 		sshRemoteConfig,
 		overrides,
 	} = input;
+	const sshEnabled = !!sshRemoteConfig?.enabled;
+	const agentCommand = sshEnabled
+		? getAgentCommand(toolType)
+		: (overrides.agentCommand ?? (await resolveLocalAgentCommand(toolType)));
 	const {
 		args: resolvedArgs,
 		userCustomEnvVars,
 		agentCustomEnvVars,
-	} = resolveAgentOverrides(
+	} = await resolveAgentOverrides(
 		toolType,
 		def,
 		preOverrideArgs,
 		overrides,
 		readOnlyMode,
-		!!sshRemoteConfig?.enabled
+		sshEnabled,
+		agentCommand
 	);
 
 	const systemPromptDelivery = cliSystemPromptDelivery(
@@ -1263,15 +1279,10 @@ async function prepareCliLaunch(input: {
 		? promptWithSystemPrompt(systemPromptDelivery, overrides.appendSystemPrompt, prompt)
 		: prompt;
 
-	const sshEnabled = !!sshRemoteConfig?.enabled;
 	if (!sshEnabled) {
 		const mcp = localPluginMcp(toolType, overrides);
 		baseArgs = mergeMcpInjectionArgs(MCP_CONFIG_BY_AGENT[toolType], baseArgs, mcp.args);
 	}
-
-	const agentCommand = sshEnabled
-		? getAgentCommand(toolType)
-		: (overrides.agentCommand ?? (await resolveLocalAgentCommand(toolType)));
 
 	// The agent's model source, with its source looked up (see prepareCliRunOn).
 	// One that cannot run fails the turn by name; it never runs on the

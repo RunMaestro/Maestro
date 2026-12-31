@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
 	capDigestBullets,
+	digestOpenItems,
+	digestThreads,
 	digestRepeatsPrevious,
 	pruneCarriedThreads,
 	splitDigestBody,
@@ -11,6 +13,30 @@ import {
 	DIGEST_ACCURACY_RULES,
 	digestFormatInstructions,
 } from '../../../shared/computer-history/digestFormat';
+
+describe('digestThreads and digestOpenItems', () => {
+	const summary = [
+		'### Threads',
+		'- **Quarterly report:** drafted the intro',
+		'  and the summary.',
+		'- **Other:** checked the weather.',
+		'- no bold name',
+		'',
+		'### Open items',
+		'- Send the draft to Sam.',
+	].join('\n');
+
+	it('names each thread, joins its lines, and leaves out "Other"', () => {
+		expect(digestThreads(summary)).toEqual([
+			{ name: 'Quarterly report', text: 'drafted the intro and the summary.' },
+		]);
+	});
+
+	it('lists open items, and none for the placeholder', () => {
+		expect(digestOpenItems(summary)).toEqual(['Send the draft to Sam.']);
+		expect(digestOpenItems('### Open items\n- None seen.')).toEqual([]);
+	});
+});
 
 describe('splitDigestBody', () => {
 	it('separates the header and provenance line from the summary', () => {

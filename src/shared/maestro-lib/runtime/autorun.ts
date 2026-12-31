@@ -47,6 +47,7 @@ import { formatSteeringNotesBlock, joinAutoRunPromptBlocks } from '../../autorun
 import type { AutoRunBroadcastState } from '../../autoRunBroadcast';
 import { describeAutoRunTurn } from '../../autoRunTurn';
 import { parseLocalModelEndpoints } from '../../local-models/endpoints';
+import { goalVerifyCommandField } from '../../goalDriven/goalVerification';
 import type { GoalRunConfig } from '../../goalDriven/types';
 import type { Playbook, SessionInfo } from '../../types';
 import { generateUUID } from '../../uuid';
@@ -100,10 +101,13 @@ import type { DataDirVerdict } from './data-dir-lock';
 import { commitAll, isGitRepository, readGitBranch } from './git';
 import { createLocalDocuments } from './local-documents';
 import type { ProcessRegistry } from './processes';
+import { goalVerifyRequest } from './goal-verify';
 import { fail, ok } from './result';
 import type { RuntimeTurnDeps, RuntimeTurnOptions } from './turns';
 
 const LOG_CONTEXT = '[RuntimeAutoRun]';
+
+const VERIFY_UNSUPPORTED = 'This host cannot run a verify command, so the goal run did not start.';
 
 /** How long a task's streamed reasoning is joined before it goes out, and the most joined at once. */
 export const THINKING_FLUSH_MS = 50;
@@ -163,6 +167,8 @@ interface RunHandle {
 	controller: RunController;
 	abort: AbortController;
 	wire: AutoRunBroadcastState;
+	/** A goal run's verify command, while it runs. */
+	check?: AbortController;
 	/** The playbook's documents, as names under `folder`. Empty for a goal run. */
 	documents: string[];
 	folder: string;
@@ -399,6 +405,8 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			case 'goal_iteration_start':
 				handle.wire = { ...handle.wire, goalIteration: event.iteration as number };
 				break;
+			// The check settles the progress: 100 waits for it to pass.
+			case 'goal_verify_complete':
 			case 'goal_iteration_complete': {
 				const progress = event.progress as number;
 				handle.wire = {
@@ -504,6 +512,25 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			if (text === undefined) throw new Error(`The prompt "${id}" could not be loaded.`);
 			return text;
 		};
+		// A goal run's verify command, with the environment the agent's own turns get.
+		const runCheck: NonNullable<AutoRunDeps['verify']>['run'] = async (
+			session,
+			command,
+			{ signal }
+		) => {
+			if (!host.runGoalVerify) throw new Error(VERIFY_UNSUPPORTED);
+			const run = runs.get(agentId);
+			const check = new AbortController();
+			if (run) run.check = check;
+			try {
+				return await host.runGoalVerify(
+					goalVerifyRequest(paths, session, command),
+					signal ? AbortSignal.any([check.signal, signal]) : check.signal
+				);
+			} finally {
+				if (run) run.check = undefined;
+			}
+		};
 		return {
 			turns: {
 				run: (request) => {
@@ -511,6 +538,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 					return runSteered(agentId, request, (steered) => turns.run(steered));
 				},
 			},
+			...(host.runGoalVerify ? { verify: { run: runCheck } } : {}),
 			documents,
 			history: {
 				append: async (entry) => {
@@ -811,6 +839,9 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 		const checked = validateGoalRunLaunch(raw);
 		if (!checked.ok) return fail(method, 'invalid', checked.reason);
 		const input = checked.value;
+		if (input.verifyCommand && !host.runGoalVerify) {
+			return fail(method, 'unsupported', VERIFY_UNSUPPORTED);
+		}
 		// Nothing is awaited between the check and the run being registered, so no slot is needed.
 		const refused = refuseLaunch(method, agentId);
 		if (isRefusal(refused)) return refused;
@@ -819,6 +850,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 		const goalConfig: GoalRunConfig = {
 			goal: input.goal,
 			exitCriteria: input.exitCriteria ?? '',
+			...goalVerifyCommandField(input.verifyCommand),
 			// Absent: the panel's default cap. `null` is a real answer (no cap).
 			maxIterations:
 				input.maxIterations === undefined ? DEFAULT_GOAL_MAX_ITERATIONS : input.maxIterations,
@@ -897,6 +929,8 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			const run = runs.get(agentId);
 			if (!run) return noRun('autoRun.stop', agentId);
 			run.controller.requestStop();
+			// A stop waits for the turn in flight, but not for a check, which can take minutes.
+			run.check?.abort();
 			run.wire = { ...run.wire, isStopping: true };
 			publish(run);
 			return ok(undefined);

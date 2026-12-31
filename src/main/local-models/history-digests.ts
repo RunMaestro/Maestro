@@ -172,6 +172,13 @@ export type HistoryDigestRequest =
 			digestPaths: string[];
 			blockStartIso: string;
 			blockEndIso: string;
+	  }
+	| {
+			kind: 'day';
+			/** Absolute paths of the day's roll-ups and loose 15-minute digests, in time order. */
+			digestPaths: string[];
+			dayStartIso: string;
+			dayEndIso: string;
 	  };
 
 export type HistoryDigestResult =
@@ -364,12 +371,20 @@ export function createHistoryDigestWriter(
 					request.digestPaths.map((digestPath) => fs.readFile(digestPath, 'utf-8'))
 				);
 				input = renderDigestsForRollup(bodies, { maxChars: digestMaxInputChars(budget) });
-				job = {
-					kind: '6h',
-					blockStartIso: request.blockStartIso,
-					blockEndIso: request.blockEndIso,
-					digests: bodies.length,
-				};
+				job =
+					request.kind === 'day'
+						? {
+								kind: 'day',
+								dayStartIso: request.dayStartIso,
+								dayEndIso: request.dayEndIso,
+								digests: bodies.length,
+							}
+						: {
+								kind: '6h',
+								blockStartIso: request.blockStartIso,
+								blockEndIso: request.blockEndIso,
+								digests: bodies.length,
+							};
 			}
 			if (input.trim() === '') {
 				return { success: false, error: 'The window holds nothing to summarize.' };
