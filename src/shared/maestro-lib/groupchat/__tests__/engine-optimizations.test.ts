@@ -289,7 +289,7 @@ describe('group chat engine performance optimizations', () => {
 		expect(emittedSessionChanges).toContainEqual({ id: chat.id, sid: 'fresh-mod-sess-99' });
 	});
 
-	it('spawns multiple participants concurrently via Promise.allSettled and slices tasks per agent', async () => {
+	it('spawns multiple participants concurrently via Promise.allSettled with full handoff and per-agent focus line', async () => {
 		const { engine, launcher } = buildEngine();
 		await engine.spawnModerator(chat);
 
@@ -318,15 +318,25 @@ describe('group chat engine performance optimizations', () => {
 
 		const backendSpawn = spawns.find((s) => s.debugLabel?.includes('Backend'))!;
 		const frontendSpawn = spawns.find((s) => s.debugLabel?.includes('Frontend'))!;
-		expect(backendSpawn.prompt).toContain('Shared context: Release 3.0 prep.');
-		expect(backendSpawn.prompt).toContain('auth token expiry check');
-		expect(backendSpawn.prompt).not.toContain('login modal button');
+		expect(backendSpawn.prompt).toContain('Focus on the request addressed to @Backend below');
+		expect(backendSpawn.prompt).toContain(handoff);
 		// Unused Auto Run boilerplate stripped for resumed participant without autoRunFolderPath
 		expect(backendSpawn.prompt).not.toContain('Auto Run Document Format');
 
-		expect(frontendSpawn.prompt).toContain('Shared context: Release 3.0 prep.');
-		expect(frontendSpawn.prompt).toContain('login modal button');
-		expect(frontendSpawn.prompt).not.toContain('auth token expiry check');
+		expect(frontendSpawn.prompt).toContain('Focus on the request addressed to @Frontend below');
+		expect(frontendSpawn.prompt).toContain(handoff);
+	});
+
+	it('preserves literal $$, $&, and template placeholder tokens verbatim inside participant handoffs', async () => {
+		const { engine, launcher } = buildEngine();
+		await engine.spawnModerator(chat);
+
+		const handoff =
+			'@Backend keep literal $$, $&, and {{READ_ONLY_INSTRUCTION}} untouched.\n\n@Frontend verify rendering.';
+		await engine.routeModeratorResponse(chat.id, handoff, launcher);
+		expect(spawns).toHaveLength(2);
+		const backendSpawn = spawns.find((s) => s.debugLabel?.includes('Backend'))!;
+		expect(backendSpawn.prompt).toContain(handoff);
 	});
 
 	it('wakes a queued busy-agent delegation immediately on notifyAgentIdle without waiting 5s', async () => {
@@ -945,5 +955,34 @@ describe('group chat engine performance optimizations', () => {
 
 		expect(spawns).toHaveLength(0);
 		expect(stateChanges[stateChanges.length - 1]?.state).toBe('idle');
+	});
+
+	it('falls back to 20 routing / 30 synthesis history messages after a cold restart with persisted moderatorAgentSessionId', async () => {
+		// Seed 35 messages on disk before the engine starts (simulating app restart with empty in-memory watermarks)
+		for (let i = 1; i <= 35; i++) {
+			await appendToLog(chat.logPath, i % 2 === 0 ? 'Backend' : 'user', `history-entry-${i}`);
+		}
+		chat.moderatorAgentSessionId = 'persisted-mod-sess';
+
+		// Fresh engine instance for routing cold-restart fallback (20 messages, including the newly logged user message)
+		const first = buildEngine();
+		await first.engine.spawnModerator(chat);
+		await first.engine.routeUserMessage(chat.id, 'cold-restart-routing', first.launcher);
+		expect(spawns).toHaveLength(1);
+		expect(spawns[0].isResume).toBe(true);
+		// Entries 17..35 plus cold-restart-routing = 20 entries; entry 17 must be present, entry 16 excluded
+		expect(spawns[0].prompt).toContain('history-entry-17');
+		expect(spawns[0].prompt).not.toContain('history-entry-16');
+
+		// Separate fresh engine instance for synthesis cold-restart fallback (30 messages)
+		spawns = [];
+		const second = buildEngine();
+		await second.engine.spawnModerator(chat);
+		await second.engine.spawnModeratorSynthesis(chat.id, second.launcher);
+		expect(spawns).toHaveLength(1);
+		expect(spawns[0].isResume).toBe(true);
+		// Log now has 36 entries (1..35 + cold-restart-routing); last 30 starts at history-entry-7
+		expect(spawns[0].prompt).toContain('history-entry-7');
+		expect(spawns[0].prompt).not.toContain('history-entry-6');
 	});
 });

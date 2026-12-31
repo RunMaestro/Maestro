@@ -67,7 +67,7 @@ import {
 	buildResumedModeratorTurnPrompt,
 	buildResumedSynthesisTurnPrompt,
 	formatDeltaHistory,
-	sliceMessageForParticipant,
+	scopeMessageForParticipant,
 	stripUnusedAutoRunBoilerplate,
 } from './prompt-context';
 import { createGroupChatWorkflows } from './workflow/controller';
@@ -1443,15 +1443,20 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 						message: opts.message,
 					})
 				: rawTemplate;
-		const rendered = template
-			.replace(/\{\{PARTICIPANT_NAME\}\}/g, opts.participantName)
-			.replace(/\{\{GROUP_CHAT_NAME\}\}/g, opts.chatName)
-			.replace(/\{\{READ_ONLY_NOTE\}\}/g, readOnlyNote)
-			.replace(/\{\{GROUP_CHAT_FOLDER\}\}/g, getGroupChatDir(opts.groupChatId))
-			.replace(/\{\{HISTORY_CONTEXT\}\}/g, opts.historyContext)
-			.replace(/\{\{READ_ONLY_LABEL\}\}/g, readOnlyLabel)
-			.replace(/\{\{MESSAGE\}\}/g, opts.message)
-			.replace(/\{\{READ_ONLY_INSTRUCTION\}\}/g, readOnlyInstruction);
+		const replacements: Record<string, string> = {
+			PARTICIPANT_NAME: opts.participantName,
+			GROUP_CHAT_NAME: opts.chatName,
+			READ_ONLY_NOTE: readOnlyNote,
+			GROUP_CHAT_FOLDER: getGroupChatDir(opts.groupChatId),
+			HISTORY_CONTEXT: opts.historyContext,
+			READ_ONLY_LABEL: readOnlyLabel,
+			MESSAGE: opts.message,
+			READ_ONLY_INSTRUCTION: readOnlyInstruction,
+		};
+		const rendered = template.replace(
+			/\{\{(PARTICIPANT_NAME|GROUP_CHAT_NAME|READ_ONLY_NOTE|GROUP_CHAT_FOLDER|HISTORY_CONTEXT|READ_ONLY_LABEL|MESSAGE|READ_ONLY_INSTRUCTION)\}\}/g,
+			(_, key: string) => replacements[key] ?? ''
+		);
 		return opts.prefix ? `${opts.prefix}\n\n${rendered}` : rendered;
 	}
 
@@ -1995,7 +2000,7 @@ ${routingRetry.previousResponse}`
 							: '';
 					const deltaHistory =
 						workflows.projectHistory(workflowRun, chatHistory, 20) ??
-						formatDeltaHistory(chatHistory, watermark, 6);
+						formatDeltaHistory(chatHistory, watermark, 20);
 					fullPrompt = buildResumedModeratorTurnPrompt({
 						activeWorkflowSection,
 						participantContext,
@@ -2960,7 +2965,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 								watermark !== undefined && watermark <= historyBeforeHandoff.length
 									? formatParticipantHistoryContext(historyBeforeHandoff.slice(watermark))
 									: fullHistoryContext;
-							const scopedMessage = sliceMessageForParticipant(
+							const scopedMessage = scopeMessageForParticipant(
 								message,
 								participantName,
 								updatedChat.participants,
@@ -3462,7 +3467,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 					: '';
 			const deltaHistory =
 				workflows.projectHistory(workflowRun, chatHistory, 30) ??
-				formatDeltaHistory(chatHistory, watermark, 10);
+				formatDeltaHistory(chatHistory, watermark, 30);
 			synthesisPrompt = buildResumedSynthesisTurnPrompt({
 				activeWorkflowSection,
 				workflowCorrection,
