@@ -1136,6 +1136,23 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			expect(finalSummaryEntry().fullResponse).toContain('not self-reported');
 		});
 
+		it("checks with the agent's settings of the turn it follows, not of the run start", async () => {
+			const complete = await mockOnSpawnAgent();
+			mockOnSpawnAgent.mockReset().mockImplementation(async () => {
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((s) => ({ ...s, cwd: '/moved', customEnvVars: { A: '2' } })),
+				}));
+				return complete;
+			});
+			runVerify.mockResolvedValueOnce(failure('a', 3)).mockResolvedValueOnce(pass);
+			await run(verified());
+
+			expect(runVerify.mock.calls[1][0]).toMatchObject({
+				cwd: '/moved',
+				customEnvVars: { A: '2' },
+			});
+		});
+
 		it('checks a complete marker that comes without 100%', async () => {
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,

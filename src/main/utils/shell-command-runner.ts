@@ -238,6 +238,8 @@ export function runShellSpawn(
 		child.on('close', (code, exitSignal) => finishExit(code, exitSignal ?? null));
 		if (streamGraceMs !== undefined) {
 			child.on('exit', (code, exitSignal) => {
+				// The command is done; only its output is still open. It cannot time out now.
+				if (timeoutTimer) clearTimeout(timeoutTimer);
 				graceTimer = setTimeout(() => {
 					child.stdout?.destroy();
 					child.stderr?.destroy();

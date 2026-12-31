@@ -111,7 +111,7 @@ export interface SendCrossAgentRequestOptions {
 	 * transcript BEFORE that turn, so the answer is not sent twice.
 	 */
 	handoffAnswer?: string;
-	/** Drop the request unasked if it is still waiting its turn after this long. */
+	/** Drop the request unasked if it is still waiting its turn at this time (epoch ms). */
 	startBefore?: number;
 	/**
 	 * Called once with the finished answer. A typed `@mention` needs nothing here
