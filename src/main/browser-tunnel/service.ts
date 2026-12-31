@@ -19,6 +19,7 @@ import {
 	type BrowserTunnelSessionLike,
 	type BrowserTunnelStatus,
 } from '../../shared/browserTunnel';
+import { ipcErrorMessage } from '../../shared/serializeError';
 import {
 	browserPartitionAgentKey,
 	sanitizeBrowserPartitionKey,
@@ -127,6 +128,7 @@ export class BrowserTunnelService {
 	 * exists and has nobody to show it a "connecting" state.
 	 */
 	async open(partition: string, timeoutMs = OPEN_WAIT_MS): Promise<BrowserTunnelStatus> {
+		const known = this.ownersOf(partition).length > 0 || this.isTunneled(partition);
 		let status = await this.prepare(partition);
 		const deadline = Date.now() + timeoutMs;
 		while (status.route === 'remote' && status.state === 'connecting' && Date.now() < deadline) {
@@ -136,6 +138,10 @@ export class BrowserTunnelService {
 			status = this.attachProblem(partition)
 				? await this.prepare(partition)
 				: this.status(partition);
+		}
+		// Nobody's partition reads as local, but this URL was meant for the agent's machine.
+		if (known && !this.ownersOf(partition).length) {
+			throw new Error('The agent of this page was removed.');
 		}
 		return status;
 	}
@@ -174,7 +180,12 @@ export class BrowserTunnelService {
 	async retry(partition: string): Promise<BrowserTunnelStatus> {
 		const status = await this.prepare(partition);
 		const { route } = this.routeOf(partition);
-		if (route.kind === 'remote') this.ready.get(route.remoteId ?? '')?.tunnel?.retry();
+		const entry = route.kind === 'remote' ? this.ready.get(route.remoteId ?? '') : undefined;
+		// Another agent that could not be cleared holds the shared tunnel closed, and may have no
+		// view of its own to retry from.
+		for (const blocking of [...(entry?.stale ?? [])]) await this.prepare(blocking);
+		if (entry && !entry.tunnel) this.openTunnel(entry);
+		entry?.tunnel?.retry();
 		return status.route === 'local' ? status : this.status(partition);
 	}
 
@@ -204,12 +215,17 @@ export class BrowserTunnelService {
 		const failures: unknown[] = [];
 		for (const [partition] of moved) {
 			try {
-				await this.prepare(partition);
+				this.deps.onStatus({ partition, status: await this.prepare(partition) });
 			} catch (error) {
-				// It stays refused. The others still move.
+				// It stays refused, whatever its new machine's tunnel says. The others still move.
 				failures.push(error);
+				const status = this.status(partition);
+				if (status.route === 'local') continue;
+				this.deps.onStatus({
+					partition,
+					status: { ...status, state: 'down', error: ipcErrorMessage(error) },
+				});
 			}
-			this.deps.onStatus({ partition, status: this.status(partition) });
 		}
 		if (failures.length) throw failures[0];
 	}
@@ -315,11 +331,15 @@ export class BrowserTunnelService {
 	}
 
 	/** The route the partition's agent has now, and whether that agent runs on another machine. */
-	private routeOf(partition: string): { route: BrowserRoute; remote: boolean } {
+	private ownersOf(partition: string) {
 		const agentKey = browserPartitionAgentKey(partition);
-		const owners = this.deps
+		return this.deps
 			.sessions()
 			.filter((session) => sanitizeBrowserPartitionKey(session.id) === agentKey);
+	}
+
+	private routeOf(partition: string): { route: BrowserRoute; remote: boolean } {
+		const owners = this.ownersOf(partition);
 		const routes = new Map(
 			owners.map((session) => {
 				const route = browserRouteOf(session);

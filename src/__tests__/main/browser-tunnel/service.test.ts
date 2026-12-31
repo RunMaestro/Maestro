@@ -324,10 +324,45 @@ describe('BrowserTunnelService', () => {
 		expect(tunnels.r1).toHaveLength(1);
 		expect(service.status(A)).toMatchObject({ state: 'down' });
 
-		// It goes on when B leaves the remote, or when its Retry clears it.
+		// It goes on when B leaves the remote.
 		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r2')];
 		await service.prepare(B);
 		expect(tunnels.r1).toHaveLength(2);
+	});
+
+	it('clears the agent that blocks the shared tunnel when another one is retried', async () => {
+		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r1')];
+		await service.prepare(A);
+		await service.prepare(B);
+		configKeys.r1 = '2';
+		sessions.get(B)!.clearCache.mockRejectedValueOnce(new Error('disk'));
+		await expect(service.reconcile()).rejects.toThrow('disk');
+		expect(await service.retry(A)).toMatchObject({ state: 'connecting' });
+		expect(tunnels.r1).toHaveLength(2);
+		expect(service.attachProblem(B)).toBeNull();
+	});
+
+	it('reports a failed move as down, even when the new machine is reachable', async () => {
+		agents = [remoteAgent('a', 'r1'), remoteAgent('b', 'r2')];
+		await service.prepare(A);
+		await service.prepare(B);
+		tunnels.r2[0].become({ state: 'up' });
+		agents = [remoteAgent('a', 'r2'), remoteAgent('b', 'r2')];
+		sessions.get(A)!.clearCache.mockRejectedValueOnce(new Error('disk'));
+		await expect(service.reconcile()).rejects.toThrow('disk');
+		expect(onStatus).toHaveBeenLastCalledWith({
+			partition: A,
+			status: expect.objectContaining({ routeKey: 'remote:r2', state: 'down', error: 'disk' }),
+		});
+	});
+
+	it('opens nothing here when the agent is removed while its page waits', async () => {
+		agents = [remoteAgent('a', 'r1')];
+		const opened = service.open(A);
+		const refused = expect(opened).rejects.toThrow('was removed');
+		await vi.waitFor(() => expect(tunnels.r1).toHaveLength(1), { interval: 5 });
+		agents = [];
+		await refused;
 	});
 
 	it('is down with the reason when the remote no longer exists', async () => {
