@@ -46,7 +46,11 @@ import { useSessionStore, mapSessionTab } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
-import { withRestingOrphans, withRestingTurnState } from '../../../shared/aiTabTurnState';
+import {
+	foldParkedIntoOpenTabs,
+	withRestingOrphans,
+	withRestingTurnState,
+} from '../../../shared/aiTabTurnState';
 import {
 	compactRemoteSessionPairForWire,
 	trimPersistedLogs,
@@ -131,7 +135,8 @@ const prepareParkedAiTab = (tab: AITab): AITab => ({
  *
  * This is a local copy to avoid circular imports in session persistence logic.
  */
-export const prepareSessionForPersistence = (session: Session): Session => {
+export const prepareSessionForPersistence = (live: Session): Session => {
+	const session = foldParkedIntoOpenTabs(live);
 	// Filter out tabs with active wizard state - incomplete wizards should not persist
 	// When a wizard completes, wizardState is cleared (set to undefined) and the tab
 	// becomes a regular session that should persist.
@@ -320,7 +325,6 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 	const queuedOrphans = (
 		withRestingOrphans({
 			orphanedThinkingTabs,
-			aiTabs: truncatedTabs,
 			executionQueue: session.executionQueue,
 		}).orphanedThinkingTabs ?? []
 	).map(prepareParkedAiTab);

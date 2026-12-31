@@ -29,7 +29,6 @@ import type { SnoozedTabSummary } from '../../shared/snoozeCommands';
 import { generateId } from './ids';
 import {
 	closeTab,
-	foldParkedIntoOpenTabs,
 	closeFileTab,
 	closeBrowserTab,
 	getRepairedUnifiedTabOrder,
@@ -39,6 +38,7 @@ import {
 	browserTabFocusFields,
 	terminalTabFocusFields,
 } from './tabHelpers';
+import { foldParkedIntoOpenTabs } from '../../shared/aiTabTurnState';
 import { closeTerminalTab } from './terminalTabHelpers';
 import {
 	collectLeafTabRefs,

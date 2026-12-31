@@ -29,7 +29,7 @@ import { matchesNativeSessionBinding } from '../../../shared/maestro-lib/agents/
 import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
 import { DEFAULT_TAB_DEFAULTS, turnEntryIdFor } from '../../../shared/maestro-lib/agents/rules';
 import type { MessagePin } from '../../../shared/messagePins';
-import { withDeletedEntryIds, withoutDeletedEntries } from '../../../shared/messageDeletion';
+import { foldParkedIntoOpenTabs } from '../../../shared/aiTabTurnState';
 import { collectGroupMemberTabKeys } from '../../../shared/tabStripMembership';
 import { getAutoRunFolderPath } from '../existingDocsDetector';
 import { createTerminalTab, nextTerminalCoworkingId } from '../terminalTabHelpers';
@@ -1767,56 +1767,6 @@ export function closeTab(
 	return {
 		closedTab,
 		session: finalSession,
-	};
-}
-
-/**
- * A tab id is open (`aiTabs`) or parked (`orphanedThinkingTabs`), never both. With two copies, what
- * looks a tab up by id finds the idle open one, while the pill lists the busy parked one and nothing
- * can stop it. Whatever puts a tab into `aiTabs` under an id that can be parked goes through here:
- * the open copy takes over the parked one's running turn and the rows only the parked one received.
- * The same object when no tab is in both. Restoration calls it before it repairs a stored record,
- * so a missing list or an empty entry changes nothing here.
- */
-export function foldParkedIntoOpenTabs(session: Session): Session {
-	const orphans = session.orphanedThinkingTabs?.filter(Boolean);
-	if (!orphans?.length || !session.aiTabs?.length) return session;
-	const openIds = new Set(session.aiTabs.map((tab) => tab.id));
-	const parked = new Map(orphans.filter((tab) => openIds.has(tab.id)).map((tab) => [tab.id, tab]));
-	if (parked.size === 0) return session;
-	const remaining = orphans.filter((tab) => !openIds.has(tab.id));
-	return {
-		...session,
-		aiTabs: session.aiTabs.map((tab) => {
-			const copy = parked.get(tab.id);
-			if (!copy) return tab;
-			const copied = new Set(copy.logs.map((log) => log.id));
-			const deletedEntryIds =
-				tab.deletedEntryIds || copy.deletedEntryIds
-					? withDeletedEntryIds(copy.deletedEntryIds, tab.deletedEntryIds ?? [])
-					: undefined;
-			return {
-				...tab,
-				agentSessionId: tab.agentSessionId ?? copy.agentSessionId,
-				logs: withoutDeletedEntries(
-					[...copy.logs, ...tab.logs.filter((log) => !copied.has(log.id))],
-					deletedEntryIds
-				),
-				...(deletedEntryIds && { deletedEntryIds }),
-				...(tab.state !== 'busy' &&
-					copy.state === 'busy' && {
-						state: copy.state,
-						thinkingStartTime: copy.thinkingStartTime,
-						// A message queued on the closed tab can run with other settings than the open copy has.
-						turnProvider: copy.turnProvider,
-						turnModel: copy.turnModel,
-						turnEffort: copy.turnEffort,
-						turnCyberAccessProgram: copy.turnCyberAccessProgram,
-						lastReportedModel: copy.lastReportedModel,
-					}),
-			};
-		}),
-		orphanedThinkingTabs: remaining.length > 0 ? remaining : undefined,
 	};
 }
 

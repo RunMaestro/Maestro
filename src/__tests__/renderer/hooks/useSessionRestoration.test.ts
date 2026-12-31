@@ -814,6 +814,17 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(restored.aiTabs[0].logs.map((log) => log.id)).toEqual(['asked', 'reply']);
 	});
 
+	it('clears a parked list that is no list', async () => {
+		const restored = await runRestore({
+			aiTabs: [createMockAITab({ id: 'open' })],
+			activeTabId: 'open',
+			orphanedThinkingTabs: {} as any,
+		});
+
+		expect(restored.orphanedThinkingTabs).toBeUndefined();
+		expect(restored.aiTabs.map((tab) => tab.id)).toEqual(['open']);
+	});
+
 	it('restores no closed tab as running, and none that is open too', async () => {
 		const parked = (id: string) =>
 			createMockAITab({ id, state: 'busy', thinkingStartTime: 1_798_529_059_000 });

@@ -41,11 +41,8 @@ import {
 	isCueAssistSession,
 	isSynopsisSession,
 } from '../../../utils/sessionIdParser';
-import {
-	foldParkedIntoOpenTabs,
-	getActiveTab,
-	settleClosedTabCopy,
-} from '../../../utils/tabHelpers';
+import { getActiveTab, settleClosedTabCopy } from '../../../utils/tabHelpers';
+import { foldParkedIntoOpenTabs } from '../../../../shared/aiTabTurnState';
 import { resolveTurnProvider } from '../../../utils/providerTabSessions';
 import { generateId } from '../../../utils/ids';
 import { logger } from '../../../utils/logger';

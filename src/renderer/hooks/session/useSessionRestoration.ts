@@ -47,10 +47,9 @@ import {
 	ensureAgentHasVisibleTab,
 	focusAiTabInSession,
 	getRepairedUnifiedTabOrder,
-	foldParkedIntoOpenTabs,
 	getValidTabSelection,
 } from '../../utils/tabHelpers';
-import { withRestingOrphans } from '../../../shared/aiTabTurnState';
+import { foldParkedIntoOpenTabs, withRestingOrphans } from '../../../shared/aiTabTurnState';
 import { ownWizardState } from '../../utils/wizardMirror';
 import {
 	collectLeafTabRefs,
@@ -929,7 +928,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			session = withArrayTabCollections(session);
 			// A closed tab stored for its running turn has no turn any more. One that is open as well
 			// first hands over the rows only it received.
-			session = withRestingOrphans(foldParkedIntoOpenTabs(session));
+			session = withRestingOrphans(session);
 			session = restoreClientSessionView(session);
 
 			// Migration: tag snoozes parked before SnoozedTabEntry carried a kind.

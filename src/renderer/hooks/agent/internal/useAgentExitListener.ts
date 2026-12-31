@@ -43,9 +43,9 @@ import {
 	getActiveTab,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
-	foldParkedIntoOpenTabs,
 	settleClosedTabCopy,
 } from '../../../utils/tabHelpers';
+import { foldParkedIntoOpenTabs } from '../../../../shared/aiTabTurnState';
 import { summarizeAnswer } from '../../../../shared/maestro-lib/turns/summary';
 import { historyEntryTabName } from '../../../../shared/maestro-lib/store/tab-display';
 import { generateId } from '../../../utils/ids';

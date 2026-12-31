@@ -33,7 +33,8 @@ import {
 	samePersistedValue,
 } from '../../../shared/sessionPersistenceMerge';
 import { isWebDesktop } from '../../utils/runtimeContext';
-import { foldParkedIntoOpenTabs, getValidTabSelection } from '../../utils/tabHelpers';
+import { getValidTabSelection } from '../../utils/tabHelpers';
+import { foldParkedIntoOpenTabs } from '../../../shared/aiTabTurnState';
 import { keepLiveWizardTabs } from '../../utils/wizardMirror';
 import {
 	SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,

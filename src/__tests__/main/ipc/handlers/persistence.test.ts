@@ -7182,6 +7182,38 @@ describe('persistence IPC handlers', () => {
 			expect(lastSavedSessions()[0].orphanedThinkingTabs).toBeUndefined();
 		});
 
+		it('keeps the rows only the parked copy of an open tab received', async () => {
+			const row = (id: string) => ({ id, timestamp: 1, source: 'stdout', text: id });
+			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
+			await invoke(
+				'sessions:setMany',
+				[
+					makeSession({
+						aiTabs: [{ id: 'dup', state: 'idle', logs: [row('asked')] }],
+						orphanedThinkingTabs: [
+							{
+								id: 'dup',
+								state: 'busy',
+								thinkingStartTime: 5,
+								agentSessionId: 'conversation',
+								logs: [row('asked'), row('reply')],
+							},
+						],
+					}),
+				],
+				[]
+			);
+			const [saved] = lastSavedSessions();
+			expect(saved.orphanedThinkingTabs).toBeUndefined();
+			expect(saved.aiTabs).toHaveLength(1);
+			expect(saved.aiTabs[0]).toMatchObject({
+				state: 'idle',
+				thinkingStartTime: undefined,
+				agentSessionId: 'conversation',
+				logs: [row('asked'), row('reply')],
+			});
+		});
+
 		it('stores a closed tab at rest while a queued message still needs it', async () => {
 			const item = { id: 'item', type: 'message', text: 'next', tabId: 'parked' };
 			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
