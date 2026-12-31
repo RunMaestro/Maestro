@@ -1238,14 +1238,24 @@ describe('cot-export/config-store', () => {
 			expect(fs.readdirSync(dataDir)).toEqual([path.basename(storeFile())]);
 		});
 
-		it('writes by the clock the bytes a save at once writes', async () => {
+		it('writes by the clock the document a save at once writes', async () => {
+			store.setChainHead(AGENT, { folder: logs, head: HASH_A, chainSeq: 0 });
 			await runClock(PERSIST_INTERVAL_MS);
 			const byClock = fs.readFileSync(storeFile(), 'utf8');
 			store.flushSync();
 			const atOnce = fs.readFileSync(storeFile(), 'utf8');
 
-			const shape = (raw: string): string => raw.replace(/"[A-Za-z0-9+/=]{16,}"/, '"..."');
-			expect(shape(byClock)).toBe(shape(atOnce));
+			// The same layout, and inside the seal the same state but for the nonce.
+			const layout = (raw: string): string => raw.replace(/"[A-Za-z0-9+/=]{16,}"/, '"..."');
+			const opened = (raw: string): Record<string, unknown> => {
+				const sealed = Buffer.from((JSON.parse(raw) as { blob: string }).blob, 'base64');
+				const state = JSON.parse(safeStorageSeal(electronMock.safeStorage).unseal(sealed));
+				delete state.nonce;
+				return state;
+			};
+			expect(layout(byClock)).toBe(layout(atOnce));
+			expect(opened(byClock)).toEqual(opened(atOnce));
+			expect(opened(byClock)).toHaveProperty('epoch', 1);
 		});
 	});
 
@@ -1409,6 +1419,18 @@ describe('cot-export/config-store', () => {
 			setCotFailureListener(null);
 			expect(() => store.recordError(AGENT, 'The disk is full.', START + 3)).not.toThrow();
 			expect(after).toHaveBeenCalledTimes(1);
+		});
+
+		it('clears the temp file a cut-short save left behind', async () => {
+			// Above every platform's pid ceiling, so no process can hold it.
+			const leftover = path.join(dataDir, `${COT_CONFIG_STORE_NAME}.json.4194305.1.tmp`);
+			fs.writeFileSync(leftover, '');
+			const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+			fs.utimesSync(leftover, twoHoursAgo, twoHoursAgo);
+
+			getCotConfigStore();
+
+			await vi.waitFor(() => expect(fs.existsSync(leftover)).toBe(false), { interval: 5 });
 		});
 
 		it('lies in the app data folder, under the bland name, and is made once', () => {

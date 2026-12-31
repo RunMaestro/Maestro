@@ -109,6 +109,7 @@ import type {
 	CotPastChain,
 } from '../../shared/cotExport/types';
 import { corruptStorePath, createStoreDeserializer } from '../stores/corrupt-store-recovery';
+import { sweepOrphanTempFilesNowAndLater } from '../stores/deferred-writes';
 import { getLiveSessions, getSessionsStore, getSyncPath } from '../stores/getters';
 import { createKeyringAnchor, noAnchor } from '../utils/keyring-anchor';
 import type { AnchorStore } from '../utils/keyring-anchor';
@@ -1223,6 +1224,9 @@ function movedSyncPath(userDataPath: string): string | undefined {
 export function getCotConfigStore(): CotConfigStore {
 	if (_store === null) {
 		const userDataPath = app.getPath('userData');
+		// A save of the clock that a kill cut short leaves its temp file. No log
+		// line: it would name the file.
+		sweepOrphanTempFilesNowAndLater(path.join(userDataPath, `${COT_CONFIG_STORE_NAME}.json`));
 		_store = createCotConfigStore({
 			cwd: userDataPath,
 			seal: safeStorageSeal(safeStorage),
