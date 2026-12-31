@@ -105,6 +105,8 @@ export function createQueueRemoteApi() {
 				itemId?: string;
 				/** The text was one of Maestro's own commands, run for the tab: no turn started. */
 				ran?: boolean;
+				/** The tab already ran this message (a resend of its id): no turn started. */
+				answered?: boolean;
 				error?: string;
 			}
 		): void => {

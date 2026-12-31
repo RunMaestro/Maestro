@@ -3509,6 +3509,12 @@ describe('useRemoteIntegration', () => {
 					);
 					enqueue('chan-ended-copy');
 					expect(getSession()?.executionQueue).toHaveLength(queued);
+					if (queued === 0) {
+						expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
+							'chan-ended-copy',
+							expect.objectContaining({ success: true, queued: false, answered: true })
+						);
+					}
 				}
 			);
 

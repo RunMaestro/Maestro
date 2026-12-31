@@ -2103,17 +2103,24 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						text: command,
 						images: drained.images,
 					};
-					if (
-						drainedEntry &&
-						(drainedEntry.images?.length ?? 0) === (images?.length ?? 0) &&
-						(userEntryAnswered(targetTab.logs, drainedEntry, 'desktop') ||
+					if (drainedEntry && (drainedEntry.images?.length ?? 0) === (images?.length ?? 0)) {
+						// `answered`: no turn begins, so the sender must not wait for one to end.
+						const answered = userEntryAnswered(targetTab.logs, drainedEntry, 'desktop');
+						if (
+							answered ||
 							tabRunsUserEntry(targetTab.logs, drainedEntry, {
 								busy: targetTab.state === 'busy',
 								startedAt: targetTab.thinkingStartTime,
-							}))
-					) {
-						reply({ success: true, tabId: resolvedTabId, queued: false });
-						return;
+							})
+						) {
+							reply({
+								success: true,
+								tabId: resolvedTabId,
+								queued: false,
+								...(answered ? { answered: true } : {}),
+							});
+							return;
+						}
 					}
 
 					// A hosted agent's line is its host's queue: the message goes there as typed, with

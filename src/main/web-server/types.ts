@@ -786,6 +786,8 @@ export type EnqueueCommandResult = {
 	 * ran it for the tab, as the composer does, instead of starting a turn.
 	 */
 	ran?: boolean;
+	/** The tab already ran this message (a resend of its id): no turn started. */
+	answered?: boolean;
 	error?: string;
 	/** The window did not answer in time. It still has the request, so it may take it later. */
 	unknown?: boolean;

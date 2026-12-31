@@ -1214,6 +1214,11 @@ describe('web-server/web-server-factory', () => {
 				{ success: true, queued: false, ran: true },
 			],
 			[
+				'carries answered: true when the tab already ran the message',
+				{ success: true, tabId: 'tab-1', queued: false, answered: true },
+				{ success: true, queued: false, answered: true },
+			],
+			[
 				'drops an unrecognised reason instead of passing it through',
 				{ success: false, error: 'boom', reason: 'something-new' },
 				{ success: false, reason: undefined },

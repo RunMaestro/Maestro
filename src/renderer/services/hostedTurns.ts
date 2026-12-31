@@ -57,7 +57,7 @@ import {
 } from '../stores/sessionStore';
 import type { AITab, LogEntry, ModalSaveOutcome, Session, UnifiedTabRef } from '../types';
 import { mirrorTab } from '../utils/peerMirrorView';
-import type { HostTabEdit } from '../utils/hostedSession';
+import { sameImages, type HostTabEdit } from '../utils/hostedSession';
 import { normalizeMessagePins, sameMessagePins, type MessagePin } from '../../shared/messagePins';
 import { appendBlockToDraft } from '../utils/quoteSelection';
 import { closeTab, focusAiTabInSession, insertAiTabAtUnifiedIndex } from '../utils/tabHelpers';
@@ -888,12 +888,6 @@ const unconfirmedSends = new Map<string, UnconfirmedSend[]>();
 /** How long the same words sent again are taken as that message, not as a new one. */
 export const UNCONFIRMED_SEND_MS = 10 * 60_000;
 
-/** Whether `sent` is the message with this text and these images. */
-const isSameSend = (sent: UnconfirmedSend, text: string, images: readonly string[]): boolean =>
-	sent.text === text &&
-	sent.images.length === images.length &&
-	sent.images.every((image, index) => image === images[index]);
-
 /** Forget the unconfirmed messages of a tab that `settled` names. */
 function settleUnconfirmed(key: string, settled: (sent: UnconfirmedSend) => boolean): void {
 	const left = (unconfirmedSends.get(key) ?? []).filter((sent) => !settled(sent));
@@ -924,7 +918,9 @@ export function unconfirmedEntryId(
 	);
 	const now = Date.now();
 	settleUnconfirmed(key, (sent) => now - sent.at > UNCONFIRMED_SEND_MS || shown.has(sent.entryId));
-	return unconfirmedSends.get(key)?.find((sent) => isSameSend(sent, text, images))?.entryId;
+	return unconfirmedSends
+		.get(key)
+		?.find((sent) => sent.text === text && sameImages(sent.images, images))?.entryId;
 }
 
 /**
@@ -1134,12 +1130,7 @@ export async function sendHostedTurn(
 					opts.originHost,
 					unconfirmedEntryId(session, hostTabId as string, text, images)
 				);
-	// A kept message edited since its first copy was lost is another message: under that copy's id
-	// the host would take it for the one it has, and the edit would be dropped.
-	const editedSince = (unconfirmedSends.get(sendKey) ?? []).some(
-		(sent) => sent.entryId === opts.entryId && !isSameSend(sent, text, images)
-	);
-	const entryId = editedSince ? generateId() : (opts.entryId ?? sentBubbleId);
+	const entryId = opts.entryId ?? sentBubbleId;
 	// Merge context, Send to Agent, and session recovery leave context for the tab's next turn. A
 	// local send prepends it to the prompt (`takePendingMergedContext()`); the host does the same
 	// from its own tab, so it goes there first and the transcript shows only the typed message.

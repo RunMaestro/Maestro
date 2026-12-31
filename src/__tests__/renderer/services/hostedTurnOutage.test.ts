@@ -17,6 +17,7 @@ import {
 	keptForHostText,
 	sendTakenItemToHost,
 } from '../../../renderer/services/hostedQueuedTurn';
+import { editQueuedItem } from '../../../renderer/services/queuedPrompt';
 import { interruptTurn } from '../../../renderer/services/turnInterrupt';
 import { sendHostedTurn } from '../../../renderer/services/hostedTurns';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
@@ -487,43 +488,69 @@ describe('a message sent while the link is down is kept for a retry', () => {
 	});
 
 	describe('a message kept after its first receipt was lost', () => {
-		/** Send it, lose the receipt, keep it while the host is away, and let the retry fire. */
-		async function keepAfterLostReceipt(text: string) {
-			const session = seed('hosted');
-			act$.mockResolvedValueOnce({ ok: false, code: 'timeout', unknown: true, error: 'No.' });
-			await sendHostedTurn(session, 't1', text, []);
-			keepTurnForHost(session.id, message('m1', text), UNAVAILABLE.error);
-			const entry = getRetryEntry(session.id, 't1')!;
-			useRetryStore.getState().setEntry(entry.key, { ...entry, status: 'in-flight' });
-			act$.mockResolvedValue({
-				ok: true,
-				result: { kind: 'send', receipt: { status: 'started' } },
-			});
-			return session;
-		}
+		const LOST = { ok: false, code: 'timeout', unknown: true, error: 'No answer.' };
+		const connect = (connection: 'lost' | 'connected') => {
+			const { box } = usePeerMirrorStore.getState().peers;
+			usePeerMirrorStore.getState().hydrate([{ ...box, connection }]);
+			syncHostedAgents();
+		};
 		const sentIds = () =>
 			act$.mock.calls
 				.filter(([, , action]) => action?.kind === 'send')
 				.map(([, , action]) => action.entryId as string);
+		const bubbleIds = () =>
+			useSessionStore
+				.getState()
+				.sessions[0].aiTabs[0].logs.filter((entry) => entry.keptForHost)
+				.map((entry) => entry.id);
 
-		it('goes again after the reconnect under the id of its first copy', async () => {
-			const session = await keepAfterLostReceipt('sent before the drop');
-			await sendTakenItemToHost(session.id, queue()[0]);
-			await flush();
-			expect(sentIds()).toHaveLength(2);
+		/** Send it and lose the receipt with the link, then keep it while the host is away. */
+		async function keepAfterLostReceipt(text: string) {
+			const session = seed('hosted');
+			act$.mockResolvedValue(LOST);
+			await sendHostedTurn(session, 't1', text, []);
+			connect('lost');
+			keepTurnForHost(session.id, message('m1', text), UNAVAILABLE.error);
+			return session;
+		}
+
+		it('goes again on its own when the host reconnects, under the id of its first copy', async () => {
+			await keepAfterLostReceipt('sent before the drop');
+			connect('connected');
+			await vi.waitFor(() => expect(sentIds()).toHaveLength(2), { interval: 5 });
+			expect(sentIds()[0]).toEqual(expect.any(String));
 			expect(sentIds()[1]).toBe(sentIds()[0]);
 		});
 
-		it('goes under an id of its own once its images were edited, so the host keeps the edit', async () => {
+		it('takes one new id when edited, and keeps it through another lost receipt', async () => {
 			const session = await keepAfterLostReceipt('look at this one');
-			await sendTakenItemToHost(session.id, {
-				...queue()[0],
-				images: ['data:image/png;base64,AA'],
+			const edit = { text: 'look at this one', images: ['data:image/png;base64,AA'] };
+			expect(editQueuedItem(session.id, 'm1', edit)).toBe(true);
+			const edited = queue()[0].keptEntryId;
+			expect(bubbleIds()).toEqual([edited]);
+
+			usePeerMirrorStore
+				.getState()
+				.hydrate([{ ...usePeerMirrorStore.getState().peers.box, connection: 'connected' }]);
+			await sendTakenItemToHost(session.id, queue()[0]);
+			await sendTakenItemToHost(session.id, queue()[0]);
+			expect(sentIds()).toEqual([expect.any(String), edited, edited]);
+			expect(edited).not.toBe(sentIds()[0]);
+		});
+
+		it('takes a new id when one image is swapped for another', async () => {
+			const session = seed('hosted');
+			const kept = { ...message('m1', 'this one'), images: ['data:image/png;base64,AA'] };
+			keepTurnForHost(session.id, kept, UNAVAILABLE.error);
+			const first = queue()[0].keptEntryId;
+			editQueuedItem(session.id, 'm1', { text: 'this one', turnSettings: {} });
+			expect(queue()[0].keptEntryId).toBe(first);
+			editQueuedItem(session.id, 'm1', {
+				text: 'this one',
+				images: ['data:image/png;base64,BB'],
 			});
-			await flush();
-			expect(sentIds()).toHaveLength(2);
-			expect(sentIds()[1]).toEqual(expect.any(String));
-			expect(sentIds()[1]).not.toBe(sentIds()[0]);
+			expect(queue()[0].keptEntryId).not.toBe(first);
+			expect(bubbleIds()).toEqual([queue()[0].keptEntryId]);
 		});
 	});
 

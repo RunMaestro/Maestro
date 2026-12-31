@@ -689,14 +689,29 @@ export function editQueuedItem(
 			byPerson,
 		};
 		const { crossAgent, slashCommand } = resolveQueuedItemEdit(s, itemId, patch);
+		const executionQueue = applyQueuedItemEdit(
+			s.executionQueue,
+			itemId,
+			patch,
+			crossAgent,
+			slashCommand
+		);
+		// The bubble of a message kept for its host goes by the item's id: it follows an edit.
+		const bubbleId = item.keptEntryId;
+		const editedId = executionQueue.find((queued) => queued.id === itemId)?.keptEntryId;
+		if (!bubbleId || !editedId || editedId === bubbleId) return { ...s, executionQueue };
 		return {
 			...s,
-			executionQueue: applyQueuedItemEdit(
-				s.executionQueue,
-				itemId,
-				patch,
-				crossAgent,
-				slashCommand
+			executionQueue,
+			aiTabs: s.aiTabs.map((tab) =>
+				tab.id === item.tabId
+					? {
+							...tab,
+							logs: tab.logs.map((entry) =>
+								entry.id === bubbleId && entry.keptForHost ? { ...entry, id: editedId } : entry
+							),
+						}
+					: tab
 			),
 		};
 	});

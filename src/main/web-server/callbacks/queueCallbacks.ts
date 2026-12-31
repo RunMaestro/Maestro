@@ -99,6 +99,7 @@ export function registerQueueCallbacks(
 							queueLength: typeof r.queueLength === 'number' ? r.queueLength : undefined,
 							itemId: typeof r.itemId === 'string' ? r.itemId : undefined,
 							...(r.ran === true ? { ran: true } : {}),
+							...(r.answered === true ? { answered: true } : {}),
 							error: typeof r.error === 'string' ? r.error : undefined,
 							reason: parseEnqueueFailureReason(r.reason),
 						};
