@@ -147,6 +147,18 @@ describe('buildRestartEntries', () => {
 		expect(buildRestartEntries('quit', 999_999)[0].elapsedMs).toBe(60_000);
 	});
 
+	it('saves the tasks already checked when the run first started', () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/folder');
+		setRuns({ 'agent-a': runState({ initialCompletedTasks: 4, completedTasksAcrossAllDocs: 9 }) });
+		expect(buildRestartEntries('update')[0].initialCompletedTasks).toBe(4);
+	});
+
+	it('saves no task baseline for a run that has none', () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/folder');
+		setRuns({ 'agent-a': runState({ initialCompletedTasks: undefined }) });
+		expect(buildRestartEntries('update')[0]).not.toHaveProperty('initialCompletedTasks');
+	});
+
 	it('saves the Usage Dashboard row the run records into', () => {
 		trackAutoRunLaunch('agent-a', docConfig, '/folder');
 		noteAutoRunStatsId('agent-a', 'row-1');

@@ -107,7 +107,7 @@ export function CommandAccordionCard({
 				<>
 					<button
 						onClick={onToggleExpand}
-						className="w-full px-3 py-2.5 flex items-center justify-between hover:bg-white/5 transition-colors"
+						className="w-full px-3 py-2.5 flex phone:flex-wrap items-center justify-between gap-x-2 hover:bg-white/5 transition-colors"
 					>
 						<div className="flex items-center gap-2">
 							{isExpanded ? (
@@ -115,13 +115,16 @@ export function CommandAccordionCard({
 							) : (
 								<ChevronRight className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 							)}
-							<span className="font-mono font-bold text-sm" style={{ color: theme.colors.accent }}>
+							<span
+								className="font-mono font-bold text-sm whitespace-nowrap"
+								style={{ color: theme.colors.accent }}
+							>
 								{commandLabel ?? command}
 							</span>
 							{badges}
 						</div>
 						<span
-							className="text-xs truncate max-w-[300px]"
+							className="text-xs text-left truncate max-w-[300px] phone:pl-5"
 							style={{ color: theme.colors.textDim }}
 						>
 							{descriptionLabel}

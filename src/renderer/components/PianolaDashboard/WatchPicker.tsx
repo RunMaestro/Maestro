@@ -322,7 +322,7 @@ export function WatchPicker({
 						</select>
 						<span className="pnl-meta block mt-1">
 							Only used while a decision profile is saved. That is a summary of how you tend to
-							answer. You can read it and switch judging off under Rules.
+							answer. You can read it and switch judging off under Instructions.
 						</span>
 					</label>
 					<label>

@@ -63,7 +63,7 @@ interface FederationStationsIpc {
 	onStationsChanged?: (handler: (links: LinkedStationRecord[]) => void) => () => void;
 }
 
-interface StationLink {
+export interface StationLink {
 	remoteId: string;
 	name: string;
 	peerId?: string;

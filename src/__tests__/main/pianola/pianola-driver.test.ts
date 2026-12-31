@@ -550,5 +550,46 @@ describe('which model reads', () => {
 			manager
 		);
 		expect(local).toEqual({ mode: 'local', model: 'qwen3', endpoint: 'http://127.0.0.1:11434' });
+		expect(
+			resolveReaderChoice({ mode: 'strong' }, { toolType: 'omp', customModel: 'anthropic/claude' })
+		).toMatchObject({ model: 'anthropic/claude-opus-4-6' });
+	});
+
+	it('treats TDD code-edit plus retest turns as progress and injects bounded advisory memory', async () => {
+		const prevFail = {
+			...finished('prev'),
+			timestamp: at(5),
+			dispatched: true,
+			decision: { action: 'auto_answer', answer: 'Fix test', matchedRuleId: null, reason: '' },
+			drive: {
+				version: 1,
+				outcome: 'send',
+				kind: 'continue',
+				reason: '',
+				progressed: true,
+				failing: 'npm test',
+			},
+		} as PianolaDecisionRecord;
+		const { actions, driver } = setUp({
+			reply: 'Fixed 3 tests, 1 remaining.',
+			did: [edited('/p/a.ts'), ran('npm test', '1 failed', true)],
+			log: [prevFail],
+		});
+		const recall = vi.fn(async () => 'Prefer bun over npm in this repo.');
+		const driverWithMemory = new PianolaDriver({ ...actions, recall });
+		driverWithMemory.take('d');
+		await vi.waitFor(() => expect(actions.send).toHaveBeenCalledTimes(1));
+		expect(recall).toHaveBeenCalledWith('Fix it.\nAdd a test.', '/p');
+		expect(actions.read).toHaveBeenCalledWith(
+			expect.objectContaining({ memories: 'Prefer bun over npm in this repo.' }),
+			expect.anything()
+		);
+		expect(actions.send).toHaveBeenCalledWith(
+			'd',
+			expect.any(String),
+			expect.objectContaining({ progressed: true, edited: true, failing: 'npm test' }),
+			false
+		);
+		void driver;
 	});
 });

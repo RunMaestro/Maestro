@@ -8,12 +8,15 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 
 import type { TunnelStatus } from '../../hooks/remote/useLiveOverlay';
 import { openUrl } from '../../utils/openUrl';
+import { useModalStore } from '../../stores/modalStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
-import { isImeComposing } from '../../utils/ime';
 import type { NamedTunnelSummary } from '../../../shared/liveMode';
 import { NamedTunnelSection } from './NamedTunnelSection';
 import { StableLinkSection } from './StableLinkSection';
+import { HttpsSection } from './HttpsSection';
+import { PortField } from './PortField';
 import type { StableLinkAction, StableLinkSummary } from '../../../shared/stableLink';
+import { toHttpsUrl, type WebHttpsChange, type WebHttpsStatus } from '../../../shared/webHttps';
 
 /**
  * "On" in this panel is green rather than the theme accent: the URL, the dot
@@ -52,6 +55,9 @@ interface LiveOverlayPanelProps {
 	saveNamedTunnel: (input: { hostname: string; tunnel: string } | null) => Promise<string | null>;
 	stableLink: StableLinkSummary | null;
 	changeStableLink: (action: StableLinkAction) => Promise<string | null>;
+	/** Null until main has answered. */
+	https: WebHttpsStatus | null;
+	changeHttps: (change: WebHttpsChange) => Promise<string | null>;
 }
 
 export const LiveOverlayPanel = memo(function LiveOverlayPanel({
@@ -81,11 +87,11 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 	saveNamedTunnel,
 	stableLink,
 	changeStableLink,
+	https,
+	changeHttps,
 }: LiveOverlayPanelProps) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [isPersistPending, setIsPersistPending] = useState(false);
-	const [isOpeningPairing, setIsOpeningPairing] = useState(false);
-	const [pairingError, setPairingError] = useState('');
 	const [editingNamedTunnel, setEditingNamedTunnel] = useState(false);
 	const [position, setPosition] = useState<{
 		top: number;
@@ -122,6 +128,14 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 		await restartTunnel();
 	}, [isLiveMode, restartWebServer, restartTunnel]);
 
+	// After a port setting changed: give it a moment to reach main first.
+	const restartIfLive = () => {
+		if (isLiveMode) setTimeout(() => void handleServerRestart(), 100);
+	};
+
+	// Built from the HTTP address, which follows the machine between networks.
+	const localUrl = https?.url ? toHttpsUrl(webInterfaceUrl, https.port) : webInterfaceUrl;
+
 	// With the stable link on, the Remote URL and its QR code are the fixed
 	// runmaestro.ai link, not this run's trycloudflare.com address. A named
 	// tunnel already has a fixed address of its own.
@@ -140,21 +154,6 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 			setIsPersistPending(false);
 		}
 	}, [setPersistentWebLink, persistentWebLink]);
-
-	const handleOpenLitePairing = useCallback(async () => {
-		if (isOpeningPairing) return;
-		setIsOpeningPairing(true);
-		setPairingError('');
-		try {
-			await window.maestro.webserver.openLitePairing();
-		} catch (error) {
-			setPairingError(
-				error instanceof Error ? error.message : 'Could not open Remote Desktop Access.'
-			);
-		} finally {
-			setIsOpeningPairing(false);
-		}
-	}, [isOpeningPairing]);
 
 	return (
 		<div
@@ -371,6 +370,16 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 						/>
 					)}
 
+					{https && (
+						<HttpsSection
+							theme={theme}
+							https={https}
+							changeHttps={changeHttps}
+							activeColor={LIVE_ON_COLOR}
+							setCopyFlash={setCopyFlash}
+						/>
+					)}
+
 					{/* Custom Port Toggle */}
 					<div>
 						<div className="flex items-center justify-between gap-2">
@@ -394,9 +403,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 								checked={webInterfaceUseCustomPort}
 								onChange={(next) => {
 									setWebInterfaceUseCustomPort(next);
-									if (isLiveMode) {
-										setTimeout(() => void handleServerRestart(), 100);
-									}
+									restartIfLive();
 								}}
 								theme={theme}
 								activeColor={LIVE_ON_COLOR}
@@ -405,64 +412,17 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 							/>
 						</div>
 
-						{/* Port Input (shown when custom port is enabled) */}
 						{webInterfaceUseCustomPort && (
-							<div className="mt-2">
-								<div className="flex items-center gap-2">
-									<input
-										type="text"
-										inputMode="numeric"
-										pattern="[0-9]*"
-										value={webInterfaceCustomPort}
-										onChange={(e) => {
-											const raw = e.target.value.replace(/[^0-9]/g, '');
-											if (raw === '') {
-												setWebInterfaceCustomPort(0);
-											} else {
-												const value = parseInt(raw, 10);
-												if (!isNaN(value)) {
-													setWebInterfaceCustomPort(value);
-												}
-											}
-										}}
-										onBlur={() => {
-											const clampedPort = Math.max(1024, Math.min(65535, webInterfaceCustomPort));
-											if (clampedPort !== webInterfaceCustomPort) {
-												setWebInterfaceCustomPort(clampedPort);
-											}
-											if (isLiveMode) {
-												void handleServerRestart();
-											}
-										}}
-										onKeyDown={(e) => {
-											if (isImeComposing(e)) return;
-											if (e.key === 'Enter') {
-												const clampedPort = Math.max(1024, Math.min(65535, webInterfaceCustomPort));
-												if (clampedPort !== webInterfaceCustomPort) {
-													setWebInterfaceCustomPort(clampedPort);
-												}
-												if (isLiveMode) {
-													void handleServerRestart();
-												}
-												(e.target as HTMLInputElement).blur();
-											}
-										}}
-										className="flex-1 px-2 py-1 text-xs-plus font-mono rounded border outline-none"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-										placeholder="8080"
-									/>
-								</div>
-								<div
-									className="text-3xs mt-1"
-									style={{ color: theme.colors.textDim, opacity: 0.7 }}
-								>
-									{isLiveMode ? 'Press Enter or click away to apply' : 'Port range: 1024-65535'}
-								</div>
-							</div>
+							<PortField
+								theme={theme}
+								port={webInterfaceCustomPort}
+								onCommit={(port) => {
+									setWebInterfaceCustomPort(port);
+									restartIfLive();
+								}}
+								ariaLabel="Custom port number"
+								hint={isLiveMode ? 'Press Enter or click away to apply' : 'Port range: 1024-65535'}
+							/>
 						)}
 					</div>
 				</div>
@@ -475,17 +435,18 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 							className={`flex-1 text-xs-plus font-mono truncate select-all ${
 								activeUrlTab === 'local' ? 'text-green-400' : 'text-blue-400'
 							}`}
-							title={activeUrlTab === 'local' ? webInterfaceUrl : remoteUrl || ''}
+							title={activeUrlTab === 'local' ? localUrl : remoteUrl || ''}
 						>
-							{(activeUrlTab === 'local' ? webInterfaceUrl : remoteUrl || '').replace(
-								/^https?:\/\//,
+							{(activeUrlTab === 'local' ? localUrl : remoteUrl || '').replace(
+								// "https://" stays on the local address: it is what tells the two apart.
+								activeUrlTab === 'local' ? /^http:\/\// : /^https?:\/\//,
 								''
 							)}
 						</div>
 						<button
 							type="button"
 							onClick={() => {
-								const url = activeUrlTab === 'local' ? webInterfaceUrl : remoteUrl;
+								const url = activeUrlTab === 'local' ? localUrl : remoteUrl;
 								if (url) {
 									safeClipboardWrite(url);
 									setCopyFlash(
@@ -505,7 +466,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 						<button
 							type="button"
 							onClick={() => {
-								const url = activeUrlTab === 'local' ? webInterfaceUrl : remoteUrl;
+								const url = activeUrlTab === 'local' ? localUrl : remoteUrl;
 								if (url) openUrl(url);
 							}}
 							className="p-1.5 rounded hover:bg-white/10 transition-colors shrink-0"
@@ -519,7 +480,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 					<div className="relative">
 						<div className="p-2 rounded" style={{ backgroundColor: 'white' }}>
 							<QRCodeSVG
-								value={activeUrlTab === 'local' ? webInterfaceUrl : remoteUrl || webInterfaceUrl}
+								value={activeUrlTab === 'local' ? localUrl : remoteUrl || localUrl}
 								size={220}
 								bgColor="#FFFFFF"
 								fgColor="#000000"
@@ -609,7 +570,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 					<button
 						type="button"
 						onClick={() => {
-							const url = activeUrlTab === 'local' ? webInterfaceUrl : tunnelUrl;
+							const url = activeUrlTab === 'local' ? localUrl : tunnelUrl;
 							if (url) openUrl(url);
 						}}
 						className="mt-3 w-full py-1.5 rounded text-2xs font-medium transition-colors hover:bg-white/10 border"
@@ -663,9 +624,11 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 							<button
 								type="button"
 								aria-label="Pair for Remote Desktop Access"
-								disabled={isOpeningPairing}
-								onClick={() => void handleOpenLitePairing()}
-								className="px-2.5 py-1 rounded text-2xs font-medium border flex items-center gap-1.5 shrink-0 transition-colors hover:bg-white/10 disabled:opacity-50"
+								onClick={() => {
+									setLiveOverlayOpen(false);
+									useModalStore.getState().openModal('remoteDesktopAccess');
+								}}
+								className="px-2.5 py-1 rounded text-2xs font-medium border flex items-center gap-1.5 shrink-0 transition-colors hover:bg-white/10"
 								style={{
 									color: theme.colors.textMain,
 									borderColor: theme.colors.border,
@@ -676,11 +639,6 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 								<span>Pair</span>
 							</button>
 						</div>
-						{pairingError && (
-							<p role="alert" className="text-2xs mt-1.5" style={{ color: theme.colors.error }}>
-								{pairingError}
-							</p>
-						)}
 					</div>
 				)}
 			</div>

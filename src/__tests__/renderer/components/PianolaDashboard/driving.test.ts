@@ -62,13 +62,23 @@ describe('what the page says about driven work', () => {
 	});
 
 	it('lists a choice it made with what the agent then did, and says when nothing was checked', () => {
-		const done = decided('two', 21, { outcome: 'done' });
+		const done = decided('two', 21, {
+			outcome: 'done',
+			diffSummary: '3 files changed, 42 insertions(+)',
+			prUrl: 'https://github.com/RunMaestro/Maestro/pull/2504',
+			prNumber: 2504,
+			prChecks: 'pass',
+		});
 		const { moving, finished } = deriveDriving([session('idle', chat)], [pick, done], NOW);
 		expect(moving).toEqual([]);
 		expect(finished).toMatchObject([
 			{
 				goal: 'Finish the hero.',
 				unchecked: true,
+				diffSummary: '3 files changed, 42 insertions(+)',
+				prUrl: 'https://github.com/RunMaestro/Maestro/pull/2504',
+				prNumber: 2504,
+				prChecks: 'pass',
 				decided: [
 					{ id: 'one', question: 'Red or green?', took: 'I took green, like the buttons.' },
 				],
@@ -81,6 +91,24 @@ describe('what the page says about driven work', () => {
 		expect(deriveDriving([session('idle', chat)], [pick, waits], NOW).finished).toEqual([]);
 		const told = decided('three', 11, { outcome: 'done', progressed: false });
 		expect(deriveDriving([session('idle', chat.slice(0, 2))], [told], NOW).finished).toEqual([]);
+	});
+
+	it('uses worktreeBranch or current-branch lookup and never guesses from gitBranches[0]', () => {
+		const ordinary = {
+			...session('busy', chat),
+			gitBranches: ['other-branch', 'main'],
+		} as unknown as Session;
+		expect(deriveDriving([ordinary], [pick], NOW).moving[0].branch).toBeUndefined();
+		expect(
+			deriveDriving([ordinary], [pick], NOW, (id) => (id === 'a' ? 'feat/current' : undefined))
+				.moving[0].branch
+		).toBe('feat/current');
+
+		const worktree = {
+			...ordinary,
+			worktreeBranch: 'feat/worktree',
+		} as unknown as Session;
+		expect(deriveDriving([worktree], [pick], NOW).moving[0].branch).toBe('feat/worktree');
 	});
 
 	it('adds up what reading cost, and does not guess it', () => {

@@ -285,6 +285,13 @@ export interface CrossAgentRequest {
 	 * question to answer. Absent for a consult.
 	 */
 	handoffAnswer?: string;
+	/**
+	 * How long this request may wait behind an earlier consult on the same consult
+	 * tab before it is dropped unasked. Set by a caller that stops listening at a
+	 * known time (`maestro-cli ask --timeout`), so no provider process is started
+	 * for an answer nobody will read. Absent: it waits until its turn comes.
+	 */
+	startWithinMs?: number;
 	/** When the request was created (epoch ms). */
 	createdAt: number;
 }

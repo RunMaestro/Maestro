@@ -68,6 +68,7 @@ import {
 	settleHostedWizardTab,
 	startHostedConversation,
 } from '../../services/hostedTurns';
+import { renameTabThroughDesktop } from '../../services/desktopTabEdit';
 import { generateId } from '../../utils/ids';
 import { getSlashCommandDescription } from '../../constants/app';
 import { validateNewSession } from '../../utils/sessionValidation';
@@ -1434,6 +1435,13 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			// the placeholder the wizard opened on.
 			const tabName = subfolderName || activeTabLocal.name || WIZARD_TAB_PLACEHOLDER_NAME;
 			const activeTabId = activeTabLocal.id;
+
+			// Before the update below, so a refusal restores the name the tab had.
+			if (isWebDesktop() && subfolderName) {
+				void renameTabThroughDesktop(currentSession.id, activeTabId, subfolderName, {
+					automatic: true,
+				});
+			}
 
 			updateSessionWith(currentSession.id, (s) => ({
 				...withAutoRunPointer(s),

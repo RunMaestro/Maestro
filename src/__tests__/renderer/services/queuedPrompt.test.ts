@@ -121,6 +121,20 @@ describe('buildQueuedMessageItem', () => {
 		expect(item.turnSettings).toBeDefined();
 	});
 
+	it("runs at the caller's model and effort only where the tab picks none", () => {
+		const session = seed();
+		const turnDefaults = { model: 'haiku', effort: 'low' };
+		const build = (customModel?: string) =>
+			buildQueuedMessageItem({
+				session,
+				tab: { ...session.aiTabs[1], customModel },
+				text: 'hi',
+				turnDefaults,
+			}).turnSettings;
+		expect(build()).toMatchObject({ model: 'haiku', effort: 'low' });
+		expect(build('opus')).toMatchObject({ model: 'opus', effort: 'low' });
+	});
+
 	it('marks an item queued from a read-only tab', () => {
 		const session = seed({
 			aiTabs: [createMockAITab({ id: 'a', name: 'Alpha', readOnlyMode: true })],

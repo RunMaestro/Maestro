@@ -237,7 +237,7 @@ export function CsvTableRenderer({
 	}
 
 	return (
-		<div className="csv-table-renderer flex flex-col flex-1 min-h-0" style={{ padding: '16px' }}>
+		<div className="csv-table-renderer flex flex-col flex-1 min-h-0 p-4 phone:p-0">
 			{isTruncated && (
 				<div
 					className="shrink-0 px-4 py-2 mb-3 flex items-center gap-2 text-sm rounded"
@@ -282,7 +282,10 @@ export function CsvTableRenderer({
 					}
 				/>
 			</div>
-			<div className="mt-2 text-xs flex items-center gap-2" style={{ color: theme.colors.textDim }}>
+			<div
+				className="mt-2 text-xs flex flex-wrap items-center gap-2"
+				style={{ color: theme.colors.textDim }}
+			>
 				<span>
 					{query
 						? `${filteredRows.length.toLocaleString()} of ${totalDataRows.toLocaleString()} rows match`
@@ -290,7 +293,9 @@ export function CsvTableRenderer({
 					× {columnCount} columns
 				</span>
 				{sortedRows.length > 0 && (
-					<span style={{ opacity: 0.7 }}>· double-click a row to see it vertically</span>
+					<span className="phone:hidden" style={{ opacity: 0.7 }}>
+						· double-click a row to see it vertically
+					</span>
 				)}
 			</div>
 

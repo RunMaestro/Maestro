@@ -481,7 +481,7 @@ const TabRow = memo(function TabRow({ stat, theme, isOdd, sortKey }: TabRowProps
 		// No hover highlight: a row does nothing when clicked, so it must not
 		// look like it would.
 		<tr style={{ backgroundColor: restingBackground }} data-testid="tab-row">
-			<td className="px-3 py-2 max-w-[260px]">
+			<td className="px-3 py-2 max-w-[260px] phone:max-w-[140px]">
 				<div className="flex items-center gap-2 min-w-0">
 					<span
 						className="flex-shrink-0 w-2 h-2 rounded-full"

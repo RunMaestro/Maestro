@@ -85,6 +85,25 @@ function parseRetry(raw: unknown): TurnRetry | undefined {
 	};
 }
 
+/** The rows saved for one agent. A row that is not a message is left out. */
+export function parseSavedRows<T extends QueueItem>(
+	rows: readonly unknown[],
+	parseItem: (raw: Record<string, unknown>) => T | undefined
+): SavedWaitingTurn<T>[] {
+	return rows.flatMap((row): SavedWaitingTurn<T>[] => {
+		const item = isRecord(row) && isRecord(row.item) ? parseItem(row.item) : undefined;
+		if (!item) return [];
+		const retry = parseRetry((row as Record<string, unknown>).retry);
+		return [
+			{
+				item,
+				...((row as Record<string, unknown>).starting === true ? { starting: true as const } : {}),
+				...(retry?.itemId === item.id ? { retry } : {}),
+			},
+		];
+	});
+}
+
 export function createWaitingTurnsStore<T extends QueueItem>(options: {
 	userDataDir: string;
 	fence(): DataDirVerdict;
@@ -168,19 +187,7 @@ export function createWaitingTurnsStore<T extends QueueItem>(options: {
 			written = text;
 			for (const [agentId, rows] of Object.entries(saved)) {
 				if (!Array.isArray(rows)) continue;
-				const turns = rows.flatMap((row): SavedWaitingTurn<T>[] => {
-					const item =
-						isRecord(row) && isRecord(row.item) ? options.parseItem(row.item) : undefined;
-					if (!item) return [];
-					const retry = parseRetry(row.retry);
-					return [
-						{
-							item,
-							...(row.starting === true ? { starting: true as const } : {}),
-							...(retry?.itemId === item.id ? { retry } : {}),
-						},
-					];
-				});
+				const turns = parseSavedRows(rows, options.parseItem);
 				loaded.set(agentId, turns);
 				agents.set(agentId, turns);
 			}

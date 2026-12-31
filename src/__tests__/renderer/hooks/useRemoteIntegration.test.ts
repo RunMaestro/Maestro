@@ -26,6 +26,7 @@ import {
 	handleConcertoDesignerMessage,
 	registerConcertoDesignerFrame,
 } from '../../../renderer/components/Concerto/concertoDesignerBridge';
+import { markTabUnreadThroughDesktop } from '../../../renderer/services/desktopTabEdit';
 import { planCrossAgentMentions } from '../../../renderer/services/crossAgentMentions';
 import { runCrossAgentAsk } from '../../../renderer/services/crossAgentAsk';
 import { steerQueuedItem } from '../../../renderer/services/chatSteering';
@@ -175,6 +176,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteMessagePinCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteClearAgentErrorsHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	let onRemoteRefreshSessionHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
@@ -235,7 +239,8 @@ describe('useRemoteIntegration', () => {
 				turnOverrides?: import('../../../shared/maestro-lib/client/types').TurnOverrides,
 				agentText?: import('../../../shared/maestro-lib/client/types').TurnAgentText,
 				entryId?: string,
-				originHost?: string
+				originHost?: string,
+				automated?: boolean
 		  ) => void)
 		| undefined;
 	let onRemoteSetQueueItemPausedHandler:
@@ -348,6 +353,7 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteMessagePinCommandResponse',
 		'sendRemoteDeleteMessageResponse',
 		'sendRemoteRefreshSessionResponse',
+		'sendRemoteClearAgentErrorsResponse',
 		'sendRemoteSummarizeContextResponse',
 		'sendRemoteMergeContextResponse',
 		'sendRemoteTransferContextResponse',
@@ -438,6 +444,7 @@ describe('useRemoteIntegration', () => {
 			(h) => (onRemoteDeleteMessageHandler = h)
 		),
 		onRemoteRefreshSession: captureSub((h) => (onRemoteRefreshSessionHandler = h)),
+		onRemoteClearAgentErrors: captureSub((h) => (onRemoteClearAgentErrorsHandler = h)),
 		onRemoteSummarizeContext: captureSub((h) => (contextOpHandlers.compact = h)),
 		onRemoteMergeContext: captureSub((h) => (contextOpHandlers.merge = h)),
 		onRemoteTransferContext: captureSub((h) => (contextOpHandlers.transfer = h)),
@@ -1298,6 +1305,7 @@ describe('useRemoteIntegration', () => {
 			renderHook(() => useRemoteIntegration(deps));
 
 			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [tab]);
 				onRemoteSelectTabHandler?.('session-1', 'tab-1', [
 					{
 						...tab,
@@ -1466,6 +1474,38 @@ describe('useRemoteIntegration', () => {
 			]);
 		});
 
+		// A tab closed or snoozed mid-turn in the browser is parked there, and comes back open while the
+		// desktop still has it. The desktop's tab is the one that counts, and its rows load from there.
+		it('drops the parked copy of a tab the desktop still has open', () => {
+			const host = createMockTab({ id: 'host' });
+			const parked = createMockTab({
+				id: 'parked',
+				state: 'busy',
+				thinkingStartTime: 5,
+				logs: [{ id: 'reply', timestamp: 1, source: 'stdout', text: 'par' }],
+			});
+			const gone = createMockTab({ id: 'gone', state: 'busy' });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [host],
+				activeTabId: host.id,
+				orphanedThinkingTabs: [parked, gone],
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: session.id });
+			renderHook(() => useRemoteIntegration(deps));
+			act(() =>
+				onRemoteSelectTabHandler?.(session.id, host.id, [host, createMockTab({ id: 'parked' })])
+			);
+
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === session.id)!;
+			expect(updated.aiTabs.map((tab) => [tab.id, tab.state])).toEqual([
+				['host', 'idle'],
+				['parked', 'idle'],
+			]);
+			expect(updated.deferredContent?.tabIds).toEqual(['parked']);
+			expect(updated.orphanedThinkingTabs?.map((tab) => tab.id)).toEqual(['gone']);
+		});
+
 		it('preserves a client-only active wizard when the host inventory omits it', () => {
 			const host = createMockTab({ id: 'host' });
 			const wizard = createMockTab({
@@ -1562,6 +1602,103 @@ describe('useRemoteIntegration', () => {
 			});
 
 			expect(useSessionStore.getState().sessions[0].activeTabId).toBe('visible-tab');
+		});
+
+		it('keeps the terminal in front when the remembered AI tab was closed', () => {
+			const tabs = ['tab-1', 'tab-2'].map((id) => createMockTab({ id }));
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: tabs,
+				activeTabId: 'tab-2',
+				terminalTabs: [{ id: 'term-1' }] as any,
+				activeTerminalTabId: 'term-1',
+				inputMode: 'terminal',
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [tabs[0]]);
+			});
+
+			expect(useSessionStore.getState().sessions[0]).toMatchObject({
+				activeTabId: 'tab-1',
+				activeTerminalTabId: 'term-1',
+				inputMode: 'terminal',
+			});
+		});
+
+		it('keeps what the browser user changed when a frame repeats the old values', () => {
+			const tabs = ['tab-1', 'tab-2'].map((id) =>
+				createMockTab({ id, name: `Name ${id}`, hasUnread: id === 'tab-2' })
+			);
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: tabs,
+				activeTabId: 'tab-1',
+				unifiedTabOrder: tabs.map((tab) => ({ type: 'ai' as const, id: tab.id })),
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', tabs);
+			});
+			// The browser user reads, renames and stars tab-2.
+			act(() => {
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((s) => ({
+						...s,
+						aiTabs: s.aiTabs.map((tab) =>
+							tab.id === 'tab-2'
+								? { ...tab, name: 'Renamed here', starred: true, hasUnread: false }
+								: tab
+						),
+					})),
+				}));
+			});
+			// Another tab starts a turn on the desktop, which sends every tab again.
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [{ ...tabs[0], state: 'busy' }, tabs[1]]);
+			});
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.aiTabs.map((tab) => tab.id)).toEqual(['tab-1', 'tab-2']);
+			expect(updated.aiTabs[0].state).toBe('busy');
+			expect(updated.aiTabs[1]).toMatchObject({
+				name: 'Renamed here',
+				starred: true,
+				hasUnread: false,
+			});
+		});
+
+		it('keeps an unread mark on the front tab when an older frame follows the answer', async () => {
+			const tabs = [createMockTab({ id: 'tab-1', hasUnread: false })];
+			const session = createMockSession({ id: 'session-1', aiTabs: tabs, activeTabId: 'tab-1' });
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			(window.maestro as any).web = {
+				...window.maestro.web,
+				requestMarkTabUnread: vi.fn().mockResolvedValue({ success: true }),
+			};
+			renderHook(() => useRemoteIntegration(deps));
+			const frame = (hasUnread: boolean) =>
+				act(() => {
+					onRemoteSelectTabHandler?.('session-1', 'tab-1', [{ ...tabs[0], hasUnread }]);
+				});
+			const isUnread = () => useSessionStore.getState().sessions[0].aiTabs[0].hasUnread;
+
+			frame(false);
+			await act(async () => {
+				await markTabUnreadThroughDesktop('session-1', 'tab-1', true);
+			});
+			frame(false);
+			expect(isUnread()).toBe(true);
+			frame(true);
+			expect(isUnread()).toBe(true);
+
+			// Read on the desktop after that: the dot goes away here too.
+			frame(false);
+			expect(isUnread()).toBe(false);
 		});
 	});
 
@@ -2585,6 +2722,105 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('naming a tab another agent dispatched', () => {
+		const generateTabName = vi.fn<(config: unknown) => Promise<string | null>>();
+		const flush = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+		beforeEach(() => {
+			generateTabName.mockReset();
+			generateTabName.mockResolvedValue('Checkout Bug Fix');
+			useSettingsStore.setState({ automaticTabNamingEnabled: true });
+			window.maestro = {
+				...window.maestro,
+				tabNaming: { generateTabName },
+			} as typeof window.maestro;
+			renderHook(() =>
+				useRemoteIntegration(
+					createDeps({
+						sessions: [
+							createMockSession({ id: 'target', name: 'Maestro' }),
+							createMockSession({ id: 'source', name: 'Pedsidian' }),
+						],
+					})
+				)
+			);
+		});
+
+		const dispatchNewTab = (prompt: string, fromSessionId?: string) =>
+			act(() => {
+				void onRemoteNewAITabWithPromptHandler?.(
+					'target',
+					prompt,
+					'chan',
+					true,
+					false,
+					undefined,
+					undefined,
+					undefined,
+					fromSessionId
+				);
+			});
+		const newTab = () =>
+			useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'target')!
+				.aiTabs.at(-1)!;
+
+		it('names it after the sender and the subject, then swaps in the generated title', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			expect(newTab().name).toBe('↩ Pedsidian fix the checkout bug');
+			// Visible work, not a consult: it must keep its chip in the tab strip.
+			expect(newTab().consultOrigin).toBeUndefined();
+			expect(newTab().hidden).toBeFalsy();
+
+			await flush();
+			expect(newTab().name).toBe('↩ Pedsidian Checkout Bug Fix');
+			expect(generateTabName).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps the derived subject when automatic naming is off', async () => {
+			useSettingsStore.setState({ automaticTabNamingEnabled: false });
+			dispatchNewTab('fix the checkout bug', 'source');
+			await flush();
+
+			expect(generateTabName).not.toHaveBeenCalled();
+			expect(newTab().name).toBe('↩ Pedsidian fix the checkout bug');
+		});
+
+		it.each([
+			['no sender', undefined],
+			['a sender that is not a known agent', 'gone'],
+			['the agent itself', 'target'],
+		])('leaves the tab for ordinary naming with %s', async (_case, fromSessionId) => {
+			dispatchNewTab('fix the checkout bug', fromSessionId);
+			await flush();
+
+			expect(newTab().name).toBeNull();
+			expect(generateTabName).not.toHaveBeenCalled();
+		});
+
+		it('does not rename the tab when a later dispatch lands in it', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			await flush();
+			const { id } = newTab();
+			act(() => {
+				onRemoteCommandHandler?.('target', 'now write the release notes', 'ai', id);
+			});
+			await flush();
+
+			expect(newTab().name).toBe('↩ Pedsidian Checkout Bug Fix');
+			expect(generateTabName).toHaveBeenCalledTimes(1);
+		});
+
+		it('never replaces a name the user typed while the namer ran', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			act(() => updateAiTab('target', newTab().id, (tab) => ({ ...tab, name: 'Mine' })));
+			await flush();
+
+			expect(newTab().name).toBe('Mine');
+		});
+	});
+
 	describe('remote enqueue command (dispatch --queue)', () => {
 		it.each(['idle', 'busy'] as const)(
 			'holds host queue prepare even when %s and acknowledges only after save',
@@ -3175,7 +3411,7 @@ describe('useRemoteIntegration', () => {
 		// named (`TurnInput.entryId`), as a headless host does, so the client's kept bubble and the
 		// host's copy are one entry. The agent on the host may itself be local or SSH.
 		describe("a Federation sender's entry id (R26)", () => {
-			const enqueue = (channel: string) =>
+			const enqueue = (channel: string, automated?: boolean) =>
 				act(() => {
 					onRemoteEnqueueCommandHandler?.(
 						'session-1',
@@ -3192,7 +3428,8 @@ describe('useRemoteIntegration', () => {
 						undefined,
 						undefined,
 						'kept-1',
-						'laptop.local'
+						'laptop.local',
+						automated
 					);
 				});
 			const queuedItem = () =>
@@ -3221,6 +3458,12 @@ describe('useRemoteIntegration', () => {
 				expect(queuedItem()).toMatchObject({ entryId: 'kept-1', originHost: 'laptop.local' });
 				// A person typed it on the other computer.
 				expect(queuedItem()?.automated).toBeUndefined();
+			});
+
+			it('marks a dispatch from the other computer, and still names that computer', () => {
+				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
+				enqueue('chan-dispatched-busy', true);
+				expect(queuedItem()).toMatchObject({ automated: true, originHost: 'laptop.local' });
 			});
 		});
 
@@ -4062,6 +4305,28 @@ describe('useRemoteIntegration', () => {
 			expect(send).toHaveBeenCalledWith('refresh-response', {
 				success: false,
 				error: 'That tab is no longer open.',
+			});
+		});
+	});
+
+	describe('remote clear error', () => {
+		it('answers a clear on an unknown agent with a failure on its own channel', async () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+
+			act(() => {
+				onRemoteClearAgentErrorsHandler?.(
+					{ action: 'clear', sessionId: 'missing' },
+					'clear-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteClearAgentErrorsResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await vi.waitFor(() => expect(send).toHaveBeenCalled(), { interval: 5 });
+			expect(send).toHaveBeenCalledWith('clear-response', {
+				success: false,
+				error: 'That agent is no longer open.',
 			});
 		});
 	});
@@ -6570,6 +6835,9 @@ describe('useRemoteIntegration', () => {
 				const local = useSessionStore.getState().sessions[0].executionQueue;
 				expect(local.map((item) => item.text)).toEqual(mode === 'hosted' ? [] : ['later']);
 				expect(hostSends()).toHaveLength(mode === 'hosted' ? 1 : 0);
+				// `dispatch --queue`: nobody typed it, here or on the host.
+				const [sent] = mode === 'hosted' ? hostSends().map(([, , action]) => action) : local;
+				expect(sent.automated).toBe(true);
 			}
 		);
 
@@ -6770,6 +7038,43 @@ describe('useRemoteIntegration', () => {
 					expect(remoteCommands(spy)).toEqual([]);
 				}
 				spy.mockRestore();
+			}
+		);
+
+		it.each(AGENT_MODES)(
+			'%s: a tab another agent dispatched is named after it, on the host too',
+			async (mode) => {
+				useSettingsStore.setState({ automaticTabNamingEnabled: false });
+				const session = seed(mode);
+				const source = createMockSession({ id: 'source', name: 'Pedsidian' });
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session, source] })));
+
+				await act(async () => {
+					await onRemoteNewAITabWithPromptHandler?.(
+						'session-1',
+						'fix the checkout bug',
+						'chan',
+						true,
+						true,
+						undefined,
+						undefined,
+						undefined,
+						'source'
+					);
+				});
+
+				const [, answer] = mockProcess.sendRemoteNewAITabWithPromptResponse.mock.calls[0];
+				const created = useSessionStore
+					.getState()
+					.sessions[0].aiTabs.find((tab) => tab.id === answer.tabId);
+				expect(created?.name).toBe('↩ Pedsidian fix the checkout bug');
+				expect(
+					act$.mock.calls.map(([, , action]) => action).filter(({ kind }) => kind === 'rename-tab')
+				).toEqual(
+					mode === 'hosted'
+						? [{ kind: 'rename-tab', tabId: 'host-tab', name: '↩ Pedsidian fix the checkout bug' }]
+						: []
+				);
 			}
 		);
 

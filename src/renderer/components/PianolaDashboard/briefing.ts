@@ -123,7 +123,7 @@ export function composeBriefing({
 		...needs.prompts.map(
 			(prompt): BriefingEntry => ({
 				type: 'prompt',
-				key: `prompt:${prompt.agentId}`,
+				key: prompt.key,
 				name: prompt.agentName,
 				line: oneLine(prompt.text),
 				agentId: prompt.agentId,

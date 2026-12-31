@@ -812,9 +812,10 @@ export interface BatchRunState {
 	// Overall progress (grows as reset docs add tasks back)
 	totalTasksAcrossAllDocs: number;
 	completedTasksAcrossAllDocs: number;
-	// Checked tasks the documents already held at START_BATCH. They count toward
-	// percent complete but took no time in this run, so the ETA subtracts them
-	// before computing pace (see `estimateAutoRunEta`).
+	// Checked tasks the documents already held when the run first started, before
+	// any restart it was resumed after. They count toward percent complete but took
+	// no time in this run, so the ETA subtracts them before computing pace (see
+	// `estimateAutoRunEta`). Unset when a resumed run's saved entry had no count.
 	initialCompletedTasks?: number;
 
 	// Loop mode
@@ -2091,6 +2092,14 @@ export interface DirectorNotesSettings {
 	 * `progress` narrative section measuring distance to the target.
 	 */
 	idealEndState?: string;
+	/**
+	 * Let the synopsis provider read the Computer History digests of the window,
+	 * so every section draws on them. Undefined counts as off, and it has
+	 * no effect while Computer History itself is off. Only the desktop app or the
+	 * CLI can change it or get such a synopsis: screen history never reaches a
+	 * browser.
+	 */
+	includeComputerHistory?: boolean;
 	/** Custom path to the agent binary */
 	customPath?: string;
 	/** Custom arguments for the agent */

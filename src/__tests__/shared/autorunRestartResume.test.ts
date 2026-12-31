@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	AUTO_RUN_QUIT_RESUME_TTL_MS,
 	AUTO_RUN_RESTART_RESUME_TTL_MS,
+	carriedTaskBaseline,
 	carryOverFromEntry,
 	isRestartEntryFresh,
 	mergeRestartEntries,
@@ -111,6 +112,38 @@ describe('parseRestartEntries carry-over fields', () => {
 			expect(entry).not.toHaveProperty('elapsedMs');
 			expect(entry).not.toHaveProperty('statsAutoRunId');
 		}
+	});
+});
+
+describe('the task baseline of a saved run', () => {
+	it('is read back and carried over, 0 included', () => {
+		for (const initialCompletedTasks of [0, 4]) {
+			const [entry] = parseRestartEntries([{ ...valid, elapsedMs: 10, initialCompletedTasks }]);
+			expect(entry.initialCompletedTasks).toBe(initialCompletedTasks);
+			expect(carryOverFromEntry(entry)).toEqual({ elapsedMs: 10, initialCompletedTasks });
+		}
+	});
+
+	it('is dropped when it is not a count, without dropping the entry', () => {
+		for (const initialCompletedTasks of [-1, 1.5, '4', null]) {
+			const [entry] = parseRestartEntries([{ ...valid, initialCompletedTasks }]);
+			expect(entry).not.toHaveProperty('initialCompletedTasks');
+		}
+	});
+});
+
+describe('carriedTaskBaseline', () => {
+	it('is the tasks checked now for a run that carries no time', () => {
+		expect(carriedTaskBaseline(undefined, 7)).toBe(7);
+		expect(carriedTaskBaseline({ elapsedMs: 0, statsAutoRunId: 'row-1' }, 7)).toBe(7);
+	});
+
+	it('is the original baseline for a run that carries time', () => {
+		expect(carriedTaskBaseline({ elapsedMs: 10, initialCompletedTasks: 0 }, 7)).toBe(0);
+	});
+
+	it('is unknown when time is carried without a baseline', () => {
+		expect(carriedTaskBaseline({ elapsedMs: 10 }, 7)).toBeNull();
 	});
 });
 

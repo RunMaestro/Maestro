@@ -656,11 +656,6 @@ html[data-studio] [data-list-heading] {
 
 		& > svg {
 			flex: none;
-			opacity: 0;
-		}
-
-		&[aria-expanded='false'] > svg {
-			opacity: 1;
 		}
 
 		& > [data-studio-row-side] {
@@ -674,7 +669,6 @@ html[data-studio] [data-list-section] {
 	padding-bottom: 14px;
 }
 
-/* Folding and adding wait for the pointer or the keyboard. */
 html[data-studio] [data-panel='left'] [data-section-action] {
 	display: grid;
 	place-items: center;
@@ -683,14 +677,6 @@ html[data-studio] [data-panel='left'] [data-section-action] {
 	height: 26px;
 	border-radius: 6px;
 	color: var(--text-dim);
-	opacity: 0;
-}
-
-html[data-studio] :is([data-list-heading], .group):is(:hover, :focus-within) {
-	& [data-section-action],
-	& > button[aria-expanded] > svg {
-		opacity: 1;
-	}
 }
 
 html[data-studio] [data-studio-row] {
@@ -810,6 +796,11 @@ html[data-studio] [data-studio-mark] {
 	width: 12px;
 	height: 12px;
 	color: var(--text-main);
+
+	&[data-studio-mark='branch'] {
+		color: var(--text-dim);
+	}
+
 	&:is(
 			[data-studio-mark='unread'],
 			[data-studio-mark='waiting'],
@@ -850,22 +841,27 @@ html[data-studio] [data-studio-row-actions] {
 		font-size: var(--studio-label);
 	}
 
-	& > button {
-		display: grid;
-		place-items: center;
-		width: 26px;
-		height: 26px;
-		border-radius: 6px;
-
-		&:hover:not(:disabled) {
-			color: var(--text-main);
-			background-color: var(--studio-active);
-		}
-
-		&:disabled {
-			opacity: 0.45;
-		}
+	& > button:disabled {
+		opacity: 0.45;
 	}
+}
+
+html[data-studio] :is([data-studio-row-actions] > button, [data-studio-row-menu]) {
+	display: grid;
+	place-items: center;
+	width: 26px;
+	height: 26px;
+	border-radius: 6px;
+
+	&:hover:not(:disabled) {
+		color: var(--text-main);
+		background-color: var(--studio-active);
+	}
+}
+
+html[data-studio] [data-studio-row-menu] {
+	flex: none;
+	color: var(--text-dim);
 }
 
 html[data-studio] [data-studio-row-branches] {
@@ -876,13 +872,6 @@ html[data-studio] [data-studio-row-branches] {
 	border-radius: 6px;
 	font: 400 var(--studio-label)/1 var(--studio-ui);
 
-	&[aria-expanded='true'] {
-		width: 0;
-		min-width: 0;
-		overflow: hidden;
-		opacity: 0;
-	}
-
 	&:hover {
 		color: var(--text-main);
 		background-color: var(--studio-active);
@@ -892,18 +881,12 @@ html[data-studio] [data-studio-row-branches] {
 html[data-studio]
 	[data-studio-row]:is(
 		:hover,
-		:has(> :not([data-studio-row-open]) :focus-visible),
-		:has(> [data-studio-row-branches]:focus-visible)
+		:has(> [data-studio-row-actions] :focus-visible),
+		:has(> :is([data-studio-row-branches], [data-studio-row-menu]):focus-visible)
 	) {
 	& > [data-studio-row-actions] {
 		width: auto;
 		padding-right: 4px;
-		opacity: 1;
-	}
-
-	& > [data-studio-row-branches] {
-		width: auto;
-		min-width: 26px;
 		opacity: 1;
 	}
 
@@ -919,7 +902,7 @@ html[data-studio]
 /* What needs you is never replaced by what you could do: the word stays, and the
    row offers its menu only. */
 html[data-studio] [data-studio-row]:is([data-status='waiting'], [data-status='failed']) {
-	& > [data-studio-row-actions] > :not([data-studio-row-menu]) {
+	& > [data-studio-row-actions] {
 		display: none;
 	}
 }
@@ -983,19 +966,11 @@ html[data-studio] [data-tour='session-list'] {
 	& .uppercase.tracking-wider {
 		& > svg:first-child {
 			order: 2;
-			opacity: 0;
 		}
 
 		& > :is(svg:not(:first-child), .text-sm) {
 			display: none;
 		}
-	}
-
-	& [aria-expanded='false'] .uppercase.tracking-wider > svg:first-child,
-	& [aria-expanded='false'].uppercase.tracking-wider > svg:first-child,
-	& :is(:hover, :focus-within, :focus-visible) > .uppercase.tracking-wider > svg:first-child,
-	& .uppercase.tracking-wider:is(:hover, :focus-visible) > svg:first-child {
-		opacity: 1;
 	}
 
 	& [data-group-body] {
@@ -1483,6 +1458,13 @@ html[data-studio] [data-log-role='agent'] > [data-log-bubble] {
 	padding: 0.25rem 0 1.5rem;
 	border-color: transparent !important;
 	background-color: transparent !important;
+}
+
+/* Studio removes the bubble inset that the full-bleed consult header offsets. */
+html[data-studio] [data-log-consult-header] {
+	margin-inline: 0;
+	margin-top: 0;
+	border-radius: var(--studio-radius);
 }
 
 html[data-studio] [data-log-role='agent'] > [data-log-bubble] > .absolute.bottom-2 {
@@ -7115,12 +7097,6 @@ html[data-studio][data-phone='true'] [data-panel='left'] {
 	& [data-section-action] {
 		width: 44px;
 		height: 44px;
-		opacity: 1;
-	}
-
-	& [data-list-heading] > button[aria-expanded] > svg,
-	& [data-tour='session-list'] .uppercase.tracking-wider > svg:first-child {
-		opacity: 1;
 	}
 
 	& [data-list-section] {
@@ -7131,20 +7107,14 @@ html[data-studio][data-phone='true'] [data-panel='left'] {
 		width: auto;
 		opacity: 1;
 
-		& > button:not([data-studio-row-menu]) {
-			display: none;
-		}
-
 		& > button {
-			width: 44px;
-			height: 44px;
+			display: none;
 		}
 	}
 
-	& [data-studio-row-branches] {
+	& :is([data-studio-row-branches], [data-studio-row-menu]) {
 		width: 44px;
 		height: 44px;
-		opacity: 1;
 	}
 
 	& [data-group-depth] > [role='button'] {

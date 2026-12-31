@@ -29,6 +29,12 @@ import type { QueuedItem, Session } from '../../../renderer/types';
 // A hosted tab's name reaches its host through this; hostedTurns.test.ts covers the wire.
 vi.mock('../../../renderer/services/hostedTurns', () => ({ renameHostedTab: vi.fn() }));
 
+const runtimeMocks = vi.hoisted(() => ({ isWebDesktop: vi.fn(() => false) }));
+vi.mock('../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	...runtimeMocks,
+}));
+
 const generateTabName = vi.fn<(config: unknown) => Promise<string | null>>();
 
 function seedStore(session: Session): void {
@@ -39,6 +45,7 @@ function seedStore(session: Session): void {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
+	runtimeMocks.isWebDesktop.mockReturnValue(false);
 	generateTabName.mockReset();
 	generateTabName.mockResolvedValue('Ingest Pipeline');
 	window.maestro = {
@@ -88,6 +95,27 @@ describe('requestTabAutoName', () => {
 			'tab-1',
 			'Ingest Pipeline'
 		);
+	});
+
+	it('sends a name generated in the browser to the desktop', async () => {
+		runtimeMocks.isWebDesktop.mockReturnValue(true);
+		const requestRenameTab = vi.fn().mockResolvedValue({ success: true });
+		window.maestro = {
+			...window.maestro,
+			web: { ...window.maestro.web, requestRenameTab },
+		} as typeof window.maestro;
+		const tab = createMockAITab({ id: 'tab-1', name: null });
+		const session = createMockSession({ aiTabs: [tab], activeTabId: tab.id });
+		seedStore(session);
+
+		requestTabAutoName({ session, tabId: tab.id, prompt: 'wire up the ingest pipeline' });
+		await flush();
+
+		expect(requestRenameTab).toHaveBeenCalledWith(session.id, 'tab-1', 'Ingest Pipeline');
+		expect(useSessionStore.getState().sessions[0].aiTabs[0]).toMatchObject({
+			name: 'Ingest Pipeline',
+			isGeneratingName: false,
+		});
 	});
 
 	it('skips a tab that already has a name', () => {
@@ -324,9 +352,8 @@ describe('requestTabAutoNameForMessage', () => {
 		expect(generateTabName).not.toHaveBeenCalled();
 	});
 
-	it('never names a consult tab', () => {
-		// A consult tab already reads `↩ <Agent>`, and its text was written by the
-		// asking agent.
+	it('leaves a consult tab to requestConsultTabAutoName', () => {
+		// This path would write a name without the `↩ <Agent>` prefix.
 		const tab = createMockAITab({
 			id: 'tab-1',
 			name: null,

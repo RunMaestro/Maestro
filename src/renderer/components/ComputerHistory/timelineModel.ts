@@ -12,6 +12,13 @@ import type { ActivityBucket, DigestWithBody } from '../../../shared/computer-hi
 import type { StoredEvent, StoredEventKind } from '../../../shared/computer-history/types';
 import { ROLLUP_MS, SEGMENT_MS, rollupBlockStartMs } from '../../../shared/computer-history/paths';
 import { DURATION_MS } from '../../../shared/duration';
+import {
+	addLocalDays,
+	parseLocalYmd,
+	startOfLocalDay,
+	startOfNextLocalDay,
+	toLocalYmd,
+} from '../../../shared/localDay';
 
 // ---------------------------------------------------------------------------
 // Ranges
@@ -44,6 +51,31 @@ export function rangeStartMs(range: RangeId, nowMs: number): number {
 		case '30d':
 			return nowMs - 30 * DURATION_MS.day;
 	}
+}
+
+/** Ranges the Overview offers: it tells whole days, so the rolling hours are left out. */
+export type OverviewRangeId = 'today' | '7d' | '30d';
+
+const OVERVIEW_DAYS: Record<OverviewRangeId, number> = { today: 1, '7d': 7, '30d': 30 };
+
+export const OVERVIEW_RANGE_OPTIONS = RANGE_OPTIONS.filter(
+	(o): o is { value: OverviewRangeId; label: string; title: string } => o.value in OVERVIEW_DAYS
+);
+
+/** The Overview's range for the range the viewer is on: a rolling one shows today. */
+export function overviewRangeId(range: RangeId): OverviewRangeId {
+	return range === '7d' || range === '30d' ? range : 'today';
+}
+
+/** Local midnight an Overview range starts at; today is its last day. */
+export function overviewSinceMs(range: OverviewRangeId, nowMs: number): number {
+	return parseLocalYmd(addLocalDays(toLocalYmd(nowMs), 1 - OVERVIEW_DAYS[range]))!.getTime();
+}
+
+/** The narrowest range that reaches back to `ms`, for a jump to a past day. */
+export function rangeReaching(ms: number, nowMs: number): OverviewRangeId {
+	if (ms >= rangeStartMs('today', nowMs)) return 'today';
+	return ms >= rangeStartMs('7d', nowMs) ? '7d' : '30d';
 }
 
 // ---------------------------------------------------------------------------
@@ -258,7 +290,9 @@ export function buildStory(input: StoryInput): StoryBlock[] {
 	const windowDigests = new Map<number, DigestWithBody>();
 	const rollups = new Map<number, DigestWithBody>();
 	for (const d of input.digests) {
-		(d.kind === '6h' ? rollups : windowDigests).set(d.startMs, d);
+		// A daily digest belongs to the Overview: the story is told by window and block.
+		if (d.kind === '6h') rollups.set(d.startMs, d);
+		else if (d.kind === '15m') windowDigests.set(d.startMs, d);
 	}
 	const blocks = new Map<number, StoryBlock>();
 	const blockFor = (startMs: number): StoryBlock => {
@@ -375,6 +409,13 @@ export function dayLabel(ms: number, nowMs: number): string {
 	if (diffDays === 0) return 'Today';
 	if (diffDays === 1) return 'Yesterday';
 	return day.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+/** A span as a label: a whole local day by its name alone, anything else with its times. */
+export function spanLabel(startMs: number, endMs: number, nowMs: number): string {
+	const day = dayLabel(startMs, nowMs);
+	const wholeDay = startMs === startOfLocalDay(startMs) && endMs === startOfNextLocalDay(startMs);
+	return wholeDay ? day : `${day} ${clockLabel(startMs)} - ${clockLabel(endMs)}`;
 }
 
 /** Local day key, for inserting day separators. */

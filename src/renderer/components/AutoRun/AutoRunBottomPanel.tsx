@@ -29,15 +29,14 @@ export const AutoRunBottomPanel = memo(function AutoRunBottomPanel({
 	const bottomPanelRef = useRef<HTMLDivElement>(null);
 	const [isCompact, setIsCompact] = useState(false);
 
-	// Threshold: 350px - below this, use icons only for save/revert and hide "completed"
+	// Threshold: 380px, so a full-screen panel on a phone (366px inside) counts - below this, use icons only for save/revert and hide "completed"
 	useEffect(() => {
 		if (!bottomPanelRef.current) return;
 
 		const observer = new ResizeObserver((entries) => {
 			for (const entry of entries) {
 				const width = entry.contentRect.width;
-				// Use compact mode when width is below 350px
-				setIsCompact(width < 350);
+				setIsCompact(width < 380);
 			}
 		});
 

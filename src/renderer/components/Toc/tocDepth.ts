@@ -50,6 +50,11 @@ export function filterTocByDepth(entries: TocEntry[], depth: TocDepth): TocEntry
 	return depth === null ? entries : entries.filter((entry) => entry.level <= depth);
 }
 
+/** Deepest heading level the list shows right now; `0` for no headings. */
+export function deepestListedLevel(levels: number[], depth: TocDepth): number {
+	return depth ?? levels[levels.length - 1] ?? 0;
+}
+
 /**
  * Where a row of the full list sits in the filtered one. A hidden heading maps
  * to the nearest listed heading above it, which is the section it belongs to;

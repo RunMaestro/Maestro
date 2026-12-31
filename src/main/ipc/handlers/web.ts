@@ -12,6 +12,7 @@
  * - live:broadcastActiveSession: Broadcast active session change
  * - live:getState: Read Live mode (on/off, URL, tunnel)
  * - live:set: Turn Live mode on or off (the LIVE pill; idempotent)
+ * - live:setHttps: Turn HTTPS on or off, or change its port
  * - live:startServer: Start the web server
  * - live:stopServer: Stop the web server
  * - live:persistCurrentToken: Persist the running server's token and enable persistent web link
@@ -31,6 +32,7 @@ import { getAutoRunStateTracker, type AutoRunOwner } from '../../autorun/autorun
 import type { AutoRunBroadcastState } from '../../../shared/autoRunBroadcast';
 import type { BatchRunConfig } from '../../../shared/types';
 import type { AutoRunRemoteControl } from '../../../shared/autoRunRemote';
+import type { WebHttpsChange } from '../../../shared/webHttps';
 import { parseWizardRemoteAction } from '../../../shared/wizardRemote';
 import type { SettingsStoreInterface } from '../../stores/types';
 import {
@@ -48,6 +50,7 @@ import {
 } from '../../web-server/live-mode';
 import { createSafeSend, isWebContentsAvailable } from '../../utils/safe-send';
 import type { tunnelManager } from '../../tunnel-manager';
+import { registerRemoteAccessHandlers } from './remote-access';
 
 /**
  * Tell every window (and web-desktop client) a setting main wrote itself: the
@@ -71,6 +74,9 @@ export interface WebHandlerDependencies {
 	/** Machine-local store (`maestro-bootstrap`) holding Remote Control's restart memory. */
 	machineLocalStore?: MachineLocalStore;
 }
+
+/** Answer to a browser's tab edit when no web server is running to pass it on. */
+const WEB_SERVER_UNAVAILABLE = { success: false, error: 'The web server is not running' };
 
 export interface EnsureCliServerDependencies extends WebHandlerDependencies {
 	/** Optional shutdown predicate so fast-quit aborts in-flight CLI server boot. */
@@ -450,6 +456,21 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			return false;
 		return getWebServer()?.requestCloseTab(sessionId, tabId) ?? false;
 	});
+	ipcMain.handle(
+		'web:requestRenameTab',
+		async (_, sessionId: string, tabId: string, newName: string) =>
+			getWebServer()?.requestRenameTab(sessionId, tabId, newName) ?? WEB_SERVER_UNAVAILABLE
+	);
+	ipcMain.handle(
+		'web:requestStarTab',
+		async (_, sessionId: string, tabId: string, starred: boolean) =>
+			getWebServer()?.requestStarTab(sessionId, tabId, starred) ?? WEB_SERVER_UNAVAILABLE
+	);
+	ipcMain.handle(
+		'web:requestMarkTabUnread',
+		async (_, sessionId: string, tabId: string, unread: boolean) =>
+			getWebServer()?.requestMarkTabUnread(sessionId, tabId, unread) ?? WEB_SERVER_UNAVAILABLE
+	);
 
 	ipcMain.handle('web:requestReopenTab', async (_, sessionId: string, tabId: string) => {
 		if (typeof sessionId !== 'string' || !sessionId || typeof tabId !== 'string' || !tabId)
@@ -569,6 +590,9 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			)
 	);
 
+	// The LIVE panel's HTTPS row; `maestro-cli live https` reaches the same call.
+	ipcMain.handle('live:setHttps', async (_, change: WebHttpsChange) => liveMode.setHttps(change));
+
 	// Start web server (creates if needed, starts if not running). Used by the
 	// port-change restart, which wants a fresh server even while Live is on.
 	ipcMain.handle('live:startServer', async () => liveMode.startServer());
@@ -618,14 +642,7 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	});
 
 	// Web server management
-	ipcMain.handle('webserver:openLitePairing', async (event) => {
-		const parent = BrowserWindow.fromWebContents(event.sender);
-		if (!parent || event.senderFrame !== event.sender.mainFrame)
-			throw new Error('Host-local window required');
-		const server = getWebServer();
-		if (!server?.isActive()) throw new Error('Existing Maestro server is not running');
-		await server.openLitePairing(parent);
-	});
+	registerRemoteAccessHandlers(getWebServer);
 	ipcMain.handle('webserver:getUrl', async () => {
 		return getWebServer()?.getSecureUrl();
 	});

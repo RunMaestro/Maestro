@@ -36,7 +36,7 @@ describe('groupSearchResults', () => {
 		expect(panel.key).toBe('quickChat');
 		expect(panel.title).toBe('Quick Chat');
 		expect(panel.tabLabel).toBe('Plugins');
-		expect(panel.matches).toHaveLength(6);
+		expect(panel.matches).toHaveLength(7);
 	});
 
 	it('keeps the order of each section by its best match', () => {

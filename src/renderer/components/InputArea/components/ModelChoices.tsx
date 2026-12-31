@@ -17,6 +17,7 @@ export function ModelChoices({
 	onPick,
 	onListedChange,
 	onKeyboardClose,
+	listClassName = 'max-h-60',
 }: {
 	theme: Theme;
 	studio: boolean;
@@ -30,6 +31,8 @@ export function ModelChoices({
 	onListedChange?: (count: number) => void;
 	/** Enter chose a model, or Escape chose none. */
 	onKeyboardClose: () => void;
+	/** How the list is bounded. A menu with its own height passes `min-h-0` to fill it. */
+	listClassName?: string;
 }) {
 	const [typedModel, setTypedModel] = useState('');
 	const [highlightedModelIdx, setHighlightedModelIdx] = useState(-1);
@@ -142,7 +145,10 @@ export function ModelChoices({
 					style={{ color: theme.colors.textMain }}
 				/>
 			</div>
-			<div ref={modelListRef} className="max-h-60 overflow-y-auto scrollbar-thin flex flex-col">
+			<div
+				ref={modelListRef}
+				className={`${listClassName} overflow-y-auto scrollbar-thin flex flex-col`}
+			>
 				{displayedModels.map((model, idx) => {
 					const isSelected = model === (currentModel || '');
 					const isHighlighted = idx === highlightedModelIdx;

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import {
 	Bell,
+	Clapperboard,
 	Lightbulb,
 	Wand2,
 	Plus,
@@ -57,9 +58,12 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
+import { openCommandPalette } from '../../services/commandPalette';
+import { openQuickChat } from '../../services/openQuickChat';
 import { collectDraftMessages } from '../../services/draftMessages';
 import { openPianola } from '../../services/pianolaNavigation';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
+import { canOpenSeasonReview } from '../../utils/seasonReviewAvailability';
 import { useAppStartedAt } from '../../hooks/ui/useAppStartedAt';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { describeAppUptime } from '../../../shared/appUptime';
@@ -239,6 +243,15 @@ export function HamburgerMenuContent({
 	const uptime = appStartedAt === undefined ? null : describeAppUptime(appStartedAt);
 
 	const features: FeatureEntry[] = [];
+	if (canOpenSeasonReview(encoreFeatures)) {
+		features.push({
+			icon: Clapperboard,
+			label: 'Season in Review',
+			description: 'A short film of your year',
+			onSelect: select(() => openModal('seasonReview')),
+			shortcut: shortcuts.seasonReview?.keys,
+		});
+	}
 	if (canOpenComputerHistory(encoreFeatures)) {
 		features.push({
 			icon: ScanEye,
@@ -321,14 +334,15 @@ export function HamburgerMenuContent({
 			shortcut: shortcuts.openPromptLinks?.keys,
 		});
 	}
-	// Quick Chat is its own window, which only the Electron app has.
-	if (encoreFeatures.quickChat !== false && !isWebDesktop()) {
+	if (encoreFeatures.quickChat !== false) {
+		// The hotkey is system-wide on the desktop. A browser has none.
+		const inBrowser = isWebDesktop();
 		features.push({
 			icon: MessageCircle,
 			label: 'Quick Chat',
-			description: 'Floating chat with one agent',
-			onSelect: select(() => void window.maestro.quickChat.window('show')),
-			shortcut: quickChatHotkey,
+			description: inBrowser ? 'Chat with one agent' : 'Floating chat with one agent',
+			onSelect: select(openQuickChat),
+			shortcut: inBrowser ? NO_QUICK_CHAT_HOTKEY : quickChatHotkey,
 		});
 	}
 	if (encoreFeatures.ompWorkbench) {
@@ -457,7 +471,7 @@ export function HamburgerMenuContent({
 				icon={Command}
 				label="Command Palette"
 				description="Quick actions and navigation"
-				onSelect={select(() => openModal('quickAction', { initialMode: 'main' }))}
+				onSelect={select(() => openCommandPalette())}
 				shortcut={shortcuts.quickAction?.keys}
 			/>
 			<MenuRow

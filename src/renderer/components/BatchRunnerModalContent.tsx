@@ -25,6 +25,7 @@ import { ToggleSwitch } from './ui/ToggleSwitch';
 import { FormInput } from './ui/FormInput';
 import type { AgentDiscoveryRequest } from '../../shared/types';
 import { getStatusForeground } from '../../shared/colorContrast';
+import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
 import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
 import {
 	AUTO_RESUME_DEFAULT_MINUTES,
@@ -45,6 +46,7 @@ import { PlaybookNameModal } from './PlaybookNameModal';
 import { AgentPromptComposerModal } from './AgentPromptComposerModal';
 import { DocumentsPanel } from './DocumentsPanel';
 import { GoalConfigPanel } from './GoalConfigPanel';
+import { goalVerifyCommandField } from '../../shared/goalDriven/goalVerification';
 import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
 import { applyCrewDraftPreamble, CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
@@ -174,6 +176,17 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		worktreeChildren,
 		handleOpenWorktreeConfig,
 	} = useWorktreeRunTarget({ activeSession, sessions, sessionId });
+	// Test runs the verify command where the run will: in the chosen worktree. One
+	// that does not exist yet starts as a copy of this checkout, so test here.
+	const verifyAgent = useMemo(() => {
+		if (worktreeTarget?.mode === 'existing-open') {
+			return sessions.find((s) => s.id === worktreeTarget.sessionId) ?? activeSession;
+		}
+		if (worktreeTarget?.mode === 'existing-closed' && worktreeTarget.worktreePath) {
+			return activeSession && { ...activeSession, cwd: worktreeTarget.worktreePath };
+		}
+		return activeSession;
+	}, [worktreeTarget, sessions, activeSession]);
 
 	// Per-run model / effort override. Empty string means "Use agent default",
 	// which is the state the modal always opens in: the override is scoped to a
@@ -244,7 +257,13 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		loaded: discoveryLoaded,
 		modelStatus,
 		effortStatus,
-	} = useAgentModelEffortOptions(discoveryProvider, discoveryContext);
+	} = useAgentModelEffortOptions(
+		discoveryProvider,
+		discoveryContext,
+		{ sessionSshRemoteConfig: discoverySession?.sessionSshRemoteConfig },
+		// The levels the run's model takes: its own pick, else the agent's model.
+		{ model: runModel || discoverySession?.customModel }
+	);
 	const manualGrokOptions =
 		(discoverySession?.toolType ?? worktreeParentSession?.toolType ?? activeSession?.toolType) ===
 		'grok';
@@ -265,12 +284,20 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		if (
 			!manualGrokOptions &&
 			discoveryLoaded &&
-			effortStatus === 'discovered' &&
+			// A model with no levels of its own takes none, so the pick goes too.
+			(effortStatus === 'discovered' || hasPerModelEffort(discoveryProvider)) &&
 			runEffort &&
 			!availableEfforts.includes(runEffort)
 		)
 			setRunEffort('');
-	}, [manualGrokOptions, discoveryLoaded, effortStatus, availableEfforts, runEffort]);
+	}, [
+		manualGrokOptions,
+		discoveryLoaded,
+		effortStatus,
+		discoveryProvider,
+		availableEfforts,
+		runEffort,
+	]);
 
 	// Spec-Driven Auto Run: documents, task counts, loop mode.
 	const {
@@ -389,6 +416,8 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		setGoal,
 		exitCriteria,
 		setExitCriteria,
+		verifyCommand,
+		setVerifyCommand,
 		maxIterations,
 		setMaxIterations,
 		persistHours,
@@ -778,6 +807,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 						goalConfig: {
 							goal: goal.trim(),
 							exitCriteria: exitCriteria.trim(),
+							...goalVerifyCommandField(verifyCommand),
 							maxIterations,
 							...(persistHours !== null && { persistHours }),
 						},
@@ -843,12 +873,12 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 			>
 				{/* Header */}
 				<div
-					className="flex-wrap p-4 border-b flex items-center justify-between shrink-0"
+					className="flex-wrap p-4 border-b flex items-center justify-between gap-2 shrink-0 whitespace-nowrap"
 					style={{ borderColor: theme.colors.border }}
 				>
-					<div className="flex items-center gap-2">
-						<PlayCircle className="w-5 h-5" style={{ color: theme.colors.accent }} />
-						<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
+					<div className="flex items-center gap-2 min-w-0">
+						<PlayCircle className="w-5 h-5 shrink-0" style={{ color: theme.colors.accent }} />
+						<h2 className="text-sm font-bold truncate" style={{ color: theme.colors.textMain }}>
 							Maestro Auto Run
 						</h2>
 						<button
@@ -861,7 +891,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 							<HelpCircle className="w-4 h-4" />
 						</button>
 					</div>
-					<div className="flex-wrap flex items-center gap-4">
+					<div className="flex-wrap flex items-center gap-4 phone:gap-2">
 						{/* Auto Run active pill - shown when this agent already has a run in
 						    flight, explaining why Go is disabled in both modes. */}
 						{isBatchRunningForSession && (
@@ -895,10 +925,11 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 							</div>
 						)}
 						{/* Goal mode shows a small pill instead of the task count (which is
-						    meaningless without documents); spec mode shows the task total. */}
+						    meaningless without documents); spec mode shows the task total.
+						    A phone drops the goal pill: the tabs just below say the same. */}
 						{goalMode ? (
 							<div
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg"
+								className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg phone:hidden"
 								style={{
 									backgroundColor: theme.colors.accent + '20',
 									border: `1px solid ${theme.colors.accent}40`,
@@ -1136,12 +1167,15 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 					{goalMode ? (
 						<GoalConfigPanel
 							theme={theme}
+							agent={verifyAgent}
 							goal={goal}
 							exitCriteria={exitCriteria}
+							verifyCommand={verifyCommand}
 							maxIterations={maxIterations}
 							persistHours={persistHours}
 							onGoalChange={setGoal}
 							onExitCriteriaChange={setExitCriteria}
+							onVerifyCommandChange={setVerifyCommand}
 							onMaxIterationsChange={setMaxIterations}
 							onPersistHoursChange={setPersistHours}
 						/>
@@ -1467,7 +1501,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 										value={runModel}
 										onChange={(e) => setRunModel(e.target.value)}
 										aria-label="Model for this run"
-										className="flex-1 rounded-lg border px-3 py-1.5 text-sm outline-none"
+										className="flex-1 min-w-0 rounded-lg border px-3 py-1.5 text-sm outline-none"
 										style={{
 											backgroundColor: theme.colors.bgMain,
 											borderColor: theme.colors.border,
@@ -1487,7 +1521,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 										value={runEffort}
 										onChange={(e) => setRunEffort(e.target.value)}
 										aria-label="Reasoning effort for this run"
-										className="flex-1 rounded-lg border px-3 py-1.5 text-sm outline-none"
+										className="flex-1 min-w-0 rounded-lg border px-3 py-1.5 text-sm outline-none"
 										style={{
 											backgroundColor: theme.colors.bgMain,
 											borderColor: theme.colors.border,
@@ -1609,14 +1643,15 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 
 				{/* Footer */}
 				<div
-					className="flex-wrap p-4 border-t flex items-center justify-between shrink-0"
+					className="flex-wrap p-4 border-t flex items-center justify-between shrink-0 whitespace-nowrap phone:gap-3"
 					style={{ borderColor: theme.colors.border }}
 				>
 					{/* Left side: Save & Exit, auto-follow toggle, hint. All three are document-centric
 					    (following the active task, drag-to-copy a document, saving a checklist playbook) and have no
 					    meaning in Goal-Driven mode, so they hide there. The container
-					    stays mounted to preserve the footer's justify-between layout. */}
-					<div className="flex items-center gap-4">
+					    stays mounted to preserve the footer's justify-between layout.
+					    Phone: one row for these, one for the buttons, and no drag hint. */}
+					<div className="flex items-center gap-4 phone:basis-full phone:justify-between phone:empty:hidden">
 						{!goalMode && (
 							<>
 								<button
@@ -1649,6 +1684,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 								<div
 									className="flex items-center gap-2 text-xs"
 									style={{ color: theme.colors.textDim }}
+									data-shortcut-hint
 								>
 									<span
 										className="px-1.5 py-0.5 rounded border text-2xs font-mono"
@@ -1666,7 +1702,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 					</div>
 
 					{/* Right side: Buttons */}
-					<div className="flex items-center gap-2">
+					<div className="flex items-center gap-2 phone:basis-full phone:[&>button]:flex-1 phone:[&>button]:justify-center">
 						<button
 							onClick={handleCloseWithConfirmation}
 							className="px-4 py-2 rounded border hover:bg-white/5 transition-colors"

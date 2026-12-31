@@ -38,7 +38,7 @@ export function projectConversation(
 	conversation: PortableConversation,
 	provider: 'claude-code' | 'codex',
 	sessionId: string,
-	destinationVersion: string = TRANSLATION_PROVIDER_VERSIONS['claude-code'][0]
+	destinationVersion: string = TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions[0]
 ): ProjectedNativeRecord[] {
 	const projected: ProjectedNativeRecord[] = [];
 	let parentUuid: string | null = null;
@@ -345,13 +345,13 @@ async function stageCodex(
 
 export const claudeTranslationAdapter: TranslationAdapter = {
 	provider: 'claude-code',
-	versions: TRANSLATION_PROVIDER_VERSIONS['claude-code'],
+	...TRANSLATION_PROVIDER_VERSIONS['claude-code'],
 	extract: extractNativeConversation,
 	stage: stageClaude,
 };
 export const codexTranslationAdapter: TranslationAdapter = {
 	provider: 'codex',
-	versions: TRANSLATION_PROVIDER_VERSIONS.codex,
+	...TRANSLATION_PROVIDER_VERSIONS.codex,
 	extract: extractNativeConversation,
 	stage: stageCodex,
 };
@@ -878,7 +878,7 @@ async function stageGrok(
  */
 export const grokTranslationAdapter: TranslationAdapter = {
 	provider: 'grok',
-	versions: TRANSLATION_PROVIDER_VERSIONS.grok,
+	...TRANSLATION_PROVIDER_VERSIONS.grok,
 	extract: extractGrokConversation,
 	stage: stageGrok,
 };

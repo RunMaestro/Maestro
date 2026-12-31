@@ -26,6 +26,7 @@ import {
 	LIVE_MODE_WAS_ON_KEY,
 	REMOTE_CONTROL_WAS_ON_KEY,
 	REMOTE_CONTROL_NAMED_TUNNEL_KEY,
+	WEB_HTTPS_KEY,
 	type LiveModeControllerDeps,
 } from '../../../main/web-server/live-mode';
 // A new tunnel address works at once here; the wait has its own test.
@@ -41,6 +42,7 @@ import {
 } from '../../../main/web-server/stable-link';
 import type { WebServer } from '../../../main/web-server/WebServer';
 import type { TunnelHealth } from '../../../shared/liveMode';
+import { DEFAULT_WEB_HTTPS_PORT } from '../../../shared/webHttps';
 
 interface FakeServer {
 	lan: boolean;
@@ -57,7 +59,19 @@ interface FakeServer {
 	getSecurityToken: () => string;
 	getLiveSessions: () => Array<{ sessionId: string }>;
 	setSessionOffline: ReturnType<typeof vi.fn>;
+	httpsPort: number | null;
+	startHttps: ReturnType<typeof vi.fn>;
+	stopHttps: ReturnType<typeof vi.fn>;
+	getHttps: () => { port: number; fingerprint: string; certificatePath: string } | null;
 }
+
+const HTTPS_OFF = {
+	enabled: false,
+	port: DEFAULT_WEB_HTTPS_PORT,
+	url: null,
+	fingerprint: null,
+	certificatePath: null,
+};
 
 let serial = 0;
 
@@ -83,6 +97,17 @@ function fakeServer(lan: boolean, active = false): FakeServer {
 		getSecurityToken: () => server.token,
 		getLiveSessions: () => server.liveSessions,
 		setSessionOffline: vi.fn(),
+		httpsPort: null,
+		startHttps: vi.fn(async (port: number) => {
+			server.httpsPort = port;
+		}),
+		stopHttps: vi.fn(async () => {
+			server.httpsPort = null;
+		}),
+		getHttps: () =>
+			server.httpsPort === null
+				? null
+				: { port: server.httpsPort, fingerprint: 'AA:BB', certificatePath: '/data/cert.pem' },
 	};
 	return server;
 }
@@ -175,6 +200,7 @@ describe('createLiveModeController', () => {
 				remoteControlUrl: null,
 				namedTunnel: null,
 				stableLink: null,
+				https: HTTPS_OFF,
 				revision: 0,
 			});
 		});
@@ -271,6 +297,7 @@ describe('createLiveModeController', () => {
 				remoteControlUrl: null,
 				namedTunnel: null,
 				stableLink: null,
+				https: HTTPS_OFF,
 			});
 		});
 
@@ -339,6 +366,7 @@ describe('createLiveModeController', () => {
 				remoteControlUrl: null,
 				namedTunnel: null,
 				stableLink: null,
+				https: HTTPS_OFF,
 			});
 
 			// The next success clears the error.
@@ -386,6 +414,7 @@ describe('createLiveModeController', () => {
 				remoteControlUrl: null,
 				namedTunnel: null,
 				stableLink: null,
+				https: HTTPS_OFF,
 			});
 		});
 
@@ -1243,5 +1272,100 @@ describe('stable link (one fixed address through runmaestro.ai)', () => {
 		// The publish waits for the new address to work (mocked to work at once).
 		await vi.waitFor(() => expect(bodies()).toHaveLength(1), { interval: 5 });
 		expect(bodies()[0].body).toEqual({ key: KEY, origin: 'https://second-try.trycloudflare.com' });
+	});
+});
+
+describe('HTTPS (a second listener on the Live server)', () => {
+	const portInUse = () => Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' });
+
+	it('turns on beside the running server without restarting it, and tells every window', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps, machine } = harness(server);
+
+		const result = await controller.setHttps({ enabled: true, port: 9443 });
+
+		expect(result).toEqual({
+			success: true,
+			https: {
+				enabled: true,
+				port: 9443,
+				url: `https://192.168.1.5:9443/${server.token}`,
+				fingerprint: 'AA:BB',
+				certificatePath: '/data/cert.pem',
+			},
+		});
+		expect(machine[WEB_HTTPS_KEY]).toEqual({ enabled: true, port: 9443 });
+		expect(server.stop).not.toHaveBeenCalled();
+		expect(controller.getStatus().url).toBe(server.getSecureUrl());
+		expect(deps.onStateChanged).toHaveBeenCalledWith(
+			expect.objectContaining({ https: result.https })
+		);
+	});
+
+	it('only saves the choice while Live is off, then starts with Live', async () => {
+		const { controller, created } = harness();
+
+		expect(await controller.setHttps({ enabled: true })).toMatchObject({
+			success: true,
+			https: { enabled: true, url: null },
+		});
+
+		await controller.set(true);
+		expect(created[0].startHttps).toHaveBeenCalledWith(DEFAULT_WEB_HTTPS_PORT);
+		expect(controller.getHttps().url).toMatch(/^https:/);
+	});
+
+	it('leaves the loopback CLI server on HTTP', async () => {
+		const server = fakeServer(false, true);
+		const { controller } = harness(server);
+		await controller.setHttps({ enabled: true });
+		expect(server.startHttps).not.toHaveBeenCalled();
+	});
+
+	it('names a port in use, keeps Live up, and stops serving the old port', async () => {
+		const server = fakeServer(true, true);
+		const { controller } = harness(server, {}, { [WEB_HTTPS_KEY]: { enabled: true, port: 8443 } });
+		server.httpsPort = 8443;
+		server.startHttps.mockRejectedValueOnce(portInUse());
+
+		const result = await controller.setHttps({ port: 9443 });
+
+		expect(result.success).toBe(false);
+		expect(result.error).toContain('Port 9443 is in use');
+		expect(result.https).toMatchObject({ enabled: true, port: 9443, url: null });
+		expect(controller.getStatus().live).toBe(true);
+		expect(server.httpsPort).toBeNull();
+
+		// Turning it off clears the error.
+		expect((await controller.setHttps({ enabled: false })).https.error).toBeUndefined();
+	});
+
+	it('does not fail the Live switch when HTTPS cannot start', async () => {
+		const { controller, deps } = harness(
+			null,
+			{},
+			{
+				[WEB_HTTPS_KEY]: { enabled: true, port: 8443 },
+			}
+		);
+		deps.createWebServer.mockImplementationOnce(() => {
+			const server = fakeServer(true);
+			server.startHttps.mockRejectedValue(portInUse());
+			return server as unknown as WebServer;
+		});
+
+		const result = await controller.set(true);
+
+		expect(result.success).toBe(true);
+		expect(result.status.https).toMatchObject({
+			url: null,
+			error: expect.stringContaining('8443'),
+		});
+	});
+
+	it('refuses a port that cannot be bound, and saves nothing', async () => {
+		const { controller, machine } = harness(fakeServer(true, true));
+		expect((await controller.setHttps({ enabled: true, port: 70000 })).success).toBe(false);
+		expect(machine[WEB_HTTPS_KEY]).toBeUndefined();
 	});
 });

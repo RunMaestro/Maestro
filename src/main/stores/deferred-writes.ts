@@ -251,6 +251,11 @@ export interface DeferredWriteStore<T extends Record<string, any>> {
 	flushSync(): void;
 	/** Write pending revisions now and resolve when durable. For IPC and tests. */
 	flushAsync(): Promise<void>;
+	/**
+	 * Resolve once every async write already started has finished with the store's folder, stalled
+	 * ones included, and however it ended. Call it after `flushSync()` and before removing the folder.
+	 */
+	settled(): Promise<void>;
 }
 
 /** Told the top-level keys a write set or removed. */
@@ -442,6 +447,13 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	/** Writes past `WRITE_STALL_MS` whose promise has still not settled. */
 	let stalledWrites = 0;
 
+	/** Every async write still touching the folder, whether or not the drain waits for it. */
+	const openWrites = new Set<Promise<boolean>>();
+
+	async function settled(): Promise<void> {
+		while (openWrites.size > 0) await Promise.allSettled(openWrites);
+	}
+
 	/**
 	 * One atomic write of `data` (revision `revision`), no longer waited for after `WRITE_STALL_MS`.
 	 * Moving on is safe: a write commits with a synchronous rename, and only while its revision is
@@ -463,6 +475,9 @@ export function deferStoreWrites<T extends Record<string, any>>(
 				committedDigest = digest;
 			}
 		);
+		openWrites.add(attempt);
+		const closed = () => void openWrites.delete(attempt);
+		attempt.then(closed, closed);
 		const clock = createAwakeClock();
 		try {
 			return await Promise.race([
@@ -681,5 +696,6 @@ export function deferStoreWrites<T extends Record<string, any>>(
 			durableRevision < documentRevision || writeTimer !== null || writeInFlight !== null,
 		flushSync,
 		flushAsync,
+		settled,
 	};
 }

@@ -9,7 +9,8 @@
 
 import type { TocEntry } from './types';
 
-const MIN_WIDTH = 200;
+/** Fits the fullest header on one line: `CONTENTS  H1-H6 · 100/121  ######`. */
+const MIN_WIDTH = 240;
 const MAX_WIDTH = 500;
 /** Approximate px per character at ~0.8rem. */
 const CHAR_WIDTH = 7.5;

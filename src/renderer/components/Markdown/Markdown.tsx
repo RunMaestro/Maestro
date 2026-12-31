@@ -438,7 +438,7 @@ export const Markdown = memo(function Markdown({
 			// emits between table/list elements into visible blank lines (#1726).
 			// Line breaks the user wrote are already <br>s via chatLineBreaks, and
 			// code fences set their own white-space.
-			className={`prose prose-sm max-w-none whitespace-normal ${className}`}
+			className={`prose prose-sm max-w-none whitespace-normal break-words ${className}`}
 			style={{ color: theme.colors.textMain, lineHeight: 1.4, paddingLeft: '0.5em' }}
 			onCopy={(event) => {
 				writeRenderedChatSelectionToClipboard(event.nativeEvent, event.currentTarget);

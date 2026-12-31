@@ -2274,7 +2274,10 @@ function preflightPeer(
 	const b = decl.binary ?? { path: null, sha256: null, version: null };
 	out.binary.version = b.version;
 	if (!b.path || !b.sha256 || !b.version) add('peer-binary-unpinned', 'binary.path/sha256/version');
-	if (b.version && !(TRANSLATION_PROVIDER_VERSIONS[peer] as readonly string[]).includes(b.version))
+	if (
+		b.version &&
+		!(TRANSLATION_PROVIDER_VERSIONS[peer].testedVersions as readonly string[]).includes(b.version)
+	)
 		add('peer-version-undeclared', b.version);
 	if (b.sha256 && !/^[0-9a-f]{64}$/.test(b.sha256))
 		add('peer-binary-sha256-invalid', 'binary.sha256');
@@ -2311,7 +2314,8 @@ export function preflightCrossProvider(
 	const peers = [...new Set(specs.map((d) => d.peer))].map((p) => preflightPeer(p, c, config, ctx));
 	const grokVersion = config.binary.version;
 	const grokReasons =
-		grokVersion && (TRANSLATION_PROVIDER_VERSIONS.grok as readonly string[]).includes(grokVersion)
+		grokVersion &&
+		(TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions as readonly string[]).includes(grokVersion)
 			? []
 			: [preflightReason('grok-version-undeclared', grokVersion ?? 'binary.version')];
 	const directions = specs.map((d): DirectionPreflight => {

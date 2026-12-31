@@ -14,11 +14,11 @@
  * reader needs: which work it was, how far it got, and what is still pending.
  */
 
-import { ROLLUP_HOURS, SEGMENT_MINUTES } from './paths';
+import { ROLLUP_HOURS, SEGMENT_MINUTES, type DigestKind } from './paths';
 
 /** The most bullets a 15-minute digest uses, across every section. */
 export const MAX_DIGEST_BULLETS = 10;
-/** The most bullets a roll-up uses, across every section. */
+/** The most bullets a roll-up or a daily digest uses, across every section. */
 export const MAX_ROLLUP_BULLETS = 20;
 
 /**
@@ -45,14 +45,17 @@ export const DIGEST_SECTIONS = {
 /**
  * Rules for what a digest may claim. These fix the mistakes small models
  * make on this record: a contact's name read as a window, a page's text
- * reported instead of what the person typed, and an outcome guessed from a
- * step that was only started.
+ * reported instead of what the person typed, an outcome guessed from a step
+ * that was only started, a request to `@maestro` read as talk about Maestro,
+ * and a role or plan nobody stated.
  */
 export const DIGEST_ACCURACY_RULES = [
 	'Use only what the record shows. Do not guess, and do not add advice.',
 	'When the person typed or sent text, report what they wrote, not what the page around it said.',
 	'Several commits of the same field, each extending the one before, are drafts of one message: report only the last.',
 	'A name in a chat, message list, or email is a person or a conversation, not an app or a window.',
+	'"@maestro" in a message is a request for help sent to the Maestro assistant, and a reply from "Maestro" is its answer. Report what was asked about; the subject is not Maestro itself unless the message says so.',
+	'Do not give a person, agent, or company a role, a plan, or a part in the work that the record does not state. When someone tells of work already done, do not call it a proposal or a plan.',
 	'Say an action finished only when the record shows it finished. A form that was filled in but not seen to submit is open, not done.',
 	'Never repeat a password, key, token, card number, one-time code, or anything that looks like one.',
 	'Do not name the account, email address, or username used to sign in to anything, and do not mention sign-in, two-factor, or verification steps. Name the service only.',
@@ -60,27 +63,38 @@ export const DIGEST_ACCURACY_RULES = [
 ].join('\n');
 
 /**
- * The output template for one digest. `kind` picks the 15-minute digest or
- * the roll-up, which groups across windows and reports where each thread
- * stood at the END of the block.
+ * The title line of the output template. A small model sometimes pastes the
+ * template above its answer, or in place of one; no real digest holds this line.
  */
-export function digestFormatInstructions(kind: '15m' | '6h'): string {
-	const span = kind === '15m' ? `${SEGMENT_MINUTES} minutes` : `${ROLLUP_HOURS} hours`;
+export const DIGEST_TITLE_PLACEHOLDER = '**<a title of five to eight words naming the main work>**';
+
+/**
+ * The output template for one digest. `kind` picks the 15-minute digest, or
+ * the roll-up and the daily digest, which group across windows and report
+ * where each thread stood at the END of the span.
+ */
+export function digestFormatInstructions(kind: DigestKind): string {
+	const span = {
+		'15m': `in these ${SEGMENT_MINUTES} minutes`,
+		'6h': `in these ${ROLLUP_HOURS} hours`,
+		day: 'that day',
+	}[kind];
+	const whole = kind === 'day' ? 'day' : 'block';
 	const bullets = kind === '15m' ? MAX_DIGEST_BULLETS : MAX_ROLLUP_BULLETS;
 	const threadNote =
 		kind === '15m'
 			? 'One bullet per thread of work.'
-			: 'One bullet per thread of work across the whole block; merge the windows that continue the same work.';
+			: `One bullet per thread of work across the whole ${whole}; merge the windows that continue the same work.`;
 	const openNote =
 		kind === '15m'
 			? 'Work started but not finished, waiting on someone, or decided for later.'
-			: 'Where each unfinished thread stood at the end of the block.';
+			: `Where each unfinished thread stood at the end of the ${whole}.`;
 	return [
 		'Reply in exactly this markdown shape, with no other heading, introduction, or closing remark:',
 		'',
-		'**<a title of five to eight words naming the main work>**',
+		DIGEST_TITLE_PLACEHOLDER,
 		'',
-		`<one sentence: what the person mostly did in these ${span}>`,
+		`<one sentence: what the person mostly did ${span}>`,
 		'',
 		`### ${DIGEST_SECTIONS.threads}`,
 		'- **<thread name>:** what was done and how far it got. Name the documents, pages, projects, and people involved.',
@@ -107,7 +121,7 @@ export const PREVIOUS_DIGEST_RULE =
 	'The digest of the window before this one is given for continuity only. Use the same thread names when the work continues. Do not summarize it again: never copy its sentence or its bullets, and report only what happened in this window. When this window shows little, write a short digest about that little; one event is one bullet. Drop an open item from it only when this window shows it finished.';
 
 /**
- * The `Sources` footer a roll-up file ends with: the 15-minute digests it was
+ * The `Sources` footer a roll-up or daily file ends with: the digests it was
  * written from, as store-relative paths. The scheduler writes it, not the
  * writer, so it is always complete and never invented.
  */

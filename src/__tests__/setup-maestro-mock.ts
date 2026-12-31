@@ -373,6 +373,9 @@ export function createMockMaestro() {
 			registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
 			// Message pins mirrored onto the origin record
 			setSessionPins: vi.fn().mockResolvedValue(undefined),
+			saveHandoffRows: vi.fn().mockResolvedValue(undefined),
+			removeHandoffRows: vi.fn().mockResolvedValue(undefined),
+			readHandoffRows: vi.fn().mockResolvedValue([]),
 			// Transcript mirror (starred + snoozed retention)
 			snapshotStarredTranscript: vi.fn().mockResolvedValue(undefined),
 			releaseSnoozedTranscript: vi.fn().mockResolvedValue(undefined),
@@ -396,6 +399,8 @@ export function createMockMaestro() {
 			deleteBackups: vi.fn().mockResolvedValue({ success: true }),
 			saveRestartResume: vi.fn().mockResolvedValue(0),
 			takeRestartResume: vi.fn().mockResolvedValue([]),
+			runVerifyCommand: vi.fn().mockResolvedValue(null),
+			cancelVerifyCommand: vi.fn().mockResolvedValue(true),
 		},
 		history: {
 			add: vi.fn().mockResolvedValue(true),
@@ -653,6 +658,7 @@ export function createMockMaestro() {
 				autoRun: { count: 0, durationMs: 0 },
 				cue: { count: 0, durationMs: 0 },
 			}),
+			getSeasonReview: vi.fn().mockResolvedValue(null),
 			getDelegationByDay: vi.fn().mockResolvedValue([]),
 			getStats: vi.fn().mockResolvedValue([]),
 			startAutoRun: vi.fn().mockResolvedValue('auto-run-id'),
@@ -802,6 +808,8 @@ export function createMockMaestro() {
 			saveSettings: vi.fn().mockResolvedValue({ writtenRoots: [], failedRoots: [] }),
 			getStatus: vi.fn().mockResolvedValue([]),
 			getActiveRuns: vi.fn().mockResolvedValue([]),
+			getActiveRunProgress: vi.fn().mockResolvedValue([]),
+			getRunStory: vi.fn().mockResolvedValue(null),
 			getActivityLog: vi.fn().mockResolvedValue([]),
 			getQueueStatus: vi.fn().mockResolvedValue({}),
 			getFleetSummary: vi.fn().mockResolvedValue(null),
@@ -976,6 +984,13 @@ export function createMockMaestro() {
 			onStateChanged: vi.fn(() => () => {}),
 			onSetupProgress: vi.fn(() => () => {}),
 		},
+		// Remote Desktop Access. A test that opens the modal supplies its own state.
+		remoteAccess: {
+			open: vi.fn().mockRejectedValue(new Error('No synthetic access state')),
+			action: vi.fn().mockRejectedValue(new Error('No synthetic access state')),
+			close: vi.fn().mockResolvedValue(undefined),
+			onVisibility: vi.fn(() => () => {}),
+		},
 		// Quick Chat (floating window + its engine). Subscriptions return a no-op
 		// unsubscribe so App's engine hook mounts and cleans up in every render test.
 		quickChat: {
@@ -995,6 +1010,7 @@ export function createMockMaestro() {
 			getRecent: vi.fn().mockResolvedValue(null),
 			saveRecent: vi.fn(),
 			onSnapshot: vi.fn(() => () => {}),
+			onSnapshotChanged: vi.fn(() => () => {}),
 			onFocusInput: vi.fn(() => () => {}),
 			onCommand: vi.fn(() => () => {}),
 			pushSnapshot: vi.fn(),

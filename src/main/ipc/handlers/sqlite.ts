@@ -3,7 +3,7 @@
  *
  * The renderer's view of a SQLite database goes through these calls. As with
  * parquet, no database bytes cross IPC: `open` returns a summary and a handle,
- * the summary and integrity calls return header facts and a verdict, the
+ * the integrity call returns a verdict, the
  * table-list, schema, and column-catalog calls return names, numbers, and
  * schema text,
  * the row calls return one bounded window of cells, a query run returns one
@@ -31,7 +31,6 @@ import type {
 	SqliteColumnCatalog,
 	SqliteCountRequest,
 	SqliteDatabaseInfo,
-	SqliteDatabaseSummary,
 	SqliteEditingGrant,
 	SqliteIntegrityMode,
 	SqliteIntegrityResult,
@@ -88,16 +87,6 @@ export function registerSqliteHandlers(): void {
 		]);
 		return openSqliteDatabase(filePath);
 	});
-
-	// The summary strip: page size and count, encoding, journal mode,
-	// user_version, application_id. Header pragmas only, so instant.
-	ipcMain.handle(
-		'sqlite:readSummary',
-		async (_event, handle: string): Promise<SqliteDatabaseSummary> => {
-			const { readSqliteDatabaseSummary } = await import('../../sqlite/sqlite-summary');
-			return readSqliteDatabaseSummary(handle);
-		}
-	);
 
 	// The integrity flag. Reads every page, so it runs in a child process with
 	// its own read-only connection; this call only waits for the verdict.

@@ -23,6 +23,7 @@ import { safeClipboardWrite } from '../utils/clipboard';
 import { parsePeekOutput, formatPeekLines } from '../utils/peekOutputParser';
 import { formatTimestamp, formatRelativeTime } from '../../shared/formatters';
 import { DURATION_MS } from '../../shared/duration';
+import { Spinner } from './ui/Spinner';
 import { notifyToast } from '../stores/notificationStore';
 import { logger } from '../utils/logger';
 import { AgentModePill } from './SessionList/AgentModePill';
@@ -240,7 +241,7 @@ export function ParticipantCard({
 
 			{/* Context gauge + optional cost */}
 			<div className="flex-wrap mt-2 flex items-center gap-2">
-				<div className="flex-1">
+				<div className="flex-1 min-w-[80px]">
 					<div className="flex items-center justify-between mb-1">
 						<span className="text-2xs" style={{ color: theme.colors.textDim }}>
 							Context
@@ -303,7 +304,7 @@ export function ParticipantCard({
 							color: theme.colors.warning,
 						}}
 					>
-						<RotateCcw className="w-3 h-3 animate-spin" />
+						<Spinner size={12} icon={RotateCcw} decorative />
 						Resetting...
 					</span>
 				)}

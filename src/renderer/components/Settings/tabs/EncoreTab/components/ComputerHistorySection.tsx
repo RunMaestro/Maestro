@@ -426,7 +426,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 				<div>
 					<SettingsSectionHeading
 						icon={ScrollText}
-						description="An agent of your choice summarizes each 15-minute window into a markdown digest next to the history, and can roll each 6-hour block up into one summary. Off by default."
+						description="An agent of your choice summarizes each 15-minute window into a markdown digest next to the history, and can roll each 6-hour block and each day up into one summary. Off by default."
 					>
 						Digests
 					</SettingsSectionHeading>
@@ -463,10 +463,10 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 						</label>
 						<ToggleSettingRow
 							theme={theme}
-							title="6-hour roll-up"
+							title="6-hour roll-ups and daily digests"
 							description={
 								config.digests.rollup
-									? 'At 00:00, 06:00, 12:00, and 18:00 UTC the same agent summarizes the block from its 15-minute digests.'
+									? 'At 00:00, 06:00, 12:00, and 18:00 UTC the same agent summarizes the block from its 15-minute digests, and after midnight the day from those. The Overview tab is built from the daily digests.'
 									: 'Only 15-minute digests are written.'
 							}
 							checked={config.digests.rollup}
@@ -477,7 +477,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 						/>
 						{config.digests.enabled && status?.digests && (
 							<p className="text-xs-plus opacity-55">
-								{`Last 15-minute digest: ${status.digests.last15mAt ? new Date(status.digests.last15mAt).toLocaleString() : 'none yet'}. Last roll-up: ${status.digests.lastRollupAt ? new Date(status.digests.lastRollupAt).toLocaleString() : 'none yet'}.`}
+								{`Last 15-minute digest: ${status.digests.last15mAt ? new Date(status.digests.last15mAt).toLocaleString() : 'none yet'}. Last roll-up: ${status.digests.lastRollupAt ? new Date(status.digests.lastRollupAt).toLocaleString() : 'none yet'}. Last daily digest: ${status.digests.lastDailyAt ? new Date(status.digests.lastDailyAt).toLocaleString() : 'none yet'}.`}
 								{status.digests.lastError ? ` Last error: ${status.digests.lastError}` : ''}
 							</p>
 						)}

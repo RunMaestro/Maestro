@@ -164,7 +164,7 @@ export function WizardExitConfirmModal(props: WizardExitConfirmModalProps): JSX.
 						</div>
 					</div>
 
-					<div className="flex-wrap mt-6 flex justify-center gap-3">
+					<div className="flex-wrap mt-6 flex phone:flex-col justify-center gap-3">
 						<button
 							onClick={props.onConfirmExit}
 							className="px-4 py-2 rounded-lg border text-sm font-medium hover:bg-white/5 transition-colors focus:outline-none focus:ring-2 focus:ring-offset-1"
@@ -204,6 +204,7 @@ export function WizardExitConfirmModal(props: WizardExitConfirmModalProps): JSX.
 			)}
 
 			<div
+				data-shortcut-hint=""
 				className="mt-4 text-xs flex items-center justify-center gap-1.5 flex-wrap"
 				style={{ color: theme.colors.textDim }}
 			>

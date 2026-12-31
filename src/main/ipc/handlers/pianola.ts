@@ -15,6 +15,7 @@
  */
 
 import type { PianolaLegacyMigrationResult } from '../../pianola/pianola-legacy-migration';
+import { broadcastRunUpdated } from '../../agent-run/broadcast';
 import { ipcMain, dialog, type BrowserWindow } from 'electron';
 import type { MemoryRequest } from '../../../shared/pianola/memory';
 import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
@@ -50,10 +51,23 @@ import {
 } from '../../../shared/pianola/pianola-attention';
 import type { PianolaBriefingReport } from '../../../shared/pianola/pianola-briefing';
 import {
+	clearDriverReaderProblem,
 	driverReaderState,
 	readInstructionTexts,
+	sweepWaitingChats,
 	testDriverReader,
+	type PianolaSweepResult,
 } from '../../pianola/pianola-driver-host';
+import {
+	stewardDrivenPullRequests,
+	type PianolaPrWatchResult,
+} from '../../pianola/pianola-pr-watch';
+import {
+	mergeReviewedRun,
+	resolveMergeRepoLockKey,
+	validateReviewedMergeEligibility,
+	type MergeReviewedResult,
+} from '../../../shared/pianola/pianola-merge-reviewed';
 import {
 	hasInvalidLocalEndpoint,
 	PIANOLA_READER_SETTING,
@@ -88,6 +102,7 @@ import {
 import { readInstructions, writeInstructions } from '../../pianola/pianola-instructions-store';
 
 const LOG_CONTEXT = '[Pianola]';
+const activeReviewedMergeLocks = new Set<string>();
 
 /** What pressing the button means, for the dialog that the command line opens. */
 const DRIVE_CONSENT =
@@ -1404,6 +1419,152 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		return testDriverReader();
 	});
 
+	/** Sweep pre-existing idle waiting chats across active driving scopes right now. */
+	ipcMain.handle('pianola:sweep-waiting', async (event): Promise<PianolaSweepResult> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		const mods = await loadPianolaModules();
+		if (!isOwnerCaller(event, mods) && !isActiveCli(event)) {
+			throw new Error('Only the owner or the local CLI can sweep waiting chats.');
+		}
+		const nativeCallbacks = deps.getWebServer?.()?.getPianolaDriverCallbacks();
+		if (!nativeCallbacks) {
+			return {
+				queued: 0,
+				skipped: 0,
+				tabs: [],
+				reason: 'Maestro session bridge is not ready yet.',
+			};
+		}
+		return sweepWaitingChats(nativeCallbacks);
+	});
+
+	/** Inspect open PRs and CI status across driven local agents, optionally dispatching CI fixes. */
+	ipcMain.handle(
+		'pianola:pr-status',
+		async (event, rawOptions?: unknown): Promise<PianolaPrWatchResult> => {
+			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+			const mods = await loadPianolaModules();
+			if (!isOwnerCaller(event, mods) && !isActiveCli(event)) {
+				throw new Error('Only the owner or the local CLI can inspect driven PR status.');
+			}
+			const nativeCallbacks = deps.getWebServer?.()?.getPianolaDriverCallbacks();
+			if (!nativeCallbacks) return { prs: [], dispatchedFixes: [] };
+			const dispatchFixes = isRecord(rawOptions) && rawOptions.fix === true;
+			return stewardDrivenPullRequests(nativeCallbacks, { dispatchFixes });
+		}
+	);
+
+	/**
+	 * Merge the exact reviewed commit SHA of an eligible AgentRun locally into its
+	 * base branch. Refuses if checks/findings are not green, if the branch moved past
+	 * `reviewedCommit`, or if the checkout is dirty. Never pushes; always requires
+	 * explicit owner approval when invoked via CLI.
+	 */
+	ipcMain.handle(
+		'pianola:merge-reviewed',
+		async (event, rawRunId: unknown): Promise<MergeReviewedResult> => {
+			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+			if (typeof rawRunId !== 'string' || !rawRunId.trim()) {
+				throw new Error('InvalidRunId');
+			}
+			const mods = await loadPianolaModules();
+			const runId = rawRunId.trim();
+			const run = mods.agentRunStore.getAgentRun(runId);
+			const check = validateReviewedMergeEligibility(run);
+			if (!check.eligible || !run || !check.repoDir) {
+				return {
+					ok: false,
+					status: 'failed',
+					error: check.error ?? 'Run is not eligible to merge.',
+				};
+			}
+			await requireOwner(event, mods, {
+				message: `Merge reviewed branch "${check.branch}" into "${check.baseBranch}"?`,
+				detail: `Exact reviewed commit: ${check.reviewedCommit}\nRepository: ${check.repoDir}\nLocal merge only (nothing is pushed).`,
+				approve: 'Merge reviewed commit',
+			});
+
+			const repoLockTarget = await resolveMergeRepoLockKey(check.repoDir, check.baseBranch!);
+			const runLockKey = `run:${runId}`;
+			const repoLockKey = `repo:${repoLockTarget}`;
+			if (activeReviewedMergeLocks.has(runLockKey) || activeReviewedMergeLocks.has(repoLockKey)) {
+				return {
+					ok: false,
+					status: 'failed',
+					error: 'A reviewed merge is already in progress for this run or repository.',
+				};
+			}
+			activeReviewedMergeLocks.add(runLockKey);
+			activeReviewedMergeLocks.add(repoLockKey);
+			try {
+				// Re-read the run after owner confirmation so late findings, check
+				// regressions, or parameter swaps cannot bypass the approved commit/repo.
+				const currentRun = mods.agentRunStore.getAgentRun(runId);
+				const recheck = validateReviewedMergeEligibility(currentRun);
+				if (!recheck.eligible || !currentRun) {
+					return {
+						ok: false,
+						status: 'failed',
+						error: recheck.error ?? 'Run is no longer eligible to merge.',
+					};
+				}
+				if (
+					recheck.reviewedCommit !== check.reviewedCommit ||
+					recheck.branch !== check.branch ||
+					recheck.baseBranch !== check.baseBranch ||
+					recheck.repoDir !== check.repoDir
+				) {
+					return {
+						ok: false,
+						status: 'failed',
+						error: 'Run metadata changed during owner approval; re-request merge.',
+					};
+				}
+				const result = await mergeReviewedRun(currentRun);
+				const now = Date.now();
+				const mergeRecord = {
+					status: result.status,
+					...(result.mergeCommit ? { commit: result.mergeCommit } : {}),
+					...(result.error ? { error: result.error } : {}),
+					metadata: {
+						reviewedCommit: recheck.reviewedCommit,
+						branch: recheck.branch,
+						baseBranch: recheck.baseBranch,
+						mergedAt: now,
+					},
+				};
+				try {
+					const saved =
+						mods.agentRunStore.updateAgentRun(runId, (latest) => ({
+							...latest,
+							updatedAt: now,
+							...(result.ok ? { status: 'merged' as const } : {}),
+							merge: mergeRecord,
+						})) ??
+						mods.agentRunStore.upsertAgentRun({
+							...currentRun,
+							updatedAt: now,
+							...(result.ok ? { status: 'merged' as const } : {}),
+							merge: mergeRecord,
+						});
+					broadcastRunUpdated(saved);
+					return result;
+				} catch (saveError) {
+					captureException(saveError);
+					const saveMessage = saveError instanceof Error ? saveError.message : String(saveError);
+					const recordingWarning = `Merge outcome could not be persisted to the AgentRun store: ${saveMessage}`;
+					return {
+						...result,
+						recordingWarning,
+					};
+				}
+			} finally {
+				activeReviewedMergeLocks.delete(runLockKey);
+				activeReviewedMergeLocks.delete(repoLockKey);
+			}
+		}
+	);
+
 	/** Which model gets to read chats is the owner's to say. */
 	ipcMain.handle(
 		'pianola:set-reader',
@@ -1422,6 +1583,8 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			const next = readReaderSetting(setting);
 			const mods = await loadPianolaModules();
 			const describeChoice = (): string => {
+				if (next.mode === 'tiered')
+					return "fast-first tiered models of Pianola's provider (escalating to strong when risky)";
 				if (next.mode === 'strong') return "the strongest model of Pianola's provider";
 				if (next.mode === 'small') return "the small model of Pianola's provider";
 				if (next.mode === 'custom')
@@ -1439,6 +1602,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 				approve: 'Use this model',
 			});
 			settingsStore.set(PIANOLA_READER_SETTING, next);
+			clearDriverReaderProblem();
 			return forCaller(event, wrappedSupervisorList(event));
 		}
 	);
@@ -1547,13 +1711,20 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 	);
 	ipcMain.handle(
 		'pianola:resolve-ask',
-		async (_event, id: unknown, option: unknown, note?: unknown): Promise<PianolaAsk> => {
+		async (
+			_event,
+			id: unknown,
+			option: unknown,
+			note?: unknown,
+			seenUpdatedAt?: unknown
+		): Promise<PianolaAsk> => {
 			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
 			if (
 				typeof id !== 'string' ||
 				typeof option !== 'string' ||
 				!option.trim() ||
-				(note !== undefined && typeof note !== 'string')
+				(note !== undefined && note !== null && typeof note !== 'string') ||
+				(seenUpdatedAt !== undefined && seenUpdatedAt !== null && typeof seenUpdatedAt !== 'string')
 			)
 				throw new Error('InvalidAskResolution');
 			const { store } = await loadPianolaModules();
@@ -1561,12 +1732,15 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			await store.updateAsksAsync((asks) => {
 				const ask = asks.find((a) => a.id === id && a.status === 'open');
 				if (!ask) throw new Error('OpenAskNotFound');
+				// An open ask is rewritten in place when its agent asks again.
+				if (typeof seenUpdatedAt === 'string' && ask.updatedAt !== seenUpdatedAt)
+					throw new Error('The question changed. Read it again, then decide.');
 				const now = new Date().toISOString();
 				const resolved: PianolaAsk = {
 					...ask,
 					status: 'resolved',
 					updatedAt: now,
-					resolution: { option, ...(note === undefined ? {} : { note }), resolvedAt: now },
+					resolution: { option, ...(typeof note === 'string' ? { note } : {}), resolvedAt: now },
 				};
 				updated = resolved;
 				return asks.map((a) => (a.id === id ? resolved : a));
@@ -1655,10 +1829,12 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 							throw new Error('This task is not waiting for a review any more.');
 						if (task.holdReason === 'acceptance')
 							throw new Error('This task still has to pass its checks.');
-						approved = tasks.markTaskStatus(plan, taskId, 'done', {
-							error: undefined,
-							holdReason: undefined,
-						});
+						approved = tasks.syncPlanCompletedAt(
+							tasks.markTaskStatus(plan, taskId, 'done', {
+								error: undefined,
+								holdReason: undefined,
+							})
+						);
 						return plans.map((entry) => (entry.id === planId ? approved! : entry));
 					});
 				},
@@ -1685,7 +1861,9 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 						const task = plan.tasks.find((entry) => entry.id === taskId);
 						if (!task) throw new Error(`No task with id "${taskId}" in plan "${planId}".`);
 						if (task.status !== 'failed') throw new Error('Only failed tasks can be skipped.');
-						skipped = tasks.propagateBlocked(tasks.markTaskStatus(plan, taskId, 'skipped'));
+						skipped = tasks.syncPlanCompletedAt(
+							tasks.propagateBlocked(tasks.markTaskStatus(plan, taskId, 'skipped'))
+						);
 						return plans.map((entry) => (entry.id === planId ? skipped! : entry));
 					});
 				},

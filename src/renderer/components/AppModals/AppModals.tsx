@@ -493,6 +493,7 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 		onFileTabSelect,
 		onTerminalTabSelect,
 		onBrowserTabSelect,
+		onCloseTab,
 		onNamedSessionSelect,
 		filteredFileTree,
 		onCloseFileSearch,
@@ -835,6 +836,7 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 				onFileTabSelect={onFileTabSelect}
 				onTerminalTabSelect={onTerminalTabSelect}
 				onBrowserTabSelect={onBrowserTabSelect}
+				onCloseTab={onCloseTab}
 				onNamedSessionSelect={onNamedSessionSelect}
 				colorBlindMode={colorBlindMode}
 				fuzzyFileSearchOpen={fuzzyFileSearchOpen}

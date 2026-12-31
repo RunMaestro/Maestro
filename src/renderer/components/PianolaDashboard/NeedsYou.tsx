@@ -1,6 +1,6 @@
 /** Everything waiting on the user, answerable in place. */
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
 	AlertTriangle,
 	HelpCircle,
@@ -14,6 +14,8 @@ import { isDismissible } from '../../../shared/pianola/pianola-decision-lifecycl
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { ruleTitle } from './ruleText';
+import { useEventListener } from '../../hooks/utils/useEventListener';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -22,6 +24,7 @@ import { enqueuePromptForTab } from '../../services/queuedPrompt';
 import { isImeComposing } from '../../utils/ime';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { ConfirmRow, FailureNotice, Kind, Notice, PnlButton, Section } from './controls';
+import type { Theme } from '../../types';
 import type { BriefingEntry } from './briefing';
 import type {
 	EarlierReply,
@@ -166,7 +169,7 @@ function QuestionCard({
 	};
 
 	const why = question.unrecorded
-		? 'It asked before Pianola could follow this chat. After your answer Pianola takes over.'
+		? 'Asked before Autopilot started.'
 		: (question.record.drive?.reason ??
 			explainDecision(question.record, rule && ruleTitle(rule)).why);
 	// An option that is a button below does not need its list line as well.
@@ -265,22 +268,36 @@ function QuestionCard({
 				<>
 					{choices.length > 0 && (
 						<div className="pnl-options" role="group" aria-label="Quick replies">
-							{choices.map((choice) => (
-								<PnlButton
-									key={choice.text}
-									kind={choice.risky && 'danger'}
-									aria-pressed={answer === choice.text}
-									title={choice.text}
-									onClick={() => {
-										setAnswer(choice.text);
-										// A high-risk reply leaves by its own button, never by an Enter
-										// that happens to land in the field.
-										if (!highRisk) fieldRef.current?.focus();
-									}}
-								>
-									<span className="pnl-truncate">{choice.text}</span>
-								</PnlButton>
-							))}
+							{choices.map((choice, idx) => {
+								const instantSafe = !highRisk && !choice.risky;
+								return (
+									<PnlButton
+										key={choice.text}
+										kind={
+											choice.risky ? 'danger' : instantSafe && idx === 0 ? 'primary' : undefined
+										}
+										disabled={busy}
+										aria-pressed={answer === choice.text}
+										title={
+											instantSafe
+												? `Send immediately: ${choice.text}`
+												: `Select to confirm before sending: ${choice.text}`
+										}
+										onClick={() => {
+											if (instantSafe) {
+												send(choice.text);
+												return;
+											}
+											setAnswer(choice.text);
+											// A high-risk reply leaves by its own button, never by an Enter
+											// that happens to land in the field.
+											if (!highRisk) fieldRef.current?.focus();
+										}}
+									>
+										<span className="pnl-truncate">{choice.text}</span>
+									</PnlButton>
+								);
+							})}
 						</div>
 					)}
 					<form
@@ -389,7 +406,7 @@ const nameList = (names: readonly string[]): string =>
 
 /** One thing that stops one or more agents: a sign-in they share, or a failed turn. */
 function StoppedCard({
-	stoppage: { chats },
+	stoppage: { key, chats },
 	onOpen,
 }: {
 	stoppage: Stoppage;
@@ -444,6 +461,16 @@ function StoppedCard({
 						{chats.length > 1 ? `Open ${chat.agentName}` : 'Open chat'}
 					</PnlButton>
 				))}
+				<PnlButton
+					kind="quiet"
+					onClick={() =>
+						void changePianolaAttention({
+							dismiss: `stopped:${key}:${first.since}`,
+						})
+					}
+				>
+					Dismiss
+				</PnlButton>
 			</div>
 		</article>
 	);
@@ -524,6 +551,12 @@ function PromptCard({
 				<PnlButton kind="primary" onClick={() => onOpen(prompt.agentId, prompt.tabId)}>
 					Open chat
 				</PnlButton>
+				<PnlButton
+					kind="quiet"
+					onClick={() => void changePianolaAttention({ dismiss: prompt.key })}
+				>
+					Dismiss
+				</PnlButton>
 			</div>
 		</article>
 	);
@@ -534,6 +567,7 @@ function PromptCard({
  * the whole list fits the eye.
  */
 export function NeedsYou({
+	theme,
 	entries,
 	approval,
 	decisions,
@@ -543,6 +577,7 @@ export function NeedsYou({
 	onMakeRule,
 	onEditRule,
 }: {
+	theme: Theme;
 	entries: readonly BriefingEntry[];
 	/** The card that asks for a new approval of changed rules. */
 	approval: ReactNode;
@@ -557,6 +592,69 @@ export function NeedsYou({
 	const [chosen, setChosen] = useState<string>();
 	const wanted = chosen ?? focusId;
 	const open = entries.some((entry) => entry.key === wanted) ? wanted : entries[0]?.key;
+	const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+	const pendingFocusKeyRef = useRef<string | null>(null);
+	const selectEntry = (key: string): void => {
+		pendingFocusKeyRef.current = key;
+		setChosen(key);
+	};
+	useEffect(() => {
+		if (!open || pendingFocusKeyRef.current !== open) return;
+		pendingFocusKeyRef.current = null;
+		itemRefs.current.get(open)?.focus();
+	}, [open]);
+
+	const handleInboxKey = (
+		key: string,
+		target: EventTarget | null,
+		metaOrCtrlOrAlt: boolean,
+		preventDefault: () => void
+	): void => {
+		if (entries.length === 0 || metaOrCtrlOrAlt) return;
+		const el = target as HTMLElement | null;
+		const tag = el?.tagName;
+		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
+		if (el?.closest('[role="dialog"], [aria-modal="true"]')) return;
+		const idx = Math.max(
+			0,
+			entries.findIndex((entry) => entry.key === open)
+		);
+		if (key === 'j' || key === 'ArrowDown') {
+			preventDefault();
+			const next = entries[(idx + 1) % entries.length];
+			if (next) selectEntry(next.key);
+		} else if (key === 'k' || key === 'ArrowUp') {
+			preventDefault();
+			const prev = entries[(idx - 1 + entries.length) % entries.length];
+			if (prev) selectEntry(prev.key);
+		} else if (key === 'o') {
+			const active = entries[idx];
+			if (active?.agentId) {
+				preventDefault();
+				onOpen(active.agentId, active.tabId);
+			}
+		}
+	};
+
+	const onInboxKeyDown = (event: KeyboardEvent<HTMLUListElement>): void => {
+		handleInboxKey(event.key, event.target, event.metaKey || event.ctrlKey || event.altKey, () =>
+			event.preventDefault()
+		);
+	};
+
+	useEventListener(
+		'keydown',
+		(rawEvent) => {
+			const event = rawEvent as globalThis.KeyboardEvent;
+			if (event.defaultPrevented) return;
+			// Only bind j/k/o globally (arrows should keep scrolling normally outside the list).
+			if (event.key !== 'j' && event.key !== 'k' && event.key !== 'o') return;
+			handleInboxKey(event.key, event.target, event.metaKey || event.ctrlKey || event.altKey, () =>
+				event.preventDefault()
+			);
+		},
+		{ enabled: entries.length > 0 }
+	);
 	const card = (entry: BriefingEntry): ReactNode => {
 		switch (entry.type) {
 			case 'question': {
@@ -581,8 +679,19 @@ export function NeedsYou({
 				return <UnaccountedCard question={entry.question} onOpen={onOpen} />;
 			case 'stopped':
 				return <StoppedCard stoppage={entry.stoppage} onOpen={onOpen} />;
-			case 'ask':
-				return <AskCard ask={entry.ask} onOpen={onOpen} />;
+			case 'ask': {
+				const { id, title, detail, requestedAction, options } = entry.ask;
+				// A replaced question starts a fresh card, so an answer picked for the old one is
+				// never sent for the new one. Asking the same again keeps what was typed.
+				const question = canonicalJson([
+					id,
+					title,
+					detail,
+					requestedAction ?? null,
+					options ?? null,
+				]);
+				return <AskCard key={question} theme={theme} ask={entry.ask} onOpen={onOpen} />;
+			}
 			case 'task':
 				return <StuckTaskCard task={entry.task} onOpen={onOpen} />;
 			case 'prompt':
@@ -592,15 +701,47 @@ export function NeedsYou({
 		}
 	};
 	if (entries.length === 0) return null;
+	const earlierIds = entries
+		.filter(
+			(entry): entry is Extract<BriefingEntry, { type: 'question' }> =>
+				entry.type === 'question' && !!entry.question.unrecorded
+		)
+		.map((entry) => entry.question.id);
 	return (
-		<Section title="Only you">
-			<ul className="pnl-only">
+		<Section
+			title="Only you"
+			action={
+				<div className="pnl-actions">
+					{entries.length > 1 && (
+						<span className="pnl-meta pnl-kbd-hint" aria-hidden="true">
+							j/k navigate · o open
+						</span>
+					)}
+					{earlierIds.length >= 2 && (
+						<PnlButton
+							kind="quiet"
+							onClick={() => void changePianolaAttention({ dismissMany: earlierIds })}
+						>
+							Dismiss {earlierIds.length} pre-existing
+						</PnlButton>
+					)}
+				</div>
+			}
+		>
+			<ul className="pnl-only" onKeyDown={onInboxKeyDown}>
 				{entries.map((entry) => (
-					<li key={entry.key}>
+					<li
+						key={entry.key}
+						tabIndex={-1}
+						ref={(el) => {
+							if (el) itemRefs.current.set(entry.key, el);
+							else itemRefs.current.delete(entry.key);
+						}}
+					>
 						{entry.key === open ? (
 							card(entry)
 						) : (
-							<button type="button" className="pnl-line" onClick={() => setChosen(entry.key)}>
+							<button type="button" className="pnl-line" onClick={() => selectEntry(entry.key)}>
 								<strong>{entry.name}</strong>
 								<span>{entry.line}</span>
 								{entry.since > 0 && (

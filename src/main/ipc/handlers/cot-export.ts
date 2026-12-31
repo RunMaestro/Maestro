@@ -30,11 +30,12 @@
  * Do not add these channels to any guide.
  */
 
-import { BrowserWindow, Notification, ipcMain, webContents } from 'electron';
+import { BrowserWindow, Notification, ipcMain } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { COT_EXPORT_CHANNELS } from '../../../shared/cotExport/channels';
 import type { CotExportChannelName } from '../../../shared/cotExport/channels';
 import type {
+	CotAgentChoice,
 	CotAgentConfig,
 	CotAgentStatus,
 	CotChainVerifyResult,
@@ -44,6 +45,7 @@ import type {
 import { DURATION_MS } from '../../../shared/duration';
 import {
 	getCotConfigStore,
+	readRetentionDays,
 	setCotFailureListener,
 	setCotStateAnchor,
 } from '../../cot-export/config-store';
@@ -52,6 +54,7 @@ import type { AnchorStore } from '../../utils/keyring-anchor';
 import { getCotWriter } from '../../cot-export/runtime';
 import { verifyAgentChain } from '../../cot-export/verify';
 import { markDesktopOnlyChannel } from '../desktop-only-channels';
+import { desktopWindowOf } from '../desktop-sender';
 
 // ============================================================================
 // The sender check
@@ -67,27 +70,13 @@ const NOT_AVAILABLE = 'Not available';
 let isAppWindow: (window: BrowserWindow) => boolean = () => false;
 
 /**
- * Whether an IPC call came from a window of the desktop app.
- *
- * Every one of these must hold, and any doubt is a no:
- * - The event has a sender, and it is the `WebContents` Electron itself keeps
- *   under that id. The bridge's synthetic event has no sender at all, and an
- *   object that only looks like a `WebContents` is not the one Electron has.
- * - The sender is a window. A `<webview>` guest (an embedded browser tab) is
- *   owned by a window too, so the owner alone does not tell them apart.
- * - The call came from the window's own page, not from a frame inside it.
- * - A `BrowserWindow` owns it, and it is a window the person works in. Other
- *   windows load the same page and the same preload (the floating HUD), and
- *   none of them shows this control.
+ * Whether an IPC call came from a window the person works in. Other windows
+ * load the same page and the same preload (the floating HUD), and none of them
+ * shows this control. Any doubt is a no.
  */
 function isDesktopSender(event: IpcMainInvokeEvent | undefined): boolean {
+	const window = desktopWindowOf(event);
 	try {
-		const sender = event?.sender;
-		if (!sender || typeof sender.id !== 'number') return false;
-		if (webContents.fromId(sender.id) !== sender) return false;
-		if (sender.getType() !== 'window') return false;
-		if (!event.senderFrame || event.senderFrame !== sender.mainFrame) return false;
-		const window = BrowserWindow.fromWebContents(sender);
 		return window !== null && isAppWindow(window);
 	} catch {
 		return false;
@@ -233,10 +222,11 @@ function requireAgentId(value: unknown): string {
  * What the person chose, as the dialog sends it. A change is made only from a
  * well-formed choice: a value of the wrong type must not read as "off".
  */
-function requireChoice(value: unknown): { enabled: boolean; folder: string | null } {
+function requireChoice(value: unknown): CotAgentChoice {
 	const choice = (typeof value === 'object' && value !== null ? value : {}) as {
 		enabled?: unknown;
 		folder?: unknown;
+		retentionDays?: unknown;
 	};
 	if (
 		typeof choice.enabled !== 'boolean' ||
@@ -244,7 +234,14 @@ function requireChoice(value: unknown): { enabled: boolean; folder: string | nul
 	) {
 		throw new TypeError('A change needs `enabled` (a boolean) and `folder` (a path or null).');
 	}
-	return { enabled: choice.enabled, folder: choice.folder };
+	const { enabled, folder, retentionDays } = choice;
+	if (retentionDays === undefined) return { enabled, folder };
+	if (retentionDays === null) return { enabled, folder, retentionDays };
+	const days = readRetentionDays(retentionDays);
+	if (days === undefined) {
+		throw new TypeError('`retentionDays` must be a whole number of days, or null.');
+	}
+	return { enabled, folder, retentionDays: days };
 }
 
 /**
@@ -263,7 +260,11 @@ function requireChoice(value: unknown): { enabled: boolean; folder: string | nul
 async function verifyChain(agentId: string, folder: string): Promise<CotChainVerifyResult> {
 	try {
 		const result = await getCotWriter().whileQuiet(agentId, folder, (state) =>
-			verifyAgentChain(folder, state?.head ?? null)
+			verifyAgentChain(
+				folder,
+				state?.head ?? null,
+				getCotConfigStore().getPrunedTo(agentId, folder)
+			)
 		);
 		return { folder, ...result };
 	} catch (error) {

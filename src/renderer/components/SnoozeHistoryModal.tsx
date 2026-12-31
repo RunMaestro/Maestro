@@ -196,7 +196,7 @@ export function SnoozeHistoryModal({ theme, onClose, onJumpToTab }: SnoozeHistor
 														style={{ color: theme.colors.textDim }}
 													>
 														<StickyNote className="w-3 h-3 shrink-0 mt-0.5" />
-														<span className="italic">{entry.note}</span>
+														<span className="italic min-w-0 break-words">{entry.note}</span>
 													</div>
 												)}
 											</div>

@@ -4,13 +4,22 @@
  * user, and both say when Pianola is not doing its job, in the header's own words.
  */
 
-import type { CSSProperties } from 'react';
+import { useState, type CSSProperties, type MouseEvent } from 'react';
 import { AlertTriangle, LayoutDashboard, PauseCircle } from 'lucide-react';
 import { getStatusForeground } from '../../../shared/colorContrast';
+import { notifyToast } from '../../stores/notificationStore';
 import type { Theme } from '../../types';
+import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { captureException } from '../../utils/sentry';
 import { CountBadge } from '../ui/CountBadge';
+import { describeFailure } from './failure';
 import { needsMark, type SupervisorState } from './supervisorState';
-import { usePianolaFeedPolling, usePianolaStatus } from './usePianolaFeed';
+import {
+	publishWatching,
+	usePianolaFeedPolling,
+	usePianolaFeedStore,
+	usePianolaStatus,
+} from './usePianolaFeed';
 import './pianolaRow.css';
 
 function NeedsCount({ theme, count }: { theme: Theme; count: number }) {
@@ -62,15 +71,96 @@ function StateMark({
 }
 
 /**
- * The marks on Pianola's Left Bar row, and the one thing that matters now. Mounting
- * them keeps the feed fresh.
+ * The marks on Pianola's Left Bar row, a 1-click Autopilot switch, and the one thing
+ * that matters now. Mounting them keeps the feed fresh.
  */
 export function PianolaNeedsBadge({ theme }: { theme: Theme }) {
 	usePianolaFeedPolling('badge');
-	const { count, state, headline } = usePianolaStatus();
+	const { count, state, headline, driving, overview } = usePianolaStatus();
+	const watching = usePianolaFeedStore((store) => store.watching);
+	const [toggling, setToggling] = useState(false);
+
+	const canToggle = !!watching?.canConfigure && overview.lists.length > 0;
+	const paused = state.kind === 'paused';
+	const pillLabel = paused ? 'Paused' : driving ? 'Autopilot' : 'Watch';
+
+	const handleToggle = async (event: MouseEvent<HTMLButtonElement>): Promise<void> => {
+		event.stopPropagation();
+		event.preventDefault();
+		if (toggling || !canToggle) return;
+		setToggling(true);
+		try {
+			if (paused) {
+				const pausedLists = overview.lists.filter((list) => !list.target.enabled);
+				const snaps = await Promise.all(
+					pausedLists.map((list) =>
+						window.maestro.pianola.supervisor.setEnabled(list.target.id, true)
+					)
+				);
+				const latest = snaps.at(-1);
+				if (latest) publishWatching(latest);
+			} else {
+				const snap = await window.maestro.pianola.setDrive(!driving);
+				publishWatching(snap);
+			}
+		} catch (err) {
+			const failure = err instanceof Error ? err : new Error(String(err));
+			const message = ipcErrorMessage(failure);
+			const action = paused
+				? 'resume watching'
+				: driving
+					? 'switch to only watching'
+					: 'turn Autopilot on';
+			publishWatching({ error: message });
+			notifyToast({
+				color: 'red',
+				title: 'Pianola watch action failed',
+				message: describeFailure(`Could not ${action}`, message).message,
+			});
+			if (!message.includes('PianolaDisabled')) {
+				captureException(failure, { tags: { feature: 'pianola' }, extra: { action } });
+			}
+		} finally {
+			setToggling(false);
+		}
+	};
+
 	return (
 		<>
 			<StateMark theme={theme} state={state} />
+			{canToggle && (
+				<button
+					type="button"
+					data-testid="pianola-autopilot-toggle"
+					data-pianola-autopilot={driving && !paused ? 'on' : 'off'}
+					aria-pressed={driving && !paused}
+					disabled={toggling}
+					title={
+						paused
+							? 'Resume Pianola watching'
+							: driving
+								? 'Autopilot is on. Click to switch to watch only.'
+								: 'Watching only. Click to turn Autopilot on.'
+					}
+					onClick={(event) => void handleToggle(event)}
+					className="pnl-row-pill shrink-0"
+					style={
+						driving && !paused
+							? {
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.accentForeground,
+									borderColor: theme.colors.accent,
+								}
+							: {
+									backgroundColor: 'transparent',
+									color: theme.colors.textDim,
+									borderColor: theme.colors.border,
+								}
+					}
+				>
+					{toggling ? '...' : pillLabel}
+				</button>
+			)}
 			{count > 0 && <NeedsCount theme={theme} count={count} />}
 			{headline && (
 				<span

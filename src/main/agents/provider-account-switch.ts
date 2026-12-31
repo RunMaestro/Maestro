@@ -30,6 +30,7 @@ import type {
 import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import { readClaudeAccountIdentity } from './claude-account-identity';
 import { readCodexAuth } from './codex-auth';
+import { restoreTranscriptMirrorTo } from '../storage/starred-transcript-mirror';
 
 /**
  * Whether a transcript exists and can be read. Only a file that is not there is
@@ -182,7 +183,20 @@ export async function carryProviderSession(
 		target = source ? path.join(toRoot, path.relative(fromRoot, source)) : '';
 	}
 
-	if (!source) return 'missing';
+	if (!source) {
+		// Not in the account being left, but still resumable from the target: a copy
+		// is already there, or the provider aged the transcript out and Maestro holds
+		// its own copy of it (a starred or snoozed tab). 'missing' makes the caller
+		// drop the tab's session id, so it is only for a conversation that is gone.
+		if (!target) return 'missing';
+		if (await readable(target)) return 'present';
+		const restored = await restoreTranscriptMirrorTo({
+			agentId: req.toolType,
+			sessionId: req.sessionId,
+			dest: target,
+		});
+		return restored ? 'copied' : 'missing';
+	}
 	if (await readable(target)) {
 		const [sourceStat, targetStat] = await Promise.all([
 			fs.promises.stat(source),

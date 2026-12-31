@@ -36,7 +36,9 @@ The `MAESTRO_SESSION_RESUMED` variable is automatically set to `1` when resuming
 
 ## Switching Providers with Memory and Session Carry
 
-Memory and session conversion is available as a preview between **Claude Code 2.1.296/2.1.302** and **Codex 0.162.1/0.163.0**, in both directions. Live checks on Claude Code 2.1.302 and Codex 0.163.0 verified native conversation recall in both directions, including a message added after switching, and access to carried project resource definitions. Both adapters remain unverified overall: skill execution, subagent invocation, arbitrary tool/image payloads, and repeated incremental synchronization are not certified. Other provider/version combinations have no supported converter and are blocked by preflight.
+Memory and session conversion is available as a preview between **Claude Code 2.1.296 or newer** and **Codex 0.162.1 or newer**, in both directions, and between each of them and **Grok 1.0.70**, in both directions. A Claude Code or Codex version above the minimum that has not been tested shows an `untested-version` warning that names the installed and tested versions. Grok accepts only the exact version listed. Unreadable versions, older versions, any other Grok version and providers without a converter are blocked by preflight. See [Switching Providers](/multi-provider#switching-providers) for the version table.
+
+Live checks on Claude Code 2.1.358 and Codex 0.180.0 verified native conversation recall in both directions, including a message added after switching, and carried project memory. Every direction remains unverified overall: skill execution, subagent invocation, arbitrary tool/image payloads, and repeated incremental synchronization are not certified. Preflight still checks the actual history and resources, and blocking content limitations prevent conversion on any version.
 
 In **Edit Agent → Provider**, destinations with a converter from the agent's current provider have a **Carry Over** pill at the right of the provider list. The hint below the selector uses the same pill. It identifies a declared adapter; Maestro still checks the installed versions and conversation contents before allowing the switch.
 
@@ -222,6 +224,7 @@ Thinking off, in dark and light themes:
 **Notes**:
 
 - OpenCode uses the `run` subcommand which auto-approves all permissions (similar to Codex's YOLO mode). Maestro enables this via the `OPENCODE_CONFIG_CONTENT` environment variable.
+- **OpenCode effort** (OpenCode 1.1.1 or later) comes from the chosen model's variants. When the model lists any, the composer's effort pill and the Model & Effort modal offer them, and Maestro runs the turn with `--model provider/model#variant` on 2.x or `--variant` on 1.x. A saved effort that the chosen model does not list stays saved but is left off the turn, and applies again when you go back to a model that lists it. An agent on an SSH remote runs without an effort, because Maestro reads the version and levels on this machine only. A model with no variants shows no effort control, and neither does an agent with no model chosen.
 
 ## Factory Droid
 

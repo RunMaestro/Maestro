@@ -43,11 +43,13 @@ import {
 	caseFoldedFindGlob,
 	strictListingFailure,
 	deleteManyRemote,
-	__resetHostLimitersForTest,
+	readManyFilesRemote,
 	__resetGitignoreCacheForTest,
 	type RemoteFsDeps,
 	type TarTransferDeps,
+	type RemoteFsResult,
 } from '../../../main/utils/remote-fs';
+import { __resetSshHostLimitersForTest } from '../../../main/utils/ssh-host-limiter';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../../shared/sshConnection';
 import type { ExecResult } from '../../../main/utils/execFile';
@@ -3309,7 +3311,7 @@ finally:
 	// (agent spawn, terminal, git) until cloudflared rate-limits.
 	describe('per-host SSH concurrency limit', () => {
 		beforeEach(() => {
-			__resetHostLimitersForTest();
+			__resetSshHostLimitersForTest();
 		});
 
 		/** execSsh stub whose resolution is deferred until release() is called. */
@@ -3407,6 +3409,185 @@ finally:
 			);
 
 			expect(results.every((r) => r.status === 'rejected')).toBe(true);
+		});
+	});
+
+	describe('readManyFilesRemote', () => {
+		/** Read `paths` and collect what `onFile` reports, checking its order. */
+		async function readAll(paths: string[], deps: RemoteFsDeps) {
+			const results: RemoteFsResult<string>[] = [];
+			await readManyFilesRemote(
+				paths,
+				baseConfig,
+				(result, index) => {
+					expect(index).toBe(results.length);
+					results.push(result);
+				},
+				deps
+			);
+			return results;
+		}
+
+		/**
+		 * Answer a batched read the way the remote loop does, from `files`. With
+		 * `cutOff`, output past `limit` is lost and the command reports `result`.
+		 */
+		function remoteWith(
+			files: Record<string, string>,
+			cutOff?: { limit: number; result: Omit<ExecResult, 'stdout'> }
+		): { deps: RemoteFsDeps; commands: string[] } {
+			const commands: string[] = [];
+			const deps: RemoteFsDeps = {
+				execSsh: vi.fn().mockImplementation(async (_cmd: string, args: string[]) => {
+					const command = args[args.length - 1];
+					commands.push(command);
+					const marker = /__MAESTRO_EOF_[0-9a-f-]+__/.exec(command)![0];
+					const paths = [...command.split("' sh ")[1].matchAll(/'([^']*)'/g)].map((m) => m[1]);
+					const stdout = paths
+						.map((p) => `${files[p] ?? ''}\n${marker}${p in files ? 0 : 1}\n`)
+						.join('');
+					if (cutOff && stdout.length > cutOff.limit) {
+						return { ...cutOff.result, stdout: stdout.slice(0, cutOff.limit) };
+					}
+					return { stdout, stderr: '', exitCode: 0 } satisfies ExecResult;
+				}),
+				buildSshArgs: vi.fn().mockReturnValue(['testuser@dev.example.com']),
+			};
+			return { deps, commands };
+		}
+
+		it('reads every file in one command and returns contents exactly as stored', async () => {
+			const files = {
+				'/docs/a.md': '# A\n\n- [ ] one\n',
+				'/docs/b.md': 'no final newline',
+				'/docs/empty.md': '',
+			};
+			const { deps, commands } = remoteWith(files);
+
+			const results = await readAll(Object.keys(files), deps);
+
+			expect(commands).toHaveLength(1);
+			expect(results).toEqual(Object.values(files).map((data) => ({ success: true, data })));
+		});
+
+		it('fails only the file that cannot be read', async () => {
+			const { deps } = remoteWith({ '/docs/a.md': 'a', '/docs/c.md': 'c' });
+
+			const results = await readAll(['/docs/a.md', '/docs/gone.md', '/docs/c.md'], deps);
+
+			expect(results).toEqual([
+				{ success: true, data: 'a' },
+				{ success: false, error: 'Failed to read file: /docs/gone.md' },
+				{ success: true, data: 'c' },
+			]);
+		});
+
+		it('splits a large set into chunks and keeps input order', async () => {
+			const files = Object.fromEntries(
+				Array.from({ length: 250 }, (_, i) => [`/docs/${i}.md`, `doc ${i}`])
+			);
+			const { deps, commands } = remoteWith(files);
+
+			const results = await readAll(Object.keys(files), deps);
+
+			expect(commands).toHaveLength(3);
+			expect(results.map((r) => r.data)).toEqual(Object.values(files));
+		});
+
+		it('fails the whole chunk on a lost connection without retrying file by file', async () => {
+			const deps = createMockDeps({ stdout: '', stderr: 'Host key failed', exitCode: 255 });
+
+			const results = await readAll(['/a.md', '/b.md'], deps);
+
+			expect(deps.execSsh).toHaveBeenCalledTimes(1);
+			expect(results.map((r) => r.success)).toEqual([false, false]);
+			expect(results[0].error).toContain('Host key failed');
+		});
+
+		it('sends no command for an empty list', async () => {
+			const { deps, commands } = remoteWith({});
+			expect(await readAll([], deps)).toEqual([]);
+			expect(commands).toHaveLength(0);
+		});
+
+		const overflow = {
+			stderr: 'stdout maxBuffer length exceeded',
+			exitCode: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+		};
+		// ssh traps the kill and exits 255, the same code as an unreachable host.
+		const timeout = { stderr: 'Command failed', exitCode: 255, timedOut: true as const };
+
+		it('reads every file of a batch whose combined output is over the limit', async () => {
+			const files = Object.fromEntries(
+				Array.from({ length: 10 }, (_, i) => [`/docs/${i}.md`, `${i}`.repeat(400)])
+			);
+			const { deps, commands } = remoteWith(files, { limit: 1500, result: overflow });
+
+			const results = await readAll(Object.keys(files), deps);
+
+			expect(results).toEqual(Object.values(files).map((data) => ({ success: true, data })));
+			// Three files fit in one command, so finished files are not read again.
+			expect(commands).toHaveLength(4);
+		});
+
+		it('fails a file that is over the limit by itself once, and reads the rest', async () => {
+			// Text a retry pattern matches must not make the oversize read repeat.
+			const files = { '/a.md': 'a', '/big.md': 'broken pipe '.repeat(500), '/c.md': 'c' };
+			const { deps, commands } = remoteWith(files, { limit: 1500, result: overflow });
+
+			const results = await readAll(Object.keys(files), deps);
+
+			expect(results).toEqual([
+				{ success: true, data: 'a' },
+				{ success: false, error: 'File is too large to read: /big.md' },
+				{ success: true, data: 'c' },
+			]);
+			expect(commands).toHaveLength(3);
+		});
+
+		it('resumes after the finished files when a batch times out', async () => {
+			const files = Object.fromEntries(
+				Array.from({ length: 10 }, (_, i) => [`/docs/${i}.md`, `${i}`.repeat(400)])
+			);
+			const { deps, commands } = remoteWith(files, { limit: 1500, result: timeout });
+
+			const results = await readAll(Object.keys(files), deps);
+
+			expect(results.map((r) => r.data)).toEqual(Object.values(files));
+			expect(commands).toHaveLength(4);
+		});
+
+		it('gives up on a file that hangs without losing the files after it', async () => {
+			const { deps } = remoteWith({ '/a.md': 'a', '/c.md': 'c' });
+			const answer = vi.mocked(deps.execSsh).getMockImplementation()!;
+			vi.mocked(deps.execSsh).mockImplementation(async (cmd, args) => {
+				const [before, after] = args[args.length - 1].split("'/hangs.md'");
+				if (after === undefined) return answer(cmd, args);
+				// The remote loop gets as far as the file that hangs.
+				const done = before.includes("'/a.md'") ? await answer(cmd, [before]) : { stdout: '' };
+				return { ...timeout, stdout: done.stdout };
+			});
+
+			const results = await readAll(['/a.md', '/hangs.md', '/c.md'], deps);
+
+			expect(results).toEqual([
+				{ success: true, data: 'a' },
+				{ success: false, error: 'Timed out reading file: /hangs.md' },
+				{ success: true, data: 'c' },
+			]);
+		});
+
+		it('stops after a few timeouts when the host never answers', async () => {
+			const deps = createMockDeps({ ...timeout, stdout: '' });
+
+			const results = await readAll(
+				Array.from({ length: 250 }, (_, i) => `/docs/${i}.md`),
+				deps
+			);
+
+			expect(deps.execSsh).toHaveBeenCalledTimes(3);
+			expect(results).toHaveLength(250);
+			expect(results.every((r) => !r.success)).toBe(true);
 		});
 	});
 

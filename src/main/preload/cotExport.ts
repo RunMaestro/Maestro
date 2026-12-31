@@ -12,6 +12,7 @@
 import { ipcRenderer } from 'electron';
 import { COT_EXPORT_CHANNELS } from '../../shared/cotExport/channels';
 import type {
+	CotAgentChoice,
 	CotAgentConfig,
 	CotAgentStatus,
 	CotChainVerifyResult,
@@ -28,12 +29,11 @@ export function createCotExportApi() {
 		/**
 		 * Change what the person chose. Saved when the promise resolves; a refusal
 		 * changes nothing and carries the reason.
-		 * @param choice - The complete choice: `{ enabled, folder }`
+		 * @param choice - `enabled` and `folder`, always both. `retentionDays` is
+		 * left as it is when absent, and null keeps everything.
 		 */
-		set: (
-			agentId: string,
-			choice: { enabled: boolean; folder: string | null }
-		): Promise<CotSetResult> => ipcRenderer.invoke(COT_EXPORT_CHANNELS.set, agentId, choice),
+		set: (agentId: string, choice: CotAgentChoice): Promise<CotSetResult> =>
+			ipcRenderer.invoke(COT_EXPORT_CHANNELS.set, agentId, choice),
 
 		/** What the Edit Agent dialog shows about an agent's log. */
 		status: (agentId: string): Promise<CotAgentStatus> =>

@@ -20,14 +20,18 @@ export interface TurnPromptInput {
 	keepMergedContext?: boolean;
 }
 
+/** A provider's own slash command (`/compact`), read as one only at the start of the prompt. */
+const SLASH_COMMAND = /^\/[\w:-]+(\s|$)/;
+
 /**
  * The prompt of a message on this machine: sent at once, drained from the queue, or dispatched
  * (`useRemoteHandlers`). All go through here, so none can lose a layer the others have: a queued
  * message and a dispatch each lost the read-only instruction while every path had its own copy.
  *
- * Takes the tab's pending merged context and provider handoff. A caller that does not start the
- * turn gives `claimed` back with `restorePendingProviderHandoff()`, and `mergedContext` with
- * `restorePendingMergedContext()`.
+ * Takes the tab's pending merged context and provider handoff. A slash command leaves the merged
+ * context for the next message: text ahead of it would stop it from being a command. A caller
+ * that does not start the turn gives `claimed` back with `restorePendingProviderHandoff()`, and
+ * `mergedContext` with `restorePendingMergedContext()`.
  */
 export function takeTurnPrompt(
 	input: TurnPromptInput
@@ -41,9 +45,10 @@ export function takeTurnPrompt(
 		newSessionMessage: input.newSessionMessage,
 		readOnly: input.readOnly,
 	});
-	const merged = input.keepMergedContext
-		? { prompt: layered, mergedContext: undefined }
-		: takePendingMergedContext(input.sessionId, input.tabId, layered);
+	const merged =
+		input.keepMergedContext || SLASH_COMMAND.test(input.text.trimStart())
+			? { prompt: layered, mergedContext: undefined }
+			: takePendingMergedContext(input.sessionId, input.tabId, layered);
 	return {
 		...takePendingProviderHandoff(input.sessionId, input.tabId, input.toolType, merged.prompt),
 		mergedContext: merged.mergedContext,

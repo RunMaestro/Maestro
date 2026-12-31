@@ -29,6 +29,7 @@ import {
 	stopAllProcesses,
 	getActiveProcessMap,
 	getActiveProcessOutput,
+	getActiveProcessStory,
 	getProcessList,
 } from './cue-process-lifecycle';
 import { beginSleepAwareSpan, sleepAwareElapsedMs } from '../utils/sleep-tracker';
@@ -471,4 +472,11 @@ export function getCueProcessList(): import('./cue-process-lifecycle').CueProces
  */
 export function getCueRunLiveOutput(runId: string): { stdout: string; stderr: string } | null {
 	return getActiveProcessOutput(runId);
+}
+
+/** What the agent of a still-running Cue run has said and done, or null when it has no story. */
+export function getCueRunStory(
+	runId: string
+): import('../../shared/cue/run-story').CueRunStory | null {
+	return getActiveProcessStory(runId);
 }

@@ -9,13 +9,16 @@
  * Segments are keyed by the UTC start of their 15-minute window (:00, :15,
  * :30, :45). 6-hour roll-up digests are keyed by the UTC start of their block
  * (00:00, 06:00, 12:00, 18:00). UTC keeps the names unambiguous across DST
- * changes and machines in other time zones.
+ * changes and machines in other time zones. A daily digest is the one
+ * exception: "what did I do on Tuesday" means the user's own Tuesday, so it is
+ * keyed by LOCAL calendar day (`src/shared/localDay.ts`).
  *
  * No `path` import: the renderer bundle has no Node `path`, so joins go
  * through `joinPath`, which keeps the separator the base directory uses.
  */
 
 import { joinPath } from '../formatters';
+import { parseLocalYmd, startOfNextLocalDay, toLocalYmd } from '../localDay';
 
 export const COMPUTER_HISTORY_DIR_NAME = 'computer-history';
 export const SEGMENT_MINUTES = 15;
@@ -26,6 +29,9 @@ export const ROLLUP_HOURS = 6;
 export const ROLLUP_MS = ROLLUP_HOURS * 3_600_000;
 /** Prefix that tells a roll-up digest file from a 15-minute one. */
 export const ROLLUP_FILE_PREFIX = `${ROLLUP_HOURS}h-`;
+
+/** File name of a daily digest inside its day folder. */
+export const DAILY_DIGEST_FILE = 'day.md';
 
 export const SCHEMA_FILE = 'SCHEMA.md';
 export const CONFIG_FILE = 'config.json';
@@ -82,7 +88,31 @@ export function rollupDigestRelativePath(blockStartMs: number): string {
 	return `${DIGESTS_DIR}/${day}/${ROLLUP_FILE_PREFIX}${hhmm}Z.md`;
 }
 
-export type DigestKind = '15m' | '6h';
+/** Store-relative daily digest path for the LOCAL day `ms` falls on: `digests/<day>/day.md`. */
+export function dailyDigestRelativePath(ms: number): string {
+	return `${DIGESTS_DIR}/${toLocalYmd(ms)}/${DAILY_DIGEST_FILE}`;
+}
+
+/** Every digest kind, shortest span first. */
+export const DIGEST_KINDS = ['15m', '6h', 'day'] as const;
+export type DigestKind = (typeof DIGEST_KINDS)[number];
+
+export function isDigestKind(value: unknown): value is DigestKind {
+	return (DIGEST_KINDS as readonly unknown[]).includes(value);
+}
+
+/** End of the window a digest of `kind` that starts at `startMs` covers. */
+export function digestEndMs(kind: DigestKind, startMs: number): number {
+	if (kind === 'day') return startOfNextLocalDay(startMs);
+	return startMs + (kind === '6h' ? ROLLUP_MS : SEGMENT_MS);
+}
+
+/** What a person calls a digest of `kind`. */
+export const DIGEST_KIND_LABELS: Record<DigestKind, string> = {
+	'15m': `${SEGMENT_MINUTES}-minute digest`,
+	'6h': `${ROLLUP_HOURS}-hour roll-up`,
+	day: 'Daily digest',
+};
 
 /**
  * Parse a store-relative digest path: its kind and window start, or null for
@@ -90,9 +120,15 @@ export type DigestKind = '15m' | '6h';
  * by an older window size still reads.
  */
 export function parseDigestRelativePath(rel: string): { kind: DigestKind; startMs: number } | null {
-	const m = /^digests\/(\d{4}-\d{2}-\d{2})\/(6h-)?(\d{2})(\d{2})Z\.md$/.exec(
-		rel.replace(/\\/g, '/')
-	);
+	const file = rel.replace(/\\/g, '/');
+	const daily = /^digests\/(\d{4}-\d{2}-\d{2})\/day\.md$/.exec(file);
+	if (daily) {
+		const day = parseLocalYmd(daily[1]);
+		// `2026-13-40` parses to some other day: not a name the scheduler writes.
+		if (!day || toLocalYmd(day) !== daily[1]) return null;
+		return { kind: 'day', startMs: day.getTime() };
+	}
+	const m = /^digests\/(\d{4}-\d{2}-\d{2})\/(6h-)?(\d{2})(\d{2})Z\.md$/.exec(file);
 	if (!m) return null;
 	const ms = Date.parse(`${m[1]}T${m[3]}:${m[4]}:00.000Z`);
 	if (Number.isNaN(ms)) return null;

@@ -29,18 +29,20 @@ export function StartPage({
 	supervisor,
 	instructions,
 	onOpen,
+	onCancel,
 }: {
 	theme: Theme;
 	status: PianolaStatus;
 	supervisor: PianolaSupervisorState;
 	instructions: InstructionsState;
 	onOpen: (agentId: string, tabId?: string) => void;
+	onCancel?: () => void;
 }) {
 	const { coverage, entries } = status;
 	const pianola = useSessionStore((state) => state.sessions.find((session) => session.isPianola));
 	const [words, setWords] = useState(instructions.saved?.everywhere ?? STARTER_INSTRUCTIONS);
 	const [picking, setPicking] = useState(false);
-	const { start, busy, refusal, blocking } = useKeepMoving(supervisor, instructions);
+	const { start, busy, refusal, blocking } = useKeepMoving(supervisor, instructions, onCancel);
 	const agents = coverage.seen.size;
 	const [first] = entries;
 
@@ -52,7 +54,10 @@ export function StartPage({
 					theme={theme}
 					supervisor={supervisor}
 					drive
-					onSaved={() => setPicking(false)}
+					onSaved={() => {
+						setPicking(false);
+						onCancel?.();
+					}}
 					onCancel={() => setPicking(false)}
 				/>
 			</div>
@@ -99,22 +104,30 @@ export function StartPage({
 					}}
 				>
 					<label className="pnl-label" htmlFor="pnl-words">
-						Pianola answers and continues them for you, by these words
+						How Pianola should decide
 					</label>
 					<PresetChips value={words} disabled={busy} onSelect={setWords} />
 					<InstructionField
 						label="How Pianola should decide"
 						value={words}
-						rows={7}
+						rows={5}
 						disabled={busy}
 						onChange={setWords}
 					/>
-					<p className="pnl-soft mt-2">
-						{THE_RULE}
-						{pianola &&
-							` To decide, it lets ${supervisor.reader.name ?? getAgentDisplayName(pianola.toolType)} read the end of a turn.`}
-					</p>
-					<AllowsNote instructions={NO_INSTRUCTIONS} checking={false} words={words} saved={null} />
+					<details className="pnl-more mt-2">
+						<summary>What these words allow</summary>
+						<p className="pnl-soft mt-2">
+							{THE_RULE}
+							{pianola &&
+								` To decide, it lets ${supervisor.reader.name ?? getAgentDisplayName(pianola.toolType)} read the end of a turn.`}
+						</p>
+						<AllowsNote
+							instructions={NO_INSTRUCTIONS}
+							checking={false}
+							words={words}
+							saved={null}
+						/>
+					</details>
 					<div className="pnl-actions mt-4">
 						<PnlButton type="submit" kind="primary" className="pnl-go" disabled={busy}>
 							{busy ? 'Starting' : 'Keep my agents moving'}
@@ -125,9 +138,14 @@ export function StartPage({
 						<PnlButton kind="quiet" disabled={busy} onClick={() => void start({ drive: false })}>
 							Only watch
 						</PnlButton>
+						{onCancel && (
+							<PnlButton kind="quiet" disabled={busy} onClick={onCancel}>
+								Cancel
+							</PnlButton>
+						)}
 					</div>
 					<p className="pnl-meta mt-2">
-						All agents, chats, worktrees and groups, now and later. You can leave any of them out.
+						Applies to all agents, chats, and worktrees. You can exclude any later.
 					</p>
 					{refusal && (
 						<div className="mt-3">

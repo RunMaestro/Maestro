@@ -329,7 +329,7 @@ export function createCrossProviderConfig(opts: {
 		rel: opts.rel,
 		root: opts.root,
 		sha: opts.sha.grok,
-		version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+		version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 		base: opts.base,
 		perTurnCalls: {},
 		limits: {
@@ -361,7 +361,7 @@ export function createCrossProviderConfig(opts: {
 					binary: {
 						path: `${opts.rel}/bin/claude`,
 						sha256: opts.sha.claude,
-						version: TRANSLATION_PROVIDER_VERSIONS['claude-code'][0],
+						version: TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions[0],
 					},
 				},
 				codex: {
@@ -371,7 +371,7 @@ export function createCrossProviderConfig(opts: {
 					binary: {
 						path: `${opts.rel}/bin/codex`,
 						sha256: opts.sha.codex,
-						version: TRANSLATION_PROVIDER_VERSIONS.codex[0],
+						version: TRANSLATION_PROVIDER_VERSIONS.codex.testedVersions[0],
 					},
 				},
 			},

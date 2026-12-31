@@ -4,7 +4,6 @@ import { CollapsedPanelRail, COLLAPSED_PANEL_RAIL_WIDTH } from './ui/CollapsedPa
 import { FilterInput } from './ui/FilterInput';
 import { GhostIconButton } from './ui/GhostIconButton';
 import { ShortcutKeys } from './ui/ShortcutKeys';
-import { Keycap } from './ui/Keycap';
 import { GitViewerShell } from './shared/GitViewerShell';
 import type { Theme } from '../types';
 import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
@@ -588,17 +587,21 @@ export const GitLogViewer = memo(function GitLogViewer({
 			theme={theme}
 			title="Git Log"
 			subtitle={agentName}
-			headerIcon={<GitCommit className="w-5 h-5" style={{ color: theme.colors.accent }} />}
+			headerClassName="gap-3 px-6 py-4 phone:flex-wrap phone:px-3 phone:py-2"
+			headerIcon={<GitCommit className="w-5 h-5 shrink-0" style={{ color: theme.colors.accent }} />}
 			headerMeta={
 				<>
 					<span
-						className="text-xs px-2 py-1 rounded truncate"
+						className="text-xs px-2 py-1 rounded truncate phone:hidden"
 						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 						title={cwd}
 					>
 						{cwd}
 					</span>
-					<span className="text-xs whitespace-nowrap" style={{ color: theme.colors.textDim }}>
+					<span
+						className="text-xs whitespace-nowrap phone:hidden"
+						style={{ color: theme.colors.textDim }}
+					>
 						{totalCommits !== null && totalCommits > entries.length
 							? `${entries.length} of ${totalCommits} commits`
 							: `${entries.length} commits`}
@@ -612,7 +615,7 @@ export const GitLogViewer = memo(function GitLogViewer({
 					value={query}
 					onChange={setQuery}
 					width={260}
-					className="shrink-0"
+					className="shrink-0 phone:order-last phone:basis-full"
 					placeholder="Search hash, message, author..."
 					ariaLabel="Search commits"
 					title={`Filter the log by hash, message, author, branch or date (${searchFocusHint})`}
@@ -660,13 +663,14 @@ export const GitLogViewer = memo(function GitLogViewer({
 			resizeKey="git-log"
 			footer={
 				<>
-					<div className="flex items-center gap-4" style={{ color: theme.colors.textDim }}>
+					<div
+						className="flex items-center gap-4"
+						style={{ color: theme.colors.textDim }}
+						data-shortcut-hint
+					>
 						<span className="inline-flex items-center gap-1">
 							<ShortcutKeys theme={theme} keys={['Meta', 'f']} /> or{' '}
-							<Keycap theme={theme} size="sm">
-								/
-							</Keycap>{' '}
-							search
+							<ShortcutKeys theme={theme} keys={['/']} /> search
 						</span>
 						<span className="inline-flex items-center gap-1">
 							<ShortcutKeys theme={theme} keys={['↑', '↓']} /> or{' '}
@@ -679,20 +683,14 @@ export const GitLogViewer = memo(function GitLogViewer({
 						)}
 						<span className="inline-flex items-center gap-1">
 							<ShortcutKeys theme={theme} keys={['Meta', 'Shift', '[']} /> /{' '}
-							<Keycap theme={theme} size="sm">
-								]
-							</Keycap>{' '}
-							switch view
+							<ShortcutKeys theme={theme} keys={[']']} /> switch view
 						</span>
 						<span className="inline-flex items-center gap-1">
-							<Keycap theme={theme} size="sm">
-								Esc
-							</Keycap>{' '}
-							close
+							<ShortcutKeys theme={theme} keys={['Escape']} /> close
 						</span>
 					</div>
 					{visibleEntries.length > 0 && (
-						<span style={{ color: theme.colors.textDim }}>
+						<span className="whitespace-nowrap" style={{ color: theme.colors.textDim }}>
 							Commit {selectedIndex + 1} of {visibleEntries.length}
 							{searchTerms.length > 0 ? ` (filtered from ${entries.length})` : ''}
 						</span>
@@ -700,14 +698,18 @@ export const GitLogViewer = memo(function GitLogViewer({
 				</>
 			}
 		>
-			{/* Content */}
-			<div className="flex-1 flex overflow-hidden">
+			{/* Content. Side by side; a phone stacks the list above the details,
+			    where two columns left each one too narrow to read. Collapsed details
+			    leave a narrow rail, which fits beside the list at any width. */}
+			<div className={`flex-1 flex overflow-hidden ${detailsCollapsed ? '' : 'phone:flex-col'}`}>
 				{/* Left side: Commit list OR graph (graph gets more room for lanes).
 				    Takes the whole width while the details are collapsed. */}
 				<div
 					ref={listRef}
 					className={`${
-						detailsCollapsed ? 'flex-1 min-w-0' : viewMode === 'graph' ? 'w-3/5' : 'w-2/5'
+						detailsCollapsed
+							? 'flex-1 min-w-0'
+							: `${viewMode === 'graph' ? 'w-3/5' : 'w-2/5'} phone:w-full phone:h-2/5 phone:shrink-0 phone:border-r-0 phone:border-b`
 					} border-r overflow-y-auto overflow-x-auto`}
 					style={{ borderColor: theme.colors.border }}
 				>
@@ -820,7 +822,7 @@ export const GitLogViewer = memo(function GitLogViewer({
 
 									{/* Metadata */}
 									<div
-										className="flex items-center gap-3 mt-1 text-xs"
+										className="flex items-center gap-3 mt-1 text-xs whitespace-nowrap"
 										style={{ color: theme.colors.textDim }}
 									>
 										<span className="font-mono">
@@ -860,7 +862,7 @@ export const GitLogViewer = memo(function GitLogViewer({
 						/>
 					</div>
 				) : (
-					<div className="flex-1 min-w-0 flex flex-col">
+					<div className="flex-1 min-w-0 min-h-0 flex flex-col">
 						<div
 							className="flex items-center justify-between gap-2 px-3 py-1 shrink-0 select-none border-b"
 							style={{ borderColor: theme.colors.border }}
@@ -879,7 +881,7 @@ export const GitLogViewer = memo(function GitLogViewer({
 						</div>
 						<div className="flex-1 min-h-0 overflow-y-auto">
 							{displayedCommit && (
-								<div className="p-6">
+								<div className="p-6 phone:p-3">
 									{/* Commit header */}
 									<div className="mb-6">
 										<h3
@@ -889,11 +891,11 @@ export const GitLogViewer = memo(function GitLogViewer({
 											{displayedCommit.subject}
 										</h3>
 										<div
-											className="flex items-center gap-4 text-sm"
+											className="flex items-center gap-4 text-sm phone:flex-wrap phone:gap-2"
 											style={{ color: theme.colors.textDim }}
 										>
 											<span
-												className="font-mono px-2 py-1 rounded"
+												className="font-mono px-2 py-1 rounded phone:max-w-full phone:truncate"
 												style={{ backgroundColor: theme.colors.bgActivity }}
 											>
 												{displayedCommit.hash}
@@ -910,7 +912,7 @@ export const GitLogViewer = memo(function GitLogViewer({
 											style={{ backgroundColor: theme.colors.bgActivity }}
 										>
 											<div
-												className="text-xs font-mono space-y-1 whitespace-pre-wrap"
+												className="text-xs font-mono space-y-1 whitespace-pre-wrap break-words"
 												style={{ color: theme.colors.textDim }}
 											>
 												{commitBody}
@@ -925,7 +927,7 @@ export const GitLogViewer = memo(function GitLogViewer({
 											style={{ backgroundColor: theme.colors.bgActivity }}
 										>
 											<div
-												className="text-xs font-mono space-y-1"
+												className="text-xs font-mono space-y-1 break-words"
 												style={{ color: theme.colors.textDim }}
 											>
 												{commitStats.map((stat, i) => (

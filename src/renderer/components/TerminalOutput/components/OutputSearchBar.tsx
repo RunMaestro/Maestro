@@ -56,7 +56,7 @@ export function OutputSearchBar({
 			afterInputControls={
 				<button
 					onClick={() => setOutputSearchRegex(!outputSearchRegex)}
-					className="flex items-center justify-center gap-1.5 pl-1 pr-2 rounded border text-xs font-medium whitespace-nowrap transition-colors self-stretch min-w-[7rem]"
+					className="flex items-center justify-center gap-1.5 pl-1 pr-2 rounded border text-xs font-medium whitespace-nowrap transition-colors self-stretch min-w-[7rem] phone:py-1.5 phone:mr-auto"
 					style={{
 						borderColor: regexError ? theme.colors.error : theme.colors.accent,
 						backgroundColor: theme.colors.accent + '20',

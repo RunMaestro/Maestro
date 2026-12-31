@@ -29,6 +29,13 @@ interface CreateWorktreeOptions {
 	json?: boolean;
 }
 
+/** The desktop's `command_result` reply to the initial message. */
+interface MessageResult {
+	success: boolean;
+	tabId?: string;
+	error?: string;
+}
+
 export async function createWorktree(options: CreateWorktreeOptions): Promise<void> {
 	const json = !!options.json;
 	const fail = (msg: string): never => {
@@ -72,9 +79,9 @@ export async function createWorktree(options: CreateWorktreeOptions): Promise<vo
 
 			// Deliver the optional initial prompt on the same connection, using the
 			// authoritative id the desktop just handed back.
-			let dispatchedResult: { tabId?: string } | undefined;
+			let dispatchedResult: MessageResult | undefined;
 			if (createdResult.success && createdResult.sessionId && message) {
-				dispatchedResult = await client.sendCommand<{ tabId?: string }>(
+				dispatchedResult = await client.sendCommand<MessageResult>(
 					{
 						type: 'send_command',
 						sessionId: createdResult.sessionId,
@@ -98,6 +105,25 @@ export async function createWorktree(options: CreateWorktreeOptions): Promise<vo
 		}
 
 		const newAgentId = created.sessionId;
+
+		// The worktree and its agent exist by now, so name the agent in the failure:
+		// a retry of the whole command would only trip over the branch it just made.
+		if (message && !dispatched?.success) {
+			const error = `Created worktree agent ${newAgentId} on branch "${branchName}", but the initial message was not delivered: ${dispatched?.error || 'the desktop refused it'}`;
+			if (!json) return fail(error);
+			console.log(
+				JSON.stringify({
+					success: false,
+					error,
+					agentId: newAgentId,
+					branch: branchName,
+					background,
+					messageDispatched: false,
+				})
+			);
+			process.exit(1);
+			return;
+		}
 
 		if (json) {
 			console.log(

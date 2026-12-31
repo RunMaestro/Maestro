@@ -1,4 +1,5 @@
 import type { Group } from './types';
+import { UNGROUPED_ID } from './statsGroupRollup';
 
 /**
  * Returns whether a group can become a direct child of another group.
@@ -140,6 +141,32 @@ export function agentGroupLookup(
 		groupName: (groupId && names.get(groupId)) || null,
 		groupHidden: !!groupId && hidden.has(groupId),
 	});
+}
+
+/**
+ * The agents filed under any of `selected` (group ids, or `UNGROUPED_ID`).
+ *
+ * Choosing a group includes the groups nested in it, as they sit under it in
+ * the Left Bar. An agent whose group was deleted counts as ungrouped. One rule
+ * for the Director's Notes group filter and `director-notes history --group`.
+ */
+export function agentIdsInGroups(
+	selected: readonly string[],
+	groups: readonly Pick<Group, 'id' | 'parentGroupId'>[],
+	agents: readonly { id: string; groupId?: string }[]
+): string[] {
+	const wanted = new Set(selected);
+	const live = new Set<string>();
+	const included = new Set<string>();
+	for (const { id, parentGroupId } of groups) {
+		live.add(id);
+		if (wanted.has(id) || (parentGroupId && wanted.has(parentGroupId))) included.add(id);
+	}
+	return agents
+		.filter(({ groupId }) =>
+			groupId && live.has(groupId) ? included.has(groupId) : wanted.has(UNGROUPED_ID)
+		)
+		.map(({ id }) => id);
 }
 
 /**

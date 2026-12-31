@@ -76,19 +76,21 @@ export const CatalogModalHeader = forwardRef<HTMLButtonElement, CatalogModalHead
 	) {
 		return (
 			<div
-				className="flex items-center justify-between px-4 py-3 border-b"
+				className="relative flex items-center justify-between px-4 py-3 border-b"
 				style={{ borderColor: theme.colors.border }}
 			>
-				<div className="flex items-center gap-2">
-					{icon}
+				<div className="flex items-center gap-2 min-w-0">
+					<span className="contents [&>svg]:shrink-0">{icon}</span>
 					<h2
 						id={titleId}
-						className="text-lg font-semibold"
+						className="text-lg font-semibold truncate phone:text-base"
 						style={{ color: theme.colors.textMain }}
 					>
 						{title}
 					</h2>
-					<div className="relative">
+					{/* Phone: anchored to the header row, not the icon, so it cannot hang
+					    off the right edge. */}
+					<div className="relative phone:static shrink-0">
 						<button
 							ref={helpButtonRef}
 							onClick={onToggleHelp}
@@ -103,7 +105,7 @@ export const CatalogModalHeader = forwardRef<HTMLButtonElement, CatalogModalHead
 						{showHelp && (
 							<div
 								id={helpPopoverId}
-								className={`absolute top-full left-0 mt-2 ${helpPopoverWidthClass} p-4 rounded-lg z-50`}
+								className={`absolute top-full left-0 mt-2 ${helpPopoverWidthClass} p-4 rounded-lg z-50 phone:left-3 phone:right-3 phone:w-auto`}
 								style={{
 									...elevatedSurfaceStyle(theme),
 								}}
@@ -126,17 +128,20 @@ export const CatalogModalHeader = forwardRef<HTMLButtonElement, CatalogModalHead
 					</div>
 					<button
 						onClick={onActionClick}
-						className="px-2 py-1 rounded hover:bg-white/10 transition-colors flex items-center gap-1.5 text-xs"
+						className="px-2 py-1 rounded hover:bg-white/10 transition-colors flex items-center gap-1.5 text-xs whitespace-nowrap shrink-0"
 						title={actionTitle}
 						style={{ color: theme.colors.textDim }}
 					>
 						<Github className="w-3.5 h-3.5" />
-						<span>{actionLabel}</span>
+						<span className="phone:sr-only">{actionLabel}</span>
 					</button>
 				</div>
-				<div className="flex items-center gap-3">
+				<div className="flex items-center gap-3 shrink-0">
 					{showCacheStatus && (
-						<span className="text-xs" style={{ color: theme.colors.textDim }}>
+						<span
+							className="text-xs whitespace-nowrap phone:hidden"
+							style={{ color: theme.colors.textDim }}
+						>
 							{fromCache ? `Cached ${formatCacheAge(cacheAge)}` : 'Live'}
 						</span>
 					)}

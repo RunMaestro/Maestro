@@ -44,8 +44,8 @@
  *     crop the screenshot, for a click or a drag and for `maestro-cli`.
  */
 
-import { markdownFenceFor } from './quoteSelection';
 import { truncateAtWordBoundary } from '../../shared/formatters';
+import { markdownFenceFor } from '../../shared/stringUtils';
 import type { StagedDesignPick } from '../types';
 
 /** Longest `outerHTML` the guest reports; anything past it is cut with a marker. */
@@ -1230,12 +1230,13 @@ export function withoutDesignPickPageText(text: string, pageText?: readonly stri
 }
 
 /**
- * What Design Mode needs from a webview: ask the guest, read its zoom, crop a
- * screenshot, and move keyboard focus off the page (holding Space lets the
- * user click into the page; picking needs the keys back).
+ * What Design Mode needs from a page, in a webview or streamed from the host: ask
+ * the guest, read its zoom, crop a screenshot, and move keyboard focus off the page
+ * (holding Space lets the user click into the page; picking needs the keys back).
  */
 export interface DesignModeGuestAccess {
 	run: (request: DesignModeGuestRequest) => Promise<unknown>;
+	/** Capture px (what `capture` takes) per guest CSS px. */
 	zoom: () => number;
 	/** Capture a rect of the guest frame (see {@link designPickCropRect}). */
 	capture: (rect: DesignModeRect) => Promise<string>;

@@ -27,7 +27,8 @@ database, automation engine, or host server.
    profile to keep working after a host restart. Otherwise update the profile
    when the port or URL token changes.
 4. For direct HTTPS, enable **Web Login** and create an account on the host.
-   Put the web server behind an HTTPS reverse proxy or the Remote Control tunnel.
+   Turn on [HTTPS](#https-on-your-network) and trust its certificate on the client,
+   or put the web server behind an HTTPS reverse proxy or the Remote Control tunnel.
    The certificate must be valid for the hostname you enter.
 5. Keep the full host and its owning desktop window running. Lite does not start
    the host, install agents, or turn Maestro into a headless daemon.
@@ -138,6 +139,11 @@ image paste. When Lite attaches to a mounted tab, it captures that same page
 without reloading it or changing the host viewport. Tabs first opened remotely
 without a mounted native guest use a shared offscreen page.
 
+On a touch screen, drag to scroll a streamed page and tap to click. The keyboard
+opens on a tap, not on a drag. A page shown in a differently shaped desktop tab
+keeps its shape, with empty space around it. You can also
+[pick elements from a streamed page](/browser-design-mode#in-the-web-interface).
+
 Native tabs follow the desktop browser keep-alive setting. If the host unloads
 one (including when switching agents), a connected remote view reopens its saved
 URL offscreen; unsaved forms, page history and other in-page state do not survive
@@ -226,7 +232,7 @@ Lite opens its consented private listener on the selected LAN or assigned Tailsc
 TCP port 56036 with a loopback-only backend does not require broadening that backend's
 bind address. For **Cloudflare Tunnel (HTTPS)**, **Remote Desktop Access** can start the local `cloudflared`
 quick tunnel directly, generate the invitation and QR code in one step, and keep access active after
-you close the pairing window for as long as the tunnel remains running (revoking automatically if the
+you close the dialog for as long as the tunnel remains running (revoking automatically if the
 tunnel stops, its URL changes, or you turn off Cloudflare access in **Manage access**).
 
 #### Enable the host once
@@ -409,6 +415,32 @@ Everything else is the desktop app: the same agents, tabs, transcripts (includin
 The web interface uses your local IP address (e.g., `192.168.x.x`) for LAN accessibility. Both devices must be on the same network.
 </Note>
 
+## HTTPS on Your Network
+
+Some apps and browser features refuse to connect over plain HTTP. Maestro can serve the web interface over HTTPS too, with a certificate it signs itself.
+
+1. Click the radio icon at the top of the Left Bar to open the LIVE panel.
+2. Turn on **HTTPS**. The Local URL and QR code change to the `https://` address.
+3. Change the port under the switch if `8443` is taken. If the port is in use, the panel says so and the HTTP address keeps working.
+
+From a script: `maestro-cli live https on` (add `--port 9443` to choose a port), `maestro-cli live https off`, and `maestro-cli live https` to see the address and the certificate.
+
+HTTPS is off by default and is set on each computer separately. It runs beside the HTTP address, so turning it on or off disconnects nobody from HTTP. The access token in the URL, [login](#requiring-a-login) and network rules are the same on both.
+
+### The certificate warning
+
+No public authority vouches for a self-signed certificate, so a browser warns you the first time. You can continue past the warning, or trust the certificate on that device:
+
+1. In the LIVE panel, click **Copy certificate link** and open the link on the device. It downloads `maestro.crt`.
+2. Compare its SHA-256 fingerprint with the one `maestro-cli live https` prints.
+3. Trust it:
+   - **macOS**: open the file, add it to Keychain Access, then set it to **Always Trust**.
+   - **iPhone and iPad**: install the profile in **Settings > General > VPN & Device Management**, then turn it on in **Settings > General > About > Certificate Trust Settings**.
+   - **Windows**: open the file and install it in **Trusted Root Certification Authorities**.
+   - **Android**: install it as a CA certificate in the security settings. Some apps ignore certificates you add.
+
+The certificate is limited to this computer's own names and addresses, so trusting it does not let anyone pose as another site. It lasts about two years. Maestro makes a new one, which you must accept again, when it is about to expire or when this computer gets an address the certificate does not have. The private key stays in Maestro's data folder on this computer.
+
 ## Network Exposure
 
 Maestro always runs a small server so `maestro-cli` can talk to the app. While the web interface is off (a gray icon), that server listens on `127.0.0.1` only, so nothing on your network can reach it. Turning it on restarts it on every interface (`0.0.0.0`) so your phone can connect, and turning it off puts it back on `127.0.0.1` with a new token.
@@ -416,7 +448,7 @@ Maestro always runs a small server so `maestro-cli` can talk to the app. While t
 The server also refuses any browser request that comes from a page it did not serve. A web page that learns your Maestro URL cannot read from it or open its WebSocket.
 
 <Warning>
-The URL token is the only credential. Anyone who has the URL while the web interface is on has full control of Maestro, including its terminals. The LAN URL is plain HTTP, so share it only on a network you trust, and prefer the Cloudflare tunnel (HTTPS) on shared Wi-Fi.
+The URL token is the only credential. Anyone who has the URL while the web interface is on has full control of Maestro, including its terminals. The LAN URL is plain HTTP unless you turn on [HTTPS](#https-on-your-network), so share it only on a network you trust, and prefer HTTPS or the Cloudflare tunnel on shared Wi-Fi.
 </Warning>
 
 ## Remote Control (Outside Your Network)

@@ -85,7 +85,7 @@ export interface AnchoredMenuPosition {
 	ready: boolean;
 }
 
-interface AnchorRect {
+export interface AnchorRect {
 	left: number;
 	right: number;
 	top: number;
@@ -207,7 +207,8 @@ export function useAnchoredMenuPosition(
 	return { ...position, maxHeight, ready };
 }
 
-function measureAnchor(
+/** The anchor's rect, with its top and bottom taken from the `clearOf` container. */
+export function measureAnchor(
 	anchorRef: RefObject<HTMLElement | null>,
 	clearOf: string | undefined
 ): AnchorRect | null {

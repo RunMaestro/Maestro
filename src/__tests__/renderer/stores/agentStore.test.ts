@@ -332,6 +332,19 @@ describe('agentStore', () => {
 			expect(getSession().aiTabs[0].agentError).toBeUndefined();
 		});
 
+		it('leaves the agent busy while a terminal command runs', () => {
+			seedTabSession(
+				{ agentError: { type: 'network_error', message: 'timeout' } as any },
+				{ state: 'busy', busySource: 'terminal' }
+			);
+
+			useAgentStore.getState().clearAgentError('session-1', 'tab-1');
+
+			expect(getSession().aiTabs[0].agentError).toBeUndefined();
+			expect(getSession().state).toBe('busy');
+			expect(getSession().busySource).toBe('terminal');
+		});
+
 		it('calls window.maestro.agentError.clearError IPC', () => {
 			seedSession({ state: 'error' });
 
@@ -1585,6 +1598,15 @@ describe('agentStore', () => {
 			await processItem({ tabId: 'tab-1', text: 'email ops@example.com' });
 
 			expect(dispatchCrossAgentMentionsForMessage).not.toHaveBeenCalled();
+		});
+
+		it('sends a slash command as typed, and keeps the merged context for the next message', async () => {
+			seedTabSession({ pendingMergedContext: '# Prior Conversation' });
+
+			await processItem({ tabId: 'tab-1', text: '/compact' });
+
+			expect(mockSpawn).toHaveBeenCalledWith(expect.objectContaining({ prompt: '/compact' }));
+			expect(getSession().aiTabs[0].pendingMergedContext).toBe('# Prior Conversation');
 		});
 
 		it('prepends and clears the tab pendingMergedContext (session recovery sent while queued)', async () => {

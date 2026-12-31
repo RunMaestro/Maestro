@@ -28,15 +28,12 @@ import {
 	type HaltMarker,
 } from '../../../../shared/autorunMarkers';
 import { resolveAutoResumePolicy } from '../../../../shared/autorunAutoResume';
+import { carriedTaskBaseline } from '../../../../shared/autorunRestartResume';
 import { historySummaryLine } from '../../../../shared/history';
 import { clearAutoResume } from '../../../stores/autoRunResumeStore';
 import { DEFAULT_BATCH_STATE, type BatchAction } from '../batchReducer';
 import { createLoopSummaryEntry } from './batchLoopSummary';
-import {
-	aggregateAutoRunHistoryTotals,
-	buildFinalSummary,
-	mergeFinalSummaryTotals,
-} from './batchFinalSummary';
+import { buildFinalSummary, reconcileFinalTotals } from './batchFinalSummary';
 import {
 	MAX_CONSECUTIVE_NO_CHANGES,
 	describeStall,
@@ -477,6 +474,7 @@ export function useBatchRunner({
 				// Initialize batch run state using START_BATCH action directly
 				// (not updateBatchStateAndBroadcast which only supports UPDATE_PROGRESS)
 				const lockedDocuments = documents.map((d) => d.filename);
+				const taskBaseline = carriedTaskBaseline(config.carryOver, initialCheckedTasks);
 				dispatch({
 					type: 'START_BATCH',
 					sessionId,
@@ -485,6 +483,7 @@ export function useBatchRunner({
 						lockedDocuments,
 						totalTasksAcrossAllDocs: initialTotalTasks,
 						completedTasksAcrossAllDocs: initialCheckedTasks,
+						initialCompletedTasks: taskBaseline,
 						loopEnabled,
 						maxLoops,
 						loopIteration: resumeFrom?.loopIteration,
@@ -524,7 +523,7 @@ export function useBatchRunner({
 					currentDocTasksCompleted: 0,
 					totalTasksAcrossAllDocs: initialTotalTasks,
 					completedTasksAcrossAllDocs: initialCheckedTasks,
-					initialCompletedTasks: initialCheckedTasks,
+					initialCompletedTasks: taskBaseline ?? undefined,
 					loopEnabled,
 					loopIteration: resumeFrom?.loopIteration ?? 0,
 					maxLoops,
@@ -1197,6 +1196,7 @@ export function useBatchRunner({
 								usageStats,
 								contextUsage,
 								elapsedTimeMs,
+								completedAt,
 								agentSessionId,
 								success,
 								errorKind,
@@ -1396,7 +1396,7 @@ export function useBatchRunner({
 							try {
 								await onAddHistoryEntry({
 									type: 'AUTO',
-									timestamp: Date.now(),
+									timestamp: completedAt,
 									summary: shortSummary,
 									fullResponse: fullSynopsis,
 									agentSessionId,
@@ -1918,10 +1918,7 @@ export function useBatchRunner({
 
 			try {
 				const historyEntries = await window.maestro.history.getAll(undefined, sessionId);
-				finalTotals = mergeFinalSummaryTotals(
-					finalTotals,
-					aggregateAutoRunHistoryTotals(historyEntries)
-				);
+				finalTotals = reconcileFinalTotals(finalTotals, historyEntries);
 			} catch (historyError) {
 				logger.warn('[BatchProcessor] Failed to aggregate Auto Run history totals:', undefined, {
 					sessionId,

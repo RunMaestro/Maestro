@@ -24,7 +24,7 @@ export const TemplateAutocompleteDropdown = forwardRef<
 	return (
 		<div
 			ref={ref}
-			className="absolute z-50 rounded-lg overflow-hidden"
+			className="absolute z-50 rounded-lg overflow-hidden phone:!left-2 phone:right-2 phone:!min-w-0 phone:!max-w-none"
 			style={{
 				top: state.position.top,
 				left: state.position.left,
@@ -74,6 +74,7 @@ export const TemplateAutocompleteDropdown = forwardRef<
 				))}
 			</div>
 			<div
+				data-shortcut-hint=""
 				className="px-3 py-1.5 border-t text-xs"
 				style={{
 					borderColor: theme.colors.border,

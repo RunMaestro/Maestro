@@ -31,6 +31,8 @@ import type { AITab, LogEntry } from '../../../renderer/types';
 vi.mock('../../../renderer/services/quickChatRouter', () => ({
 	routeQuickChatMessage: vi.fn(async () => ({ kind: 'new' })),
 	reopenClosedConversation: vi.fn(async () => null),
+	askRoutingModel: vi.fn(async () => null),
+	FOLLOW_UP_MODEL_TIMEOUT_MS: 8_000,
 }));
 vi.mock('../../../renderer/services/tabAutoNaming', async (original) => ({
 	...(await original<typeof import('../../../renderer/services/tabAutoNaming')>()),

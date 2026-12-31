@@ -74,6 +74,10 @@ export function createQuickChatApi() {
 		onSnapshot: (callback: (snapshot: QuickChatSnapshot) => void): (() => void) =>
 			subscribeIpc('quickChat:snapshot', callback),
 
+		/** Browser only: the state changed, read it with `getSnapshot`. The desktop gets `onSnapshot`. */
+		onSnapshotChanged: (callback: () => void): (() => void) =>
+			subscribeIpc('quickChat:snapshotChanged', () => callback()),
+
 		/** Fired each time the window is shown, so the composer can take focus. */
 		onFocusInput: (callback: () => void): (() => void) =>
 			subscribeIpc('quickChat:focusInput', () => callback()),

@@ -1,3 +1,4 @@
+import { useSettingsStore } from '../../../../stores/settingsStore';
 import { ActivityHeatmap } from '../../ActivityHeatmap';
 import { DelegationTrendChart } from '../../DelegationTrendChart';
 import { DurationTrendsChart } from '../../DurationTrendsChart';
@@ -15,6 +16,7 @@ export function ActivityView({
 	delegationByDay,
 	cueStatsSince,
 }: ActivityViewProps) {
+	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures.pianola);
 	return (
 		<DashboardTabPanel viewMode="activity">
 			<DashboardSection
@@ -39,9 +41,11 @@ export function ActivityView({
 				/>
 			</DashboardSection>
 
-			<DashboardSection sectionId="pianola" chartName="Pianola" style={{ animationDelay: '0ms' }}>
-				<PianolaStats timeRange={timeRange} theme={theme} />
-			</DashboardSection>
+			{pianolaEnabled && (
+				<DashboardSection sectionId="pianola" chartName="Pianola" style={{ animationDelay: '0ms' }}>
+					<PianolaStats timeRange={timeRange} theme={theme} />
+				</DashboardSection>
+			)}
 
 			<DashboardSection
 				sectionId="activity-heatmap"
