@@ -13,7 +13,11 @@ import type { ProcessManager } from '../process-manager';
 import type { AgentDetector } from '../agents';
 import type { getHistoryManager } from '../history-manager';
 import type { SynopsisProviderChoice } from '../../shared/directorNotesProvider';
-import type { SynopsisProgressUpdate, SynopsisResult } from '../../shared/directorNotesTypes';
+import type {
+	SynopsisProgressUpdate,
+	SynopsisResult,
+	SynopsisStats,
+} from '../../shared/directorNotesTypes';
 import {
 	looksLikeStructuredOutput,
 	parseDirectorNotesNarrative,
@@ -213,12 +217,19 @@ export async function generateDirectorNotesSynopsis(
 			});
 		}
 
+		const stats: SynopsisStats = {
+			agentCount,
+			entryCount,
+			...(computerHistoryDigests?.length ? { digestCount: computerHistoryDigests.length } : {}),
+			durationMs: result.durationMs,
+		};
+
 		if (!parseNarrative) {
 			return {
 				success: true,
 				synopsis,
 				generatedAt: Date.now(),
-				stats: { agentCount, entryCount, durationMs: result.durationMs },
+				stats,
 			};
 		}
 
@@ -266,11 +277,7 @@ export async function generateDirectorNotesSynopsis(
 			synopsis,
 			generatedAt: Date.now(),
 			provider,
-			stats: {
-				agentCount,
-				entryCount,
-				durationMs: result.durationMs,
-			},
+			stats,
 			...narrativeFields,
 		};
 	} catch (err) {

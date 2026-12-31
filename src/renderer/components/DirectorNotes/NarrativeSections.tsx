@@ -4,8 +4,7 @@
  * Renders the structured Director's Notes narrative (the qualitative half of
  * Rich Mode) as one styled `SectionCard` per section. Each section kind gets a
  * distinct accent + icon (accomplishments = green/check, challenges =
- * orange/alert, next steps = theme/arrow, progress = theme/target, outside
- * Maestro = theme/eye). Bullet items
+ * orange/alert, next steps = theme/arrow, progress = theme/target). Bullet items
  * reflect their optional `severity` (critical = red emphasis) and surface an
  * `agent` tag as a small pill when present.
  *
@@ -24,14 +23,7 @@
  */
 
 import { memo } from 'react';
-import {
-	CheckCircle2,
-	AlertTriangle,
-	ArrowRight,
-	ScanEye,
-	Target,
-	type LucideIcon,
-} from 'lucide-react';
+import { CheckCircle2, AlertTriangle, ArrowRight, Target, type LucideIcon } from 'lucide-react';
 import type { Theme } from '../../types';
 import type {
 	DirectorNotesNarrative,
@@ -64,7 +56,6 @@ const KIND_ICON: Record<NarrativeSectionKind, LucideIcon> = {
 	challenges: AlertTriangle,
 	nextSteps: ArrowRight,
 	progress: Target,
-	outsideMaestro: ScanEye,
 };
 
 /** Resolve the accent color for a section kind from the live theme. */

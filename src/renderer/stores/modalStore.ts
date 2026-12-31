@@ -309,12 +309,6 @@ export interface DirectorNotesData {
 	initialTab?: 'overview' | 'history' | 'ai-overview';
 }
 
-/** Computer History viewer data */
-export interface ComputerHistoryViewerData {
-	/** Open on the Timeline tab, on this span. */
-	timelineFocus?: { startMs: number; endMs: number };
-}
-
 /** Quit confirmation modal data */
 export interface QuitConfirmModalData {
 	activeTerminalTasks?: string[];
@@ -733,7 +727,6 @@ export interface ModalDataMap {
 	keyboardMastery: KeyboardMasteryData;
 	lightbox: LightboxData;
 	directorNotes: DirectorNotesData;
-	computerHistory: ComputerHistoryViewerData;
 	cueModal: CueModalData;
 	cueYamlEditor: CueYamlEditorData;
 	quitConfirm: QuitConfirmModalData;

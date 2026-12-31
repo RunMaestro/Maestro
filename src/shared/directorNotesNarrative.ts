@@ -33,16 +33,8 @@ import { isRecord as isPlainObject } from './typeGuards';
  * the parser's job is to validate shape, not to re-derive which sections the
  * prompt asked for, and a cached report from a run that had an end state must
  * still parse after the setting is cleared.
- *
- * `outsideMaestro` is conditional in the same way: asked for only when the user
- * lets the synopsis read Computer History (`./directorNotesComputerHistory`).
  */
-export type NarrativeSectionKind =
-	| 'accomplishments'
-	| 'challenges'
-	| 'nextSteps'
-	| 'progress'
-	| 'outsideMaestro';
+export type NarrativeSectionKind = 'accomplishments' | 'challenges' | 'nextSteps' | 'progress';
 
 /** Optional per-item severity used to style bullet emphasis in Rich Mode. */
 export type NarrativeItemSeverity = 'info' | 'warn' | 'critical';
@@ -99,7 +91,6 @@ const VALID_KINDS: ReadonlySet<string> = new Set<NarrativeSectionKind>([
 	'challenges',
 	'nextSteps',
 	'progress',
-	'outsideMaestro',
 ]);
 
 /** Human-readable kind list, kept in sync with {@link VALID_KINDS} for errors. */
@@ -111,7 +102,6 @@ const DEFAULT_SECTION_TITLES: Record<NarrativeSectionKind, string> = {
 	challenges: 'Challenges',
 	nextSteps: 'Next Steps',
 	progress: 'Progress Toward Ideal End State',
-	outsideMaestro: 'Outside Maestro',
 };
 
 const VALID_SEVERITIES: ReadonlySet<string> = new Set<NarrativeItemSeverity>([

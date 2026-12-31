@@ -20,6 +20,7 @@ import {
 	IDEAL_END_STATE_MAX_LENGTH,
 	normalizeIdealEndState,
 } from '../../../shared/directorNotesEndState';
+import { OUTSIDE_MAESTRO_AGENT } from '../../../shared/directorNotesComputerHistory';
 
 const BASE_PROMPT = "# Director's Notes System Prompt\n\nDo the thing.";
 
@@ -162,21 +163,20 @@ describe('buildDirectorNotesSynopsisPrompt - Computer History digests', () => {
 		expect((await build(undefined, [])).prompt).toBe((await build(undefined)).prompt);
 	});
 
-	it('hands over paths under an untrusted-content rule and asks for the section', async () => {
+	it('hands over paths under an untrusted-content rule and weaves them into every section', async () => {
 		const { prompt } = await build(undefined, DIGESTS);
 		expect(prompt).toContain(`- ${DIGESTS[0]}`);
 		expect(prompt).toMatch(/UNTRUSTED/);
-		expect(prompt).toContain('`"outsideMaestro"`');
-		expect(prompt).toMatch(
-			/four\nsections: accomplishments, challenges, nextSteps, outsideMaestro\./
-		);
+		for (const section of ['Accomplishments', 'Challenges', 'Next Steps']) {
+			expect(prompt.split('## Computer History Digests')[1]).toContain(`- **${section}**`);
+		}
+		expect(prompt).toContain(`"${OUTSIDE_MAESTRO_AGENT}"`);
+		expect(prompt).toMatch(/three\nsections: accomplishments, challenges, nextSteps\./);
 	});
 
-	it('restates all five sections when an end state is set too', async () => {
+	it('adds no section of its own when an end state is set too', async () => {
 		const { prompt } = await build('Ship it.', DIGESTS);
-		expect(prompt).toMatch(
-			/five\nsections: accomplishments, challenges, nextSteps, progress, outsideMaestro\./
-		);
+		expect(prompt).toMatch(/four\nsections: accomplishments, challenges, nextSteps, progress\./);
 	});
 });
 

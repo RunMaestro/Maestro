@@ -2093,8 +2093,8 @@ export interface DirectorNotesSettings {
 	 */
 	idealEndState?: string;
 	/**
-	 * Let the synopsis provider read the Computer History digests of the window
-	 * and add an "Outside Maestro" section. Undefined counts as off, and it has
+	 * Let the synopsis provider read the Computer History digests of the window,
+	 * so every section draws on them. Undefined counts as off, and it has
 	 * no effect while Computer History itself is off. Only the desktop app or the
 	 * CLI can change it or get such a synopsis: screen history never reaches a
 	 * browser.

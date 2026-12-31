@@ -256,9 +256,10 @@ export const OverviewTab = forwardRef<TabFocusHandle, OverviewTabProps>(function
 						</div>
 						<div className={sectionContentClass} style={{ color: theme.colors.textDim }}>
 							<p>
-								What you did on this computer outside Maestro over the same lookback, put together
-								from your Computer History digests. A switch on the tab lets the AI Overview read
-								those digests too and add an "Outside Maestro" section. It is off by default.
+								The AI Overview can read your Computer History digests too. It then knows what
+								became of your agents' work, what held you up, and what is still open, and it groups
+								the work no agent did under "Outside Maestro". Turn it on with the Computer History
+								button on that tab. It is off by default.
 							</p>
 						</div>
 					</section>

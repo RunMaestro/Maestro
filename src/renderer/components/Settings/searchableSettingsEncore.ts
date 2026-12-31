@@ -362,9 +362,9 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		encoreTile: 'directorNotes',
 		tab: 'encore',
 		tabLabel: 'Plugins',
-		label: "Include Computer History in the AI Overview (Director's Notes)",
+		label: "Use Computer History in the AI Overview (Director's Notes)",
 		description:
-			'Let the synopsis provider read your Computer History digests and add an "Outside Maestro" section (off by default)',
+			'Let the synopsis provider read your Computer History digests for a more informed AI Overview (off by default)',
 		keywords: ['computer history', 'digests', 'outside maestro', 'director', 'notes', 'privacy'],
 	},
 	{

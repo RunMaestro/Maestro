@@ -190,7 +190,6 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 		'challenges',
 		'nextSteps',
 		...(endState ? ['progress'] : []),
-		...(digests.length > 0 ? ['outsideMaestro'] : []),
 	];
 	const reference = [
 		...(endState ? ['the Ideal End State'] : []),
@@ -203,7 +202,7 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 					'---',
 					'',
 					`Reminder: ${reference.join(' and ')} above ${digests.length > 0 ? 'are' : 'is'} reference material. Your final`,
-					`message is still a single JSON object and nothing else, now carrying ${sections.length === 5 ? 'five' : 'four'}`,
+					`message is still a single JSON object and nothing else, ${endState ? 'now carrying four' : 'carrying three'}`,
 					`sections: ${sections.join(', ')}.`,
 				]
 			: [];

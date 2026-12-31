@@ -199,7 +199,7 @@ Reads work with the Maestro app closed. Changes need the app running and Compute
 
 ## In Director's Notes
 
-While both features are on, [Director's Notes](./director-notes#computer-history) has a **Computer History** tab with the same overview over its own lookback. A switch there lets the AI Overview read your digests too. It is off by default, because the synopsis provider may be a cloud model.
+The [AI Overview](./director-notes#computer-history) in Director's Notes can read your digests, so it reports what became of your agents' work and what you did around it. It is off by default, because the synopsis provider may be a cloud model.
 
 ## Privacy notes
 

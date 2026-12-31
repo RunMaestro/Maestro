@@ -301,15 +301,8 @@ describe('parseDirectorNotesNarrative', () => {
 		it('rejects an unknown section kind', () => {
 			expectParseError(
 				'{ "version": 1, "sections": [{ "kind": "misc", "title": "x", "items": [] }] }',
-				'sections[0].kind must be one of "accomplishments", "challenges", "nextSteps", "progress", "outsideMaestro".'
+				'sections[0].kind must be one of "accomplishments", "challenges", "nextSteps", "progress".'
 			);
-		});
-
-		it('accepts the section about work outside Maestro', () => {
-			const result = parseDirectorNotesNarrative(
-				'{ "version": 1, "sections": [{ "kind": "outsideMaestro", "title": "Outside Maestro", "items": [] }] }'
-			);
-			expect(result.ok).toBe(true);
 		});
 
 		it('rejects a non-string section title', () => {

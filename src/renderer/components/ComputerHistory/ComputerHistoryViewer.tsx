@@ -44,7 +44,7 @@ import { useComputerHistoryStatus } from '../../hooks/computerHistory/useCompute
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { useElementWidth } from '../../hooks/ui/useElementWidth';
-import { selectModalData, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { generateParticipantColor } from '../../utils/participantColors';
 import { viewportModalSize } from '../../utils/modalSizing';
@@ -150,7 +150,6 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 	const showSidebar = bodyWidth === 0 || bodyWidth >= SIDEBAR_MIN_WIDTH;
 	/** The tabs that list what was recorded, under the activity strip and app filter. */
 	const browsing = tab === 'timeline' || tab === 'events';
-	const timelineFocus = useModalStore(selectModalData('computerHistory'))?.timelineFocus;
 	const defaultSize = useMemo(() => viewportModalSize({ width: 0.9, height: 0.88 }), []);
 
 	const sinceMs = rangeStartMs(range, nowMs);
@@ -187,10 +186,6 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 		},
 		[setRange, setTab]
 	);
-	// Opened at a span (Director's Notes "Open in Timeline").
-	useEffect(() => {
-		if (timelineFocus) showTimeline(timelineFocus.startMs, timelineFocus.endMs);
-	}, [timelineFocus, showTimeline]);
 
 	// Activity (strip + app list) follows the range, not the filters.
 	useEffect(() => {

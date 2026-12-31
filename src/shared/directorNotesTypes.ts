@@ -184,6 +184,8 @@ export interface SynopsisStats {
 	agentCount: number;
 	/** Total history entries in the lookback window */
 	entryCount: number;
+	/** Computer History digests handed to the synopsis; absent when it read none */
+	digestCount?: number;
 	/** Time taken for AI generation */
 	durationMs: number;
 }
