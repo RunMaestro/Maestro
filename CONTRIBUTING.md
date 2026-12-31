@@ -193,6 +193,10 @@ npx vitest run --project node-renderer        # Run a single Vitest project
 npm run test:coverage                         # Run with v8 coverage report
 ```
 
+While you work, run only the test files for what you changed. You do not need the full suite by hand before a push: the `pre-push` hook runs all of `validate:push`.
+
+`npm run test`, `npm run lint`, `npm run lint:eslint` and `npm run validate:push` share one machine-wide lock (`scripts/heavy-check.mjs`), so runs from several worktrees queue instead of overloading the machine. The waiting run prints who holds the lock. Naming a test file (`npm run test -- src/path/to/file.test.ts`) skips the lock, and CI does not use it. When `validate:push` passes on a clean checkout, the hook skips a later push of the same tree with the same lockfile, installed packages and Node version.
+
 ### Writing Effective, Fast Tests
 
 We optimize for **high-signal behavioral coverage and fast Windows/Linux CI**, not raw line-coverage numbers:
@@ -289,7 +293,7 @@ ESLint is configured with TypeScript and React plugins (`eslint.config.mjs`):
 **When to run manual linting:**
 
 - Pre-commit hooks handle staged files automatically
-- Run full lint after significant refactors: `npm run lint && npm run lint:eslint`
+- Run full lint after significant refactors: `npm run lint && npm run lint:eslint`. Before an ordinary push, leave it to the `pre-push` hook
 - When CI fails with type errors
 
 **Common lint issues:**
@@ -914,7 +918,7 @@ All PRs must pass these checks before review:
    npm run lint:eslint    # ESLint code quality
    ```
 
-2. **Tests pass** - Run the full test suite:
+2. **Tests pass** - The `pre-push` hook runs both lint checks and the full test suite, so a branch you pushed without `--no-verify` has passed them. To run the suite on its own:
 
    ```bash
    npm test
