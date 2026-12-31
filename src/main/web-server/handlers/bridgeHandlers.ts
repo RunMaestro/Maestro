@@ -41,6 +41,7 @@ import {
 } from './bridgeDenyList';
 import { withHostAgentEnv, withHostHelperTurnEnv } from './remoteSpawnEnv';
 import { CREW_AGENT_BLOCKED_IPC_CHANNELS } from '../../../shared/crew/ipc';
+import { isGroomerSessionId } from '../../../shared/groomerSession';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 import { AGENT_ENV_CHANNEL } from '../../../shared/maestro-lib/client/bridge-frames';
 
@@ -327,7 +328,8 @@ export function uninstallWebContentsBridgeHook(): void {
  * No-op when the Encore Feature is off (`broadcastSink === null`) or when
  * no web-desktop clients are connected (handled inside the sink itself).
  * A channel under a denied prefix is never fanned out either: a browser that
- * may not invoke `computerHistory:*` must not receive its pushes.
+ * may not invoke `computerHistory:*` must not receive its pushes. Nor is any
+ * event of a background turn (`isGroomerSessionId`): only its asker may see it.
  */
 export function broadcastBridgeEvent(
 	channel: string,
@@ -336,6 +338,8 @@ export function broadcastBridgeEvent(
 	audience: BridgeAudience = 'all'
 ): void {
 	if (!broadcastSink || !isRemoteEventAllowed(channel) || isDesktopOnlyChannel(channel)) return;
+	// Process events lead with the id of the process they came from.
+	if (isGroomerSessionId(args[0])) return;
 	if (!hasBridgeSubscribers()) {
 		bridgeSkipRecorder?.(audience);
 		return;

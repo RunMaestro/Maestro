@@ -17,6 +17,7 @@
  */
 
 import { generateUUID as uuidv4 } from '../../shared/uuid';
+import { GROOMER_SESSION_PREFIX } from '../../shared/groomerSession';
 import { logger } from './logger';
 import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from './agent-args';
 import { wrapSpawnWithSsh, sshUnresolvedRemoteMessage } from './ssh-spawn-wrapper';
@@ -311,7 +312,7 @@ export async function groomContext(
 			? hostedTurnRunner(ownerAgentId)
 			: undefined;
 	if (ownerAgentId && !runOnHost) checkHostedAgentLaunch(ownerAgentId, launchFeature);
-	let groomerSessionId = `groomer-${uuidv4()}`;
+	let groomerSessionId = `${GROOMER_SESSION_PREFIX}${uuidv4()}`;
 	const controller = new AbortController();
 	activeGroomingSessions.set(groomerSessionId, {
 		groomerSessionId,
@@ -352,7 +353,7 @@ export async function groomContext(
 			{ agentType: options.agentType, effort: options.sessionCustomEffort, ...rejection }
 		);
 		activeGroomingSessions.delete(groomerSessionId);
-		groomerSessionId = `groomer-${uuidv4()}`;
+		groomerSessionId = `${GROOMER_SESSION_PREFIX}${uuidv4()}`;
 		activeGroomingSessions.set(groomerSessionId, {
 			groomerSessionId,
 			startTime: Date.now(),
