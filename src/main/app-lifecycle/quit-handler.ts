@@ -1145,6 +1145,16 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		logger.info('Killing active Cue processes', 'Shutdown');
 		stopAllCueRuns();
 
+		// A goal run's verify command is not a ProcessManager process either
+		const goalVerifyMod = getLoadedModule<typeof import('../utils/goal-verify-runner')>(
+			'../utils/goal-verify-runner'
+		);
+		if (goalVerifyMod) {
+			goalVerifyMod.cancelAllGoalVerify();
+		} else if (process.env.VITEST) {
+			void import('../utils/goal-verify-runner').then((m) => m.cancelAllGoalVerify());
+		}
+
 		// Flush Cue telemetry outbox before quit only when Cue telemetry was loaded
 		// in this session (unflushed rows survive in SQLite for the next session).
 		const cueTelemetryMod =

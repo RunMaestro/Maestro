@@ -2912,6 +2912,31 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('launch_goal_run')[0]).toMatchObject({ persistHours: 168 });
 		});
 
+		it('sends a verify command only to a host that runs one', async () => {
+			setReply('launch_goal_run', { tabId: A1_TAB });
+			setReply('host_capabilities', { capabilities: ['agent-run'] });
+			const input = { goal: 'g', verifyCommand: 'npm test' };
+			expect(await client.autoRun.launchGoal(A1, input)).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported' },
+			});
+			expect(bridge.sent('launch_goal_run')).toHaveLength(0);
+		});
+
+		it('sends the verify command, next to the persistence window', async () => {
+			setReply('launch_goal_run', { tabId: A1_TAB });
+			setReply('host_capabilities', { capabilities: ['goal-verify'] });
+			await client.autoRun.launchGoal(A1, {
+				goal: 'g',
+				verifyCommand: ' npm test ',
+				persistHours: 6,
+			});
+			expect(bridge.sent('launch_goal_run')[0]).toMatchObject({
+				verifyCommand: 'npm test',
+				persistHours: 6,
+			});
+		});
+
 		it('says a busy agent is rejected', async () => {
 			setFail('launch_goal_run', {
 				code: 'AGENT_BUSY',

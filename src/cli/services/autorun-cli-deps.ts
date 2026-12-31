@@ -30,6 +30,7 @@ import {
 } from './agent-spawner';
 import { captureCliRun, settlementFromAgentResult } from './agent-run-capture';
 import { getGitBranch, isGitRepo } from './git-utils';
+import { runSessionVerifyCommand } from './goal-verify';
 import { getCliPrompt, getCliTaskSelectionBlock } from './prompt-loader';
 import { addHistoryEntry, readGroups, readHistory, readSettings } from './storage';
 import { autoRunMaestroPMaxWaitSeconds } from '../../shared/claudeTokenMode';
@@ -169,6 +170,9 @@ export function createCliAutoRunDeps(session: SessionInfo): AutoRunDeps {
 						);
 				}
 			},
+		},
+		verify: {
+			run: (agent, command, options) => runSessionVerifyCommand(agent, command, options),
 		},
 		documents: {
 			read(folder, name) {

@@ -308,6 +308,7 @@ describe.skipIf(process.platform === 'win32')('the pre-push hook', () => {
 			copy('.husky/pre-push');
 			copy('scripts/heavy-check.mjs');
 			copy('scripts/lib/heavy-lock.mjs');
+			copy('scripts/lib/process-tree.mjs');
 			copy('scripts/lib/push-pass.mjs');
 			fs.writeFileSync(path.join(repo, 'scripts/check-fsevents-latency.mjs'), '');
 			for (const bin of ['prettier', 'tsc', 'eslint', 'vitest']) {

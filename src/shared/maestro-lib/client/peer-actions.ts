@@ -960,6 +960,7 @@ function parseGoalRunLaunch(raw: unknown): GoalRunLaunchInput {
 	const record = launchRecord(raw);
 	if (typeof record.goal !== 'string') throw new Error('Say what the run should achieve.');
 	const exitCriteria = optionalString(record, 'exitCriteria');
+	const verifyCommand = optionalString(record, 'verifyCommand');
 	const maxIterations = optionalCount(record, 'maxIterations');
 	const persistHours = optionalCount(record, 'persistHours');
 	const model = optionalString(record, 'model');
@@ -967,6 +968,7 @@ function parseGoalRunLaunch(raw: unknown): GoalRunLaunchInput {
 	const checked = validateGoalRunLaunch({
 		goal: record.goal,
 		...(exitCriteria !== undefined ? { exitCriteria } : {}),
+		...(verifyCommand !== undefined ? { verifyCommand } : {}),
 		...(maxIterations !== undefined ? { maxIterations } : {}),
 		...(persistHours !== undefined ? { persistHours } : {}),
 		...(model !== undefined ? { model } : {}),

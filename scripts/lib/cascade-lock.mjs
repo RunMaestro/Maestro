@@ -8,8 +8,16 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { passesDir } from './push-pass.mjs';
 
 export const CASCADE_LOCK = path.join(os.tmpdir(), 'maestro-cascade.lock');
+
+/**
+ * The same kind of lock for `land.mjs`, which moves the same branches. Each of the
+ * two takes its own lock first and then looks at the other's, so they cannot both
+ * miss each other. The lander gives way; the cascade waits.
+ */
+export const LAND_LOCK = path.join(passesDir(), 'land.lock');
 
 const readLock = (file) => {
 	try {

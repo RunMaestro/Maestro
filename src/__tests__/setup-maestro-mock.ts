@@ -399,6 +399,8 @@ export function createMockMaestro() {
 			deleteBackups: vi.fn().mockResolvedValue({ success: true }),
 			saveRestartResume: vi.fn().mockResolvedValue(0),
 			takeRestartResume: vi.fn().mockResolvedValue([]),
+			runVerifyCommand: vi.fn().mockResolvedValue(null),
+			cancelVerifyCommand: vi.fn().mockResolvedValue(true),
 		},
 		history: {
 			add: vi.fn().mockResolvedValue(true),

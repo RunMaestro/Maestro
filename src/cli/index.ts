@@ -310,6 +310,7 @@ const runLiteCommand = lazyFn('core', 'runLiteCommand');
 const gitCommand = lazyFn('core', 'gitCommand');
 const runPlaybookLazy = lazyFn('runners', 'runPlaybookLazy');
 const goalRunLazy = lazyFn('runners', 'goalRunLazy');
+const goalVerifyLazy = lazyFn('runners', 'goalVerifyLazy');
 const runDocLazy = lazyFn('runners', 'runDocLazy');
 // Injected at build time by scripts/build-cli.mjs via esbuild `define`.
 // The typeof guard keeps non-esbuild execution paths (ts-node, plain tsc output) from
@@ -543,10 +544,13 @@ registerSubcommands(program, {
 	'goal-run <agent-id> <goal>': [
 		'Launch a Goal-Driven Auto Run: pursue a free-text goal until done',
 		{
-			'--exit-criteria <text>': 'What "done" looks like and when to declare a deadlock',
+			'--exit-criteria <text>':
+				'What "done" looks like and when to declare a deadlock (guides the agent; not enforced)',
+			'--verify <command>':
+				'Command Maestro runs when the agent says it is done; only exit code 0 completes the run',
 			'--max-iterations <n>': 'Cap iterations (default: infinite)',
 			'--persist <window>':
-				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap)',
+				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap). With --verify, each claim is still checked and the last one decides how the run ends',
 			'--no-history': 'Do not write history entries',
 			'--json': JSONL_DESC,
 			'--verbose': 'Show full prompt sent to agent on each iteration',
@@ -556,6 +560,13 @@ registerSubcommands(program, {
 		},
 		(agentId: string, goal: string, options: Record<string, unknown>) =>
 			goalRunLazy(agentId, goal, options),
+	],
+	// Try a goal run's --verify command first
+	'goal-verify <agent-id> <command>': [
+		"Test a goal run's --verify command in the agent's directory, on its own host",
+		{ '--json': 'Output as a JSON line (for scripting)' },
+		(agentId: string, command: string, options: Record<string, unknown>) =>
+			goalVerifyLazy(agentId, command, options),
 	],
 	'run-doc <docs...>': [
 		'Run one or more Auto Run documents headlessly (no saved playbook required)',

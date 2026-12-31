@@ -80,6 +80,8 @@ import {
 } from '../client/types';
 import { logger } from '../host';
 import { fail, ok } from './result';
+import type { GoalVerifyResult, GoalVerifyRunRequest } from '../../goalDriven/types';
+import type { SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
 import { admitTurnImages, turnImageBoundsError } from '../launch/image-delivery';
 import { inlineImageList, withInlineEntryImages } from '../launch/image-refs';
 import type { SessionImageStore } from '../store/session-images';
@@ -142,6 +144,15 @@ import { createWaitingTurnsStore, type TurnRetry } from './waiting-turns-store';
 const LOG_CONTEXT = '[RuntimeTurns]';
 
 /** What the host passes the runtime so it can run turns. Every field is optional. */
+/** One run of a goal's verify command, with the settings of the data directory the host serves. */
+export interface RuntimeGoalVerifyRequest extends Omit<GoalVerifyRunRequest, 'id'> {
+	/** The provider's environment from its settings, used when the agent sets none. */
+	providerEnvVars?: Record<string, string>;
+	/** The user's global environment variables from Settings. */
+	globalShellEnvVars?: Record<string, string>;
+	sshStore: SshRemoteSettingsStore;
+}
+
 export interface RuntimeTurnOptions {
 	/** Host directory/endpoint observations; composed by the production runtime. */
 	grokLaunchScope?: GrokLaunchScopePorts;
@@ -158,6 +169,14 @@ export interface RuntimeTurnOptions {
 	bundledPromptsDir?: string;
 	/** The `maestro-p` script for a Claude agent whose token source is the TUI. None: `claude --print`. */
 	maestroPBinPath?: string | null;
+	/**
+	 * Runs a goal run's verify command on this machine; `null` when `signal` ended it. Absent: a
+	 * goal run that asks for a check is refused.
+	 */
+	runGoalVerify?(
+		request: RuntimeGoalVerifyRequest,
+		signal: AbortSignal
+	): Promise<GoalVerifyResult | null>;
 }
 
 /** Seams for tests: the provider launch and the probes `loadTurnContext` makes. */

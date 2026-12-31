@@ -45,6 +45,7 @@ import { resolveAutoResumePolicy, type AutoResumePolicy } from '../../autorunAut
 import { describeUnresolvedHaltMarker } from '../../autorunMarkers';
 import { formatSteeringNotesBlock, joinAutoRunPromptBlocks } from '../../autorunSteering';
 import type { AutoRunBroadcastState } from '../../autoRunBroadcast';
+import { goalVerifyCommandField } from '../../goalDriven/goalVerification';
 import type { GoalRunConfig } from '../../goalDriven/types';
 import type { Playbook, SessionInfo } from '../../types';
 import { generateUUID } from '../../uuid';
@@ -79,13 +80,14 @@ import { runPlaybook } from '../autorun/run-playbook';
 import { buildTaskSelectionBlock } from '../autorun/task-selection';
 import type { EventBus } from '../client/event-bus';
 import { errorText } from '../../serializeError';
+import { asRecord } from '../../typeGuards';
 import type { AutoRunApi, AutoRunOutcome, ClientMethod, ClientResult } from '../client/types';
 import { logger } from '../host';
 import type { MaestroPaths } from '../paths/resolve';
 import { createPromptLoaderFor } from '../prompts/load';
 import { readHistory } from '../store/read-history';
-import { readSettingsStore } from '../store/read-stores';
-import { toTurnAgent } from '../turns/records';
+import { readAgentConfigsStore, readSettingsStore } from '../store/read-stores';
+import { stringMap, toTurnAgent } from '../turns/records';
 import { createHistoryWriter, type HistoryWriter } from '../turns/history';
 import {
 	createStatsRecorder,
@@ -99,9 +101,12 @@ import { commitAll, isGitRepository, readGitBranch } from './git';
 import { createLocalDocuments } from './local-documents';
 import type { ProcessRegistry } from './processes';
 import { fail, ok } from './result';
+import { createSshRemoteStore } from './ssh-store';
 import type { RuntimeTurnDeps, RuntimeTurnOptions } from './turns';
 
 const LOG_CONTEXT = '[RuntimeAutoRun]';
+
+const VERIFY_UNSUPPORTED = 'This host cannot run a verify command, so the goal run did not start.';
 
 /** How long a task's streamed reasoning is joined before it goes out, and the most joined at once. */
 export const THINKING_FLUSH_MS = 50;
@@ -161,6 +166,8 @@ interface RunHandle {
 	controller: RunController;
 	abort: AbortController;
 	wire: AutoRunBroadcastState;
+	/** A goal run's verify command, while it runs. */
+	check?: AbortController;
 	/** The playbook's documents, as names under `folder`. Empty for a goal run. */
 	documents: string[];
 	folder: string;
@@ -397,6 +404,8 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			case 'goal_iteration_start':
 				handle.wire = { ...handle.wire, goalIteration: event.iteration as number };
 				break;
+			// The check settles the progress: 100 waits for it to pass.
+			case 'goal_verify_complete':
 			case 'goal_iteration_complete': {
 				const progress = event.progress as number;
 				handle.wire = {
@@ -481,8 +490,41 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			if (text === undefined) throw new Error(`The prompt "${id}" could not be loaded.`);
 			return text;
 		};
+		// A goal run's verify command, with the environment the agent's own turns get.
+		const runCheck: NonNullable<AutoRunDeps['verify']>['run'] = async (
+			session,
+			command,
+			{ signal }
+		) => {
+			if (!host.runGoalVerify) throw new Error(VERIFY_UNSUPPORTED);
+			const settings = readSettingsStore(paths.settingsFile);
+			const configs = readAgentConfigsStore(paths.agentConfigsFile);
+			const providers = configs.status === 'ok' ? asRecord(configs.data.configs) : undefined;
+			const run = runs.get(agentId);
+			const check = new AbortController();
+			if (run) run.check = check;
+			try {
+				return await host.runGoalVerify(
+					{
+						command,
+						toolType: session.toolType,
+						cwd: session.cwd,
+						customEnvVars: session.customEnvVars,
+						providerEnvVars: stringMap(asRecord(providers?.[session.toolType])?.customEnvVars),
+						globalShellEnvVars:
+							settings.status === 'ok' ? stringMap(settings.data.shellEnvVars) : undefined,
+						sshConfig: session.sessionSshRemoteConfig,
+						sshStore: createSshRemoteStore(paths),
+					},
+					signal ? AbortSignal.any([check.signal, signal]) : check.signal
+				);
+			} finally {
+				if (run) run.check = undefined;
+			}
+		};
 		return {
 			turns: { run: (request) => runSteered(agentId, request, (steered) => turns.run(steered)) },
+			...(host.runGoalVerify ? { verify: { run: runCheck } } : {}),
 			documents,
 			history: {
 				append: async (entry) => {
@@ -782,6 +824,9 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 		const checked = validateGoalRunLaunch(raw);
 		if (!checked.ok) return fail(method, 'invalid', checked.reason);
 		const input = checked.value;
+		if (input.verifyCommand && !host.runGoalVerify) {
+			return fail(method, 'unsupported', VERIFY_UNSUPPORTED);
+		}
 		// Nothing is awaited between the check and the run being registered, so no slot is needed.
 		const refused = refuseLaunch(method, agentId);
 		if (isRefusal(refused)) return refused;
@@ -790,6 +835,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 		const goalConfig: GoalRunConfig = {
 			goal: input.goal,
 			exitCriteria: input.exitCriteria ?? '',
+			...goalVerifyCommandField(input.verifyCommand),
 			// Absent: the panel's default cap. `null` is a real answer (no cap).
 			maxIterations:
 				input.maxIterations === undefined ? DEFAULT_GOAL_MAX_ITERATIONS : input.maxIterations,
@@ -867,6 +913,8 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			const run = runs.get(agentId);
 			if (!run) return noRun('autoRun.stop', agentId);
 			run.controller.requestStop();
+			// A stop waits for the turn in flight, but not for a check, which can take minutes.
+			run.check?.abort();
 			run.wire = { ...run.wire, isStopping: true };
 			publish(run);
 			return ok(undefined);

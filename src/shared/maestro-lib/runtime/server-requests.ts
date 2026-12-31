@@ -18,6 +18,7 @@ import {
 	GROUP_CHAT_WORKFLOW_ACTION_ERROR,
 	isGroupChatWorkflowAction,
 } from '../../group-chat-workflow-types';
+import { goalVerifyCommandField } from '../../goalDriven/goalVerification';
 import type { AgentRecord } from '../store/records';
 import {
 	parseWireAgentName,
@@ -1081,6 +1082,9 @@ export function createRequestHandler(
 				const result = await client.autoRun.launchGoal(sessionId(message), {
 					goal: typeof message.goal === 'string' ? message.goal : '',
 					...(str(message.exitCriteria) ? { exitCriteria: str(message.exitCriteria) } : {}),
+					...(message.verifyCommand !== undefined
+						? { verifyCommand: message.verifyCommand as string }
+						: {}),
 					...(message.maxIterations === null || num(message.maxIterations) !== undefined
 						? { maxIterations: message.maxIterations as number | null }
 						: {}),
@@ -1091,9 +1095,11 @@ export function createRequestHandler(
 					...(str(message.model) ? { model: str(message.model) } : {}),
 					...(str(message.effort) ? { effort: str(message.effort) } : {}),
 				});
-				return outcome('launch_goal_run_result', result, (value) =>
-					value.tabId ? { tabId: value.tabId } : {}
-				);
+				return outcome('launch_goal_run_result', result, (value) => ({
+					...(value.tabId ? { tabId: value.tabId } : {}),
+					// Echoed so a newer CLI can tell that this host enforces it.
+					...goalVerifyCommandField(str(message.verifyCommand)),
+				}));
 			}
 			case 'stop_auto_run':
 				return outcome('stop_auto_run_result', await client.autoRun.stop(sessionId(message)));

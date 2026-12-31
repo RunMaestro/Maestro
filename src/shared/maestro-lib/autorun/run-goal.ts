@@ -25,6 +25,16 @@ import {
 	resolveGoalPersistence,
 } from '../../goalDriven/goalPersistence';
 import {
+	capUnverifiedProgress,
+	formatGoalVerification,
+	goalClaimNeedsCheck,
+	goalVerifyCommand,
+	goalVerifyCommandField,
+	goalVerifyHistoryEntry,
+	goalVerifyPassed,
+	withGoalVerificationPlaceholder,
+} from '../../goalDriven/goalVerification';
+import {
 	GOAL_SYNOPSIS_REQUEST_PROMPT,
 	formatPredecessorHandoff,
 	sanitizeHandoffBlurb,
@@ -41,6 +51,7 @@ import {
 	buildGoalFinalEntry,
 	buildGoalIterationEntry,
 	buildGoalStartEntry,
+	buildGoalVerifyEntry,
 	summaryUsageStats,
 } from './history-entries';
 import { CLI_AUTORUN_POLICY } from './policy';
@@ -147,7 +158,14 @@ export async function* runGoal(
 	});
 
 	try {
-		const goalPromptTemplate = await deps.prompts.get(PROMPT_IDS.AUTORUN_GOAL);
+		const verifyCommand = goalVerifyCommand(goalConfig);
+		if (verifyCommand && !deps.verify) {
+			throw new Error('This host cannot run a verify command, so the goal run did not start.');
+		}
+		const goalPromptTemplate = withGoalVerificationPlaceholder(
+			await deps.prompts.get(PROMPT_IDS.AUTORUN_GOAL),
+			goalConfig
+		);
 		await deps.turns.prepare?.();
 
 		yield {
@@ -155,6 +173,7 @@ export async function* runGoal(
 			timestamp: runStartTime,
 			goal: goalConfig.goal,
 			exitCriteria: goalConfig.exitCriteria,
+			...goalVerifyCommandField(goalConfig.verifyCommand),
 			maxIterations: goalConfig.maxIterations,
 			persistUntil: goalPersistUntil(goalConfig),
 			session: { id: session.id, name: session.name, cwd: session.cwd },
@@ -227,6 +246,7 @@ export async function* runGoal(
 				goalExitCriteria: goalConfig.exitCriteria,
 				predecessorHandoff: formatPredecessorHandoff(predecessorBlurb),
 				goalPersistence: formatGoalPersistenceBrief(goalConfig, clock.now()),
+				goalVerification: formatGoalVerification(goalConfig, history, clock.now()),
 			};
 			// Each goal iteration spawns a fresh provider session, so prefix the
 			// agent's New Session Message onto every spawn (matches interactive behavior).
@@ -320,21 +340,24 @@ export async function* runGoal(
 			// at full precision so neither a single dip nor a sub-1% gain reads as a
 			// stall.
 			const markers = parseGoalMarkers(result.response ?? '');
-			const { reported: reportedProgress, display: displayProgress } = resolveGoalIterationProgress(
+			const { reported: reportedProgress, display: claimedProgress } = resolveGoalIterationProgress(
 				markers,
 				history,
 				finalProgress
 			);
+			// With a verify command, 100 waits for the check to pass.
+			const displayProgress = capUnverifiedProgress(claimedProgress, goalConfig, history);
 			finalProgress = displayProgress;
 
-			history.push({
+			const record: GoalIterationRecord = {
 				iteration,
-				progress: reportedProgress,
+				progress: capUnverifiedProgress(reportedProgress, goalConfig, history),
 				rationale: markers.rationale,
 				complete: markers.complete,
 				deadlock: markers.deadlock,
 				deadlockReason: markers.deadlockReason,
-			});
+			};
+			history.push(record);
 
 			const synopsis = result.success
 				? policy.synopsis === 'from-response'
@@ -401,7 +424,56 @@ export async function* runGoal(
 				usageStats: result.usageStats,
 			};
 
-			// Pure decision: persistence / completion / deadlock / max-iterations / stall.
+			// The agent says it is done: check it. Also inside a persistence window, where
+			// the result goes to the next iteration instead of ending the run, and also when
+			// the window closes meanwhile: a check that has started finishes and counts.
+			if (verifyCommand && deps.verify && goalClaimNeedsCheck(markers, goalConfig)) {
+				yield {
+					type: 'goal_verify_start',
+					timestamp: clock.now(),
+					iteration,
+					command: verifyCommand,
+				};
+
+				// A stop asked for while the iteration ran must not start the command.
+				const stopped = signal?.aborted || controller?.stopRequested();
+				const verification = stopped
+					? null
+					: await deps.verify.run(session, verifyCommand, { signal });
+				if (!verification) {
+					exitReason = 'stopped-by-user';
+					exitDetail = 'Stopped while the verify command was running.';
+					break;
+				}
+
+				record.verification = verification;
+				record.progress = capUnverifiedProgress(reportedProgress, goalConfig, history);
+				finalProgress = capUnverifiedProgress(claimedProgress, goalConfig, history);
+
+				const entry = goalVerifyHistoryEntry(verification);
+				if (writeHistory) {
+					await deps.history.append(
+						buildGoalVerifyEntry(session, clock.now(), verification.durationMs, entry)
+					);
+				}
+
+				yield {
+					type: 'goal_verify_complete',
+					timestamp: clock.now(),
+					iteration,
+					progress: finalProgress,
+					command: verifyCommand,
+					passed: goalVerifyPassed(verification),
+					status: verification.status,
+					exitCode: verification.exitCode,
+					durationMs: verification.durationMs,
+					output: verification.output,
+					error: verification.error,
+					summary: entry.summary,
+				};
+			}
+
+			// Pure decision: persistence / completion / verification / deadlock / max-iterations / stall.
 			const decision = evaluateGoalExit(history, goalConfig, { now: clock.now() });
 			if (decision.action === 'stop') {
 				exitReason = decision.reason;
@@ -470,6 +542,7 @@ export async function* runGoal(
 					iterations: iteration,
 					totalElapsedMs,
 					goal: goalConfig.goal,
+					verifyCommand,
 					usageStats,
 				})
 			);
