@@ -223,8 +223,8 @@ machine, because Maestro sends only the utterances its own detector heard.
 Typed text in, no tools, behind `acappella.controls.liveMode`, off by default. Phase 2 below replaces
 what it says about tools.
 
-- **The driver** is `src/main/acappella/session/live-conversation.ts`: one connection, opened by the
-  first line and not before. It keeps the thread, streams the answer, cancels an answer nobody will
+- **The driver** is `src/main/acappella/session/live-conversation.ts`: one connection, opened with the
+  session since phase 2. It keeps the thread, streams the answer, cancels an answer nobody will
   hear, and adds up the cost of every answer, cancelled ones too.
 - **The session** decides which lines reach it, in `runTurn()`. Interface commands, corrections,
   answers to a question Maestro asked, and escaped words ("literally ...") are taken out first.
@@ -268,17 +268,40 @@ Still typed text only, and off by default.
 - **`list_working` and `use_maestro`** run through the Operator, which speaks for itself and asks
   before anything it would ask about in command mode.
 
+- **A command needs asking.** `use_maestro` runs only when the user's own words ask to go, open or change
+  something (`asksToOperate()`), or say yes to being asked. A question about work is refused and pointed
+  at `list_working`.
+- **A tool that fails ends nothing.** The model gets the failure as the tool's result, Maestro says why,
+  and the session goes on. A send that fails does the same.
+- **Leaked tool calls are not spoken.** The model once wrote `functions.send_to_agent` and half a
+  Georgian word before its call. `isToolJunk()` holds back tool names, code, JSON and words that change
+  script halfway, and what follows them in that answer.
+
+### The first run against the real API
+
+On `899e8f157e` the check stopped at the sixth line, three runs of three. The three rules above come from
+it. "Voice navigation is not available in this session" did not prove that the model moved the window:
+the check script had no Operator, and `list_working` fails with the same words. The script now has one,
+and prints every tool call.
+
 ### The first words
 
-The live check of phase 1 measured 1550 ms to the first words, against 482 ms in phase 0.
+| Setup                 | First word, median of 6 |
+| --------------------- | ----------------------- |
+| `minimal`, no tools   | 923 ms                  |
+| `minimal`, with tools | 1099 ms                 |
+| `low`, no tools       | 1121 ms                 |
+| `low`, with tools     | 1130 ms                 |
 
-- 270 ms was the script: its typed-text recogniser pretends to type. Removed.
-- The connection was open and the prompt is short, so neither explains the rest.
-- The pieces after the first arrived within 367 ms, so writing is fast and most of the wait came
-  before the first word. `reasoning.effort` was not set, and the API's default is `low`. Live mode now
-  asks for `minimal`, and is told to open with a short sentence, which shortens the wait for a pause.
-- `npm run acappella:live -- --latency` measures each part apart, at both efforts. Until it has run,
-  the effort is the likely cause and not the proven one.
+- Effort explains little of it. The wait for a first pause is 34 to 81 ms.
+- Of the 1550 ms in phase 1, 270 ms was the script, whose typed-text recogniser pretended to type.
+- **Connecting takes 2.3 to 2.5 s,** and the first line paid for it. The connection now opens when a
+  voice session starts, or switches, into Conductor or Agent mode. Only the instructions and the names
+  of agents and tabs can be sent ahead of a line, and today only the instructions are.
+- **482 ms in phase 0 is not explained yet.** It was timed the same way, from the user's line to the
+  first word, on an open connection. The request differed in four ways: other instructions, no
+  truncation, no effort, and no tools named with each answer. The measurements above also ran beside
+  other checks. `--latency` now starts from the phase 0 request and adds one of these at a time.
 
 ## Phase 0 results, 2026-12-31
 

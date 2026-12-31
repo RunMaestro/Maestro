@@ -161,6 +161,16 @@ export class LiveConversation {
 		};
 	}
 
+	/**
+	 * Open the connection ahead of the first line. It takes over two seconds. A
+	 * failure is not reported: the first line tries again and says what is wrong.
+	 */
+	warm(): void {
+		void this.connect().catch((error: Error) =>
+			logger.info(`Live mode could not connect ahead of time: ${error.message}`, LOG_CONTEXT)
+		);
+	}
+
 	get timing(): LiveTiming | null {
 		return this.lastTiming;
 	}

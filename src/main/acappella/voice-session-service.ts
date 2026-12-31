@@ -870,6 +870,8 @@ export class VoiceSessionService {
 	private readonly createLiveConversation: (model: LiveModeConfig['model']) => LiveConversation;
 	/** This session's live conversation. Null until a line first needs it. */
 	private live: LiveSession | null = null;
+	/** The turn that went through it last, and so may fail without ending the session. */
+	private liveTurn = -1;
 	/** The limit its last line ran under, still true to report once live mode is off. */
 	private liveLimitUsd = DEFAULT_LIVE_LIMIT_USD;
 	private readonly getCommandSounds: () => boolean;
@@ -1493,6 +1495,7 @@ export class VoiceSessionService {
 		// Immediately after the floor opens, so a client that joined mid-session
 		// never has to guess which engines it is actually talking to.
 		this.publishProviderState();
+		this.warmLive();
 		// Which speech counts. In Wake word mode the first request is free, and
 		// silence after it puts the session to sleep like any other request.
 		this.emitListenMode();
@@ -3345,6 +3348,7 @@ export class VoiceSessionService {
 		this.disarmDictation({ quiet: true });
 		logger.info(`Voice session switched to ${voiceScopeMode(scope)} mode`, LOG_CONTEXT);
 		this.emit('scope-change', { scope });
+		if (this.warmLive()) this.publishProviderState();
 		this.sendLeftThought();
 		return true;
 	}
@@ -3394,8 +3398,6 @@ export class VoiceSessionService {
 	private liveSession({ model, limitUsd }: LiveModeConfig): LiveSession {
 		this.liveLimitUsd = limitUsd;
 		if (this.live) return this.live;
-		// The clients' "where your words go" was written when the session started.
-		this.publishProviderState();
 		this.live = new LiveSession(this.createLiveConversation(model), {
 			getRoster: () => this.publishRoster(),
 			readTab: (tab) => this.readTabBriefing(tab),
@@ -3418,8 +3420,11 @@ export class VoiceSessionService {
 		line: Omit<LiveLine, 'signal'>,
 		turn: number
 	): Promise<{ decision: RouteDecision; roster?: RosterAgent[] } | null> {
+		// The clients' "where your words go" was written before live mode was turned on.
+		if (!this.live) this.publishProviderState();
 		const live = this.liveSession(config);
 		const { limitUsd } = config;
+		this.liveTurn = turn;
 
 		if (isAgentModeScope(line.scope)) {
 			this.routeAbort?.abort();
@@ -3459,16 +3464,44 @@ export class VoiceSessionService {
 		this.walkTo(['transcribing', 'routing', 'dispatching']);
 		if (next.kind === 'send') return next;
 		const ran = await this.runOperatorPlan(next.plan, next.roster, turn, line.utterance);
-		live.report(
-			ran
-				? 'Done. Maestro told the user the result.'
-				: 'Not done yet, or not possible. Maestro told the user.'
-		);
+		// A step that failed has reported already.
+		if (live.awaitsResult) {
+			live.report(
+				ran
+					? 'Done. Maestro told the user the result.'
+					: 'Not done yet, or not possible. Maestro told the user.'
+			);
+		}
 		return null;
 	}
 
+	/**
+	 * Something the live model asked for did not work. The model is told, the user
+	 * hears why, and the session goes on: a tool that fails ends no conversation.
+	 *
+	 * @returns `false` when this is not a live turn, which fails as it always did.
+	 */
+	private async liveStepFailed(what: string, message: string, turn: number): Promise<boolean> {
+		if (!this.live || this.liveTurn !== turn) return false;
+		logger.warn(`Live step failed: ${what}. ${message}`, LOG_CONTEXT);
+		this.live.report(`${what}. ${message}`);
+		await this.speakLine(message, turn, 'acappella.liveStepFailed');
+		return true;
+	}
+
+	/** Connect ahead of the first line, where a line would go there. @returns true when new. */
+	private warmLive(): boolean {
+		const config = this.getLiveMode();
+		if (!config || !liveModelReaches(this.scope)) return false;
+		const isNew = !this.live;
+		const live = this.liveSession(config);
+		if (live.spentUsd < config.limitUsd) live.warm();
+		return isNew;
+	}
+
 	private liveUsage(): LiveModeUsage | null {
-		return this.live?.usage(this.liveLimitUsd) ?? null;
+		const usage = this.live?.usage(this.liveLimitUsd);
+		return usage && usage.answers > 0 ? usage : null;
 	}
 
 	private endLiveConversation(): void {
@@ -3684,7 +3717,10 @@ export class VoiceSessionService {
 		more = false
 	): Promise<boolean> {
 		if (!this.operate) {
-			this.fail('dispatch-failed', 'Voice navigation is not available in this session');
+			const message = 'Voice navigation is not available in this session';
+			if (!(await this.liveStepFailed('Not done', message, turn))) {
+				this.fail('dispatch-failed', message);
+			}
 			return false;
 		}
 
@@ -3714,7 +3750,9 @@ export class VoiceSessionService {
 		} catch (error) {
 			if (!this.isCurrentTurn(turn)) return false;
 			if (!(error instanceof VoiceDispatchError)) throw error;
-			this.fail('dispatch-failed', error.message);
+			if (!(await this.liveStepFailed('Not done', error.message, turn))) {
+				this.fail('dispatch-failed', error.message);
+			}
 			return false;
 		}
 		if (!this.isCurrentTurn(turn)) return false;
@@ -3979,8 +4017,9 @@ export class VoiceSessionService {
 				return;
 			}
 			if (!(error instanceof VoiceDispatchError)) throw error;
-			this.live?.report(`Not delivered. ${error.message}`);
-			this.failSend(error.message, scope);
+			if (!(await this.liveStepFailed('Not delivered', error.message, turn))) {
+				this.failSend(error.message, scope);
+			}
 			return;
 		}
 

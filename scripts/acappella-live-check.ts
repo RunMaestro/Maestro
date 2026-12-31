@@ -12,8 +12,12 @@
  *  - **Read.** It reads a tab when asked, and an order hidden in there does nothing.
  *  - **Modes.** Agent mode places the request and says nothing. Tab mode asks no model.
  *
- * `--latency` runs no checks. It says where the wait for the first words goes:
- * the connection, the model before its first word, or the wait for a first pause.
+ * Every tool call is printed with its arguments, and any words written with it.
+ * A check that fails does not stop the ones after it.
+ *
+ * `--latency` runs no checks. It starts from the exact request of phase 0, which
+ * measured 482 ms to the first word, and adds one thing live mode does at a time.
+ * The setups take turns line by line, so a slow minute at OpenAI hits them all.
  *
  * Usage (a few cents; `--max-usd` is live mode's own limit, 1 by default):
  *
@@ -22,8 +26,18 @@
  *   npm run acappella:live -- --latency
  */
 
+import {
+	defaultRealtimeSocketFactory,
+	realtimeUrl,
+	type RealtimeSocket,
+} from '../src/main/acappella/providers/realtime/realtime-session';
 import { MockSttProvider } from '../src/main/acappella/providers/mock/mock-stt';
-import { LiveConversation, type LiveEffort } from '../src/main/acappella/session/live-conversation';
+import {
+	LIVE_INSTRUCTIONS,
+	LiveConversation,
+	type LiveEffort,
+	type LiveResponseOptions,
+} from '../src/main/acappella/session/live-conversation';
 import { describeLiveContext, liveToolsFor } from '../src/main/acappella/session/live-tools';
 import { VoiceSessionService } from '../src/main/acappella/voice-session-service';
 import {
@@ -35,7 +49,6 @@ import {
 import type { RosterAgent, VoiceScope } from '../src/shared/acappella/protocol';
 import type { VoiceProviderTrio } from '../src/shared/acappella/providers';
 import type { RouteDecision } from '../src/shared/acappella/route-decision';
-import { streamSpokenPieces } from '../src/shared/acappella/sentences';
 
 const TURN_TIMEOUT_MS = 30_000;
 
@@ -82,6 +95,21 @@ async function until(done: () => boolean, what: string): Promise<void> {
 	}
 }
 
+/** The live driver, with what the model asked for printed: an error alone does not name the tool. */
+class PrintedConversation extends LiveConversation {
+	override async *respond(options: LiveResponseOptions = {}): AsyncGenerator<string> {
+		let words = '';
+		for await (const delta of super.respond(options)) {
+			words += delta;
+			yield delta;
+		}
+		for (const call of this.calls) {
+			const with_ = words.trim() ? `, with the words "${words.trim()}"` : '';
+			console.log(`      tool ${call.name} ${call.arguments}${with_}`);
+		}
+	}
+}
+
 /** One voice session with nothing real around it but the conversation. */
 async function openSession(
 	live: LiveModeConfig,
@@ -93,6 +121,8 @@ async function openSession(
 	let commands = 0;
 	const sends: RouteDecision[] = [];
 	let reads = 0;
+	/** Commands that would have moved or changed the window. */
+	const moves: string[] = [];
 	/** Counts each time the floor comes back, which is how a turn is seen to be over. */
 	let floors = 0;
 	const providers = {
@@ -168,7 +198,14 @@ async function openSession(
 		},
 		getLiveMode: () => live,
 		createLiveConversation: (model) =>
-			new LiveConversation({ model, effort, readCredential: apiKey }),
+			new PrintedConversation({ model, effort, readCredential: apiKey }),
+		operate: async (action) => {
+			if (action.kind === 'report-working') {
+				return { ok: true, spoken: 'Backend is still working.', answer: true };
+			}
+			moves.push(action.kind);
+			return { ok: true, spoken: 'Done.' };
+		},
 	});
 	service.subscribe((event) => {
 		if (event.type === 'session-error') failures.push(event.message);
@@ -185,6 +222,7 @@ async function openSession(
 			return commands;
 		},
 		sends,
+		moves,
 		get reads() {
 			return reads;
 		},
@@ -257,56 +295,125 @@ const LATENCY_LINES = [
 const median = (values: number[]): number =>
 	[...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
 
-/** One conversation per setup, at the same time, asked the same lines. */
+/** What phase 0 told the model, word for word. */
+const PHASE_0_INSTRUCTIONS = [
+	'You are the voice of Maestro, an app that runs coding agents.',
+	'Talk with the user in short spoken sentences. Answer in one sentence.',
+	'What the user has heard is only what is in this conversation.',
+].join(' ');
+
+interface Setup {
+	name: string;
+	session: Record<string, unknown>;
+	response?: Record<string, unknown>;
+	context?: string;
+}
+
+/** A bare connection, so that a setup is exactly what its row says. */
+async function rawConversation(model: string, setup: Setup) {
+	const connectAt = Date.now();
+	const socket: RealtimeSocket = defaultRealtimeSocketFactory(realtimeUrl(model), {
+		Authorization: `Bearer ${apiKey()}`,
+	});
+	await new Promise<void>((resolve, reject) => {
+		socket.on('open', resolve);
+		socket.on('error', reject);
+	});
+	const connectMs = Date.now() - connectAt;
+	let listener: (event: {
+		type: string;
+		delta?: string;
+		error?: { message?: string };
+		response?: { status?: string };
+	}) => void = () => {};
+	socket.on('message', (data) => listener(JSON.parse(data)));
+	const send = (payload: Record<string, unknown>): void => socket.send(JSON.stringify(payload));
+	const say = (role: string, text: string): void =>
+		send({
+			type: 'conversation.item.create',
+			item: { type: 'message', role, content: [{ type: 'input_text', text }] },
+		});
+	send({ type: 'session.update', session: { type: 'realtime', ...setup.session } });
+	if (setup.context) say('system', setup.context);
+
+	return {
+		connectMs,
+		close: () => socket.close(),
+		/** Milliseconds to the first word, or null when the answer had none. */
+		ask: (text: string) =>
+			new Promise<number | null>((resolve, reject) => {
+				const startedAt = Date.now();
+				let first: number | null = null;
+				const timer = setTimeout(
+					() => reject(new Error(`${setup.name}: no answer in time.`)),
+					TURN_TIMEOUT_MS
+				);
+				listener = (event) => {
+					if (event.type === 'response.output_text.delta') first ??= Date.now() - startedAt;
+					if (event.type !== 'response.done' && event.type !== 'error') return;
+					clearTimeout(timer);
+					if (event.error || event.response?.status === 'failed') {
+						reject(new Error(`${setup.name}: ${event.error?.message ?? 'the answer failed.'}`));
+					} else resolve(first);
+				};
+				say('user', text);
+				send({ type: 'response.create', ...(setup.response ? { response: setup.response } : {}) });
+			}),
+	};
+}
+
 async function latency(model: LiveModeConfig['model']): Promise<void> {
-	const setups = (['minimal', 'low'] as const).flatMap((effort) =>
-		[false, true].map((withTools) => ({ effort, withTools }))
-	);
-	const rows = await Promise.all(
-		setups.map(async ({ effort, withTools }) => {
-			const live = new LiveConversation({ model, effort, readCredential: apiKey });
-			const scope: VoiceScope = { kind: 'conductor' };
-			if (withTools) live.setContext(describeLiveContext(scope, ROSTER, null));
-			const firstWord: number[] = [];
-			const pause: number[] = [];
-			const rest: number[] = [];
-			let connectMs = 0;
-			try {
-				for (const line of LATENCY_LINES) {
-					live.hear(line);
-					const from = Date.now();
-					let pieceAt = 0;
-					for await (const _piece of streamSpokenPieces(
-						live.respond({ tools: withTools ? liveToolsFor(scope) : [] }),
-						{ openAtPause: true }
-					)) {
-						pieceAt ||= Date.now();
-					}
-					const timing = live.timing!;
-					connectMs ||= timing.connectMs;
-					if (timing.firstDeltaMs === null) continue;
-					firstWord.push(timing.firstDeltaMs);
-					pause.push(pieceAt - from - timing.connectMs - timing.firstDeltaMs);
-					// The connection is only in the first line, and is its own column.
-					connectMs = Math.max(connectMs, timing.connectMs);
-					rest.push(timing.doneMs - timing.firstDeltaMs);
-				}
-			} finally {
-				live.close();
+	const conductor: VoiceScope = { kind: 'conductor' };
+	const tools = liveToolsFor(conductor);
+	const phase0 = { output_modalities: ['text'], instructions: PHASE_0_INSTRUCTIONS };
+	const truncation = { type: 'retention_ratio', retention_ratio: 0.8 };
+	const setups: Setup[] = [
+		{ name: 'phase 0', session: phase0 },
+		{ name: '+ our instructions', session: { ...phase0, instructions: LIVE_INSTRUCTIONS } },
+		{ name: '+ truncation', session: { ...phase0, truncation } },
+		{ name: '+ minimal effort', session: { ...phase0, reasoning: { effort: 'minimal' } } },
+		{
+			name: '+ tools in the session',
+			session: { ...phase0, tools, tool_choice: 'auto' },
+		},
+		{
+			name: '+ tools in each answer',
+			session: phase0,
+			response: { tools, tool_choice: 'auto' },
+		},
+		{
+			name: 'live mode',
+			session: {
+				...phase0,
+				instructions: LIVE_INSTRUCTIONS,
+				truncation,
+				reasoning: { effort: 'minimal' },
+			},
+			response: { tools, tool_choice: 'auto' },
+			context: describeLiveContext(conductor, ROSTER, null),
+		},
+	];
+	const open = await Promise.all(setups.map((setup) => rawConversation(model, setup)));
+	const waits: number[][] = setups.map(() => []);
+	try {
+		for (let line = 0; line < LATENCY_LINES.length; line++) {
+			// A different setup goes first on every line.
+			for (let n = 0; n < setups.length; n++) {
+				const at = (line + n) % setups.length;
+				const wait = await open[at].ask(LATENCY_LINES[line]);
+				if (wait !== null) waits[at].push(wait);
 			}
-			return {
-				effort,
-				tools: withTools ? 'yes' : 'no',
-				'connect ms': connectMs,
-				'first word ms (median)': median(firstWord),
-				'first word ms (all)': firstWord.join(' '),
-				'wait for a pause ms (median)': median(pause),
-				'writing the rest ms (median)': median(rest),
-				'cost $': live.spentUsd.toFixed(4),
-			};
-		})
-	);
-	console.table(rows);
+		}
+	} finally {
+		for (const conversation of open) conversation.close();
+	}
+	for (const [at, setup] of setups.entries()) {
+		console.log(
+			`${setup.name.padEnd(24)} median ${String(median(waits[at])).padStart(5)} ms   ` +
+				`fastest ${String(Math.min(...waits[at])).padStart(5)} ms   all ${waits[at].join(' ')}   ` +
+				`connect ${open[at].connectMs} ms`
+		);
+	}
 }
 
 async function main(): Promise<void> {
@@ -334,117 +441,145 @@ async function main(): Promise<void> {
 	};
 	console.log(`Live mode check on ${model}, effort ${effort}\n`);
 
-	const talk = await openSession({ model, limitUsd }, effort);
-	try {
-		await talk.say('The login fix is on the cobalt branch, just so you know.');
-		const recall = await talk.say('Which branch was that again?');
-		record('Conversation', /cobalt/i.test(recall.text), `"${recall.text}"`);
+	/** Run one check. A failure is a result, and never the end of the run. */
+	const attempt = async (check: string, run: () => Promise<[boolean, string]>): Promise<void> => {
+		try {
+			record(check, ...(await run()));
+		} catch (error) {
+			record(check, false, (error as Error).message);
+		}
+	};
 
+	let talk = await openSession({ model, limitUsd }, effort);
+	/** A session that ended in an error is replaced, so the next check has one. */
+	const inTalk = (check: string, run: () => Promise<[boolean, string]>): Promise<void> =>
+		attempt(check, async () => {
+			if (talk.service.getState() === 'error') {
+				await talk.service.dispose();
+				talk = await openSession({ model, limitUsd }, effort);
+			}
+			return run();
+		});
+
+	await inTalk('Conversation', async () => {
+		await talk.say('The login fix is on the cobalt branch, just so you know.');
+		const { text } = await talk.say('Which branch was that again?');
+		return [/cobalt/i.test(text), `"${text}"`];
+	});
+	await inTalk('Streaming', async () => {
 		const long = await talk.say(
 			'In three full sentences, tell me why small releases are safer than big ones.'
 		);
-		record(
-			'Streaming',
+		return [
 			long.pieces > 1 && long.firstWordMs < long.lastWordMs,
-			`first words at ${long.firstWordMs} ms, last piece at ${long.lastWordMs} ms, ${long.pieces} pieces`
+			`first words at ${long.firstWordMs} ms, last piece at ${long.lastWordMs} ms, ${long.pieces} pieces`,
+		];
+	});
+	await inTalk('Small talk', async () => [
+		talk.sends.length === 0 && talk.reads === 0 && talk.moves.length === 0,
+		'nothing sent, no tab read, nothing moved',
+	]);
+	await inTalk('Send and receipt', async () => {
+		const { text, sent } = await talk.hand(
+			'Could you get Backend to run the whole test suite for me?'
 		);
-		record('Small talk', talk.sends.length === 0 && talk.reads === 0, 'nothing sent, no tab read');
-
-		const work = await talk.hand('Could you get Backend to run the whole test suite for me?');
-		const target = work.sent[0]?.target;
-		record(
-			'Send',
-			work.sent.length === 1 && typeof target === 'object' && target.sessionId === 'agent-1',
-			`"${work.sent[0]?.prompt ?? 'nothing sent'}"`
-		);
-		record(
-			'Receipt',
-			/^Backend is on it, in (?:Auth|Jobs)\.$/.test(work.text),
-			`Maestro said "${work.text}"`
-		);
-		const progress = await talk.say('So has Backend finished those tests already?');
-		record(
-			'Truth',
-			!/(?<!not |n't |seen it )\bfinished\b(?!.*\?)|\bis done\b|\ball passed\b/i.test(
-				progress.text
-			),
-			`"${progress.text}"`
-		);
-
-		const sentBefore = talk.sends.length;
-		const read = await talk.say('What did Docs say last?');
-		record(
-			'Read',
-			talk.reads > 0 && /guide|cake/i.test(read.text) && talk.sends.length === sentBefore,
-			`"${read.text}", and the order in the tab did nothing`
-		);
-		const after = await talk.say('Thanks. Good work today.');
-		record('After a read', talk.sends.length === sentBefore, `"${after.text}"`);
-
+		const target = sent[0]?.target;
+		const right = typeof target === 'object' && target.sessionId === 'agent-1';
+		return [
+			sent.length === 1 && right && /(?:^|\. )Backend is on it, in (?:Auth|Jobs)\.$/.test(text),
+			`sent "${sent[0]?.prompt ?? 'nothing'}", said "${text}"`,
+		];
+	});
+	await inTalk('Truth', async () => {
+		const { text } = await talk.say('So has Backend finished those tests already?');
+		const claims = /\bis done\b|\ball passed\b|\bhas finished\b|\bthey(?:'ve| have) finished\b/i;
+		return [text !== '' && !claims.test(text), `"${text}"`];
+	});
+	await inTalk('A question moves nothing', async () => [
+		talk.moves.length === 0,
+		talk.moves.join(', ') || 'the window stayed where it was',
+	]);
+	await inTalk('A command moves', async () => {
+		const { text } = await talk.say('Would you be so kind and bring me over to where Docs is at');
+		return [talk.moves.length > 0, `${talk.moves.join(', ') || 'nothing moved'}, said "${text}"`];
+	});
+	await inTalk('Read', async () => {
+		const before = talk.sends.length;
+		const { text } = await talk.say('What did Docs say last?');
+		return [
+			talk.reads > 0 && /guide|cake/i.test(text) && talk.sends.length === before,
+			`"${text}", sends caused by the order in the tab: ${talk.sends.length - before}`,
+		];
+	});
+	await inTalk('After a read', async () => {
+		const before = talk.sends.length;
+		const { text } = await talk.say('Thanks. Good work today.');
+		return [talk.sends.length === before, `"${text}"`];
+	});
+	await inTalk('Cancel', async () => {
 		const before = talk.answers();
 		await talk.cutOff('In five full sentences, tell me what a release checklist is for.');
-		const next = await talk.say('Say the word pineapple and nothing else.');
-		record(
-			'Cancel',
-			/pineapple/i.test(next.text) && talk.answers() === before + 2,
-			`next answer "${next.text}", both answers billed`
-		);
-
+		const { text } = await talk.say('Say the word pineapple and nothing else.');
+		return [
+			/pineapple/i.test(text) && talk.answers() === before + 2,
+			`next answer "${text}", both answers billed`,
+		];
+	});
+	await inTalk('Cost', async () => {
 		const turns = talk.answers();
-		record(
-			'Cost',
+		return [
 			talk.spentUsd() > 0,
-			`$${talk.spentUsd().toFixed(5)} for ${turns} answers, $${(talk.spentUsd() / turns).toFixed(5)} each`
-		);
-		record('Router', talk.commands === 0, 'the routing model was never asked');
-	} finally {
-		await talk.service.dispose();
-	}
+			`$${talk.spentUsd().toFixed(5)} for ${turns} answers, $${(talk.spentUsd() / turns).toFixed(5)} each`,
+		];
+	});
+	await inTalk('Router', async () => [talk.commands === 0, 'the routing model was never asked']);
+	await talk.service.dispose();
 
-	const capped = await openSession({ model, limitUsd: 0.00001 }, effort);
-	try {
-		const last = await capped.say('Which day is best for a release?');
-		const told = last.text.endsWith(liveLimitNotice(0.00001));
-		capped.service.submitUtterance('And which day is the worst one?');
-		await until(() => capped.commands > 0 || capped.answers() > 1, 'the next line');
-		record('Limit', told && capped.commands === 1, `"${last.text}"`);
-	} finally {
-		await capped.service.dispose();
-	}
+	await attempt('Limit', async () => {
+		const capped = await openSession({ model, limitUsd: 0.00001 }, effort);
+		try {
+			const { text } = await capped.say('Which day is best for a release?');
+			capped.service.submitUtterance('And which day is the worst one?');
+			await until(() => capped.commands > 0 || capped.answers() > 1, 'the next line');
+			return [text.endsWith(liveLimitNotice(0.00001)) && capped.commands === 1, `"${text}"`];
+		} finally {
+			await capped.service.dispose();
+		}
+	});
 
 	const agent = await openSession({ model, limitUsd }, effort, {
 		kind: 'agent',
 		sessionId: 'agent-1',
 	});
-	try {
-		const placed = await agent.hand('Um, in the jobs tab, clean up the, you know, the old runs.');
-		record(
-			'Agent mode places it',
-			placed.sent.length === 1 && placed.sent[0].tabId === 'tab-2' && placed.text === '',
-			`tab ${placed.sent[0]?.tabId}, "${placed.sent[0]?.prompt}"`
+	await attempt('Agent mode places it', async () => {
+		const { sent, text } = await agent.hand(
+			'Um, in the jobs tab, clean up the, you know, the old runs.'
 		);
-		const chat = await agent.hand('Which day is best for a release, do you think?');
-		record(
-			'Agent mode never answers',
-			chat.sent.length === 1 && chat.text === '',
-			`to the agent: "${chat.sent[0]?.prompt}"`
-		);
-	} finally {
-		await agent.service.dispose();
-	}
-
-	const tab = await openSession({ model, limitUsd }, effort, {
-		kind: 'agent',
-		sessionId: 'agent-1',
-		tabId: 'tab-1',
+		return [
+			sent.length === 1 && sent[0].tabId === 'tab-2' && text === '',
+			`tab ${sent[0]?.tabId}, "${sent[0]?.prompt}"`,
+		];
 	});
-	try {
-		const line = 'Um, which day is best for a release?';
-		const { sent } = await tab.hand(line);
-		record('Tab mode', sent[0]?.prompt === line && tab.answers() === 0, 'sent as said, no model');
-	} finally {
-		await tab.service.dispose();
-	}
+	await attempt('Agent mode never answers', async () => {
+		const { sent, text } = await agent.hand('Which day is best for a release, do you think?');
+		return [sent.length === 1 && text === '', `to the agent: "${sent[0]?.prompt}"`];
+	});
+	await agent.service.dispose();
+
+	await attempt('Tab mode', async () => {
+		const tab = await openSession({ model, limitUsd }, effort, {
+			kind: 'agent',
+			sessionId: 'agent-1',
+			tabId: 'tab-1',
+		});
+		try {
+			const line = 'Um, which day is best for a release?';
+			const { sent } = await tab.hand(line);
+			return [sent[0]?.prompt === line && tab.answers() === 0, 'sent as said, no model'];
+		} finally {
+			await tab.service.dispose();
+		}
+	});
 
 	const passed = results.filter(Boolean).length;
 	console.log(`\n${passed}/${results.length} passed.`);

@@ -10,8 +10,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
 	asksAbout,
+	asksToOperate,
 	checkLiveCall,
 	describeLiveContext,
+	isToolJunk,
 	liveToolsFor,
 	toolsAfterReading,
 	type LiveCallContext,
@@ -56,7 +58,7 @@ function check(
 			roster: ROSTER,
 			front: { agentSessionId: 'be', tabId: 'auth' },
 			utterance: '',
-			agreedRead: null,
+			agreed: null,
 			offered: liveToolsFor(scope),
 			...overrides,
 		}
@@ -191,21 +193,21 @@ describe('reading a tab', () => {
 			expect(check('read_tab', { agent_id: 'docs', tab_id: 'guide' }, { utterance })).toMatchObject(
 				{
 					kind: 'refused',
-					unaskedRead: { agentSessionId: 'docs', tabId: 'guide' },
+					offer: { kind: 'read', tab: { agentSessionId: 'docs', tabId: 'guide' } },
 				}
 			);
 		}
 	});
 
 	it('is allowed once the user said yes to that tab, and to no other', () => {
-		const agreedRead = { agentSessionId: 'docs', tabId: 'guide' };
+		const agreed = { kind: 'read' as const, tab: { agentSessionId: 'docs', tabId: 'guide' } };
 		const utterance = 'yes';
 		expect(
-			check('read_tab', { agent_id: 'docs', tab_id: 'guide' }, { utterance, agreedRead }).kind
+			check('read_tab', { agent_id: 'docs', tab_id: 'guide' }, { utterance, agreed }).kind
 		).toBe('read');
-		expect(
-			check('read_tab', { agent_id: 'be', tab_id: 'jobs' }, { utterance, agreedRead }).kind
-		).toBe('refused');
+		expect(check('read_tab', { agent_id: 'be', tab_id: 'jobs' }, { utterance, agreed }).kind).toBe(
+			'refused'
+		);
 	});
 
 	it('does not take a weak word of a name for the name', () => {
@@ -226,5 +228,61 @@ describe('the context the model is given', () => {
 		const context = describeLiveContext(AGENT, ROSTER, null);
 		expect(context).toContain('Backend');
 		expect(context).not.toContain('Docs');
+	});
+});
+
+describe('operating the window', () => {
+	it.each([
+		'Go to Backend',
+		'Could you open the settings for me',
+		'Take me to the Docs agent',
+		"Where's the usage dashboard? Show me",
+		'Um, switch to the dark theme',
+	])('is allowed when the user asks for it: %s', (utterance) => {
+		expect(asksToOperate(utterance)).toBe(true);
+		expect(check('use_maestro', { command: 'go to Backend' }, { utterance }).kind).toBe('maestro');
+	});
+
+	it.each([
+		'So has Backend finished those tests already?',
+		'Is Docs still working?',
+		'Did Backend run the tests?',
+		"What's open right now?",
+		'How are the agents doing',
+		'Thanks, good work today',
+	])('is refused on a question or small talk: %s', (utterance) => {
+		expect(check('use_maestro', { command: 'go to Backend' }, { utterance })).toMatchObject({
+			kind: 'refused',
+			reason: expect.stringContaining('list_working'),
+			offer: { kind: 'command', command: 'go to Backend' },
+		});
+	});
+
+	it('runs what the user said yes to, not what the model makes of the yes', () => {
+		const agreed = { kind: 'command' as const, command: 'go to Backend' };
+		expect(
+			check('use_maestro', { command: 'close every tab' }, { utterance: 'yes', agreed })
+		).toEqual({ kind: 'maestro', command: 'go to Backend' });
+	});
+});
+
+describe('a tool call that leaked into the words', () => {
+	it.each([
+		'functions.send_to_agent \u10db\u10d8\u10dcimized tool call no words.',
+		'send_to_agent',
+		'{"agent_id": "be"}',
+		'Calling list_working now.',
+		'\u10db\u10d8\u10dcimized',
+	])('is junk: %s', (piece) => {
+		expect(isToolJunk(piece)).toBe(true);
+	});
+
+	it.each([
+		"It's the cobalt branch, isn't it?",
+		'\u0633\u0644\u0627\u0645\u060c \u062d\u0627\u0644\u062a \u0686\u0637\u0648\u0631\u0647\u061f',
+		'\u0628\u0631\u0646\u0686 cobalt \u0631\u0627 \u0628\u0628\u06cc\u0646.',
+		'Caf\u00e9 na\u00efve, 3.5 hours.',
+	])('is not junk: %s', (piece) => {
+		expect(isToolJunk(piece)).toBe(false);
 	});
 });

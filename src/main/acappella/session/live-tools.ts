@@ -39,7 +39,15 @@ export type LiveRequest =
 	| { kind: 'read'; tab: LiveTabRef; agentName: string }
 	| { kind: 'working' }
 	| { kind: 'maestro'; command: string }
-	| { kind: 'refused'; reason: string; unaskedRead?: LiveTabRef };
+	| {
+			kind: 'refused';
+			reason: string;
+			/** What a "yes" on the user's next line would allow. */
+			offer?: LiveOffer;
+	  };
+
+/** Something the model wanted and the user had not asked for. */
+export type LiveOffer = { kind: 'read'; tab: LiveTabRef } | { kind: 'command'; command: string };
 
 const TAB_PARAMETERS = {
 	tab: {
@@ -53,7 +61,7 @@ const TAB_PARAMETERS = {
 	request: {
 		type: 'string',
 		description:
-			"The user's request, whole, in their words, without the words that only said where it goes.",
+			"The user's request, whole, in their words, without the words that only said where it goes. Add nothing they did not ask for.",
 	},
 };
 
@@ -99,14 +107,15 @@ const CONDUCTOR_TOOLS: readonly LiveTool[] = [
 	{
 		type: 'function',
 		name: 'list_working',
-		description: 'Maestro tells the user which agents are working right now.',
+		description:
+			'Maestro tells the user which agents are working right now. Use it when they ask whether an agent is busy, still working or finished.',
 		parameters: { type: 'object', properties: {}, additionalProperties: false },
 	},
 	{
 		type: 'function',
 		name: 'use_maestro',
 		description:
-			'Operate the Maestro window: go to an agent or tab, open a panel or a setting. Never for work an agent should do.',
+			'Operate the Maestro window, only when the user asks to go somewhere or to open or change something: an agent, a tab, a panel, a setting. Never to answer a question, and never for work an agent should do.',
 		parameters: {
 			type: 'object',
 			properties: {
@@ -176,8 +185,8 @@ export interface LiveCallContext {
 	front: LiveTabRef | null;
 	/** What the user said, which is what decides whether a tab may be read. */
 	utterance: string;
-	/** A tab the user has just said yes to reading. */
-	agreedRead: LiveTabRef | null;
+	/** What the user has just said yes to. */
+	agreed: LiveOffer | null;
 	/** The tools this response was offered. */
 	offered: readonly LiveTool[];
 }
@@ -198,7 +207,18 @@ export function checkLiveCall(call: LiveCall, context: LiveCallContext): LiveReq
 			return { kind: 'working' };
 		case 'use_maestro': {
 			const command = text(args.command);
-			return command ? { kind: 'maestro', command } : refused('The command was empty.');
+			if (!command) return refused('The command was empty.');
+			// The command he agreed to, not whatever the model now makes of it.
+			if (context.agreed?.kind === 'command') {
+				return { kind: 'maestro', command: context.agreed.command };
+			}
+			if (asksToOperate(context.utterance)) return { kind: 'maestro', command };
+			return {
+				kind: 'refused',
+				reason:
+					'The user did not ask to go anywhere or change anything. Whether an agent is working is a question for list_working. Otherwise answer, or ask whether they want this.',
+				offer: { kind: 'command', command },
+			};
 		}
 	}
 }
@@ -237,7 +257,7 @@ function checkSend(args: Record<string, unknown>, { scope, roster }: LiveCallCon
 
 function checkRead(
 	args: Record<string, unknown>,
-	{ scope, roster, front, utterance, agreedRead }: LiveCallContext
+	{ scope, roster, front, utterance, agreed: offer }: LiveCallContext
 ): LiveRequest {
 	const agentSessionId = text(args.agent_id) || front?.agentSessionId;
 	if (!agentSessionId) return refused('No tab is in front. Name the agent.');
@@ -252,16 +272,46 @@ function checkRead(
 	const target: LiveTabRef = { agentSessionId, ...(tabId ? { tabId } : {}) };
 	if (!scopeAllowsTarget(scope, target)) return refused('This mode may not read that tab.');
 	const isFront = isFrontAgent && tabId === front?.tabId;
-	const agreed = agreedRead?.agentSessionId === agentSessionId && agreedRead.tabId === target.tabId;
+	const agreed =
+		offer?.kind === 'read' &&
+		offer.tab.agentSessionId === agentSessionId &&
+		offer.tab.tabId === target.tabId;
 	if (!agreed && !asksAbout(utterance, [agent.name, tab?.name ?? ''], isFront)) {
 		return {
 			kind: 'refused',
 			reason: `The user did not ask about that tab. Ask them whether to read ${agent.name}.`,
-			unaskedRead: target,
+			offer: { kind: 'read', tab: target },
 		};
 	}
 	return { kind: 'read', tab: target, agentName: agent.name };
 }
+
+/** Words a request to operate the window has, and a question about work does not need. */
+const OPERATES =
+	/\b(?:go|open|show|take me|get me|bring|pull up|switch|move|jump|land|navigate|close|hide|collapse|expand|fold|toggle|turn|focus|select|pick|press|click|set|change|rename|star|unstar|mute|unmute|make|new|next|previous|back|scroll|zoom|search|find|run|play|pause|let me see|look at)\b/;
+/** A question about how things are. "Can you open it" and "where is it, show me" are requests. */
+const ASKS_HOW_THINGS_ARE =
+	/^(?:(?:so|and|well|ok|okay|hey|um|uh|now|then|but) )*(?:has|have|is|are|was|were|did|does|do|whats|what|how|hows|why|who|whos|when|which)\b/;
+
+/** Whether the user's own words ask to go, open or change something in Maestro. */
+export function asksToOperate(utterance: string): boolean {
+	const said = normalizeSpokenPhrase(utterance);
+	return OPERATES.test(said) && !ASKS_HOW_THINGS_ARE.test(said);
+}
+
+/**
+ * Whether a piece of an answer is a tool call that leaked into the words: a tool
+ * name, code or JSON, or a word that changes script halfway. A whole sentence in
+ * another script is a language, and is left alone.
+ */
+export function isToolJunk(piece: string): boolean {
+	return TOOL_JUNK.test(piece) || MIXED_SCRIPT_WORD.test(piece);
+}
+
+const TOOL_JUNK =
+	/\bfunctions?\.\w|\b[a-z]+_[a-z]+(?:_[a-z]+)*\b|[{}<>`\\]|"\s*:|\btool[ -]?calls?\b/i;
+const MIXED_SCRIPT_WORD =
+	/\p{Script=Latin}(?=[^\p{Script=Latin}])\p{L}|(?!\p{Script=Latin})\p{L}(?=\p{Script=Latin})/u;
 
 /** Points at the tab in front, or asks how the work in it stands. */
 const ABOUT_THE_TAB_IN_FRONT =

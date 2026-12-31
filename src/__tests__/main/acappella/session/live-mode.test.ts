@@ -500,7 +500,9 @@ describe('live mode in a session', () => {
 		await session.start();
 		session.service.submitUtterance('Literally what should I work on first');
 		await vi.waitFor(() => expect(session.route).toHaveBeenCalledTimes(1), { interval: 5 });
-		expect(session.servers).toHaveLength(0);
+		// The connection may be open ahead of time. His words never went there.
+		expect(session.server().lines).toEqual([]);
+		expect(session.server().count('response.create')).toBe(0);
 	});
 
 	it('ends itself aloud at the limit, then goes back to commands', async () => {
@@ -644,11 +646,9 @@ describe('live tools in a session', () => {
 		session.server().call('send_to_agent', SEND, 'call-1');
 		await session.sending();
 		session.fail(new VoiceDispatchError('The tab did not answer.'));
-		await vi.waitFor(
-			() => expect(session.events.some((event) => event.type === 'session-error')).toBe(true),
-			{ interval: 5 }
-		);
-		expect(session.said()).not.toMatch(CLAIMS_SENT);
+		await session.listening();
+		expect(session.said()).toBe('The tab did not answer.');
+		expect(session.events.some((event) => event.type === 'session-error')).toBe(false);
 		expect(session.server().results('call-1')[0]).toMatch(/^Not delivered\./);
 	});
 
@@ -868,5 +868,87 @@ describe('live tools in a session', () => {
 			interval: 5,
 		});
 		await session.listening();
+	});
+
+	describe('faults the real API showed', () => {
+		/** Everything the user is told on a status question, whichever tool the model picks. */
+		it.each(['use_maestro', 'list_working'])(
+			'goes on after a tool that fails (%s), and tells the model',
+			async (name) => {
+				const operate = vi.fn(async () => {
+					throw new VoiceDispatchError('Maestro did not answer. Try again.');
+				});
+				const session = makeSendingSession({ operate });
+				await session.start();
+				session.service.submitUtterance('Would you kindly show me the, um, Docs agent thing');
+				await asked(session.server);
+				session.server().call(name, { command: 'go to Docs' }, 'call-1');
+				await vi.waitFor(() => expect(session.server().results('call-1')).toHaveLength(1), {
+					interval: 5,
+				});
+				await session.listening();
+				expect(session.events.some((event) => event.type === 'session-error')).toBe(false);
+				expect(session.server().results('call-1')[0]).toMatch(/^Not done\. Maestro did not answer/);
+				expect(session.said()).toBe('Maestro did not answer. Try again.');
+			}
+		);
+
+		it('goes on in a session with no Operator at all', async () => {
+			const session = makeSendingSession();
+			await session.start();
+			session.service.submitUtterance('So has Backend finished those tests already?');
+			await asked(session.server);
+			session.server().call('list_working', {}, 'call-1');
+			await session.listening();
+			await vi.waitFor(() => expect(session.server().results('call-1')).toHaveLength(1), {
+				interval: 5,
+			});
+			expect(session.events.some((event) => event.type === 'session-error')).toBe(false);
+		});
+
+		it('never moves the screen on a status question', async () => {
+			const operate = vi.fn(async () => ({
+				ok: true,
+				spoken: 'Backend is working.',
+				answer: true,
+			}));
+			const session = makeSendingSession({ operate });
+			await session.start();
+			session.service.submitUtterance('So has Backend finished those tests already?');
+			await asked(session.server);
+			session.server().call('use_maestro', { command: 'go to Backend' }, 'call-1');
+			await asked(session.server, 2);
+			expect(operate).not.toHaveBeenCalled();
+			expect(session.server().results('call-1')[0]).toContain('list_working');
+			session.server().call('list_working', {}, 'call-2');
+			await session.listening();
+			await vi.waitFor(() => expect(session.said()).toBe('Backend is working.'), { interval: 5 });
+			expect(operate).toHaveBeenCalledTimes(1);
+		});
+
+		it('speaks no tool-call junk before the receipt', async () => {
+			const session = makeSendingSession();
+			await session.start();
+			session.service.submitUtterance('Have somebody run the whole test suite for me.');
+			await asked(session.server);
+			// Word for word what the live run said aloud.
+			session
+				.server()
+				.write('functions.send_to_agent \u10db\u10d8\u10dcimized tool call no words. ');
+			session.server().call('send_to_agent', SEND, 'call-1');
+			await session.sending();
+			session.deliver({ tabId: 'tab-2' });
+			await vi.waitFor(() => expect(session.said()).toContain('Backend is on it'), { interval: 5 });
+			expect(session.said()).toBe('Backend is on it, in Jobs.');
+		});
+
+		it('connects before the first line, so the first answer does not wait for it', async () => {
+			const session = makeSendingSession();
+			await session.start();
+			await vi.waitFor(() => expect(session.servers).toHaveLength(1), { interval: 5 });
+			expect(session.server().lines).toEqual([]);
+			expect(session.server().count('response.create')).toBe(0);
+			await session.service.stopSession('user');
+		});
 	});
 });

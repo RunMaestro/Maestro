@@ -20,8 +20,10 @@ import type { LiveConversation } from './live-conversation';
 import {
 	checkLiveCall,
 	describeLiveContext,
+	isToolJunk,
 	liveToolsFor,
 	toolsAfterReading,
+	type LiveOffer,
 	type LiveTabRef,
 } from './live-tools';
 import { LiveTruth } from './live-truth';
@@ -30,6 +32,8 @@ const LOG_CONTEXT = 'ACappella';
 
 /** Answers one line may take: the first, one after a tool result, and the last in words. */
 const MAX_ROUNDS = 3;
+
+export const SAY_IT_AGAIN = 'Sorry, I lost that. Say it again.';
 
 export interface LiveLine {
 	utterance: string;
@@ -57,8 +61,8 @@ export class LiveSession {
 	private readonly truth = new LiveTruth();
 	/** The call whose result is not known yet. */
 	private openCall: string | null = null;
-	/** A tab the model wanted to read unasked. A "yes" on the next line allows it. */
-	private offeredRead: LiveTabRef | null = null;
+	/** What the model wanted unasked. A "yes" on the next line allows it. */
+	private offer: LiveOffer | null = null;
 	/** The user has been told that live mode spent its limit. */
 	limitTold = false;
 
@@ -83,15 +87,26 @@ export class LiveSession {
 		this.conversation.close();
 	}
 
+	/** Connect now, so the first line does not wait for it. Nothing the user said is sent. */
+	warm(): void {
+		this.conversation.warm();
+	}
+
+	/** A tool call is waiting to hear how it went. */
+	get awaitsResult(): boolean {
+		return this.openCall !== null;
+	}
+
 	/**
 	 * Answer a Conductor-mode line in pieces to speak, and return what is left to
 	 * do. Work claimed in words is never yielded: see {@link LiveTruth}.
 	 */
 	async *answer(line: LiveLine): AsyncGenerator<string, LiveAction | null> {
 		const { utterance, scope, front, signal } = line;
-		const agreedRead = matchTerminalRunAnswer(utterance) === 'run' ? this.offeredRead : null;
-		this.offeredRead = null;
+		const agreed = matchTerminalRunAnswer(utterance) === 'run' ? this.offer : null;
+		this.offer = null;
 		const read = new Set<string>();
+		let said = false;
 		let { roster } = line;
 		this.hear(line);
 		let tools = liveToolsFor(scope);
@@ -102,15 +117,21 @@ export class LiveSession {
 				this.conversation.respond({ signal, tools, toolChoice: last ? 'none' : 'auto' }),
 				{ openAtPause: round === 1, signal }
 			);
-			// From the first claim on, nothing is said until the answer is whole: a
-			// tool call may follow, and then Maestro says what happened.
+			// From the first claim or leaked tool call on, nothing is said until the
+			// answer is whole: a call may follow, and then Maestro says what happened.
 			const held: string[] = [];
+			let junk = false;
 			for await (const piece of pieces) {
 				// The first piece can hold two short sentences, and each is judged alone:
 				// a question behind a claim must not carry it through.
 				for (const sentence of splitIntoSpokenSentences(piece)) {
-					if (held.length > 0 || this.truth.isClaim(sentence, roster, read)) held.push(sentence);
-					else yield sentence;
+					if (isToolJunk(sentence)) junk = true;
+					if (junk || held.length > 0 || this.truth.isClaim(sentence, roster, read)) {
+						if (!isToolJunk(sentence)) held.push(sentence);
+					} else {
+						yield sentence;
+						said = true;
+					}
 				}
 			}
 			if (signal.aborted) return null;
@@ -118,22 +139,30 @@ export class LiveSession {
 
 			const calls = this.conversation.calls;
 			if (calls.length === 0 || last) {
-				if (held.length > 0) {
-					logger.info('Live answer claimed work Maestro has no record of; corrected', LOG_CONTEXT);
-					yield* this.truth.correct(held, roster, read);
+				const kept = this.truth.correct(held, roster, read);
+				if (held.length > 0 || junk) {
+					logger.info(
+						`Live answer held back: ${junk ? 'a leaked tool call' : 'a claim about work'}`,
+						LOG_CONTEXT
+					);
 				}
+				yield* kept;
+				// All of it was junk, and silence would look like a session that did not hear.
+				if (junk && !said && kept.length === 0) yield SAY_IT_AGAIN;
 				return null;
 			}
 
 			roster = await this.deps.getRoster();
 			if (signal.aborted) return null;
+			// Names only: the arguments hold what the user said.
+			logger.info(`Live model asked for ${calls.map((call) => call.name).join(', ')}`, LOG_CONTEXT);
 			for (const call of calls) {
 				const request = checkLiveCall(call, {
 					scope,
 					roster,
 					front,
 					utterance,
-					agreedRead,
+					agreed,
 					offered: tools,
 				});
 				switch (request.kind) {
@@ -167,7 +196,7 @@ export class LiveSession {
 					}
 					case 'refused':
 						logger.info(`Live tool call refused: ${request.reason}`, LOG_CONTEXT);
-						this.offeredRead = request.unaskedRead ?? this.offeredRead;
+						this.offer = request.offer ?? this.offer;
 						this.conversation.answerCall(call.callId, `Refused. ${request.reason}`);
 						break;
 				}
@@ -209,7 +238,7 @@ export class LiveSession {
 			roster: await this.deps.getRoster(),
 			front,
 			utterance,
-			agreedRead: null,
+			agreed: null,
 			offered: tools,
 		});
 		this.openCall = call.callId;
