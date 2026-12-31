@@ -239,7 +239,8 @@ describe('useRemoteIntegration', () => {
 				turnOverrides?: import('../../../shared/maestro-lib/client/types').TurnOverrides,
 				agentText?: import('../../../shared/maestro-lib/client/types').TurnAgentText,
 				entryId?: string,
-				originHost?: string
+				originHost?: string,
+				automated?: boolean
 		  ) => void)
 		| undefined;
 	let onRemoteSetQueueItemPausedHandler:
@@ -3410,7 +3411,7 @@ describe('useRemoteIntegration', () => {
 		// named (`TurnInput.entryId`), as a headless host does, so the client's kept bubble and the
 		// host's copy are one entry. The agent on the host may itself be local or SSH.
 		describe("a Federation sender's entry id (R26)", () => {
-			const enqueue = (channel: string) =>
+			const enqueue = (channel: string, automated?: boolean) =>
 				act(() => {
 					onRemoteEnqueueCommandHandler?.(
 						'session-1',
@@ -3427,7 +3428,8 @@ describe('useRemoteIntegration', () => {
 						undefined,
 						undefined,
 						'kept-1',
-						'laptop.local'
+						'laptop.local',
+						automated
 					);
 				});
 			const queuedItem = () =>
@@ -3456,6 +3458,12 @@ describe('useRemoteIntegration', () => {
 				expect(queuedItem()).toMatchObject({ entryId: 'kept-1', originHost: 'laptop.local' });
 				// A person typed it on the other computer.
 				expect(queuedItem()?.automated).toBeUndefined();
+			});
+
+			it('marks a dispatch from the other computer, and still names that computer', () => {
+				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
+				enqueue('chan-dispatched-busy', true);
+				expect(queuedItem()).toMatchObject({ automated: true, originHost: 'laptop.local' });
 			});
 		});
 
@@ -6827,6 +6835,9 @@ describe('useRemoteIntegration', () => {
 				const local = useSessionStore.getState().sessions[0].executionQueue;
 				expect(local.map((item) => item.text)).toEqual(mode === 'hosted' ? [] : ['later']);
 				expect(hostSends()).toHaveLength(mode === 'hosted' ? 1 : 0);
+				// `dispatch --queue`: nobody typed it, here or on the host.
+				const [sent] = mode === 'hosted' ? hostSends().map(([, , action]) => action) : local;
+				expect(sent.automated).toBe(true);
 			}
 		);
 
