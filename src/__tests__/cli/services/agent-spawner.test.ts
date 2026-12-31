@@ -166,6 +166,15 @@ vi.mock('../../../cli/services/storage', () => ({
 	readSshRemotes: () => mockReadSshRemotes(),
 }));
 
+// Mock the OpenCode version and level lookup, which would run the real binary
+const mockWithEffortSupport = vi.fn(
+	async (_agentId: unknown, _target: unknown, overrides: object) => overrides
+);
+vi.mock('../../../main/agents/opencode-effort', () => ({
+	withEffortSupport: (agentId: unknown, target: unknown, overrides: object) =>
+		mockWithEffortSupport(agentId, target, overrides),
+}));
+
 // Mock SSH wrapper so SSH tests don't need real ssh/bash on the test machine
 const mockWrapSpawnWithSsh = vi.fn();
 vi.mock('../../../main/utils/ssh-spawn-wrapper', () => ({
@@ -2714,6 +2723,31 @@ Some text with [x] in it that's not a checkbox
 			];
 			expect(wrapConfig.customEnvVars).toBeDefined();
 			expect(wrapConfig.customEnvVars!.OPENCODE_CONFIG_CONTENT).toContain('"permission"');
+		});
+
+		it('sends an OpenCode effort locally, and marks an SSH turn as remote', async () => {
+			mockWithEffortSupport.mockImplementationOnce(async (_agentId, _target, overrides) => ({
+				...overrides,
+				effortSupport: { form: 'flag', levelsFor: () => ['high'] },
+			}));
+			const options = { customModel: 'synthetic/ergo', customEffort: 'high' };
+			await driveSpawnToCompletion(spawnAgent('opencode', '/p', 'hi', undefined, options), 0);
+
+			const [command, args] = mockSpawn.mock.calls[0] as [string, string[]];
+			expect(args.join(' ')).toContain('--model synthetic/ergo --variant high');
+			// The lookup asks the binary the turn runs, not some other install.
+			expect(mockWithEffortSupport.mock.calls.at(-1)?.[1]).toEqual({ command, remote: false });
+
+			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost'] }));
+			const remote = spawnAgent('opencode', '/p', 'hi', undefined, {
+				...options,
+				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			});
+			await driveSpawnToCompletion(remote, 0);
+			expect(mockWithEffortSupport.mock.calls.at(-1)?.[1]).toMatchObject({ remote: true });
+			const [wrapConfig] = mockWrapSpawnWithSsh.mock.calls[0] as [{ args: string[] }];
+			expect(wrapConfig.args.join(' ')).toContain('--model synthetic/ergo');
+			expect(wrapConfig.args).not.toContain('--variant');
 		});
 	});
 

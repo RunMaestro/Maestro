@@ -435,6 +435,36 @@ describe('useSessionLifecycle', () => {
 			expect((window as any).maestro.process.kill).not.toHaveBeenCalled();
 		});
 
+		it('parks a closed tab provider session when toolType changes', () => {
+			const orphan = createMockAITab({
+				id: 'closed-tab',
+				agentSessionId: 'claude-orphan-session',
+				usageStats: { inputTokens: 7 } as any,
+			});
+			const session = createMockSession({
+				id: 'session-1',
+				name: 'My Agent',
+				toolType: 'claude-code' as any,
+				aiTabs: [],
+				orphanedThinkingTabs: [orphan],
+				activeTabId: '',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			act(() => {
+				result.current.handleSaveEditAgent('session-1', 'My Agent', 'opencode' as any);
+			});
+
+			const updated = useSessionStore.getState().sessions[0];
+			const parked = updated.orphanedThinkingTabs?.[0];
+			expect(parked?.agentSessionId).toBeNull();
+			expect(parked?.providerSessions?.['claude-code']).toEqual(
+				expect.objectContaining({ agentSessionId: 'claude-orphan-session' })
+			);
+		});
+
 		it('restores a provider session when switching back to it', () => {
 			const tab = createMockAITab({
 				id: 'tab-1',

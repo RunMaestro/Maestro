@@ -59,7 +59,7 @@ import {
 } from '../../../stores/sshOutageStore';
 import { maybeAutoResetCodexUsage } from '../../../services/codexAutoReset';
 import { isEffortFallbackArmed, observeEffortRejection } from '../../../services/effortRejection';
-import type { AgentError, GroupChatMessage, LogEntry, SessionState } from '../../../types';
+import type { AgentError, AITab, GroupChatMessage, LogEntry, SessionState } from '../../../types';
 import type { UseAgentListenersDeps, ToolProgressState } from './types';
 
 export interface UseAgentErrorListenerDeps {
@@ -292,10 +292,18 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					// If the error is for a tab the user closed mid-thinking, drop the
 					// orphan entry - there's no tab UI to surface the error on, and the
 					// pill should stop showing this thinking item.
-					const isOrphanError =
-						!!tabIdFromSession &&
-						!!s.orphanedThinkingTabs?.some((tab) => tab.id === tabIdFromSession);
-					if (isOrphanError && s.orphanedThinkingTabs) {
+					//
+					// Unless the queue still holds work for it: the message an auto-retry
+					// just took over (scheduleRetryForError puts it back in the queue), or
+					// a follow-up the user sent before closing the tab. The parked tab is
+					// the only place that work can run, so it takes the error below like
+					// an open tab does. The exit that follows settles its busy state.
+					const orphan = tabIdFromSession
+						? s.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession)
+						: undefined;
+					const orphanHasPendingItems =
+						!!orphan && (s.executionQueue ?? []).some((item) => item.tabId === orphan.id);
+					if (orphan && !orphanHasPendingItems && s.orphanedThinkingTabs) {
 						const updatedOrphans = s.orphanedThinkingTabs.filter(
 							(tab) => tab.id !== tabIdFromSession
 						);
@@ -315,7 +323,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					}
 
 					const targetTab = tabIdFromSession
-						? s.aiTabs.find((tab) => tab.id === tabIdFromSession)
+						? (s.aiTabs.find((tab) => tab.id === tabIdFromSession) ?? orphan)
 						: isBatchError
 							? undefined
 							: getActiveTab(s);
@@ -347,10 +355,10 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					// When auto-retry takes over (willAutoRetry) we instead log a
 					// non-blocking outage marker; the marker renders as a live
 					// RetryStatusCard (driven by retryStore) showing attempt count,
-					// elapsed time, next-retry countdown, and Try now / Stop controls, and
-					// the early return below keeps the session out of the paused/error
-					// state so this stash stays dormant.
-					const stashLimitPrompt = isLimit && !!lastUserPrompt && !!targetTab;
+					// elapsed time, next-retry countdown, and Try now / Stop controls. The
+					// retry already owns the prompt, so the marker must not stash it too:
+					// after a Stop the coordinator would send what the user just stopped.
+					const stashLimitPrompt = isLimit && !willAutoRetry && !!lastUserPrompt && !!targetTab;
 					const errorLogEntry: LogEntry = {
 						id: generateId(),
 						timestamp: agentError.timestamp,
@@ -370,20 +378,25 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					// On a continued outage (attempt > 0) the card already lives in the
 					// transcript - just strip the transient progress log, append nothing.
 					const isRetryContinuation = willAutoRetry && !isFirstOutageFailure;
-					const updatedAiTabs = targetTab
-						? s.aiTabs.map((tab) =>
-								tab.id === targetTab.id
-									? {
-											...tab,
-											logs: isRetryContinuation
-												? removeHiddenProgressLog(tab.logs, tab.id)
-												: [...removeHiddenProgressLog(tab.logs, tab.id), errorLogEntry],
-											agentError: isSessionNotFound ? undefined : agentError,
-											...(isSessionNotFound ? { agentSessionId: null } : {}),
-										}
-									: tab
-							)
-						: s.aiTabs;
+					const withError = (tab: AITab): AITab =>
+						tab.id === targetTab?.id
+							? {
+									...tab,
+									logs: isRetryContinuation
+										? removeHiddenProgressLog(tab.logs, tab.id)
+										: [...removeHiddenProgressLog(tab.logs, tab.id), errorLogEntry],
+									agentError: isSessionNotFound ? undefined : agentError,
+									...(isSessionNotFound ? { agentSessionId: null } : {}),
+								}
+							: tab;
+
+					// A closed tab's error never blocks the agent: the user has no tab to
+					// act on it from.
+					if (orphan) {
+						return { ...s, orphanedThinkingTabs: s.orphanedThinkingTabs?.map(withError) };
+					}
+
+					const updatedAiTabs = targetTab ? s.aiTabs.map(withError) : s.aiTabs;
 
 					// session_not_found recovers below; auto-retry keeps the session
 					// out of the blocking `error` state (the countdown chip owns the

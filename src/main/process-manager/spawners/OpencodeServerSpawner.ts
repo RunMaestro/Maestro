@@ -29,6 +29,7 @@ import { ExitHandler } from '../handlers/ExitHandler';
 import { opencodeServerManager } from '../../opencode-server/OpencodeServerManager';
 import { OpencodeEventTranslator } from '../../opencode-server/event-translator';
 import type { Event, OpencodeClient } from '@opencode-ai/sdk';
+import { OPENCODE_VARIANT_FLAG, splitOpenCodeVariant } from '../../../shared/opencodeModelVariant';
 
 /** Parsed agent invocation bits we need from the CLI-style args. */
 interface OpencodeInvocation {
@@ -36,6 +37,11 @@ interface OpencodeInvocation {
 	resumeId?: string;
 	/** `{ providerID, modelID }` when `--model provider/model` was supplied. */
 	model?: { providerID: string; modelID: string };
+	/**
+	 * The effort level, which the server takes on its own: `--variant high` (1.x)
+	 * or the `#variant` of `--model provider/model#variant` (2.x).
+	 */
+	variant?: string;
 	/** Agent name from `--agent <name>` (e.g. `plan` for read-only mode). */
 	agent?: string;
 }
@@ -52,7 +58,9 @@ interface Lifecycle {
  * here keeps the SDK migration contained to the main process - no IPC/renderer
  * contract changes.
  */
-function parseInvocation(config: ProcessConfig): OpencodeInvocation {
+export function parseInvocation(
+	config: Pick<ProcessConfig, 'args' | 'agentSessionId'>
+): OpencodeInvocation {
 	const { args } = config;
 	const out: OpencodeInvocation = {};
 
@@ -65,8 +73,11 @@ function parseInvocation(config: ProcessConfig): OpencodeInvocation {
 
 	out.resumeId = config.agentSessionId || valueAfter('--session');
 
-	const model = valueAfter('--model');
-	if (model) {
+	const modelRef = valueAfter('--model');
+	out.variant = valueAfter(OPENCODE_VARIANT_FLAG);
+	if (modelRef) {
+		const { model, variant } = splitOpenCodeVariant(modelRef);
+		out.variant ??= variant;
 		const slash = model.indexOf('/');
 		out.model =
 			slash > 0
@@ -359,6 +370,7 @@ export class OpencodeServerSpawner {
 				body: {
 					parts: [{ type: 'text', text: prompt as string }],
 					...(invocation.model ? { model: invocation.model } : {}),
+					...(invocation.variant ? { variant: invocation.variant } : {}),
 					...(invocation.agent ? { agent: invocation.agent } : {}),
 				},
 			});

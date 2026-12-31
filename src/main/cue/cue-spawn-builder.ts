@@ -10,6 +10,7 @@
 import * as path from 'path';
 import type { CueExecutionConfig } from './cue-executor';
 import { getAgentDefinition, getAgentCapabilities } from '../agents';
+import { withEffortSupport } from '../agents/opencode-effort';
 import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../utils/agent-args';
 import {
 	wrapSpawnWithSsh,
@@ -233,15 +234,23 @@ export async function buildSpawnSpec(
 	});
 
 	// 3. Apply config overrides (custom model, custom args, custom env vars)
-	const configResolution = applyAgentConfigOverrides(agentConfig, finalArgs, {
-		agentConfigValues: (agentConfigValues ?? {}) as Record<string, any>,
-		sessionCustomModel: customModel,
-		sessionCustomEffort: customEffort,
-		sessionCustomArgs: customArgs,
-		sessionCustomEnvVars: customEnvVars,
-		sessionCyberAccessProgram: cyberAccessProgram,
-		inheritedEnv: inheritedSpawnEnv({ remote: !!sshRemoteConfig?.enabled }),
-	});
+	const configResolution = applyAgentConfigOverrides(
+		agentConfig,
+		finalArgs,
+		await withEffortSupport(
+			toolType,
+			{ command: customPath || agentDef.command, remote: !!sshRemoteConfig?.enabled },
+			{
+				agentConfigValues: (agentConfigValues ?? {}) as Record<string, any>,
+				sessionCustomModel: customModel,
+				sessionCustomEffort: customEffort,
+				sessionCustomArgs: customArgs,
+				sessionCustomEnvVars: customEnvVars,
+				sessionCyberAccessProgram: cyberAccessProgram,
+				inheritedEnv: inheritedSpawnEnv({ remote: !!sshRemoteConfig?.enabled }),
+			}
+		)
+	);
 	finalArgs = configResolution.args;
 
 	// Sanitize custom env vars BEFORE they reach the spawn environment. This

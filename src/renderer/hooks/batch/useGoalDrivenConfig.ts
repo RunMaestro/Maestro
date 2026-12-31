@@ -2,8 +2,8 @@
  * useGoalDrivenConfig Hook
  *
  * Extracted from BatchRunnerModal.tsx to manage Goal-Driven Auto Run state:
- * the active tab (Spec vs Goal), the goal text, exit criteria, and max
- * iterations, plus debounced persistence back onto the session so the modal
+ * the active tab (Spec vs Goal), the goal text, exit criteria, verify command,
+ * and max iterations, plus debounced persistence back onto the session so the modal
  * reopens with the same inputs.
  */
 
@@ -11,6 +11,7 @@ import { useState, useRef, useEffect } from 'react';
 import type { Session } from '../../types';
 import { useDebouncedCallback } from '../utils/useThrottle';
 import { updateSessionWith } from '../../stores/sessionStore';
+import { goalVerifyCommandField } from '../../../shared/goalDriven/goalVerification';
 
 export interface UseGoalDrivenConfigDeps {
 	sessionId: string;
@@ -24,6 +25,8 @@ export interface UseGoalDrivenConfigReturn {
 	setGoal: React.Dispatch<React.SetStateAction<string>>;
 	exitCriteria: string;
 	setExitCriteria: React.Dispatch<React.SetStateAction<string>>;
+	verifyCommand: string;
+	setVerifyCommand: React.Dispatch<React.SetStateAction<string>>;
 	maxIterations: number | null;
 	setMaxIterations: React.Dispatch<React.SetStateAction<number | null>>;
 	/** Flush a pending debounced save immediately (e.g. before close/launch). */
@@ -44,6 +47,9 @@ export function useGoalDrivenConfig({
 	const [exitCriteria, setExitCriteria] = useState(
 		() => activeSession?.autoRunGoalConfig?.exitCriteria ?? ''
 	);
+	const [verifyCommand, setVerifyCommand] = useState(
+		() => activeSession?.autoRunGoalConfig?.verifyCommand ?? ''
+	);
 	const [maxIterations, setMaxIterations] = useState<number | null>(
 		() => activeSession?.autoRunGoalConfig?.maxIterations ?? null
 	);
@@ -53,13 +59,23 @@ export function useGoalDrivenConfig({
 	// updateSessionWith helper (NOT a hand-rolled setSessions map). Debounced so
 	// typing into the goal/exit fields doesn't thrash the session store.
 	const { debouncedCallback: debouncedPersistGoalConfig, flush: flushGoalConfig } =
-		useDebouncedCallback(() => {
-			updateSessionWith(sessionId, (s) => ({
-				...s,
-				autoRunDriveMode: autoRunMode,
-				autoRunGoalConfig: { goal, exitCriteria, maxIterations },
-			}));
-		}, 500);
+		useDebouncedCallback(
+			() => {
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					autoRunDriveMode: autoRunMode,
+					autoRunGoalConfig: {
+						goal,
+						exitCriteria,
+						...goalVerifyCommandField(verifyCommand),
+						maxIterations,
+					},
+				}));
+			},
+			500,
+			// The dialog is replaced when another agent becomes active.
+			{ flushOnUnmount: true }
+		);
 
 	// Save shortly after the user stops editing or switches tabs. Skip the very
 	// first run so seeding from the session doesn't immediately write the same
@@ -71,7 +87,7 @@ export function useGoalDrivenConfig({
 			return;
 		}
 		debouncedPersistGoalConfig();
-	}, [autoRunMode, goal, exitCriteria, maxIterations, debouncedPersistGoalConfig]);
+	}, [autoRunMode, goal, exitCriteria, verifyCommand, maxIterations, debouncedPersistGoalConfig]);
 
 	return {
 		autoRunMode,
@@ -80,6 +96,8 @@ export function useGoalDrivenConfig({
 		setGoal,
 		exitCriteria,
 		setExitCriteria,
+		verifyCommand,
+		setVerifyCommand,
 		maxIterations,
 		setMaxIterations,
 		flushGoalConfig,

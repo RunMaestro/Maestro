@@ -146,6 +146,8 @@ vi.mock('../../../renderer/utils/tabHelpers', () => {
 			}
 			return next;
 		},
+		// No test here dispatches to a parked tab.
+		markOrphanRunningQueuedItem: (orphans: any[]) => orphans,
 	};
 });
 

@@ -11,6 +11,7 @@ import type {
 // Extracted batch processing modules
 import { countUnfinishedTasks, uncheckAllTasks } from './batchUtils';
 import { useBatchStore } from '../../stores/batchStore';
+import { notifyToast } from '../../stores/notificationStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useTimeTracking } from './useTimeTracking';
 import { useWorktreeManager } from './useWorktreeManager';
@@ -29,6 +30,13 @@ import {
 import { useBatchKillAction } from './internal/useBatchKillAction';
 import { useBatchRunner } from './internal/useBatchRunner';
 import { useGoalRunner, type UseGoalRunnerDeps } from './internal/useGoalRunner';
+
+/**
+ * How long a new run waits for a Kill on the same agent. Under the 15 s a remote
+ * launch waits for its run (`goalRunLaunch.ts`), so a launch reported as failed
+ * never starts later.
+ */
+const KILL_WAIT_MS = 10_000;
 
 export interface BatchCompleteInfo {
 	sessionId: string;
@@ -268,7 +276,7 @@ export function useBatchProcessor({
 	// Force-kill action with kill-vs-natural-completion arbitration.
 	// Must follow `useTimeTracking` because it captures elapsed time from the
 	// live tracker before tearing it down.
-	const { killBatchRun } = useBatchKillAction({
+	const { killBatchRun: runKill } = useBatchKillAction({
 		broadcastAutoRunState,
 		flushDebouncedUpdate,
 		dispatch,
@@ -280,6 +288,24 @@ export function useBatchProcessor({
 		onAddHistoryEntry,
 		onComplete,
 	});
+
+	// Kill keeps working after the run's own loop has ended and freed the agent, and
+	// what it still does (end the agent's processes, clear its run state) would hit
+	// a run started in between. A new start waits for it.
+	const pendingKillsRef = useRef(new Map<string, Promise<void>>());
+	const killBatchRun = useCallback(
+		(sessionId: string) => {
+			const pending = pendingKillsRef.current;
+			const kill = runKill(sessionId);
+			// A second Kill can finish before the first, so the wait covers them all.
+			const all = Promise.allSettled([pending.get(sessionId), kill]).then(() => {
+				if (pending.get(sessionId) === all) pending.delete(sessionId);
+			});
+			pending.set(sessionId, all);
+			return kill;
+		},
+		[runKill]
+	);
 
 	// Use extracted worktree manager hook for git worktree operations
 	const worktreeManager = useWorktreeManager();
@@ -346,7 +372,24 @@ export function useBatchProcessor({
 	// mode; otherwise we run the existing document/task loop. The signature is
 	// unchanged so no caller breaks.
 	const startBatchRun = useCallback(
-		(sessionId: string, config: BatchRunConfig, folderPath: string) => {
+		async (sessionId: string, config: BatchRunConfig, folderPath: string) => {
+			const pendingKill = pendingKillsRef.current.get(sessionId);
+			if (pendingKill) {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const gaveUp = new Promise<void>((resolve) => {
+					timer = setTimeout(resolve, KILL_WAIT_MS);
+				});
+				await Promise.race([pendingKill, gaveUp]);
+				clearTimeout(timer);
+				if (pendingKillsRef.current.has(sessionId)) {
+					notifyToast({
+						type: 'warning',
+						title: 'Auto Run Not Started',
+						message: 'The previous run on this agent is still being killed. Try again in a moment.',
+					});
+					return;
+				}
+			}
 			if (config.goalConfig) {
 				return startGoalRun(sessionId, config, folderPath);
 			}

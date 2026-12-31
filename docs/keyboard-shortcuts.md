@@ -102,9 +102,8 @@ surface too, so a chord you chose yourself behaves the same as the default.
 | Fuzzy File Search              | `Cmd+G`               | `Ctrl+G`              |
 
 `Cmd+E` toggles edit and preview on a markdown File Preview, in the Memories
-viewer (`Cmd+Shift+M`), where the pane opens on the rendered document, and on
-the Maestro Prompts tab in Settings, where it opens on the source. Inside the
-Memories viewer, `Cmd+G` graphs the memories and `Cmd+U` toggles the unlinked
+viewer (`Cmd+Shift+M`), and on the Maestro Prompts tab in Settings. The last two
+open on the rendered document. Inside the Memories viewer, `Cmd+G` graphs the memories and `Cmd+U` toggles the unlinked
 filter, in place of their usual meanings.
 
 **Git: Pull**, **Git: Push**, **Git: Change Branch**, and **Git: Create Pull Request** ship

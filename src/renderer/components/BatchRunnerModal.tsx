@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
 	X,
 	RotateCcw,
@@ -32,6 +32,7 @@ import {
 	clampMaxAutoResumes,
 } from '../../shared/autorunAutoResume';
 import type { Theme, BatchDocumentEntry, BatchRunConfig, TaskSelectionMode } from '../types';
+import { useAgentEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { useBracketTabCycle } from '../hooks/utils/useBracketTabCycle';
@@ -42,6 +43,7 @@ import { PlaybookNameModal } from './PlaybookNameModal';
 import { AgentPromptComposerModal } from './AgentPromptComposerModal';
 import { DocumentsPanel } from './DocumentsPanel';
 import { GoalConfigPanel } from './GoalConfigPanel';
+import { goalVerifyCommandField } from '../../shared/goalDriven/goalVerification';
 import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
 import { AutoRunnerHelpModal } from './AutoRun/AutoRunnerHelpModal';
@@ -157,6 +159,17 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		worktreeChildren,
 		handleOpenWorktreeConfig,
 	} = useWorktreeRunTarget({ activeSession, sessions, sessionId });
+	// Test runs the verify command where the run will: in the chosen worktree. One
+	// that does not exist yet starts as a copy of this checkout, so test here.
+	const verifyAgent = useMemo(() => {
+		if (worktreeTarget?.mode === 'existing-open') {
+			return sessions.find((s) => s.id === worktreeTarget.sessionId) ?? activeSession;
+		}
+		if (worktreeTarget?.mode === 'existing-closed' && worktreeTarget.worktreePath) {
+			return activeSession && { ...activeSession, cwd: worktreeTarget.worktreePath };
+		}
+		return activeSession;
+	}, [worktreeTarget, sessions, activeSession]);
 
 	// Per-run model / effort override. Empty string means "Use agent default",
 	// which is the state the modal always opens in: the override is scoped to a
@@ -175,9 +188,14 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	const [autoResumeAfterMin, setAutoResumeAfterMin] = useState(AUTO_RESUME_DEFAULT_MINUTES);
 	const [maxAutoResumes, setMaxAutoResumes] = useState(AUTO_RESUME_DEFAULT_MAX_ATTEMPTS);
 	const [availableModels, setAvailableModels] = useState<string[]>([]);
-	const [availableEfforts, setAvailableEfforts] = useState<string[]>([]);
+	// The levels the run's model takes: its own pick, else the agent's model.
+	const { efforts: availableEfforts, loaded: effortsLoaded } = useAgentEffortOptions(
+		activeSession?.toolType,
+		runModel || activeSession?.customModel,
+		{ remote: !!activeSession?.sessionSshRemoteConfig?.enabled }
+	);
 
-	// Fetch the model and effort options for the agent behind this run. Uses a
+	// Fetch the model options for the agent behind this run. Uses a
 	// stale flag so a slow response (e.g. `opencode models` shelling out) for a
 	// previously selected agent can't overwrite the current agent's list. Same
 	// pattern as MainPanel's model pill.
@@ -185,7 +203,6 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		const agentId = activeSession?.toolType;
 		if (!agentId) {
 			setAvailableModels([]);
-			setAvailableEfforts([]);
 			return;
 		}
 		let stale = false;
@@ -196,22 +213,6 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 			})
 			.catch(() => {
 				if (!stale) setAvailableModels([]);
-			});
-		// Agents expose reasoning effort under either `effort` (Claude Code) or
-		// `reasoningEffort` (Codex, Copilot-CLI, Factory Droid) - probe both and
-		// use whichever the agent defines.
-		Promise.all([
-			window.maestro.agents.getConfigOptions(agentId, 'effort').catch(() => [] as string[]),
-			window.maestro.agents
-				.getConfigOptions(agentId, 'reasoningEffort')
-				.catch(() => [] as string[]),
-		])
-			.then(([effortOpts, reasoningOpts]) => {
-				if (stale) return;
-				setAvailableEfforts(effortOpts.length > 0 ? effortOpts : reasoningOpts);
-			})
-			.catch(() => {
-				if (!stale) setAvailableEfforts([]);
 			});
 		return () => {
 			stale = true;
@@ -224,8 +225,9 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		if (runModel && !availableModels.includes(runModel)) setRunModel('');
 	}, [availableModels, runModel]);
 	useEffect(() => {
-		if (runEffort && !availableEfforts.includes(runEffort)) setRunEffort('');
-	}, [availableEfforts, runEffort]);
+		// The list is empty while it loads, which says nothing about the pick.
+		if (effortsLoaded && runEffort && !availableEfforts.includes(runEffort)) setRunEffort('');
+	}, [availableEfforts, effortsLoaded, runEffort]);
 
 	// Spec-Driven Auto Run: documents, task counts, loop mode.
 	const {
@@ -257,8 +259,8 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	const [taskSelectionMode, setTaskSelectionMode] = useState<TaskSelectionMode>('task');
 	const initialTaskSelectionModeRef = useRef<TaskSelectionMode>('task');
 
-	// Goal-Driven Auto Run: tab, goal, exit criteria, max iterations, and
-	// debounced persistence back onto the session.
+	// Goal-Driven Auto Run: tab, goal, exit criteria, verify command, max
+	// iterations, and debounced persistence back onto the session.
 	const {
 		autoRunMode,
 		setAutoRunMode,
@@ -266,6 +268,8 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		setGoal,
 		exitCriteria,
 		setExitCriteria,
+		verifyCommand,
+		setVerifyCommand,
 		maxIterations,
 		setMaxIterations,
 		flushGoalConfig,
@@ -528,7 +532,12 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 						prompt,
 						loopEnabled: false,
 						maxLoops: null,
-						goalConfig: { goal: goal.trim(), exitCriteria: exitCriteria.trim(), maxIterations },
+						goalConfig: {
+							goal: goal.trim(),
+							exitCriteria: exitCriteria.trim(),
+							...goalVerifyCommandField(verifyCommand),
+							maxIterations,
+						},
 						...(worktreeTarget && { worktreeTarget }),
 						...(runModel && { model: runModel }),
 						...(runEffort && { effort: runEffort }),
@@ -900,11 +909,14 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 					{goalMode ? (
 						<GoalConfigPanel
 							theme={theme}
+							agent={verifyAgent}
 							goal={goal}
 							exitCriteria={exitCriteria}
+							verifyCommand={verifyCommand}
 							maxIterations={maxIterations}
 							onGoalChange={setGoal}
 							onExitCriteriaChange={setExitCriteria}
+							onVerifyCommandChange={setVerifyCommand}
 							onMaxIterationsChange={setMaxIterations}
 						/>
 					) : (

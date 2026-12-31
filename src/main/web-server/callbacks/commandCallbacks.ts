@@ -192,6 +192,9 @@ export function registerCommandCallbacks(
 					withContext: params.withContext,
 					sideQuestion: params.sideQuestion,
 					targetTabId: params.targetTabId,
+					// The same moment this wait gives up, so a consult still queued behind
+					// another one cannot start for a caller that has gone.
+					startBefore: Date.now() + params.timeoutMs,
 				},
 			],
 		});

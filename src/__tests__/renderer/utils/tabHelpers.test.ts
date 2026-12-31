@@ -80,6 +80,7 @@ import {
 	findNextUnreadSession,
 	findPreviousUnreadSession,
 	resolveQueuedItemTarget,
+	markOrphanRunningQueuedItem,
 	markTabRunningQueuedItem,
 	isSoleAiTabReplacement,
 	groupHasUnreadTabs,
@@ -1087,6 +1088,38 @@ describe('tabHelpers', () => {
 			expect(result!.session.aiTabs).toHaveLength(1);
 			expect(result!.session.activeTabId).toBe('mock-generated-id');
 			expect(result!.session.unifiedTabOrder).toEqual([{ type: 'ai', id: 'mock-generated-id' }]);
+		});
+
+		describe('replacement tab defaults', () => {
+			afterEach(() => {
+				useSettingsStore.setState({ defaultSaveToHistory: true, defaultShowThinking: 'off' });
+			});
+
+			const closeLastTab = (closing: Partial<AITab> = {}) => {
+				const tab = createMockTab({ id: 'tab-1', ...closing });
+				const session = createMockSession({
+					aiTabs: [tab],
+					activeTabId: 'tab-1',
+					unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
+				});
+				return closeTab(session, 'tab-1')!;
+			};
+
+			it.each([true, false])('honors defaultSaveToHistory = %s', (defaultSaveToHistory) => {
+				useSettingsStore.setState({ defaultSaveToHistory });
+				expect(closeLastTab().session.aiTabs[0].saveToHistory).toBe(defaultSaveToHistory);
+			});
+
+			it('honors defaultShowThinking', () => {
+				useSettingsStore.setState({ defaultShowThinking: 'sticky' });
+				expect(closeLastTab().session.aiTabs[0].showThinking).toBe('sticky');
+			});
+
+			it('leaves an explicit History off on the closed tab alone', () => {
+				useSettingsStore.setState({ defaultSaveToHistory: true });
+				const { session } = closeLastTab({ saveToHistory: false });
+				expect(session.closedTabHistory[0].tab.saveToHistory).toBe(false);
+			});
 		});
 
 		it('maintains max 25 items in closed tab history', () => {
@@ -6576,6 +6609,32 @@ describe('tabHelpers', () => {
 		it('returns null when the session has no aiTabs to fall back to', () => {
 			const session = createMockSession({ aiTabs: [], activeTabId: '' });
 			expect(resolveQueuedItemTarget(session, msgItem('whatever'))).toBeNull();
+		});
+	});
+
+	describe('markOrphanRunningQueuedItem', () => {
+		it('starts the turn on the named tab only, and ends the error it was left with', () => {
+			const agentError = {
+				type: 'unknown' as const,
+				message: 'failed',
+				recoverable: true,
+				agentId: 'claude-code',
+				timestamp: 1,
+			};
+			const orphans = [
+				createMockTab({ id: 't1', state: 'idle', logs: [], agentError }),
+				createMockTab({ id: 't2', state: 'idle', logs: [], agentError }),
+			];
+			const item: QueuedItem = { id: 'q1', tabId: 't1', type: 'message', text: 'go', timestamp: 1 };
+			const [started, other] = markOrphanRunningQueuedItem(
+				orphans,
+				't1',
+				item,
+				createMockSession({ orphanedThinkingTabs: orphans })
+			);
+			expect(started).toMatchObject({ state: 'busy', agentError: undefined });
+			expect(started.logs.map((log) => log.text)).toEqual(['go']);
+			expect(other).toBe(orphans[1]);
 		});
 	});
 

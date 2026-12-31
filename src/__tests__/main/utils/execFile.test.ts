@@ -871,9 +871,32 @@ describe('execFile.ts', () => {
 				});
 
 				expect(result.exitCode).toBe('ETIMEDOUT');
+				expect(result.timedOut).toBe(true);
 				expect(result.stderr).toContain('ETIMEDOUT');
 				expect(result.stderr).toContain('30000ms');
 				expect(result.stdout).toBe('partial');
+			});
+
+			it('flags a timeout when the killed process exits with a code of its own', async () => {
+				// ssh traps SIGTERM and exits 255.
+				const error = Object.assign(new Error('Command failed'), {
+					killed: true,
+					code: 255,
+					stdout: '',
+					stderr: '',
+				});
+				mockExecFile.mockImplementation(
+					(_cmd: string, _args: readonly string[], _options: any, callback?: any) => {
+						if (callback) callback(error, '', '');
+						return {} as any;
+					}
+				);
+
+				const { execFileNoThrow } = await import('../../../main/utils/execFile');
+				const result = await execFileNoThrow('ssh', ['host'], undefined, { timeout: 1000 });
+
+				expect(result.exitCode).toBe(255);
+				expect(result.timedOut).toBe(true);
 			});
 
 			it('should NOT return ETIMEDOUT for maxBuffer kills', async () => {
@@ -896,6 +919,7 @@ describe('execFile.ts', () => {
 				const result = await execFileNoThrow('cat', ['bigfile'], undefined, { timeout: 30000 });
 
 				expect(result.exitCode).toBe('ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+				expect(result.timedOut).toBeUndefined();
 				expect(result.stderr).not.toContain('ETIMEDOUT');
 			});
 

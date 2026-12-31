@@ -626,7 +626,7 @@ Four details that are easy to miss:
 
 **A host-owned popup claims keys by returning `true` from `onKeyDown`.** That handler is installed at `Prec.highest`, so it sees the key before CodeMirror's own keymap; returning anything else leaves the key to the editor. Without the precedence the arrow keys would have already moved the caret by the time a popup was offered them, which is what makes a `{{`-autocomplete over CM6 possible at all (see `useEditorTemplateAutocomplete`). Returning nothing is the safe default and matches the pre-existing behaviour.
 
-`MemoryViewer` is the reference implementation. Settings -> Maestro Prompts (`MaestroPromptsTab`) is the second rider and shows the variations: it opens on `edit` rather than `preview` (a prompt is opened here to be changed), and its Preview resolves `{{TEMPLATE}}` variables against the active agent first, because what matters about a prompt is what the agent finally receives.
+`MemoryViewer` is the reference implementation. Settings -> Maestro Prompts (`MaestroPromptsTab`) is the second rider and shows the variations: its Preview resolves `{{TEMPLATE}}` variables against the active agent first, because what matters about a prompt is what the agent finally receives.
 
 ### Keyboard Navigation in a `<DualPaneFileEditor>` List
 
@@ -2275,8 +2275,9 @@ Gate any touch-only wiring behind `isCoarsePointer()` from `src/renderer/utils/t
 
 On phones the on-screen keyboard covers the bottom of the layout viewport, hiding the AI input and send controls. `useKeyboardVisibility` (`src/renderer/hooks/utils/useKeyboardVisibility.ts`) is the canonical detector - do NOT re-derive `window.visualViewport` math or listen for `focusin`/`resize` yourself. It is pure Visual Viewport API with zero app coupling, so it is a no-op on the Electron desktop app and anywhere the API is unavailable (both return `{ keyboardOffset: 0, isKeyboardVisible: false }`).
 
-- Compares `window.innerHeight` to `visualViewport.height` (minus `offsetTop`); a shrink past a 50px threshold reads as a keyboard and reports the eaten pixel height as `keyboardOffset`.
-- Recomputes on the viewport's `resize` (and, while the keyboard is up, `scroll`) events; cleans up its listeners on unmount.
+- Compares the `#root` height (100dvh) to `visualViewport.height`; a shrink past a 50px threshold reads as a keyboard and reports the eaten pixel height as `keyboardOffset`. Never use `window.innerHeight` for this: iOS WebKit shrinks it when it pans the page to a focused field.
+- Recomputes on the viewport's `resize` and `scroll` events; cleans up its listeners on unmount.
+- While the keyboard is up it scrolls the page back to 0. The shell padding already lifts the input, so the iOS focus pan would move it a second time, off the top of the screen. A pinch-zoomed page is left alone, and so is a focused field inside a `position: fixed` layer (dialog, sheet, drawer): the padding does not lift those, so the pan is what reveals the field.
 
 The app shell in `App.tsx` publishes the offset as a CSS custom property, and `.maestro-app-shell` consumes it as bottom padding (scoped to `html[data-runtime='web-desktop']`, so the native app is untouched):
 
@@ -2289,7 +2290,7 @@ const keyboardShellOffset = isWebDesktop() && isKeyboardVisible ? keyboardOffset
 
 ```css
 html[data-runtime='web-desktop'] .maestro-app-shell {
-	padding-bottom: calc(env(safe-area-inset-bottom) + var(--keyboard-offset, 0px));
+	padding-bottom: max(env(safe-area-inset-bottom), var(--keyboard-offset, 0px));
 }
 ```
 

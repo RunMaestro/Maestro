@@ -262,4 +262,23 @@ describe('maestro:launchGoalRun', () => {
 
 		expect(startBatchRun).toHaveBeenCalledTimes(2);
 	});
+
+	it('carries the verify command into the run', async () => {
+		const startBatchRun = vi.fn(() => new Promise<void>(() => {}));
+		setup(startBatchRun);
+		launch(SESSION_ID, { goal: 'ship it', verifyCommand: ' npm test ' });
+		await flush();
+		expect(startBatchRun).toHaveBeenCalledWith(
+			SESSION_ID,
+			expect.objectContaining({
+				goalConfig: {
+					goal: 'ship it',
+					exitCriteria: '',
+					verifyCommand: 'npm test',
+					maxIterations: null,
+				},
+			}),
+			'/repo/.maestro'
+		);
+	});
 });

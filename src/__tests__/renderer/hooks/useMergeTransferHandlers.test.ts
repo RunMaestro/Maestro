@@ -1170,8 +1170,36 @@ describe('useMergeTransferHandlers', () => {
 		};
 
 		afterEach(() => {
-			useSettingsStore.setState({ forcedParallelExecution: false });
+			useSettingsStore.setState({ forcedParallelExecution: false, defaultSaveToHistory: true });
 		});
+
+		// Both transfer paths: queued behind a busy target, and spawned at once.
+		it.each([
+			{ path: 'queued', forceSend: false, defaultSaveToHistory: true },
+			{ path: 'queued', forceSend: false, defaultSaveToHistory: false },
+			{ path: 'immediate', forceSend: true, defaultSaveToHistory: true },
+			{ path: 'immediate', forceSend: true, defaultSaveToHistory: false },
+		])(
+			'gives the $path tab the History default ($defaultSaveToHistory)',
+			async ({ forceSend, defaultSaveToHistory }) => {
+				useSettingsStore.setState({ forcedParallelExecution: forceSend, defaultSaveToHistory });
+				const { result } = setupBusyTarget();
+
+				let sendResult: any;
+				await act(async () => {
+					sendResult = await result.current.handleSendToAgent('busy-target', {
+						groomContext: false,
+						targetSessionId: 'busy-target',
+						forceSend,
+					});
+				});
+
+				const target = useSessionStore.getState().sessions.find((s) => s.id === 'busy-target')!;
+				const newTab = target.aiTabs.find((t) => t.id === sendResult.newTabId)!;
+				expect(newTab.state).toBe(forceSend ? 'busy' : 'idle');
+				expect(newTab.saveToHistory).toBe(defaultSaveToHistory);
+			}
+		);
 
 		it('queues the context behind the running turn instead of spawning', async () => {
 			const { result } = setupBusyTarget();

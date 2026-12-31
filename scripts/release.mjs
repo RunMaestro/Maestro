@@ -75,6 +75,7 @@ import {
 	readQueuedRelease,
 	takeQueuedRelease,
 } from './lib/release-queue.mjs';
+import { RELEASE_NOTES_PAGE, releaseNotesPage } from './lib/release-notes-page.mjs';
 import {
 	channelMismatch,
 	findLineJumps,
@@ -274,9 +275,9 @@ function checkRuns(sha) {
 }
 
 /**
- * Checks that vouch for a commit. A commit pushed by the docs bot (the
- * release workflow's own docs/releases.md sync) triggers no workflows, so it
- * has no checks of its own; walk back to the nearest ancestor that does, and
+ * Checks that vouch for a commit. A commit pushed by a workflow (as the docs
+ * sync was, up to v1.0.7) triggers no workflows, so it has no checks of its
+ * own; walk back to the nearest ancestor that does, and
  * accept it only if everything since then is docs.
  */
 function checksVouchingFor(sha) {
@@ -462,7 +463,7 @@ function preflightBranch(branch, releases, mainVersion) {
 	};
 }
 
-/** Commits on origin/main that `sha` lacks, ignoring the docs bot's releases.md syncs. */
+/** Commits on origin/main that `sha` lacks, ignoring any that only sync docs/releases.md. */
 function mainCommitsMissingFrom(sha) {
 	const commits = git('log', '--format=%H', `${sha}..origin/main`).split('\n').filter(Boolean);
 	return commits.filter((c) => {
@@ -1256,8 +1257,12 @@ function replaceVersion(text, oldVersion, newVersion, count) {
  * `bump` and `jump` change the version this way: package.json, plus the
  * lockfile's two root fields when they agree with it (main bumps have moved
  * them; rc bumps have left them alone, so they only follow when they match).
+ *
+ * On main the commit also brings the docs page of release notes up to date. The
+ * operator can push past main's merge queue and a workflow cannot, so the
+ * release workflow must not do this.
  */
-function pushVersionCommit({ branch, base, current, next, message, dryRun }) {
+function pushVersionCommit({ branch, base, current, next, message, releases, dryRun }) {
 	const files = {
 		'package.json': replaceVersion(gitFileAt(base, 'package.json'), current, next, 1),
 	};
@@ -1269,6 +1274,10 @@ function pushVersionCommit({ branch, base, current, next, message, dryRun }) {
 		if (check.version !== next || check.packages[''].version !== next)
 			fail('Lockfile bump touched the wrong fields');
 		files['package-lock.json'] = bumped;
+	}
+	if (branch === 'main') {
+		const page = releaseNotesPage(releases);
+		if (page !== gitFileAt(base, RELEASE_NOTES_PAGE)) files[RELEASE_NOTES_PAGE] = page;
 	}
 
 	if (dryRun) {
@@ -1319,6 +1328,7 @@ function bumpCommand(opts) {
 		current,
 		next,
 		message: `chore(version): set version to ${next}`,
+		releases,
 		dryRun: opts.dryRun,
 	});
 }
@@ -1378,7 +1388,7 @@ function jumpCommand(opts) {
 		if (draft && draft.tag_name !== newTag)
 			console.log(`Would move draft ${draft.id} to ${newTag}.`);
 		for (const d of leftovers) console.log(`Would delete empty draft ${draftLabel(d)}.`);
-		pushVersionCommit({ branch, base, current, next: to, message, dryRun: true });
+		pushVersionCommit({ branch, base, current, next: to, message, releases, dryRun: true });
 		return;
 	}
 
@@ -1397,7 +1407,7 @@ function jumpCommand(opts) {
 		gh('api', '-X', 'DELETE', `repos/${REPO}/releases/${d.id}`);
 		console.log(`Deleted empty draft ${draftLabel(d)}.`);
 	}
-	pushVersionCommit({ branch, base, current, next: to, message });
+	pushVersionCommit({ branch, base, current, next: to, message, releases });
 
 	if (branch === 'main') {
 		const rc = packageVersionAt('origin/rc');

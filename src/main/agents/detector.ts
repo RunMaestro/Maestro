@@ -32,6 +32,8 @@ import {
 import { AGENT_DEFINITIONS, type AgentConfig } from './definitions';
 import { resolveConfigDirKeyFromEnv } from './claudeSpawnCore';
 import { discoverModelsFromLocalConfigs } from './opencode-config';
+import { clearOpenCodeEffortCache, getOpenCodeEffortSupport } from './opencode-effort';
+import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
 import { isWindows } from '../../shared/platformDetection';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import { capabilitySnapshots } from './capability-snapshot';
@@ -591,6 +593,7 @@ export class AgentDetector {
 	 * Clear the model cache for a specific agent or all agents
 	 */
 	clearModelCache(agentId?: string): void {
+		if (!agentId || hasPerModelEffort(agentId)) clearOpenCodeEffortCache();
 		if (agentId) {
 			this.modelCache.delete(agentId);
 			// Also clear config option caches for this agent
@@ -626,6 +629,9 @@ export class AgentDetector {
 			logger.debug(`Agent ${agentId} does not support model selection`, LOG_CONTEXT);
 			return [];
 		}
+
+		// A forced model list with the old effort levels would disagree with itself.
+		if (forceRefresh && hasPerModelEffort(agentId)) clearOpenCodeEffortCache();
 
 		// Check cache unless force refresh
 		if (!forceRefresh) {
@@ -946,16 +952,26 @@ export class AgentDetector {
 	 * @param agentId - Agent identifier
 	 * @param optionKey - The config option key (e.g., 'effort', 'reasoningEffort')
 	 * @param forceRefresh - If true, bypass cache
+	 * @param model - The model the options are for. Read only for a provider whose
+	 *   effort levels differ per model (OpenCode).
 	 */
 	async discoverConfigOptions(
 		agentId: string,
 		optionKey: string,
-		forceRefresh = false
+		forceRefresh = false,
+		model?: string
 	): Promise<string[]> {
 		const agent = await this.getAgent(agentId);
 
 		if (!agent || !agent.available) {
 			return [];
+		}
+
+		// One read answers for every model, so opencode-effort.ts caches that instead.
+		if (hasPerModelEffort(agentId)) {
+			return optionKey === 'reasoningEffort' && model
+				? this.discoverOpenCodeEfforts(agent.path || agent.command, model, forceRefresh)
+				: [];
 		}
 
 		// Check cache
@@ -970,6 +986,20 @@ export class AgentDetector {
 		const options = await this.runConfigOptionDiscovery(agentId, optionKey);
 		this.configOptionCache.set(cacheKey, { options, timestamp: Date.now() });
 		return options;
+	}
+
+	/** The effort levels OpenCode offers for one model: the model's own variants. */
+	private async discoverOpenCodeEfforts(
+		command: string,
+		model: string,
+		forceRefresh: boolean
+	): Promise<string[]> {
+		const support = await getOpenCodeEffortSupport(command, model, {
+			forceRefresh,
+			ttlMs: this.modelCacheTtlMs,
+		});
+		const levels = support?.levelsFor(model);
+		return levels?.length ? ['', ...levels] : []; // Empty string = use default
 	}
 
 	/**

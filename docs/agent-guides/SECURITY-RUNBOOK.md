@@ -117,7 +117,11 @@ neither one is evidence either way. Request once, write down the date, and poll
 
 ### Fix on main
 
-- Work in the main checkout and commit to `main`. Push from a throwaway
+- Branch from `main` in a worktree and land the fix through a PR and the merge
+  queue, like any other change. A PR is public the moment it opens: keep the
+  branch name, title, description and commits free of exploit steps and of the
+  advisory link until the release ships. When even a neutral PR would give the
+  flaw away too early, ask the maintainer for a direct push. Push from a
   worktree (`maestro-cli create-worktree`) with a real
   `npm ci --engine-strict=false` + `npm rebuild` when the shared
   `node_modules` holds rc's tree. Check `node_modules/fastify/package.json`

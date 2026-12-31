@@ -191,17 +191,26 @@ Run a playbook
 
 Launch a Goal-Driven Auto Run: pursue a free-text goal until done
 
-| Option                   | Description                                                                   | Default |
-| ------------------------ | ----------------------------------------------------------------------------- | ------- |
-| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                         | -       |
-| `--max-iterations <n>`   | Cap iterations (default: infinite)                                            | -       |
-| `--no-history`           | Do not write history entries                                                  | -       |
-| `--json`                 | Output as JSON lines (for scripting)                                          | -       |
-| `--verbose`              | Show full prompt sent to agent on each iteration                              | -       |
-| `--visible`              | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly   | -       |
-| `--wait`                 | With --visible, wait for the agent to become available if busy                | -       |
-| `--model <model>`        | Model to use for this run only, overriding the agent's configured default     | -       |
-| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default | -       |
+| Option                   | Description                                                                             | Default |
+| ------------------------ | --------------------------------------------------------------------------------------- | ------- |
+| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock (guides the agent; not enforced)  | -       |
+| `--verify <command>`     | Command Maestro runs when the agent says it is done; only exit code 0 completes the run | -       |
+| `--max-iterations <n>`   | Cap iterations (default: infinite)                                                      | -       |
+| `--no-history`           | Do not write history entries                                                            | -       |
+| `--json`                 | Output as JSON lines (for scripting)                                                    | -       |
+| `--verbose`              | Show full prompt sent to agent on each iteration                                        | -       |
+| `--visible`              | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly             | -       |
+| `--wait`                 | With --visible, wait for the agent to become available if busy                          | -       |
+| `--model <model>`        | Model to use for this run only, overriding the agent's configured default               | -       |
+| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default           | -       |
+
+## `maestro-cli goal-verify <agent-id> <command>`
+
+Test a goal run's --verify command in the agent's directory, on its own host
+
+| Option   | Description                           | Default |
+| -------- | ------------------------------------- | ------- |
+| `--json` | Output as a JSON line (for scripting) | -       |
 
 ## `maestro-cli run-doc <docs>`
 
@@ -1457,7 +1466,7 @@ Create a new agent in the Maestro desktop app
 | `-d, --cwd <path>`                 | Working directory for the agent                                                                                                                                                                 | -               |
 | `-t, --type <type>`                | Agent type (claude-code, codex, opencode, factory-droid, copilot-cli, antigravity, gemini-cli, qwen3-coder)                                                                                     | `"claude-code"` |
 | `-g, --group <id>`                 | Group ID to assign the agent to                                                                                                                                                                 | -               |
-| `--nudge <message>`                | Nudge message appended to every user message                                                                                                                                                    | -               |
+| `--nudge <message>`                | Nudge message appended to every message you type (not to dispatch or automation)                                                                                                                | -               |
 | `--new-session-message <message>`  | Message prefixed to first message in new sessions                                                                                                                                               | -               |
 | `--custom-path <path>`             | Custom binary path for the agent                                                                                                                                                                | -               |
 | `--custom-args <args>`             | Custom CLI arguments for the agent                                                                                                                                                              | -               |
@@ -1554,7 +1563,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--ssh-remote <id>`                | Set the SSH remote for remote execution (use "none" to revert to local; agent must be stopped)                                                                                                          | -       |
 | `--ssh-cwd <path>`                 | Working directory override on the SSH remote                                                                                                                                                            | -       |
 | `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false)                                                                                                                               | -       |
-| `--nudge <message>`                | Nudge message appended to every message (empty string clears)                                                                                                                                           | -       |
+| `--nudge <message>`                | Nudge message appended to every message you type (not to dispatch or automation; empty string clears)                                                                                                   | -       |
 | `--new-session-message <message>`  | Message prefixed to the first message of new sessions (empty string clears)                                                                                                                             | -       |
 | `--custom-path <path>`             | Override the agent binary path (empty string clears)                                                                                                                                                    | -       |
 | `--custom-args <args>`             | Custom CLI arguments for the agent (empty string clears)                                                                                                                                                | -       |

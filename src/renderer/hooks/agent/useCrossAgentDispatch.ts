@@ -20,10 +20,11 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { HistoryEntry, LogEntry, Session, ToolType } from '../../types';
-import { updateSessionWith, updateAiTab, useSessionStore } from '../../stores/sessionStore';
+import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore';
 import { createTab } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
+import { updateProviderSlot } from '../../utils/providerTabSessions';
 import { logger } from '../../utils/logger';
 import { truncateAtWordBoundary } from '../../../shared/formatters';
 import {
@@ -110,6 +111,8 @@ export interface SendCrossAgentRequestOptions {
 	 * transcript BEFORE that turn, so the answer is not sent twice.
 	 */
 	handoffAnswer?: string;
+	/** Drop the request unasked if it is still waiting its turn at this time (epoch ms). */
+	startBefore?: number;
 	/**
 	 * Called once with the finished answer. A typed `@mention` needs nothing here
 	 * (the streamed bubble IS the delivery), but a consult asked for over the CLI
@@ -621,6 +624,7 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): void 
 			strategy,
 			sourceCwd: opts.sourceCwd,
 			...(opts.handoffAnswer !== undefined && { handoffAnswer: opts.handoffAnswer }),
+			...(opts.startBefore !== undefined && { startBefore: opts.startBefore }),
 		})
 		.then(({ requestId }) => {
 			// The terminal chunk already landed (fast failure/short response that
@@ -767,27 +771,34 @@ export function useCrossAgentDispatch(
 		const targetTabId = tracked.targetTabId;
 		if (targetTabId) {
 			const answerId = tracked.targetLogEntryId;
-			updateAiTab(chunk.targetSessionId, targetTabId, (tab) => {
-				const existingIndex = tab.logs.findIndex((l) => l.id === answerId);
-				const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
-				const answer: LogEntry = {
-					id: answerId,
-					timestamp,
-					source: chunk.error ? 'error' : 'ai',
-					text: displayText,
-				};
-				const nextLogs =
-					existingIndex >= 0
-						? tab.logs.map((l, i) => (i === existingIndex ? answer : l))
-						: [...tab.logs, answer];
-				// On success, store the target's captured provider session id so the
-				// next mention from this source tab resumes it (continuity).
-				const agentSessionId =
-					chunk.done && chunk.targetAgentSessionId
-						? chunk.targetAgentSessionId
-						: tab.agentSessionId;
-				return { ...tab, logs: nextLogs, agentSessionId };
-			});
+			updateSessionWith(chunk.targetSessionId, (session) => ({
+				...session,
+				aiTabs: session.aiTabs.map((tab) => {
+					if (tab.id !== targetTabId) return tab;
+					const existingIndex = tab.logs.findIndex((l) => l.id === answerId);
+					const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
+					const answer: LogEntry = {
+						id: answerId,
+						timestamp,
+						source: chunk.error ? 'error' : 'ai',
+						text: displayText,
+					};
+					const nextLogs =
+						existingIndex >= 0
+							? tab.logs.map((l, i) => (i === existingIndex ? answer : l))
+							: [...tab.logs, answer];
+					// On success, store the target's captured provider session id so the
+					// next mention from this source tab resumes it (continuity). It goes on
+					// the slot of the provider that RAN the consult: the target may have
+					// switched providers since, and the new one cannot resume this id.
+					const updated = { ...tab, logs: nextLogs };
+					return chunk.done && chunk.targetAgentSessionId
+						? updateProviderSlot(updated, session, chunk.targetToolType, {
+								agentSessionId: chunk.targetAgentSessionId,
+							})
+						: updated;
+				}),
+			}));
 		}
 
 		if (chunk.done) {

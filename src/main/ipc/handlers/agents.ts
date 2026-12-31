@@ -20,6 +20,7 @@ import { capabilitySnapshots } from '../../agents/capability-snapshot';
 import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
 import { readCodexAccountAccess } from '../../agents/codex-model-access';
 import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
+import { hasPerModelEffort } from '../../../shared/opencodeModelVariant';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { probeClaudeSlashCommands } from '../../agents/claude-slash-command-probe';
@@ -32,9 +33,11 @@ import {
 } from '../../utils/ipcHandler';
 import {
 	buildSshCommand,
-	execSshCommand,
+	execSshProbe,
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
+import type { ExecResult } from '../../utils/execFile';
+import { createSingleFlight } from '../../utils/concurrency';
 import { stripAnsi } from '../../utils/stripAnsi';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../../shared/sshConnection';
 import { shellEscapeRemotePath } from '../../utils/shell-escape';
@@ -622,6 +625,44 @@ function classifyRemoteBinaryProbe(
 	};
 }
 
+/** Time one `command -v` probe may take on the remote. */
+const REMOTE_BINARY_PROBE_TIMEOUT_MS = 10000;
+
+const shareBinaryProbe = createSingleFlight<ExecResult>();
+const shareRemoteScan = createSingleFlight<any[]>();
+
+/**
+ * Look up one agent binary on a remote host. Throws when it takes too long.
+ *
+ * Callers that ask about the same binary on the same remote while a probe is
+ * running share its answer. Restoring a workspace asks once per agent, so a
+ * host with 30 agents used to get 30 identical probes at once. The key is the
+ * whole remote config, so an edited remote is never answered by a probe that
+ * ran with its old settings.
+ */
+function probeRemoteBinary(sshRemote: SshRemoteConfig, binaryName: string): Promise<ExecResult> {
+	return shareBinaryProbe(`${binaryName}\0${JSON.stringify(sshRemote)}`, async () => {
+		// POSIX 'command -v' is preferred over 'which' because it's a shell builtin
+		// (no PATH lookup needed), avoids /usr/bin/which on hosts without it, and
+		// behaves consistently across bash/dash/zsh. The command runs inside
+		// /bin/bash via buildSshCommand().
+		const sshCommand = await buildSshCommand(sshRemote, {
+			command: 'command',
+			args: ['-v', binaryName],
+		});
+		logger.info(`Executing SSH detection command for '${binaryName}'`, LOG_CONTEXT, {
+			// Not the argv: it carries the remote's env vars, secrets included.
+			host: sshRemote.host,
+		});
+		return execSshProbe(
+			sshRemote,
+			sshCommand,
+			REMOTE_BINARY_PROBE_TIMEOUT_MS,
+			`SSH connection timed out after ${REMOTE_BINARY_PROBE_TIMEOUT_MS / 1000}s`
+		);
+	});
+}
+
 /**
  * Detect agents on a remote SSH host.
  * Uses POSIX 'command -v' over SSH to check for agent binaries.
@@ -629,37 +670,14 @@ function classifyRemoteBinaryProbe(
  */
 async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<any[]> {
 	const agents = [];
-	const SSH_TIMEOUT_MS = 10000; // 10 second timeout per agent check
 
 	// Track if we've had any successful connection to detect unreachable hosts
 	let connectionSucceeded = false;
 	let connectionError: string | undefined;
 
 	for (const agentDef of AGENT_DEFINITIONS) {
-		// Build SSH command to check for the binary using POSIX 'command -v'.
-		// Preferred over 'which' because it's a shell builtin (no PATH lookup needed),
-		// avoids /usr/bin/which on hosts without it, and behaves consistently across
-		// bash/dash/zsh. The command runs inside /bin/bash via buildSshCommand().
-		const remoteOptions: RemoteCommandOptions = {
-			command: 'command',
-			args: ['-v', agentDef.binaryName],
-		};
-
 		try {
-			const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-
-			// Execute with timeout
-			const resultPromise = execSshCommand(sshRemote, sshCommand);
-			const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-				(_, reject) => {
-					setTimeout(
-						() => reject(new Error(`SSH connection timed out after ${SSH_TIMEOUT_MS / 1000}s`)),
-						SSH_TIMEOUT_MS
-					);
-				}
-			);
-
-			const result = await Promise.race([resultPromise, timeoutPromise]);
+			const result = await probeRemoteBinary(sshRemote, agentDef.binaryName);
 
 			// Exit code 0 = found, 1 = not found (both mean the probe ran). Anything
 			// else, or a connection error in stderr, means the binary was never checked.
@@ -819,17 +837,12 @@ async function discoverOpenCodeSlashCommandsRemote(
 
 	try {
 		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		const resultPromise = execSshCommand(sshRemote, sshCommand);
-		const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-			(_, reject) => {
-				setTimeout(
-					() => reject(new Error('SSH slash command discovery timed out')),
-					SSH_MODEL_TIMEOUT_MS
-				);
-			}
+		const result = await execSshProbe(
+			sshRemote,
+			sshCommand,
+			SSH_MODEL_TIMEOUT_MS,
+			'SSH slash command discovery timed out'
 		);
-
-		const result = await Promise.race([resultPromise, timeoutPromise]);
 		if (result.exitCode !== 0 && !result.stdout) {
 			logger.warn(`Remote slash command discovery failed on ${sshRemote.host}`, LOG_CONTEXT, {
 				exitCode: result.exitCode,
@@ -930,7 +943,9 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					);
 				}
 				logger.info(`Detecting agents on remote host: ${sshConfig.host}`, LOG_CONTEXT);
-				const agents = await detectAgentsRemote(sshConfig);
+				const agents = await shareRemoteScan(JSON.stringify(sshConfig), () =>
+					detectAgentsRemote(sshConfig)
+				);
 				logger.info(
 					`Detected ${agents.filter((a: any) => a.available).length} agents on remote`,
 					LOG_CONTEXT,
@@ -1042,33 +1057,8 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					throw new Error(`Unknown agent: ${agentId}`);
 				}
 
-				// Build SSH command to check for the binary using POSIX 'command -v'.
-				// See detectAgentsRemote() for rationale.
-				const remoteOptions: RemoteCommandOptions = {
-					command: 'command',
-					args: ['-v', agentDef.binaryName],
-				};
-
 				try {
-					const sshCommand = await buildSshCommand(sshConfig, remoteOptions);
-					logger.info(`Executing SSH detection command for '${agentDef.binaryName}'`, LOG_CONTEXT, {
-						command: sshCommand.command,
-						args: sshCommand.args,
-					});
-
-					// Execute with timeout
-					const SSH_TIMEOUT_MS = 10000;
-					const resultPromise = execSshCommand(sshConfig, sshCommand);
-					const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-						(_, reject) => {
-							setTimeout(
-								() => reject(new Error(`SSH connection timed out after ${SSH_TIMEOUT_MS / 1000}s`)),
-								SSH_TIMEOUT_MS
-							);
-						}
-					);
-
-					const result = await Promise.race([resultPromise, timeoutPromise]);
+					const result = await probeRemoteBinary(sshConfig, agentDef.binaryName);
 
 					logger.info(`SSH command result for '${agentDef.binaryName}'`, LOG_CONTEXT, {
 						exitCode: result.exitCode,
@@ -1605,9 +1595,19 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		'agents:getConfigOptions',
 		withIpcErrorLogging(
 			handlerOpts('getConfigOptions'),
-			async (agentId: string, optionKey: string, forceRefresh?: boolean) => {
+			async (agentId: string, optionKey: string, forceRefresh?: boolean, model?: string) => {
 				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
-				return agentDetector.discoverConfigOptions(agentId, optionKey, forceRefresh ?? false);
+				if (!hasPerModelEffort(agentId)) {
+					return agentDetector.discoverConfigOptions(agentId, optionKey, forceRefresh ?? false);
+				}
+				// No model named: the turn would run the provider-level configured one.
+				const configured = agentConfigsStore.get('configs', {})[agentId]?.model;
+				return agentDetector.discoverConfigOptions(
+					agentId,
+					optionKey,
+					forceRefresh ?? false,
+					model || (typeof configured === 'string' ? configured : undefined)
+				);
 			}
 		)
 	);
@@ -1818,6 +1818,10 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 				// flip when their detected state actually changes (see
 				// `markOk` + detector's change-suppression logic) so the
 				// requested agent is the dominant signal.
+				//
+				// Not shared with a scan `agents:detect` already has running: that
+				// one may be past this agent, which would leave the snapshot on
+				// `probing`. Its individual probes are still shared.
 				await detectAgentsRemote(sshConfig);
 				return capabilitySnapshots.get(agentId, sshRemoteId) ?? null;
 			}

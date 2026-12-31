@@ -281,8 +281,8 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'switchAccount',
 		commandPalette: 'Switch Provider Account',
 		// No hamburger menu entry on purpose: a per-agent convenience lives on
-		// Command K and the outage card, not in the menu of places to go.
-		click: '"Switch account" on a quota outage card',
+		// Command K, the outage card, and the login prompt, not in the menu of places to go.
+		click: '"Switch account" on a quota outage card or a login prompt',
 	},
 	{
 		id: 'logs',
