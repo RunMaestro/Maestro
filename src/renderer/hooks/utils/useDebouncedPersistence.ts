@@ -491,9 +491,9 @@ export function useDebouncedPersistence(
 	/**
 	 * Wrapper invoked by the debounce timer and flushNow. Awaits
 	 * persistInternal and ONLY clears `isPending` when the persist
-	 * actually succeeded - otherwise the beforeunload listener (which
-	 * gates its sync flush on `isPending`) would never get the chance to
-	 * retry.
+	 * actually succeeded and no real change arrived while it ran -
+	 * otherwise the beforeunload listener (which gates its sync flush on
+	 * `isPending`) would never get the chance to retry.
 	 *
 	 * Failures are logged + reported to Sentry but not rethrown to the
 	 * timer callback - there's no caller above that could meaningfully
@@ -504,10 +504,23 @@ export function useDebouncedPersistence(
 
 		flushingRef.current = true;
 		try {
-			await persistInternal();
-			saveFailedRef.current = false;
-			isPendingRef.current = false;
-			setIsPending(false);
+			// A change made while a save runs is not in that save. If its own timer
+			// already fired, it was turned away above, so save again here. If its
+			// timer is still armed, leave the save to that timer.
+			let hasUnsavedChanges: boolean;
+			do {
+				await persistInternal();
+				saveFailedRef.current = false;
+				const saved = previouslyPersistedRef.current;
+				const latest = sessionsRef.current;
+				const { dirty, tombstones } =
+					saved && saved !== latest ? diffSessions(saved, latest) : { dirty: [], tombstones: [] };
+				hasUnsavedChanges = dirty.length > 0 || tombstones.length > 0;
+			} while (hasUnsavedChanges && timerRef.current === null);
+			if (!hasUnsavedChanges) {
+				isPendingRef.current = false;
+				setIsPending(false);
+			}
 		} catch (err) {
 			saveFailedRef.current = true;
 			logger.warn(

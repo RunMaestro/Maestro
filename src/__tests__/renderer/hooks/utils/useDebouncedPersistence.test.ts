@@ -2907,6 +2907,64 @@ describe('useDebouncedPersistence', () => {
 			expect(window.maestro.sessions.setAll).not.toHaveBeenCalled();
 		});
 
+		// A later scroll no longer saves these, so the slow save must not drop them.
+		describe('a real change made while a save is still running', () => {
+			/** Start a save that stays open until the returned function is called. */
+			const startSlowSave = async () => {
+				let finish!: (ok: boolean) => void;
+				vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(
+					() => new Promise<boolean>((resolve) => (finish = resolve))
+				);
+				patchTab({ inputValue: 'first' });
+				await wait(DEFAULT_DEBOUNCE_DELAY);
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+				return async () => {
+					finish(true);
+					await wait(0);
+				};
+			};
+
+			it('is saved right after, when its own timer already fired', async () => {
+				const hook = await mountWithBaseline();
+				const finishSave = await startSlowSave();
+
+				patchTab({ inputValue: 'second' });
+				await wait(DEFAULT_DEBOUNCE_DELAY);
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+
+				await finishSave();
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
+				expect(savedTab()).toMatchObject({ inputValue: 'second' });
+				expect(hook.result.current.isPending).toBe(false);
+			});
+
+			it('stays pending until its own timer fires', async () => {
+				const hook = await mountWithBaseline();
+				const finishSave = await startSlowSave();
+
+				patchTab({ inputValue: 'second' });
+				await finishSave();
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+				expect(hook.result.current.isPending).toBe(true);
+
+				await wait(DEFAULT_DEBOUNCE_DELAY);
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
+				expect(savedTab()).toMatchObject({ inputValue: 'second' });
+				expect(hook.result.current.isPending).toBe(false);
+			});
+
+			it('does not save again when the change was only a scroll', async () => {
+				const hook = await mountWithBaseline();
+				const finishSave = await startSlowSave();
+
+				patchTab({ scrollTop: 420 });
+				await finishSave();
+
+				expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+				expect(hook.result.current.isPending).toBe(false);
+			});
+		});
+
 		// The scrolled agent may now belong to another window, which holds newer data.
 		it.each(['debounce', 'close', 'unmount', 'flushNow'])(
 			'leaves an agent that only scrolled out of a save of another agent (%s)',
