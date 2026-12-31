@@ -495,6 +495,15 @@ Several agents share this machine, and each full test suite, `tsc` or ESLint run
 
 Local validation runs on a single OS and cannot catch platform-specific breakage (path separators, home directories, drive letters). A branch is not mergeable until both CI matrix legs, `test (ubuntu-latest)` and `test (windows-latest)`, are green; never merge on a local single-OS pass alone.
 
+### While the Lander Is On, Commit and Do Not Push
+
+`maestro-cli cue pipelines` lists a pipeline named `Lander`. While it is suspended or missing, skip this section: the rules above and below hold. While it is on, `scripts/land.mjs` lands `main`, `rc` and `acappella` every four hours, with one full check per branch, and this replaces the PR and push steps for work committed in those three checkouts:
+
+- **Commit on the branch in its checkout, and stop there.** Run the tests for the files you changed first. Do not push the branch or open a PR for it. Uncommitted files never land. Work on a feature branch still goes through its own PR, and the branch cascade, `scripts/release.mjs` and a push the maintainer asks for work as before.
+- **A failure comes back to you.** The lander names the commit that broke the check and messages the tab that made it. Fix the cause in a new commit on the same branch. It looks for one every 15 minutes, and until then nothing on that branch lands.
+- **Urgent fix or release:** `maestro-cli cue trigger maestro-lander` runs the same path now for every branch, or `node scripts/land.mjs --branch <name>` for one. Both can take over an hour, so do not wait for them inside a turn.
+- **`refs/backup/<branch>` holds commits that no full check has passed.** The lander copies unpushed commits there. Never merge, tag or build from it; to restore a lost checkout, `git fetch origin refs/backup/<branch>`.
+
 ### Fix on the Lowest Branch
 
 Changes move one way: `main` -> `rc` -> `acappella`. The maintainer does those merges. Fix a problem once, on the lowest branch that has the code at fault, and stop there.
