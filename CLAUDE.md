@@ -493,7 +493,7 @@ Several agents share this machine, and each full test suite, `tsc` or ESLint run
 - **Do not start a second full suite, `tsc` or ESLint run while one is running.** `npm run test`, `npm run lint`, `npm run lint:eslint` and `npm run validate:push` share one machine-wide lock and queue; the waiting one prints who holds it. That wait is normal: do not kill the holder or go around the lock with a bare `npx vitest run` or `npx tsc`.
 - A tree that passed `validate:push` from a clean checkout is remembered, so pushing it again skips the run.
 
-Local validation runs on a single OS and cannot catch platform-specific breakage (path separators, home directories, drive letters). A branch is not mergeable until both CI matrix legs, `test (ubuntu-latest)` and `test (windows-latest)`, are green; never merge on a local single-OS pass alone.
+Local validation runs on a single OS and cannot catch platform-specific breakage (path separators, home directories, drive letters). A branch is not mergeable until the `CI passed` check is green, which needs every Linux and Windows test job to pass; never merge on a local single-OS pass alone.
 
 ### Fix on the Lowest Branch
 
