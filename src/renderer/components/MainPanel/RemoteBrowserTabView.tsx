@@ -24,6 +24,8 @@ import { DEFAULT_BROWSER_VIEWPORT_PRESET } from '../../../shared/browserViewport
 import { chunkBrowserRelayText } from '../../../shared/browserRelay';
 import { BrowserDesignModeLayer } from './BrowserDesignModeLayer';
 import { BrowserDesignModeToggle } from './BrowserDesignModeToggle';
+import { BrowserTunnelPill } from './BrowserTunnelNotice';
+import type { BrowserTunnelView } from '../../hooks/browser/useBrowserTunnel';
 import cropImageDataUrl from '../ImageAnnotator/cropImageDataUrl';
 import {
 	useBrowserDesignMode,
@@ -52,6 +54,8 @@ interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	theme: Theme;
 	onUpdateTab: (tabId: string, updates: Partial<BrowserTab>) => void;
 	isActive?: boolean;
+	/** The machine the host loads the tab through, or null for the host itself. */
+	tunnel?: BrowserTunnelView['tunnel'];
 	/** The user is looking at the tab, even with a dialog open over it (see BrowserTabView). */
 	isCurrent?: boolean;
 }
@@ -68,6 +72,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			onDesignPick,
 			onDesignQueue,
 			designTargets,
+			tunnel = null,
 		},
 		ref
 	) {
@@ -569,6 +574,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					>
 						↻
 					</button>
+					{tunnel ? <BrowserTunnelPill theme={theme} tunnel={tunnel} /> : null}
 					<form
 						className="flex-1 min-w-0"
 						onSubmit={(event) => {

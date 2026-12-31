@@ -25,6 +25,12 @@ const ipc = vi.hoisted(() => ({
 	native: null as (Guest & { id: number }) | null,
 	nativeSession: {},
 }));
+const { openBrowserPartition } = vi.hoisted(() => ({
+	openBrowserPartition: vi.fn(
+		async (_partition: string): Promise<Record<string, unknown>> => ({ route: 'local' })
+	),
+}));
+vi.mock('../../../main/browser-tunnel', () => ({ openBrowserPartition }));
 vi.mock('electron', () => ({
 	webContents: { fromId: (id: number) => (ipc.native?.id === id ? ipc.native : null) },
 	session: { fromPartition: () => ipc.nativeSession },

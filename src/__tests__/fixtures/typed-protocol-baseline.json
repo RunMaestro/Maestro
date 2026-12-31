@@ -12,6 +12,7 @@
 		"auto_run_steering_command",
 		"bridge.invoke",
 		"bridge.send",
+		"browser_tunnel",
 		"browser_viewport",
 		"cadenza",
 		"chat_shell_command",

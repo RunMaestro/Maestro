@@ -178,6 +178,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Spawning and stopping agents (process, SSH, env, prompts)
 
+- **Which machine an agent's browser tabs load through (the SSH / paired-host tunnel):** `browserRouteOf()`, `runsOnAnotherMachine()` in `src/shared/browserTunnel.ts`; `prepareBrowserPartition()` in `src/main/browser-tunnel/index.ts`; `useBrowserTunnel()` in `src/renderer/hooks/browser/useBrowserTunnel.ts`
 - **Whether a tab's failed message goes again by itself (here or on its host):** `useTabRetrying()`, `useHostRetriesTab()` in `src/renderer/hooks/agent/useTabRetrying.ts`
 - **Finding the `maestro-cli host` on an SSH remote (Federation):** `discoverRemoteHost()`, `startRemoteHost()`, `buildRemoteMaestroCliScript()`, `buildRemoteScriptArgs()` in `src/shared/maestro-lib/client/remote-discovery.ts`
 - **Forwarding a Federation remote's host to the laptop:** `getSshForwardManager().acquire(remote)`, `SshForwardLease.setBackoffCeiling()`, `buildSshForwardMasterArgs()`, `buildSshMuxArgs()`, `buildSshForwardArgs()` in `src/shared/maestro-lib/client/ssh-forward.ts`

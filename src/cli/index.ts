@@ -1366,6 +1366,14 @@ registerSubcommands(
 			{ '-a, --agent <id>': 'Agent that owns the tab (defaults to active)' },
 			browserCmd.browserViewport,
 		],
+		'browser-tunnel': [
+			"Show the machine a remote or hosted agent's browser tabs load through, and whether it is reachable. Switch it with update-agent --browser-tunnel",
+			{
+				'-a, --agent <id>': 'Agent to look at (defaults to active)',
+				'--retry': 'Connect again now and wait for the result',
+			},
+			browserCmd.browserTunnel,
+		],
 		'open-terminal': [
 			'Open a new terminal tab in the Maestro desktop app',
 			{
@@ -2936,6 +2944,8 @@ registerSubcommands(
 				'--control-mode <mode>':
 					"Control Mode: current (default) | native (the provider's native protocol; local only)",
 				'--bookmark <bool>': 'Bookmark the agent in the Left Bar (true/false)',
+				'--browser-tunnel <bool>':
+					'Load the browser tabs of a remote or hosted agent through its machine, so localhost is that machine (true/false, default true)',
 				'--kind <kind>':
 					'Session kind: agent | conversation (use "agent" to promote a thread to a long-lasting agent)',
 				'--archive': 'Archive a Studio thread (stops running work, keeps history restorable)',

@@ -111,6 +111,7 @@ describe('update_session_config', () => {
 		harnessControlMode: 'native',
 		bookmarked: true,
 		sessionKind: 'conversation',
+		remoteBrowserTunnel: false,
 		additionalDirectories: [{ path: '/srv/extra', access: 'read' }],
 		retryOnAvailabilityErrors: false,
 		retryOnTokenExhaustion: false,

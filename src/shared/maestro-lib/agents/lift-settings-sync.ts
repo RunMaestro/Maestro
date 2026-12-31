@@ -395,6 +395,10 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 		scope: 'machine',
 		why: 'Studio Left Bar organization (quick thread vs long-lasting agent) belongs to each machine.',
 	},
+	remoteBrowserTunnel: {
+		scope: 'machine',
+		why: 'Browser tabs open on the computer that shows them, so each one decides how its own load.',
+	},
 	additionalDirectories: {
 		scope: 'shared',
 		why: 'What the provider on the host may reach; the host leaves out a directory it does not have.',

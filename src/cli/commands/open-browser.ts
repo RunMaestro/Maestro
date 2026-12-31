@@ -38,6 +38,8 @@ import {
 	parseBrowserViewportPreset,
 	type BrowserViewportPreset,
 } from '../../shared/browserViewport';
+import type { BrowserTunnelStatus } from '../../shared/browserTunnel';
+import { ExitCode } from '../exit-codes';
 
 interface OpenBrowserOptions {
 	agent?: string;
@@ -562,6 +564,54 @@ export async function browserViewport(
 				console.log(`  Was: ${describeBrowserViewport(previous)}`);
 			} else {
 				console.log(`The viewport of ${tabRef} is already ${describeBrowserViewport(current)}`);
+			}
+		},
+	});
+}
+
+interface BrowserTunnelOptions {
+	agent?: string;
+	retry?: boolean;
+	json?: boolean;
+}
+
+/**
+ * `maestro-cli browser-tunnel [--agent <id>] [--retry]`: what the pill and the notice of a browser
+ * tab show. A tunnel that is down is a failed check, so the command exits 1.
+ */
+export async function browserTunnel(options: BrowserTunnelOptions): Promise<void> {
+	const { json } = options;
+	let sessionId: string;
+	try {
+		sessionId = resolveAgentOrActive(options.agent, 'whose browser tabs you mean');
+	} catch (error) {
+		return failCommand(error instanceof Error ? error.message : String(error), json);
+	}
+	await runDesktopCommand<{ success: boolean; error?: string; status?: BrowserTunnelStatus }>({
+		payload: { type: 'browser_tunnel', sessionId, ...(options.retry ? { retry: true } : {}) },
+		responseType: 'browser_tunnel_result',
+		json,
+		errorStyle: 'formatted',
+		fallbackError: 'Failed to read the browser tunnel',
+		// Longer than the desktop waits for a machine that does not answer.
+		timeoutMs: 40_000,
+		onSuccess: ({ status }) => {
+			if (!status) return failCommand('Maestro did not report the browser tunnel', json);
+			if (status.route === 'remote' && status.state === 'down' && status.error) {
+				process.exitCode = ExitCode.GeneralError;
+			}
+			if (json) {
+				console.log(JSON.stringify({ success: true, sessionId, ...status }));
+			} else if (status.route === 'local') {
+				console.log('Browser tabs load from this computer');
+			} else if (status.state === 'up') {
+				console.log(`Browser tabs load through ${status.machine} (connected)`);
+			} else if (status.state === 'connecting') {
+				console.log(`Browser tabs load through ${status.machine} (connecting)`);
+			} else {
+				console.log(
+					`Browser tabs load through ${status.machine} (not connected${status.error ? `: ${status.error}` : ', no tab is open'})`
+				);
 			}
 		},
 	});

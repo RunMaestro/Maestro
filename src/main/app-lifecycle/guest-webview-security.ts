@@ -2,6 +2,7 @@ import path from 'path';
 import { Menu, shell, clipboard, session, type BrowserWindow } from 'electron';
 import { logger } from '../utils/logger';
 import { isAllowedBrowserTabPartition } from '../../shared/browserTabPartition';
+import { applyBrowserTunnelGuestPolicy, browserPartitionAttachProblem } from '../browser-tunnel';
 import {
 	isPluginPanelPartition,
 	isAllowedPluginPanelAttachment,
@@ -283,6 +284,7 @@ export function attachBrowserPageSecurity(
 	resolveOwner: () => BrowserWindow = () => browserWindow
 ): void {
 	attachBrowserTabGuestSecurity(guestContents);
+	applyBrowserTunnelGuestPolicy(guestContents);
 	attachBrowserTabContextMenu(guestContents, resolveOwner);
 	// Forward app shortcuts from the webview guest process to the renderer.
 	// When a <webview> has focus, keyboard events are trapped in its guest
@@ -558,6 +560,14 @@ export function attachGuestWebviewSecurity(
 				src,
 				partition,
 			});
+			return;
+		}
+		// An agent on another machine loads its tabs through that machine. A page whose proxy is
+		// not in place would load from this one instead, so it does not attach.
+		const routeProblem = browserPartitionAttachProblem(partition);
+		if (routeProblem) {
+			event.preventDefault();
+			logger.warn(`Blocked browser tab attachment: ${routeProblem}`, 'Window', { src, partition });
 			return;
 		}
 		// Only a partition that passed the gate gets a session, and it gets the

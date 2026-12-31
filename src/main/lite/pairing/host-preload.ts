@@ -584,7 +584,7 @@ window.addEventListener('DOMContentLoaded', () => {
 			risk.className = 'risk';
 			risk.textContent = isFederation
 				? name +
-					' will be able to link this computer as a Federation station, list and run your agents and terminals, use your chats, and read and change files on this computer. Access lasts until you remove the device under Paired devices.'
+					' will be able to link this computer as a Federation station, list and run your agents and terminals, use your chats, read and change files on this computer, and open web pages through its network, including servers that only this computer can reach. Access lasts until you remove the device under Paired devices.'
 				: name +
 					' will be able to use your chats, run agents and terminals, and read and change files on this computer. Access lasts until you remove the device under Paired devices.';
 			card.append(risk);

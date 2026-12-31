@@ -236,6 +236,7 @@ export function activeSessionChromeEquality(a: Session | null, b: Session | null
 		a.id !== b.id ||
 		a.name !== b.name ||
 		a.sessionKind !== b.sessionKind ||
+		a.remoteBrowserTunnel !== b.remoteBrowserTunnel ||
 		a.archivedAt !== b.archivedAt ||
 		a.groupId !== b.groupId ||
 		a.toolType !== b.toolType ||
@@ -488,6 +489,7 @@ export function mainPanelChromeEquality(a: Session | null, b: Session | null): b
 		a.id !== b.id ||
 		a.name !== b.name ||
 		a.sessionKind !== b.sessionKind ||
+		a.remoteBrowserTunnel !== b.remoteBrowserTunnel ||
 		a.archivedAt !== b.archivedAt ||
 		a.deferredContent !== b.deferredContent ||
 		a.groupId !== b.groupId ||

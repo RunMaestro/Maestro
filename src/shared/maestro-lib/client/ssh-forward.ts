@@ -56,6 +56,11 @@
  * forward fails when ssh says its OWN port could not bind
  * (`ownForwardBindFailed()`), or that port never starts listening.
  *
+ * **The same supervisor carries a SOCKS tunnel.** `createSshSocksManager()` runs `-D` in place of
+ * `-L`: there is no host to discover, the local port speaks SOCKS5, and the remote end of each
+ * connection is dialed by the remote's own sshd. Browser tabs of a remote agent load through it
+ * (`src/main/browser-tunnel/`). A refused target is one page's failure there, never the tunnel's.
+ *
  * Nothing here runs until a caller acquires a lease, so a remote that opted
  * out of Federation never gets a process. The caller checks the remote's own
  * `federation` flag (`isFederationRemote()`) before acquiring.
@@ -107,9 +112,14 @@ export class SshForwardError extends Error {
 	}
 }
 
-export type SshForwardState =
+/** The local end of an `ssh -D` tunnel: a SOCKS5 proxy on 127.0.0.1:`port`. */
+export interface SshSocksEndpoint {
+	port: number;
+}
+
+export type SshForwardState<E = ForwardedHostEndpoint> =
 	| { status: 'starting' }
-	| { status: 'up'; endpoint: ForwardedHostEndpoint }
+	| { status: 'up'; endpoint: E }
 	| {
 			status: 'down';
 			error: SshForwardError | RemoteDiscoveryError | Error;
@@ -119,17 +129,17 @@ export type SshForwardState =
 	  }
 	| { status: 'stopped' };
 
-export interface SshForwardLease {
+export interface SshForwardLease<E = ForwardedHostEndpoint> {
 	readonly remoteId: string;
-	state(): SshForwardState;
+	state(): SshForwardState<E>;
 	/**
 	 * The endpoint once the forward is up. Resolves at once when it already is,
 	 * rejects with the last error when the forward is waiting to retry, and
 	 * otherwise settles on the outcome of the attempt in progress.
 	 */
-	ready(): Promise<ForwardedHostEndpoint>;
+	ready(): Promise<E>;
 	/** Called on every state change. Returns the unsubscribe. */
-	onChange(listener: (state: SshForwardState) => void): () => void;
+	onChange(listener: (state: SshForwardState<E>) => void): () => void;
 	/** Stop the forward and start over with a fresh discovery now, skipping any backoff. */
 	restart(): void;
 	/**
@@ -195,7 +205,19 @@ export interface SshForwardManagerOptions {
 	stopGraceMs?: number;
 }
 
-type ResolvedOptions = Required<Omit<SshForwardManagerOptions, 'sshPath'>> & { sshPath?: string };
+type ResolvedOptions = Required<Omit<SshForwardManagerOptions, 'sshPath' | 'discover'>> & {
+	sshPath?: string;
+};
+
+/** What one attempt forwards: a port of the remote (`-L`), or a SOCKS proxy (`-D`) with no `remotePort`. */
+interface ForwardPlan<E> {
+	remotePort?: number;
+	endpoint(localPort: number): E;
+	/** Why the forward is over when ssh says the far end refused a connection. Unset: it is not over. */
+	refused?(label: string): SshForwardError;
+}
+
+type ForwardPlanner<E> = (remote: SshRemoteConfig) => Promise<ForwardPlan<E>>;
 
 const DEFAULT_READY_TIMEOUT_MS = 60_000;
 const DEFAULT_BACKOFF_INITIAL_MS = 1_000;
@@ -229,13 +251,16 @@ export function ownForwardBindFailed(stderr: string, localPort: number): boolean
 	return false;
 }
 
-function forwardSpec(localPort: number, remotePort: number): string {
-	for (const port of [localPort, remotePort]) {
+/** The `-L` of a port forward, or the `-D` of a SOCKS tunnel. Both listen on 127.0.0.1 only. */
+function forwardArgs(localPort: number, remotePort: number | undefined): string[] {
+	for (const port of remotePort === undefined ? [localPort] : [localPort, remotePort]) {
 		if (!Number.isInteger(port) || port < 1 || port > 65535) {
 			throw new Error(`Invalid forward port: ${String(port)}`);
 		}
 	}
-	return `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`;
+	return remotePort === undefined
+		? ['-D', `127.0.0.1:${localPort}`]
+		: ['-L', `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`];
 }
 
 /** Keepalive, unless the remote sets its own `ServerAliveInterval`. */
@@ -278,10 +303,10 @@ export function buildSshForwardMasterArgs(remote: SshRemoteConfig, controlPath: 
 	];
 }
 
-/** A request to a forward's master: is it up, or add the forward. */
+/** A request to a forward's master: is it up, or add the forward (`-D` with no `remotePort`). */
 export type SshMuxRequest =
 	| { op: 'check' }
-	| { op: 'forward'; localPort: number; remotePort: number };
+	| { op: 'forward'; localPort: number; remotePort?: number };
 
 /**
  * The `ssh` argv (after the binary) for one request to the master on `controlPath`. `-F none`
@@ -295,7 +320,7 @@ export function buildSshMuxArgs(
 ): string[] {
 	const args = ['-F', 'none', '-S', controlPathArg(controlPath), '-O', request.op];
 	if (request.op === 'forward') {
-		args.push('-L', forwardSpec(request.localPort, request.remotePort));
+		args.push(...forwardArgs(request.localPort, request.remotePort));
 	}
 	args.push(remote.host);
 	return args;
@@ -303,17 +328,17 @@ export function buildSshMuxArgs(
 
 /**
  * The single-process `ssh` argv (after the binary) that forwards 127.0.0.1:`localPort` to the
- * remote's 127.0.0.1:`remotePort`, for Windows, whose OpenSSH has no ControlMaster. The
+ * remote's 127.0.0.1:`remotePort` (or serves SOCKS5 there with no `remotePort`), for Windows, whose OpenSSH has no ControlMaster. The
  * forward's own options come first: ssh applies `-o` first-wins, so they hold against the
- * remote's overrides. `ClearAllForwardings=no` keeps the `-L`, so the config's forwards ride
+ * remote's overrides. `ClearAllForwardings=no` keeps the `-L` or `-D`, so the config's forwards ride
  * along here (see the header).
  */
 export function buildSshForwardArgs(
 	remote: SshRemoteConfig,
 	localPort: number,
-	remotePort: number
+	remotePort?: number
 ): string[] {
-	const spec = forwardSpec(localPort, remotePort);
+	const forward = forwardArgs(localPort, remotePort);
 	return [
 		'-N',
 		// A config `LocalForward` that cannot bind must not kill the forward (see the header).
@@ -329,8 +354,7 @@ export function buildSshForwardArgs(
 		'-o',
 		'LogLevel=INFO',
 		...keepaliveArgs(remote),
-		'-L',
-		spec,
+		...forward,
 		...buildSshConnectionArgs(remote),
 	];
 }
@@ -404,18 +428,18 @@ function endpointOf(remote: SshRemoteConfig, found: RemoteHostDiscovery): HostEn
 	return found.endpoint;
 }
 
-interface Waiter {
-	resolve(endpoint: ForwardedHostEndpoint): void;
+interface Waiter<E> {
+	resolve(endpoint: E): void;
 	reject(error: Error): void;
 }
 
 /** The forward for one remote. Owned by the manager; callers hold leases. */
-class RemoteForward {
+class RemoteForward<E> {
 	refs = 0;
 	private remote: SshRemoteConfig;
-	private current: SshForwardState = { status: 'starting' };
-	private readonly listeners = new Set<(state: SshForwardState) => void>();
-	private waiters: Waiter[] = [];
+	private current: SshForwardState<E> = { status: 'starting' };
+	private readonly listeners = new Set<(state: SshForwardState<E>) => void>();
+	private waiters: Waiter<E>[] = [];
 	/** The forward's ssh: the ControlMaster, or on Windows the single forwarding process. */
 	private child: ChildProcess | undefined;
 	/** The master's socket directory, removed once the master has exited. */
@@ -438,6 +462,7 @@ class RemoteForward {
 
 	constructor(
 		remote: SshRemoteConfig,
+		private readonly plan: ForwardPlanner<E>,
 		private readonly options: ResolvedOptions,
 		/** A predecessor for the same remote that is still stopping. */
 		after: Promise<void>
@@ -446,7 +471,7 @@ class RemoteForward {
 		this.running = after;
 	}
 
-	state(): SshForwardState {
+	state(): SshForwardState<E> {
 		return this.current;
 	}
 
@@ -454,12 +479,12 @@ class RemoteForward {
 		this.remote = remote;
 	}
 
-	onChange(listener: (state: SshForwardState) => void): () => void {
+	onChange(listener: (state: SshForwardState<E>) => void): () => void {
 		this.listeners.add(listener);
 		return () => this.listeners.delete(listener);
 	}
 
-	ready(): Promise<ForwardedHostEndpoint> {
+	ready(): Promise<E> {
 		const state = this.current;
 		if (state.status === 'up') return Promise.resolve(state.endpoint);
 		if (state.status === 'down') return Promise.reject(state.error);
@@ -512,7 +537,7 @@ class RemoteForward {
 		this.listeners.clear();
 	}
 
-	private setState(state: SshForwardState): void {
+	private setState(state: SshForwardState<E>): void {
 		this.current = state;
 		if (state.status === 'up') {
 			for (const waiter of this.waiters.splice(0)) waiter.resolve(state.endpoint);
@@ -591,7 +616,7 @@ class RemoteForward {
 		const remote = this.remote;
 		const label = remoteLabel(remote);
 		try {
-			const host = endpointOf(remote, await this.options.discover(remote));
+			const plan = await this.plan(remote);
 			if (!isCurrent()) return;
 			const localPort = await this.options.allocatePort();
 			const sshPath = this.options.sshPath ?? (await resolveSshPath());
@@ -606,7 +631,7 @@ class RemoteForward {
 
 			const args = socket
 				? buildSshForwardMasterArgs(remote, socket.path)
-				: buildSshForwardArgs(remote, localPort, host.port);
+				: buildSshForwardArgs(remote, localPort, plan.remotePort);
 			const child = this.options.spawn(sshPath, args, {
 				stdio: ['ignore', 'ignore', 'pipe'],
 				windowsHide: true,
@@ -621,14 +646,13 @@ class RemoteForward {
 				const text = data.toString();
 				stderr = (stderr + text).slice(-STDERR_TAIL_BYTES);
 				if (ownForwardBindFailed(stderr, localPort)) ownPortRefused = true;
-				if (this.child === child && this.current.status === 'up' && HOST_GONE_PATTERN.test(text)) {
-					this.fail(
-						generation,
-						new SshForwardError(
-							'host-gone',
-							`The maestro-cli host on ${label} stopped answering on port ${host.port}. Looking for it again.`
-						)
-					);
+				if (
+					plan.refused &&
+					this.child === child &&
+					this.current.status === 'up' &&
+					HOST_GONE_PATTERN.test(text)
+				) {
+					this.fail(generation, plan.refused(label));
 				}
 			});
 			let spawnError: Error | undefined;
@@ -674,7 +698,7 @@ class RemoteForward {
 					buildSshMuxArgs(remote, socket.path, {
 						op: 'forward',
 						localPort,
-						remotePort: host.port,
+						remotePort: plan.remotePort,
 					})
 				);
 				if (!isCurrent()) return;
@@ -695,28 +719,51 @@ class RemoteForward {
 			if (!listening || ownPortRefused) throw notStarted('start listening');
 
 			this.upSince = Date.now();
-			this.setState({
-				status: 'up',
-				endpoint: { ...host, port: localPort, remotePort: host.port },
-			});
+			this.setState({ status: 'up', endpoint: plan.endpoint(localPort) });
 		} catch (error) {
 			this.fail(generation, error instanceof Error ? error : new Error(String(error)));
 		}
 	}
 }
 
+/** A port forward to the remote's own `maestro-cli host`, found again on every (re)start. */
+function hostForwardPlanner(
+	discover: NonNullable<SshForwardManagerOptions['discover']>
+): ForwardPlanner<ForwardedHostEndpoint> {
+	return async (remote) => {
+		const host = endpointOf(remote, await discover(remote));
+		return {
+			remotePort: host.port,
+			endpoint: (port) => ({ ...host, port, remotePort: host.port }),
+			refused: (label) =>
+				new SshForwardError(
+					'host-gone',
+					`The maestro-cli host on ${label} stopped answering on port ${host.port}. Looking for it again.`
+				),
+		};
+	};
+}
+
 /**
  * Hands out leases on per-remote SSH forwards. One manager per process: get it
  * with `getSshForwardManager()`; tests build their own with injected seams.
  */
-export class SshForwardManager {
-	private readonly forwards = new Map<string, RemoteForward>();
+export class SshForwardManager<E = ForwardedHostEndpoint> {
+	private readonly plan: ForwardPlanner<E>;
+	private readonly forwards = new Map<string, RemoteForward<E>>();
 	/** Forwards whose last lease went away and whose ssh has not exited yet. */
 	private readonly stopping = new Map<string, Promise<void>>();
 	private readonly options: ResolvedOptions;
 	private disposed = false;
 
-	constructor(options: SshForwardManagerOptions = {}) {
+	/** `planner` is for `createSshSocksManager()`; without it the manager forwards to the remote's host. */
+	constructor(options: SshForwardManagerOptions = {}, planner?: ForwardPlanner<E>) {
+		// Without a planner `E` is its default, the host's endpoint.
+		this.plan =
+			planner ??
+			(hostForwardPlanner(
+				options.discover ?? ((remote) => discoverRemoteHost(remote))
+			) as ForwardPlanner<never>);
 		this.options = {
 			useControlMaster: options.useControlMaster ?? !isWindows(),
 			controlSocket: options.controlSocket ?? (() => createForwardControlSocket()),
@@ -724,7 +771,6 @@ export class SshForwardManager {
 				options.control ??
 				((command, args) =>
 					execFileNoThrow(command, [...args], undefined, { timeout: CONTROL_TIMEOUT_MS })),
-			discover: options.discover ?? ((remote) => discoverRemoteHost(remote)),
 			spawn: options.spawn ?? ((command, args, opts) => nodeSpawn(command, [...args], opts)),
 			sshPath: options.sshPath,
 			allocatePort: options.allocatePort ?? (() => availableLocalPort()),
@@ -742,7 +788,7 @@ export class SshForwardManager {
 	 * later acquire with an edited record for the same remote id keeps the
 	 * running forward and uses the new record from its next (re)start.
 	 */
-	acquire(remote: SshRemoteConfig): SshForwardLease {
+	acquire(remote: SshRemoteConfig): SshForwardLease<E> {
 		if (this.disposed) throw new Error('The SSH forward manager was disposed.');
 		let forward = this.forwards.get(remote.id);
 		if (forward) {
@@ -750,6 +796,7 @@ export class SshForwardManager {
 		} else {
 			forward = new RemoteForward(
 				remote,
+				this.plan,
 				this.options,
 				this.stopping.get(remote.id) ?? Promise.resolve()
 			);
@@ -773,7 +820,7 @@ export class SshForwardManager {
 		await Promise.all([...forwards.map((forward) => forward.stop()), ...this.stopping.values()]);
 	}
 
-	private leaseOn(remoteId: string, forward: RemoteForward): SshForwardLease {
+	private leaseOn(remoteId: string, forward: RemoteForward<E>): SshForwardLease<E> {
 		let released = false;
 		const unsubscribes = new Set<() => void>();
 		return {
@@ -809,6 +856,18 @@ export class SshForwardManager {
 			},
 		};
 	}
+}
+
+/**
+ * A manager whose leases are `ssh -D` SOCKS tunnels: same supervision, backoff and private
+ * ControlMaster, with nothing to discover on the remote. The caller owns it and disposes it.
+ */
+export function createSshSocksManager(
+	options: Omit<SshForwardManagerOptions, 'discover'> = {}
+): SshForwardManager<SshSocksEndpoint> {
+	return new SshForwardManager<SshSocksEndpoint>(options, async () => ({
+		endpoint: (port) => ({ port }),
+	}));
 }
 
 let shared: SshForwardManager | undefined;

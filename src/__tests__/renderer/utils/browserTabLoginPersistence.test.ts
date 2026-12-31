@@ -125,14 +125,13 @@ describe('browser tab logins across a restart', () => {
 			}
 		);
 
-		it('keeps the persistent partition already on the tab instead of deriving a new one', () => {
-			// Restore derives a partition from the agent id only when the tab has
-			// none, so the saved value (the one the login is stored under) wins.
-			const saved = createBrowserTab('agent-old', PAGE_URL);
+		it("never keeps another agent's partition, so two agents cannot share a session", () => {
+			// Each partition has one proxy: a tab of a local agent on a remote agent's
+			// partition would load through that agent's machine, and the reverse.
+			const foreign = createBrowserTab('agent-remote', PAGE_URL);
 
-			expect(partitionOf(restart(saved, 'agent-new'))).toBe(partitionOf(saved));
-			expect(partitionOf(restart(saved, 'agent-new'))).not.toBe(
-				getBrowserTabPartition('agent-new')
+			expect(partitionOf(restart(foreign, 'agent-local'))).toBe(
+				getBrowserTabPartition('agent-local')
 			);
 		});
 

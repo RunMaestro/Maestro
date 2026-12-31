@@ -20,6 +20,8 @@ import type {
 	BrowserPageAction,
 } from '../../shared/browserPage';
 import { isAllowedBrowserTabPartition } from '../../shared/browserTabPartition';
+import { browserTunnelDownMessage } from '../../shared/browserTunnel';
+import { openBrowserPartition } from '../browser-tunnel';
 import {
 	attachBrowserPageSecurity,
 	hardenBrowserTabSession,
@@ -214,6 +216,10 @@ export class HostBrowserPages {
 				!isAllowedBrowserTabUrl(resolved.url)
 			)
 				throw new Error('Host browser tab has an invalid partition or URL');
+			// The page opens through the machine its agent runs on, or not at all.
+			const route = await openBrowserPartition(resolved.partition);
+			if (route.route === 'remote' && route.state !== 'up')
+				throw new Error(browserTunnelDownMessage(route));
 			if (resolved.owner.isDestroyed() || resolved.owner.webContents.isDestroyed())
 				throw new Error('Host browser owner closed while opening the tab');
 			const nativeGuest =

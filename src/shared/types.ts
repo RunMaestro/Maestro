@@ -375,6 +375,8 @@ export interface SessionInfo {
 	bookmarked?: boolean;
 	/** Studio session kind: omitted or `'agent'` = long-lasting configured agent; `'conversation'` = lightweight project thread. */
 	sessionKind?: 'agent' | 'conversation';
+	/** Browser tabs load through the machine the agent runs on. Unset means on; only `false` is stored. */
+	remoteBrowserTunnel?: boolean;
 	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
 	archivedAt?: number;
 	/** The pinned Pianola manager agent; its system prompt gets the Pianola role section. */

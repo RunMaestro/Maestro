@@ -18,6 +18,9 @@ export const CONNECTION: ConnectionDescriptor = {
 	admission: 'device',
 	capabilities: CONNECTION_CAPABILITIES,
 };
+/** The WebSockets a paired device may open under {@link CONNECT_PATH}: the bridge, and one TCP connection. */
+export const CONNECT_WS_PATH = `${CONNECT_PATH}/ws`;
+export const CONNECT_TCP_PATH = `${CONNECT_PATH}/tcp`;
 export const PAIR_PATH = '/.well-known/maestro/pairing';
 /** Every path the host serves to Lite outside the security token. */
 export const REMOTE_DESKTOP_PATHS: readonly string[] = [DISCOVERY_PATH, PAIR_PATH, CONNECT_PATH];

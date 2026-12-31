@@ -143,6 +143,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	take('codexTransport', 'codexTransport');
 	take('harnessControlMode', 'harnessControlMode');
 	take('sessionKind', 'sessionKind');
+	take('remoteBrowserTunnel', 'remoteBrowserTunnel');
 	for (const key of AGENT_RUN_SETTINGS) take(key, key);
 	return patch as AgentPatch;
 }
