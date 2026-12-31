@@ -3602,7 +3602,14 @@ describe('useRemoteIntegration', () => {
 						expect.objectContaining({ type: 'maestro:remoteCommand' })
 					);
 					const queued = getSession()?.executionQueue.find((item) => item.text === 'Now');
-					expect(queued?.turnSettings).toEqual({ model: 'opus', effort: undefined });
+					// The named model runs on the provider, and the capture's other settings stay.
+					expect(queued?.turnSettings).toMatchObject({
+						provider: 'claude-code',
+						model: 'opus',
+						effort: undefined,
+						runOn: { type: 'provider' },
+						routing: { runOn: { type: 'provider' } },
+					});
 					expect(sendQueuedItemNow).toHaveBeenCalledWith('session-1', queued?.id);
 					expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
 						'chan-ov-idle',
