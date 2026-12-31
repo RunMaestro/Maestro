@@ -154,6 +154,17 @@ finger scrolling need, and the count of finished loads. A host that does not sen
 it gets no Design Mode. The Design Mode layer sits beside the input surface, not
 inside it, or its keys would reach the page.
 
+A frame's `width` and `height` are the space that input, crops and Design Mode count
+in; the picture in `dataUrl` can hold more pixels. An offscreen page is always
+painted at `MAX_BROWSER_FRAME_PIXEL_RATIO`, because Electron fixes the ratio when it
+creates the window, and `browser-pages.ts` scales each picture down to the
+`devicePixelRatio` the view sent. A view that sends none gets one light pixel per CSS
+pixel, which is what an older client and the agent screenshots use. While large paints
+follow each other the picture is light, and the sharp one follows when they stop. The
+client sends back the `frameRevision` it shows, so a still page costs no picture.
+Nothing may call `invalidate()` on each poll: that makes every frame a new one. A
+native `<webview>` guest keeps the pixels of the host's own display.
+
 The bridge has explicit remote method/event inventories in
 `src/main/web-server/handlers/bridgeDenyList.ts`; registering an IPC handler does
 not expose it remotely. Host administration, credentials, and trusted native

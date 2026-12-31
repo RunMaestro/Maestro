@@ -2,6 +2,7 @@ import { ipcRenderer } from 'electron';
 import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	BrowserRelayTarget,
+	BrowserRelayView,
 	BrowserRelayViewport,
 	BrowserRelayFrame,
 	BrowserRelayInput,
@@ -23,7 +24,11 @@ export interface BrowserSessionApi {
 	onCreateTabRequest: (callback: (request: BrowserTabCreateRequest) => void) => () => void;
 	clearSessionData: (partition: string) => Promise<{ ok: boolean; error?: string }>;
 	relayOpen: (target: BrowserRelayTarget, viewport: BrowserRelayViewport) => Promise<string>;
-	relayFrame: (leaseId: string, viewport: BrowserRelayViewport) => Promise<BrowserRelayFrame>;
+	relayFrame: (
+		leaseId: string,
+		view: BrowserRelayView,
+		lastFrameRevision?: number
+	) => Promise<BrowserRelayFrame>;
 	relayInput: (leaseId: string, input: BrowserRelayInput) => Promise<void>;
 	relayAction: (leaseId: string, action: BrowserRelayAction) => Promise<unknown>;
 	relayClose: (leaseId: string) => Promise<void>;
@@ -38,7 +43,8 @@ export interface BrowserSessionApi {
 	pageFrame: (
 		target: BrowserRelayTarget,
 		viewId: string,
-		viewport: BrowserRelayViewport
+		view: BrowserRelayView,
+		lastFrameRevision?: number
 	) => Promise<BrowserRelayFrame>;
 	pageAction: (target: BrowserRelayTarget, action: BrowserPageAction) => Promise<unknown>;
 	pageInput: (target: BrowserRelayTarget, input: BrowserRelayInput) => Promise<void>;

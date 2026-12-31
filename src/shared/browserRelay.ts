@@ -8,6 +8,30 @@ export interface BrowserRelayViewport {
 	height: number;
 }
 
+/** A viewport in CSS pixels, and how many real pixels the viewing screen has for each one. */
+export interface BrowserRelayView extends BrowserRelayViewport {
+	/** Missing from a client that predates it, which gets one frame pixel per CSS pixel. */
+	devicePixelRatio?: number;
+}
+
+/**
+ * The most frame pixels per CSS pixel. A page is painted at this ratio, so it
+ * also sets the paint cost. Past 2, a phone gains little for twice the bytes.
+ */
+export const MAX_BROWSER_FRAME_PIXEL_RATIO = 2;
+
+/** The ratio to send frames at for a view's `devicePixelRatio`, which is untrusted. */
+export function browserFramePixelRatio(devicePixelRatio: unknown): number {
+	if (devicePixelRatio === undefined) return 1;
+	if (
+		typeof devicePixelRatio !== 'number' ||
+		!Number.isFinite(devicePixelRatio) ||
+		devicePixelRatio <= 0
+	)
+		throw new Error('Invalid browser pixel ratio');
+	return Math.min(MAX_BROWSER_FRAME_PIXEL_RATIO, Math.max(1, devicePixelRatio));
+}
+
 /** Split relay text at the host's UTF-16 limit without breaking surrogate pairs. */
 export function* chunkBrowserRelayText(text: string): Generator<string> {
 	for (let start = 0; start < text.length; ) {
@@ -54,7 +78,9 @@ export type BrowserRelayAction =
 	| { kind: 'find'; text: string; forward?: boolean; findNext?: boolean };
 
 export interface BrowserRelayFrame {
+	/** The picture. It can hold more pixels than `width` x `height`; empty when `unchanged`. */
 	dataUrl: string;
+	/** The size that input, crops and Design Mode count in. Not the picture's own size. */
 	width: number;
 	height: number;
 	url: string;
@@ -64,6 +90,10 @@ export interface BrowserRelayFrame {
 	isLoading: boolean;
 	/** What a client needs to script the page. Missing from a host that predates it. */
 	page?: BrowserRelayPageFacts;
+	/** Names this picture. A client that sends it back is spared the same picture again. */
+	frameRevision?: number;
+	/** The picture is still the one the client named, so `dataUrl` is empty. */
+	unchanged?: boolean;
 }
 
 /** The page behind a frame, as Design Mode needs to know it (see RemoteBrowserTabView). */
@@ -80,7 +110,7 @@ export interface BrowserRelayPageFacts {
 export interface BrowserRelayRequest extends BrowserRelayTarget {
 	requestId: string;
 	kind: 'resolve' | 'frame' | 'action' | 'release';
-	viewport?: BrowserRelayViewport;
+	viewport?: BrowserRelayView;
 	action?: BrowserRelayAction;
 }
 
