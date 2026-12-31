@@ -990,7 +990,7 @@ registerGroup(
 			{
 				'--check': 'Connect to those hosts and ask whether each account is signed in',
 				'--find':
-					'Connect to every enabled host, and turn on each account that is signed in there already',
+					'Connect to every enabled host, and turn on each account that is signed in there, except those turned off',
 			},
 			accountHosts,
 		],

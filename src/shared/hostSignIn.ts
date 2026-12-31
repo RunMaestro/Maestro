@@ -16,10 +16,10 @@
  *    The check asks the provider's CLI for its status; it reads no token.
  *  - **Nothing is assumed.** A host may be shared or belong to a client, so an
  *    account is checked or signed in on a host only when the user turned on that
- *    exact pair ({@link SignInTarget}). Find Logins turns on the pairs that have a
- *    login already, and runs only when the user asks. The host names its own
- *    account directories first ({@link buildAccountListScript}), so it never
- *    learns of an account it does not have.
+ *    exact pair ({@link SignInTarget}), or when the host has that login already.
+ *    To find those, opening the window asks each enabled host to name its own
+ *    account directories ({@link buildAccountListScript}), so a host never learns
+ *    of an account it does not have. A pair the user turned off stays off.
  */
 
 import { getProviderProfileConfig, isAccountDirName } from './providerProfiles';
@@ -159,10 +159,22 @@ export interface SignInReport extends SignInOverview {
 	statuses: HostSignInStatus[];
 }
 
-/** Answer to Find Logins. `statuses` covers every pair a host was asked about that is now on. */
+/** IPC channel on which a search reports each host, a {@link HostSignInAnswer}. */
+export const HOST_SIGN_IN_ANSWER_CHANNEL = 'hostSignIn:answer';
+
+/** What one host said in a search. */
+export interface HostSignInAnswer {
+	remoteId: string;
+	/** Every pair of this host that is on, the ones found just now included. */
+	statuses: HostSignInStatus[];
+	/** Why the host could not be asked, when it could not. */
+	problem?: string;
+}
+
+/** Answer to a search of every host. */
 export interface SignInSearch extends SignInReport {
-	/** Remote ids of the hosts that could not be asked. */
-	unanswered: string[];
+	/** The hosts that could not be asked, and why. */
+	unanswered: Array<{ remoteId: string; problem: string }>;
 }
 
 export function signInTargetKey(target: SignInTarget): string {
@@ -223,7 +235,7 @@ export function isHostSignedIn(state: HostSignInState | undefined): boolean {
 }
 
 /**
- * Whether Find Logins turns this pair on: the host holds a login, or its CLI
+ * Whether a search turns this pair on: the host holds a login, or its CLI
  * could not say. One that is signed out stays off, because the user may not want
  * that account there.
  */

@@ -32,6 +32,7 @@ import {
 	readAntigravityEmail,
 	readSignInCheck,
 	signInTargetKey,
+	type HostSignInAnswer,
 	type HostSignInCommandRequest,
 	type HostSignInStatus,
 	type SignInAccount,
@@ -61,14 +62,17 @@ const MAX_PARALLEL_HOSTS = 4;
 interface TargetStore {
 	version: 1;
 	targets: SignInTarget[];
+	/** Pairs the user turned off, which a search must not turn on again. */
+	off: SignInTarget[];
 }
 
 const targetFile = createJsonStoreFile<TargetStore>({
 	filePath: () => path.join(getAppUserDataDir(), 'host-sign-in.json'),
-	empty: () => ({ version: 1, targets: [] }),
+	empty: () => ({ version: 1, targets: [], off: [] }),
 	parse: (value) => ({
 		version: 1,
 		targets: parseSignInTargets((value as { targets?: unknown } | null)?.targets),
+		off: parseSignInTargets((value as { off?: unknown } | null)?.off),
 	}),
 	logContext: 'HostSignIn',
 });
@@ -142,7 +146,11 @@ export function getSignInTargets(): Promise<SignInTarget[]> {
 }
 
 export async function getSignInOverview(): Promise<SignInOverview> {
-	const [accounts, targets] = await Promise.all([listAccounts(), getSignInTargets()]);
+	return overviewOf(await listAccounts());
+}
+
+async function overviewOf(accounts: SignInAccount[]): Promise<SignInOverview> {
+	const targets = await getSignInTargets();
 	const hosts = enabledRemotes().map((remote) => ({
 		remoteId: remote.id,
 		name: sshRemoteLabel(remote),
@@ -176,11 +184,12 @@ export async function setSignInTarget(
 		}
 	}
 	await targetFile.update((store) => {
-		const others = store.targets.filter((entry) => signInTargetKey(entry) !== key);
-		return {
-			store: { version: 1, targets: included ? [...others, target] : others },
-			result: undefined,
-		};
+		const without = (list: SignInTarget[]) =>
+			list.filter((entry) => signInTargetKey(entry) !== key);
+		const targets = without(store.targets);
+		const off = without(store.off);
+		(included ? targets : off).push(target);
+		return { store: { version: 1, targets, off }, result: undefined };
 	});
 	return getSignInOverview();
 }
@@ -231,48 +240,110 @@ export async function checkHostSignIns(only?: SignInTarget[]): Promise<SignInRep
 	return { ...overview, statuses: perHost.flat() };
 }
 
-/** What one host says about the accounts it shares with this computer, or null for no answer. */
+/**
+ * Ask one host about the pairs that are on, and about every account it shares
+ * with this computer. Turns on the shared ones that hold a login.
+ */
 async function searchHost(
 	remote: SshRemoteConfig,
 	accounts: SignInAccount[]
-): Promise<HostSignInStatus[] | null> {
+): Promise<HostSignInAnswer> {
+	const remoteId = remote.id;
+	const { on, off } = await targetFile.read((store) => ({
+		on: new Set(store.targets.map(signInTargetKey)),
+		off: new Set(store.off.map(signInTargetKey)),
+	}));
+	const pairs = accounts.map(
+		({ toolType, account }): SignInTarget => ({ toolType, account, remoteId })
+	);
+	const isOn = (target: SignInTarget) => on.has(signInTargetKey(target));
+	const noAnswer = (problem: string): HostSignInAnswer => ({
+		remoteId,
+		problem,
+		statuses: pairs
+			.filter(isOn)
+			.map((target) => ({ ...target, state: 'unreachable', detail: problem })),
+	});
+
 	const listed = await runOnHost(remote, buildAccountListScript(), HOST_SIGN_IN_LIST_TIMEOUT_MS);
 	const names = readAccountList(listed.stdout);
-	if (!names) return null;
-	const shared = accounts
-		.filter(({ account }) => names.has(account))
-		.map(({ toolType, account }): SignInTarget => ({ toolType, account, remoteId: remote.id }));
-	if (shared.length === 0) return [];
-	const statuses = await checkHost(remote, shared, accounts);
-	return statuses.some((status) => status.state === 'unreachable') ? null : statuses;
+	if (!names) {
+		return noAnswer(
+			isSshConnectionFailure(listed.exitCode)
+				? describeSshUnreachable(remote, listed.stderr)
+				: 'The host did not finish the check.'
+		);
+	}
+	const asked = pairs.filter(
+		(target) => isOn(target) || (names.has(target.account) && !off.has(signInTargetKey(target)))
+	);
+	if (asked.length === 0) return { remoteId, statuses: [] };
+
+	const statuses = await checkHost(remote, asked, accounts);
+	const lost = statuses.find((status) => status.state === 'unreachable');
+	if (lost) return noAnswer(lost.detail ?? 'The host did not answer.');
+	const found = statuses
+		.filter((status) => isHostLoginFound(status.state))
+		.map(({ toolType, account }): SignInTarget => ({ toolType, account, remoteId }));
+	// Read again under the write: the user may have turned a pair off meanwhile.
+	const nowOn = await targetFile.update((store) => {
+		const offNow = new Set(store.off.map(signInTargetKey));
+		const targets = parseSignInTargets([
+			...store.targets,
+			...found.filter((target) => !offNow.has(signInTargetKey(target))),
+		]);
+		return { store: { ...store, targets }, result: new Set(targets.map(signInTargetKey)) };
+	});
+	return { remoteId, statuses: statuses.filter((status) => nowOn.has(signInTargetKey(status))) };
+}
+
+type AnswerListener = (answer: HostSignInAnswer) => void;
+
+/** The search under way, which a second caller joins: a host is not dialed twice at once. */
+let search:
+	| { answers: HostSignInAnswer[]; listeners: Set<AnswerListener>; done: Promise<SignInSearch> }
+	| undefined;
+
+async function searchHosts(onAnswer: AnswerListener): Promise<SignInSearch> {
+	const accounts = await listAccounts();
+	const answers = await mapWithConcurrency(enabledRemotes(), MAX_PARALLEL_HOSTS, async (remote) => {
+		const answer = await searchHost(remote, accounts);
+		onAnswer(answer);
+		return answer;
+	});
+	return {
+		...(await overviewOf(accounts)),
+		statuses: answers.flatMap((answer) => answer.statuses),
+		unanswered: answers.flatMap(({ remoteId, problem }) =>
+			problem ? [{ remoteId, problem }] : []
+		),
+	};
 }
 
 /**
- * Find Logins: ask every enabled host which accounts it is signed in to already,
- * and turn those pairs on. The one call that dials a host with nothing turned on,
- * so it runs only when the user asks. It turns nothing off.
+ * Ask every enabled host which accounts it is signed in to, and turn those pairs
+ * on, except the ones the user turned off. The one call that dials a host with
+ * nothing turned on: only the window and `account hosts --find` make it.
+ * `onAnswer` hears each host as it answers.
  */
-export async function findHostSignIns(): Promise<SignInSearch> {
-	const { accounts } = await getSignInOverview();
-	const remotes = enabledRemotes();
-	const perHost = await mapWithConcurrency(remotes, MAX_PARALLEL_HOSTS, (remote) =>
-		searchHost(remote, accounts)
-	);
-	const statuses = perHost.flatMap((answer) => answer ?? []);
-	const found = statuses
-		.filter((status) => isHostLoginFound(status.state))
-		.map(({ toolType, account, remoteId }): SignInTarget => ({ toolType, account, remoteId }));
-	await targetFile.update((store) => ({
-		store: { version: 1, targets: parseSignInTargets([...store.targets, ...found]) },
-		result: undefined,
-	}));
-	const overview = await getSignInOverview();
-	const on = new Set(overview.targets.map(signInTargetKey));
-	return {
-		...overview,
-		statuses: statuses.filter((status) => on.has(signInTargetKey(status))),
-		unanswered: remotes.filter((_, index) => !perHost[index]).map((remote) => remote.id),
-	};
+export async function findHostSignIns(onAnswer?: AnswerListener): Promise<SignInSearch> {
+	if (!search) {
+		const answers: HostSignInAnswer[] = [];
+		const listeners = new Set<AnswerListener>();
+		const done = searchHosts((answer) => {
+			answers.push(answer);
+			for (const listener of listeners) listener(answer);
+		}).finally(() => {
+			search = undefined;
+		});
+		search = { answers, listeners, done };
+	}
+	const { answers, listeners, done } = search;
+	if (onAnswer) {
+		answers.forEach(onAnswer);
+		listeners.add(onAnswer);
+	}
+	return done;
 }
 
 /** Run one `maestro-cli account host*` request. */

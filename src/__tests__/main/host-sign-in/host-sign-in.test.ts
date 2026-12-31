@@ -176,7 +176,9 @@ describe('findHostSignIns', () => {
 		const search = await findHostSignIns();
 		expect(search.targets).toEqual([target('one')]);
 		expect(search.statuses.map((status) => status.state)).toEqual(['signed-in']);
-		expect(search.unanswered).toEqual(['two']);
+		expect(search.unanswered).toEqual([
+			{ remoteId: 'two', problem: expect.stringContaining('Connection refused') },
+		]);
 	});
 
 	it('never names an account to a host that does not have it', async () => {
@@ -186,10 +188,52 @@ describe('findHostSignIns', () => {
 		for (const call of mocks.exec.mock.calls) expect(scriptOf(call)).not.toContain('.claude-work');
 	});
 
-	it('turns nothing off', async () => {
+	it('asks about a pair that is on even when its folder is gone, and turns nothing off', async () => {
 		await setSignInTarget(target('one', '.claude-work'), true);
-		mocks.exec.mockResolvedValue(answer('@@maestro-account end'));
-		expect((await findHostSignIns()).targets).toEqual([target('one', '.claude-work')]);
+		mocks.exec.mockImplementation(async (_host: unknown, spawn: { args: string[] }) =>
+			spawn.args.join(' ').includes('@@maestro-account')
+				? answer('@@maestro-account end')
+				: answer('@@maestro-sign-in 0 not-set-up /c\n@@maestro-sign-in end')
+		);
+		const search = await findHostSignIns();
+		expect(search.targets).toEqual([target('one', '.claude-work')]);
+		expect(search.statuses.map((status) => status.state)).toEqual(['not-set-up']);
+	});
+
+	/** Every host has `.claude`, signed in. */
+	const signedIn = (args: string[]) =>
+		args.join(' ').includes('@@maestro-account')
+			? answer('@@maestro-account .claude\n@@maestro-account end')
+			: answer('@@maestro-sign-in 0 ran-0 /c\n{"loggedIn":true}\n@@maestro-sign-in end');
+
+	it('leaves a pair the user turned off alone, until it is turned on again', async () => {
+		mocks.exec.mockImplementation(async (_host: unknown, spawn: { args: string[] }) =>
+			signedIn(spawn.args)
+		);
+		await findHostSignIns();
+		await setSignInTarget(target('one'), false);
+		expect((await findHostSignIns()).targets).toEqual([target('two')]);
+		expect((await setSignInTarget(target('one'), true)).targets).toContainEqual(target('one'));
+	});
+
+	it('reports each host as it answers, and dials once for two callers', async () => {
+		let releaseTwo = () => {};
+		const two = new Promise<void>((resolve) => (releaseTwo = resolve));
+		mocks.exec.mockImplementation(async (host: { id: string }, spawn: { args: string[] }) => {
+			if (host.id === 'two') await two;
+			return signedIn(spawn.args);
+		});
+		const first: string[] = [];
+		const second: string[] = [];
+		const search = findHostSignIns((heard) => first.push(heard.remoteId));
+		await vi.waitFor(() => expect(first).toEqual(['one']), { interval: 5 });
+		const joined = findHostSignIns((heard) => second.push(heard.remoteId));
+		expect(second).toEqual(['one']);
+		releaseTwo();
+		await Promise.all([search, joined]);
+		expect(first).toEqual(['one', 'two']);
+		expect(second).toEqual(['one', 'two']);
+		expect(mocks.exec).toHaveBeenCalledTimes(4);
 	});
 });
 

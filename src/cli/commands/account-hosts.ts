@@ -7,7 +7,6 @@ import { sendSimpleCommand, failCommand, type SimpleResult } from '../services/s
 import { resolveSshRemoteId } from '../services/storage';
 import { formatSuccess } from '../output/formatter';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
-import { formatNameList } from '../../shared/formatters';
 import {
 	HOST_SIGN_IN_CHECK_TIMEOUT_MS,
 	HOST_SIGN_IN_COMMAND,
@@ -99,9 +98,9 @@ export async function accountHosts(options: AccountHostsOptions): Promise<void> 
 		);
 		return;
 	}
-	const silent = hosts.filter((host) => unanswered.includes(host.remoteId));
-	if (silent.length > 0) {
-		console.log(`No answer from ${formatNameList(silent.map((host) => host.name))}.`);
+	for (const { remoteId, problem } of unanswered) {
+		const name = hosts.find((host) => host.remoteId === remoteId)?.name ?? remoteId;
+		console.log(`No answer from ${name}: ${problem}`);
 	}
 	if (targets.length === 0) {
 		console.log(

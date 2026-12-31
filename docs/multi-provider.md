@@ -157,19 +157,20 @@ maestro-cli account switch --agent <agent-id> --to <dir> # run the agent as that
 
 A provider login is good on one computer. If your agents also run on SSH hosts,
 each account needs a login on each host. **Sign in Everywhere** shows which
-ones have it and runs the logins that are missing. Open it from the main menu,
-from `Cmd+K` / `Ctrl+K`, or with a shortcut of your own (it ships unbound).
+ones have it and runs the logins that are missing. Open it from `Cmd+K` /
+`Ctrl+K`, or with a shortcut of your own (it ships unbound).
 
 The grid has a row per SSH host and a column per Claude Code, Codex or
-Antigravity account on this computer (Antigravity keeps one per computer). Every pair starts off, because a host may be shared. Click
-**Find Logins** to ask every enabled host which of these accounts it is signed
-in to already, and to turn those on. A host lists its own account folders first,
-so it never learns the name of an account it does not have. Click **+** to turn
-on any other account for a host.
+Antigravity account on this computer (Antigravity keeps one per computer). When the
+window opens, Maestro asks every enabled host which of these accounts it is
+signed in to. Each row fills in as its host answers, and the accounts found
+there turn on. A host lists its own account folders first, so a shared host
+never learns the name of an account it does not have.
 
-Apart from Find Logins (`maestro-cli account hosts --find`), Maestro connects
-only to hosts where you turned something on, when you open the window, click
-**Check Again**, or run `maestro-cli account hosts --check`.
+Click **+** to turn on any other account for a host, or **x** to turn one off.
+An account you turn off stays off. **Check Again**, or
+`maestro-cli account hosts --find`, asks every host again. A host with a
+warning icon could not be reached: hold the pointer over the icon to see why.
 
 | Status              | Means                                                                               |
 | ------------------- | ----------------------------------------------------------------------------------- |
