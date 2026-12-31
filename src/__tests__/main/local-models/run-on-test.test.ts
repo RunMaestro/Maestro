@@ -262,6 +262,15 @@ describe('testAgentRunOn: a turn on the target', () => {
 		expect(options.signal).toBeInstanceOf(AbortSignal);
 	});
 
+	it('caps the harness retries, so a refused request reports its reason before the budget ends', async () => {
+		// An agent that asks for more retries must not bring the silent wait back.
+		configure([{ ...AGENT, customEnvVars: { CLAUDE_CODE_MAX_RETRIES: '10' } }]);
+
+		await testAgentRunOn({ agentId: 'agent-1' });
+
+		expect(startedSpec().env.CLAUDE_CODE_MAX_RETRIES).toBe('4');
+	});
+
 	it('tests a target that is not saved yet in place of the stored one', async () => {
 		const result = await testAgentRunOn({ agentId: 'agent-1', target: BIG });
 
@@ -392,7 +401,28 @@ describe('testAgentRunOn: a turn that did not answer', () => {
 
 		expect(result).toMatchObject({ ok: false, code: 'run-on-test-timeout' });
 		expect(!result.ok && result.message).toContain('qwen3:latest on Ollama');
+		expect(!result.ok && result.message).not.toContain('failed a request');
 	});
+
+	it.each([
+		[500, 'HTTP 500'],
+		[null, 'no HTTP reply'],
+	])(
+		'names the server failure the harness was retrying when the budget ended (%s)',
+		async (status, shown) => {
+			runTurn.mockImplementationOnce(async (_spec, _options, handlers) => {
+				const raw = { type: 'system', subtype: 'api_retry', attempt: 1, error_status: status };
+				handlers.onEvent({ type: 'system', raw }, JSON.stringify(raw));
+				handlers.onEvent({ type: 'system', raw: { type: 'system', subtype: 'status' } }, '{}');
+				return turn({ outcome: 'interrupted', answerText: undefined });
+			});
+
+			const result = await testAgentRunOn({ agentId: 'agent-1' });
+
+			expect(result).toMatchObject({ ok: false, code: 'run-on-test-timeout' });
+			expect(!result.ok && result.message).toContain(`already failed a request (${shown})`);
+		}
+	);
 
 	it('reports what the harness said when the turn crashed, with no key in it', async () => {
 		runTurn.mockResolvedValueOnce(
@@ -497,6 +527,7 @@ describe('testAgentRunOn: an agent on an SSH remote', () => {
 		expect(wrapConfig.cwd).toBe('~/project');
 		expect(wrapConfig.prompt).toBe(RUN_ON_TEST_PROMPT);
 		expect(wrapConfig.customEnvVars.ANTHROPIC_BASE_URL).toBe(WORKSTATION.baseUrl);
+		expect(wrapConfig.customEnvVars.CLAUDE_CODE_MAX_RETRIES).toBe('4');
 		expect(sshConfig).toEqual(SSH);
 		const spec = startedSpec();
 		expect(spec.command).toBe('ssh');
