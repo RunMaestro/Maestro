@@ -69,6 +69,8 @@ export interface CrossAgentAskRequest {
 	 * transcript is what `@mention` is for.
 	 */
 	withContext?: boolean;
+	/** When the blocked caller stops waiting for the answer. */
+	timeoutMs?: number;
 }
 
 export interface CrossAgentAskResult {
@@ -159,6 +161,7 @@ export function runCrossAgentAsk(request: CrossAgentAskRequest): Promise<CrossAg
 			userPrompt: request.question,
 			sourceLogs,
 			sourceCwd: source?.cwd,
+			startWithinMs: request.timeoutMs,
 			onComplete: finish,
 		});
 	});

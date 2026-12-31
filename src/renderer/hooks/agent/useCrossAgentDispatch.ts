@@ -110,6 +110,8 @@ export interface SendCrossAgentRequestOptions {
 	 * transcript BEFORE that turn, so the answer is not sent twice.
 	 */
 	handoffAnswer?: string;
+	/** Drop the request unasked if it is still waiting its turn after this long. */
+	startWithinMs?: number;
 	/**
 	 * Called once with the finished answer. A typed `@mention` needs nothing here
 	 * (the streamed bubble IS the delivery), but a consult asked for over the CLI
@@ -621,6 +623,7 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): void 
 			strategy,
 			sourceCwd: opts.sourceCwd,
 			...(opts.handoffAnswer !== undefined && { handoffAnswer: opts.handoffAnswer }),
+			...(opts.startWithinMs !== undefined && { startWithinMs: opts.startWithinMs }),
 		})
 		.then(({ requestId }) => {
 			// The terminal chunk already landed (fast failure/short response that
