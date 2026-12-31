@@ -221,6 +221,25 @@ describe('carryProviderSession', () => {
 		).toBe('{"kept":1}\n');
 	});
 
+	it('fails the switch, not the conversation, when the Maestro copy cannot be restored', async () => {
+		write(path.join(home, 'mirror', 'claude-code', 'abc.jsonl'), '{"kept":1}\n');
+		const work = path.join(home, '.claude-work');
+		// A directory where the copy is staged makes the copy fail on every OS.
+		fs.mkdirSync(path.join(work, 'projects', encodeClaudeProjectPath(cwd), 'abc.jsonl.tmp'), {
+			recursive: true,
+		});
+
+		await expect(
+			carryProviderSession({
+				toolType: 'claude-code',
+				fromAccountKey: path.join(home, '.claude'),
+				toAccountKey: work,
+				sessionId: 'abc',
+				cwd,
+			})
+		).rejects.toThrow();
+	});
+
 	it('reports present when only the target account still has the transcript', async () => {
 		const work = path.join(home, '.claude-work');
 		write(path.join(work, 'projects', encodeClaudeProjectPath(cwd), 'abc.jsonl'), '{}\n');

@@ -219,7 +219,76 @@ describe('useStarredItems', () => {
 		expect(result.current.starredItems.map((i) => i.kind)).toEqual(['open']);
 	});
 
-	it('shows only the resumable tab when its lost twin is also open', () => {
+	it.each([
+		[
+			'a provider switch parked its session',
+			{ providerSessions: { codex: { agentSessionId: 'x' } } },
+			{},
+		],
+		['the agent runs over SSH', {}, { sessionSshRemoteConfig: { enabled: true, remoteId: 'r' } }],
+		['the provider cannot restore a deleted transcript', {}, { toolType: 'codex' }],
+	])('does not give a tab a session back when %s', async (_why, tab, agent) => {
+		mockNamedSessions([
+			makeNamed({
+				agentId: (agent as { toolType?: string }).toolType ?? 'claude-code',
+				agentSessionId: 'asid-old',
+				sessionName: 'Leaderboard',
+			}),
+		]);
+		useSessionStore.setState({
+			sessions: [
+				makeSession({
+					id: 's1',
+					...(agent as Partial<Session>),
+					aiTabs: [
+						{
+							id: 't1',
+							starred: true,
+							agentSessionId: null,
+							name: 'Leaderboard',
+							state: 'idle',
+							...tab,
+						},
+					] as never,
+				}),
+			],
+		} as never);
+
+		renderHook(() => useStarredItems({}));
+		await act(async () => {
+			await Promise.resolve();
+		});
+
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
+	});
+
+	it('does not put back a session the provider reports missing after the listing', async () => {
+		mockNamedSessions([makeNamed({ agentSessionId: 'asid-old', sessionName: 'Leaderboard' })]);
+		const withTab = (tab: Record<string, unknown>) =>
+			useSessionStore.setState({
+				sessions: [
+					makeSession({
+						id: 's1',
+						aiTabs: [
+							{ id: 't1', starred: true, name: 'Leaderboard', state: 'idle', ...tab },
+						] as never,
+					}),
+				],
+			} as never);
+		withTab({ agentSessionId: 'asid-old' });
+
+		renderHook(() => useStarredItems({}));
+		await act(async () => {
+			await Promise.resolve();
+		});
+		act(() => withTab({ agentSessionId: null }));
+		act(() => withTab({ agentSessionId: null, hasUnread: true }));
+
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBeNull();
+	});
+
+	it('shows only the resumable tab when its lost twin is also open', async () => {
+		mockNamedSessions([makeNamed({ agentSessionId: 'asid-old', sessionName: 'Leaderboard' })]);
 		useSessionStore.setState({
 			sessions: [
 				makeSession({
@@ -233,6 +302,9 @@ describe('useStarredItems', () => {
 		} as never);
 
 		const { result } = renderHook(() => useStarredItems({}));
+		await act(async () => {
+			await Promise.resolve();
+		});
 
 		expect(result.current.starredItems).toHaveLength(1);
 		expect(result.current.starredItems[0]).toMatchObject({ kind: 'open', tabId: 'live' });

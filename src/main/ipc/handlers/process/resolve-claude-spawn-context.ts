@@ -19,6 +19,7 @@ import {
 	createSshRemoteStoreAdapter,
 } from '../../../utils/ssh-remote-resolver';
 import { restoreTranscriptMirrorTo } from '../../../storage/starred-transcript-mirror';
+import { captureException } from '../../../utils/sentry';
 import { MaestroSettings } from '../persistence';
 import { sanitizeClaudeTranscriptBeforeApiResume } from './claude-transcript-sanitize';
 import type { SpawnProcessConfig } from './spawn-types';
@@ -229,7 +230,12 @@ export async function resolveClaudeSpawnContext(
 				encodeClaudeProjectPath(config.cwd),
 				`${localResumeId}.jsonl`
 			),
-		});
+		}).catch((error) =>
+			// Best effort: the resume still runs, and Claude reports what it finds.
+			captureException(error, {
+				extra: { context: 'restoreBeforeClaudeResume', agentSessionId: localResumeId },
+			})
+		);
 	}
 
 	// Resuming a Claude Code conversation under the API token source? Strip

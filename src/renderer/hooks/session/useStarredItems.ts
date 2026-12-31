@@ -119,9 +119,14 @@ const isUnlinkedStar = (tab: AITab) => !!tab.starred && !!tab.name && !tab.agent
 
 /**
  * Starred tabs that lost their provider session id, paired with the closed
- * session on disk that is the same conversation. Only an unambiguous pair
- * counts: one idle tab and one closed session with that name in the agent.
- * Grok is left out because its sessions also need an account binding.
+ * session on disk that is the same conversation.
+ *
+ * - Local Claude agents only: that resume restores Maestro's copy of a deleted
+ *   transcript, so the id is good even when Claude no longer has the file.
+ * - One starred tab and one closed session with that name in the agent. Anything
+ *   else is a guess.
+ * - Not a tab with a session parked under another provider: a provider switch
+ *   cleared its id on purpose, and its star belongs to that other session.
  */
 function findTabsToRelink(
 	sessions: Session[],
@@ -130,17 +135,18 @@ function findTabsToRelink(
 	return sessions.flatMap((session) => {
 		const tabs = session.aiTabs ?? [];
 		const unlinked = tabs.filter(isUnlinkedStar);
-		if (unlinked.length === 0 || session.toolType === 'grok') return [];
+		if (unlinked.length === 0) return [];
+		if (session.toolType !== 'claude-code' || session.sessionSshRemoteConfig?.enabled) return [];
 		const openIds = new Set(tabs.map((t) => t.agentSessionId));
 		const closed = closedSessions.filter(
 			(c) => !openIds.has(c.agentSessionId) && findParentAgent(sessions, c)?.id === session.id
 		);
 		return unlinked.flatMap((tab) => {
 			if (tab.state === 'busy' || tab.awaitingSessionId) return [];
+			if (Object.values(tab.providerSessions ?? {}).some((slot) => slot?.agentSessionId)) return [];
+			if (tabs.some((t) => t !== tab && t.starred && t.name === tab.name)) return [];
 			const matches = closed.filter((c) => c.sessionName === tab.name);
-			if (matches.length !== 1 || unlinked.filter((t) => t.name === tab.name).length !== 1) {
-				return [];
-			}
+			if (matches.length !== 1) return [];
 			return [
 				{
 					parentSessionId: session.id,
@@ -222,6 +228,10 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 	// had (an account switch after the provider deleted the transcript). Give the
 	// tab its session back, so it is one row and its next message resumes the
 	// conversation instead of starting an empty one.
+	//
+	// Runs only on a fresh disk listing, never on a tab change: a session the
+	// provider has just reported missing can still be in the cached list, and
+	// putting its id back would fail the next message the same way.
 	useEffect(() => {
 		const { sessions } = useSessionStore.getState();
 		for (const link of findTabsToRelink(sessions, starredNamedSessions)) {
@@ -235,7 +245,7 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 				),
 			}));
 		}
-	}, [starredNamedSessions, starredOpenSignature, ownsSession]);
+	}, [starredNamedSessions, ownsSession]);
 
 	// Combine open starred AI tabs with closed starred named sessions into the
 	// flat list rendered by the "Starred Sessions" Left Bar section.
