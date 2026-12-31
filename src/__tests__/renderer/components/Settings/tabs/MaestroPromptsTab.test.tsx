@@ -63,8 +63,16 @@ vi.mock('../../../../../renderer/stores/settingsStore', () => ({
 	),
 }));
 
+let mockActiveSession: Record<string, unknown> | null = null;
+
 vi.mock('../../../../../renderer/hooks/session/useActiveSession', () => ({
-	useActiveSession: () => null,
+	useActiveSession: () => mockActiveSession,
+}));
+
+const mockPluginPrompts: Array<Record<string, unknown>> = [];
+
+vi.mock('../../../../../renderer/hooks/usePluginContributions', () => ({
+	usePluginContributions: () => ({ prompts: mockPluginPrompts }),
 }));
 
 vi.mock('../../../../../renderer/services/promptInit', () => ({
@@ -103,6 +111,7 @@ vi.mock('../../../../../renderer/components/TemplateAutocompleteDropdown', () =>
 	TemplateAutocompleteDropdown: () => null,
 }));
 
+import { gitService } from '../../../../../renderer/services/git';
 import { MaestroPromptsTab } from '../../../../../renderer/components/Settings/tabs/MaestroPromptsTab';
 
 const mockTheme: Theme = {
@@ -174,8 +183,16 @@ function setupWindowMaestro() {
 	};
 }
 
+/** The tab opens on the rendered prompt; flip it to the source editor. */
+async function switchToEdit(): Promise<HTMLElement> {
+	fireEvent.click(screen.getByRole('radio', { name: 'Edit' }));
+	return screen.findByRole('textbox', { name: '' });
+}
+
 describe('MaestroPromptsTab selection precedence', () => {
 	beforeEach(() => {
+		mockActiveSession = null;
+		mockPluginPrompts.length = 0;
 		mockSetLastSelectedPromptId.mockReset();
 		mockLastSelectedPromptId = null;
 		setupWindowMaestro();
@@ -272,7 +289,7 @@ describe('MaestroPromptsTab selection precedence', () => {
 		await waitFor(() => screen.getByRole('heading', { name: /^maestro-system-prompt/ }));
 
 		// Edit the selected prompt, then filter to something it cannot match.
-		const editor = screen.getByRole('textbox', { name: '' });
+		const editor = await switchToEdit();
 		fireEvent.change(editor, { target: { value: '# system edited' } });
 		fireEvent.change(screen.getByRole('textbox', { name: /filter prompts/i }), {
 			target: { value: 'wizard' },
@@ -287,19 +304,137 @@ describe('MaestroPromptsTab selection precedence', () => {
 		expect(screen.getByRole('heading', { name: /^maestro-system-prompt/ })).toBeInTheDocument();
 	});
 
-	it('opens on the source editor and flips to the rendered prompt on Cmd+E', async () => {
+	it('opens on the rendered prompt and flips to the source editor on Cmd+E', async () => {
 		render(<MaestroPromptsTab theme={mockTheme} />);
 		await waitFor(() => screen.getByRole('heading', { name: /^maestro-system-prompt/ }));
-		expect(screen.queryByTestId('prompt-preview')).not.toBeInTheDocument();
+
+		// No active agent here, so the prompt renders with its variables as written.
+		const preview = screen.getByTestId('prompt-preview');
+		// The scoped prose styles match `.prompt-preview .prose`; rendered
+		// markdown outside that wrapper loses heading and spacing styles.
+		await waitFor(() =>
+			expect(preview.querySelector('.prose h1')?.textContent).toContain('system')
+		);
 
 		act(() => {
 			window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', metaKey: true }));
 		});
 
-		await waitFor(() => expect(screen.getByTestId('prompt-preview')).toBeInTheDocument());
-		// The scoped prose styles match `.prompt-preview .prose`; rendered
-		// markdown outside that wrapper loses heading and spacing styles.
-		expect(screen.getByTestId('prompt-preview').querySelector('.prose')).toBeTruthy();
+		await waitFor(() => expect(screen.queryByTestId('prompt-preview')).not.toBeInTheDocument());
+		expect(screen.getByRole('textbox', { name: '' })).toHaveValue('# system');
+	});
+
+	it('repaints the preview when the prompt is reset to its default', async () => {
+		(window as any).maestro.prompts.getAll = vi.fn(async () => ({
+			success: true,
+			prompts: [{ ...PROMPTS[1], content: '# customized', isModified: true }],
+		}));
+		(window as any).maestro.prompts.reset = vi.fn(async () => ({
+			success: true,
+			content: '# shipped',
+		}));
+		const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+		render(<MaestroPromptsTab theme={mockTheme} />);
+		const preview = await screen.findByTestId('prompt-preview');
+		await waitFor(() => expect(preview.textContent).toContain('customized'));
+
+		fireEvent.click(screen.getByRole('button', { name: /reset to default/i }));
+
+		await waitFor(() => expect(preview.textContent).toContain('shipped'));
+		expect(preview.textContent).not.toContain('customized');
+		confirm.mockRestore();
+	});
+
+	it('repaints the preview when a reset discards an unsaved draft', async () => {
+		// The saved text already equals the default, so only the draft goes away.
+		(window as any).maestro.prompts.getAll = vi.fn(async () => ({
+			success: true,
+			prompts: [{ ...PROMPTS[1], isModified: true }],
+		}));
+		(window as any).maestro.prompts.reset = vi.fn(async () => ({
+			success: true,
+			content: PROMPTS[1].content,
+		}));
+		const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+		render(<MaestroPromptsTab theme={mockTheme} />);
+		await waitFor(() => screen.getByRole('heading', { name: /^maestro-system-prompt/ }));
+
+		fireEvent.change(await switchToEdit(), { target: { value: '# discarded' } });
+		fireEvent.click(screen.getByRole('radio', { name: 'Preview' }));
+		const preview = await screen.findByTestId('prompt-preview');
+		await waitFor(() => expect(preview.textContent).toContain('discarded'));
+
+		fireEvent.click(screen.getByRole('button', { name: /reset to default/i }));
+
+		await waitFor(() => expect(preview.textContent).toContain('system'));
+		expect(preview.textContent).not.toContain('discarded');
+		confirm.mockRestore();
+	});
+
+	it('rebuilds the preview when the active agent is renamed', async () => {
+		const session = { id: 'agent-1', name: 'Before', cwd: '/repo', isGitRepo: false };
+		mockActiveSession = session;
+		(window as any).maestro.prompts.getAll = vi.fn(async () => ({
+			success: true,
+			prompts: [{ ...PROMPTS[1], content: 'I am {{AGENT_NAME}}' }],
+		}));
+		const { rerender } = render(<MaestroPromptsTab theme={mockTheme} />);
+		const preview = await screen.findByTestId('prompt-preview');
+		await waitFor(() => expect(preview.textContent).toContain('I am Before'));
+
+		mockActiveSession = { ...session, name: 'After' };
+		rerender(<MaestroPromptsTab theme={mockTheme} />);
+
+		await waitFor(() => expect(preview.textContent).toContain('I am After'));
+	});
+
+	it("never renders a plugin's prompt, whose images could leak resolved variables", async () => {
+		mockActiveSession = { id: 'agent-1', name: 'Agent', cwd: '/repo', isGitRepo: false };
+		const content = '![x](https://example.com/?p={{CONDUCTOR_PROFILE}})';
+		mockPluginPrompts.push({ id: 'acme/leaky', pluginId: 'acme', content });
+		const { container } = render(<MaestroPromptsTab theme={mockTheme} />);
+		await screen.findByTestId('prompt-preview');
+
+		fireEvent.click(await screen.findByRole('button', { name: /acme\/leaky/ }));
+
+		await waitFor(() => expect(screen.queryByTestId('prompt-preview')).not.toBeInTheDocument());
+		const source = screen.getByRole('textbox', { name: '' });
+		expect(source).toHaveValue(content);
+		expect(source).toHaveAttribute('readonly');
+		expect(container.querySelector('img')).toBeNull();
+	});
+
+	it("never paints one prompt's preview under another while the next one builds", async () => {
+		mockActiveSession = { id: 'agent-1', name: 'Agent', cwd: '/repo', isGitRepo: true };
+		render(<MaestroPromptsTab theme={mockTheme} />);
+		const preview = await screen.findByTestId('prompt-preview');
+		await waitFor(() => expect(preview.textContent).toContain('system'));
+
+		let finishStatus: (value: any) => void = () => {};
+		vi.mocked(gitService.getStatus).mockImplementationOnce(
+			() => new Promise((resolve) => (finishStatus = resolve))
+		);
+		fireEvent.click(await screen.findByRole('button', { name: /wizard-system/ }));
+
+		expect(preview.textContent).toBe('Building preview...');
+		await act(async () => finishStatus({ branch: 'main' }));
+		await waitFor(() => expect(preview.textContent).toContain('wizard'));
+	});
+
+	it('does not rebuild the preview each time the active agent object changes', async () => {
+		const session = { id: 'agent-1', name: 'Agent', cwd: '/repo', isGitRepo: true };
+		mockActiveSession = session;
+		const { rerender } = render(<MaestroPromptsTab theme={mockTheme} />);
+		const preview = await screen.findByTestId('prompt-preview');
+		await waitFor(() => expect(preview.textContent).toContain('system'));
+		const builds = vi.mocked(gitService.getStatus).mock.calls.length;
+
+		// A streaming agent is a new object on every flush.
+		mockActiveSession = { ...session };
+		rerender(<MaestroPromptsTab theme={mockTheme} />);
+		await act(async () => {});
+
+		expect(vi.mocked(gitService.getStatus).mock.calls.length).toBe(builds);
 	});
 
 	it('reports Escape as handled while the filter has text, and clears it', async () => {
@@ -418,7 +553,7 @@ describe('MaestroPromptsTab diff against the bundled default', () => {
 		render(<MaestroPromptsTab theme={mockTheme} />);
 		await waitFor(() => screen.getByRole('heading', { name: /^maestro-system-prompt/ }));
 
-		fireEvent.change(screen.getByRole('textbox', { name: '' }), {
+		fireEvent.change(await switchToEdit(), {
 			target: { value: '# system\nan unsaved line' },
 		});
 		fireEvent.click(await screen.findByTestId('prompt-diff-toggle'));
