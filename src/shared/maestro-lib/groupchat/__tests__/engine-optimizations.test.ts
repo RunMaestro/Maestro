@@ -865,4 +865,28 @@ describe('group chat engine performance optimizations', () => {
 		const modEntries = recordedTypes.filter((e) => e.participantName === 'Moderator');
 		expect(modEntries[modEntries.length - 1]?.type).toBe('response');
 	});
+
+	it('logs partial reply text once when a participant turn is stopped by Stop All without triggering synthesis', async () => {
+		const { engine, launcher } = buildEngine();
+		await engine.spawnModerator(chat);
+
+		await engine.routeModeratorResponse(chat.id, '@Backend write numbers 1 to 400', launcher);
+		const procId = spawns[0].processId;
+
+		// Stop All clears active participant session and pending set
+		engine.clearActiveParticipantTaskSession(chat.id, 'Backend');
+		engine.clearPendingParticipants(chat.id);
+
+		// Stopped process exits with partial streamed output -> logged once per B1, zero synthesis
+		await engine.turnEnded(
+			{ processId: procId, text: '1\n2\n3\n4', rawOutput: '1\n2\n3\n4', exitCode: null },
+			launcher
+		);
+
+		const logMessages = await readLog(chat.logPath);
+		const backendReplies = logMessages.filter((m) => m.from === 'Backend');
+		expect(backendReplies).toHaveLength(1);
+		expect(backendReplies[0].content).toBe('1\n2\n3\n4');
+		expect(spawns.filter((s) => s.debugLabel?.includes('synthesis'))).toHaveLength(0);
+	});
 });

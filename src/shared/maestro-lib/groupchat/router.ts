@@ -3912,13 +3912,39 @@ ${taskBlock}`;
 		const currentRoundGen = roundGeneration.get(groupChatId) ?? 0;
 		const activeProcessId = getParticipantSessionId(groupChatId, participantName);
 
-		// Ignore delayed exits from stopped, timed-out, or superseded participant turns
-		// before mutating UI state, active session tracking, pending sets, or recovery.
-		if (
+		// If a replacement turn is already active for this participant, ignore the
+		// delayed exit completely so it can never touch the replacement round.
+		if (activeProcessId !== undefined && activeProcessId !== end.processId) {
+			stoppedParticipantTurns.delete(end.processId);
+			return;
+		}
+
+		// A stopped/cancelled turn with no replacement running still preserves B1
+		// (any partial text already streamed is logged once to the room), but must
+		// NOT touch UI state, pending sets, watermarks, recovery, or synthesis.
+		const wasStoppedOrCancelled =
 			stoppedParticipantTurns.delete(end.processId) ||
-			(pRoundGen !== undefined && pRoundGen !== currentRoundGen) ||
-			(activeProcessId !== undefined && activeProcessId !== end.processId)
-		) {
+			(pRoundGen !== undefined && pRoundGen !== currentRoundGen);
+		if (wasStoppedOrCancelled) {
+			const hasPartialOutput = Boolean(end.rawOutput) || Boolean(end.text);
+			if (hasPartialOutput) {
+				try {
+					const chat = await loadGroupChat(groupChatId);
+					const providerId = chat?.participants.find((p) => p.name === participantName)?.agentId;
+					const parsedText = end.text ?? end.readText?.(providerId) ?? '';
+					if (parsedText.trim()) {
+						await routeAgentResponse(groupChatId, participantName, parsedText);
+					}
+				} catch (err) {
+					if (!isExpectedRoutingFailure(err)) {
+						logger.warn(
+							'[GroupChat] Failed to log partial output from stopped participant turn',
+							'ProcessListener',
+							{ error: String(err), groupChatId, participant: participantName }
+						);
+					}
+				}
+			}
 			return;
 		}
 
