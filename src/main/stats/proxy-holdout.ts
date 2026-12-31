@@ -45,14 +45,18 @@ interface EnrolledRow {
 	conversations: number;
 }
 
-interface ConversationRow {
+/** The requests of one conversation that one model answered. */
+interface ConversationModelRow {
+	conversation_key: string;
 	route: string;
 	effective_mode: string | null;
 	holdout_arm: string;
+	provider_model: string | null;
 	requests: number;
 	input_tokens: number;
 	cache_read_tokens: number;
 	cache_write_tokens: number;
+	cache_write_1h_tokens: number;
 	output_tokens: number;
 }
 
@@ -60,7 +64,9 @@ interface ConversationRow {
  * One result per provider route and compress mode that has a conversation in the
  * test since `startTime`, most conversations first. A conversation counts from its
  * first request with something to shorten, and only over the requests whose answer
- * named a usage.
+ * named a usage. Its counts are summed for each model, because models differ in
+ * price. A cache write the answer did not split counts as a 1-hour one, the kind
+ * Claude Code makes.
  */
 export function getProxyHoldout(db: Database.Database, startTime: number): ProxyHoldoutResult[] {
 	const enrolledRows = getStmt(
@@ -83,13 +89,17 @@ export function getProxyHoldout(db: Database.Database, startTime: number): Proxy
         WHERE started_at >= ? AND holdout_arm IS NOT NULL AND holdout_touched = 1
         GROUP BY conversation_key, route, effective_mode
       )
-      SELECT r.route,
+      SELECT r.conversation_key,
+             r.route,
              r.effective_mode,
              r.holdout_arm,
+             r.provider_model,
              COUNT(*) AS requests,
              SUM(r.provider_input_tokens) AS input_tokens,
              SUM(r.provider_cache_read_tokens) AS cache_read_tokens,
              SUM(r.provider_cache_write_tokens) AS cache_write_tokens,
+             SUM(COALESCE(r.provider_cache_write_1h_tokens, r.provider_cache_write_tokens))
+               AS cache_write_1h_tokens,
              SUM(r.provider_output_tokens) AS output_tokens
       FROM touched t
       JOIN proxy_requests r
@@ -98,15 +108,15 @@ export function getProxyHoldout(db: Database.Database, startTime: number): Proxy
        AND r.effective_mode = t.effective_mode
        AND r.started_at >= t.since
       WHERE r.holdout_arm IS NOT NULL AND r.provider_input_tokens IS NOT NULL
-      GROUP BY r.conversation_key, r.route, r.effective_mode, r.holdout_arm
+      GROUP BY r.conversation_key, r.route, r.effective_mode, r.holdout_arm, r.provider_model
     `
-	).all(startTime) as ConversationRow[];
+	).all(startTime) as ConversationModelRow[];
 
 	interface Group {
 		route: string;
 		mode: ProxyEffectiveMode;
 		enrolled: Record<ProxyHoldoutArm, number>;
-		conversations: ProxyHoldoutConversation[];
+		conversations: Map<string, ProxyHoldoutConversation>;
 	}
 	const groups = new Map<string, Group>();
 	// Open text in the table: a mode or an arm another build wrote joins no group.
@@ -125,7 +135,7 @@ export function getProxyHoldout(db: Database.Database, startTime: number): Proxy
 				route: row.route,
 				mode,
 				enrolled: { compressed: 0, 'held-out': 0 },
-				conversations: [],
+				conversations: new Map(),
 			};
 			groups.set(id, group);
 		}
@@ -138,12 +148,20 @@ export function getProxyHoldout(db: Database.Database, startTime: number): Proxy
 	}
 	for (const row of conversationRows) {
 		const at = locate(row);
-		at?.group.conversations.push({
-			arm: at.arm,
+		if (!at) continue;
+		const id = `${at.arm}\n${row.conversation_key}`;
+		let conversation = at.group.conversations.get(id);
+		if (!conversation) {
+			conversation = { arm: at.arm, usage: [] };
+			at.group.conversations.set(id, conversation);
+		}
+		conversation.usage.push({
+			model: row.provider_model,
 			requests: Number(row.requests),
 			inputTokens: Number(row.input_tokens),
 			cacheReadTokens: Number(row.cache_read_tokens),
 			cacheWriteTokens: Number(row.cache_write_tokens),
+			cacheWrite1hTokens: Number(row.cache_write_1h_tokens),
 			outputTokens: Number(row.output_tokens),
 		});
 	}
@@ -151,6 +169,8 @@ export function getProxyHoldout(db: Database.Database, startTime: number): Proxy
 	const size = ({ arms }: ProxyHoldoutResult): number =>
 		arms.compressed.enrolled + arms['held-out'].enrolled;
 	return [...groups.values()]
-		.map(compareProxyHoldout)
+		.map((group) =>
+			compareProxyHoldout({ ...group, conversations: [...group.conversations.values()] })
+		)
 		.sort((a, b) => size(b) - size(a) || a.route.localeCompare(b.route));
 }

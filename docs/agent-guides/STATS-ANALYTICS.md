@@ -211,7 +211,7 @@ throws on a mismatch, drops the old table, renames the new one into place and re
 inside the runner's one transaction. `CREATE_LOCAL_MODEL_RUNS_SQL` is the current shape, so a fresh database
 has nothing to rebuild.
 
-#### `proxy_requests` (Migration v18; `routed_to` v19, provider counts v23, telemetry v24, holdout test v29)
+#### `proxy_requests` (Migration v18; `routed_to` v19, provider counts v23, telemetry v24, holdout test v29, pricing v30)
 
 One row per model request the Maestro token proxy carried that held a message list. Written by
 `recordProxyRequest()` (`src/main/stats/proxy-requests.ts`) from `proxyRequestFromLog()`:
@@ -243,6 +243,7 @@ One row per model request the Maestro token proxy carried that held a message li
 | `provider_cache_write_reportedness`, `provider_output_reportedness`         | TEXT             | The same, for cache writes and output (v24)                                                           |
 | `conversation_key`                                                          | TEXT             | A hash of the client's conversation id (v29)                                                          |
 | `holdout_arm`, `holdout_touched`                                            | TEXT, INTEGER    | The holdout test: `compressed` or `held-out`, and 1 when the request held something to shorten (v29)  |
+| `provider_model`, `provider_cache_write_1h_tokens`                          | TEXT, INTEGER    | The model that answered; the 1-hour part of its cache write (v30). NULL is unknown                    |
 
 **Indexes**: `started_at`, compound `(agent_id, started_at)`
 
@@ -413,6 +414,7 @@ Defined in `src/main/stats/migrations.ts`. Migrations are sequential and recorde
 | v27     | Add `refusal_events` table, and stamp `_meta.refusals_since`                                                               |
 | v28     | Add `pianola_events` table                                                                                                 |
 | v29     | Add the conversation and holdout test columns to `proxy_requests`                                                          |
+| v30     | Add the answering model and the 1-hour cache write to `proxy_requests`                                                     |
 
 To add a new migration:
 

@@ -133,6 +133,9 @@ describe('proxy-requests', () => {
 				// No conversation, so no place in the holdout test.
 				null,
 				null,
+				null,
+				// No answer named a model or split a cache write.
+				null,
 				null
 			);
 		});
@@ -198,6 +201,9 @@ describe('proxy-requests', () => {
 				// Nor is it in the holdout test.
 				null,
 				null,
+				null,
+				// No answer named a model or split a cache write.
+				null,
 				null
 			);
 		});
@@ -243,7 +249,8 @@ describe('proxy-requests', () => {
 				'derived',
 				'not-applicable',
 				'reported',
-				...Array<null>(3).fill(null),
+				// No holdout test, and nothing that prices the counts.
+				...Array<null>(5).fill(null),
 			]);
 		});
 
@@ -306,14 +313,14 @@ describe('proxy-requests', () => {
 				.map((column) => column.trim());
 			const placeholders = /VALUES\s*\(([^)]*)\)/.exec(sql)![1].split(',');
 
-			expect(columns).toHaveLength(42);
-			expect(new Set(columns).size).toBe(42);
-			expect(placeholders).toHaveLength(42);
-			expect(mockStatement.run.mock.calls[0]).toHaveLength(42);
+			expect(columns).toHaveLength(44);
+			expect(new Set(columns).size).toBe(44);
+			expect(placeholders).toHaveLength(44);
+			expect(mockStatement.run.mock.calls[0]).toHaveLength(44);
 			for (const column of ['id', 'blocks_compressed', 'effective_mode', 'blocks_model_failed']) {
 				expect(columns).toContain(column);
 			}
-			expect(columns.slice(-7, -3)).toEqual([
+			expect(columns.slice(-9, -5)).toEqual([
 				'provider_input_reportedness',
 				'provider_cache_read_reportedness',
 				'provider_cache_write_reportedness',

@@ -732,6 +732,13 @@ export interface TokenProxyProviderUsage {
 	cacheWriteTokens: number;
 	outputTokens: number;
 	reportedness?: ProxyProviderReportedness;
+	/** The model that answered. Absent when the answer named none. */
+	model?: string;
+	/**
+	 * The part of `cacheWriteTokens` with a 1-hour life. Absent when the answer did
+	 * not split its cache write, which is not a zero.
+	 */
+	cacheWrite1hTokens?: number;
 }
 
 // ---------------------------------------------------------------------------

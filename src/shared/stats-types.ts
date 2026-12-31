@@ -827,6 +827,17 @@ export interface ProxyRequest {
 	 */
 	providerUsageReportedness?: ProxyProviderReportedness;
 	/**
+	 * The model that answered, from the answer the counts above came from. Absent
+	 * when it named none, and on a row that predates it.
+	 */
+	providerModel?: string;
+	/**
+	 * The part of `providerCacheWriteTokens` with a 1-hour life, which Anthropic
+	 * bills at a higher rate. Absent when the answer did not split its cache write,
+	 * and on a row that predates it: unknown, never zero.
+	 */
+	providerCacheWrite1hTokens?: number;
+	/**
 	 * A hash of the id the client gave its conversation. Absent when it gave none,
 	 * when the proxy did not read the body, and on a row that predates it.
 	 */
@@ -1158,4 +1169,4 @@ export interface PianolaEvent {
 /**
  * Database schema version for migrations
  */
-export const STATS_DB_VERSION = 29;
+export const STATS_DB_VERSION = 30;

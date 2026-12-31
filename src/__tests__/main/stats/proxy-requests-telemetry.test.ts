@@ -159,11 +159,13 @@ describe.skipIf(!canLoadNodeSqlite())('the proxy request writer on the real v23 
 				conversationKey: 'c'.repeat(32),
 				holdoutArm: 'held-out',
 				holdoutTouched: true,
+				providerModel: 'claude-opus-5-6',
+				providerCacheWrite1hTokens: 30,
 			})
 		);
 
 		const row = stored(db, id);
-		expect(columns).toHaveLength(42);
+		expect(columns).toHaveLength(44);
 		// A column the INSERT does not name would be NULL here.
 		expect(columns.filter((column) => row[column] === null)).toEqual([]);
 	});

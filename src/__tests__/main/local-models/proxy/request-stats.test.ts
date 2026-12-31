@@ -657,6 +657,22 @@ describe('proxyRequestFromLog: how the provider’s counts were given', () => {
 		expect(readings(row)).toEqual(['derived', 'reported', 'not-applicable', 'reported']);
 	});
 
+	it('stores what prices the counts when the answer named it, and nothing when it did not', () => {
+		const priced = proxyRequestFromLog(
+			logEntry({
+				providerUsage: { ...OPENAI_SPLIT, model: 'claude-opus-5-6', cacheWrite1hTokens: 0 },
+			})
+		);
+		expect(priced).toMatchObject({
+			providerModel: 'claude-opus-5-6',
+			providerCacheWrite1hTokens: 0,
+		});
+
+		const row = proxyRequestFromLog(logEntry({ providerUsage: OPENAI_SPLIT }));
+		expect(row).not.toHaveProperty('providerModel');
+		expect(row).not.toHaveProperty('providerCacheWrite1hTokens');
+	});
+
 	it('does not present a default zero as a measured class', () => {
 		const row = proxyRequestFromLog(logEntry({ providerUsage: OUTPUT_ONLY }))!;
 

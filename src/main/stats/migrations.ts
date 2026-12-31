@@ -48,6 +48,7 @@ import {
 	ADD_PROXY_REQUEST_ROUTED_TO_COLUMN_SQL,
 	ADD_PROXY_REQUEST_PROVIDER_USAGE_COLUMNS,
 	ADD_PROXY_REQUEST_HOLDOUT_COLUMNS,
+	ADD_PROXY_REQUEST_PRICING_COLUMNS,
 	ADD_PROXY_REQUEST_TELEMETRY_COLUMNS,
 	CREATE_S1_DECISIONS_SQL,
 	CREATE_S1_DECISIONS_INDEXES_SQL,
@@ -284,6 +285,15 @@ function getMigrations(): Migration[] {
 			up: (db) => migrateV29(db),
 			isApplied: (db) =>
 				ADD_PROXY_REQUEST_HOLDOUT_COLUMNS.every(({ name }) =>
+					hasColumn(db, 'proxy_requests', name)
+				),
+		},
+		{
+			version: 30,
+			description: 'Add the answering model and the 1-hour cache write to proxy_requests',
+			up: (db) => migrateV30(db),
+			isApplied: (db) =>
+				ADD_PROXY_REQUEST_PRICING_COLUMNS.every(({ name }) =>
 					hasColumn(db, 'proxy_requests', name)
 				),
 		},
@@ -838,6 +848,19 @@ function migrateV29(db: Database.Database): void {
 	}
 	runStatements(db, CREATE_PROXY_REQUESTS_CONVERSATION_INDEX_SQL);
 	logger.debug('Added holdout columns to proxy_requests', LOG_CONTEXT);
+}
+
+/**
+ * Migration v30: proxy_requests gains what it takes to price a request: the model
+ * that answered and the 1-hour part of its cache write. Added bare like v24: an
+ * earlier row stays NULL, which the holdout test prices by fixed ratios and counts.
+ */
+function migrateV30(db: Database.Database): void {
+	for (const { name, type } of ADD_PROXY_REQUEST_PRICING_COLUMNS) {
+		if (hasColumn(db, 'proxy_requests', name)) continue;
+		db.prepare(`ALTER TABLE proxy_requests ADD COLUMN ${name} ${type}`).run();
+	}
+	logger.debug('Added pricing columns to proxy_requests', LOG_CONTEXT);
 }
 
 /**

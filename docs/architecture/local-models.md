@@ -3247,6 +3247,7 @@ Stats migration v18 adds one table. `proxyRequestFromLog()` in
 | `provider_*_reportedness`                               | How each provider count got its number (v24)                                                        |
 | `conversation_key`                                      | A hash of the client's conversation id (v29)                                                        |
 | `holdout_arm`, `holdout_touched`                        | The conversation's arm in the holdout test, and whether the request held something to shorten (v29) |
+| `provider_model`, `provider_cache_write_1h_tokens`      | The model that answered, and the 1-hour part of the cache write (v30)                               |
 
 **The holdout test** (`tokenProxyHoldout`, off by default) measures whether compression lowers what
 the provider counts. `proxy/holdout.ts` gives a conversation its arm once, from a hash of the id in
@@ -3257,7 +3258,12 @@ result in the held-out one (`skip_reason` is `held-out`), so both wait equally l
 `holdout_touched` says what would have been shortened. `src/main/stats/proxy-holdout.ts` sums each
 conversation from its first touched request, and `compareProxyHoldout()` in
 `src/shared/local-models/token-proxy-holdout.ts` turns the sums into a ratio of mean costs with a 99%
-interval, per route and mode. The unit is the conversation and not the request, because the known
+interval, per route and mode. `holdoutUsageCost()` prices each model's sums through
+`resolveModelPricing()`, with the 1-hour part of a cache write at its own rate (a write the answer did
+not split counts as 1-hour). The stored input is already uncached, so it turns
+`CACHE_READ_SUBSET_OF_INPUT` off. A row with no `provider_model` keeps the fixed ratios (cache read
+0.1x input; cache write 2x for Anthropic and 0 for OpenAI; output 5x and 6x) on the input price of an
+unknown model, and the report counts those rows. The unit is the conversation and not the request, because the known
 way for compression to lose is more requests. The arms carry no cost of the retrieve tool's own
 definition: both have it.
 

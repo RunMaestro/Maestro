@@ -457,9 +457,10 @@ export const CREATE_LOCAL_MODEL_RUNS_AGENT_INDEX_SQL = `
  * was sent to in place of the provider, and NULL for every other request. The
  * `provider_*_tokens` columns (migration v23) are what the provider counted.
  * The next fourteen columns (migration v24) are the telemetry facts of the
- * `ProxyRequest` contract: see `ADD_PROXY_REQUEST_TELEMETRY_COLUMNS`. The last
+ * `ProxyRequest` contract: see `ADD_PROXY_REQUEST_TELEMETRY_COLUMNS`. The next
  * three (migration v29) are the holdout test's: see
- * `ADD_PROXY_REQUEST_HOLDOUT_COLUMNS`.
+ * `ADD_PROXY_REQUEST_HOLDOUT_COLUMNS`. The last two (migration v30) are what a
+ * price needs: see `ADD_PROXY_REQUEST_PRICING_COLUMNS`.
  */
 export const CREATE_PROXY_REQUESTS_SQL = `
   CREATE TABLE IF NOT EXISTS proxy_requests (
@@ -504,7 +505,9 @@ export const CREATE_PROXY_REQUESTS_SQL = `
     provider_output_reportedness TEXT,
     conversation_key TEXT,
     holdout_arm TEXT,
-    holdout_touched INTEGER
+    holdout_touched INTEGER,
+    provider_model TEXT,
+    provider_cache_write_1h_tokens INTEGER
   )
 `;
 
@@ -588,6 +591,21 @@ export const ADD_PROXY_REQUEST_HOLDOUT_COLUMNS = [
 	{ name: 'conversation_key', type: 'TEXT' },
 	{ name: 'holdout_arm', type: 'TEXT' },
 	{ name: 'holdout_touched', type: 'INTEGER' },
+] as const;
+
+/**
+ * Migration v30: what it takes to price the `provider_*_tokens` of a request.
+ * NULL on every earlier row, and NULL means UNKNOWN: no model is guessed from an
+ * agent's setting, and no cache write is assumed to be all of one kind.
+ *
+ *   - `provider_model` is the model that answered, as the answer named it.
+ *   - `provider_cache_write_1h_tokens` is the part of
+ *     `provider_cache_write_tokens` with a 1-hour life. OpenAI has none, so its
+ *     rows hold NULL.
+ */
+export const ADD_PROXY_REQUEST_PRICING_COLUMNS = [
+	{ name: 'provider_model', type: 'TEXT' },
+	{ name: 'provider_cache_write_1h_tokens', type: 'INTEGER' },
 ] as const;
 
 /**
