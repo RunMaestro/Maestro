@@ -992,6 +992,56 @@ describe('groomContext', () => {
 		expect((rejection as Error).name).toBe('Error');
 	});
 
+	describe('a reply in a turn the provider flagged as an error', () => {
+		const flagged = {
+			type: 'unknown',
+			message: 'the whole reply',
+			parsedJson: { type: 'result', subtype: 'success', is_error: true, result: 'the whole reply' },
+		};
+		const run = (error: unknown, acceptFlaggedReply?: (reply: string) => boolean) => {
+			mockPM.spawn = vi.fn((config: Record<string, unknown>) => {
+				const sessionId = config.sessionId as string;
+				setTimeout(() => {
+					mockPM._emitData(sessionId, 'narration');
+					mockPM._emitError(sessionId, error);
+					mockPM._emitExit(sessionId, 1);
+				}, 10);
+				return { pid: 12345, success: true };
+			});
+			return groomContext(
+				{
+					projectRoot: '/project',
+					agentType: 'claude-code',
+					prompt: 'summarize',
+					acceptFlaggedReply,
+				},
+				mockPM,
+				createMockAgentDetector(agent)
+			);
+		};
+
+		it('resolves with that reply alone when the caller accepts it', async () => {
+			const accept = vi.fn(() => true);
+			const result = await run(flagged, accept);
+			expect(accept).toHaveBeenCalledWith('the whole reply');
+			expect(result.response).toBe('the whole reply');
+			expect(getActiveGroomingSessionCount()).toBe(0);
+		});
+
+		it('rejects when the caller refuses it, or set no check', async () => {
+			await expect(run(flagged, () => false)).rejects.toThrow('Grooming error: the whole reply');
+			await expect(run(flagged)).rejects.toThrow('Grooming error: the whole reply');
+		});
+
+		it('never offers an error that carries no result envelope', async () => {
+			const accept = vi.fn(() => true);
+			await expect(run({ type: 'auth_expired', message: 'Sign in' }, accept)).rejects.toThrow(
+				'Grooming error: Sign in'
+			);
+			expect(accept).not.toHaveBeenCalled();
+		});
+	});
+
 	it('uses custom timeout when provided', async () => {
 		const detector = createMockAgentDetector(agent);
 

@@ -857,6 +857,7 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	getWindowForSession,
 	deliverCadenza: (...args) => (deliverCadenzaFn ? deliverCadenzaFn(...args) : false),
 	getProcessManager: () => processManager,
+	getAgentDetector: () => agentDetector,
 	getCueEngine: () => getOrCreateCueEngine(),
 	// Cue writes refuse while Maestro Cue is off (the IPC handlers do the same),
 	// so `maestro-cli cue trigger|enable|disable` cannot act on a disabled

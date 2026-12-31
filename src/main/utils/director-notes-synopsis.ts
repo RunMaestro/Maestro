@@ -12,8 +12,12 @@ import type { AgentConfigsData } from '../stores/types';
 import type { ProcessManager } from '../process-manager';
 import type { AgentDetector } from '../agents';
 import type { getHistoryManager } from '../history-manager';
-import type { SynopsisProviderChoice } from '../../shared/directorNotesProvider';
+import {
+	isAutoSynopsisProvider,
+	type SynopsisProviderChoice,
+} from '../../shared/directorNotesProvider';
 import type {
+	SynopsisOptions,
 	SynopsisProgressUpdate,
 	SynopsisResult,
 	SynopsisStats,
@@ -47,6 +51,31 @@ export function readConfiguredIdealEndState(settingsStore: {
 }): string {
 	const dn = (settingsStore.get('directorNotesSettings') ?? {}) as Record<string, unknown>;
 	return typeof dn.idealEndState === 'string' ? dn.idealEndState : '';
+}
+
+/**
+ * The binary, arguments and environment the user configured for Director's Notes,
+ * for a caller that names only a provider (`maestro-cli`). They belong to the
+ * MANUAL provider pick, so a run under auto-selection or on another provider gets
+ * none: one provider's path or arguments on a different binary is worse than nothing.
+ */
+export function readConfiguredSynopsisOverrides(
+	settingsStore: { get: (key: 'directorNotesSettings') => unknown },
+	provider: SynopsisProviderChoice
+): Pick<SynopsisOptions, 'customPath' | 'customArgs' | 'customEnvVars'> {
+	const dn = (settingsStore.get('directorNotesSettings') ?? {}) as Partial<SynopsisOptions>;
+	if (isAutoSynopsisProvider(provider) || provider !== (dn.provider ?? 'claude-code')) return {};
+	return {
+		customPath: dn.customPath,
+		customArgs: dn.customArgs,
+		customEnvVars: dn.customEnvVars,
+	};
+}
+
+/** Whether a reply holds a whole, valid narrative with something in it. */
+function isCompleteNarrative(reply: string): boolean {
+	const parsed = parseDirectorNotesNarrative(reply);
+	return parsed.ok && parsed.narrative.sections.length > 0;
 }
 
 /**
@@ -194,6 +223,7 @@ export async function generateDirectorNotesSynopsis(
 				...(customArgs !== undefined ? { sessionCustomArgs: customArgs } : {}),
 				...(customEnvVars !== undefined ? { sessionCustomEnvVars: customEnvVars } : {}),
 				agentConfigValues: dnAgentConfigValues,
+				acceptFlaggedReply: isCompleteNarrative,
 				...(onProgress ? { onProgress } : {}),
 			},
 			processManager,
