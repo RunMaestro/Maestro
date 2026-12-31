@@ -68,6 +68,8 @@ export interface DispatchCallbackServiceDeps {
 		since: number,
 		scope: DispatchTargetOutputScope
 	) => Promise<string | undefined> | string | undefined;
+	/** Whether a queued message has not started yet (see DispatchCallbackRegistryDeps). */
+	isItemQueued?: (agentId: string, queueItemId: string) => boolean;
 	/** Display name lookup for {{DISPATCH_TARGET_NAME}} at fire time. */
 	logger?: {
 		info: (msg: string, context?: string) => void;
@@ -95,6 +97,7 @@ export function initDispatchCallbacks(deps: DispatchCallbackServiceDeps): Dispat
 
 	registry = new DispatchCallbackRegistry({
 		autoRunRunningSince: (agentId) => tracker.getRunningSince(agentId),
+		isItemQueued: deps.isItemQueued,
 		onFire: (fire) => {
 			void deliverCallback(fire, deps);
 		},

@@ -33,12 +33,15 @@ interface Harness {
 	runTimers: () => void;
 	/** Delays (ms) of the timers queued and not yet run, in queue order. */
 	pendingDelays: () => number[];
+	/** Queue item ids that have not started yet. */
+	queued: Set<string>;
 }
 
 function makeHarness(opts: { graceMs?: number } = {}): Harness {
 	let now = 1_000_000;
 	let autoRunSince: number | undefined;
 	const fires: DispatchCallbackFire[] = [];
+	const queuedItems = new Set<string>();
 	const pending: Array<{ id: number; fn: () => void; delayMs: number }> = [];
 	let timerId = 0;
 
@@ -49,6 +52,7 @@ function makeHarness(opts: { graceMs?: number } = {}): Harness {
 			return () => `cb_${++n}`;
 		})(),
 		autoRunRunningSince: () => autoRunSince,
+		isItemQueued: (agentId, itemId) => agentId === TARGET && queuedItems.has(itemId),
 		onFire: (fire) => fires.push(fire),
 		graceMs: opts.graceMs ?? 3000,
 		setTimeoutFn: ((fn: () => void, delayMs: number) => {
@@ -79,6 +83,7 @@ function makeHarness(opts: { graceMs?: number } = {}): Harness {
 			for (const p of queued) p.fn();
 		},
 		pendingDelays: () => pending.map((p) => p.delayMs),
+		queued: queuedItems,
 	};
 }
 
@@ -338,6 +343,88 @@ describe('DispatchCallbackRegistry', () => {
 			h.registry.noteExit(KEY, 0);
 			h.runTimers();
 			expect(h.fires).toHaveLength(0);
+		});
+	});
+
+	describe('a message queued behind others on the same tab', () => {
+		it('waits for its own turn and carries only that output', () => {
+			const entry = register(h.registry);
+			h.registry.bindQueuedItem(entry.callbackId, 'item-ours');
+
+			h.registry.noteSpawn(KEY, 'item-ahead');
+			h.registry.noteData(KEY, 'answer to the message ahead');
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+
+			h.registry.noteSpawn(KEY, 'item-ours');
+			h.registry.noteData(KEY, 'our answer');
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('completed');
+			expect(h.fires[0].entry.output).toBe('our answer');
+		});
+
+		it('is not armed by a turn that runs no queued message', () => {
+			const entry = register(h.registry);
+			h.registry.bindQueuedItem(entry.callbackId, 'item-ours');
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+		});
+
+		it('drops what it took from a turn that started before the item id was known', () => {
+			const entry = register(h.registry);
+			h.registry.noteSpawn(KEY, 'item-ahead');
+			h.registry.noteData(KEY, 'answer to the message ahead');
+			h.registry.noteExit(KEY, 1);
+			h.registry.bindQueuedItem(entry.callbackId, 'item-ours');
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+
+			h.registry.noteSpawn(KEY, 'item-ours');
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('completed');
+			expect(h.fires[0].entry.output).toBeUndefined();
+		});
+
+		it('does not time out in line, and gets its full timeout once it starts', () => {
+			const entry = register(h.registry, { timeoutMs: 60_000 });
+			h.registry.bindQueuedItem(entry.callbackId, 'item-ours');
+			h.queued.add('item-ours');
+
+			h.setNow(1_000_000 + 5 * 60_000);
+			h.registry.sweepExpired();
+			expect(h.fires).toHaveLength(0);
+
+			h.setNow(1_000_000 + 5 * 60_000 + 50_000);
+			h.queued.delete('item-ours');
+			h.registry.noteSpawn(KEY, 'item-ours');
+
+			h.setNow(1_000_000 + 5 * 60_000 + 50_000 + 59_000);
+			h.registry.sweepExpired();
+			expect(h.fires).toHaveLength(0);
+
+			h.setNow(1_000_000 + 5 * 60_000 + 50_000 + 60_001);
+			h.registry.sweepExpired();
+			expect(h.fires.map((f) => f.status)).toEqual(['timeout']);
+		});
+
+		it('still times out when the message left the queue without starting', () => {
+			const entry = register(h.registry, { timeoutMs: 60_000 });
+			h.registry.bindQueuedItem(entry.callbackId, 'item-ours');
+			h.queued.add('item-ours');
+			h.setNow(1_000_000 + 30_000);
+			h.registry.sweepExpired();
+			h.queued.delete('item-ours');
+
+			h.setNow(1_000_000 + 30_000 + 60_001);
+			h.registry.sweepExpired();
+			expect(h.fires.map((f) => f.status)).toEqual(['timeout']);
 		});
 	});
 

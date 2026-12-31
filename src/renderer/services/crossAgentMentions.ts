@@ -166,13 +166,17 @@ export function planCrossAgentMentions(
  *
  * Returns what the caller must tell the local turn: the parallel consult
  * targets (pending note) and the hand-off targets (hand-off note).
+ *
+ * `queueItemId` is the queued message being dispatched, if it was queued: a
+ * `consult-first` hold is that same message parked again, so it keeps the id.
  */
 export function dispatchCrossAgentMentions(
 	plan: CrossAgentMentionPlan,
 	message: string,
 	sourceSession: Session,
 	sourceTabId: string,
-	images?: string[]
+	images?: string[],
+	queueItemId?: string
 ): CrossAgentMentionDispatch {
 	const targets = resolveConsultTargets(plan.targetSessionIds);
 	if (plan.routing === 'handoff') {
@@ -185,10 +189,13 @@ export function dispatchCrossAgentMentions(
 	if (plan.routing === 'parallel') {
 		holdTurnForConsults(sourceSession.id, sourceTabId, targets);
 	} else if (plan.routing === 'consult-first') {
-		holdTurnForConsults(sourceSession.id, sourceTabId, targets, {
-			message,
-			...(images && images.length > 0 && { images: [...images] }),
-		});
+		holdTurnForConsults(
+			sourceSession.id,
+			sourceTabId,
+			targets,
+			{ message, ...(images && images.length > 0 && { images: [...images] }) },
+			queueItemId
+		);
 	}
 
 	const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
@@ -227,9 +234,10 @@ export function dispatchCrossAgentMentionsForMessage(
 	sourceSession: Session,
 	sourceTabId: string,
 	images?: string[],
-	planText: string = message
+	planText: string = message,
+	queueItemId?: string
 ): CrossAgentMentionDispatch {
 	const plan = planCrossAgentMentions(planText, sourceSession.id);
 	if (!plan) return NO_MENTION_DISPATCH;
-	return dispatchCrossAgentMentions(plan, message, sourceSession, sourceTabId, images);
+	return dispatchCrossAgentMentions(plan, message, sourceSession, sourceTabId, images, queueItemId);
 }

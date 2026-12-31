@@ -462,7 +462,8 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 				session,
 				targetTab.id,
 				item.images,
-				withoutDesignPickPageText(item.text, item.designPickPageText)
+				withoutDesignPickPageText(item.text, item.designPickPageText),
+				item.id
 			);
 
 			// Addressed ONLY at the mentioned agent(s): the consult above IS the whole
@@ -572,6 +573,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 
 				await window.maestro.process.spawn({
 					sessionId: targetSessionId,
+					queueItemId: item.id,
 					toolType: session.toolType,
 					cwd: session.cwd,
 					command: commandToUse,
@@ -677,6 +679,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					// Spawn agent with the prompt
 					await window.maestro.process.spawn({
 						sessionId: targetSessionId,
+						queueItemId: item.id,
 						toolType: session.toolType,
 						cwd: session.cwd,
 						command: commandToUse,

@@ -344,6 +344,12 @@ describe('store-bound hold', () => {
 		expect(queue[1]).toBe(later);
 	});
 
+	it('keeps the queue id of the message a consult-first hold parks', () => {
+		useSessionStore.setState({ sessions: [sourceSession()] });
+		holdTurnForConsults(SOURCE_ID, SOURCE_TAB, [BACKEND], { message: 'go' }, 'item-1');
+		expect(queueOf()[0]).toMatchObject({ id: 'item-1', awaitingConsult: { deferred: {} } });
+	});
+
 	it('does nothing without targets', () => {
 		useSessionStore.setState({ sessions: [sourceSession()] });
 		holdTurnForConsults(SOURCE_ID, SOURCE_TAB, []);

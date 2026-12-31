@@ -27,6 +27,9 @@ export interface ProcessConfig {
 	sendPromptViaStdinRaw?: boolean; // If true, send prompt via stdin as raw text (for agents without stream-json)
 	// Stats tracking options
 	querySource?: 'user' | 'auto'; // Whether this query is user-initiated or from Auto Run
+	/** The execution-queue item this turn runs, when it runs a queued message. Lets a
+	 *  dispatch callback tell its own turn from the others queued on the same tab. */
+	queueItemId?: string;
 	tabId?: string; // Tab ID for multi-tab tracking
 }
 

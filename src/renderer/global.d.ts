@@ -93,6 +93,9 @@ interface ProcessConfig {
 	 *  the spawned process env as MAESTRO_QUERY_SOURCE. Cue runs never come through
 	 *  this IPC path - they spawn in the main process and mark themselves 'cue'. */
 	querySource?: 'user' | 'auto';
+	/** The execution-queue item this turn runs, when it runs a queued message. Lets a
+	 *  dispatch callback tell its own turn from the others queued on the same tab. */
+	queueItemId?: string;
 	// Claude token-source selection. Normally resolved server-side from the
 	// persisted session by sessionId, but spawns using a synthetic sessionId
 	// (e.g. background synopsis) forward these inline so the handler can resolve.

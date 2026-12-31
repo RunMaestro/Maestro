@@ -9,7 +9,9 @@
  * exit listener sees for the dispatched tab (`{agentId}-ai-{tabId}`) and only
  * fires for exits that happen AFTER the dispatched process actually started.
  * That start gate is what makes `--queue` safe: a queued prompt can sit behind
- * another turn for minutes, and that predecessor's exit must not fire us.
+ * another turn for minutes, and that predecessor's exit must not fire us. A tab
+ * can hold several queued messages, so an entry that knows its queue item only
+ * arms on the spawn that carries that item's id (see bindQueuedItem).
  */
 
 import type {
@@ -82,6 +84,12 @@ export interface DispatchCallbackRegistryDeps {
 	 * to it and must not delay - or contribute its task counts to - our callback.
 	 */
 	autoRunRunningSince?: (agentId: string) => number | undefined;
+	/**
+	 * Whether this message is still waiting in the agent's execution queue. While
+	 * it is, its callback cannot expire: the timeout bounds the run, not the wait
+	 * for a turn. When absent, the timeout counts from the dispatch.
+	 */
+	isItemQueued?: (agentId: string, queueItemId: string) => boolean;
 	/** Invoked exactly once per entry when it fires. */
 	onFire: (fire: DispatchCallbackFire) => void;
 	graceMs?: number;
@@ -195,10 +203,29 @@ export class DispatchCallbackRegistry {
 	}
 
 	/**
-	 * A process started. Flips the matching pending entry to `armed` so the next
-	 * exit of that tab is recognised as ours.
+	 * Tie a callback to the queue item its prompt became. The item id is only known
+	 * once the renderer has queued the prompt, so another turn of the tab may have
+	 * started in between and armed the entry: that turn is not ours, so the entry
+	 * goes back to waiting for its own item.
 	 */
-	noteSpawn(processSessionId: string): void {
+	bindQueuedItem(callbackId: string, queueItemId: string): void {
+		const entry = this.entries.get(callbackId);
+		if (!entry || this.isTerminal(entry)) return;
+		this.clearTimers(callbackId);
+		entry.queueItemId = queueItemId;
+		entry.state = 'pending';
+		entry.startedAt = undefined;
+		entry.exitCode = undefined;
+		entry.durationMs = undefined;
+		entry.output = undefined;
+	}
+
+	/**
+	 * A process started. Flips the matching pending entry to `armed` so the next
+	 * exit of that tab is recognised as ours. `queueItemId` names the queued
+	 * message this turn runs, when it runs one.
+	 */
+	noteSpawn(processSessionId: string, queueItemId?: string): void {
 		const now = this.now();
 		this.recentSpawns.set(processSessionId, now);
 		this.recentOutput.delete(processSessionId);
@@ -206,6 +233,11 @@ export class DispatchCallbackRegistry {
 		for (const entry of this.entries.values()) {
 			if (entry.processSessionId !== processSessionId) continue;
 			if (entry.state !== 'pending') continue;
+			if (entry.queueItemId !== undefined) {
+				// Another message of this tab started; ours is still in line.
+				if (entry.queueItemId !== queueItemId) continue;
+				entry.expiresAt = now + entry.timeoutMs;
+			}
 			// The turn started after all, so a tab-close notice that raced it is void.
 			this.clearTimers(entry.callbackId);
 			entry.state = 'armed';
@@ -311,17 +343,32 @@ export class DispatchCallbackRegistry {
 		}
 	}
 
-	/** Fire `timeout` callbacks for everything past its deadline. */
+	/**
+	 * Fire `timeout` callbacks for everything past its deadline. An entry whose
+	 * message is still queued has its deadline moved along instead.
+	 */
 	sweepExpired(): void {
 		const now = this.now();
 		for (const entry of [...this.entries.values()]) {
 			if (this.isTerminal(entry)) continue;
+			if (this.isWaitingInQueue(entry)) {
+				entry.expiresAt = now + entry.timeoutMs;
+				continue;
+			}
 			if (entry.expiresAt > now) continue;
 			this.deps.logger?.warn(
 				`[DispatchCallback] ${entry.callbackId} timed out after ${entry.timeoutMs}ms`
 			);
 			this.fire(entry, 'timeout');
 		}
+	}
+
+	private isWaitingInQueue(entry: DispatchCallbackEntry): boolean {
+		return (
+			entry.state === 'pending' &&
+			entry.queueItemId !== undefined &&
+			this.deps.isItemQueued?.(entry.targetAgentId, entry.queueItemId) === true
+		);
 	}
 
 	/** Cancel a single callback by id. Returns false when unknown/terminal. */

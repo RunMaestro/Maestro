@@ -43,6 +43,9 @@ export interface ProcessConfig {
 	querySource?: 'user' | 'auto';
 	tabId?: string;
 	projectPath?: string;
+	/** The execution-queue item this turn runs, when it runs a queued message. Lets a
+	 *  dispatch callback tell its own turn from the others queued on the same tab. */
+	queueItemId?: string;
 	/**
 	 * Identity key for the omp model->context-window catalog (see
 	 * `computeOmpCatalogKey`). Set only for local omp spawns; carried onto the
