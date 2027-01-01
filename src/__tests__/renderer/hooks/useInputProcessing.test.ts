@@ -4035,6 +4035,25 @@ describe('useInputProcessing', () => {
 			return { onPlanCrossAgentMentions, onDispatchCrossAgentMentions };
 		};
 
+		it('restores an archived conversation when a pending quit queues its mention', async () => {
+			useQuitWhenIdleStore.setState({ queueHeld: true });
+			const session = createMockSession({
+				state: 'idle',
+				sessionKind: 'conversation',
+				archivedAt: 1,
+			});
+			const { onDispatchCrossAgentMentions } = await runMention(session, '@Backend check this', {
+				targetSessionIds: ['backend'],
+				suppressLocal: true,
+			});
+			useQuitWhenIdleStore.setState({ queueHeld: false });
+
+			expect(onDispatchCrossAgentMentions).not.toHaveBeenCalled();
+			const updated = getFirstUpdatedSession(session);
+			expect(updated.executionQueue).toHaveLength(1);
+			expect(updated.archivedAt).toBeUndefined();
+		});
+
 		// Parity M7: a hosted agent's `@mention` plans and consults on this machine, as a local
 		// agent's does (the mentioned agent is in this machine's roster); only its turn goes to the
 		// host, through this machine's queue (`sendTakenItemToHost()`, hostedQueuedTurn.test.ts).

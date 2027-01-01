@@ -380,6 +380,12 @@ describe('app-lifecycle/quit-handler', () => {
 			setHold({ sender: { id: 2 } }, false);
 			expect(send).toHaveBeenLastCalledWith('app:quitQueueHold', false);
 			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(false);
+
+			// Not once its save started: the save deadline still quits.
+			setHold({ sender: { id: 1 } }, true);
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } });
+			setHold({ sender: { id: 2 } }, false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
 		});
 	});
 

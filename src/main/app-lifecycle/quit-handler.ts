@@ -655,6 +655,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				// With the owner gone, the window that asked for the release gets it back, too.
 				const fromOwner = !queueHeldForQuit || event.sender.id === queueHoldOwnerId;
 				if (!fromOwner) {
+					// Also with the owner gone: the save deadline still quits.
+					if (state.isSavingForQuit || state.quitConfirmed) return;
 					const owner = windows.find((w) => w.browserWindow.webContents.id === queueHoldOwnerId);
 					if (owner) {
 						owner.browserWindow.webContents.send('app:quitQueueHold', false);

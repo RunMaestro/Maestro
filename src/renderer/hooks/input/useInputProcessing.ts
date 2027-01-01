@@ -276,6 +276,11 @@ function quitHoldsSend(forceSend: boolean | undefined): boolean {
 	return isQueueHeldForQuit() && !(forceSend && resolveForceParallel(forceSend));
 }
 
+/** Sending to an archived conversation restores it. Its queue never drains while archived. */
+function unarchived(session: Session): Partial<Session> {
+	return isArchivedConversation(session) ? { archivedAt: undefined } : {};
+}
+
 function isAutoRunReadOnlyMode(batchState: BatchRunState, forceParallel: boolean): boolean {
 	return batchState.isRunning && !batchState.worktreeActive && !forceParallel;
 }
@@ -1244,8 +1249,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					} else {
 						updateSessionWith(resolvedSessionId, (s) => ({
 							...s,
-							// As for a direct send: an archived conversation never drains.
-							...(quitHoldsQueue && isArchivedConversation(s) ? { archivedAt: undefined } : {}),
+							...(quitHoldsQueue && unarchived(s)),
 							executionQueue: [...s.executionQueue, queuedItem],
 							aiCommandHistory: appendUniqueHistory(s.aiCommandHistory, commandText),
 						}));
@@ -1397,9 +1401,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const connectionHold = liveMentionSession.executionQueue.some(
 					(item) => item.waitingForConnection
 				);
+				const quitHoldsQueue = quitHoldsSend(options?.forceParallel);
 				if (
 					options?.hold ||
-					quitHoldsSend(options?.forceParallel) ||
+					quitHoldsQueue ||
 					mentionProbe.probeFailed ||
 					mentionProbe.anyActive ||
 					hasWorkAheadOfNewMessage(liveMentionSession, {
@@ -1426,6 +1431,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 					updateSessionWith(resolvedSessionId, (s) => ({
 						...s,
+						...(quitHoldsQueue && unarchived(s)),
 						aiCommandHistory: withRecallEntry(s.aiCommandHistory, typedText, 50),
 						executionQueue: [...s.executionQueue, mentionQueuedItem],
 					}));
@@ -1604,8 +1610,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 									thinkingStartTime: s.thinkingStartTime || activeProcessStartTime || Date.now(),
 									aiTabs: reconciledAiTabs,
 								}),
-							// As for a direct send: an archived conversation never drains.
-							...(quitHoldsQueue && isArchivedConversation(s) ? { archivedAt: undefined } : {}),
+							...(quitHoldsQueue && unarchived(s)),
 							executionQueue: [...s.executionQueue, queuedItem],
 						};
 					});
@@ -1723,7 +1728,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				return {
 					...s,
 					...(autoConversationTitle ? { name: autoConversationTitle } : {}),
-					...(isArchivedConversation(s) ? { archivedAt: undefined } : {}),
+					...unarchived(s),
 					state: 'busy',
 					busySource: currentMode,
 					thinkingStartTime: now,
