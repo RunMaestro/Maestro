@@ -398,6 +398,7 @@ export function registerBrowserRelayHandlers(deps: {
 			if (tab.isOnOtherMachine !== false) return { ok: false, reason: 'other-machine' };
 			return liveSites.open({
 				clientId,
+				tabId: target.tabId,
 				isAuthorized: isCallerActive,
 				url: tab.initialUrl,
 				pageOrigin: options.pageOrigin,

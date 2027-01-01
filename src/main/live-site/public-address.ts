@@ -8,7 +8,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import type { LiveSiteRefusal } from '../../shared/liveSite';
+import { LIVE_SITE_PREFIX, type LiveSiteRefusal } from '../../shared/liveSite';
 import {
 	buildCloudflaredInvocation,
 	killCloudflared,
@@ -16,6 +16,7 @@ import {
 	TUNNEL_CONNECTED_PATTERN,
 } from '../tunnel-manager';
 import { getCloudflaredPath, getExpandedEnv, isCloudflaredInstalled } from '../utils/cliDetection';
+import { fetchWithTimeout } from '../utils/fetchWithTimeout';
 import { logger } from '../utils/logger';
 import { waitForTunnelAddress } from '../web-server/tunnel-address';
 
@@ -25,6 +26,8 @@ const CONNECT_TIMEOUT_MS = 30_000;
 const LOGGED_OUTPUT = 1_000;
 /** Cloudflare adds the DNS record within seconds on a good day, and after eight minutes on a bad one. */
 const ADDRESS_TIMEOUT_MS = 10 * 60_000;
+const ANSWER_TIMEOUT_MS = 5_000;
+const ANSWER_POLL_MS = 10_000;
 
 export type PublicAddressFailure = Extract<LiveSiteRefusal, 'no-address' | 'address-timeout'>;
 
@@ -41,6 +44,25 @@ export interface PublicAddress {
 	/** The origin, once other devices can open it. Rejects with a `PublicAddressError`. */
 	ready: Promise<string>;
 	stop: () => void;
+}
+
+/**
+ * For a network that blocks the DNS check: wait until the live site's own listener
+ * answers through Cloudflare. It refuses this request with a 403. Until the tunnel
+ * works, Cloudflare answers with a status of its own, or the name does not resolve.
+ */
+async function waitForAnswer(origin: string, isCancelled: () => boolean): Promise<void> {
+	while (!isCancelled()) {
+		const status = await fetchWithTimeout(
+			`${origin}${LIVE_SITE_PREFIX}/ready`,
+			{},
+			ANSWER_TIMEOUT_MS
+		)
+			.then((response) => response.status)
+			.catch(() => null);
+		if (status === 403) return;
+		await new Promise((resolve) => setTimeout(resolve, ANSWER_POLL_MS));
+	}
 }
 
 /** Open a public address for `port` on loopback. `onLost` runs if it ends by itself after it was ready. */
@@ -99,10 +121,12 @@ export function openPublicAddress(port: number, onLost: () => void): PublicAddre
 		try {
 			const origin = await connect();
 			const deadline = Date.now() + ADDRESS_TIMEOUT_MS;
-			await waitForTunnelAddress(origin, {
+			const isCancelled = () => stopped || Date.now() > deadline;
+			const isConfirmed = await waitForTunnelAddress(origin, {
 				onPending: () => logger.info('Waiting for the DNS record of a live site', LOG_CONTEXT),
-				isCancelled: () => stopped || Date.now() > deadline,
+				isCancelled,
 			});
+			if (!isConfirmed) await waitForAnswer(origin, isCancelled);
 			if (stopped) throw new PublicAddressError('no-address', 'The tunnel ended');
 			if (Date.now() > deadline)
 				throw new PublicAddressError('address-timeout', 'Cloudflare did not publish the address');

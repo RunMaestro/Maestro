@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 	spawn: vi.fn(),
 	isInstalled: vi.fn(),
 	waitForAddress: vi.fn(),
+	fetch: vi.fn(),
 }));
 vi.mock('node:child_process', async (original) => ({
 	...(await original<typeof import('node:child_process')>()),
@@ -16,6 +17,7 @@ vi.mock('../../../main/utils/cliDetection', () => ({
 	getExpandedEnv: () => ({}),
 	isCloudflaredInstalled: mocks.isInstalled,
 }));
+vi.mock('../../../main/utils/fetchWithTimeout', () => ({ fetchWithTimeout: mocks.fetch }));
 vi.mock('../../../main/web-server/tunnel-address', () => ({
 	waitForTunnelAddress: mocks.waitForAddress,
 }));
@@ -38,7 +40,7 @@ beforeEach(() => {
 	});
 	mocks.spawn.mockReset().mockReturnValue(proc);
 	mocks.isInstalled.mockReset().mockResolvedValue(true);
-	mocks.waitForAddress.mockReset().mockResolvedValue(undefined);
+	mocks.waitForAddress.mockReset().mockResolvedValue(true);
 });
 
 const spawned = () => vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalled(), { interval: 5 });
@@ -87,6 +89,7 @@ it('ends the tunnel when Cloudflare never publishes the name', async () => {
 			expect(isCancelled()).toBe(false);
 			vi.setSystemTime(Date.now() + 11 * 60_000);
 			expect(isCancelled()).toBe(true);
+			return true;
 		});
 		const address = openPublicAddress(6001, vi.fn());
 		await spawned();
@@ -105,4 +108,28 @@ it('leaves nothing behind when cloudflared cannot be started', async () => {
 	proc.emit('error', new Error('ENOENT'));
 	await expect(address.ready).rejects.toMatchObject({ reason: 'no-address' });
 	expect(process.listenerCount('exit')).toBe(before);
+});
+
+it('waits for an answer of its own where the DNS check cannot tell', async () => {
+	mocks.waitForAddress.mockResolvedValue(false);
+	// No such name yet, then Cloudflare without a tunnel, then the live site.
+	mocks.fetch
+		.mockRejectedValueOnce(new Error('ENOTFOUND'))
+		.mockResolvedValueOnce({ status: 530 })
+		.mockResolvedValue({ status: 403 });
+	const address = openPublicAddress(6001, vi.fn());
+	await spawned();
+	vi.useFakeTimers({ toFake: ['setTimeout'] });
+	try {
+		proc.stderr.write(URL_LINE + CONNECTED_LINE);
+		for (let asked = 1; asked <= 3; asked++) {
+			while (mocks.fetch.mock.calls.length < asked)
+				await new Promise((resolve) => setImmediate(resolve));
+			await vi.advanceTimersByTimeAsync(10_000);
+		}
+		await expect(address.ready).resolves.toMatch(/^https:/);
+		expect(mocks.fetch).toHaveBeenCalledTimes(3);
+	} finally {
+		vi.useRealTimers();
+	}
 });

@@ -61,6 +61,7 @@ afterEach(async () => {
 const open = (options: Partial<LiveSiteOpenOptions> = {}) =>
 	sites.open({
 		clientId: 'client-1',
+		tabId: 'tab-1',
 		isAuthorized: () => true,
 		url: `http://localhost:${devPort}/start`,
 		pageOrigin: PAGE_ORIGIN,
@@ -180,6 +181,7 @@ describe('who gets in', () => {
 			expect(
 				await onDefaultPort.open({
 					clientId: 'client-1',
+					tabId: 'tab-1',
 					isAuthorized: () => true,
 					url: 'http://127.0.0.1:1/',
 					pageOrigin: 'https://host.example',
@@ -439,9 +441,11 @@ describe('a public address', () => {
 		publish(new Promise(() => {}));
 		const first = (await choose()) as { id: string };
 		const second = (await choose({ clientId: 'client-2' })) as { id: string };
+		const otherTab = (await choose({ tabId: 'tab-2' })) as { id: string };
 		expect(await choose()).toEqual(first);
 		await sites.close('client-2', first.id, { endAddress: true });
 		await sites.close('client-1', first.id, { endAddress: true });
+		await sites.close('client-1', otherTab.id, { endAddress: true });
 		expect(stopAddress).not.toHaveBeenCalled();
 		await sites.close('client-2', second.id, { endAddress: true });
 		expect(stopAddress).toHaveBeenCalledTimes(1);

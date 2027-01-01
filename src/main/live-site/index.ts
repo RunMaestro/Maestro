@@ -86,6 +86,7 @@ export interface LiveSitesHost {
 
 export interface LiveSiteOpenOptions {
 	clientId: string;
+	tabId: string;
 	/** Asked on every request, so a revoked login ends the view too. */
 	isAuthorized: () => boolean;
 	url: string;
@@ -126,8 +127,8 @@ interface Site {
 	publicOrigin: string | null;
 	failure: PublicAddressFailure | null;
 	idleTimer: NodeJS.Timeout | null;
-	/** Clients that wait for the public address, and what each of them closes to stop waiting. */
-	waiting: Map<string, string>;
+	/** Tabs that wait for the public address, by what each of them closes to stop waiting. */
+	waiting: Map<string, Pick<LiveSiteOpenOptions, 'clientId' | 'tabId'>>;
 	views: Map<string, View>;
 	stopped: boolean;
 }
@@ -154,6 +155,11 @@ function readAccessCookies(site: Site, request: IncomingMessage): [string, strin
 		.map((pair) => pair.trim())
 		.filter((pair) => pair.startsWith(cookiePrefix(site)) && pair.includes('='))
 		.map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]);
+}
+
+/** What a tab that asks again already waits with. */
+function waitOf(site: Site, { clientId, tabId }: LiveSiteOpenOptions): string | undefined {
+	return [...site.waiting].find(([, tab]) => tab.clientId === clientId && tab.tabId === tabId)?.[0];
 }
 
 /** A page load, as opposed to a request the page makes. Browsers send `Sec-Fetch-Dest` only to secure origins. */
@@ -260,11 +266,11 @@ export class LiveSites {
 				return { ok: false, reason: site.failure };
 			}
 			if (!site.publicOrigin) {
-				const waitId = site.waiting.get(options.clientId) ?? randomBytes(16).toString('hex');
-				site.waiting.set(options.clientId, waitId);
+				const waitId = waitOf(site, options) ?? randomBytes(16).toString('hex');
+				site.waiting.set(waitId, { clientId: options.clientId, tabId: options.tabId });
 				return { ok: false, reason: 'starting', id: waitId };
 			}
-			site.waiting.delete(options.clientId);
+			site.waiting.delete(waitOf(site, options) ?? '');
 		}
 		try {
 			if (site.views.size >= MAX_VIEWS) throw new Error('Too many live views of this site');
@@ -309,7 +315,7 @@ export class LiveSites {
 		for (const site of await this.openSites()) {
 			const view = site.views.get(id);
 			if (view?.clientId === clientId) await this.release(site, [view]);
-			else if (site.waiting.get(clientId) === id) site.waiting.delete(clientId);
+			else if (site.waiting.get(id)?.clientId === clientId) site.waiting.delete(id);
 			else continue;
 			if (endAddress && site.views.size === 0 && site.waiting.size === 0) await this.stopSite(site);
 		}
@@ -319,7 +325,7 @@ export class LiveSites {
 		for (const attempt of this.opening)
 			if (attempt.clientId === clientId) attempt.isCancelled = true;
 		for (const site of await this.openSites()) {
-			site.waiting.delete(clientId);
+			for (const [id, tab] of site.waiting) if (tab.clientId === clientId) site.waiting.delete(id);
 			await this.release(
 				site,
 				[...site.views.values()].filter((view) => view.clientId === clientId)
