@@ -59,7 +59,8 @@ export type LiveSitePageMessage =
 	| { type: 'content'; requestId: number; value: string };
 
 export type LiveSiteViewMessage =
-	| { type: 'back' | 'forward' | 'reload' }
+	/** `report` asks the page that is loaded now to say where it is. */
+	| { type: 'back' | 'forward' | 'reload' | 'report' }
 	| { type: 'extract'; requestId: number; format: LiveSiteExtractFormat };
 
 const MAX_MESSAGE_TEXT = 4_096;

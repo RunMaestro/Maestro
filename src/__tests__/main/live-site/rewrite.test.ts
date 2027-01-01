@@ -50,6 +50,16 @@ describe('origin rewriting', () => {
 		expect(onDefaultPort.replace('http://localhost/a http://localhost.example/b')).toBe(
 			`${FRAME}/a http://localhost.example/b`
 		);
+		// That is port 443, which is another server.
+		expect(onDefaultPort.replace('https://localhost/a')).toBe('https://localhost/a');
+	});
+
+	it('holds a host name with an underscore that a chunk ends in', () => {
+		const named = createOriginRewriter(
+			{ ...target, origin: 'http://dev_app.localhost:5173', hostname: 'dev_app.localhost' },
+			FRAME
+		);
+		expect(named.holdFrom('<img src="http://dev_')).toBe('<img src="'.length);
 	});
 
 	it('finds an address split over chunks at any point, and keeps every byte', async () => {
@@ -119,6 +129,7 @@ describe('response headers', () => {
 		});
 		expect(headers['x-frame-options']).toBeUndefined();
 		expect(headers['cross-origin-resource-policy']).toBe('same-origin');
+		expect(headers['cache-control']).toBe('no-cache');
 		expect(headers['content-security-policy']).toBe(
 			"default-src 'self'; connect-src ws://192.0.2.10:6001, frame-ancestors http://192.0.2.10:6000"
 		);

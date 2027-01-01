@@ -121,6 +121,45 @@ describe('useLiveSite', () => {
 		expect(result.current.streamTab.requestedUrl).toBe(`${DEV}/settings`);
 	});
 
+	it('never shows a site the host moved to before this client heard of it', async () => {
+		liveOpen.mockResolvedValue({ ...opened(), siteOrigin: 'http://localhost:2375' });
+		const { result } = render(makeTab(`${DEV}/`));
+		await waitFor(
+			() => expect(result.current.state).toEqual({ kind: 'stream', fallback: 'moved' }),
+			{ interval: 5 }
+		);
+		expect(probe).not.toHaveBeenCalled();
+		expect(liveClose).toHaveBeenCalledWith('view-1');
+	});
+
+	it('streams an incognito tab, whose storage would stay in this browser', () => {
+		const { result } = render(makeTab(`${DEV}/`, { ephemeral: true }));
+		expect(result.current.state).toEqual({ kind: 'stream', fallback: 'incognito' });
+		expect(liveOpen).not.toHaveBeenCalled();
+	});
+
+	it('lets a newer request replace the address that still waits', async () => {
+		const tab = makeTab(`${DEV}/`);
+		const { result, rerender } = render(tab);
+		await waitFor(() => expect(result.current.state.kind).toBe('live'), { interval: 5 });
+		act(() => result.current.leave('https://login.example.com/'));
+		rerender({ tab: { ...tab, requestedUrl: 'https://docs.example.com/' } });
+		expect(result.current.streamTab.requestedUrl).toBe('https://docs.example.com/');
+		rerender({ tab });
+		expect(result.current.streamTab.requestedUrl).toBeUndefined();
+	});
+
+	it('opens at the same page after the user looked at another agent', async () => {
+		const tab = makeTab(`${DEV}/`);
+		const { result, unmount } = render(tab);
+		await waitFor(() => expect(result.current.state.kind).toBe('live'), { interval: 5 });
+		act(() => result.current.setPath(DEV, '/settings'));
+		unmount();
+		liveOpen.mockClear();
+		render(tab);
+		expect(liveOpen.mock.calls[0][1]).toMatchObject({ path: '/settings' });
+	});
+
 	it('opens again at the same page after the connection drops', async () => {
 		const { result } = render(makeTab(`${DEV}/`));
 		await waitFor(() => expect(result.current.state.kind).toBe('live'), { interval: 5 });

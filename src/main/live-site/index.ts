@@ -83,7 +83,7 @@ interface View {
 	ticketExpires: number;
 }
 
-/** One browser's cookie for a site. Two tabs of that browser share it. */
+/** One browser's access to a site. Two tabs of that browser share it. */
 interface Grant {
 	views: Set<View>;
 	/** What is open for it: ended when its last view closes. */
@@ -105,14 +105,15 @@ interface Admission {
 	view: View;
 }
 
-const cookieName = (site: Site) => `maestro_live_${site.listener.port}`;
+const cookiePrefix = (site: Site) => `maestro_live_${site.listener.port}_`;
 
-function readCookie(header: string | undefined, name: string): string | undefined {
-	return header
-		?.split(';')
+/** The site's access cookies in a request, as `[name, value]`. */
+function readAccessCookies(site: Site, request: IncomingMessage): [string, string][] {
+	return (request.headers.cookie ?? '')
+		.split(';')
 		.map((pair) => pair.trim())
-		.find((pair) => pair.startsWith(`${name}=`))
-		?.slice(name.length + 1);
+		.filter((pair) => pair.startsWith(cookiePrefix(site)) && pair.includes('='))
+		.map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]);
 }
 
 /** A page load, as opposed to a request the page makes. Browsers send `Sec-Fetch-Dest` only to secure origins. */
@@ -179,7 +180,7 @@ export class LiveSites {
 		// An HTTPS page cannot frame an HTTP one, and only Maestro's own HTTPS listener
 		// has a certificate to share. Anything else in front of it forwards one port.
 		const secure = page.protocol === 'https:';
-		if (secure && (!https || page.port !== String(https.port)))
+		if (secure && (!https || (page.port || '443') !== String(https.port)))
 			return { ok: false, reason: 'separate-address' };
 		if (await this.isOwnPort(target.port)) return { ok: false, reason: 'maestro' };
 		if (!(await isLiveSiteRunning(target))) return { ok: false, reason: 'not-running' };
@@ -321,10 +322,28 @@ export class LiveSites {
 		return site as Site;
 	}
 
-	/** The view a request belongs to, or null when its cookie gives no access. */
+	/**
+	 * The access a request's cookies give. Two windows that start at once each get a
+	 * cookie. A request with both shows that they are one browser, so from then on
+	 * they share, and closing one window ends nothing for the other.
+	 */
+	private grantOf(site: Site, request: IncomingMessage): Grant | undefined {
+		const [grant, ...others] = readAccessCookies(site, request).flatMap(
+			([, value]) => site.grants.get(value) ?? []
+		);
+		for (const { views, open } of others) {
+			if (views === grant.views) continue;
+			for (const view of views) grant.views.add(view);
+			for (const stream of open) grant.open.add(stream);
+			for (const member of site.grants.values())
+				if (member.views === views) Object.assign(member, { views: grant.views, open: grant.open });
+		}
+		return grant;
+	}
+
+	/** The view a request belongs to, or null when its cookies give no access. */
 	private admit(site: Site, request: IncomingMessage): Admission | null {
-		const cookie = readCookie(request.headers.cookie, cookieName(site));
-		const grant = cookie ? site.grants.get(cookie) : undefined;
+		const grant = this.grantOf(site, request);
 		if (!grant) return null;
 		for (const view of grant.views) {
 			if (new URL(view.frameOrigin).host !== request.headers.host) continue;
@@ -396,8 +415,10 @@ export class LiveSites {
 		}
 		if (name !== '/start') return refuse(response, 404, 'Not found');
 		view.ticket = null;
-		const current = readCookie(request.headers.cookie, cookieName(site));
-		const shared = current ? site.grants.get(current) : undefined;
+		const shared = this.grantOf(site, request);
+		const attributes = `; Path=/; HttpOnly; SameSite=Strict${site.secure ? '; Secure' : ''}`;
+		const ended = readAccessCookies(site, request).filter(([, value]) => !site.grants.has(value));
+		const cookies = ended.map(([name]) => `${name}=; Max-Age=0${attributes}`);
 		const headers: Record<string, string> = {
 			// Absolute: a path that starts with two slashes would name another host.
 			location: view.frameOrigin + view.path,
@@ -409,9 +430,11 @@ export class LiveSites {
 		} else {
 			const cookie = randomBytes(32).toString('hex');
 			site.grants.set(cookie, { views: new Set([view]), open: new Set() });
-			headers['set-cookie'] =
-				`${cookieName(site)}=${cookie}; Path=/; HttpOnly; SameSite=Strict${site.secure ? '; Secure' : ''}`;
+			cookies.unshift(
+				`${cookiePrefix(site)}${randomBytes(4).toString('hex')}=${cookie}${attributes}`
+			);
 		}
+		if (cookies.length > 0) response.setHeader('set-cookie', cookies);
 		response.writeHead(302, headers);
 		response.end();
 	}

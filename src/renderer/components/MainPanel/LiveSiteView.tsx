@@ -70,7 +70,8 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 		const [silent, setSilent] = useState(false);
 		const [error, setError] = useState<string | null>(null);
 		const lastReport = useRef(0);
-		const lastLoad = useRef(0);
+		/** The address Maestro sent the page to, until the page says where it is. */
+		const requestedPath = useRef<string | null>(null);
 		const loadTimer = useRef<number>();
 		const extracts = useRef(new Map<number, (value: string) => void>());
 		const nextExtract = useRef(0);
@@ -83,6 +84,7 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 				if (!message) return;
 				if (message.type === 'location') {
 					lastReport.current = performance.now();
+					requestedPath.current = null;
 					setSilent(false);
 					setPage(message);
 					onPathChange(site.siteOrigin, message.path);
@@ -115,6 +117,7 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 		);
 		const load = useCallback(
 			(path: string) => {
+				requestedPath.current = path;
 				if (frame.current) frame.current.src = site.frameOrigin + path;
 			},
 			[site.frameOrigin]
@@ -122,7 +125,7 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 		const reload = useCallback(() => {
 			setUnreachable([]);
 			// A page without the script (an error, another site) cannot be asked.
-			if (silent) load(page.path);
+			if (silent) load(requestedPath.current ?? page.path);
 			else send({ type: 'reload' });
 		}, [silent, load, page.path, send]);
 		const navigate = useCallback(
@@ -271,11 +274,12 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 						referrerPolicy="no-referrer"
 						className="absolute inset-0 w-full h-full border-0 bg-white"
 						onLoad={() => {
-							const previous = lastLoad.current;
-							lastLoad.current = performance.now();
+							// Only the page that is loaded now can answer.
+							const asked = performance.now();
+							send({ type: 'report' });
 							window.clearTimeout(loadTimer.current);
 							loadTimer.current = window.setTimeout(
-								() => setSilent(lastReport.current <= previous),
+								() => setSilent(lastReport.current < asked),
 								REPORT_GRACE_MS
 							);
 						}}

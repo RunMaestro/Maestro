@@ -139,6 +139,10 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 		const message = event.data;
 		if (!message || message.source !== config.source) return;
 		if (message.type === 'reload') location.reload();
+		else if (message.type === 'report') {
+			reported = '';
+			report();
+		}
 		else if ((message.type === 'back' || message.type === 'forward') && navigation) {
 			const result = navigation[message.type]();
 			result.committed.catch(() => {});

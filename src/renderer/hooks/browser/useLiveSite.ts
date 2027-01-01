@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserTab } from '../../../shared/browserPage';
+import { isEphemeralBrowserTab } from '../../../shared/browserTabPartition';
 import type { LiveSiteOpenResult, LiveSiteRefusal } from '../../../shared/liveSite';
 import { useSessionStore } from '../../stores/sessionStore';
 
@@ -18,6 +19,8 @@ export type LiveSiteFallback =
 	| 'away'
 	/** The tab is on another local address than the one the user opened. */
 	| 'moved'
+	/** An incognito tab: the live page's storage is this browser's, shared and kept. */
+	| 'incognito'
 	/** The user chose the stream. */
 	| 'chosen'
 	| 'failed';
@@ -44,11 +47,18 @@ const streamedTabs = new Map<string, ForcedStream>();
  */
 const openedSites = new Map<string, string>();
 
+/** Where each tab's live page is: for the stream, and for a view that opens again. */
+const livePaths = new Map<string, { origin: string; path: string }>();
+
+/** Names that no public site has: what a hosts file or a local DNS gives a dev site. */
+const LOCAL_NAME =
+	/^([^.]+|.+\.(localhost|local|test|internal|lan|home\.arpa)|127\.[\d.]+|0\.0\.0\.0|\[::1\])$/;
+
 /** Whether an address can be on the host, to offer Live for it. The host decides. */
 function mayBeLocal(url: string): boolean {
 	try {
 		const { hostname, port } = new URL(url);
-		return !!port || /^(localhost|.+\.localhost|127\.[\d.]+|0\.0\.0\.0|\[::1\])$/.test(hostname);
+		return !!port || LOCAL_NAME.test(hostname);
 	} catch {
 		return false;
 	}
@@ -98,16 +108,16 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 	// Design Mode picks from the host's copy of the page, which the stream shows.
 	if (!openedSites.has(tab.id) && /^https?:/.test(origin)) openedSites.set(tab.id, origin);
 	const isOpened = openedSites.get(tab.id) === origin;
-	const streamed: 'chosen' | 'left' | 'moved' | undefined =
-		forced?.origin === origin
+	const isIncognito = isEphemeralBrowserTab(tab);
+	const streamed: 'incognito' | 'chosen' | 'left' | 'moved' | undefined = isIncognito
+		? 'incognito'
+		: forced?.origin === origin
 			? forced.reason
 			: tab.designMode
 				? 'chosen'
 				: isOpened || !/^https?:/.test(origin)
 					? undefined
 					: 'moved';
-	// Where the live page is, for the stream and for a view that opens again.
-	const path = useRef<{ origin: string; path: string } | null>(null);
 	const latest = useRef({ tab, onUpdateTab });
 	latest.current = { tab, onUpdateTab };
 
@@ -125,14 +135,15 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 
 	useEffect(() => {
 		if (streamed) {
-			const isOutside = streamed === 'moved' && !mayBeLocal(latest.current.tab.url);
+			const isOutside =
+				(streamed === 'moved' || streamed === 'incognito') && !mayBeLocal(latest.current.tab.url);
 			const hasLeft = streamedTabs.get(tab.id)?.reason === 'left';
 			setState({
 				kind: 'stream',
 				fallback: !isOutside ? streamed : hasLeft ? 'away' : null,
 			});
-			const at = path.current;
-			path.current = null;
+			const at = livePaths.get(tab.id);
+			livePaths.delete(tab.id);
 			// Show the page the user was on, not the one the host's copy is still on.
 			if (at && streamed === 'chosen' && at.origin + at.path !== latest.current.tab.url)
 				setPendingUrl(at.origin + at.path);
@@ -152,7 +163,7 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 				.getState()
 				.sessions.find((candidate) => candidate.browserTabs?.some((t) => t.id === tab.id));
 			if (!session) throw new Error('Browser tab host session is unavailable');
-			const at = path.current;
+			const at = livePaths.get(tab.id);
 			const result = await api.liveOpen(
 				{ sessionId: session.id, tabId: tab.id },
 				{
@@ -169,14 +180,19 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 				return;
 			}
 			openId = result.id;
-			const reachable = !stopped && (await canReach(result));
+			// The host's tab may have moved on before this client heard of it. The user
+			// opened the site shown here, and no other.
+			const isShown = result.siteOrigin === origin;
+			const reachable = !stopped && isShown && (await canReach(result));
 			if (stopped || !reachable) {
 				void api.liveClose(result.id).catch(() => {});
 				openId = null;
 			}
 			if (stopped) return;
 			setState(
-				reachable ? { kind: 'live', site: result } : { kind: 'stream', fallback: 'unreachable' }
+				reachable
+					? { kind: 'live', site: result }
+					: { kind: 'stream', fallback: isShown ? 'unreachable' : 'moved' }
 			);
 		})().catch(() => {
 			if (!stopped) setState({ kind: 'stream', fallback: 'failed' });
@@ -207,19 +223,28 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 	/** The page is on its way to another site, which only the stream can show. */
 	const leave = useCallback(
 		(url: string) => {
-			path.current = null;
+			livePaths.delete(tab.id);
 			// Until the user asks for the live view: a login that comes back would leave again.
 			force('left');
+			if (latest.current.tab.requestedUrl)
+				latest.current.onUpdateTab(tab.id, { requestedUrl: undefined });
 			setPendingUrl(url);
 		},
-		[force]
+		[force, tab.id]
 	);
-	const setPath = useCallback((siteOrigin: string, value: string) => {
-		path.current = { origin: siteOrigin, path: value };
-	}, []);
+	const setPath = useCallback(
+		(siteOrigin: string, value: string) => {
+			livePaths.set(tab.id, { origin: siteOrigin, path: value });
+		},
+		[tab.id]
+	);
 
+	// An address that someone asks for now is newer than the one still waiting.
+	useEffect(() => {
+		if (tab.requestedUrl) setPendingUrl(undefined);
+	}, [tab.requestedUrl]);
 	const streamTab = useMemo(
-		() => (pendingUrl ? { ...tab, requestedUrl: pendingUrl } : tab),
+		() => (pendingUrl ? { ...tab, requestedUrl: tab.requestedUrl ?? pendingUrl } : tab),
 		[tab, pendingUrl]
 	);
 	const updateStreamTab = useCallback((tabId: string, updates: Partial<BrowserTab>) => {

@@ -11,6 +11,7 @@ const FALLBACK_NOTICE: Record<LiveSiteFallback, string | null> = {
 	chosen: null,
 	left: 'This site sent you to another address, which cannot be shown live. A login here stays on the host.',
 	away: 'Streaming: this page is not on the host. A login here stays on the host.',
+	incognito: 'Streaming: a live page would keep the logins of this incognito tab in this browser.',
 	moved: 'This tab moved to another address on the host. Choose Live to load it on this device.',
 	'not-running':
 		'Nothing answers at this address on the host. Start the dev server, then choose Live.',
@@ -21,6 +22,9 @@ const FALLBACK_NOTICE: Record<LiveSiteFallback, string | null> = {
 		'Streaming: this device cannot open the live page. A firewall may block it, or the browser does not trust the HTTPS certificate of Maestro.',
 	failed: 'Streaming: the host could not open a live page.',
 };
+
+/** Live cannot work for these, so there is nothing to choose. */
+const STREAM_ONLY: (LiveSiteFallback | null)[] = [null, 'away', 'incognito'];
 
 /** A browser tab in the browser client: a dev site on the host live, everything else streamed. */
 export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserTabViewProps>(
@@ -67,7 +71,7 @@ export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserT
 				tab={streamTab}
 				onUpdateTab={updateStreamTab}
 				ref={ref}
-				viewSwitch={state.fallback && state.fallback !== 'away' && viewSwitch}
+				viewSwitch={STREAM_ONLY.includes(state.fallback) ? undefined : viewSwitch}
 				notice={notice && <BrowserViewNotice theme={theme}>{notice}</BrowserViewNotice>}
 			/>
 		);

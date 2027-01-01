@@ -60,20 +60,22 @@ export function createOriginRewriter(target: LiveSiteTarget, frameOrigin: string
 	const isDefaultPort = target.port === (target.secure ? 443 : 80);
 	const names = siteHostNames(target).map(escapeRegExp).join('|');
 	// The slashes may be escaped, as in JSON. A default port may be left out.
-	const port = isDefaultPort ? `(?::${target.port})?(?![\\w.:-])` : `:${target.port}(?!\\d)`;
+	const port = isDefaultPort ? `(:${target.port})?(?![\\w.:-])` : `(:${target.port})(?!\\d)`;
 	const pattern = new RegExp(`((?:https?|wss?):)?(\\\\?/\\\\?/)(?:${names})${port}`, 'gi');
 	const longest =
 		'https:\\/\\/'.length + Math.max(...siteHostNames(target).map((n) => n.length)) + 6;
 	return {
 		replace: (text) =>
-			text.replace(pattern, (_match, scheme: string | undefined, slashes: string) => {
+			text.replace(pattern, (match, scheme: string | undefined, slashes: string, port?: string) => {
 				if (!scheme) return `${slashes}${frame.host}`;
+				// Without a port, the other scheme means another server.
+				if (!port && /s:$/i.test(scheme) !== target.secure) return match;
 				const base = scheme.toLowerCase().startsWith('ws') ? 'ws' : 'http';
 				return `${base}${secure ? 's' : ''}:${slashes}${frame.host}`;
 			}),
 		holdFrom: (text) => {
 			const from = Math.max(0, text.length - longest);
-			const partial = /[hw/\\][a-z0-9:/\\.[\]-]*$/i.exec(text.slice(from));
+			const partial = /[hw/\\][\w:/\\.[\]-]*$/i.exec(text.slice(from));
 			if (!partial) return text.length;
 			const at = from + partial.index;
 			// That start may be inside an address that began before the window.
@@ -180,6 +182,8 @@ export function toFrameResponseHeaders(
 	else delete out['content-security-policy'];
 	// A page on another port of this host must not read a script or an image from here.
 	out['cross-origin-resource-policy'] = 'same-origin';
+	// A copy in the browser's cache is used only after the proxy has checked access again.
+	if (!/no-store/i.test(headers['cache-control'] ?? '')) out['cache-control'] = 'no-cache';
 	return out;
 }
 

@@ -157,6 +157,23 @@ describe('who gets in', () => {
 		expect(seen).toHaveLength(0);
 	});
 
+	it("knows Maestro's own HTTPS address on the default port, which a URL leaves out", async () => {
+		const onDefaultPort = new LiveSites({
+			bindAddress: () => '127.0.0.1',
+			https: () => ({ port: 443, tls: {} as never }),
+			ownPorts: () => [],
+		});
+		// Past the address check, it finds that nothing runs on port 1.
+		expect(
+			await onDefaultPort.open({
+				clientId: 'client-1',
+				isAuthorized: () => true,
+				url: 'http://127.0.0.1:1/',
+				pageOrigin: 'https://host.example',
+			})
+		).toEqual({ ok: false, reason: 'not-running' });
+	});
+
 	it('takes a ticket once', async () => {
 		const { site } = await enter();
 		expect((await get(site.frameUrl)).status).toBe(403);
@@ -222,6 +239,22 @@ describe('when access ends', () => {
 		await sites.closeClient('client-1');
 		expect((await get(`${first.site.frameOrigin}/`, { cookie: first.cookie })).status).toBe(403);
 		expect((await get(`${second.site.frameOrigin}/`, { cookie: second.cookie })).status).toBe(200);
+	});
+
+	it('keeps one window open when another that started with it closes', async () => {
+		// Neither had a cookie yet, so the browser ends up with both.
+		const first = await enter();
+		const second = await enter({ clientId: 'client-2' });
+		const cookie = `${first.cookie}; ${second.cookie}`;
+		const { frameOrigin } = second.site;
+		const socket = await upgrade(frameOrigin, { cookie }, frameOrigin);
+		let isClosed = false;
+		void socket.closed!.then(() => (isClosed = true));
+		await sites.closeClient('client-1');
+		expect((await get(`${frameOrigin}/`, { cookie })).status).toBe(200);
+		expect(isClosed).toBe(false);
+		await sites.closeClient('client-2');
+		await socket.closed;
 	});
 
 	it('does not close a view for a client that does not own it', async () => {
