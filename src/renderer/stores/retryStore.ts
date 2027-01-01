@@ -1064,6 +1064,15 @@ function endBlockedResend(entry: RetryEntry, item: QueuedItem, reason: ReplayBlo
 const QUIT_HOLD_RECHECK_MS = 1000;
 
 /**
+ * Whether "Quit after active agents finish" holds an automatic retry of `session`. The prompt then
+ * stays in the saved queue for the next launch, and a cancelled quit lets the retry go on. A hosted
+ * agent's turn runs on its host, where it outlives the quit, so its retry still goes.
+ */
+function isRetryHeldForQuit(session: Session | undefined): boolean {
+	return isQueueHeldForQuit() && !hostedTargetOf(session);
+}
+
+/**
  * Fire a scheduled retry now: mark in-flight and re-run the failed work. `byUser` is a click on
  * Try Now, which starts the turn even while a deferred quit holds the queues, as Force Send does.
  */
@@ -1085,9 +1094,7 @@ async function fireRetry(key: string, { byUser = false } = {}): Promise<void> {
 		return;
 	}
 
-	// "Quit after active agents finish" starts nothing new. The prompt stays in the saved queue for
-	// the next launch, and a cancelled quit lets the retry go on.
-	if (!byUser && isQueueHeldForQuit()) {
+	if (!byUser && isRetryHeldForQuit(liveSession)) {
 		scheduleTimer(key, QUIT_HOLD_RECHECK_MS);
 		return;
 	}
@@ -1106,6 +1113,14 @@ async function fireRetry(key: string, { byUser = false } = {}): Promise<void> {
 		if (entry.compaction && !entry.compaction.compacted) {
 			const compacted = await compactBeforeResend(key, entry);
 			if (!compacted) return;
+			// The quit can be armed while the compaction runs.
+			const current = getRetry(key);
+			if (!byUser && current && isRetryHeldForQuit(getSessionById(entry.sessionId))) {
+				settleTab(entry.sessionId, entry.tabId);
+				setRetry(key, { ...current, status: 'scheduled' });
+				scheduleTimer(key, QUIT_HOLD_RECHECK_MS);
+				return;
+			}
 		}
 		const snapshot = snapshots.get(key);
 		if (!snapshot) {

@@ -60,6 +60,7 @@ import { settleTabThinkingState } from '../../../renderer/utils/tabHelpers';
 import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useQuitWhenIdleStore } from '../../../renderer/stores/quitWhenIdleStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import {
 	availabilityDelayMs,
@@ -537,6 +538,7 @@ describe('firing the retry', () => {
 
 		afterEach(() => {
 			useQuitWhenIdleStore.setState({ queueHeld: false });
+			useSettingsStore.setState({ federationHostedAgents: false });
 		});
 
 		it('keeps the prompt queued past its countdown, then sends it once the quit is cancelled', () => {
@@ -558,6 +560,19 @@ describe('firing the retry', () => {
 
 			expect(processQueuedItem).not.toHaveBeenCalled();
 			expect(getRetryEntry('quit', 't1')?.status).toBe('scheduled');
+		});
+
+		it('lets a hosted agent retry, whose turn runs on its host', () => {
+			useSettingsStore.setState({ federationHostedAgents: true });
+			useSessionStore.setState({
+				sessions: [
+					createModeSession('hosted', { id: 'quit', aiTabs: [createMockAITab({ id: 't1' })] }),
+				],
+			} as any);
+
+			vi.advanceTimersByTime(availabilityDelayMs(0));
+
+			expect(processQueuedItem).toHaveBeenCalledTimes(1);
 		});
 
 		it('still sends on the user Try Now', () => {

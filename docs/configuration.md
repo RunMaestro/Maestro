@@ -385,7 +385,7 @@ While armed, a pill above the composer shows **Restarting Maestro When Idle** wi
 
 Maestro asks before it quits, or before you close its main window, while work is running: an agent that is thinking, an Auto Run, a terminal task, a Cue run, or a group chat. The dialog lists the busy agents. Choose **Cancel** to keep everything running. Two options quit later instead of now:
 
-- **Quit after active agents finish** holds the execution queues. The turns, terminal tasks, Cue runs, and group chats already running finish, then Maestro quits. Queued messages and automatic retries do not start, and a message you send meanwhile joins the queue. On the next launch the queues run in the same order. Work that starts by itself in the meantime, such as a Cue run, is also allowed to finish.
+- **Quit after active agents finish** holds the execution queues. The turns, terminal tasks, Cue runs, and group chats already running finish, then Maestro quits. Queued messages and automatic retries do not start, and a message you send meanwhile joins the queue. On the next launch the queues run in the same order. Messages to an agent hosted on another computer still go to that host and run there, and they do not delay the quit. Work that starts by itself in the meantime, such as a Cue run, is also allowed to finish.
 - **Quit when idle** lets the queues run first, and quits when they are empty and nothing else is running.
 
 A pill above the composer shows the pending quit in the meantime. Its **Cancel** button keeps Maestro open and releases the queues.
