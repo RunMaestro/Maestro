@@ -43,7 +43,7 @@ import {
 } from '../../utils/browserTabPersistence';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { RemoteBrowserTabView } from './RemoteBrowserTabView';
+import { WebBrowserTabView } from './WebBrowserTabView';
 import { useSessionStore } from '../../stores/sessionStore';
 import { createHostBrowserPageView } from '../../utils/browserPageView';
 import { handBrowserTabBackToDesktop } from '../../services/browserTabHandBack';
@@ -1681,7 +1681,7 @@ const NativeBrowserTabView = React.memo(
 export const BrowserTabView = React.memo(
 	forwardRef<BrowserTabViewHandle, BrowserTabViewProps>(function BrowserTabView(props, ref) {
 		return isWebDesktop() ? (
-			<RemoteBrowserTabView {...props} ref={ref} />
+			<WebBrowserTabView {...props} ref={ref} />
 		) : (
 			<NativeBrowserTabView
 				key={`${props.tab.id}:${!!props.tab.remotePage}`}

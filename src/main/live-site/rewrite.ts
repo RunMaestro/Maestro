@@ -1,0 +1,238 @@
+/**
+ * What changes between a dev site and its live view: the origin it runs on. The
+ * dev server must see its own origin and no cookie of Maestro's, and the page
+ * must see the proxy's origin where the server wrote its own.
+ */
+
+import type { IncomingHttpHeaders, OutgoingHttpHeaders } from 'node:http';
+import { Transform } from 'node:stream';
+import type { LiveSiteTarget } from './target';
+
+/** Sent on every proxied request. Maestro's own servers refuse it (see WebServer). */
+export const LIVE_SITE_HEADER = 'x-maestro-live-site';
+
+/** Cookies ignore the port, so the browser sends Maestro's own to the proxy as well. */
+const MAESTRO_COOKIE = /^maestro_/i;
+
+const HOP_BY_HOP = [
+	'connection',
+	'keep-alive',
+	'proxy-authenticate',
+	'proxy-authorization',
+	'proxy-connection',
+	'te',
+	'trailer',
+	'transfer-encoding',
+	'upgrade',
+];
+
+/** Response headers about the host, not the page. `Clear-Site-Data` would end Maestro's login. */
+const DROPPED_RESPONSE_HEADERS = [
+	...HOP_BY_HOP,
+	'x-frame-options',
+	'strict-transport-security',
+	'clear-site-data',
+	'alt-svc',
+];
+
+const REWRITTEN_TYPES =
+	/^(text\/(html|css|javascript)|application\/(javascript|x-javascript|json|xhtml\+xml))\b/i;
+
+/** Names that all mean "this computer", so the same port on them is the same server. */
+const LOOPBACK_NAMES = ['localhost', '127.0.0.1', '[::1]', '0.0.0.0'];
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export function siteHostNames(target: LiveSiteTarget): string[] {
+	return [...new Set([...LOOPBACK_NAMES, new URL(target.origin).hostname])];
+}
+
+/** Replaces the dev site's origin with the one the page runs on. */
+export interface OriginRewriter {
+	replace(text: string): string;
+	/** Where the unfinished end of `text` starts, which the next chunk may complete. */
+	holdFrom(text: string): number;
+}
+
+export function createOriginRewriter(target: LiveSiteTarget, frameOrigin: string): OriginRewriter {
+	const frame = new URL(frameOrigin);
+	const secure = frame.protocol === 'https:';
+	const isDefaultPort = target.port === (target.secure ? 443 : 80);
+	const names = siteHostNames(target).map(escapeRegExp).join('|');
+	// The slashes may be escaped, as in JSON. A default port may be left out.
+	const port = isDefaultPort ? `(?::${target.port})?(?![\\w.:-])` : `:${target.port}(?!\\d)`;
+	const pattern = new RegExp(`((?:https?|wss?):)?(\\\\?/\\\\?/)(?:${names})${port}`, 'gi');
+	const longest =
+		'https:\\/\\/'.length + Math.max(...siteHostNames(target).map((n) => n.length)) + 6;
+	return {
+		replace: (text) =>
+			text.replace(pattern, (_match, scheme: string | undefined, slashes: string) => {
+				if (!scheme) return `${slashes}${frame.host}`;
+				const base = scheme.toLowerCase().startsWith('ws') ? 'ws' : 'http';
+				return `${base}${secure ? 's' : ''}:${slashes}${frame.host}`;
+			}),
+		holdFrom: (text) => {
+			const from = Math.max(0, text.length - longest);
+			const partial = /[hw/\\][a-z0-9:/\\.[\]-]*$/i.exec(text.slice(from));
+			if (!partial) return text.length;
+			const at = from + partial.index;
+			// That start may be inside an address that began before the window.
+			pattern.lastIndex = Math.max(0, at - 2 * longest);
+			for (let match = pattern.exec(text); match && match.index < at; match = pattern.exec(text))
+				if (match.index + match[0].length > at) return match.index;
+			return at;
+		},
+	};
+}
+
+/** Cookies for the dev server: all but Maestro's. */
+function siteCookies(header: string | undefined): string | undefined {
+	if (!header) return undefined;
+	const kept = header
+		.split(';')
+		.map((pair) => pair.trim())
+		.filter((pair) => pair && !MAESTRO_COOKIE.test(pair));
+	return kept.length > 0 ? kept.join('; ') : undefined;
+}
+
+export function toSiteRequestHeaders(
+	headers: IncomingHttpHeaders,
+	target: LiveSiteTarget,
+	frameOrigin: string
+): OutgoingHttpHeaders {
+	const out: OutgoingHttpHeaders = { ...headers };
+	for (const name of HOP_BY_HOP) delete out[name];
+	out.host = target.host;
+	// The body is read on the way back.
+	out['accept-encoding'] = 'identity';
+	out[LIVE_SITE_HEADER] = '1';
+	const cookie = siteCookies(headers.cookie);
+	if (cookie) out.cookie = cookie;
+	else delete out.cookie;
+	if (headers.origin === frameOrigin) out.origin = target.origin;
+	if (headers.referer?.startsWith(`${frameOrigin}/`))
+		out.referer = target.origin + headers.referer.slice(frameOrigin.length);
+	return out;
+}
+
+/** One `Set-Cookie` for the proxy's origin, or null for a name that belongs to Maestro. */
+export function toFrameCookie(cookie: string, secure: boolean): string | null {
+	const [pair, ...attributes] = cookie.split(';').map((part) => part.trim());
+	if (MAESTRO_COOKIE.test(pair)) return null;
+	const kept = attributes.filter((attribute) => {
+		const name = attribute.split('=', 1)[0].trim().toLowerCase();
+		// The page is on another host now, and a browser drops a Secure cookie over HTTP.
+		if (name === 'domain') return false;
+		return secure || (name !== 'secure' && name !== 'partitioned');
+	});
+	return [
+		pair,
+		...kept.map((attribute) =>
+			!secure && /^samesite\s*=\s*none$/i.test(attribute) ? 'SameSite=Lax' : attribute
+		),
+	].join('; ');
+}
+
+function toFrameCsp(policy: string, rewriter: OriginRewriter, secure: boolean): string {
+	return rewriter
+		.replace(policy)
+		.split(';')
+		.map((directive) => directive.trim())
+		.filter((directive) => {
+			const name = directive.split(/\s/, 1)[0].toLowerCase();
+			if (!name || name === 'frame-ancestors') return false;
+			return secure || (name !== 'upgrade-insecure-requests' && name !== 'block-all-mixed-content');
+		})
+		.join('; ');
+}
+
+/** Only the Maestro page may frame the site. CSP cannot name an IPv6 address, so there the cookie alone decides. */
+export function framePolicy(pageOrigin: string): string[] {
+	return pageOrigin.includes('[') ? [] : [`frame-ancestors ${pageOrigin}`];
+}
+
+export function toFrameResponseHeaders(
+	headers: IncomingHttpHeaders,
+	rewriter: OriginRewriter,
+	options: { secure: boolean; pageOrigin: string }
+): OutgoingHttpHeaders {
+	const out: OutgoingHttpHeaders = { ...headers };
+	for (const name of DROPPED_RESPONSE_HEADERS) delete out[name];
+	for (const name of ['location', 'content-location', 'refresh', 'link'] as const) {
+		const value = headers[name];
+		if (typeof value === 'string') out[name] = rewriter.replace(value);
+	}
+	const allowed = headers['access-control-allow-origin'];
+	if (allowed) out['access-control-allow-origin'] = rewriter.replace(allowed);
+	const cookies = (headers['set-cookie'] ?? [])
+		.map((cookie) => toFrameCookie(cookie, options.secure))
+		.filter((cookie) => cookie !== null);
+	if (cookies.length > 0) out['set-cookie'] = cookies;
+	else delete out['set-cookie'];
+	// Node joins repeated policies with a comma; each one stays a policy of its own.
+	const policies = [headers['content-security-policy'] ?? []]
+		.flat()
+		.flatMap((value) => value.split(','))
+		.map((policy) => toFrameCsp(policy, rewriter, options.secure))
+		.filter(Boolean);
+	const policy = [...policies, ...framePolicy(options.pageOrigin)].join(', ');
+	if (policy) out['content-security-policy'] = policy;
+	else delete out['content-security-policy'];
+	return out;
+}
+
+/** Whether a response's text may hold the site's origin and can be read here. */
+export function isRewritableBody(
+	method: string | undefined,
+	status: number,
+	headers: IncomingHttpHeaders
+): boolean {
+	if (method === 'HEAD' || status === 204 || status === 206 || status === 304) return false;
+	const encoding = headers['content-encoding'];
+	if (encoding && encoding !== 'identity') return false;
+	return REWRITTEN_TYPES.test(headers['content-type'] ?? '');
+}
+
+/** HTML is held until its head opens, but never more of it than this. */
+const MAX_HEAD_SEARCH = 64 * 1024;
+
+/** Put `tag` first in the head, so it runs before the page's own scripts. */
+function injectTag(html: string, tag: string, final: boolean): string | null {
+	const head = /<head(?:\s[^>]*)?>/i.exec(html);
+	if (!head && !final && html.length < MAX_HEAD_SEARCH) return null;
+	// Never before the doctype: that would put the page in quirks mode.
+	const anchor =
+		head ?? /<html(?:\s[^>]*)?>/i.exec(html) ?? /^\s*<!doctype[^>]*>/i.exec(html) ?? null;
+	const at = anchor ? anchor.index + anchor[0].length : 0;
+	return html.slice(0, at) + tag + html.slice(at);
+}
+
+/**
+ * Rewrites a text body as it streams. The text is read as Latin-1, which keeps
+ * every byte of any ASCII-based encoding: the patterns are ASCII.
+ */
+export function createBodyRewriter(rewriter: OriginRewriter, headTag?: string): Transform {
+	let held = '';
+	let pendingTag = headTag;
+	const take = (chunk: string, final: boolean): string => {
+		held += chunk;
+		if (pendingTag) {
+			const injected = injectTag(held, pendingTag, final);
+			if (injected === null) return '';
+			held = injected;
+			pendingTag = undefined;
+		}
+		const end = final ? held.length : rewriter.holdFrom(held);
+		const ready = held.slice(0, end);
+		held = held.slice(end);
+		return rewriter.replace(ready);
+	};
+	return new Transform({
+		transform(chunk: Buffer, _encoding, callback) {
+			callback(null, Buffer.from(take(chunk.toString('latin1'), false), 'latin1'));
+		},
+		flush(callback) {
+			callback(null, Buffer.from(take('', true), 'latin1'));
+		},
+	});
+}

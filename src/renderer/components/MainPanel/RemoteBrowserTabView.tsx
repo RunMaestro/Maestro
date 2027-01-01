@@ -51,16 +51,23 @@ const SHARP_FRAME_DELAY_MS = 250;
 const MAX_SCROLL_STEP = 10_000;
 const scrollStep = (delta: number) => Math.max(-MAX_SCROLL_STEP, Math.min(MAX_SCROLL_STEP, delta));
 
-interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
+export interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	tab: BrowserTab;
 	theme: Theme;
 	onUpdateTab: (tabId: string, updates: Partial<BrowserTab>) => void;
 	isActive?: boolean;
 	/** The user is looking at the tab, even with a dialog open over it (see BrowserTabView). */
 	isCurrent?: boolean;
+	/** The Live / Stream choice, for a tab that has one. */
+	viewSwitch?: React.ReactNode;
+	/** Why a site that could be live is streamed. */
+	notice?: React.ReactNode;
 }
 
-/** Pixels and input only. No iframe/webview on the client ever loads the workload URL. */
+/**
+ * Pixels and input only: nothing here loads the workload URL. The one page a client
+ * does load is a dev site on the host, from an origin of its own (see LiveSiteView).
+ */
 export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserTabViewProps>(
 	function RemoteBrowserTabView(
 		{
@@ -72,6 +79,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			onDesignPick,
 			onDesignQueue,
 			designTargets,
+			viewSwitch,
+			notice,
 		},
 		ref
 	) {
@@ -615,6 +624,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 							}}
 						/>
 					</form>
+					{viewSwitch}
 					<button title="Find in page" onClick={() => setFindOpen(!findOpen)}>
 						Find
 					</button>
@@ -663,6 +673,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						{clearArmed ? 'Confirm clear' : 'Clear'}
 					</button>
 				</div>
+				{notice}
 				{(navigationError || error) && (
 					<div role="alert" className="px-3 py-2 text-sm" style={{ color: theme.colors.error }}>
 						{navigationError || error}

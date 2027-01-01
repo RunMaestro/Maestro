@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest';
+import {
+	createBodyRewriter,
+	createOriginRewriter,
+	LIVE_SITE_HEADER,
+	toFrameResponseHeaders,
+	toSiteRequestHeaders,
+} from '../../../main/live-site/rewrite';
+import type { LiveSiteTarget } from '../../../main/live-site/target';
+
+const FRAME = 'http://192.0.2.10:6001';
+const target: LiveSiteTarget = {
+	origin: 'http://localhost:5173',
+	secure: false,
+	hostname: 'localhost',
+	host: 'localhost:5173',
+	port: 5173,
+	addresses: [{ address: '127.0.0.1', family: 4 }],
+};
+const rewriter = createOriginRewriter(target, FRAME);
+
+async function rewriteBody(chunks: string[], tag?: string): Promise<string> {
+	const stream = createBodyRewriter(rewriter, tag);
+	for (const chunk of chunks) stream.write(Buffer.from(chunk));
+	stream.end();
+	const out: Buffer[] = [];
+	for await (const chunk of stream) out.push(chunk as Buffer);
+	return Buffer.concat(out).toString();
+}
+
+describe('origin rewriting', () => {
+	it.each([
+		['http://localhost:5173/a', `${FRAME}/a`],
+		['ws://127.0.0.1:5173/hmr', 'ws://192.0.2.10:6001/hmr'],
+		['//localhost:5173/a', '//192.0.2.10:6001/a'],
+		['http:\\/\\/localhost:5173\\/a', 'http:\\/\\/192.0.2.10:6001\\/a'],
+		// Another port, another host and a longer port are other servers.
+		['http://localhost:51730/a', 'http://localhost:51730/a'],
+		['http://localhost:3000/a', 'http://localhost:3000/a'],
+		['http://example.com:5173/a', 'http://example.com:5173/a'],
+	])('%s', (given, expected) => {
+		expect(rewriter.replace(given)).toBe(expected);
+	});
+
+	it('matches a default port that is left out, and not a longer host name', () => {
+		const onDefaultPort = createOriginRewriter(
+			{ ...target, origin: 'http://localhost', host: 'localhost', port: 80 },
+			FRAME
+		);
+		expect(onDefaultPort.replace('http://localhost/a http://localhost.example/b')).toBe(
+			`${FRAME}/a http://localhost.example/b`
+		);
+	});
+
+	it('finds an address split over chunks at any point, and keeps every byte', async () => {
+		const text = '<p>é 漢字</p><a href="http://localhost:5173/a/long/path/to/www/host.js">x</a>';
+		const bytes = Buffer.from(text);
+		for (let at = 1; at < bytes.length; at++) {
+			const stream = createBodyRewriter(rewriter);
+			stream.write(bytes.subarray(0, at));
+			stream.end(bytes.subarray(at));
+			const out: Buffer[] = [];
+			for await (const chunk of stream) out.push(chunk as Buffer);
+			expect(Buffer.concat(out).toString()).toBe(text.replace('http://localhost:5173', FRAME));
+		}
+	});
+
+	it('does not hold back the end of finished markup, so a streamed page paints', () => {
+		const html = '<div>ready</div>';
+		expect(rewriter.holdFrom(html)).toBe(html.length);
+	});
+});
+
+describe('page script injection', () => {
+	it('goes first in the head, also when the head arrives in two chunks', async () => {
+		expect(await rewriteBody(['<!doctype html><html><he', 'ad lang="x"><title>a'], '<T>')).toBe(
+			'<!doctype html><html><head lang="x"><T><title>a'
+		);
+	});
+
+	it('stays behind the doctype of a page with no head', async () => {
+		expect(await rewriteBody(['<!doctype html><p>a'], '<T>')).toBe('<!doctype html><T><p>a');
+	});
+});
+
+describe('request headers', () => {
+	it('gives the dev server its own origin and none of Maestro’s cookies', () => {
+		const headers = toSiteRequestHeaders(
+			{
+				host: '192.0.2.10:6001',
+				origin: FRAME,
+				referer: `${FRAME}/page`,
+				cookie: 'maestro_web_session=secret; theme=dark; maestro_live_6001=secret',
+				connection: 'keep-alive',
+			},
+			target,
+			FRAME
+		);
+		expect(headers).toMatchObject({
+			host: 'localhost:5173',
+			origin: 'http://localhost:5173',
+			referer: 'http://localhost:5173/page',
+			cookie: 'theme=dark',
+			[LIVE_SITE_HEADER]: '1',
+		});
+		expect(headers.connection).toBeUndefined();
+	});
+});
+
+describe('response headers', () => {
+	const rewrite = (headers: Record<string, string | string[]>, secure = false) =>
+		toFrameResponseHeaders(headers, rewriter, { secure, pageOrigin: 'http://192.0.2.10:6000' });
+
+	it('lets only the Maestro page frame the site', () => {
+		const headers = rewrite({
+			'x-frame-options': 'DENY',
+			'content-security-policy':
+				"default-src 'self'; connect-src ws://localhost:5173; frame-ancestors 'none'; upgrade-insecure-requests",
+		});
+		expect(headers['x-frame-options']).toBeUndefined();
+		expect(headers['content-security-policy']).toBe(
+			"default-src 'self'; connect-src ws://192.0.2.10:6001, frame-ancestors http://192.0.2.10:6000"
+		);
+	});
+
+	it('cannot set, replace or clear a cookie of Maestro’s', () => {
+		const headers = rewrite({
+			'set-cookie': [
+				'maestro_web_session=planted; Path=/',
+				'sid=1; Domain=localhost; Secure; SameSite=None; HttpOnly',
+			],
+			'clear-site-data': '"cookies"',
+		});
+		expect(headers['set-cookie']).toEqual(['sid=1; SameSite=Lax; HttpOnly']);
+		expect(headers['clear-site-data']).toBeUndefined();
+	});
+
+	it('keeps a Secure cookie over HTTPS', () => {
+		expect(rewrite({ 'set-cookie': ['sid=1; Secure; SameSite=None'] }, true)['set-cookie']).toEqual(
+			['sid=1; Secure; SameSite=None']
+		);
+	});
+
+	it('keeps a redirect on the site', () => {
+		expect(rewrite({ location: 'http://localhost:5173/next' }).location).toBe(`${FRAME}/next`);
+	});
+});

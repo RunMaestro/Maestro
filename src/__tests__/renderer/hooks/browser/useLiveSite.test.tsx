@@ -1,0 +1,134 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useLiveSite } from '../../../../renderer/hooks/browser/useLiveSite';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import type { BrowserTab } from '../../../../shared/browserPage';
+import type { LiveSiteOpenResult } from '../../../../shared/liveSite';
+
+const DEV = 'http://localhost:5173';
+const opened = (id = 'view-1'): LiveSiteOpenResult => ({
+	ok: true,
+	id,
+	frameUrl: 'http://host:6001/start',
+	probeUrl: 'http://host:6001/probe',
+	frameOrigin: 'http://host:6001',
+	siteOrigin: DEV,
+});
+
+let tabNumber = 0;
+const liveOpen = vi.fn();
+const liveClose = vi.fn();
+const probe = vi.fn();
+
+// The choices are kept per tab for the life of the app, so each test has its own tab.
+const makeTab = (url: string, extra: Partial<BrowserTab> = {}): BrowserTab => ({
+	id: `tab-${++tabNumber}`,
+	url,
+	title: '',
+	createdAt: 0,
+	canGoBack: false,
+	canGoForward: false,
+	isLoading: false,
+	...extra,
+});
+
+function render(first: BrowserTab) {
+	useSessionStore.setState({
+		sessions: [{ id: 'agent-1', browserTabs: [first] }] as never,
+	});
+	return renderHook(({ tab }) => useLiveSite({ tab, onUpdateTab: vi.fn() }), {
+		initialProps: { tab: first },
+	});
+}
+
+beforeEach(() => {
+	liveOpen.mockReset().mockResolvedValue(opened());
+	liveClose.mockReset().mockResolvedValue(undefined);
+	probe.mockReset().mockResolvedValue({ ok: true });
+	vi.stubGlobal('fetch', probe);
+	Object.assign(window.maestro.browserSession ?? (window.maestro.browserSession = {} as never), {
+		liveOpen,
+		liveClose,
+	});
+});
+afterEach(() => {
+	vi.unstubAllGlobals();
+	useSessionStore.setState({ sessions: [] });
+});
+
+describe('useLiveSite', () => {
+	it('shows a dev site live, and closes its view with the tab', async () => {
+		const { result, unmount } = render(makeTab(`${DEV}/`));
+		await waitFor(() => expect(result.current.state.kind).toBe('live'), { interval: 5 });
+		unmount();
+		expect(liveClose).toHaveBeenCalledWith('view-1');
+	});
+
+	it('streams any other site, with nothing to choose', async () => {
+		liveOpen.mockResolvedValue({ ok: false, reason: 'not-local' });
+		const { result } = render(makeTab('https://example.com/'));
+		await waitFor(() => expect(result.current.state).toEqual({ kind: 'stream', fallback: null }), {
+			interval: 5,
+		});
+	});
+
+	it('streams, and gives the view back, when this browser cannot reach the site', async () => {
+		probe.mockRejectedValue(new TypeError('Failed to fetch'));
+		const { result } = render(makeTab(`${DEV}/`));
+		await waitFor(
+			() => expect(result.current.state).toEqual({ kind: 'stream', fallback: 'unreachable' }),
+			{ interval: 5 }
+		);
+		expect(liveClose).toHaveBeenCalledWith('view-1');
+	});
+
+	it('never opens another local port that the page moved its tab to, until the user does', async () => {
+		const tab = makeTab(`${DEV}/`);
+		const { result, rerender } = render(tab);
+		await waitFor(() => expect(result.current.state.kind).toBe('live'), { interval: 5 });
+		liveOpen.mockClear();
+		rerender({ tab: { ...tab, url: 'http://127.0.0.1:2375/' } });
+		expect(result.current.state).toEqual({ kind: 'stream', fallback: 'moved' });
+		expect(liveOpen).not.toHaveBeenCalled();
+		act(() => result.current.showLive());
+		expect(liveOpen).toHaveBeenCalledTimes(1);
+	});
+
+	it('opens the address the page left for, although the host replaces the tab first', async () => {
+		const tab = makeTab(`${DEV}/`);
+		const { result, rerender } = render(tab);
+		await waitFor(() => expect(result.current.state.kind).toBe('live'), { interval: 5 });
+		act(() => result.current.leave('https://login.example.com/'));
+		rerender({ tab: { ...tab, remotePage: true } });
+		expect(result.current.state).toEqual({ kind: 'stream', fallback: 'left' });
+		expect(result.current.streamTab.requestedUrl).toBe('https://login.example.com/');
+		act(() => result.current.updateStreamTab(tab.id, { requestedUrl: undefined }));
+		expect(result.current.streamTab.requestedUrl).toBeUndefined();
+	});
+
+	it('streams the page the user was on, and uses the stream for Design Mode', async () => {
+		const tab = makeTab(`${DEV}/`);
+		const { result, rerender } = render(tab);
+		await waitFor(() => expect(result.current.state.kind).toBe('live'), { interval: 5 });
+		act(() => result.current.setPath(DEV, '/settings'));
+		rerender({ tab: { ...tab, designMode: true } });
+		expect(result.current.state).toEqual({ kind: 'stream', fallback: 'chosen' });
+		expect(result.current.streamTab.requestedUrl).toBe(`${DEV}/settings`);
+	});
+
+	it('opens again at the same page after the connection drops', async () => {
+		const { result } = render(makeTab(`${DEV}/`));
+		await waitFor(() => expect(result.current.state.kind).toBe('live'), { interval: 5 });
+		act(() => result.current.setPath(DEV, '/settings'));
+		liveOpen.mockClear().mockResolvedValue(opened('view-2'));
+		for (const state of ['reconnecting', 'connected'])
+			act(() => {
+				window.dispatchEvent(new CustomEvent('maestro:bridge-state', { detail: { state } }));
+			});
+		await waitFor(
+			() => expect(result.current.state).toMatchObject({ kind: 'live', site: { id: 'view-2' } }),
+			{ interval: 5 }
+		);
+		expect(liveOpen.mock.calls[0][1]).toMatchObject({ path: '/settings' });
+	});
+});

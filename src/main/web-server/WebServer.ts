@@ -97,6 +97,8 @@ import { webLoginPreHandler } from './auth/web-login-hook';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
 import { closeBrowserRelayClient } from '../browser/browser-relay';
+import { LiveSites } from '../live-site';
+import { LIVE_SITE_HEADER } from '../live-site/rewrite';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
 import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
 import type { BatchRunConfig } from '../../shared/types';
@@ -109,6 +111,7 @@ import {
 	isUnderPathPrefix,
 	plainClientError,
 	tokenlessFrameworkErrors,
+	redirectToWebsite,
 	tokenlessPathHook,
 } from './tokenless';
 import { TUNNEL_PROBE_PATH } from '../tunnel-health';
@@ -280,6 +283,13 @@ export class WebServer {
 	// Origins allowed besides the request's own host (the active tunnel URL).
 	// Read on every request so a tunnel started after the server is honored.
 	private getTrustedOrigins: () => readonly string[] = () => [];
+
+	/** Dev sites on this computer, shown live to this server's browser clients. */
+	private readonly liveSites = new LiveSites({
+		bindAddress: () => (this.lanAccess ? LAN_BIND_HOST : LOOPBACK_BIND_HOST),
+		https: () => this.https && { port: this.https.port, tls: this.https.certificate },
+		ownPorts: () => [this.port, ...(this.https ? [this.https.port] : [])],
+	});
 
 	// Local IP address for generating URLs (detected at startup, then kept
 	// current by the address watcher below - see onLocalAddressChanged).
@@ -699,6 +709,12 @@ export class WebServer {
 	}
 
 	private async setupMiddleware(): Promise<void> {
+		// A live dev site never shows Maestro itself, under any port: the proxy gives
+		// the request an origin this server would accept (see live-site/index.ts).
+		this.server.addHook('onRequest', async (request, reply) => {
+			if (request.headers[LIVE_SITE_HEADER] !== undefined) return redirectToWebsite(reply);
+		});
+
 		// First, ahead of every hook that can answer: a request outside these
 		// prefixes is redirected to the website whatever it asked for, WebSocket
 		// upgrades included. A route outside them is unreachable until its prefix
@@ -960,6 +976,7 @@ export class WebServer {
 			getLiveSessionInfo: (sessionId) => this.liveSessionManager.getLiveSessionInfo(sessionId),
 			isSessionLive: (sessionId) => this.liveSessionManager.isSessionLive(sessionId),
 			onClientConnect: (client) => {
+				if (!client.cli && !client.federationPeer) client.liveSites = this.liveSites;
 				this.webClients.set(client.id, client);
 				this.broadcastService.noteClientConnected(client);
 				logger.info(`Client connected: ${client.id} (total: ${this.webClients.size})`, LOG_CONTEXT);
@@ -1023,6 +1040,7 @@ export class WebServer {
 		if (!this.webClients.delete(clientId)) return;
 		this.broadcastService.noteClientDisconnected(client);
 		closeBrowserRelayClient(clientId);
+		void this.liveSites.closeClient(clientId);
 		try {
 			const [autorun, documentGraph] = await Promise.all([
 				import('../ipc/handlers/autorun'),
@@ -1639,6 +1657,7 @@ export class WebServer {
 	async stopHttps(): Promise<void> {
 		const https = this.https;
 		this.https = null;
+		await this.liveSites.stop({ secureOnly: true });
 		await https?.listener.stop();
 	}
 
@@ -1656,6 +1675,7 @@ export class WebServer {
 			const certificate = loadWebCertificate(this.localIpAddress, app.getPath('userData'));
 			this.https.listener.setCredentials(certificate);
 			this.https.certificate = certificate;
+			void this.liveSites.setCredentials(certificate);
 		} catch (error) {
 			// The old certificate still serves; only its address is out of date.
 			void captureException(error);
@@ -1668,6 +1688,7 @@ export class WebServer {
 		// Mark stopped first so an in-flight startTunnel observes shutdown immediately.
 		this.isRunning = false;
 		await this.stopHttps();
+		await this.liveSites.stop();
 		await this.litePairing.close();
 		if (this.startedCloudflareTunnel || this.pendingTunnelStart) {
 			const pending = this.pendingTunnelStart;

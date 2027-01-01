@@ -356,6 +356,8 @@ export interface WebClient {
 	 * browser must never touch (Computer History) refuse sockets without it.
 	 */
 	cli?: boolean;
+	/** The live dev sites of the server this client is connected to. Absent for the CLI and for peers. */
+	liveSites?: import('../live-site').LiveSites;
 }
 
 /**

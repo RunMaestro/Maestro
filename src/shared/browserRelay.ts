@@ -109,7 +109,8 @@ export interface BrowserRelayPageFacts {
 /** Private host-renderer request; never broadcast to remote clients. */
 export interface BrowserRelayRequest extends BrowserRelayTarget {
 	requestId: string;
-	kind: 'resolve' | 'frame' | 'action' | 'release';
+	/** `url` only reads the tab's address; it opens and reserves nothing. */
+	kind: 'resolve' | 'frame' | 'action' | 'release' | 'url';
 	viewport?: BrowserRelayView;
 	action?: BrowserRelayAction;
 }
