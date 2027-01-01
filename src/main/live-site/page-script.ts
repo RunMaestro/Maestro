@@ -61,6 +61,107 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 	});
 	report();
 
+	// Without this, a page that fails at its start is a blank area and no reason.
+	const finished = new Set();
+	const pending = new Set();
+	let problem = null;
+	let sentStatus = '';
+	let timer = 0;
+	const MEDIA = /^(img|svg|canvas|video|iframe|object|embed|input|button|select|textarea)$/;
+	const isVisible = (element) => {
+		const box = element.getBoundingClientRect();
+		if (!box.width || !box.height) return false;
+		return (
+			!element.checkVisibility ||
+			element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+		);
+	};
+	const hasContent = (root) => {
+		for (const element of root.querySelectorAll('*')) {
+			if (element.shadowRoot && hasContent(element.shadowRoot)) return true;
+			const shows =
+				MEDIA.test(element.localName) ||
+				// Its closed shadow root cannot be read.
+				(!element.shadowRoot && element.localName.includes('-') && customElements.get(element.localName)) ||
+				[...element.childNodes].some((node) => node.nodeType === 3 && node.data.trim());
+			if (shows && isVisible(element)) return true;
+		}
+		return false;
+	};
+	const nameOf = (url) => (url.origin === location.origin ? '' : url.origin) + url.pathname;
+	const checkStatus = () => {
+		const isBlank = !hasContent(document);
+		const script = [...document.scripts].find(
+			({ src, type, noModule }) =>
+				src && !noModule && !finished.has(src) && (!type || /module|javascript/.test(type))
+		);
+		const [waiting] = script ? [new URL(script.src)] : pending;
+		const message = {
+			type: 'status',
+			started: false,
+			isBlank,
+			isLoading: document.readyState !== 'complete' || !!waiting,
+			files: finished.size,
+			waiting: waiting ? nameOf(waiting) : '',
+			problem,
+		};
+		const key = JSON.stringify(message);
+		if (isBlank) watchStatus();
+		else {
+			clearInterval(timer);
+			timer = 0;
+		}
+		if (key === sentStatus) return;
+		sentStatus = key;
+		post(message);
+	};
+	const watchStatus = () => {
+		if (!timer) timer = setInterval(checkStatus, 1000);
+	};
+	const reportProblem = (kind, detail) => {
+		// A page often fails because of the first thing that went wrong. A 401 may be normal.
+		if (!problem || (problem.kind === 'refused' && kind !== 'refused'))
+			problem = { kind, detail: String(detail).slice(0, 300) };
+		watchStatus();
+	};
+	if (window.PerformanceObserver)
+		new PerformanceObserver((list) => {
+			for (const { name } of list.getEntries()) finished.add(name);
+		}).observe({ type: 'resource', buffered: true });
+	window.addEventListener(
+		'error',
+		(event) => {
+			const from = event.target;
+			if (!(from instanceof Element)) {
+				if (event.message && !event.message.startsWith('ResizeObserver loop'))
+					reportProblem('error', event.message);
+				return;
+			}
+			const isScript = from.localName === 'script';
+			if (!isScript && !(from.localName === 'link' && from.relList.contains('stylesheet'))) return;
+			const url = resolve(isScript ? from.src : from.href);
+			if (!url) return;
+			finished.add(url.href);
+			if (url.origin !== location.origin) reportUnreachable(url);
+			reportProblem('file', nameOf(url));
+		},
+		true
+	);
+	window.addEventListener('unhandledrejection', ({ reason }) =>
+		reportProblem('error', (reason && reason.message) || reason)
+	);
+	const worker = navigator.serviceWorker;
+	if (worker) {
+		const { register } = worker;
+		worker.register = (...args) => {
+			const result = register.apply(worker, args);
+			result.catch(() => reportProblem('service-worker', ''));
+			return result;
+		};
+	}
+	post({ type: 'status', started: true, isBlank: true, isLoading: true, files: 0, waiting: '', problem });
+	watchStatus();
+
 	// A URL built at run time can still name the dev server as its own computer knows it.
 	const unreachable = new Set();
 	const reportUnreachable = (url) => {
@@ -76,8 +177,12 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 		} catch {
 			return null;
 		}
-		if (url.host === location.host || !config.siteHosts.includes(url.hostname)) return url;
+		if (url.host === location.host) return url;
+		// Code that adds the dev server's own port to this page's name, as webpack's hot reload does.
+		const isHere = url.hostname === location.hostname;
+		if (!isHere && !config.siteHosts.includes(url.hostname)) return url;
 		if (portOf(url) !== config.sitePort) {
+			if (isHere) return url;
 			// From here, another port on localhost is a port on the viewer's own device.
 			reportUnreachable(url);
 			return url;
@@ -102,6 +207,9 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 			},
 		});
 
+	const reportRefusal = (url, status) => {
+		if (status === 401 || status === 403) reportProblem('refused', status + ' ' + nameOf(url));
+	};
 	const originalFetch = window.fetch;
 	window.fetch = (input, init) => {
 		const given = input instanceof Request ? input.url : input;
@@ -109,6 +217,16 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 		let request = input;
 		if (moved(given, url)) request = input instanceof Request ? new Request(url, input) : url;
 		const response = originalFetch.call(window, request, init);
+		if (url) {
+			pending.add(url);
+			response.then(
+				({ status }) => {
+					pending.delete(url);
+					reportRefusal(url, status);
+				},
+				() => pending.delete(url)
+			);
+		}
 		if (url && url.origin !== location.origin && url.protocol.startsWith('http'))
 			response.catch((error) => {
 				if (error instanceof TypeError) reportUnreachable(url);
@@ -118,6 +236,17 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 	const originalOpen = XMLHttpRequest.prototype.open;
 	XMLHttpRequest.prototype.open = function (method, target, ...rest) {
 		const url = resolve(target);
+		if (url) {
+			this.addEventListener('loadstart', () => pending.add(url), { once: true });
+			this.addEventListener(
+				'loadend',
+				() => {
+					pending.delete(url);
+					reportRefusal(url, this.status);
+				},
+				{ once: true }
+			);
+		}
 		if (url && url.origin !== location.origin)
 			this.addEventListener('error', () => reportUnreachable(url));
 		return originalOpen.call(this, method, moved(target, url) ? url : target, ...rest);
@@ -127,6 +256,22 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 			construct: (Target, [target, ...rest], newTarget) => {
 				const url = resolve(target);
 				return Reflect.construct(Target, [moved(target, url) ? url : target, ...rest], newTarget);
+			},
+		});
+	}
+
+	for (const [type, name] of [
+		['HTMLScriptElement', 'src'],
+		['HTMLLinkElement', 'href'],
+		['HTMLImageElement', 'src'],
+	]) {
+		const property = Object.getOwnPropertyDescriptor(window[type].prototype, name);
+		Object.defineProperty(window[type].prototype, name, {
+			...property,
+			set(value) {
+				// Only a full address can name the dev server. An image can be megabytes of data: URL.
+				const url = /^\s*(https?:)?\/\//i.test(value) ? resolve(value) : null;
+				property.set.call(this, url && moved(value, url) ? url.href : value);
 			},
 		});
 	}
@@ -157,6 +302,8 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 		else if (message.type === 'report') {
 			reported = '';
 			report();
+			sentStatus = '';
+			checkStatus();
 		}
 		else if (message.type === 'back' || message.type === 'forward') {
 			const isBack = message.type === 'back';

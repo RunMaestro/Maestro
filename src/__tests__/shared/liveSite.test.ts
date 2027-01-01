@@ -31,6 +31,16 @@ describe('parseLiveSiteMessage', () => {
 		expect(parse({ type: 'leave', url: 'javascript:alert(1)' })).toBeNull();
 	});
 
+	it('keeps only short, known facts of a status', () => {
+		const status = { type: 'status', isBlank: true, files: 2, waiting: '/a.js' };
+		expect(
+			parse({ ...status, problem: { kind: 'error', detail: 'x'.repeat(9_999) } })
+		).toMatchObject({ ...status, problem: { kind: 'error', detail: 'x'.repeat(300) } });
+		expect(
+			parse({ ...status, files: {}, waiting: {}, problem: { kind: 'html', detail: '' } })
+		).toMatchObject({ files: 0, waiting: '', problem: null });
+	});
+
 	it('ignores messages that are not from the page script', () => {
 		expect(parseLiveSiteMessage({ type: 'leave', url: 'https://example.com/' })).toBeNull();
 		expect(parseLiveSiteMessage('leave')).toBeNull();

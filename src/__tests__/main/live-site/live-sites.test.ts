@@ -5,6 +5,7 @@
 
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiveSites, PUBLIC_IDLE_MS, type LiveSiteOpenOptions } from '../../../main/live-site';
 import { PublicAddressError } from '../../../main/live-site/public-address';
@@ -327,7 +328,7 @@ describe('a public address', () => {
 	const HOST = 'site.example.net';
 	/** What the tunnel does: pass the request on with the public name as its host. */
 	const through = (url: string, headers: Record<string, string> = {}) =>
-		new Promise<IncomingMessage & { text: string }>((resolve, reject) => {
+		new Promise<IncomingMessage & { text: string; body: Buffer }>((resolve, reject) => {
 			const { pathname, search } = new URL(url);
 			const port = openPublicAddress.mock.calls.at(-1)![0];
 			httpRequest({
@@ -337,9 +338,8 @@ describe('a public address', () => {
 				headers: { host: HOST, ...headers },
 			})
 				.once('response', async (response) => {
-					let text = '';
-					for await (const chunk of response) text += chunk;
-					resolve(Object.assign(response, { text }));
+					const body = Buffer.concat(await response.toArray());
+					resolve(Object.assign(response, { body, text: body.toString() }));
 				})
 				.once('error', reject)
 				.end();
@@ -408,6 +408,18 @@ describe('a public address', () => {
 		expect(seen[0].headers).not.toHaveProperty('cf-connecting-ip');
 		expect(seen[0].headers).not.toHaveProperty('x-forwarded-proto');
 		expect((await through(site.frameUrl)).statusCode).toBe(403);
+	});
+
+	it('sends text compressed, because the way to Cloudflare is an upload', async () => {
+		const site = await opened();
+		const [setCookie] = (await through(site.frameUrl)).headers['set-cookie']!;
+		const page = await through(`${site.frameOrigin}/`, {
+			cookie: setCookie.split(';')[0],
+			'accept-encoding': 'gzip',
+		});
+		expect(page.headers).toMatchObject({ 'content-encoding': 'gzip', vary: 'Accept-Encoding' });
+		expect(page.headers).not.toHaveProperty('content-length');
+		expect(gunzipSync(page.body).toString()).toContain(`<a href="https://${HOST}/b">`);
 	});
 
 	it('outlives a view that may come back, and answers nobody meanwhile', async () => {

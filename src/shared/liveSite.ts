@@ -68,6 +68,28 @@ export type LiveSiteOpenResult =
 
 export type LiveSiteExtractFormat = 'text' | 'innerText' | 'html';
 
+/** Why a live page may show nothing, as its script saw it. */
+export interface LiveSiteProblem {
+	/**
+	 * `error`: an uncaught error, with its text. `file`: a script or a style sheet did not
+	 * load. `refused`: a request was answered 401 or 403. `service-worker`: one could not
+	 * register. Over a public address Chromium asks for it without the access cookie.
+	 */
+	kind: 'error' | 'file' | 'refused' | 'service-worker';
+	detail: string;
+}
+
+/** Whether the user can see anything of a live page yet. */
+export interface LiveSiteStatus {
+	isBlank: boolean;
+	isLoading: boolean;
+	/** How many files have arrived. */
+	files: number;
+	/** A file or a request the page waits for. Empty for none. */
+	waiting: string;
+	problem: LiveSiteProblem | null;
+}
+
 /** What the page tells the view. Written by the dev page: never trust a field. */
 export type LiveSitePageMessage =
 	| {
@@ -82,6 +104,8 @@ export type LiveSitePageMessage =
 	/** The page is on its way to another site. */
 	| { type: 'leave'; url: string }
 	| { type: 'content'; requestId: number; value: string }
+	/** `started`: a new page. What the last one said no longer counts. */
+	| ({ type: 'status'; started: boolean } & LiveSiteStatus)
 	/** The browser did not keep the access cookie. */
 	| { type: 'blocked' };
 
@@ -91,6 +115,9 @@ export type LiveSiteViewMessage =
 	| { type: 'extract'; requestId: number; format: LiveSiteExtractFormat };
 
 const MAX_MESSAGE_TEXT = 4_096;
+/** What a notice can show of a page's own words. */
+const MAX_STATUS_TEXT = 300;
+const PROBLEM_KINDS: readonly unknown[] = ['error', 'file', 'refused', 'service-worker'];
 
 /**
  * Read a message from a live page. The page is the dev site's code, so this keeps
@@ -126,6 +153,22 @@ export function parseLiveSiteMessage(data: unknown): LiveSitePageMessage | null 
 		if (message.type === 'unreachable')
 			return url.host ? { type: 'unreachable', origin: `${url.protocol}//${url.host}` } : null;
 		return /^https?:$/.test(url.protocol) ? { type: 'leave', url: url.href } : null;
+	}
+	if (message.type === 'status') {
+		const short = (value: unknown) =>
+			typeof value === 'string' ? value.slice(0, MAX_STATUS_TEXT) : '';
+		const problem = message.problem as LiveSiteProblem | null | undefined;
+		return {
+			type: 'status',
+			started: message.started === true,
+			isBlank: message.isBlank === true,
+			isLoading: message.isLoading === true,
+			files: Number.isSafeInteger(message.files) ? (message.files as number) : 0,
+			waiting: short(message.waiting),
+			problem: PROBLEM_KINDS.includes(problem?.kind)
+				? { kind: problem!.kind, detail: short(problem!.detail) }
+				: null,
+		};
 	}
 	if (message.type === 'blocked') return { type: 'blocked' };
 	if (message.type === 'content')
