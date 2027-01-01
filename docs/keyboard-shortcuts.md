@@ -95,6 +95,8 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 
 **Agent Modals** lists the [agent modals](./agent-modals) that are waiting or set aside, and the ones that ended in the last day, so you can open one again.
 
+**Navigate Back** and **Navigate Forward** are also available as Back and Forward buttons in the window title bar. These buttons are not shown when using the native title bar or in the web browser, because the custom title bar is not drawn in those cases.
+
 The full-window surfaces in that table (Settings, Usage Dashboard, Director's
 Notes, Symphony, Cue, Process Monitor, System Logs, Agent Sessions, Memory)
 replace each other rather than stacking, and their hotkeys stay live while one

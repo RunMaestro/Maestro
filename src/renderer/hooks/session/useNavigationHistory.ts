@@ -1,5 +1,6 @@
 import { useRef, useCallback } from 'react';
 import type { Session } from '../../types';
+import { useNavHistoryStore } from '../../stores/navHistoryStore';
 
 // Kind of tab a navigation entry points at. Mirrors UnifiedTabRef['type'].
 export type NavTabKind = 'ai' | 'file' | 'terminal' | 'browser';
@@ -65,44 +66,67 @@ export function useNavigationHistory() {
 
 	// Flag to prevent recording navigation during back/forward
 	const isNavigatingRef = useRef(false);
+	// Latest usability predicate supplied by the caller so pushNavigation and
+	// stack transitions compute accurate enabled states against live tabs/agents.
+	const canUseRef = useRef<NavEntryUsable | undefined>(undefined);
+
+	const hasUsableEntry = (stack: NavHistoryEntry[], canUse?: NavEntryUsable): boolean =>
+		canUse ? stack.some(canUse) : stack.length > 0;
+
+	const syncAvailability = useCallback((canUse?: NavEntryUsable) => {
+		if (canUse !== undefined) {
+			canUseRef.current = canUse;
+		}
+		const filter = canUse ?? canUseRef.current;
+		useNavHistoryStore
+			.getState()
+			.syncState(
+				hasUsableEntry(historyRef.current, filter),
+				hasUsableEntry(forwardStackRef.current, filter)
+			);
+	}, []);
 
 	/**
 	 * Push a new navigation entry. Should be called when user navigates to a new session/tab.
 	 * Clears forward stack since we're creating a new branch in history.
 	 */
-	const pushNavigation = useCallback((entry: NavHistoryEntry) => {
-		// Don't record if we're in the middle of a back/forward navigation
-		if (isNavigatingRef.current) {
-			return;
-		}
-
-		// Don't push if it's the same as current
-		if (
-			currentRef.current &&
-			currentRef.current.sessionId === entry.sessionId &&
-			currentRef.current.tabId === entry.tabId &&
-			currentRef.current.tabKind === entry.tabKind &&
-			currentRef.current.groupChatId === entry.groupChatId
-		) {
-			return;
-		}
-
-		// Push current to history if we have one
-		if (currentRef.current) {
-			historyRef.current.push(currentRef.current);
-
-			// Limit history size
-			if (historyRef.current.length > MAX_HISTORY) {
-				historyRef.current.shift();
+	const pushNavigation = useCallback(
+		(entry: NavHistoryEntry) => {
+			// Don't record if we're in the middle of a back/forward navigation
+			if (isNavigatingRef.current) {
+				return;
 			}
-		}
 
-		// Set new current
-		currentRef.current = entry;
+			// Don't push if it's the same as current
+			if (
+				currentRef.current &&
+				currentRef.current.sessionId === entry.sessionId &&
+				currentRef.current.tabId === entry.tabId &&
+				currentRef.current.tabKind === entry.tabKind &&
+				currentRef.current.groupChatId === entry.groupChatId
+			) {
+				return;
+			}
 
-		// Clear forward stack - new navigation creates a new branch
-		forwardStackRef.current = [];
-	}, []);
+			// Push current to history if we have one
+			if (currentRef.current) {
+				historyRef.current.push(currentRef.current);
+
+				// Limit history size
+				if (historyRef.current.length > MAX_HISTORY) {
+					historyRef.current.shift();
+				}
+			}
+
+			// Set new current
+			currentRef.current = entry;
+
+			// Clear forward stack - new navigation creates a new branch
+			forwardStackRef.current = [];
+			syncAvailability();
+		},
+		[syncAvailability]
+	);
 
 	/**
 	 * Pop the newest entry from `stack` that the caller says is still usable,
@@ -128,56 +152,66 @@ export function useNavigationHistory() {
 	 *
 	 * @param canUse - Optional filter; entries it rejects are dropped, not visited.
 	 */
-	const navigateBack = useCallback((canUse?: NavEntryUsable): NavHistoryEntry | null => {
-		const entry = popUsable(historyRef.current, canUse);
-		if (!entry) {
-			return null;
-		}
+	const navigateBack = useCallback(
+		(canUse?: NavEntryUsable): NavHistoryEntry | null => {
+			const entry = popUsable(historyRef.current, canUse);
+			if (!entry) {
+				syncAvailability(canUse);
+				return null;
+			}
 
-		isNavigatingRef.current = true;
+			isNavigatingRef.current = true;
 
-		// Push current to forward stack
-		if (currentRef.current) {
-			forwardStackRef.current.push(currentRef.current);
-		}
+			// Push current to forward stack
+			if (currentRef.current) {
+				forwardStackRef.current.push(currentRef.current);
+			}
 
-		currentRef.current = entry;
+			currentRef.current = entry;
+			syncAvailability(canUse);
 
-		// Reset flag after a tick to allow the navigation to complete
-		setTimeout(() => {
-			isNavigatingRef.current = false;
-		}, 0);
+			// Reset flag after a tick to allow the navigation to complete
+			setTimeout(() => {
+				isNavigatingRef.current = false;
+			}, 0);
 
-		return entry;
-	}, []);
+			return entry;
+		},
+		[syncAvailability]
+	);
 
 	/**
 	 * Navigate forward in history. Returns the entry to navigate to, or null if can't go forward.
 	 *
 	 * @param canUse - Optional filter; entries it rejects are dropped, not visited.
 	 */
-	const navigateForward = useCallback((canUse?: NavEntryUsable): NavHistoryEntry | null => {
-		const entry = popUsable(forwardStackRef.current, canUse);
-		if (!entry) {
-			return null;
-		}
+	const navigateForward = useCallback(
+		(canUse?: NavEntryUsable): NavHistoryEntry | null => {
+			const entry = popUsable(forwardStackRef.current, canUse);
+			if (!entry) {
+				syncAvailability(canUse);
+				return null;
+			}
 
-		isNavigatingRef.current = true;
+			isNavigatingRef.current = true;
 
-		// Push current to history
-		if (currentRef.current) {
-			historyRef.current.push(currentRef.current);
-		}
+			// Push current to history
+			if (currentRef.current) {
+				historyRef.current.push(currentRef.current);
+			}
 
-		currentRef.current = entry;
+			currentRef.current = entry;
+			syncAvailability(canUse);
 
-		// Reset flag after a tick to allow the navigation to complete
-		setTimeout(() => {
-			isNavigatingRef.current = false;
-		}, 0);
+			// Reset flag after a tick to allow the navigation to complete
+			setTimeout(() => {
+				isNavigatingRef.current = false;
+			}, 0);
 
-		return entry;
-	}, []);
+			return entry;
+		},
+		[syncAvailability]
+	);
 
 	/**
 	 * Check if we can go back
@@ -200,6 +234,7 @@ export function useNavigationHistory() {
 		historyRef.current = [];
 		forwardStackRef.current = [];
 		currentRef.current = null;
+		useNavHistoryStore.getState().syncState(false, false);
 	}, []);
 
 	/**
@@ -223,5 +258,6 @@ export function useNavigationHistory() {
 		canGoForward,
 		clearHistory,
 		updateCurrentTab,
+		syncAvailability,
 	};
 }

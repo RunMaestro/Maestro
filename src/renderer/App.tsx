@@ -505,7 +505,8 @@ function MaestroConsoleInner() {
 	const keyboardShellOffset = isWebDesktop() && isKeyboardVisible ? keyboardOffset : 0;
 
 	// --- NAVIGATION HISTORY (back/forward through sessions and tabs) ---
-	const { pushNavigation, navigateBack, navigateForward } = useNavigationHistory();
+	const { pushNavigation, navigateBack, navigateForward, syncAvailability } =
+		useNavigationHistory();
 
 	// --- WIZARD (onboarding wizard for new users) ---
 	const {
@@ -1723,6 +1724,7 @@ function MaestroConsoleInner() {
 	const { handleNavBack, handleNavForward } = useSessionNavigation({
 		navigateBack,
 		navigateForward,
+		syncNavAvailability: syncAvailability,
 		setActiveSessionId, // Uses the wrapper that also dismisses active group chat
 		setSessions,
 		cyclePositionRef,

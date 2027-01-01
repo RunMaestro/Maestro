@@ -10,6 +10,8 @@ import React, { useEffect, useState, type ComponentProps, type ReactNode } from 
 import { WifiOff, RefreshCw } from 'lucide-react';
 import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
 import { Spinner } from './ui/Spinner';
+import { HeaderNavControls } from './ui/HeaderNavControls';
+import { isMacOSPlatform } from '../utils/platformUtils';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { WEB_BRIDGE_STATE_EVENT } from '../../shared/bridgeError';
 import { shouldShowAppTitleStrip } from '../utils/appTitleStrip';
@@ -368,18 +370,34 @@ export function AppShell({
 						{
 							WebkitAppRegion: 'drag',
 							backgroundColor: theme.colors.bgTitleBar ?? theme.colors.bgMain,
+							paddingLeft: isMacOSPlatform() ? '148px' : '76px',
+							paddingRight: isMacOSPlatform() ? '148px' : '76px',
 						} as React.CSSProperties
 					}
 				>
+					<div
+						className="absolute left-0 inset-y-0 flex items-center"
+						style={{
+							paddingLeft: isMacOSPlatform() ? '78px' : '8px',
+						}}
+					>
+						<HeaderNavControls theme={theme} />
+					</div>
 					{activeGroupChatId ? (
-						<span className="text-xs select-none" style={{ color: theme.colors.textDim }}>
+						<span
+							className="text-xs select-none truncate max-w-full"
+							style={{ color: theme.colors.textDim }}
+						>
 							Maestro Group Chat:{' '}
 							{groupChats.find((c) => c.id === activeGroupChatId)?.name || 'Unknown'}
 						</span>
 					) : (
 						hasTitleSession &&
 						titleSessionName && (
-							<span className="text-xs select-none" style={{ color: theme.colors.textDim }}>
+							<span
+								className="text-xs select-none truncate max-w-full"
+								style={{ color: theme.colors.textDim }}
+							>
 								{(() => {
 									const parts: string[] = [];
 									const group = groups.find((g) => g.id === titleGroupId);
