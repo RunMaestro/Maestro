@@ -1526,6 +1526,10 @@ export class CueEngine {
 	 *     tick arms each parallel branch sub independently and fires them
 	 *     all simultaneously; manual trigger mirrors that so a fan-out to
 	 *     [Cmd1, Cmd2] fires both commands in one click instead of one.
+	 *     A sibling that is turned off is skipped, as a tick would skip it.
+	 *     The anchor itself always fires (the caller named it), and a group
+	 *     that is turned off entirely fires whole, so a suspended pipeline can
+	 *     still be run by hand.
 	 *   - Chain-sub anchor (agent.completed), OR legacy sub with no
 	 *     `pipeline_name`, OR a `promptOverride` is present → anchor-only.
 	 *     A prompt override is a targeted CLI feature; applying it to
@@ -1560,12 +1564,15 @@ export class CueEngine {
 			}
 		}
 
+		const isEnabled = (x: OwnedSub) => x.sub.enabled !== false;
+
 		// Anchor resolution: exact name, then `pipeline_name` fallback.
 		let anchor = ownedSubs.find((x) => x.sub.name === subscriptionName);
 		if (!anchor) {
-			anchor = ownedSubs.find(
+			const inPipeline = ownedSubs.filter(
 				(x) => x.sub.pipeline_name === subscriptionName && x.sub.event !== 'agent.completed'
 			);
+			anchor = inPipeline.find(isEnabled) ?? inPipeline[0];
 		}
 		if (!anchor) return false;
 
@@ -1577,12 +1584,15 @@ export class CueEngine {
 		let toDispatch: OwnedSub[];
 		if (shouldFireGroup) {
 			const anchorKey = triggerGroupKey(anchor.sub);
-			toDispatch = ownedSubs.filter(
+			const group = ownedSubs.filter(
 				(x) =>
 					x.sub.pipeline_name === anchor!.sub.pipeline_name &&
 					x.sub.event !== 'agent.completed' &&
 					triggerGroupKey(x.sub) === anchorKey
 			);
+			toDispatch = group.some(isEnabled)
+				? group.filter((x) => x === anchor || isEnabled(x))
+				: group;
 		} else {
 			toDispatch = [anchor];
 		}

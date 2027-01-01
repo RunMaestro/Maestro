@@ -3613,6 +3613,50 @@ describe('CueEngine', () => {
 			engine.stop();
 		});
 
+		describe('when some of the group is turned off', () => {
+			const runWith = (enabled: Record<string, boolean>, triggerName: string): string[] => {
+				mockLoadCueConfig.mockReturnValue(
+					createMockConfig({
+						settings: CONCURRENT_SETTINGS,
+						subscriptions: Object.entries(enabled).map(([name, on]) => ({
+							name,
+							event: 'time.scheduled' as const,
+							enabled: on,
+							prompt: `run ${name}`,
+							schedule_times: ['07:00'],
+							pipeline_name: 'Pipeline 1',
+						})),
+					})
+				);
+				const deps = createMockDeps();
+				const engine = new CueEngine(deps);
+				engine.start();
+				vi.clearAllMocks();
+				expect(engine.triggerSubscription(triggerName)).toBe(true);
+				const names = (deps.onCueRun as ReturnType<typeof vi.fn>).mock.calls
+					.map((c) => c[0].subscriptionName)
+					.sort();
+				engine.stop();
+				return names;
+			};
+
+			it('skips a sibling that is turned off', () => {
+				expect(runWith({ a: true, b: false, c: true }, 'a')).toEqual(['a', 'c']);
+			});
+
+			it('still runs the named subscription when it is the one turned off', () => {
+				expect(runWith({ a: false, b: false, c: true }, 'a')).toEqual(['a', 'c']);
+			});
+
+			it('anchors a pipeline name on a subscription that is turned on', () => {
+				expect(runWith({ a: false, b: true }, 'Pipeline 1')).toEqual(['b']);
+			});
+
+			it('runs the whole group when all of it is turned off', () => {
+				expect(runWith({ a: false, b: false }, 'Pipeline 1')).toEqual(['a', 'b']);
+			});
+		});
+
 		it('falls back to pipeline_name when no sub has that exact name', () => {
 			// Pipeline-editor Play-button case: a freshly-rebuilt trigger node
 			// that hasn't been reloaded from YAML carries only the pipeline
