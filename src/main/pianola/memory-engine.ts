@@ -330,24 +330,46 @@ export class MemoryEngine {
 				return;
 			}
 
+			// Group by project and process chats within the same project chronologically in order,
+			// while running different projects concurrently. Prevents conflicting same-project
+			// decisions from racing past each other's `existing` context.
+			const projectQueues: MemorySource[][] = [];
+			const byProject = new Map<string, MemorySource[]>();
+			for (const src of pending) {
+				const key = src.projectId || src.projectPath || src.id;
+				let list = byProject.get(key);
+				if (!list) {
+					list = [];
+					byProject.set(key, list);
+					projectQueues.push(list);
+				}
+				list.push(src);
+			}
+			for (const queue of projectQueues) {
+				queue.sort((a, b) => a.modifiedAt - b.modifiedAt);
+			}
+
 			const generation = this.configGeneration;
-			let index = 0;
+			let queueIdx = 0;
 			const worker = async (): Promise<void> => {
 				while (this.processingEnabled() && generation === this.configGeneration) {
-					const currentConfig = this.store.config();
-					if (!this.withinBudget(currentConfig)) {
-						this.error = 'Memory spend or token budget reached';
-						this.pause();
-						return;
+					const queue = projectQueues[queueIdx++];
+					if (!queue) return;
+					for (const source of queue) {
+						if (!this.processingEnabled() || generation !== this.configGeneration) return;
+						const currentConfig = this.store.config();
+						if (!this.withinBudget(currentConfig)) {
+							this.error = 'Memory spend or token budget reached';
+							this.pause();
+							return;
+						}
+						await this.ingestSource(source, generation);
 					}
-					const source = pending[index++];
-					if (!source) return;
-					await this.ingestSource(source, generation);
 				}
 			};
 
 			await Promise.all(
-				Array.from({ length: Math.min(concurrency, pending.length) }, () => worker())
+				Array.from({ length: Math.min(concurrency, projectQueues.length) }, () => worker())
 			);
 
 			const stillPending = this.store
@@ -410,6 +432,13 @@ export class MemoryEngine {
 
 			if (!isStillAuthorized()) return;
 
+			// Skip windows whose exact distilled turns were already processed (prevents duplicate paid work).
+			const windowHash = sourceHash(distilled.turns.map((t) => t.evidence.id).join('|'));
+			if (this.store.hasProcessedWindow(source.id, windowHash)) {
+				this.store.sourceState(source.id, window.cursor, window.complete ? 'complete' : 'pending');
+				return;
+			}
+
 			this.phase = `extracting ${source.provider}`;
 			const batches = chunkDistilledTurns(distilled.turns);
 			const checkpointKey = `${source.id}:${cursor}`;
@@ -452,6 +481,7 @@ export class MemoryEngine {
 			}
 
 			this.batchCheckpoints.delete(checkpointKey);
+			this.store.markProcessedWindow(source.id, windowHash);
 			this.store.sourceState(source.id, window.cursor, window.complete ? 'complete' : 'pending');
 		} catch (err) {
 			const message = sanitizeMemoryProviderError(err);

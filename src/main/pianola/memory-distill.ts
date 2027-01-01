@@ -93,10 +93,50 @@ export function compactTurnText(raw: string, maxChars: number): string {
 		.join('\n')
 		.replace(/\n{3,}/g, '\n\n')
 		.trim();
-	if (text.length > maxChars) {
+	if (Number.isFinite(maxChars) && text.length > maxChars) {
 		text = text.slice(0, maxChars - 3).trimEnd() + '...';
 	}
 	return text;
+}
+
+/**
+ * Split long human messages into paragraph-bounded segments (<= maxChars each) without truncating
+ * late rules, so one-time directives in one paragraph never suppress lasting preferences in another.
+ */
+function splitHumanSegments(text: string, maxChars = MAX_TURN_CHARS): string[] {
+	const paragraphs = text
+		.split(/\n{2,}/)
+		.map((p) => p.trim())
+		.filter(Boolean);
+	const out: string[] = [];
+	for (const para of paragraphs) {
+		if (para.length <= maxChars) {
+			out.push(para);
+			continue;
+		}
+		let remaining = para;
+		while (remaining.length > maxChars) {
+			const window = remaining.slice(0, maxChars);
+			const sentenceBreak = Math.max(
+				window.lastIndexOf('. '),
+				window.lastIndexOf('! '),
+				window.lastIndexOf('? '),
+				window.lastIndexOf('\n')
+			);
+			const wordBreak = window.lastIndexOf(' ');
+			const cut =
+				sentenceBreak >= Math.floor(maxChars * 0.4)
+					? sentenceBreak + 1
+					: wordBreak >= Math.floor(maxChars * 0.4)
+						? wordBreak
+						: maxChars;
+			const part = remaining.slice(0, cut).trim();
+			if (part) out.push(part);
+			remaining = remaining.slice(cut).trim();
+		}
+		if (remaining) out.push(remaining);
+	}
+	return out;
 }
 
 /**
@@ -141,14 +181,6 @@ export function distillConversation(
 			continue;
 		}
 
-		const compact = compactTurnText(
-			redacted,
-			role === 'user' ? MAX_TURN_CHARS : MAX_ASSISTANT_CHARS
-		);
-		if (!compact || compact === '[code omitted]' || compact === '[diff/trace omitted]') {
-			continue;
-		}
-
 		const authorship: MemoryEvidence['authorship'] =
 			role === 'assistant'
 				? 'assistant'
@@ -157,12 +189,6 @@ export function distillConversation(
 					: !automated && source.authorship === 'human'
 						? 'human'
 						: 'unknown';
-
-		if (role === 'user') {
-			sessionOnly = memoryEvidenceDurability(redacted) === 'session';
-		}
-		const durability =
-			sessionOnly && role !== 'user' ? 'session' : memoryEvidenceDurability(redacted);
 
 		// Skip pure assistant chatter unless preceded by at least one kept user turn.
 		if (role === 'assistant' && turns.length === 0) continue;
@@ -174,31 +200,55 @@ export function distillConversation(
 				? new Date(m.timestamp).toISOString()
 				: null;
 
-		const evidence: MemoryEvidence = {
-			id: sourceHash(
-				`${source.userId}:${source.projectId}:${role}:${authorship}:${durability}:${m.timestamp ?? ''}:${redacted.slice(0, 2000)}`
-			),
-			sourceId: source.id,
-			messageId: m.uuid || `${source.id}:${turns.length}`,
-			role,
-			carriageRole: role,
-			authorship,
-			durability,
-			text: compact,
-			provenance: 'conversation',
-			timestamp,
-			attribution: automated ? 'automated' : authorship === 'human' ? 'human' : 'unknown',
-		};
+		const segments =
+			role === 'user'
+				? splitHumanSegments(compactTurnText(redacted, Number.POSITIVE_INFINITY), MAX_TURN_CHARS)
+				: [compactTurnText(redacted, MAX_ASSISTANT_CHARS)];
 
-		if (!isUsableMemoryEvidence(evidence)) continue;
-
-		if (role === 'user' && authorship !== 'assistant' && !automated && durability !== 'session') {
-			if (compact.length >= 28) substantiveUserTurns += 1;
-			if (DURABLE_SIGNAL_HINT.test(compact)) signalHintHits += 1;
+		if (role === 'user') {
+			sessionOnly = false;
 		}
 
-		turns.push({ index: turns.length, evidence, compact });
-		distilledChars += compact.length;
+		for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+			const compact = segments[segIdx];
+			if (!compact || compact === '[code omitted]' || compact === '[diff/trace omitted]') {
+				continue;
+			}
+			const segDurability = memoryEvidenceDurability(compact);
+			if (role === 'user') {
+				sessionOnly = segDurability === 'session';
+			}
+			const durability = sessionOnly && role !== 'user' ? 'session' : segDurability;
+
+			const evidence: MemoryEvidence = {
+				id: sourceHash(
+					`${source.userId}:${source.projectId}:${role}:${authorship}:${durability}:${m.timestamp ?? ''}:${segIdx}:${compact.slice(0, 2000)}`
+				),
+				sourceId: source.id,
+				messageId:
+					segments.length > 1
+						? `${m.uuid || `${source.id}:${turns.length}`}#p${segIdx}`
+						: m.uuid || `${source.id}:${turns.length}`,
+				role,
+				carriageRole: role,
+				authorship,
+				durability,
+				text: compact,
+				provenance: 'conversation',
+				timestamp,
+				attribution: automated ? 'automated' : authorship === 'human' ? 'human' : 'unknown',
+			};
+
+			if (!isUsableMemoryEvidence(evidence)) continue;
+
+			if (role === 'user' && authorship !== 'assistant' && !automated && durability !== 'session') {
+				if (compact.length >= 28) substantiveUserTurns += 1;
+				if (DURABLE_SIGNAL_HINT.test(compact)) signalHintHits += 1;
+			}
+
+			turns.push({ index: turns.length, evidence, compact });
+			distilledChars += compact.length;
+		}
 	}
 
 	// Deterministic pre-filter: require at least 1 substantive human turn with durable signal,

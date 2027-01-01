@@ -734,7 +734,7 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 			.run(memQuarantined.id, 'user-1', 'bad', Date.now());
 		legacy
 			.prepare(
-				"INSERT INTO usage(id, input_tokens, output_tokens, dollars, reserved_tokens, reserved_dollars, state) VALUES('u1', 5000, 1200, 0.42, 0, 0, 'committed')"
+				"INSERT INTO usage(id, input_tokens, output_tokens, dollars, reserved_tokens, reserved_dollars, state) VALUES('u1', 5000, 1200, 0.42, 0, 0, 'settled')"
 			)
 			.run();
 		legacy.close();
@@ -1255,6 +1255,117 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 				)
 			).rejects.toThrow(/cancelled/i);
 			expect(fetchRetrySpy).toHaveBeenCalledTimes(1);
+		} finally {
+			await engine.drain();
+			engine.store.close();
+		}
+	});
+
+	it('preserves append-only cursors, retires old facts when correcting to existing text, prevents superseded rows from crowding FTS5 recall, splits long human requests, and separates paragraph durability', async () => {
+		// 1. Long human prose (>1400 chars) keeps tail rules and separates one-shot vs durable paragraphs
+		const source = makeSource();
+		const longMsg =
+			'For this response only, omit diagrams.\n\n' +
+			'Background context about the repository setup. '.repeat(45) +
+			'\n\nAlways require pnpm test:integration before merging billing-api changes.';
+		const distilled = distillConversation(source, [
+			{
+				uuid: 'long-1',
+				type: 'user',
+				role: 'user',
+				content: longMsg,
+				timestamp: '2026-12-01T10:00:00Z',
+			},
+		]);
+		expect(distilled.hasDurableSignal).toBe(true);
+		expect(distilled.turns.some((t) => t.evidence.durability === 'session')).toBe(true);
+		expect(
+			distilled.turns.some(
+				(t) =>
+					t.evidence.durability === 'durable' &&
+					t.compact.includes('Always require pnpm test:integration')
+			)
+		).toBe(true);
+
+		const dir = makeTempDir();
+		const engine = new MemoryEngine(dir);
+		try {
+			await engine.request({
+				action: 'configure',
+				config: { enabled: true, userId: 'u1', roots: [], exclusions: [] },
+			});
+
+			// 2. Append-only source growth preserves existing cursor instead of resetting to 0
+			const src = makeSource({ id: 'src-grow', size: 1000, revision: '1000:1', userId: 'u1' });
+			engine.store.upsertSource(src);
+			engine.store.sourceState('src-grow', 1000, 'complete');
+			engine.store.upsertSource({ ...src, size: 1500, revision: '1500:2' });
+			const grown = engine.store.source('src-grow');
+			expect(grown?.state).toBe('pending');
+			expect(grown?.cursor).toBe(1000);
+
+			// 3. Correcting memory A to existing memory B text still retires A
+			const memJest = (await engine.request({
+				action: 'remember',
+				text: 'Use Jest for unit tests.',
+				kind: 'preference',
+			})) as { id: string };
+			const memVitest = (await engine.request({
+				action: 'remember',
+				text: 'Use Vitest for unit tests.',
+				kind: 'preference',
+			})) as { id: string };
+			const corrected = (await engine.request({
+				action: 'correct',
+				id: memJest.id,
+				text: 'Use Vitest for unit tests.',
+			})) as { id: string };
+			expect(corrected.id).toBe(memVitest.id);
+			expect(engine.store.find(memJest.id, 'u1')?.status).toBe('superseded');
+
+			// 4. 90 superseded rows matching a keyword cannot crowd out 1 valid current row in FTS5 recall
+			const staleBatch = Array.from({ length: 90 }, (_, i) => ({
+				id: `stale-${i}`,
+				userId: 'u1',
+				projectId: null,
+				kind: 'decision' as const,
+				text: `Old superseded quantumwidget decision variant ${i}.`,
+				rationale: '',
+				alternatives: [],
+				support: 'explicit' as const,
+				status: 'superseded' as const,
+				validFrom: '2026-01-01T00:00:00Z',
+				validTo: '2026-02-01T00:00:00Z',
+				learnedAt: Date.now() - 100_000,
+				pinned: false,
+				evidence: [
+					{
+						id: `ev-stale-${i}`,
+						sourceId: 'src-old',
+						messageId: `m-${i}`,
+						role: 'user' as const,
+						text: `Old superseded quantumwidget decision variant ${i}.`,
+						timestamp: '2026-01-01T00:00:00Z',
+						provenance: 'conversation' as const,
+						authorship: 'human' as const,
+						durability: 'durable' as const,
+						attribution: 'human' as const,
+					},
+				],
+				related: [],
+				supersedes: null,
+			}));
+			engine.store.storeMany(staleBatch);
+			const current = (await engine.request({
+				action: 'remember',
+				text: 'Current quantumwidget policy uses Postgres.',
+				kind: 'decision',
+			})) as { id: string };
+			const packet = (await engine.request({
+				action: 'recall',
+				query: { query: 'quantumwidget', limit: 5 },
+			})) as MemoryPacket;
+			expect(packet.memories.map((m) => m.id)).toContain(current.id);
 		} finally {
 			await engine.drain();
 			engine.store.close();

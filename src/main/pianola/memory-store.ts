@@ -218,6 +218,11 @@ export class MemoryStore {
 				dollars REAL NOT NULL DEFAULT 0,
 				skipped_low_signal INTEGER NOT NULL DEFAULT 0
 			);
+			CREATE TABLE IF NOT EXISTS processed_windows (
+				source_id TEXT NOT NULL,
+				window_hash TEXT NOT NULL,
+				PRIMARY KEY(source_id, window_hash)
+			);
 		`);
 
 		this.ensureColumn('sources', 'excluded', 'INTEGER NOT NULL DEFAULT 0');
@@ -268,12 +273,13 @@ export class MemoryStore {
 								COALESCE(SUM(input_tokens), 0) AS inp,
 								COALESCE(SUM(output_tokens), 0) AS outp,
 								COALESCE(SUM(dollars), 0) AS usd
-							FROM usage WHERE state = 'committed'`
+							FROM usage WHERE state IN ('settled', 'committed')`
 						)
 						.get() as { inp: number; outp: number; usd: number } | undefined;
 					if (legacyUsage && (legacyUsage.inp > 0 || legacyUsage.outp > 0 || legacyUsage.usd > 0)) {
 						this.addUsage(legacyUsage.inp, legacyUsage.outp, legacyUsage.usd);
 					}
+					this.set('memoryV2SettledUsageMigrated', 1);
 				}
 
 				const rowsNeedingEvidence = this.db
@@ -305,6 +311,35 @@ export class MemoryStore {
 
 				this.set('memoryV2HydrateVersion', 1);
 			})();
+		}
+
+		// Backfill v1 'settled' usage rows for banks that ran an earlier hydrate pass.
+		if (this.get<number>('memoryV2SettledUsageMigrated') !== 1) {
+			const hasUsageTable = Boolean(
+				this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage'").get()
+			);
+			if (hasUsageTable) {
+				this.db.transaction(() => {
+					const settledUsage = this.db
+						.prepare(
+							`SELECT
+								COALESCE(SUM(input_tokens), 0) AS inp,
+								COALESCE(SUM(output_tokens), 0) AS outp,
+								COALESCE(SUM(dollars), 0) AS usd
+							FROM usage WHERE state = 'settled'`
+						)
+						.get() as { inp: number; outp: number; usd: number } | undefined;
+					if (
+						settledUsage &&
+						(settledUsage.inp > 0 || settledUsage.outp > 0 || settledUsage.usd > 0)
+					) {
+						this.addUsage(settledUsage.inp, settledUsage.outp, settledUsage.usd);
+					}
+					this.set('memoryV2SettledUsageMigrated', 1);
+				})();
+			} else {
+				this.set('memoryV2SettledUsageMigrated', 1);
+			}
 		}
 
 		// Drop obsolete plain-SQLite v1 tables on upgrade (keeps memory_vectors untouched since vec0 is unloaded).
@@ -475,11 +510,31 @@ export class MemoryStore {
 		};
 	}
 
+	hasProcessedWindow(sourceId: string, windowHash: string): boolean {
+		return Boolean(
+			this.db
+				.prepare('SELECT 1 FROM processed_windows WHERE source_id = ? AND window_hash = ?')
+				.get(sourceId, windowHash)
+		);
+	}
+
+	markProcessedWindow(sourceId: string, windowHash: string): void {
+		this.db
+			.prepare('INSERT OR IGNORE INTO processed_windows(source_id, window_hash) VALUES(?, ?)')
+			.run(sourceId, windowHash);
+	}
+
 	upsertSource(source: MemorySource): void {
 		const existing = this.db
-			.prepare('SELECT revision, cursor, state, excluded FROM sources WHERE id = ?')
+			.prepare('SELECT revision, cursor, state, excluded, data FROM sources WHERE id = ?')
 			.get(source.id) as
-			| { revision: string; cursor: number; state: MemorySource['state']; excluded: number }
+			| {
+					revision: string;
+					cursor: number;
+					state: MemorySource['state'];
+					excluded: number;
+					data: string;
+			  }
 			| undefined;
 		if (!existing) {
 			this.db
@@ -497,13 +552,20 @@ export class MemoryStore {
 				);
 			return;
 		}
+		const prevSource = JSON.parse(existing.data) as MemorySource;
 		const changed = existing.revision !== source.revision;
 		const nextState: MemorySource['state'] = changed
 			? 'pending'
 			: existing.state === 'excluded'
 				? 'pending'
 				: existing.state;
-		const nextCursor = changed ? 0 : existing.cursor;
+		// Preserve cursor for append-only growth so growing transcripts do not re-bill earlier windows.
+		const appendOnly =
+			changed &&
+			source.size >= prevSource.size &&
+			existing.cursor > 0 &&
+			existing.cursor <= source.size;
+		const nextCursor = !changed ? existing.cursor : appendOnly ? existing.cursor : 0;
 		const updated: MemorySource = {
 			...source,
 			cursor: nextCursor,
@@ -724,6 +786,42 @@ export class MemoryStore {
 					| { id: number; data: string }
 					| undefined;
 
+				const retireSuperseded = (replacement: ContextualMemory, replacementId: string): void => {
+					if (!replacement.supersedes || replacement.status === 'proposed') return;
+					if (replacement.supersedes === replacementId) return;
+					const prevRow = this.db
+						.prepare(
+							'SELECT id, data FROM memories WHERE uuid = ? AND user_id = ? AND excluded = 0'
+						)
+						.get(replacement.supersedes, replacement.userId) as
+						| { id: number; data: string }
+						| undefined;
+					if (!prevRow) return;
+					const prev = JSON.parse(prevRow.data) as ContextualMemory;
+					const isDirectHumanEdit = replacement.evidence.some(
+						(e) =>
+							e.sourceId.startsWith('explicit:') &&
+							e.authorship === 'human' &&
+							e.attribution === 'human'
+					);
+					const sameScope = (prev.projectId ?? null) === (replacement.projectId ?? null);
+					const sameKind = prev.kind === replacement.kind;
+					const canSupersede =
+						isDirectHumanEdit ||
+						(sameScope && sameKind && outdatedOf(prev, replacement)?.id === prev.id);
+					if (!canSupersede) return;
+					const nextPrev: ContextualMemory = {
+						...prev,
+						status: 'superseded',
+						validTo: prev.validTo ?? replacement.validFrom ?? new Date().toISOString(),
+					};
+					this.db
+						.prepare(
+							"UPDATE memories SET state = 'superseded', valid_to = ?, data = ? WHERE id = ?"
+						)
+						.run(nextPrev.validTo, JSON.stringify(nextPrev), prevRow.id);
+				};
+
 				if (existingRow) {
 					const existing = JSON.parse(existingRow.data) as ContextualMemory;
 					const merged = mergeMemoryDuplicate(existing, incoming);
@@ -741,45 +839,12 @@ export class MemoryStore {
 						);
 					this.upsertEvidence(existingRow.id, merged);
 					this.syncFts(existingRow.id, merged);
+					retireSuperseded(incoming, merged.id);
 					saved.push(merged);
 					continue;
 				}
 
-				// Mark superseded memory ONLY if explicit user correction OR outdatedOf(prev, incoming) proves
-				// valid supersession (protects pinned preferences, enforces correction evidence & chronology).
-				if (incoming.supersedes && incoming.status !== 'proposed') {
-					const prevRow = this.db
-						.prepare(
-							'SELECT id, data FROM memories WHERE uuid = ? AND user_id = ? AND excluded = 0'
-						)
-						.get(incoming.supersedes, incoming.userId) as { id: number; data: string } | undefined;
-					if (prevRow) {
-						const prev = JSON.parse(prevRow.data) as ContextualMemory;
-						const isDirectHumanEdit = incoming.evidence.some(
-							(e) =>
-								e.sourceId.startsWith('explicit:') &&
-								e.authorship === 'human' &&
-								e.attribution === 'human'
-						);
-						const sameScope = (prev.projectId ?? null) === (incoming.projectId ?? null);
-						const sameKind = prev.kind === incoming.kind;
-						const canSupersede =
-							isDirectHumanEdit ||
-							(sameScope && sameKind && outdatedOf(prev, incoming)?.id === prev.id);
-						if (canSupersede) {
-							const nextPrev: ContextualMemory = {
-								...prev,
-								status: 'superseded',
-								validTo: prev.validTo ?? incoming.validFrom ?? new Date().toISOString(),
-							};
-							this.db
-								.prepare(
-									"UPDATE memories SET state = 'superseded', valid_to = ?, data = ? WHERE id = ?"
-								)
-								.run(nextPrev.validTo, JSON.stringify(nextPrev), prevRow.id);
-						}
-					}
-				}
+				retireSuperseded(incoming, incoming.id);
 
 				const info = this.db
 					.prepare(
@@ -920,6 +985,29 @@ export class MemoryStore {
 		validateMemoryRecallIntent(intent);
 		const ftsQuery = buildFtsQuery(query);
 		const wantedPaths = extractPaths(query);
+		const now = Date.now();
+		const atIso = intent.mode === 'as-of' ? intent.at : new Date(now).toISOString();
+
+		// Push status and validity bounds into SQL before LIMIT 80 so superseded/expired/proposed
+		// rows can never crowd out eligible current facts.
+		let intentSql: string;
+		let intentParams: string[];
+		if (intent.mode === 'history') {
+			intentSql = '(m.valid_from IS NULL OR m.valid_from <= ?)';
+			intentParams = [atIso];
+		} else if (intent.mode === 'previous') {
+			intentSql =
+				"(m.valid_from IS NULL OR m.valid_from <= ?) AND (m.state = 'superseded' OR (m.state = 'current' AND m.valid_to IS NOT NULL AND m.valid_to <= ?))";
+			intentParams = [atIso, atIso];
+		} else if (intent.mode === 'as-of') {
+			intentSql =
+				"(m.state = 'current' OR (m.state = 'superseded' AND m.valid_to IS NOT NULL)) AND (m.valid_from IS NULL OR m.valid_from <= ?) AND (m.valid_to IS NULL OR m.valid_to > ?)";
+			intentParams = [atIso, atIso];
+		} else {
+			intentSql =
+				'm.state = ? AND (m.valid_from IS NULL OR m.valid_from <= ?) AND (m.valid_to IS NULL OR m.valid_to > ?)';
+			intentParams = [intent.mode, atIso, atIso];
+		}
 
 		const candidates = new Map<number, { memory: ContextualMemory; bm25: number }>();
 
@@ -936,10 +1024,11 @@ export class MemoryStore {
 										AND m.user_id = ?
 										AND m.excluded = 0
 										AND m.project_id IN ('', ?)
+										AND ${intentSql}
 									ORDER BY score
 									LIMIT 80`
 								)
-								.all(ftsQuery, userId, projectId)
+								.all(ftsQuery, userId, projectId, ...intentParams)
 						: this.db
 								.prepare(
 									`SELECT m.id, m.data, bm25(memory_fts, 2.5, 1.0, 0.0) AS score
@@ -948,10 +1037,11 @@ export class MemoryStore {
 									WHERE memory_fts MATCH ?
 										AND m.user_id = ?
 										AND m.excluded = 0
+										AND ${intentSql}
 									ORDER BY score
 									LIMIT 80`
 								)
-								.all(ftsQuery, userId)
+								.all(ftsQuery, userId, ...intentParams)
 				) as Array<{ id: number; data: string; score: number }>;
 
 				for (const row of ftsRows) {
@@ -1017,7 +1107,6 @@ export class MemoryStore {
 			}
 		}
 
-		const now = Date.now();
 		const scored: Array<{ memory: ContextualMemory; score: number }> = [];
 
 		for (const { memory, bm25 } of candidates.values()) {

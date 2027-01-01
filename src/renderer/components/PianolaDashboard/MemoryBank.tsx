@@ -135,9 +135,15 @@ export function MemoryBank({
 	}, [memories, category]);
 
 	const activeSelected = useMemo(() => {
+		if (editing) {
+			const editedRow =
+				filtered.find((m) => m.id === editing.id) ??
+				(memories ?? []).find((m) => m.id === editing.id);
+			if (editedRow) return editedRow;
+		}
 		if (!selected) return filtered[0] ?? null;
 		return filtered.find((m) => m.id === selected.id) ?? filtered[0] ?? null;
-	}, [filtered, selected]);
+	}, [editing, filtered, memories, selected]);
 
 	const open = (memory: ContextualMemory | null): void => {
 		setSelected(memory);
@@ -322,9 +328,14 @@ export function MemoryBank({
 									sources={sources}
 									correction={activeCorrection}
 									busy={busy}
-									onCorrection={(text) =>
-										setEditing(text === null ? null : { id: activeSelected.id, text })
-									}
+									onCorrection={(text) => {
+										if (text === null) {
+											setEditing(null);
+											return;
+										}
+										setSelected(activeSelected);
+										setEditing({ id: activeSelected.id, text });
+									}}
 									onCorrect={(text) => {
 										const targetId = editing?.id;
 										if (!targetId || targetId !== activeSelected.id) return;

@@ -8,7 +8,7 @@ import { useMemo } from 'react';
 import { explainDecision } from '../../../shared/pianola/decision-explain';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import { formatRelativeTime } from '../../../shared/formatters';
-import type { HistoryFilter } from './history';
+import { HISTORY_FILTER_OUTCOMES, type HistoryFilter } from './history';
 
 export type RollOutcome = 'handled' | 'waiting' | 'failed' | 'quiet';
 
@@ -66,11 +66,11 @@ function buildNotches(
 	let failed = 0;
 	let quiet = 0;
 	for (const { record } of inWindow) {
-		const outcome = classifyDecision(record);
-		if (outcome === 'handled') handled += 1;
-		else if (outcome === 'waiting') waiting += 1;
-		else if (outcome === 'failed') failed += 1;
-		else quiet += 1;
+		const { outcome } = explainDecision(record);
+		if (HISTORY_FILTER_OUTCOMES.answered.includes(outcome)) handled += 1;
+		if (HISTORY_FILTER_OUTCOMES.yours.includes(outcome)) waiting += 1;
+		if (HISTORY_FILTER_OUTCOMES.undelivered.includes(outcome)) failed += 1;
+		if (HISTORY_FILTER_OUTCOMES.ignored.includes(outcome)) quiet += 1;
 	}
 
 	const notches: RollNotch[] = inWindow.slice(-limit).map(({ record, at }) => {
