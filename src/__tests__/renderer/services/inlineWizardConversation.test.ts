@@ -11,12 +11,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockMaestro = {
 	agents: {
 		get: vi.fn(),
+		getConfig: vi.fn(async () => ({})),
 	},
 	process: {
 		spawn: vi.fn(),
 		onData: vi.fn(() => vi.fn()),
 		onExit: vi.fn(() => vi.fn()),
 		onAgentError: vi.fn(() => vi.fn()),
+		onSessionId: vi.fn(() => vi.fn()),
 		kill: vi.fn().mockResolvedValue(undefined),
 		onThinkingChunk: vi.fn(() => vi.fn()),
 		onToolExecution: vi.fn(() => vi.fn()),

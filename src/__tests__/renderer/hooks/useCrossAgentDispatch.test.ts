@@ -723,9 +723,13 @@ describe('sendCrossAgentRequest consult tab naming', () => {
 describe('applyCrossAgentChunk consult session id across a provider switch', () => {
 	let requestCount: number;
 	const send = vi.fn();
+	const addHistory = vi.fn();
+	const spawnSynopsis = vi.fn();
 
 	beforeEach(() => {
 		requestCount = 0;
+		addHistory.mockReset().mockResolvedValue(true);
+		spawnSynopsis.mockReset().mockResolvedValue({ success: false });
 		send.mockReset();
 		// A distinct id per request: finished ids are remembered module-wide.
 		send.mockImplementation(async () => ({ requestId: `req-switch-${++requestCount}` }));
@@ -741,7 +745,7 @@ describe('applyCrossAgentChunk consult session id across a provider switch', () 
 			crossAgent: {
 				send,
 			},
-			history: { add: vi.fn().mockResolvedValue(true) },
+			history: { add: addHistory },
 			logger: { log: vi.fn() },
 		} as never;
 	});
@@ -774,7 +778,8 @@ describe('applyCrossAgentChunk consult session id across a provider switch', () 
 				targetAgentSessionId,
 				chunk: 'All green.',
 				done: true,
-			})
+			}),
+			spawnSynopsis
 		);
 
 	/** What useSessionLifecycle does to the agent when its provider changes. */
@@ -819,5 +824,25 @@ describe('applyCrossAgentChunk consult session id across a provider switch', () 
 
 		switchProvider('claude-code');
 		expect(await ask()).toBe('claude-session');
+	});
+
+	it('keeps the raw answer instead of summarizing it when the target switched mid-consult', async () => {
+		await ask();
+		switchProvider('antigravity');
+		answer('claude-code', 'claude-session');
+
+		// The new provider cannot resume the session that holds the answer.
+		expect(spawnSynopsis).not.toHaveBeenCalled();
+		expect(addHistory).toHaveBeenCalledTimes(1);
+		expect(addHistory.mock.calls[0][0].fullResponse).toBe('All green.');
+	});
+
+	it('summarizes the answer on the provider that ran the consult when it did not change', async () => {
+		await ask();
+		answer('claude-code', 'claude-session');
+
+		expect(spawnSynopsis).toHaveBeenCalledTimes(1);
+		expect(spawnSynopsis.mock.calls[0][2]).toBe('claude-session');
+		expect(spawnSynopsis.mock.calls[0][4]).toBe('claude-code');
 	});
 });

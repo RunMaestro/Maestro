@@ -143,6 +143,61 @@ describe('dispatch callback service', () => {
 		expect(openTab.mock.calls[0][1]).toContain('the review verdict');
 	});
 
+	it('never takes tab history for the result of a queued turn', async () => {
+		disposeDispatchCallbacks();
+		// A synopsis of the message before this one, saved after this turn began.
+		const getTargetOutput = vi.fn(async () => 'the answer to another message');
+		initDispatchCallbacks({ enqueue, openTab, getTargetOutput });
+		const registry = getDispatchCallbackRegistry()!;
+		const entry = armOne();
+		registry.bindQueuedItem(entry.callbackId, 'item-ours');
+		registry.noteSpawn(KEY, 'item-ours');
+		registry.noteExit(KEY, 1);
+		await vi.advanceTimersByTimeAsync(5000);
+		await vi.waitFor(() => expect(openTab).toHaveBeenCalledTimes(1));
+		expect(getTargetOutput).not.toHaveBeenCalled();
+		expect(openTab.mock.calls[0][1]).not.toContain('the answer to another message');
+	});
+
+	it('still reads the batch summary when a queued turn started an Auto Run', async () => {
+		disposeDispatchCallbacks();
+		const getTargetOutput = vi.fn(async () => 'batch summary: 3 tasks done');
+		initDispatchCallbacks({ enqueue, openTab, getTargetOutput });
+		const registry = getDispatchCallbackRegistry()!;
+		const tracker = getAutoRunStateTracker();
+		const entry = armOne();
+		registry.bindQueuedItem(entry.callbackId, 'item-ours');
+		await vi.advanceTimersByTimeAsync(20_000);
+		const startedAt = Date.now();
+		registry.noteSpawn(KEY, 'item-ours');
+		tracker.update('target', { isRunning: true, completedTasks: 0, totalTasks: 3 });
+		registry.noteExit(KEY, 0);
+		await vi.advanceTimersByTimeAsync(5000);
+		tracker.update('target', { isRunning: false, completedTasks: 3, totalTasks: 3 });
+		await vi.advanceTimersByTimeAsync(5000);
+		await vi.waitFor(() => expect(openTab).toHaveBeenCalledTimes(1));
+		expect(getTargetOutput).toHaveBeenCalledWith(
+			'target',
+			startedAt,
+			expect.objectContaining({ autoRun: true })
+		);
+		expect(openTab.mock.calls[0][1]).toContain('batch summary: 3 tasks done');
+	});
+
+	it('reports no output for a queued message that never started', async () => {
+		disposeDispatchCallbacks();
+		const getTargetOutput = vi.fn(async () => 'the answer to another message');
+		initDispatchCallbacks({ enqueue, openTab, getTargetOutput, isItemQueued: () => false });
+		const registry = getDispatchCallbackRegistry()!;
+		const entry = armOne();
+		registry.bindQueuedItem(entry.callbackId, 'item-ours');
+
+		await vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000);
+		await vi.waitFor(() => expect(openTab).toHaveBeenCalledTimes(1));
+		expect(getTargetOutput).not.toHaveBeenCalled();
+		expect(openTab.mock.calls[0][1]).not.toContain('the answer to another message');
+	});
+
 	it('prefers the output the dispatched process emitted over the history reader (#2066)', async () => {
 		disposeDispatchCallbacks();
 		const getTargetOutput = vi.fn(async () => 'stale history entry');

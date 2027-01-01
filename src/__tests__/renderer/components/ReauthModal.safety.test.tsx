@@ -5,6 +5,8 @@ import { ReauthModal } from '../../../renderer/components/ReauthModal';
 import type { Session } from '../../../renderer/types';
 import type { AuthOutage } from '../../../renderer/stores/authOutageStore';
 import { providerAuthKey } from '../../../shared/providerAuthIdentity';
+import { useModalStore } from '../../../renderer/stores/modalStore';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import { createMockSession, pairedStationFields } from '../../helpers/mockSession';
@@ -161,6 +163,17 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 		expect(mockWrite).toHaveBeenCalledWith(ptySessionId, 'claude /login\r');
 	});
 
+	it('opens the account switcher for the blocked agent instead of a login', async () => {
+		const agent = createMockSession({ id: 'sess-1', name: 'Worker', toolType: 'claude-code' });
+		useSessionStore.setState({ sessions: [agent] });
+		openLogin(agent, false);
+		await flushSpawn();
+
+		fireEvent.click(screen.getByTestId('reauth-switch-account'));
+		expect(useModalStore.getState().getData('accountSwitcher')).toEqual({ sessionId: 'sess-1' });
+		expect(mockSpawnTerminalTab).not.toHaveBeenCalled();
+	});
+
 	it('runs the login on the agent SSH remote when it has one', async () => {
 		const session = createMockSession({
 			id: 'sess-1',
@@ -227,6 +240,14 @@ describe('ReauthModal for an agent on a paired station', () => {
 		);
 	});
 
+	it('offers no switch to an account of this computer', async () => {
+		useSessionStore.setState({ sessions: [paired()] });
+		show();
+		await flushSpawn();
+		expect(screen.queryByTestId('reauth-switch-account')).toBeNull();
+		expect(screen.queryByTestId('reauth-switch-sess-1')).toBeNull();
+	});
+
 	it('does not read the credentials of this computer as those of the host', async () => {
 		useSettingsStore.setState({ shellEnvVars: { OPENAI_API_KEY: 'viewer-key' } } as never);
 		mockGetCustomEnvVars.mockResolvedValue({ OPENAI_API_KEY: 'viewer-key' });
@@ -277,6 +298,8 @@ describe('ReauthModal for an agent only a Federation host knows', () => {
 		await flushSpawn();
 		expect(screen.getByTestId('reauth-resume').textContent).toBe('Done');
 		expect(screen.getByTestId('reauth-modal').textContent).toContain('signed out on Box');
+		expect(screen.getByTestId('reauth-modal').textContent).toContain('Mail Watch');
+		expect(screen.queryByTestId('reauth-switch-h1')).toBeNull();
 	});
 
 	it('starts no login when the host says the agent uses an API key', async () => {

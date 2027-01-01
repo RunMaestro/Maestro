@@ -243,7 +243,7 @@ export function describeRequest(request: LocalPairingRequest): RequestCopy {
 				? {
 						title: `Link this computer to ${name} as a Federation station?`,
 						lines: [`The code was entered correctly on ${name}.`],
-						risk: `${name} will be able to link this computer as a Federation station, list and run your agents and terminals, use your chats, and read and change files on this computer. Access lasts until you remove the device under Paired devices.`,
+						risk: `${name} will be able to link this computer as a Federation station, list and run your agents and terminals, use your chats, read and change files on this computer, and open web pages through its network, including servers that only this computer can reach. Access lasts until you remove the device under Paired devices.`,
 						note: 'Approve only if you started this Federation station link on that computer.',
 					}
 				: {

@@ -175,7 +175,7 @@ Save your Auto Run configurations as Playbooks for reuse:
 
 **Save & Exit** saves and closes in one click. With a playbook loaded, it saves your changes to that playbook. Otherwise it creates a new playbook named `YYYY-MM-DD-CODENAME`, with the codename taken from the first document (its folder, or its file name minus the phase number). A `-2`, `-3`, ... suffix keeps the name unique.
 
-![Playbooks](./screenshots/autorun-2.png)
+![Auto Run panel with a playbook checklist, and the Run and PlayBooks buttons above it](./screenshots/autorun-2.png)
 
 ### Inline Wizard
 
@@ -252,7 +252,7 @@ Stopping the run also stops a verify command that is running. Each check is reco
 With **Persistence** on, the verify command changes from a finish line into feedback:
 
 - **Inside the window,** Maestro still runs the command each time the agent says it is done, and tells the next iteration the result. A failure is what to fix. A pass is a base to harden. Neither ends the run, and neither does the same failure twice in a row.
-- **When the window closes,** the last check decides. If it passed, the run ends as **Completed**. If it failed, or no iteration claimed completion, the run ends as **Persisted**, and the reason says that the check failed.
+- **When the window closes,** the last check decides. If it passed, the run ends as **Completed**. If it failed, or no iteration claimed completion, the run ends as **Persisted**, and the reason says that the check failed. From the CLI, a headless `maestro-cli goal-run --verify` then exits `1`; see [exit codes](./cli#goal-driven-auto-run).
 - **A check that is running when the window closes** finishes first, and its result counts. It takes 30 minutes at most. **Stop** still ends it at once.
 
 ### Progress Markers
@@ -495,24 +495,22 @@ The programme is printed on cream stock under a light theme and on midnight velv
 In the programme:
 
 - **Save as image** writes the programme as a PNG, in the colours on screen.
-- **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain. The run leaves the review queue and the programme closes.
-- **Don't show this again** stops the programme from opening by itself. The programme stays on screen, and the same place then offers **Turn back on**.
+- **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain. The programme closes.
+- **Don't show these again** stops the programme from opening by itself. The programme stays on screen, and the same place then offers **Turn back on**.
 - The **X** in the top corner, or `Esc`, closes it.
 
 ### Turning the automatic programme off or on
 
-**Settings > General > Auto Run Programme** holds the switch, **Show the programme when an Auto Run finishes**. It is on by default, and **Don't show this again** in the programme turns it off. While it is off, a finished run does not open the programme, join the review queue, or put the unread dot on its agent. The ways above still open any run's programme, and any programme you open has the **Turn back on** button.
+**Settings > General > Auto Run Programme** holds the switch, **Show the programme when an Auto Run finishes**. It is on by default, and **Don't show these again** in the programme turns it off. While it is off, a finished run does not open the programme, join the review queue, or put the unread dot on its agent. The ways above still open any run's programme, and any programme you open has the **Turn back on** button.
 
 ### When several runs finish together
 
-Each finished run keeps its own programme. The runs wait in a review queue, oldest finish first, until you dismiss them. The programme shows one agent's runs at a time: it opens by itself on that agent's first run to finish, with its other runs one step away. Open any run in the usual ways to go straight to it.
+Each finished run keeps its own programme. The runs wait in a review queue, oldest finish first, until you close their programme. The programme shows one agent's runs at a time: it opens by itself on that agent's first run to finish, with its other runs one step away. Open any run in the usual ways to go straight to it.
 
 - The strip at the top reads **Auto Run 2 of 5**, counting the runs of the agent on screen. The arrows beside it, or the `Left` and `Right` keys, step to that agent's previous and next run. They stop at its first and last run.
-- **Dismiss** takes the run on screen out of the queue and shows the agent's next one. After its last run, the programme closes; other agents' runs stay queued.
-- **Dismiss all** takes out every run of the agent on screen and closes the programme.
+- The **X** and `Esc` close the programme and take that agent's runs out of the queue. Other agents' runs stay queued. Each run's History entry still opens its programme.
 - A run of the same agent that finishes while the programme is open joins the queue. The counter grows; the run you are reading stays on screen. A run of another agent waits for you to select that agent.
-- The **X** and `Esc` close the programme and keep the queue. It opens by itself again when that agent's next run finishes; open any programme to go on sooner.
-- A run you open from History that is not in the queue joins it only while the programme is open, and leaves when it closes. A single run opened this way shows no strip.
+- A run you open from History that is not in the queue joins it only while the programme is open, and leaves when it closes. A single run shows no strip.
 
 The queue lasts while Maestro runs. After a restart, each run's History entry still has its **View programme** button.
 
@@ -532,9 +530,9 @@ maestro-cli autorun programme --step next       # or prev: the arrows in the str
 maestro-cli autorun programme <run-id> --dismiss
 maestro-cli autorun programme --dismiss         # the run on screen
 maestro-cli autorun programme --dismiss-all
-maestro-cli autorun programme --dismiss-all -a <agent>   # one agent's runs, as Dismiss all does
+maestro-cli autorun programme --dismiss-all -a <agent>   # one agent's runs, as closing its programme does
 
-maestro-cli settings set autoRunProgrammeAutoOpen false  # Don't show this again (true turns it back on)
+maestro-cli settings set autoRunProgrammeAutoOpen false  # Don't show these again (true turns it back on)
 ```
 
 `--queue` names each run's agent and marks a run whose agent waits for you as `(waiting)`. `--json` reads History directly and works with Maestro closed. `--output` asks the running app to draw the image and writes it without a dialog. The review queue lives in the running app, so `--queue`, `--step`, `--dismiss` and `--dismiss-all` need it; each prints the queue as it stands afterwards.

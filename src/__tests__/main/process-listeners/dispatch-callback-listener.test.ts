@@ -42,6 +42,15 @@ describe('setupDispatchCallbackListener', () => {
 		});
 	});
 
+	it('says which queued message a started turn runs, and nothing for a typed one', () => {
+		processManager.emit('spawn', { sessionId: KEY, queueItemId: 'item-1' });
+		processManager.emit('spawn', { sessionId: KEY });
+		expect(registry.noteSpawn.mock.calls).toEqual([
+			[KEY, 'item-1'],
+			[KEY, undefined],
+		]);
+	});
+
 	it('passes on the error the turn raised', () => {
 		processManager.emit('agent-error', KEY, { message: 'Rate limit reached' });
 		expect(registry.noteError).toHaveBeenCalledExactlyOnceWith(KEY, 'Rate limit reached');

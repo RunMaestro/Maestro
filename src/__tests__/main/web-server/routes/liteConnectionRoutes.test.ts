@@ -12,7 +12,9 @@ import {
 	ADMISSION_HEADER,
 	CONNECT_PATH,
 	GRANT_TTL,
+	CONNECT_TCP_PATH,
 	PAIR_PATH,
+	type PairedDevicePurpose,
 	type PairingTransport,
 } from '../../../../main/lite/pairing/protocol';
 import { registerPairingRoutes } from '../../../../main/lite/pairing/routes';
@@ -21,6 +23,12 @@ import { webLoginPreHandler } from '../../../../main/web-server/auth/web-login-h
 import { ApiRoutes } from '../../../../main/web-server/routes/apiRoutes';
 import { WsRoute } from '../../../../main/web-server/routes/wsRoute';
 import { WEB_LOGIN_COOKIE } from '../../../../shared/webLogin';
+import {
+	TCP_NETWORK_OFF_CLOSE_CODE,
+	TCP_OPEN_FRAME,
+	TCP_REFUSED_CLOSE_CODE,
+	TCP_TARGET_HEADER,
+} from '../../../../shared/pairedTcp';
 import { isAllowedRequestOrigin } from '../../../../main/web-server/originPolicy';
 const appVersion: string = require('../../../../../package.json').version;
 const state = vi.hoisted(() => ({ enabled: false, authenticated: false }));
@@ -46,6 +54,7 @@ vi.mock('../../../../main/web-server/auth/web-user-store', () => ({
 	}),
 }));
 const cleanup: (() => Promise<void>)[] = [];
+const opened: string[] = [];
 beforeEach(() => {
 	state.enabled = false;
 	state.authenticated = false;
@@ -53,7 +62,7 @@ beforeEach(() => {
 afterEach(async () => {
 	for (const close of cleanup.splice(0)) await close();
 });
-async function fixture() {
+async function fixture(purpose?: PairedDevicePurpose) {
 	let now = Date.now();
 	const origin = 'https://aster.example.test';
 	const directory = mkdtempSync(path.join(tmpdir(), 'lite-device-routes-'));
@@ -164,7 +173,7 @@ async function fixture() {
 			return response.json() as T;
 		},
 	};
-	const client = new PairingClient(transport, route, 'Laptop', () => now);
+	const client = new PairingClient(transport, route, 'Laptop', () => now, purpose);
 	await client.begin('aster-id');
 	const id = host.localRequests()[0].requestId;
 	host.approvePin(id);
@@ -308,6 +317,44 @@ describe('code-only paired-device authorization on production application routes
 			(await f.server.inject({ url: CONNECT_PATH + '/api/sessions', headers: f.headers }))
 				.statusCode
 		).toBe(403);
+	});
+	it('opens TCP for a device paired for Federation, and never for one paired to control Maestro', async () => {
+		const upgrade = { socket: { remoteAddress: '127.0.0.1' } };
+		const peer = await fixture('federation');
+		const socket = await peer.server.injectWS(
+			CONNECT_TCP_PATH,
+			{ headers: peer.headers, ...upgrade },
+			{ onInit: (ws) => ws.once('message', (data) => opened.push(String(data))) }
+		);
+		await vi.waitFor(() => expect(opened).toEqual([TCP_OPEN_FRAME]), { interval: 5 });
+		const revoked = once(socket, 'close');
+		await peer.host.devices.revoke(peer.host.devices.list('aster-id')[0].id);
+		expect((await revoked)[0]).toBe(TCP_REFUSED_CLOSE_CODE);
+
+		const off = await fixture('federation');
+		const offId = off.host.devices.list('aster-id')[0].id;
+		const open = await off.server.injectWS(CONNECT_TCP_PATH, { headers: off.headers, ...upgrade });
+		const cut = once(open, 'close');
+		await off.host.devices.setNetworkAccess(offId, false);
+		expect((await cut)[0]).toBe(TCP_NETWORK_OFF_CLOSE_CODE);
+
+		const lite = await fixture();
+		const refused = await new Promise((resolve) => {
+			void lite.server.injectWS(
+				CONNECT_TCP_PATH,
+				{ headers: { ...lite.headers, [TCP_TARGET_HEADER]: 'localhost:22' }, ...upgrade },
+				{ onInit: (ws) => ws.once('close', resolve) }
+			);
+		});
+		expect(refused).toBe(TCP_REFUSED_CLOSE_CODE);
+
+		// And no upgrade at all without a pairing.
+		await expect(
+			lite.server.injectWS(CONNECT_TCP_PATH, {
+				headers: { host: 'aster.example.test' },
+				...upgrade,
+			})
+		).rejects.toThrow(/403/);
 	});
 	it('canceling the completed proof before client persistence revokes that newly issued device', async () => {
 		const f = await fixture();

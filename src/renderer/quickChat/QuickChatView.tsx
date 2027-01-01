@@ -69,6 +69,7 @@ import { moveStagedImage } from '../utils/stagedImageOrder';
 import { imageFilesIn, readBlobAsDataUrl } from '../utils/imageData';
 import { openZoomViewer } from '../components/ZoomViewer';
 import { addLocalDays, parseLocalYmd, toLocalYmd } from '../../shared/localDay';
+import { fontZoomForKey } from '../../shared/scaleRange';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { isCoarsePointer } from '../utils/touch';
 import type { QuickChatChrome } from './quickChatChrome';
@@ -127,12 +128,6 @@ const THINKING_LABELS = {
 		hint: 'The reasoning stays above each answer. Click to hide it.',
 	},
 } as const;
-
-/**
- * Text zoom for the conversation, like a browser: Cmd+= / Cmd+- step it and
- * Cmd+0 resets. `+` and `_` are the same keys with Shift, so either hand works.
- */
-const FONT_ZOOM_KEYS: Record<string, 1 | -1 | 0> = { '=': 1, '+': 1, '-': -1, _: -1, '0': 0 };
 
 /** The conversation's base size (`prose-sm`), which the zoom multiplies. */
 const MESSAGES_BASE_REM = 0.875;
@@ -696,7 +691,7 @@ export function QuickChatView({
 			}
 			if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
 			// Text zoom first: it takes Shift (`+`), and a held key keeps stepping.
-			const zoom = FONT_ZOOM_KEYS[e.key];
+			const zoom = fontZoomForKey(e.key);
 			if (zoom !== undefined) {
 				e.preventDefault();
 				if (zoom === 0) resetFontScale();

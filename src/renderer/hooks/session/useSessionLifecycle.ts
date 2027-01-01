@@ -131,7 +131,8 @@ export interface SessionLifecycleReturn {
 		/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
 		convertProviderHistory?: boolean,
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		remoteBrowserTunnel?: boolean
 	) => void | Promise<void>;
 	/** Rename the currently-selected tab (persists to agent session storage + history) */
 	handleRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
@@ -232,7 +233,8 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 			/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
 			convertProviderHistory?: boolean,
 			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-			cyberAccessProgram?: CodexCyberAccessProgram
+			cyberAccessProgram?: CodexCyberAccessProgram,
+			remoteBrowserTunnel?: boolean
 		) => {
 			const before = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 			const switchingProvider = !!toolType && !!before && toolType !== before.toolType;
@@ -328,6 +330,8 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 						(toolType ?? s.toolType) === 'codex' && isCodexCyberAccessProgram(cyberAccessProgram)
 							? cyberAccessProgram
 							: undefined,
+					// On is the default and is stored as unset.
+					remoteBrowserTunnel: remoteBrowserTunnel === false ? false : undefined,
 				};
 
 				const next = { ...s, ...updatedFields };

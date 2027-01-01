@@ -853,3 +853,52 @@ describe('mocked advertisement lifecycle', () => {
 		unavailable.stop();
 	});
 });
+
+describe('network access of a paired computer', () => {
+	const id = 'A'.repeat(43);
+	const access = async (host: HostAccess) => (await host.federationDevices())[0].networkAccess;
+	const answer = (response: number) =>
+		vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response, checkboxChecked: false });
+
+	/** A host with one Federation pairing that predates the switch, and the controls open. */
+	async function withOldPairing() {
+		const row = {
+			id,
+			name: 'Laptop',
+			instanceId: 'host-id',
+			origin: endpoint,
+			createdAt: 1,
+			purpose: 'federation',
+			verifier: 'a'.repeat(64),
+		};
+		writeFileSync(path.join(mocks.directory, 'lite-paired-devices.json'), JSON.stringify([row]));
+		const host = await local();
+		await host.shell.initialize('host-id', { ...options, parent: () => host.window });
+		return host;
+	}
+
+	it('is off for an old pairing, and the owner turns it on in the controls without a question', async () => {
+		const { invoke, shell: host } = await withOldPairing();
+		expect(await access(host)).toBeUndefined();
+		const state = await invoke('set-network-access', { id, allowed: true });
+		expect(state.devices[0].networkAccess).toBe(true);
+		expect(dialog.showMessageBox).not.toHaveBeenCalled();
+	});
+
+	it('stays off for a command until a person at this computer says yes', async () => {
+		const { shell: host } = await withOldPairing();
+		answer(0);
+		await expect(host.setNetworkAccessFromCommand(id, true)).rejects.toThrow('keep it off');
+		expect(await access(host)).toBeUndefined();
+
+		answer(1);
+		await host.setNetworkAccessFromCommand(id, true);
+		expect(await access(host)).toBe(true);
+		expect(vi.mocked(dialog.showMessageBox).mock.calls[1][1]).toMatchObject({ defaultId: 0 });
+
+		// Off takes no question.
+		await host.setNetworkAccessFromCommand(id, false);
+		expect(await access(host)).toBe(false);
+		expect(dialog.showMessageBox).toHaveBeenCalledTimes(2);
+	});
+});

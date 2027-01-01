@@ -1025,6 +1025,7 @@ const AGENT_PATCH_CHECKS: Partial<Record<keyof AgentPatch, FieldCheck>> = {
 	maestroPPath: orNull(isString),
 	codexTransport: orNull(isCodexTransport),
 	harnessControlMode: orNull(isHarnessControlMode),
+	remoteBrowserTunnel: orNull(isBoolean),
 	...Object.fromEntries(
 		AGENT_RUN_SETTINGS.map((key) => [key, (value: unknown) => isRunSettingValue(key, value)])
 	),

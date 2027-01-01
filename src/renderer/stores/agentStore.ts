@@ -916,6 +916,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							}
 						: {}),
 					sessionId: targetSessionId,
+					queueItemId: item.id,
 					querySource: item.querySource,
 					toolType: session.toolType,
 					cwd: session.cwd,
@@ -1023,6 +1024,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					);
 					const result = await window.maestro.process.spawn({
 						sessionId: targetSessionId,
+						queueItemId: item.id,
 						toolType: session.toolType,
 						cwd: session.cwd,
 						command: commandToUse,
@@ -1158,6 +1160,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					// Spawn agent with the prompt through the existing admission boundary.
 					const result = await window.maestro.process.spawn({
 						sessionId: targetSessionId,
+						queueItemId: item.id,
 						querySource: item.querySource,
 						toolType: session.toolType,
 						cwd: session.cwd,

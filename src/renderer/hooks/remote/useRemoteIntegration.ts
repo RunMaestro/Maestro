@@ -71,7 +71,9 @@ import {
 	renameHostedTabSettled,
 	sendHostedTurn,
 } from '../../services/hostedTurns';
+import { queuedItemHostText } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
+import { tabRunsUserEntry, userEntryAnswered } from '../../../shared/maestro-lib/agents/rules';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { runRemoteSnoozeCommand } from '../../services/snoozeActions';
 import {
@@ -90,7 +92,7 @@ import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { programmeStock } from '../../components/AutoRunProgramme/programmeStyle';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
 import { runRemoteAchievementCardCommand } from '../../services/achievementShare';
-import { runRemoteDraftCommand } from '../../services/draftMessages';
+import { attachStationFilesToDraft, runRemoteDraftCommand } from '../../services/draftMessages';
 import { runRemoteDiffReviewCommand } from '../../services/diffReview';
 import { runRemoteFileReviewCommand } from '../../services/fileReview';
 import { runRemoteDesignPickCommand } from '../../services/designModePick';
@@ -130,6 +132,7 @@ import {
 	updateSessionWith,
 	useSessionStore,
 } from '../../stores/sessionStore';
+import { isQueueHeldForQuit } from '../../stores/quitWhenIdleStore';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 import { useConcertoCreationActivityStore } from '../../stores/concertoCreationActivityStore';
 import { buildThinkingItems } from '../../utils/thinkingItems';
@@ -1900,7 +1903,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			bindRemoteRpc(
 				proc.onRemoteDraftCommand,
 				proc.sendRemoteDraftCommandResponse,
-				(request) => runRemoteDraftCommand(request),
+				(request) =>
+					request.action === 'attach'
+						? attachStationFilesToDraft(request.attachment)
+						: runRemoteDraftCommand(request),
 				logRpcFailure('Draft command failed')
 			),
 			// `maestro-cli dispatch --shell` / `shell` - command mode in an AI chat. `run`
@@ -2066,6 +2072,61 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						return;
 					}
 
+					// A second copy of a message that still waits here (its sender lost the first
+					// receipt): one line, one run. One that ran or runs now is known by its entry
+					// (`desktopTabAnswered()`); one edited while it waited is another message.
+					const queueNow = session.executionQueue ?? [];
+					const waitingAt = entryId
+						? queueNow.findIndex(
+								(queued) =>
+									queued.tabId === resolvedTabId &&
+									queued.entryId === entryId &&
+									queuedItemHostText(queued) === command &&
+									(queued.images?.length ?? 0) === (images?.length ?? 0)
+							)
+						: -1;
+					if (waitingAt !== -1) {
+						reply({
+							success: true,
+							tabId: resolvedTabId,
+							queued: true,
+							queuePosition: waitingAt + 1,
+							queueLength: queueNow.length,
+							itemId: queueNow[waitingAt].id,
+						});
+						return;
+					}
+					// The line drained that copy after the main process read the transcript for it: it
+					// runs now, or ran. Its own images are named, since this tab keeps them as store
+					// refs. A turn that failed or was cut is neither, and runs again.
+					const drained = entryId
+						? targetTab.logs.find((entry) => entry.id === entryId && entry.source === 'user')
+						: undefined;
+					const drainedEntry = drained && {
+						id: drained.id,
+						text: command,
+						images: drained.images,
+					};
+					if (drainedEntry && (drainedEntry.images?.length ?? 0) === (images?.length ?? 0)) {
+						// `answered`: no turn begins, so the sender must not wait for one to end.
+						const answered = userEntryAnswered(targetTab.logs, drainedEntry, 'desktop');
+						if (
+							answered ||
+							tabRunsUserEntry(targetTab.logs, drainedEntry, {
+								busy: targetTab.state === 'busy',
+								startedAt: targetTab.thinkingStartTime,
+							})
+						) {
+							reply({
+								success: true,
+								tabId: resolvedTabId,
+								queued: false,
+								...(answered ? { answered: true } : {}),
+							});
+							return;
+						}
+					}
+
 					// A hosted agent's line is its host's queue: the message goes there as typed, with
 					// the sender's chips, and the host runs it now, runs `/history` or `/skills` for the
 					// tab, or queues it (held when held), as this handler does below for a local agent.
@@ -2183,7 +2244,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// An agent coming home from a host (hosting off) is a line of its own: its
 					// turns wait in the queue until it is home, as the composer's do. Sending now
 					// would only be refused by main, and the prompt lost.
+					// A deferred quit holds every queue, so a queued dispatch waits for the next launch.
 					const lineForTab =
+						isQueueHeldForQuit() ||
 						isAwaitingComeHome(session) ||
 						(session.executionQueue ?? []).some((item) => item.tabId === resolvedTabId);
 					// One of the user's own slash commands (custom AI, speckit, openspec, bmad) is queued

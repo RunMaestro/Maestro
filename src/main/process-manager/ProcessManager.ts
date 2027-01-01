@@ -720,6 +720,7 @@ export class ProcessManager extends EventEmitter {
 					args: [],
 					querySource: config.querySource,
 					tabId: config.tabId,
+					queueItemId: config.queueItemId,
 					projectPath: config.projectPath,
 					agentSessionId: config.agentSessionId,
 					sshRemoteId: config.sshRemoteId,

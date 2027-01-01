@@ -317,6 +317,9 @@ export function handleEnqueueCommand(
 		enqueueCommand(...enqueueArgs)
 			.then((result) => {
 				if (!result.success) cancelArmedCallback();
+				else if (enqueueCallbackId && result.queued && result.itemId) {
+					getDispatchCallbackRegistry()?.bindQueuedItem(enqueueCallbackId, result.itemId);
+				}
 				ctx.send(client, {
 					type: 'enqueue_command_result',
 					success: result.success,
@@ -339,6 +342,8 @@ export function handleEnqueueCommand(
 					...(result.queueLength !== undefined ? { queueLength: result.queueLength } : {}),
 					...(result.itemId ? { itemId: result.itemId } : {}),
 					...(result.ran ? { ran: true } : {}),
+					...(result.answered ? { answered: true } : {}),
+					...(result.unknown ? { unknown: true } : {}),
 					...(result.error ? { error: result.error } : {}),
 					requestId: message.requestId,
 				});

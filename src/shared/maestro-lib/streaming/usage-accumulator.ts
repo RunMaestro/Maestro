@@ -6,7 +6,9 @@
  * desktop) can delta-normalize cumulative usage reporting the same way.
  * Behavior is a faithful port, not a redesign: same monotonic-delta
  * detection, same cumulative-flag latching once a stream is found to be
- * non-cumulative, same conditional `absoluteUsage` re-attachment.
+ * non-cumulative. An incoming `absoluteUsage` passes through untouched, and the
+ * running totals never stand in for it: each model call resends the
+ * conversation, so they are spend, not how full the window is.
  *
  * Claude Code and Codex both report CUMULATIVE session totals rather than
  * per-turn values. Used directly, context occupancy would exceed 100% after
@@ -47,20 +49,6 @@ interface UsageTotals {
 }
 
 export interface UsageAccumulatorOptions {
-	/**
-	 * Whether this provider's delta-normalized totals should also be
-	 * re-attached as `absoluteUsage` (real context-window occupancy) -
-	 * true for combined-context providers (today: Codex only).
-	 *
-	 * Per the turn contract §3: the canonical source for this is the
-	 * `usesCombinedContextWindow` capability flag in
-	 * `src/shared/maestro-lib/providers/capabilities.ts`, not the separate
-	 * `COMBINED_CONTEXT_AGENTS` static set in `src/shared/agentConstants.ts`
-	 * - that module's own comment already says the flag is canonical and
-	 * the set exists only "for cross-process use." Pass the resolved
-	 * capability value here; this class does not read either source itself.
-	 */
-	attachesAbsoluteUsage: boolean;
 	/** Scoped accumulation owns ONE capture/turn; missing IDs never identify another turn. */
 	identity?: Pick<
 		UsageAccounting,
@@ -77,7 +65,6 @@ export interface UsageAccumulatorOptions {
 export class UsageAccumulator {
 	private _lastTotals: UsageTotals | undefined;
 	private _isCumulative: boolean | undefined;
-	private readonly attachesAbsoluteUsage: boolean;
 	private readonly scoped = new Map<string, UsageStats>();
 	private readonly snapshots = new Map<string, string>();
 	private readonly coveredResponses = new Map<string, UsageStats>();
@@ -253,8 +240,7 @@ export class UsageAccumulator {
 		return true;
 	}
 
-	constructor(options: UsageAccumulatorOptions) {
-		this.attachesAbsoluteUsage = options.attachesAbsoluteUsage;
+	constructor(options: UsageAccumulatorOptions = {}) {
 		this.identity = { ...options.identity };
 		this.processBaseline = structuredClone(options.processSessionBaseline);
 		if (this.processBaseline) {
@@ -343,10 +329,9 @@ export class UsageAccumulator {
 		this._isCumulative = true;
 		this._lastTotals = totals;
 
-		// `...usageStats` first, so an incoming `absoluteUsage` (e.g.
-		// Claude Code's parser-attached last-internal-call snapshot, which is
-		// NOT this class's business to compute) survives untouched when this
-		// provider doesn't attach one of its own below.
+		// `...usageStats` first, so an incoming `absoluteUsage` (the last model
+		// call's usage, which is NOT this class's business to compute) survives
+		// untouched.
 		return {
 			...usageStats,
 			inputTokens: delta.inputTokens,
@@ -359,18 +344,6 @@ export class UsageAccumulator {
 						inputCacheWriteTokens: totals.inputCacheWriteTokens - (last.inputCacheWriteTokens ?? 0),
 					}),
 			reasoningTokens: delta.reasoningTokens,
-			...(this.attachesAbsoluteUsage
-				? {
-						absoluteUsage: {
-							inputTokens: totals.inputTokens,
-							outputTokens: totals.outputTokens,
-							cacheReadInputTokens: totals.cacheReadInputTokens,
-							cacheCreationInputTokens: totals.cacheCreationInputTokens,
-							...sumInputCacheWrites(totals),
-							reasoningTokens: totals.reasoningTokens,
-						},
-					}
-				: {}),
 		};
 	}
 }

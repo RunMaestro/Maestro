@@ -21,6 +21,63 @@ import type { GroupChatMessage } from '../../group-chat-types';
 
 export type { GroupChatMessage };
 
+interface CachedChatLog {
+	ino: bigint;
+	mtimeNs: bigint;
+	ctimeNs: bigint;
+	size: bigint;
+	messages: GroupChatMessage[];
+}
+
+function sameFileVersion(
+	cached: Pick<CachedChatLog, 'ino' | 'mtimeNs' | 'ctimeNs' | 'size'>,
+	stat: { ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint }
+): boolean {
+	return (
+		cached.ino === stat.ino &&
+		cached.size === stat.size &&
+		cached.mtimeNs === stat.mtimeNs &&
+		cached.ctimeNs === stat.ctimeNs
+	);
+}
+
+const MAX_CACHED_CHAT_LOGS = 64;
+const logCache = new Map<string, CachedChatLog>();
+
+function cacheKey(logPath: string): string {
+	return path.resolve(logPath);
+}
+
+function cloneMessages(messages: readonly GroupChatMessage[]): GroupChatMessage[] {
+	return messages.map((msg) => ({
+		...msg,
+		...(msg.images ? { images: [...msg.images] } : {}),
+		...(msg.steeredTo ? { steeredTo: [...msg.steeredTo] } : {}),
+	}));
+}
+
+function setCachedLog(key: string, entry: CachedChatLog): void {
+	// Refresh insertion order for simple LRU eviction.
+	logCache.delete(key);
+	logCache.set(key, entry);
+	if (logCache.size > MAX_CACHED_CHAT_LOGS) {
+		const oldest = logCache.keys().next().value;
+		if (oldest !== undefined) logCache.delete(oldest);
+	}
+}
+
+/**
+ * Drop cached parsed messages for one chat log (or all logs when omitted).
+ * Normal external edits are also auto-detected via stat (size + mtimeMs).
+ */
+export function clearLogCache(logPath?: string): void {
+	if (logPath) {
+		logCache.delete(cacheKey(logPath));
+	} else {
+		logCache.clear();
+	}
+}
+
 /**
  * Escapes content for storage in the pipe-delimited log format.
  * - Backslashes are escaped as \\\\
@@ -101,21 +158,46 @@ export async function appendToLog(
 	// Ensure directory exists
 	await fs.mkdir(path.dirname(logPath), { recursive: true });
 
-	// Append to file
+	// Append to file and invalidate cached parse so concurrent or same-length
+	// external writes can never leave a stale prefix cached under new stat metadata.
 	await fs.appendFile(logPath, line, 'utf-8');
+	logCache.delete(cacheKey(logPath));
 }
 
 /**
  * Reads and parses the chat log file.
+ * Uses a stat-validated (size + mtimeMs) in-memory cache so repeated reads inside
+ * active rounds avoid re-reading and re-parsing the entire file from byte 0.
  *
  * @param logPath - Path to the log file
  * @returns Array of parsed messages
  */
 export async function readLog(logPath: string): Promise<GroupChatMessage[]> {
+	const key = cacheKey(logPath);
 	try {
+		const stat = await fs.stat(logPath, { bigint: true });
+		const cached = logCache.get(key);
+		if (cached && sameFileVersion(cached, stat)) {
+			// Refresh LRU position and return cloned message objects so callers (e.g.
+			// groupChat:getMessages replacing filenames with data URLs) cannot mutate the cache.
+			setCachedLog(key, cached);
+			return cloneMessages(cached.messages);
+		}
+
 		const content = await fs.readFile(logPath, 'utf-8');
+		const afterStat = await fs.stat(logPath, { bigint: true });
+		const statMatchesRead = sameFileVersion(stat, afterStat);
 
 		if (!content.trim()) {
+			if (statMatchesRead) {
+				setCachedLog(key, {
+					ino: stat.ino,
+					mtimeNs: stat.mtimeNs,
+					ctimeNs: stat.ctimeNs,
+					size: stat.size,
+					messages: [],
+				});
+			}
 			return [];
 		}
 
@@ -188,9 +270,19 @@ export async function readLog(logPath: string): Promise<GroupChatMessage[]> {
 			}
 		}
 
-		return messages;
+		if (statMatchesRead) {
+			setCachedLog(key, {
+				ino: stat.ino,
+				mtimeNs: stat.mtimeNs,
+				ctimeNs: stat.ctimeNs,
+				size: stat.size,
+				messages,
+			});
+		}
+		return cloneMessages(messages);
 	} catch (error: unknown) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+			logCache.delete(key);
 			return [];
 		}
 		throw error;

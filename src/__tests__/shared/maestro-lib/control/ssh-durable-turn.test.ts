@@ -46,10 +46,14 @@ interface ShellRun {
 }
 
 /** Run `script` under bash; kill it once `killAfterBytes` of stdout arrived (a lost link). */
-function runShell(script: string, killAfterBytes = 0): Promise<ShellRun> {
+function runShell(
+	script: string,
+	killAfterBytes = 0,
+	env: NodeJS.ProcessEnv = process.env
+): Promise<ShellRun> {
 	return new Promise((resolve) => {
 		const [shell, ...args] = SSH_STDIN_REMOTE_SHELL;
-		const child = spawn(shell, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+		const child = spawn(shell, args, { stdio: ['pipe', 'pipe', 'pipe'], env });
 		let out = Buffer.alloc(0);
 		let err = Buffer.alloc(0);
 		child.stdout.on('data', (chunk: Buffer) => {
@@ -443,6 +447,37 @@ posixOnly('against a real shell', () => {
 		expect(text).toBe('oops\n');
 		expect(reader.gone).toBe(true);
 	}, 20_000);
+
+	it('a warning the remote shell prints while it copies never lands in the agent stderr', async () => {
+		// A busy host makes bash print `child setpgid (...)` from the forked copy itself. A `tail`
+		// that warns first does the same on every pass.
+		const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'noisy-tail-'));
+		dirs.push(bin);
+		fs.writeFileSync(
+			path.join(bin, 'tail'),
+			'#!/bin/sh\necho "/bin/bash: child setpgid (9 to 9): Operation not permitted" >&2\n' +
+				'PATH=${PATH#*:} exec tail "$@"\n',
+			{ mode: 0o755 }
+		);
+		const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+		const pidFile = newPidFile();
+		const dir = newDir();
+		// The agent also says whether it was handed the channel the frames go to.
+		const inner = withRemotePidRecord(
+			"exec /bin/bash -c '{ true >&4; } 2>/dev/null && echo open || echo closed; echo oops >&2'\n",
+			pidFile
+		);
+		const launched = await runShell(buildDurableLaunchScript(inner, dir, pidFile), 0, env);
+		const again = await runShell(buildDurableReattachScript(dir, pidFile, 0, 0), 0, env);
+		for (const run of [launched, again]) {
+			expect(run.code).toBe(0);
+			expect(agentOut(run.out).toString()).toBe('closed\n');
+			expect(run.err.toString()).not.toContain('setpgid');
+			const { text, reader } = readStderr(run.err);
+			expect(text).toBe('oops\n');
+			expect(reader.endCode).toBe(0);
+		}
+	});
 
 	it('a stderr backlog is sent in bounded frames and arrives whole', async () => {
 		const pidFile = newPidFile();

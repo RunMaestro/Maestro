@@ -41,6 +41,7 @@ import { JUDGE_HANDOFF_OPENING } from '../../../../shared/pianola/ask-toast';
 import { isQuietCompletionTab } from '../../../utils/unifiedTabOrderUtils';
 import {
 	getActiveTab,
+	markOrphanRunningQueuedItem,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
 	settleClosedTabCopy,
@@ -57,6 +58,7 @@ import { withCanceledNote } from '../../../utils/canceledNote';
 import { chooseNextQueuedItem, exitQueueHoldContext } from './helpers/exitDequeue';
 import { takeNextRunnableQueueItem } from '../../../utils/executionQueue';
 import { queueItemHeld } from '../../../utils/queueHolds';
+import { isQueueHeldForQuit } from '../../../stores/quitWhenIdleStore';
 import { refreshGitRefsAfterTerminalExit } from './helpers/exitGitRefresh';
 import {
 	runExitSynopsis,
@@ -122,12 +124,7 @@ function dispatchSelectedQueueItem(
 		...s,
 		aiTabs: mapSessionTab(s.aiTabs, target.tabId, (tab) => markTabRunningQueuedItem(tab, next, s)),
 		orphanedThinkingTabs:
-			orphans.length > 0
-				? mapSessionTab(orphans, target.tabId, (tab) => ({
-						...markTabRunningQueuedItem(tab, next, s),
-						agentError: undefined,
-					}))
-				: undefined,
+			orphans.length > 0 ? markOrphanRunningQueuedItem(orphans, target.tabId, next, s) : undefined,
 		executionQueue: remaining,
 		state: 'busy' as SessionState,
 		busySource: 'ai',
@@ -344,8 +341,9 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				// If the two disagreed, a tab would be marked busy for a spawn that never
 				// happens, or an item would dequeue with nothing running it.
 				const retryHolds = queueRetryHolds(actualSessionId);
+				const heldForQuit = isQueueHeldForQuit();
 				const exitHeld = (sess: Session) =>
-					queueItemHeld(exitQueueHoldContext(sess, tabIdFromSession, retryHolds));
+					queueItemHeld(exitQueueHoldContext(sess, tabIdFromSession, retryHolds, heldForQuit));
 
 				// Only the full owning renderer consumes the shared queue. Attached
 				// clients mirror its persisted decisions and never execute a second turn.
@@ -355,7 +353,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						const queueDecision = chooseNextQueuedItem(
 							currentSession,
 							tabIdFromSession,
-							retryHolds
+							retryHolds,
+							heldForQuit
 						);
 						if (queueDecision.action === 'dequeue' && queueDecision.item) {
 							queuedItemToProcess = {
@@ -625,16 +624,18 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 								exitHeld(s)
 							);
 							if (dispatched) return dispatched;
-							const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
+							const stillThinking = [...(s.aiTabs ?? []), ...updatedOrphans].some(
+								(tab) => tab.state === 'busy'
+							);
 							return {
 								...s,
 								orphanedThinkingTabs: updatedOrphans,
 								state:
-									anyAiTabStillBusy || (s.state === 'error' && s.agentError)
+									stillThinking || (s.state === 'error' && s.agentError)
 										? s.state
 										: ('idle' as SessionState),
-								busySource: anyAiTabStillBusy ? s.busySource : undefined,
-								thinkingStartTime: anyAiTabStillBusy ? s.thinkingStartTime : undefined,
+								busySource: stillThinking ? s.busySource : undefined,
+								thinkingStartTime: stillThinking ? s.thinkingStartTime : undefined,
 							};
 						}
 
@@ -760,9 +761,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 							const updatedOrphans =
 								target.location === 'orphan' && s.orphanedThinkingTabs
-									? mapSessionTab(s.orphanedThinkingTabs, target.tabId, (tab) =>
-											markTabRunningQueuedItem(tab, nextItem, s)
-										)
+									? markOrphanRunningQueuedItem(s.orphanedThinkingTabs, target.tabId, nextItem, s)
 									: s.orphanedThinkingTabs;
 
 							return {

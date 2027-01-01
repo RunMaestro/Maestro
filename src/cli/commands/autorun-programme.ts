@@ -164,7 +164,7 @@ async function reviewQueueCommand(
 ): Promise<void> {
 	let request: ProgrammeCommandRequest;
 	if (options.dismissAll) {
-		// With --agent, only that agent's runs, as the modal's Dismiss all does.
+		// With --agent, only that agent's runs, as closing the modal does.
 		request = options.agent
 			? { action: 'dismiss-all', sessionId: resolveAgentId(options.agent, sessions) }
 			: { action: 'dismiss-all' };
@@ -177,7 +177,7 @@ async function reviewQueueCommand(
 		const match = await findProgrammeEntry(run, agentIds);
 		request = { action: 'dismiss', entryId: match.entry.id, sessionId: match.agentId };
 	} else if (options.dismiss) {
-		// No run named: the one the review is on, as the modal's Dismiss does.
+		// No run named: the one the review is on.
 		const { queue } = await sendProgrammeCommand({ action: 'queue' });
 		const current = queue?.reviews.find((review) => review.current);
 		if (!current) throw new Error('The review queue is empty.');

@@ -240,6 +240,15 @@ export function createAppApi() {
 		cancelQuit: () => {
 			ipcRenderer.send('app:quitCancelled');
 		},
+		/** Hold or release the execution queues in every window for a deferred quit. */
+		setQuitQueueHold: (held: boolean) => {
+			ipcRenderer.send('app:setQuitQueueHold', held);
+		},
+		/** Whether a deferred quit holds the execution queues, for a window opened after it. */
+		getQuitQueueHold: (): Promise<boolean> => ipcRenderer.invoke('app:getQuitQueueHold'),
+		/** Another window held or released the execution queues. */
+		onQuitQueueHold: (callback: (held: boolean) => void) =>
+			subscribeIpc('app:quitQueueHold', callback),
 		/**
 		 * Tell the main process the quit-confirmation modal is now showing and the
 		 * user is deciding. Disarms the dead-renderer safety timeout so the app

@@ -375,6 +375,8 @@ export interface SessionInfo {
 	bookmarked?: boolean;
 	/** Studio session kind: omitted or `'agent'` = long-lasting configured agent; `'conversation'` = lightweight project thread. */
 	sessionKind?: 'agent' | 'conversation';
+	/** Browser tabs load through the machine the agent runs on. Unset means on; only `false` is stored. */
+	remoteBrowserTunnel?: boolean;
 	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
 	archivedAt?: number;
 	/** The pinned Pianola manager agent; its system prompt gets the Pianola role section. */
@@ -643,11 +645,10 @@ export interface UsageStats {
 	 * Absolute context-occupancy snapshot for the turn, set by providers whose
 	 * top-level fields above are NOT occupancy. Two sources today:
 	 *
-	 * - Codex: its CLI reports cumulative session usage which we delta-normalize
-	 *   before emitting (see normalizeUsageToDelta in StdoutHandler), so the
-	 *   top-level fields are per-turn DELTAS - correct for token accumulation,
-	 *   wrong for context fill. The pre-normalization cumulative total is the
-	 *   occupancy.
+	 * - Codex: its CLI reports the thread's running total, which counts the resent
+	 *   conversation once per model call. The snapshot is the LAST call's usage,
+	 *   read from the session log (see `readCodexLastCallUsage`). Undefined for an
+	 *   agent on an SSH host, whose log is not on this machine.
 	 * - Claude Code: its result message sums every internal API call of the turn,
 	 *   so the top-level fields are token SPEND and a tool-heavy turn can exceed
 	 *   the window entirely. Its parser attaches the LAST internal call's usage

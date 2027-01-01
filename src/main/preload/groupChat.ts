@@ -100,7 +100,7 @@ export function createGroupChatApi() {
 			updates: {
 				name?: string;
 				moderatorAgentId?: string;
-				moderatorConfig?: ModeratorConfig;
+				moderatorConfig?: ModeratorConfig | null;
 				requireIdleParticipants?: boolean;
 			}
 		): Promise<GroupChat> => ipcRenderer.invoke('groupChat:update', id, updates),
