@@ -467,6 +467,16 @@ const KEY_CODES: Record<string, number> = {
 };
 const MODIFIER_BITS: Record<string, number> = { alt: 1, control: 2, meta: 4, shift: 8 };
 
+/**
+ * The button a move reports: the one held down, or none. Chromium adds it to the page's `buttons`,
+ * so a hover that names a button reads as a drag. A client can still name one, so only `buttons` counts.
+ */
+function heldButton(buttons = 0): 'left' | 'right' | 'middle' | 'none' {
+	if (buttons & 1) return 'left';
+	if (buttons & 2) return 'right';
+	return buttons & 4 ? 'middle' : 'none';
+}
+
 /** Chromium input does not require focusing/unminimizing the owning desktop window. */
 export async function dispatchBrowserRelayInput(
 	guest: WebContents,
@@ -520,7 +530,7 @@ export async function dispatchBrowserRelayInput(
 				x: input.x,
 				y: input.y,
 				modifiers,
-				button: input.button,
+				button: input.type === 'mouseMove' ? heldButton(input.buttons) : input.button,
 				buttons: input.buttons,
 				clickCount: input.clickCount,
 			});
