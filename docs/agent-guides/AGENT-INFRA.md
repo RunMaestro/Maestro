@@ -986,6 +986,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Providers, accounts, and auth
 
+- **Continuing the provider session of a wizard's previous message:** `wizardSessionToResume()`, `recordWizardTurn()` in `src/renderer/utils/wizardContinuation.ts`
 - **Sending waiting startup retries once an account signs in:** `retryStartupOutagesNow()` in `src/renderer/stores/retryStore.ts`; `sharesProviderAccount()` in `src/renderer/stores/authOutageStore.ts`
 - **Provider translation version compatibility:** `translationVersionLimitation()` in `src/shared/maestro-lib/translation/support.ts`
 - **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`
