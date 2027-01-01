@@ -164,6 +164,8 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		do {
 			awaited = this.activePrompt;
 			result = await awaited;
+			// A rejection that arrives with this answer puts the prompt back once it is handled.
+			await this.lastSteer;
 		} while (awaited !== this.activePrompt);
 		this.forwardLine(
 			JSON.stringify({

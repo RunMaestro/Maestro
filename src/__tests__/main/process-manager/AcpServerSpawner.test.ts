@@ -330,6 +330,34 @@ describe('AcpServerSpawner', () => {
 			expect(h.errors).toHaveLength(0);
 		});
 
+		it('keeps an answer that arrives together with the rejection of a steer', async () => {
+			const { agent, h, control } = await runningTurn('antigravity');
+			agent.onPrompt = (index) => {
+				agent.send({ id: agent.prompts[index].id, error: { code: -32600, message: 'busy' } });
+				agent.say('ORIGINAL');
+				agent.answer(0);
+			};
+
+			await expect(control.steer({ id: 'steer-1', text: 'stop' })).resolves.toMatchObject({
+				verdict: 'refused',
+			});
+			await expect(h.exited).resolves.toBe(0);
+			expect(h.data.join('')).toContain('ORIGINAL');
+			expect(h.errors).toHaveLength(0);
+		});
+
+		it('reports a steer that fails after the agent took it', async () => {
+			const { agent, h, control } = await runningTurn('antigravity');
+			agent.onPrompt = () => agent.answer(0);
+			await expect(control.steer({ id: 'steer-1', text: 'stop' })).resolves.toMatchObject({
+				verdict: 'absorbed',
+			});
+
+			// The message has left the queue, so ending cleanly here would lose it in silence.
+			agent.send({ id: agent.prompts[1].id, error: { code: -32603, message: 'boom' } });
+			await vi.waitFor(() => expect(h.errors).toHaveLength(1), { interval: 5 });
+		});
+
 		it('survives two steers sent together that the agent both rejects', async () => {
 			const { agent, h, control } = await runningTurn('antigravity');
 			agent.onPrompt = (index) =>

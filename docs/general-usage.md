@@ -573,7 +573,7 @@ While the agent is working, clicking **Send** opens a small menu instead of send
 | Steer      | Hands the message to the turn in progress (see [Steer](#steer))   | `Opt+Cmd+Enter` / `Alt+Ctrl+Enter`     |
 | Queue Held | Queues the message paused. It waits until you resume its card     | none                                   |
 
-A row that cannot run right now is dimmed and says why in one line. Force Send while Forced Parallel Execution is off jumps to that setting when you click it. The `?` next to Steer explains how to get steering on this agent: switch a Claude Code agent to the TUI token source, a Codex agent to the app-server transport, or turn on OMP Workbench for an Antigravity agent. For any other provider, it links a pre-filled feature request.
+A row that cannot run right now is dimmed and says why in one line. Force Send while Forced Parallel Execution is off jumps to that setting when you click it. The `?` next to Steer explains how to get steering on this agent: switch a Claude Code agent to the TUI token source, a Codex agent to the app-server transport, or turn on OMP Workbench and native control for an Antigravity agent, whose read-only turns cannot be steered. For any other provider, it links a pre-filled feature request.
 
 When the agent is idle, or the input is empty, a click just sends. To make every click send at once, turn off **Show this menu on click** in the menu itself, or **Send Button Menu** in **Settings → General**. Your agent can also change it (`maestro-cli settings set sendButtonMenu false`). Only the click changes; the keyboard works the same either way.
 
