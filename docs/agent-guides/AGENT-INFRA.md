@@ -1053,7 +1053,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Provider translation knowledge scope (operations from older builds only):** `translationKnowledgeRoot()`, `assertTranslationKnowledgeDirectory()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `translationWriteRoot()` in the sibling `transaction.ts`
 - **Provider translation context window:** `activeContextRecords()`, `formatTranslationRecordCounts()` in `src/shared/maestro-lib/translation/context-window.ts`
 - **Recognizing a tool across providers by its name:** `normalizeToolName()`, `describeToolCommand()`, `describeToolTaskList()`, `describesFileEdit()`, `describeToolKind()` in `src/shared/toolActivityLabel.ts` (`read_file`, `readFile` and `ReadFile` collapse to one key)
-- **Claude Code's model list on any host:** `CLAUDE_MODEL_ALIASES`, `claudeCatalogModelIds()`, `isClaudeCatalogFileName()` in `src/main/agents/claude-model-catalog.ts`
+- **Claude Code's model list on any host:** `CLAUDE_MODEL_ALIASES`, `claudeCatalogModelIds()`, `isClaudeCatalogFileName()`, `isClaudeModelId()` in `src/main/agents/claude-model-catalog.ts`
 - **Selecting one tab's provider:** `resolveTabProvider()`, `resolveTabNativeProvider()`, `switchTabProviderFor()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `useTabStore.setTabSettings()` in `src/renderer/stores/tabStore.ts`
 - **Inspecting tab providers:** `inspectTabProvider()`, `TabProviderInspection`, `TabConfigResult` in `src/shared/desktopTabs.ts`
 - **Projecting one tab for launch:** `projectTabProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`

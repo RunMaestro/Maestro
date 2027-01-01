@@ -50,6 +50,7 @@ import {
 	CLAUDE_CATALOG_SUBDIR,
 	CLAUDE_MODEL_ALIASES,
 	claudeCatalogModelIds,
+	isClaudeModelId,
 	isClaudeCatalogFileName,
 	type ClaudeCatalogFileText,
 } from './claude-model-catalog';
@@ -326,7 +327,8 @@ function readClaudeCatalogModelIds(): string[] {
  * Read from `.claude.json`, where the CLI records per-project usage as
  * `projects.<cwd>.lastModelUsage`. This is what surfaces a model the published
  * catalog does not list - preview and limited-access models - once it has been
- * used at least once.
+ * used at least once. Models that ran from a model source are left out
+ * (`isClaudeModelId`).
  */
 function readClaudeUsedModelIds(): string[] {
 	const ids: string[] = [];
@@ -336,7 +338,7 @@ function readClaudeUsedModelIds(): string[] {
 		);
 		for (const project of Object.values(config.projects ?? {})) {
 			for (const modelId of Object.keys(project?.lastModelUsage ?? {})) {
-				if (modelId && !ids.includes(modelId)) {
+				if (isClaudeModelId(modelId) && !ids.includes(modelId)) {
 					ids.push(modelId);
 				}
 			}
@@ -364,7 +366,7 @@ function readClaudeStatsCacheModelIds(): string[] {
 			fs.readFileSync(path.join(resolveClaudeConfigDir(), 'stats-cache.json'), 'utf8')
 		);
 		for (const modelId of Object.keys(stats.modelUsage ?? {})) {
-			if (modelId && !ids.includes(modelId)) {
+			if (isClaudeModelId(modelId) && !ids.includes(modelId)) {
 				ids.push(modelId);
 			}
 		}
