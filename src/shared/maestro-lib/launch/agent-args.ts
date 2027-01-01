@@ -10,6 +10,8 @@ import {
 	resolveAntigravityModelEffortArgs,
 	resolveAntigravitySelection,
 } from '../../antigravityModels';
+import { isBlankEnvValue } from '../../agentEnvironment';
+import { OPENCODE_VARIANT_FLAG, type OpenCodeEffortSupport } from '../../opencodeModelVariant';
 import { logger } from '../host';
 import { isNativeOnlyProvider } from '../providers/native-control';
 
@@ -19,10 +21,13 @@ type AgentConfigOverridable = Pick<
 	AgentConfig,
 	| 'configOptions'
 	| 'defaultEnvVars'
+	| 'envGatedArgs'
 	| 'readOnlyArgs'
+	| 'readOnlyEnvOverrides'
 	| 'resumeArgs'
 	| 'batchModePrefix'
 	| 'cyberAccessProgramArgs'
+	| 'modelEffortArgs'
 > &
 	Partial<Pick<AgentConfig, 'id'>>;
 
@@ -235,6 +240,13 @@ export type AgentConfigOverrides = {
 	 * never sees the flag twice (Codex refuses a repeated flag).
 	 */
 	sessionCyberAccessProgram?: string;
+	/**
+	 * The env the process gets beneath the agent's own vars, from
+	 * `inheritedSpawnEnv()`. Read only for the agent's `envGatedArgs` variable, so
+	 * a value the user exported in their shell or set globally beats the agent
+	 * default. Left undefined, only the default and the agent's vars count.
+	 */
+	inheritedEnv?: NodeJS.ProcessEnv;
 	/** Optional host-scoped wire menu, checked against the final model flag. */
 	grokEffortMenu?: GrokEffortMenu;
 	/**
@@ -245,6 +257,12 @@ export type AgentConfigOverrides = {
 	 * followed by a user's `--agent build`). When set, those args are dropped.
 	 */
 	readOnlyMode?: boolean;
+	/**
+	 * What the provider binary this turn runs can do with an effort level, from
+	 * `withEffortSupport()`. Read only for an agent with `modelEffortArgs`. Left
+	 * undefined (an SSH host, a failed lookup), the level is not sent.
+	 */
+	effortSupport?: OpenCodeEffortSupport;
 };
 
 export type AgentConfigResolution = {
@@ -580,6 +598,83 @@ export function placeResumeSelectorLast(
 	return [...args.slice(0, start), ...args.slice(end), ...args.slice(start, end)];
 }
 
+/**
+ * The env a spawned agent inherits beneath its own vars: this process's env,
+ * then the global Shell Configuration vars. An SSH remote has its own
+ * environment, so only the global vars cross to it.
+ */
+export function inheritedSpawnEnv(options: {
+	remote: boolean;
+	globalShellEnvVars?: Record<string, string>;
+	/** This machine's env, for a caller that gathers its inputs up front. */
+	processEnv?: NodeJS.ProcessEnv;
+}): NodeJS.ProcessEnv {
+	return {
+		...(options.remote ? {} : (options.processEnv ?? process.env)),
+		...(options.globalShellEnvVars ?? {}),
+	};
+}
+
+/**
+ * The agent's default env vars, with the variable that gates `envGatedArgs`
+ * taken from the inherited env when it is set there. The merged record is laid
+ * over the inherited env at spawn, so without this the agent default would beat
+ * a value the user exported or set globally, and the args would disagree with
+ * it. The user's own vars still go on top of the result.
+ */
+export function gatedDefaultEnvVars(
+	agent: Pick<AgentConfig, 'defaultEnvVars' | 'envGatedArgs'> | null | undefined,
+	inheritedEnv: NodeJS.ProcessEnv | undefined
+): Record<string, string> | undefined {
+	const envVar = agent?.envGatedArgs?.envVar;
+	const inherited = envVar ? inheritedEnv?.[envVar] : undefined;
+	if (!envVar || inherited === undefined || isBlankEnvValue(inherited)) {
+		return agent?.defaultEnvVars;
+	}
+	return { ...agent?.defaultEnvVars, [envVar]: inherited };
+}
+
+/** Whether a CLI reads an on/off env value as on. Unset, blank and `0` are off. */
+function isEnvFlagOn(value: string | undefined): boolean {
+	return ['1', 'true', 'yes', 'on'].includes((value ?? '').trim().toLowerCase());
+}
+
+/**
+ * The model args that carry `effort`, or null to run the model without it.
+ *
+ * The saved level belongs to whichever model the user picked it for, so it can
+ * outlive that model. It is sent only when the chosen model lists it and stays
+ * saved either way: naming a level the model or the installed CLI does not know
+ * fails the turn, and leaving it off never does.
+ */
+function buildModelEffortArgs(
+	build: NonNullable<AgentConfig['modelEffortArgs']>,
+	model: unknown,
+	effort: string,
+	support: OpenCodeEffortSupport | undefined
+): string[] | null {
+	const modelRef = typeof model === 'string' ? model.trim() : '';
+	const levels = modelRef ? support?.levelsFor(modelRef) : undefined;
+	if (support && levels?.includes(effort)) return build(modelRef, effort, support.form);
+
+	if (levels) {
+		logger.info('Effort left off: the chosen model does not list it', LOG_CONTEXT, {
+			model: modelRef,
+			effort,
+			levels,
+		});
+	} else {
+		logger.warn(
+			modelRef
+				? "Effort left off: the model's levels are not known"
+				: 'Effort left off: this provider needs a model to be chosen',
+			LOG_CONTEXT,
+			{ model: modelRef, effort }
+		);
+	}
+	return null;
+}
+
 /** Apply agent configuration overrides (custom args, env vars, model selection) to base args. */
 export function applyAgentConfigOverrides(
 	agent: AgentConfigOverridable | AgentDefinition | AgentConfig | null | undefined,
@@ -589,6 +684,7 @@ export function applyAgentConfigOverrides(
 	let finalArgs = [...baseArgs];
 	const agentConfigValues = overrides.agentConfigValues ?? {};
 	let modelSource: AgentConfigResolution['modelSource'] = 'default';
+	let modelEffortArgs: string[] | null = null;
 	let modelId: string | undefined;
 	let effort: string | undefined;
 
@@ -618,6 +714,15 @@ export function applyAgentConfigOverrides(
 					value = option.default;
 					modelSource = 'default';
 				}
+				const savedEffort = overrides.sessionCustomEffort || agentConfigValues.reasoningEffort;
+				if (agent.modelEffortArgs && savedEffort) {
+					modelEffortArgs = buildModelEffortArgs(
+						agent.modelEffortArgs,
+						value,
+						savedEffort,
+						overrides.effortSupport
+					);
+				}
 			} else if (
 				(option.key === 'effort' || option.key === 'reasoningEffort') &&
 				overrides.sessionCustomEffort !== undefined &&
@@ -645,7 +750,7 @@ export function applyAgentConfigOverrides(
 			// Type assertion needed because AgentConfigOption is a discriminated union
 			// and we're handling all types generically here
 			const argBuilderFn = option.argBuilder as (value: unknown) => string[];
-			const builtArgs = argBuilderFn(value);
+			const builtArgs = (option.key === 'model' ? modelEffortArgs : null) ?? argBuilderFn(value);
 			const optionArgs = stripFlags(builtArgs, readOnlyPinnedFlags, readOnlyValueTakingFlags);
 
 			if (optionArgs.length !== builtArgs.length) {
@@ -677,15 +782,18 @@ export function applyAgentConfigOverrides(
 		overrides.sessionCyberAccessProgram && agent?.cyberAccessProgramArgs
 			? agent.cyberAccessProgramArgs(overrides.sessionCyberAccessProgram)
 			: [];
-	const cyberFlag = new Set(cyberArgs.length > 0 ? [cyberArgs[0]] : []);
+	// Flags Maestro already set from a typed field. Codex refuses a repeated one
+	// and OpenCode 1.x reads it as a list, so a copy in the custom args is dropped.
+	const ownedFlags = new Set(cyberArgs.length > 0 ? [cyberArgs[0]] : []);
+	if (modelEffortArgs?.includes(OPENCODE_VARIANT_FLAG)) ownedFlags.add(OPENCODE_VARIANT_FLAG);
 	const parsedCustomArgs = stripFlags(
 		stripFlags(
 			parseCustomArgs(effectiveCustomArgs, agent?.id === 'grok'),
 			readOnlyPinnedFlags,
 			readOnlyValueTakingFlags
 		),
-		cyberFlag,
-		cyberFlag
+		ownedFlags,
+		ownedFlags
 	);
 	if (parsedCustomArgs.length > 0) {
 		finalArgs = [...finalArgs, ...parsedCustomArgs];
@@ -718,7 +826,7 @@ export function applyAgentConfigOverrides(
 	const userEnvVars =
 		overrides.sessionCustomEnvVars ??
 		(agentConfigValues.customEnvVars as Record<string, string> | undefined);
-	const agentDefaultEnvVars = agent?.defaultEnvVars;
+	const agentDefaultEnvVars = gatedDefaultEnvVars(agent, overrides.inheritedEnv);
 
 	// Start with agent defaults, then layer on user config
 	let effectiveCustomEnvVars: Record<string, string> | undefined;
@@ -727,6 +835,17 @@ export function applyAgentConfigOverrides(
 			...(agentDefaultEnvVars || {}),
 			...(userEnvVars || {}),
 		};
+	}
+
+	// Read-only values come last, as at the desktop and CLI spawns: a user var must
+	// not replace the config that keeps the turn read-only.
+	if (overrides.readOnlyMode && agent?.readOnlyEnvOverrides) {
+		effectiveCustomEnvVars = { ...effectiveCustomEnvVars, ...agent.readOnlyEnvOverrides };
+	}
+
+	const gate = agent?.envGatedArgs;
+	if (gate && isEnvFlagOn(effectiveCustomEnvVars?.[gate.envVar])) {
+		finalArgs = [...finalArgs, ...gate.args];
 	}
 
 	// Config options and custom args were appended after `buildAgentArgs()` put

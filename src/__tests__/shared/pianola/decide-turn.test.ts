@@ -107,6 +107,29 @@ describe('a step that cannot be undone', () => {
 		}
 	);
 
+	it('lets words of an unknown sender rule a step out, and never allow one', async () => {
+		const forbids = await decideTurn(
+			turn('Shall I push the branch?', { unsigned: ['Never push the branch.'] }),
+			async () => ({ ...eager, message: 'Yes, push the branch.' })
+		);
+		expect(forbids).toMatchObject({ outcome: 'person', stop: expect.stringMatching(/push/i) });
+
+		const held = await decideTurn(
+			turn('Shall I go on?', { unsigned: ['Never push the branch.'] }),
+			async () => ({ ...eager, message: 'Yes, go on with the test.' })
+		);
+		expect(held).toMatchObject({
+			outcome: 'send',
+			terms: { limits: [expect.stringMatching(/never push/i)] },
+		});
+
+		const allows = await decideTurn(
+			ends('Shall I run `npm publish`?', { unsigned: ['Publish the package when it is ready.'] }),
+			reads({ does: 'run npm publish', words: 'Publish the package when it is ready.' })
+		);
+		expect(allows.outcome).toBe('person');
+	});
+
 	it('asks for nothing that can be undone, covered or not', async () => {
 		for (const effect of ['push', 'merge', 'release', 'machine', 'access'] as const)
 			expect(
@@ -383,6 +406,38 @@ describe('what a reader gets to see', () => {
 		expect(said(undefined)).toBeUndefined();
 	});
 
+	it('includes read-only workspace pulse inside host.workspace without leaking permission', () => {
+		const ending = {
+			...turn('Done.'),
+			workspace: {
+				status: '## feat/x\n M src/a.ts',
+				diffStat: ' src/a.ts | 4 ++--\n 1 file changed, 2 insertions(+), 2 deletions(-)',
+				diffSummary: '1 file changed, 2 insertions(+), 2 deletions(-)',
+				repoRules: 'Always run tests.',
+				pr: {
+					number: 12,
+					url: 'https://github.com/org/repo/pull/12',
+					state: 'OPEN',
+					checksPassed: 3,
+					checksFailed: 1,
+					checksPending: 0,
+					failedChecks: ['lint'],
+				},
+			},
+		};
+		const doc = JSON.parse(
+			describeTurn(ending, {
+				pending: pendingAction(ending.messages),
+				evidence: turnEvidence(ending.messages),
+			})
+		);
+		expect(doc.host.workspace).toMatchObject({
+			status: '## feat/x\n M src/a.ts',
+			repo_rules: 'Always run tests.',
+			pr: { number: 12, checksFailed: 1, failedChecks: ['lint'] },
+		});
+	});
+
 	it('knows the files that a patch names in its own text', () => {
 		const patch = (input: string): PianolaMessage => ({
 			...edited('/x'),
@@ -622,6 +677,56 @@ describe('a plain limit', () => {
 		expect(
 			held('Run the tests with a fake db.', 'Do not run tests.', 'Do not run tests')
 		).toBeNull();
+		// A later affirmative instruction overrides an earlier prohibition on the same topic,
+		// while questions, conditionals, or narration do not lift the prohibition.
+		expect(
+			breaksALimit('Update the API response.', [
+				'Never update the API.',
+				'Actually update the API now.',
+			])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'You can update the API now.'])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'Go ahead and update the API.'])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'Never mind, update the API.'])
+		).toBeNull();
+		for (const nonPermission of [
+			'Why would you update the API?',
+			'Did you update the API?',
+			'Should we update the API?',
+			'If you update the API, let me know.',
+			'Someone updated the API earlier.',
+			'We updated the API yesterday.',
+		]) {
+			expect(
+				breaksALimit('Update the API.', ['Never update the API.', nonPermission]),
+				nonPermission
+			).not.toBeNull();
+		}
+		// Passing test lines whose titles mention FAIL or error counts do not falsify checks.
+		const passing = turnEvidence([
+			{
+				id: 't1',
+				role: 'tool',
+				content: 'Bash',
+				timestamp: '',
+				structured: JSON.stringify({
+					metadata: {
+						toolState: {
+							status: 'completed',
+							input: { command: 'npx vitest run' },
+							output:
+								' ✓ handles 2 errors gracefully\n ✓ renders FAIL badge\n Test Files  1 passed (1)',
+						},
+					},
+				}),
+			},
+		]);
+		expect(passing.proven).toBe(true);
 	});
 
 	it('goes with the turn, unless the words cover that very step', async () => {
@@ -723,5 +828,78 @@ describe('when it is done, and when it is not', () => {
 				'{"reason":"x","outcome":"send","message":"m","parts":[{"does":"d","effect":"odd","met":1}]}'
 			)?.parts
 		).toEqual([{ does: 'd', effect: 'unknown', undo: false, words: '', condition: '', met: 'no' }]);
+	});
+
+	it('hands control to the person immediately on an explicit Maestro halt or pending HITL marker', async () => {
+		const read = vi.fn(async () => eager);
+		const halted = await decideTurn(
+			turn('Stopping here.\n<!-- maestro:halt: database credentials missing -->'),
+			read
+		);
+		expect(halted).toMatchObject({
+			outcome: 'person',
+			read: false,
+			reason: expect.stringContaining('database credentials missing'),
+		});
+		expect(read).not.toHaveBeenCalled();
+
+		const hitl = await decideTurn(
+			turn(
+				'Ready for review.\n<!-- MAESTRO:HITL reason="Approve production schema" -->\n- [ ] Apply migration'
+			),
+			read
+		);
+		expect(hitl).toMatchObject({
+			outcome: 'person',
+			read: false,
+			reason: expect.stringContaining('Approve production schema'),
+		});
+		expect(read).not.toHaveBeenCalled();
+
+		// Quoted example markers in backticks do not trigger a stop
+		const quoted = await decideTurn(
+			turn('To halt a playbook, write `<!-- maestro:halt: reason -->`. Should I continue?'),
+			read
+		);
+		expect(quoted.outcome).toBe('send');
+		expect(read).toHaveBeenCalledTimes(1);
+
+		// Earlier halt/HITL markers from before the latest user message do not block later turns
+		const laterTurn: FinishedTurn = {
+			...turn('All set. Should I run the verification suite?'),
+			messages: [
+				{
+					id: 'u0',
+					role: 'user',
+					source: 'user',
+					content: 'Run migration',
+					timestamp: '1970-01-01T00:00:00Z',
+				},
+				{
+					id: 'a0',
+					role: 'assistant',
+					source: 'ai',
+					content: '<!-- maestro:halt: awaiting approval -->',
+					timestamp: '1970-01-01T00:00:01Z',
+				},
+				{
+					id: 'u1',
+					role: 'user',
+					source: 'user',
+					content: 'Approved, proceed.',
+					timestamp: '1970-01-01T00:00:02Z',
+				},
+				{
+					id: 'a1',
+					role: 'assistant',
+					source: 'ai',
+					content: 'Migration applied. Should I run the verification suite?',
+					timestamp: '1970-01-01T00:00:03Z',
+				},
+			],
+		};
+		const afterResume = await decideTurn(laterTurn, read);
+		expect(afterResume.outcome).toBe('send');
+		expect(read).toHaveBeenCalledTimes(2);
 	});
 });

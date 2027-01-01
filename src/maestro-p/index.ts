@@ -111,6 +111,7 @@ import {
 	resolvePermissionToolServer,
 	type PermissionToolDecision,
 } from './permission-tool';
+import { withReadOnlyRefusals } from './read-only-dialogs';
 import { canonicalJson } from '../shared/canonicalJson';
 import { UNAPPROVED_PROMPT_STDERR_PREFIX } from '../shared/unapprovedToolCalls';
 import { parseStreamTokenCount, StreamProgress } from './stream-progress';
@@ -541,7 +542,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		: undefined;
 	const driver = new TuiDriver({
 		binPath,
-		args: withEnvApiKeyHelper(passThroughArgs, childEnv),
+		args: withReadOnlyRefusals(withEnvApiKeyHelper(passThroughArgs, childEnv), cwd),
 		cwd,
 		env: childEnv,
 		// A slash command's Enter retries need the screen as proof (see

@@ -101,6 +101,8 @@ export type PeerAgentAction =
 			entryId?: string;
 			/** The computer it came from, when this machine only passes it on (`TurnInput.originHost`). */
 			originHost?: string;
+			/** No person typed it (`TurnInput.automated`). */
+			automated?: boolean;
 	  }
 	/** Stop a tab's turn; without `tabId`, every busy tab of the agent (the Stop pill). */
 	| { kind: 'interrupt'; tabId?: string }
@@ -389,6 +391,7 @@ export async function runPeerAgentAction(
 				...(action.agentContext ? { agentContext: action.agentContext } : {}),
 				...(action.agentNotes ? { agentNotes: action.agentNotes } : {}),
 				...(action.entryId ? { entryId: action.entryId } : {}),
+				...(action.automated === true ? { automated: true } : {}),
 			});
 			return sent.ok ? { ok: true, value: { kind: 'send', receipt: sent.value } } : sent;
 		}
@@ -751,6 +754,7 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 				...(agentNotes.value ? { agentNotes: agentNotes.value } : {}),
 				...(entryId ? { entryId } : {}),
 				...(originHost ? { originHost } : {}),
+				...(value.automated === true ? { automated: true } : {}),
 			};
 		}
 		case 'interrupt':
@@ -961,6 +965,7 @@ function parseGoalRunLaunch(raw: unknown): GoalRunLaunchInput {
 	const record = launchRecord(raw);
 	if (typeof record.goal !== 'string') throw new Error('Say what the run should achieve.');
 	const exitCriteria = optionalString(record, 'exitCriteria');
+	const verifyCommand = optionalString(record, 'verifyCommand');
 	const maxIterations = optionalCount(record, 'maxIterations');
 	const persistHours = optionalCount(record, 'persistHours');
 	const model = optionalString(record, 'model');
@@ -968,6 +973,7 @@ function parseGoalRunLaunch(raw: unknown): GoalRunLaunchInput {
 	const checked = validateGoalRunLaunch({
 		goal: record.goal,
 		...(exitCriteria !== undefined ? { exitCriteria } : {}),
+		...(verifyCommand !== undefined ? { verifyCommand } : {}),
 		...(maxIterations !== undefined ? { maxIterations } : {}),
 		...(persistHours !== undefined ? { persistHours } : {}),
 		...(model !== undefined ? { model } : {}),
@@ -1021,6 +1027,7 @@ const AGENT_PATCH_CHECKS: Partial<Record<keyof AgentPatch, FieldCheck>> = {
 	codexTransport: orNull(isCodexTransport),
 	harnessControlMode: orNull(isHarnessControlMode),
 	acpPresetId: orNull(isAcpPresetId),
+	remoteBrowserTunnel: orNull(isBoolean),
 	...Object.fromEntries(
 		AGENT_RUN_SETTINGS.map((key) => [key, (value: unknown) => isRunSettingValue(key, value)])
 	),

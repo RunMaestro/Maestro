@@ -46,7 +46,12 @@ import { app, type BrowserWindow } from 'electron';
 import { tunnelManager } from '../tunnel-manager';
 import { clearCloudflaredCache, isCloudflaredInstalled } from '../utils/cliDetection';
 import { getLiveModeController } from './live-mode';
-import { HostPairingWindow } from '../lite/pairing/host-window';
+import { HostAccess } from '../lite/pairing/host-access';
+import type {
+	RemoteAccessAction,
+	RemoteAccessPayload,
+	RemoteAccessState,
+} from '../../shared/remoteDesktopAccess';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
 import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
 import { registerPairingRoutes } from '../lite/pairing/routes';
@@ -56,6 +61,9 @@ import { registerLiteConnectionRoutes } from './routes/liteConnectionRoutes';
 import { logger } from '../utils/logger';
 import { resolvePianolaDecision } from '../pianola/pianola-decisions';
 import { getLocalIpAddress } from '../utils/networkUtils';
+import { openForwardingListener, type ForwardingListener } from '../utils/forwarding-listener';
+import { loadWebCertificate, type WebCertificate } from './https-certificate';
+import { WEB_HTTPS_CERTIFICATE_ROUTE } from '../../shared/webHttps';
 import {
 	createNetworkAddressWatcher,
 	type NetworkAddressWatcher,
@@ -89,7 +97,11 @@ import { webLoginPreHandler } from './auth/web-login-hook';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
 import { closeBrowserRelayClient } from '../browser/browser-relay';
+import { LiveSites } from '../live-site';
+import { openPublicAddress } from '../live-site/public-address';
+import { LIVE_SITE_HEADER } from '../live-site/rewrite';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
+import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
 import type { BatchRunConfig } from '../../shared/types';
 import { getWebUserStore } from './auth/web-user-store';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../shared/webLogin';
@@ -100,9 +112,12 @@ import {
 	isUnderPathPrefix,
 	plainClientError,
 	tokenlessFrameworkErrors,
+	redirectToWebsite,
 	tokenlessPathHook,
 } from './tokenless';
 import { TUNNEL_PROBE_PATH } from '../tunnel-health';
+import { normalizeRenameTabResult, type RenameTabResult } from './types';
+import type { StarTabResult } from '../../shared/starTab';
 
 // Import shared types from canonical location
 import type {
@@ -115,6 +130,7 @@ import type {
 	AutoRunState,
 	CliActivity,
 	SessionBroadcastData,
+	SteerQueueItemResult,
 	WebClient,
 	WebClientMessage,
 	WebSettings,
@@ -148,7 +164,7 @@ export interface WebServerOptions {
 export class WebServer {
 	private server: FastifyInstance;
 	private port: number;
-	private litePairing = new HostPairingWindow();
+	private litePairing = new HostAccess();
 	private startedCloudflareTunnel = false;
 	private pendingTunnelStart: Promise<unknown> | null = null;
 	private getPairingParent: () => BrowserWindow | null = () => null;
@@ -219,11 +235,22 @@ export class WebServer {
 		};
 	}
 	/** Open the host owner's pairing controls using the running server's identity and scoped private listeners. */
-	async openLitePairing(parent: BrowserWindow): Promise<void> {
+	async openRemoteAccess(viewer: BrowserWindow): Promise<RemoteAccessState> {
 		if (!this.isRunning || !this.getRemoteHostStatus)
 			throw new Error('Existing Maestro server must be running');
 		const status = await this.getRemoteHostStatus();
-		await this.litePairing.open(parent, status.instanceId, this.buildLitePairingOptions(status));
+		return this.litePairing.open(viewer, status.instanceId, this.buildLitePairingOptions(status));
+	}
+	/** Run one of the host owner's pairing controls for a window that has them open. */
+	remoteAccessAction(
+		viewer: BrowserWindow,
+		action: RemoteAccessAction,
+		payload?: RemoteAccessPayload
+	): Promise<RemoteAccessState> {
+		return this.litePairing.act(viewer, action, payload);
+	}
+	closeRemoteAccess(viewer: BrowserWindow): void {
+		this.litePairing.closeControls(viewer);
 	}
 	private isRunning: boolean = false;
 	private webClients: Map<string, WebClient> = new Map();
@@ -258,6 +285,15 @@ export class WebServer {
 	// Read on every request so a tunnel started after the server is honored.
 	private getTrustedOrigins: () => readonly string[] = () => [];
 
+	/** Dev sites on this computer, shown live to this server's browser clients. */
+	private readonly liveSites = new LiveSites({
+		bindAddress: () => (this.lanAccess ? LAN_BIND_HOST : LOOPBACK_BIND_HOST),
+		https: () => this.https && { port: this.https.port, tls: this.https.certificate },
+		ownPorts: () => [this.port, ...(this.https ? [this.https.port] : [])],
+		isRunning: () => this.isRunning,
+		openPublicAddress,
+	});
+
 	// Local IP address for generating URLs (detected at startup, then kept
 	// current by the address watcher below - see onLocalAddressChanged).
 	// Loopback servers advertise 127.0.0.1 and never watch the network.
@@ -267,6 +303,14 @@ export class WebServer {
 	// 0.0.0.0 and keeps serving, but every displayed URL and QR code is built
 	// from localIpAddress, so a roam would otherwise advertise a dead address.
 	private addressWatcher: NetworkAddressWatcher | null = null;
+
+	// The HTTPS listener beside this server's own HTTP one. Same routes, clients
+	// and token; only the socket differs.
+	private https: {
+		port: number;
+		listener: ForwardingListener;
+		certificate: WebCertificate;
+	} | null = null;
 	private onLocalAddressChanged: ((url: string) => void) | null = null;
 
 	// Extracted managers
@@ -508,6 +552,11 @@ export class WebServer {
 		});
 	}
 
+	/** Host-only native callbacks for owner-triggered Pianola sweeps. */
+	getPianolaDriverCallbacks() {
+		return this.callbackRegistry.toMessageHandlerCallbacks();
+	}
+
 	startQueueHandoffFromMain(
 		...args: Parameters<
 			import('../pianola/pianola-new-tab-dispatch').PianolaNewTabDispatch['startQueueHandoff']
@@ -633,6 +682,14 @@ export class WebServer {
 		return this.callbackRegistry.call('controlAutoRun', sessionId, control);
 	}
 
+	requestControlWizard(
+		sessionId: string,
+		tabId: string,
+		action: WizardRemoteAction
+	): Promise<WizardRemoteResult> {
+		return this.callbackRegistry.call('controlWizard', sessionId, tabId, action);
+	}
+
 	// ============ Rate Limiting ============
 
 	setRateLimitConfig(config: Partial<RateLimitConfig>): void {
@@ -655,6 +712,12 @@ export class WebServer {
 	}
 
 	private async setupMiddleware(): Promise<void> {
+		// A live dev site never shows Maestro itself, under any port: the proxy gives
+		// the request an origin this server would accept (see live-site/index.ts).
+		this.server.addHook('onRequest', async (request, reply) => {
+			if (request.headers[LIVE_SITE_HEADER] !== undefined) return redirectToWebsite(reply);
+		});
+
 		// First, ahead of every hook that can answer: a request outside these
 		// prefixes is redirected to the website whatever it asked for, WebSocket
 		// upgrades included. A route outside them is unreachable until its prefix
@@ -832,6 +895,16 @@ export class WebServer {
 		// Registered before the API routes only for readability - they share no
 		// paths.
 		this.authRoutes.registerRoutes(this.server);
+
+		// The HTTPS certificate, for a device that has to trust it. It is public:
+		// every TLS handshake sends it.
+		this.server.get(`/${this.securityToken}/${WEB_HTTPS_CERTIFICATE_ROUTE}`, (_request, reply) => {
+			if (!this.https) return reply.code(404).send();
+			return reply
+				.type('application/x-x509-ca-cert')
+				.header('content-disposition', `attachment; filename="${WEB_HTTPS_CERTIFICATE_ROUTE}"`)
+				.send(this.https.certificate.cert);
+		});
 		registerLiteRoutes(this.server, this.securityToken, async () => {
 			if (!this.getRemoteHostStatus) throw new Error('Remote host contract is not configured');
 			const status = await this.getRemoteHostStatus();
@@ -906,6 +979,7 @@ export class WebServer {
 			getLiveSessionInfo: (sessionId) => this.liveSessionManager.getLiveSessionInfo(sessionId),
 			isSessionLive: (sessionId) => this.liveSessionManager.isSessionLive(sessionId),
 			onClientConnect: (client) => {
+				if (!client.cli && !client.federationPeer) client.liveSites = this.liveSites;
 				this.webClients.set(client.id, client);
 				this.broadcastService.noteClientConnected(client);
 				logger.info(`Client connected: ${client.id} (total: ${this.webClients.size})`, LOG_CONTEXT);
@@ -969,6 +1043,7 @@ export class WebServer {
 		if (!this.webClients.delete(clientId)) return;
 		this.broadcastService.noteClientDisconnected(client);
 		closeBrowserRelayClient(clientId);
+		void this.liveSites.closeClient(clientId);
 		try {
 			const [autorun, documentGraph] = await Promise.all([
 				import('../ipc/handlers/autorun'),
@@ -995,6 +1070,9 @@ export class WebServer {
 	private setupMessageHandlerCallbacks(): void {
 		this.messageHandler.setCallbacks({
 			...this.callbackRegistry.toMessageHandlerCallbacks(),
+			getFederationDevices: () => this.litePairing.federationDevices(),
+			setFederationDeviceNetworkAccess: (id: string, allowed: boolean) =>
+				this.litePairing.setNetworkAccessFromCommand(id, allowed),
 			// Message handlers only inspect session metadata (state, inputMode, cwd, activeTabId,
 			// agentSessionId), never aiLogs - skip synchronous image-ref base64 reads.
 			getSessionDetail: (sessionId: string) =>
@@ -1283,6 +1361,36 @@ export class WebServer {
 		return this.callbackRegistry.call('reopenTab', sessionId, tabId);
 	}
 
+	/** Steer a browser's queued message through the desktop, which owns the running turn. */
+	requestSteerQueueItem(sessionId: string, itemId: string): Promise<SteerQueueItemResult> {
+		return this.callbackRegistry.call('steerQueueItem', sessionId, itemId);
+	}
+
+	async requestRenameTab(
+		sessionId: string,
+		tabId: string,
+		newName: string
+	): Promise<RenameTabResult> {
+		return normalizeRenameTabResult(
+			await this.callbackRegistry.call('renameTab', sessionId, tabId, newName)
+		);
+	}
+
+	requestStarTab(sessionId: string, tabId: string, starred: boolean): Promise<StarTabResult> {
+		return this.callbackRegistry.call('starTab', sessionId, tabId, starred);
+	}
+
+	requestMarkTabUnread(
+		sessionId: string,
+		tabId: string,
+		unread: boolean
+	): Promise<{ success: boolean; error?: string }> {
+		return this.callbackRegistry.call('updateSessionConfig', sessionId, {
+			tabId,
+			hasUnread: unread,
+		});
+	}
+
 	broadcastThemeChange(theme: Theme): void {
 		this.broadcastService.broadcastThemeChange(theme);
 	}
@@ -1518,6 +1626,7 @@ export class WebServer {
 			onChange: ({ address }) => {
 				this.litePairing.stop();
 				this.localIpAddress = address;
+				this.refreshHttpsCertificate();
 				this.onLocalAddressChanged?.(this.getSecureUrl());
 			},
 			onLog: (level, message) => {
@@ -1528,10 +1637,64 @@ export class WebServer {
 		this.addressWatcher.start();
 	}
 
+	/**
+	 * Also serve HTTPS on `port`, on the interface this server listens on. A no-op
+	 * when it already does; another port moves it. Throws when it cannot bind.
+	 */
+	async startHttps(port: number): Promise<void> {
+		if (!this.isRunning) throw new Error('The web server is not running.');
+		if (this.https?.port === port) return;
+		const certificate = loadWebCertificate(this.localIpAddress, app.getPath('userData'));
+		// Open the new port before closing the old one, so a port in use changes nothing.
+		const listener = await openForwardingListener(this.server, {
+			address: this.lanAccess ? LAN_BIND_HOST : LOOPBACK_BIND_HOST,
+			port,
+			tls: certificate,
+			label: 'HTTPS',
+			logContext: LOG_CONTEXT,
+			operation: 'web-https:error',
+		});
+		await this.stopHttps();
+		this.https = { port, listener, certificate };
+		logger.info(`Serving HTTPS on port ${port}`, LOG_CONTEXT);
+	}
+
+	/** Close the HTTPS listener and its connections. HTTP stays up. */
+	async stopHttps(): Promise<void> {
+		const https = this.https;
+		this.https = null;
+		await this.liveSites.stop({ secureOnly: true });
+		await https?.listener.stop();
+	}
+
+	/** The running HTTPS listener, or null. */
+	getHttps(): { port: number; fingerprint: string; certificatePath: string } | null {
+		if (!this.https) return null;
+		const { port, certificate } = this.https;
+		return { port, fingerprint: certificate.fingerprint, certificatePath: certificate.path };
+	}
+
+	/** After the LAN address changed: the certificate must name the new one. */
+	private refreshHttpsCertificate(): void {
+		if (!this.https) return;
+		try {
+			const certificate = loadWebCertificate(this.localIpAddress, app.getPath('userData'));
+			this.https.listener.setCredentials(certificate);
+			this.https.certificate = certificate;
+			void this.liveSites.setCredentials(certificate);
+		} catch (error) {
+			// The old certificate still serves; only its address is out of date.
+			void captureException(error);
+			logger.error('Failed to update the HTTPS certificate', LOG_CONTEXT, error);
+		}
+	}
+
 	async stop(): Promise<void> {
 		const wasRunning = this.isRunning;
 		// Mark stopped first so an in-flight startTunnel observes shutdown immediately.
 		this.isRunning = false;
+		await this.stopHttps();
+		await this.liveSites.stop();
 		await this.litePairing.close();
 		if (this.startedCloudflareTunnel || this.pendingTunnelStart) {
 			const pending = this.pendingTunnelStart;

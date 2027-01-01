@@ -21,6 +21,8 @@ export type {
 	GroupAppearancePickerProps,
 } from './EmojiPickerField';
 
+export { Checkbox, CheckboxMark } from './Checkbox';
+export type { CheckboxProps, CheckboxMarkProps, CheckboxSize } from './Checkbox';
 export { ToggleSwitch, ToggleSwitchTrack } from './ToggleSwitch';
 export type { ToggleSwitchProps, ToggleSwitchTrackProps, ToggleSwitchSize } from './ToggleSwitch';
 

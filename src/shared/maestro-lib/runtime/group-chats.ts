@@ -24,6 +24,7 @@
 
 import * as path from 'path';
 
+import { liftedSendRefusal } from '../agents/lift-pointer';
 import type { GroupChatMessage } from '../../group-chat-types';
 import { cliTransportRefusal } from '../providers/native-control';
 import { planGroupChatStart, withParticipantMentions } from '../../groupChatRemote';
@@ -284,10 +285,11 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 		parseModeratorSessionId(processId) ?? parseParticipantSessionId(processId)?.groupChatId;
 
 	/**
-	 * The provider each running participant turn was spawned as, so its end reads the turn's tails
-	 * with that provider's own error patterns (A11-F07). The moderator keeps the shared default.
+	 * The provider each running group chat turn (moderator OR participant) was spawned as,
+	 * so its end reads the turn's tails with that provider's own error patterns (including
+	 * Codex moderator session-not-found recovery).
 	 */
-	const participantProviders = new Map<string, string>();
+	const turnProviders = new Map<string, string>();
 	const runner = background.groupChatRunner({
 		chatIdOf,
 		onActivity: (processId) => engine.noteActivity(processId),
@@ -313,8 +315,8 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 					`⚠️ A turn ended without saying whether it took your steered message. Check the room before sending it again: ${steer.text}`
 				);
 			}
-			const providerId = participantProviders.get(processId);
-			participantProviders.delete(processId);
+			const providerId = turnProviders.get(processId);
+			turnProviders.delete(processId);
 			return engine.turnEnded(turnEndOf(processId, completed, providerId), launcher);
 		},
 	});
@@ -336,16 +338,21 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 	const launcher: GroupChatLauncher = {
 		runner: {
 			start: async (spawn) => {
-				if (parseParticipantSessionId(spawn.processId) !== null) {
-					participantProviders.set(spawn.processId, spawn.providerId);
-				}
+				// A participant whose agent lives on a host runs there, never over SSH from here.
+				const owner =
+					spawn.launchFeature === 'group-chat-participant' && spawn.ownerAgentId
+						? repository.getAgent(spawn.ownerAgentId)
+						: undefined;
+				const lifted = owner && liftedSendRefusal(owner);
+				if (lifted) throw new Error(lifted);
+				turnProviders.set(spawn.processId, spawn.providerId);
 				try {
 					const started = await runner.start(spawn);
 					// A refusal reports no end, so nothing else would clear the entry.
-					if (!started.success) participantProviders.delete(spawn.processId);
+					if (!started.success) turnProviders.delete(spawn.processId);
 					return started;
 				} catch (err) {
-					participantProviders.delete(spawn.processId);
+					turnProviders.delete(spawn.processId);
 					throw err;
 				}
 			},

@@ -91,6 +91,19 @@ describe('resolveUsageCost', () => {
 	});
 });
 
+describe('resolveUsageCost for Copilot', () => {
+	it("bills a Claude model's cache reads once: Copilot counts them inside the input", () => {
+		const copilot = usage({ inputTokens: 100_000, cacheReadInputTokens: 90_000 });
+		const claude = usage({ inputTokens: 10_000, cacheReadInputTokens: 90_000 });
+		const billed = resolveUsageCost(copilot, 'claude-haiku-4.5', 'copilot-cli');
+		expect(billed.estimated).toBe(true);
+		expect(billed.costUsd).toBeCloseTo(
+			resolveUsageCost(claude, 'claude-haiku-4.5', 'claude-code').costUsd,
+			12
+		);
+	});
+});
+
 describe('aggregateUsage', () => {
 	it('sums tokens and cost across sessions, skipping empty ones', () => {
 		const agg = aggregateUsage([

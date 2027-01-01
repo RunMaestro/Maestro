@@ -17,7 +17,11 @@ import {
 } from 'lucide-react';
 import type { Session, Shortcut, Theme, ThinkingMode } from '../../../types';
 import { formatEnterToSend, formatEnterToSendTooltip } from '../../../utils/shortcutFormatter';
-import { studioEffortName, studioResolvedModelName } from '../../../utils/modelFamily';
+import {
+	studioEffortName,
+	studioResolvedModelName,
+	studioResolvedModelParts,
+} from '../../../utils/modelFamily';
 import { selectRunningWorkCount, useOmpWorkbenchStore } from '../../../stores/ompWorkbenchStore';
 import {
 	getAgentDisplayName,
@@ -352,6 +356,10 @@ export const ToolbarControls = memo(function ToolbarControls({
 		const providerLabel = activeToolType ? getAgentDisplayName(activeToolType) : null;
 		const canPickModel = capabilities.modelEffort && !!onModelChange && availableModels.length > 0;
 		const inheritedModel = lastReportedModel || cliDefaultModel;
+		const resolvedParts =
+			currentModel || inheritedModel
+				? studioResolvedModelParts(currentModel, inheritedModel)
+				: null;
 		const modelLabel =
 			currentModel || inheritedModel
 				? studioResolvedModelName(currentModel, inheritedModel)
@@ -407,8 +415,22 @@ export const ToolbarControls = memo(function ToolbarControls({
 									.filter(Boolean)
 									.join(', ')}. Change`}
 							>
-								<span data-studio-run-model>{modelLabel || providerLabel}</span>
-								{effortLabel && <span>{studioEffortName(effortLabel).toLowerCase()}</span>}
+								<span data-studio-run-identity>
+									{resolvedParts?.provider && (
+										<>
+											<span data-studio-run-provider>{resolvedParts.provider}</span>
+											<span data-studio-run-slash aria-hidden="true">
+												/
+											</span>
+										</>
+									)}
+									<span data-studio-run-model>
+										{resolvedParts ? resolvedParts.model : modelLabel || providerLabel}
+									</span>
+								</span>
+								{effortLabel && (
+									<span data-studio-run-effort>{studioEffortName(effortLabel).toLowerCase()}</span>
+								)}
 								<ChevronDown size={14} aria-hidden="true" />
 							</button>
 						)}
@@ -714,13 +736,11 @@ export const ToolbarControls = memo(function ToolbarControls({
 
 	return (
 		<div className="flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
-			{/* The pills must not shrink below their labels: with `min-w-0` here they
-			    overflowed under the toggle group, which painted "default" through
-			    "History" on a narrow main panel. The toggle group beside it takes
-			    what is left and drops its labels to icons instead. Terminal mode
-			    keeps `min-w-0 flex-1` so a long cwd truncates. */}
+			{/* Keep the primary group at its natural width so the toggles wrap when
+			    needed, but cap it at the card width so a long model cannot cross
+			    into the Send column. Only the model label gives up space. */}
 			<div
-				className={`flex gap-1 items-center ${isTerminalMode ? 'min-w-0 flex-1' : 'shrink-0'}`}
+				className={`flex gap-1 items-center ${isTerminalMode ? 'min-w-0 flex-1' : 'max-w-full shrink-0'}`}
 				data-testid="toolbar-primary-group"
 			>
 				{isTerminalMode && (

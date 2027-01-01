@@ -139,13 +139,15 @@ export function printRunOverrideInfo(options: PrintRunOverrideInfoOptions): void
 	}
 }
 
-export interface StreamHeadlessRunOptions {
+export interface StreamHeadlessRunOptions<T = unknown> {
 	useJson?: boolean;
 	debug?: boolean;
 	/** Set exitCode = 130 when a `complete` event reports `stopped: true`. */
 	exitOnStoppedComplete?: boolean;
 	/** Set exitCode = 130 when the interrupt signal was aborted. */
 	exitOnAbort?: boolean;
+	/** Sees every event as it is printed, for a caller whose exit code depends on how the run ended. */
+	onEvent?: (event: T) => void;
 }
 
 /**
@@ -155,9 +157,9 @@ export interface StreamHeadlessRunOptions {
  */
 export async function streamHeadlessRun<T extends { type: string }>(
 	createGenerator: (signal: AbortSignal) => AsyncIterable<T>,
-	options: StreamHeadlessRunOptions = {}
+	options: StreamHeadlessRunOptions<T> = {}
 ): Promise<void> {
-	const { useJson, debug, exitOnStoppedComplete, exitOnAbort } = options;
+	const { useJson, debug, exitOnStoppedComplete, exitOnAbort, onEvent } = options;
 
 	const interrupt = installInterruptHandler({
 		onFirst: () => {
@@ -170,6 +172,7 @@ export async function streamHeadlessRun<T extends { type: string }>(
 	const generator = createGenerator(interrupt.signal);
 	try {
 		for await (const event of generator) {
+			onEvent?.(event);
 			if (useJson) {
 				console.log(JSON.stringify(event));
 			} else {

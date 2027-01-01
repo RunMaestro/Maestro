@@ -214,9 +214,9 @@ export const ToolBadge = React.memo(
 
 		return (
 			<>
-				<div className="flex items-start gap-2">
+				<div className="flex phone:flex-wrap items-start gap-2">
 					<span
-						className="px-1.5 py-0.5 rounded shrink-0"
+						className="px-1.5 py-0.5 rounded shrink-0 max-w-full truncate"
 						data-log-tag
 						style={{
 							backgroundColor: `${theme.colors.accent}30`,

@@ -33,7 +33,9 @@ import type {
 	DataviewNoteRefreshResponse,
 	DataviewNoteRenderRequest,
 	DataviewQueryRequest,
+	DataviewNoteEmbedRequest,
 	DataviewReadInRootRequest,
+	OpenInObsidianRequest,
 	DataviewRebuildRequest,
 	DataviewRenderCacheCheckRequest,
 	DataviewRenderCacheKey,
@@ -154,6 +156,19 @@ export function registerDataviewHandlers(deps: DataviewHandlerDependencies): voi
 		'dataview:queryInline',
 		withIpcErrorLogging(opts('queryInline'), async (request: DataviewInlineQueryRequest) =>
 			(await ensureDataviewService()).queryInline(request)
+		)
+	);
+	ipcMain.handle(
+		'dataview:noteEmbed',
+		withIpcErrorLogging(opts('noteEmbed'), async (request: DataviewNoteEmbedRequest) =>
+			(await ensureDataviewService()).noteEmbed(request)
+		)
+	);
+	// Opens an app on this computer, so it is not on the web bridge's allowlist.
+	ipcMain.handle(
+		'dataview:openInObsidian',
+		withIpcErrorLogging(opts('openInObsidian'), async (request: OpenInObsidianRequest) =>
+			(await ensureDataviewService()).openInObsidian(request)
 		)
 	);
 	ipcMain.handle(

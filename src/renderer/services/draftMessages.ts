@@ -3,7 +3,7 @@
  * tab composers across every agent.
  *
  * One service for both callers: the Draft Messages review modal (Cmd+K ->
- * "Send All Draft Messages") and `maestro-cli drafts`, so the two cannot
+ * "Review All Draft Messages") and `maestro-cli drafts`, so the two cannot
  * disagree on what counts as a draft or on what sending one does.
  *
  * What counts as a draft is `hasDraft()` (text, staged images, or Design Mode
@@ -25,11 +25,15 @@
 
 import type { AITab, QueuedItem, Session } from '../types';
 import type {
-	DraftCommandRequest,
+	DraftCommandBody,
 	DraftCommandResult,
 	DraftMessageSummary,
 } from '../../shared/draftCommands';
 import { useSessionStore, updateAiTab, updateSessionWith } from '../stores/sessionStore';
+import type { StationAttachmentRequest } from '../../shared/stationChatAttachments';
+import { formatFileMention } from '../../shared/mentionPatterns';
+import { errorText } from '../../shared/serializeError';
+import { requestFileTreeRefresh } from '../utils/fileTreeRefresh';
 import { hasPendingRetry } from '../stores/retryStore';
 import { useComposerInputStore } from '../stores/composerInputStore';
 import { clearLiveDraft, setLiveDraft } from '../utils/liveDraftStore';
@@ -229,7 +233,12 @@ export function sendDraftMessages(
 	/** The person sends them. A script sending an unsent draft says nothing in their name. */
 	byPerson = false
 ): DraftActionOutcome {
-	const { found, missing } = resolveDrafts(tabIds, sessionId);
+	const { found: candidates, missing } = resolveDrafts(tabIds, sessionId);
+	const found = candidates.filter(({ tab }) => {
+		if (!isStationAttachmentPending(tab.id)) return true;
+		missing.push(tab.id);
+		return false;
+	});
 	const itemsBySession = new Map<string, QueuedItem[]>();
 	const typedBySession = new Map<string, string[]>();
 	const commandTabIds = new Set<string>();
@@ -296,7 +305,7 @@ export function editDraftMessage(
  * calls. Synchronous, like the snooze bridge: every verb is a store read or
  * write, and the IPC reply has a timeout on the other side.
  */
-export function runRemoteDraftCommand(request: DraftCommandRequest): DraftCommandResult {
+export function runRemoteDraftCommand(request: DraftCommandBody): DraftCommandResult {
 	const { action, sessionId } = request;
 	const scopedDrafts = () => collectDraftMessages(useSessionStore.getState().sessions, sessionId);
 
@@ -331,5 +340,62 @@ export function runRemoteDraftCommand(request: DraftCommandRequest): DraftComman
 				...(outcome.missing.length > 0 ? { missing: outcome.missing } : {}),
 			};
 		}
+	}
+}
+
+const pendingStationAttachments = new Set<string>();
+
+export function isStationAttachmentPending(tabId: string): boolean {
+	return pendingStationAttachments.has(tabId);
+}
+
+/** Drop and CLI attach use the same upload and amend only the original draft. */
+export async function attachStationFilesToDraft(
+	request: StationAttachmentRequest
+): Promise<DraftCommandResult> {
+	const findTab = () =>
+		useSessionStore
+			.getState()
+			.sessions.find(({ id }) => id === request.sessionId)
+			?.aiTabs.find(({ id }) => id === request.tabId);
+	const acceptsAttachments = (tab: AITab | undefined): tab is AITab =>
+		!!tab && !isAiTabHidden(tab) && !hasActiveWizard(tab) && draftCommandMode(tab) === 'off';
+
+	if (!acceptsAttachments(findTab())) {
+		return { success: false, error: 'Open an AI chat tab before attaching files.' };
+	}
+	if (isStationAttachmentPending(request.tabId)) {
+		return {
+			success: false,
+			error: 'Wait for the current attachment upload before adding more files.',
+		};
+	}
+	pendingStationAttachments.add(request.tabId);
+	try {
+		const attachment = await window.maestro.attachments.uploadToStation(request);
+		if (attachment.paths.length > 0) {
+			if (attachment.placement === 'project') requestFileTreeRefresh(request.sessionId);
+			const tab = findTab();
+			if (!acceptsAttachments(tab)) {
+				return {
+					success: false,
+					attachment,
+					error: 'Files copied, but the original chat no longer accepts attachments.',
+				};
+			}
+			const text = getDraftText(tab);
+			const mentions = attachment.paths.map(formatFileMention).join(' ');
+			const separator = text && !/\s$/.test(text) ? ' ' : '';
+			writeDraftText(request.sessionId, request.tabId, `${text}${separator}${mentions} `);
+		}
+		return {
+			success: attachment.errors.length === 0,
+			attachment,
+			...(attachment.errors.length ? { error: attachment.errors.join('\n') } : {}),
+		};
+	} catch (error) {
+		return { success: false, error: errorText(error) };
+	} finally {
+		pendingStationAttachments.delete(request.tabId);
 	}
 }

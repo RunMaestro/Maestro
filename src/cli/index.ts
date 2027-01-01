@@ -57,7 +57,7 @@ import type * as HostChunk from './commands/chunks/host';
 import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
 import type * as RunnersChunk from './commands/chunks/runners';
-import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
+import { isSeasonReviewOpen, resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
 import { enabledProviderIds } from '../shared/providerEncoreGate';
 
 const EXIT_INVALID_USAGE = 2;
@@ -150,6 +150,7 @@ const shellRead = lazyFn('extra', 'shellRead');
 const shellStop = lazyFn('extra', 'shellStop');
 const draftsList = lazyFn('extra', 'draftsList');
 const draftsEdit = lazyFn('extra', 'draftsEdit');
+const draftsAttach = lazyFn('extra', 'draftsAttach');
 const draftsSend = lazyFn('extra', 'draftsSend');
 const draftsDelete = lazyFn('extra', 'draftsDelete');
 const listAgents = lazyFn('core', 'listAgents');
@@ -280,6 +281,7 @@ const achievementCard = lazyFn('extra', 'achievementCard');
 const reviewCmd = lazyNs('extra', 'reviewCmd');
 const promptLinkCmd = lazyNs('extra', 'promptLinkCmd');
 const recallOpen = lazyFn('extra', 'recallOpen');
+const recallRecent = lazyFn('extra', 'recallRecent');
 const recallSearch = lazyFn('extra', 'recallSearch');
 const removePlaybook = lazyFn('extra', 'removePlaybook');
 const focusAgent = lazyFn('core', 'focusAgent');
@@ -287,6 +289,7 @@ const switchMode = lazyFn('core', 'switchMode');
 const interrupt = lazyFn('peer', 'interrupt');
 const tabCmd = lazyNs('peer', 'tabCmd');
 const setBookmark = lazyFn('extra', 'setBookmark');
+const clearError = lazyFn('extra', 'clearError');
 const setTheme = lazyFn('extra', 'setTheme');
 const gloss = lazyFn('extra', 'gloss');
 const themeCmd = lazyNs('extra', 'themeCmd');
@@ -311,6 +314,7 @@ const runLiteCommand = lazyFn('core', 'runLiteCommand');
 const gitCommand = lazyFn('core', 'gitCommand');
 const runPlaybookLazy = lazyFn('runners', 'runPlaybookLazy');
 const goalRunLazy = lazyFn('runners', 'goalRunLazy');
+const goalVerifyLazy = lazyFn('runners', 'goalVerifyLazy');
 const runDocLazy = lazyFn('runners', 'runDocLazy');
 // Injected at build time by scripts/build-cli.mjs via esbuild `define`.
 // The typeof guard keeps non-esbuild execution paths (ts-node, plain tsc output) from
@@ -556,10 +560,13 @@ registerSubcommands(program, {
 	'goal-run <agent-id> <goal>': [
 		'Launch a Goal-Driven Auto Run: pursue a free-text goal until done',
 		{
-			'--exit-criteria <text>': 'What "done" looks like and when to declare a deadlock',
+			'--exit-criteria <text>':
+				'What "done" looks like and when to declare a deadlock (guides the agent; not enforced)',
+			'--verify <command>':
+				'Command Maestro runs when the agent says it is done; only exit code 0 completes the run',
 			'--max-iterations <n>': 'Cap iterations (default: infinite)',
 			'--persist <window>':
-				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap)',
+				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap). With --verify, each claim is still checked and the last one decides how the run ends',
 			'--no-history': 'Do not write history entries',
 			'--json': JSONL_DESC,
 			'--verbose': 'Show full prompt sent to agent on each iteration',
@@ -569,6 +576,31 @@ registerSubcommands(program, {
 		},
 		(agentId: string, goal: string, options: Record<string, unknown>) =>
 			goalRunLazy(agentId, goal, options),
+		{
+			configure: (cmd) =>
+				cmd.addHelpText(
+					'after',
+					`
+Exit codes:
+  With --verify:     0 only when the run completed and the check passed. 1 for every
+                     other ending: verification failed, deadlock, stalled, iteration
+                     limit, safety limit, or a --persist window that closed without a
+                     passing last check (persisted).
+  Without --verify:  0 however the run ended. Read exitReason in the --json output.
+  With --visible:    0 when the run started in the app. It does not report how the
+                     run ended, with or without --verify. 3 when Maestro is not
+                     running.
+  Any run:           1 when the run could not start or broke off with an error,
+                     130 when stopped with Ctrl+C.`
+				),
+		},
+	],
+	// Try a goal run's --verify command first
+	'goal-verify <agent-id> <command>': [
+		"Test a goal run's --verify command in the agent's directory, on its own host",
+		{ '--json': 'Output as a JSON line (for scripting)' },
+		(agentId: string, command: string, options: Record<string, unknown>) =>
+			goalVerifyLazy(agentId, command, options),
 	],
 	'run-doc <docs...>': [
 		'Run one or more Auto Run documents headlessly (no saved playbook required)',
@@ -998,9 +1030,23 @@ registerGroup(
 			modalCmd.modalUpdate,
 		],
 		'close <id>': ['Take a modal down without an answer', modalCmd.modalClose],
-		list: ['List the open modals', modalCmd.modalList],
+		'reopen <id>': [
+			'Bring back a modal that was dismissed, answered, or closed in the last day',
+			{
+				...focusOpts(
+					'Announce it and let the user open it when ready, instead of coming up',
+					"Bring it up by itself, once nothing else has the user's attention (default)"
+				),
+			},
+			modalCmd.modalReopen,
+		],
+		list: [
+			'List the open modals',
+			{ '--recent': 'Also list the ones that ended in the last day, newest first' },
+			modalCmd.modalList,
+		],
 		'result <id>': [
-			'Read how a modal ended, or that it is still open (kept for an hour)',
+			'Read how a modal ended, or that it is still open (kept for a day)',
 			{
 				'--wait': 'Wait for the answer first',
 				'--timeout <seconds>': 'With --wait: how long to wait (default: no limit)',
@@ -1107,6 +1153,15 @@ registerGroup(program, 'drafts', 'List, edit, send or delete unsent draft messag
 		"Replace a draft's text (accepts a unique tab id prefix; images and picks stay)",
 		{ '-a, --agent <id>': 'Agent that owns the tab', '--json': 'Output the edited draft as JSON' },
 		draftsEdit,
+	],
+	'attach <tab-id> <files...>': [
+		'Upload local files to an SSH-linked station and add the returned paths to an AI draft',
+		{
+			'-a, --agent <id>': 'Local Linked Station agent ID',
+			'--placement <mode>': 'temporary or project (required)',
+			'--json': 'Output paths and any upload errors as JSON',
+		},
+		draftsAttach,
 	],
 	'send [tab-ids...]': [
 		'Send drafts to their own tabs, queued behind any work the agent has',
@@ -1365,6 +1420,14 @@ registerSubcommands(
 			`Set or read the width a browser tab shows its page at (preset: ${BROWSER_VIEWPORT_PRESETS.join(', ')}; omit to read). tab: id from open-browser, or browser:N`,
 			{ '-a, --agent <id>': 'Agent that owns the tab (defaults to active)' },
 			browserCmd.browserViewport,
+		],
+		'browser-tunnel': [
+			"Show the machine a remote or hosted agent's browser tabs load through, and whether it is reachable. Switch it with update-agent --browser-tunnel",
+			{
+				'-a, --agent <id>': 'Agent to look at (defaults to active)',
+				'--retry': 'Connect again now and wait for the result',
+			},
+			browserCmd.browserTunnel,
 		],
 		'open-terminal': [
 			'Open a new terminal tab in the Maestro desktop app',
@@ -1694,6 +1757,11 @@ registerSubcommands(
 			(query: string[], options) => recallSearch(query, options),
 			// `maestro-cli search "<text>"` runs this without repeating the word.
 			{ commandOptions: { isDefault: true } },
+		],
+		recent: [
+			'List what the Search window shows before you type: recent searches, and the tabs with the newest activity',
+			{ '--clear': 'Forget the recent searches first' },
+			(options) => recallRecent(options),
 		],
 		'open <agentId> <tab> [logId]': [
 			'Jump the desktop to one message, or (no logId) to one tab: TAB is a tab id, or the session id of a tab only History remembers. A closed tab is reopened, a History tab resumed',
@@ -2213,9 +2281,10 @@ registerGroup(
 registerGroup(
 	cue,
 	'run',
-	'List and stop active Cue runs in the running Maestro desktop engine',
+	'List, show, and stop active Cue runs in the running Maestro desktop engine',
 	{
 		list: ['List currently active Cue runs', cueRunCmd.cueRunList],
+		'show <run-id>': ['Show what an active Cue run has said and done so far', cueRunCmd.cueRunShow],
 		'stop <run-id>': [
 			'Stop a specific active Cue run by ID',
 			undefined,
@@ -2372,6 +2441,8 @@ registerSubcommands(
 				'-l, --limit <n>': 'Maximum entries to show (default: 100)',
 				'-s, --search <text>':
 					'Only entries whose summary, response, tab name, agent name, or sender match <text>',
+				'-g, --group <group...>':
+					'Only agents in these Left Bar groups (name or id, or "ungrouped"); includes nested groups',
 			},
 			directorNotesHistory,
 		],
@@ -2431,6 +2502,10 @@ registerGroup(
 		status: [
 			'Report the host: pid, uptime, lock holder, Cue state, and work in flight',
 			(options) => hostCmd.hostStatus(options),
+		],
+		'pianola [state]': [
+			'Turn headless host Pianola on or off, or report its state (on | off | status)',
+			(state: string | undefined, options) => hostCmd.hostPianola(state, options),
 		],
 		endpoint: [
 			"Print this data directory's host endpoint (port, token, CLI secret) for Federation over SSH",
@@ -2627,6 +2702,15 @@ registerSubcommands(
 			'Remove a paired zero-SSH Federation station, unlink it, and forget its saved credential',
 			(stationId: string, options) => fedCmd.federationUnpair(stationId, options),
 		],
+		devices: [
+			'List the computers paired with this one for Federation, and whether their browser tabs may use its network',
+			(options) => fedCmd.federationDevices(options),
+		],
+		'network-access <device-id> <on|off>': [
+			"Let a paired computer's browser tabs open pages through this computer's network, or stop it. On asks the person at this computer first",
+			(deviceId: string, value: string, options) =>
+				fedCmd.federationNetworkAccess(deviceId, value, options),
+		],
 		agents: [
 			'List every agent the mirrored hosts run, and which ones the Left Bar shows',
 			{
@@ -2782,7 +2866,8 @@ registerSubcommands(
 				],
 				'--kind <kind>': 'Session kind: agent (default) | conversation (Studio quick thread)',
 				'-g, --group <id>': 'Group ID to assign the agent to',
-				'--nudge <message>': 'Nudge message appended to every user message',
+				'--nudge <message>':
+					'Nudge message appended to every message you type (not to dispatch or automation)',
 				'--new-session-message <message>': 'Message prefixed to first message in new sessions',
 				'--custom-path <path>': 'Custom binary path for the agent',
 				'--custom-args <args>': 'Custom CLI arguments for the agent',
@@ -2918,7 +3003,8 @@ registerSubcommands(
 				'--ssh-cwd <path>': 'Working directory override on the SSH remote',
 				'--sync-history-to-remote <bool>':
 					'Sync history entries to .maestro/history/ on the remote host (true/false)',
-				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
+				'--nudge <message>':
+					'Nudge message appended to every message you type (not to dispatch or automation; empty string clears)',
 				'--new-session-message <message>':
 					'Message prefixed to the first message of new sessions (empty string clears)',
 				'--custom-path <path>': 'Override the agent binary path (empty string clears)',
@@ -2941,6 +3027,8 @@ registerSubcommands(
 				'--control-mode <mode>':
 					"Control Mode: current (default) | native (the provider's native protocol; local only)",
 				'--bookmark <bool>': 'Bookmark the agent in the Left Bar (true/false)',
+				'--browser-tunnel <bool>':
+					'Load the browser tabs of a remote or hosted agent through its machine, so localhost is that machine (true/false, default true)',
 				'--kind <kind>':
 					'Session kind: agent | conversation (use "agent" to promote a thread to a long-lasting agent)',
 				'--archive': 'Archive a Studio thread (stops running work, keeps history restorable)',
@@ -2993,6 +3081,10 @@ registerSubcommands(
 			"Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's with --tab",
 			{ '--tab <tab-id>': 'Stop only this tab (exact id, unique prefix, or "active")' },
 			(agentId, options) => interrupt(agentId, options),
+		],
+		'clear-error <agent-id>': [
+			"Clear an agent's errors on every tab, like Clear Error in the Left Bar right-click menu",
+			(agentId, options) => clearError(agentId, options),
 		],
 	},
 	{ json: true }
@@ -3065,6 +3157,11 @@ registerGroup(
 		'stable-link [action]': [
 			'One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.',
 			(action, options) => liveCmd.liveStableLink(action, options),
+		],
+		'https [state]': [
+			'Also serve the web interface over HTTPS on the local network, with a self-signed certificate: "on" or "off". No argument shows it.',
+			{ '--port <port>': 'HTTPS port (default 8443); alone, it moves HTTPS to this port' },
+			(state, options) => liveCmd.liveHttps(state, options),
 		],
 	},
 	{ json: true }
@@ -3655,12 +3752,21 @@ registerSubcommands(
 			},
 			(options) => chCmd.computerHistoryApps(options),
 		],
+		overview: [
+			'What you worked on, day by day: time per app, threads of work, open items (untrusted content)',
+			{
+				'--since <time>':
+					'Start, widened to its whole local day: 1d, 1w, ISO-8601, or epoch (default today)',
+				'--until <time>': 'End (default now)',
+			},
+			(options) => chCmd.computerHistoryOverview(options),
+		],
 		digests: [
-			'List 15-minute digests and 6-hour roll-ups (agent-written, untrusted content)',
+			'List 15-minute digests, 6-hour roll-ups, and daily digests (agent-written, untrusted content)',
 			{
 				'--since <time>': 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)',
 				'--until <time>': 'End (default now)',
-				'--kind <kind>': '15m | 6h (default both)',
+				'--kind <kind>': '15m | 6h | day (default all)',
 				'--grep <regex>': 'Case-insensitive regex over each digest summary (literal when invalid)',
 			},
 			(options) => chCmd.computerHistoryDigests(options),
@@ -3743,7 +3849,7 @@ registerSubcommands(
 				'--digests <on|off>': 'Have an agent write 15-minute digests (off by default)',
 				'--digest-agent <id>': 'Agent that writes digests (empty string clears it)',
 				'--digest-rollup <on|off>':
-					'Also write 6-hour roll-ups from the 15-minute digests (default on)',
+					'Also write 6-hour roll-ups and daily digests from the 15-minute digests (default on)',
 			},
 			(options) => chCmd.computerHistoryConfig(options),
 		],
@@ -3851,7 +3957,7 @@ registerSubcommands(
 				'--provider <id>': 'Historical provider for a custom root',
 				'--root <path>': 'Custom account/data root',
 				'--mine': 'Explicitly attribute selected pools to your human-authored history',
-				'--mode <mode>': 'local, cli, hosted, or batch',
+				'--mode <mode>': 'local, cli, or hosted',
 				'--cli-provider <id>': 'Installed Maestro CLI to use for extraction',
 				'--hosted-provider <id>': 'Hosted extraction provider: openai or nan',
 				'--model <model>': 'Extraction model',
@@ -3922,6 +4028,7 @@ registerSubcommands(pianola, {
 		'Keep all agents moving until their work is done (the owner approves it in the app)',
 		{
 			'--only-watch': 'Watch all of Maestro without answering or continuing anything',
+			'--agent <agent>': 'Only this agent (name or id), beside the ones it already keeps moving',
 			'--json': 'Output as JSON',
 		},
 		(options) => pianolaManageCmd.pianolaWatchAll(options),
@@ -3931,14 +4038,65 @@ registerSubcommands(pianola, {
 		{ '--json': 'Output as JSON' },
 		(mode, options) => pianolaManageCmd.pianolaDrive(mode, options),
 	],
+	reader: [
+		'Show or test which model reads finished turns for Pianola',
+		{
+			'--test': 'Run a tool-less health probe against the currently configured reader',
+			'--json': 'Output as JSON',
+		},
+		(options) => pianolaManageCmd.pianolaReader(options),
+	],
+	'set-reader <mode>': [
+		'Choose which model reads finished turns (tiered | strong | small | custom | local; the owner approves it in the app)',
+		{
+			'--provider <provider>': 'CLI provider id when mode is custom',
+			'--model <model>': 'Model id (required for local, optional for custom)',
+			'--endpoint <url>': 'Loopback Ollama or OpenAI-compatible URL when mode is local',
+			'--json': 'Output as JSON',
+		},
+		(mode, options) => pianolaManageCmd.pianolaSetReader(mode, options),
+	],
+	sweep: [
+		'Immediately sweep pre-existing idle waiting chats across active driving scopes',
+		{ '--json': 'Output as JSON' },
+		(options) => pianolaManageCmd.pianolaSweep(options),
+	],
+	'pr-status': [
+		'Inspect open pull requests and CI checks across active driven branches, optionally dispatching fixes',
+		{
+			'--fix': 'Dispatch failing CI check logs back into idle owning agent tabs',
+			'--json': 'Output as JSON',
+		},
+		(options) => pianolaManageCmd.pianolaPrStatus(options),
+	],
+	'merge-reviewed <runId>': [
+		'Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app; never pushes)',
+		{ '--json': 'Output as JSON' },
+		(runId, options) => pianolaManageCmd.pianolaMergeReviewed(runId, options),
+	],
+	presets: [
+		'List built-in plain-English instruction presets for Pianola',
+		{ '--json': 'Output as JSON' },
+		(options) => pianolaManageCmd.pianolaPresets(options),
+	],
 	'instructions [text]': [
 		'Show how Pianola should decide, or replace it (the owner approves the text in the app)',
 		{
+			'--preset <id>':
+				'Apply a built-in preset (ship-it | balanced | overnight | cautious | read-only)',
 			'--agent <agent>': 'Only for this agent (name or id)',
 			'--group <group>': 'Only for this group (name or id)',
 			'--json': 'Output as JSON',
 		},
 		(text, options) => pianolaManageCmd.pianolaInstructions(text, options),
+	],
+	stats: [
+		'Show Pianola turn automation statistics (replies sent, answer rate, held, done)',
+		{
+			'--range <range>': 'Time range: day | week | month | year | all (default: week)',
+			'--json': 'Output as JSON',
+		},
+		(options) => pianolaManageCmd.pianolaStats(options),
 	],
 	'leave-out': [
 		'Stop watching one agent or group',
@@ -3968,6 +4126,9 @@ registerSubcommands(pianola, {
 			'--tab <id>': undefined,
 			'--severity <level>': undefined,
 			'--requested-action <text>': undefined,
+			'+--option <label:value>':
+				'An answer button on the card (repeatable); choosing it resolves the ask with value (on a high or critical ask it fills the answer, and Decide resolves it)',
+			'--recommended <value>': 'Mark the --option that has this value as recommended',
 			'--distinct': undefined,
 			'--json': undefined,
 		},
@@ -4026,6 +4187,11 @@ registerSubcommands(
 				'--interval <seconds>': 'Polling interval in seconds (default 5)',
 				'--concurrency <n>': 'Max tasks running at once (default 3)',
 				'--once': 'Run a single iteration instead of looping',
+				'--baseline':
+					'Run validation checks on the starting checkout first and block only on new failures',
+				'--review': 'Run independent cross-family review-by-execution after validation passes',
+				'--reviewers <providers>':
+					'Comma-separated CLI providers for independent review (must differ from worker family)',
 			},
 			(planId, options) => pianolaOrchCmd.pianolaOrchestrate(planId, options),
 		],
@@ -4329,6 +4495,10 @@ registerSubcommands(
 			"Render all of a note's Dataview blocks again in the app, whatever is cached (scripts only in a trusted vault)",
 			{ '--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)' },
 			(file, options) => dataviewCmdMod.dataviewRefresh(file, options),
+		],
+		'open <file>': [
+			'Open a file of an Obsidian vault in the Obsidian app on this computer',
+			(file, options) => dataviewCmdMod.dataviewOpen(file, options),
 		],
 		tasks: [
 			"List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)",
@@ -4944,6 +5114,17 @@ withJson(
 		),
 	'Output rows as JSON instead of a tab-separated table'
 ).action(statsCmd.statsQuery);
+
+// Offered from December 1 to January 15 only, so the rest of the year no help lists it.
+withJson(
+	encoreCommand(program, 'stats-season', 'usageStats', {
+		...encoreFlags,
+		usageStats: encoreFlags.usageStats && isSeasonReviewOpen(),
+	}).description(
+		"Show the year's stats and cast behind the Season in Review film (December 1 to January 15)"
+	),
+	'Output the stats and the film plan as JSON'
+).action(statsCmd.statsSeason);
 
 const statsCommands: SubcommandMap = {
 	'stats-delegation': [

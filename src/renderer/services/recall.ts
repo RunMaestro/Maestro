@@ -18,9 +18,10 @@ import {
 	type RecallCommandResult,
 	type RecallOpenTabOutcome,
 	type RecallWireHit,
+	type RecallWireRecentTab,
 	type RecallWireTabHit,
 } from '../../shared/recallCommands';
-import { useSessionStore } from '../stores/sessionStore';
+import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
@@ -28,20 +29,23 @@ import { getSessionSshRemoteId, isSessionRemote } from '../utils/sessionHelpers'
 import { outputSearchKeyFor } from '../utils/outputSearch';
 import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { isWebDesktop } from '../utils/runtimeContext';
+import { clearRecentSearches, readRecentSearches } from '../utils/recentSearches';
 import { captureException } from '../utils/sentry';
-import { visibleAiTabs } from '../utils/unifiedTabOrderUtils';
 import {
 	RECALL_LOCAL_HOST,
 	RECALL_SPEAKER_LABELS,
 	buildRecallCorpus,
+	recentRecallTabs,
 	resolveRecallWireFilters,
 	searchRecall,
+	searchableAiTabs,
 	type RecallCorpusAgent,
 	type RecallHit,
 	type RecallHostInfo,
+	type RecallRecentTab,
 	type RecallTabHit,
 } from '../utils/recallSearch';
-import { jumpToAgent } from './agentNavigation';
+import { showAgentTab } from './showAgentTab';
 import { runRemoteClosedTabCommand } from './closedTabCommands';
 import { ipcCache } from './ipcWrapper';
 import { getSessionResumer } from './sessionResumer';
@@ -109,7 +113,7 @@ export async function loadDeferredRecallSessions(options?: {
 		const deferredTabIds = session.deferredContent?.tabIds;
 		if (!deferredTabIds?.length) continue;
 		const deferredSet = new Set(deferredTabIds);
-		for (const tab of visibleAiTabs(session.aiTabs)) {
+		for (const tab of searchableAiTabs(session.aiTabs)) {
 			if (deferredSet.has(tab.id)) {
 				targets.push({ sessionId: session.id, tabId: tab.id });
 			}
@@ -218,6 +222,14 @@ export function gatherRecallCorpus(
 	);
 }
 
+/** The tabs Search offers before anything is typed, without the one on screen. */
+export function gatherRecentRecallTabs(corpus: RecallCorpusAgent[]): RecallRecentTab[] {
+	const active = selectActiveSession(useSessionStore.getState());
+	return recentRecallTabs(corpus, {
+		except: active?.activeTabId ? { agentId: active.id, tabId: active.activeTabId } : undefined,
+	});
+}
+
 export interface RecallJumpTarget {
 	agentId: string;
 	tabId: string;
@@ -261,7 +273,7 @@ export async function jumpToRecallHit(target: RecallJumpTarget): Promise<RecallJ
 		reopened = true;
 	}
 
-	if (!jumpToAgent(target.agentId, { tabId })) {
+	if (!showAgentTab(target.agentId, tabId)) {
 		return { ok: false, error: `Agent not found: ${target.agentId}` };
 	}
 	if (!isWebDesktop()) noteDesktopAiTabSelection(target.agentId, tabId);
@@ -299,8 +311,7 @@ export async function openRecallTab(target: {
 	if (!session) return { ok: false, error: `Agent not found: ${agentId}` };
 
 	const goTo = (tabId: string, via: RecallOpenTabOutcome['via']): RecallOpenTabResult => {
-		if (!jumpToAgent(agentId, { tabId }))
-			return { ok: false, error: `Agent not found: ${agentId}` };
+		if (!showAgentTab(agentId, tabId)) return { ok: false, error: `Agent not found: ${agentId}` };
 		if (!isWebDesktop()) noteDesktopAiTabSelection(agentId, tabId);
 		useUIStore.getState().setActiveFocus('main');
 		return { ok: true, agentId, tabId, via };
@@ -382,6 +393,18 @@ export function toRecallWireTabHit(hit: RecallTabHit): RecallWireTabHit {
 	};
 }
 
+function toRecallWireRecentTab(tab: RecallRecentTab): RecallWireRecentTab {
+	return {
+		agentId: tab.agentId,
+		agentName: tab.agentName,
+		tabId: tab.tabId,
+		tabName: tab.tabName,
+		state: tab.tabState,
+		agentSessionId: tab.agentSessionId,
+		lastActivity: tab.timestamp,
+	};
+}
+
 /** Run one `maestro-cli search` command in this window. */
 export async function runRemoteRecallCommand(
 	request: RecallCommandRequest
@@ -415,6 +438,16 @@ export async function runRemoteRecallCommand(
 			totalTabMatches: result.totalTabMatches,
 			truncated: result.truncated,
 			agentCount: result.agentCount,
+		};
+	}
+
+	if (request.action === 'recent') {
+		if (request.clear) clearRecentSearches();
+		const corpus = gatherRecallCorpus(undefined, await loadRecallHistoryTabs());
+		return {
+			success: true,
+			recentSearches: readRecentSearches(),
+			recentTabs: gatherRecentRecallTabs(corpus).map(toRecallWireRecentTab),
 		};
 	}
 

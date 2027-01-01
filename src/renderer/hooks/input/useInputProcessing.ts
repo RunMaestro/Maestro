@@ -10,6 +10,7 @@ import type {
 	AITab,
 	StagedDesignPick,
 } from '../../types';
+import { isStationAttachmentPending } from '../../services/draftMessages';
 import {
 	getActiveTab,
 	getBusyTabs,
@@ -44,7 +45,7 @@ import { getStagedDesignPicks, removeStagedDesignPicks } from '../../services/st
 import { expandDesignPicks, withoutDesignPickPageText } from '../../utils/designModePicker';
 import {
 	requestTabAutoNameForMessage,
-	requestWizardTabAutoName,
+	requestWizardTabAutoNameForMessage,
 } from '../../services/tabAutoNaming';
 import { getAiCommandEntry } from '../../stores/aiCommandStore';
 import { askSideQuestion } from '../../services/sideQuestion';
@@ -66,14 +67,16 @@ import {
 import { probeSessionAiProcesses } from '../../services/process';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
+import { isQueueHeldForQuit } from '../../stores/quitWhenIdleStore';
 import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
-import { useCrewStore } from '../../stores/crewStore';
+import { crewDraftForScope, useCrewStore } from '../../stores/crewStore';
 import { prependCrewDraftPreamble } from '../../components/Crew/CrewSquadDraftPicker';
 import {
+	crewComposerDraftScopeKey,
 	getCachedCrewWorkspaceHash,
 	resolveCrewWorkspaceHash,
 } from '../../utils/crewWorkspaceHash';
-import { isSessionRemote } from '../../utils/sessionHelpers';
+import { getSessionSshRemoteId, isSessionRemote } from '../../utils/sessionHelpers';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
 import {
@@ -234,18 +237,10 @@ function appendUniqueHistory(history: readonly string[] | undefined, entry: stri
 	return Array.from(new Set([...(history || []), entry])).slice(-50);
 }
 
-function isRemoteSession(session: Session): boolean {
-	return !!session.sshRemoteId || !!session.sessionSshRemoteConfig?.enabled;
-}
-
 function getEffectiveTerminalCwd(session: Session): string {
-	return isRemoteSession(session)
+	return isSessionRemote(session)
 		? session.remoteCwd || session.sessionSshRemoteConfig?.workingDirOverride || session.cwd
 		: session.shellCwd || session.cwd;
-}
-
-function getSessionSshId(session: Session): string | undefined {
-	return session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
 }
 
 function notifyMessageNotSubmitted(message: string): void {
@@ -275,6 +270,16 @@ function expandPicksForSend(
 		images: expanded.images.length > 0 ? [...images, ...expanded.images] : images,
 		pageText: expanded.pageText,
 	};
+}
+
+/** Whether a pending quit queues this send. An explicit Force Send runs anyway. */
+function quitHoldsSend(forceSend: boolean | undefined): boolean {
+	return isQueueHeldForQuit() && !(forceSend && resolveForceParallel(forceSend));
+}
+
+/** Sending to an archived conversation restores it. Its queue never drains while archived. */
+function unarchived(session: Session): Partial<Session> {
+	return isArchivedConversation(session) ? { archivedAt: undefined } : {};
 }
 
 function isAutoRunReadOnlyMode(batchState: BatchRunState, forceParallel: boolean): boolean {
@@ -358,7 +363,7 @@ function resolveTerminalCwdChange(
 	session: Session,
 	trimmedInput: string
 ): TerminalCwdResolution | Promise<TerminalCwdResolution> {
-	const remote = isRemoteSession(session);
+	const remote = isSessionRemote(session);
 	let newShellCwd = session.shellCwd || session.cwd;
 	let newRemoteCwd = session.remoteCwd;
 	let cwdChanged = false;
@@ -412,7 +417,7 @@ function resolveTerminalCwdChange(
 		candidatePath = currentCwd + (currentCwd.endsWith('/') ? '' : '/') + targetPath;
 	}
 
-	return window.maestro.fs.readDir(candidatePath, getSessionSshId(session)).then(
+	return window.maestro.fs.readDir(candidatePath, getSessionSshRemoteId(session)).then(
 		() => {
 			if (remote) {
 				return {
@@ -714,6 +719,21 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// text in. Only a composer submit consumes the composer: the others never
 			// read the draft, so its text, staged images, and command mode stay put.
 			const isComposerSubmit = overrideInputValue === undefined;
+			if (
+				isComposerSubmit &&
+				activeSession?.inputMode === 'ai' &&
+				isCommandMode() === 'off' &&
+				targetTabId &&
+				isStationAttachmentPending(targetTabId)
+			) {
+				notifyToast({
+					color: 'yellow',
+					title: 'Station attachment pending',
+					message: 'Wait for the file reference to appear before sending.',
+					flashWhenToastsOff: true,
+				});
+				return;
+			}
 			// A macro or a transfer sends text that nobody typed for this chat just now. A message
 			// that is sent again keeps the words it had, and gets none it had not.
 			const typedOf = (text: string): string | undefined => {
@@ -749,17 +769,26 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				targetsActiveComposerSession &&
 				targetsActiveComposerTab;
 
-			const capturedCrewCandidate: { preamble: string; workspaceHash: string } | null = (() => {
+			const capturedCrewCandidate: {
+				preamble: string;
+				workspaceHash: string;
+				scopeKey?: string;
+			} | null = (() => {
 				if (!crewFeatureEnabled || !activeSession) return null;
 				if (options?.crewContext !== undefined) {
 					const explicit = options.crewContext?.trim() || null;
 					return explicit ? { preamble: explicit, workspaceHash: '' } : null;
 				}
 				if (!ownsComposerCrewDraft) return null;
-				const liveDraft = useCrewStore.getState().activeDraft;
+				const scopeKey = crewComposerDraftScopeKey(activeSession);
+				const liveDraft = crewDraftForScope(useCrewStore.getState(), scopeKey);
 				const draftPreamble = liveDraft?.preamble?.trim() || null;
 				if (!draftPreamble) return null;
-				return { preamble: draftPreamble, workspaceHash: liveDraft?.workspaceHash?.trim() || '' };
+				return {
+					preamble: draftPreamble,
+					workspaceHash: liveDraft?.workspaceHash?.trim() || '',
+					scopeKey,
+				};
 			})();
 
 			// Re-verify the Crew draft against the target session's live cwd at dispatch time
@@ -771,6 +800,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				if (!capturedCrewCandidate || !sessionToVerify) return null;
 				if (useSettingsStore.getState().encoreFeatures.crew !== true) return null;
 				if (sessionToVerify.inputMode !== 'ai') return null;
+				if (
+					capturedCrewCandidate.scopeKey &&
+					crewComposerDraftScopeKey(sessionToVerify) !== capturedCrewCandidate.scopeKey
+				)
+					return null;
 				if (!capturedCrewCandidate.workspaceHash) return capturedCrewCandidate.preamble;
 				const targetWorkspacePath = sessionToVerify.cwd || sessionToVerify.projectRoot || null;
 				if (!targetWorkspacePath) return null;
@@ -1169,8 +1203,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					const isAutoRunActive = getBatchState(activeSession.id).isRunning;
 					const forceParallel = resolveForceParallel(options?.forceParallel);
 					const tabIdForHolds = activeTab.id || activeSession.activeTabId;
+					const quitHoldsQueue = quitHoldsSend(options?.forceParallel);
 					const sessionIsIdle =
 						!options?.hold &&
+						!quitHoldsQueue &&
 						!hasPendingRetry(activeSession.id, tabIdForHolds) &&
 						!hostedTabHoldsLine(activeSession.id, tabIdForHolds) &&
 						!isAwaitingComeHome(activeSession) &&
@@ -1229,6 +1265,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					} else {
 						updateSessionWith(resolvedSessionId, (s) => ({
 							...s,
+							...(quitHoldsQueue && unarchived(s)),
 							executionQueue: [...s.executionQueue, queuedItem],
 							aiCommandHistory: appendUniqueHistory(s.aiCommandHistory, commandText),
 						}));
@@ -1331,14 +1368,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const imagesToSend = effectiveImages.length > 0 ? [...effectiveImages] : undefined;
 				const wizardTab = getActiveTab(activeSession);
 				if (wizardTab) {
-					requestWizardTabAutoName(
-						activeSession,
-						wizardTab.id,
-						namingText,
-						(wizardTab.wizardState?.conversationHistory ?? [])
-							.filter((message) => message.role === 'user')
-							.map((message) => message.content)
-					);
+					requestWizardTabAutoNameForMessage(activeSession, wizardTab, namingText);
 				}
 
 				clearComposer();
@@ -1387,8 +1417,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const connectionHold = liveMentionSession.executionQueue.some(
 					(item) => item.waitingForConnection
 				);
+				const quitHoldsQueue = quitHoldsSend(options?.forceParallel);
 				if (
 					options?.hold ||
+					quitHoldsQueue ||
 					mentionProbe.probeFailed ||
 					mentionProbe.anyActive ||
 					hasWorkAheadOfNewMessage(liveMentionSession, {
@@ -1415,6 +1447,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 					updateSessionWith(resolvedSessionId, (s) => ({
 						...s,
+						...(quitHoldsQueue && unarchived(s)),
 						aiCommandHistory: withRecallEntry(s.aiCommandHistory, typedText, 50),
 						executionQueue: [...s.executionQueue, mentionQueuedItem],
 					}));
@@ -1520,10 +1553,13 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const retryHoldsTab = hasPendingRetry(liveSession.id, liveTabIdForHolds);
 				const consultHoldsTab = hasConsultHoldForTab(liveSession.executionQueue, liveTabIdForHolds);
 				const hostedTurn = !!hostedTargetOf(liveSession);
+				// Maestro quits once the running turns end: a new turn would hold that up.
+				const quitHoldsQueue = quitHoldsSend(options?.forceParallel);
 
 				const shouldQueue =
 					hostedTurn ||
 					options?.hold ||
+					quitHoldsQueue ||
 					comingHome ||
 					connectionHold ||
 					retryHoldsTab ||
@@ -1551,6 +1587,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					queuedWorkAhead,
 					retryHoldsTab,
 					consultHoldsTab,
+					quitHoldsQueue,
 					shouldQueue,
 					queueLength: liveSession.executionQueue.length,
 				});
@@ -1589,6 +1626,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 									thinkingStartTime: s.thinkingStartTime || activeProcessStartTime || Date.now(),
 									aiTabs: reconciledAiTabs,
 								}),
+							...(quitHoldsQueue && unarchived(s)),
 							executionQueue: [...s.executionQueue, queuedItem],
 						};
 					});
@@ -1706,7 +1744,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				return {
 					...s,
 					...(autoConversationTitle ? { name: autoConversationTitle } : {}),
-					...(isArchivedConversation(s) ? { archivedAt: undefined } : {}),
+					...unarchived(s),
 					state: 'busy',
 					busySource: currentMode,
 					thinkingStartTime: now,
@@ -1723,7 +1761,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			if ((cwdChanged || remoteCwdChanged) && !isPairedStationSession(activeSession)) {
 				(async () => {
 					const cwdToCheck = remoteCwdChanged && newRemoteCwd ? newRemoteCwd : newShellCwd;
-					const isGitRepo = await gitService.isRepo(cwdToCheck, getSessionSshId(activeSession));
+					const isGitRepo = await gitService.isRepo(
+						cwdToCheck,
+						getSessionSshRemoteId(activeSession)
+					);
 					updateSessionWith(resolvedSessionId, (s) => ({ ...s, isGitRepo }));
 				})();
 			}

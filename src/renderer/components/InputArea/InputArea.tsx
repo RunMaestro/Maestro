@@ -19,7 +19,7 @@ import { AgentTaskListBar } from '../AgentTaskListBar';
 import { ContextWarningSash } from '../ContextWarningSash';
 import { SummarizeProgressOverlay } from '../SummarizeProgressOverlay';
 import type { WizardInputPanelProps } from '../InlineWizard/WizardInputPanel';
-import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
+import { useWizardCrewToggle } from '../../hooks/wizard/useWizardCrewToggle';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
@@ -56,8 +56,10 @@ import { useModelEffortMenus } from './hooks/useModelEffortMenus';
 import { AtMentionPopover } from './overlays/AtMentionPopover';
 import { CommandHistoryPopover } from './overlays/CommandHistoryPopover';
 import { CrewSquadDraftPicker } from '../Crew/CrewSquadDraftPicker';
-import { useCrewStore } from '../../stores/crewStore';
-import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import {
+	crewComposerDraftScopeKey,
+	useResolvedCrewWorkspaceHash,
+} from '../../utils/crewWorkspaceHash';
 import { isSessionRemote } from '../../utils/sessionHelpers';
 import { SlashCommandPopover } from './overlays/SlashCommandPopover';
 import { TabCompletionPopover } from './overlays/TabCompletionPopover';
@@ -76,6 +78,7 @@ import { useAiCommandStore, selectAiCommandEntry, aiCommandKey } from '../../sto
 import { acceptAiCommand, dismissAiCommand } from '../../services/aiCommand';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
 import { hasStandardApprovalChannel, getAgentDisplayName } from '../../../shared/agentMetadata';
+import { tabHasTranscript } from '../../../shared/parkedTranscript';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { resolveWorkbenchCommand } from '../../slashCommands';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
@@ -112,6 +115,7 @@ function liveContextUsageSliceEqual(
 		ua.outputTokens === ub.outputTokens &&
 		ua.cacheReadInputTokens === ub.cacheReadInputTokens &&
 		ua.cacheCreationInputTokens === ub.cacheCreationInputTokens &&
+		ua.inputCacheWriteTokens === ub.inputCacheWriteTokens &&
 		ua.contextWindow === ub.contextWindow &&
 		ua.contextWindowResolved === ub.contextWindowResolved &&
 		ua.absoluteUsage?.inputTokens === ub.absoluteUsage?.inputTokens &&
@@ -300,20 +304,8 @@ const NO_OPTIONS: string[] = [];
 function InlineWizardInputPanelHost(
 	props: Omit<WizardInputPanelProps, 'crewCompatible' | 'onToggleCrewCompatible'>
 ) {
-	const { getStateForTab, setCrewCompatible } = useInlineWizardContext();
-	const tabId = props.session.activeTabId;
-	const crewCompatible = tabId ? Boolean(getStateForTab(tabId)?.crewCompatible) : false;
-	const handleToggleCrewCompatible = useCallback(() => {
-		setCrewCompatible(!crewCompatible, tabId);
-	}, [crewCompatible, setCrewCompatible, tabId]);
-
-	return (
-		<WizardInputPanel
-			{...props}
-			crewCompatible={crewCompatible}
-			onToggleCrewCompatible={handleToggleCrewCompatible}
-		/>
-	);
+	const crew = useWizardCrewToggle(props.session.id, props.session.activeTabId);
+	return <WizardInputPanel {...props} {...crew} />;
 }
 
 /** One shared "no chips", so a tab without any never hands the strip a fresh []. */
@@ -826,7 +818,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// working directory never reuses a cached Crew task's workspace hash from an old checkout.
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
 	const composerWorkspacePath = session.cwd || session.projectRoot || null;
-	const composerWorkspaceScopeKey = `${session.id}::${composerWorkspacePath ?? ''}`;
+	const composerWorkspaceScopeKey = crewComposerDraftScopeKey(session);
 	const composerSessionIsRemote = isSessionRemote(session);
 	const { hash: resolvedComposerWorkspaceHash } = useResolvedCrewWorkspaceHash({
 		path: composerWorkspacePath,
@@ -834,16 +826,6 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		enabled: crewEnabled && !isTerminalMode,
 	});
 	const composerWorkspaceHash = resolvedComposerWorkspaceHash ?? null;
-
-	// Invalidate any stale or in-flight composer squad draft when the session or workspace changes.
-	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);
-	useEffect(() => {
-		if (prevComposerScopeRef.current === composerWorkspaceScopeKey) return;
-		prevComposerScopeRef.current = composerWorkspaceScopeKey;
-		if (crewEnabled) {
-			useCrewStore.getState().clearActiveDraft();
-		}
-	}, [crewEnabled, composerWorkspaceScopeKey]);
 
 	const crewToolbarExtra = useMemo(
 		() =>
@@ -1010,7 +992,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		studio &&
 		!phone &&
 		session.inputMode === 'ai' &&
-		activeTab?.logs.length === 0 &&
+		!!activeTab &&
+		!tabHasTranscript(activeTab) &&
 		!session.executionQueue?.length &&
 		!session.deferredContent?.tabIds.includes(activeTab.id);
 

@@ -27,6 +27,7 @@ import {
 	type GroupChatHistoryEntry,
 	type GroupChatMessage as GroupChatRoomMessage,
 	GROUP_CHAT_USER_NAME,
+	MODERATOR_LIVE_OUTPUT_NAME,
 	extractAllMentions,
 	findAgentByGuidMention,
 	findParticipantSourceAgent,
@@ -53,14 +54,22 @@ import {
 	type GroupChatSteerResult,
 } from '../../groupChatSteering';
 import { getClaudeTokenMode } from '../../claudeTokenMode';
-import type { UsageStats } from '../../types';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../launch/agent-args';
+import type { ToolType, UsageStats } from '../../types';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../launch/agent-args';
+import { withEffortSupport } from '../launch/opencode-effort';
 import { groupChatNativeTurn } from './spawn';
 import { resolveAgentBinary } from '../launch/agent-binary';
 import type { AgentConfig } from '../providers/definitions';
 import { calculateContextTokens } from '../parsers/usage-aggregator';
 import { logger, captureException } from '../host';
 import { appendToLog, readLog, saveImage } from './log';
+import {
+	buildResumedModeratorTurnPrompt,
+	buildResumedSynthesisTurnPrompt,
+	formatDeltaHistory,
+	scopeMessageForParticipant,
+	stripUnusedAutoRunBoilerplate,
+} from './prompt-context';
 import { createGroupChatWorkflows } from './workflow/controller';
 import type { WorkflowEditResult } from './workflow/actions';
 import type { GroupChatWorkflowRun } from '../../group-chat-workflow-types';
@@ -461,7 +470,8 @@ export interface GroupChatEngineOptions {
 		| 'saveWorkflowRun'
 		| 'writeWorkflowArtifact'
 		| 'clearWorkflowArtifacts'
-	>;
+	> &
+		Partial<Pick<GroupChatStore, 'loadGroupChatConsistent'>>;
 	/** Where UI updates go. Called synchronously and may drop an update the host does not render. */
 	events: GroupChatEventSink;
 	/** Agents, their settings, and the host's SSH setup. */
@@ -520,6 +530,8 @@ export interface AddParticipantByAgentIdResult {
 export function createGroupChatEngine(options: GroupChatEngineOptions) {
 	const { store, events, agents, prompts, power, metrics, systemPrompts } = options;
 	const { loadGroupChat, updateParticipant, addGroupChatHistoryEntry, getGroupChatDir } = store;
+	const loadGroupChatForLaunch = (id: string) =>
+		store.loadGroupChatConsistent ? store.loadGroupChatConsistent(id) : loadGroupChat(id);
 
 	const moderators = createGroupChatModerators({ store, prompts, power });
 	const {
@@ -586,13 +598,196 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 	const pendingParticipantResponses = new Map<string, Set<string>>();
 
 	/**
-	 * Tracks group chats whose next moderator turn is a synthesis round (the moderator
-	 * summarizing participant responses). Set when a synthesis process is spawned and
-	 * consumed when its output routes back through routeModeratorResponse, so that turn's
-	 * history entry is classified as 'synthesis' rather than a regular moderator response.
-	 * The moderator runs single-threaded per chat, so a plain groupChatId flag is safe.
+	 * Tracks exact moderator processIds that are synthesis rounds so a failed,
+	 * stopped, or timed-out synthesis can never misclassify the next user turn.
 	 */
-	const pendingSynthesisRounds = new Set<string>();
+	const synthesisProcessIds = new Set<string>();
+
+	/**
+	 * Per-chat log index watermarks for resumed moderator and participant sessions.
+	 * Tracks how many chat log entries the active provider session has actually
+	 * consumed so follow-up turns send only unseen deltas instead of re-sending
+	 * full history. Provisional watermarks are held per processId until the turn
+	 * completes with confirmed output so crashed/stopped/failed turns never skip
+	 * unseen messages.
+	 */
+	const moderatorLogWatermarks = new Map<string, number>();
+	const participantLogWatermarks = new Map<string, number>();
+	const pendingModeratorWatermarks = new Map<string, number>();
+	const pendingParticipantWatermarks = new Map<string, number>();
+
+	/**
+	 * Moderator turn replay descriptors keyed by exact processId so a resumed turn
+	 * that hits `session_not_found` replays its own request (never a newer turn's).
+	 */
+	const moderatorTurnReplays = new Map<
+		string,
+		| {
+				kind: 'user';
+				message: string;
+				readOnly: boolean;
+				savedImageFilenames?: string[];
+				routingRetry?: ModeratorRoutingRetry;
+		  }
+		| {
+				kind: 'synthesis';
+				workflowCorrection?: string;
+				savedImageFilenames?: string[];
+		  }
+	>();
+
+	/**
+	 * Saved image filenames from the most recent user turn in each chat so a
+	 * synthesis recovery turn that spawns a fresh moderator retains image paths.
+	 */
+	const lastUserSavedImageFilenames = new Map<string, string[]>();
+
+	/**
+	 * Tracks the exact synthesis prompt template already sent to a resumed moderator
+	 * session (`${groupChatId}:${providerSessionId}`) so customized synthesis prompts
+	 * are always delivered on the first synthesis (and again if edited).
+	 */
+	const moderatorSynthesisPromptSent = new Map<string, string>();
+	const pendingSynthesisPromptKey = new Map<string, { key: string; template: string }>();
+
+	/**
+	 * Chats currently inside a participant fan-out, mapped to the owning round
+	 * generation so a cancelled fan-out's cleanup can never clear a replacement
+	 * round's ownership or delete a replacement round's pending participants.
+	 */
+	const activeFanouts = new Map<string, number>();
+
+	/**
+	 * Monotonic per-chat round generation incremented synchronously on Stop All
+	 * (`clearPendingParticipants`), plus per-chat pending owner and per-participant
+	 * turn generation / stopped process tracking.
+	 */
+	const roundGeneration = new Map<string, number>();
+	const pendingRoundGen = new Map<string, number>();
+	const participantTurnRoundGen = new Map<string, number>();
+	const stoppedParticipantTurns = new Set<string>();
+
+	/**
+	 * Monotonic timestamp allocator for process IDs so two turns spawned in the
+	 * same millisecond (for example stop + immediate replacement in tests or fast
+	 * retries) always receive distinct process IDs while preserving parser format.
+	 */
+	let lastProcessTimestamp = 0;
+	function nextProcessTimestamp(): number {
+		lastProcessTimestamp = Math.max(Date.now(), lastProcessTimestamp + 1);
+		return lastProcessTimestamp;
+	}
+
+	/**
+	 * Monotonic generation per chat for moderator session resets, moderator launch
+	 * cancellation (bumped synchronously in killModerator without cancelling active
+	 * participants), and the generation captured when each moderator process launched.
+	 */
+	const moderatorSessionGeneration = new Map<string, number>();
+	const moderatorLaunchGeneration = new Map<string, number>();
+	const moderatorTurnGeneration = new Map<string, number>();
+	/**
+	 * In-flight moderator launches (routing or synthesis), including those still
+	 * awaiting metadata load, agent resolution, or runner.start(). Used so an
+	 * aborted launch or invalidated exit only settles the room to idle when no
+	 * replacement launch or running turn already owns it.
+	 */
+	interface ModeratorLaunchOwner {
+		roundGen: number;
+		modGen: number;
+		modLaunchGen: number;
+	}
+	const activeModeratorLaunches = new Map<string, Map<symbol, ModeratorLaunchOwner>>();
+
+	function beginModeratorLaunch(groupChatId: string, gens?: ModeratorLaunchOwner): symbol {
+		const token = Symbol('moderator-launch');
+		let tokens = activeModeratorLaunches.get(groupChatId);
+		if (!tokens) {
+			tokens = new Map();
+			activeModeratorLaunches.set(groupChatId, tokens);
+		}
+		tokens.set(
+			token,
+			gens ?? {
+				roundGen: roundGeneration.get(groupChatId) ?? 0,
+				modGen: moderatorSessionGeneration.get(groupChatId) ?? 0,
+				modLaunchGen: moderatorLaunchGeneration.get(groupChatId) ?? 0,
+			}
+		);
+		return token;
+	}
+
+	function endModeratorLaunch(groupChatId: string, token: symbol): void {
+		const tokens = activeModeratorLaunches.get(groupChatId);
+		if (!tokens) return;
+		tokens.delete(token);
+		if (tokens.size === 0) activeModeratorLaunches.delete(groupChatId);
+	}
+
+	function hasOtherModeratorOwner(groupChatId: string, excludingToken?: symbol): boolean {
+		if (runningModeratorTurns.has(groupChatId)) return true;
+		const tokens = activeModeratorLaunches.get(groupChatId);
+		if (!tokens) return false;
+		const curRoundGen = roundGeneration.get(groupChatId) ?? 0;
+		const curModGen = moderatorSessionGeneration.get(groupChatId) ?? 0;
+		const curModLaunchGen = moderatorLaunchGeneration.get(groupChatId) ?? 0;
+		for (const [token, owner] of tokens) {
+			if (token === excludingToken) continue;
+			// Ignore launch tokens already invalidated by Stop All or a moderator config edit.
+			if (
+				owner.roundGen === curRoundGen &&
+				owner.modGen === curModGen &&
+				owner.modLaunchGen === curModLaunchGen
+			) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	function settleRoomIfUnowned(groupChatId: string, excludingToken?: symbol): void {
+		if (hasOtherModeratorOwner(groupChatId, excludingToken)) return;
+		if (
+			(pendingParticipantResponses.get(groupChatId)?.size ?? 0) > 0 ||
+			activeFanouts.has(groupChatId)
+		) {
+			return;
+		}
+		settleGroupChatToIdle(groupChatId);
+	}
+
+	/** Wakeup listeners for delegations waiting on a busy agent (replaces 5s dead-wait polling). */
+	const delegationWaiterWakeups = new Set<() => void>();
+
+	function notifyAgentIdle(): void {
+		for (const wake of [...delegationWaiterWakeups]) {
+			wake();
+		}
+	}
+
+	function bumpRoundGeneration(groupChatId: string): void {
+		roundGeneration.set(groupChatId, (roundGeneration.get(groupChatId) ?? 0) + 1);
+	}
+
+	function resetModeratorSessionState(groupChatId: string): void {
+		moderatorLogWatermarks.delete(groupChatId);
+		const prefix = `${groupChatId}:`;
+		for (const key of [...moderatorSynthesisPromptSent.keys()]) {
+			if (key.startsWith(prefix)) moderatorSynthesisPromptSent.delete(key);
+		}
+		moderatorSessionGeneration.set(
+			groupChatId,
+			(moderatorSessionGeneration.get(groupChatId) ?? 0) + 1
+		);
+		moderatorLaunchGeneration.set(
+			groupChatId,
+			(moderatorLaunchGeneration.get(groupChatId) ?? 0) + 1
+		);
+	}
+
+	function resetParticipantWatermark(groupChatId: string, participantName: string): void {
+		participantLogWatermarks.delete(`${groupChatId}:${participantName}`);
+	}
 
 	/**
 	 * Writes a group chat history entry and emits it to the renderer. Centralizes the
@@ -741,8 +936,20 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			// timestamp to. ProcessManager.kill looks its map up by exact key, so the
 			// prefix silently kills nothing and the timeout goes back to being a report
 			// with no teeth.
+			// Mark the timed-out process stopped BEFORE killing so its delayed exit can
+			// never route abandoned output, clear a replacement turn's watchdog, or trigger
+			// session recovery against a newer turn.
+			if (sessionId) {
+				stoppedModeratorTurns.add(sessionId);
+				synthesisProcessIds.delete(sessionId);
+				moderatorTurnReplays.delete(sessionId);
+				pendingModeratorWatermarks.delete(sessionId);
+				pendingSynthesisPromptKey.delete(sessionId);
+			}
 			killTimedOutSession(sessionId, runner, 'moderator');
-			runningModeratorTurns.delete(groupChatId);
+			if (!sessionId || runningModeratorTurns.get(groupChatId)?.processId === sessionId) {
+				runningModeratorTurns.delete(groupChatId);
+			}
 
 			emitSystemMessage(
 				groupChatId,
@@ -818,6 +1025,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 
 		const giveUp = async (reason: string, budgetMs: number): Promise<void> => {
 			participantTimeouts.delete(key);
+			const myRoundGen = roundGeneration.get(groupChatId) ?? 0;
 			const pending = pendingParticipantResponses.get(groupChatId);
 			if (!pending?.has(participantName)) return; // Already responded
 
@@ -829,11 +1037,15 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			// has no group-chat process of its own (the renderer drives the batch under
 			// the agent's own session), so there is nothing to kill and nothing is: we
 			// must never take down the user's actual agent to settle a room.
-			killTimedOutSession(
-				getParticipantSessionId(groupChatId, participantName),
-				launcher?.runner,
-				`participant ${participantName}`
-			);
+			const timedOutProcessId = getParticipantSessionId(groupChatId, participantName);
+			if (timedOutProcessId) {
+				stoppedParticipantTurns.add(timedOutProcessId);
+				pendingParticipantWatermarks.delete(timedOutProcessId);
+				participantTurnRoundGen.delete(timedOutProcessId);
+				// Clear active session synchronously so steering never sees a dead process.
+				clearActiveParticipantSession(groupChatId, participantName);
+			}
+			killTimedOutSession(timedOutProcessId, launcher?.runner, `participant ${participantName}`);
 
 			emitSystemMessage(
 				groupChatId,
@@ -864,6 +1076,10 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				});
 			}
 
+			// Re-verify round ownership after async log write so a Stop All + replacement
+			// round cannot be corrupted by this old timeout's cleanup.
+			if ((roundGeneration.get(groupChatId) ?? 0) !== myRoundGen) return;
+
 			// Reset participant state and force-complete the batch so the AUTO badge
 			// and progress bar clear immediately - the batch loop may still be awaiting
 			// a process exit that will never come.
@@ -881,6 +1097,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			// on a turn that is already over.
 			void finishParticipantTurn(groupChatId, participantName, launcher, {
 				operation: 'groupChat:spawnSynthesisAfterTimeout',
+				expectedRoundGen: myRoundGen,
 			});
 		};
 
@@ -959,6 +1176,9 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 	 * Clears all pending participants for a group chat (and their timeouts).
 	 */
 	function clearPendingParticipants(groupChatId: string): void {
+		// Invalidate any in-flight fan-out synchronously so deliveries awaiting async prep
+		// cannot spawn or register processes after Stop All.
+		bumpRoundGeneration(groupChatId);
 		// Stop anything still waiting for a busy agent first: a waiter that wakes up
 		// after the pending set is gone would deliver work into a stopped chat.
 		cancelQueuedDelegations(groupChatId);
@@ -967,9 +1187,17 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		if (pending) {
 			for (const name of pending) {
 				clearParticipantResponseTimeout(groupChatId, name);
+				const activeProcessId = getParticipantSessionId(groupChatId, name);
+				if (activeProcessId) {
+					stoppedParticipantTurns.add(activeProcessId);
+					pendingParticipantWatermarks.delete(activeProcessId);
+					participantTurnRoundGen.delete(activeProcessId);
+				}
 			}
 		}
 		pendingParticipantResponses.delete(groupChatId);
+		pendingRoundGen.delete(groupChatId);
+		activeFanouts.delete(groupChatId);
 		autoRunParticipantTracker.delete(groupChatId);
 		pendingExplicitParticipantHandoffs.delete(groupChatId);
 	}
@@ -985,7 +1213,21 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 	 * Marks a participant as having responded (removes from pending, cancels timeout).
 	 * Returns true if this was the last pending participant.
 	 */
-	function markParticipantResponded(groupChatId: string, participantName: string): boolean {
+	function markParticipantResponded(
+		groupChatId: string,
+		participantName: string,
+		expectedRoundGen?: number
+	): boolean {
+		if (
+			expectedRoundGen !== undefined &&
+			((roundGeneration.get(groupChatId) ?? 0) !== expectedRoundGen ||
+				pendingRoundGen.get(groupChatId) !== expectedRoundGen)
+		) {
+			return false;
+		}
+		const pending = pendingParticipantResponses.get(groupChatId);
+		if (!pending || !pending.has(participantName)) return false;
+
 		clearParticipantResponseTimeout(groupChatId, participantName);
 
 		// Clean up autorun tracking for this participant
@@ -994,13 +1236,11 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			autoRunParticipantTracker.delete(groupChatId);
 		}
 
-		const pending = pendingParticipantResponses.get(groupChatId);
-		if (!pending) return false;
-
 		pending.delete(participantName);
 
 		if (pending.size === 0) {
 			pendingParticipantResponses.delete(groupChatId);
+			pendingRoundGen.delete(groupChatId);
 			return true; // Last participant responded
 		}
 		return false;
@@ -1238,8 +1478,9 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		);
 	}
 
-	/** Format the last 15 chat log entries for participant prompts. */
+	/** Format chat log entries for participant prompts (capped to last 15). */
 	function formatParticipantHistoryContext(chatHistory: readonly GroupChatRoomMessage[]): string {
+		if (chatHistory.length === 0) return '(No new messages since your last turn)';
 		return chatHistory
 			.slice(-15)
 			.map(
@@ -1257,6 +1498,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		historyContext: string;
 		message: string;
 		readOnly: boolean;
+		hasAutoRunFolder?: boolean;
 		prefix?: string;
 	}): string {
 		const readOnlyNote = opts.readOnly
@@ -1266,16 +1508,28 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		const readOnlyInstruction = opts.readOnly
 			? ' Remember: READ-ONLY mode is active, do not modify any files.'
 			: ' If you need to perform any actions, do so and report your findings.';
-		const rendered = prompts
-			.get(opts.templateId)
-			.replace(/\{\{PARTICIPANT_NAME\}\}/g, opts.participantName)
-			.replace(/\{\{GROUP_CHAT_NAME\}\}/g, opts.chatName)
-			.replace(/\{\{READ_ONLY_NOTE\}\}/g, readOnlyNote)
-			.replace(/\{\{GROUP_CHAT_FOLDER\}\}/g, getGroupChatDir(opts.groupChatId))
-			.replace(/\{\{HISTORY_CONTEXT\}\}/g, opts.historyContext)
-			.replace(/\{\{READ_ONLY_LABEL\}\}/g, readOnlyLabel)
-			.replace(/\{\{MESSAGE\}\}/g, opts.message)
-			.replace(/\{\{READ_ONLY_INSTRUCTION\}\}/g, readOnlyInstruction);
+		const rawTemplate = prompts.get(opts.templateId);
+		const template =
+			opts.templateId === 'group-chat-participant-continuation'
+				? stripUnusedAutoRunBoilerplate(rawTemplate, {
+						hasAutoRunFolder: opts.hasAutoRunFolder ?? false,
+						message: opts.message,
+					})
+				: rawTemplate;
+		const replacements: Record<string, string> = {
+			PARTICIPANT_NAME: opts.participantName,
+			GROUP_CHAT_NAME: opts.chatName,
+			READ_ONLY_NOTE: readOnlyNote,
+			GROUP_CHAT_FOLDER: getGroupChatDir(opts.groupChatId),
+			HISTORY_CONTEXT: opts.historyContext,
+			READ_ONLY_LABEL: readOnlyLabel,
+			MESSAGE: opts.message,
+			READ_ONLY_INSTRUCTION: readOnlyInstruction,
+		};
+		const rendered = template.replace(
+			/\{\{(PARTICIPANT_NAME|GROUP_CHAT_NAME|READ_ONLY_NOTE|GROUP_CHAT_FOLDER|HISTORY_CONTEXT|READ_ONLY_LABEL|MESSAGE|READ_ONLY_INSTRUCTION)\}\}/g,
+			(_, key: string) => replacements[key] ?? ''
+		);
 		return opts.prefix ? `${opts.prefix}\n\n${rendered}` : rendered;
 	}
 
@@ -1289,8 +1543,9 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		existingParticipants: readonly GroupChatParticipant[],
 		sessions: readonly GroupChatSessionInfo[],
 		opts: { source: 'user' | 'moderator'; respectRecentRemoval: boolean }
-	): Promise<void> {
+	): Promise<boolean> {
 		const knownParticipants = [...existingParticipants];
+		let addedAny = false;
 		for (const mentionedName of mentions) {
 			// Resolve against existing participants AND available sessions together
 			// so a weak participant match can't shadow a stronger session match.
@@ -1310,6 +1565,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 					`[GroupChatRouter] Auto-adding participant @${matchingSession.name} from ${opts.source} mention @${mentionedName} (session ${matchingSession.id})`
 				);
 				knownParticipants.push(await addParticipantFromSession(groupChatId, matchingSession));
+				addedAny = true;
 			} catch (error) {
 				if (isModeratorInactiveAutoAddRace(error, groupChatId)) {
 					logger.warn(
@@ -1331,11 +1587,13 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				});
 			}
 		}
+		return addedAny;
 	}
 
 	/**
 	 * Resolve args, arm timeouts/tracking, and launch a moderator or synthesis turn.
 	 * Shared by `routeUserMessage` and `spawnModeratorSynthesis`.
+	 * Returns the spawned process id on success, or null when a synthesis start fails cleanly.
 	 */
 	async function spawnModeratorTurn(opts: {
 		groupChatId: string;
@@ -1348,12 +1606,30 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		blockPower: boolean;
 		isSynthesis: boolean;
 		operation: string;
-	}): Promise<void> {
+		isRecovery?: boolean;
+		expectedRoundGen?: number;
+		expectedModGen?: number;
+		expectedModLaunchGen?: number;
+		launchToken?: symbol;
+	}): Promise<string | null> {
 		const { groupChatId, chat, agent, sessionIdPrefix, launcher, prompt, debugLabel } = opts;
 		const moderatorSsh = chat.moderatorConfig?.sshRemoteConfig;
 		const moderatorWorkingDir = moderatorCwd(moderatorSsh);
 		const command = chat.moderatorConfig?.customPath || agent.path || agent.command;
-		const sessionId = `${sessionIdPrefix}-${Date.now()}`;
+		const isResume = !opts.isRecovery && Boolean(chat.moderatorAgentSessionId && agent.resumeArgs);
+		const resumeSessionId = isResume ? chat.moderatorAgentSessionId : undefined;
+		const sessionId = `${sessionIdPrefix}${opts.isRecovery ? '-recovery' : ''}-${nextProcessTimestamp()}`;
+		const launchGeneration =
+			opts.expectedModGen ?? moderatorSessionGeneration.get(groupChatId) ?? 0;
+		const launchModGen =
+			opts.expectedModLaunchGen ?? moderatorLaunchGeneration.get(groupChatId) ?? 0;
+		const launchRoundGen = opts.expectedRoundGen ?? roundGeneration.get(groupChatId) ?? 0;
+		const isLaunchStale = (): boolean =>
+			(moderatorSessionGeneration.get(groupChatId) ?? 0) !== launchGeneration ||
+			(moderatorLaunchGeneration.get(groupChatId) ?? 0) !== launchModGen ||
+			(roundGeneration.get(groupChatId) ?? 0) !== launchRoundGen;
+
+		if (isLaunchStale()) return null;
 
 		const agentConfigValues = agents.providerConfig(chat.moderatorAgentId);
 		const baseArgs = buildAgentArgs(agent, {
@@ -1361,14 +1637,23 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			prompt,
 			cwd: moderatorWorkingDir,
 			readOnlyMode: true,
+			...(resumeSessionId ? { agentSessionId: resumeSessionId } : {}),
 		});
-		const configOverrides = {
-			agentConfigValues,
-			sessionCustomModel: chat.moderatorConfig?.customModel,
-			sessionCustomArgs: chat.moderatorConfig?.customArgs,
-			sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
-			readOnlyMode: true,
-		};
+		const configOverrides = await withEffortSupport(
+			agent.id,
+			{ command, remote: !!moderatorSsh?.enabled },
+			{
+				agentConfigValues,
+				sessionCustomModel: chat.moderatorConfig?.customModel,
+				sessionCustomArgs: chat.moderatorConfig?.customArgs,
+				sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
+				readOnlyMode: true,
+				inheritedEnv: inheritedSpawnEnv({ remote: !!moderatorSsh?.enabled }),
+			}
+		);
+		// Abort if Stop All or a moderator config/agent change happened during async prep.
+		if (isLaunchStale()) return null;
+
 		const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
 
 		// For Gemini CLI: only disable workspace sandbox when read-only mode is CLI-enforced.
@@ -1377,7 +1662,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		const finalArgs = [...configResolution.args, ...geminiNoSandbox];
 
 		logger.debug(
-			`[GroupChat:Debug] Spawning ${debugLabel} (${sessionId}, tool=${chat.moderatorAgentId}, promptLen=${prompt.length})`
+			`[GroupChat:Debug] Spawning ${debugLabel} (${sessionId}, tool=${chat.moderatorAgentId}, resume=${isResume}, promptLen=${prompt.length})`
 		);
 
 		try {
@@ -1385,8 +1670,9 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			setModeratorResponseTimeout(groupChatId, launcher.runner, sessionId);
 			// Remember the FULL id of the turn that is running: Stop kills by exact id.
 			runningModeratorTurns.set(groupChatId, { processId: sessionId, runner: launcher.runner });
+			moderatorTurnGeneration.set(sessionId, launchGeneration);
 			if (opts.blockPower) power.block(`groupchat:${groupChatId}`);
-			if (opts.isSynthesis) pendingSynthesisRounds.add(groupChatId);
+			if (opts.isSynthesis) synthesisProcessIds.add(sessionId);
 
 			const spawnResult = await launcher.runner.start({
 				processId: sessionId,
@@ -1411,15 +1697,40 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				// so a still-working moderator isn't killed at maestro-p's 300s default.
 				maxWaitSeconds: Math.ceil(MODERATOR_RESPONSE_TIMEOUT_MS / 1000),
 				appendSystemPrompt: systemPrompts?.forModerator({ isSsh: !!moderatorSsh?.enabled }),
+				...(isResume && resumeSessionId
+					? { isResume: true, resumeProviderSessionId: resumeSessionId }
+					: {}),
 			});
 			logger.debug(`[GroupChat:Debug] ${debugLabel} spawn result: ${JSON.stringify(spawnResult)}`);
+			if (spawnResult?.success === false) {
+				throw new Error(spawnResult.error ?? `Could not start ${debugLabel}`);
+			}
+			// If Stop All or a moderator config change landed while runner.start() awaited,
+			// stop the newly created process immediately without touching replacement state.
+			if (isLaunchStale()) {
+				stoppedModeratorTurns.add(sessionId);
+				synthesisProcessIds.delete(sessionId);
+				killTimedOutSession(sessionId, launcher.runner, 'moderator');
+				if (runningModeratorTurns.get(groupChatId)?.processId === sessionId) {
+					clearModeratorResponseTimeout(groupChatId);
+					runningModeratorTurns.delete(groupChatId);
+				}
+				return null;
+			}
+			return sessionId;
 		} catch (error) {
 			logger.error(`Failed to spawn ${debugLabel} for ${groupChatId}`, LOG_CONTEXT, { error });
 			captureException(error, { operation: opts.operation, groupChatId });
-			if (opts.isSynthesis) pendingSynthesisRounds.delete(groupChatId);
-			// The start failed, so no exit will ever clear the budget armed above.
-			clearModeratorResponseTimeout(groupChatId);
-			runningModeratorTurns.delete(groupChatId);
+			synthesisProcessIds.delete(sessionId);
+			// Only clear room-scoped watchdog/running slot when THIS failed launch still owns it.
+			if (runningModeratorTurns.get(groupChatId)?.processId === sessionId) {
+				clearModeratorResponseTimeout(groupChatId);
+				runningModeratorTurns.delete(groupChatId);
+			}
+			moderatorTurnGeneration.delete(sessionId);
+			if (isLaunchStale()) {
+				return null;
+			}
 			if (opts.isSynthesis) {
 				await recordGroupChatHistory(groupChatId, {
 					timestamp: Date.now(),
@@ -1428,10 +1739,10 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 					participantColor: '#808080',
 					type: 'error',
 				});
-				settleGroupChatToIdle(groupChatId);
-				return;
+				settleRoomIfUnowned(groupChatId, opts.launchToken);
+				return null;
 			}
-			settleGroupChatToIdle(groupChatId);
+			settleRoomIfUnowned(groupChatId, opts.launchToken);
 			throw new Error(
 				`Failed to spawn moderator: ${error instanceof Error ? error.message : String(error)}`
 			);
@@ -1454,6 +1765,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		agentSessionId?: string;
 		isResume?: boolean;
 		debugLabel: string;
+		isCancelled?: () => boolean;
 	}) {
 		const {
 			groupChatId,
@@ -1480,19 +1792,31 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			permissionMode: readOnly ? 'readonly' : 'full',
 			...(opts.agentSessionId !== undefined ? { agentSessionId: opts.agentSessionId } : {}),
 		});
-		const configOverrides = {
-			agentConfigValues,
-			sessionCustomModel: matchingSession?.customModel,
-			sessionCustomArgs: matchingSession?.customArgs,
-			sessionCustomEnvVars: matchingSession?.customEnvVars,
-			sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
-			readOnlyMode: readOnly,
-		};
+		const binary = await participantBinary(agent, matchingSession);
+		if (opts.isCancelled?.())
+			return { success: false as const, cancelled: true as const, error: undefined };
+		const configOverrides = await withEffortSupport(
+			agent.id,
+			{ command: binary.command, remote: !!matchingSession?.sshRemoteConfig?.enabled },
+			{
+				agentConfigValues,
+				sessionCustomModel: matchingSession?.customModel,
+				sessionCustomArgs: matchingSession?.customArgs,
+				sessionCustomEnvVars: matchingSession?.customEnvVars,
+				sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
+				readOnlyMode: readOnly,
+				inheritedEnv: inheritedSpawnEnv({ remote: !!matchingSession?.sshRemoteConfig?.enabled }),
+			}
+		);
+		if (opts.isCancelled?.())
+			return { success: false as const, cancelled: true as const, error: undefined };
 		const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
+		const appendSystemPrompt = await systemPrompts?.forParticipant(matchingSession);
+		if (opts.isCancelled?.())
+			return { success: false as const, cancelled: true as const, error: undefined };
 
 		events.participantState(groupChatId, participant.name, 'working');
 
-		const binary = await participantBinary(agent, matchingSession);
 		logger.debug(
 			`[GroupChat:Debug] Spawn ${debugLabel}: cmd=${binary.command}, promptLen=${prompt.length}`
 		);
@@ -1528,7 +1852,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			// Match maestro-p's idle budget to the participant supervising timeout
 			// so a still-working participant isn't killed at maestro-p's 300s default.
 			maxWaitSeconds: Math.ceil(PARTICIPANT_RESPONSE_TIMEOUT_MS / 1000),
-			appendSystemPrompt: await systemPrompts?.forParticipant(matchingSession),
+			appendSystemPrompt,
 			...(opts.isResume !== undefined ? { isResume: opts.isResume } : {}),
 			...(opts.isResume && opts.agentSessionId
 				? { resumeProviderSessionId: opts.agentSessionId }
@@ -1555,167 +1879,206 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		launcher?: GroupChatLauncher,
 		readOnly?: boolean,
 		images?: string[],
-		routingRetry?: ModeratorRoutingRetry
+		routingRetry?: ModeratorRoutingRetry,
+		isRecovery?: boolean,
+		recoverySavedImageFilenames?: string[]
 	): Promise<void> {
-		logger.debug(`[GroupChat:Debug] ========== ROUTE USER MESSAGE ==========`);
-		logger.debug(`[GroupChat:Debug] Group Chat ID: ${groupChatId}`);
-		logger.debug(`[GroupChat:Debug] Message length: ${message.length}`);
-		logger.debug(`[GroupChat:Debug] Read-only: ${readOnly ?? false}`);
-		logger.debug(`[GroupChat:Debug] Has launcher: ${!!launcher}`);
+		// Capture generations and register launch ownership BEFORE the first await so
+		// Stop All, a moderator config edit, or an aborted earlier synthesis cannot
+		// race with or clobber this turn's room state.
+		const entryRoundGen = roundGeneration.get(groupChatId) ?? 0;
+		const entryModGen = moderatorSessionGeneration.get(groupChatId) ?? 0;
+		const entryModLaunchGen = moderatorLaunchGeneration.get(groupChatId) ?? 0;
+		const launchToken = beginModeratorLaunch(groupChatId, {
+			roundGen: entryRoundGen,
+			modGen: entryModGen,
+			modLaunchGen: entryModLaunchGen,
+		});
+		try {
+			logger.debug(`[GroupChat:Debug] ========== ROUTE USER MESSAGE ==========`);
+			logger.debug(`[GroupChat:Debug] Group Chat ID: ${groupChatId}`);
+			logger.debug(`[GroupChat:Debug] Message length: ${message.length}`);
+			logger.debug(`[GroupChat:Debug] Read-only: ${readOnly ?? false}`);
+			logger.debug(`[GroupChat:Debug] Has launcher: ${!!launcher}`);
 
-		let chat = await loadGroupChat(groupChatId);
-		if (!chat) {
-			logger.debug(`[GroupChat:Debug] ERROR: Group chat not found!`);
-			throw new Error(`Group chat not found: ${groupChatId}`);
-		}
-
-		logger.debug(`[GroupChat:Debug] Chat loaded: "${chat.name}"`);
-		logger.debug(
-			`[GroupChat:Debug] Current participants: ${chat.participants.map((p) => p.name).join(', ') || '(none)'}`
-		);
-		logger.debug(`[GroupChat:Debug] Moderator Agent ID: ${chat.moderatorAgentId}`);
-
-		if (!isModeratorActive(groupChatId)) {
-			logger.debug(`[GroupChat:Debug] ERROR: Moderator is not active!`);
-			throw new Error(`Moderator is not active for group chat: ${groupChatId}`);
-		}
-
-		logger.debug(`[GroupChat:Debug] Moderator is active: true`);
-
-		// A plan the user pasted, or a cancel, is the workflow's: it is recorded and
-		// no moderator turn runs. An approval starts the run and falls through, so the
-		// moderator's turn runs the first stage.
-		if (!routingRetry && (await workflows.onUserMessage(chat, message, readOnly))) {
-			await recordUserMessage(groupChatId, chat.logPath, message, { readOnly });
-			settleGroupChatToIdle(groupChatId);
-			return;
-		}
-		// A message that names no mode (an approval from a button or the CLI) runs in
-		// the mode its read-only plan was made in.
-		readOnly = await workflows.readOnlyFor(groupChatId, readOnly);
-
-		// Auto-add participants mentioned by the user if they match available sessions.
-		// A routing retry reuses the already-resolved participant set and must not
-		// reinterpret its correction prompt as a new user turn.
-		if (!routingRetry && launcher) {
-			const sessions = agents.list();
-			await backfillParticipantSourceIds(groupChatId, chat, sessions);
-			chat = (await loadGroupChat(groupChatId)) ?? chat;
-			const userMentions = extractAllMentions(
-				message,
-				mentionableNames(chat.participants, sessions)
-			);
-			await autoAddMentionedParticipants(groupChatId, userMentions, chat.participants, sessions, {
-				source: 'user',
-				respectRecentRemoval: false,
-			});
-
-			// Reload chat to get updated participants list
-			chat = await loadGroupChat(groupChatId);
+			let chat = await loadGroupChatForLaunch(groupChatId);
 			if (!chat) {
-				throw new Error(`Group chat not found after participant update: ${groupChatId}`);
+				logger.debug(`[GroupChat:Debug] ERROR: Group chat not found!`);
+				throw new Error(`Group chat not found: ${groupChatId}`);
 			}
-		}
 
-		// Save images to disk and collect filenames for the log
-		let savedImageFilenames = routingRetry?.savedImageFilenames;
-		if (!routingRetry && images && images.length > 0) {
-			savedImageFilenames = [];
-			for (const dataUrl of images) {
-				// Extract base64 data and extension from data URL
-				const parsed = parseBase64DataUrl(dataUrl);
-				const subtype = parsed ? mediaSubtype(parsed.mediaType) : null;
-				if (parsed && subtype && /^\w+$/.test(subtype)) {
-					const ext = subtype === 'jpeg' ? 'jpg' : subtype;
-					const buffer = Buffer.from(parsed.base64, 'base64');
-					const filename = await saveImage(chat.imagesDir, buffer, `image.${ext}`);
-					savedImageFilenames.push(filename);
-				}
-			}
-		}
-
-		// Store the read-only state for this group chat so it can be propagated to participants
-		setGroupChatReadOnlyState(groupChatId, readOnly ?? false);
-
-		if (!routingRetry) {
-			await recordUserMessage(groupChatId, chat.logPath, message, {
-				readOnly,
-				images,
-				savedImageFilenames,
-			});
-
-			// Without the agent list every non-participant would read as unmatched.
-			const userSessions = agents.list();
-			await warnAboutUnmatchedMentions(
-				groupChatId,
-				chat.logPath,
-				message,
-				mentionableNames(chat.participants, userSessions),
-				'user'
+			logger.debug(`[GroupChat:Debug] Chat loaded: "${chat.name}"`);
+			logger.debug(
+				`[GroupChat:Debug] Current participants: ${chat.participants.map((p) => p.name).join(', ') || '(none)'}`
 			);
+			logger.debug(`[GroupChat:Debug] Moderator Agent ID: ${chat.moderatorAgentId}`);
 
-			const explicitParticipantNames = extractMentions(message, chat.participants, userSessions);
-			if (launcher && explicitParticipantNames.length > 0) {
-				pendingExplicitParticipantHandoffs.set(groupChatId, {
-					message,
-					participantNames: explicitParticipantNames,
-					readOnly: readOnly ?? false,
-					savedImageFilenames,
-					retryAttempted: false,
-				});
-			} else {
-				pendingExplicitParticipantHandoffs.delete(groupChatId);
+			if (!isModeratorActive(groupChatId)) {
+				logger.debug(`[GroupChat:Debug] ERROR: Moderator is not active!`);
+				throw new Error(`Moderator is not active for group chat: ${groupChatId}`);
 			}
-		}
 
-		// Spawn a batch process for the moderator to handle this message
-		// The response will be captured via the process:data event handler in index.ts
-		if (launcher) {
-			const sessionIdPrefix = getModeratorSessionId(groupChatId);
-			if (sessionIdPrefix) {
-				const agent = await launcher.resolveAgent(chat.moderatorAgentId);
-				if (!canSpawnGroupChatAgent(agent, chat.moderatorConfig?.sshRemoteConfig)) {
-					throw new Error(`Agent '${chat.moderatorAgentId}' is not available`);
+			logger.debug(`[GroupChat:Debug] Moderator is active: true`);
+
+			// A plan the user pasted, or a cancel, is the workflow's: it is recorded and
+			// no moderator turn runs. An approval starts the run and falls through, so the
+			// moderator's turn runs the first stage.
+			if (
+				!routingRetry &&
+				!isRecovery &&
+				(await workflows.onUserMessage(chat, message, readOnly))
+			) {
+				await recordUserMessage(groupChatId, chat.logPath, message, { readOnly });
+				settleGroupChatToIdle(groupChatId);
+				return;
+			}
+			// A message that names no mode (an approval from a button or the CLI) runs in
+			// the mode its read-only plan was made in.
+			readOnly = await workflows.readOnlyFor(groupChatId, readOnly);
+
+			// Snapshot available sessions once for this routing turn instead of polling the store repeatedly.
+			const sessions = agents.list();
+
+			// Auto-add participants mentioned by the user if they match available sessions.
+			// A routing retry or recovery replay reuses the already-resolved participant set.
+			if (!routingRetry && !isRecovery && launcher) {
+				if (await backfillParticipantSourceIds(groupChatId, chat, sessions)) {
+					chat = (await loadGroupChatForLaunch(groupChatId)) ?? chat;
 				}
-
-				const participantNamesForMentions = chat.participants.map((p) => p.name);
-				const participantContext = formatParticipantContext(chat.participants);
-
-				let availableSessionsContext = '';
-				const sessions = agents.list();
-				const participantNames = new Set(participantNamesForMentions);
-				const linkedIds = new Set(chat.participants.map((p) => p.sourceSessionId));
-				const availableSessions = sessions.filter(
-					(s) => s.toolType !== 'terminal' && !participantNames.has(s.name) && !linkedIds.has(s.id)
+				const userMentions = extractAllMentions(
+					message,
+					mentionableNames(chat.participants, sessions)
 				);
-				if (availableSessions.length > 0) {
-					const availableSessionNamesForMentions = [
-						...participantNamesForMentions,
-						...availableSessions.map((s) => s.name),
-					];
-					availableSessionsContext = `\n\n## Available Maestro Sessions (can be added via @mention):\n${availableSessions.map((s) => `- @${getMentionNameForContext(s.name, availableSessionNamesForMentions)} (${s.toolType})`).join('\n')}`;
-				}
-
-				const chatHistory = await readLog(chat.logPath);
-				const workflowRun = await workflows.get(groupChatId);
-				const historyContext =
-					workflows.projectHistory(workflowRun, chatHistory, 20) ??
-					chatHistory
-						.slice(-20)
-						.map((m) => `[${m.from}]: ${m.content}`)
-						.join('\n');
-
-				let imageContext = '';
-				if (savedImageFilenames && savedImageFilenames.length > 0) {
-					const imagePaths = savedImageFilenames.map((f) => path.join(chat.imagesDir, f));
-					imageContext = `\n\n## Attached Images (${savedImageFilenames.length}):\nThe user attached ${savedImageFilenames.length} image(s) to this message. The images are saved at:\n${imagePaths.map((p, i) => `${i + 1}. ${p}`).join('\n')}\nPlease read/view these images to understand the user's request. When delegating to agents, mention the image paths so they can view them too.`;
-				}
-
-				const participantMentionNames = routingRetry?.participantNames.map((name) =>
-					getMentionNameForContext(name, participantNamesForMentions)
+				const addedAny = await autoAddMentionedParticipants(
+					groupChatId,
+					userMentions,
+					chat.participants,
+					sessions,
+					{
+						source: 'user',
+						respectRecentRemoval: false,
+					}
 				);
-				const moderatorRequest = routingRetry
-					? `## Routing Correction
+
+				// Reload chat only when participants actually changed.
+				if (addedAny) {
+					chat = await loadGroupChatForLaunch(groupChatId);
+					if (!chat) {
+						throw new Error(`Group chat not found after participant update: ${groupChatId}`);
+					}
+				}
+			}
+
+			// Save images to disk and collect filenames for the log
+			let savedImageFilenames = routingRetry?.savedImageFilenames ?? recoverySavedImageFilenames;
+			if (!routingRetry && !isRecovery && images && images.length > 0) {
+				savedImageFilenames = [];
+				for (const dataUrl of images) {
+					// Extract base64 data and extension from data URL
+					const parsed = parseBase64DataUrl(dataUrl);
+					const subtype = parsed ? mediaSubtype(parsed.mediaType) : null;
+					if (parsed && subtype && /^\w+$/.test(subtype)) {
+						const ext = subtype === 'jpeg' ? 'jpg' : subtype;
+						const buffer = Buffer.from(parsed.base64, 'base64');
+						const filename = await saveImage(chat.imagesDir, buffer, `image.${ext}`);
+						savedImageFilenames.push(filename);
+					}
+				}
+			}
+
+			// Abort before mutating room-scoped state if Stop All or a moderator config edit
+			// already superseded this launch during metadata/participant/image preparation.
+			if ((roundGeneration.get(groupChatId) ?? 0) !== entryRoundGen) {
+				return;
+			}
+			if (
+				launcher &&
+				((moderatorSessionGeneration.get(groupChatId) ?? 0) !== entryModGen ||
+					(moderatorLaunchGeneration.get(groupChatId) ?? 0) !== entryModLaunchGen)
+			) {
+				throw new Error('Moderator configuration changed before the message could be sent');
+			}
+
+			// Store the read-only state for this group chat so it can be propagated to participants
+			setGroupChatReadOnlyState(groupChatId, readOnly ?? false);
+
+			if (!routingRetry && !isRecovery) {
+				await recordUserMessage(groupChatId, chat.logPath, message, {
+					readOnly,
+					images,
+					savedImageFilenames,
+				});
+
+				// Without the agent list every non-participant would read as unmatched.
+				await warnAboutUnmatchedMentions(
+					groupChatId,
+					chat.logPath,
+					message,
+					mentionableNames(chat.participants, sessions),
+					'user'
+				);
+
+				const explicitParticipantNames = extractMentions(message, chat.participants, sessions);
+				if (launcher && explicitParticipantNames.length > 0) {
+					pendingExplicitParticipantHandoffs.set(groupChatId, {
+						message,
+						participantNames: explicitParticipantNames,
+						readOnly: readOnly ?? false,
+						savedImageFilenames,
+						retryAttempted: false,
+					});
+				} else {
+					pendingExplicitParticipantHandoffs.delete(groupChatId);
+				}
+			}
+
+			// Spawn a batch process for the moderator to handle this message
+			// The response will be captured via the process:data event handler in index.ts
+			if (launcher) {
+				const sessionIdPrefix = getModeratorSessionId(groupChatId);
+				if (sessionIdPrefix) {
+					const agent = await launcher.resolveAgent(chat.moderatorAgentId);
+					if (!canSpawnGroupChatAgent(agent, chat.moderatorConfig?.sshRemoteConfig)) {
+						throw new Error(`Agent '${chat.moderatorAgentId}' is not available`);
+					}
+
+					const participantNamesForMentions = chat.participants.map((p) => p.name);
+					const participantContext = formatParticipantContext(chat.participants);
+
+					let availableSessionsContext = '';
+					const participantNames = new Set(participantNamesForMentions);
+					const linkedIds = new Set(chat.participants.map((p) => p.sourceSessionId));
+					const availableSessions = sessions.filter(
+						(s) =>
+							s.toolType !== 'terminal' && !participantNames.has(s.name) && !linkedIds.has(s.id)
+					);
+					if (availableSessions.length > 0) {
+						const availableSessionNamesForMentions = [
+							...participantNamesForMentions,
+							...availableSessions.map((s) => s.name),
+						];
+						availableSessionsContext = `\n\n## Available Maestro Sessions (can be added via @mention):\n${availableSessions.map((s) => `- @${getMentionNameForContext(s.name, availableSessionNamesForMentions)} (${s.toolType})`).join('\n')}`;
+					}
+
+					const chatHistory = await readLog(chat.logPath);
+					const workflowRun = await workflows.get(groupChatId);
+					const canResumeModerator =
+						!isRecovery && Boolean(chat.moderatorAgentSessionId && agent.resumeArgs);
+					const watermark = canResumeModerator
+						? moderatorLogWatermarks.get(groupChatId)
+						: undefined;
+
+					let imageContext = '';
+					if (savedImageFilenames && savedImageFilenames.length > 0) {
+						const imagePaths = savedImageFilenames.map((f) => path.join(chat.imagesDir, f));
+						imageContext = `\n\n## Attached Images (${savedImageFilenames.length}):\nThe user attached ${savedImageFilenames.length} image(s) to this message. The images are saved at:\n${imagePaths.map((p, i) => `${i + 1}. ${p}`).join('\n')}\nPlease read/view these images to understand the user's request. When delegating to agents, mention the image paths so they can view them too.`;
+					}
+
+					const participantMentionNames = routingRetry?.participantNames.map((name) =>
+						getMentionNameForContext(name, participantNamesForMentions)
+					);
+					const moderatorRequest = routingRetry
+						? `## Routing Correction
 
 Your previous response was rejected because it did not contain an executable @mention for every participant explicitly addressed by the user. No participant process started.
 
@@ -1728,9 +2091,35 @@ ${message}
 
 Rejected response:
 ${routingRetry.previousResponse}`
-					: message;
+						: message;
 
-				const fullPrompt = `${renderModeratorBasePrompt()}
+					let fullPrompt: string;
+					if (canResumeModerator) {
+						const activeWorkflowSection =
+							workflowRun && workflowRun.status !== 'complete' && workflowRun.status !== 'aborted'
+								? workflows.promptSection(workflowRun)
+								: '';
+						const deltaHistory =
+							workflows.projectHistory(workflowRun, chatHistory, 20) ??
+							formatDeltaHistory(chatHistory, watermark, 20);
+						fullPrompt = buildResumedModeratorTurnPrompt({
+							activeWorkflowSection,
+							participantContext,
+							availableSessionsContext,
+							routingProtocol: MODERATOR_ROUTING_PROTOCOL,
+							deltaHistory,
+							moderatorRequest,
+							imageContext,
+							readOnly: readOnly ?? false,
+						});
+					} else {
+						const historyContext =
+							workflows.projectHistory(workflowRun, chatHistory, 20) ??
+							chatHistory
+								.slice(-20)
+								.map((m) => `[${m.from}]: ${m.content}`)
+								.join('\n');
+						fullPrompt = `${renderModeratorBasePrompt()}
 
 ${workflows.promptSection(workflowRun)}
 
@@ -1747,24 +2136,62 @@ ${moderatorRequest}${imageContext}
 
 ## Execution Mode:
 ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspect, analyze, and plan - no file changes allowed.' : 'Participants have FULL READ-WRITE access and can create, modify, and delete files. You are in read-only/plan mode yourself, so delegate all file changes to participants. When the user asks for implementation, specs, or file creation, delegate those tasks to the appropriate participants - they can execute.'}`;
+					}
 
-				await spawnModeratorTurn({
-					groupChatId,
-					chat,
-					agent,
-					sessionIdPrefix,
-					launcher,
-					prompt: fullPrompt,
-					debugLabel: 'moderator',
-					blockPower: true,
-					isSynthesis: false,
-					operation: 'groupChat:spawnModerator',
-				});
+					if (!isRecovery) {
+						if (savedImageFilenames && savedImageFilenames.length > 0) {
+							lastUserSavedImageFilenames.set(groupChatId, [...savedImageFilenames]);
+						} else {
+							lastUserSavedImageFilenames.delete(groupChatId);
+						}
+					}
+
+					const startedProcessId = await spawnModeratorTurn({
+						groupChatId,
+						chat,
+						agent,
+						sessionIdPrefix,
+						launcher,
+						prompt: fullPrompt,
+						debugLabel: isRecovery ? 'moderator recovery' : 'moderator',
+						blockPower: true,
+						isSynthesis: false,
+						operation: 'groupChat:spawnModerator',
+						isRecovery,
+						expectedRoundGen: entryRoundGen,
+						expectedModGen: entryModGen,
+						expectedModLaunchGen: entryModLaunchGen,
+						launchToken,
+					});
+					if (startedProcessId) {
+						moderatorTurnReplays.set(startedProcessId, {
+							kind: 'user',
+							message,
+							readOnly: readOnly ?? false,
+							savedImageFilenames,
+							routingRetry,
+						});
+						pendingModeratorWatermarks.set(startedProcessId, chatHistory.length);
+					} else if ((roundGeneration.get(groupChatId) ?? 0) === entryRoundGen) {
+						// Launch was aborted by a moderator configuration/agent reset (not Stop All):
+						// throw so the execution queue does not silently mark the item delivered.
+						throw new Error('Moderator configuration changed before the message could be sent');
+					}
+				} else {
+					logger.debug(`[GroupChat:Debug] WARNING: No session ID prefix found for moderator`);
+					if (
+						(roundGeneration.get(groupChatId) ?? 0) === entryRoundGen &&
+						((moderatorSessionGeneration.get(groupChatId) ?? 0) !== entryModGen ||
+							(moderatorLaunchGeneration.get(groupChatId) ?? 0) !== entryModLaunchGen)
+					) {
+						throw new Error('Moderator configuration changed before the message could be sent');
+					}
+				}
 			} else {
-				logger.debug(`[GroupChat:Debug] WARNING: No session ID prefix found for moderator`);
+				logger.debug(`[GroupChat:Debug] WARNING: No launcher provided, skipping spawn`);
 			}
-		} else {
-			logger.debug(`[GroupChat:Debug] WARNING: No launcher provided, skipping spawn`);
+		} finally {
+			endModeratorLaunch(groupChatId, launchToken);
 		}
 	}
 
@@ -1790,6 +2217,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 			return;
 		}
 		pendingParticipantResponses.set(groupChatId, turnParticipants);
+		pendingRoundGen.set(groupChatId, roundGeneration.get(groupChatId) ?? 0);
 	}
 
 	/**
@@ -1806,6 +2234,26 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		if (!tokens) return;
 		for (const token of tokens) token.cancelled = true;
 		queuedDelegationTokens.delete(groupChatId);
+		notifyAgentIdle();
+	}
+
+	/**
+	 * Sleep up to `QUEUED_DELEGATION_POLL_MS` or wake immediately when an agent
+	 * process exits / goes idle or the chat is stopped.
+	 */
+	function waitForNextAvailabilityCheck(): Promise<void> {
+		return new Promise((resolve) => {
+			let settled = false;
+			const finish = (): void => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				delegationWaiterWakeups.delete(finish);
+				resolve();
+			};
+			const timer = setTimeout(finish, QUEUED_DELEGATION_POLL_MS);
+			delegationWaiterWakeups.add(finish);
+		});
 	}
 
 	/**
@@ -1859,11 +2307,13 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 				if (token.cancelled) return { outcome: 'cancelled' };
 				if (chat && !requiresIdleParticipants(chat)) return { outcome: 'released', session };
 				if (Date.now() >= deadline) return { outcome: 'timeout', session };
-				await new Promise((resolve) => setTimeout(resolve, QUEUED_DELEGATION_POLL_MS));
+				await waitForNextAvailabilityCheck();
 			}
 		} finally {
 			tokens.delete(token);
-			if (tokens.size === 0) queuedDelegationTokens.delete(groupChatId);
+			if (tokens.size === 0 && queuedDelegationTokens.get(groupChatId) === tokens) {
+				queuedDelegationTokens.delete(groupChatId);
+			}
 		}
 	}
 
@@ -1876,10 +2326,13 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		groupChatId: string,
 		participantName: string,
 		launcher: GroupChatLauncher | undefined,
-		opts: { operation: string; notifyOnError?: boolean }
+		opts: { operation: string; notifyOnError?: boolean; expectedRoundGen?: number }
 	): Promise<void> {
-		const isLast = markParticipantResponded(groupChatId, participantName);
+		const isLast = markParticipantResponded(groupChatId, participantName, opts.expectedRoundGen);
 		if (!isLast) return;
+		// While THIS round's fan-out is still settling, the fan-out owns round completion so
+		// a fast Auto Run or sibling exiting cannot start synthesis prematurely or twice.
+		if (activeFanouts.get(groupChatId) === (roundGeneration.get(groupChatId) ?? 0)) return;
 		// The room is done either way. Whether synthesis can run is a separate
 		// question from whether the room is still working.
 		if (launcher) {
@@ -2024,16 +2477,21 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		groupChatId: string,
 		chat: { participants: readonly GroupChatParticipant[] },
 		sessions: readonly GroupChatSessionInfo[]
-	): Promise<void> {
+	): Promise<boolean> {
+		const unlinked = chat.participants.filter((p) => !p.sourceSessionId);
+		if (unlinked.length === 0) {
+			return false;
+		}
 		const addable = sessions.filter((s) => s.toolType !== 'terminal');
 		const linked = new Set(chat.participants.map((p) => p.sourceSessionId).filter(Boolean));
-		for (const participant of chat.participants) {
-			if (participant.sourceSessionId) continue;
+		let updatedAny = false;
+		for (const participant of unlinked) {
 			const session = findSessionForParticipantName(participant.name, addable);
 			if (!session || linked.has(session.id)) continue;
 			linked.add(session.id);
 			try {
 				await updateParticipant(groupChatId, participant.name, { sourceSessionId: session.id });
+				updatedAny = true;
 			} catch (error) {
 				// The participant was removed between load and write; nothing to link.
 				logger.warn('Could not link group chat participant to its agent', LOG_CONTEXT, {
@@ -2043,6 +2501,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 				});
 			}
 		}
+		return updatedAny;
 	}
 
 	/**
@@ -2083,6 +2542,8 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		deliver: (session: GroupChatSessionInfo | undefined) => Promise<boolean>;
 	}): void {
 		const { groupChatId, logPath, participantName, participantsToRespond } = opts;
+		const myRoundGen = roundGeneration.get(groupChatId) ?? 0;
+		const isCancelled = (): boolean => (roundGeneration.get(groupChatId) ?? 0) !== myRoundGen;
 
 		trackPendingParticipant(groupChatId, participantsToRespond, participantName);
 		events.participantState(groupChatId, participantName, 'working');
@@ -2098,7 +2559,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 			);
 			// The chat was stopped or deleted while we waited - the pending set is
 			// already gone, so there is nothing to close out and nobody to tell.
-			if (outcome === 'cancelled') return;
+			if (outcome === 'cancelled' || isCancelled()) return;
 
 			if (outcome === 'released') {
 				// Logged like the original "Waiting for" line, so the moderator's next
@@ -2109,12 +2570,14 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 					`▶️ No longer waiting for @${normalizeMentionName(participantName)} - this chat now ` +
 						`hands work to busy agents, so the request goes in now.`
 				);
+				if (isCancelled()) return;
 			}
 
 			if (outcome === 'free' || outcome === 'released') {
 				try {
 					if (await opts.deliver(session)) return;
 				} catch (error) {
+					if (isCancelled()) return;
 					logger.error(`Failed to deliver queued delegation to ${participantName}`, LOG_CONTEXT, {
 						error,
 						groupChatId,
@@ -2125,6 +2588,9 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 						participantName,
 					});
 				}
+				// If the round was cancelled during delivery, stop silently without
+				// announcing failure or touching a replacement round's pending entry.
+				if (isCancelled()) return;
 				await announceToChat(
 					groupChatId,
 					logPath,
@@ -2139,9 +2605,11 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 				);
 			}
 
+			if (isCancelled()) return;
 			events.participantState(groupChatId, participantName, 'idle');
 			void finishParticipantTurn(groupChatId, participantName, opts.launcher, {
 				operation: 'groupChat:spawnSynthesisAfterQueuedDelegation',
+				expectedRoundGen: myRoundGen,
 			});
 		})();
 	}
@@ -2162,7 +2630,12 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		groupChatId: string,
 		message: string,
 		launcher?: GroupChatLauncher,
-		readOnly?: boolean
+		readOnly?: boolean,
+		routingOpts?: {
+			expectedRoundGen?: number;
+			isSynthesis?: boolean;
+			releaseExitOwner?: () => void;
+		}
 	): Promise<void> {
 		logger.debug(`[GroupChat:Debug] ========== ROUTE MODERATOR RESPONSE ==========`);
 		logger.debug(`[GroupChat:Debug] Group Chat ID: ${groupChatId}`);
@@ -2172,11 +2645,17 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		);
 		logger.debug(`[GroupChat:Debug] Read-only: ${readOnly ?? false}`);
 
-		// Consume the synthesis flag set by spawnModeratorSynthesis. If set, this moderator
-		// turn is the post-round summary and its history entry is classified as 'synthesis'.
-		const isSynthesisRound = pendingSynthesisRounds.delete(groupChatId);
+		const myRoundGen = routingOpts?.expectedRoundGen ?? roundGeneration.get(groupChatId) ?? 0;
+		const isRoundCancelled = (): boolean => (roundGeneration.get(groupChatId) ?? 0) !== myRoundGen;
+		const isSynthesisRound =
+			routingOpts?.isSynthesis ??
+			(() => {
+				const activeModProcessId = runningModeratorTurns.get(groupChatId)?.processId;
+				return activeModProcessId ? synthesisProcessIds.delete(activeModProcessId) : false;
+			})();
 
 		let chat = await loadGroupChat(groupChatId);
+		if (isRoundCancelled()) return;
 		if (!chat) {
 			// Benign race: the group chat was deleted while a moderator process was still
 			// running. The exit handler routes here on process exit; nothing left to do.
@@ -2196,9 +2675,11 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 			message,
 			readOnly ?? getGroupChatReadOnlyState(groupChatId)
 		);
+		if (isRoundCancelled()) return;
 		if (workflowStep.kind !== 'continue') {
 			pendingExplicitParticipantHandoffs.delete(groupChatId);
 			if (workflowStep.kind === 'next-stage' && launcher) {
+				routingOpts?.releaseExitOwner?.();
 				await spawnModeratorSynthesis(groupChatId, launcher);
 			} else {
 				settleGroupChatToIdle(groupChatId);
@@ -2210,8 +2691,9 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		// These are machine-to-machine commands; storing them in the chat log causes
 		// the synthesis moderator to see them in history and potentially re-trigger them.
 		const moderatorSessions = agents.list();
-		await backfillParticipantSourceIds(groupChatId, chat, moderatorSessions);
-		chat = (await loadGroupChat(groupChatId)) ?? chat;
+		if (await backfillParticipantSourceIds(groupChatId, chat, moderatorSessions)) {
+			chat = (await loadGroupChat(groupChatId)) ?? chat;
+		}
 		const moderatorKnownNames = mentionableNames(chat.participants, moderatorSessions);
 		const { autoRunDirectives, cleanedText: displayMessage } = extractAutoRunDirectives(
 			message,
@@ -2230,19 +2712,19 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		logger.debug(`[GroupChat:Debug] Extracted @mentions: ${allMentions.join(', ') || '(none)'}`);
 
 		// Check for mentions that aren't already participants but match available sessions
+		let addedModeratorParticipants = false;
 		if (launcher) {
-			await autoAddMentionedParticipants(
+			addedModeratorParticipants = await autoAddMentionedParticipants(
 				groupChatId,
 				allMentions,
 				chat.participants,
-				agents.list(),
+				moderatorSessions,
 				{ source: 'moderator', respectRecentRemoval: true }
 			);
 		}
 
-		// Now extract mentions that are actual participants (including newly added ones)
-		// Reload chat to get updated participants list
-		const updatedChat = await loadGroupChat(groupChatId);
+		// Reload chat only if auto-add changed the participant roster.
+		const updatedChat = addedModeratorParticipants ? await loadGroupChat(groupChatId) : chat;
 		if (!updatedChat) {
 			logger.debug(`[GroupChat:Debug] WARNING: Could not reload chat after participant updates`);
 			return;
@@ -2282,6 +2764,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 				);
 
 				try {
+					routingOpts?.releaseExitOwner?.();
 					await routeUserMessage(
 						groupChatId,
 						pendingExplicitHandoff.message,
@@ -2355,295 +2838,15 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		// Track participants that will need to respond for synthesis round
 		const participantsToRespond = new Set<string>();
 		const autoRunParticipantNames = new Set<string>();
+		let moderatorHistoryRecorded = false;
+		let synthesisStartedByFanout = false;
 
-		// Agents whose handoff is parked until they finish what they are doing.
-		// Reported once after the delegation loops below.
-		const busyQueuedParticipants: string[] = [];
-
-		// Use the !autorun directives already extracted above (same `message` input)
-		if (autoRunDirectives.length > 0) {
-			logger.debug(
-				`[GroupChat:Debug] Found !autorun directives for: ${autoRunDirectives.map((d) => (d.filename ? `${d.participantName}:${d.filename}` : d.participantName)).join(', ')}`
-			);
-		}
-
-		// Trigger Auto Run for participants via the renderer's batch processor
-		// This delegates to the renderer so the full useBatchProcessor pipeline runs:
-		// progress indicators, multi-document sequencing, task checking, achievements, etc.
-		if (autoRunDirectives.length > 0) {
-			logger.debug(`[GroupChat:Debug] ========== TRIGGERING AUTORUN VIA RENDERER ==========`);
-			const sessions = agents.list();
-
-			// Hands one Auto Run to the renderer's batch processor. Returns whether it
-			// actually started, so a delegation parked behind a busy agent can replay
-			// it later and still be closed out if it turns out to be unrunnable.
-			const startAutoRunFor = (
-				participant: GroupChatParticipant,
-				matchingSession: GroupChatSessionInfo | undefined,
-				targetFilename: string | undefined
-			): boolean => {
-				if (!matchingSession?.autoRunFolderPath) {
-					console.warn(
-						`[GroupChat:Debug] No autoRunFolderPath configured for ${participant.name} - skipping`
-					);
-					emitSystemMessage(
-						groupChatId,
-						`⚠️ No Auto Run folder configured for @${participant.name}. Open the agent in Maestro, go to the Auto Run tab, and configure a folder first.`
-					);
-					return false;
-				}
-
-				// Emit event to renderer - the renderer will call startBatchRun via useBatchProcessor.
-				// When the batch completes, the renderer calls groupChat:reportAutoRunComplete which
-				// invokes routeAgentResponse to trigger the synthesis round.
-				events.participantState(groupChatId, participant.name, 'working');
-				// Register in the global pending map BEFORE emitting the trigger event to the renderer.
-				// The renderer's batch processor could complete and call reportAutoRunComplete
-				// before the post-loop registration - this prevents that race.
-				trackPendingParticipant(groupChatId, participantsToRespond, participant.name);
-				setParticipantResponseTimeout(groupChatId, participant.name, launcher);
-				// Track as autorun so timeout path only emits batch-complete for autorun participants
-				if (!autoRunParticipantTracker.has(groupChatId)) {
-					autoRunParticipantTracker.set(groupChatId, new Set());
-				}
-				autoRunParticipantTracker.get(groupChatId)!.add(participant.name);
-				// Emit 'agent-working' on first participant so UI indicators activate immediately
-				if (participantsToRespond.size === 1) {
-					events.stateChange(groupChatId, 'agent-working');
-					logger.debug(`[GroupChat:Debug] Emitted state change: agent-working`);
-				}
-				// Now emit the trigger - renderer will start the batch run
-				events.autoRunTriggered(groupChatId, participant.name, targetFilename, matchingSession.id);
-				logger.debug(
-					`[GroupChat:Debug] Emitted autoRunTriggered for @${participant.name}${targetFilename ? `:${targetFilename}` : ''} in chat ${groupChatId}`
-				);
-				return true;
-			};
-
-			for (const directive of autoRunDirectives) {
-				const { participantName: autoRunName, filename: targetFilename } = directive;
-				const participant = findParticipantForMention(
-					autoRunName,
-					updatedChat.participants,
-					sessions
-				);
-				if (!participant) {
-					console.warn(
-						`[GroupChat:Debug] Autorun participant ${autoRunName} not found in chat - skipping`
-					);
-					emitSystemMessage(
-						groupChatId,
-						`⚠️ Could not find participant @${autoRunName} for !autorun. Make sure the agent is added to the group chat.`
-					);
-					continue;
-				}
-
-				// Multiple aliases can resolve to the same canonical participant
-				// (e.g. "@CIA-Agent-Super-Cool" and "@CIA-Agent-(Super-Cool)").
-				// extractAutoRunDirectives only dedupes raw aliases, so guard here to
-				// avoid emitting duplicate autoRunTriggered events for one agent. The set
-				// is also what keeps an !autorun target from being spawned a second time
-				// as an ordinary @mention below.
-				if (autoRunParticipantNames.has(participant.name)) {
-					continue;
-				}
-				autoRunParticipantNames.add(participant.name);
-
-				const matchingSession = findParticipantSourceAgent(participant, sessions);
-
-				// An Auto Run batch runs INSIDE the user's agent, so a busy agent is an
-				// even harder conflict here than a participant spawn is. Hold the batch
-				// until that agent is done rather than dropping it.
-				if (isDelegationBlockedByBusyAgent(updatedChat, matchingSession)) {
-					logger.info(`Queuing !autorun for busy agent @${participant.name}`, LOG_CONTEXT, {
-						groupChatId,
-					});
-					busyQueuedParticipants.push(participant.name);
-					queueDelegationUntilAgentIsFree({
-						groupChatId,
-						logPath: updatedChat.logPath,
-						participantName: participant.name,
-						sessionId: matchingSession?.id,
-						participantsToRespond,
-						launcher,
-						deliver: async (freedSession) =>
-							startAutoRunFor(participant, freedSession ?? matchingSession, targetFilename),
-					});
-					continue;
-				}
-
-				startAutoRunFor(participant, matchingSession, targetFilename);
-			}
-			logger.debug(`[GroupChat:Debug] =================================================`);
-		}
-
-		// Spawn batch processes for each mentioned participant (exclude autorun participants)
-		const mentionsToSpawn = mentions.filter((name) => !autoRunParticipantNames.has(name));
-		if (launcher && mentionsToSpawn.length > 0) {
-			// Captured once: TypeScript does not carry the narrowing above into the
-			// delivery closure below, and that closure may also run long after this
-			// turn returns, when a queued delegation's agent finally frees up.
-			const activeLauncher: GroupChatLauncher = launcher;
-			logger.debug(`[GroupChat:Debug] ========== SPAWNING PARTICIPANT AGENTS ==========`);
-			logger.debug(`[GroupChat:Debug] Will spawn ${mentionsToSpawn.length} participant agent(s)`);
-
-			// Get available sessions for cwd lookup
-			const sessions = agents.list();
-
-			// Get chat history for context
-			const chatHistory = await readLog(updatedChat.logPath);
-			const historyContext = formatParticipantHistoryContext(chatHistory);
-
-			// One participant's delegation, from agent resolution through spawn. Lives
-			// as a closure so a delegation held back by a busy agent can be replayed
-			// verbatim later, once that agent frees up, without re-deriving the whole
-			// turn's context. Returns whether the participant was actually started.
-			const deliverToParticipant = async (
-				participant: GroupChatParticipant,
-				matchingSession: GroupChatSessionInfo | undefined,
-				cwd: string
-			): Promise<boolean> => {
-				const participantName = participant.name;
-				const agent = await activeLauncher.resolveAgent(participant.agentId);
-				if (!canSpawnGroupChatAgent(agent, matchingSession?.sshRemoteConfig)) {
-					logger.error(
-						`[GroupChat:Debug] ERROR: Agent '${participant.agentId}' not available for ${participantName}`
-					);
-					return false;
-				}
-
-				const isResume = Boolean(participant.agentSessionId && agent.resumeArgs);
-				const participantPrompt = buildParticipantPrompt({
-					templateId: isResume
-						? 'group-chat-participant-continuation'
-						: 'group-chat-participant-request',
-					participantName,
-					chatName: updatedChat.name,
-					groupChatId,
-					historyContext,
-					message,
-					readOnly: readOnly ?? false,
-				});
-				const sessionId = `group-chat-${groupChatId}-participant-${participantName}-${Date.now()}`;
-
-				try {
-					const spawnResult = await spawnParticipantTurn({
-						groupChatId,
-						participant,
-						matchingSession,
-						cwd,
-						agent,
-						launcher: activeLauncher,
-						prompt: participantPrompt,
-						sessionId,
-						readOnly: readOnly ?? false,
-						agentSessionId: participant.agentSessionId,
-						isResume,
-						debugLabel: `participant: ${participantName}`,
-					});
-					// A start that is refused without throwing (an unusable working directory) is
-					// still a failed start. Carrying on would register a participant nobody is
-					// running and leave the room waiting for it until its silence budget fires.
-					if (spawnResult?.success === false) {
-						throw new Error(spawnResult.error ?? `Could not start ${participantName}`);
-					}
-					setActiveParticipantSession(groupChatId, participantName, sessionId);
-
-					// Register this participant in the global pending map IMMEDIATELY after spawn.
-					trackPendingParticipant(groupChatId, participantsToRespond, participantName);
-					setParticipantResponseTimeout(groupChatId, participantName, activeLauncher);
-					if (participantsToRespond.size === 1) {
-						events.stateChange(groupChatId, 'agent-working');
-					}
-					return true;
-				} catch (error) {
-					logger.error(`Failed to spawn participant ${participantName}`, LOG_CONTEXT, {
-						error,
-						groupChatId,
-					});
-					captureException(error, {
-						operation: 'groupChat:spawnParticipant',
-						participantName,
-						groupChatId,
-					});
-					// The card was set to 'working' before the start; nothing will ever reset it.
-					events.participantState(groupChatId, participantName, 'idle');
-					await recordGroupChatHistory(groupChatId, {
-						timestamp: Date.now(),
-						summary: `Failed to start ${participantName}: ${error instanceof Error ? error.message : String(error)}`,
-						participantName,
-						participantColor: participant.color || '#808080',
-						type: 'error',
-					});
-					return false;
-				}
-			};
-
-			for (const participantName of mentionsToSpawn) {
-				logger.debug(`[GroupChat:Debug] --- Spawning participant: @${participantName} ---`);
-
-				// Find the participant info
-				const participant = updatedChat.participants.find((p) => p.name === participantName);
-				if (!participant) {
-					console.warn(
-						`[GroupChat:Debug] Participant ${participantName} not found in chat - skipping`
-					);
-					continue;
-				}
-
-				logger.debug(`[GroupChat:Debug] Participant agent ID: ${participant.agentId}`);
-
-				// Find matching session to get cwd
-				const matchingSession = findParticipantSourceAgent(participant, sessions);
-				const cwd = matchingSession?.cwd || os.homedir();
-				logger.debug(`[GroupChat:Debug] CWD for participant: ${cwd}`);
-
-				// Rather than run a second process in a working directory the user's own
-				// conversation is already writing to, hold the handoff and deliver it
-				// when that agent finishes.
-				if (isDelegationBlockedByBusyAgent(updatedChat, matchingSession)) {
-					logger.info(`Queuing delegation to busy agent @${participantName}`, LOG_CONTEXT, {
-						groupChatId,
-					});
-					busyQueuedParticipants.push(participantName);
-					queueDelegationUntilAgentIsFree({
-						groupChatId,
-						logPath: updatedChat.logPath,
-						participantName,
-						sessionId: matchingSession?.id,
-						participantsToRespond,
-						launcher,
-						deliver: (freedSession) =>
-							deliverToParticipant(
-								participant,
-								freedSession ?? matchingSession,
-								freedSession?.cwd || cwd
-							),
-					});
-					continue;
-				}
-
-				await deliverToParticipant(participant, matchingSession, cwd);
-			}
-			logger.debug(`[GroupChat:Debug] =================================================`);
-		}
-
-		// Tell the chat about anything that is waiting on a busy agent. Done before
-		// the lifecycle cleanup below so the note lands in the log ahead of the turn
-		// settling, whether or not any other participant was engaged.
-		await reportQueuedForBusyAgents(groupChatId, updatedChat.logPath, busyQueuedParticipants);
-
-		// Add history entry for the moderator turn now that delegation is known.
-		// - synthesis round  -> 'synthesis'
-		// - forwarded work to participant(s) -> 'delegation'
-		// - otherwise (plain/final response) -> 'response'
-		// This closes the turn's measurement, so it must come before the workflow retry
-		// below starts the next moderator turn: written after it, this entry would claim
-		// the new turn and leave that one's own entry with no time, tokens or cost.
-		if (shouldPersistModeratorMessage) {
+		const recordModeratorHistoryNow = async (isDelegation: boolean): Promise<void> => {
+			if (!shouldPersistModeratorMessage || moderatorHistoryRecorded) return;
+			moderatorHistoryRecorded = true;
 			const moderatorEntryType = isSynthesisRound
 				? 'synthesis'
-				: participantsToRespond.size > 0
+				: isDelegation
 					? 'delegation'
 					: 'response';
 			await recordGroupChatHistory(groupChatId, {
@@ -2654,22 +2857,485 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 				type: moderatorEntryType,
 				fullResponse: displayMessage,
 			});
+		};
+
+		// Agents whose handoff is parked until they finish what they are doing.
+		// Reported once after the delegation loops below.
+		const busyQueuedParticipants: string[] = [];
+		let acceptedAnyWork = false;
+		if (isRoundCancelled()) return;
+
+		// Use the !autorun directives already extracted above (same `message` input)
+		if (autoRunDirectives.length > 0) {
+			logger.debug(
+				`[GroupChat:Debug] Found !autorun directives for: ${autoRunDirectives.map((d) => (d.filename ? `${d.participantName}:${d.filename}` : d.participantName)).join(', ')}`
+			);
 		}
 
+		// Own round completion across the ENTIRE dispatch phase (Auto Run triggers,
+		// busy-agent queues, and parallel participant spawns) keyed by `myRoundGen`
+		// so a fast Auto Run or sibling finishing during async prep can never trigger
+		// premature synthesis, and a cancelled fan-out can never clear a replacement's flag.
+		activeFanouts.set(groupChatId, myRoundGen);
+		try {
+			// Trigger Auto Run for participants via the renderer's batch processor
+			// This delegates to the renderer so the full useBatchProcessor pipeline runs:
+			// progress indicators, multi-document sequencing, task checking, achievements, etc.
+			if (autoRunDirectives.length > 0 && !isRoundCancelled()) {
+				logger.debug(`[GroupChat:Debug] ========== TRIGGERING AUTORUN VIA RENDERER ==========`);
+				const sessions = agents.list();
+
+				// Hands one Auto Run to the renderer's batch processor. Returns whether it
+				// actually started, so a delegation parked behind a busy agent can replay
+				// it later and still be closed out if it turns out to be unrunnable.
+				const startAutoRunFor = (
+					participant: GroupChatParticipant,
+					matchingSession: GroupChatSessionInfo | undefined,
+					targetFilename: string | undefined
+				): boolean => {
+					if (isRoundCancelled()) return false;
+					if (!matchingSession?.autoRunFolderPath) {
+						console.warn(
+							`[GroupChat:Debug] No autoRunFolderPath configured for ${participant.name} - skipping`
+						);
+						emitSystemMessage(
+							groupChatId,
+							`⚠️ No Auto Run folder configured for @${participant.name}. Open the agent in Maestro, go to the Auto Run tab, and configure a folder first.`
+						);
+						return false;
+					}
+
+					// Emit event to renderer - the renderer will call startBatchRun via useBatchProcessor.
+					// When the batch completes, the renderer calls groupChat:reportAutoRunComplete which
+					// invokes routeAgentResponse to trigger the synthesis round.
+					events.participantState(groupChatId, participant.name, 'working');
+					// Register in the global pending map BEFORE emitting the trigger event to the renderer.
+					// The renderer's batch processor could complete and call reportAutoRunComplete
+					// before the post-loop registration - this prevents that race.
+					trackPendingParticipant(groupChatId, participantsToRespond, participant.name);
+					setParticipantResponseTimeout(groupChatId, participant.name, launcher);
+					// Track as autorun so timeout path only emits batch-complete for autorun participants
+					if (!autoRunParticipantTracker.has(groupChatId)) {
+						autoRunParticipantTracker.set(groupChatId, new Set());
+					}
+					autoRunParticipantTracker.get(groupChatId)!.add(participant.name);
+					// Emit 'agent-working' on first participant so UI indicators activate immediately
+					if (participantsToRespond.size === 1) {
+						events.stateChange(groupChatId, 'agent-working');
+						logger.debug(`[GroupChat:Debug] Emitted state change: agent-working`);
+					}
+					// Now emit the trigger - renderer will start the batch run
+					events.autoRunTriggered(
+						groupChatId,
+						participant.name,
+						targetFilename,
+						matchingSession.id
+					);
+					logger.debug(
+						`[GroupChat:Debug] Emitted autoRunTriggered for @${participant.name}${targetFilename ? `:${targetFilename}` : ''} in chat ${groupChatId}`
+					);
+					return true;
+				};
+
+				for (const directive of autoRunDirectives) {
+					if (isRoundCancelled()) break;
+					const { participantName: autoRunName, filename: targetFilename } = directive;
+					const participant = findParticipantForMention(
+						autoRunName,
+						updatedChat.participants,
+						sessions
+					);
+					if (!participant) {
+						console.warn(
+							`[GroupChat:Debug] Autorun participant ${autoRunName} not found in chat - skipping`
+						);
+						emitSystemMessage(
+							groupChatId,
+							`⚠️ Could not find participant @${autoRunName} for !autorun. Make sure the agent is added to the group chat.`
+						);
+						continue;
+					}
+
+					// Multiple aliases can resolve to the same canonical participant
+					// (e.g. "@CIA-Agent-Super-Cool" and "@CIA-Agent-(Super-Cool)").
+					// extractAutoRunDirectives only dedupes raw aliases, so guard here to
+					// avoid emitting duplicate autoRunTriggered events for one agent. The set
+					// is also what keeps an !autorun target from being spawned a second time
+					// as an ordinary @mention below.
+					if (autoRunParticipantNames.has(participant.name)) {
+						continue;
+					}
+					autoRunParticipantNames.add(participant.name);
+
+					const matchingSession = findParticipantSourceAgent(participant, sessions);
+
+					// An Auto Run batch runs INSIDE the user's agent, so a busy agent is an
+					// even harder conflict here than a participant spawn is. Hold the batch
+					// until that agent is done rather than dropping it.
+					if (isDelegationBlockedByBusyAgent(updatedChat, matchingSession)) {
+						logger.info(`Queuing !autorun for busy agent @${participant.name}`, LOG_CONTEXT, {
+							groupChatId,
+						});
+						busyQueuedParticipants.push(participant.name);
+						acceptedAnyWork = true;
+						queueDelegationUntilAgentIsFree({
+							groupChatId,
+							logPath: updatedChat.logPath,
+							participantName: participant.name,
+							sessionId: matchingSession?.id,
+							participantsToRespond,
+							launcher,
+							deliver: async (freedSession) =>
+								startAutoRunFor(participant, freedSession ?? matchingSession, targetFilename),
+						});
+						continue;
+					}
+
+					if (startAutoRunFor(participant, matchingSession, targetFilename)) {
+						acceptedAnyWork = true;
+					}
+				}
+				logger.debug(`[GroupChat:Debug] =================================================`);
+			}
+
+			// Spawn batch processes for each mentioned participant (exclude autorun participants)
+			const mentionsToSpawn = mentions.filter((name) => !autoRunParticipantNames.has(name));
+			if (launcher && mentionsToSpawn.length > 0 && !isRoundCancelled()) {
+				// Captured once: TypeScript does not carry the narrowing above into the
+				// delivery closure below, and that closure may also run long after this
+				// turn returns, when a queued delegation's agent finally frees up.
+				const activeLauncher: GroupChatLauncher = launcher;
+				logger.debug(`[GroupChat:Debug] ========== SPAWNING PARTICIPANT AGENTS ==========`);
+				logger.debug(`[GroupChat:Debug] Will spawn ${mentionsToSpawn.length} participant agent(s)`);
+
+				// Get available sessions for cwd lookup
+				const sessions = agents.list();
+
+				// Get chat history for context (O(1) cached read). Exclude the moderator handoff
+				// message we just appended above so participants do not receive it twice (once raw
+				// in history with other agents' instructions, and again sliced in Moderator's Request).
+				const chatHistory = await readLog(updatedChat.logPath);
+				if (!isRoundCancelled()) {
+					const lastEntry = chatHistory[chatHistory.length - 1];
+					const historyBeforeHandoff =
+						shouldPersistModeratorMessage &&
+						lastEntry?.from === 'moderator' &&
+						lastEntry.content === displayMessage
+							? chatHistory.slice(0, -1)
+							: chatHistory;
+					const fullHistoryContext = formatParticipantHistoryContext(historyBeforeHandoff);
+
+					// One participant's delegation, from agent resolution through spawn. Lives
+					// as a closure so a delegation held back by a busy agent can be replayed
+					// verbatim later, once that agent frees up, without re-deriving the whole
+					// turn's context. Returns whether the participant was actually started.
+					const deliverToParticipant = async (
+						participant: GroupChatParticipant,
+						matchingSession: GroupChatSessionInfo | undefined,
+						cwd: string,
+						preRegistered = false
+					): Promise<boolean> => {
+						const participantName = participant.name;
+						const removePreRegistered = (): void => {
+							if (!preRegistered) return;
+							// Never touch room-scoped pending sets or timeouts after cancellation:
+							// clearPendingParticipants already cleared our round, and anything present
+							// now belongs to a replacement round.
+							if (isRoundCancelled() || pendingRoundGen.get(groupChatId) !== myRoundGen) return;
+							clearParticipantResponseTimeout(groupChatId, participantName);
+							participantsToRespond.delete(participantName);
+							const live = pendingParticipantResponses.get(groupChatId);
+							if (live) {
+								live.delete(participantName);
+								if (live.size === 0) {
+									pendingParticipantResponses.delete(groupChatId);
+									pendingRoundGen.delete(groupChatId);
+								}
+							}
+						};
+
+						try {
+							if (isRoundCancelled()) {
+								removePreRegistered();
+								return false;
+							}
+							const agent = await activeLauncher.resolveAgent(participant.agentId);
+							if (isRoundCancelled()) {
+								removePreRegistered();
+								return false;
+							}
+							if (!canSpawnGroupChatAgent(agent, matchingSession?.sshRemoteConfig)) {
+								logger.error(
+									`[GroupChat:Debug] ERROR: Agent '${participant.agentId}' not available for ${participantName}`
+								);
+								removePreRegistered();
+								return false;
+							}
+
+							const isResume = Boolean(participant.agentSessionId && agent.resumeArgs);
+							// Hosted Grok suppresses provider resume; keep full history for Grok turns.
+							const canResumeDelta = isResume && participant.agentId !== 'grok';
+							const watermarkKey = `${groupChatId}:${participantName}`;
+							const watermark = canResumeDelta
+								? participantLogWatermarks.get(watermarkKey)
+								: undefined;
+							const historyContext =
+								watermark !== undefined && watermark <= historyBeforeHandoff.length
+									? formatParticipantHistoryContext(historyBeforeHandoff.slice(watermark))
+									: fullHistoryContext;
+							const scopedMessage = scopeMessageForParticipant(
+								message,
+								participantName,
+								updatedChat.participants,
+								sessions
+							);
+							const participantPrompt = buildParticipantPrompt({
+								templateId: isResume
+									? 'group-chat-participant-continuation'
+									: 'group-chat-participant-request',
+								participantName,
+								chatName: updatedChat.name,
+								groupChatId,
+								historyContext,
+								message: scopedMessage,
+								readOnly: readOnly ?? false,
+								hasAutoRunFolder: Boolean(matchingSession?.autoRunFolderPath),
+							});
+							const sessionId = `group-chat-${groupChatId}-participant-${participantName}-${nextProcessTimestamp()}`;
+
+							if (isRoundCancelled()) {
+								removePreRegistered();
+								return false;
+							}
+							const spawnResult = await spawnParticipantTurn({
+								groupChatId,
+								participant,
+								matchingSession,
+								cwd,
+								agent,
+								launcher: activeLauncher,
+								prompt: participantPrompt,
+								sessionId,
+								readOnly: readOnly ?? false,
+								agentSessionId: participant.agentSessionId,
+								isResume,
+								debugLabel: `participant: ${participantName}`,
+								isCancelled: isRoundCancelled,
+							});
+							if ('cancelled' in spawnResult && spawnResult.cancelled) {
+								removePreRegistered();
+								return false;
+							}
+							// A start that is refused without throwing (an unusable working directory) is
+							// still a failed start. Carrying on would register a participant nobody is
+							// running and leave the room waiting for it until its silence budget fires.
+							if (spawnResult?.success === false) {
+								throw new Error(spawnResult.error ?? `Could not start ${participantName}`);
+							}
+							// If Stop All arrived while runner.start() was awaiting, kill the newly
+							// spawned process immediately and skip all registration / watermark updates.
+							if (isRoundCancelled()) {
+								stoppedParticipantTurns.add(sessionId);
+								killTimedOutSession(
+									sessionId,
+									activeLauncher.runner,
+									`participant ${participantName}`
+								);
+								if (pendingRoundGen.get(groupChatId) === myRoundGen) {
+									events.participantState(groupChatId, participantName, 'idle');
+								}
+								return false;
+							}
+							participantTurnRoundGen.set(sessionId, myRoundGen);
+							pendingParticipantWatermarks.set(sessionId, chatHistory.length);
+							setActiveParticipantSession(groupChatId, participantName, sessionId);
+
+							// Register this participant in the global pending map when not already pre-registered.
+							if (!preRegistered) {
+								trackPendingParticipant(groupChatId, participantsToRespond, participantName);
+								if (participantsToRespond.size === 1) {
+									events.stateChange(groupChatId, 'agent-working');
+								}
+							}
+							setParticipantResponseTimeout(groupChatId, participantName, activeLauncher);
+							return true;
+						} catch (error) {
+							logger.error(`Failed to spawn participant ${participantName}`, LOG_CONTEXT, {
+								error,
+								groupChatId,
+							});
+							captureException(error, {
+								operation: 'groupChat:spawnParticipant',
+								participantName,
+								groupChatId,
+							});
+							removePreRegistered();
+							// The card was set to 'working' before the start; nothing will ever reset it.
+							events.participantState(groupChatId, participantName, 'idle');
+							await recordGroupChatHistory(groupChatId, {
+								timestamp: Date.now(),
+								summary: `Failed to start ${participantName}: ${error instanceof Error ? error.message : String(error)}`,
+								participantName,
+								participantColor: participant.color || '#808080',
+								type: 'error',
+							});
+							return false;
+						}
+					};
+
+					const readyDeliveries: Array<{
+						participant: GroupChatParticipant;
+						matchingSession: GroupChatSessionInfo | undefined;
+						cwd: string;
+					}> = [];
+
+					for (const participantName of mentionsToSpawn) {
+						logger.debug(`[GroupChat:Debug] --- Preparing participant: @${participantName} ---`);
+
+						// Find the participant info
+						const participant = updatedChat.participants.find((p) => p.name === participantName);
+						if (!participant) {
+							console.warn(
+								`[GroupChat:Debug] Participant ${participantName} not found in chat - skipping`
+							);
+							continue;
+						}
+
+						logger.debug(`[GroupChat:Debug] Participant agent ID: ${participant.agentId}`);
+
+						// Find matching session to get cwd
+						const matchingSession = findParticipantSourceAgent(participant, sessions);
+						const cwd = matchingSession?.cwd || os.homedir();
+						logger.debug(`[GroupChat:Debug] CWD for participant: ${cwd}`);
+
+						// Rather than run a second process in a working directory the user's own
+						// conversation is already writing to, hold the handoff and deliver it
+						// when that agent finishes.
+						if (isDelegationBlockedByBusyAgent(updatedChat, matchingSession)) {
+							logger.info(`Queuing delegation to busy agent @${participantName}`, LOG_CONTEXT, {
+								groupChatId,
+							});
+							busyQueuedParticipants.push(participantName);
+							acceptedAnyWork = true;
+							queueDelegationUntilAgentIsFree({
+								groupChatId,
+								logPath: updatedChat.logPath,
+								participantName,
+								sessionId: matchingSession?.id,
+								participantsToRespond,
+								launcher,
+								deliver: (freedSession) =>
+									deliverToParticipant(
+										participant,
+										freedSession ?? matchingSession,
+										freedSession?.cwd || cwd
+									),
+							});
+							continue;
+						}
+
+						readyDeliveries.push({ participant, matchingSession, cwd });
+					}
+
+					// Pre-register every ready participant BEFORE parallel spawn begins so a fast
+					// participant exiting first can never observe an empty pending set and launch
+					// synthesis before its siblings finish spawning. Also close out the moderator's
+					// delegation history entry before spawning so synthesis cannot steal its metrics.
+					if (readyDeliveries.length > 0 && !isRoundCancelled()) {
+						const hadPendingBefore = participantsToRespond.size > 0;
+						for (const { participant } of readyDeliveries) {
+							trackPendingParticipant(groupChatId, participantsToRespond, participant.name);
+						}
+						if (!hadPendingBefore && participantsToRespond.size > 0) {
+							events.stateChange(groupChatId, 'agent-working');
+						}
+						await recordModeratorHistoryNow(true);
+
+						const outcomes = await Promise.allSettled(
+							readyDeliveries.map(({ participant, matchingSession, cwd }) =>
+								deliverToParticipant(participant, matchingSession, cwd, true)
+							)
+						);
+						const startedCount = outcomes.filter(
+							(r) => r.status === 'fulfilled' && r.value === true
+						).length;
+						if (startedCount > 0) acceptedAnyWork = true;
+					}
+				}
+				logger.debug(`[GroupChat:Debug] =================================================`);
+			}
+		} finally {
+			if (activeFanouts.get(groupChatId) === myRoundGen) {
+				activeFanouts.delete(groupChatId);
+			}
+		}
+
+		// Single owner for round completion while fan-out was active: if work was accepted
+		// (Auto Run, queued, or parallel participants), the round was not cancelled, and
+		// zero pending participants or active busy-queue waiters remain, launch synthesis once.
+		const hasActiveQueuedWaiters = (queuedDelegationTokens.get(groupChatId)?.size ?? 0) > 0;
+		if (
+			acceptedAnyWork &&
+			!isRoundCancelled() &&
+			!pendingParticipantResponses.has(groupChatId) &&
+			!hasActiveQueuedWaiters &&
+			launcher
+		) {
+			synthesisStartedByFanout = true;
+			routingOpts?.releaseExitOwner?.();
+			await spawnModeratorSynthesis(groupChatId, launcher).catch((err) => {
+				logger.error('Failed to spawn moderator synthesis after fan-out', LOG_CONTEXT, {
+					error: err,
+					groupChatId,
+				});
+				settleRoomIfUnowned(groupChatId);
+				captureException(err, {
+					operation: 'groupChat:spawnSynthesisAfterPartialFanOut',
+					groupChatId,
+				});
+			});
+		}
+
+		if (acceptedAnyWork || participantsToRespond.size > 0) {
+			// Pending participants (including queued busy-agent waiters) now own the room.
+			// Release the moderator exit token before the awaits below so if the last
+			// participant finishes here and its synthesis is refused, cleanup settles cleanly.
+			routingOpts?.releaseExitOwner?.();
+		}
+
+		// Tell the chat about anything that is waiting on a busy agent. Done before
+		// the lifecycle cleanup below so the note lands in the log ahead of the turn
+		// settling, whether or not any other participant was engaged.
+		if (!isRoundCancelled()) {
+			await reportQueuedForBusyAgents(groupChatId, updatedChat.logPath, busyQueuedParticipants);
+		}
+
+		// Add history entry for the moderator turn if not already recorded ahead of fan-out.
+		await recordModeratorHistoryNow(acceptedAnyWork || participantsToRespond.size > 0);
+
 		// If no actionable participant work was started (all directives invalid/skipped, no mentions),
-		// clean up lifecycle state so power blocks don't leak.
-		// A running stage whose moderator started nothing has stalled: tell it to act
-		// instead of ending the round (the workflow aborts after its retries).
+		// clean up lifecycle state so power blocks don't leak. Skip when fan-out already launched
+		// synthesis or when the round was cancelled by Stop All.
 		const idleStep =
-			participantsToRespond.size === 0 && launcher
+			!synthesisStartedByFanout &&
+			!acceptedAnyWork &&
+			!isRoundCancelled() &&
+			participantsToRespond.size === 0 &&
+			launcher
 				? await workflows.onIdleModeratorTurn(updatedChat, {
 						autoRunAttempted: autoRunDirectives.length > 0,
 						queuedForBusyAgents: busyQueuedParticipants.length > 0,
 					})
 				: ({ kind: 'none' } as const);
 		if (idleStep.kind === 'retry' && launcher) {
+			routingOpts?.releaseExitOwner?.();
 			await spawnModeratorSynthesis(groupChatId, launcher, idleStep.correction);
-		} else if (participantsToRespond.size === 0) {
+		} else if (
+			!synthesisStartedByFanout &&
+			!acceptedAnyWork &&
+			!isRoundCancelled() &&
+			participantsToRespond.size === 0
+		) {
 			logger.debug(
 				`[GroupChat:Debug] No actionable participant work started - moderator response is final`
 			);
@@ -2842,53 +3508,140 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 	async function spawnModeratorSynthesis(
 		groupChatId: string,
 		launcher: GroupChatLauncher,
-		workflowCorrection?: string
+		workflowCorrection?: string,
+		isRecovery?: boolean
 	): Promise<void> {
-		const chat = await loadGroupChat(groupChatId);
-		if (!chat) {
-			logger.error(`Cannot spawn synthesis - chat not found: ${groupChatId}`, LOG_CONTEXT);
-			settleGroupChatToIdle(groupChatId);
-			return;
-		}
-		if (!isModeratorActive(groupChatId)) {
-			logger.error(
-				`Cannot spawn synthesis - moderator not active for: ${groupChatId}`,
-				LOG_CONTEXT
+		const entryRoundGen = roundGeneration.get(groupChatId) ?? 0;
+		const entryModGen = moderatorSessionGeneration.get(groupChatId) ?? 0;
+		const entryModLaunchGen = moderatorLaunchGeneration.get(groupChatId) ?? 0;
+		const launchToken = beginModeratorLaunch(groupChatId, {
+			roundGen: entryRoundGen,
+			modGen: entryModGen,
+			modLaunchGen: entryModLaunchGen,
+		});
+		try {
+			const chat = await loadGroupChatForLaunch(groupChatId);
+			if ((roundGeneration.get(groupChatId) ?? 0) !== entryRoundGen) {
+				return;
+			}
+			if (
+				(moderatorSessionGeneration.get(groupChatId) ?? 0) !== entryModGen ||
+				(moderatorLaunchGeneration.get(groupChatId) ?? 0) !== entryModLaunchGen
+			) {
+				settleRoomIfUnowned(groupChatId, launchToken);
+				return;
+			}
+			if (!chat) {
+				logger.error(`Cannot spawn synthesis - chat not found: ${groupChatId}`, LOG_CONTEXT);
+				settleRoomIfUnowned(groupChatId, launchToken);
+				return;
+			}
+			if (!isModeratorActive(groupChatId)) {
+				logger.error(
+					`Cannot spawn synthesis - moderator not active for: ${groupChatId}`,
+					LOG_CONTEXT
+				);
+				settleRoomIfUnowned(groupChatId, launchToken);
+				return;
+			}
+			const sessionIdPrefix = getModeratorSessionId(groupChatId);
+			if (!sessionIdPrefix) {
+				logger.error(
+					`Cannot spawn synthesis - no moderator session ID for: ${groupChatId}`,
+					LOG_CONTEXT
+				);
+				settleRoomIfUnowned(groupChatId, launchToken);
+				return;
+			}
+
+			const agent = await launcher.resolveAgent(chat.moderatorAgentId);
+			if ((roundGeneration.get(groupChatId) ?? 0) !== entryRoundGen) {
+				return;
+			}
+			if (
+				(moderatorSessionGeneration.get(groupChatId) ?? 0) !== entryModGen ||
+				(moderatorLaunchGeneration.get(groupChatId) ?? 0) !== entryModLaunchGen
+			) {
+				settleRoomIfUnowned(groupChatId, launchToken);
+				return;
+			}
+			if (!canSpawnGroupChatAgent(agent, chat.moderatorConfig?.sshRemoteConfig)) {
+				logger.error(
+					`Agent '${chat.moderatorAgentId}' is not available for synthesis`,
+					LOG_CONTEXT
+				);
+				settleRoomIfUnowned(groupChatId, launchToken);
+				return;
+			}
+
+			const chatHistory = await readLog(chat.logPath);
+			const workflowRun = await workflows.get(groupChatId);
+			const activeStageNeedsAutoRun = Boolean(
+				workflowRun?.status === 'running' &&
+				workflowRun.plan.stages[workflowRun.currentStageIndex]?.autoRun
 			);
-			settleGroupChatToIdle(groupChatId);
-			return;
-		}
-		const sessionIdPrefix = getModeratorSessionId(groupChatId);
-		if (!sessionIdPrefix) {
-			logger.error(
-				`Cannot spawn synthesis - no moderator session ID for: ${groupChatId}`,
-				LOG_CONTEXT
+			const canResumeModerator =
+				!isRecovery && Boolean(chat.moderatorAgentSessionId && agent.resumeArgs);
+			const watermark = canResumeModerator ? moderatorLogWatermarks.get(groupChatId) : undefined;
+			const synthesisTemplate = getModeratorSynthesisPrompt();
+			const synthSessionKey =
+				canResumeModerator && chat.moderatorAgentSessionId
+					? `${groupChatId}:${chat.moderatorAgentSessionId}`
+					: undefined;
+			const needsSynthesisTemplate = Boolean(
+				synthSessionKey && moderatorSynthesisPromptSent.get(synthSessionKey) !== synthesisTemplate
 			);
-			settleGroupChatToIdle(groupChatId);
-			return;
-		}
+			const roundImages = lastUserSavedImageFilenames.get(groupChatId);
+			let recoveryImageContext = '';
+			// Whenever synthesis cannot resume the moderator session that originally saw the
+			// user's attachments (recovery OR mid-round moderator config/agent change), re-supply
+			// the saved image paths so the fresh moderator can inspect them.
+			if (!canResumeModerator && roundImages && roundImages.length > 0) {
+				const imagePaths = roundImages.map((f) => path.join(chat.imagesDir, f));
+				recoveryImageContext = `\n\n## Attached Images (${roundImages.length}):\nThe user attached ${roundImages.length} image(s) to this round. The images are saved at:\n${imagePaths.map((p, i) => `${i + 1}. ${p}`).join('\n')}\nReference them if needed while synthesizing.`;
+			}
 
-		const agent = await launcher.resolveAgent(chat.moderatorAgentId);
-		if (!canSpawnGroupChatAgent(agent, chat.moderatorConfig?.sshRemoteConfig)) {
-			logger.error(`Agent '${chat.moderatorAgentId}' is not available for synthesis`, LOG_CONTEXT);
-			settleGroupChatToIdle(groupChatId);
-			return;
-		}
+			let synthesisPrompt: string;
+			if (canResumeModerator) {
+				const activeWorkflowSection =
+					workflowRun && workflowRun.status !== 'complete' && workflowRun.status !== 'aborted'
+						? workflows.promptSection(workflowRun)
+						: '';
+				const deltaHistory =
+					workflows.projectHistory(workflowRun, chatHistory, 30) ??
+					formatDeltaHistory(chatHistory, watermark, 30);
+				synthesisPrompt = buildResumedSynthesisTurnPrompt({
+					activeWorkflowSection,
+					workflowCorrection,
+					synthesisInstructions: needsSynthesisTemplate ? synthesisTemplate : undefined,
+					participantContext: formatParticipantContext(chat.participants),
+					routingProtocol: MODERATOR_ROUTING_PROTOCOL,
+					deltaHistory,
+					allowAutoRunDirective: activeStageNeedsAutoRun,
+				});
+			} else {
+				const historyContext =
+					workflows.projectHistory(workflowRun, chatHistory, 30) ??
+					chatHistory
+						.slice(-30)
+						.map((m) => `[${m.from}]: ${m.content}`)
+						.join('\n');
 
-		const chatHistory = await readLog(chat.logPath);
-		const workflowRun = await workflows.get(groupChatId);
-		const historyContext =
-			workflows.projectHistory(workflowRun, chatHistory, 30) ??
-			chatHistory
-				.slice(-30)
-				.map((m) => `[${m.from}]: ${m.content}`)
-				.join('\n');
+				const taskBlock = activeStageNeedsAutoRun
+					? `## Your Task:
+Review the agent responses above and follow the active workflow stage instructions exactly (including any required \`!autorun\` directive).`
+					: `## Your Task:
+Review the agent responses above. Either:
+1. Synthesize into a final answer for the user (NO @mentions, NO !autorun) if the question is fully answered
+2. @mention specific agents for follow-up if you need more information
 
-		const synthesisPrompt = `${renderModeratorBasePrompt()}
+**IMPORTANT: Do NOT include any !autorun directives in this synthesis response.**`;
+
+				synthesisPrompt = `${renderModeratorBasePrompt()}
 
 ${workflows.promptSection(workflowRun)}${workflowCorrection ? `\n\n${workflowCorrection}` : ''}
 
-${getModeratorSynthesisPrompt()}
+${synthesisTemplate}
 
 ## Current Participants (you can @mention these for follow-up):
 ${formatParticipantContext(chat.participants)}
@@ -2896,27 +3649,53 @@ ${formatParticipantContext(chat.participants)}
 ${MODERATOR_ROUTING_PROTOCOL}
 
 ## Recent Chat History (including participant responses):
-${historyContext}
+${historyContext}${recoveryImageContext}
 
-## Your Task:
-Review the agent responses above. Either:
-1. Synthesize into a final answer for the user (NO @mentions, NO !autorun) if the question is fully answered
-2. @mention specific agents for follow-up if you need more information
+${taskBlock}`;
+			}
 
-**IMPORTANT: Do NOT include any !autorun directives in this synthesis response.**`;
-
-		await spawnModeratorTurn({
-			groupChatId,
-			chat,
-			agent,
-			sessionIdPrefix,
-			launcher,
-			prompt: synthesisPrompt,
-			debugLabel: 'synthesis moderator',
-			blockPower: false,
-			isSynthesis: true,
-			operation: 'groupChat:spawnSynthesis',
-		});
+			const startedProcessId = await spawnModeratorTurn({
+				groupChatId,
+				chat,
+				agent,
+				sessionIdPrefix,
+				launcher,
+				prompt: synthesisPrompt,
+				debugLabel: isRecovery ? 'synthesis moderator recovery' : 'synthesis moderator',
+				blockPower: false,
+				isSynthesis: true,
+				operation: 'groupChat:spawnSynthesis',
+				isRecovery,
+				expectedRoundGen: entryRoundGen,
+				expectedModGen: entryModGen,
+				expectedModLaunchGen: entryModLaunchGen,
+				launchToken,
+			});
+			if (startedProcessId) {
+				moderatorTurnReplays.set(startedProcessId, {
+					kind: 'synthesis',
+					workflowCorrection,
+					savedImageFilenames: roundImages ? [...roundImages] : undefined,
+				});
+				pendingModeratorWatermarks.set(startedProcessId, chatHistory.length);
+				if (synthSessionKey && needsSynthesisTemplate) {
+					pendingSynthesisPromptKey.set(startedProcessId, {
+						key: synthSessionKey,
+						template: synthesisTemplate,
+					});
+				}
+			} else if (
+				(roundGeneration.get(groupChatId) ?? 0) === entryRoundGen &&
+				((moderatorSessionGeneration.get(groupChatId) ?? 0) !== entryModGen ||
+					(moderatorLaunchGeneration.get(groupChatId) ?? 0) !== entryModLaunchGen)
+			) {
+				// Synthesis launch was aborted by a moderator config/agent edit (not Stop All):
+				// settle only if no replacement moderator launch or running turn already owns the room.
+				settleRoomIfUnowned(groupChatId, launchToken);
+			}
+		} finally {
+			endModeratorLaunch(groupChatId, launchToken);
+		}
 	}
 
 	/**
@@ -2925,9 +3704,14 @@ Review the agent responses above. Either:
 	async function respawnParticipantWithRecovery(
 		groupChatId: string,
 		participantName: string,
-		launcher: GroupChatLauncher
+		launcher: GroupChatLauncher,
+		expectedRoundGen?: number
 	): Promise<void> {
+		const targetRoundGen = expectedRoundGen ?? roundGeneration.get(groupChatId) ?? 0;
+		const isStale = (): boolean => (roundGeneration.get(groupChatId) ?? 0) !== targetRoundGen;
+
 		const chat = await loadGroupChat(groupChatId);
+		if (isStale()) return;
 		if (!chat) throw new Error(`Group chat not found: ${groupChatId}`);
 
 		const participant = chat.participants.find((p) => p.name === participantName);
@@ -2935,13 +3719,18 @@ Review the agent responses above. Either:
 
 		const matchingSession = findParticipantSourceAgent(participant, agents.list());
 		const agent = await launcher.resolveAgent(participant.agentId);
+		if (isStale()) return;
 		if (!canSpawnGroupChatAgent(agent, matchingSession?.sshRemoteConfig)) {
 			throw new Error(`Agent not available: ${participant.agentId}`);
 		}
 
 		const recoveryContext = await recovery.buildRecoveryContext(groupChatId, participantName, 30);
+		if (isStale()) return;
+		resetParticipantWatermark(groupChatId, participantName);
 		const readOnly = getGroupChatReadOnlyState(groupChatId);
-		const historyContext = formatParticipantHistoryContext(await readLog(chat.logPath));
+		const chatHistory = await readLog(chat.logPath);
+		if (isStale()) return;
+		const historyContext = formatParticipantHistoryContext(chatHistory);
 		const fullPrompt = buildParticipantPrompt({
 			templateId: 'group-chat-participant-request',
 			participantName,
@@ -2952,9 +3741,9 @@ Review the agent responses above. Either:
 			readOnly,
 			prefix: recoveryContext,
 		});
-		const sessionId = `group-chat-${groupChatId}-participant-${participantName}-recovery-${Date.now()}`;
+		const sessionId = `group-chat-${groupChatId}-participant-${participantName}-recovery-${nextProcessTimestamp()}`;
 
-		await spawnParticipantTurn({
+		const spawnResult = await spawnParticipantTurn({
 			groupChatId,
 			participant,
 			matchingSession,
@@ -2965,7 +3754,21 @@ Review the agent responses above. Either:
 			sessionId,
 			readOnly,
 			debugLabel: `recovery of ${participantName}`,
+			isCancelled: isStale,
 		});
+		if ('cancelled' in spawnResult && spawnResult.cancelled) {
+			return;
+		}
+		if (spawnResult?.success === false) {
+			throw new Error(spawnResult.error ?? `Could not start recovery for ${participantName}`);
+		}
+		if (isStale()) {
+			stoppedParticipantTurns.add(sessionId);
+			killTimedOutSession(sessionId, launcher.runner, `recovery of ${participantName}`);
+			return;
+		}
+		participantTurnRoundGen.set(sessionId, targetRoundGen);
+		pendingParticipantWatermarks.set(sessionId, chatHistory.length);
 		setActiveParticipantSession(groupChatId, participantName, sessionId);
 	}
 	/**
@@ -2975,24 +3778,38 @@ Review the agent responses above. Either:
 	 * left a running moderator to finish and dispatch participants after it was told to
 	 * stop (GD23 a).
 	 *
-	 * The turn's budget is disarmed with it, and its eventual exit is reported
-	 * silently: nobody is waiting for that answer.
+	 * Note: intentionally does NOT bump `roundGeneration` so changing moderator config
+	 * while participants are working preserves the active participant round (Stop All
+	 * calls `clearPendingParticipants`, which bumps `roundGeneration` and settles idle).
+	 * Instead it bumps `moderatorLaunchGeneration` to cancel any moderator turn still
+	 * in async preparation.
 	 *
 	 * @param control - The process manager the caller holds (optional); still handed the
 	 *   registered prefix, as before, so a caller that watches that kill keeps seeing it
 	 */
 	async function killModerator(
 		groupChatId: string,
-		control?: Pick<GroupChatProcessControl, 'kill'>
+		control?: Pick<GroupChatProcessControl, 'kill'>,
+		opts?: { keepRegistration?: boolean }
 	): Promise<void> {
+		moderatorLaunchGeneration.set(
+			groupChatId,
+			(moderatorLaunchGeneration.get(groupChatId) ?? 0) + 1
+		);
 		const running = runningModeratorTurns.get(groupChatId);
 		clearModeratorResponseTimeout(groupChatId);
 		if (running) {
 			runningModeratorTurns.delete(groupChatId);
 			stoppedModeratorTurns.add(running.processId);
+			synthesisProcessIds.delete(running.processId);
+			moderatorTurnReplays.delete(running.processId);
+			pendingModeratorWatermarks.delete(running.processId);
+			pendingSynthesisPromptKey.delete(running.processId);
 			killTimedOutSession(running.processId, running.runner, 'moderator');
 		}
-		await moderators.killModerator(groupChatId, control);
+		if (!opts?.keepRegistration) {
+			await moderators.killModerator(groupChatId, control);
+		}
 		// The stopped turn's exit is dropped, so nothing else will ever report this room idle.
 		// Without this a moderator changed, archived or stopped mid-turn left the room on
 		// `moderator-thinking`, and every later message queued behind a turn that no longer exists.
@@ -3019,6 +3836,50 @@ Review the agent responses above. Either:
 		}
 	}
 
+	/**
+	 * True when a structured `agent-error` signals a missing provider session,
+	 * including native SDK spawners (`NativeTurnBase`) that report missing-session
+	 * rejections as `agent_crashed` with the error detail in `message`.
+	 */
+	function hasStructuredSessionNotFoundError(
+		agentError: GroupChatTurnEnd['agentError'],
+		providerId?: string
+	): boolean {
+		if (!agentError) return false;
+		if (agentError.type === 'session_not_found') return true;
+		return (
+			agentError.type === 'agent_crashed' &&
+			Boolean(agentError.message) &&
+			needsSessionRecovery(agentError.message, providerId)
+		);
+	}
+
+	/**
+	 * True only when a moderator turn actually failed with a missing-session error
+	 * (non-zero exit code or a structured provider error JSON line), preventing
+	 * normal moderator answers that merely discuss "session not found" from wiping
+	 * a healthy session.
+	 */
+	function isModeratorSessionRecoveryFailure(end: GroupChatTurnEnd, providerId?: string): boolean {
+		if (hasStructuredSessionNotFoundError(end.agentError, providerId)) return true;
+		const raw = end.rawOutput ?? '';
+		if (!needsSessionRecovery(raw || end.text || '', providerId)) return false;
+		if (typeof end.exitCode === 'number' && end.exitCode !== 0) return true;
+		for (const line of raw.split('\n')) {
+			const trimmed = line.trim();
+			if (!trimmed.startsWith('{')) continue;
+			try {
+				const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+				if (parsed.is_error === true || parsed.type === 'error' || parsed.error) {
+					if (needsSessionRecovery(trimmed, providerId)) return true;
+				}
+			} catch {
+				// Ignore non-JSON lines
+			}
+		}
+		return false;
+	}
+
 	/** What the moderator said, read once the turn is over. */
 	async function moderatorTurnEnded(
 		groupChatId: string,
@@ -3029,84 +3890,214 @@ Review the agent responses above. Either:
 			sessionId: end.processId,
 		});
 
-		// The budget armed for this turn is over with it
-		clearModeratorResponseTimeout(groupChatId);
-		if (runningModeratorTurns.get(groupChatId)?.processId === end.processId) {
-			runningModeratorTurns.delete(groupChatId);
-		}
-		// A turn the user stopped has nothing to route and nobody to tell
-		if (stoppedModeratorTurns.delete(end.processId)) return;
+		// Capture round and moderator generations BEFORE any await so Stop All or a
+		// moderator config edit arriving while we load chat metadata is handled cleanly.
+		const entryRoundGen = roundGeneration.get(groupChatId) ?? 0;
+		const entryModLaunchGen = moderatorLaunchGeneration.get(groupChatId) ?? 0;
+		const isSynthesis = synthesisProcessIds.delete(end.processId);
+		const activeRunning = runningModeratorTurns.get(groupChatId);
+		const isCurrentRunningTurn = !activeRunning || activeRunning.processId === end.processId;
+		const turnGen = moderatorTurnGeneration.get(end.processId);
+		const currentGen = moderatorSessionGeneration.get(groupChatId) ?? 0;
+		moderatorTurnGeneration.delete(end.processId);
 
-		// Moderator output is only ever acted on when it has text. `rawOutput` says whether
-		// the process wrote anything at all, which decides which of the two notices is true.
-		const hasOutput = Boolean(end.rawOutput) || Boolean(end.text);
-		if (!hasOutput) {
-			logger.warn('[GroupChat] Moderator exit with no buffered output', 'ProcessListener', {
-				groupChatId,
-				sessionId: end.processId,
-			});
-			emitSystemMessage(
-				groupChatId,
-				`⚠️ Moderator exited without producing output. You can send another message to retry.`
-			);
-			settleGroupChatToIdle(groupChatId);
+		const replay = moderatorTurnReplays.get(end.processId);
+		moderatorTurnReplays.delete(end.processId);
+		const provisionalWatermark = pendingModeratorWatermarks.get(end.processId);
+		pendingModeratorWatermarks.delete(end.processId);
+		const pendingSynth = pendingSynthesisPromptKey.get(end.processId);
+		pendingSynthesisPromptKey.delete(end.processId);
+
+		// Only disarm the room's moderator watchdog when THIS exiting turn owns it;
+		// a delayed exit from an older stopped/timed-out turn must never leave its
+		// replacement unsupervised.
+		if (isCurrentRunningTurn) {
+			clearModeratorResponseTimeout(groupChatId);
+			if (activeRunning?.processId === end.processId) {
+				runningModeratorTurns.delete(groupChatId);
+			}
+		}
+
+		// A turn the user stopped, that timed out, that was superseded by a newer turn,
+		// or that belonged to a pre-reset moderator generation has nothing to route.
+		if (
+			stoppedModeratorTurns.delete(end.processId) ||
+			!isCurrentRunningTurn ||
+			(turnGen !== undefined && turnGen !== currentGen)
+		) {
 			return;
 		}
 
-		// routeModeratorResponse handles its own state transitions:
-		// - 'agent-working' if @mentions start participants
-		// - idle if no participant started (a final response)
-		// Idle is only set here for the error and empty paths where routing does not run.
+		// Hold launch ownership from clearing runningModeratorTurns until exit routing
+		// finishes so a cancelled earlier synthesis unwinding mid-exit cannot clobber
+		// this turn's room state.
+		const exitOwnerToken = beginModeratorLaunch(groupChatId, {
+			roundGen: entryRoundGen,
+			modGen: currentGen,
+			modLaunchGen: entryModLaunchGen,
+		});
 		try {
-			let text = end.text;
-			if (text === undefined) {
-				const chat = await loadChatWithRetry(groupChatId);
-				text = end.readText?.(chat?.moderatorAgentId) ?? '';
-			}
-			if (text.trim()) {
-				logger.info(
-					`[GroupChat] Routing moderator response (${text.length} chars)`,
-					'ProcessListener',
-					{ groupChatId }
-				);
-				// Await routing - it manages state transitions internally
-				await routeModeratorResponse(
+			const hasOutput = Boolean(end.rawOutput) || Boolean(end.text);
+			if (!hasOutput && !end.agentError) {
+				logger.warn('[GroupChat] Moderator exit with no buffered output', 'ProcessListener', {
 					groupChatId,
-					text,
-					launcher,
-					getGroupChatReadOnlyState(groupChatId)
-				);
-			} else {
-				logger.warn('[GroupChat] Moderator output parsed to empty string', 'ProcessListener', {
-					groupChatId,
-					rawLength: end.rawOutput?.length ?? 0,
+					sessionId: end.processId,
 				});
 				emitSystemMessage(
 					groupChatId,
-					`⚠️ Moderator produced no visible output. You can send another message to retry.`
+					`⚠️ Moderator exited without producing output. You can send another message to retry.`
 				);
-				settleGroupChatToIdle(groupChatId);
+				settleRoomIfUnowned(groupChatId, exitOwnerToken);
+				return;
 			}
-		} catch (err) {
-			let parsedTextForLog = '';
+
+			// routeModeratorResponse handles its own state transitions:
+			// - 'agent-working' if @mentions start participants
+			// - idle if no participant started (a final response)
+			// Idle is only set here for the error and empty paths where routing does not run.
 			try {
-				parsedTextForLog = end.text ?? end.readText?.(undefined) ?? '';
-			} catch {
-				// Reading the text for a log line must not hide the failure being logged
+				const isRecoverySession = end.processId.includes('-recovery-');
+				const chatForTurn =
+					end.text === undefined || !isRecoverySession
+						? await loadChatWithRetry(groupChatId)
+						: null;
+				if ((roundGeneration.get(groupChatId) ?? 0) !== entryRoundGen) {
+					return;
+				}
+				if (
+					(moderatorSessionGeneration.get(groupChatId) ?? 0) !== currentGen ||
+					(moderatorLaunchGeneration.get(groupChatId) ?? 0) !== entryModLaunchGen
+				) {
+					// A moderator config/agent edit landed after runningModeratorTurns was cleared
+					// for this exit, so killModerator() had nothing to settle. Settle now unless
+					// a replacement turn already owns the room.
+					settleRoomIfUnowned(groupChatId, exitOwnerToken);
+					return;
+				}
+
+				// If a resumed moderator session expired on the provider side (including
+				// structured `agent-error` session_not_found with empty stdout), clear its
+				// stale id and replay THIS turn's own request once with a fresh session.
+				if (
+					!isRecoverySession &&
+					launcher &&
+					chatForTurn?.moderatorAgentSessionId &&
+					isModeratorSessionRecoveryFailure(end, chatForTurn.moderatorAgentId)
+				) {
+					if (replay) {
+						logger.info('[GroupChat] Moderator session recovery needed', 'ProcessListener', {
+							groupChatId,
+						});
+						await store.updateGroupChat(groupChatId, { moderatorAgentSessionId: undefined });
+						resetModeratorSessionState(groupChatId);
+						if ((roundGeneration.get(groupChatId) ?? 0) !== entryRoundGen) return;
+						endModeratorLaunch(groupChatId, exitOwnerToken);
+						if (replay.kind === 'synthesis') {
+							if (replay.savedImageFilenames && replay.savedImageFilenames.length > 0) {
+								lastUserSavedImageFilenames.set(groupChatId, [...replay.savedImageFilenames]);
+							}
+							await spawnModeratorSynthesis(groupChatId, launcher, replay.workflowCorrection, true);
+						} else {
+							await routeUserMessage(
+								groupChatId,
+								replay.message,
+								launcher,
+								replay.readOnly,
+								undefined,
+								replay.routingRetry,
+								true,
+								replay.savedImageFilenames
+							);
+						}
+						return;
+					}
+				}
+
+				if (!hasOutput) {
+					emitSystemMessage(
+						groupChatId,
+						`⚠️ Moderator exited without producing output. You can send another message to retry.`
+					);
+					settleRoomIfUnowned(groupChatId, exitOwnerToken);
+					return;
+				}
+
+				let text = end.text;
+				if (text === undefined) {
+					text = end.readText?.(chatForTurn?.moderatorAgentId) ?? '';
+				}
+				if (text.trim()) {
+					// Commit provisional watermark & synthesis-template marker ONLY on confirmed
+					// successful provider consumption (no agentError, exitCode 0/omitted, no reset).
+					const confirmedConsumption =
+						end.agentError === undefined && (end.exitCode === undefined || end.exitCode === 0);
+					if (
+						confirmedConsumption &&
+						(turnGen === undefined ||
+							turnGen === (moderatorSessionGeneration.get(groupChatId) ?? 0)) &&
+						(roundGeneration.get(groupChatId) ?? 0) === entryRoundGen
+					) {
+						if (provisionalWatermark !== undefined) {
+							const prev = moderatorLogWatermarks.get(groupChatId) ?? 0;
+							moderatorLogWatermarks.set(groupChatId, Math.max(prev, provisionalWatermark));
+						}
+						if (pendingSynth) {
+							moderatorSynthesisPromptSent.set(pendingSynth.key, pendingSynth.template);
+						}
+					}
+					logger.info(
+						`[GroupChat] Routing moderator response (${text.length} chars)`,
+						'ProcessListener',
+						{ groupChatId }
+					);
+					// Await routing - it manages state transitions internally
+					await routeModeratorResponse(
+						groupChatId,
+						text,
+						launcher,
+						getGroupChatReadOnlyState(groupChatId),
+						{
+							expectedRoundGen: entryRoundGen,
+							isSynthesis,
+							releaseExitOwner: () => endModeratorLaunch(groupChatId, exitOwnerToken),
+						}
+					);
+				} else {
+					logger.warn('[GroupChat] Moderator output parsed to empty string', 'ProcessListener', {
+						groupChatId,
+						rawLength: end.rawOutput?.length ?? 0,
+					});
+					emitSystemMessage(
+						groupChatId,
+						`⚠️ Moderator produced no visible output. You can send another message to retry.`
+					);
+					settleRoomIfUnowned(groupChatId, exitOwnerToken);
+				}
+			} catch (err) {
+				let parsedTextForLog = '';
+				try {
+					parsedTextForLog = end.text ?? end.readText?.(undefined) ?? '';
+				} catch {
+					// Reading the text for a log line must not hide the failure being logged
+				}
+				logger.error('[GroupChat] Failed to process moderator response', 'ProcessListener', {
+					error: String(err),
+					groupChatId,
+					bufferedLength: end.rawOutput?.length ?? 0,
+					parsedTextPreview: parsedTextForLog.substring(0, 500),
+					parsedTextLength: parsedTextForLog.length,
+				});
+				captureException(err, { operation: 'groupChat:processModeratorExit', groupChatId });
+				if ((roundGeneration.get(groupChatId) ?? 0) === entryRoundGen) {
+					emitSystemMessage(
+						groupChatId,
+						`⚠️ Failed to process moderator response. You can send another message to retry.`
+					);
+					settleRoomIfUnowned(groupChatId, exitOwnerToken);
+				}
 			}
-			logger.error('[GroupChat] Failed to process moderator response', 'ProcessListener', {
-				error: String(err),
-				groupChatId,
-				bufferedLength: end.rawOutput?.length ?? 0,
-				parsedTextPreview: parsedTextForLog.substring(0, 500),
-				parsedTextLength: parsedTextForLog.length,
-			});
-			captureException(err, { operation: 'groupChat:processModeratorExit', groupChatId });
-			emitSystemMessage(
-				groupChatId,
-				`⚠️ Failed to process moderator response. You can send another message to retry.`
-			);
-			settleGroupChatToIdle(groupChatId);
+		} finally {
+			endModeratorLaunch(groupChatId, exitOwnerToken);
 		}
 	}
 
@@ -3128,6 +4119,62 @@ Review the agent responses above. Either:
 			{ sessionId: end.processId }
 		);
 
+		const provisionalWatermark = pendingParticipantWatermarks.get(end.processId);
+		pendingParticipantWatermarks.delete(end.processId);
+		const pRoundGen = participantTurnRoundGen.get(end.processId);
+		participantTurnRoundGen.delete(end.processId);
+		const currentRoundGen = roundGeneration.get(groupChatId) ?? 0;
+		const activeProcessId = getParticipantSessionId(groupChatId, participantName);
+
+		/**
+		 * Transcript-only logging for a stopped/superseded participant turn (preserves
+		 * B1 partial replies in the chat log and UI without touching workflow handoffs,
+		 * turn metrics, pending sets, watermarks, or recovery).
+		 */
+		const logStoppedParticipantOutput = async (): Promise<void> => {
+			const hasPartialOutput = Boolean(end.rawOutput) || Boolean(end.text);
+			if (!hasPartialOutput) return;
+			try {
+				const chat = await loadGroupChat(groupChatId);
+				if (!chat) return;
+				const providerId = chat.participants.find((p) => p.name === participantName)?.agentId;
+				const parsedText = end.text ?? end.readText?.(providerId) ?? '';
+				if (!parsedText.trim()) return;
+				await appendToLog(chat.logPath, participantName, parsedText);
+				events.message(groupChatId, {
+					timestamp: new Date().toISOString(),
+					from: participantName,
+					content: parsedText,
+				});
+			} catch (err) {
+				if (!isExpectedRoutingFailure(err)) {
+					captureException(err, {
+						operation: 'groupChat:logStoppedParticipantOutput',
+						groupChatId,
+						participantName,
+					});
+					logger.warn(
+						'[GroupChat] Failed to log partial output from stopped participant turn',
+						'ProcessListener',
+						{ error: String(err), groupChatId, participant: participantName }
+					);
+				}
+			}
+		};
+
+		// If a replacement turn is already active OR this turn was stopped/cancelled,
+		// preserve any partial reply in the transcript only and return without touching
+		// UI state, active sessions, workflow handoffs, pending sets, or recovery.
+		const isSupersededByReplacement =
+			activeProcessId !== undefined && activeProcessId !== end.processId;
+		const wasStoppedOrCancelled =
+			stoppedParticipantTurns.delete(end.processId) ||
+			(pRoundGen !== undefined && pRoundGen !== currentRoundGen);
+		if (isSupersededByReplacement || wasStoppedOrCancelled) {
+			await logStoppedParticipantOutput();
+			return;
+		}
+
 		// Show this participant is done working
 		events.participantState(groupChatId, participantName, 'idle');
 		clearActiveParticipantSession(groupChatId, participantName);
@@ -3139,11 +4186,12 @@ Review the agent responses above. Either:
 			finishParticipantTurn(groupChatId, participantName, launcher, {
 				operation: 'groupChat:spawnModeratorSynthesis',
 				notifyOnError: true,
+				expectedRoundGen: currentRoundGen,
 			});
 
-		// No output to log, so the participant is done immediately
+		// No output and no structured error -> participant is done immediately
 		const hasOutput = Boolean(end.rawOutput) || Boolean(end.text);
-		if (!hasOutput) {
+		if (!hasOutput && !end.agentError) {
 			await markAndMaybeSynthesize();
 			return;
 		}
@@ -3158,15 +4206,19 @@ Review the agent responses above. Either:
 		} catch (err) {
 			loadError = err;
 		}
+		if ((roundGeneration.get(groupChatId) ?? 0) !== currentRoundGen) return;
 
 		// A session_not_found error is recovered and retried - unless this IS already a
-		// recovery turn (no infinite loops)
+		// recovery turn (no infinite loops). Require an actual error/failure (exitCode != 0
+		// or null from hosted failures / undefined legacy) so healthy exit-0 prose discussing
+		// "session not found" never wipes a healthy participant session.
 		const isRecoverySession = end.processId.includes('-recovery-');
-		if (
-			loadError === undefined &&
-			!isRecoverySession &&
-			needsSessionRecovery(end.rawOutput ?? end.text ?? '', providerId)
-		) {
+		const isParticipantRecoveryError =
+			end.exitCode == null
+				? hasStructuredSessionNotFoundError(end.agentError, providerId) ||
+					needsSessionRecovery(end.rawOutput ?? end.text ?? '', providerId)
+				: isModeratorSessionRecoveryFailure(end, providerId);
+		if (loadError === undefined && !isRecoverySession && isParticipantRecoveryError) {
 			logger.info('[GroupChat] Session recovery needed', 'ProcessListener', {
 				groupChatId,
 				participantName,
@@ -3174,6 +4226,7 @@ Review the agent responses above. Either:
 
 			// Clears the stored provider session so the respawn starts fresh
 			await recovery.initiateSessionRecovery(groupChatId, participantName);
+			if ((roundGeneration.get(groupChatId) ?? 0) !== currentRoundGen) return;
 
 			if (launcher) {
 				// Tell the UI recovery is in progress
@@ -3182,7 +4235,12 @@ Review the agent responses above. Either:
 					`Session expired for ${participantName}. Creating a new session...`
 				);
 				try {
-					await respawnParticipantWithRecovery(groupChatId, participantName, launcher);
+					await respawnParticipantWithRecovery(
+						groupChatId,
+						participantName,
+						launcher,
+						currentRoundGen
+					);
 					// Not marked yet: the recovery turn's own end marks it
 				} catch (respawnErr) {
 					void captureException(respawnErr);
@@ -3204,11 +4262,27 @@ Review the agent responses above. Either:
 			return;
 		}
 
+		if (!hasOutput) {
+			await markAndMaybeSynthesize();
+			return;
+		}
+
 		// Normal processing: read the reply and route it
+		const commitParticipantWatermark = (replyText: string): void => {
+			if (provisionalWatermark === undefined) return;
+			if (end.agentError !== undefined) return;
+			if (end.exitCode !== undefined && end.exitCode !== 0) return;
+			if (replyText.startsWith('[This turn did not finish:')) return;
+			if ((roundGeneration.get(groupChatId) ?? 0) !== currentRoundGen) return;
+			const key = `${groupChatId}:${participantName}`;
+			const prev = participantLogWatermarks.get(key) ?? 0;
+			participantLogWatermarks.set(key, Math.max(prev, provisionalWatermark));
+		};
 		try {
 			if (loadError !== undefined) throw loadError;
 			const parsedText = end.text ?? end.readText?.(providerId) ?? '';
 			if (parsedText.trim()) {
+				commitParticipantWatermark(parsedText);
 				// Await the logging before marking: synthesis reads the log, and marking first
 				// would let it read before the response is written
 				await routeAgentResponse(groupChatId, participantName, parsedText);
@@ -3225,6 +4299,7 @@ Review the agent responses above. Either:
 			try {
 				const parsedText = end.text ?? end.readText?.(undefined) ?? '';
 				if (parsedText.trim()) {
+					commitParticipantWatermark(parsedText);
 					await routeAgentResponse(groupChatId, participantName, parsedText);
 				}
 				await markAndMaybeSynthesize();
@@ -3327,6 +4402,19 @@ Review the agent responses above. Either:
 
 		const participant = parseParticipantSessionId(processId);
 		if (participant) {
+			const pRoundGen = participantTurnRoundGen.get(processId);
+			const currentRoundGen = roundGeneration.get(participant.groupChatId) ?? 0;
+			const activeProcessId = getParticipantSessionId(
+				participant.groupChatId,
+				participant.participantName
+			);
+			if (
+				stoppedParticipantTurns.has(processId) ||
+				(pRoundGen !== undefined && pRoundGen !== currentRoundGen) ||
+				(activeProcessId !== undefined && activeProcessId !== processId)
+			) {
+				return;
+			}
 			try {
 				const updated = await updateParticipant(
 					participant.groupChatId,
@@ -3349,6 +4437,18 @@ Review the agent responses above. Either:
 		const moderator = processId.match(REGEX_MODERATOR_SESSION_TIMESTAMP);
 		if (moderator) {
 			const groupChatId = moderator[1];
+			// Reject late session announcements from stopped turns or turns launched before a reset.
+			const turnGen = moderatorTurnGeneration.get(processId);
+			const currentGen = moderatorSessionGeneration.get(groupChatId) ?? 0;
+			if (
+				stoppedModeratorTurns.has(processId) ||
+				(turnGen !== undefined ? turnGen !== currentGen : currentGen > 0)
+			) {
+				logger.debug(
+					`[GroupChat] Ignoring stale moderator session announcement for ${groupChatId} (turnGen=${String(turnGen)}, currentGen=${currentGen})`
+				);
+				return;
+			}
 			try {
 				await store.updateGroupChat(groupChatId, { moderatorAgentSessionId: agentSessionId });
 				events.moderatorSessionIdChanged(groupChatId, agentSessionId);
@@ -3393,8 +4493,8 @@ Review the agent responses above. Either:
 				let effectiveWindow = usage.contextWindow;
 				const windowReported = Number.isFinite(effectiveWindow) && effectiveWindow > 0;
 				let providerId = turnProviderId;
-				// The provider decides the fallback window and whether the snapshot is one call's usage.
-				if (!providerId && (!windowReported || usage.absoluteUsage)) {
+				// The provider decides the fallback window and how the tokens add up, so it is always needed.
+				if (!providerId) {
 					const chat = await loadGroupChat(groupChatId);
 					providerId = participant
 						? chat?.participants.find((p) => p.name === participant.participantName)?.agentId
@@ -3409,13 +4509,18 @@ Review the agent responses above. Either:
 							? getContextWindowForAgent(providerId)
 							: FALLBACK_CONTEXT_WINDOW;
 				}
-				const occupancy = resolveGaugeTokenStats(usage, providerId);
-				const totalContextTokens = calculateContextTokens({
-					inputTokens: occupancy.inputTokens ?? 0,
-					outputTokens: occupancy.outputTokens ?? 0,
-					cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
-					cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
-				});
+				const occupancy = resolveGaugeTokenStats(usage);
+				// The provider decides whether cached input is on top of the input or inside it.
+				const totalContextTokens = calculateContextTokens(
+					{
+						inputTokens: occupancy.inputTokens ?? 0,
+						outputTokens: occupancy.outputTokens ?? 0,
+						cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
+						cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
+						inputCacheWriteTokens: occupancy.inputCacheWriteTokens,
+					},
+					providerId as ToolType | undefined
+				);
 				const windowKnown = effectiveWindow > 0;
 				const fits = windowKnown && totalContextTokens <= effectiveWindow;
 
@@ -3455,12 +4560,17 @@ Review the agent responses above. Either:
 			});
 	}
 
-	/** A participant's output as it streams, for a peek panel. A moderator's is not shown. */
+	/** A participant's or the moderator's output as it streams, for its peek panel. */
 	function liveOutput(processId: string, chunk: string): void {
 		if (!processId.startsWith(GROUP_CHAT_PREFIX)) return;
 		const participant = parseParticipantSessionId(processId);
 		if (participant) {
 			events.participantLiveOutput(participant.groupChatId, participant.participantName, chunk);
+			return;
+		}
+		const moderatorChatId = parseModeratorSessionId(processId);
+		if (moderatorChatId) {
+			events.participantLiveOutput(moderatorChatId, MODERATOR_LIVE_OUTPUT_NAME, chunk);
 		}
 	}
 
@@ -3488,6 +4598,9 @@ Review the agent responses above. Either:
 		turnEnded,
 		autoRunCompleted,
 		noteActivity: noteGroupChatActivity,
+		notifyAgentIdle,
+		resetModeratorSessionState,
+		resetParticipantWatermark,
 		sessionAnnounced,
 		usageReported,
 		// Hosts must drain queued card writes before draining/releasing the backing store.

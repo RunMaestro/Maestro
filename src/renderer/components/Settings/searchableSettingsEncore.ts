@@ -357,6 +357,17 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-director-notes-computer-history',
+		requiresEncore: 'computerHistory',
+		encoreTile: 'directorNotes',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: "Use Computer History in the AI Overview (Director's Notes)",
+		description:
+			'Let the synopsis provider read your Computer History digests for a more informed AI Overview (off by default)',
+		keywords: ['computer history', 'digests', 'outside maestro', 'director', 'notes', 'privacy'],
+	},
+	{
 		id: 'encore-pianola',
 		tab: 'encore',
 		tabLabel: 'Plugins',
@@ -550,6 +561,16 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		keywords: ['quick chat', 'agent', 'primary agent', 'default agent'],
 	},
 	{
+		id: 'encore-quick-chat-model',
+		requiresEncore: 'quickChat',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Quick Chat Model and Effort',
+		description:
+			"The model and effort Quick Chat answers at: fast by default, the agent's own, or one you pick",
+		keywords: ['quick chat', 'model', 'effort', 'fast', 'light', 'speed', 'haiku', 'thinking'],
+	},
+	{
 		id: 'encore-quick-chat-default-tab',
 		requiresEncore: 'quickChat',
 		tab: 'encore',
@@ -646,12 +667,18 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		encoreTile: 'dataview',
 		tab: 'encore',
 		tabLabel: 'Plugins',
-		label: 'Dataview',
+		label: 'Obsidian Compatibility',
 		description:
-			'Render Obsidian Dataview queries as live tables, lists, and task lists in notes, the Document Graph, and chat',
+			'Render Dataview, DataviewJS, and Tasks blocks and note embeds, hide comments, open notes in Obsidian, and list every task of a vault',
 		keywords: [
 			'dataview',
 			'obsidian',
+			'obsidian tasks',
+			'tasks window',
+			'note embed',
+			'transclusion',
+			'comments',
+			'open in obsidian',
 			'dql',
 			'query',
 			'vault',

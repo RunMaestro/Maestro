@@ -163,6 +163,27 @@ export async function sweepOrphanTempFiles(filePath: string, now = Date.now()): 
 }
 
 /**
+ * {@link sweepOrphanTempFiles} in the background, now and once more later: a
+ * leftover too recent to judge at startup (a relaunch right after a crash) is
+ * looked at again once it is old enough, instead of at the next launch. Best
+ * effort, so a failure leaves the leftovers for that launch.
+ */
+export function sweepOrphanTempFilesNowAndLater(
+	filePath: string,
+	onRemoved: (removed: number) => void = () => {}
+): void {
+	const sweep = () =>
+		void sweepOrphanTempFiles(filePath).then(
+			(removed) => {
+				if (removed > 0) onRemoved(removed);
+			},
+			() => {}
+		);
+	sweep();
+	setTimeout(sweep, ORPHAN_TEMP_MIN_AGE_MS).unref?.();
+}
+
+/**
  * Per-chunk SHA-256 cache for immutable serialized session buffers.
  * The memoized encoder reuses the exact Uint8Array instance for every
  * unchanged session across saves, so caching each chunk's digest in a WeakMap
@@ -251,11 +272,19 @@ export interface DeferredWriteStore<T extends Record<string, any>> {
 	flushSync(): void;
 	/** Write pending revisions now and resolve when durable. For IPC and tests. */
 	flushAsync(): Promise<void>;
+	/**
+	 * Resolve once every async write already started has finished with the store's folder, stalled
+	 * ones included, and however it ended. Call it after `flushSync()` and before removing the folder.
+	 */
+	settled(): Promise<void>;
 }
+
+/** Told the top-level keys a write set or removed. */
+export type DeferredWriteListener = (keys: readonly string[]) => void;
 
 interface DeferredStoreTracker {
 	getRevision: () => number;
-	listeners: Set<() => void>;
+	listeners: Set<DeferredWriteListener>;
 }
 
 const deferredStoreTrackers = new WeakMap<object, DeferredStoreTracker>();
@@ -273,15 +302,44 @@ export function getDeferredStoreWriteRevision(store: unknown): number | null {
 /**
  * Subscribe to synchronous write notifications on a store wrapped by
  * {@link deferStoreWrites}. Returns an unsubscribe function, or `null` when
- * `store` is not deferred.
+ * `store` is not deferred. To follow one key, use `onStoreKeyWrite()` in `store-watch.ts`.
  */
-export function onDeferredStoreWrite(store: unknown, listener: () => void): (() => void) | null {
+export function onDeferredStoreWrite(
+	store: unknown,
+	listener: DeferredWriteListener
+): (() => void) | null {
 	if (!store || typeof store !== 'object') return null;
 	const tracker = deferredStoreTrackers.get(store);
 	if (!tracker) return null;
 	tracker.listeners.add(listener);
 	return () => {
 		tracker.listeners.delete(listener);
+	};
+}
+
+/**
+ * Wrap a store's `deserialize` so the document its constructor parses can seed
+ * {@link deferStoreWrites}. `take` hands that document over once and lets go of it: conf keeps
+ * `deserialize` for the life of the store, so a document left here stays in memory as loaded at
+ * launch, with every row a tab parks later.
+ */
+export function captureParsedDocument<T extends object>(
+	deserialize: (value: string) => T
+): { deserialize: (value: string) => T; take: () => T | null } {
+	let captured: T | null = null;
+	let active = true;
+	return {
+		deserialize: (value) => {
+			const parsed = deserialize(value);
+			if (active) captured = parsed;
+			return parsed;
+		},
+		take: () => {
+			const document = captured;
+			captured = null;
+			active = false;
+			return document;
+		},
 	};
 }
 
@@ -325,16 +383,16 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	let documentRevision = 0;
 	let durableRevision = 0;
 	let writeInFlight: Promise<void> | null = null;
-	const writeListeners = new Set<() => void>();
+	const writeListeners = new Set<DeferredWriteListener>();
 	deferredStoreTrackers.set(store, {
 		getRevision: () => documentRevision,
 		listeners: writeListeners,
 	});
 
-	function notifyWriteListeners(): void {
+	function notifyWriteListeners(keys: readonly string[]): void {
 		for (const listener of [...writeListeners]) {
 			try {
-				listener();
+				listener(keys);
 			} catch (err) {
 				logger.error(
 					`Deferred store write listener failed: ${(err as Error)?.message}`,
@@ -349,19 +407,9 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	// entire multi-MB byte copy of maestro-sessions.json in RAM.
 	let committedDigest: Buffer | null = null;
 
-	// Best-effort cleanup; a failure leaves the leftovers for the next launch. A
-	// leftover too recent to judge at startup (a relaunch right after a crash) is
-	// looked at again once it is old enough, instead of at the next launch.
-	const sweep = () =>
-		void sweepOrphanTempFiles(store.path).then(
-			(removed) => {
-				if (removed > 0)
-					logger.info(`Removed ${removed} orphaned temp file(s) beside ${store.path}`, 'Sessions');
-			},
-			() => {}
-		);
-	sweep();
-	setTimeout(sweep, ORPHAN_TEMP_MIN_AGE_MS).unref?.();
+	sweepOrphanTempFilesNowAndLater(store.path, (removed) =>
+		logger.info(`Removed ${removed} orphaned temp file(s) beside ${store.path}`, 'Sessions')
+	);
 
 	/** Mark the current revision dirty and arrange a future ordered drain. */
 	function scheduleWrite(delayMs: number = WRITE_COALESCE_MS): void {
@@ -410,6 +458,13 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	/** Writes past `WRITE_STALL_MS` whose promise has still not settled. */
 	let stalledWrites = 0;
 
+	/** Every async write still touching the folder, whether or not the drain waits for it. */
+	const openWrites = new Set<Promise<boolean>>();
+
+	async function settled(): Promise<void> {
+		while (openWrites.size > 0) await Promise.allSettled(openWrites);
+	}
+
 	/**
 	 * One atomic write of `data` (revision `revision`), no longer waited for after `WRITE_STALL_MS`.
 	 * Moving on is safe: a write commits with a synchronous rename, and only while its revision is
@@ -431,6 +486,9 @@ export function deferStoreWrites<T extends Record<string, any>>(
 				committedDigest = digest;
 			}
 		);
+		openWrites.add(attempt);
+		const closed = () => void openWrites.delete(attempt);
+		attempt.then(closed, closed);
 		const clock = createAwakeClock();
 		try {
 			return await Promise.race([
@@ -474,10 +532,13 @@ export function deferStoreWrites<T extends Record<string, any>>(
 			return;
 		}
 		const code = (err as NodeJS.ErrnoException)?.code;
-		if (code && RECOVERABLE_WRITE_CODES.has(code)) {
-			// Transient - the disk is full or fds are exhausted. Keep the document
-			// dirty and retry; the renderer's next flush would re-dirty it anyway,
-			// but an idle app must not silently drop the last write.
+		// On Windows, AV scanners and search indexers transiently hold rename targets
+		// open and surface EPERM/EACCES instead of EBUSY.
+		const isTransientWindowsLock =
+			process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES');
+		if (code && (RECOVERABLE_WRITE_CODES.has(code) || isTransientWindowsLock)) {
+			// Transient - the disk is full, fds are exhausted, or Windows locked the target.
+			// Keep the document dirty and retry; an idle app must not silently drop the last write.
 			logger.warn(`Deferred store write failed (${code}), retrying`, 'Sessions');
 			scheduleWrite(WRITE_RETRY_MS);
 			return;
@@ -608,7 +669,9 @@ export function deferStoreWrites<T extends Record<string, any>>(
 		}
 		documentRevision += 1;
 		scheduleWrite();
-		notifyWriteListeners();
+		notifyWriteListeners(
+			typeof keyOrObject === 'string' ? [keyOrObject] : Object.keys(keyOrObject)
+		);
 	});
 
 	patch('delete', (key: string) => {
@@ -618,17 +681,25 @@ export function deferStoreWrites<T extends Record<string, any>>(
 		document = next;
 		documentRevision += 1;
 		scheduleWrite();
-		notifyWriteListeners();
+		notifyWriteListeners([key]);
 	});
 
 	patch('clear', () => {
+		const keys = Object.keys(document);
 		document = {};
 		documentRevision += 1;
 		scheduleWrite();
-		notifyWriteListeners();
+		notifyWriteListeners(keys);
 	});
 
 	patch('has', (key: string) => key in document);
+
+	// conf's `onDidChange` reads the value once as a baseline and keeps it until its `change` event.
+	// The patched `set` never emits that event, so conf's version would never call back and would pin
+	// the document loaded at launch: every row of every tab, and the byte memo of every agent version
+	// a tab of it was encoded in. Keep that silence without the baseline. To hear about writes, use
+	// `onStoreKeyWrite()` or `watchStoreValue()` in `store-watch.ts`.
+	patch('onDidChange', () => () => {});
 
 	return {
 		store,
@@ -636,5 +707,6 @@ export function deferStoreWrites<T extends Record<string, any>>(
 			durableRevision < documentRevision || writeTimer !== null || writeInFlight !== null,
 		flushSync,
 		flushAsync,
+		settled,
 	};
 }

@@ -3,7 +3,9 @@ import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConf
 import type {
 	ProviderMigrationState,
 	HistoryTranslationMapping,
+	ProjectKnowledge,
 } from '../../shared/maestro-lib/translation/types';
+import type { ParkedTranscript } from '../../shared/parkedTranscript';
 import type { BrowserTab } from '../../shared/browserPage';
 import type { SymphonySessionMetadata } from '../../shared/symphony-types';
 import type { LogEntrySource } from '../../shared/maestro-lib/store/transcript';
@@ -179,6 +181,8 @@ export interface WizardGeneratedDocument {
 export interface SessionWizardState {
 	/** Whether wizard is currently active */
 	isActive: boolean;
+	/** A web client's copy of a wizard that runs on the desktop. Set only by the receiving side. */
+	mirrored?: boolean;
 	/** Whether the wizard is performing first-load initialization (fetching docs, parsing intent) */
 	isInitializing?: boolean;
 	/** Whether waiting for AI response */
@@ -225,6 +229,8 @@ export interface SessionWizardState {
 	agentSessionId?: string;
 	/** Subfolder name where documents were saved (e.g., "Maestro-Marketing") - used for tab naming */
 	subfolderName?: string;
+	/** Whether the documents are written as a Crew-compatible playbook */
+	crewCompatible?: boolean;
 
 	// Thinking display state
 	/** Whether to show AI thinking content instead of filler phrases */
@@ -807,9 +813,10 @@ export interface BatchRunState {
 	// Overall progress (grows as reset docs add tasks back)
 	totalTasksAcrossAllDocs: number;
 	completedTasksAcrossAllDocs: number;
-	// Checked tasks the documents already held at START_BATCH. They count toward
-	// percent complete but took no time in this run, so the ETA subtracts them
-	// before computing pace (see `estimateAutoRunEta`).
+	// Checked tasks the documents already held when the run first started, before
+	// any restart it was resumed after. They count toward percent complete but took
+	// no time in this run, so the ETA subtracts them before computing pace (see
+	// `estimateAutoRunEta`). Unset when a resumed run's saved entry had no count.
 	initialCompletedTasks?: number;
 
 	// Loop mode
@@ -860,6 +867,8 @@ export interface BatchRunState {
 	// meaningful when `goalMode` is true; in document/task mode they stay at their
 	// defaults and are ignored. See src/shared/goalDriven/types.ts.
 	goalMode?: boolean; // True when this run is pursuing a free-text goal (not documents)
+	goalText?: string; // The goal being pursued, as the user wrote it. Absent on a mirror of an older host
+	goalExitCriteria?: string; // What "done" looks like, as the user wrote it
 	goalProgress?: number; // Latest self-reported progress toward the goal (0-100)
 	goalRationale?: string; // One-line rationale accompanying the latest progress report
 	goalIteration?: number; // Goal loops finished so far (0 while the first loop runs)
@@ -1069,6 +1078,13 @@ export interface AITab {
 	 */
 	deletedEntryIds?: string[];
 	/**
+	 * Set while this idle hidden tab's transcript is a file on disk and not in `logs`. Rows in `logs`
+	 * beside it are new ones, never the whole conversation. Read it through
+	 * `isTranscriptParked()` / `tabHasTranscript()`, and bring the rows back with
+	 * `ensureTabTranscript()`. See `docs/agent-guides/PARKED-TRANSCRIPTS.md`.
+	 */
+	parkedTranscript?: ParkedTranscript;
+	/**
 	 * On a hosted agent's tab: opened here while its host was not connected
 	 * (`openHostedTabOrHere()`), and not yet made on the host. It is made there under this id when
 	 * the link is back or at its first send (`createPendingHostTab()`); the host's first report of
@@ -1077,8 +1093,9 @@ export interface AITab {
 	pendingHostTab?: boolean;
 	/**
 	 * Set on a tab Quick Chat created (the hotkey-summoned floating chat window,
-	 * see src/shared/quickChat.ts). An ephemeral Quick Chat tab is also `hidden`
-	 * and is deleted when the next chat starts; a kept one is an ordinary tab.
+	 * see src/shared/quickChat.ts), or reopened. It is also `hidden` until the
+	 * user keeps or opens it. A hidden one is deleted when the next chat starts,
+	 * except a day's tab (src/shared/quickChatDaily.ts); a kept one is ordinary.
 	 * Replies on these tabs never raise a completion toast: the user is reading
 	 * them in the Quick Chat window.
 	 */
@@ -1548,7 +1565,7 @@ export interface Session {
 	providerMigration?: ProviderMigrationState;
 	providerTranslationQueuedOrigins?: Record<string, ToolType>;
 	providerTranslationHistoryMappings?: HistoryTranslationMapping[];
-	providerTranslationKnowledgeDirectory?: string;
+	projectKnowledge?: ProjectKnowledge;
 	providerTranslationTabInventory?: Array<
 		Pick<AITab, 'id' | 'agentSessionId' | 'nativeSessionBinding' | 'providerSessions'>
 	>;
@@ -1560,6 +1577,8 @@ export interface Session {
 	 * and can be promoted to a long-lasting agent at any time.
 	 */
 	sessionKind?: 'agent' | 'conversation';
+	/** Browser tabs load through the machine the agent runs on. Unset means on; only `false` is stored. */
+	remoteBrowserTunnel?: boolean;
 	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
 	archivedAt?: number;
 	/** Browser-only marker. Main restores omitted content on every partial save. */
@@ -2078,6 +2097,14 @@ export interface DirectorNotesSettings {
 	 * `progress` narrative section measuring distance to the target.
 	 */
 	idealEndState?: string;
+	/**
+	 * Let the synopsis provider read the Computer History digests of the window,
+	 * so every section draws on them. Undefined counts as off, and it has
+	 * no effect while Computer History itself is off. Only the desktop app or the
+	 * CLI can change it or get such a synopsis: screen history never reaches a
+	 * browser.
+	 */
+	includeComputerHistory?: boolean;
 	/** Custom path to the agent binary */
 	customPath?: string;
 	/** Custom arguments for the agent */

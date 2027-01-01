@@ -34,6 +34,8 @@ Each subscription has a unique `name`, an `event` type, an `enabled` flag, a `pr
 | `plugin.event`        | Durable event emitted by an installed Maestro plugin                                          | `plugin_event`                                                                                                 |
 | `presence.return`     | The user comes back to the machine (unlock, or first input after going idle) after an absence | `away_minutes` (minimum absence, default 10), `settle_minutes` (0 = fire immediately)                          |
 | `presence.leave`      | The user has been away from the machine for `away_minutes` (locked, idle, or switched out)    | `away_minutes` (default 10)                                                                                    |
+| `system.wake`         | The computer running Maestro wakes from sleep                                                 | `min_sleep_minutes` (shortest sleep that fires, default 1)                                                     |
+| `agent.idle`          | The owning agent has no turn, Auto Run, queued message or Cue run for `idle_minutes`          | `idle_minutes` (default 1)                                                                                     |
 
 ### Scheduled Tasks (one-shot and repeating)
 
@@ -396,6 +398,10 @@ A subscription never overlaps itself in either lane.
 
 Presence is measured on the machine running Maestro, never on an SSH remote. Reach for it when the user says "when I get back", "when I sit down", "when I step away", or "when I leave my desk" - not for a fixed clock time, which is `time.scheduled`. A `presence.leave` is cancelled by a sleep that covers the `away_minutes` mark; a short sleep before the mark does not cancel it. With `settle_minutes`, a return waits that long and is dropped if the user locks or goes idle again first, so a quick glance at the screen does not fire it.
 
+**`system.wake`:** `{{CUE_SLEEP_MINUTES}}`, `{{CUE_SLEPT_AT}}` (ISO timestamp). It is about the machine; use `presence.return` when the user means "when I get back". Missed timers are already replayed on wake without it.
+
+**`agent.idle`:** `{{CUE_IDLE_MINUTES}}`, `{{CUE_IDLE_SINCE}}` (ISO timestamp). Fires once each time the agent goes from working to idle. Work it starts, and the chain after it, does not re-arm it, so it gives one step per piece of outside work and is not a way to loop. For a loop, use `time.heartbeat` or an Auto Run.
+
 ### CLI
 
 ```bash
@@ -421,7 +427,7 @@ Presence is measured on the machine running Maestro, never on an SSH remote. Rea
 # Manage global settings, desktop engine toggle, active runs, backups, and pipeline renames
 {{MAESTRO_CLI_PATH}} cue settings get|set [--max-concurrent <n>] [--json]
 {{MAESTRO_CLI_PATH}} cue engine enable|disable [--json]
-{{MAESTRO_CLI_PATH}} cue run list|stop <run-id>|stop-all [--json]
+{{MAESTRO_CLI_PATH}} cue run list|show <run-id>|stop <run-id>|stop-all [--json]
 {{MAESTRO_CLI_PATH}} cue backup create|list|inspect <id>|diff <id>|restore <id> [--file <rel>|--all]|delete <id> [--json]
 {{MAESTRO_CLI_PATH}} cue pipeline rename <old-name> <new-name> [--json]
 
@@ -432,7 +438,7 @@ Presence is measured on the machine running Maestro, never on an SSH remote. Rea
 
 Pass `--source-agent-id {{AGENT_ID}}` so a subscription with `cli_output` can route its result back to you as a reply.
 
-"Pause the X pipelines", "stop everything in the SANS group", "turn the Bench Lab automation back on" are `cue suspend` / `cue resume`. Suspend switches `enabled: false` onto every subscription of each selected pipeline, in every cue.yaml it spans, without deleting anything; resume switches them all back on, including one that was off before the suspend. An agent owns a pipeline when it declares the most of its subscriptions, the same grouping the Pipeline List's By agent view shows. Run `cue pipelines` first when the user's wording could name several pipelines, and `--dry-run` to show what would change. For one subscription inside a pipeline, use `cue disable <name>` instead.
+"Pause the X pipelines", "stop everything in the Web group", "turn the Checkout UI automation back on" are `cue suspend` / `cue resume`. Suspend switches `enabled: false` onto every subscription of each selected pipeline, in every cue.yaml it spans, without deleting anything; resume switches them all back on, including one that was off before the suspend. An agent owns a pipeline when it declares the most of its subscriptions, the same grouping the Pipeline List's By agent view shows. Run `cue pipelines` first when the user's wording could name several pipelines, and `--dry-run` to show what would change. For one subscription inside a pipeline, use `cue disable <name>` instead.
 
 `cue list --json` reports each subscription's `health`: `failing` once it failed `settings.failure_alert_threshold` runs in a row (default 3) on that agent, `ok` again after a run succeeds. A `failureStreak` object (count, first and last failure time, last error) appears from the first failure. Check it before you say a pipeline works.
 

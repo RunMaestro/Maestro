@@ -1,5 +1,7 @@
 import { useCallback } from 'react';
 import type { LogEntry } from '../../types';
+import { isTranscriptParked } from '../../../shared/parkedTranscript';
+import { TRANSCRIPT_NOT_LOADED } from '../../services/parkedTranscripts';
 import {
 	createTabAtPosition,
 	getTabDisplayName,
@@ -30,6 +32,11 @@ export function useForkConversation() {
 
 		const sourceTab = getActiveTab(session);
 		if (!sourceTab) return;
+		if (isTranscriptParked(sourceTab)) {
+			// Only the newest rows are here. A fork would leave out the conversation before them.
+			notifyToast({ type: 'error', title: 'Cannot Fork', message: TRANSCRIPT_NOT_LOADED });
+			return;
+		}
 
 		// 1. Resolve the raw log index from the log ID.
 		//    The caller passes a log ID (not a visual index) so that search-filtering

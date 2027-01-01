@@ -345,7 +345,7 @@ export const GraphLegend = memo(function GraphLegend({
 }: GraphLegendProps) {
 	return (
 		<div
-			className="graph-legend absolute top-0 left-0 h-full overflow-y-auto shadow-xl animate-in slide-in-from-left duration-200"
+			className="graph-legend phone:!w-full absolute top-0 left-0 h-full overflow-y-auto shadow-xl animate-in slide-in-from-left duration-200"
 			style={{
 				backgroundColor: theme.colors.bgActivity,
 				borderRight: `1px solid ${theme.colors.border}`,

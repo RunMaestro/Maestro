@@ -262,11 +262,11 @@ export function AICommandsPanel({
 				)}
 			</div>
 
-			<div className="flex items-center justify-between gap-2">
+			<div className="flex items-center justify-between gap-2 phone:flex-wrap">
 				{!isCreating ? (
 					<button
 						onClick={() => setIsCreating(true)}
-						className="flex items-center gap-2 px-4 py-2 rounded text-sm font-medium transition-all"
+						className="flex items-center gap-2 px-4 py-2 rounded text-sm font-medium whitespace-nowrap transition-all"
 						style={{
 							backgroundColor: theme.colors.accent,
 							color: theme.colors.accentForeground,
@@ -289,6 +289,7 @@ export function AICommandsPanel({
 							activeQuery ? `${visibleCommands.length} of ${customAICommands.length}` : undefined
 						}
 						width={260}
+						className="phone:basis-full"
 					/>
 				)}
 			</div>
@@ -394,7 +395,7 @@ export function AICommandsPanel({
 							badges={
 								cmd.isBuiltIn ? (
 									<span
-										className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-medium"
+										className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-medium whitespace-nowrap"
 										style={{
 											backgroundColor: theme.colors.bgActivity,
 											color: theme.colors.textDim,

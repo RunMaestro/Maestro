@@ -76,6 +76,7 @@ export function TourWelcome({ theme, onStartTour, onSkip }: TourWelcomeProps): J
 
 			{/* Keyboard hint */}
 			<div
+				data-shortcut-hint=""
 				className="px-5 py-2 border-t text-center"
 				style={{
 					borderColor: theme.colors.border,

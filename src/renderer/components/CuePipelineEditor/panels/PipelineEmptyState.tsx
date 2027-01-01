@@ -17,7 +17,6 @@ import { Zap, Plus } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { Spinner } from '../../ui/Spinner';
 import { EmptyStatePlaceholder } from '../../ui/EmptyStatePlaceholder';
-import { PATRON_ART } from '../../../constants/patronArt';
 
 const DRAWER_OPEN_DELAY_MS = 50;
 
@@ -76,7 +75,7 @@ function PipelineEmptyStateInner({
 			{pipelineCount === 0 ? (
 				<EmptyStatePlaceholder
 					theme={theme}
-					art={PATRON_ART.cue}
+					icon={<Zap className="w-7 h-7" />}
 					title="Waiting for your cue"
 					titleTone="heading"
 					description="Build event-driven automations by connecting triggers to agents"

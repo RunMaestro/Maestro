@@ -39,6 +39,8 @@ import {
 	settleAgentStateFromTabs,
 	settleTabThinkingState,
 } from '../../utils/tabHelpers';
+import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../../shared/parkedTranscript';
+import { ensureTabTranscript } from '../../services/parkedTranscripts';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { generateId } from '../../utils/ids';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
@@ -148,6 +150,7 @@ function remoteLaunchSettings(session: Session, tab: Session['aiTabs'][number]) 
 	const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(tab, session);
 	return {
 		codexTransport: session.codexTransport,
+		harnessControlMode: session.harnessControlMode,
 		cwd: session.cwd,
 		sessionCustomPath: session.customPath,
 		sessionCustomArgs: session.customArgs,
@@ -474,6 +477,13 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				reportDelivery(false, HOST_CANNOT_GUARD_REASON);
 				return;
 			}
+			if (ifLastMessageId !== undefined && targetTab && isTranscriptParked(targetTab)) {
+				// The last message is in the tab's file. Unread, it can prove nothing.
+				if (!(await ensureTabTranscript(sessionId, targetTab.id))) {
+					reportDelivery(false, PARKED_TRANSCRIPT_UNREADABLE);
+					return;
+				}
+			}
 			if (hasMovedOn()) {
 				reportDelivery(false, LAST_MESSAGE_CHANGED_REASON);
 				return;
@@ -504,6 +514,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			const sendToHost = async (namesTab = false) => {
 				let refusal: string | undefined;
 				const receipt = await sendHostedTurn(session, writeTabId, command, images ?? [], {
+					automated: true,
 					...(namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}),
 					onRefused: (message) => {
 						refusal = message;
@@ -1194,10 +1205,12 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 	const handleQuickActionsToggleRemoteControl = useCallback(async () => {
 		await toggleGlobalLive();
 		if (isLiveMode) {
-			setSuccessFlashNotification('Remote Control: OFFLINE - See indicator at top of left panel');
+			setSuccessFlashNotification(
+				'Remote Control: OFFLINE - See the radio icon at top of left panel'
+			);
 		} else {
 			setSuccessFlashNotification(
-				'Remote Control: LIVE - See LIVE indicator at top of left panel for QR code'
+				'Remote Control: LIVE - Click the green radio icon at top of left panel for QR code'
 			);
 		}
 		setTimeout(() => setSuccessFlashNotification(null), 4000);

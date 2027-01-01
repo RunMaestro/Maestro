@@ -9,7 +9,6 @@ import React, {
 	memo,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Loader2 } from 'lucide-react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import type { AITab, LogEntry } from '../../types';
 import type { TerminalOutputProps } from './types';
@@ -57,6 +56,8 @@ import {
 } from './utils/groupSubagentToolLogs';
 import { buildRenderedIdMap } from './utils/renderedLogIds';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { isWebKitEngine } from '../../utils/platformUtils';
+import { useDeferredRestoreRows } from './hooks/useDeferredRestoreRows';
 import {
 	deleteCachedTabTail,
 	readCachedTabTail,
@@ -446,10 +447,13 @@ const INITIAL_VISIBLE_LOG_COUNT = 10;
 import { useUIStore } from '../../stores/uiStore';
 import { jumpToElement } from '../../utils/jumpHighlight';
 import { isSharedConversation, steerJoinsRunningTurn } from '../../utils/logEntries';
-import { LogItem } from './components/LogItem';
+import { DeferredLogRow, LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from '../ui/ScrollToBottomButton';
 import { MessagePinsPanel } from './components/MessagePinsPanel';
+import { TranscriptLoadNotice } from './components/TranscriptLoadNotice';
+import { ensureTabTranscript, useTranscriptLoadFailure } from '../../services/parkedTranscripts';
+import { isTranscriptParked } from '../../../shared/parkedTranscript';
 import { toggleMessagePin } from '../../services/messagePins';
 import { resolvePinnedRows } from '../../../shared/messagePins';
 import { StudioEmptyState } from './components/StudioEmptyState';
@@ -465,7 +469,10 @@ import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { useTerminalOutputScroll } from './hooks/useTerminalOutputScroll';
-import type { TranscriptScrollAnchor } from './utils/transcriptScrollAnchor';
+import {
+	captureTranscriptScrollAnchor,
+	type TranscriptScrollAnchor,
+} from './utils/transcriptScrollAnchor';
 import {
 	clearSavedScrollWindow,
 	hasSavedScrollWindow,
@@ -676,6 +683,9 @@ export const TerminalOutput = memo(
 		const activeLogs = activeTab?.logs ?? EMPTY_LOGS;
 		const transcriptDeferred =
 			!!activeTab && !!session.deferredContent?.tabIds.includes(activeTab.id);
+		// The rows are in a file on this machine: on their way, or refused with a reason.
+		const transcriptParked = !!activeTab && isTranscriptParked(activeTab);
+		const transcriptFailure = useTranscriptLoadFailure(session.id, activeTab?.id);
 		const activeTabIdForCache = activeTab?.id ?? '';
 		const cacheKey = `${session.id}::${activeTabIdForCache}`;
 		const [cachedPreview, setCachedPreview] = useState<{
@@ -737,7 +747,8 @@ export const TerminalOutput = memo(
 			syncTabKey ? Boolean(s.externalSyncByTab[syncTabKey]?.refreshing) : false
 		);
 		const isConversationLoading =
-			(transcriptDeferred && effectiveLogs.length === 0) ||
+			((transcriptDeferred || (transcriptParked && !transcriptFailure)) &&
+				effectiveLogs.length === 0) ||
 			(externalSyncRefreshing && effectiveLogs.length === 0);
 		// Tool visibility is independent of the Thinking toggle. Reading the
 		// reasoning chain and watching tool activity are separate appetites: a tab
@@ -978,6 +989,27 @@ export const TerminalOutput = memo(
 			recollapseDelayMs: RECOLLAPSE_IDLE_MS,
 		});
 
+		// The restored window can be the whole transcript. Draw the rows around the
+		// reader now and the rest on idle ticks (#2500). Not on WebKit: it does not
+		// correct scrollTop when a row above the viewport changes height.
+		const restoresRows =
+			restoreInitialCount !== undefined &&
+			!isShowingPreview &&
+			filteredLogs.length > 0 &&
+			!isWebKitEngine();
+		const { pendingRowIds, drawAround, drawInView, drawRows } = useDeferredRestoreRows({
+			conversationKey,
+			getRestoredRowIds: restoresRows
+				? () => filteredLogs.slice(-restoreInitialCount).map((log) => log.id)
+				: null,
+			anchorId: effectiveInitialScrollAnchor?.logId,
+			getViewportRowId: () =>
+				scrollContainerRef.current
+					? captureTranscriptScrollAnchor(scrollContainerRef.current)?.logId
+					: undefined,
+			drawAll: outputSearchOpen,
+		});
+
 		const logStartIndexRef = useRef(logStartIndex);
 		logStartIndexRef.current = logStartIndex;
 		const filteredLogsLengthRef = useRef(filteredLogs.length);
@@ -1199,7 +1231,7 @@ export const TerminalOutput = memo(
 				expandLogWindow();
 				return;
 			}
-			if (!readOnly && !transcriptDeferred && !isShowingPreview) {
+			if (!readOnly && !transcriptDeferred && !transcriptParked && !isShowingPreview) {
 				handleBeforeBackfill();
 				historyBackfill.loadEarlier();
 			}
@@ -1208,6 +1240,7 @@ export const TerminalOutput = memo(
 			expandLogWindow,
 			readOnly,
 			transcriptDeferred,
+			transcriptParked,
 			isShowingPreview,
 			handleBeforeBackfill,
 			historyBackfill.loadEarlier,
@@ -1286,9 +1319,9 @@ export const TerminalOutput = memo(
 			if (pendingLogJump.sessionId !== session.id) return;
 			// Wait for the tab switch to land before hunting for the entry.
 			if (!activeTab || pendingLogJump.tabId !== activeTab.id) return;
-			// Wait for deferred web-desktop transcript content to load before consuming the jump.
+			// Wait for a transcript that is not here yet (deferred or parked) before consuming the jump.
 			if (
-				session.deferredContent?.tabIds?.includes(activeTab.id) &&
+				(transcriptDeferred || transcriptParked) &&
 				!activeLogs.some((l) => l.id === pendingLogJump.logId)
 			) {
 				return;
@@ -1304,6 +1337,7 @@ export const TerminalOutput = memo(
 			// on a long transcript, so pull the entry in now instead of racing it.
 			const targetIndex = filteredLogs.findIndex((l) => l.id === renderedId);
 			if (targetIndex >= 0) revealLogIndex(targetIndex);
+			drawAround(renderedId);
 
 			jumpInFlightRef.current = true;
 			const releaseJump = () => {
@@ -1312,7 +1346,9 @@ export const TerminalOutput = memo(
 			const cancel = jumpToElement(
 				() => {
 					const target = Array.from(
-						scrollContainerRef.current?.querySelectorAll<HTMLElement>('[data-log-id]') ?? []
+						scrollContainerRef.current?.querySelectorAll<HTMLElement>(
+							'[data-log-id]:not([data-deferred-row])'
+						) ?? []
 					).find((el) => el.getAttribute('data-log-id') === renderedId);
 					if (target) {
 						// Expand any folded Studio turn activity or thinking <details>
@@ -1360,6 +1396,7 @@ export const TerminalOutput = memo(
 			pauseForJump,
 			filteredLogs,
 			revealLogIndex,
+			drawAround,
 		]);
 
 		// TerminalOutput only handles AI mode; terminal mode renders via TerminalView
@@ -1506,6 +1543,13 @@ export const TerminalOutput = memo(
 						)}
 					</div>
 				)}
+				{transcriptParked && transcriptFailure && activeTab && (
+					<TranscriptLoadNotice
+						theme={theme}
+						reason={transcriptFailure}
+						onRetry={() => void ensureTabTranscript(session.id, activeTab.id)}
+					/>
+				)}
 				{/* Output Search */}
 				{outputSearchOpen && (
 					<OutputSearchBar
@@ -1568,7 +1612,11 @@ export const TerminalOutput = memo(
 						// still arrives as a prop because individual rows override it.
 						fontSize: 'var(--maestro-size-chat, inherit)',
 					}}
-					onScroll={handleScroll}
+					onScroll={(e) => {
+						// First: it reads where the scroll landed, before drawn rows change heights.
+						handleScroll();
+						drawInView(e.currentTarget);
+					}}
 					onContextMenu={handleTranscriptContextMenu}
 					// The input events that prove a scroll is the user's. `scroll` itself
 					// cannot: this component writes `scrollTop` on every frame of a restore
@@ -1615,7 +1663,7 @@ export const TerminalOutput = memo(
 										className="flex items-center justify-center gap-2 py-3 text-xs"
 										style={{ color: theme.colors.textDim }}
 									>
-										<Loader2 className="w-3.5 h-3.5 animate-spin" />
+										<Spinner size={14} decorative />
 										Loading earlier messages...
 									</div>
 								)}
@@ -1684,6 +1732,9 @@ export const TerminalOutput = memo(
 										log.agentError.timestamp === activeTab?.agentError?.timestamp
 									) {
 										return null;
+									}
+									if (pendingRowIds?.has(log.id)) {
+										return <DeferredLogRow key={log.rowKey ?? log.id} log={log} index={index} />;
 									}
 									return (
 										<LogItem
@@ -1783,6 +1834,10 @@ export const TerminalOutput = memo(
 												logs={block.logs}
 												isRunning={block.isRunning}
 												durationMs={block.durationMs}
+												onToggled={() => {
+													if (scrollContainerRef.current) drawInView(scrollContainerRef.current);
+												}}
+												onPeek={drawRows}
 											>
 												{block.items.map((item) =>
 													renderLogItem(
@@ -1805,11 +1860,13 @@ export const TerminalOutput = memo(
 						{studio &&
 							session.inputMode === 'ai' &&
 							!isConversationLoading &&
+							!transcriptParked &&
 							filteredLogs.length === 0 &&
 							!session.executionQueue?.length && (
 								<StudioEmptyState
 									theme={theme}
 									sessionId={session.id}
+									tabId={activeTab?.id}
 									sshRemoteId={pathPickerRemoteId(session)}
 									isConversation={isConversationSession(session)}
 									canChangeFolder={

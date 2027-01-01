@@ -11,12 +11,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockMaestro = {
 	agents: {
 		get: vi.fn(),
+		getConfig: vi.fn(async () => ({})),
 	},
 	process: {
 		spawn: vi.fn(),
 		onData: vi.fn(() => vi.fn()),
 		onExit: vi.fn(() => vi.fn()),
 		onAgentError: vi.fn(() => vi.fn()),
+		onSessionId: vi.fn(() => vi.fn()),
 		kill: vi.fn().mockResolvedValue(undefined),
 		onThinkingChunk: vi.fn(() => vi.fn()),
 		onToolExecution: vi.fn(() => vi.fn()),
@@ -33,6 +35,7 @@ import {
 	endInlineWizardConversation,
 	sendWizardMessage,
 } from '../../../renderer/services/inlineWizardConversation';
+import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../../../renderer/utils/claudeWizard';
 
 describe('inlineWizardConversation', () => {
 	beforeEach(() => {
@@ -83,8 +86,11 @@ describe('inlineWizardConversation', () => {
 			// Also verify --include-partial-messages is present
 			expect(spawnCall.args).toContain('--include-partial-messages');
 
-			// Verify read-only tools restriction
+			// Reading is pre-approved; the shell and file-writing tools are denied
 			expect(spawnCall.args).toContain('--allowedTools');
+			expect(spawnCall.args).toEqual(expect.arrayContaining([...CLAUDE_WIZARD_INTERVIEW_ARGS]));
+			// Plan mode would park a TUI interview on a permission dialog
+			expect(spawnCall.args).not.toContain('--permission-mode');
 
 			// Clean up - simulate exit
 			const exitCallback = mockMaestro.process.onExit.mock.calls[0][0];
@@ -286,7 +292,7 @@ describe('inlineWizardConversation', () => {
 			await messagePromise;
 		});
 
-		it('should apply Copilot read-only wizard args and parse final_answer responses', async () => {
+		it('should ask for a read-only Copilot turn and parse final_answer responses', async () => {
 			const mockAgent = {
 				id: 'copilot-cli',
 				available: true,
@@ -297,6 +303,7 @@ describe('inlineWizardConversation', () => {
 					'--deny-tool=write,shell,memory,github',
 					'--no-ask-user',
 				],
+				readOnlyCliEnforced: true,
 			};
 			mockMaestro.agents.get.mockResolvedValue(mockAgent);
 			mockMaestro.process.spawn.mockResolvedValue(undefined);
@@ -312,13 +319,9 @@ describe('inlineWizardConversation', () => {
 			await new Promise((resolve) => setTimeout(resolve, 10));
 
 			const spawnCall = mockMaestro.process.spawn.mock.calls[0][0];
-			expect(spawnCall.args).toEqual(
-				expect.arrayContaining([
-					'--allow-tool=read,url',
-					'--deny-tool=write,shell,memory,github',
-					'--no-ask-user',
-				])
-			);
+			// The main process adds readOnlyArgs (see wizardInterview.test.ts).
+			expect(spawnCall.readOnlyMode).toBe(true);
+			expect(spawnCall.args).toEqual([]);
 
 			const dataCallback = mockMaestro.process.onData.mock.calls[0][0];
 			dataCallback(

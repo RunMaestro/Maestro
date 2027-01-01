@@ -91,7 +91,7 @@ export const CompletedContributionCard = memo(function CompletedContributionCard
 				</button>
 			</div>
 
-			<div className="grid grid-cols-4 gap-2 text-xs">
+			<div className="grid grid-cols-4 phone:grid-cols-2 gap-2 text-xs">
 				<div>
 					<span style={{ color: theme.colors.textDim }}>Documents</span>
 					<p style={{ color: theme.colors.textMain }}>{contribution.documentsProcessed}</p>

@@ -18,9 +18,9 @@
  *   (`hostedTurnsEndedHere()`); a turn the host still runs then draws Thinking again, with Stop.
  * - `settleCutHostedTurns()`: once the host is back, each cut turn's fate is read from the host,
  *   never guessed. Still running: it draws Thinking again, and the kept message is not sent
- *   (`settleRetryOnHost()`). Finished: its answer is in the host's transcript and draws, and the
+ *   (`settleAnsweredRetryOnHost()`). Finished: its answer is in the host's transcript and draws, and the
  *   same. Died with the host (no answer after the message): the kept message is sent at once
- *   (`retryNow()`). A resend that fires first waits for that answer (`cutTurnFate()`). A message is
+ *   (`retryEarly()`). A resend that fires first waits for that answer (`cutTurnFate()`). A message is
  *   never sent again while the host's transcript cannot be read.
  */
 
@@ -48,7 +48,8 @@ import {
 	noteDirectDispatch,
 	notOnHostText,
 	raiseAgentError,
-	retryNow,
+	retryEarly,
+	settleAnsweredRetryOnHost,
 	settleRetryOnHost,
 	wouldRecoverError,
 	type HeldOnHost,
@@ -711,11 +712,12 @@ function settleKeptCut(
 				item.id === keptId ? { ...item, hostEntryId: undefined } : item
 			),
 		}));
-		if (holdsIt) retryNow(cut.sessionId, cut.tabId);
+		if (holdsIt) retryEarly(cut.sessionId, cut.tabId);
 		return;
 	}
 	if (holdsIt) {
-		settleRetryOnHost(cut.sessionId, cut.tabId, fate === 'host-retries' ? fate : undefined);
+		if (fate === 'host-retries') settleRetryOnHost(cut.sessionId, cut.tabId, fate);
+		else settleAnsweredRetryOnHost(cut.sessionId, cut.tabId);
 		return;
 	}
 	if (queued) {
@@ -888,7 +890,7 @@ function decideCutTurn(key: string, link: HostAgentRef): void {
 	if (cut.keptItemId) {
 		// Died with the host: the kept message goes now, not at its countdown's end.
 		answerWaiters(cut, 'send');
-		retryNow(cut.sessionId, cut.tabId);
+		retryEarly(cut.sessionId, cut.tabId);
 		return;
 	}
 	const item: QueuedItem = {

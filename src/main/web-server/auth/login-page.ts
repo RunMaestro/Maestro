@@ -34,10 +34,8 @@ export function escapeHtml(value: string): string {
 /**
  * The subset of the theme this page paints with, as CSS custom properties.
  *
- * Deliberately NOT `generateCSSString()` from `src/web/utils`: that module is
- * part of the browser bundle and reaches for `document` in its sibling
- * exports, so it cannot be type-checked under the main process's DOM-free lib.
- * Eight declarations are not worth coupling main to the web tree for.
+ * Written out here because main type-checks under a DOM-free lib and cannot
+ * import theming code from the browser bundle.
  */
 function themeVariables(theme: Theme): string {
 	const c = theme.colors;

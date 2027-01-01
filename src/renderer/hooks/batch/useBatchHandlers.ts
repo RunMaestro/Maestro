@@ -39,6 +39,7 @@ import { CONDUCTOR_BADGES, getBadgeForTime } from '../../constants/conductorBadg
 import { isQueuedItemTargetBusy, resolveQueuedItemTarget } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
 import { takeNextRunnableQueueItem } from '../../utils/executionQueue';
+import { isQueueHeldForQuit } from '../../stores/quitWhenIdleStore';
 import { useBatchProcessor, type UseBatchProcessorProps } from './useBatchProcessor';
 import { useBatchStore } from '../../stores/batchStore';
 import { consumeGroupChatAutoRun } from '../../utils/groupChatAutoRunRegistry';
@@ -47,9 +48,10 @@ import type { RightPanelHandle } from '../../components/RightPanel';
 import type { AgentSpawnResult, SpawnAgentOptions } from '../agent/useAgentExecution';
 import { captureException } from '../../utils/sentry';
 import {
-	queueLeaderboardDelta,
-	noteAutoRunCreditSettled,
 	leaderboardProfileFields,
+	recordLeaderboardSubmission,
+	retireAutoRunTicks,
+	shipAutoRunCredit,
 } from '../../services/leaderboard';
 import { saveSessionsAndConfirmQuit } from '../../services/confirmQuit';
 import { logger } from '../../utils/logger';
@@ -253,8 +255,6 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 				firstAutoRunCompleted,
 				setFirstAutoRunCompleted,
 				recordAutoRunComplete: doRecordAutoRunComplete,
-				leaderboardRegistration: lbReg,
-				setLeaderboardRegistration: setLbReg,
 				autoRunStats: currentAutoRunStats,
 				activeThemeId,
 			} = settingsState;
@@ -301,10 +301,25 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 					}
 				}
 
+				// The server accumulates deltas, so the most this run can add is the
+				// time this launch put in. A run resumed after a quit carries its
+				// pre-quit time in elapsedTimeMs (one continuous run for the
+				// longest-run record), but the 60s timer accrued that time to the
+				// uncommitted counter before the quit, and this launch's
+				// recoverUncommittedAutoRunCredit already shipped it. Shipping it
+				// again here counted a resumed 10h run twice.
+				//
+				// Edge, decided: a user who registers after the quit accrued no
+				// counter for the pre-quit time, so leaving it out under-reports
+				// that run by its carried time. That matches the ledger's rule: it
+				// may under-report, never invent.
+				const launchElapsedMs = Math.max(0, info.elapsedTimeMs - (info.carriedElapsedMs ?? 0));
+
 				// Submit to leaderboard if registered and email confirmed
-				if (isLbRegistered && lbReg) {
-					// Calculate updated stats after this run
-					const updatedCumulativeTimeMs = currentAutoRunStats.cumulativeTimeMs + info.elapsedTimeMs;
+				if (isLbRegistered) {
+					// Calculate updated stats after this run. The 60s timer already added
+					// the run's time to the cumulative total while it was going.
+					const updatedCumulativeTimeMs = currentAutoRunStats.cumulativeTimeMs;
 					const updatedTotalRuns = currentAutoRunStats.totalRuns + 1;
 					const updatedLongestRunMs = Math.max(
 						currentAutoRunStats.longestRunMs || 0,
@@ -324,41 +339,22 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 							.split('T')[0];
 					}
 
-					// The server accumulates deltas, so the delta is only the time
-					// this launch added. A run resumed after a quit carries its
-					// pre-quit time in elapsedTimeMs (one continuous run for the
-					// longest-run record), but the 60s timer accrued that time to the
-					// uncommitted counter before the quit, and this launch's
-					// recoverUncommittedAutoRunCredit already shipped it. Shipping it
-					// again here counted a resumed 10h run twice.
-					//
-					// Edge, decided: a user who registers after the quit accrued no
-					// counter for the pre-quit time, so leaving it out under-reports
-					// that run by its carried time. That matches the ledger's rule
-					// (noteAutoRunCreditSettled): it may under-report, never invent.
-					const leaderboardDeltaMs = Math.max(0, info.elapsedTimeMs - (info.carriedElapsedMs ?? 0));
-
-					// This run's time is already on the local badge (credited by the
-					// 60s timer), so every branch below must either ship the delta or
-					// queue it. Retire the uncommitted counter first: the delta is now
-					// this code's responsibility, not the crash-recovery counter's.
-					void noteAutoRunCreditSettled(leaderboardDeltaMs);
-
-					// Submit to leaderboard in background (only if we have an auth token)
-					if (!lbReg.authToken) {
-						// The token arrives when the user confirms their email. Queue
-						// rather than warn-and-drop - the server is delta-accumulated,
-						// so time that never ships a delta is lost for good.
-						logger.warn('Leaderboard submission queued: no auth token');
-						void queueLeaderboardDelta({
-							deltaMs: leaderboardDeltaMs,
-							deltaRuns: 1,
-							source: 'auto-run',
-						});
-					} else {
-						window.maestro.leaderboard
+					// Submit to leaderboard in background. This run's time is already on
+					// the local badge, so every branch must either ship the delta or
+					// answer false, which queues it: time that never ships a delta is
+					// lost for good.
+					void shipAutoRunCredit(launchElapsedMs, (deltaMs) => {
+						// Read now, not when the run ended: this may have waited behind
+						// another submission while the user edited the profile.
+						const reg = useSettingsStore.getState().leaderboardRegistration;
+						if (!reg?.authToken) {
+							// The token arrives when the user confirms their email.
+							logger.warn('Leaderboard submission queued: no auth token');
+							return Promise.resolve(false);
+						}
+						return window.maestro.leaderboard
 							.submit({
-								...leaderboardProfileFields(lbReg),
+								...leaderboardProfileFields(reg),
 								badgeLevel: updatedBadgeLevel,
 								badgeName: updatedBadgeName,
 								cumulativeTimeMs: updatedCumulativeTimeMs,
@@ -368,33 +364,23 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 								currentRunMs: info.elapsedTimeMs,
 								currentRunKind: info.kind ?? 'spec-driven',
 								theme: activeThemeId,
-								authToken: lbReg.authToken,
-								deltaMs: leaderboardDeltaMs,
+								authToken: reg.authToken,
+								deltaMs,
 								deltaRuns: 1,
 								clientTotalTimeMs: updatedCumulativeTimeMs,
 								source: 'auto-run',
 							})
 							.then((result) => {
 								if (!result.success) {
-									// Rejected by the server (offline queue, bad token,
-									// rate limit). The time is on the local badge already,
-									// so hold the delta for the next flush.
+									// Rejected by the server (bad token, rate limit).
 									logger.warn(
 										`Leaderboard submission failed, queued for retry: ${
 											result.error ?? result.message
 										}`
 									);
-									void queueLeaderboardDelta({
-										deltaMs: leaderboardDeltaMs,
-										deltaRuns: 1,
-										source: 'auto-run',
-									});
 								}
 								if (result.success) {
-									// Update last submission timestamp
-									setLbReg({
-										...lbReg,
-										lastSubmissionAt: Date.now(),
+									recordLeaderboardSubmission(reg, {
 										emailConfirmed: !result.requiresConfirmation,
 									});
 
@@ -430,8 +416,10 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 									// Sync local stats from server response
 									if (result.serverTotals) {
 										const serverCumulativeMs = result.serverTotals.cumulativeTimeMs;
-										if (serverCumulativeMs > updatedCumulativeTimeMs) {
-											const freshSettings = useSettingsStore.getState();
+										// Compare with the total as it is now: another run may have
+										// ticked during the request, and this must never lower it.
+										const freshSettings = useSettingsStore.getState();
+										if (serverCumulativeMs > freshSettings.autoRunStats.cumulativeTimeMs) {
 											freshSettings.setAutoRunStats({
 												...freshSettings.autoRunStats,
 												cumulativeTimeMs: serverCumulativeMs,
@@ -443,20 +431,17 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 										}
 									}
 								}
+								return result.success;
 							})
 							.catch((error) => {
-								// Network blip. Queue so the next launch ships it - a
-								// dropped delta can never be reconstructed from the client.
-								void queueLeaderboardDelta({
-									deltaMs: leaderboardDeltaMs,
-									deltaRuns: 1,
-									source: 'auto-run',
-								});
 								captureException(error, {
 									extra: { operation: 'leaderboard-submit', badgeLevel: updatedBadgeLevel },
 								});
+								return false;
 							});
-					}
+					});
+				} else {
+					void retireAutoRunTicks(launchElapsedMs);
 				}
 			}
 
@@ -606,7 +591,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			const currentSessions = useSessionStore.getState().sessions;
 			const session = currentSessions.find((s) => s.id === sessionId);
 			const { item: nextItem, remaining: remainingQueue } = session
-				? takeNextRunnableQueueItem(session.executionQueue)
+				? takeNextRunnableQueueItem(session.executionQueue, isQueueHeldForQuit)
 				: { item: null, remaining: [] };
 			// The run's own `-batch-` process just exited, but the item's target tab
 			// can still be running a turn the user started in parallel. Dispatching

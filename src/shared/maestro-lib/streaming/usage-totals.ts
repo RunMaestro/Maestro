@@ -13,6 +13,7 @@
 
 import type { ParsedEvent } from '../parsers/agent-output-parser';
 import { canonicalJson } from '../../canonicalJson';
+import { sumInputCacheWrites } from '../../usageStats';
 import type { UsageAccounting, UsageBreakdown, UsageCost, UsageStats } from '../../types';
 
 /** The non-summing half of a `UsageStats`: the window and occupancy snapshot. */
@@ -81,6 +82,7 @@ export function parsedUsageToStats(usage: NonNullable<ParsedEvent['usage']>): Us
 		outputTokens: tokenCount(usage.outputTokens),
 		cacheReadInputTokens: tokenCount(usage.cacheReadTokens),
 		cacheCreationInputTokens: tokenCount(usage.cacheCreationTokens),
+		...sumInputCacheWrites(usage),
 		totalCostUsd: usageCostUsd(accounting.cost) ?? 0,
 		contextWindow: usage.contextWindow || 0,
 		reasoningTokens: tokenCount(usage.reasoningTokens),
@@ -144,6 +146,7 @@ export function mergeUsageStats(
 		outputTokens: number;
 		cacheReadTokens?: number;
 		cacheCreationTokens?: number;
+		inputCacheWriteTokens?: number;
 		costUsd?: number;
 		contextWindow?: number;
 		reasoningTokens?: number;
@@ -161,6 +164,7 @@ export function mergeUsageStats(
 		cacheReadInputTokens: (current?.cacheReadInputTokens || 0) + (next.cacheReadTokens || 0),
 		cacheCreationInputTokens:
 			(current?.cacheCreationInputTokens || 0) + (next.cacheCreationTokens || 0),
+		...sumInputCacheWrites(current, next),
 		totalCostUsd: (current?.totalCostUsd || 0) + (next.costUsd || 0),
 		reasoningTokens: (current?.reasoningTokens || 0) + (next.reasoningTokens || 0),
 		...carryUsageMetadata(current, {
@@ -188,6 +192,7 @@ export function addUsageStats(current: UsageStats | undefined, step: UsageStats)
 		outputTokens: step.outputTokens,
 		cacheReadTokens: step.cacheReadInputTokens,
 		cacheCreationTokens: step.cacheCreationInputTokens,
+		inputCacheWriteTokens: step.inputCacheWriteTokens,
 		costUsd: step.totalCostUsd,
 		contextWindow: step.contextWindow,
 		reasoningTokens: step.reasoningTokens,
@@ -309,6 +314,11 @@ export function subtractUsageStats(next: UsageStats, baseline: UsageStats): Usag
 		if (delta === undefined) return undefined;
 		result.reasoningTokens = delta;
 	} else delete result.reasoningTokens;
+	if (next.inputCacheWriteTokens !== undefined) {
+		const delta = difference(next.inputCacheWriteTokens, baseline.inputCacheWriteTokens ?? 0);
+		if (delta === undefined) return undefined;
+		result.inputCacheWriteTokens = delta;
+	}
 	const subtractCost = (now: UsageCost, prior: UsageCost): UsageCost => {
 		// A partial ledger minus all prior spend is a conservative lower bound.
 		if ((now.status === 'exact' || now.status === 'partial') && prior.status === 'exact') {

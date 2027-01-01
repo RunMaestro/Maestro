@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BrowserRelay, validateInput } from '../../../main/browser/browser-relay';
-import type { BrowserRelayHostResult, BrowserRelayRequest } from '../../../shared/browserRelay';
+import type { WebContents } from 'electron';
+import {
+	BrowserRelay,
+	dispatchBrowserRelayInput,
+	validateInput,
+} from '../../../main/browser/browser-relay';
+import type {
+	BrowserRelayHostResult,
+	BrowserRelayInput,
+	BrowserRelayRequest,
+} from '../../../shared/browserRelay';
 
 const { tabSession } = vi.hoisted(() => ({ tabSession: {} }));
 vi.mock('electron', () => ({
@@ -85,6 +94,21 @@ describe('host browser relay leases', () => {
 		expect(released).toEqual([target.tabId, target.tabId]);
 		expect(hostTabs.has(target.tabId)).toBe(true);
 		await expect(relay.open('new-client', target, viewport)).resolves.toEqual(expect.any(String));
+	});
+
+	it('keeps a view whose page took longer to open than an idle view may live', async () => {
+		let now = 0;
+		const relay = new BrowserRelay(
+			async () => {
+				now += 20_000;
+				// Another client's request sweeps the idle leases meanwhile.
+				if (now === 20_000) relay.expire();
+				return { ok: true };
+			},
+			() => now
+		);
+		const id = await relay.open('client', target, viewport);
+		expect(() => relay.assertActive('client', id)).not.toThrow();
 	});
 
 	it('idle views expire and a closing host tab fails subsequent operations', async () => {
@@ -189,5 +213,49 @@ describe('browser target and input authorization', () => {
 			{ type: 'touchStart', x: 1, y: 1 },
 		])
 			expect(() => validateInput(input as never)).toThrow('Invalid browser');
+	});
+});
+
+describe('mouse input dispatch', () => {
+	const dispatched = async (input: BrowserRelayInput) => {
+		const sendCommand = vi.fn().mockResolvedValue({});
+		const debuggerApi = { isAttached: () => true, sendCommand };
+		await dispatchBrowserRelayInput(
+			{ debugger: debuggerApi } as unknown as WebContents,
+			validateInput(input)
+		);
+		expect(sendCommand).toHaveBeenCalledTimes(1);
+		return sendCommand.mock.calls[0][1];
+	};
+	const at = { x: 10, y: 20 };
+
+	it.each([
+		['a hover', { buttons: 0 }, 'none'],
+		// Clients before this rule name the left button on every move.
+		['a hover from an older client', { button: 'left', buttons: 0 }, 'none'],
+		['a move without buttons', {}, 'none'],
+		['a left drag', { buttons: 1 }, 'left'],
+		['a right drag', { button: 'left', buttons: 2 }, 'right'],
+		['a middle drag', { buttons: 4 }, 'middle'],
+	] as const)('moves with the held button only: %s', async (_name, held, button) => {
+		expect(await dispatched({ type: 'mouseMove', ...at, ...held })).toMatchObject({
+			type: 'mouseMoved',
+			button,
+		});
+	});
+
+	it('keeps the button and the count of a double-click', async () => {
+		const press = { ...at, button: 'left', clickCount: 2 } as const;
+		expect(await dispatched({ type: 'mouseDown', ...press, buttons: 1 })).toMatchObject({
+			type: 'mousePressed',
+			button: 'left',
+			clickCount: 2,
+		});
+		// The button is already up, so `buttons` does not say which one it was.
+		expect(await dispatched({ type: 'mouseUp', ...press, buttons: 0 })).toMatchObject({
+			type: 'mouseReleased',
+			button: 'left',
+			clickCount: 2,
+		});
 	});
 });

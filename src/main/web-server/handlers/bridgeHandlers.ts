@@ -39,8 +39,9 @@ import {
 	sanitizeRemoteResult,
 	withConductorEnv,
 } from './bridgeDenyList';
-import { withHostAgentEnv } from './remoteSpawnEnv';
+import { withHostAgentEnv, withHostHelperTurnEnv } from './remoteSpawnEnv';
 import { CREW_AGENT_BLOCKED_IPC_CHANNELS } from '../../../shared/crew/ipc';
+import { isGroomerSessionId } from '../../../shared/groomerSession';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 import { AGENT_ENV_CHANNEL } from '../../../shared/maestro-lib/client/bridge-frames';
 
@@ -327,7 +328,8 @@ export function uninstallWebContentsBridgeHook(): void {
  * No-op when the Encore Feature is off (`broadcastSink === null`) or when
  * no web-desktop clients are connected (handled inside the sink itself).
  * A channel under a denied prefix is never fanned out either: a browser that
- * may not invoke `computerHistory:*` must not receive its pushes.
+ * may not invoke `computerHistory:*` must not receive its pushes. Nor is any
+ * event of a background turn (`isGroomerSessionId`): only its asker may see it.
  */
 export function broadcastBridgeEvent(
 	channel: string,
@@ -336,6 +338,8 @@ export function broadcastBridgeEvent(
 	audience: BridgeAudience = 'all'
 ): void {
 	if (!broadcastSink || !isRemoteEventAllowed(channel) || isDesktopOnlyChannel(channel)) return;
+	// Process events lead with the id of the process they came from.
+	if (isGroomerSessionId(args[0])) return;
 	if (!hasBridgeSubscribers()) {
 		bridgeSkipRecorder?.(audience);
 		return;
@@ -396,7 +400,6 @@ const CLI_DENIED_PIANOLA_CHANNELS: readonly string[] = [
 	'pianola:set-judge-answers',
 	'pianola:note-attention',
 	'pianola:change-decided',
-	'pianola:set-reader',
 ];
 
 /** Whether a `crew:settings-set` call would move Crew's folders or, from a browser, its model server. */
@@ -462,7 +465,17 @@ function bridgeCallRefusal(
  */
 export async function handleBridgeInvoke<
 	TClient extends Pick<WebClient, 'id' | 'user' | 'cli'> &
-		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated' | 'federationPeer'>>,
+		Partial<
+			Pick<
+				WebClient,
+				| 'socket'
+				| 'isAuthorized'
+				| 'cliAuthenticated'
+				| 'federationPeer'
+				| 'liveSites'
+				| 'overHttps'
+			>
+		>,
 >(
 	client: TClient,
 	message: InvokeMessage,
@@ -483,6 +496,9 @@ export async function handleBridgeInvoke<
 		clientId: client.id,
 		cli: client.cli === true,
 		federationPeer: client.federationPeer === true,
+		// Host object, never a bridge argument.
+		liveSites: client.liveSites,
+		overHttps: client.overHttps === true,
 		// Host closure, never a bridge argument. Rechecked after native consent.
 		/**
 		 * Check that the bridge caller is still connected and authorized. Known run clients must
@@ -613,6 +629,7 @@ export async function handleBridgeInvoke<
 				// reply), so restore them from the host record (#2088).
 				args = [{ ...withHostAgentEnv(config as Record<string, unknown>), querySource: 'auto' }];
 			}
+			args = withHostHelperTurnEnv(channel, args);
 			if (channel === 'agents:setConfig') {
 				const incoming = args[1];
 				const sanitizedIncoming =
@@ -796,6 +813,7 @@ export async function handleBridgeSend<
 				}
 				args = [{ ...withHostAgentEnv(config as Record<string, unknown>), querySource: 'auto' }];
 			}
+			args = withHostHelperTurnEnv(channel, args);
 			if (channel === 'agents:setConfig') {
 				const incoming = args[1];
 				const sanitizedIncoming =
@@ -895,6 +913,14 @@ export function isBridgeInvokeEvent(event: unknown): boolean {
 /** Whether the bridge admitted this caller with the CLI secret (including Federation peers). */
 export function isCliBridgeInvokeEvent(event: unknown): boolean {
 	return isBridgeInvokeEvent(event) && (event as { cli?: unknown }).cli === true;
+}
+
+/** Whether a call came from another machine or a browser: not a window of this app, not its own CLI. */
+export function isRemoteBridgeInvokeEvent(event: unknown): boolean {
+	return (
+		isBridgeInvokeEvent(event) &&
+		(!isCliBridgeInvokeEvent(event) || isFederationPeerBridgeInvokeEvent(event))
+	);
 }
 
 /** Whether the bridge admitted this caller as a paired Federation peer (`?federationPeer=1`). */

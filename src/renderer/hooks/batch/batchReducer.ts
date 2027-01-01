@@ -165,6 +165,11 @@ export interface StartBatchPayload {
 	lockedDocuments: string[];
 	totalTasksAcrossAllDocs: number;
 	completedTasksAcrossAllDocs?: number;
+	/**
+	 * Checked-task count the run's pace is measured from (`carriedTaskBaseline()`).
+	 * Absent: the tasks checked now. `null`: unknown, so the run gets no ETA.
+	 */
+	initialCompletedTasks?: number | null;
 	loopEnabled: boolean;
 	maxLoops?: number | null;
 	/** Loop pass to start on. Absent (0) except when resuming after a restart. */
@@ -176,6 +181,9 @@ export interface StartBatchPayload {
 	customPrompt?: string;
 	// Per-run model override chosen in the launch modal (absent = session default).
 	runModelOverride?: string;
+	/** The goal and exit criteria of a goal run (absent in document mode). */
+	goalText?: string;
+	goalExitCriteria?: string;
 	/** Resolved auto-resume policy; `null` when the run opted out. */
 	autoResumePolicy?: import('../../../shared/autorunAutoResume').AutoResumePolicy | null;
 	startTime: number;
@@ -289,7 +297,10 @@ export function batchReducer(state: BatchState, action: BatchAction): BatchState
 					currentDocTasksCompleted: 0,
 					totalTasksAcrossAllDocs: payload.totalTasksAcrossAllDocs,
 					completedTasksAcrossAllDocs: payload.completedTasksAcrossAllDocs ?? 0,
-					initialCompletedTasks: payload.completedTasksAcrossAllDocs ?? 0,
+					initialCompletedTasks:
+						payload.initialCompletedTasks === undefined
+							? (payload.completedTasksAcrossAllDocs ?? 0)
+							: (payload.initialCompletedTasks ?? undefined),
 					// Loop mode
 					loopEnabled: payload.loopEnabled,
 					loopIteration: payload.loopIteration ?? 0,
@@ -308,6 +319,8 @@ export function batchReducer(state: BatchState, action: BatchAction): BatchState
 					customPrompt: payload.customPrompt,
 					runModelOverride: payload.runModelOverride,
 					autoResumePolicy: payload.autoResumePolicy,
+					goalText: payload.goalText,
+					goalExitCriteria: payload.goalExitCriteria,
 					sessionIds: [],
 					startTime: payload.startTime,
 					// Time tracking

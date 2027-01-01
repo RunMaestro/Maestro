@@ -2,11 +2,10 @@
  * Tests for retryStore - the Agent Resilience auto-retry engine.
  *
  * Covers scheduling/classification gating, the scheduled → in-flight state
- * machine, backoff continuation, resend vs batch-resume modes, dispatch
- * supersession, and the manual retry-now / cancel / settle transitions.
+ * machine, backoff continuation, dispatch supersession, and the manual retry-now / cancel / settle transitions.
  *
  * Uses fake timers so the scheduled setTimeout is deterministic. `fireRetry`
- * invokes `processQueuedItem` (or the batch resumer) synchronously before its
+ * invokes `processQueuedItem` synchronously before its
  * first await, so assertions can run immediately after a timer flush or
  * retryNow without additional microtask flushing.
  */
@@ -17,6 +16,7 @@ import {
 	scheduleHarnessRulesRetry,
 	noteDispatch,
 	retryNow,
+	retryEarly,
 	cancelRetry,
 	clearRetryIfSettled,
 	noteRetryProgress,
@@ -25,7 +25,6 @@ import {
 	hasPendingRetry,
 	getOutage,
 	sessionHasActiveOutage,
-	registerBatchResumer,
 	registerDispatchDepsProvider,
 	noteDirectDispatch,
 	replayAfterAuth,
@@ -60,6 +59,8 @@ import {
 import { settleTabThinkingState } from '../../../renderer/utils/tabHelpers';
 import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { useQuitWhenIdleStore } from '../../../renderer/stores/quitWhenIdleStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import {
 	availabilityDelayMs,
@@ -121,7 +122,7 @@ function setupTabs(id: string, tabIds: string[], overrides = {}) {
 	useSessionStore.setState({ sessions: [session] } as any);
 }
 
-/** Record a dispatch snapshot so a `resend` retry has something to replay. */
+/** Record a dispatch snapshot so a retry has something to replay. */
 function seedSnapshot(id: string, tabId: string) {
 	noteDispatch(id, { id: 'item-1', timestamp: 1, tabId, type: 'message', text: 'hi' }, deps);
 }
@@ -135,13 +136,11 @@ beforeEach(() => {
 	// opposite, and `fireRetry` reads that as a prompt that was never sent.
 	processQueuedItem = vi.fn().mockResolvedValue(true);
 	useAgentStore.setState({ processQueuedItem } as any);
-	registerBatchResumer(null);
 });
 
 afterEach(() => {
 	vi.clearAllTimers();
 	vi.useRealTimers();
-	registerBatchResumer(null);
 	registerDispatchDepsProvider(null);
 });
 
@@ -178,7 +177,6 @@ describe('scheduleRetryForError - classification gating', () => {
 
 		const entry = getRetryEntry('s1', 't1');
 		expect(entry?.strategy).toBe('availability');
-		expect(entry?.mode).toBe('resend');
 		expect(entry?.status).toBe('scheduled');
 		expect(entry?.attempt).toBe(0);
 		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(0));
@@ -527,6 +525,61 @@ describe('firing the retry', () => {
 		// The scheduled timer must not also fire.
 		vi.advanceTimersByTime(availabilityDelayMs(0));
 		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	// "Quit after active agents finish" waits only for the turns already running.
+	describe('while a deferred quit holds the queues', () => {
+		beforeEach(() => {
+			setupSession('quit', 't1');
+			seedSnapshot('quit', 't1');
+			scheduleRetryForError('quit', 't1', overload());
+			useQuitWhenIdleStore.setState({ queueHeld: true });
+		});
+
+		afterEach(() => {
+			useQuitWhenIdleStore.setState({ queueHeld: false });
+			useSettingsStore.setState({ federationHostedAgents: false });
+		});
+
+		it('keeps the prompt queued past its countdown, then sends it once the quit is cancelled', () => {
+			vi.advanceTimersByTime(availabilityDelayMs(0) + 60_000);
+
+			expect(processQueuedItem).not.toHaveBeenCalled();
+			expect(getRetryEntry('quit', 't1')?.status).toBe('scheduled');
+			const queue = useSessionStore.getState().sessions[0].executionQueue;
+			expect(queue.map((item) => item.id)).toEqual(['item-1']);
+
+			useQuitWhenIdleStore.setState({ queueHeld: false });
+			vi.advanceTimersByTime(1_000);
+
+			expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		});
+
+		it('holds a retry Maestro fires early', () => {
+			retryEarly('quit', 't1');
+
+			expect(processQueuedItem).not.toHaveBeenCalled();
+			expect(getRetryEntry('quit', 't1')?.status).toBe('scheduled');
+		});
+
+		it('lets a hosted agent retry, whose turn runs on its host', () => {
+			useSettingsStore.setState({ federationHostedAgents: true });
+			useSessionStore.setState({
+				sessions: [
+					createModeSession('hosted', { id: 'quit', aiTabs: [createMockAITab({ id: 't1' })] }),
+				],
+			} as any);
+
+			vi.advanceTimersByTime(availabilityDelayMs(0));
+
+			expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		});
+
+		it('still sends on the user Try Now', () => {
+			retryNow('quit', 't1');
+
+			expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	// `startProviderWatch` has always refused to fire an in-flight entry ("a
@@ -1326,27 +1379,6 @@ describe('hasPendingRetry', () => {
 
 	it('is false for a tab with no retry at all', () => {
 		expect(hasPendingRetry('nope', 'nope')).toBe(false);
-	});
-});
-
-describe('batch-resume mode', () => {
-	it('schedules without a snapshot and resumes the batch instead of resending', () => {
-		const resumer = vi.fn();
-		registerBatchResumer(resumer);
-		setupSession('s15', 't1');
-		// No snapshot - batch resume does not need one.
-
-		expect(scheduleRetryForError('s15', 't1', overload(), { batch: true })).toBe(true);
-		expect(getRetryEntry('s15', 't1')?.mode).toBe('batch-resume');
-
-		vi.advanceTimersByTime(availabilityDelayMs(0));
-		expect(resumer).toHaveBeenCalledWith('s15');
-		expect(processQueuedItem).not.toHaveBeenCalled();
-	});
-
-	it('returns false when batch mode is requested but no resumer is registered', () => {
-		setupSession('s16', 't1');
-		expect(scheduleRetryForError('s16', 't1', overload(), { batch: true })).toBe(false);
 	});
 });
 
@@ -2471,13 +2503,13 @@ describe('Grok context-limit recovery is a visible blocker', () => {
 	}
 
 	/** The user's Grok turn goes out and is refused on the context limit. */
-	function failGrokOnContextLimit(id: string, tabId: string, options?: { batch?: boolean }) {
+	function failGrokOnContextLimit(id: string, tabId: string) {
 		noteDispatch(
 			id,
 			{ id: `turn-${id}`, timestamp: 1, tabId, type: 'message', text: ORIGINAL_PROMPT },
 			deps
 		);
-		return scheduleRetryForError(id, tabId, grokContextLimit(), options);
+		return scheduleRetryForError(id, tabId, grokContextLimit());
 	}
 
 	function grokTab(id: string, tabId: string) {
@@ -2602,15 +2634,6 @@ describe('Grok context-limit recovery is a visible blocker', () => {
 		await vi.advanceTimersByTimeAsync(0);
 
 		expectNothingTakenOver('g5', 't1');
-	});
-
-	it('leaves an Auto Run task to the batch, unchanged', () => {
-		setupGrok('g6', 't1');
-		expect(failGrokOnContextLimit('g6', 't1', { batch: true })).toBe(false);
-		// The batch owns the turn: the recovery is never consulted, so not even the
-		// blocker decline runs for an Auto Run task.
-		expect(blockerWarns()).toHaveLength(0);
-		expectNothingTakenOver('g6', 't1');
 	});
 
 	it('scopes the blocker to compaction: a Grok availability refusal still retries', () => {
@@ -2909,7 +2932,6 @@ describe('scheduleHarnessRulesRetry', () => {
 		expect(entry).toMatchObject({
 			status: 'scheduled',
 			strategy: 'availability',
-			mode: 'resend',
 			attempt: 0,
 			nextRetryAt: NOW,
 			heldItemId: 'item-1',
@@ -2963,19 +2985,6 @@ describe('scheduleHarnessRulesRetry', () => {
 
 		expect(scheduleHarnessRulesRetry('hr4', 't1', tuiExited())).toBe(false);
 		expect(getRetryEntry('hr4', 't1')).toBeUndefined();
-	});
-
-	it('resumes a batch at once in batch mode', () => {
-		const resumer = vi.fn();
-		registerBatchResumer(resumer);
-		setupSession('hr5', 't1');
-
-		expect(scheduleHarnessRulesRetry('hr5', 't1', tuiExited(), { batch: true })).toBe(true);
-		expect(getRetryEntry('hr5', 't1')).toMatchObject({ mode: 'batch-resume', nextRetryAt: NOW });
-
-		vi.advanceTimersByTime(0);
-		expect(resumer).toHaveBeenCalledWith('hr5');
-		expect(processQueuedItem).not.toHaveBeenCalled();
 	});
 });
 

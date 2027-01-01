@@ -444,7 +444,7 @@ Tests: query the pill by role, not by index. It is a real `<button>` now, so `ge
 
 ### Fixed-Position UI Inside the Mobile Drawers (portal or it's trapped)
 
-On narrow viewports the Left Bar and Right Bar float as CSS-transformed drawers (`index.css`, `[data-panel='left'|'right']`). A transformed ancestor becomes the containing block for `position: fixed`, so any full-screen overlay rendered inside them (modals, sheets) gets trapped to the ~320px drawer box instead of covering the viewport. Render such overlays through `createPortal(..., document.body)` - see `HistoryDetailModal.tsx` and `SessionList/HamburgerDropdown.tsx` (which also swaps the anchored dropdown for a full-screen sheet at the xs breakpoint). If the overlay must survive outside-click closers keyed on a container ref, mark it (e.g. `data-hamburger-sheet`) and have the closer ignore clicks inside the marker.
+On narrow viewports the Left Bar and Right Bar float as CSS-transformed drawers (`index.css`, `[data-panel='left'|'right']`). A transformed ancestor becomes the containing block for `position: fixed`, so any full-screen overlay rendered inside them (modals, sheets) gets trapped to the ~320px drawer box instead of covering the viewport. Render such overlays through `createPortal(..., document.body)` - see `HistoryDetailModal.tsx`. An anchored dropdown becomes a `<PhoneBottomSheet>` on a phone (see `SessionList/HamburgerDropdown.tsx`): it portals, clears the iOS status bar, and owns its own dismissal, so turn off any outside-click closer keyed on a container ref while the sheet is the one showing.
 
 ### Querying the Stack
 
@@ -628,7 +628,7 @@ Four details that are easy to miss:
 
 **A host-owned popup claims keys by returning `true` from `onKeyDown`.** That handler is installed at `Prec.highest`, so it sees the key before CodeMirror's own keymap; returning anything else leaves the key to the editor. Without the precedence the arrow keys would have already moved the caret by the time a popup was offered them, which is what makes a `{{`-autocomplete over CM6 possible at all (see `useEditorTemplateAutocomplete`). Returning nothing is the safe default and matches the pre-existing behaviour.
 
-`MemoryViewer` is the reference implementation. Settings -> Maestro Prompts (`MaestroPromptsTab`) is the second rider and shows the variations: it opens on `edit` rather than `preview` (a prompt is opened here to be changed), and its Preview resolves `{{TEMPLATE}}` variables against the active agent first, because what matters about a prompt is what the agent finally receives.
+`MemoryViewer` is the reference implementation. Settings -> Maestro Prompts (`MaestroPromptsTab`) is the second rider and shows the variations: its Preview resolves `{{TEMPLATE}}` variables against the active agent first, because what matters about a prompt is what the agent finally receives.
 
 ### Keyboard Navigation in a `<DualPaneFileEditor>` List
 
@@ -1857,6 +1857,27 @@ Renders `role="switch"` with `aria-checked`, so tests select it with
 `getByRole('switch', { name: ... })`. For a full labeled settings row with icon,
 section label, and description, use `<SettingCheckbox>` below instead.
 
+### `<Checkbox>` (`src/renderer/components/ui/Checkbox.tsx`)
+
+The themed check box for selecting items. Use it instead of a bare
+`<input type="checkbox">`, whose unchecked box is white on every dark theme:
+
+```tsx
+<Checkbox
+	theme={theme}
+	checked={allSelected}
+	indeterminate={someSelected}
+	onChange={toggleAll}
+	aria-label="Select all drafts"
+/>
+```
+
+It is still a native input, so `<label>`, Space, and `getByRole('checkbox')` work.
+`onChange` receives the new boolean, not an event. When the whole row is already a
+`<button>` (which cannot hold an input), draw `<CheckboxMark>` instead. Task boxes
+in rendered markdown are separate: `src/renderer/utils/markdownConfig.ts` styles
+them and sizes them with the document text.
+
 ### `<CollapsedCommandsNotice>` (`src/renderer/components/ui/CollapsedCommandsNotice.tsx`)
 
 Placeholder shown in place of a disabled command section's list (Spec Kit,
@@ -2337,8 +2358,9 @@ Gate any touch-only wiring behind `isCoarsePointer()` from `src/renderer/utils/t
 
 On phones the on-screen keyboard covers the bottom of the layout viewport, hiding the AI input and send controls. `useKeyboardVisibility` (`src/renderer/hooks/utils/useKeyboardVisibility.ts`) is the canonical detector - do NOT re-derive `window.visualViewport` math or listen for `focusin`/`resize` yourself. It is pure Visual Viewport API with zero app coupling, so it is a no-op on the Electron desktop app and anywhere the API is unavailable (both return `{ keyboardOffset: 0, isKeyboardVisible: false }`).
 
-- Compares `window.innerHeight` to `visualViewport.height` (minus `offsetTop`); a shrink past a 50px threshold reads as a keyboard and reports the eaten pixel height as `keyboardOffset`.
-- Recomputes on the viewport's `resize` (and, while the keyboard is up, `scroll`) events; cleans up its listeners on unmount.
+- Compares the `#root` height (100dvh) to `visualViewport.height`; a shrink past a 50px threshold reads as a keyboard and reports the eaten pixel height as `keyboardOffset`. Never use `window.innerHeight` for this: iOS WebKit shrinks it when it pans the page to a focused field.
+- Recomputes on the viewport's `resize` and `scroll` events; cleans up its listeners on unmount.
+- While the keyboard is up it scrolls the page back to 0. The shell padding already lifts the input, so the iOS focus pan would move it a second time, off the top of the screen. A pinch-zoomed page is left alone, and so is a focused field inside a `position: fixed` layer (dialog, sheet, drawer): the padding does not lift those, so the pan is what reveals the field.
 
 The app shell in `App.tsx` publishes the offset as a CSS custom property, and `.maestro-app-shell` consumes it as bottom padding (scoped to `html[data-runtime='web-desktop']`, so the native app is untouched):
 
@@ -2351,7 +2373,7 @@ const keyboardShellOffset = isWebDesktop() && isKeyboardVisible ? keyboardOffset
 
 ```css
 html[data-runtime='web-desktop'] .maestro-app-shell {
-	padding-bottom: calc(env(safe-area-inset-bottom) + var(--keyboard-offset, 0px));
+	padding-bottom: max(env(safe-area-inset-bottom), var(--keyboard-offset, 0px));
 }
 ```
 
@@ -2418,7 +2440,7 @@ Any long scrollable surface that wants a jump list uses the shared TOC. Do NOT r
 | ------------------- | ----------------------------------- | ----------------------------------------------------------------------------------- |
 | `<TocOverlay>`      | `components/Toc/TocOverlay.tsx`     | The button + panel, entry rendering, Arrow/Home/End navigation, focus-first-on-open |
 | `useTocOverlay()`   | `hooks/ui/useTocOverlay.ts`         | Open state, toggle hotkey, Escape, click-outside, focus restore on close            |
-| `computeTocWidth()` | `components/Toc/tocWidth.ts`        | Panel width from the longest entry (clamped 200-500px)                              |
+| `computeTocWidth()` | `components/Toc/tocWidth.ts`        | Panel width from the longest entry (clamped 240-500px)                              |
 | `tocDepth.ts`       | `components/Toc/tocDepth.ts`        | The header's depth control: which levels are listed, remembered in localStorage     |
 | `extractHeadings()` | `components/Toc/extractHeadings.ts` | Markdown headings -> `TocEntry[]`, code-fence aware, `github-slugger` slugs         |
 
@@ -2431,9 +2453,15 @@ Two things a host must get right:
 
 Escape ordering is the host's call. On a layer-stack modal, delegate to `closeIfOpen()` first and only close the modal when it returns false, so Escape dismisses the panel before the modal.
 
+## Left Bar Status Strip
+
+Achievements, the web interface switch, and agent modals are one `statusIcons` element in `SessionList.tsx`. The open Left Bar draws it first in the header's indicator band. The 64px rail has no room there, so it draws the same icons in the same order in a strip under its header (`data-testid="left-bar-status-strip"`). Each is one icon (`HEADER_ICON_CLASS` in the header, an equal `STATUS_CELL_CLASS` cell in the strip): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and draws its own form of the three in its header.
+
+**The trophy yields first.** When the icons do not fit (a narrow header after the wordmark is gone, or a rail whose icons grew with the root size), `showTrophy` drops achievements and keeps the other two. The hamburger menu still opens About.
+
 ## Left Bar Header Width Gates
 
-The Left Bar header is a single row that neither wraps nor scrolls, and the user can drag the sidebar down to 256px. Every control added to it (the badge pill, the now-playing pill, the LIVE toggle) takes room from a fixed budget, so the row needs a declared yield order rather than whatever CSS happens to shrink first.
+The Left Bar header is a single row that neither wraps nor scrolls, and the user can drag the sidebar down to 256px. Every control added to it (the now-playing pill, the docked gauge, the bell) takes room from a fixed budget, so the row needs a declared yield order rather than whatever CSS happens to shrink first.
 
 **The row is three zones: identity, indicators, menu.** The wand and the wordmark sit in a `shrink-0` zone on the left, the hamburger in a `shrink-0` zone on the right, and every status control goes in the `flex-1 justify-center min-w-0` band between them (`data-testid="sidebar-header-indicators"`). `flex-1` is what centers the band: it takes whatever the two fixed zones leave and centers its contents in that, so the indicators read as their own group rather than as a tail on the wordmark. A new status control belongs in the band, not beside the wordmark.
 
@@ -2442,23 +2470,14 @@ The Left Bar header is a single row that neither wraps nor scrolls, and the user
 ```ts
 const showWordmark =
 	leftSidebarWidthState >=
-	WORDMARK_MIN_WIDTH + livePillReserve + headerBadgeWidth + nowPlayingReserve;
+	WORDMARK_MIN_WIDTH + livePillReserve + headerBadgeWidth + nowPlayingReserve; // livePillReserve is 0 outside Studio
 ```
 
 The wand button stays at every width, so the header never loses its identity or its switch-agent affordance.
 
 **The now-playing pill is the row's shrink target of last resort.** Something has to yield, and the filename inside that pill is the only thing in the row that can be clipped without looking broken. The filename is the ONLY thing that yields, and the pill must never shrink past its own transport. So the pill is NOT `min-w-0` and NOT `overflow-hidden` (that pair let a squeezed band shrink it below its buttons and clip the restore button in half); it keeps its automatic minimum, and that minimum is exactly the transport, because the toggle is a grid whose label track is `minmax(0, max-content)`. The label takes its natural width when there is room and contributes nothing to the pill's min-content. The toggle itself stays free of `min-w-0` too, or the glyph spills over the divider. Without the pill's clip, the hover backgrounds carry their own corner radius so they do not square off its rounded ends.
 
-**Reserves built from rem units scale with the root.** The trophy badge and the now-playing pill are padding and icon boxes with no label to measure, so `useHeaderTextDelta().remScale` (root size over the 14px baseline, floored at 1) multiplies `HEADER_BADGE_WIDTH` and both now-playing reserves. Without it a larger root drew both wider than the header had reserved.
-
-**The wordmark yields ahead of the indicators, so it stops charging them once it is gone.** The LIVE toggle's label threshold adds the badge's reserve only while `showWordmark` is true:
-
-```ts
-const showLiveLabel =
-	leftSidebarWidthState >= LIVE_LABEL_MIN_WIDTH + (showWordmark ? headerBadgeWidth : 0);
-```
-
-Charging for the badge either way is what left a 256px sidebar showing a bare radio dot while the ~110px the wordmark had just vacated sat empty. Above the wordmark threshold the sidebar is already wide enough for both, so the term is only ever a no-op there.
+**Reserves built from rem units scale with the root.** Studio's trophy badge and the now-playing pill are padding and icon boxes with no label to measure, so `useHeaderTextDelta().remScale` (root size over the 14px baseline, floored at 1) multiplies `HEADER_BADGE_WIDTH` and both now-playing reserves. Without it a larger root drew both wider than the header had reserved.
 
 Three rules for adding a control here:
 
@@ -2466,7 +2485,7 @@ Three rules for adding a control here:
 - **Ask the store whether the control is on screen, once.** `selectNowPlayingVisible` in `mediaPlaybackStore` answers that for the pill, and both the pill and the header's reserve read it. Two copies of "is it visible" is how a width reserve ends up describing a header nobody is looking at.
 - **Charge a reserve only against what is still drawn.** A control that competes with the wordmark stops competing the moment the wordmark drops out; keeping its cost in a downstream threshold spends room nothing is occupying.
 
-Testing this drives `leftSidebarWidth` in `useSettingsStore` directly, the same way the LIVE-pill tests do; jsdom measures nothing, so a real-layout test is not available. Assert the wordmark's ABSENCE at narrow widths, not that `truncate` is gone - the latter passes on a wordmark that still renders clipped.
+Testing this drives `leftSidebarWidth` in `useSettingsStore` directly; jsdom measures nothing, so a real-layout test is not available. Assert the wordmark's ABSENCE at narrow widths, not that `truncate` is gone - the latter passes on a wordmark that still renders clipped.
 
 ---
 
@@ -2789,3 +2808,100 @@ Column widths are explicit state seeded from each column's type, not measured. M
 | Settings store    | `src/renderer/stores/settingsStore.ts`                                                                      |
 | Record view       | `src/renderer/components/ui/RecordDetailModal.tsx`                                                          |
 | Parquet viewer    | `src/renderer/components/ParquetViewer/`                                                                    |
+
+## Commonly-reimplemented functions: modals, notifications, keyboard, and layout hooks
+
+These lines are part of the canonical utilities index verified by `npm run docs:verify` against `docs/agent-guides/CANONICAL-UTILITIES.md`. Keep each entry to one line of symbols and paths.
+
+#### Notifications, modals, and surfaces
+
+- **Toast notifications:** `notifyToast({ color, title, message, dismissible?, actions?, showWhenToastsOff? })` in `src/renderer/stores/notificationStore.ts` (async results, errors, sticky messages)
+- **Whether in-app toasts are on:** `areToastsEnabled()`, `TOAST_DURATION_OFF`, `resolveEnabledToastDuration()` in `src/shared/toastDuration.ts`; `setToastsEnabled()` (settings store), `toggleInAppToasts()` in `src/renderer/services/inAppToasts.ts` (never compare against `-1`)
+- **What a toast click does:** `ToastClickAction` + `parseToastClickAction()` in `src/shared/toastClickAction.ts`, dispatched by `dispatchToastClickAction()` in `src/renderer/services/toastClickActions.ts`
+- **Toast history / unread state:** `history`, `markNotificationRead()`, `selectUnreadNotificationCount()` in `src/renderer/stores/notificationStore.ts`; `<NotificationCenter>`, `<NotificationCenterHost>` in `src/renderer/components/NotificationCenter.tsx`
+- **Center flash (rapid acks):** `notifyCenterFlash()` in `src/renderer/stores/centerFlashStore.ts`; `flashCopiedToClipboard()` in `src/renderer/utils/flashCopiedToClipboard.ts` (momentary acks; never a Toast for clipboard)
+- **A copy button's "Copied" checkmark:** `useCopiedFeedback()`, `COPIED_FEEDBACK_MS` in `src/renderer/hooks/ui/useCopiedFeedback.ts`
+- **Keeping toasts off a surface the user works in:** `useToastAvoidZone()`, `toastBottomInset()` in `src/renderer/hooks/ui/useToastAvoidZone.ts`
+- **Opening a modal / dashboard by name:** `UI_SURFACES`, `resolveUiSurface()` in `src/shared/uiSurfaces.ts`, dispatched by `openUiSurface()` in `src/renderer/utils/openUiSurface.ts`
+- **Whether a modal takes the window over:** `DESTINATION_MODALS`, `registerExternalDestination()` in `src/renderer/stores/modalStore.ts`
+- **Opening a modal from inside Settings:** `launchFromSettings(open)` in `src/renderer/utils/launchFromSettings.ts`
+- **Covering every window with the Curtains (close, raise, key guard):** `closeCurtains()`, `openCurtains()`, `toggleCurtains()`, `installCurtainsKeyGuard()` in `src/renderer/services/curtains.ts`; `createCurtainsController()` in `src/main/curtains.ts`; `curtainsAudienceLine()` in `src/shared/curtains.ts`
+- **Modal layer and its Tab trap:** `useModalLayer()` in `src/renderer/hooks/ui/useModalLayer.ts` (do NOT use manual `registerLayer()` boilerplate); `trapTabKey()` in `src/renderer/utils/focusTrap.ts`
+- **A modal whose save can be refused (it closes only on a save that landed):** `useModalSave()`, `MODAL_SAVE_CHANGED_REASON` in `src/renderer/hooks/ui/useModalSave.ts`; `<ModalSaveError>` in `src/renderer/components/ui/ModalSaveError.tsx`; `ModalSaveOutcome` in `src/renderer/types/index.ts`
+- **Whether a surface is the topmost layer:** `useIsTopLayer(priority)` in `src/renderer/hooks/ui/useIsTopLayer.ts`
+- **Modal / find-bar ESC pill:** `<EscCloseButton>` in `src/renderer/components/ui/EscCloseButton.tsx`
+- **The header of a modal the user works in (large title, ESC pill):** `headerVariant="surface"` on `<Modal>` in `src/renderer/components/ui/Modal.tsx`
+- **A modal default sized to the screen:** `viewportModalSize({ width, height })` in `src/renderer/utils/modalSizing.ts`
+- **A widget that floats over the whole desktop:** `createFloatingWidgetWindow()` in `src/main/floating-widgets/floating-widget-window.ts`, `publishStoreState()` / `mirrorStoreState()` in `src/renderer/utils/windowStoreMirror.ts`, `floatingWidgetsAvailable()` in `src/renderer/utils/floatingWidgetMode.ts`
+- **Which macOS spaces a floating window appears in:** `followSpacesWhenSummoned(win)` in `src/main/utils/summoned-spaces.ts`
+- **Audio/video playback:** media NEVER becomes a tab: `handleOpenFileTab()` in `src/renderer/hooks/tabs/internal/useFilePreviewTabHandlers.ts` diverts it to `useMediaPlaybackStore` and the one `FloatingMediaPlayer`; `file://` links go through `openFileUrl()` in `src/renderer/utils/openFileUrl.ts`
+- **Opening an agent's file from a surface with no file handler:** `openAgentFile()`, `openAgentFileInMainWindow()` in `src/renderer/services/openAgentFile.ts`
+- **Opening a clicked link:** `openUrl(url, { ctrlKey })` in `src/renderer/utils/openUrl.ts`, over `parseUrlRoutingHint()` / `isWebUrl()` / `stripUrlRoutingHint()` in `src/shared/urlRoutingHint.ts`
+- **Right-click menu on an image:** already app-wide via `<ImageContextMenuHost>` in `src/renderer/components/ImageContextMenuHost.tsx`; opt a surface out with `data-no-image-menu`
+- **Saving generated image bytes to disk:** `saveImageDataUrlToDisk()`, `saveImageElementToDisk()`, `saveImageToProject()` in `src/renderer/utils/imageExport.ts`
+- **The achievement share card image:** `renderAchievementShareImage()` in `src/renderer/utils/achievementShareImage.ts`; `resolveAchievementCardBackground()` in `src/shared/achievementCardBackgrounds.ts`; `copyAchievementShareImage()`, `saveAchievementShareImage()` in `src/renderer/services/achievementShare.ts`
+- **Reading a pasted or dropped image (or any Blob) as a data URL:** `readBlobAsDataUrl()`, `imageFilesIn()`, `downscaleImageDataUrl()` in `src/renderer/utils/imageData.ts`
+- **Screenshotting a surface exactly as it is painted:** `window.maestro.shell.capturePage(rect?)` (preload `src/main/preload/system.ts`, handler in `src/main/ipc/handlers/system.ts`)
+- **Loading an image for canvas compositing:** `loadImageElement(src)` in `src/renderer/utils/loadImage.ts`
+- **Wrapping or fitting text on a canvas:** `wrapCanvasText()`, `fitCanvasText()` in `src/renderer/utils/canvasText.ts`; SVG `<text>`: `fitTextToWidth()` in `measureTextWidth.ts`
+- **Pan and zoom a diagram or image:** `usePanZoom()` in `src/renderer/hooks/ui/usePanZoom.ts`; viewer `openZoomViewer()` in `src/renderer/components/ZoomViewer/zoomViewerStore.ts`; a lightbox's `<LightboxImage>` in `src/renderer/components/ui/LightboxImage.tsx`
+- **Diagram content clipped at the SVG edge:** `expandSvgViewBoxToContent(svg, padding?)` in `src/renderer/utils/svgViewBox.ts`
+- **Rendering agent-written mermaid (grammar repair):** `prepareMermaidSource()`, `normalizeMermaidSource()` in `src/shared/mermaidSource.ts`; per-diagram repairs in `src/shared/mermaidDiagramRepairs.ts`
+- **Overlapping x-axis labels on a mermaid xychart:** `xyChartLabelRotation()`, `withXyChartLabelRotation()`, `anchorRotatedXyChartLabels()` in `src/renderer/utils/xyChartAxisLabels.ts`
+- **The message of a rejected IPC call:** `ipcErrorMessage(error, fallback?)` in `src/shared/serializeError.ts` (renderer compatibility export in `src/renderer/utils/ipcErrorMessage.ts`)
+
+#### Keyboard and shortcuts
+
+- **Modifier-key display text:** `formatKey()`, `formatShortcutKeys()`, `formatMetaKey()`, `formatMetaKeyName()`, `formatAltKeyName()` in `src/renderer/utils/shortcutFormatter.ts`; outside the renderer `formatShortcutKeysFor()` in `src/shared/shortcutKeys.ts`
+- **Advertising a shortcut next to the control that fires it:** `<ShortcutHint>`, `<ShortcutKeys>`, `shortcutText()`, `shortcutSuffix(keys)` in `src/renderer/components/ui/ShortcutHint.tsx` (also the tab overlay-menu badge)
+- **Keyboard-shortcut hint / kbd pill:** `<Keycap>`, `<KeycapHint>`, `<KeycapLegend>` in `src/renderer/components/ui/Keycap.tsx`
+- **A system-wide (OS-level) hotkey:** `setNamedGlobalHotkey(id, keys, onPress)`, `keysToAccelerator(keys)` in `src/main/global-hotkey-manager.ts`
+- **Whether a chord may be bound at all:** `findReservedShortcutCombo(keys)` in `src/shared/shortcutKeys.ts`
+- **Whether a keystroke belongs to a text field (guard before `preventDefault`):** `isTextInputTarget()`, `isTextEntryTarget()` in `src/renderer/utils/messageScrollNavigation.ts`; `isEditingTextTarget()`, `isTextEditingKey(e)`, `isMacTextEditingChord(e)` in `src/renderer/utils/editableTarget.ts`
+- **Hiding a switched-off Encore Feature's shortcut, menu item, or setting:** `availableShortcuts()`, `isShortcutAvailable()`, `SHORTCUT_ENCORE_FLAGS` in `src/renderer/utils/encoreShortcuts.ts`; `requiresEncore` on `SearchableSetting`; `encoreFlag` on a `MenuCommand` in `src/main/app-menu.ts`
+- **Hiding a switched-off Encore Feature's prompts and template variables:** `isPromptAvailable()` in `src/shared/promptDefinitions.ts`; `availableTemplateVariables()` in `src/shared/templateVariables.ts`, read through `useAvailableTemplateVariables()` in `src/renderer/hooks/input/useAvailableTemplateVariables.ts`
+- **How much of the keyboard the user has mastered:** `collectBoundShortcuts()`, `countUsedBoundShortcuts()` in `src/renderer/constants/keyboardMastery.ts`
+- **Arrow-key navigation over a list or grid:** `useListNavigation()` in `src/renderer/hooks/keyboard/useListNavigation.ts`; `useGridColumnCount()` in `src/renderer/hooks/ui/useGridColumnCount.ts`; `handleTablistKeyDown()` in `src/renderer/utils/tablistKeys.ts`
+- **Cmd/Ctrl+Shift+[ / ] on a surface with its own tabs:** `useBracketTabCycle()` (a list of tabs) or `useBracketCycle()` (any other step) in `src/renderer/hooks/utils/useBracketTabCycle.ts`; never a hand-rolled listener (a source-scan test fails on one).
+- **Bare `+` / `-` / `0` zoom on a surface:** `useScaleShortcuts(control, { enabled })` in `src/renderer/hooks/ui/useScaleShortcuts.ts`
+- **Keyboard navigation in a `<DualPaneFileEditor>` list:** built in: Up/Down walk the visible rows, Backspace/Delete raise `onDeleteItem`; pass `autoFocusList`, bump `listFocusToken` after a delete
+
+#### Layout, scroll, sizing, and hook utilities
+
+- **Folding the Left Bar and Right Bar while a surface needs the room, then giving back only what it closed:** `collapseSidePanels()` in `src/renderer/utils/sidePanelCollapse.ts`, `useDesignModePanelCollapse(shown)` in `src/renderer/hooks/ui/useDesignModePanelCollapse.ts`
+- **Following streaming output in a capped box:** `useStickToBottom(contentKey)`, `useStickToBottomState()` in `src/renderer/hooks/ui/useStickToBottom.ts`; `<ScrollToBottomButton>` in `src/renderer/components/ui/ScrollToBottomButton.tsx`
+- **Pausing looping animations while the window is unfocused:** `installMotionPause()`, `MOTION_PAUSED_CLASS` in `src/renderer/utils/motionPause.ts`
+- **Keeping a scrolling strip's active item on screen:** `useRevealActiveItem()`, `revealActiveProps()`, `computeRevealScroll()` in `src/renderer/hooks/ui/useRevealActiveItem.ts`
+- **Showing that a scrolling strip has more past its edge:** `<ScrollPositionRail>` + `computeScrollRail()` in `src/renderer/components/ui/ScrollPositionRail.tsx` over `useScrollMeasure()` in `src/renderer/hooks/ui/useScrollMeasure.ts`.
+- **Find hits on the scrollbar (every find bar and highlighting filter):** `<SearchScrollMarkers>` in `src/renderer/components/ui/SearchScrollMarkers.tsx`, fractions in `src/renderer/utils/searchScrollMarkers.ts`, `useFilterScrollMarkers()` in `src/renderer/hooks/ui/useFilterScrollMarkers.ts`
+- **Reaching an off-screen item while dragging:** `useDragAutoScroll(ref, { active })` in `src/renderer/hooks/ui/useDragAutoScroll.ts`
+- **Keeping a virtualized list on its selection:** the virtualizer's own `scrollToIndex` from an effect, never a `ref` on the row; a plain list uses `useScrollIntoView` in `src/renderer/hooks/ui/useScrollIntoView.ts`
+- **Sizing a virtualized row the user's font decides:** `virtualizer.measureElement` + `data-index` and NO inline `height` (see `HistoryPanel`, `FileSearchModal`)
+- **Element width for JS-computed layout:** `useElementWidth(ref, enabled?)`, `useElementHeight(ref, enabled?)`, `useElementSize(ref, enabled?)` in `src/renderer/hooks/ui/useElementWidth.ts`
+- **Keeping a floating menu on screen:** `useContextMenuPosition(menuRef, x, y)` in `src/renderer/hooks/ui/useContextMenuPosition.ts` (apply BOTH `maxHeight` and `overflowY: 'auto'`)
+- **How a floating surface looks (popover, menu, hover card, tooltip):** `elevatedSurfaceStyle(theme)`, `getElevatedSurfaceColors(colors)` in `src/renderer/utils/elevatedSurface.ts`
+- **Dropdown/tooltip anchored to a header element:** `useAnchoredMenuPosition(menuRef, anchorRef)` in `src/renderer/hooks/ui/useAnchoredMenuPosition.ts`, rendered via `createPortal(..., document.body)`
+- **A menu that opens on mouse hover AND on click:** `useHoverPopover({ triggerRef, contentRef, hoverEnabled? })` in `src/renderer/hooks/ui/useHoverPopover.ts`
+- **A pane width the user sets by dragging:** `useResizablePanel()` in `src/renderer/hooks/ui/useResizablePanel.ts`; a pane inside another surface pairs it with `usePersistedPanelWidth()`; the edge handle is `<PanelResizeHandle>` in `src/renderer/components/ui/PanelResizeHandle.tsx`
+- **A dropdown the user resizes (never off screen):** `useResizableAnchoredMenu()` (portaled), `useResizableDropdownHeight()` (height only) in `src/renderer/hooks/ui/`
+- **Sizing a surface to its longest label:** `widestLabelWidth(labels, opts)`, `estimateLabelWidth()` in `src/renderer/utils/labelWidth.ts`
+- **Remembered textarea height:** `useResizableTextarea()` in `src/renderer/hooks/ui/useResizableTextarea.ts`
+- **Auto-growing composer textarea:** `useAutosizeTextarea()` in `src/renderer/hooks/ui/useAutosizeTextarea.ts`
+- **Guarded `localStorage` access:** `safeLocalStorage()`, `safeSessionStorage()`, `writeStorageValue()`, `safeStorageGet()` / `safeStorageSet()` in `src/renderer/utils/safeLocalStorage.ts`
+- **A view preference a user sets by clicking:** `usePersistedToggle(storageKey, defaultValue)` in `src/renderer/hooks/ui/usePersistedToggle.ts`; `usePersistedChoice()` in `src/renderer/hooks/ui/usePersistedChoice.ts` for one of several words
+- **Focus after render:** `useFocusAfterRender()`, `useFocusOnMount()`, `useFocusOnClose(ref, isOpen)` in `src/renderer/hooks/utils/useFocusAfterRender.ts` (never `useEffect` + `setTimeout(() => ref.focus())`)
+- **Event listeners:** `useEventListener()` in `src/renderer/hooks/utils/useEventListener.ts` (do NOT pair raw `addEventListener`/`removeEventListener` inside useEffect)
+- **One-time announcement of major news:** `ACTIVE_ANNOUNCEMENT` in `src/renderer/constants/oneTimeAnnouncement.ts` (null = dormant), drawn by `<OneTimeAnnouncementModal>`.
+- **Debounce/throttle:** `useDebouncedValue()`, `useDebouncedCallback()`, `useThrottledCallback()` in `src/renderer/hooks/utils/useThrottle.ts` (filename is misleading - all three live here)
+- **Identity-stable callback:** `useStableCallback()` in `src/renderer/hooks/utils/useStableCallback.ts`
+- **Data a surface fetches that must survive it unmounting:** `useCachedResource()`, `revalidateCachedResource()`, `readCachedResource()` in `src/renderer/hooks/utils/useCachedResource.ts`; `useDashboardResource()`, `useTokenUsage()` in `src/renderer/components/UsageDashboard/`
+- **Steering a turn that is ALREADY RUNNING:** `getSteerEligibility()` in `src/renderer/utils/executionQueue.ts`, `steerQueuedItem()`, `requestSteerSend()` in `src/renderer/services/chatSteering.ts`, wire protocol in `src/shared/chatSteering.ts`, `steerCodexAppServerTurn()` in `src/main/codex-app-server/steering.ts`
+- **Steering a turn on an SSH remote:** `sendRemoteSteeringRequest()` in `src/main/process-manager/steering-client.ts`; `requestSteeringOverSocket()` in `src/shared/chatSteeringSocket.ts`; `runSteeringRelay()` in `src/maestro-p/steering-relay.ts`; `sshFailedBeforeSession()` in `src/shared/sshConnection.ts`
+- **Honoring the user's settings in a secondary window:** `useWindowSettingsSync()`, `usePublishTypographyVars()`, `useReloadSettingsOnExternalChange()` in `src/renderer/hooks/settings/useWindowSettingsSync.ts`
+- **Reading settings without the lifecycle effects:** `useSettingsValues()` in `src/renderer/hooks/settings/useSettings.ts`
+
+If your use case does NOT match an existing utility, prefer extending the canonical file over creating a new one. If you genuinely need something new, add the full entry to [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md) and a one-line index entry above so the next person can find it.
+
+Known duplication: [DEDUP-TRACKER.md](DEDUP-TRACKER.md).
+
+---

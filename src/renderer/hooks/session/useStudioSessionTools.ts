@@ -17,6 +17,7 @@ import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
 import { useAgentCapabilities } from '../agent/useAgentCapabilities';
 import { usePhoneLayout } from '../ui/useViewportBreakpoint';
 import { useModalStore } from '../../stores/modalStore';
+import { openCommandPalette } from '../../services/commandPalette';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
@@ -40,7 +41,7 @@ export function useStudioSessionTools(session: Session): {
 } {
 	const { hasCapability } = useAgentCapabilities(
 		session,
-		session.providerTranslationKnowledgeDirectory
+		session.projectKnowledge?.memoryDirectory
 	);
 	const phone = usePhoneLayout();
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
@@ -77,7 +78,7 @@ export function useStudioSessionTools(session: Session): {
 			id: 'quick-actions',
 			label: 'Quick Actions',
 			icon: Command,
-			onSelect: () => useModalStore.getState().openModal('quickAction', { initialMode: 'main' }),
+			onSelect: () => openCommandPalette(),
 		});
 	}
 

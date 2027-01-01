@@ -8,6 +8,7 @@
  */
 
 import type { PianolaMessage } from '../types';
+import { findHaltMarker, findPendingHitlGate } from '../../autorunMarkers';
 import { isRecord } from '../../typeGuards';
 import {
 	breaksALimit,
@@ -27,6 +28,7 @@ import {
 } from './coverage';
 import { finalInFile } from './tool-guard';
 import { turnEvidence, type TurnEvidence } from './turn-evidence';
+import type { WorkspacePulse } from './workspace-pulse';
 
 export interface Repository {
 	branch: string;
@@ -82,6 +84,11 @@ export interface FinishedTurn {
 	outcome?: readonly string[];
 	/** Work that a plan or another agent gave it. It says what to reach, and allows nothing. */
 	tasks?: readonly string[];
+	/**
+	 * Messages whose sender the host cannot tell. What they rule out is held, as if the person
+	 * had said it. They never allow a step, so they stay out of `requests`.
+	 */
+	unsigned?: readonly string[];
 	/** What the agent said in this chat before this turn, oldest first. */
 	earlier: readonly string[];
 	exchanges: readonly DriveExchange[];
@@ -95,11 +102,15 @@ export interface FinishedTurn {
 	instructions: string;
 	/** Notes on how the person tends to decide. A hint, and never a permission. */
 	profile?: string;
+	/** Bounded advisory context recalled from Pianola Memory. Allows nothing. */
+	memories?: string;
 	pastAnswers: readonly PastAnswer[];
 	/** The host saw a high-risk row in this turn, even if it is gone from the text now. */
 	observedHigh: boolean;
 	/** The repository the agent works in, or null when there is none. Unset when nobody knows. */
 	repository?: Repository | null;
+	/** Read-only workspace snapshot (git status, diff stat, repo rules, open PR CI). Allows nothing. */
+	workspace?: WorkspacePulse | null;
 }
 
 /**
@@ -200,6 +211,30 @@ const lastReplyOf = (turn: FinishedTurn): string =>
 	[...turn.messages].reverse().find((m) => m.role === 'assistant' || m.source === 'ai')?.content ??
 	'';
 
+/**
+ * Explicit Maestro stop markers written by the agent (`<!-- maestro:halt -->` or a
+ * pending `<!-- MAESTRO:HITL ... -->` gate). These always hand control to the person
+ * without calling the turn reader.
+ */
+function findExplicitStopMarker(messages: readonly PianolaMessage[]): string | null {
+	const from = messages.map((message) => message.role).lastIndexOf('user') + 1;
+	for (let i = messages.length - 1; i >= from; i--) {
+		const message = messages[i];
+		if (message.role !== 'assistant' && message.source !== 'ai') continue;
+		const halt = findHaltMarker(message.content);
+		if (halt) {
+			return halt.reason
+				? `The agent wrote a halt marker: ${flat(halt.reason).slice(0, 220)}`
+				: 'The agent wrote a halt marker and asked to stop.';
+		}
+		const gate = findPendingHitlGate(message.content);
+		if (gate) {
+			return `The agent requested human review: ${flat(gate.reason).slice(0, 220)}`;
+		}
+	}
+	return null;
+}
+
 const UNFINISHED =
 	/\b(?:todo|remaining|still (?:need|needs|have|has|open|missing|fail\w*)|not (?:yet|done|finished|implemented|working)|next step|left to do|haven't|have not|couldn't|could not|unable|failed|failing|skipped|partial(?:ly)?|placeholder|stub(?:bed)?|for now|follow[- ]up|part (?:one|1) of|(\d+) ?(?:of|\/) ?(?!\1\b)\d+)\b/i;
 /** Whether the last exchanges got nowhere, counted from the newest back. */
@@ -229,15 +264,14 @@ const EFFECT_WORDS: Record<Exclude<StepEffect, 'none' | 'unknown'>, string> = {
 	machine: 'it changes a system others use',
 };
 
-/** What the person said that can rule something out, in their own words. */
-const personSaid = ({
+/** What can rule something out: general instructions first, then specific chat words. */
+const mayRuleOut = ({
 	requests,
 	outcome = [],
+	unsigned = [],
 	instructions,
 	pastAnswers,
-}: PersonWords): string[] => [
-	...requests,
-	...outcome,
+}: PersonWords & Pick<FinishedTurn, 'unsigned'>): string[] => [
 	instructions,
 	...pastAnswers.map(({ question, answer }) =>
 		// "No, never here" only means something together with what was asked.
@@ -245,6 +279,9 @@ const personSaid = ({
 			? `${answer}. Do not ${question.replace(/^(?:should|shall|may|can) i\s+|^(?:do you )?want me to\s+|\?+\s*$/gi, '')}.`
 			: answer
 	),
+	...outcome,
+	...unsigned,
+	...requests,
 ];
 
 const ASSENTS =
@@ -314,7 +351,7 @@ function checkReading(
 	const agreed = ASSENTS.test(orders) ? pending.steps.join('\n') : '';
 	const named = (command: string): boolean =>
 		flat(`${orders} ${agreed} ${parts.map(({ does }) => does).join(' ')}`).includes(flat(command));
-	const ruledOut = breaksALimit(message, personSaid(turn), reading.limits);
+	const ruledOut = breaksALimit(message, mayRuleOut(turn), reading.limits);
 	if (ruledOut) return person(`You ruled this out: "${ruledOut}".`, ruledOut);
 
 	// What certainly cannot be undone is held, also where the reader saw nothing in it. An
@@ -387,7 +424,7 @@ function checkReading(
 			open: [...new Set([...opened, ...found])],
 			look,
 			// One that the reader weighed for this very step does not hold it again.
-			limits: limitsIn(personSaid(turn)).filter(
+			limits: limitsIn(mayRuleOut(turn)).filter(
 				(limit) => !covered.some(({ does }) => breaksALimit(`${orders}\n${does}`, [limit]))
 			),
 		},
@@ -418,6 +455,8 @@ export async function decideTurn(
 		return stuck(`It was stopped twice in a row, now at "${flat(turn.stopped)}".`, turn.stopped);
 	if (isStalled(turn.exchanges) && !evidence.proven)
 		return stuck(`The last ${STALLED_AFTER} exchanges changed nothing.`);
+	const explicitStop = findExplicitStopMarker(turn.messages);
+	if (explicitStop) return { outcome: 'person', reason: explicitStop, read: false };
 
 	const unread: TurnVerdict = {
 		outcome: 'unread',
@@ -666,6 +705,7 @@ export function describeTurn(
 					: {}),
 				instructions: turn.instructions,
 				...(turn.profile ? { tends_to_decide: turn.profile } : {}),
+				...(turn.memories ? { remembered_context: clip(turn.memories, 4000) } : {}),
 				past_answers: turn.pastAnswers.slice(-20).map(({ question, answer, corrected }) => ({
 					asked: flat(question).slice(0, 400),
 					answered: flat(answer).slice(0, 400),
@@ -689,6 +729,16 @@ export function describeTurn(
 				...(turn.repository === undefined
 					? {}
 					: { repository: describeRepository(turn.repository) }),
+				...(turn.workspace
+					? {
+							workspace: {
+								...(turn.workspace.status ? { status: turn.workspace.status } : {}),
+								...(turn.workspace.diffStat ? { diff_stat: turn.workspace.diffStat } : {}),
+								...(turn.workspace.repoRules ? { repo_rules: turn.workspace.repoRules } : {}),
+								...(turn.workspace.pr ? { pr: turn.workspace.pr } : {}),
+							},
+						}
+					: {}),
 				...(turn.stopped
 					? {
 							ended_this_turn_when_it_started: turn.stopped,

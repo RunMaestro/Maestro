@@ -25,6 +25,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { canonicalJson } from '../../canonicalJson';
 import { CLI_SECRET_HEADER } from '../../webLogin';
 import {
+	HAND_OVER_HOLD_MS,
 	HOST_STATUS_MESSAGE,
 	HOST_STATUS_REPLY,
 	HOST_STOP_MESSAGE,
@@ -56,6 +57,11 @@ export interface RuntimeServerOptions {
 	address?: string;
 	/** The host agreed to stop and said so; the caller shuts the process down. */
 	onStopRequested(): void;
+	/**
+	 * A caller waits to take the directory over (`requestHostStop` with `hold`), or stopped waiting:
+	 * hold back the work only the host process starts by itself (Cue). The runtime's own is held here.
+	 */
+	onHoldNewWork?(held: boolean): void;
 	/** What only the host process knows: where Cue stands, how many Cue runs are in flight, and the build version. */
 	describe?(): {
 		cue: HostCueState;
@@ -103,8 +109,13 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 	const handle = createRequestHandler(runtime, {
 		liveTabs: runtime.liveTabs,
 		retryingTabs: runtime.retryingTabs,
+		pianolaDrives: runtime.pianolaDrives,
 	});
-	const frameState = createFrameState(runtime.liveTabs, runtime.retryingTabs);
+	const frameState = createFrameState(
+		runtime.liveTabs,
+		runtime.retryingTabs,
+		runtime.pianolaDrives
+	);
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
 	const sockets = new Set<WebSocket>();
 	const expectedPath = `/${options.token}/ws`;
@@ -148,13 +159,20 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 	};
 
 	/** A Cue run is the host's work too: it is a process only this host can end. */
-	const work = (cueRuns: number | undefined = options.describe?.().cueRuns): HostWork => ({
-		turns: runtime.turnsInFlight(),
-		runs: runtime.runs.activeRuns(),
-		rounds: runtime.roundsInFlight(),
-		consults: runtime.consultsInFlight(),
-		...(cueRuns !== undefined ? { cueRuns } : {}),
-	});
+	const work = (cueRuns: number | undefined = options.describe?.().cueRuns): HostWork => {
+		const turnAgents = runtime.busyAgents();
+		return {
+			turns: runtime.turnsInFlight(),
+			...(turnAgents.length > 0 ? { turnAgents } : {}),
+			runs: runtime.runs.activeRuns().map((run) => {
+				const agentName = runtime.agentName(run.agentId);
+				return { ...run, ...(agentName ? { agentName } : {}) };
+			}),
+			rounds: runtime.roundsInFlight(),
+			consults: runtime.consultsInFlight(),
+			...(cueRuns !== undefined ? { cueRuns } : {}),
+		};
+	};
 
 	const statusReport = (): HostStatusReport => {
 		const described = options.describe?.() ?? { cue: { state: 'disabled' as const } };
@@ -174,6 +192,22 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 		};
 	};
 
+	let holdTimer: ReturnType<typeof setTimeout> | undefined;
+	const setHold = (held: boolean): void => {
+		runtime.holdNewWork(held);
+		options.onHoldNewWork?.(held);
+	};
+	/** Hold new work back until the caller has not asked again for `HAND_OVER_HOLD_MS`. */
+	function renewHold(): void {
+		if (holdTimer) clearTimeout(holdTimer);
+		else setHold(true);
+		holdTimer = setTimeout(() => {
+			holdTimer = undefined;
+			setHold(false);
+		}, HAND_OVER_HOLD_MS);
+		holdTimer.unref?.();
+	}
+
 	/** The host's own messages, which the desktop bridge does not have. `afterSend` runs once the reply is out. */
 	function hostControlAnswer(
 		message: Record<string, unknown>
@@ -184,10 +218,14 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 		if (message.type !== HOST_STOP_MESSAGE) return undefined;
 		const current = work();
 		if (message.force !== true && hostHasWork(current)) {
+			if (message.hold === true) renewHold();
 			return {
 				frame: { type: HOST_STOP_REPLY, stopping: false, reason: 'work-in-flight', work: current },
 			};
 		}
+		// The hold stays on until the process is gone: nothing may start in between.
+		if (holdTimer) clearTimeout(holdTimer);
+		runtime.holdNewWork(true);
 		// Stopping closes this socket, so the reply goes first.
 		return {
 			frame: { type: HOST_STOP_REPLY, stopping: true },
@@ -291,6 +329,7 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 		clients: () => sockets.size,
 		work: () => work(),
 		close: async () => {
+			if (holdTimer) clearTimeout(holdTimer);
 			unsubscribe();
 			for (const ws of sockets) ws.terminate();
 			sockets.clear();

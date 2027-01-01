@@ -74,8 +74,6 @@ export interface HistorySource {
 	): Promise<string | false | { error: string } | undefined>;
 	/** Absent: entries cannot be deleted here. */
 	remove?(entryId: string): Promise<boolean>;
-	/** Absent: entries cannot be marked validated here. */
-	update?(entryId: string, updates: { validated?: boolean }): Promise<boolean>;
 }
 
 /** The fields of a local agent its History reads. */
@@ -127,13 +125,12 @@ export function localHistorySource(agent: LocalHistoryAgent): HistorySource {
 				if (sourceSessionId === agent.id) listener.onEntry(entry as HistoryEntry);
 			}),
 		remove: (entryId) => window.maestro.history.delete(entryId, agent.id),
-		update: (entryId, updates) => window.maestro.history.update(entryId, updates, agent.id),
 	};
 }
 
 /**
  * A Federation peer's mirrored agent's History, read from its host through the main-process
- * mirror (`window.maestro.federation.history*`); Delete and Validate are made by the host. It
+ * mirror (`window.maestro.federation.history*`); Delete is made by the host. It
  * reads again from the top when the window's mirror says the agent's History moved: a turn of
  * the agent ended, or the peer reconnected or woke (`peerMirrorStore.historyVersions`).
  */
@@ -199,11 +196,5 @@ export function mirrorHistorySource(
 			});
 		},
 		remove: (entryId) => window.maestro.federation.historyDelete(address, agentId, entryId),
-		update: (entryId, updates) =>
-			updates.validated === undefined
-				? Promise.resolve(false)
-				: window.maestro.federation.historyUpdate(address, agentId, entryId, {
-						validated: updates.validated,
-					}),
 	};
 }

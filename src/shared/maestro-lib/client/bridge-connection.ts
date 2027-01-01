@@ -10,7 +10,7 @@
 
 import WebSocket from 'ws';
 import { readFileSync } from 'fs';
-import { isIP } from 'net';
+import { isIP, type Socket } from 'net';
 import { CALLER_RUN_PROOF_FILE_ENV_VAR, CALLER_RUN_PROOF_HEADER } from '../../agentDelegation';
 import {
 	readCliServerInfo,
@@ -22,6 +22,7 @@ import {
 	type ExplicitHostEndpoint,
 	type PairedHostEndpoint,
 } from './discovery';
+import { FrameProgress } from './frame-progress';
 import { CLI_SECRET_HEADER } from '../../webLogin';
 import { MaestroNotRunningError } from './not-running';
 import {
@@ -43,6 +44,8 @@ export {
 
 const CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
+/** How many more timeouts `waitWhileReceiving` grants: about two minutes at the 10 s default. */
+const MAX_RECEIVING_EXTENSIONS = 11;
 
 /** Paired-device admission header (`ADMISSION_HEADER` in `src/main/lite/pairing/protocol.ts`). */
 export const PAIRED_DEVICE_CREDENTIAL_HEADER = 'x-maestro-device-credential';
@@ -128,6 +131,17 @@ export class CommandTimeoutError extends Error {
 }
 
 /**
+ * Thrown when the app answered a command with a generic `{ type: 'error',
+ * message }` frame instead of its typed result. The message is the app's own.
+ */
+export class CommandRefusedError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'CommandRefusedError';
+	}
+}
+
+/**
  * Thrown when the socket ended with a call in flight (`closedByCaller: false`),
  * or when the caller disconnected first (`closedByCaller: true`). The messages
  * are the ones the CLI has always printed.
@@ -174,6 +188,11 @@ export interface BridgeConnectionOptions {
 	 * sends without a request id.
 	 */
 	strictReplies?: boolean;
+	/**
+	 * Do not time a call out while a message is part way in. On a slow link one large message can
+	 * take longer than the timeout, and the reply is that message or is queued behind it.
+	 */
+	waitWhileReceiving?: boolean;
 	/** Every parsed frame that is not the reply to a pending call. */
 	onFrame?: (frame: Record<string, unknown>) => void;
 	/** The socket closed (not called for `disconnect()`). */
@@ -205,6 +224,10 @@ export class BridgeConnection {
 	private pendingRequests: Map<string, PendingRequest> = new Map();
 	/** What kind of peer the discovery file named, so an error can say who refused. */
 	private hostKind: CliServerInfo['hostKind'];
+	/** The TCP socket under `ws`, for its byte count. */
+	private transport: Socket | undefined;
+	/** Where the incoming messages stand. Fed only with `waitWhileReceiving`. */
+	private progress = new FrameProgress();
 
 	constructor(private readonly options: BridgeConnectionOptions = {}) {}
 
@@ -229,6 +252,7 @@ export class BridgeConnection {
 		let url: string;
 		const headers: Record<string, string> = {};
 		const secretToRedact = paired?.credential;
+		let proofUnavailable = false;
 
 		if (paired) {
 			this.hostKind = paired.hostKind;
@@ -301,8 +325,6 @@ export class BridgeConnection {
 			// Keep the original IPv4 loopback URL when no override is configured.
 			const hasPort = host.startsWith('[') ? host.includes(']:') : host.includes(':');
 			const authority = hasPort ? host : `${host}:${info.port}`;
-			url = `ws://${authority}/${info.token}/ws${query}`;
-			if (info.cliSecret) headers[CLI_SECRET_HEADER] = info.cliSecret;
 			const proofFile = process.env[CALLER_RUN_PROOF_FILE_ENV_VAR];
 			if (proofFile && info.cliSecret && !remoteHost && !forwarded) {
 				try {
@@ -310,9 +332,18 @@ export class BridgeConnection {
 					if (!/^[0-9a-f]{64}$/.test(proof)) throw new Error('Invalid proof');
 					headers[CALLER_RUN_PROOF_HEADER] = proof;
 				} catch {
-					// Never expose the delivery path, file contents or OS error.
-					throw new CallerRunUnavailableError();
+					// Refused once the app answers, below: a crashed app leaves its discovery file, and
+					// the pid in it can belong to another process by now.
+					proofUnavailable = true;
 				}
+			}
+			if (proofUnavailable) {
+				// This dial only tells whether the port is open. It carries no credentials, because
+				// the listener may not be Maestro.
+				url = `ws://${authority}`;
+			} else {
+				url = `ws://${authority}/${info.token}/ws${query}`;
+				if (info.cliSecret) headers[CLI_SECRET_HEADER] = info.cliSecret;
 			}
 		}
 
@@ -320,16 +351,24 @@ export class BridgeConnection {
 
 		return new Promise<void>((resolve, reject) => {
 			let settled = false;
+			// Without the proof an app that answers is refused, whatever it answers. The error never
+			// exposes the proof's path, contents or OS error.
+			const rejectAnswered = (error: Error) =>
+				reject(proofUnavailable ? new CallerRunUnavailableError() : error);
 
 			// The per-boot secret is what admits the CLI when Web Login is on; the
 			// server never exempts a caller by address (the tunnel is loopback too).
 			const ws = new WebSocketCtor(url, Object.keys(headers).length ? { headers } : undefined);
 
+			ws.on('upgrade', (response) => {
+				this.transport = response.socket;
+			});
+
 			const timeout = setTimeout(() => {
 				if (!settled) {
 					settled = true;
 					ws.close();
-					reject(new MaestroNotRunningError('connect-timeout'));
+					rejectAnswered(new MaestroNotRunningError('connect-timeout'));
 				}
 			}, CONNECT_TIMEOUT_MS);
 
@@ -358,7 +397,7 @@ export class BridgeConnection {
 						return;
 					}
 				}
-				reject(
+				rejectAnswered(
 					new Error(
 						`Failed to connect to Maestro: unexpected server response: ${statusCode ?? 'unknown'}`
 					)
@@ -372,7 +411,18 @@ export class BridgeConnection {
 				}
 				settled = true;
 				clearTimeout(timeout);
+				if (proofUnavailable) {
+					ws.close();
+					reject(new CallerRunUnavailableError());
+					return;
+				}
 				this.ws = ws;
+				// Not in `upgrade`: a listener there starts the flow before `ws` has put back the bytes
+				// that came with the upgrade response, and `ws` would never see them.
+				if (this.options.waitWhileReceiving) {
+					const progress = (this.progress = new FrameProgress());
+					this.transport?.on('data', (chunk: Buffer) => progress.push(chunk));
+				}
 				this.setupMessageHandler();
 				resolve();
 			});
@@ -385,10 +435,13 @@ export class BridgeConnection {
 				// A socket-level failure carries an errno (ECONNREFUSED, ...): nothing
 				// is listening. An HTTP rejection of the upgrade has none - the app
 				// answered and said no, so it is running and keeps its own error.
-				if ((err as NodeJS.ErrnoException).code) {
+				// Without the proof only a refused connection counts: any other code can
+				// come from a listener that accepted the socket.
+				const { code } = err as NodeJS.ErrnoException;
+				if (proofUnavailable ? code === 'ECONNREFUSED' : code) {
 					reject(new MaestroNotRunningError('connect-failed', safeMessage));
 				} else {
-					reject(new Error(`Failed to connect to Maestro: ${safeMessage}`));
+					rejectAnswered(new Error(`Failed to connect to Maestro: ${safeMessage}`));
 				}
 			});
 		});
@@ -419,19 +472,28 @@ export class BridgeConnection {
 		const sentType = typeof message.type === 'string' ? message.type : 'unknown';
 
 		return new Promise<T>((resolve, reject) => {
-			const timeout = setTimeout(() => {
+			let extensions = 0;
+			let seenBytes = this.progress.dataBytes;
+			const onTimeout = (): void => {
+				const { dataBytes, messagePartWay } = this.progress;
+				if (extensions < MAX_RECEIVING_EXTENSIONS && messagePartWay && dataBytes > seenBytes) {
+					extensions++;
+					seenBytes = dataBytes;
+					pending.timeout = setTimeout(onTimeout, timeoutMs);
+					return;
+				}
 				this.pendingRequests.delete(requestId);
 				reject(new CommandTimeoutError(responseType));
-			}, timeoutMs);
-
-			this.pendingRequests.set(requestId, {
+			};
+			const pending: PendingRequest = {
 				resolve: resolve as (value: unknown) => void,
 				reject,
-				timeout,
+				timeout: setTimeout(onTimeout, timeoutMs),
 				expectedType: responseType,
 				sentType,
 				matchByType: !this.options.strictReplies || commandOptions.matchByType === true,
-			});
+			};
+			this.pendingRequests.set(requestId, pending);
 
 			this.ws!.send(JSON.stringify({ ...message, requestId }));
 		});
@@ -449,13 +511,19 @@ export class BridgeConnection {
 		return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
 	}
 
+	/** Bytes read off the socket so far, those of a frame that is still arriving included. */
+	get bytesReceived(): number {
+		return this.transport?.bytesRead ?? 0;
+	}
+
 	/**
-	 * Disconnect gracefully.
+	 * Disconnect gracefully. `lost`: the peer stopped answering, so what still waits for a reply
+	 * lost its connection (the peer may have it) and was not closed by the caller.
 	 */
-	disconnect(): void {
+	disconnect({ lost = false }: { lost?: boolean } = {}): void {
 		for (const [, pending] of this.pendingRequests) {
 			clearTimeout(pending.timeout);
-			pending.reject(new ConnectionClosedError({ closedByCaller: true }));
+			pending.reject(new ConnectionClosedError({ closedByCaller: !lost }));
 		}
 		this.pendingRequests.clear();
 
@@ -546,6 +614,13 @@ export class BridgeConnection {
 			const pending = this.pendingRequests.get(msgRequestId)!;
 			clearTimeout(pending.timeout);
 			this.pendingRequests.delete(msgRequestId);
+			// Reject here, once, so no caller can read a refusal as a typed reply
+			// with its fields missing.
+			if (msgType === 'error') {
+				const text = typeof msg.message === 'string' && msg.message ? msg.message : null;
+				pending.reject(new CommandRefusedError(text ?? 'Command failed'));
+				return true;
+			}
 			pending.resolve(msg);
 			return true;
 		}

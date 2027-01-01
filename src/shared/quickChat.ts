@@ -16,25 +16,33 @@
  * One chat is a THREAD of messages in ONE tab. Its first message is routed: to
  * an open tab of the agent that is already about its subject, to a conversation
  * closed in the last two weeks (reopened for it), or to a new tab. Every later
- * message goes to that same tab, queued behind the reply it follows. The chat
- * moves only when the user says so (picks another tab or a new one for the next
+ * message goes to that same tab. One sent while a Quick Chat tab is mid-reply does
+ * not wait, unless it follows up on an answer still being written: it runs beside
+ * the chat's tab in a hidden tab of its own, told what the chat has said so far,
+ * and its reply shows under it. Once both are done, the question and its answer
+ * move into the chat's tab as a pair, so that tab holds the whole conversation
+ * (see src/shared/quickChatContext.ts for what each agent is told). A tab that is
+ * the user's own work is different: there the message queues behind the reply it
+ * follows. The chat moves only when the user says so (picks another tab or a new one for the next
  * message, or moves a message to a new tab), or when its tab is closed
  * (the next message is routed again). Each message carries a
  * {@link QuickChatRoute} saying where it went. See src/shared/quickChatRouting.ts
  * for how the first message's tab is chosen.
  *
- * Two modes, switchable per chat. They apply to the tabs the chat CREATES; a tab
- * the agent already had, or one reopened for a message, is the user's own and is
- * never hidden or deleted:
- * - Ephemeral: a created tab is hidden (no chip in the tab strip). Starting a
- *   new chat deletes it once its reply in progress, if any, has finished.
- *   Whether its turns reach History is a setting.
- * - Persistent: a created tab is visible on the agent and stays when a new chat
- *   starts, like any other tab.
+ * A chat never adds a chip to the tab strip on its own. Two modes, switchable per
+ * chat, for the tabs it puts on the agent (created, or reopened for a message). A
+ * tab the agent already had open is the user's own, never hidden or deleted:
+ * - Ephemeral: the tab is hidden (no chip in the tab strip). Starting a new chat
+ *   deletes it once its reply in progress, if any, has finished. Whether its
+ *   turns reach History is a setting.
+ * - Persistent: the tab is visible on the agent and stays when a new chat starts,
+ *   like any other tab. Only the user picks this: the setting, Keep, or opening
+ *   the tab from the window.
+ * A day's tab is hidden or shown by the same modes, and is never deleted.
  */
 
 import { asThinkingMode, type ThinkingMode } from './types';
-import { quickChatYesterday } from './quickChatDaily';
+import { parseQuickChatDailyTabDay, quickChatYesterday } from './quickChatDaily';
 import {
 	parseNativeSessionBinding,
 	type NativeSessionBinding,
@@ -52,7 +60,7 @@ export const QUICK_CHAT_SETTINGS_KEY = 'quickChatSettings' as const;
  * - `auto` ("Choose tab"): Maestro finds the tab (see src/shared/quickChatRouting.ts).
  * - `new`: always a new tab; nothing is searched.
  * - `daily` ("Daily tab"): the day's tab, named `Quick Chat YYYY-MM-DD`, made or
- *   reopened as needed and always kept. See src/shared/quickChatDaily.ts for when
+ *   reopened as needed, hidden until kept, and never deleted. See src/shared/quickChatDaily.ts for when
  *   a chat moves on to the next day's tab.
  * The user can still pick a tab, a new tab, or `auto` for any one message.
  */
@@ -80,7 +88,20 @@ export interface QuickChatSettings {
 	 * Applied to the tabs the chat sends into; see quickChatEngine.
 	 */
 	thinking: ThinkingMode;
+	/**
+	 * The model and the effort Quick Chat's messages run at, by provider id:
+	 * {@link QUICK_CHAT_FAST}, {@link QUICK_CHAT_AGENT_DEFAULT}, or one the provider
+	 * offers. A provider with no entry runs fast. Applied to the tabs Quick Chat
+	 * makes, never to the user's own (see src/shared/quickChatTurnSettings.ts).
+	 */
+	models: Record<string, string>;
+	efforts: Record<string, string>;
 }
+
+/** The provider's light model, or its lowest effort. */
+export const QUICK_CHAT_FAST = 'fast';
+/** Whatever the agent itself is set to. */
+export const QUICK_CHAT_AGENT_DEFAULT = 'agent';
 
 export const DEFAULT_QUICK_CHAT_SETTINGS: Readonly<QuickChatSettings> = {
 	hotkey: ['Alt', 'Space'],
@@ -89,7 +110,19 @@ export const DEFAULT_QUICK_CHAT_SETTINGS: Readonly<QuickChatSettings> = {
 	defaultTab: 'auto',
 	ephemeralHistory: true,
 	thinking: 'off',
+	models: {},
+	efforts: {},
 };
+
+/** The entries of a persisted object that are non-empty text. Always a new object. */
+function textEntries(raw: unknown): Record<string, string> {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+	return Object.fromEntries(
+		Object.entries(raw).filter(
+			(entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim() !== ''
+		)
+	);
+}
 
 /**
  * Merge a persisted settings object onto the defaults. Only a value of the
@@ -117,6 +150,8 @@ export function resolveQuickChatSettings(raw: unknown): QuickChatSettings {
 				? stored.ephemeralHistory
 				: DEFAULT_QUICK_CHAT_SETTINGS.ephemeralHistory,
 		thinking: asThinkingMode(stored.thinking) ?? DEFAULT_QUICK_CHAT_SETTINGS.thinking,
+		models: textEntries(stored.models),
+		efforts: textEntries(stored.efforts),
 	};
 }
 
@@ -158,6 +193,8 @@ export interface QuickChatRoute {
 	 * running in its tab (see getSteerEligibility), rather than wait for it.
 	 */
 	canSteer?: boolean;
+	/** The chat's tab was mid-reply, so the message ran beside it, in a tab of its own. */
+	parallel?: boolean;
 }
 
 /** One line saying where a message went, for `maestro-cli quick-chat status`. */
@@ -165,7 +202,9 @@ export function describeQuickChatRoute(route: QuickChatRoute): string {
 	if (route.status === 'searching') return 'searching for a tab';
 	if (!route.tabId || !route.origin) return route.status;
 	const how = { open: 'open tab', reopened: 'reopened tab', new: 'new tab' }[route.origin];
-	const tab = `${how} "${route.tabName ?? route.tabId}"`;
+	const name = `"${route.tabName ?? route.tabId}"`;
+	// A parallel message's own tab goes away when its answer joins the chat's tab.
+	const tab = route.parallel ? `tab ${name} in parallel` : `${how} ${name}`;
 	switch (route.status) {
 		case 'queued':
 			return `queued for ${tab}${route.canSteer ? ', can steer' : ''}`;
@@ -236,6 +275,13 @@ export type QuickChatNextTarget =
 	| { kind: 'daily'; name: string }
 	/** `chosen`: the user picked it; otherwise it is the tab the chat is in. */
 	| { kind: 'tab'; tabId: string; name: string; chosen: boolean };
+
+/** Whether the next message goes to a day's tab, which is hidden or shown but never deleted. */
+export function isQuickChatDailyTarget(next: QuickChatNextTarget): boolean {
+	return (
+		next.kind === 'daily' || (next.kind === 'tab' && parseQuickChatDailyTabDay(next.name) !== null)
+	);
+}
 
 /**
  * `new`, `auto`, `daily` (or `today`), `yesterday`, or a tab id, as `maestro-cli quick-chat tab`
@@ -341,8 +387,12 @@ export type QuickChatCommand =
 	/** Show the agent's reasoning (`on`, `sticky`) or not; `cycle` steps off, on, sticky. Remembered. */
 	| { type: 'setThinking'; mode: ThinkingMode | 'cycle' }
 	| { type: 'setAgent'; agentId: string }
-	/** Open a tab in Maestro: the one `messageId` went to, else the latest. */
-	| { type: 'reveal'; messageId?: string }
+	/**
+	 * Open a tab in Maestro: the one `messageId` went to, else the latest.
+	 * `background`: the tab gets its chip, but no window on this computer moves,
+	 * because the asker shows the tab on their own screen (Remote Control).
+	 */
+	| { type: 'reveal'; messageId?: string; background?: boolean }
 	/** Stop every reply in progress and withdraw every message still queued. */
 	| { type: 'stop' }
 	/**
@@ -409,6 +459,9 @@ export interface QuickChatRecentTurn {
 	queuedItemId: string | null;
 	/** The reply (answer and error messages; never the reasoning). */
 	reply: QuickChatMessage[];
+	/** On a message that ran beside the chat's tab: that tab, and whether it was told about this one. */
+	besideTabId?: string;
+	caughtUp?: boolean;
 }
 
 /**
@@ -510,6 +563,8 @@ function parseRecentTurn(raw: unknown): QuickChatRecentTurn | null {
 		reply: Array.isArray(r.reply)
 			? r.reply.map(parseRecentMessage).filter((m): m is QuickChatMessage => m !== null)
 			: [],
+		...(typeof r.besideTabId === 'string' && { besideTabId: r.besideTabId }),
+		...(r.caughtUp === true && { caughtUp: true }),
 	};
 }
 

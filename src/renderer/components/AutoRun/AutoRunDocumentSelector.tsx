@@ -530,7 +530,7 @@ export const AutoRunDocumentSelector = forwardRef<
 						<div
 							ref={dropdownHeight.panelRef}
 							data-testid="autorun-document-dropdown"
-							className="absolute top-full left-0 mt-1 rounded overflow-hidden z-50 flex flex-col"
+							className="absolute top-full left-0 mt-1 rounded overflow-hidden z-50 flex flex-col phone:!w-full"
 							style={{
 								...elevatedSurfaceStyle(theme),
 								maxHeight: `${dropdownHeight.maxHeight}px`,

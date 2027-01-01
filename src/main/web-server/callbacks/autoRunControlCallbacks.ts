@@ -2,6 +2,7 @@ import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { createBridgeCallbacks, createRendererBridge } from './remoteRequest';
 import type { AutoRunRemoteResult } from '../../../shared/autoRunRemote';
+import type { WizardRemoteResult } from '../../../shared/wizardRemote';
 import {
 	normalizeSteeringCommandResult,
 	type SteeringCommandRequest,
@@ -59,6 +60,22 @@ export function registerAutoRunControlCallbacks(
 				{
 					args: [sessionId, control],
 					fallback: unavailable,
+					timeoutMs: 10000,
+				}
+			),
+
+		// An inline wizard writes Auto Run documents, and runs in the window that owns its agent.
+		controlWizard: (sessionId, tabId, action) =>
+			sessionBridge(sessionId).request<WizardRemoteResult>(
+				'controlWizard',
+				'remote:controlWizard',
+				{
+					args: [sessionId, tabId, action],
+					fallback: {
+						success: false,
+						error:
+							'The desktop did not confirm the wizard action. Check the wizard before retrying.',
+					},
 					timeoutMs: 10000,
 				}
 			),

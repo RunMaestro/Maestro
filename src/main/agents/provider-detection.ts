@@ -15,12 +15,18 @@ import { AGENT_DEFINITIONS, hasOwnBinary } from './definitions';
 import { getAgentCapabilities } from './capabilities';
 import { capabilitySnapshots } from './capability-snapshot';
 import type { AgentDetector } from './detector';
-import { execSshWithTimeout, SSH_MODEL_TIMEOUT_MS } from './model-discovery';
+import { SSH_MODEL_TIMEOUT_MS } from './model-discovery';
 import { probeRemoteMaestroP } from './probeRemoteMaestroP';
 import { probeRemoteGrokContextWindows } from './probeRemoteGrokContextWindows';
 import { requireDependency } from '../utils/ipcHandler';
 import { logger } from '../utils/logger';
-import { buildSshCommand, type RemoteCommandOptions } from '../utils/ssh-command-builder';
+import { createSingleFlight } from '../utils/concurrency';
+import type { ExecResult } from '../utils/execFile';
+import {
+	buildSshCommand,
+	execSshProbe,
+	type RemoteCommandOptions,
+} from '../utils/ssh-command-builder';
 import { getWhichCommand } from '../../shared/platformDetection';
 import { stripAnsiCodes as stripAnsi } from '../../shared/stringUtils';
 import type { ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
@@ -31,6 +37,39 @@ import { findAgentOwnCommand } from '../../shared/maestro-lib/launch/agent-binar
 import { shellEscapeRemotePath } from '../utils/shell-escape';
 
 const LOG_CONTEXT = '[AgentDetector]';
+
+const shareProbe = createSingleFlight<ExecResult>();
+const shareRemoteScan = createSingleFlight<any[]>();
+
+/**
+ * Run one lookup command on a remote host. Throws when it takes too long.
+ *
+ * Callers that ask the same thing of the same remote while a probe is running
+ * share its answer. Restoring a workspace asks once per agent, so a host with 30
+ * agents used to get 30 identical probes at once. The key is the whole remote
+ * config, so an edited remote is never answered by a probe that ran with its old
+ * settings.
+ */
+function sharedRemoteProbe(
+	sshRemote: SshRemoteConfig,
+	lookup: { command: string; args: string[]; binaryName: string },
+	timeoutMs: number,
+	timeoutMessage: string
+): Promise<ExecResult> {
+	return shareProbe(JSON.stringify([lookup, sshRemote]), async () => {
+		const { command, args, binaryName } = lookup;
+		const sshCommand = await buildSshCommand(sshRemote, { command, args: [...args, binaryName] });
+		// The last argument is the whole remote command line, and `buildSshCommand` merges the
+		// remote's `remoteEnv` into it as `NAME='value'`. Log the connection arguments and the
+		// bare invocation instead (`remoteCommandLine` carries no env).
+		logger.info(`Executing SSH detection command for '${binaryName}'`, LOG_CONTEXT, {
+			command: sshCommand.command,
+			args: sshCommand.args.slice(0, -1),
+			remoteCommandLine: sshCommand.remoteCommandLine,
+		});
+		return execSshProbe(sshRemote, sshCommand, timeoutMs, timeoutMessage);
+	});
+}
 
 /** What detection needs from the main process. */
 export interface ProviderDetectionDeps {
@@ -90,14 +129,12 @@ async function detectAllBinaryPathsRemote(
 	if (binaryName === 'bash') return undefined;
 	const TIMEOUT_MS = 10000;
 	try {
-		const sshCommand = await buildSshCommand(sshRemote, {
-			command: 'type',
-			args: ['-a', '-p', binaryName],
-		});
-		// The exec timeout ends ssh itself; the race only bounds the wait.
-		const result = await execSshWithTimeout(sshRemote, sshCommand, TIMEOUT_MS, 'timed out', {
-			timeout: TIMEOUT_MS,
-		});
+		const result = await sharedRemoteProbe(
+			sshRemote,
+			{ command: 'type', args: ['-a', '-p'], binaryName },
+			TIMEOUT_MS,
+			'timed out'
+		);
 		if (result.exitCode !== 0) return undefined;
 		const found = stripAnsi(result.stdout)
 			.split('\n')
@@ -174,9 +211,7 @@ export async function checkAgentCommand(
 			command: `command -v ${shellEscapeRemotePath(wanted)}`,
 			args: [],
 		});
-		const result = await execSshWithTimeout(sshRemote, sshCommand, TIMEOUT_MS, 'timed out', {
-			timeout: TIMEOUT_MS,
-		});
+		const result = await execSshProbe(sshRemote, sshCommand, TIMEOUT_MS, 'timed out');
 		if (!classifyRemoteBinaryProbe(sshRemote, result).completed) return null;
 		return result.exitCode === 0;
 	} catch (error) {
@@ -225,30 +260,15 @@ export async function detectSingleAgentRemote(
 	// Preferred over 'which' because it's a shell builtin (no PATH lookup needed),
 	// avoids /usr/bin/which on hosts without it, and behaves consistently across
 	// bash/dash/zsh. The command runs inside /bin/bash via buildSshCommand().
-	const remoteOptions: RemoteCommandOptions = {
-		command: 'command',
-		args: ['-v', agentDef.binaryName],
-	};
+	const lookup = { command: 'command', args: ['-v'], binaryName: agentDef.binaryName };
 
 	let connectionError = options.priorConnectionError;
 	let connectionSucceeded = false;
 
 	try {
-		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		if (options.detailed) {
-			// The last argument is the remote command line, and `buildSshCommand()` merges this
-			// remote's `remoteEnv` into it as `NAME='value'`. Log the connection arguments and the
-			// bare invocation instead (`remoteCommandLine` carries no env).
-			logger.info(`Executing SSH detection command for '${agentDef.binaryName}'`, LOG_CONTEXT, {
-				command: sshCommand.command,
-				args: sshCommand.args.slice(0, -1),
-				remoteCommandLine: sshCommand.remoteCommandLine,
-			});
-		}
-
-		const result = await execSshWithTimeout(
+		const result = await sharedRemoteProbe(
 			sshRemote,
-			sshCommand,
+			lookup,
 			SSH_TIMEOUT_MS,
 			`SSH connection timed out after ${SSH_TIMEOUT_MS / 1000}s`
 		);
@@ -391,7 +411,7 @@ export async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<an
 			command: 'sh',
 			args: ['-c', probeScript],
 		});
-		const result = await execSshWithTimeout(
+		const result = await execSshProbe(
 			sshRemote,
 			sshCommand,
 			SSH_TIMEOUT_MS,
@@ -528,13 +548,11 @@ export async function readRemoteDebugFacts(sshRemote: SshRemoteConfig): Promise<
 	};
 	try {
 		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		// The subprocess has the same bound as the race, so a hung probe never outlives it.
-		const result = await execSshWithTimeout(
+		const result = await execSshProbe(
 			sshRemote,
 			sshCommand,
 			SSH_MODEL_TIMEOUT_MS,
-			'SSH debug facts timed out',
-			{ timeout: SSH_MODEL_TIMEOUT_MS }
+			'SSH debug facts timed out'
 		);
 		if (result.exitCode !== 0) return REMOTE_FACTS_UNKNOWN;
 		const [platform = '', homeDir = '', envPath = ''] = stripAnsi(result.stdout)
@@ -578,7 +596,7 @@ async function detectProvidersOnRemote(deps: ProviderDetectionDeps, sshRemoteId:
 	}
 	logger.info(`Detecting agents on remote host: ${sshConfig.host}`, LOG_CONTEXT);
 	const agents = enabledProviders<any>(
-		await detectAgentsRemote(sshConfig),
+		await shareRemoteScan(JSON.stringify(sshConfig), () => detectAgentsRemote(sshConfig)),
 		deps.getEncoreFeatures()
 	);
 	logger.info(

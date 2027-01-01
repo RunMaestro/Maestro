@@ -22,6 +22,7 @@ import type {
 	ScheduledTaskUpdateInput,
 } from '../../shared/cue/scheduled-tasks';
 import { createIpcMethod } from './ipcWrapper';
+import type { CueRunProgress, CueRunStory } from '../../shared/cue/run-story';
 import type { CueFleetRunGroup } from '../../shared/cue/fleet-summary';
 
 function cueRead<T>(name: string, call: () => Promise<T>, defaultValue: T): Promise<T> {
@@ -86,6 +87,10 @@ export const cueService = {
 		cueWrite('stopRun', () => window.maestro.cue.stopRun(runId)),
 	getRunLiveOutput: (runId: string): Promise<{ stdout: string; stderr: string } | null> =>
 		cueRead('getRunLiveOutput', () => window.maestro.cue.getRunLiveOutput(runId), null),
+	getActiveRunProgress: (): Promise<CueRunProgress[]> =>
+		cueRead('getActiveRunProgress', () => window.maestro.cue.getActiveRunProgress(), []),
+	getRunStory: (runId: string): Promise<CueRunStory | null> =>
+		cueRead('getRunStory', () => window.maestro.cue.getRunStory(runId), null),
 	stopAll: (): Promise<void> => cueWrite('stopAll', () => window.maestro.cue.stopAll()),
 	triggerSubscription: (
 		subscriptionName: string,

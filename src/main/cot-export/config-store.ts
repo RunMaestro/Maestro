@@ -42,6 +42,12 @@
  * at the genesis hash in the same folder would repeat every position, and the
  * verifier reports that as a break.
  *
+ * WHERE A CHAIN STARTS
+ * The age limit deletes the oldest files of a log (`retention.ts`), and the
+ * folder cannot vouch for that either. So the last record that went is kept
+ * beside the head (`prunedTo`), and the verifier starts after it. It moves
+ * only through `markPruned`, which saves at once.
+ *
  * A FILE THAT WENT MISSING
  * A deleted file reads exactly like a first start, and an older sealed copy put
  * back in its place opens like the newest. Either would turn recording off, or
@@ -60,12 +66,14 @@
  * compare. This makes the removal of one file loud. It is not a wall.
  *
  * WHEN IT SAVES
- * A change the person makes (`setAgentConfig`) is saved before the call
- * returns. Everything else (a head, a write time, a failure) is kept in memory
+ * A change the person makes (`setAgentConfig`), and a new start of a chain
+ * (`markPruned`), are saved before the call returns. Everything else (a head, a write time, a failure) is kept in memory
  * and saved by a clock: the whole file is written again every
  * `PERSIST_INTERVAL_MS`, whether or not anything changed, from the moment the
  * store holds its first agent until the app quits, and once more on the way
- * out (`flushSync`). An app that stops hard in between loses nothing for good:
+ * out (`flushSync`). The clock's save waits for the disk off the main thread
+ * and gives way to any later save; the others finish before they return. An
+ * app that stops hard in between loses nothing for good:
  * the writer finds the records past the stored head at its next write and
  * takes them up.
  *
@@ -88,16 +96,20 @@ import * as path from 'path';
 import { app, safeStorage } from 'electron';
 import Store from 'electron-store';
 import { COT_GENESIS_CHAIN_SEQ, COT_GENESIS_HASH } from '../../shared/cotExport/types';
+import { atomicWriteFile } from '../../shared/maestro-lib/store/atomic-write';
 import { isRecord } from '../../shared/typeGuards';
 import type {
+	CotAgentChoice,
 	CotAgentConfig,
 	CotAgentStatus,
+	CotChainMark,
 	CotChainState,
 	CotFolderValidation,
 	CotLastError,
 	CotPastChain,
 } from '../../shared/cotExport/types';
 import { corruptStorePath, createStoreDeserializer } from '../stores/corrupt-store-recovery';
+import { sweepOrphanTempFilesNowAndLater } from '../stores/deferred-writes';
 import { getLiveSessions, getSessionsStore, getSyncPath } from '../stores/getters';
 import { createKeyringAnchor, noAnchor } from '../utils/keyring-anchor';
 import type { AnchorStore } from '../utils/keyring-anchor';
@@ -154,6 +166,12 @@ export interface CotStateProblem extends CotLastError {
 	kind: CotStateProblemKind;
 }
 
+/** What the store adds to a chain: where it starts, once the age limit cut it. */
+interface PrunedChain {
+	/** The last record the age limit removed. Absent when it never removed one. */
+	prunedTo?: CotChainMark;
+}
+
 /** Everything the store holds about one agent. */
 interface CotAgentEntry {
 	config: CotAgentConfig;
@@ -161,9 +179,9 @@ interface CotAgentEntry {
 	 * The chain in `config.folder`. Null exactly when no folder is chosen, so
 	 * an agent that is on always has a chain to write to.
 	 */
-	chain: CotChainState | null;
+	chain: (CotChainState & PrunedChain) | null;
 	/** Chains in folders the agent used before. Kept so they can be verified. */
-	pastChains: CotPastChain[];
+	pastChains: Array<CotPastChain & PrunedChain>;
 	status: { lastWriteAt?: number; lastError?: CotLastError };
 	/**
 	 * From when the runs of the command line are taken into the log (see
@@ -259,10 +277,7 @@ export interface CotConfigStore {
 	 * The check runs when the person decides, not at every turn. A folder that
 	 * passed stays in use if an agent is later given a workspace around it.
 	 */
-	setAgentConfig(
-		agentId: string,
-		next: { enabled: boolean; folder: string | null }
-	): CotSetConfigResult;
+	setAgentConfig(agentId: string, next: CotAgentChoice): CotSetConfigResult;
 	/**
 	 * Whether `folder` may hold this agent's log, with nothing changed in the
 	 * store: the checks of `validateAgentFolder`, and no chain of another agent
@@ -281,6 +296,19 @@ export interface CotConfigStore {
 	 * there. This is the writer's `getChainState`.
 	 */
 	getChainState(agentId: string, folder: string): CotChainState | null;
+	/** The last record the age limit removed from the agent's chain in `folder`, or null. */
+	getPrunedTo(agentId: string, folder: string): CotChainMark | null;
+	/**
+	 * The chain in `folder` now starts after `mark`. Saved before it returns, and
+	 * it throws when it could not be saved: the files up to `mark` must not go
+	 * while the file on disk still counts on them. A mark behind the one that is
+	 * held changes nothing.
+	 *
+	 * `keptSince` is where the kept days begin. A run of the command line from
+	 * before it is not taken into the log any more: its file may just have been
+	 * deleted, and a missing file is what makes such a run look new.
+	 */
+	markPruned(agentId: string, folder: string, mark: CotChainMark, keptSince: number): void;
 	/** Every chain of the agent, for a verify of each folder it has used. */
 	getChains(agentId: string): { current: CotChainState | null; past: CotPastChain[] };
 	/**
@@ -307,16 +335,25 @@ export interface CotConfigStore {
 	 * last two are known only after `checkStateAnchor`.
 	 */
 	getStateProblem(): CotStateProblem | null;
+	/**
+	 * Since when the state is known to be the one the person last left: 0 when
+	 * nothing was ever wrong with it, the time of the change that put an older
+	 * copy right, or null while there is a problem. It runs `checkStateAnchor`.
+	 * Nothing may be deleted on the word of a state that is not trusted.
+	 */
+	getTrustedSince(): number | null;
 	/** The agents whose turns are recorded right now. */
 	listEnabledAgents(): string[];
 	/**
 	 * When export was last turned on for the agent, in epoch milliseconds, or
-	 * null for an agent that was never turned on. A run of the command line
-	 * that started before it is not taken into the log.
+	 * null for an agent that was never turned on, or the first day the age limit
+	 * kept when that is later. A run of the command line that started before it is not taken into the log.
 	 */
 	getLedgerSince(agentId: string): number | null;
 	/** Saves now, without waiting for the clock. For the way out of the app. */
 	flushSync(): void;
+	/** Resolves once a save the clock started has landed or been dropped. For tests. */
+	settled(): Promise<void>;
 	/** Stops the clock that saves the file. `flushSync` still saves. For tests. */
 	dispose(): void;
 }
@@ -327,13 +364,28 @@ export interface CotConfigStore {
 
 const DEFAULT_CONFIG: CotAgentConfig = { enabled: false, folder: null, updatedAt: 0 };
 
-function readChain(raw: unknown): CotChainState | null {
+/** An age limit as a whole number of days, or undefined, which keeps everything. */
+export function readRetentionDays(raw: unknown): number | undefined {
+	return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 1 ? raw : undefined;
+}
+
+function readMark(raw: unknown): CotChainMark | undefined {
+	if (!isRecord(raw)) return undefined;
+	const { chainSeq, hash, beforeDay } = raw;
+	if (typeof chainSeq !== 'number' || typeof hash !== 'string' || typeof beforeDay !== 'string') {
+		return undefined;
+	}
+	return { chainSeq, hash, beforeDay };
+}
+
+function readChain(raw: unknown): (CotChainState & PrunedChain) | null {
 	if (!isRecord(raw)) return null;
 	const { folder, head, chainSeq } = raw;
 	if (typeof folder !== 'string' || typeof head !== 'string' || typeof chainSeq !== 'number') {
 		return null;
 	}
-	return { folder, head, chainSeq };
+	const prunedTo = readMark(raw.prunedTo);
+	return { folder, head, chainSeq, ...(prunedTo && { prunedTo }) };
 }
 
 function readLastError(raw: unknown): CotLastError | undefined {
@@ -358,7 +410,9 @@ function readEntry(raw: unknown): CotAgentEntry | null {
 	const folder = typeof config.folder === 'string' && config.folder !== '' ? config.folder : null;
 	const updatedAt = typeof config.updatedAt === 'number' ? config.updatedAt : 0;
 
-	const pastChains: CotPastChain[] = [];
+	const retentionDays = readRetentionDays(config.retentionDays);
+
+	const pastChains: CotAgentEntry['pastChains'] = [];
 	for (const item of Array.isArray(raw.pastChains) ? raw.pastChains : []) {
 		const past = readChain(item);
 		if (!past) continue;
@@ -378,7 +432,12 @@ function readEntry(raw: unknown): CotAgentEntry | null {
 	}
 
 	const entry: CotAgentEntry = {
-		config: { enabled: config.enabled === true && chain !== null, folder, updatedAt },
+		config: {
+			enabled: config.enabled === true && chain !== null,
+			folder,
+			updatedAt,
+			...(retentionDays !== undefined && { retentionDays }),
+		},
 		chain,
 		pastChains,
 		status,
@@ -453,6 +512,8 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 	 * agent that has no failure of its own, until the person makes a change.
 	 */
 	let replacedProblem: CotStateProblem | null = null;
+	/** When the person put an older copy right. 0 when there was none to put right. */
+	let trustedSince = 0;
 	/** How many changes the person has made, as the file on disk has it. */
 	let epoch = 0;
 	/** What binds the file to its anchor. Null until the first change is saved. */
@@ -475,10 +536,30 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 		enabledAgents = next;
 	}
 
+	/** Counts the saves started, so that a slow one never lands on a later one. */
+	let savesStarted = 0;
+
+	/** The document for `next`: sealed when the OS can seal, and under the app's own key when not. */
+	function sealState(
+		next: Map<string, CotAgentEntry>,
+		freshness: { epoch: number; installSecret: string | null }
+	): CotStoreFile {
+		const state: CotStoreState = {
+			// First, so that it changes every block of a seal that chains its blocks.
+			nonce: randomBytes(16).toString('hex'),
+			agents: Object.fromEntries(next),
+			epoch: freshness.epoch,
+		};
+		if (freshness.installSecret !== null) state.installSecret = freshness.installSecret;
+		const text = JSON.stringify(state);
+		return deps.seal.available()
+			? { blob: deps.seal.seal(text).toString('base64') }
+			: { obscured: fallbackSeal.seal(text).toString('base64') };
+	}
+
 	/**
-	 * Writes `next` to disk: sealed when the OS can seal, and under the app's
-	 * own key when it cannot. It throws when the state could not be saved, and
-	 * then the file on disk is as it was.
+	 * Writes `next` to disk before it returns. It throws when the state could not
+	 * be saved, and then the file on disk is as it was.
 	 */
 	function write(
 		next: Map<string, CotAgentEntry>,
@@ -493,19 +574,24 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			}
 			unreadableOnDisk = false;
 		}
-		const state: CotStoreState = {
-			// First, so that it changes every block of a seal that chains its blocks.
-			nonce: randomBytes(16).toString('hex'),
-			agents: Object.fromEntries(next),
-			epoch: freshness.epoch,
-		};
-		if (freshness.installSecret !== null) state.installSecret = freshness.installSecret;
-		const text = JSON.stringify(state);
+		savesStarted += 1;
 		// Assigning the whole document replaces it, so an `obscured` left from a
 		// time without encryption does not stay beside a new `blob`.
-		store.store = deps.seal.available()
-			? { blob: deps.seal.seal(text).toString('base64') }
-			: { obscured: fallbackSeal.seal(text).toString('base64') };
+		store.store = sealState(next, freshness);
+	}
+
+	/**
+	 * A failed save keeps the state in memory, and the next beat tries again.
+	 * Logged once per run of failures, so a full disk does not fill the log as
+	 * well, and without the file's name: agents can read Maestro's logs, and the
+	 * name is what would point one at the file.
+	 */
+	function noteSaveFailure(error: unknown): void {
+		if (!saveFailing) {
+			const code = (error as NodeJS.ErrnoException | null)?.code ?? 'unknown error';
+			logger.warn(`Could not save a state file (${code}).`, LOG_CONTEXT);
+		}
+		saveFailing = true;
 	}
 
 	/**
@@ -520,25 +606,49 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			write(agents);
 			saveFailing = false;
 		} catch (error) {
-			// The state is still in memory, and the next beat tries again. Logged
-			// once per run of failures, so a full disk does not fill the log as
-			// well, and without the file's name: agents can read Maestro's logs,
-			// and the name is what would point one at the file.
-			if (!saveFailing) {
-				const code = (error as NodeJS.ErrnoException | null)?.code ?? 'unknown error';
-				logger.warn(`Could not save a state file (${code}).`, LOG_CONTEXT);
-			}
-			saveFailing = true;
+			noteSaveFailure(error);
 		}
 	}
 
 	let beat: ReturnType<typeof setInterval> | null = null;
 	let disposed = false;
+	/** The save the clock started that is still on its way to the disk. */
+	let beatSave: Promise<void> | null = null;
+
+	/**
+	 * The save the clock makes: what `save` does, with the flush to disk off the
+	 * main thread. `store.store` waits for that flush on it, which held the whole
+	 * app for several milliseconds at every beat. A later save overtakes this one.
+	 */
+	async function saveInBackground(): Promise<void> {
+		try {
+			if (!fs.existsSync(deps.cwd)) return;
+			savesStarted += 1;
+			const mine = savesStarted;
+			const document = sealState(agents, { epoch, installSecret });
+			// The bytes `store.store` writes, so the file reads the same either way.
+			await atomicWriteFile(storePath, JSON.stringify(document, undefined, '\t'), {
+				durable: true,
+				shouldCommit: () => mine === savesStarted && !disposed,
+			});
+			saveFailing = false;
+		} catch (error) {
+			noteSaveFailure(error);
+		}
+	}
+
+	function onBeat(): void {
+		// A save still on its way covers this beat: the next one takes up what came since.
+		if (beatSave || agents.size === 0) return;
+		beatSave = saveInBackground().finally(() => {
+			beatSave = null;
+		});
+	}
 
 	/** Starts the clock that saves the file, once the store holds an agent. */
 	function startBeat(): void {
 		if (beat !== null || disposed || agents.size === 0) return;
-		beat = setInterval(save, PERSIST_INTERVAL_MS);
+		beat = setInterval(onBeat, PERSIST_INTERVAL_MS);
 		// The clock must not keep the app from quitting.
 		beat.unref?.();
 	}
@@ -650,7 +760,7 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 	function findChain(
 		entry: CotAgentEntry,
 		folder: string
-	): { chain: CotChainState; pastIndex: number } | null {
+	): { chain: CotChainState & PrunedChain; pastIndex: number } | null {
 		if (entry.chain && isSameFolder(entry.chain.folder, folder)) {
 			return { chain: entry.chain, pastIndex: -1 };
 		}
@@ -727,8 +837,17 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 						: validation.resolved;
 			}
 
+			const retentionDays =
+				next.retentionDays === undefined
+					? entry.config.retentionDays
+					: readRetentionDays(next.retentionDays);
+
 			const folderChanged = folder !== stored;
-			if (!folderChanged && enabled === entry.config.enabled) {
+			if (
+				!folderChanged &&
+				enabled === entry.config.enabled &&
+				retentionDays === entry.config.retentionDays
+			) {
 				// Nothing to change, so nothing to save. An agent that was never
 				// set up gets no entry for being asked to stay off.
 				return { ok: true, config: { ...entry.config } };
@@ -745,7 +864,8 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 				const resumed = pastChains.find((past) => isSameFolder(past.folder, target));
 				if (resumed) {
 					pastChains = pastChains.filter((past) => past !== resumed);
-					chain = { folder: resumed.folder, head: resumed.head, chainSeq: resumed.chainSeq };
+					const { closedAt: _closedAt, ...reopened } = resumed;
+					chain = reopened;
 					folder = resumed.folder;
 				} else {
 					chain = { folder: target, head: COT_GENESIS_HASH, chainSeq: COT_GENESIS_CHAIN_SEQ };
@@ -760,7 +880,12 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			if (startsClean) delete status.lastError;
 
 			const nextEntry: CotAgentEntry = {
-				config: { enabled, folder, updatedAt: at },
+				config: {
+					enabled,
+					folder,
+					updatedAt: at,
+					...(retentionDays !== undefined && { retentionDays }),
+				},
 				chain,
 				pastChains,
 				status,
@@ -799,6 +924,7 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			({ epoch, installSecret } = freshness);
 			nothingOnDisk = false;
 			// The person has seen the state and changed it: it is theirs again.
+			if (replacedProblem !== null) trustedSince = at;
 			replacedProblem = null;
 			if (anchored && installSecret !== null) {
 				try {
@@ -829,6 +955,36 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			return { folder: chainFolder, head, chainSeq };
 		},
 
+		getPrunedTo(agentId, folder) {
+			const entry = agents.get(agentId);
+			const mark = entry ? findChain(entry, folder)?.chain.prunedTo : undefined;
+			return mark ? { ...mark } : null;
+		},
+
+		markPruned(agentId, folder, mark, keptSince) {
+			const entry = agents.get(agentId);
+			const found = entry ? findChain(entry, folder) : null;
+			if (!entry || !found) throw new Error('The folder holds no chain for its agent.');
+			if (found.chain.prunedTo && mark.chainSeq <= found.chain.prunedTo.chainSeq) return;
+			const prunedTo = { ...mark };
+			const nextEntry: CotAgentEntry = { ...entry };
+			if (found.pastIndex === -1) {
+				nextEntry.chain = { ...found.chain, prunedTo };
+			} else {
+				nextEntry.pastChains = entry.pastChains.map((past, index) =>
+					index === found.pastIndex ? { ...past, prunedTo } : past
+				);
+			}
+			if (entry.ledger) nextEntry.ledger = { since: Math.max(entry.ledger.since, keptSince) };
+			const candidate = new Map(agents);
+			candidate.set(agentId, nextEntry);
+			// Disk first, as for a change the person makes. The count of their
+			// changes stays as it is: this is not one of them.
+			write(candidate);
+			agents = candidate;
+			saveFailing = false;
+		},
+
 		getChains(agentId) {
 			const entry = agents.get(agentId);
 			return {
@@ -843,7 +999,7 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			if (!entry || !found) return;
 			// The stored folder text is kept: only the head and its position move.
 			if (found.pastIndex === -1) {
-				entry.chain = { folder: found.chain.folder, head: state.head, chainSeq: state.chainSeq };
+				entry.chain = { ...found.chain, head: state.head, chainSeq: state.chainSeq };
 			} else {
 				entry.pastChains[found.pastIndex] = {
 					...entry.pastChains[found.pastIndex],
@@ -891,6 +1047,7 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 				turnsToday,
 				unencrypted: !deps.seal.available(),
 			};
+			if (config.retentionDays !== undefined) status.retentionDays = config.retentionDays;
 			if (entry?.status.lastWriteAt !== undefined) status.lastWriteAt = entry.status.lastWriteAt;
 			// An agent the person has not set up since a failed start is off
 			// because of that failure, so that is what its status says.
@@ -909,6 +1066,11 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			return problem ? { ...problem } : null;
 		},
 
+		getTrustedSince() {
+			checkStateAnchor();
+			return loadProblem !== null || replacedProblem !== null ? null : trustedSince;
+		},
+
 		listEnabledAgents() {
 			return [...enabledAgents];
 		},
@@ -919,6 +1081,10 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 
 		flushSync() {
 			save();
+		},
+
+		settled() {
+			return beatSave ?? Promise.resolve();
 		},
 
 		dispose() {
@@ -1058,6 +1224,9 @@ function movedSyncPath(userDataPath: string): string | undefined {
 export function getCotConfigStore(): CotConfigStore {
 	if (_store === null) {
 		const userDataPath = app.getPath('userData');
+		// A save of the clock that a kill cut short leaves its temp file. No log
+		// line: it would name the file.
+		sweepOrphanTempFilesNowAndLater(path.join(userDataPath, `${COT_CONFIG_STORE_NAME}.json`));
 		_store = createCotConfigStore({
 			cwd: userDataPath,
 			seal: safeStorageSeal(safeStorage),

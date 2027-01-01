@@ -547,6 +547,14 @@ function normalizeSubscription(
 			typeof sub.settle_minutes === 'number' && Number.isFinite(sub.settle_minutes)
 				? sub.settle_minutes
 				: undefined,
+		min_sleep_minutes:
+			typeof sub.min_sleep_minutes === 'number' && Number.isFinite(sub.min_sleep_minutes)
+				? sub.min_sleep_minutes
+				: undefined,
+		idle_minutes:
+			typeof sub.idle_minutes === 'number' && Number.isFinite(sub.idle_minutes)
+				? sub.idle_minutes
+				: undefined,
 		fire_at: typeof sub.fire_at === 'string' ? sub.fire_at : undefined,
 		grace_minutes:
 			typeof sub.grace_minutes === 'number' &&

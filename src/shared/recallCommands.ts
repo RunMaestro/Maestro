@@ -6,7 +6,7 @@
  * `tab reopen`.
  */
 
-export const RECALL_COMMAND_ACTIONS = ['search', 'open', 'openTab'] as const;
+export const RECALL_COMMAND_ACTIONS = ['search', 'open', 'openTab', 'recent'] as const;
 export type RecallCommandAction = (typeof RECALL_COMMAND_ACTIONS)[number];
 
 /** Most hits one `recall search` may ask for. */
@@ -81,7 +81,18 @@ export interface RecallOpenTabRequest {
 	tab: string;
 }
 
-export type RecallCommandRequest = RecallSearchRequest | RecallOpenRequest | RecallOpenTabRequest;
+/** What Search shows before anything is typed: recent searches and recent tabs. */
+export interface RecallRecentRequest {
+	action: 'recent';
+	/** Forget the recent searches first. */
+	clear?: boolean;
+}
+
+export type RecallCommandRequest =
+	| RecallSearchRequest
+	| RecallOpenRequest
+	| RecallOpenTabRequest
+	| RecallRecentRequest;
 
 /** One hit as the CLI prints it. */
 export interface RecallWireHit {
@@ -121,6 +132,12 @@ export interface RecallWireTabHit {
 	host: string;
 }
 
+/** One Jump back in tab as the CLI prints it. */
+export type RecallWireRecentTab = Pick<
+	RecallWireTabHit,
+	'agentId' | 'agentName' | 'tabId' | 'tabName' | 'state' | 'agentSessionId' | 'lastActivity'
+>;
+
 export interface RecallOpenOutcome {
 	agentId: string;
 	tabId: string;
@@ -141,6 +158,10 @@ export interface RecallCommandResult {
 	opened?: RecallOpenOutcome;
 	/** `openTab`: the tab now showing, and how it got there. */
 	openedTab?: RecallOpenTabOutcome;
+	/** `recent`: the last queries, newest first. */
+	recentSearches?: string[];
+	/** `recent`: the tabs with the newest activity, newest first. */
+	recentTabs?: RecallWireRecentTab[];
 }
 
 export interface RecallOpenTabOutcome {
@@ -274,6 +295,9 @@ export function parseRecallCommandRequest(
 		}
 		return { ok: true, request };
 	}
+	if (action === 'recent') {
+		return { ok: true, request: message.clear === true ? { action, clear: true } : { action } };
+	}
 	if (action === 'openTab') {
 		const agentId = nonEmptyString(message.agentId);
 		const tab = nonEmptyString(message.tab);
@@ -340,6 +364,13 @@ function readTabHit(raw: unknown): RecallWireTabHit | null {
 	};
 }
 
+function readRecentTab(raw: unknown): RecallWireRecentTab | null {
+	const hit = readTabHit(raw);
+	if (!hit) return null;
+	const { agentId, agentName, tabId, tabName, state, agentSessionId, lastActivity } = hit;
+	return { agentId, agentName, tabId, tabName, state, agentSessionId, lastActivity };
+}
+
 /** Coerce whatever came back from the renderer (or the bridge) into a result. */
 export function normalizeRecallCommandResult(raw: unknown): RecallCommandResult {
 	if (!raw || typeof raw !== 'object') {
@@ -356,6 +387,12 @@ export function normalizeRecallCommandResult(raw: unknown): RecallCommandResult 
 	if (typeof r.totalMatches === 'number') result.totalMatches = r.totalMatches;
 	if (Array.isArray(r.tabHits)) {
 		result.tabHits = r.tabHits.map(readTabHit).filter((h): h is RecallWireTabHit => h !== null);
+	}
+	if (Array.isArray(r.recentSearches)) result.recentSearches = stringList(r.recentSearches);
+	if (Array.isArray(r.recentTabs)) {
+		result.recentTabs = r.recentTabs
+			.map(readRecentTab)
+			.filter((t): t is RecallWireRecentTab => t !== null);
 	}
 	if (typeof r.totalTabMatches === 'number') result.totalTabMatches = r.totalTabMatches;
 	if (r.openedTab && typeof r.openedTab === 'object') {

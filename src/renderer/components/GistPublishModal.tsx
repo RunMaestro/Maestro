@@ -7,6 +7,7 @@ import { Modal } from './ui/Modal';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { openUrl } from '../utils/openUrl';
 import { formatLogsForClipboard, hasThinkingEntries } from '../utils/contextExtractor';
+import { Checkbox } from './ui/Checkbox';
 
 export interface GistInfo {
 	gistUrl: string;
@@ -303,10 +304,10 @@ export function GistPublishModal({
 						className="flex items-start gap-2 text-xs cursor-pointer select-none"
 						style={{ color: theme.colors.textMain }}
 					>
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={includeThinking}
-							onChange={(e) => setIncludeThinking(e.target.checked)}
+							onChange={setIncludeThinking}
 							disabled={isPublishing}
 							className="mt-0.5"
 						/>

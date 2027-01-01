@@ -1,8 +1,13 @@
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { DiscoverySource, ConnectionDescriptor } from '../../../shared/lite-discovery';
+import type {
+	LocalPairingRequest,
+	PairedDevicePurpose,
+	PairingPhase,
+} from '../../../shared/remoteDesktopAccess';
 import { DISCOVERY_PATH } from '../discovery/types';
 export const PROTOCOL = 'maestro-device-pairing/1';
-export type PairedDevicePurpose = 'lite' | 'federation';
+export type { PairedDevicePurpose };
 /** Explicit host approval grants full operator access to a revocable paired device. */
 export const SCOPE = 'host.control';
 export const LEGACY_PIN_TTL = 120000;
@@ -18,6 +23,9 @@ export const CONNECTION: ConnectionDescriptor = {
 	admission: 'device',
 	capabilities: CONNECTION_CAPABILITIES,
 };
+/** The WebSockets a paired device may open under {@link CONNECT_PATH}: the bridge, and one TCP connection. */
+export const CONNECT_WS_PATH = `${CONNECT_PATH}/ws`;
+export const CONNECT_TCP_PATH = `${CONNECT_PATH}/tcp`;
 export const PAIR_PATH = '/.well-known/maestro/pairing';
 /** Every path the host serves to Lite outside the security token. */
 export const REMOTE_DESKTOP_PATHS: readonly string[] = [DISCOVERY_PATH, PAIR_PATH, CONNECT_PATH];
@@ -62,26 +70,12 @@ export interface Grant {
 	expiresAt: number;
 	binding: string;
 }
-export type Phase =
-	| 'awaiting-host'
-	| 'pin-issued'
-	| 'awaiting-confirmation'
-	| 'approved'
-	| 'paired'
-	| 'cancelled'
-	| 'expired'
-	| 'locked';
+export type Phase = PairingPhase;
 export interface RemoteStatus {
 	state: Phase;
 	expiresAt: number;
 }
-export interface LocalRequest extends RemoteStatus {
-	requestId: string;
-	clientName: string;
-	endpoint: string;
-	purpose?: PairedDevicePurpose;
-	pin?: string;
-}
+export type LocalRequest = LocalPairingRequest;
 export function identifiers(c: Challenge) {
 	return {
 		client: JSON.stringify([

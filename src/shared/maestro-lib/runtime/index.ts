@@ -51,6 +51,7 @@ import { createRuntimeAutoRun, type RuntimeAutoRun } from './autorun';
 import { createProviderLister } from './providers';
 import { readSettingsStore } from '../store/read-stores';
 import { createRuntimeMessageDelete } from './message-delete';
+import { createRuntimePianola, type RuntimePianolaDeps } from './pianola';
 import { closeInterruptedShellCards, createRuntimeShellCommands } from './shell-commands';
 import { watchSettingsFile, type WatchDirectory } from './settings-watch';
 import { createRuntimeTurns, type RuntimeTurnDeps, type RuntimeTurnOptions } from './turns';
@@ -75,6 +76,8 @@ export type RuntimeDeps = DataDirLockDeps & {
 	background: Partial<BackgroundTurnDeps>;
 	/** The seams of the consult service: the shortest wait a caller may ask for. */
 	consults: { minTimeoutMs?: number };
+	/** The seams of headless host Pianola: optional test turn reader. */
+	pianola: RuntimePianolaDeps;
 };
 
 export interface MaestroRuntimeOptions {
@@ -134,6 +137,18 @@ export interface MaestroRuntime extends MaestroClient {
 	roundsInFlight(): number;
 	/** Consults waiting on another agent's answer (GD24). */
 	consultsInFlight(): number;
+	/** The agents with a turn running now, by name, for a hand-over that shows what it waits for. */
+	busyAgents(): Array<{ agentId: string; name: string }>;
+	/** An agent's name, for the same report. */
+	agentName(agentId: string): string | undefined;
+	/**
+	 * Start no new chat turn and no new Auto Run while `held`: messages wait, on disk, and what runs
+	 * now finishes. For a host that hands its data directory to the desktop. Consults and group chat
+	 * rounds go on, because the work that finishes may be waiting on one.
+	 */
+	holdNewWork(held: boolean): void;
+	/** Whether this headless host drives finished Pianola turns for `agentId`. */
+	pianolaDrives(agentId: string): boolean;
 }
 
 /** What the status bar prints after `host: `. */
@@ -250,6 +265,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		repository.fence(reason);
 		running.stopHeartbeat?.();
 		running.settingsWatcher?.close();
+		pianola.dispose();
 		consults.dispose();
 		groupChats.stopAll().catch((error) => {
 			logger.warn(
@@ -358,6 +374,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 	});
 	const historyWriter = history.writer;
 
+	let newWorkHeld = false;
 	const autoRun = createRuntimeAutoRun({
 		paths,
 		repository,
@@ -367,6 +384,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		historyWriter,
 		options: options.turns,
 		deps: { probeBinary: deps.probeBinary, ...deps.turns },
+		holdsAll: () => newWorkHeld,
 		onRunEnded: (agentId) => turns.drain(agentId),
 		onRunStarted: (agentId) => turns.drain(agentId),
 	});
@@ -385,6 +403,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		historyWriter,
 		rules: deps.rules,
 		autoRunHolds: (agentId) => autoRun.holds(agentId),
+		holdsAll: () => newWorkHeld,
 		options: {
 			...options.turns,
 			grokLaunchScope: options.turns?.grokLaunchScope ?? {
@@ -458,6 +477,17 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			? { minTimeoutMs: deps.consults.minTimeoutMs }
 			: {}),
 	});
+	const pianola = createRuntimePianola({
+		paths,
+		repository,
+		bus,
+		turns: turns.api,
+		background,
+		promptOptions: options.turns,
+		isTabBusy: (agentId, tabId) =>
+			registry.runningTabs(agentId).has(tabId) || turns.retryingTabs(agentId).has(tabId),
+		deps: deps.pianola,
+	});
 
 	// NF-7: a crash or a plain exit must not leave a held lock or an orphan it could have stopped.
 	const onExit = (): void => {
@@ -475,6 +505,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			try {
 				// Nothing new starts; the turns that run are stopped and finish recording themselves
 				// (their records are repository commands), and only then is the write queue drained.
+				pianola.dispose();
 				turns.dispose();
 				// Rounds first: stopping one records how it ended in the chat's log while the lock is
 				// still held. Then the runs (History, stats), then every process that is left, a
@@ -567,6 +598,21 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			retryingTabs: turns.retryingTabs,
 			roundsInFlight: groupChats.roundsInFlight,
 			consultsInFlight: consults.inFlight,
+			pianolaDrives: pianola.drivesAgent,
+			busyAgents: () =>
+				repository
+					.listAgents()
+					.filter((agent) => registry.runningTabs(agent.id).size > 0)
+					.map((agent) => ({ agentId: agent.id, name: String(agent.name ?? agent.id) })),
+			agentName: (agentId) => {
+				const name = repository.getAgent(agentId)?.name;
+				return typeof name === 'string' ? name : undefined;
+			},
+			holdNewWork: (held) => {
+				if (newWorkHeld === held) return;
+				newWorkHeld = held;
+				turns.drainAll();
+			},
 		},
 	};
 }

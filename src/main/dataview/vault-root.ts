@@ -127,22 +127,22 @@ async function findRemoteRoot(startDir: string, sshRemoteId: string): Promise<st
 }
 
 /**
- * Resolve the vault root for `filePath` (DV-4): the nearest ancestor holding
- * `.obsidian/`, otherwise `agentCwd`. Over SSH the whole walk is one remote
+ * The Obsidian vault that holds `filePath`: the nearest ancestor holding
+ * `.obsidian/`, or null when there is none. Over SSH the whole walk is one remote
  * command. Throws when `sshRemoteId` names no configured remote, or when the
  * remote lookup fails: it never falls back to the local filesystem.
  */
-export async function resolveVaultRoot(
+export async function findVaultRoot(
 	filePath: string,
-	{ agentCwd, sshRemoteId }: ResolveVaultRootOptions
-): Promise<string> {
+	sshRemoteId?: string | null
+): Promise<string | null> {
 	const startDir = sshRemoteId
 		? path.posix.dirname(path.posix.normalize(filePath))
 		: path.dirname(path.resolve(filePath));
 	const key = cacheKey(startDir, sshRemoteId);
 
 	const cached = rootCache.get(key);
-	if (cached !== undefined) return cached ?? agentCwd;
+	if (cached !== undefined) return cached;
 
 	let pending = inFlight.get(key);
 	if (!pending) {
@@ -155,7 +155,15 @@ export async function resolveVaultRoot(
 		pending = walk;
 		inFlight.set(key, walk);
 	}
-	return (await pending) ?? agentCwd;
+	return pending;
+}
+
+/** Resolve the vault root for `filePath` (DV-4): its vault, otherwise `agentCwd`. */
+export async function resolveVaultRoot(
+	filePath: string,
+	{ agentCwd, sshRemoteId }: ResolveVaultRootOptions
+): Promise<string> {
+	return (await findVaultRoot(filePath, sshRemoteId)) ?? agentCwd;
 }
 
 /**

@@ -526,6 +526,72 @@ describe('runAutoResumeTick', () => {
 			expect(after.aiTabs[0].logs[1].recoveryAction).toBeUndefined();
 		}
 	);
+
+	it('never resends a prompt that belongs to a stopped auto-retry', async () => {
+		const captureLog: LogEntry = {
+			id: 'log-err',
+			timestamp: 1000,
+			source: 'system',
+			retryOutageId: 'outage-1',
+			text: 'Rate limited',
+			recoveryAction: { lastUserPrompt: 'continue please', tabId: 'tab-1' },
+		};
+		claudeSnapshotMap = { '/home/.claude': makeSnapshot(10, 10) };
+		const error = makeLimitError();
+		setSessions([
+			createMockSession({
+				id: 'sess-claude',
+				toolType: 'claude-code',
+				state: 'error',
+				agentErrorPaused: true,
+				agentError: error,
+				agentErrorTabId: 'tab-1',
+				aiTabs: [createMockAITab({ id: 'tab-1', agentError: error, logs: [captureLog] })],
+			}),
+		]);
+
+		await runAutoResumeTick(new Set(), vi.fn());
+		await flush();
+
+		const after = useSessionStore.getState().sessions[0];
+		expect(after.executionQueue).toHaveLength(0);
+	});
+	it('does not fall back to an older stash behind a newer message', async () => {
+		const captureLog: LogEntry = {
+			id: 'log-err',
+			timestamp: 1000,
+			source: 'error',
+			text: 'Rate limited',
+			recoveryAction: { lastUserPrompt: 'continue please', tabId: 'tab-1' },
+		};
+		const newerMessage: LogEntry = {
+			id: 'log-newer',
+			timestamp: 2000,
+			source: 'user',
+			text: 'something else',
+		};
+		claudeSnapshotMap = { '/home/.claude': makeSnapshot(10, 10) };
+		const error = makeLimitError();
+		setSessions([
+			createMockSession({
+				id: 'sess-claude',
+				toolType: 'claude-code',
+				state: 'error',
+				agentErrorPaused: true,
+				agentError: error,
+				agentErrorTabId: 'tab-1',
+				aiTabs: [
+					createMockAITab({ id: 'tab-1', agentError: error, logs: [captureLog, newerMessage] }),
+				],
+			}),
+		]);
+
+		await runAutoResumeTick(new Set(), vi.fn());
+		await flush();
+
+		const after = useSessionStore.getState().sessions[0];
+		expect(after.executionQueue).toHaveLength(0);
+	});
 });
 
 // ---------------------------------------------------------------------------

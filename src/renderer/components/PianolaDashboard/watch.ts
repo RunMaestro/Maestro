@@ -93,11 +93,16 @@ export function pickableAgents(sessions: readonly Session[]): Session[] {
 }
 
 /**
- * Why this agent cannot be watched, or null. Pianola reads a chat and proves its
- * answers from the host that runs it, so an agent on another host is out of reach.
+ * Why this agent cannot be watched, or null. Local, SSH, and Federation-hosted
+ * agents are all within Pianola's reach.
  */
-export const watchRefusal = (agent: Session): string | null =>
-	isSessionRemote(agent) ? 'Runs on another host, so Pianola cannot answer it.' : null;
+export const watchRefusal = (agent: Session): string | null => {
+	const hosted = hostedPointer({ liftedTo: agent.liftedTo }, true) !== undefined;
+	if (isSessionRemote(agent) && !runsOverSsh(agent) && !hosted) {
+		return 'Runs on another host, so Pianola cannot answer it.';
+	}
+	return null;
+};
 
 /** Whether a selection covers an agent, by any of its three routes. */
 export function isAgentSelected(selection: PianolaAgentGroupSelection, agent: Session): boolean {
@@ -180,7 +185,7 @@ export function explainWatchRefusal(reason: string): string {
 	if (/unique native manager/i.test(reason))
 		return 'The agent that judges for Pianola is missing or runs on another host. Pick a different one under More options.';
 	if (/rules unavailable/i.test(reason))
-		return 'The rules file cannot be read. Fix it on the Rules page first.';
+		return 'The rules file cannot be read. Fix it on the Instructions page first.';
 	if (/requires acknowledgment|unresolved delivery|manager handoff/i.test(reason))
 		return 'An earlier answer to one of these agents is still settling. Open its chat, make sure it moved on, then try again.';
 	if (/send fence/i.test(reason))
@@ -261,18 +266,22 @@ const seesAgents = (health: WatchHealth): boolean => health === 'on' || health =
 /** The agents as the host's census has them. */
 export function ownersOf(sessions: readonly Session[]): Map<string, PianolaScopeOwner> {
 	return new Map(
-		sessions.map((session) => [
-			session.id,
-			{
-				id: session.id,
-				cwd: session.cwd,
-				groupId: session.groupId ?? null,
-				parentSessionId: session.parentSessionId ?? null,
-				isPianola: session.isPianola === true,
-				remote: isSessionRemote(session) || isPairedStationSession(session),
-				...(runsOverSsh(session) ? { ssh: true as const } : {}),
-			},
-		])
+		sessions.map((session) => {
+			const hosted = hostedPointer({ liftedTo: session.liftedTo }, true) !== undefined;
+			return [
+				session.id,
+				{
+					id: session.id,
+					cwd: session.cwd,
+					groupId: session.groupId ?? null,
+					parentSessionId: session.parentSessionId ?? null,
+					isPianola: session.isPianola === true,
+					remote: hosted || isSessionRemote(session) || isPairedStationSession(session),
+					...(runsOverSsh(session) ? { ssh: true as const } : {}),
+					...(hosted ? { hosted: true as const } : {}),
+				},
+			];
+		})
 	);
 }
 
@@ -305,7 +314,7 @@ export function deriveCoverage(
 	sessions: readonly Session[],
 	groups: readonly Group[],
 	targets: readonly PianolaSupervisedTarget[],
-	hostingOn: boolean
+	_hostingOn: boolean
 ): PianolaCoverage {
 	const all = everythingTarget(targets);
 	const everything = all?.selection?.mode === 'everything' ? all.selection : undefined;
@@ -364,12 +373,7 @@ export function deriveCoverage(
 				.map(({ id, name }) => ({ subject: { agentId: id }, name })),
 		],
 		seenOnly: agents
-			.filter(
-				(s) =>
-					(isPairedStationSession(s) || !!hostedPointer(s, hostingOn)) &&
-					!leftOutIds.has(s.id) &&
-					!judging(s)
-			)
+			.filter((s) => isPairedStationSession(s) && !leftOutIds.has(s.id) && !judging(s))
 			.map((session) => ({
 				agentId: session.id,
 				name: session.name,

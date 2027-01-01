@@ -291,8 +291,10 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			// after another (see `resolveAuthOutage`), so this runs while an earlier
 			// tab's replayed turn is already on the wire - and overwriting the busy
 			// state there hides the Thinking pill for live work and tells the queue
-			// recovery pass the agent is free.
+			// recovery pass the agent is free. A terminal command holds no AI tab, so its busy
+			// state is read from the session.
 			const stillBusy =
+				(s.state === 'busy' && s.busySource === 'terminal') ||
 				updatedAiTabs.some((tab) => tab.state === 'busy') ||
 				!!s.orphanedThinkingTabs?.some((tab) => tab.state === 'busy');
 			return {
@@ -847,6 +849,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							}
 						: {}),
 					sessionId: targetSessionId,
+					queueItemId: item.id,
 					querySource: item.querySource,
 					toolType: session.toolType,
 					cwd: session.cwd,
@@ -954,6 +957,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					);
 					const result = await window.maestro.process.spawn({
 						sessionId: targetSessionId,
+						queueItemId: item.id,
 						toolType: session.toolType,
 						cwd: session.cwd,
 						command: commandToUse,
@@ -1089,6 +1093,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					// Spawn agent with the prompt through the existing admission boundary.
 					const result = await window.maestro.process.spawn({
 						sessionId: targetSessionId,
+						queueItemId: item.id,
 						querySource: item.querySource,
 						toolType: session.toolType,
 						cwd: session.cwd,

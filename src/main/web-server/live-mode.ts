@@ -32,6 +32,9 @@
  * - The stable link gives a quick tunnel one fixed address through runmaestro.ai.
  *   This module decides when the relay hears a new origin or "offline";
  *   `stable-link.ts` owns the stored identity and the HTTP.
+ * - HTTPS is a second listener on the running Live server. Turning it on or off
+ *   touches neither the server nor its token, so nobody is disconnected from the
+ *   HTTP address. A listener that cannot start never fails the Live switch.
  */
 
 import { logger } from '../utils/logger';
@@ -53,6 +56,14 @@ import {
 	type NamedTunnelSummary,
 	type RemoteControlSetResult,
 } from '../../shared/liveMode';
+import {
+	isBindablePort,
+	readWebHttpsConfig,
+	toHttpsUrl,
+	type WebHttpsChange,
+	type WebHttpsConfig,
+	type WebHttpsStatus,
+} from '../../shared/webHttps';
 import type { TunnelResult, TunnelStatus } from '../tunnel-manager';
 import {
 	isStableLinkAction,
@@ -131,11 +142,6 @@ export const LIVE_MODE_WAS_ON_KEY = 'webInterfaceWasLive';
  */
 export const LIVE_LAST_PORT_KEY = 'webInterfaceLastPort';
 
-/** A port the server can bind: a whole number from 1 to 65535. */
-export function isBindablePort(value: unknown): value is number {
-	return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
-}
-
 /**
  * The port a Persistent Web Link should bind again, or null to use the
  * normal choice (the custom port when set, otherwise a random one).
@@ -189,14 +195,27 @@ export const REMOTE_CONTROL_WAS_ON_KEY = 'remoteControlWasOn';
  */
 export const REMOTE_CONTROL_NAMED_TUNNEL_KEY = 'remoteControlNamedTunnel';
 
+/** Machine-local key (`maestro-bootstrap`): HTTPS for the web interface, and its port. */
+export const WEB_HTTPS_KEY = 'webInterfaceHttps';
+
 /** The machine-local store surface Live Mode uses (`maestro-bootstrap`, or a test double). */
 export interface MachineLocalStore {
 	get(key: 'remoteControlWasOn'): boolean | undefined;
 	get(key: 'remoteControlNamedTunnel'): unknown;
 	get(key: 'remoteControlStableLink'): unknown;
+	get(key: 'webInterfaceHttps'): unknown;
 	set(key: 'remoteControlWasOn', value: boolean): void;
 	set(key: 'remoteControlNamedTunnel', value: NamedTunnelConfig | null): void;
 	set(key: 'remoteControlStableLink', value: StableLinkConfig | null): void;
+	set(key: 'webInterfaceHttps', value: WebHttpsConfig): void;
+}
+
+/** What changing HTTPS answers. */
+export interface SetHttpsResult {
+	success: boolean;
+	error?: string;
+	/** HTTPS after the call. */
+	https: WebHttpsStatus;
 }
 
 /** What turning the stable link on or off, or replacing it, answers. */
@@ -343,6 +362,14 @@ export interface LiveModeController {
 	 * the link is gone while it still forwards would be worse than an error.
 	 */
 	setStableLink(action: StableLinkAction): Promise<SetStableLinkResult>;
+	/** HTTPS as saved, with its URL and certificate while it is being served. */
+	getHttps(): WebHttpsStatus;
+	/**
+	 * Turn HTTPS on or off, or move it to another port. Saved on this machine;
+	 * applied at once while Live is on, otherwise at the next Live start. A port
+	 * that cannot be opened is an error, and the choice stays saved with it.
+	 */
+	setHttps(change: WebHttpsChange): Promise<SetHttpsResult>;
 	/**
 	 * Tell the stable link relay this Maestro is offline, so its page says so
 	 * instead of forwarding to a dead tunnel. Not awaited: the quit path cannot
@@ -364,6 +391,8 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 	const queue = createKeyedWriteQueue();
 	let revision = 0;
 	let lastError: string | undefined;
+	/** Why HTTPS is not served although it is on. */
+	let httpsError: string | undefined;
 	// The controller is created once, at startup, before any window exists.
 	// Capture the auto-start setting now: the renderer's auto-start effect also
 	// runs when the user turns the setting on mid-run, and that start is not a launch.
@@ -504,6 +533,73 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		return null;
 	}
 
+	function readHttpsConfig(): WebHttpsConfig {
+		return readWebHttpsConfig(deps.machineLocalStore?.get(WEB_HTTPS_KEY));
+	}
+
+	function getHttps(): WebHttpsStatus {
+		const config = readHttpsConfig();
+		const server = config.enabled && isLive() ? getWebServer() : null;
+		const running = server?.getHttps() ?? null;
+		return {
+			...config,
+			url: server && running ? toHttpsUrl(server.getSecureUrl(), running.port) : null,
+			fingerprint: running?.fingerprint ?? null,
+			certificatePath: running?.certificatePath ?? null,
+			...(server && httpsError ? { error: httpsError } : {}),
+		};
+	}
+
+	/** Make the running Live server match the saved HTTPS choice. Never throws. */
+	async function applyHttps(): Promise<void> {
+		httpsError = undefined;
+		const server = isLive() ? getWebServer() : null;
+		if (!server) return;
+		const { enabled, port } = readHttpsConfig();
+		try {
+			if (enabled) await server.startHttps(port);
+			else await server.stopHttps();
+		} catch (error) {
+			httpsError = isAddressInUse(error)
+				? `Port ${port} is in use. Choose another HTTPS port.`
+				: `HTTPS could not start on port ${port}: ${errorText(error)}`;
+			logger.error(httpsError, LOG_CONTEXT);
+			// A move to another port failed: stop serving the old one, which is no
+			// longer the saved choice.
+			await server.stopHttps();
+		}
+	}
+
+	async function setHttps(change: WebHttpsChange): Promise<SetHttpsResult> {
+		const store = deps.machineLocalStore;
+		if (!store) {
+			return {
+				success: false,
+				error: 'Live mode control is not ready yet. Retry once the app has finished starting.',
+				https: getHttps(),
+			};
+		}
+		if (change.port !== undefined && !isBindablePort(change.port)) {
+			return {
+				success: false,
+				error: 'The HTTPS port must be a whole number from 1 to 65535.',
+				https: getHttps(),
+			};
+		}
+		// On the switch queue: the server must not be replaced halfway.
+		return queue.enqueue(SWITCH_KEY, async () => {
+			const current = readHttpsConfig();
+			store.set(WEB_HTTPS_KEY, {
+				enabled: change.enabled ?? current.enabled,
+				port: change.port ?? current.port,
+			});
+			await applyHttps();
+			broadcastState();
+			const https = getHttps();
+			return { success: !https.error, ...(https.error ? { error: https.error } : {}), https };
+		});
+	}
+
 	function markStableLinkOffline(): void {
 		void publishStableLink(deps.machineLocalStore, null);
 	}
@@ -516,6 +612,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			...readTunnel(),
 			namedTunnel: getNamedTunnel(),
 			stableLink: getStableLink(),
+			https: getHttps(),
 			revision,
 			...(lastError ? { lastError } : {}),
 		};
@@ -552,6 +649,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 				...(status.remoteControlHealth ? { remoteControlHealth: status.remoteControlHealth } : {}),
 				namedTunnel: status.namedTunnel ?? null,
 				stableLink: status.stableLink ?? null,
+				...(status.https ? { https: status.https } : {}),
 			});
 		} catch (error) {
 			logger.warn(`Failed to broadcast Live state: ${errorText(error)}`, LOG_CONTEXT);
@@ -618,7 +716,10 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		options: LiveStartOptions | undefined
 	): Promise<{ success: boolean; url?: string; error?: string }> {
 		const result = await startServerBody();
-		if (result.success) restoreRemoteControlOnce(options);
+		if (result.success) {
+			if (readHttpsConfig().enabled) await applyHttps();
+			restoreRemoteControlOnce(options);
+		}
 		return result;
 	}
 
@@ -1039,6 +1140,8 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		setNamedTunnel,
 		getStableLink,
 		setStableLink,
+		getHttps,
+		setHttps,
 		markStableLinkOffline,
 	};
 }

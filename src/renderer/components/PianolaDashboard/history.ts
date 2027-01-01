@@ -43,12 +43,17 @@ export interface HistoryRow extends PianolaDecisionExplanation {
 
 export type HistoryFilter = 'all' | 'yours' | 'answered' | 'undelivered' | 'ignored';
 
-const FILTERS: Record<Exclude<HistoryFilter, 'all'>, readonly PianolaOutcome[]> = {
+export const HISTORY_FILTER_OUTCOMES: Record<
+	Exclude<HistoryFilter, 'all'>,
+	readonly PianolaOutcome[]
+> = {
 	yours: ['waiting', 'unconfirmed', 'answered-by-you', 'moved-on', 'dismissed', 'deciding'],
 	answered: ['answered-by-rule', 'answered-by-pianola', 'answered-by-you'],
 	undelivered: ['failed', 'unconfirmed'],
 	ignored: ['ignored'],
 };
+
+const FILTERS = HISTORY_FILTER_OUTCOMES;
 
 /** Reason prefix of the program loop's per-tick decision records. */
 const PROGRAM_LOOP_PREFIX = 'program-loop:';

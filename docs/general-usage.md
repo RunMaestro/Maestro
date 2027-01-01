@@ -103,6 +103,8 @@ The **File Explorer** (Right Panel → Files tab) lets you browse project files.
 - **Markdown rendering** with toggle between raw/preview (`Cmd+E` / `Ctrl+E`)
 - **Heading navigation** in markdown: a Table of Contents overlay (`Cmd+\` / `Ctrl+\`) and a searchable jump list (`#`) - see below
 - **Clickable task checkboxes** in rendered markdown - tick a `- [ ]` in the preview and the file is rewritten on disk
+- **Callouts** in markdown: a quote that starts with `[!note]`, `[!warning]`, or another GitHub or Obsidian type is drawn as a colored box. Put `-` after the type (`[!note]-`) to start it closed, or `+` to start it open; click its title to fold it. Agent messages draw them too
+- **Obsidian notes**: queries, note embeds, and hidden comments, with the [Obsidian Compatibility](./dataview) plugin on
 - **Image viewing** for common image formats
 - **Audio and video playback** with a speed control that sticks (see below)
 - **CSV and TSV tables** with sortable columns and a per-row detail view (see below)
@@ -131,8 +133,9 @@ depends on whether you are browsing or aiming:
   follows the document as you scroll, so an open outline always shows where you
   are standing. Click the heading count in the panel header to list fewer
   levels: each click drops the deepest one, and after the top level the full
-  list comes back. Your choice is remembered. Use the outline to see the shape
-  of a file you do not know yet.
+  list comes back. The `#` marks beside the count show the deepest level listed
+  (`####` is H4). Your choice is remembered. Use the outline to see the shape of
+  a file you do not know yet.
 - **Jump to Heading** (`#`) opens a search box over the same list. Type a few
   characters of a section name, move with `Up`/`Down` (`PgUp`/`PgDn` to skip
   further), and press `Enter` to land there. The matched characters are
@@ -296,7 +299,9 @@ Where you drop decides what happens:
 | **Left bar**, or the **History / Auto Run** tabs | Nothing - those regions ignore dropped files                                                        |
 
 <Note>
-Importing into the tree copies from your local machine, so it is not available for agents running on an SSH remote. Attaching files to the chat still works on remotes.
+In desktop Maestro, dropping a document into the chat of an SSH-linked station offers **Attach temporarily** or **Copy to project**. Temporary files live in the station's system temporary directory and may be cleared by its normal cleanup. Project copies go into the agent's project root and preserve any existing file with the same name. Successful uploads add a reference to the original draft. Each drop accepts up to ten files of 25 MiB each.
+
+Dropping into the Files tab of an SSH-backed agent copies directly to the selected remote folder. Zero-SSH stations do not offer these uploads.
 </Note>
 
 ### Drag Files Out of Maestro
@@ -588,7 +593,7 @@ Every card here also carries a **Send Now** button, which runs that one item imm
 
 ### Draft Messages review
 
-A tab with unsent text, staged images or Design Mode picks shows a pencil on its tab. To review those drafts across every agent at once, choose **Send All Draft Messages** in the command palette (`Cmd+K` / `Ctrl+K`) or **Draft Messages** in the main menu (shown with a count while you have drafts), or press `Opt+Cmd+Shift+D` (`Alt+Ctrl+Shift+D` on Windows and Linux). Rebind it in **Settings -> Shortcuts**.
+A tab with unsent text, staged images or Design Mode picks shows a pencil on its tab. To review those drafts across every agent at once, choose **Review All Draft Messages** in the command palette (`Cmd+K` / `Ctrl+K`) or **Draft Messages** in the main menu (shown with a count while you have drafts), or press `Opt+Cmd+Shift+D` (`Alt+Ctrl+Shift+D` on Windows and Linux). Rebind it in **Settings -> Shortcuts**.
 
 The review lists one card per draft, grouped by agent, with the same Current Agent / All Agents switch as the Execution Queue. Hover a card to edit its text in place or delete it. Check drafts one by one, or use **Select all**, then click **Send** or **Delete**. Both actions confirm first and list the tabs they touch. A sent draft goes to its own tab through that agent's queue, so it starts at once on an idle agent and waits its turn on a busy one. Drafts in shell or AI-command mode (`!`) and Maestro's own commands (`/history`, `/wizard`) are never listed. From the keyboard: `Up` / `Down` move, `Space` checks, `Enter` edits, `Delete` removes, `Cmd+A` / `Ctrl+A` checks all. The window size you set is remembered. A slash command you saved is sent as that command, and anything staged beside it stays on the tab.
 
@@ -950,6 +955,10 @@ Changing the **Agent Provider** here is a plain switch by default. Tabs, transcr
 
 Where a converter exists (marked **Carry Over**), you can also check **Convert memory and session history** to carry conversations and project memory across. Conversion is opt-in: it opens a native translation preflight that lists any limits, and saving accepts them. Native resume and round-trip conversion remain unverified until live acceptance checks pass. A running turn defers the migration until its final native events are recorded. If the conversion is blocked or fails, a notice says so and saving switches providers without converting.
 
+### Clearing Errors
+
+When an agent shows an **ERR** badge, right-click it and select **Clear Error** (**Clear Errors** when several tabs failed). The item appears only while the agent has an error. It clears the error on every tab, and messages that waited behind the error are sent. An Auto Run paused on an error stays paused until you resume, skip, or abort it.
+
 ### Deleting Agents
 
 Right-click an agent and select **Remove Agent** to delete it. This removes the agent from Maestro but does not delete any files or AI session data.
@@ -1090,6 +1099,8 @@ When you send your first message to a new tab, Maestro automatically generates a
 
 **Wizard tabs:** a tab started with `/wizard` opens as `Wizard`, because it exists before anyone knows what you are planning. It renames itself to `wizard: <topic>` as soon as you say what you want (from the `/wizard <topic>` argument, or from your first message), and to the generated playbook folder once the wizard finishes. Rename it yourself at any point and Maestro leaves your name alone.
 
+**Tabs another agent opens:** when an agent hands work to another agent in a new tab (`maestro-cli dispatch --new-tab`), the tab is named after the agent that sent it and what it asked for, such as `↩ Research Checkout Bug Fix`. With automatic tab naming off, the start of the prompt takes the place of the generated name.
+
 <Note>
 Automatic tab naming uses the same AI agent as your session, including SSH remote configurations. The naming request runs in parallel with your main prompt, so there's no delay to your workflow.
 </Note>
@@ -1129,6 +1140,8 @@ Nothing is written until you press Enter, so browsing costs nothing.
 - The effort bars under the stops rise with the level, so you can read where you are on the scale without reading the labels. `(default)` sits apart from the scale and has no bar - it means "let the agent decide" rather than naming a level.
 
 **Picking up a new model.** The model list is read once and then cached. After you add a model to the provider (for example `ollama pull` for an OpenCode agent backed by Ollama), press `Cmd+R` / `Ctrl+R` in the console, click the refresh icon beside **Model**, or click **Refresh** at the top of the model pill's dropdown. A flash reports how many models were found and how many are new. A refresh from any of these places, from **Settings -> Agents**, or from `maestro-cli list models <provider> --refresh` updates every model picker on screen.
+
+**Sizing the model menu.** Drag an edge or the corner of the model pill's dropdown to make it wider or taller. Maestro remembers the size. Double-click the edge to go back to the default.
 
 You can also reach it from Quick Actions (`Cmd+K` / `Ctrl+K`) as **Change Tabs Model and Effort**. It applies to AI tabs only.
 

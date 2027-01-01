@@ -12,6 +12,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import type { PianolaDamagedFile } from '../../../main/pianola/pianola-files';
 import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/pianola';
+import { isTranscriptElsewhere } from '../../utils/transcriptParking';
 import { judgeInUse } from '../../../shared/pianola/judge-answers';
 import { holdsBack } from '../../../shared/pianola/pianola-standing';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
@@ -39,9 +40,16 @@ import { subscribeToActivity } from '../../utils/activityBus';
 import { captureException } from '../../utils/sentry';
 import { NO_REACH, notePianolaReach } from '../../services/pianolaDriving';
 import { useAuthOutageStore } from '../../stores/authOutageStore';
+import { usePermissionRequestStore } from '../../stores/permissionRequestStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { deriveNeeds, type NeedsData, type StoppedChat, type UnreadChat } from './needs';
+import {
+	countNeeds,
+	deriveNeeds,
+	type NeedsData,
+	type StoppedChat,
+	type UnreadChat,
+} from './needs';
 import { derivePortfolio, type PortfolioData, type PortfolioSnapshot } from './programs';
 
 const OPEN_POLL_MS = 4000;
@@ -275,12 +283,17 @@ export function readPianolaStatus(now = Date.now()): PianolaStatus {
 		signedOutTabIds: new Set(
 			outages.flatMap(({ blocked }) => blocked.flatMap(({ tabIds }) => tabIds))
 		),
+		pendingRequests: usePermissionRequestStore.getState().queue,
 		transcripts,
 		now,
 	});
 	const needs: NeedsData = {
 		...found,
 		earlier: found.earlier.filter((question) => !attention.dismissed[question.id]),
+		stopped: found.stopped.filter(
+			(stoppage) => !attention.dismissed[`stopped:${stoppage.key}:${stoppage.chats[0]?.since ?? 0}`]
+		),
+		prompts: found.prompts.filter((prompt) => !attention.dismissed[prompt.key]),
 	};
 	const portfolio = derivePortfolio(snapshot, sessions, transcripts);
 	const overview = watching
@@ -324,7 +337,13 @@ export function readPianolaStatus(now = Date.now()): PianolaStatus {
 			driving,
 			everything: coverage.mode === 'everything',
 		}),
-		count: entries.length,
+		count:
+			coverage.mode === 'none'
+				? 0
+				: countNeeds(needs) +
+					portfolio.asks.length +
+					portfolio.stuckTasks.filter((task) => !task.awaitingChecks).length +
+					(tasksHeld.length > 0 ? 1 : 0),
 	};
 }
 
@@ -347,6 +366,8 @@ const useStatusStore = create<PianolaStatus>(() => readPianolaStatus());
 /** A streaming agent changes the stores many times a second. Nobody reads that fast. */
 const STATUS_EVERY_MS = 400;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
+/** Agents observed in `waiting_input` during this session, so ended waits clear stale dismissals. */
+const seenWaitingAgents = new Set<string>();
 
 function publishStatus(): void {
 	statusTimer = undefined;
@@ -354,18 +375,46 @@ function publishStatus(): void {
 	useStatusStore.setState(status, true);
 	const { mode, seen, seenOnly, leftOut } = status.coverage;
 	const elsewhere = new Set(seenOnly.map(({ agentId }) => agentId));
+	const activelyWatching =
+		mode !== 'none' &&
+		(status.state.kind === 'watching' ||
+			status.state.kind === 'signed-out' ||
+			status.state.kind === 'partly');
 	notePianolaReach({
+		on: true,
 		driven: new Set(status.driving ? [...seen].filter((id) => !elsewhere.has(id)) : []),
+		watched: activelyWatching ? new Set(seen) : new Set(),
 		covered: mode === 'everything' ? seen : null,
 		leftOut: new Set(
 			leftOut.flatMap(({ subject }) => ('agentId' in subject ? [subject.agentId] : []))
 		),
 	});
-	const { transcripts } = usePianolaFeedStore.getState();
+	const { transcripts, attention } = usePianolaFeedStore.getState();
 	const { sessions } = useSessionStore.getState();
+	const nowWaiting = new Set(
+		sessions.filter((session) => session.state === 'waiting_input').map((session) => session.id)
+	);
+	const endedWaitAgents: string[] = [];
+	for (const agentId of seenWaitingAgents) {
+		if (!nowWaiting.has(agentId)) {
+			seenWaitingAgents.delete(agentId);
+			endedWaitAgents.push(agentId);
+		}
+	}
+	for (const agentId of nowWaiting) seenWaitingAgents.add(agentId);
+	if (endedWaitAgents.length > 0) {
+		const stalePromptKeys = Object.keys(attention.dismissed).filter((key) =>
+			endedWaitAgents.some((id) => key === `prompt:${id}` || key.startsWith(`prompt:${id}:`))
+		);
+		if (stalePromptKeys.length > 0) void changePianolaAttention({ undismiss: stalePromptKeys });
+	}
 	// A chat the user opened keeps its own text current; the copy would go stale.
-	const deferred = new Set(sessions.flatMap((session) => session.deferredContent?.tabIds ?? []));
-	const kept = [...transcripts].filter(([tabId]) => deferred.has(tabId));
+	const elsewhereTabs = new Set(
+		sessions.flatMap((session) =>
+			session.aiTabs.filter((tab) => isTranscriptElsewhere(session, tab)).map((tab) => tab.id)
+		)
+	);
+	const kept = [...transcripts].filter(([tabId]) => elsewhereTabs.has(tabId));
 	if (kept.length < transcripts.size) usePianolaFeedStore.setState({ transcripts: new Map(kept) });
 	const unread = [...status.needs.unread, ...status.portfolio.unread];
 	if (unread.length > 0) void fetchTranscripts(unread);
@@ -413,6 +462,7 @@ function startFacts(): void {
 		useSessionStore.subscribe(scheduleStatus),
 		usePianolaFeedStore.subscribe(scheduleStatus),
 		useAuthOutageStore.subscribe(scheduleStatus),
+		usePermissionRequestStore.subscribe(scheduleStatus),
 		subscribeToActivity(noteActivity),
 	];
 	scheduleStatus();
@@ -423,6 +473,7 @@ function stopFacts(): void {
 	stops = [];
 	clearTimeout(statusTimer);
 	statusTimer = undefined;
+	seenWaitingAgents.clear();
 	notePianolaReach(NO_REACH);
 }
 

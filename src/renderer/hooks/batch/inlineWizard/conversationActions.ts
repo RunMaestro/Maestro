@@ -368,7 +368,13 @@ export function useInlineWizardConversationActions({
 				// Call the AI service. The agent's turn is wizard time in full; the
 				// finally below hands the clock back to the user however it ends.
 				setWizardAgentWorking(tabId, true);
-				const result = await sendWizardMessage(session, content, currentHistory, callbacks, images);
+				const result = await sendWizardMessage(
+					session,
+					content,
+					currentHistory,
+					{ ...callbacks, isCanceled: () => canceledTurnIdsRef.current.has(userMessage.id) },
+					images
+				);
 
 				// The user stopped this turn while it was running. cancelTurn already cleared
 				// isWaiting and wrote the "stopped" note, and the agent was killed - so the
@@ -397,7 +403,8 @@ export function useInlineWizardConversationActions({
 						ready: result.response!.ready,
 						extractedProjectName: incomingProjectName || prev.extractedProjectName,
 						isWaiting: false,
-						agentSessionId: prev.agentSessionId || result.agentSessionId || null,
+						// The latest session holds the whole conversation; an earlier one may not.
+						agentSessionId: result.agentSessionId || prev.agentSessionId || null,
 					}));
 
 					logger.info(
@@ -586,8 +593,8 @@ export function useInlineWizardConversationActions({
 	);
 
 	const retryLastMessage = useCallback(
-		async (callbacks?: ConversationCallbacks): Promise<void> => {
-			const tabId = currentTabId || 'default';
+		async (callbacks?: ConversationCallbacks, explicitTabId?: string): Promise<void> => {
+			const tabId = explicitTabId || currentTabId || 'default';
 			const currentState = tabStatesRef.current.get(tabId);
 			const lastContent = currentState?.lastUserMessageContent;
 
@@ -610,7 +617,7 @@ export function useInlineWizardConversationActions({
 				error: null,
 			}));
 
-			await sendMessage(lastContent, undefined, callbacks);
+			await sendMessage(lastContent, undefined, callbacks, tabId);
 		},
 		[currentTabId, sendMessage, setTabState, tabStatesRef]
 	);

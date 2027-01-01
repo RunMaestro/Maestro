@@ -29,6 +29,7 @@ import { matchesNativeSessionBinding } from '../../../shared/maestro-lib/agents/
 import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
 import { DEFAULT_TAB_DEFAULTS, turnEntryIdFor } from '../../../shared/maestro-lib/agents/rules';
 import type { MessagePin } from '../../../shared/messagePins';
+import { foldParkedIntoOpenTabs } from '../../../shared/aiTabTurnState';
 import { collectGroupMemberTabKeys } from '../../../shared/tabStripMembership';
 import { getAutoRunFolderPath } from '../existingDocsDetector';
 import { createTerminalTab, nextTerminalCoworkingId } from '../terminalTabHelpers';
@@ -55,6 +56,7 @@ import {
 import { getLiveDraft } from '../liveDraftStore';
 import { hostedTabHoldsLine } from '../hostedTabLine';
 import { migrationHoldsTurns } from '../../../shared/maestro-lib/translation/session';
+import { mapSnoozedAiTabs } from '../snoozedAiTabs';
 import { getStuckTabIds } from '../stuckTabs';
 import { codifyQueuedTurnSettings } from '../providerTabSessions';
 import {
@@ -900,13 +902,42 @@ export function getActiveTab(session: Pick<Session, 'aiTabs' | 'activeTabId'>): 
 }
 
 /**
+ * Whether the AI tab `previous` had in front is gone from `next`. A file, browser
+ * or terminal tab in front does not count, nor does a tiled group that does not
+ * hold it: the AI tab is only remembered then, so losing it must not move the view.
+ */
+function wasFrontAiTabClosed(previous: Session, next: Session): boolean {
+	const isActive = (tab: { id: string }) => tab.id === previous.activeTabId;
+	const group = previous.tabGroups?.find((g) => g.id === previous.activeGroupId);
+	return (
+		(!group || collectGroupLeafRefs(group).some(isActive)) &&
+		previous.inputMode !== 'terminal' &&
+		!previous.activeFileTabId &&
+		!previous.activeBrowserTabId &&
+		previous.aiTabs.some(isActive) &&
+		!next.aiTabs.some(isActive)
+	);
+}
+
+/**
  * Keep this client's selection valid after replacing or merging its tab
  * inventory. A selection whose tab is gone is dropped, in the precedence the
  * `*FocusFields` helpers write (terminal, file, browser, AI). When that leaves
  * nothing in front and there is no visible AI tab to fall back to, it lands on
  * a tab that is still there, as closing a tab does.
+ *
+ * Pass `previous`, this client's session before the change, whenever there is
+ * one. If the AI tab in front is the one that went away, focus then moves to its
+ * neighbor, exactly as `closeTab()` does. Without it the closed tab's position is
+ * unknown and the first visible AI tab wins.
  */
-export function getValidTabSelection(session: Session) {
+export function getValidTabSelection(session: Session, previous?: Session) {
+	const neighborPatch =
+		previous && wasFrontAiTabClosed(previous, session)
+			? closedAiTabFocusPatch(previous, session, previous.activeTabId, resolveUnreadFilterState())
+			: null;
+	if (neighborPatch) session = { ...session, ...neighborPatch };
+
 	const terminalMode = session.inputMode === 'terminal';
 	let activeFileTabId =
 		!terminalMode && session.filePreviewTabs?.some((tab) => tab.id === session.activeFileTabId)
@@ -948,6 +979,8 @@ export function getValidTabSelection(session: Session) {
 		activeBrowserTabId,
 		activeTerminalTabId,
 		inputMode,
+		// Set only when the neighbor is a tiled group, which then takes the panel.
+		...(neighborPatch?.activeGroupId ? { activeGroupId: neighborPatch.activeGroupId } : {}),
 	};
 }
 
@@ -1134,6 +1167,23 @@ export function runningQueuedItemIds(tab: Pick<AITab, 'state' | 'logs'>): string
 }
 
 /**
+ * {@link markTabRunningQueuedItem} for a tab the user closed. The new turn ends the
+ * error the tab was left with, and nothing else clears it: the data listener only
+ * reaches tabs in `aiTabs`.
+ */
+export function markOrphanRunningQueuedItem(
+	orphans: AITab[],
+	tabId: string,
+	item: QueuedItem,
+	session: Session,
+	markRunning: typeof markTabRunningQueuedItem = markTabRunningQueuedItem
+): AITab[] {
+	return orphans.map((tab) =>
+		tab.id === tabId ? { ...markRunning(tab, item, session), agentError: undefined } : tab
+	);
+}
+
+/**
  * The busy-state half of {@link markTabRunningQueuedItem}, without the user log
  * entry.
  *
@@ -1175,9 +1225,11 @@ export function markTabRunningTurn(tab: AITab, item: QueuedItem, session: Sessio
  * it (see `cancelRetry` - a cancelled auto-retry whose resend never spawned).
  *
  * Keep a closed tab as an idle queue target while it still has queued work.
- * Once its queue is empty, settling the turn retires the orphan.
+ * Once its queue is empty, settling the turn retires the orphan, whose messages
+ * its closed-tab history entry keeps (`settleClosedTabCopy`).
  */
-export function settleTabThinkingState(session: Session, tabId: string): Session {
+export function settleTabThinkingState(current: Session, tabId: string): Session {
+	const session = settleClosedTabCopy(foldParkedIntoOpenTabs(current), tabId);
 	const settle = (tab: AITab): AITab =>
 		tab.id === tabId ? { ...tab, state: 'idle', thinkingStartTime: undefined } : tab;
 	const aiTabs = session.aiTabs.map(settle);
@@ -1276,11 +1328,17 @@ export function markTabBusyFromOutput(session: Session, tabId: string): Session 
  * tab mid-turn under a green "Ready" agent.
  *
  * Leaves alone what the tabs do not decide: the blocking `error` state, a
- * connecting agent, a running shell command, and a CLI playbook run. Returns
+ * connecting agent, an agent waiting for the user's answer (its tab stays busy
+ * while it asks), a running shell command, and a CLI playbook run. Returns
  * the session itself when nothing changes, so a steady snapshot writes nothing.
  */
 export function syncAgentStateToTabs(session: Session): Session {
-	if (session.state === 'error' || session.state === 'connecting' || session.cliActivity) {
+	if (
+		session.state === 'error' ||
+		session.state === 'connecting' ||
+		session.state === 'waiting_input' ||
+		session.cliActivity
+	) {
 		return session;
 	}
 	if (session.state === 'busy' && session.busySource === 'terminal') return session;
@@ -1454,27 +1512,58 @@ function resolveUnreadFilterState(explicit?: boolean): boolean {
 }
 
 /**
- * Pick the tab to activate when the active AI tab is closed while the unread
- * filter narrows the strip.
+ * Focus patch for the tab next to an AI tab that just closed: the nearest
+ * surviving tab to its left, else the nearest to its right.
  *
- * The neighbor math runs over the exact filtered list TabBar renders, computed
- * against the PRE-close session so the tab being closed still occupies its
- * slot; that slot is then dropped and the left neighbor wins (or the new first
- * tab when the closed tab led the strip). Non-AI tabs that survive the filter
- * are legitimate targets, which is why this returns a UnifiedTabRef rather than
- * an AI tab id.
+ * The one neighbor rule for a closed AI tab. `closeTab()` uses it for a close
+ * made here, and `getValidTabSelection()` for a close another client made (every
+ * close on Web-Desktop, which the desktop performs).
  *
- * Returns null when the closed tab was not in the visible list, or when nothing
- * visible survives it - the caller then falls back to unfiltered order math.
+ * Neighbors are read from `previous`, where the closed tab still holds its slot,
+ * and must still exist in `next`. The order is the one the strip draws: under the
+ * unread filter the filtered list is tried first, so a close never lands on a tab
+ * the user cannot see, and hidden consult tabs are never candidates.
+ *
+ * Returns null when no neighbor survives.
  */
-function resolveUnreadFilterFallbackRef(session: Session, tabId: string): UnifiedTabRef | null {
-	const visibleOrder = filterUnifiedTabOrderForUnread(session, getRepairedUnifiedTabOrder(session));
-	const closedIndex = visibleOrder.findIndex((ref) => ref.type === 'ai' && ref.id === tabId);
-	if (closedIndex === -1) return null;
-	const remaining = visibleOrder.filter((_, i) => i !== closedIndex);
-	if (remaining.length === 0) return null;
-	const fallbackIndex = Math.min(Math.max(0, closedIndex - 1), remaining.length - 1);
-	return remaining[fallbackIndex];
+function closedAiTabFocusPatch(
+	previous: Session,
+	next: Session,
+	tabId: string,
+	unreadFilterActive: boolean
+): Partial<Session> | null {
+	const openAiIds = new Set(visibleAiTabs(next.aiTabs).map((tab) => tab.id));
+	const openKeys = new Set(getRepairedUnifiedTabOrder(next).map((ref) => `${ref.type}:${ref.id}`));
+	const survives = (ref: UnifiedTabRef) =>
+		ref.type === 'ai' ? openAiIds.has(ref.id) : openKeys.has(`${ref.type}:${ref.id}`);
+	const nearest = (order: UnifiedTabRef[]): UnifiedTabRef | undefined => {
+		const closedIndex = order.findIndex((ref) => ref.type === 'ai' && ref.id === tabId);
+		if (closedIndex === -1) return undefined;
+		return (
+			order.slice(0, closedIndex).filter(survives).pop() ??
+			order.slice(closedIndex + 1).find(survives)
+		);
+	};
+
+	const order = getRepairedUnifiedTabOrder(previous);
+	const neighbor =
+		(unreadFilterActive ? nearest(filterUnifiedTabOrderForUnread(previous, order)) : undefined) ??
+		nearest(getNavigableUnifiedTabOrder(previous, order));
+	if (neighbor?.type === 'group') {
+		const group = next.tabGroups?.find((g) => g.id === neighbor.id);
+		if (group) return groupFocusFields(group);
+	} else if (neighbor) {
+		return focusFieldsForTabRef(neighbor);
+	}
+
+	// A pane of a tiled group has no slot of its own in the strip. Use its place
+	// among the AI tabs, and leave the group in front.
+	const aiNeighbor = nearest(
+		previous.aiTabs
+			.filter((tab) => !isAiTabHidden(tab) || tab.id === tabId)
+			.map((tab) => ({ type: 'ai', id: tab.id }))
+	);
+	return aiNeighbor ? { activeTabId: aiNeighbor.id } : null;
 }
 
 /**
@@ -1509,7 +1598,7 @@ export interface CloseTabResult {
  * Closing the last AI tab creates a fresh replacement only when the agent has no
  * other tabs (terminal/file/browser) left, so an agent can sit at zero AI tabs.
  *
- * @param session - The Maestro session containing the tab
+ * @param current - The Maestro session containing the tab
  * @param tabId - The ID of the tab to close
  * @param showUnreadOnly - Override for the unread-filter state; omit to read the UI store
  * @param options - Optional close options (e.g., skipHistory for wizard tabs)
@@ -1527,14 +1616,15 @@ export interface CloseTabResult {
  * const result = closeTab(session, 'wizard-tab-id', false, { skipHistory: true });
  */
 export function closeTab(
-	session: Session,
+	current: Session,
 	tabId: string,
 	showUnreadOnly?: boolean,
 	options: CloseTabOptions = {}
 ): CloseTabResult | null {
-	if (!session || !session.aiTabs || session.aiTabs.length === 0) {
+	if (!current || !current.aiTabs || current.aiTabs.length === 0) {
 		return null;
 	}
+	const session = foldParkedIntoOpenTabs(current);
 
 	const unreadFilterActive = resolveUnreadFilterState(showUnreadOnly);
 
@@ -1561,12 +1651,6 @@ export function closeTab(
 	// switched to: counting one as a survivor leaves an empty strip with some
 	// unrelated conversation rendered under it and no way back.
 	const visibleUpdatedTabs = updatedTabs.filter((tab) => !isAiTabHidden(tab));
-	// Where the closed tab sat among the tabs the user could see, so "the tab to
-	// the left" means the chip to its left rather than an array slot that counts
-	// hidden tabs nobody was looking at.
-	const visibleTabIndex = session.aiTabs
-		.filter((tab) => !isAiTabHidden(tab) || tab.id === tabId)
-		.findIndex((tab) => tab.id === tabId);
 
 	// Tabs of other kinds that survive this close. Closing the last AI tab only
 	// forces a fresh replacement when the agent would otherwise be left with no
@@ -1580,8 +1664,8 @@ export function closeTab(
 		(session.browserTabs?.length ?? 0);
 
 	let newActiveTabId = session.activeTabId;
-	// Fallback unified tab ref when the closed tab was active - may be terminal or file
-	let fallbackRef: UnifiedTabRef | null = null;
+	// Focus for the neighbor when the closed tab was active - a tab of any kind.
+	let neighborPatch: Partial<Session> | null = null;
 	let createdFreshTab = false;
 	let freshTabId = '';
 	if (visibleUpdatedTabs.length === 0 && otherTabCount === 0) {
@@ -1593,44 +1677,12 @@ export function closeTab(
 		newActiveTabId = freshTab.id;
 		createdFreshTab = true;
 	} else if (session.activeTabId === tabId) {
-		// If we closed the active tab, select the tab to the left (previous tab)
-		// If closing the first tab, select the new first tab (was previously to the right)
-
-		// Filter mode first: the replacement has to be a tab the user can SEE.
-		// Returns null when nothing visible survives, and the normal math below
-		// takes over.
-		if (unreadFilterActive) {
-			fallbackRef = resolveUnreadFilterFallbackRef(session, tabId);
-		}
-
-		if (!fallbackRef) {
-			// Normal mode: use repaired unifiedTabOrder to find the correct left neighbor.
-			// This respects the visual tab order which includes terminal and file tabs -
-			// without this, closing an AI tab that sits to the right of a terminal tab
-			// would fall back to a random AI tab instead of the adjacent terminal tab.
-			// We use the navigable order to skip stale/duplicate refs and refs the strip
-			// doesn't render (same as rendering) - landing on a hidden neighbor would
-			// swap the panel to a conversation with no chip to click back from.
-			const unifiedOrder = getNavigableUnifiedTabOrder(
-				session,
-				getRepairedUnifiedTabOrder(session)
-			);
-			const closedUnifiedIndex = unifiedOrder.findIndex(
-				(ref) => ref.type === 'ai' && ref.id === tabId
-			);
-			const remainingUnified = unifiedOrder.filter(
-				(ref) => !(ref.type === 'ai' && ref.id === tabId)
-			);
-			if (closedUnifiedIndex !== -1 && remainingUnified.length > 0) {
-				const fallbackIndex = Math.max(0, closedUnifiedIndex - 1);
-				fallbackRef = remainingUnified[Math.min(fallbackIndex, remainingUnified.length - 1)];
-			} else if (visibleUpdatedTabs.length > 0) {
-				// unifiedTabOrder out of sync - fall back to aiTabs position, counted
-				// over the tabs that actually have a chip.
-				const newIndex = Math.max(0, visibleTabIndex - 1);
-				newActiveTabId = visibleUpdatedTabs[Math.min(newIndex, visibleUpdatedTabs.length - 1)].id;
-			}
-		}
+		neighborPatch = closedAiTabFocusPatch(
+			session,
+			{ ...session, aiTabs: updatedTabs },
+			tabId,
+			unreadFilterActive
+		);
 	}
 
 	// No AI tab the user can see survives, so there is nothing for activeTabId to
@@ -1670,13 +1722,11 @@ export function closeTab(
 	const baseSession: Session = {
 		...session,
 		aiTabs: updatedTabs,
-		activeTabId: fallbackRef ? survivingActiveTabId : newActiveTabId,
+		activeTabId: neighborPatch ? survivingActiveTabId : newActiveTabId,
 		closedTabHistory: updatedHistory,
 		unifiedTabOrder: finalUnifiedTabOrder,
 	};
-	const updatedSession: Session = fallbackRef
-		? { ...baseSession, ...focusFieldsForTabRef(fallbackRef) }
-		: baseSession;
+	const updatedSession: Session = { ...baseSession, ...neighborPatch };
 
 	// Keep tracking the closed tab in orphanedThinkingTabs when it still has work
 	// in flight, so the thinking pill stays visible and the tab survives as a
@@ -1752,19 +1802,25 @@ export interface RestoreOrphanedTabResult {
  * while its agent was still running - restoring brings it back into the tab bar
  * so streaming output resumes routing to the visible tab. The tab keeps its
  * original ID, so the still-running process re-attaches automatically.
+ *
+ * Its closed-tab entries go: the tab is open again, and the copy from the close would
+ * later reopen as a second tab without the reply.
  */
 export function restoreOrphanedTab(
 	session: Session,
 	tabId: string
 ): RestoreOrphanedTabResult | null {
-	const orphan = session.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
-	if (!orphan) return null;
-	const remainingOrphans = (session.orphanedThinkingTabs ?? []).filter((tab) => tab.id !== tabId);
+	const parked = session.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
+	if (!parked) return null;
+	const folded = foldParkedIntoOpenTabs(session);
+	const open = folded.aiTabs.find((tab) => tab.id === tabId);
+	const orphan = open ?? parked;
+	const remainingOrphans = (folded.orphanedThinkingTabs ?? []).filter((tab) => tab.id !== tabId);
 	return {
 		tab: orphan,
 		session: {
-			...session,
-			aiTabs: [...session.aiTabs, orphan],
+			...folded,
+			aiTabs: open ? folded.aiTabs : [...folded.aiTabs, orphan],
 			activeTabId: orphan.id,
 			activeFileTabId: null,
 			activeBrowserTabId: null,
@@ -1772,6 +1828,10 @@ export function restoreOrphanedTab(
 			inputMode: 'ai',
 			unifiedTabOrder: ensureInUnifiedTabOrder(session.unifiedTabOrder || [], 'ai', orphan.id),
 			orphanedThinkingTabs: remainingOrphans.length > 0 ? remainingOrphans : undefined,
+			closedTabHistory: session.closedTabHistory?.filter((entry) => entry.tab.id !== tabId),
+			unifiedClosedTabHistory: session.unifiedClosedTabHistory?.filter(
+				(entry) => entry.type !== 'ai' || entry.tab.id !== tabId
+			),
 		},
 	};
 }
@@ -1783,6 +1843,85 @@ export function restoreOrphanedTab(
  */
 function restoreTabAs(tab: AITab, id: string): AITab {
 	return id === tab.id ? tab : { ...tab, id, state: 'idle', thinkingStartTime: undefined };
+}
+
+/**
+ * The tab a turn writes to: an open one, or one closed mid-turn and still parked in
+ * `orphanedThinkingTabs`. Pairs with {@link updateChatTabs}. Should both exist, the busy one is
+ * the tab: its turn is what a caller acts on (see {@link foldParkedIntoOpenTabs}).
+ */
+export function findChatTab(session: Session, tabId: string): AITab | undefined {
+	const isTab = (tab: AITab) => tab.id === tabId;
+	const open = session.aiTabs.find(isTab);
+	if (open?.state === 'busy') return open;
+	const parked = session.orphanedThinkingTabs?.find(isTab);
+	return parked?.state === 'busy' ? parked : (open ?? parked);
+}
+
+/**
+ * Apply `update` to the tabs in `tabIds`, open or closed mid-turn. A tab closed mid-turn is parked
+ * in `orphanedThinkingTabs` until its turn ends, and whatever the turn writes (text, thinking, tool
+ * results) must land there: that is the only copy a reopen can show (see `settleClosedTabCopy`).
+ */
+export function updateChatTabs(
+	session: Session,
+	tabIds: { has: (tabId: string) => boolean },
+	update: (tab: AITab) => AITab
+): Session {
+	const apply = (tab: AITab) => (tabIds.has(tab.id) ? update(tab) : tab);
+	return {
+		...session,
+		aiTabs: session.aiTabs.map(apply),
+		...(session.orphanedThinkingTabs?.some((tab) => tabIds.has(tab.id)) && {
+			orphanedThinkingTabs: session.orphanedThinkingTabs.map(apply),
+		}),
+	};
+}
+
+/**
+ * Bring the stored copies of a closed or snoozed tab up to date when its turn ends.
+ *
+ * A closed-tab history entry, or a snooze, is a copy made as the tab left the strip, so it lacks
+ * everything the turn wrote after it, and the conversation id when this is the first turn. The
+ * parked tab in `orphanedThinkingTabs` kept receiving the output (see {@link updateChatTabs}), so
+ * the copy takes its messages over: the ones it had, local rows the provider never saw (`!` output,
+ * system notes) included, plus the reply. Nothing is read back from the provider, so nothing can
+ * fail or come twice. Call it BEFORE the parked tab is retired. `endLogs` is the caller's turn-end
+ * cleanup, applied to the parked tab as well.
+ *
+ * Returns the session itself when no parked tab has this id.
+ */
+export function settleClosedTabCopy(
+	session: Session,
+	tabId: string,
+	endLogs: (tab: AITab) => LogEntry[] = (tab) => tab.logs
+): Session {
+	const parked = session.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
+	if (!parked) return session;
+	const logs = endLogs(parked);
+	const settle = (tab: AITab): AITab => ({
+		...tab,
+		logs,
+		// The provider can name the conversation after the close.
+		agentSessionId: tab.agentSessionId ?? parked.agentSessionId,
+		state: 'idle',
+		thinkingStartTime: undefined,
+	});
+	return {
+		...session,
+		orphanedThinkingTabs: session.orphanedThinkingTabs?.map((tab) =>
+			tab.id === tabId ? { ...tab, logs } : tab
+		),
+		closedTabHistory: session.closedTabHistory?.map((entry) =>
+			entry.tab.id === tabId ? { ...entry, tab: settle(entry.tab) } : entry
+		),
+		unifiedClosedTabHistory: session.unifiedClosedTabHistory?.map((entry) =>
+			entry.type === 'ai' && entry.tab.id === tabId ? { ...entry, tab: settle(entry.tab) } : entry
+		),
+		snoozedTabs: session.snoozedTabs?.map((entry) =>
+			mapSnoozedAiTabs(entry, (tab) => (tab.id === tabId ? settle(tab) : tab))
+		),
+	};
 }
 
 /**
@@ -2173,12 +2312,12 @@ function restoreClosedAiTab(
 	return {
 		tabType: 'ai',
 		tabId: restoredTab.id,
-		session: {
+		session: foldParkedIntoOpenTabs({
 			...session,
 			...placed,
 			activeTabId: restoredTab.id,
 			activeFileTabId: null,
-		},
+		}),
 		wasDuplicate: false,
 	};
 }

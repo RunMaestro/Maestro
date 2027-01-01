@@ -1,5 +1,5 @@
 /**
- * Tests for the Draft Messages review (Cmd+K -> "Send All Draft Messages").
+ * Tests for the Draft Messages review (Cmd+K -> "Review All Draft Messages").
  *
  * The rules the modal owns, on top of the service it calls: it opens on every
  * agent, nothing is sent or deleted without a confirmation, a Send or Delete
@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 
 vi.mock('../../../renderer/contexts/LayerStackContext', () => ({
 	useLayerStack: () => ({
@@ -104,6 +104,20 @@ describe('DraftMessagesModal', () => {
 
 		expect(screen.getByText('first draft')).toBeInTheDocument();
 		expect(screen.queryByText('third draft')).not.toBeInTheDocument();
+	});
+
+	it('shows Select all as mixed until every visible draft is checked', () => {
+		renderModal();
+		const selectAll = screen.getByRole('checkbox', { name: 'Select all drafts' });
+		expect(selectAll).not.toBePartiallyChecked();
+
+		fireEvent.click(checkbox('a'));
+		expect(selectAll).toBePartiallyChecked();
+
+		fireEvent.click(selectAll);
+		expect(selectAll).toBeChecked();
+		expect(selectAll).not.toBePartiallyChecked();
+		expect(checkbox('c')).toBeChecked();
 	});
 
 	it('sends only the checked drafts, after confirmation', () => {
@@ -224,6 +238,36 @@ describe('DraftMessagesModal', () => {
 		expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toEqual([
 			screen.getByTestId('draft-row-b'),
 		]);
+	});
+
+	it('keeps the arrow keys working after a check box is clicked', () => {
+		renderModal();
+		const list = screen.getByRole('listbox');
+		act(() => checkbox('b').focus());
+		fireEvent.click(checkbox('b'));
+		// The cursor follows the box, and Space is left to the box itself.
+		expect(list).toHaveAttribute('aria-activedescendant', screen.getByTestId('draft-row-b').id);
+		fireEvent.keyDown(checkbox('b'), { key: ' ' });
+		expect(checkbox('b')).toBeChecked();
+
+		fireEvent.keyDown(checkbox('b'), { key: 'ArrowDown' });
+		expect(list).toHaveAttribute('aria-activedescendant', screen.getByTestId('draft-row-c').id);
+		expect(list).toHaveFocus();
+
+		fireEvent.keyDown(list, { key: ' ' });
+		expect(checkbox('c')).toBeChecked();
+		expect(checkbox('b')).toBeChecked();
+	});
+
+	it('moves through the list from a focused Select all', () => {
+		renderModal();
+		const selectAll = screen.getByRole('checkbox', { name: 'Select all drafts' });
+		act(() => selectAll.focus());
+		fireEvent.keyDown(selectAll, { key: 'ArrowDown' });
+
+		const list = screen.getByRole('listbox');
+		expect(list).toHaveFocus();
+		expect(list).toHaveAttribute('aria-activedescendant', screen.getByTestId('draft-row-b').id);
 	});
 
 	it('leaves Space to a focused button', () => {

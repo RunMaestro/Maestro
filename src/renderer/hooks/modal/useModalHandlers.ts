@@ -32,7 +32,7 @@ import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { useQuitWhenIdleStore } from '../../stores/quitWhenIdleStore';
 import { useAgentErrorRecovery } from '../agent/useAgentErrorRecovery';
 import { aiTabFocusFields } from '../../utils/tabHelpers';
-import { isSessionRemote } from '../../utils/sessionHelpers';
+import { getSessionSshRemoteId, isSessionRemote } from '../../utils/sessionHelpers';
 import { resolveActiveTabRef, resolveTabRefRenameValue, sameTabRef } from '../../utils/panelLayout';
 import { CONDUCTOR_BADGES } from '../../constants/conductorBadges';
 import { gitService } from '../../services/git';
@@ -199,10 +199,14 @@ export function useModalHandlers(
 	// Defer the quit: close the modal, release this quit attempt so the app keeps
 	// running, and arm the idle watcher (useQuitWhenIdle) to quit once everything
 	// finishes. With resumeAutoRuns on, Auto Runs do not hold the quit up: they
-	// are saved at quit time and continue on the next launch.
+	// are saved at quit time and continue on the next launch. With holdQueue on,
+	// queued messages wait for the next launch too.
 	const handleQuitWhenIdle = useCallback((options?: QuitConfirmOptions) => {
 		useModalStore.getState().closeModal('quitConfirm');
-		useQuitWhenIdleStore.getState().arm({ resumeAutoRuns: options?.resumeAutoRuns ?? false });
+		useQuitWhenIdleStore.getState().arm({
+			resumeAutoRuns: options?.resumeAutoRuns ?? false,
+			holdQueue: options?.holdQueue ?? false,
+		});
 		window.maestro.app.cancelQuit();
 	}, []);
 
@@ -702,12 +706,7 @@ export function useModalHandlers(
 			activeSession.inputMode === 'terminal'
 				? activeSession.shellCwd || activeSession.cwd
 				: activeSession.cwd;
-		const sshRemoteId =
-			activeSession.sshRemoteId ||
-			(activeSession.sessionSshRemoteConfig?.enabled
-				? activeSession.sessionSshRemoteConfig.remoteId
-				: undefined) ||
-			undefined;
+		const sshRemoteId = getSessionSshRemoteId(activeSession);
 		const diff = selectStudioEnabled(useSettingsStore.getState())
 			? await gitService.getReviewDiff(cwd, sshRemoteId)
 			: await gitService.getDiff(cwd, undefined, sshRemoteId);

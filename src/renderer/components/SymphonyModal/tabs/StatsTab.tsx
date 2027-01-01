@@ -28,7 +28,7 @@ export const StatsTab = memo(function StatsTab({
 	return (
 		<div className="flex-1 overflow-y-auto p-4">
 			{/* Stats cards */}
-			<div className="grid grid-cols-3 gap-4 mb-6">
+			<div className="grid grid-cols-3 phone:grid-cols-1 gap-4 mb-6">
 				<div
 					className="p-4 rounded-lg border"
 					style={{
@@ -102,7 +102,7 @@ export const StatsTab = memo(function StatsTab({
 					<Trophy className="w-4 h-4" style={{ color: '#eab308' }} />
 					Achievements
 				</h3>
-				<div className="grid grid-cols-2 gap-3">
+				<div className="grid grid-cols-2 phone:grid-cols-1 gap-3">
 					{achievements.map((achievement) => (
 						<SymphonyAchievementBadge
 							key={achievement.id}

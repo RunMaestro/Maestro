@@ -23,6 +23,7 @@ import type {
 	SessionLifecycleEvent,
 	ResilienceEvent,
 	WizardRun,
+	PianolaEvent,
 	StatsTimeRange,
 	StatsFilters,
 	StatsAggregation,
@@ -61,6 +62,7 @@ import {
 } from './session-lifecycle';
 import { recordResilienceEvent, getResilienceEvents } from './resilience';
 import { recordWizardRun, getWizardRuns } from './wizard-runs';
+import { recordPianolaEvent, getPianolaEvents } from './pianola-events';
 import { getAggregatedStats, clearAggregationCache } from './aggregations';
 import {
 	getQuerySourceTotals,
@@ -69,7 +71,11 @@ import {
 	type QuerySourceTotals,
 	type QuerySourceDay,
 } from './delegation';
-import { insertImageAnnotation, countImageAnnotations } from './image-annotations';
+import {
+	insertImageAnnotation,
+	countImageAnnotations,
+	countImageAnnotationsSince,
+} from './image-annotations';
 import {
 	incrementShortcutUsage,
 	getShortcutUsageByDay,
@@ -89,6 +95,9 @@ import type { ThroughputRecord } from '../../shared/throughputLevels';
 import type { TokenHourPeaks, TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
 import {
 	getTokenTotalsByAgentType,
+	getTranscriptTokenTotals,
+	setTranscriptTokenTotals,
+	type StoredTranscriptTokenTotals,
 	getQueryBusyIntervals,
 	incrementActivityCounter,
 	getActivityCounts,
@@ -115,6 +124,13 @@ import { captureException } from '../utils/sentry';
  * Sentry report (MAESTRO-TX).
  */
 const EXPECTED_SIDECAR_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EROFS', 'ENOENT']);
+
+/**
+ * The least share of the file that must be free pages before `vacuumIfNeeded`
+ * rewrites it. VACUUM copies the whole database on the main thread, about a
+ * second for each 200 MB, and a large file alone is no reason to pay that.
+ */
+const VACUUM_MIN_FREE_SHARE = 0.25;
 
 function isExpectedSidecarError(error: unknown): boolean {
 	const code = (error as NodeJS.ErrnoException | null)?.code;
@@ -484,8 +500,17 @@ export class StatsDB {
 		}
 	}
 
+	/** The share of the database file that is free pages, from 0 to 1. */
+	private getFreeShare(): number {
+		if (!this.db) return 0;
+		const pages = Number(this.db.pragma('page_count', { simple: true }));
+		const free = Number(this.db.pragma('freelist_count', { simple: true }));
+		return pages > 0 ? free / pages : 0;
+	}
+
 	/**
-	 * Conditionally vacuum the database if it exceeds a size threshold.
+	 * Conditionally vacuum the database: only when it exceeds a size threshold
+	 * AND enough of it is free pages (`VACUUM_MIN_FREE_SHARE`) to give back.
 	 *
 	 * @param thresholdBytes - Size threshold in bytes (default: 100MB)
 	 */
@@ -504,8 +529,15 @@ export class StatsDB {
 			return { vacuumed: false, databaseSize };
 		}
 
+		const freeShare = this.getFreeShare();
+		const freePercent = (freeShare * 100).toFixed(1);
+		if (freeShare < VACUUM_MIN_FREE_SHARE) {
+			logger.debug(`Only ${freePercent}% of the database is free, skipping VACUUM`, LOG_CONTEXT);
+			return { vacuumed: false, databaseSize };
+		}
+
 		logger.info(
-			`Database size (${(databaseSize / 1024 / 1024).toFixed(2)} MB) exceeds vacuum threshold (${(thresholdBytes / 1024 / 1024).toFixed(2)} MB), running VACUUM`,
+			`Database size (${(databaseSize / 1024 / 1024).toFixed(2)} MB) exceeds vacuum threshold (${(thresholdBytes / 1024 / 1024).toFixed(2)} MB) with ${freePercent}% free, running VACUUM`,
 			LOG_CONTEXT
 		);
 
@@ -1155,6 +1187,18 @@ export class StatsDB {
 	}
 
 	// ============================================================================
+	// Pianola Events (delegated)
+	// ============================================================================
+
+	recordPianolaEvent(event: PianolaEvent): string {
+		return recordPianolaEvent(this.database, event);
+	}
+
+	getPianolaEvents(range: StatsTimeRange): PianolaEvent[] {
+		return getPianolaEvents(this.database, range);
+	}
+
+	// ============================================================================
 	// Aggregations (delegated)
 	// ============================================================================
 
@@ -1186,6 +1230,10 @@ export class StatsDB {
 
 	countImageAnnotations(range: StatsTimeRange): number {
 		return countImageAnnotations(this.database, range);
+	}
+
+	countImageAnnotationsSince(startTime: number): number {
+		return countImageAnnotationsSince(this.database, startTime);
 	}
 
 	// ============================================================================
@@ -1253,6 +1301,16 @@ export class StatsDB {
 	/** Lifetime token and cost totals per provider, over every recorded turn. */
 	getTokenTotalsByAgentType(): AgentTypeTokenTotals[] {
 		return getTokenTotalsByAgentType(this.database);
+	}
+
+	/** The last token totals counted from transcripts, or null before the first count. */
+	getTranscriptTokenTotals(): StoredTranscriptTokenTotals | null {
+		return getTranscriptTokenTotals(this.database);
+	}
+
+	/** Replace the token totals counted from transcripts. */
+	setTranscriptTokenTotals(totals: StoredTranscriptTokenTotals): void {
+		setTranscriptTokenTotals(this.database, totals);
 	}
 
 	/** Recorded turns overlapping `[sinceMs, now)`, as busy intervals per agent. */

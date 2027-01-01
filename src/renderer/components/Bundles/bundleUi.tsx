@@ -8,6 +8,7 @@ import type { Theme } from '../../types';
 import type { CueBundleClaudeAssetSelection } from '../../../shared/cue-bundle-types';
 import type { CueBundleExportOutcome } from '../../../main/cue-bundle-service';
 import { formatSize } from '../../../shared/formatters';
+import { Checkbox } from '../ui/Checkbox';
 
 type Tone = 'success' | 'warning' | 'error' | 'info';
 
@@ -94,13 +95,7 @@ export function BundleOption({
 			className={`flex items-center gap-2 text-sm ${disabled ? 'opacity-60' : 'cursor-pointer'}`}
 			style={{ color: theme.colors.textMain }}
 		>
-			<input
-				type="checkbox"
-				className="shrink-0"
-				checked={checked}
-				disabled={disabled}
-				onChange={(e) => onChange(e.target.checked)}
-			/>
+			<Checkbox theme={theme} checked={checked} disabled={disabled} onChange={onChange} />
 			{/* The label never wraps; a long hint does. */}
 			<span className="shrink-0 whitespace-nowrap">{label}</span>
 			{hint && (

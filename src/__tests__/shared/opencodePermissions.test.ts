@@ -1,15 +1,40 @@
 import { describe, it, expect } from 'vitest';
 import {
 	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	OPENCODE_READ_ONLY_CONFIG_CONTENT,
 	collectOpencodeDenyRules,
 	composeOpencodeAutoApproveConfig,
+	isOpencodeReadOnlyConfig,
 } from '../../shared/opencodePermissions';
 
 describe('opencodePermissions (#2265)', () => {
+	const PLAN_AGENT = {
+		disable: false,
+		permission: { edit: 'deny', bash: 'deny', task: 'deny' },
+	};
+
 	it('keeps the exact inline config the OpenCode definition has always sent', () => {
 		expect(OPENCODE_AUTO_APPROVE_CONFIG_CONTENT).toBe(
 			'{"permission":{"*":"allow","external_directory":"allow","question":"deny"},"tools":{"question":false}}'
 		);
+	});
+
+	it('adds only the plan agent rules on a read-only turn', () => {
+		expect(JSON.parse(OPENCODE_READ_ONLY_CONFIG_CONTENT)).toEqual({
+			...JSON.parse(OPENCODE_AUTO_APPROVE_CONFIG_CONTENT),
+			agent: { plan: PLAN_AGENT },
+		});
+	});
+
+	it('recognizes the read-only config, with or without user deny rules', () => {
+		const deny = [{ tool: 'read', pattern: '*.env' }];
+		expect(isOpencodeReadOnlyConfig(OPENCODE_READ_ONLY_CONFIG_CONTENT)).toBe(true);
+		expect(isOpencodeReadOnlyConfig(composeOpencodeAutoApproveConfig(deny, true))).toBe(true);
+		expect(isOpencodeReadOnlyConfig(composeOpencodeAutoApproveConfig(deny))).toBe(false);
+		expect(isOpencodeReadOnlyConfig(OPENCODE_AUTO_APPROVE_CONFIG_CONTENT)).toBe(false);
+		expect(isOpencodeReadOnlyConfig(undefined)).toBe(false);
+		expect(isOpencodeReadOnlyConfig('null')).toBe(false);
+		expect(isOpencodeReadOnlyConfig('{ // jsonc')).toBe(false);
 	});
 
 	describe('collectOpencodeDenyRules', () => {
@@ -65,6 +90,7 @@ describe('opencodePermissions (#2265)', () => {
 	describe('composeOpencodeAutoApproveConfig', () => {
 		it('returns the default config when there is no deny rule', () => {
 			expect(composeOpencodeAutoApproveConfig([])).toBe(OPENCODE_AUTO_APPROVE_CONFIG_CONTENT);
+			expect(composeOpencodeAutoApproveConfig([], true)).toBe(OPENCODE_READ_ONLY_CONFIG_CONTENT);
 		});
 
 		it('puts every deny rule after the allow it would otherwise lose to', () => {
@@ -94,6 +120,7 @@ describe('opencodePermissions (#2265)', () => {
 			expect(config.permission.bash).toEqual({ 'rm *': 'deny' });
 			expect(config.permission.edit).toEqual({ '*': 'deny' });
 			expect(config.tools).toEqual({ question: false });
+			expect(config.agent).toBeUndefined();
 		});
 
 		it('moves a repeated pattern to the end of its tool', () => {

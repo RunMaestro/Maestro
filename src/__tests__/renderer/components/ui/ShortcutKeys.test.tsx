@@ -3,8 +3,10 @@
  */
 
 import { render } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ShortcutKeys } from '../../../../renderer/components/ui/ShortcutKeys';
+import { DEFAULT_SHORTCUTS } from '../../../../renderer/constants/shortcuts';
+import * as platformUtils from '../../../../renderer/utils/platformUtils';
 import { formatKey, formatShortcutKeys } from '../../../../renderer/utils/shortcutFormatter';
 import { mockTheme } from '../../../helpers/mockTheme';
 
@@ -23,6 +25,19 @@ describe('ShortcutKeys', () => {
 		const { container } = render(<ShortcutKeys theme={mockTheme} keys={KEYS} />);
 
 		expect(container).toHaveTextContent(formatShortcutKeys(KEYS));
+	});
+
+	it('draws distinct Control and Windows keycaps for Crew HQ', () => {
+		const keyboardPlatform = vi.spyOn(platformUtils, 'isMacOSKeyboard').mockReturnValue(false);
+		try {
+			const { container } = render(
+				<ShortcutKeys theme={mockTheme} keys={DEFAULT_SHORTCUTS.openCrew.keys} />
+			);
+
+			expect(container).toHaveTextContent('Ctrl+Win+C');
+		} finally {
+			keyboardPlatform.mockRestore();
+		}
 	});
 
 	it('renders nothing for an unbound action', () => {

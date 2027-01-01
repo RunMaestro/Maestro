@@ -237,6 +237,13 @@ export interface QueuedPromptOptions {
 	 * a page that said `@Backend` cannot consult that agent.
 	 */
 	designPickPageText?: string[];
+	/** Agent-only text ahead of the message, never shown in a transcript (`QueuedItem.agentContext`). */
+	agentContext?: string;
+	/**
+	 * The model and effort this message runs at when its tab picks none, in place of
+	 * the agent's own (Quick Chat's light model). A field left undefined is the agent's.
+	 */
+	turnDefaults?: { model?: string; effort?: string };
 }
 
 /**
@@ -266,6 +273,8 @@ export function buildQueuedMessageItem({
 	designPickPageText,
 	automated,
 	typed,
+	agentContext,
+	turnDefaults,
 }: QueuedPromptOptions): QueuedItem {
 	const commandText = slashCommand ? text.trim() : undefined;
 	const firstWhitespace = commandText?.search(/\s/) ?? -1;
@@ -293,13 +302,21 @@ export function buildQueuedMessageItem({
 		...(pageText ? { designPickPageText: [...pageText] } : {}),
 		tabName: getTabDisplayName(tab, session.agentSessionId),
 		readOnlyMode: tab.readOnlyMode === true || tab.permissionMode === 'readonly',
-		turnSettings: captureQueuedTurnSettings(tab, session),
+		turnSettings: captureQueuedTurnSettings(
+			{
+				...tab,
+				customModel: tab.customModel ?? turnDefaults?.model,
+				customEffort: tab.customEffort ?? turnDefaults?.effort,
+			},
+			session
+		),
 		...originHostFields(),
 		...queuedMentionFields(mentionPlan),
 		...(mentionPlan && { crossAgentOnly: mentionPlan.suppressLocal }),
 		// Kept on the item so an edit cannot re-plan what this opted out of.
 		...(!planMentions && { mentionsDisabled: true }),
 		...(automated && { automated: true }),
+		...(agentContext && { agentContext }),
 		...typedFields(typed, slashCommand ? undefined : text),
 	};
 	if (item.type === 'command' && session.toolType === 'grok') {
@@ -360,7 +377,15 @@ function matchSlashCommand(
 export function enqueuePromptForTab(
 	options: Pick<
 		QueuedPromptOptions,
-		'text' | 'images' | 'slashCommand' | 'mentionRouting' | 'planMentions' | 'automated' | 'typed'
+		| 'text'
+		| 'images'
+		| 'slashCommand'
+		| 'mentionRouting'
+		| 'planMentions'
+		| 'automated'
+		| 'typed'
+		| 'agentContext'
+		| 'turnDefaults'
 	> & {
 		sessionId: string;
 		tabId: string;
@@ -378,6 +403,8 @@ export function enqueuePromptForTab(
 		planMentions,
 		automated,
 		typed,
+		agentContext,
+		turnDefaults,
 	} = options;
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session) return null;
@@ -398,6 +425,8 @@ export function enqueuePromptForTab(
 		planMentions,
 		automated,
 		typed,
+		agentContext,
+		turnDefaults,
 	});
 	const item: QueuedItem = command
 		? { ...message, commandDescription: command.description }
@@ -660,14 +689,29 @@ export function editQueuedItem(
 			byPerson,
 		};
 		const { crossAgent, slashCommand } = resolveQueuedItemEdit(s, itemId, patch);
+		const executionQueue = applyQueuedItemEdit(
+			s.executionQueue,
+			itemId,
+			patch,
+			crossAgent,
+			slashCommand
+		);
+		// The bubble of a message kept for its host goes by the item's id: it follows an edit.
+		const bubbleId = item.keptEntryId;
+		const editedId = executionQueue.find((queued) => queued.id === itemId)?.keptEntryId;
+		if (!bubbleId || !editedId || editedId === bubbleId) return { ...s, executionQueue };
 		return {
 			...s,
-			executionQueue: applyQueuedItemEdit(
-				s.executionQueue,
-				itemId,
-				patch,
-				crossAgent,
-				slashCommand
+			executionQueue,
+			aiTabs: s.aiTabs.map((tab) =>
+				tab.id === item.tabId
+					? {
+							...tab,
+							logs: tab.logs.map((entry) =>
+								entry.id === bubbleId && entry.keptForHost ? { ...entry, id: editedId } : entry
+							),
+						}
+					: tab
 			),
 		};
 	});

@@ -20,12 +20,14 @@ import {
 	readAgentConfig,
 	readSettings,
 } from '../services/storage';
+import { withStoredTranscript } from '../services/parked-transcripts';
 import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
 import { listClaudeSessions } from '../services/agent-sessions';
 import { formatSessions, formatError, formatWarning, SessionDisplay } from '../output/formatter';
 import { computeTabConversationStats } from '../../shared/tabConversationStats';
 import type { CapabilityAgent } from '../../shared/acp/capabilities';
 import { reportedUsage } from '../../shared/acp/usage-display';
+import { tabLastLogAt } from '../../shared/parkedTranscript';
 import type { SessionInfo, ToolType } from '../../shared/types';
 import { mapWithConcurrency } from '../../main/utils/concurrency';
 import type { HostedRead } from '../services/peer-resolver';
@@ -159,12 +161,7 @@ function listTabSessions(
 			// Null when an ACP agent never sent a cost.
 			const costReported = costUsd > 0 || reportedUsage(agent, null).cost;
 
-			const modifiedAt =
-				logs.length > 0 && logs[logs.length - 1]?.timestamp
-					? new Date(logs[logs.length - 1].timestamp!).toISOString()
-					: tab.createdAt
-						? new Date(tab.createdAt).toISOString()
-						: new Date().toISOString();
+			const modifiedAt = new Date(tabLastLogAt(tab) || tab.createdAt || Date.now()).toISOString();
 
 			return {
 				sessionId: tab.agentSessionId!,
@@ -284,7 +281,7 @@ function printSessions(
 		// Both end up reporting the same conversation figures: the tab reader
 		// computes them, and the disk reader has them overlaid where a tab exists.
 		let result: { sessions: SessionDisplay[]; totalCount: number; filteredCount: number };
-		const tabs = readStoredAiTabs<StoredAiTab>(agentId);
+		const tabs = readStoredAiTabs<StoredAiTab>(agentId).map(withStoredTranscript);
 
 		if (host && 'value' in host) {
 			result = listTabSessions(host.value, agent, { limit, skip, search: options.search });

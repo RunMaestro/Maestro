@@ -270,6 +270,16 @@ export function createGroupChatStore(options: GroupChatStoreOptions) {
 	}
 
 	/**
+	 * Loads an existing group chat serialized behind any queued metadata writes
+	 * for the same chat ID, so moderator and synthesis launches after a config
+	 * reset always observe the post-commit metadata rather than stale pre-commit
+	 * session IDs or config.
+	 */
+	function loadGroupChatConsistent(id: string): Promise<GroupChat | null> {
+		return enqueueWrite(id, () => loadGroupChat(id));
+	}
+
+	/**
 	 * Lists all group chats.
 	 *
 	 * @returns Array of all GroupChat objects
@@ -778,6 +788,7 @@ export function createGroupChatStore(options: GroupChatStoreOptions) {
 		getGroupChatDir,
 		createGroupChat,
 		loadGroupChat,
+		loadGroupChatConsistent,
 		listGroupChats,
 		deleteGroupChat,
 		updateGroupChat,

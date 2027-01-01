@@ -5,6 +5,7 @@ import { useLayerStack } from '../contexts/LayerStackContext';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useSwipeNavigation } from '../hooks/ui/useSwipeNavigation';
 import { ConfirmModal } from './ConfirmModal';
+import { LightboxImage } from './ui/LightboxImage';
 import { useImageAnnotatorStore } from './ImageAnnotator/imageAnnotatorStore';
 import type { Theme } from '../types';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
@@ -204,6 +205,11 @@ export function LightboxModal({
 			aria-label="Image Lightbox"
 			{...swipeNavigation}
 		>
+			<LightboxImage
+				src={displayImageSrc(image)}
+				alt="Expanded image preview"
+				layerPriority={MODAL_PRIORITIES.LIGHTBOX}
+			/>
 			{canNavigate && (
 				<button
 					onClick={(e) => {
@@ -215,13 +221,6 @@ export function LightboxModal({
 					←
 				</button>
 			)}
-			<img
-				src={displayImageSrc(image)}
-				alt="Expanded image preview"
-				className="max-w-[90%] max-h-[90%] rounded shadow-2xl"
-				onMouseDown={(e) => e.stopPropagation()}
-				onClick={(e) => e.stopPropagation()}
-			/>
 
 			{/* Top right buttons: Annotate, Copy, Delete (if available) */}
 			<div className="absolute top-4 right-4 flex gap-2">

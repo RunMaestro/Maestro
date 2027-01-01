@@ -14,12 +14,15 @@ vi.mock('../../../main/utils/logger', () => ({
 }));
 
 import { runMigrations } from '../../../main/stats/migrations';
+import { CREATE_META_TABLE_SQL } from '../../../main/stats/schema';
 import {
 	clearConductorActivityCache,
 	getActivityCounts,
 	getQueryBusyIntervals,
 	getTokenTotalsByAgentType,
+	getTranscriptTokenTotals,
 	incrementActivityCounter,
+	setTranscriptTokenTotals,
 } from '../../../main/stats/conductor-activity';
 
 const T0 = new Date(2026, 11, 16, 9, 0).getTime();
@@ -60,6 +63,7 @@ describe.skipIf(!canLoadNodeSqlite())('conductor activity (real SQLite)', () => 
 	beforeEach(() => {
 		clearConductorActivityCache();
 		db = openNodeSqliteDb<Database.Database>();
+		db.prepare(CREATE_META_TABLE_SQL).run();
 		runMigrations(db);
 	});
 
@@ -111,6 +115,25 @@ describe.skipIf(!canLoadNodeSqlite())('conductor activity (real SQLite)', () => 
 			{ agentKey: 'agent-2', startMs: T0 - HOUR, endMs: T0 + HOUR },
 			{ agentKey: 'agent-1', startMs: T0 + HOUR, endMs: T0 + HOUR + 1_000 },
 		]);
+	});
+
+	it('replaces the totals counted from transcripts, null before the first count', () => {
+		const providers = [
+			{
+				agentType: 'codex',
+				inputTokens: 1,
+				outputTokens: 2,
+				cacheReadTokens: 3,
+				cacheCreationTokens: 0,
+				costUsd: 0.5,
+			},
+		];
+		expect(getTranscriptTokenTotals(db)).toBeNull();
+
+		setTranscriptTokenTotals(db, { countedAt: T0, providers });
+		setTranscriptTokenTotals(db, { countedAt: T0 + 1, providers });
+
+		expect(getTranscriptTokenTotals(db)).toEqual({ countedAt: T0 + 1, providers });
 	});
 
 	it('counts each activity and reads every counter, zero when never bumped', () => {

@@ -387,6 +387,8 @@ export function switchAgentProvider<A extends ProviderSwitchAgent>(
 		...agent,
 		toolType: newProvider,
 		...swapProviderOverrides(agent, newProvider),
+		// Written by a conversion for the provider being left; the next one gets its own.
+		projectKnowledge: undefined,
 		// Closed, snoozed, and orphaned tabs too: reopening one must not resume
 		// the old provider's session ID under the new provider.
 		...mapAgentAiTabs(agent, (tab) => switchTabProvider(tab, fromProvider, newProvider)),

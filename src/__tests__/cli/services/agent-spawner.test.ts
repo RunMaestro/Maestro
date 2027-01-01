@@ -165,6 +165,15 @@ vi.mock('../../../cli/services/storage', () => ({
 	readSshRemotes: () => mockReadSshRemotes(),
 }));
 
+// Mock the OpenCode version and level lookup, which would run the real binary
+const mockWithEffortSupport = vi.fn(
+	async (_agentId: unknown, _target: unknown, overrides: object) => overrides
+);
+vi.mock('../../../shared/maestro-lib/launch/opencode-effort', () => ({
+	withEffortSupport: (agentId: unknown, target: unknown, overrides: object) =>
+		mockWithEffortSupport(agentId, target, overrides),
+}));
+
 // Mock SSH wrapper so SSH tests don't need real ssh/bash on the test machine
 const mockWrapSpawnWithSsh = vi.fn();
 vi.mock('../../../shared/maestro-lib/launch/ssh-spawn-wrapper', () => ({
@@ -987,6 +996,7 @@ describe('agent-spawner', () => {
 			expect(command).toBe(process.execPath);
 			expect(String(args[0])).toMatch(/maestro-p\.js$/);
 			expect(args).toContain('--dangerously-skip-permissions');
+			expect(args).toContain('--disallowedTools=Monitor');
 			expect(args).not.toContain('Test prompt');
 			expect(mockStdin.write).toHaveBeenCalledWith('Test prompt', expect.any(Function));
 			expect(options.env.MAESTRO_CLAUDE_BIN).toBeTruthy();
@@ -1387,7 +1397,15 @@ describe('agent-spawner', () => {
 				CLAUDE_OK()
 			);
 			const { args } = spawnCall();
-			expect(args).toEqual(expect.arrayContaining(['--permission-mode', 'plan', '--print']));
+			expect(args).toEqual(
+				expect.arrayContaining([
+					'--permission-mode',
+					'plan',
+					'--print',
+					'--disallowedTools=Bash',
+					'--disallowedTools=PowerShell',
+				])
+			);
 			expect(args).not.toContain('--dangerously-skip-permissions');
 		});
 
@@ -1432,6 +1450,7 @@ describe('agent-spawner', () => {
 			const { args } = spawnCall();
 			expect(args).not.toContain('--permission-mode');
 			expect(args).not.toContain('plan');
+			expect(args).not.toContain('--disallowedTools=Bash');
 			expect(args).toContain('--dangerously-skip-permissions');
 		});
 
@@ -1472,6 +1491,7 @@ describe('agent-spawner', () => {
 				CLAUDE_OK()
 			);
 			expect(spawnCall().options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
+			expect(spawnCall().args).toContain('--disallowedTools=Monitor');
 		});
 
 		it('should spawn copilot-cli with -p prompt arg and parse its result event', async () => {
@@ -1933,6 +1953,7 @@ describe('agent-spawner', () => {
 			process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = '0';
 			await driveSpawnToCompletion(spawnAgent('claude-code', '/project', 'prompt'), 0, CLAUDE_OK());
 			expect(spawnCall().options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('0');
+			expect(spawnCall().args).not.toContain('--disallowedTools=Monitor');
 		});
 	});
 
@@ -2121,13 +2142,19 @@ describe('agent-spawner', () => {
 			expect(mockSpawn).not.toHaveBeenCalled();
 		});
 
-		const codexTokenCount = (input: number, output: number, modelContextWindow?: number) =>
+		const codexTokenCount = (
+			input: number,
+			output: number,
+			modelContextWindow?: number,
+			lastCall?: { input_tokens: number; output_tokens: number }
+		) =>
 			jsonl({
 				type: 'event_msg',
 				payload: {
 					type: 'token_count',
 					info: {
 						total_token_usage: { input_tokens: input, output_tokens: output },
+						...(lastCall ? { last_token_usage: lastCall } : {}),
 						...(modelContextWindow !== undefined
 							? { model_context_window: modelContextWindow }
 							: {}),
@@ -2153,15 +2180,18 @@ describe('agent-spawner', () => {
 			const result = await driveSpawnToCompletion(
 				spawnAgent('codex', '/project', 'prompt'),
 				0,
-				codexTokenCount(100, 10, 272_000) + codexTokenCount(300, 30, 272_000) + codexAssistantOk(),
+				codexTokenCount(100, 10, 272_000, { input_tokens: 100, output_tokens: 10 }) +
+					codexTokenCount(300, 30, 272_000, { input_tokens: 200, output_tokens: 20 }) +
+					codexAssistantOk(),
 				null
 			);
 			expect(result.usageStats).toMatchObject({
 				inputTokens: 300,
 				outputTokens: 30,
+				// The last call fills the window; the running total above is spend.
 				absoluteUsage: {
-					inputTokens: 300,
-					outputTokens: 30,
+					inputTokens: 200,
+					outputTokens: 20,
 					cacheReadInputTokens: 0,
 					cacheCreationInputTokens: 0,
 					reasoningTokens: 0,
@@ -2895,6 +2925,7 @@ describe('agent-spawner', () => {
 			);
 			expect(result.success).toBe(true);
 			expect(mockWrapSpawnWithSsh).toHaveBeenCalledTimes(1);
+			expect(mockWrapSpawnWithSsh.mock.calls[0][0].args).toContain('--disallowedTools=Monitor');
 			expect(spawnCall()).toMatchObject({
 				command: 'ssh',
 				args: ['remotehost', 'claude --print -- hi'],
@@ -3028,6 +3059,33 @@ describe('agent-spawner', () => {
 				agent === 'claude-code' ? CLAUDE_OK() : ''
 			);
 			assertWrap(mockWrapSpawnWithSsh.mock.calls[0][0]);
+		});
+
+		it('sends an OpenCode effort locally, and marks an SSH turn as remote', async () => {
+			mockWithEffortSupport.mockImplementationOnce(async (_agentId, _target, overrides) => ({
+				...overrides,
+				effortSupport: { form: 'flag', levelsFor: () => ['high'] },
+			}));
+			const options = { customModel: 'synthetic/ergo', customEffort: 'high' };
+			await driveSpawnToCompletion(spawnAgent('opencode', '/p', 'hi', undefined, options), 0);
+
+			const [command, args] = mockSpawn.mock.calls[0] as [string, string[]];
+			expect(args.join(' ')).toContain('--model synthetic/ergo --variant high');
+			// The lookup asks the binary the turn runs, not some other install.
+			expect(mockWithEffortSupport.mock.calls.at(-1)?.[1]).toEqual({ command, remote: false });
+
+			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost'] }));
+			// The drive helper waits for any recorded spawn, so the local one must not count.
+			mockSpawn.mockClear();
+			const remote = spawnAgent('opencode', '/p', 'hi', undefined, {
+				...options,
+				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			});
+			await driveSpawnToCompletion(remote, 0);
+			expect(mockWithEffortSupport.mock.calls.at(-1)?.[1]).toMatchObject({ remote: true });
+			const [wrapConfig] = mockWrapSpawnWithSsh.mock.calls[0] as [{ args: string[] }];
+			expect(wrapConfig.args.join(' ')).toContain('--model synthetic/ergo');
+			expect(wrapConfig.args).not.toContain('--variant');
 		});
 	});
 

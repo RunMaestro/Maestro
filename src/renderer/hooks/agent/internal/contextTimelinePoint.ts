@@ -39,6 +39,7 @@ export interface OccupancyStats {
 	outputTokens?: number;
 	cacheReadInputTokens?: number;
 	cacheCreationInputTokens?: number;
+	inputCacheWriteTokens?: number;
 	contextWindow?: number;
 }
 

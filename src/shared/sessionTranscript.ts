@@ -12,6 +12,15 @@ export function consumeEmptyTranscriptCreation(logs: object): boolean {
 	return created;
 }
 
+/** The owning window's inline wizard on one tab, for a web client's copy (`wizardMirror.ts`). */
+export interface WizardMirrorPatch {
+	/** The tab's metadata: a wizard tab is not in the session store, so a client may not have it. */
+	tab: { id: string; [field: string]: unknown };
+	/** The changed fields, the whole state when `full`, or null once the wizard ended. */
+	state: Record<string, unknown> | null;
+	full?: boolean;
+}
+
 export interface SessionTranscriptPatch<T extends { id: string } = { id: string }> {
 	/** Native observation metadata; omitted by older renderers and browser clients. */
 	observation?: import('./currentTurn').TranscriptObservation;
@@ -25,6 +34,7 @@ export interface SessionTranscriptPatch<T extends { id: string } = { id: string 
 	snapshot?: boolean;
 	runtime?: Record<string, unknown>;
 	clearRuntimeFields?: string[];
+	wizard?: WizardMirrorPatch;
 	/** Private owner inventory, including tabs not yet flushed to disk. Never a live delta. */
 	tabInventory?: Array<{ id: string; clearRuntimeFields?: string[]; [field: string]: unknown }>;
 }

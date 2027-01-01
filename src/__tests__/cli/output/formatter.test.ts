@@ -1121,6 +1121,13 @@ describe('formatter', () => {
 			);
 		});
 
+		it('should show the browser tunnel for an agent on another machine only', () => {
+			expect(formatAgentDetail({ ...baseAgent, browserTunnel: false })).toMatch(
+				/Browser tunnel:.*off/
+			);
+			expect(formatAgentDetail(baseAgent)).not.toContain('Browser tunnel');
+		});
+
 		it('should show the Codex transport for a Codex agent only', () => {
 			const codex = formatAgentDetail({
 				...baseAgent,
@@ -1695,6 +1702,18 @@ describe('formatter', () => {
 	});
 
 	describe('formatTextTable', () => {
+		it('never passes a terminal escape sequence from a cell to the terminal', () => {
+			const table = formatTextTable(
+				['A', 'B'],
+				[['\x1b]52;c;cGF5bG9hZA==\x07copy', '\x1b[2J\x1b[Hclear\x9b31m \x08back']]
+			);
+
+			expect(table).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+			expect(table).not.toContain('cGF5bG9hZA');
+			expect(table).toContain('copy');
+			expect(table).toContain('clear');
+		});
+
 		const headers = ['NAME', 'ROLE', 'NOTE'];
 		const rows = [
 			['Rami Example', 'Engineer', 'first'],

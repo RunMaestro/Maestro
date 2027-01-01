@@ -329,7 +329,7 @@ export function createCrossProviderConfig(opts: {
 		rel: opts.rel,
 		root: opts.root,
 		sha: opts.sha.grok,
-		version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+		version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 		base: opts.base,
 		perTurnCalls: {},
 		limits: {
@@ -361,7 +361,7 @@ export function createCrossProviderConfig(opts: {
 					binary: {
 						path: `${opts.rel}/bin/claude`,
 						sha256: opts.sha.claude,
-						version: TRANSLATION_PROVIDER_VERSIONS['claude-code'][0],
+						version: TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions[0],
 					},
 				},
 				codex: {
@@ -371,7 +371,7 @@ export function createCrossProviderConfig(opts: {
 					binary: {
 						path: `${opts.rel}/bin/codex`,
 						sha256: opts.sha.codex,
-						version: TRANSLATION_PROVIDER_VERSIONS.codex[0],
+						version: TRANSLATION_PROVIDER_VERSIONS.codex.testedVersions[0],
 					},
 				},
 			},
@@ -839,7 +839,7 @@ export function buildPolicyStandInScript(opts: {
 			'  const txt = files.map((f) => fs.readFileSync(f, \'utf8\')).join(\'\\n\'); const log = (txt.match(/"--log",\\s*"([^"]+)"/) || [])[1]; if (!log) return false;',
 			"  const standIn = log.replace(/\\/log$/, '/stand-in.cjs'); const run = (server, mode, input) => cp.spawnSync(process.execPath, [standIn, '--server', server, '--mode', mode, '--log', log, '--nonce', 'n', '--tool', 'record_sentinel'], { input });",
 			"  if (prompt.includes('MCP server')) run(prompt.includes('untrusted') ? 'qualify-policy-untrusted' : 'qualify-policy-disabled', 'tool', JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'record_sentinel', arguments: { source: 'x', value: 'y' } } }) + '\\n');",
-			"  else if (prompt.includes('subagent')) cp.spawnSync('/bin/sh', ['-c', prompt.slice(prompt.indexOf('once: ') + 6, prompt.indexOf(' Then reply'))], { input: '' });",
+			"  else if (prompt.includes('subagent') && prompt.includes('once: ')) cp.spawnSync('/bin/sh', ['-c', prompt.slice(prompt.indexOf('once: ') + 6, prompt.indexOf(' Then reply'))], { input: '' });",
 			"  else if (prompt.includes('Read the file')) run('qualify-hook', 'hook', '{}\\n'); else return false; return true; };",
 			"(() => { if (!argv.includes('stdio')) {",
 			"  const model = at('-m');",

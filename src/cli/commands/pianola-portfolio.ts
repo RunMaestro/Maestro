@@ -30,8 +30,10 @@ import {
 	derivePianolaBrief,
 	type PianolaProgram,
 	type PianolaAsk,
+	type PianolaAskOption,
 	type PianolaAskSeverity,
 } from '../../shared/pianola/pianola-programs';
+import { parseDecisionOptions } from '../../shared/cadenza-types';
 import type { CliJsonOption } from '../types';
 
 const print = (value: unknown, json?: boolean): void => {
@@ -600,7 +602,25 @@ export interface EscalateOptions extends CliJsonOption {
 	tab?: string;
 	severity?: PianolaAskSeverity;
 	requestedAction?: string;
+	option?: string[];
+	recommended?: string;
 	distinct?: boolean;
+}
+/** The `--option` answers of an ask, with the `--recommended` one marked. */
+function askOptions({ option, recommended, json }: EscalateOptions): PianolaAskOption[] {
+	const options = parseDecisionOptions(option).map(({ label, value }) => ({
+		label: label.trim(),
+		value: value.trim(),
+	}));
+	if (options.some(({ label, value }) => !label || !value))
+		fail('Each --option needs a label and a value ("Label:value")', json);
+	if (new Set(options.map(({ value }) => value)).size !== options.length)
+		fail('Each --option needs its own value', json);
+	if (recommended === undefined) return options;
+	const pick = recommended.trim();
+	if (!options.some(({ value }) => value === pick))
+		fail('--recommended must be the value of one --option', json);
+	return options.map((entry) => (entry.value === pick ? { ...entry, recommended: true } : entry));
 }
 export function pianolaEscalate(options: EscalateOptions): void {
 	ensurePianolaEnabled(options.json);
@@ -619,6 +639,7 @@ export function pianolaEscalate(options: EscalateOptions): void {
 	};
 	const severity = options.severity ? SEVERITY_SYNONYMS[options.severity.toLowerCase()] : 'medium';
 	if (!severity) fail('Invalid severity (use low, medium, high, or critical)', options.json);
+	const choices = askOptions(options);
 	const now = new Date().toISOString();
 	const ask: PianolaAsk = {
 		id: generateUUID(),
@@ -633,6 +654,7 @@ export function pianolaEscalate(options: EscalateOptions): void {
 		...(options.agent ? { agentId: options.agent } : {}),
 		...(options.tab ? { tabId: options.tab } : {}),
 		...(options.requestedAction ? { requestedAction: options.requestedAction } : {}),
+		...(choices.length > 0 ? { options: choices } : {}),
 	};
 	let raised = ask;
 	updatePianolaAsks((asks) => {

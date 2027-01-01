@@ -19,6 +19,8 @@ export function createMockMaestro() {
 			getAll: vi.fn().mockResolvedValue([]),
 			getBootstrap: vi.fn().mockResolvedValue([]),
 			getDeferredContent: vi.fn().mockResolvedValue(null),
+			parkTranscript: vi.fn().mockResolvedValue({ ok: false, held: 'test' }),
+			readParkedTranscript: vi.fn().mockResolvedValue({ ok: true, rows: [] }),
 			save: vi.fn().mockResolvedValue(undefined),
 			setAll: vi.fn().mockResolvedValue(undefined),
 			setMany: vi.fn().mockResolvedValue(undefined),
@@ -189,6 +191,7 @@ export function createMockMaestro() {
 			}),
 		},
 		attachments: {
+			uploadToStation: vi.fn().mockResolvedValue({ paths: [], errors: [] }),
 			// Mirrors userData/attachments/{sessionId}/{filename} on the host.
 			save: vi.fn((sessionId: string, _base64: string, filename: string) =>
 				Promise.resolve({ success: true, path: `/userData/attachments/${sessionId}/${filename}` })
@@ -378,6 +381,9 @@ export function createMockMaestro() {
 			registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
 			// Message pins mirrored onto the origin record
 			setSessionPins: vi.fn().mockResolvedValue(undefined),
+			saveHandoffRows: vi.fn().mockResolvedValue(undefined),
+			removeHandoffRows: vi.fn().mockResolvedValue(undefined),
+			readHandoffRows: vi.fn().mockResolvedValue([]),
 			// Transcript mirror (starred + snoozed retention)
 			snapshotStarredTranscript: vi.fn().mockResolvedValue(undefined),
 			releaseSnoozedTranscript: vi.fn().mockResolvedValue(undefined),
@@ -401,6 +407,8 @@ export function createMockMaestro() {
 			deleteBackups: vi.fn().mockResolvedValue({ success: true }),
 			saveRestartResume: vi.fn().mockResolvedValue(0),
 			takeRestartResume: vi.fn().mockResolvedValue([]),
+			runVerifyCommand: vi.fn().mockResolvedValue(null),
+			cancelVerifyCommand: vi.fn().mockResolvedValue(true),
 		},
 		history: {
 			add: vi.fn().mockResolvedValue(true),
@@ -520,11 +528,16 @@ export function createMockMaestro() {
 			relayReady: vi.fn().mockResolvedValue(undefined),
 			relayRespond: vi.fn(),
 			pageClose: vi.fn().mockResolvedValue(undefined),
+			tunnelPrepare: vi.fn().mockResolvedValue({ route: 'local' }),
+			tunnelRetry: vi.fn().mockResolvedValue({ route: 'local' }),
+			tunnelIcon: vi.fn().mockResolvedValue(null),
+			onTunnelStatus: vi.fn(() => () => {}),
 		},
 		web: {
 			onLiteReady: vi.fn(() => () => {}),
 			startAutoRun: vi.fn().mockResolvedValue({ success: true }),
 			controlAutoRun: vi.fn().mockResolvedValue({ success: true }),
+			controlWizard: vi.fn().mockResolvedValue({ success: true }),
 			requestNewTab: vi.fn().mockResolvedValue(null),
 			claimAutoRunStart: vi.fn().mockResolvedValue(true),
 			releaseAutoRunStartClaim: vi.fn().mockResolvedValue(true),
@@ -657,6 +670,7 @@ export function createMockMaestro() {
 				autoRun: { count: 0, durationMs: 0 },
 				cue: { count: 0, durationMs: 0 },
 			}),
+			getSeasonReview: vi.fn().mockResolvedValue(null),
 			getDelegationByDay: vi.fn().mockResolvedValue([]),
 			getStats: vi.fn().mockResolvedValue([]),
 			startAutoRun: vi.fn().mockResolvedValue('auto-run-id'),
@@ -672,6 +686,8 @@ export function createMockMaestro() {
 			// Auto Run wizard usage tracking
 			recordWizardRun: vi.fn().mockResolvedValue('wizard-run-id'),
 			getWizardRuns: vi.fn().mockResolvedValue([]),
+			recordPianola: vi.fn().mockResolvedValue('pianola-event-id'),
+			getPianola: vi.fn().mockResolvedValue([]),
 			getDatabaseSize: vi.fn().mockResolvedValue(1024 * 1024), // 1MB mock
 			// Stats database reset notice (null = opened cleanly)
 			getInitializationResult: vi.fn().mockResolvedValue(null),
@@ -768,6 +784,9 @@ export function createMockMaestro() {
 			onQuitConfirmationRequest: vi.fn().mockReturnValue(() => {}),
 			confirmQuit: vi.fn(),
 			cancelQuit: vi.fn(),
+			setQuitQueueHold: vi.fn(),
+			getQuitQueueHold: vi.fn().mockResolvedValue(false),
+			onQuitQueueHold: vi.fn().mockReturnValue(() => {}),
 			getStartedAt: vi.fn().mockResolvedValue(Date.now() - 90 * 60 * 1000),
 			// Blank: no message is stamped with a sender unless a test names this computer.
 			getHostName: vi.fn().mockResolvedValue(''),
@@ -780,6 +799,8 @@ export function createMockMaestro() {
 		},
 		agentModals: {
 			list: vi.fn().mockResolvedValue([]),
+			recent: vi.fn().mockResolvedValue([]),
+			reopen: vi.fn().mockRejectedValue(new Error('No modal by that id')),
 			respond: vi.fn().mockResolvedValue({ success: true }),
 			onChanged: vi.fn().mockReturnValue(() => {}),
 			onRequestSnapshot: vi.fn().mockReturnValue(() => {}),
@@ -802,6 +823,8 @@ export function createMockMaestro() {
 			saveSettings: vi.fn().mockResolvedValue({ writtenRoots: [], failedRoots: [] }),
 			getStatus: vi.fn().mockResolvedValue([]),
 			getActiveRuns: vi.fn().mockResolvedValue([]),
+			getActiveRunProgress: vi.fn().mockResolvedValue([]),
+			getRunStory: vi.fn().mockResolvedValue(null),
 			getActivityLog: vi.fn().mockResolvedValue([]),
 			getQueueStatus: vi.fn().mockResolvedValue({}),
 			getFleetSummary: vi.fn().mockResolvedValue(null),
@@ -899,6 +922,8 @@ export function createMockMaestro() {
 		dataview: {
 			query: vi.fn(() => new Promise(() => {})),
 			queryInline: vi.fn(() => new Promise(() => {})),
+			noteEmbed: vi.fn(() => new Promise(() => {})),
+			openInObsidian: vi.fn(() => new Promise(() => {})),
 			status: vi.fn().mockResolvedValue([]),
 			rebuild: vi.fn().mockResolvedValue(null),
 			// The render cache misses by default, so a block runs its query as before.
@@ -974,6 +999,13 @@ export function createMockMaestro() {
 			onStateChanged: vi.fn(() => () => {}),
 			onSetupProgress: vi.fn(() => () => {}),
 		},
+		// Remote Desktop Access. A test that opens the modal supplies its own state.
+		remoteAccess: {
+			open: vi.fn().mockRejectedValue(new Error('No synthetic access state')),
+			action: vi.fn().mockRejectedValue(new Error('No synthetic access state')),
+			close: vi.fn().mockResolvedValue(undefined),
+			onVisibility: vi.fn(() => () => {}),
+		},
 		// Quick Chat (floating window + its engine). Subscriptions return a no-op
 		// unsubscribe so App's engine hook mounts and cleans up in every render test.
 		quickChat: {
@@ -993,6 +1025,7 @@ export function createMockMaestro() {
 			getRecent: vi.fn().mockResolvedValue(null),
 			saveRecent: vi.fn(),
 			onSnapshot: vi.fn(() => () => {}),
+			onSnapshotChanged: vi.fn(() => () => {}),
 			onFocusInput: vi.fn(() => () => {}),
 			onCommand: vi.fn(() => () => {}),
 			pushSnapshot: vi.fn(),
@@ -1041,7 +1074,6 @@ export function createMockMaestro() {
 			historyGraph: vi.fn().mockResolvedValue({ buckets: [] }),
 			historyOffset: vi.fn().mockResolvedValue(0),
 			historyDelete: vi.fn().mockResolvedValue(false),
-			historyUpdate: vi.fn().mockResolvedValue(false),
 			reconnect: vi.fn().mockResolvedValue({ ok: false }),
 			act: vi.fn().mockResolvedValue({ ok: false, error: 'not mocked' }),
 			turnStart: vi.fn().mockResolvedValue(undefined),

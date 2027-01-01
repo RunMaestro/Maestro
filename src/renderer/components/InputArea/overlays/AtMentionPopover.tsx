@@ -195,7 +195,7 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 			header={
 				showCategoryBar && (
 					<div
-						className="flex items-stretch border-b text-xs"
+						className="flex phone:overflow-x-auto no-scrollbar items-stretch border-b text-xs"
 						style={{ borderColor: theme.colors.border }}
 					>
 						{MENTION_CATEGORY_CYCLE.map((cat) => {
@@ -205,7 +205,7 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 									type="button"
 									key={cat}
 									onClick={() => selectCategory(cat)}
-									className="flex-1 px-2 min-h-[40px] sm:min-h-0 py-1.5 flex items-center justify-center gap-1 transition-colors"
+									className="flex-1 whitespace-nowrap px-2 phone:px-1.5 min-h-[40px] sm:min-h-0 py-1.5 flex items-center justify-center gap-1 transition-colors"
 									style={{
 										backgroundColor: isActive ? theme.colors.bgActivity : 'transparent',
 										color: isActive ? theme.colors.textMain : theme.colors.textDim,
@@ -280,7 +280,7 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 									<MentionAgentModePill theme={theme} sessionId={item.targetSessionId} />
 								)}
 								{!isGroup && !studio && item.toolType && (
-									<span className="text-2xs opacity-50 flex-shrink-0">
+									<span className="text-2xs opacity-50 flex-shrink-0 phone:hidden">
 										{getAgentDisplayName(item.toolType)}
 									</span>
 								)}

@@ -230,6 +230,44 @@ export type DataviewFileQueryResult<V = DataviewWireValue> =
 	  }
 	| DataviewErrorResult;
 
+/** The note an `![[embed]]` names, to draw it in place (`dataview:noteEmbed`). */
+export interface DataviewNoteEmbedRequest {
+	/** Absolute path of the note that holds the embed. The link resolves from here, by Obsidian's rules. */
+	filePath: string;
+	agentId: string;
+	/** What the brackets name, without the alias: `Note`, `Note#Heading`, `#^block`. */
+	reference: string;
+}
+
+/** What an `![[embed]]` shows. Paths are vault-relative. */
+export type DataviewNoteEmbed =
+	| {
+			kind: 'note';
+			path: string;
+			/** The part of the note the embed names, without frontmatter and Obsidian comments. */
+			markdown: string;
+			/** The vault path of each `![[image]]` in `markdown`, by the name written there. */
+			images: Record<string, string>;
+	  }
+	/** The embed names a file that is not a note. */
+	| { kind: 'file'; path: string }
+	| { kind: 'missing-note' }
+	| { kind: 'missing-section'; path: string }
+	| DataviewErrorResult;
+
+/** Open a file in the Obsidian app on this computer (`dataview:openInObsidian`, `maestro-cli dataview open`). */
+export interface OpenInObsidianRequest {
+	/** Absolute path of a file on this computer. */
+	filePath: string;
+}
+
+export interface OpenInObsidianResponse {
+	/** The vault that holds the file. */
+	root: string;
+	/** The file's vault-relative path. */
+	path: string;
+}
+
 /**
  * The index as a DataviewJS run sees it (`dataview:jsSnapshot`, D4). Main refuses it unless DataviewJS is on
  * and the note's vault root is trusted.
@@ -310,6 +348,7 @@ export type DataviewCommandAction =
 	| 'rebuild'
 	| 'rendered'
 	| 'refresh'
+	| 'open'
 	| 'trust'
 	| 'untrust'
 	| 'trusted';

@@ -27,6 +27,7 @@
  * Design: `Plans/maestro-tui-group-chat.md` section 7.
  */
 
+import { liftedSendRefusal } from '../agents/lift-pointer';
 import {
 	CONSULT_SUMMARY_MAX_LENGTH,
 	deriveConsultSubject,
@@ -42,6 +43,7 @@ import {
 	type CrossAgentTranscriptEntry,
 } from '../../crossAgentTypes';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
+import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../parkedTranscript';
 import type { ToolType } from '../../types';
 import { createConsultService, type CrossAgentTargetSession } from '../agents/consult';
 import {
@@ -234,17 +236,24 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 		now: () => new Date(now()),
 	};
 
-	/** The windowed transcript of the asking tab, or none: a consult sends a self-contained question. */
+	/**
+	 * The windowed transcript of the asking tab, or none: a consult sends a self-contained question.
+	 * Null when the tab has a transcript that could not be read.
+	 */
 	function contextOf(
 		fromAgentId: string | undefined,
 		fromTabId: string | undefined,
 		question: string
-	): { transcript: CrossAgentTranscriptEntry[]; strategy: CrossAgentRequest['strategy'] } {
+	): {
+		transcript: CrossAgentTranscriptEntry[];
+		strategy: CrossAgentRequest['strategy'];
+	} | null {
 		const strategy = inferContextStrategy(question);
 		const agent = fromAgentId ? repository.getAgent(fromAgentId) : undefined;
 		// The tab the caller named, else its active one: a caller that says nothing has a conversation too.
 		const tabId = fromTabId ?? str(agent?.activeTabId);
 		const tab = agent && tabId ? repository.getTab(agent.id, tabId) : undefined;
+		if (isTranscriptParked(tab)) return null;
 		const logs: LogEntryRecord[] = tab ? transcriptOf(tab) : [];
 		return {
 			strategy,
@@ -298,6 +307,9 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 		if (!question) return fail(method, 'invalid', 'The question is empty.');
 		const record = repository.getAgent(input.targetAgentId);
 		if (!record) return fail(method, 'not-found', `No agent ${input.targetAgentId}.`);
+		// Its host runs its turns: a consult here would start the provider over SSH from this machine.
+		const lifted = liftedSendRefusal(record);
+		if (lifted) return fail(method, 'rejected', lifted);
 		if (input.fromAgentId && input.fromAgentId === input.targetAgentId) {
 			return fail(method, 'invalid', 'An agent cannot consult itself.');
 		}
@@ -321,11 +333,13 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 			MAX_TIMEOUT_MS
 		);
 		// An asker on another machine sent its own windowed context; this host holds no tab of it.
-		const { transcript, strategy } = input.transcript
+		const context = input.transcript
 			? { transcript: input.transcript, strategy: inferContextStrategy(question) }
 			: input.withContext
 				? contextOf(source?.id, input.fromTabId, question)
 				: { transcript: [], strategy: inferContextStrategy(question) };
+		if (!context) return fail(method, 'failed', PARKED_TRANSCRIPT_UNREADABLE);
+		const { transcript, strategy } = context;
 
 		// The caller's clock covers the wait for an earlier consult on the same tab, too.
 		const requestId = ctx.newId();
@@ -363,7 +377,7 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 				};
 				const opened = await repository.openConsultTab(target.id, {
 					key,
-					name: buildConsultTabName(sourceName),
+					name: buildConsultTabName(sourceName, deriveConsultSubject(question)),
 					question: questionEntry,
 					inUseTabIds: consultTabsInUse.get(target.id),
 				});

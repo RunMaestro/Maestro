@@ -12,6 +12,7 @@ import {
 	collectRouteText,
 	decideRoute,
 	describeRouteCandidates,
+	mayFollowUp,
 	parseRouteAnswer,
 	routeTokens,
 	scoreRouteCandidates,
@@ -61,6 +62,22 @@ describe('routeTokens', () => {
 
 	it('has nothing to say about a message with no subject', () => {
 		expect(routeTokens('and then what?').size).toBe(0);
+	});
+});
+
+describe('mayFollowUp', () => {
+	const pending = ['what is the capital of Peru?'];
+
+	it('lets a message with its own subject start at once', () => {
+		expect(mayFollowUp('merkle tree definition', pending)).toBe(false);
+		expect(mayFollowUp('best espresso grinder under 300 dollars', pending)).toBe(false);
+	});
+
+	it('flags one that points back, carries on, names no subject, or shares a subject word', () => {
+		expect(mayFollowUp('how old is it?', pending)).toBe(true);
+		expect(mayFollowUp('and for cameras?', pending)).toBe(true);
+		expect(mayFollowUp('why?', pending)).toBe(true);
+		expect(mayFollowUp('population of Peru', pending)).toBe(true);
 	});
 });
 

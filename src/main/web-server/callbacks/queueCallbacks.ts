@@ -76,7 +76,8 @@ export function registerQueueCallbacks(
 			turnOverrides?: TurnOverrides,
 			agentText?: TurnAgentText,
 			entryId?: string,
-			originHost?: string
+			originHost?: string,
+			automated?: boolean
 		) =>
 			sessionBridge(sessionId).request<EnqueueCommandResult>(
 				'enqueueCommand',
@@ -84,7 +85,7 @@ export function registerQueueCallbacks(
 				{
 					fallback: { success: false },
 					unavailableFallback: { success: false, error: 'Desktop window unavailable' },
-					timeoutFallback: { success: false, error: 'Renderer did not respond' },
+					timeoutFallback: { success: false, unknown: true, error: 'Renderer did not respond' },
 					timeoutMs: 5000,
 					timeoutLogDetail: `for session ${sessionId}`,
 					parse: (result) => {
@@ -98,6 +99,7 @@ export function registerQueueCallbacks(
 							queueLength: typeof r.queueLength === 'number' ? r.queueLength : undefined,
 							itemId: typeof r.itemId === 'string' ? r.itemId : undefined,
 							...(r.ran === true ? { ran: true } : {}),
+							...(r.answered === true ? { answered: true } : {}),
 							error: typeof r.error === 'string' ? r.error : undefined,
 							reason: parseEnqueueFailureReason(r.reason),
 						};
@@ -116,13 +118,15 @@ export function registerQueueCallbacks(
 							mentionRouting,
 							dispatchCallback,
 							// Positional: overrides follow `control`, agent-only text follows
-							// overrides, entry id follows agent-only text, and the sender's
-							// computer is last; a slot before a sent one is sent as undefined.
+							// overrides, entry id follows agent-only text, then the sender's
+							// computer and its automated mark; a slot before a sent one is
+							// sent as undefined.
 							...(control || turnOverrides || agentText || entryId || originHost ? [control] : []),
 							...(turnOverrides || agentText || entryId || originHost ? [turnOverrides] : []),
 							...(agentText || entryId || originHost ? [agentText] : []),
 							...(entryId || originHost ? [entryId] : []),
-							...(originHost ? [originHost] : [])
+							...(originHost ? [originHost] : []),
+							...(originHost && automated ? [true] : [])
 						),
 				}
 			),

@@ -47,6 +47,19 @@ describe('fitCanvasText', () => {
 		expect(fitted.length * 10).toBeLessThanOrEqual(100);
 	});
 
+	it('keeps as much as fits, without measuring every length of a long text', () => {
+		let measured = 0;
+		const counting = {
+			measureText: (text: string) => {
+				measured++;
+				return { width: text.length * 10 };
+			},
+		} as unknown as CanvasRenderingContext2D;
+
+		expect(fitCanvasText(counting, 'x'.repeat(10_000), 100)).toBe(`${'x'.repeat(9)}…`);
+		expect(measured).toBeLessThan(30);
+	});
+
 	it('returns nothing when not even the ellipsis fits', () => {
 		expect(fitCanvasText(ctx, 'Anything', 5)).toBe('');
 	});

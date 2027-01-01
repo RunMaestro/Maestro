@@ -15,8 +15,20 @@ import type {
 	OrphanedAutoRun,
 } from '../../shared/autoRunBroadcast';
 import type { BatchRunConfig } from '../../shared/types';
+import type { QueueSteerResult } from '../../shared/chatSteering';
 import type { LiveModeSetResult, LiveModeStateEvent, LiveModeStatus } from '../../shared/liveMode';
+import {
+	REMOTE_ACCESS_ACTION_CHANNEL,
+	REMOTE_ACCESS_CLOSE_CHANNEL,
+	REMOTE_ACCESS_OPEN_CHANNEL,
+	REMOTE_ACCESS_VISIBILITY_CHANNEL,
+	type RemoteAccessAction,
+	type RemoteAccessPayload,
+	type RemoteAccessState,
+} from '../../shared/remoteDesktopAccess';
+import type { WebHttpsChange, WebHttpsStatus } from '../../shared/webHttps';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
+import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
 
 /**
  * Auto Run state for broadcasting (canonical shape in shared/autoRunBroadcast.ts)
@@ -54,6 +66,14 @@ export function createWebApi() {
 			) as Promise<AutoRunRemoteResult>,
 		controlAutoRun: (sessionId: string, control: AutoRunRemoteControl) =>
 			ipcRenderer.invoke('web:controlAutoRun', sessionId, control) as Promise<AutoRunRemoteResult>,
+		/** Act on an inline wizard that runs in the desktop window owning `sessionId`. */
+		controlWizard: (sessionId: string, tabId: string, action: WizardRemoteAction) =>
+			ipcRenderer.invoke(
+				'web:controlWizard',
+				sessionId,
+				tabId,
+				action
+			) as Promise<WizardRemoteResult>,
 		/** Private host readiness probe; never exposed through the remote bridge. */
 		onLiteReady: (getReady: () => boolean) =>
 			subscribeIpc('remote:liteReady', (responseChannel: string) => {
@@ -85,12 +105,35 @@ export function createWebApi() {
 		/** Wait for the owning renderer to close this conversation. */
 		requestCloseTab: (sessionId: string, tabId: string) =>
 			ipcRenderer.invoke('web:requestCloseTab', sessionId, tabId) as Promise<boolean>,
+		requestRenameTab: (sessionId: string, tabId: string, newName: string) =>
+			ipcRenderer.invoke('web:requestRenameTab', sessionId, tabId, newName) as Promise<{
+				success: boolean;
+				error?: string;
+			}>,
+		requestStarTab: (sessionId: string, tabId: string, starred: boolean) =>
+			ipcRenderer.invoke('web:requestStarTab', sessionId, tabId, starred) as Promise<{
+				success: boolean;
+				error?: string;
+			}>,
+		requestMarkTabUnread: (sessionId: string, tabId: string, unread: boolean) =>
+			ipcRenderer.invoke('web:requestMarkTabUnread', sessionId, tabId, unread) as Promise<{
+				success: boolean;
+				error?: string;
+			}>,
 
 		/** Restore the requested closed conversation on its owning desktop. */
 		requestReopenTab: (sessionId: string, tabId: string) =>
 			ipcRenderer.invoke('web:requestReopenTab', sessionId, tabId) as Promise<{
 				tabId: string;
 			} | null>,
+
+		/** Steer a queued message into the running turn, from the desktop that owns the turn. */
+		requestSteerQueueItem: (sessionId: string, itemId: string) =>
+			ipcRenderer.invoke('web:requestSteerQueueItem', sessionId, itemId) as Promise<{
+				success: boolean;
+				result?: QueueSteerResult;
+				error?: string;
+			}>,
 
 		// Broadcast user input to web clients (for keeping web interface in sync)
 		broadcastUserInput: (sessionId: string, command: string, inputMode: 'ai' | 'terminal') =>
@@ -134,11 +177,31 @@ export function createWebApi() {
  */
 export function createWebserverApi() {
 	return {
-		openLitePairing: () => ipcRenderer.invoke('webserver:openLitePairing') as Promise<void>,
 		getUrl: () => ipcRenderer.invoke('webserver:getUrl'),
 		getConnectedClients: () => ipcRenderer.invoke('webserver:getConnectedClients'),
 		hasNonBridgeClients: () =>
 			ipcRenderer.invoke('webserver:hasNonBridgeClients') as Promise<boolean>,
+	};
+}
+
+/**
+ * Creates the Remote Desktop Access API object for preload exposure. Desktop
+ * only: main refuses these channels to every caller but a desktop window.
+ */
+export function createRemoteAccessApi() {
+	return {
+		/** Attach this window's controls. Pair every call with `close`. */
+		open: () => ipcRenderer.invoke(REMOTE_ACCESS_OPEN_CHANNEL) as Promise<RemoteAccessState>,
+		action: (action: RemoteAccessAction, payload?: RemoteAccessPayload) =>
+			ipcRenderer.invoke(
+				REMOTE_ACCESS_ACTION_CHANNEL,
+				action,
+				payload
+			) as Promise<RemoteAccessState>,
+		close: () => ipcRenderer.invoke(REMOTE_ACCESS_CLOSE_CHANNEL) as Promise<void>,
+		/** Main asks for the controls to show (a code is ready) or to go (the server stopped). */
+		onVisibility: (callback: (visible: boolean) => void) =>
+			subscribeIpc<[boolean]>(REMOTE_ACCESS_VISIBILITY_CHANNEL, callback),
 	};
 }
 
@@ -154,6 +217,13 @@ export function createLiveApi() {
 		/** Turn Live mode on or off. Idempotent; the same switch `maestro-cli live` runs. */
 		set: (live: boolean, options?: { restoreRemoteControl?: boolean }) =>
 			ipcRenderer.invoke('live:set', live, options) as Promise<LiveModeSetResult>,
+		/** Turn HTTPS on or off, or move it to another port. Saved on this machine. */
+		setHttps: (change: WebHttpsChange) =>
+			ipcRenderer.invoke('live:setHttps', change) as Promise<{
+				success: boolean;
+				error?: string;
+				https: WebHttpsStatus;
+			}>,
 		startServer: () => ipcRenderer.invoke('live:startServer'),
 		stopServer: () => ipcRenderer.invoke('live:stopServer'),
 		persistCurrentToken: () => ipcRenderer.invoke('live:persistCurrentToken'),

@@ -263,6 +263,35 @@ SSH remote execution is configured at the **session level**:
 - Each session maintains its own SSH setting independently
 - Changing a session's SSH remote requires editing the session configuration
 
+## Browser Tabs Load Through the Remote
+
+An agent on an SSH remote starts its dev servers there, so its [browser tabs](./browser-design-mode) load through that remote too. `http://localhost:3000` in the tab is the remote's port 3000, even when the server listens on the remote's loopback address only. You do not forward any port yourself.
+
+- **All traffic of the agent's tabs takes this route**, not only `localhost`. Public pages see the remote's network address, and names are looked up on the remote.
+- **The toolbar names the machine** the tab loads through. A tab of a local agent shows no name, because nothing changes for local agents.
+- **When the tunnel is down, the tab says so** and offers **Retry**. It never loads the page from your own computer instead. Maestro also reconnects on its own and reloads the tab.
+- **Logins stay separate per agent**, as before. Cached files and service workers are dropped when an agent's tabs move to another machine; cookies and logins are kept.
+
+<Note>
+This is on by default, also for remote agents you created before this version. If a page only your own computer can reach (a VPN, a server on your laptop) stops loading in a remote agent's browser tab, switch the tunnel off for that agent.
+</Note>
+
+To switch it off, open **Edit Agent** and clear **Load browser tabs through the remote machine**. It applies to that agent only, and open tabs move at once. A new or duplicated agent starts with it on.
+
+```bash
+maestro-cli update-agent <agent-id> --browser-tunnel false   # load from this computer
+maestro-cli browser-tunnel --agent <agent-id>                # which machine, and is it connected
+maestro-cli browser-tunnel --agent <agent-id> --retry        # the tab's Retry button
+```
+
+Maestro opens one SSH connection per remote for this (`ssh -D`, with the remote's own SSH options), when the first browser tab needs it. It closes when no agent uses it any more, when no tab has used it for ten minutes, and when Maestro quits. The proxy listens on `127.0.0.1` only. As with any `ssh -D`, other programs on your computer can use that port while it is open. The remote's sshd must allow TCP forwarding (`AllowTcpForwarding`, on by default).
+
+<Warning>
+
+**On a cloud machine, protect the metadata service.** Maestro refuses a page on a link-local or metadata address, such as `http://169.254.169.254`. It cannot refuse a name that the remote resolves to such an address, because sshd does the lookup and the connection. A hostile page in the tab could use that to read the machine's cloud credentials. Turn the metadata service off if you do not use it, block it for your login user in the remote's firewall, or switch the tunnel off for that agent. A station [paired without SSH](./federation#network-access-of-a-paired-computer) does not have this gap.
+
+</Warning>
+
 ## Status Visibility
 
 When a session is running via SSH remote, you can easily identify it:

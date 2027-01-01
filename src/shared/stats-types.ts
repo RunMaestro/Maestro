@@ -139,7 +139,8 @@ export type StatsTable =
 	| 'shortcut_usage'
 	| 'image_annotations'
 	| 'wizard_runs'
-	| 'resilience';
+	| 'resilience'
+	| 'pianola';
 
 /**
  * Aggregated stats for dashboard display
@@ -404,6 +405,30 @@ export interface UsageExportResult {
 }
 
 /**
+ * Outcome of one finished turn Pianola evaluated while keeping agents moving.
+ *
+ * - `sent`: Pianola replied to the agent to keep it moving.
+ * - `done`: Pianola determined the work was finished and needed no reply.
+ * - `person`: Pianola left the turn for the user to decide.
+ * - `held`: Pianola stopped or held the turn on a risky / disallowed step.
+ * - `unavailable`: No reader model could evaluate the turn.
+ * - `superseded`: The user took over before Pianola's reply landed.
+ */
+export type PianolaOutcome = 'sent' | 'done' | 'person' | 'held' | 'unavailable' | 'superseded';
+
+/** One finished turn Pianola decided, recorded when settled. */
+export interface PianolaEvent {
+	id: string;
+	/** Maestro agent (Session.id) the turn ran on. */
+	sessionId: string;
+	/** Provider id ('claude-code', 'codex', ...). */
+	agentType: string;
+	outcome: PianolaOutcome;
+	/** Epoch ms when the turn outcome was recorded. */
+	decidedAt: number;
+}
+
+/**
  * Database schema version for migrations
  */
-export const STATS_DB_VERSION = 17;
+export const STATS_DB_VERSION = 18;

@@ -43,6 +43,7 @@ import {
 	isCodexCyberAccessProgram,
 	type CodexCyberAccessProgram,
 } from '../../../shared/codexCyberAccess';
+import { refuseAgentOutsideHost } from '../../services/attachedHost';
 
 // ============================================================================
 // Dependencies interface
@@ -209,6 +210,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			/** ACP only: the known agent this one was set up from. */
 			acpPresetId?: AcpPresetId
 		) => {
+			if (refuseAgentOutsideHost()) return;
 			try {
 				// Get agent definition to get correct command
 				const agent = await (window as any).maestro.agents.get(agentId);

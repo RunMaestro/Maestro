@@ -24,14 +24,16 @@ import path from 'path';
 import type Store from 'electron-store';
 
 const captureMessage = vi.fn();
+const captureException = vi.fn();
 vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
+	captureException: (...args: unknown[]) => captureException(...args),
 	captureMessage: (...args: unknown[]) => captureMessage(...args),
 }));
 
 import {
 	MAX_STALLED_WRITES,
 	WRITE_STALL_MS,
+	captureParsedDocument,
 	deferStoreWrites,
 	serializeWithMemoizedArray,
 	sweepOrphanTempFiles,
@@ -259,6 +261,20 @@ describe('createMemoizedArrayEncoder with a nested memo', () => {
 	});
 });
 
+describe('captureParsedDocument', () => {
+	it('hands the parsed document over once and keeps nothing after that', () => {
+		const capture = captureParsedDocument((value: string) => JSON.parse(value) as object);
+
+		const parsed = capture.deserialize('{"sessions":[]}');
+		expect(capture.take()).toBe(parsed);
+		expect(capture.take()).toBeNull();
+
+		// conf goes on calling `deserialize` for every later read of the file.
+		expect(capture.deserialize('{"sessions":[1]}')).toEqual({ sessions: [1] });
+		expect(capture.take()).toBeNull();
+	});
+});
+
 describe('deferStoreWrites', () => {
 	let dir: string;
 	let filePath: string;
@@ -308,6 +324,20 @@ describe('deferStoreWrites', () => {
 		expect(writer.store.get('sessions', [])).toEqual([{ id: 'a' }]);
 		expect(writer.store.get('activeSessionId')).toBe('a');
 		expect(writer.store.get('missing', 'fallback')).toBe('fallback');
+	});
+
+	it('does not let a change listener keep the document from launch', () => {
+		const store = makeStore({ sessions: [{ id: 'a' }] });
+		// conf reads a baseline here and holds it until a `change` event that `set` never emits.
+		const confOnDidChange = vi.fn(() => () => {});
+		(store as unknown as { onDidChange: unknown }).onDidChange = confOnDidChange;
+		const writer = deferStoreWrites(store, 'sessions');
+
+		const unsubscribe = writer.store.onDidChange('sessions', () => {});
+
+		expect(confOnDidChange).not.toHaveBeenCalled();
+		expect(unsubscribe).toBeTypeOf('function');
+		unsubscribe();
 	});
 
 	it('writes conf-identical bytes with a nested memo key', async () => {
@@ -484,6 +514,25 @@ describe('deferStoreWrites', () => {
 			await vi.waitFor(() => expect(readFile()).toEqual({ sessions: [{ id: 'a' }] }));
 			await vi.advanceTimersByTimeAsync(10_000);
 			expect(writer.hasPendingWrite()).toBe(false);
+		});
+
+		it('holds settled() until it lets go of the folder, though nothing else waits for it', async () => {
+			const writer = deferStoreWrites(makeStore({ sessions: [] }), 'sessions');
+			const releases = hangWrites(1);
+			writer.store.set('sessions', [{ id: 'a' }]);
+			const flush = writer.flushAsync();
+			await vi.advanceTimersByTimeAsync(300 + WRITE_STALL_MS);
+			await flush;
+			writer.flushSync();
+
+			const onSettled = vi.fn();
+			const settled = writer.settled().then(onSettled);
+			await vi.advanceTimersByTimeAsync(WRITE_STALL_MS);
+			expect(onSettled).not.toHaveBeenCalled();
+
+			void releases[0]();
+			await settled;
+			expect(fs.readdirSync(dir)).toEqual(['maestro-sessions.json']);
 		});
 	});
 
@@ -700,5 +749,48 @@ describe('deferStoreWrites', () => {
 
 		expect(readSpy).not.toHaveBeenCalled();
 		expect(writer.store.get('sessions')).toEqual([{ id: 'boot-1' }]);
+	});
+
+	it('schedules a retry instead of reporting to Sentry on transient Windows EPERM rename lock', async () => {
+		vi.useFakeTimers();
+		captureException.mockClear();
+		const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+		Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+		const writeFileSpy = vi.spyOn(fsp, 'writeFile');
+		const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+			const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
+			err.code = 'EPERM';
+			throw err;
+		});
+		try {
+			const store = makeStore({ sessions: [{ id: 'initial' }] });
+			const writer = deferStoreWrites(store, 'sessions');
+			writer.store.set('sessions', [{ id: 'updated' }]);
+
+			const firstFlush = expect(writer.flushAsync()).rejects.toMatchObject({ code: 'EPERM' });
+			await vi.advanceTimersByTimeAsync(250);
+			await firstFlush;
+
+			expect(readFile()).toEqual({ sessions: [{ id: 'initial' }] });
+			expect(writer.hasPendingWrite()).toBe(true);
+			expect(captureException).not.toHaveBeenCalled();
+
+			// Advance past WRITE_RETRY_MS (5_000ms) so the scheduled retry executes
+			// and persists the updated document without an explicit flushAsync().
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(writeFileSpy).toHaveBeenCalledTimes(2);
+			await writeFileSpy.mock.results[1].value;
+			vi.useRealTimers();
+			await new Promise((resolve) => setImmediate(resolve));
+
+			expect(readFile()).toEqual({ sessions: [{ id: 'updated' }] });
+			expect(writer.hasPendingWrite()).toBe(false);
+			expect(captureException).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+			renameSpy.mockRestore();
+			writeFileSpy.mockRestore();
+			if (originalDescriptor) Object.defineProperty(process, 'platform', originalDescriptor);
+		}
 	});
 });

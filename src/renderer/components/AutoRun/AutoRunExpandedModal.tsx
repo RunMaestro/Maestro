@@ -23,6 +23,7 @@ import { useAutoRunErrorPaused } from '../../hooks/batch/useAutoRunPause';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { AutoRun } from './AutoRun';
+import { AutoRunGoalView } from './AutoRunGoalView';
 import type { AutoRunHandle } from './types';
 import type { DocumentTaskCount } from './AutoRunDocumentSelector';
 import type { FileNode } from '../../types/fileTree';
@@ -97,15 +98,16 @@ interface AutoRunExpandedModalProps {
 	onOpenMarketplace?: () => void;
 	autoFollowEnabled?: boolean;
 	/**
-	 * Run Book mode: the view is scoped to the running Auto Run. The document
-	 * picker lists only the run's documents (in run order), and the run's
-	 * progress strip and "Follow active task" toggle sit under the header.
+	 * Playbook view: scoped to the running Auto Run. The document picker lists
+	 * only the run's documents (in run order), and the run's progress strip and
+	 * "Follow active task" toggle sit under the header. A goal run has no
+	 * documents, so its goal and exit criteria take the document pane's place.
 	 * Only passed while a run is in progress.
 	 */
-	runBook?: AutoRunBookProps;
+	playbookView?: AutoRunPlaybookViewProps;
 }
 
-export interface AutoRunBookProps {
+export interface AutoRunPlaybookViewProps {
 	errorPaused: boolean;
 	onAutoFollowChange: (enabled: boolean) => void;
 }
@@ -128,18 +130,20 @@ export function AutoRunExpandedModal({
 	sessionId,
 	onOpenMarketplace,
 	autoFollowEnabled,
-	runBook,
+	playbookView,
 	documentList,
 	documentTree,
 	...autoRunProps
 }: AutoRunExpandedModalProps) {
-	// Run Book: only the run's own documents, flat and in run order (a run can
+	// Playbook view: only the run's own documents, flat and in run order (a run can
 	// list the same document twice; the picker shows it once).
-	const runDocuments = runBook ? batchRunState?.documents : undefined;
+	const runDocuments = playbookView ? batchRunState?.documents : undefined;
 	const scopedDocumentList = useMemo(
 		() => (runDocuments ? Array.from(new Set(runDocuments)) : documentList),
 		[runDocuments, documentList]
 	);
+
+	const goalRun = playbookView && batchRunState?.goalMode ? batchRunState : undefined;
 
 	const onCloseRef = useRef(onClose);
 	const handleCloseRef = useRef<() => void>(() => {});
@@ -320,7 +324,7 @@ export function AutoRunExpandedModal({
 				// shortcut ("Edit Last Queued Message") and is left alone.
 				e.preventDefault();
 				e.stopPropagation();
-				if (!isEditLocked) {
+				if (!isEditLocked && !goalRun) {
 					setModeRef.current(localModeRef.current === 'edit' ? 'preview' : 'edit');
 				}
 			}
@@ -382,43 +386,48 @@ export function AutoRunExpandedModal({
 
 				{/* Header with controls */}
 				<div
-					className="flex items-center justify-between px-4 py-3 border-b shrink-0"
+					className="flex items-center justify-between px-4 py-3 border-b shrink-0 whitespace-nowrap phone:flex-wrap phone:gap-2 phone:px-3 phone:py-2"
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgActivity }}
 				>
 					{/* Left side - Title */}
 					<h2 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
-						{runBook ? 'Run Book' : 'Auto Run'}
+						{playbookView ? 'Playbook' : 'Auto Run'}
 					</h2>
 
-					{/* Center - Mode controls */}
-					<div className="flex items-center gap-2">
-						<button
-							onClick={() => !isEditLocked && setMode('edit')}
-							disabled={isEditLocked}
-							className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors ${isEditLocked ? 'opacity-50 cursor-not-allowed' : ''}`}
-							style={{
-								color: theme.colors.accent,
-								border: `1px solid ${theme.colors.accent}${localMode === 'edit' && !isEditLocked ? '' : '40'}`,
-								backgroundColor: `${theme.colors.accent}${localMode === 'edit' && !isEditLocked ? '30' : '15'}`,
-							}}
-							title={isEditLocked ? 'Editing disabled while Auto Run active' : 'Edit document'}
-						>
-							<Edit className="w-3.5 h-3.5" />
-							Edit
-						</button>
-						<button
-							onClick={() => setMode('preview')}
-							className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors"
-							style={{
-								color: theme.colors.accent,
-								border: `1px solid ${theme.colors.accent}${localMode === 'preview' || isEditLocked ? '' : '40'}`,
-								backgroundColor: `${theme.colors.accent}${localMode === 'preview' || isEditLocked ? '30' : '15'}`,
-							}}
-							title="Preview document"
-						>
-							<Eye className="w-3.5 h-3.5" />
-							Preview
-						</button>
+					{/* Center - Mode controls. A phone gives them a row under the title. */}
+					<div className="flex items-center gap-2 phone:order-last phone:basis-full phone:flex-wrap">
+						{/* A goal run has no document to edit or preview. */}
+						{!goalRun && (
+							<>
+								<button
+									onClick={() => !isEditLocked && setMode('edit')}
+									disabled={isEditLocked}
+									className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors ${isEditLocked ? 'opacity-50 cursor-not-allowed' : ''}`}
+									style={{
+										color: theme.colors.accent,
+										border: `1px solid ${theme.colors.accent}${localMode === 'edit' && !isEditLocked ? '' : '40'}`,
+										backgroundColor: `${theme.colors.accent}${localMode === 'edit' && !isEditLocked ? '30' : '15'}`,
+									}}
+									title={isEditLocked ? 'Editing disabled while Auto Run active' : 'Edit document'}
+								>
+									<Edit className="w-3.5 h-3.5" />
+									Edit
+								</button>
+								<button
+									onClick={() => setMode('preview')}
+									className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors"
+									style={{
+										color: theme.colors.accent,
+										border: `1px solid ${theme.colors.accent}${localMode === 'preview' || isEditLocked ? '' : '40'}`,
+										backgroundColor: `${theme.colors.accent}${localMode === 'preview' || isEditLocked ? '30' : '15'}`,
+									}}
+									title="Preview document"
+								>
+									<Eye className="w-3.5 h-3.5" />
+									Preview
+								</button>
+							</>
+						)}
 						{/* Image upload button - hidden for now, can be re-enabled when needed
             <button
               onClick={() => localMode === 'edit' && !isEditLocked && fileInputRef.current?.click()}
@@ -528,7 +537,7 @@ export function AutoRunExpandedModal({
 						)}
 						{/* Playbook Exchange button - full name fits in the expanded header
 						    (the right-panel AutoRun shortens it to "PlayBooks"). */}
-						{onOpenMarketplace && !runBook && (
+						{onOpenMarketplace && !playbookView && (
 							<button
 								onClick={onOpenMarketplace}
 								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
@@ -549,7 +558,7 @@ export function AutoRunExpandedModal({
 					<div className="flex items-center gap-2">
 						<button
 							onClick={handleClose}
-							className="flex items-center gap-1.5 px-2 py-1.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
+							className="flex phone:hidden items-center gap-1.5 px-2 py-1.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
 							style={{
 								color: theme.colors.accent,
 								border: `1px solid ${theme.colors.accent}40`,
@@ -566,9 +575,9 @@ export function AutoRunExpandedModal({
 					</div>
 				</div>
 
-				{/* Run Book: the run's progress, the document it is on, and the
+				{/* Playbook view: the run's progress, the document it is on, and the
 				    follow toggle - the same pieces as the Auto Run card. */}
-				{runBook && batchRunState && (
+				{playbookView && batchRunState && (
 					<div
 						className="px-4 pt-3 pb-2 border-b shrink-0"
 						style={{ borderColor: theme.colors.border }}
@@ -576,7 +585,8 @@ export function AutoRunExpandedModal({
 						<AutoRunOverallProgress
 							theme={theme}
 							batchState={batchRunState}
-							errorPaused={runBook.errorPaused}
+							errorPaused={playbookView.errorPaused}
+							layout="row"
 						/>
 						<div className="flex items-center gap-4 min-w-0">
 							<div className="flex-1 min-w-0">
@@ -587,7 +597,7 @@ export function AutoRunExpandedModal({
 								<AutoFollowToggle
 									theme={theme}
 									checked={!!autoFollowEnabled}
-									onChange={runBook.onAutoFollowChange}
+									onChange={playbookView.onAutoFollowChange}
 								/>
 							)}
 						</div>
@@ -596,27 +606,38 @@ export function AutoRunExpandedModal({
 
 				{/* AutoRun Content - hide top controls since they're in header */}
 				<div className="flex-1 min-h-0 overflow-hidden p-4">
-					<AutoRun
-						ref={autoRunRef}
-						theme={theme}
-						mode={localMode}
-						onModeChange={setLocalMode}
-						onStateChange={handleStateChange}
-						batchRunState={batchRunState}
-						onOpenBatchRunner={onOpenBatchRunner}
-						onStopBatchRun={onStopBatchRun}
-						onSkipCurrentDocument={onSkipCurrentDocument}
-						onAbortBatchOnError={onAbortBatchOnError}
-						onResumeAfterError={onResumeAfterError}
-						sessionState={sessionState}
-						sessionId={sessionId}
-						hideTopControls
-						showLineNumbers
-						autoFollowEnabled={autoFollowEnabled}
-						documentList={scopedDocumentList}
-						documentTree={runBook ? undefined : documentTree}
-						{...autoRunProps}
-					/>
+					{goalRun ? (
+						<AutoRunGoalView
+							theme={theme}
+							batchState={goalRun}
+							projectFileTree={autoRunProps.projectFileTree}
+							projectRoot={autoRunProps.projectRoot}
+							onOpenProjectFile={autoRunProps.onOpenProjectFile}
+							sshRemoteId={autoRunProps.sshRemoteId}
+						/>
+					) : (
+						<AutoRun
+							ref={autoRunRef}
+							theme={theme}
+							mode={localMode}
+							onModeChange={setLocalMode}
+							onStateChange={handleStateChange}
+							batchRunState={batchRunState}
+							onOpenBatchRunner={onOpenBatchRunner}
+							onStopBatchRun={onStopBatchRun}
+							onSkipCurrentDocument={onSkipCurrentDocument}
+							onAbortBatchOnError={onAbortBatchOnError}
+							onResumeAfterError={onResumeAfterError}
+							sessionState={sessionState}
+							sessionId={sessionId}
+							hideTopControls
+							showLineNumbers
+							autoFollowEnabled={autoFollowEnabled}
+							documentList={scopedDocumentList}
+							documentTree={playbookView ? undefined : documentTree}
+							{...autoRunProps}
+						/>
+					)}
 				</div>
 			</div>
 

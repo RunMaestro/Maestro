@@ -8,8 +8,9 @@
  * with a prompt and collect the response. It handles:
  * - Spawning the agent with proper batch mode args
  * - SSH remote execution when the session is configured for it
- * - Collecting response data with idle timeout detection
- * - Overall timeout for long-running operations
+ * - Collecting the response until the process exits, which is what ends the turn
+ * - Failing the turn, instead of returning part of an answer, when the process
+ *   fails or runs past its deadline
  * - Proper cleanup on completion or error
  *
  * A turn that belongs to a hosted agent (`ownerAgentId`) spawns nothing here: it
@@ -17,8 +18,10 @@
  */
 
 import { generateUUID as uuidv4 } from '../../shared/uuid';
+import { GROOMER_SESSION_PREFIX } from '../../shared/groomerSession';
 import { logger } from './logger';
-import { buildAgentArgs, applyAgentConfigOverrides } from './agent-args';
+import { withEffortSupport } from '../agents/opencode-effort';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from './agent-args';
 import { wrapSpawnWithSsh, sshUnresolvedRemoteMessage } from './ssh-spawn-wrapper';
 import type { AgentErrorType, SshRemoteConfig } from '../../shared/types';
 import { isWindows } from '../../shared/platformDetection';
@@ -38,7 +41,7 @@ import {
 } from '../../shared/maestro-lib/providers/native-control';
 import { getSshRemoteConfig, type SshRemoteSettingsStore } from './ssh-remote-resolver';
 import { getClaudeTokenMode, type ClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
-import type { ProcessConfig } from '../process-manager/types';
+import type { ProcessConfig, ProcessManagerEvents } from '../process-manager/types';
 import {
 	resolvePromptDelivery,
 	selectPromptFileDestination,
@@ -122,6 +125,21 @@ interface GroomingSpawnResult {
 }
 
 /**
+ * The final reply inside an `agent-error` raised from a flagged `result` envelope,
+ * or undefined for any other error. Read from the envelope, not from the error's
+ * `message`: an error pattern that matches a word of the reply replaces the message.
+ */
+function flaggedReplyOf(error: unknown): string | undefined {
+	const envelope = (error as { parsedJson?: unknown } | null | undefined)?.parsedJson as
+		| { type?: unknown; result?: unknown }
+		| null
+		| undefined;
+	return envelope?.type === 'result' && typeof envelope.result === 'string'
+		? envelope.result
+		: undefined;
+}
+
+/**
  * Minimal process manager interface required for context grooming.
  * This is compatible with both ProcessManager and GenericProcessManager.
  */
@@ -136,16 +154,6 @@ export interface GroomingProcessManager {
  * Default timeout for grooming operations (5 minutes)
  */
 const DEFAULT_GROOMING_TIMEOUT_MS = 5 * 60 * 1000;
-
-/**
- * Idle timeout - if no data for this long and we have content, consider done
- */
-const IDLE_TIMEOUT_MS = 5000;
-
-/**
- * Minimum response length to consider valid for idle timeout
- */
-const MIN_RESPONSE_LENGTH = 100;
 
 /**
  * Track active grooming sessions for debugging/monitoring and cancellation
@@ -290,6 +298,15 @@ export interface GroomContextOptions {
 	/** Optional callback for progress updates during grooming */
 	onProgress?: (update: GroomProgressUpdate) => void;
 	/**
+	 * Decides whether the reply of a turn the provider flagged as FAILED is still a
+	 * complete answer. Claude Code can end a finished turn with `is_error: true` and
+	 * exit 1 (it refused a tool call along the way), and the whole answer is then in
+	 * the `result` string of the failed envelope. A provider failure arrives in the
+	 * same envelope with its message as `result`, so only a caller that can check the
+	 * answer's format may set this. Left undefined, a flagged turn always rejects.
+	 */
+	acceptFlaggedReply?: (reply: string) => boolean;
+	/**
 	 * The Maestro agent record this turn runs for, and the feature asking. Set whenever the turn
 	 * belongs to one agent: a hosted agent's turn runs on its host, and only a feature
 	 * `HOSTED_STATELESS_HELPERS` names still launches from here (see `checkHostedAgentLaunch`).
@@ -332,7 +349,7 @@ export async function groomContext(
 			? hostedTurnRunner(ownerAgentId)
 			: undefined;
 	if (ownerAgentId && !runOnHost) checkHostedAgentLaunch(ownerAgentId, launchFeature);
-	let groomerSessionId = `groomer-${uuidv4()}`;
+	let groomerSessionId = `${GROOMER_SESSION_PREFIX}${uuidv4()}`;
 	const controller = new AbortController();
 	activeGroomingSessions.set(groomerSessionId, {
 		groomerSessionId,
@@ -373,7 +390,7 @@ export async function groomContext(
 			{ agentType: options.agentType, effort: options.sessionCustomEffort, ...rejection }
 		);
 		activeGroomingSessions.delete(groomerSessionId);
-		groomerSessionId = `groomer-${uuidv4()}`;
+		groomerSessionId = `${GROOMER_SESSION_PREFIX}${uuidv4()}`;
 		activeGroomingSessions.set(groomerSessionId, {
 			groomerSessionId,
 			startTime: Date.now(),
@@ -490,6 +507,7 @@ async function groomContextOnce(
 		agentConfigValues,
 		claudeTokenSource,
 		onProgress,
+		acceptFlaggedReply,
 	} = options;
 
 	const startTime = Date.now();
@@ -574,22 +592,6 @@ async function groomContextOnce(
 		ephemeralFork,
 	});
 
-	// Apply agent config overrides (model, custom args, custom env vars)
-	// This merges agent-level config with session-level overrides
-	const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
-		agentConfigValues: agentConfigValues ?? {},
-		sessionCustomArgs,
-		sessionCustomEnvVars,
-		sessionCustomModel,
-		sessionCustomEffort,
-		sessionCyberAccessProgram,
-		readOnlyMode,
-	});
-	const resolvedArgs =
-		(disableTools || requireDisabledTools) && agent.noToolsArgs?.length
-			? [...configResolution.args, ...agent.noToolsArgs]
-			: configResolution.args;
-	const resolvedEnvVars = configResolution.effectiveCustomEnvVars;
 	// Prefer the absolute path the detector resolved over the static `command`
 	// field from the agent definition. `agent.command` is a bare name like
 	// `claude`, which is not spawnable on Windows: the npm install leaves a
@@ -601,6 +603,35 @@ async function groomContextOnce(
 	// `agent.path` is local. Remote execution uses the explicit session custom
 	// path or the agent's binaryName through wrapSpawnWithSsh below.
 	const resolvedCommand = sessionCustomPath || agent.path || agent.command;
+
+	// Apply agent config overrides (model, custom args, custom env vars)
+	// This merges agent-level config with session-level overrides
+	const configResolution = applyAgentConfigOverrides(
+		agent,
+		baseArgs,
+		await withEffortSupport(
+			agentType,
+			{ command: resolvedCommand, remote: !!sessionSshRemoteConfig?.enabled },
+			{
+				agentConfigValues: agentConfigValues ?? {},
+				sessionCustomArgs,
+				sessionCustomEnvVars,
+				sessionCustomModel,
+				sessionCustomEffort,
+				sessionCyberAccessProgram,
+				readOnlyMode,
+				inheritedEnv: inheritedSpawnEnv({
+					remote: !!sessionSshRemoteConfig?.enabled,
+					globalShellEnvVars,
+				}),
+			}
+		)
+	);
+	const resolvedArgs =
+		(disableTools || requireDisabledTools) && agent.noToolsArgs?.length
+			? [...configResolution.args, ...agent.noToolsArgs]
+			: configResolution.args;
+	const resolvedEnvVars = configResolution.effectiveCustomEnvVars;
 
 	// Apply SSH wrapping when the session runs on a remote host. ProcessManager
 	// does NO SSH wrapping of its own - every spawn surface has to do this itself
@@ -813,8 +844,6 @@ async function groomContextOnce(
 	// Create a promise that collects the response
 	return new Promise<GroomContextResult>((resolve, reject) => {
 		let responseBuffer = '';
-		let lastDataTime = Date.now();
-		let idleCheckInterval: NodeJS.Timeout | null = null;
 		let overallTimeout: NodeJS.Timeout | null = null;
 		let resolved = false;
 		let chunkCount = 0;
@@ -823,10 +852,6 @@ async function groomContextOnce(
 		const cleanup = () => {
 			signal.removeEventListener('abort', cancelOperation);
 			if (overallTimeout) clearTimeout(overallTimeout);
-			if (idleCheckInterval) {
-				clearInterval(idleCheckInterval);
-				idleCheckInterval = null;
-			}
 			processManager.off('data', onData);
 			processManager.off('exit', onExit);
 			processManager.off('agent-error', onError);
@@ -856,38 +881,33 @@ async function groomContextOnce(
 		const activeSession = activeGroomingSessions.get(groomerSessionId);
 		if (activeSession) activeSession.startTime = startTime;
 
-		const finishWithResponse = (reason: string) => {
+		const finishWithResponse = (reason: string, response = responseBuffer) => {
 			if (resolved || cancelled) return;
 			resolved = true;
-			// The existing sink owns file cleanup until its reader closes. Stop a
-			// file-backed reader when an idle/deadline result abandons the turn. An ACP
-			// agent's process serves until it is stopped.
-			if ((fileDelivery || acpTurn) && !reason.startsWith('process exited')) {
-				try {
-					processManager.kill(groomerSessionId);
-				} catch {
-					cleanup();
-					reject(new Error('Grooming stop unavailable.'));
-					return;
-				}
-			}
 			cleanup();
 
 			const durationMs = Date.now() - startTime;
 
 			logger.info('Grooming response collected', LOG_CONTEXT, {
 				groomerSessionId,
-				responseLength: responseBuffer.length,
+				responseLength: response.length,
 				chunkCount,
 				reason,
 				durationMs,
 			});
 
 			resolve({
-				response: responseBuffer,
+				response,
 				durationMs,
 				completionReason: reason,
 			});
+		};
+
+		const failWith = (error: Error) => {
+			if (resolved || cancelled) return;
+			resolved = true;
+			cleanup();
+			reject(error);
 		};
 
 		const onData = (...args: unknown[]) => {
@@ -896,7 +916,6 @@ async function groomContextOnce(
 
 			chunkCount++;
 			responseBuffer += data;
-			lastDataTime = Date.now();
 
 			if (chunkCount % 10 === 0 || chunkCount === 1) {
 				logger.debug('Grooming data chunk received', LOG_CONTEXT, {
@@ -917,14 +936,35 @@ async function groomContextOnce(
 		};
 
 		const onExit = (...args: unknown[]) => {
-			const [eventSessionId, exitCode] = args as [string, number];
+			const [eventSessionId, exitCode, exitSignal, settlement] = args as Parameters<
+				ProcessManagerEvents['exit']
+			>;
 			if (eventSessionId !== groomerSessionId) return;
 
 			logger.info('Grooming process exited', LOG_CONTEXT, {
 				groomerSessionId,
 				exitCode,
+				exitSignal,
+				outcome: settlement?.outcome,
 				responseLength: responseBuffer.length,
 			});
+
+			// The text of a turn that was stopped or failed is only part of an answer. Most
+			// failures arrive as an `agent-error` first; a stopped turn never does, and neither
+			// does a failed exit of a provider without an output parser.
+			if (settlement?.outcome === 'interrupted') {
+				failWith(new Error('Grooming cancelled by user'));
+				return;
+			}
+			if (exitCode !== 0 || exitSignal || settlement?.outcome === 'crashed') {
+				failWith(
+					new GroomingAgentError(
+						`Grooming error: the agent ${exitSignal ? 'was terminated' : `exited with code ${exitCode}`} before it finished`,
+						'agent_crashed'
+					)
+				);
+				return;
+			}
 
 			finishWithResponse(`process exited with code ${exitCode}`);
 		};
@@ -932,6 +972,13 @@ async function groomContextOnce(
 		const onError = (...args: unknown[]) => {
 			const [eventSessionId, error] = args as [string, unknown];
 			if (eventSessionId !== groomerSessionId) return;
+
+			// The reply stands alone: anything buffered is narration from before it.
+			const flaggedReply = acceptFlaggedReply ? flaggedReplyOf(error) : undefined;
+			if (flaggedReply !== undefined && acceptFlaggedReply?.(flaggedReply)) {
+				finishWithResponse('complete reply in a turn flagged as an error', flaggedReply);
+				return;
+			}
 
 			cleanup();
 			if (!resolved) {
@@ -1029,37 +1076,27 @@ async function groomContextOnce(
 			pid: spawnResult.pid,
 		});
 
-		// Set up idle check
-		idleCheckInterval = setInterval(() => {
-			const idleTime = Date.now() - lastDataTime;
-			if (idleTime > IDLE_TIMEOUT_MS && responseBuffer.length >= MIN_RESPONSE_LENGTH) {
-				finishWithResponse('idle timeout with content');
-			}
-		}, 1000);
-
-		// Overall timeout
 		overallTimeout = setTimeout(() => {
-			if (!resolved) {
-				logger.warn('Grooming timeout', LOG_CONTEXT, {
-					groomerSessionId,
-					responseLength: responseBuffer.length,
-				});
+			if (resolved) return;
+			logger.warn('Grooming timeout', LOG_CONTEXT, {
+				groomerSessionId,
+				responseLength: responseBuffer.length,
+			});
 
-				if (responseBuffer.length > 0) {
-					finishWithResponse('overall timeout with content');
-				} else {
-					// Nobody is waiting for this process anymore. Left running it
-					// keeps its provider session open until it finishes on its own,
-					// which a caller with a short deadline (tab routing) would stack up.
-					try {
-						processManager.kill(groomerSessionId);
-					} catch {
-						// Process may have already exited
-					}
-					cleanup();
-					resolved = true;
-					reject(new Error('Grooming timed out with no response'));
-				}
+			failWith(
+				new Error(
+					responseBuffer
+						? 'Grooming timed out before the answer was complete'
+						: 'Grooming timed out with no response'
+				)
+			);
+			// Nobody is waiting for this process anymore. Left running it keeps its
+			// provider session open until it finishes on its own, which a caller with a
+			// short deadline (tab routing) would stack up.
+			try {
+				processManager.kill(groomerSessionId);
+			} catch {
+				// Process may have already exited
 			}
 		}, timeoutMs);
 	});

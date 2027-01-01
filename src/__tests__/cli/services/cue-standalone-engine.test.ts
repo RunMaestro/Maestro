@@ -17,6 +17,7 @@ const stopCueRun = vi.fn(() => true);
 const activeProcesses = new Map<string, { child: EventEmitter }>();
 /** The stored agent, which a test may repoint. */
 const agent: Record<string, unknown> = {};
+const settings: Record<string, unknown> = {};
 const providerCustomPath = vi.fn((): string | undefined => undefined);
 // Hoisted: the engine imports this module statically, so its mock is built before this file's body runs.
 const { prepareMaestroSystemPromptCli } = vi.hoisted(() => ({
@@ -53,7 +54,7 @@ vi.mock('../../../cli/services/storage', () => ({
 	readSshRemotes: () => [],
 	getAgentCustomPath: () => providerCustomPath(),
 	readAgentConfig: () => ({}),
-	readSettings: () => ({}),
+	readSettings: () => settings,
 	readSettingValue: () => undefined,
 }));
 vi.mock('../../../cli/services/system-prompt', () => ({ prepareMaestroSystemPromptCli }));
@@ -72,6 +73,7 @@ import {
 	type StandaloneCueAutoRunEnd,
 } from '../../../cli/services/cue-standalone-engine';
 import { detectCueAuthFailure } from '../../../main/cue/cue-auth-detector';
+import { hostedTurnRunner } from '../../../main/utils/hosted-launch-guard';
 
 const event: CueEvent = {
 	id: 'evt-1',
@@ -103,9 +105,34 @@ describe('buildStandaloneCueEngineDeps', () => {
 		executeCuePrompt.mockReset();
 		executeCuePrompt.mockResolvedValue({ status: 'completed' } as CueRunResult);
 		for (const key of Object.keys(agent)) delete agent[key];
+		for (const key of Object.keys(settings)) delete settings[key];
 		providerCustomPath.mockReturnValue(undefined);
 		prepareMaestroSystemPromptCli.mockClear();
 		activeProcesses.clear();
+	});
+
+	// Without the guard the executors read every agent as not hosted, and a hosted agent's
+	// subscription started its provider over SSH from this machine.
+	it('fails the run of a hosted agent instead of starting it from here', async () => {
+		agent.liftedTo = { peer: 'box', agentId: 'h1', at: 1 };
+		settings.federationHostedAgents = true;
+		const deps = buildStandaloneCueEngineDeps({ onLog: vi.fn() });
+		await deps.onCueRun({
+			runId: 'run-hosted',
+			sessionId: 'agent-1',
+			prompt: 'Say pong',
+			subscriptionName: 'ask',
+			event,
+			timeoutMs: 1000,
+		} as Parameters<typeof deps.onCueRun>[0]);
+
+		const runOnHost = hostedTurnRunner('agent-1');
+		expect(runOnHost).toBeDefined();
+		const outcome = await runOnHost!({ prompt: 'Say pong', timeoutMs: 1000 } as Parameters<
+			NonNullable<typeof runOnHost>
+		>[0]);
+		expect(outcome).toMatchObject({ status: 'failed', started: false });
+		expect(outcome.status === 'failed' && outcome.error).toContain('box:h1');
 	});
 
 	it('registers the output parsers before the first prompt run executes', async () => {

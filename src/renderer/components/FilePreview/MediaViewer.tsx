@@ -830,7 +830,7 @@ export const MediaViewer = memo(function MediaViewer({
 						</GhostIconButton>
 					)}
 
-					<div className="flex items-center gap-1 ml-2">
+					<div className="flex items-center gap-1 ml-2 phone:ml-0">
 						<GhostIconButton
 							onClick={toggleMute}
 							title={muted ? 'Unmute (M)' : 'Mute (M)'}
@@ -847,7 +847,7 @@ export const MediaViewer = memo(function MediaViewer({
 							value={muted ? 0 : volume}
 							onChange={(e) => changeVolume(Number(e.target.value))}
 							aria-label="Volume"
-							className="w-20 h-1 cursor-pointer"
+							className="w-20 h-1 cursor-pointer phone:hidden"
 							style={{ accentColor: theme.colors.accent }}
 						/>
 					</div>

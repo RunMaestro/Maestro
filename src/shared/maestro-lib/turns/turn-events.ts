@@ -161,6 +161,38 @@ export interface TurnEventMapperOptions {
 	resumedSessionId?: string;
 	/** Clock for an error built here. */
 	now?: () => number;
+	/**
+	 * Unique to this turn, for a caller that keeps the turn's tool rows: call ids a provider counts
+	 * from the start of each run are said under it (`turnScopedCallId()`).
+	 */
+	toolCallScope?: string;
+}
+
+/** A call id that is only a counter: Codex's `item_0`, which starts again in every run. */
+const COUNTER_CALL_ID = /^(?:[a-z]+[_-])?\d{1,6}$/i;
+
+/**
+ * A provider's call id as one turn says it. A counter repeats in the next turn, and a tool row is
+ * kept in the tab as `tool-<call id>`, so two turns would share a row id: a merge would hide the
+ * later row, and a delete would remove both. Any other id is unique already and stays as it is, so
+ * a call can still name a parent from an earlier turn.
+ */
+function turnScopedCallId(id: string, scope: string): string {
+	return COUNTER_CALL_ID.test(id) ? `${scope}:${id}` : id;
+}
+
+/** A tool event with its own and its parent's call id scoped alike, so subagent rows still nest. */
+function withToolCallScope(event: UnstampedTurnEvent, scope: string): UnstampedTurnEvent {
+	if (event.kind !== 'tool') return event;
+	const { id, parentId } = event.tool;
+	return {
+		...event,
+		tool: {
+			...event.tool,
+			...(id ? { id: turnScopedCallId(id, scope) } : {}),
+			...(parentId ? { parentId: turnScopedCallId(parentId, scope) } : {}),
+		},
+	};
 }
 
 export interface TurnEventMapper {
@@ -177,6 +209,24 @@ export function toolCallStatus(state: unknown): TurnToolCall['status'] {
 	if (status === 'completed') return 'completed';
 	if (status === 'error' || status === 'failed') return 'error';
 	return 'running';
+}
+
+/**
+ * A tool call in the desktop's own `process:tool-execution` state shape (`{ status, input }`).
+ * A provider's own state already has it; a call announced in an assistant message carries only its
+ * raw arguments, which go under `input` so the call's line still names its file or command.
+ */
+export function toolStateOf(tool: TurnToolCall): Record<string, unknown> {
+	const detail = tool.detail;
+	if (
+		typeof detail === 'object' &&
+		detail !== null &&
+		!Array.isArray(detail) &&
+		('status' in detail || 'input' in detail)
+	) {
+		return detail as Record<string, unknown>;
+	}
+	return { status: tool.status, ...(detail !== undefined ? { input: detail } : {}) };
 }
 
 function toolCall(
@@ -396,7 +446,8 @@ export function createTurnEventMapper(options: TurnEventMapperOptions): TurnEven
 			}
 
 			if (event.usage) out.push({ kind: 'usage', usage: parsedUsageToStats(event.usage) });
-			return out;
+			const scope = options.toolCallScope;
+			return scope ? out.map((said) => withToolCallScope(said, scope)) : out;
 		},
 	};
 }

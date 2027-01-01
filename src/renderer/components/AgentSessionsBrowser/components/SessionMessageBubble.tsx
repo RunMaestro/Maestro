@@ -23,7 +23,7 @@ export const SessionMessageBubble = React.memo(function SessionMessageBubble({
 	return (
 		<div key={message.uuid || index} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
 			{isToolCall ? (
-				<div className="max-w-[85%]">
+				<div className="max-w-[85%] phone:max-w-[95%]">
 					<ToolCallCard
 						theme={theme}
 						toolUse={message.toolUse}
@@ -33,7 +33,7 @@ export const SessionMessageBubble = React.memo(function SessionMessageBubble({
 				</div>
 			) : (
 				<div
-					className="max-w-[75%] rounded-lg px-4 py-3 text-sm"
+					className="max-w-[75%] phone:max-w-[92%] rounded-lg px-4 py-3 text-sm"
 					style={{
 						backgroundColor: isUser ? theme.colors.accent : theme.colors.bgActivity,
 						color: isUser ? userText : theme.colors.textMain,

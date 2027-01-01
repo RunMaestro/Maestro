@@ -39,13 +39,17 @@ import { AdditionalDirectoriesSection } from '../shared/AdditionalDirectoriesSec
 import { AgentConfigPanel } from '../shared/AgentConfigPanel';
 import { useHomeDir } from '../../hooks/utils/useHomeDir';
 import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
+import { useAgentPianola } from '../../hooks/agent/useAgentPianola';
 import { SshRemoteSelector } from '../shared/SshRemoteSelector';
 import { HostedAgentSection } from './HostedAgentSection';
+import { BrowserTunnelSection } from './BrowserTunnelSection';
+import { isRemoteBrowserTunnelOn, runsOnAnotherMachine } from '../../../shared/browserTunnel';
 import { getEffortConfigKey } from '../../utils/agentEffort';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { useRemotePathValidation } from '../../hooks/agent/useRemotePathValidation';
 import { NudgeMessageField } from './NudgeMessageField';
+import { PianolaField } from './PianolaField';
 import { RemotePathStatus } from './RemotePathStatus';
 import type { EditAgentModalProps } from './types';
 import { SUPPORTED_AGENTS, NEW_SESSION_MESSAGE_MAX_LENGTH } from './types';
@@ -83,6 +87,7 @@ import {
 	type CodexCyberAccessProgram,
 } from '../../../shared/codexCyberAccess';
 import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
+import { Checkbox } from '../ui/Checkbox';
 
 /**
  * EditAgentModal - Modal for editing an existing agent's settings
@@ -116,6 +121,8 @@ export function EditAgentModal({
 	const [workingDir, setWorkingDir] = useState('');
 	const [nudgeMessage, setNudgeMessage] = useState('');
 	const [newSessionMessage, setNewSessionMessage] = useState('');
+	const pianola = useAgentPianola(session, isOpen);
+	const savePianola = pianola.save;
 	const [additionalDirectories, setAdditionalDirectories] = useState<AdditionalDirectory[]>([]);
 	const homeDir = useHomeDir();
 	const [agent, setAgent] = useState<AgentConfig | null>(null);
@@ -172,6 +179,8 @@ export function EditAgentModal({
 	// Codex Daybreak program. '' is Off.
 	const [cyberAccessProgram, setCyberAccessProgram] = useState<CodexCyberAccessProgram | ''>('');
 	const [acpPresetId, setAcpPresetId] = useState<AcpPresetId | undefined>(undefined);
+	// Browser tabs through the machine the agent runs on. Unset until the user touches the switch.
+	const [browserTunnelDraft, setBrowserTunnelDraft] = useState<boolean>();
 	const [editDynamicOptions, setEditDynamicOptions] = useState<Record<string, string[]>>({});
 	const [editLoadingDynamicOptions, setEditLoadingDynamicOptions] = useState(false);
 	const [refreshingAgent, setRefreshingAgent] = useState(false);
@@ -535,6 +544,13 @@ export function EditAgentModal({
 	// own effect so that a retry keeps the rows the user typed after a failed load.
 	const sessionId = session?.id;
 	const sessionToolType = session?.toolType;
+	// From the live agent: `session` is the one the modal opened on, and every save writes the field.
+	const browserTunnel =
+		browserTunnelDraft ??
+		isRemoteBrowserTunnelOn(
+			existingSessions.find((agent) => agent.id === sessionId) ?? session ?? {}
+		);
+	useEffect(() => setBrowserTunnelDraft(undefined), [isOpen, sessionId]);
 	useEffect(() => {
 		if (!hostManagesEnv || !isOpen || !sessionId) return;
 		setCustomEnvVars({});
@@ -937,9 +953,12 @@ export function EditAgentModal({
 				saveArguments[27] = true;
 			}
 			if (cyberAccessProgram) saveArguments[28] = cyberAccessProgram;
-			if (acpPresetId) saveArguments[29] = acpPresetId;
+			if (!browserTunnel) saveArguments[29] = false;
+			if (acpPresetId) saveArguments[30] = acpPresetId;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
+			// Last, with its own message: everything else is saved by now.
+			if (!(await savePianola())) return;
 			onClose();
 		} catch (error) {
 			setMigrationError(error instanceof Error ? error.message : String(error));
@@ -948,6 +967,7 @@ export function EditAgentModal({
 		}
 	}, [
 		migrationSaving,
+		savePianola,
 		convertingProvider,
 		conversionRunnable,
 		parkedOverrides,
@@ -980,6 +1000,7 @@ export function EditAgentModal({
 		codexTransport,
 		harnessControlMode,
 		cyberAccessProgram,
+		browserTunnel,
 		acpPresetId,
 		agent,
 		agentConfig,
@@ -1197,13 +1218,12 @@ export function EditAgentModal({
 									className="flex items-start gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors hover:bg-white/5"
 									style={{ backgroundColor: theme.colors.bgActivity }}
 								>
-									<input
-										type="checkbox"
+									<Checkbox
+										theme={theme}
 										checked={convertProviderHistory}
 										disabled={migrationSaving}
-										onChange={(e) => setConvertProviderHistory(e.target.checked)}
-										className="mt-0.5 accent-current"
-										style={{ accentColor: theme.colors.accent }}
+										onChange={setConvertProviderHistory}
+										className="mt-0.5"
 										aria-label="Convert memory and session history"
 									/>
 									<div className="flex flex-col min-w-0">
@@ -1381,6 +1401,15 @@ export function EditAgentModal({
 
 				{/* Nudge Message */}
 				<NudgeMessageField theme={theme} value={nudgeMessage} onChange={setNudgeMessage} />
+
+				{pianola.offered && (
+					<PianolaField
+						theme={theme}
+						value={pianola.value}
+						onChange={pianola.setValue}
+						error={pianola.error}
+					/>
+				)}
 
 				{/* Agent Configuration (custom path, args, env vars, agent-specific settings) */}
 				{/* Per-session config (path, args, env vars) saved on modal save, not on blur */}
@@ -1567,6 +1596,19 @@ export function EditAgentModal({
 						)}
 					</>
 				)}
+
+				{session &&
+					runsOnAnotherMachine({
+						...session,
+						// The draft decides, so the switch appears as a remote is picked.
+						...(stationOwned ? {} : { sessionSshRemoteConfig: sshRemoteConfig }),
+					}) && (
+						<BrowserTunnelSection
+							theme={theme}
+							enabled={browserTunnel}
+							onChange={setBrowserTunnelDraft}
+						/>
+					)}
 			</div>
 		</Modal>
 	);

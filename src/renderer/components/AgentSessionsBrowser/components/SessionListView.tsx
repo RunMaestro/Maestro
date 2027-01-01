@@ -2,7 +2,6 @@ import React, { type RefObject } from 'react';
 import { List } from 'lucide-react';
 import { Spinner } from '../../ui/Spinner';
 import { EmptyStatePlaceholder } from '../../ui/EmptyStatePlaceholder';
-import { PATRON_ART } from '../../../constants/patronArt';
 import { ACP_SEARCH_LIMIT, type AcpHistoryGap } from '../../../../shared/acp/history';
 import { SessionListItem, type SearchResultInfo } from '../../SessionListItem';
 import type { Theme } from '../../../types';
@@ -107,7 +106,6 @@ export const SessionListView = React.memo(function SessionListView({
 				<EmptyStatePlaceholder
 					theme={theme}
 					icon={<List className="w-12 h-12" />}
-					art={isEmpty ? PATRON_ART.sessions : undefined}
 					title={emptyTitle}
 					description={isEmpty ? (historyGap?.description ?? loadError ?? undefined) : undefined}
 				/>

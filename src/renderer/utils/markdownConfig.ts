@@ -25,7 +25,7 @@ import { strictCssColors } from '../../shared/cssColor';
 import { openUrl } from './openUrl';
 import { BionifyText, getBionifyReadingModeStyles } from './bionifyReadingMode';
 import { AlertCallout } from '../components/Markdown/components/AlertCallout';
-import { alertTypeFromClassName } from '../components/Markdown/remarkAlert';
+import { alertFoldFromClassName, alertTypeFromClassName } from '../components/Markdown/remarkAlert';
 import { TaskCheckbox } from '../components/Markdown/components/TaskCheckbox';
 import { MarkerPill } from '../components/Markdown/components/MarkerPill';
 import { tableCellWhiteSpace } from '../components/Markdown/tableCells';
@@ -499,6 +499,7 @@ export function createMarkdownComponents(options: MarkdownComponentsOptions): Pa
 				return React.createElement(AlertCallout, {
 					type: alertType,
 					theme,
+					fold: alertFoldFromClassName(className),
 					transformText: withReadableTransforms,
 					children,
 				});

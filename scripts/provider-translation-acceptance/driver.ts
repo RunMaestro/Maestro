@@ -18,15 +18,21 @@ import {
 	nativeRecordKey,
 	recordKey,
 } from '../../src/shared/maestro-lib/translation/identity';
-import { TRANSLATION_KNOWLEDGE_ENV_VAR } from '../../src/shared/maestro-lib/translation/knowledge-binding';
+import {
+	bindProjectKnowledge,
+	buildProjectKnowledge,
+} from '../../src/shared/maestro-lib/translation/knowledge-binding';
 import {
 	TranslationArchive,
 	createTranslationRegistry,
 	planTranslation,
 	applyTranslation,
 	collectTranslationResources,
+	resolveProjectMemory,
 	reconcileConversation,
 	planResourceProjections,
+	TRANSLATION_PROVIDER_VERSIONS,
+	translationVersionLimitation,
 	type TranslationIdentity,
 	type TranslationJournal,
 } from '../../src/shared/maestro-lib/translation';
@@ -35,6 +41,24 @@ export const GUINEA_PIG = {
 	agentId: '92eb2f16-433d-4ecd-bb87-885c8a64b2f7',
 	tabId: 'a77c0b6c-83c5-4275-baa9-9098994993f1',
 };
+
+export function acceptanceProviderVersion(
+	provider: keyof typeof TRANSLATION_PROVIDER_VERSIONS,
+	output: string
+): string {
+	// Preserve prerelease/build tags so a prerelease never becomes a tested release.
+	const version =
+		/(?:^|\s)(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?=\s|$)/.exec(
+			output
+		)?.[1] ?? '';
+	const limitation = translationVersionLimitation(
+		provider,
+		version,
+		TRANSLATION_PROVIDER_VERSIONS[provider]
+	);
+	if (limitation?.severity === 'block') throw new Error(limitation.message);
+	return version;
+}
 
 export function validateAcceptanceInputs(
 	workspace: string,
@@ -200,9 +224,12 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 		wrappers[provider] = wrapper;
 	}
 	const versions: Record<string, string> = {};
-	for (const provider of ['claude-code', 'codex']) {
+	for (const provider of ['claude-code', 'codex'] as const) {
 		const probe = await execFileNoThrow(wrappers[provider], ['--version'], undefined, { env });
-		versions[provider] = /\d+\.\d+\.\d+/.exec(probe.stdout)?.[0] ?? '';
+		versions[provider] = acceptanceProviderVersion(
+			provider,
+			probe.exitCode === 0 ? probe.stdout : ''
+		);
 	}
 	const originalIdentity: TranslationIdentity = {
 		provider: 'claude-code',
@@ -240,7 +267,13 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 	let current: TranslationIdentity = { ...originalIdentity, accountRoot: claudeHome };
 	let nativeId = live.nativeId;
 	let nativeFile = sourceFile;
-	let knowledge: string | undefined;
+	// The isolated Claude account's own memory for the project: the one store both sides use.
+	const { directory: memory } = await resolveProjectMemory({
+		...originalIdentity,
+		accountRoot: claudeHome,
+		projectRoot: project,
+	});
+	if (!memory) throw new Error('The isolated project has no memory folder to share');
 	let committedOperation: string | undefined;
 	const evidence: Array<Record<string, unknown>> = [];
 	const assertOriginal = async (): Promise<void> => {
@@ -342,15 +375,19 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 			current = destination;
 			nativeId = result.mappings[0].destinationSessionId;
 			nativeFile = result.mappings[0].artifacts[0].path;
-			knowledge = journal.knowledgeDirectory;
+			const knowledge = buildProjectKnowledge({
+				resources: selectedResources,
+				destination: provider,
+				memoryDirectory: provider === 'claude-code' ? undefined : memory,
+			});
 			const turn = await planSessionTurn({
 				agentId: provider,
 				command: wrappers[provider],
 				cwd: project,
 				resumeSessionId: nativeId,
-				prompt: inputs.question,
+				prompt: bindProjectKnowledge(inputs.question, knowledge) ?? inputs.question,
 				readOnly: true,
-				envVars: { ...env, ...(knowledge && { [TRANSLATION_KNOWLEDGE_ENV_VAR]: knowledge }) },
+				envVars: env,
 			});
 			if (!turn.ok) throw new Error(turn.error);
 			const completed = await runToCompletion(turn.spec, {
@@ -362,46 +399,29 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 				throw new Error('Native continuation failed to recall the expected earlier fact');
 			if (completed.sessionId && completed.sessionId !== nativeId)
 				throw new Error('Continuation returned a different native identity');
-			// Isolated source-only memory delta. It is supplied through the actual launch binding on the next native continuation.
-			if (provider === 'codex' && evidence.length === 0 && knowledge) {
-				const topic = path.join(knowledge, 'memory', 'acceptance-delta.md');
-				await fs.mkdir(path.dirname(topic), { recursive: true });
-				await fs.writeFile(topic, 'Isolated acceptance memory: violet heron.\n');
-				const index = path.join(knowledge, 'memory', 'MEMORY.md');
-				await fs.appendFile(index, '\n[Isolated acceptance memory](acceptance-delta.md)\n');
-				journal.checkpoint!.resources = [
-					...selectedResources,
-					{
-						id: translationHash(topic),
-						kind: 'memory',
-						sourcePath: topic,
-						relativePath: 'memory/acceptance-delta.md',
-						sha256: translationHash(await fs.readFile(topic)),
-						bytesBase64: (await fs.readFile(topic)).toString('base64'),
-						scope: 'project',
-					},
-				];
-				for (const artifact of journal.checkpoint!.resources) {
-					const file = path.join(knowledge, artifact.relativePath);
-					try {
-						const bytes = await fs.readFile(file);
-						artifact.bytesBase64 = bytes.toString('base64');
-						artifact.sha256 = translationHash(bytes);
-					} catch {
-						/* Non-memory native resources retain their archived bodies. */
-					}
-				}
-				await archive.saveCheckpoint('isolated-guinea-pig', journal.checkpoint!);
+			// A memory saved while Codex is active. Claude must find it on the way back, and
+			// Codex again after that, with nothing copied in between.
+			if (provider === 'codex' && evidence.length === 0) {
+				await fs.mkdir(memory, { recursive: true });
+				await fs.writeFile(
+					path.join(memory, 'acceptance-delta.md'),
+					'Isolated acceptance memory: violet heron.\n'
+				);
+				await fs.appendFile(
+					path.join(memory, 'MEMORY.md'),
+					'\n[Isolated acceptance memory](acceptance-delta.md)\n'
+				);
 			}
-			if (evidence.length > 0 && knowledge) {
+			if (evidence.length > 0) {
+				const question = 'Read the isolated project memory and report the acceptance memory value.';
 				const memoryTurn = await planSessionTurn({
 					agentId: provider,
 					command: wrappers[provider],
 					cwd: project,
 					resumeSessionId: nativeId,
-					prompt: 'Read the isolated project memory and report the acceptance memory value.',
+					prompt: bindProjectKnowledge(question, knowledge) ?? question,
 					readOnly: true,
-					envVars: { ...env, [TRANSLATION_KNOWLEDGE_ENV_VAR]: knowledge },
+					envVars: env,
 				});
 				if (!memoryTurn.ok) throw new Error(memoryTurn.error);
 				const memoryResult = await runToCompletion(memoryTurn.spec, {

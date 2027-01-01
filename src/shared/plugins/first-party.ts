@@ -1202,9 +1202,10 @@ export const QUICK_CHAT_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	usage: {
 		overview: [
 			'Press the Quick Chat hotkey (Option+Space on macOS, Alt+Space on Windows and Linux, by default) anywhere on your computer. A small window opens on top of whatever you are doing, ready to type. Press the hotkey again, or Escape, to put it away. Your conversation is still there the next time you open it.',
-			"Every message runs in a real AI tab on the agent you choose, so it uses that agent's provider, model, working directory, and history rules. Pick the agent below, or switch it from the window itself.",
+			"Every message runs in a real AI tab on the agent you choose, so it uses that agent's provider, working directory, and history rules. It answers on a light model at low effort, so replies come back fast; pick another below. Pick the agent below, or switch it from the window itself.",
 			'Each message finds its own tab. One about a subject an open tab already holds goes to that tab, one that picks up a conversation you closed in the last two weeks reopens it, and a new subject starts a new tab. A pill under the message names the tab; click it to open that tab in Maestro. You can send the next message before the last is answered.',
-			'A message for a tab that is mid-reply waits in the queue and shows Queued. Click "Send to a new tab" beside it to run it in a new tab now instead.',
+			'You do not have to wait for an answer to ask the next question. A message sent while the chat is mid-reply runs in parallel, and each answer appears under its own question, then joins the tab the chat is in, so the conversation stays in one place. A follow-up on an answer still being written waits for that answer.',
+			'When the chat is in a tab you already had open, a message sent mid-reply waits there instead and shows Queued. Click "Send to a new tab" beside it to run it in a new tab now.',
 			'A tab the chat creates is ephemeral by default: hidden, and deleted when you start a new chat. A kept chat leaves its tabs on the agent after you move on. Flip between the two with the bookmark in the window; the setting below picks the default. Tabs you already had are never hidden or deleted.',
 		],
 		access: [
@@ -1393,24 +1394,26 @@ export const THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 };
 
 /**
- * Dataview renders Obsidian Dataview queries wherever Maestro shows an agent's
- * notes or messages. The index of each vault root lives in the main process
- * (`src/main/dataview/`), next to the query engine, and exists only while the
- * flag is on: turning it off disposes every index, watcher, and poller.
+ * Obsidian Compatibility: Dataview, DataviewJS, and Obsidian Tasks in an agent's
+ * notes, note embeds, hidden comments, Open in Obsidian, and the Tasks window. It
+ * shipped as "Dataview", so its id, flag, settings namespace, and CLI verb keep that
+ * name: saved settings and scripts use them. The index of each vault root lives in
+ * the main process (`src/main/dataview/`), next to the query engine, and exists only
+ * while the flag is on: turning it off disposes every index, watcher, and poller.
  */
 export const DATAVIEW_FIRST_PARTY_PLUGIN_ID = 'com.maestro.dataview';
 
 export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	id: DATAVIEW_FIRST_PARTY_PLUGIN_ID,
-	name: 'Dataview',
+	name: 'Obsidian Compatibility',
 	description:
-		'Render Obsidian Dataview queries as live tables, lists, and task lists in notes, the Document Graph, and chat.',
+		'Use your Obsidian vault in Maestro: Dataview, DataviewJS, and Tasks blocks render live, embedded notes show in place, comments stay hidden, and the Tasks window lists every task in the vault.',
 	firstParty: true,
 	category: 'data',
 	permissions: [
 		{
 			capability: 'settings:read',
-			reason: 'Re-read the Dataview Encore flag and the DataviewJS trust settings.',
+			reason: 'Re-read this Encore flag and the DataviewJS trust settings.',
 		},
 		{
 			// Unscoped by necessity: a vault root is whatever folder holds the
@@ -1441,21 +1444,37 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	],
 	usage: {
 		overview: [
-			'Write a `dataview` code block in a note, as you would in Obsidian, and File Preview and the Auto Run preview render its result as a table, a list, or a task list instead of code. Inline `= expr` code spans render their value.',
+			'Dataview: write a `dataview` code block in a note, as you would in Obsidian, and Maestro renders its result as a table, a list, or a task list instead of code. Inline `= expr` code spans render their value.',
+			'DataviewJS: `dataviewjs` blocks and inline `$= expr` spans run in an isolated sandbox, with the documented `dv` API.',
+			'Tasks: `tasks` blocks from the Obsidian Tasks plugin render their matching tasks, and the Tasks window lists every task in the vault, with filters for status, due date, path, and tag.',
+			'Notes read as they do in Obsidian: `![[Note]]`, `![[Note#Heading]]`, and `![[Note#^block]]` show the embedded text in place, `%%comments%%` stay hidden, and Open in Obsidian on a file menu hands the note to the app.',
 			'Queries run against the vault the note sits in: the nearest folder above it that holds `.obsidian/`, or the agent folder when there is none. Results refresh as notes change, links open the note they name, and task checkboxes tick the task in its own file.',
+		],
+		access: [
+			{
+				label: 'Open the Tasks window',
+				shortcutId: 'taskBrowser',
+				commandPalette: 'Tasks',
+				menu: 'Tasks in the Left Bar hamburger menu',
+			},
 		],
 		agentCommands: [
 			{ label: 'Run every query in a note', command: 'maestro-cli dataview query <file>' },
 			{
+				label: "List the vault's overdue tasks",
+				command: 'maestro-cli dataview tasks --due overdue',
+			},
+			{
 				label: 'Run an ad-hoc query against a note',
 				command: 'maestro-cli dataview eval <file> "LIST FROM #meeting"',
 			},
+			{ label: 'Open a note in Obsidian', command: 'maestro-cli dataview open <file>' },
 			{ label: 'Check the index of a vault', command: 'maestro-cli dataview index status' },
 		],
 		notes: [
-			'Agent chat messages never run queries. A query an agent shows you stays code.',
+			'Queries in agent messages render too, in a frame with a Result and a Source view. A DataviewJS script in a message always waits for Run once, even in a trusted vault.',
 			'DataviewJS runs code from your notes, so it is off until you turn it on below, and a vault has to be trusted before any script in it runs.',
-			'Turning this off stops every index and watcher. Dataview blocks render as plain code again.',
+			'Turning this off stops every index and watcher and removes the Tasks window. Dataview, DataviewJS, and Tasks blocks render as plain code again.',
 		],
 		docsSlug: 'dataview',
 	},

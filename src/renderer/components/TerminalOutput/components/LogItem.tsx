@@ -74,6 +74,41 @@ const OFFSCREEN_ROW_120 = offscreenRowStyle(120);
 const OFFSCREEN_ROW_80 = offscreenRowStyle(80);
 const OFFSCREEN_ROW_36 = offscreenRowStyle(36);
 
+/**
+ * The empty box that keeps a row's place until it is drawn (useDeferredRestoreRows).
+ * It must measure what the drawn row measures off screen, so it has the same
+ * estimate, padding and styling hooks: a different height moves the reader.
+ */
+export const DeferredLogRow = memo(function DeferredLogRow({
+	log,
+	index,
+}: {
+	log: LogEntry;
+	index: number;
+}): React.ReactElement {
+	// The same order LogItem picks its card in.
+	const isPill =
+		!log.shellCommand &&
+		!log.snoozeReturn &&
+		(!!log.delegation ||
+			!!log.contextCompaction ||
+			(log.source === 'user' && parseDispatchCallbackPrompt(log.text ?? '') !== null));
+	const isCard = isPill || !!log.shellCommand || !!log.snoozeReturn || !!log.retryOutageId;
+	const estimate = isPill ? 36 : log.snoozeReturn && !log.shellCommand ? 80 : 120;
+	return (
+		<div
+			className={`px-3 sm:px-6 ${isPill ? 'py-1.5' : 'py-2'}`}
+			data-log-index={index}
+			data-log-id={log.id}
+			data-log-role={isCard ? undefined : log.source === 'user' ? 'user' : 'agent'}
+			data-log-source={isCard ? undefined : log.source}
+			data-deferred-row
+			aria-hidden="true"
+			style={{ contain: 'size', containIntrinsicSize: `auto ${estimate}px` }}
+		/>
+	);
+});
+
 /** Only a chat that Pianola writes in ever needs it. */
 const PianolaMark = lazy(() =>
 	import('../../PianolaDashboard/PianolaMark').then((m) => ({ default: m.PianolaMark }))
@@ -733,6 +768,16 @@ const LogItemInner = memo(
 			</>
 		);
 
+		const isStudioOrdinaryReply =
+			studio &&
+			!isUserMessage &&
+			isAIMode &&
+			!crossAgent &&
+			log.source !== 'tool' &&
+			log.source !== 'thinking' &&
+			log.source !== 'stderr' &&
+			log.source !== 'error';
+
 		return (
 			<div
 				ref={logItemRef}
@@ -754,6 +799,9 @@ const LogItemInner = memo(
 				// Styling hooks only (studio.css): who spoke, the bubble, and the time gutter.
 				data-log-role={isUserMessage ? 'user' : 'agent'}
 				data-log-source={log.source}
+				data-studio-reply={isStudioOrdinaryReply || undefined}
+				data-studio-attributed={(isStudioOrdinaryReply && Boolean(turnPills)) || undefined}
+				data-stitched-steer={isStitchedSteer || undefined}
 				// PERF: the transcript is not virtualized, so every message stays in the
 				// DOM. content-visibility:auto lets the browser skip style/layout/paint for
 				// off-screen rows (the dominant scroll cost - a huge static layer tree the
@@ -1036,9 +1084,9 @@ const LogItemInner = memo(
 								borderColor: theme.colors.accent,
 							}}
 						>
-							<div className="flex items-start gap-2">
+							<div className="flex phone:flex-wrap items-start gap-2">
 								<span
-									className="px-1.5 py-0.5 rounded shrink-0"
+									className="px-1.5 py-0.5 rounded shrink-0 max-w-full truncate"
 									data-log-tag
 									style={{
 										backgroundColor: `${theme.colors.accent}30`,
@@ -1067,7 +1115,7 @@ const LogItemInner = memo(
 									</span>
 								)}
 								<span
-									className="break-words whitespace-pre-wrap opacity-80"
+									className="min-w-0 break-words whitespace-pre-wrap opacity-80"
 									style={{ color: theme.colors.textMain }}
 								>
 									{log.text}

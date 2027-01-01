@@ -225,6 +225,7 @@ describe('AgentRunCaptureService.captureSpawn', () => {
 		['x-terminal-y', 'terminal session'],
 		['sess-terminal', 'legacy -terminal suffix'],
 		['group-chat-z', 'group-chat session'],
+		['groomer-z', 'one-shot background turn'],
 	])('captures nothing for %s (%s)', (sessionId) => {
 		const created = service.captureSpawn({ sessionId, toolType: 'claude', cwd: '/r' });
 		expect(created).toBeUndefined();
@@ -399,6 +400,7 @@ describe('AgentRunCaptureService.captureExit', () => {
 	it.each([
 		['x-terminal-y', 'run-term'],
 		['group-chat-z', 'run-gc'],
+		['groomer-z', 'run-bg'],
 	])('settles nothing at exit for filtered session %s', async (sessionId, runId) => {
 		store.seed(baseRun({ id: runId, sessionId, status: 'running', createdAt: 1000 }));
 		store.clock.t = 9999;

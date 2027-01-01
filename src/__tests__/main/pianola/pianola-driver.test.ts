@@ -338,6 +338,31 @@ describe('keeping an agent going', () => {
 		}
 	});
 
+	it('calls onUnread for every waiting turn during a single reader outage while notifying readerDown once', async () => {
+		vi.useFakeTimers();
+		try {
+			const r1 = finished('d1');
+			const r2 = { ...finished('d2'), tabId: 't2' };
+			const { actions } = setUp({ reply: 'Still open.', reading: null });
+			const first = actions.context()!;
+			const onUnread = vi.fn();
+			const driver = new PianolaDriver({
+				...actions,
+				onUnread,
+				context: (id) => ({ ...first, record: id === 'd1' ? r1 : r2 }),
+				decisions: () => [r1, r2],
+			});
+			driver.take('d1');
+			driver.take('d2');
+			await vi.advanceTimersByTimeAsync(10);
+			expect(onUnread).toHaveBeenCalledTimes(2);
+			expect(onUnread.mock.calls.map(([rec]) => rec.id)).toEqual(['d1', 'd2']);
+			expect(actions.readerDown).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('answers a turn nobody holds after a restart, once, and gives it to the person when it cannot', async () => {
 		const open = setUp({ reply: 'The first part is in.' });
 		await open.driver.resume();
@@ -525,5 +550,46 @@ describe('which model reads', () => {
 			manager
 		);
 		expect(local).toEqual({ mode: 'local', model: 'qwen3', endpoint: 'http://127.0.0.1:11434' });
+		expect(
+			resolveReaderChoice({ mode: 'strong' }, { toolType: 'omp', customModel: 'anthropic/claude' })
+		).toMatchObject({ model: 'anthropic/claude-opus-4-6' });
+	});
+
+	it('treats TDD code-edit plus retest turns as progress and injects bounded advisory memory', async () => {
+		const prevFail = {
+			...finished('prev'),
+			timestamp: at(5),
+			dispatched: true,
+			decision: { action: 'auto_answer', answer: 'Fix test', matchedRuleId: null, reason: '' },
+			drive: {
+				version: 1,
+				outcome: 'send',
+				kind: 'continue',
+				reason: '',
+				progressed: true,
+				failing: 'npm test',
+			},
+		} as PianolaDecisionRecord;
+		const { actions, driver } = setUp({
+			reply: 'Fixed 3 tests, 1 remaining.',
+			did: [edited('/p/a.ts'), ran('npm test', '1 failed', true)],
+			log: [prevFail],
+		});
+		const recall = vi.fn(async () => 'Prefer bun over npm in this repo.');
+		const driverWithMemory = new PianolaDriver({ ...actions, recall });
+		driverWithMemory.take('d');
+		await vi.waitFor(() => expect(actions.send).toHaveBeenCalledTimes(1));
+		expect(recall).toHaveBeenCalledWith('Fix it.\nAdd a test.', '/p');
+		expect(actions.read).toHaveBeenCalledWith(
+			expect.objectContaining({ memories: 'Prefer bun over npm in this repo.' }),
+			expect.anything()
+		);
+		expect(actions.send).toHaveBeenCalledWith(
+			'd',
+			expect.any(String),
+			expect.objectContaining({ progressed: true, edited: true, failing: 'npm test' }),
+			false
+		);
+		void driver;
 	});
 });

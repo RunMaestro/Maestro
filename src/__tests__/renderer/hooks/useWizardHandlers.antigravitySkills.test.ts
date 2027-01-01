@@ -82,6 +82,7 @@ const createMockDeps = (): UseWizardHandlersDeps => ({
 		getStateForTab: vi.fn(() => undefined),
 		isWizardActiveForTab: vi.fn(() => false),
 		selectWizardTab: vi.fn(),
+		wizardActiveTabs: new Map(),
 		startWizard: vi.fn(),
 		endWizard: vi.fn().mockResolvedValue(null),
 		sendMessage: vi.fn().mockResolvedValue(undefined),

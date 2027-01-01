@@ -19,6 +19,7 @@
  * flight wins.
  */
 
+import { tabHasTranscript } from '../../shared/parkedTranscript';
 import type { LogEntry, Session, UnifiedTabRef } from '../types';
 import { updateAiTab, updateFileTab, useSessionStore } from '../stores/sessionStore';
 import { notifyToast } from '../stores/notificationStore';
@@ -29,6 +30,7 @@ import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 import { hostedTargetOf } from './hostedTurns';
 import {
+	liveTabBinding,
 	loadResumableSession,
 	matchesNativeSessionBinding,
 	resumeSelectionKey,
@@ -57,7 +59,7 @@ export function needsReopenedTabContent(session: Session, ref: UnifiedTabRef): b
 		// conversation" note into the tab.
 		if (hostedTargetOf(session)) return false;
 		const tab = session.aiTabs?.find((item) => item.id === ref.id);
-		return !!tab && (tab.logs?.length ?? 0) === 0 && !!tab.agentSessionId;
+		return !!tab && !tabHasTranscript(tab) && !!tab.agentSessionId;
 	}
 	if (ref.type === 'file') {
 		const tab = session.filePreviewTabs?.find((item) => item.id === ref.id);
@@ -88,7 +90,8 @@ async function loadAiTranscript(
 	const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(session);
 	if (!projectPathForSessions) return 'skipped';
 
-	const binding = tab.nativeSessionBinding;
+	// A tab moved between providers carries an `unknown` stamp, which a scoped read always refuses.
+	const binding = liveTabBinding(session, tab);
 	const selectionKey = binding === undefined ? undefined : resumeSelectionKey(session);
 	const resumable = await loadResumableSession({
 		...(binding !== undefined
@@ -107,7 +110,10 @@ async function loadAiTranscript(
 		(!current ||
 			resumeSelectionKey(current) !== selectionKey ||
 			!matchesNativeSessionBinding(
-				current.aiTabs.find((item) => item.id === tabId)?.nativeSessionBinding,
+				liveTabBinding(
+					current,
+					current.aiTabs.find((item) => item.id === tabId)
+				),
 				binding
 			))
 	)
@@ -127,7 +133,7 @@ async function loadAiTranscript(
 	// copy only fills in when it does not (an entry stored before pins existed).
 	const storedPins = resumable?.pinnedMessages ?? [];
 	updateAiTab(sessionId, tabId, (current) => {
-		if (current.logs.length > 0) return current;
+		if (tabHasTranscript(current)) return current;
 		const adoptPins = !current.pinnedMessages?.length && storedPins.length > 0;
 		return { ...current, logs: messages, ...(adoptPins ? { pinnedMessages: storedPins } : {}) };
 	});

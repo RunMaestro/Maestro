@@ -116,11 +116,11 @@ export function resilienceEnabled(configured: boolean | undefined): boolean {
  * Copilot CLI also lives here: even when its underlying model is Claude Sonnet,
  * Copilot's own usage reporting (`session.shutdown.modelMetrics.<model>.usage`)
  * normalizes `inputTokens` as a CUMULATIVE figure that already includes cached
- * input, with `cacheReadTokens` reported as a subset for display only. Treating
- * Copilot as Claude-style would double-count the cached portion every time the
- * gauge is computed. We surface `currentTokens` (the live context-window state
- * Copilot reports) as `inputTokens`; the combined formula then yields a
- * reasonable approximation without re-adding the cache subset.
+ * input: `cacheReadTokens` and `cacheWriteTokens` are both subsets of it.
+ * Treating Copilot as Claude-style would double-count the cached portion every
+ * time the gauge is computed. `splitCopilotInput` takes the writes out, so the
+ * combined formula counts each token once; at the end of a turn the same split
+ * is applied to `currentTokens`, the live context-window state Copilot reports.
  *
  * NOTE: This is kept as a static set for cross-process use (shared/).
  * The canonical flag is `usesCombinedContextWindow` in AgentCapabilities.

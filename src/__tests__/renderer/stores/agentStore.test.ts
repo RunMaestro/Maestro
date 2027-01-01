@@ -332,6 +332,19 @@ describe('agentStore', () => {
 			expect(getSession().aiTabs[0].agentError).toBeUndefined();
 		});
 
+		it('leaves the agent busy while a terminal command runs', () => {
+			seedTabSession(
+				{ agentError: { type: 'network_error', message: 'timeout' } as any },
+				{ state: 'busy', busySource: 'terminal' }
+			);
+
+			useAgentStore.getState().clearAgentError('session-1', 'tab-1');
+
+			expect(getSession().aiTabs[0].agentError).toBeUndefined();
+			expect(getSession().state).toBe('busy');
+			expect(getSession().busySource).toBe('terminal');
+		});
+
 		it('calls window.maestro.agentError.clearError IPC', () => {
 			seedSession({ state: 'error' });
 
@@ -1163,7 +1176,7 @@ describe('agentStore', () => {
 		);
 
 		it.each(['user', 'auto', undefined] as const)(
-			'preserves queued message and command provenance %s without promoting unknown callers',
+			'names the queued item on a message and a command turn, and keeps its provenance %s',
 			async (querySource) => {
 				seedSession();
 				const deps = {
@@ -1179,9 +1192,11 @@ describe('agentStore', () => {
 				};
 				for (const type of ['message', 'command'] as const) {
 					mockSpawn.mockClear();
-					await processItem({ type, command: '/read', querySource }, deps);
+					await processItem({ id: `queued-${type}`, type, command: '/read', querySource }, deps);
 					expect(mockSpawn).toHaveBeenCalledTimes(1);
 					expect(mockSpawn.mock.calls[0][0].querySource).toBe(querySource);
+					// A `--notify-on-complete` callback waits for the turn that names its item.
+					expect(mockSpawn.mock.calls[0][0].queueItemId).toBe(`queued-${type}`);
 				}
 			}
 		);
@@ -1208,6 +1223,7 @@ describe('agentStore', () => {
 			expect(mockSpawn).toHaveBeenCalledWith(
 				expect.objectContaining({
 					sessionId: 'session-1-ai-tab-1',
+					queueItemId: item.id,
 					transcriptBoundaryId: 'submitted',
 					toolType: 'claude-code',
 					prompt: 'Build the feature',
@@ -1585,6 +1601,15 @@ describe('agentStore', () => {
 			await processItem({ tabId: 'tab-1', text: 'email ops@example.com' });
 
 			expect(dispatchCrossAgentMentionsForMessage).not.toHaveBeenCalled();
+		});
+
+		it('sends a slash command as typed, and keeps the merged context for the next message', async () => {
+			seedTabSession({ pendingMergedContext: '# Prior Conversation' });
+
+			await processItem({ tabId: 'tab-1', text: '/compact' });
+
+			expect(mockSpawn).toHaveBeenCalledWith(expect.objectContaining({ prompt: '/compact' }));
+			expect(getSession().aiTabs[0].pendingMergedContext).toBe('# Prior Conversation');
 		});
 
 		it('prepends and clears the tab pendingMergedContext (session recovery sent while queued)', async () => {

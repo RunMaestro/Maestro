@@ -404,6 +404,7 @@ export function WizardResumeModal({
 
 					{/* Keyboard hints */}
 					<p
+						data-shortcut-hint=""
 						className="text-xs pt-2 flex items-center justify-center gap-1.5 flex-wrap"
 						style={{ color: theme.colors.textDim }}
 					>

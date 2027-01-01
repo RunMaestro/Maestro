@@ -12,7 +12,11 @@ export interface PianolaAttention {
 	seenAt: number | null;
 }
 
-export type PianolaAttentionChange = { dismiss: string } | { seenAt: number };
+export type PianolaAttentionChange =
+	| { dismiss: string }
+	| { dismissMany: string[] }
+	| { undismiss: string[] }
+	| { seenAt: number };
 
 export const NO_ATTENTION: PianolaAttention = { dismissed: {}, seenAt: null };
 
@@ -40,6 +44,14 @@ export function readPianolaAttention(raw: unknown): PianolaAttention {
 export function readPianolaAttentionChange(raw: unknown): PianolaAttentionChange | null {
 	if (!isRecord(raw)) return null;
 	if (isKey(raw.dismiss)) return { dismiss: raw.dismiss };
+	if (Array.isArray(raw.dismissMany)) {
+		const keys = raw.dismissMany.filter(isKey).slice(0, MAX_DISMISSED);
+		return keys.length > 0 ? { dismissMany: keys } : null;
+	}
+	if (Array.isArray(raw.undismiss)) {
+		const keys = raw.undismiss.filter(isKey).slice(0, MAX_DISMISSED);
+		return keys.length > 0 ? { undismiss: keys } : null;
+	}
 	return isTime(raw.seenAt) ? { seenAt: raw.seenAt } : null;
 }
 
@@ -48,10 +60,28 @@ export function applyPianolaAttention(
 	change: PianolaAttentionChange,
 	now: number
 ): PianolaAttention {
-	return 'seenAt' in change
-		? { ...state, seenAt: Math.min(now, Math.max(state.seenAt ?? 0, change.seenAt)) }
-		: readPianolaAttention({
-				...state,
-				dismissed: { ...state.dismissed, [change.dismiss]: now },
-			});
+	if ('seenAt' in change) {
+		return { ...state, seenAt: Math.min(now, Math.max(state.seenAt ?? 0, change.seenAt)) };
+	}
+	if ('undismiss' in change) {
+		const remove = new Set(change.undismiss);
+		const kept = Object.fromEntries(
+			Object.entries(state.dismissed).filter(([key]) => !remove.has(key))
+		);
+		return readPianolaAttention({
+			...state,
+			dismissed: kept,
+		});
+	}
+	if ('dismissMany' in change) {
+		const added = Object.fromEntries(change.dismissMany.map((key) => [key, now]));
+		return readPianolaAttention({
+			...state,
+			dismissed: { ...state.dismissed, ...added },
+		});
+	}
+	return readPianolaAttention({
+		...state,
+		dismissed: { ...state.dismissed, [change.dismiss]: now },
+	});
 }

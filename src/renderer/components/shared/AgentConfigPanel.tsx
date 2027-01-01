@@ -71,6 +71,7 @@ import {
 	type CodexCyberAccessProgram,
 	type CodexDaybreakControl,
 } from '../../../shared/codexCyberAccess';
+import { Checkbox } from '../ui/Checkbox';
 
 const MAESTRO_P_INSTALL_URL = 'https://runmaestro.ai/maestro-p/';
 
@@ -923,7 +924,7 @@ export function AgentConfigPanel({
 						</p>
 					</div>
 				)}
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-50 mt-2 break-words">
 					{ownCommand
 						? 'The program Maestro starts for this agent: a name on your PATH, or a full path.'
 						: `Path to the ${agent.binaryName} binary. Edit to override the auto-detected path.`}
@@ -984,7 +985,7 @@ export function AgentConfigPanel({
 						}}
 						theme={theme}
 					/>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						{CLAUDE_TOKEN_MODE_HINTS[displayClaudeTokenMode]}
 					</p>
 					{shownClaudeTokenModeRefusal && (
@@ -1032,7 +1033,7 @@ export function AgentConfigPanel({
 								className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono disabled:opacity-50"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 							/>
-							<p className="text-xs opacity-50 mt-2">{maestroPPathField.hint}</p>
+							<p className="text-xs opacity-50 mt-2 break-words">{maestroPPathField.hint}</p>
 						</div>
 					)}
 				</div>
@@ -1117,7 +1118,7 @@ export function AgentConfigPanel({
 						className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 					/>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						Runs as <span className="font-mono">{agent.command} run --agent &lt;name&gt;</span> so
 						this Maestro agent keeps that {getAgentDisplayName(agent.id)} agent&apos;s persona,
 						model, and instructions. Accepts plugin-provided agents (oh-my-opencode and friends),
@@ -1153,7 +1154,7 @@ export function AgentConfigPanel({
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 					/>
 				</div>
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-50 mt-2 break-words">
 					{ownCommand
 						? 'Passed to the program when it starts. Most agents need one to turn ACP on.'
 						: 'Additional CLI arguments appended to all calls to this agent'}
@@ -1185,7 +1186,7 @@ export function AgentConfigPanel({
 						BUILT_IN_ENV_VARS.map((envVar) => (
 							<div
 								key={envVar.key}
-								className="flex gap-2 items-center rounded px-2 py-1.5"
+								className="flex phone:flex-wrap gap-2 items-center rounded px-2 py-1.5"
 								style={{ backgroundColor: theme.colors.bgActivity }}
 							>
 								<div
@@ -1318,7 +1319,7 @@ export function AgentConfigPanel({
 						</button>
 					)}
 				</div>
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-50 mt-2 break-words">
 					Agent-specific environment variables (overrides global environment variables from
 					Settings). These are passed to all calls to this agent.
 				</p>
@@ -1386,16 +1387,14 @@ export function AgentConfigPanel({
 									className="flex items-center gap-2 cursor-pointer"
 									onClick={(e) => e.stopPropagation()}
 								>
-									<input
-										type="checkbox"
+									<Checkbox
+										theme={theme}
 										checked={agentConfig[option.key] ?? option.default}
-										onChange={(e) => {
-											onConfigChange(option.key, e.target.checked);
+										onChange={(on) => {
+											onConfigChange(option.key, on);
 											// Immediately persist checkbox changes
-											callOnConfigBlurSafely(option.key, e.target.checked);
+											callOnConfigBlurSafely(option.key, on);
 										}}
-										className="w-4 h-4"
-										style={{ accentColor: theme.colors.accent }}
 									/>
 									<span className="text-xs" style={{ color: theme.colors.textMain }}>
 										Enabled
@@ -1470,7 +1469,7 @@ export function AgentConfigPanel({
 									{codexModelIssue}
 								</p>
 							)}
-							<p className="text-xs opacity-50 mt-2">{option.description}</p>
+							<p className="text-xs opacity-50 mt-2 break-words">{option.description}</p>
 						</fieldset>
 					);
 				})}
@@ -1570,19 +1569,17 @@ export function AgentConfigPanel({
 						className="flex items-center gap-2 cursor-pointer"
 						onClick={(e) => e.stopPropagation()}
 					>
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={codexAutoResetOnExhaustion}
-							onChange={(e) => onCodexAutoResetChange(e.target.checked)}
-							className="w-4 h-4"
-							style={{ accentColor: theme.colors.accent }}
+							onChange={onCodexAutoResetChange}
 							aria-label="Automatically redeem a reset credit when usage limits are hit"
 						/>
 						<span className="text-xs" style={{ color: theme.colors.textMain }}>
 							Redeem a reset credit when this agent hits its usage limit
 						</span>
 					</label>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						Off by default. Reset credits are granted by OpenAI, are limited, expire, and cannot be
 						refunded - so Maestro only spends one when the account is actually blocked and the reset
 						would take effect. Manage them under Usage Dashboard - Provider Usage.

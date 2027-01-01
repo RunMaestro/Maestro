@@ -58,6 +58,11 @@ describe('parseCookies / readSessionCookie', () => {
 		expect(readSessionCookie(req({ cookie: 'x=1; maestro_web_session=sid' }))).toBe('sid');
 		expect(readSessionCookie(req({}))).toBeUndefined();
 	});
+
+	it('prefers the HTTPS session when the HTTP one on the same host comes along', () => {
+		const cookie = 'maestro_web_session=http; maestro_web_session_tls=tls';
+		expect(readSessionCookie(req({ cookie }))).toBe('tls');
+	});
 });
 
 describe('isCliRequest', () => {
@@ -97,6 +102,20 @@ describe('resolveWebRequestAuth / isWebRequestAuthorized', () => {
 		expect(auth.user).toEqual(user);
 		expect(auth.sessionId).toBe('sid');
 		expect(isWebRequestAuthorized(auth)).toBe(true);
+	});
+
+	it('keeps the user signed in when a page on another port plants a session cookie', () => {
+		const user = { id: 'u1', username: 'user', displayName: 'User' };
+		sessions.set('real', user);
+		for (const cookie of [
+			// Browsers send the cookie for `/` after the one for our own path.
+			'maestro_web_session=real; maestro_web_session=planted',
+			'maestro_web_session=real; maestro_web_session_tls=planted',
+		])
+			expect(resolveWebRequestAuth(req({ cookie }))).toMatchObject({
+				user,
+				sessionId: 'real',
+			});
 	});
 
 	it('reports no sessionId for a cookie that resolves to nobody', () => {

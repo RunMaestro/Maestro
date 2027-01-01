@@ -1,5 +1,6 @@
 /** The driver wired to this desktop: its stores, its model and its way to send. */
 
+import { BrowserWindow } from 'electron';
 import { isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { stripMarkdown } from '../../shared/markdown';
 import {
@@ -15,9 +16,26 @@ import {
 	unreadTexts,
 	type PianolaInstructions,
 } from '../../shared/pianola/turn/instructions';
-import { pianolaScopeSnapshotFromDesktop } from '../../shared/pianola/pianola-scope-cycle';
+import {
+	pianolaScopeBindingFingerprint,
+	pianolaScopeConfigurationFingerprint,
+	pianolaScopeSnapshotFromDesktop,
+} from '../../shared/pianola/pianola-scope-cycle';
+import {
+	isPianolaWatchSelection,
+	resolvePianolaScopeOwnership,
+} from '../../shared/pianola/pianola-scope';
+import { classifyTurnEnd } from '../../shared/pianola/pianola-classifier';
+import { PIANOLA_DRIVE_REASON } from '../../shared/pianola/pianola-watcher';
+import { generateUUID } from '../../shared/uuid';
+import type { PianolaMessage } from '../../shared/pianola/types';
+import { withStoredTranscriptSync } from '../storage/parked-transcript-store';
+import { getStatsDB } from '../stats';
+import { isStatsCollectionEnabled } from '../stats/utils';
+import type { PianolaOutcome } from '../../shared/stats-types';
 import { getSessionsStore, getSettingsStore } from '../stores';
 import { logger } from '../utils/logger';
+import { createSafeSend } from '../utils/safe-send';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
 import { awaitsDriver, PianolaDriver, type ChatRow, type DriverContext } from './pianola-driver';
 import { stoppedCommand } from './pianola-driven-turn';
@@ -30,14 +48,21 @@ import {
 import { outcomeFor, type OutcomeRow } from './pianola-outcomes';
 import { getPrompt } from '../prompt-manager';
 import { readInstructions, writeReading } from './pianola-instructions-store';
+import { getPianolaMemory } from './memory-host';
+import type { MemoryPacket } from '../../shared/pianola/memory';
 import { describeFinished, FinishedNotices } from './pianola-notices';
+import { maybePollDrivenPullRequests } from './pianola-pr-watch';
 import * as store from './pianola-store-main';
 import {
 	askReader,
+	clearReaderProblem,
 	createTurnReader,
+	PIANOLA_READER_SETTING,
 	readerState,
 	readReaderSetting,
+	testTurnReader,
 	type PianolaReaderState,
+	type PianolaReaderTestResult,
 	type TurnReaderDeps,
 } from './pianola-turn-reader';
 
@@ -61,6 +86,24 @@ export function configurePianolaDriver(deps: TurnReaderDeps): void {
 /** What reads finished turns, for the page to name and to warn about. */
 export const driverReaderState = (setting: unknown): PianolaReaderState =>
 	readerState(readerDeps?.choice() ?? null, readReaderSetting(setting));
+
+/** Clear any cached reader error after the owner switches models. */
+export function clearDriverReaderProblem(): void {
+	clearReaderProblem();
+}
+
+/** Verify the configured turn reader responds with valid JSON without affecting any agent. */
+export async function testDriverReader(): Promise<PianolaReaderTestResult> {
+	if (!readerDeps) {
+		return {
+			ok: false,
+			readerName: null,
+			latencyMs: 0,
+			error: 'Turn reader is not configured yet.',
+		};
+	}
+	return testTurnReader(readerDeps);
+}
 
 let checking: Promise<PianolaInstructions> | null = null;
 
@@ -114,7 +157,7 @@ const chatsOfPianola = (): OutcomeRow[][] =>
 		.filter((agent) => agent.isPianola)
 		.flatMap((agent) =>
 			((agent.aiTabs ?? []) as { id: string; logs?: OutcomeRow[] }[]).map((tab) => {
-				const stored = tab.logs ?? [];
+				const stored = withStoredTranscriptSync(tab).logs ?? [];
 				const live: OutcomeRow[] =
 					callbacks.getStoredSessionHistory?.(tab.id, {
 						currentTurn: true,
@@ -163,6 +206,30 @@ function context(decisionId: string, orphan = false): DriverContext | null {
 
 const PAUSED = 'Pianola was paused before it answered';
 
+/** Record one settled driven turn in SQLite usage stats and notify open dashboards. */
+function recordPianolaStat(record: PianolaDecisionRecord, outcome: PianolaOutcome): void {
+	try {
+		if (!isStatsCollectionEnabled(getSettingsStore())) return;
+		const db = getStatsDB();
+		if (!db.isReady()) return;
+		const agent = storedAgents().find((session) => session.id === record.agentId);
+		db.recordPianolaEvent({
+			id: record.id,
+			sessionId: record.agentId,
+			agentType: agent?.toolType ?? 'unknown',
+			outcome,
+			decidedAt: Date.now(),
+		});
+		if (typeof BrowserWindow?.getAllWindows === 'function') {
+			createSafeSend(() => BrowserWindow.getAllWindows())('stats:updated', 'pianola');
+		}
+	} catch (error) {
+		logger.debug('Pianola stat not recorded', '[PianolaDriver]', {
+			reason: error instanceof Error ? error.message : String(error),
+		});
+	}
+}
+
 async function send(
 	decisionId: string,
 	message: string,
@@ -176,7 +243,13 @@ async function send(
 				{ decisionId, answer: message },
 				{ kind: 'driver', drive }
 			);
-	if (outcome.status !== 'rejected') return null;
+	if (outcome.status !== 'rejected') {
+		if (outcome.status === 'accepted') {
+			const sentRecord = store.readDecisions().find((entry) => entry.id === decisionId);
+			if (sentRecord) recordPianolaStat(sentRecord, 'sent');
+		}
+		return null;
+	}
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
 	const list = store
 		.readSupervisorTargets()
@@ -214,12 +287,14 @@ async function send(
 			new Date().toISOString()
 		)
 	);
+	recordPianolaStat(record, 'superseded');
 	return null;
 }
 
 /** Said once, however many turns wait. */
 async function readerDown(reason: string): Promise<void> {
-	const { name, problem } = readerState(readerDeps?.choice() ?? null, { mode: 'strong' });
+	const setting = readReaderSetting(getSettingsStore().get(PIANOLA_READER_SETTING));
+	const { name, problem } = readerState(readerDeps?.choice() ?? null, setting);
 	await callbacks.notifyToast?.({
 		title: 'Pianola cannot read turns right now',
 		message: `${name ?? 'No model'}: ${(problem ?? reason).replace(/\.$/, '')}. Finished turns wait, nothing is sent and nothing is closed. Pianola tries again by itself.`,
@@ -313,18 +388,211 @@ async function notify(record: PianolaDecisionRecord, goal: string): Promise<void
 	});
 }
 
+const MEMORY_RECALL_TIMEOUT_MS = 2_000;
+
+async function recallDriverMemory(query: string, projectPath: string): Promise<string | undefined> {
+	try {
+		const host = getPianolaMemory();
+		const packet = await Promise.race([
+			host.request({
+				action: 'recall',
+				query: { query: query.slice(0, 1200), projectPath, limit: 5 },
+			}) as Promise<MemoryPacket | undefined>,
+			new Promise<undefined>((resolve) =>
+				setTimeout(() => resolve(undefined), MEMORY_RECALL_TIMEOUT_MS).unref?.()
+			),
+		]);
+		const context = packet?.context?.trim();
+		return context || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 function theDriver(native: Callbacks): PianolaDriver {
 	callbacks = native;
 	driver ??= new PianolaDriver({
 		context,
 		decisions: store.readDecisions,
 		send,
-		settle: (record) => store.appendDecisionAsync(record),
+		settle: async (record) => {
+			await store.appendDecisionAsync(record);
+			if (record.drive?.outcome === 'done') recordPianolaStat(record, 'done');
+			else if (record.drive?.outcome === 'person')
+				recordPianolaStat(record, record.drive.stop ? 'held' : 'person');
+		},
 		notify,
 		readerDown,
+		onUnread: (record) => recordPianolaStat(record, 'unavailable'),
+		recall: recallDriverMemory,
 		read: readerDeps ? createTurnReader(readerDeps) : async () => null,
 	});
 	return driver;
+}
+
+/** Result of an explicit owner-triggered sweep of pre-existing idle waiting chats. */
+export interface PianolaSweepResult {
+	queued: number;
+	skipped: number;
+	tabs: Array<{ agentId: string; tabId: string; decisionId: string }>;
+	errors?: Array<{ agentId: string; tabId: string; error: string }>;
+	reason?: string;
+}
+
+let sweepQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Scan all idle covered tabs in active driving scopes whose latest message is an
+ * unanswered assistant turn, create durable `reading` records, and queue them into
+ * the Pianola driver immediately through the stored-turn safety path.
+ *
+ * Calls are serialized so concurrent sweeps cannot queue duplicate reads for the
+ * same waiting turn before the first sweep persists its `reading` records.
+ */
+export function sweepWaitingChats(native: Callbacks): Promise<PianolaSweepResult> {
+	const run = sweepQueue.then(
+		() => sweepWaitingChatsLocked(native),
+		() => sweepWaitingChatsLocked(native)
+	);
+	sweepQueue = run.catch(() => undefined);
+	return run;
+}
+
+async function sweepWaitingChatsLocked(native: Callbacks): Promise<PianolaSweepResult> {
+	if (!isEncoreFeatureEnabled(getSettingsStore(), 'pianola')) {
+		return { queued: 0, skipped: 0, tabs: [], reason: 'Pianola is turned off.' };
+	}
+	if (!readerDeps) {
+		return { queued: 0, skipped: 0, tabs: [], reason: 'Turn reader is not configured yet.' };
+	}
+	const targets = store.readSupervisorTargets();
+	const scopeTargets = targets.flatMap((target) =>
+		isPianolaWatchSelection(target.selection) && target.managerAgentId
+			? [{ ...target, selection: target.selection, managerAgentId: target.managerAgentId }]
+			: []
+	);
+	const drivingScopes = new Map(
+		scopeTargets
+			.filter((target) => target.enabled && target.drive === true)
+			.map((target) => [target.id, target] as const)
+	);
+	if (drivingScopes.size === 0) {
+		return {
+			queued: 0,
+			skipped: 0,
+			tabs: [],
+			reason: 'Pianola is not driving any agents right now.',
+		};
+	}
+	const watchTargets = targets.filter((target) => target.kind === 'watch');
+	const snapshot = pianolaScopeSnapshotFromDesktop({
+		success: true,
+		...native.listDesktopSessions?.(),
+	});
+	const existing = store.readDecisions();
+	const queuedTabs: Array<{ agentId: string; tabId: string; decisionId: string }> = [];
+	const errors: Array<{ agentId: string; tabId: string; error: string }> = [];
+	let skipped = 0;
+
+	for (const tab of snapshot.tabs) {
+		if (tab.busy || tab.paused || tab.consult || tab.ephemeral) continue;
+		const owned = resolvePianolaScopeOwnership(tab, snapshot.owners, scopeTargets, watchTargets);
+		if (owned.kind !== 'scope') continue;
+		const scope = drivingScopes.get(owned.scopeId);
+		if (!scope) continue;
+		try {
+			const history = native.getStoredSessionHistory?.(tab.tabId);
+			const rows = history?.messages ?? [];
+			const lastRow = rows.at(-1);
+			if (!lastRow || lastRow.role !== 'assistant' || !lastRow.content.trim()) continue;
+			const lastUserIdx = rows.map((row) => row.role).lastIndexOf('user');
+			if (lastUserIdx < 0) continue;
+
+			const alreadyTracked = existing.some(
+				(entry) =>
+					!entry.dryRun &&
+					entry.agentId === tab.agentId &&
+					entry.tabId === tab.tabId &&
+					(entry.classification.evidence.messageId === lastRow.id ||
+						entry.lifecycle?.guard.cursor.id === lastRow.id) &&
+					entry.lifecycle?.delivery !== 'rejected'
+			);
+			if (alreadyTracked) {
+				skipped += 1;
+				continue;
+			}
+
+			const turnRows = rows.slice(lastUserIdx) as PianolaMessage[];
+			const classification = classifyTurnEnd(turnRows);
+			if (!classification) {
+				skipped += 1;
+				continue;
+			}
+
+			const owner = snapshot.owners.find((candidate) => candidate.id === tab.agentId);
+			const nowIso = new Date().toISOString();
+			const decisionId = generateUUID();
+			const record: PianolaDecisionRecord = {
+				id: decisionId,
+				timestamp: nowIso,
+				agentId: tab.agentId,
+				tabId: tab.tabId,
+				...(owner?.cwd ? { projectPath: owner.cwd } : {}),
+				classification,
+				decision: { action: 'escalate', matchedRuleId: null, reason: PIANOLA_DRIVE_REASON },
+				dispatched: false,
+				dryRun: false,
+				drive: { version: 1, outcome: 'reading', reason: PIANOLA_DRIVE_REASON },
+				lifecycle: {
+					version: 1,
+					guard: {
+						scopeId: scope.id,
+						configurationFingerprint: pianolaScopeConfigurationFingerprint(scope),
+						bindingFingerprint: pianolaScopeBindingFingerprint(scope, tab.agentId, snapshot.owners),
+						agentId: tab.agentId,
+						tabId: tab.tabId,
+						messageId: lastRow.id,
+						decisionId,
+						cursor: {
+							id: lastRow.id,
+							count: rows.length,
+							textLength: lastRow.content.length,
+						},
+					},
+					managerAgentId: scope.managerAgentId,
+					groupId: owner?.groupId ?? null,
+					status: 'mira_processing',
+					nextActor: 'manager',
+					nextAction: 'Read swept waiting turn',
+					phase: 'judgment',
+					delivery: 'not_sent',
+					updatedAt: nowIso,
+					deadlineAt: Date.now() + 10 * 60_000,
+					source: { kind: 'manager', actorId: scope.managerAgentId, timestamp: nowIso },
+				},
+			};
+			await store.appendDecisionAsync(record);
+			existing.push(record);
+			theDriver(native).takeOrphan(decisionId);
+			queuedTabs.push({ agentId: tab.agentId, tabId: tab.tabId, decisionId });
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			logger.warn('Skipped unreadable waiting chat during sweep', '[PianolaDriver]', {
+				agentId: tab.agentId,
+				tabId: tab.tabId,
+				reason: message,
+			});
+			errors.push({ agentId: tab.agentId, tabId: tab.tabId, error: message });
+			skipped += 1;
+		}
+	}
+
+	return {
+		queued: queuedTabs.length,
+		skipped,
+		tabs: queuedTabs,
+		...(errors.length > 0 ? { errors } : {}),
+	};
 }
 
 /** Read and settle one finished turn that was just handed over. */
@@ -350,4 +618,5 @@ export function resumeHandedTurns(native: Callbacks): void {
 		.catch((error: unknown) =>
 			logger.warn('Handed turns not taken up', '[PianolaDriver]', { reason: String(error) })
 		);
+	maybePollDrivenPullRequests(native, readerDeps);
 }

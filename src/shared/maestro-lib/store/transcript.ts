@@ -1,10 +1,11 @@
 /**
  * A tab's transcript, as it sits in `maestro-sessions.json`.
  *
- * Transcripts have no file of their own: each AI tab carries its entries in
- * `logs`, and the desktop persists the whole tab. So a transcript is read
- * through the sessions document (`readSessionsStore`), and this module only
- * names the entry shape and finds one tab's entries in it.
+ * Each AI tab carries its entries in `logs`, and the desktop persists the whole
+ * tab. So a transcript is read through the sessions document
+ * (`readSessionsStore`), and this module only names the entry shape and finds
+ * one tab's entries in it. The exception is an idle hidden tab, whose entries
+ * are parked in a file: unpark the tab first (`store/parked-transcripts.ts`).
  *
  * `LogEntryRecord` is the ON-DISK entry (gap L11: one transcript entry model
  * every surface shares, so each renders what the others wrote). The renderer's
@@ -68,6 +69,8 @@ export interface LogEntryRecord extends UnknownFields {
 	sentFrom?: string;
 	/** The words a person typed (`typedFields()`), on a message of theirs. */
 	typed?: true | string;
+	/** Decision id when Pianola sent this user entry automatically. */
+	byPianola?: string;
 	readOnly?: boolean;
 	/** A user message steered into the turn already running (`SteeredMessageHeader`). */
 	steered?: boolean;

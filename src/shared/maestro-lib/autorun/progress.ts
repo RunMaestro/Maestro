@@ -26,6 +26,9 @@ export interface AutoRunPause {
 }
 
 export interface AutoRunGoalProgress {
+	/** The goal and exit criteria as the user wrote them, when the host says. */
+	text?: string;
+	exitCriteria?: string;
 	/** Latest self-reported progress toward the goal, 0 to 100. */
 	percent?: number;
 	rationale?: string;
@@ -88,6 +91,8 @@ export function parseAutoRunProgress(raw: unknown): AutoRunProgress | null {
 	const goalPercent = asNumber(wire.goalProgress);
 	const goalIteration = asNumber(wire.goalIteration);
 	const goalRationale = asString(wire.goalRationale);
+	const goalText = asString(wire.goalText);
+	const goalExitCriteria = asString(wire.goalExitCriteria);
 
 	return {
 		isRunning: wire.isRunning === true,
@@ -124,6 +129,8 @@ export function parseAutoRunProgress(raw: unknown): AutoRunProgress | null {
 		...(goalMode
 			? {
 					goal: {
+						...(goalText ? { text: goalText } : {}),
+						...(goalExitCriteria ? { exitCriteria: goalExitCriteria } : {}),
 						...(goalPercent !== undefined ? { percent: goalPercent } : {}),
 						...(goalRationale ? { rationale: goalRationale } : {}),
 						...(goalIteration !== undefined ? { iteration: goalIteration } : {}),

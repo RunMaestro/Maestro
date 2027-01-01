@@ -1,10 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook, waitFor } from '@testing-library/react';
 import { useAgentErrorListener } from '../../../../../renderer/hooks/agent/internal/useAgentErrorListener';
+import { useAgentThinkingListener } from '../../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
+import { addAiTabToUnifiedHistory } from '../../../../../renderer/utils/tabHelpers';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
 import { DEFAULT_BATCH_STATE } from '../../../../../renderer/hooks/batch/batchReducer';
@@ -14,8 +16,8 @@ import {
 	cancelRetry,
 	cancelContextCompaction,
 	noteFailedTurnExited,
-	registerBatchResumer,
 	scheduleRetryForError,
+	clearRetryIfSettled,
 	retryNow,
 	getRetryEntry,
 	getOutage,
@@ -23,7 +25,12 @@ import {
 } from '../../../../../renderer/stores/retryStore';
 import { AGENT_MODES, createModeSession } from '../../../../helpers';
 import { getSessionSshRemoteId } from '../../../../../renderer/utils/sessionHelpers';
+import { registerBatchResumer } from '../../../../../renderer/services/batchResumer';
 import { useAgentStore } from '../../../../../renderer/stores/agentStore';
+import {
+	clearAutoResume,
+	useAutoRunResumeStore,
+} from '../../../../../renderer/stores/autoRunResumeStore';
 import { registerContextCompactionSpawner } from '../../../../../renderer/services/contextCompaction';
 import { useAuthOutageStore } from '../../../../../renderer/stores/authOutageStore';
 import { useGroupChatStore } from '../../../../../renderer/stores/groupChatStore';
@@ -265,6 +272,60 @@ describe('useAgentErrorListener', () => {
 
 	// An expired token downs every agent and pipeline on the provider at once,
 	// so it skips the generic error modal and goes straight to the login flow.
+	it('keeps what a tab closed mid-turn wrote before its turn failed', () => {
+		const row = (id: string) => ({ id, timestamp: 1, source: 'stdout' as const, text: id });
+		const closed = createMockAITab({ id: 'closed', state: 'busy', logs: [row('before')] });
+		const session = addAiTabToUnifiedHistory(
+			createMockSession({
+				id: 'sess-1',
+				aiTabs: [createMockAITab({ id: 'tab-1' })],
+				activeTabId: 'tab-1',
+				orphanedThinkingTabs: [{ ...closed, logs: [row('before'), row('after')] }],
+			}),
+			closed,
+			0
+		);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-1-ai-closed', { ...baseError, type: 'agent_crashed' });
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.orphanedThinkingTabs).toBeUndefined();
+		expect(updated.unifiedClosedTabHistory[0].tab).toMatchObject({
+			state: 'idle',
+			logs: [{ id: 'before' }, { id: 'after' }],
+		});
+	});
+
+	it('keeps thinking still in the batch when the turn of a closed tab fails', () => {
+		let onThinking: any;
+		(window as any).maestro.process = {
+			...mockProcess,
+			onThinkingChunk: (h: any) => ((onThinking = h), vi.fn()),
+		};
+		const closed = createMockAITab({ id: 'closed', state: 'busy', showThinking: 'sticky' });
+		const session = addAiTabToUnifiedHistory(
+			createMockSession({
+				id: 'sess-1',
+				aiTabs: [createMockAITab({ id: 'tab-1' })],
+				activeTabId: 'tab-1',
+				orphanedThinkingTabs: [closed],
+			}),
+			closed,
+			0
+		);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
+
+		renderHook(() => useAgentThinkingListener());
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		onThinking('sess-1-ai-closed', 'It is lunch.');
+		handler!('sess-1-ai-closed', { ...baseError, type: 'agent_crashed' });
+
+		const entry = useSessionStore.getState().sessions[0].unifiedClosedTabHistory[0];
+		expect(entry.tab).toMatchObject({ logs: [{ source: 'thinking', text: 'It is lunch.' }] });
+	});
+
 	it('routes auth_expired to the reauth modal instead of the agentError modal', () => {
 		const tab = createMockAITab({ id: 'tab-1' });
 		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
@@ -281,7 +342,7 @@ describe('useAgentErrorListener', () => {
 		expect(useSessionStore.getState().sessions[0].agentError?.type).toBe('auth_expired');
 		// The failing tab is recorded now so the resume can replay exactly it.
 		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toEqual([
-			{ sessionId: 'sess-1', tabIds: ['tab-1'] },
+			{ sessionId: 'sess-1', tabIds: ['tab-1'], lastFailureAt: expect.any(Number) },
 		]);
 	});
 
@@ -360,7 +421,9 @@ describe('useAgentErrorListener', () => {
 		const outage = useAuthOutageStore.getState().outages['claude-code'];
 		expect(outage.fromPipeline).toBe(true);
 		// A pipeline run owns no AI tab, so there is no turn to replay for it.
-		expect(outage.blocked).toEqual([{ sessionId: 'sess-1', tabIds: [] }]);
+		expect(outage.blocked).toEqual([
+			{ sessionId: 'sess-1', tabIds: [], lastFailureAt: expect.any(Number) },
+		]);
 	});
 
 	it('ignores a pipeline auth failure for an agent that no longer exists', () => {
@@ -673,6 +736,30 @@ describe('useAgentErrorListener', () => {
 		expect(deps.activeHiddenToolRef.current.has('sess-1:tab-1')).toBe(false);
 	});
 
+	it('leaves the prompt to the auto-retry instead of stashing it on the retry card', () => {
+		const tab = createMockAITab({
+			id: 'tab-retry',
+			logs: [{ id: 'log-user', timestamp: 100, source: 'user' as const, text: 'hi' }],
+		});
+		const session = createMockSession({
+			id: 'sess-retry',
+			aiTabs: [tab],
+			activeTabId: 'tab-retry',
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+		seedSnapshot('sess-retry', 'tab-retry');
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-retry-ai-tab-retry', overloadError);
+
+		const retryCard = useSessionStore
+			.getState()
+			.sessions[0].aiTabs[0].logs.find((l) => l.retryOutageId);
+		expect(retryCard).toBeDefined();
+		expect(retryCard?.recoveryAction).toBeUndefined();
+		cancelRetry('sess-retry', 'tab-retry');
+	});
+
 	it('seeds auto-resume metadata and stashes the last prompt on a limit error', async () => {
 		const getLimitResetAt = vi.fn().mockResolvedValue(1700000123456);
 		(window as any).maestro.agents = { getLimitResetAt };
@@ -898,42 +985,231 @@ describe('useAgentErrorListener', () => {
 		cancelRetry('sess-1', 'tab-1');
 	});
 
-	it('auto-continues an Auto Run batch (resumes instead of pausing for the user)', () => {
-		const tab = createMockAITab({ id: 'tab-1' });
-		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
-		useSessionStore.setState({ sessions: [session] } as any);
+	// Closing a tab mid-turn is fire-and-forget: its turn, and a retry of that
+	// turn, still run in the background on the parked tab (#2492).
+	describe('for a tab the user closed mid-turn', () => {
+		const realProcessQueuedItem = useAgentStore.getState().processQueuedItem;
 
-		// A running batch owns the turn; register the resume hook App normally wires.
+		afterEach(() => {
+			cancelRetry('sess-1', 'tab-1');
+			useAgentStore.setState({ processQueuedItem: realProcessQueuedItem });
+		});
+
+		function seedClosedTab(overrides: Record<string, unknown> = {}) {
+			const session = createMockSession({
+				id: 'sess-1',
+				aiTabs: [createMockAITab({ id: 'tab-open' })],
+				activeTabId: 'tab-open',
+				orphanedThinkingTabs: [
+					createMockAITab({ id: 'tab-1', state: 'busy', customModel: 'tab-model' }),
+				],
+				state: 'busy',
+				busySource: 'ai',
+				executionQueue: [],
+				...overrides,
+			});
+			useSessionStore.setState({ sessions: [session] } as any);
+		}
+
+		it('resends the message on that tab when the retry fires', async () => {
+			const processQueuedItem = vi.fn().mockResolvedValue(true);
+			useAgentStore.setState({ processQueuedItem });
+			seedClosedTab();
+			seedSnapshot('sess-1', 'tab-1');
+
+			renderHook(() => useAgentErrorListener(makeDeps()));
+			handler!('sess-1-ai-tab-1', overloadError);
+
+			// Still parked, with the outage card a reopened tab draws. It stays busy:
+			// the failed process has not exited yet, and its exit settles the tab.
+			const waiting = useSessionStore.getState().sessions[0];
+			const outageId = useRetryStore.getState().retries['sess-1:tab-1']?.outageId;
+			expect(waiting.orphanedThinkingTabs?.map((t) => [t.id, t.state])).toEqual([
+				['tab-1', 'busy'],
+			]);
+			expect(waiting.orphanedThinkingTabs?.[0].logs.map((l) => l.retryOutageId)).toEqual([
+				outageId,
+			]);
+			expect(waiting.aiTabs[0].logs).toEqual([]);
+
+			// The failed process exits: the exit listener parks the tab idle. Until then
+			// the retry waits, so two turns never run on one conversation.
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((s) => ({
+					...s,
+					state: 'idle',
+					orphanedThinkingTabs: s.orphanedThinkingTabs?.map((tab) => ({ ...tab, state: 'idle' })),
+				})),
+			}));
+
+			retryNow('sess-1', 'tab-1');
+			await waitFor(() => expect(processQueuedItem).toHaveBeenCalledTimes(1));
+
+			const [, item] = processQueuedItem.mock.calls[0];
+			expect(item).toMatchObject({ id: 'item-1', tabId: 'tab-1', text: 'hi' });
+			// The closed tab's own model, not the agent default.
+			expect(item.turnSettings.model).toBe('tab-model');
+			const resent = useSessionStore.getState().sessions[0];
+			expect(resent.orphanedThinkingTabs?.[0].state).toBe('busy');
+			expect(resent.aiTabs[0].state).toBe('idle');
+			expect(useRetryStore.getState().outages[outageId!]?.status).toBe('active');
+
+			// The resend answers: the outage ends and takes the tab's error with it.
+			expect(resent.orphanedThinkingTabs?.[0].agentError).toBeDefined();
+			clearRetryIfSettled('sess-1', 'tab-1');
+			expect(useRetryStore.getState().outages[outageId!]?.status).toBe('recovered');
+			expect(
+				useSessionStore.getState().sessions[0].orphanedThinkingTabs?.[0].agentError
+			).toBeUndefined();
+		});
+
+		it('keeps the tab for a follow-up still queued on it when the error is not retried', () => {
+			const followUp = {
+				id: 'item-2',
+				timestamp: 2,
+				tabId: 'tab-1',
+				type: 'message',
+				text: 'next',
+			};
+			seedClosedTab({ executionQueue: [followUp] });
+
+			renderHook(() => useAgentErrorListener(makeDeps()));
+			handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed', message: 'boom' });
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.orphanedThinkingTabs?.map((t) => t.id)).toEqual(['tab-1']);
+			expect(updated.orphanedThinkingTabs?.[0].logs.map((l) => l.text)).toEqual(['boom']);
+			// The user cannot see this tab, so its error does not block the agent.
+			expect(updated.state).toBe('busy');
+			expect(updated.agentError).toBeUndefined();
+		});
+
+		it('drops the tab when nothing is left to send on it', () => {
+			seedClosedTab();
+
+			renderHook(() => useAgentErrorListener(makeDeps()));
+			handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.orphanedThinkingTabs).toBeUndefined();
+			expect(updated.state).toBe('idle');
+		});
+	});
+
+	describe('while an Auto Run is running on the same agent', () => {
+		const policy = { delayMs: 60_000, maxAttempts: 3 };
 		const resumer = vi.fn();
-		registerBatchResumer(resumer);
-		const pauseBatchOnError = vi.fn();
-		const deps = {
-			...makeDeps(),
-			getBatchStateRef: {
-				current: () => ({
-					isRunning: true,
-					errorPaused: false,
-					documents: ['plan.md'],
-					currentDocumentIndex: 0,
-				}),
-			},
-			pauseBatchOnErrorRef: { current: pauseBatchOnError },
-		} as any;
+		const processQueuedItem = vi.fn().mockResolvedValue(true);
+		const realProcessQueuedItem = useAgentStore.getState().processQueuedItem;
 
-		renderHook(() => useAgentErrorListener(deps));
-		handler!('sess-1-ai-tab-1', overloadError);
+		function setup() {
+			const tab = createMockAITab({ id: 'tab-1' });
+			const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
+			useSessionStore.setState({ sessions: [session] } as any);
+			const pauseBatchOnError = vi.fn();
+			const addHistoryEntry = vi.fn();
+			const deps = {
+				...makeDeps(),
+				getBatchStateRef: {
+					current: () => ({
+						isRunning: true,
+						errorPaused: false,
+						documents: ['plan.md'],
+						currentDocumentIndex: 0,
+						autoResumePolicy: policy,
+					}),
+				},
+				pauseBatchOnErrorRef: { current: pauseBatchOnError },
+				addHistoryEntryRef: { current: addHistoryEntry },
+			} as any;
+			renderHook(() => useAgentErrorListener(deps));
+			return { pauseBatchOnError, addHistoryEntry };
+		}
 
-		// The batch was parked (so the loop can be resumed) but the modal stays shut.
-		expect(pauseBatchOnError).toHaveBeenCalled();
-		expect(useModalStore.getState().modals.get('agentError')?.open ?? false).toBe(false);
+		beforeEach(() => {
+			registerBatchResumer(resumer);
+			useAgentStore.setState({ processQueuedItem } as any);
+			useNotificationStore.setState({ toasts: [] });
+			useAutoRunResumeStore.setState({ entries: {} });
+		});
 
-		// A batch-resume retry was scheduled (no prompt snapshot needed).
-		const entry = useRetryStore.getState().retries['sess-1:tab-1'];
-		expect(entry?.mode).toBe('batch-resume');
-		expect(entry?.strategy).toBe('availability');
+		afterEach(() => {
+			cancelRetry('sess-1', 'tab-1');
+			clearAutoResume('sess-1');
+			registerBatchResumer(null);
+			useAgentStore.setState({ processQueuedItem: realProcessQueuedItem });
+		});
 
-		cancelRetry('sess-1', 'tab-1');
-		registerBatchResumer(null);
+		// The run's tasks have their own `-batch-` process. A chat tab failing beside
+		// it used to be taken for the run's failure: the retry resumed the run instead
+		// of re-sending the message, and its card stuck on "Next attempt now...".
+		it('re-sends a failed chat turn and leaves the run alone', () => {
+			const { pauseBatchOnError, addHistoryEntry } = setup();
+			seedSnapshot('sess-1', 'tab-1');
+
+			handler!('sess-1-ai-tab-1', overloadError);
+
+			expect(pauseBatchOnError).not.toHaveBeenCalled();
+			expect(addHistoryEntry).not.toHaveBeenCalled();
+			expect(useNotificationStore.getState().toasts).toHaveLength(0);
+			expect(useRetryStore.getState().retries['sess-1:tab-1']?.heldItemId).toBe('item-1');
+
+			retryNow('sess-1', 'tab-1');
+			expect(processQueuedItem).toHaveBeenCalledWith(
+				'sess-1',
+				expect.objectContaining({ id: 'item-1', text: 'hi' }),
+				expect.anything()
+			);
+			expect(resumer).not.toHaveBeenCalled();
+		});
+
+		it('leaves the run alone when the chat failure cannot be retried', () => {
+			const { pauseBatchOnError, addHistoryEntry } = setup();
+			useSessionStore.setState({ activeSessionId: 'sess-1' });
+
+			handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+
+			expect(pauseBatchOnError).not.toHaveBeenCalled();
+			expect(addHistoryEntry).not.toHaveBeenCalled();
+			expect(useAutoRunResumeStore.getState().entries['sess-1']).toBeUndefined();
+			// The chat tab still surfaces its own error.
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].agentError?.type).toBe(
+				'agent_crashed'
+			);
+			expect(useModalStore.getState().modals.get('agentError')?.open).toBe(true);
+		});
+
+		it("parks the run and schedules its auto-resume when the run's own task fails", () => {
+			const { pauseBatchOnError, addHistoryEntry } = setup();
+
+			handler!('sess-1-batch-1700000000000', { ...baseError, type: 'agent_crashed' });
+
+			expect(pauseBatchOnError).toHaveBeenCalledTimes(1);
+			expect(addHistoryEntry).toHaveBeenCalledTimes(1);
+			expect(useNotificationStore.getState().toasts).toHaveLength(1);
+			expect(useAutoRunResumeStore.getState().entries['sess-1']).toMatchObject({
+				attempts: 1,
+				maxAttempts: policy.maxAttempts,
+			});
+			expect(useRetryStore.getState().retries).toEqual({});
+		});
+
+		// The limit coordinator resumes a run parked on a limit. No chat retry or
+		// compaction may take the task over.
+		it.each([
+			['a context limit', { type: 'token_exhaustion' }],
+			['a Grok context limit', { type: 'token_exhaustion', agentId: 'grok' }],
+			['a provider overload', overloadError],
+		])("arms no chat retry when the run's own task fails on %s", (_label, error) => {
+			const { pauseBatchOnError } = setup();
+			seedSnapshot('sess-1', 'tab-1');
+
+			handler!('sess-1-batch-1700000000000', { ...baseError, ...error });
+
+			expect(pauseBatchOnError).toHaveBeenCalledTimes(1);
+			expect(useRetryStore.getState().retries).toEqual({});
+			expect(processQueuedItem).not.toHaveBeenCalled();
+		});
 	});
 
 	it('falls back to the error modal when there is no prompt to resend', () => {
@@ -1093,6 +1369,18 @@ describe('useAgentErrorListener', () => {
 		handler!('sess-1-synopsis', baseError);
 
 		expect(useSessionStore.getState().sessions[0].state).not.toBe('error');
+	});
+
+	it('leaves the open chat tab alone when the Cue assistant fails', () => {
+		const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'chat-1' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-1-cue-assist-1700000000000', { ...baseError, type: 'session_not_found' });
+		handler!('sess-1-cue-assist-1700000000000', baseError);
+
+		expect(useSessionStore.getState().sessions[0]).toBe(session);
 	});
 
 	describe('effort refused by the provider', () => {
@@ -1470,7 +1758,7 @@ describe('Auto Run history hint for agent_not_installed', () => {
 		};
 
 		renderHook(() => useAgentErrorListener(deps as any));
-		handler!('sess-batch-ai-tab-1', error);
+		handler!('sess-batch-batch-1700000000000', error);
 		return addHistoryEntry;
 	}
 

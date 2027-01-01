@@ -122,6 +122,14 @@ A disconnect or removal of the SSH configuration leaves the last known rows in p
 
 Station-created rows show read-only SSH ownership in Edit Agent. Change their working directory on the owning station. Use **Unlink Station** to remove those rows from this desktop. Independently added or lifted rows keep their individual controls, including when a linked station displays them.
 
+## The host on this computer
+
+A desktop opened beside a headless host (**Open alongside** in the hand-over window, or `--attach-host`) shows that host as a linked station with the ID `local:host`. `claimStartupDataDir()` moves the app to its own profile, so the host stays the only writer of its data directory. `localHostStation()` is synthesized at start and never stored with the paired stations, and `acquireLocalHostLease()` reads the host's port from its discovery file.
+
+Its rows carry no station SSH configuration: the files, git, and terminals are on this computer. A row keeps the SSH configuration that the host itself uses. The ID does not start with `paired:`, so the refusals for paired stations do not apply.
+
+An agent record made in the attached profile would disappear when the window takes the host over. Every path that creates an agent asks `isAttachedToHost()` or `refuseAgentOutsideHost()` first (`src/renderer/services/attachedHost.ts`). A new path must do the same.
+
 ## Terminals on a paired station
 
 A station paired without SSH has no terminal tab. `stationTerminalRefusal()` names the host, and every path that would create a tab asks it first: Cmd+J and the tab menu (`tabStore.createTerminalTab`), the mode toggle, tiling, a code block's Run button, and `maestro-cli open-terminal`. Main refuses `process:spawnTerminalTab` for such an agent as well, because a local shell would be on the wrong computer.
@@ -134,6 +142,18 @@ A real terminal there is **not built, and waits for the maintainer's decision**.
 4. **Visible on the host:** the host lists the open remote terminals by device, logs each open and close (never the content), and can end one. Removing the device ends its shells at once.
 
 The open question is item 2: use the approval that pairing already gives, or ask for terminals separately. Asking separately is the safer choice, and stations that are paired today would have to turn it on.
+
+## Browser tabs through a paired station
+
+`/tcp` on the paired connection (`src/main/web-server/routes/pairedTcpRoute.ts`) opens TCP connections from the host for the conductor's browser tabs. The **host** decides, in its main process:
+
+1. **Host switch, per paired device:** `networkAccess` on the record in `PairedDevices` (`lite-paired-devices.json`). Federation decision: **machine**, and it belongs to the host. It is no agent or tab setting, it never crosses the wire, and a conductor only learns it from a refusal (`TCP_NETWORK_OFF_CLOSE_CODE`). Absent means off, so a pairing made before the switch gains nothing by an update. A new Federation pairing starts with it on, because the approval text names it.
+2. **Who may change it:** the desktop window (`remoteAccess:*` is desktop-only IPC) and the local CLI. The CLI's `on` asks the person at the host in a native dialog, because a paired conductor can make an agent on the host run that command. Do not add a path that skips the question.
+3. **Off cuts open tunnels:** `PairedDevices.onReduced()` makes each open socket check again at once. A poll every 2 seconds catches the rest.
+4. **Link-local and metadata addresses** are refused after the host resolved the name, and the connection goes to the address that was checked (`checkedLookup()` in `src/main/browser-tunnel/address-filter.ts`), so DNS rebinding does not get through. Over SSH, `sshd` resolves names, so only a literal address can be refused there.
+5. **The log** has one line for each open and each refusal: device, target, result. Never a URL, a path, or content.
+
+The switch limits browser tabs only. A peer that may run agents can still reach the network through one.
 
 ## For acappella: consult, delegation, peers, and the other branch-only settings
 
@@ -178,6 +198,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Spawning and stopping agents (process, SSH, env, prompts)
 
+- **Which machine an agent's browser tabs load through (the SSH / paired-host tunnel):** `browserRouteOf()`, `runsOnAnotherMachine()` in `src/shared/browserTunnel.ts`; `prepareBrowserPartition()` in `src/main/browser-tunnel/index.ts`; `useBrowserTunnel()` in `src/renderer/hooks/browser/useBrowserTunnel.ts`
+- **Whether a browser tunnel may open an address, and connecting to what was checked:** `checkedLookup()`, `isBlockedTunnelAddress()`, `isBlockedTunnelHost()` in `src/main/browser-tunnel/address-filter.ts`; the host's per-device switch is `PairedDevices.setNetworkAccess()` in `src/main/lite/pairing/paired-devices.ts`
 - **Whether a tab's failed message goes again by itself (here or on its host):** `useTabRetrying()`, `useHostRetriesTab()` in `src/renderer/hooks/agent/useTabRetrying.ts`
 - **Finding the `maestro-cli host` on an SSH remote (Federation):** `discoverRemoteHost()`, `startRemoteHost()`, `buildRemoteMaestroCliScript()`, `buildRemoteScriptArgs()` in `src/shared/maestro-lib/client/remote-discovery.ts`
 - **Forwarding a Federation remote's host to the laptop:** `getSshForwardManager().acquire(remote)`, `SshForwardLease.setBackoffCeiling()`, `buildSshForwardMasterArgs()`, `buildSshMuxArgs()`, `buildSshForwardArgs()` in `src/shared/maestro-lib/client/ssh-forward.ts`
@@ -228,7 +250,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A turn queued on this machine for a hosted agent:** `handQueuedItemToHost()`, `sendTakenItemToHost()`, `isQueuedItemForHost()`, `queuedItemHostSend()`, `queuedItemHostOverrides()` in `src/renderer/services/hostedQueuedTurn.ts`; `ExecuteCommandQueued` in `src/main/web-server/types.ts`
 - **A hosted tab's line (later messages wait while a turn or a consult is on its way to the host):** `holdHostedTabLine()`, `releaseHostedTabLine()`, `hostedTabHoldsLine()`, `onHostedTabLineChanged()` in `src/renderer/utils/hostedTabLine.ts`; `hostedTabHasLocalLine()` in `src/renderer/services/hostedQueuedTurn.ts`
 - **Drawing a hosted tab busy through a hand-over:** `hostQueueHandOver()`, `UNNAMED_HAND_OVER_MS` in `src/renderer/utils/hostedSession.ts`; `hostedTabsHandingOver()`, `hostHandOverClock()`, `nextHostHandOverDeadline()`, `pruneHostHandOvers()` in `src/renderer/utils/hostedTabLine.ts`
-- **A message kept for a host that could not take it (auto-retry):** `keepTurnForHost()` in `src/renderer/services/hostedQueuedTurn.ts`; `outageCauseOf()`, `wouldAutoRetry()`, `settleRetryOnHost()`, `notOnHostText()`, `retryConnectionOutagesNow()` in `src/renderer/stores/retryStore.ts`
+- **A message kept for a host that could not take it (auto-retry):** `keepTurnForHost()` in `src/renderer/services/hostedQueuedTurn.ts`; `outageCauseOf()`, `wouldAutoRetry()`, `settleRetryOnHost()`, `settleAnsweredRetryOnHost()`, `notOnHostText()`, `retryConnectionOutagesNow()` in `src/renderer/stores/retryStore.ts`
 - **The bubble of a message kept for a host (drawn once):** `keptForHostText()` in `src/renderer/services/hostedQueuedTurn.ts`; `HOST_COPY_CLOCK_SKEW_MS` in `src/renderer/utils/hostedSession.ts`; `LogEntry.keptForHost`, `QueuedItem.keptEntryId` in `src/renderer/types/index.ts`
 - **A hosted turn cut by a lost link to its host:** `hostLinkLostError()`, `noteHostedTurnsCut()`, `settleCutHostedTurns()`, `endHostedTurnsHere()`, `cutTurnUndecided()`, `pruneHostedLinkLoss()` in `src/renderer/services/hostedLinkLoss.ts`; `hostLinkNoteId()` in `src/renderer/utils/hostedSession.ts`
 - **Whether a kept message already ran on its host:** `cutTurnFate()` in `src/renderer/services/hostedLinkLoss.ts`; `userEntryAnswered()`, `turnEndedAfter()`, `isSameUserEntry()`, `turnEntryIdFor()` in `src/shared/maestro-lib/agents/rules.ts`; `invokeAsBridge()` in `src/main/web-server/handlers/bridgeHandlers.ts`

@@ -65,6 +65,7 @@ vi.mock('../../../../main/group-chat/group-chat-storage', () => ({
 // Mock group-chat-log
 vi.mock('../../../../main/group-chat/group-chat-log', () => ({
 	appendToLog: vi.fn(),
+	clearLogCache: vi.fn(),
 	readLog: vi.fn(),
 	saveImage: vi.fn(),
 }));
@@ -92,10 +93,13 @@ vi.mock('../../../../main/group-chat/group-chat-router', () => ({
 	clearPendingParticipants: vi.fn(),
 	routeAgentResponse: vi.fn(),
 	markParticipantResponded: vi.fn(),
+	autoRunCompleted: vi.fn(),
 	spawnModeratorSynthesis: vi.fn(),
 	steerRunningRound: vi.fn(),
 	forgetWorkflow: vi.fn().mockResolvedValue(undefined),
 	noteWorkflowParticipantRemoved: vi.fn().mockResolvedValue(undefined),
+	resetGroupChatModeratorSessionState: vi.fn(),
+	resetGroupChatParticipantWatermark: vi.fn(),
 }));
 
 vi.mock('../../../../main/group-chat/group-chat-workflow', () => ({
@@ -574,8 +578,6 @@ describe('groupChat IPC handlers', () => {
 
 			expect(groupChatStorage.updateGroupChat).toHaveBeenCalledWith('gc-update', {
 				name: 'Updated Name',
-				moderatorAgentId: undefined,
-				moderatorConfig: undefined,
 			});
 			expect(result).toEqual(mockUpdatedChat);
 		});
@@ -641,6 +643,100 @@ describe('groupChat IPC handlers', () => {
 			);
 			expect(groupChatModerator.spawnModerator).toHaveBeenCalled();
 			expect(result).toEqual(mockUpdatedChat);
+		});
+
+		it('should stop, reset session state, clear moderatorAgentSessionId, and restart moderator when only moderatorConfig changes', async () => {
+			const mockExistingChat: GroupChat = {
+				id: 'gc-config-change',
+				name: 'Config Change Chat',
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+				moderatorAgentId: 'claude-code',
+				moderatorSessionId: 'old-session',
+				moderatorAgentSessionId: 'old-provider-session',
+				moderatorConfig: { customArgs: '--old' },
+				participants: [],
+				logPath: '/path/config',
+				imagesDir: '/images/config',
+			};
+
+			const mockUpdatedChat: GroupChat = {
+				...mockExistingChat,
+				moderatorConfig: { customArgs: '--new' },
+				moderatorAgentSessionId: undefined,
+			};
+
+			vi.mocked(groupChatStorage.loadGroupChat)
+				.mockResolvedValueOnce(mockExistingChat)
+				.mockResolvedValueOnce(mockUpdatedChat);
+			vi.mocked(groupChatModerator.killModerator).mockResolvedValue(undefined);
+			vi.mocked(groupChatStorage.updateGroupChat).mockResolvedValue(mockUpdatedChat);
+			vi.mocked(groupChatModerator.spawnModerator).mockResolvedValue('restarted-session');
+
+			const handler = handlers.get('groupChat:update');
+			const result = await handler!({} as any, 'gc-config-change', {
+				moderatorConfig: { customArgs: '--new' },
+			});
+
+			expect(groupChatModerator.killModerator).toHaveBeenCalledWith(
+				'gc-config-change',
+				mockProcessManager,
+				{ keepRegistration: true }
+			);
+			expect(groupChatRouter.resetGroupChatModeratorSessionState).toHaveBeenCalledWith(
+				'gc-config-change'
+			);
+			expect(groupChatStorage.updateGroupChat).toHaveBeenCalledWith('gc-config-change', {
+				moderatorConfig: { customArgs: '--new' },
+				moderatorAgentSessionId: undefined,
+			});
+			expect(groupChatModerator.spawnModerator).toHaveBeenCalled();
+			expect(result).toEqual(mockUpdatedChat);
+		});
+
+		it('should reset and restart moderator when moderatorConfig is explicitly cleared to undefined', async () => {
+			const mockExistingChat: GroupChat = {
+				id: 'gc-config-clear',
+				name: 'Config Clear Chat',
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+				moderatorAgentId: 'claude-code',
+				moderatorSessionId: 'old-session',
+				moderatorAgentSessionId: 'old-provider-session',
+				moderatorConfig: { customArgs: '--old' },
+				participants: [],
+				logPath: '/path/config-clear',
+				imagesDir: '/images/config-clear',
+			};
+			const mockUpdatedChat: GroupChat = {
+				...mockExistingChat,
+				moderatorConfig: undefined,
+				moderatorAgentSessionId: undefined,
+			};
+
+			vi.mocked(groupChatStorage.loadGroupChat)
+				.mockResolvedValueOnce(mockExistingChat)
+				.mockResolvedValueOnce(mockUpdatedChat);
+			vi.mocked(groupChatModerator.killModerator).mockResolvedValue(undefined);
+			vi.mocked(groupChatStorage.updateGroupChat).mockResolvedValue(mockUpdatedChat);
+			vi.mocked(groupChatModerator.spawnModerator).mockResolvedValue('restarted-session');
+
+			const handler = handlers.get('groupChat:update');
+			await handler!({} as any, 'gc-config-clear', { moderatorConfig: null });
+
+			expect(groupChatModerator.killModerator).toHaveBeenCalledWith(
+				'gc-config-clear',
+				mockProcessManager,
+				{ keepRegistration: true }
+			);
+			expect(groupChatRouter.resetGroupChatModeratorSessionState).toHaveBeenCalledWith(
+				'gc-config-clear'
+			);
+			expect(groupChatStorage.updateGroupChat).toHaveBeenCalledWith('gc-config-clear', {
+				moderatorConfig: undefined,
+				moderatorAgentSessionId: undefined,
+			});
+			expect(groupChatModerator.spawnModerator).toHaveBeenCalled();
 		});
 	});
 
@@ -709,6 +805,50 @@ describe('groupChat IPC handlers', () => {
 
 			expect(groupChatLog.readLog).toHaveBeenCalledWith('/path/to/chat.log');
 			expect(result).toEqual(mockMessages);
+		});
+
+		it('hydrates image filenames into data URLs without mutating cached message objects across rereads', async () => {
+			const { mkdir, writeFile } = await import('fs/promises');
+			const imagesDir = join(groupChatsDir, 'gc-img-reread', 'images');
+			await mkdir(imagesDir, { recursive: true });
+			const pngBytes = Buffer.from(
+				'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+				'base64'
+			);
+			await writeFile(join(imagesDir, 'shot.png'), pngBytes);
+
+			const mockChat: GroupChat = {
+				id: 'gc-img-reread',
+				name: 'Image Reread Chat',
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+				moderatorAgentId: 'claude-code',
+				moderatorSessionId: 'session-img-reread',
+				participants: [],
+				logPath: join(groupChatsDir, 'gc-img-reread', 'chat.log'),
+				imagesDir,
+			};
+
+			// Return the exact same array/object references twice to verify handler does not mutate them
+			const sharedMessages: GroupChatMessage[] = [
+				{
+					timestamp: '2024-01-01T00:00:00.000Z',
+					from: 'user',
+					content: 'Look at this',
+					images: ['shot.png'],
+				},
+			];
+
+			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue(mockChat);
+			vi.mocked(groupChatLog.readLog).mockResolvedValue(sharedMessages);
+
+			const handler = handlers.get('groupChat:getMessages');
+			const first = await handler!({} as any, 'gc-img-reread');
+			const second = await handler!({} as any, 'gc-img-reread');
+
+			expect(first[0].images?.[0]).toMatch(/^data:image\/png;base64,/);
+			expect(second[0].images?.[0]).toMatch(/^data:image\/png;base64,/);
+			expect(sharedMessages[0].images).toEqual(['shot.png']);
 		});
 	});
 
@@ -1397,33 +1537,18 @@ describe('groupChat IPC handlers', () => {
 	});
 
 	describe('groupChat:reportAutoRunComplete', () => {
-		it('should route agent response and mark participant as responded', async () => {
-			vi.mocked(groupChatRouter.routeAgentResponse).mockResolvedValue(undefined);
-			vi.mocked(groupChatRouter.markParticipantResponded).mockReturnValue(false);
+		it('delegates completion through the shared engine autoRunCompleted path', async () => {
+			vi.mocked(groupChatRouter.autoRunCompleted).mockResolvedValue(undefined);
 
 			const handler = handlers.get('groupChat:reportAutoRunComplete');
 			await handler!({} as any, 'gc-autorun', 'Worker 1', 'Task completed successfully');
 
-			expect(groupChatRouter.routeAgentResponse).toHaveBeenCalledWith(
+			expect(groupChatRouter.autoRunCompleted).toHaveBeenCalledWith(
 				'gc-autorun',
 				'Worker 1',
 				'Task completed successfully',
-				mockProcessManager
-			);
-		});
-
-		it('should trigger synthesis when all participants have responded', async () => {
-			vi.mocked(groupChatRouter.routeAgentResponse).mockResolvedValue(undefined);
-			vi.mocked(groupChatRouter.markParticipantResponded).mockReturnValue(true);
-			vi.mocked(groupChatRouter.spawnModeratorSynthesis).mockResolvedValue(undefined);
-
-			const handler = handlers.get('groupChat:reportAutoRunComplete');
-			await handler!({} as any, 'gc-autorun-done', 'Worker 1', 'All done');
-
-			expect(groupChatRouter.routeAgentResponse).toHaveBeenCalled();
-			expect(groupChatRouter.markParticipantResponded).toHaveBeenCalledWith(
-				'gc-autorun-done',
-				'Worker 1'
+				mockProcessManager,
+				mockAgentDetector
 			);
 		});
 	});

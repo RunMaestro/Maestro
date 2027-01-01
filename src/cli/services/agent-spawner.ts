@@ -21,6 +21,7 @@ import type {
 } from '../../shared/maestro-lib/parsers/agent-output-parser';
 import { ClaudeOutputParser } from '../../shared/maestro-lib/parsers/claude-output-parser';
 import { readClaudeTurnBaseline } from '../../shared/claudeCostTracker';
+import { withEffortSupport } from '../../shared/maestro-lib/launch/opencode-effort';
 import {
 	getAgentDefinition,
 	type AgentDefinition,
@@ -42,6 +43,7 @@ import {
 } from '../../shared/maestro-lib/launch/image-delivery';
 import { buildStreamJsonMessage } from '../../shared/maestro-lib/launch/stream-json-message';
 import { removeTempFiles } from '../../shared/maestro-lib/run/pipe-spawn';
+import type { ProjectKnowledge } from '../../shared/maestro-lib/translation/types';
 import {
 	encodeStdinPrompt,
 	resolveSystemPromptDelivery,
@@ -85,6 +87,7 @@ import {
 import {
 	applyAgentConfigOverrides,
 	buildAdditionalDirArgs,
+	inheritedSpawnEnv,
 } from '../../shared/maestro-lib/launch/agent-args';
 import { superviseAgentProcess, assertHeadlessIdleProfile } from './agent-process-supervisor';
 import {
@@ -196,6 +199,7 @@ type SpawnOverrides = Pick<
 	| 'customArgs'
 	| 'customEnvVars'
 	| 'requiredSecrets'
+	| 'projectKnowledge'
 	| 'globalEnvVars'
 	| 'agentConfigValues'
 	| 'agentCommand'
@@ -562,27 +566,42 @@ function buildPromptFileArgs(
  * `buildSshEnvForRemote()` with "shell wins" semantics, and treating them as
  * user overrides would clobber explicit shell env.
  */
-function resolveAgentOverrides(
+async function resolveAgentOverrides(
 	toolType: ToolType,
 	def: ReturnType<typeof getAgentDefinition>,
 	baseArgs: string[],
 	overrides: SpawnOverrides,
-	readOnlyMode?: boolean
-): {
+	readOnlyMode: boolean | undefined,
+	remote: boolean,
+	/** The binary the turn runs. It decides how, and whether, an OpenCode effort is sent. */
+	command: string
+): Promise<{
 	args: string[];
 	userCustomEnvVars?: Record<string, string>;
 	agentCustomEnvVars?: Record<string, string>;
-} {
+}> {
 	const agentConfigValues = overrides.agentConfigValues ?? readAgentConfig(toolType);
-	const result = applyAgentConfigOverrides(def ?? null, baseArgs, {
-		agentConfigValues,
-		sessionCustomModel: overrides.customModel,
-		sessionCustomEffort: overrides.customEffort,
-		sessionCustomArgs: overrides.customArgs,
-		sessionCustomEnvVars: overrides.customEnvVars,
-		sessionCyberAccessProgram: overrides.cyberAccessProgram,
-		readOnlyMode,
-	});
+	const result = applyAgentConfigOverrides(
+		def ?? null,
+		baseArgs,
+		await withEffortSupport(
+			toolType,
+			{ command, remote },
+			{
+				agentConfigValues,
+				sessionCustomModel: overrides.customModel,
+				sessionCustomEffort: overrides.customEffort,
+				sessionCustomArgs: overrides.customArgs,
+				sessionCustomEnvVars: overrides.customEnvVars,
+				sessionCyberAccessProgram: overrides.cyberAccessProgram,
+				readOnlyMode,
+				inheritedEnv: inheritedSpawnEnv({
+					remote,
+					globalShellEnvVars: remote ? undefined : overrides.globalEnvVars,
+				}),
+			}
+		)
+	);
 	const agentCustomEnvVars = agentConfigValues.customEnvVars as Record<string, string> | undefined;
 	const userCustomEnvVars = overrides.customEnvVars ?? agentCustomEnvVars;
 	return { args: result.args, userCustomEnvVars, agentCustomEnvVars };
@@ -616,6 +635,7 @@ function planCliLaunch(
 		querySource?: SpawnOverrides['querySource'];
 		sshRemoteConfig?: AgentSshRemoteConfig;
 		requiredSecrets?: string[];
+		projectKnowledge?: ProjectKnowledge;
 	}
 ): AgentLaunchPlanResult {
 	const result = buildAgentLaunchPlan({
@@ -633,6 +653,9 @@ function planCliLaunch(
 		cwd: input.cwd,
 		prompt: input.prompt,
 		promptFileDestination: input.promptFileDestination,
+		// The environment itself is rebuilt below; the plan reads these only to
+		// settle a provider default the user turned off globally.
+		globalShellEnvVars: input.sshRemoteConfig?.enabled ? undefined : input.globalEnvVars,
 		agentCustomEnvVars: input.agentCustomEnvVars,
 		sessionCustomEnvVars: input.sessionCustomEnvVars,
 		readOnlyMode: input.readOnlyMode,
@@ -643,6 +666,7 @@ function planCliLaunch(
 		sshRemoteConfig: input.sshRemoteConfig,
 		sshStore: { getSshRemotes: () => readSshRemotes() },
 		requiredSecrets: input.requiredSecrets,
+		projectKnowledge: input.projectKnowledge,
 	});
 	// Names only, on stderr: stdout is the command's result. The turn still
 	// runs, and the agent reports its own auth error if it needed the secret.
@@ -1163,11 +1187,23 @@ async function prepareCliLaunch(input: {
 		sshRemoteConfig,
 		overrides,
 	} = input;
+	const sshEnabled = !!sshRemoteConfig?.enabled;
+	const agentCommand = sshEnabled
+		? getAgentCommand(toolType)
+		: (overrides.agentCommand ?? (await resolveLocalAgentCommand(toolType)));
 	const {
 		args: resolvedArgs,
 		userCustomEnvVars,
 		agentCustomEnvVars,
-	} = resolveAgentOverrides(toolType, def, preOverrideArgs, overrides, readOnlyMode);
+	} = await resolveAgentOverrides(
+		toolType,
+		def,
+		preOverrideArgs,
+		overrides,
+		readOnlyMode,
+		sshEnabled,
+		agentCommand
+	);
 
 	const systemPromptDelivery = cliSystemPromptDelivery(
 		toolType,
@@ -1188,15 +1224,10 @@ async function prepareCliLaunch(input: {
 		? promptWithSystemPrompt(systemPromptDelivery, overrides.appendSystemPrompt, prompt)
 		: prompt;
 
-	const sshEnabled = !!sshRemoteConfig?.enabled;
 	if (!sshEnabled) {
 		const mcp = localPluginMcp(toolType, overrides);
 		baseArgs = mergeMcpInjectionArgs(MCP_CONFIG_BY_AGENT[toolType], baseArgs, mcp.args);
 	}
-
-	const agentCommand = sshEnabled
-		? getAgentCommand(toolType)
-		: (overrides.agentCommand ?? (await resolveLocalAgentCommand(toolType)));
 
 	let promptFileDestination: PromptFileDestination | undefined;
 	if (def?.promptFile && sshEnabled && sshRemoteConfig?.remoteId) {
@@ -1223,6 +1254,7 @@ async function prepareCliLaunch(input: {
 		querySource: overrides.querySource,
 		sshRemoteConfig,
 		requiredSecrets: overrides.requiredSecrets,
+		projectKnowledge: overrides.projectKnowledge,
 	});
 	if (!planResult.ok) return { ok: false, result: spawnFailureResult(planResult.error) };
 	const withImages = overrides.images?.length
@@ -1921,6 +1953,8 @@ export interface SpawnAgentOptions {
 	 * environment and put in this agent's environment only.
 	 */
 	requiredSecrets?: string[];
+	/** The agent record's `projectKnowledge`: live project files its provider must be told about. */
+	projectKnowledge?: ProjectKnowledge;
 	/**
 	 * Per-session Additional Directories. Providers that declare
 	 * `supportsAdditionalDirectories` translate these into native grant flags via
@@ -2133,6 +2167,7 @@ async function spawnAgentOnce(
 		customArgs: options?.customArgs,
 		customEnvVars: options?.customEnvVars,
 		requiredSecrets: options?.requiredSecrets,
+		projectKnowledge: options?.projectKnowledge,
 		globalEnvVars: options?.globalEnvVars,
 		agentConfigValues: options?.agentConfigValues,
 		agentCommand,

@@ -17,11 +17,18 @@ import { GitStatusProvider } from '../../../../renderer/contexts/GitStatusContex
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../../renderer/stores/uiStore';
+import type { AITab } from '../../../../renderer/types';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { mockTheme } from '../../../helpers/mockTheme';
 import type { AITab, Session } from '../../../../renderer/types';
 import { getShortcutKeys } from '../../../helpers/shortcutKeys';
+
+const layout = vi.hoisted(() => ({ phone: false }));
+vi.mock('../../../../renderer/hooks/ui/useViewportBreakpoint', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	usePhoneLayout: () => layout.phone,
+}));
 
 function renderHeader(
 	name: string,
@@ -159,5 +166,44 @@ describe('MainPanelHeader usage of an ACP agent', () => {
 		fireEvent.mouseEnter(screen.getByTestId('header-context-widget'));
 		// Input, output, cache read, cache write and cost.
 		expect(screen.getAllByText('Not reported')).toHaveLength(5);
+	});
+});
+
+describe('MainPanelHeader context sheet on a phone', () => {
+	const { encoreFeatures } = useSettingsStore.getState();
+
+	beforeEach(() => {
+		useSettingsStore.setState({ encoreFeatures: { ...encoreFeatures, studio: true } });
+		layout.phone = true;
+	});
+
+	afterEach(() => {
+		useSettingsStore.setState({ encoreFeatures });
+		layout.phone = false;
+		useSessionStore.setState({ sessions: [], activeSessionId: '' });
+	});
+
+	it.each([
+		['codex', { inputCacheWriteTokens: 300 }, 1000],
+		['claude-code', {}, 700],
+	])('shows the input a %s tab reported', (_provider, writes, expected) => {
+		const { container } = renderHeader('rc', {
+			tab: {
+				usageStats: {
+					inputTokens: 700,
+					outputTokens: 50,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 300,
+					...writes,
+					totalCostUsd: 0,
+					contextWindow: 200_000,
+				},
+			},
+		});
+		fireEvent.click(container.querySelector('[data-studio-mobile-context]')!);
+
+		expect(screen.getByText('Input tokens').parentElement?.textContent).toBe(
+			`Input tokens${expected.toLocaleString()}`
+		);
 	});
 });

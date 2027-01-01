@@ -3,6 +3,8 @@ import { createParser } from './parser';
 import { tokensToBlocks, buildLineOffsets } from './blocks';
 import { applyHeadingSlugs } from './headingSlugger';
 import { applyAlertCallouts } from './alertTagger';
+import { applyNoteEmbeds } from './noteEmbedTagger';
+import { NOTE_EMBED_LANGUAGE } from '../../../../shared/obsidian/noteEmbed';
 import { applyFileLinks } from '../../../utils/fileLinks/markdownItAdapter';
 import type { FileTreeIndices } from '../../../utils/fileLinks/matcher';
 import type { MarkdownBlock } from './types';
@@ -32,8 +34,9 @@ export interface BuildBlocksOptions {
  *   1. Strip and render YAML frontmatter (frontmatter.ts).
  *   2. Tokenize the body with markdown-it (parser.ts).
  *   3. Tag GitHub `[!NOTE]`-style alert blockquotes (alertTagger.ts).
- *   4. Group tokens into top-level blocks (blocks.ts).
- *   5. Prepend the frontmatter block (if any) and renumber ids so the array
+ *   4. Turn Obsidian note embeds into fences, where a React item renders them (noteEmbedTagger.ts).
+ *   5. Group tokens into top-level blocks (blocks.ts).
+ *   6. Prepend the frontmatter block (if any) and renumber ids so the array
  *      is a single contiguous sequence.
  */
 export function buildBlocks(source: string, options: BuildBlocksOptions = {}): MarkdownBlock[] {
@@ -41,9 +44,13 @@ export function buildBlocks(source: string, options: BuildBlocksOptions = {}): M
 	const frontmatterByteLength = source.length - body.length;
 
 	const md = createParser();
-	const tokens = md.parse(body, {});
+	const env = {};
+	const tokens = md.parse(body, env);
 	applyHeadingSlugs(md, tokens);
 	applyAlertCallouts(md, tokens);
+	if (options.reactFenceLanguages?.has(NOTE_EMBED_LANGUAGE)) {
+		applyNoteEmbeds(md, tokens, env);
+	}
 	if (options.fileLinks) {
 		applyFileLinks(md, tokens, options.fileLinks);
 	}

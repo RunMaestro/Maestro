@@ -31,7 +31,7 @@ export const HistoryTab = memo(function HistoryTab({
 			{/* Stats summary */}
 			{stats && stats.totalContributions > 0 && (
 				<div
-					className="grid grid-cols-5 gap-4 p-4 border-b"
+					className="grid grid-cols-5 phone:grid-cols-3 gap-4 p-4 border-b"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<div className="text-center">
@@ -90,7 +90,7 @@ export const HistoryTab = memo(function HistoryTab({
 						</p>
 					</div>
 				) : (
-					<div className="grid grid-cols-2 gap-4">
+					<div className="grid grid-cols-2 phone:grid-cols-1 gap-4">
 						{completedContributions.map((contribution) => (
 							<CompletedContributionCard
 								key={contribution.id}

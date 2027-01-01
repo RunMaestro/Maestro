@@ -16,6 +16,7 @@ mockMaestro.autorun.listDocuments = vi.fn().mockResolvedValue([]);
 
 // Import after mocking
 import { conversationManager } from '../../../../../renderer/components/Wizard/services/conversationManager';
+import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../../../../../renderer/utils/claudeWizard';
 
 describe('conversationManager (Onboarding Wizard)', () => {
 	beforeEach(() => {
@@ -87,6 +88,33 @@ describe('conversationManager (Onboarding Wizard)', () => {
 			await messagePromise;
 			expect(stderrCleanup).toHaveBeenCalled();
 
+			await conversationManager.endConversation();
+		});
+
+		it('denies the shell and file-writing tools in a Claude Code interview', async () => {
+			mockMaestro.agents.get.mockResolvedValue({
+				id: 'claude-code',
+				available: true,
+				command: 'claude',
+				args: ['--print'],
+			});
+			mockMaestro.process.spawn.mockResolvedValue(undefined);
+
+			const sessionId = await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Test Project',
+			});
+			const messagePromise = conversationManager.sendMessage('Hello', [], {});
+			await new Promise((resolve) => setTimeout(resolve, 10));
+
+			const { args } = mockMaestro.process.spawn.mock.calls[0][0];
+			expect(args).toEqual(expect.arrayContaining([...CLAUDE_WIZARD_INTERVIEW_ARGS]));
+			// Plan mode would park a TUI interview on a permission dialog
+			expect(args).not.toContain('--permission-mode');
+
+			mockMaestro.process.onExit.mock.calls[0][0](sessionId, 0);
+			await messagePromise;
 			await conversationManager.endConversation();
 		});
 

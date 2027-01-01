@@ -27,6 +27,7 @@ import { readAgentConfig, readSshRemotes } from './storage';
 import { resolveCopilotRuntimeExecutable } from '../../shared/maestro-lib/providers/copilot-runtime';
 import { findPackagedAppHost } from '../../shared/maestro-lib/launch/interactive-mode';
 import { embedSystemPromptInPrompt } from '../../shared/embeddedSystemPrompt';
+import { splitCopilotInput } from '../../shared/copilotTokenUsage';
 import {
 	ACP_INITIALIZE_TIMEOUT_MS,
 	ACP_SESSION_TIMEOUT_MS,
@@ -165,6 +166,7 @@ function prepareNativeLaunch(
 		requiredSecrets: options.requiredSecrets,
 		sshRemoteConfig: options.sshRemoteConfig,
 		sshStore: SSH_STORE,
+		projectKnowledge: options.projectKnowledge,
 	});
 	if (
 		!supportsAcpNativeControl(toolType) &&
@@ -637,13 +639,11 @@ async function spawnCopilotNative(
 					captureEvent(capture, parser, {
 						type: 'acp.usage',
 						usage: {
-							inputTokens: event.data.inputTokens,
+							...splitCopilotInput(event.data),
 							outputTokens: event.data.outputTokens,
-							cacheReadTokens: event.data.cacheReadTokens,
-							cacheCreationTokens: event.data.cacheWriteTokens,
 							reasoningTokens: event.data.reasoningTokens,
 							contextWindow: event.data.maxPromptTokens,
-							costUsd: event.data.cost,
+							// `event.data.cost` is the premium-request multiplier, not dollars.
 						},
 					});
 					break;

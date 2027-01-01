@@ -9,6 +9,7 @@ import type { SearchMode } from '../types';
 import { formatShortcutKeys } from '../../../utils/shortcutFormatter';
 import { SearchModeDropdown } from './SearchModeDropdown';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
+import { Checkbox } from '../../ui/Checkbox';
 
 interface SessionSearchBarProps {
 	showSearchPanel: boolean;
@@ -135,13 +136,7 @@ export const SessionSearchBar = React.memo(function SessionSearchBar({
 						style={{ color: namedOnly ? theme.colors.accent : theme.colors.textDim }}
 						title="Only show sessions with custom names"
 					>
-						<input
-							type="checkbox"
-							checked={namedOnly}
-							onChange={(e) => onToggleNamedOnly(e.target.checked)}
-							className="w-3.5 h-3.5 rounded cursor-pointer accent-current"
-							style={{ accentColor: theme.colors.accent }}
-						/>
+						<Checkbox theme={theme} checked={namedOnly} onChange={onToggleNamedOnly} size="sm" />
 						<span>Named</span>
 					</label>
 					<label
@@ -149,12 +144,11 @@ export const SessionSearchBar = React.memo(function SessionSearchBar({
 						style={{ color: showAllSessions ? theme.colors.accent : theme.colors.textDim }}
 						title="Show sessions from all projects"
 					>
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={showAllSessions}
-							onChange={(e) => onToggleShowAll(e.target.checked)}
-							className="w-3.5 h-3.5 rounded cursor-pointer accent-current"
-							style={{ accentColor: theme.colors.accent }}
+							onChange={onToggleShowAll}
+							size="sm"
 						/>
 						<span>Show All</span>
 					</label>

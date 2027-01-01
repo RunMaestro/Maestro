@@ -374,6 +374,13 @@ export const limitsIn = (personSaid: readonly string[]): string[] => [
 	),
 ];
 
+const QUESTION_SENTENCE =
+	/[?\uFF1F\u061F\u037E\u2047-\u2049\u203D\u00BF\u055E\u1367\u2E2E]\s*$|^\s*(?:why|how|what|when|where|who|whom|whose|which|whether|did|does|do\s+(?:you|we|they|i)|would|could|should|shall|can|may|might|is|are|was|were|have|has|had)\b/i;
+const CONDITIONAL_CLAUSE =
+	/^\s*(?:if|unless|whether|whenever|in\s+case|suppos(?:e|ing)|assuming)\b/i;
+const AFFIRMATIVE_LEAD =
+	/^(?:(?:yes|yep|yeah|ok(?:ay)?|sure|actually|now|then|fine|alright|please|just|also|instead|finally|first|go\s+ahead(?:\s+and)?|feel\s+free\s+to|you(?:'re|\s+are)?\s+(?:free|allowed|welcome)\s+to|you\s+(?:can|may|should)|it(?:'s|\s+is)\s+(?:ok(?:ay)?|fine|safe|allowed)\s+to|i\s+(?:want|need)\s+you\s+to|let['’]?s|proceed\s+(?:to|and|with)|allow|do)\b[\s,]*)+/i;
+
 /**
  * Whether a message orders what the person plainly ruled out in their own words. It holds
  * the clear cases: the same verb about the same thing. A rule that the reader named itself
@@ -391,13 +398,45 @@ export function breaksALimit(
 		.split(/[.;\n!?]+/)
 		.map((sentence) => new Set(stems(sentence)));
 	const known = new Set(stems(weighed));
-	for (const text of personSaid)
+	const laterAllows = (fromIndex: number, verb: string, thing: string): boolean => {
+		for (let i = fromIndex + 1; i < personSaid.length; i += 1) {
+			for (const rawSentence of personSaid[i].split(/(?<=[.!?])\s+|\n+/)) {
+				const sentence = rawSentence.trim();
+				if (
+					!sentence ||
+					QUESTION_SENTENCE.test(sentence) ||
+					CONDITIONAL_CLAUSE.test(sentence) ||
+					/\bnot\s+allowed\b/i.test(sentence)
+				)
+					continue;
+				const clean = withoutRefusals(sentence).replace(
+					/\b(?:leave|leaving|skip|skipping|keep|keeping)\b[^.;:\n!?]*/gi,
+					' '
+				);
+				for (const rawClause of clean.split(
+					/[.;:\n!]+|\s*(?:,\s*(?:and\s+|then\s+)?|\s+(?:and|then)\s+)\s*/i
+				)) {
+					const clause = rawClause.replace(/^[\s\-*>`"'(]+/, '').trim();
+					if (!clause || CONDITIONAL_CLAUSE.test(clause)) continue;
+					const stripped = clause.replace(AFFIRMATIVE_LEAD, '').trim();
+					const firstWord = stripped.toLowerCase().match(/^[a-z][a-z0-9-]{2,}/)?.[0];
+					if (!firstWord || stem(firstWord) !== verb) continue;
+					if (new Set(stems(stripped)).has(thing)) return true;
+				}
+			}
+		}
+		return false;
+	};
+	for (let i = 0; i < personSaid.length; i += 1) {
+		const text = personSaid[i];
 		for (const [whole, ruledOut] of text.matchAll(PROHIBITS)) {
 			const about = [...new Set(stems(ruledOut))];
 			const [verb, thing = verb] = about;
 			if (!verb || QUALIFIED.test(ruledOut)) continue;
 			if (known.has(verb) && known.has(thing)) continue;
+			if (laterAllows(i, verb, thing)) continue;
 			if (orders.some((order) => order.has(verb) && order.has(thing))) return whole.trim();
 		}
+	}
 	return null;
 }

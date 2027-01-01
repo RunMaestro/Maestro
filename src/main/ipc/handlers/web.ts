@@ -6,11 +6,13 @@
  * - web:broadcastAutoRunState: Broadcast AutoRun state to web clients
  * - web:claimAutoRunStart / web:releaseAutoRunStartClaim: Serialize Auto Run starts across clients
  * - web:takeOrphanedAutoRuns / web:abandonAutoRunReclaim: Hand a reloaded client back its runs
+ * - web:controlWizard: Act on an inline wizard that runs in a desktop window
  * - web:broadcastTabsChange: Broadcast tab changes to web clients
  * - web:broadcastSessionState: Broadcast session state changes to web clients
  * - live:broadcastActiveSession: Broadcast active session change
  * - live:getState: Read Live mode (on/off, URL, tunnel)
  * - live:set: Turn Live mode on or off (the LIVE pill; idempotent)
+ * - live:setHttps: Turn HTTPS on or off, or change its port
  * - live:startServer: Start the web server
  * - live:stopServer: Stop the web server
  * - live:persistCurrentToken: Persist the running server's token and enable persistent web link
@@ -30,6 +32,8 @@ import { getAutoRunStateTracker, type AutoRunOwner } from '../../autorun/autorun
 import type { AutoRunBroadcastState } from '../../../shared/autoRunBroadcast';
 import type { BatchRunConfig } from '../../../shared/types';
 import type { AutoRunRemoteControl } from '../../../shared/autoRunRemote';
+import type { WebHttpsChange } from '../../../shared/webHttps';
+import { parseWizardRemoteAction } from '../../../shared/wizardRemote';
 import type { SettingsStoreInterface } from '../../stores/types';
 import {
 	writeCliServerInfo,
@@ -46,6 +50,7 @@ import {
 } from '../../web-server/live-mode';
 import { createSafeSend, isWebContentsAvailable } from '../../utils/safe-send';
 import type { tunnelManager } from '../../tunnel-manager';
+import { registerRemoteAccessHandlers } from './remote-access';
 
 /**
  * Tell every window (and web-desktop client) a setting main wrote itself: the
@@ -69,6 +74,9 @@ export interface WebHandlerDependencies {
 	/** Machine-local store (`maestro-bootstrap`) holding Remote Control's restart memory. */
 	machineLocalStore?: MachineLocalStore;
 }
+
+/** Answer to a browser's tab edit when no web server is running to pass it on. */
+const WEB_SERVER_UNAVAILABLE = { success: false, error: 'The web server is not running' };
 
 export interface EnsureCliServerDependencies extends WebHandlerDependencies {
 	/** Optional shutdown predicate so fast-quit aborts in-flight CLI server boot. */
@@ -359,6 +367,18 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			return server.requestControlAutoRun(sessionId, control);
 		}
 	);
+	ipcMain.handle(
+		'web:controlWizard',
+		async (_, sessionId: unknown, tabId: unknown, request: unknown) => {
+			const action = parseWizardRemoteAction(request);
+			if (typeof sessionId !== 'string' || !sessionId || typeof tabId !== 'string' || !tabId)
+				return { success: false, error: 'The wizard action names no tab' };
+			if (!action) return { success: false, error: 'Unknown wizard action' };
+			const server = getWebServer();
+			if (!server) return { success: false, error: 'The desktop wizard is unavailable' };
+			return server.requestControlWizard(sessionId, tabId, action);
+		}
+	);
 
 	const hasNonBridgeWebClients = (webServer: WebServer | null): boolean =>
 		Boolean(
@@ -436,11 +456,37 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			return false;
 		return getWebServer()?.requestCloseTab(sessionId, tabId) ?? false;
 	});
+	ipcMain.handle(
+		'web:requestRenameTab',
+		async (_, sessionId: string, tabId: string, newName: string) =>
+			getWebServer()?.requestRenameTab(sessionId, tabId, newName) ?? WEB_SERVER_UNAVAILABLE
+	);
+	ipcMain.handle(
+		'web:requestStarTab',
+		async (_, sessionId: string, tabId: string, starred: boolean) =>
+			getWebServer()?.requestStarTab(sessionId, tabId, starred) ?? WEB_SERVER_UNAVAILABLE
+	);
+	ipcMain.handle(
+		'web:requestMarkTabUnread',
+		async (_, sessionId: string, tabId: string, unread: boolean) =>
+			getWebServer()?.requestMarkTabUnread(sessionId, tabId, unread) ?? WEB_SERVER_UNAVAILABLE
+	);
 
 	ipcMain.handle('web:requestReopenTab', async (_, sessionId: string, tabId: string) => {
 		if (typeof sessionId !== 'string' || !sessionId || typeof tabId !== 'string' || !tabId)
 			return null;
 		return getWebServer()?.requestReopenTab(sessionId, tabId) ?? null;
+	});
+
+	ipcMain.handle('web:requestSteerQueueItem', async (_, sessionId: string, itemId: string) => {
+		if (typeof sessionId !== 'string' || !sessionId || typeof itemId !== 'string' || !itemId)
+			return { success: false, error: 'A steer needs an agent id and a queued message id' };
+		return (
+			getWebServer()?.requestSteerQueueItem(sessionId, itemId) ?? {
+				success: false,
+				error: 'Desktop unavailable',
+			}
+		);
 	});
 
 	ipcMain.handle(
@@ -544,6 +590,9 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			)
 	);
 
+	// The LIVE panel's HTTPS row; `maestro-cli live https` reaches the same call.
+	ipcMain.handle('live:setHttps', async (_, change: WebHttpsChange) => liveMode.setHttps(change));
+
 	// Start web server (creates if needed, starts if not running). Used by the
 	// port-change restart, which wants a fresh server even while Live is on.
 	ipcMain.handle('live:startServer', async () => liveMode.startServer());
@@ -593,14 +642,7 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	});
 
 	// Web server management
-	ipcMain.handle('webserver:openLitePairing', async (event) => {
-		const parent = BrowserWindow.fromWebContents(event.sender);
-		if (!parent || event.senderFrame !== event.sender.mainFrame)
-			throw new Error('Host-local window required');
-		const server = getWebServer();
-		if (!server?.isActive()) throw new Error('Existing Maestro server is not running');
-		await server.openLitePairing(parent);
-	});
+	registerRemoteAccessHandlers(getWebServer);
 	ipcMain.handle('webserver:getUrl', async () => {
 		return getWebServer()?.getSecureUrl();
 	});

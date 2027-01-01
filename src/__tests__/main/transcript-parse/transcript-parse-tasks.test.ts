@@ -25,7 +25,9 @@ import {
 	runTranscriptParseTask,
 } from '../../../main/transcript-parse/transcript-parse-tasks';
 import { claudeSubagentDir } from '../../../shared/claudeSessionUsage';
-import { priceModelSplits } from '../../../shared/modelPricing';
+import { priceModelSplits, resolveModelPricing } from '../../../shared/modelPricing';
+import { withCurrentPrices } from '../../../shared/modelUsage';
+import { toBreakdown } from '../../../main/stats/token-usage/project-breakdowns';
 import { supportsZstdTranscripts } from '../../../main/utils/jsonl-stream';
 
 const BASE = Date.UTC(2026, 10, 1, 10, 0, 0);
@@ -185,6 +187,65 @@ describe('transcript parse tasks', () => {
 			},
 		}),
 	].join('\n');
+
+	it('counts Codex cache writes once, at their own rate', async () => {
+		const usage = {
+			input_tokens: 1_000_000,
+			cached_input_tokens: 100_000,
+			cache_write_input_tokens: 500_000,
+			output_tokens: 0,
+		};
+		const rollout = path.join(dir, 'rollout-cache-writes.jsonl');
+		await fs.writeFile(
+			rollout,
+			[
+				{ type: 'turn_context', timestamp: at(0), payload: { model: 'gpt-6-sol' } },
+				{
+					type: 'event_msg',
+					timestamp: at(1),
+					payload: {
+						type: 'token_count',
+						info: { total_token_usage: usage, last_token_usage: usage },
+					},
+				},
+			]
+				.map((line) => JSON.stringify(line))
+				.join('\n')
+		);
+		const counts = {
+			inputTokens: 400_000,
+			cacheReadTokens: 100_000,
+			cacheCreationTokens: 500_000,
+		};
+		const { INPUT_PER_MILLION, CACHE_READ_PER_MILLION, CACHE_CREATION_PER_MILLION } =
+			resolveModelPricing('gpt-6-sol');
+		expect(CACHE_CREATION_PER_MILLION).toBeGreaterThan(INPUT_PER_MILLION);
+		const cost =
+			0.4 * INPUT_PER_MILLION + 0.1 * CACHE_READ_PER_MILLION + 0.5 * CACHE_CREATION_PER_MILLION;
+
+		const result = await runTranscriptParseTask({
+			kind: 'codex-usage-stats',
+			filePath: rollout,
+			sizeBytes: 9,
+		});
+		expect(result).toMatchObject(counts);
+		expect(result.costUsd).toBeCloseTo(cost, 9);
+		// The split must stay complete, or the session keeps the price of this parse forever.
+		expect(priceModelSplits(result.byModel ?? [])).toBeCloseTo(cost, 9);
+
+		// The Usage Dashboard reads the same rollout to the same numbers.
+		const info = await runTranscriptParseTask({
+			kind: 'codex-session-info',
+			filePath: rollout,
+			sessionId: 'cache-writes',
+			sizeBytes: 9,
+			mtimeMs: BASE,
+		});
+		const breakdown = toBreakdown('codex', info!);
+		expect(breakdown).toMatchObject(counts);
+		expect(breakdown.costUsd).toBeCloseTo(cost, 9);
+		expect(withCurrentPrices(breakdown).costUsd).toBeCloseTo(cost, 9);
+	});
 
 	it('counts Codex fresh input and prices the session', async () => {
 		const rollout = path.join(dir, 'rollout-priced.jsonl');

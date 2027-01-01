@@ -1,4 +1,5 @@
 import type { Session } from '../types';
+import { tabLastLogAt } from '../../shared/parkedTranscript';
 import { getSessionActivityTimestamp } from './studioThreads';
 
 const setupOf = (session: Session) =>
@@ -28,7 +29,7 @@ export function lastDefaultModel(
 		for (const tab of other.aiTabs) {
 			if (tab.customModel || !tab.lastReportedModel) continue;
 			// A browser client can hold a chat without its messages.
-			const at = tab.logs[tab.logs.length - 1]?.timestamp ?? getSessionActivityTimestamp(other);
+			const at = tabLastLogAt(tab) ?? getSessionActivityTimestamp(other);
 			if (!latest || at > latest.at) latest = { at, model: tab.lastReportedModel };
 		}
 	}

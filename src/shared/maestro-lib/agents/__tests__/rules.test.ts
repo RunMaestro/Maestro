@@ -1316,6 +1316,35 @@ describe('consult tab records', () => {
 		).toBeUndefined();
 	});
 
+	it('starts fresh after the target switched provider, and resumes when it switches back', () => {
+		const first = openConsultTabRecord(agent(), open('one'), makeContext(), DEFAULT_TAB_DEFAULTS);
+		const answer = {
+			entry: { id: 'a1', timestamp: 10, source: 'ai', text: 'because' },
+			provider: 'claude-code',
+			agentSessionId: 'claude-1',
+		};
+		const answeredOn = (target: AgentRecord): AgentRecord => ({
+			...target,
+			aiTabs: target.aiTabs!.map((t) =>
+				t.id === first.tab.id ? recordConsultAnswerRecord(t, target, answer) : t
+			),
+		});
+		// The answer lands before the switch, or after it (a consult the switch overtook).
+		for (const switched of [
+			switchAgentRecordProvider(answeredOn(first.agent), 'antigravity').agent,
+			answeredOn(switchAgentRecordProvider(first.agent, 'antigravity').agent),
+		]) {
+			const again = openConsultTabRecord(switched, open(), makeContext(), DEFAULT_TAB_DEFAULTS);
+			expect(again.tab.id).toBe(first.tab.id);
+			expect(again.resumeAgentSessionId).toBeUndefined();
+
+			const back = switchAgentRecordProvider(again.agent, 'claude-code').agent;
+			expect(
+				openConsultTabRecord(back, open(), makeContext(), DEFAULT_TAB_DEFAULTS).resumeAgentSessionId
+			).toBe('claude-1');
+		}
+	});
+
 	it('records an answer, storing the session only when the consult succeeded', () => {
 		const opened = openConsultTabRecord(agent(), open(), makeContext(), DEFAULT_TAB_DEFAULTS);
 		const entry = { id: 'a1', timestamp: 10, source: 'ai', text: 'because' };

@@ -8,7 +8,12 @@
 
 import type { FastifyRequest } from 'fastify';
 import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
-import { CLI_SECRET_HEADER, WEB_LOGIN_COOKIE, type WebActingUser } from '../../../shared/webLogin';
+import {
+	CLI_SECRET_HEADER,
+	WEB_LOGIN_COOKIE,
+	WEB_LOGIN_TLS_COOKIE,
+	type WebActingUser,
+} from '../../../shared/webLogin';
 import { getSettingsStore } from '../../stores/getters';
 import { isCliSecret } from './cli-secret';
 import { getWebUserStore } from './web-user-store';
@@ -40,7 +45,12 @@ export function isWebLoginEnabled(): boolean {
 	}
 }
 
-/** Minimal cookie header parse - the request carries at most a handful of cookies. */
+/**
+ * Minimal cookie header parse - the request carries at most a handful of cookies.
+ * The first of two with one name wins: browsers send the more specific path first,
+ * and a page on another port of this host can plant a cookie for `/` but does not
+ * know the token in the path of ours.
+ */
 export function parseCookies(header: string | undefined): Record<string, string> {
 	const out: Record<string, string> = {};
 	if (!header) return out;
@@ -49,7 +59,7 @@ export function parseCookies(header: string | undefined): Record<string, string>
 		if (eq <= 0) continue;
 		const name = part.slice(0, eq).trim();
 		const value = part.slice(eq + 1).trim();
-		if (!name) continue;
+		if (!name || name in out) continue;
 		try {
 			out[name] = decodeURIComponent(value);
 		} catch {
@@ -59,9 +69,20 @@ export function parseCookies(header: string | undefined): Record<string, string>
 	return out;
 }
 
-export function readSessionCookie(request: Pick<FastifyRequest, 'headers'>): string | undefined {
+/** Every session the request carries, the HTTPS one first (see `WEB_LOGIN_TLS_COOKIE`). */
+export function readSessionCookies(request: Pick<FastifyRequest, 'headers'>): string[] {
 	const header = request.headers.cookie;
-	return parseCookies(Array.isArray(header) ? header.join('; ') : header)[WEB_LOGIN_COOKIE];
+	const cookies = parseCookies(Array.isArray(header) ? header.join('; ') : header);
+	return [cookies[WEB_LOGIN_TLS_COOKIE], cookies[WEB_LOGIN_COOKIE]].filter(
+		(value): value is string => !!value
+	);
+}
+
+/** The session to use: the first one that is valid, so a planted cookie cannot sign the user out. */
+export function readSessionCookie(request: Pick<FastifyRequest, 'headers'>): string | undefined {
+	const sessions = readSessionCookies(request);
+	if (sessions.length < 2) return sessions[0];
+	return sessions.find((session) => getWebUserStore().resolveSession(session)) ?? sessions[0];
 }
 
 /**

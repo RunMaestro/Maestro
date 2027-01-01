@@ -39,6 +39,7 @@ import { generateId } from '../../utils/ids';
 import { useOperationStore } from '../../stores/operationStore';
 import { estimateTokensFromLogs } from '../../../shared/formatters';
 import type { TransferState, TransferLastRequest } from '../../stores/operationStore';
+import { TRANSCRIPT_NOT_LOADED, withTabTranscript } from '../../services/parkedTranscripts';
 import { logger } from '../../utils/logger';
 import { canStartProvider } from '../../../shared/maestro-lib/providers/native-control';
 
@@ -566,11 +567,14 @@ export function useSendToAgentWithSessions(
 	 */
 	const executeTransfer = useCallback(
 		async (
-			sourceSession: Session,
+			requestedSource: Session,
 			sourceTabId: string,
 			targetAgent: ToolType,
 			options: GroomedTransferOptions
 		): Promise<MergeResult> => {
+			const sourceSession = await withTabTranscript(requestedSource, sourceTabId);
+			if (!sourceSession) return { success: false, error: TRANSCRIPT_NOT_LOADED };
+
 			// Get source tab for name generation
 			const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
 			if (!sourceTab) {

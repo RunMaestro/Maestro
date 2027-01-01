@@ -1,12 +1,12 @@
 ---
-title: Dataview
-description: Render Obsidian Dataview queries as live tables, lists, and task lists in File Preview and the Auto Run preview, with DataviewJS in an isolated sandbox.
+title: Obsidian Compatibility
+description: Render Obsidian Dataview, DataviewJS, and Tasks blocks and note embeds in your notes, hide comments, open a note in Obsidian, and list every task of a vault in the Tasks window.
 icon: database
 ---
 
-Write a `dataview` code block in a note, as you would in Obsidian, and Maestro renders its result instead of the code. A People note that lists every meeting linking to it shows that list as a table in File Preview, and it stays current as you add meetings.
+Open an Obsidian vault in Maestro and its **Dataview**, **DataviewJS**, and **Tasks** blocks work. Write a `dataview` code block in a note, as you would in Obsidian, and Maestro renders its result instead of the code. A People note that lists every meeting linking to it shows that list as a table in File Preview, and it stays current as you add meetings.
 
-Dataview is an [Encore Feature](./encore-features), off by default. Maestro carries the query engine of the Obsidian Dataview plugin (version 0.5.68) itself, so queries mean the same thing they mean in Obsidian. You do not need Obsidian installed.
+Obsidian Compatibility is an [Encore Feature](./encore-features), off by default. (It was named Dataview before; its CLI verb is still `maestro-cli dataview`.) Maestro carries the query engine of the Obsidian Dataview plugin (version 0.5.68) itself, so queries mean the same thing they mean in Obsidian. You do not need Obsidian installed.
 
 ## What renders
 
@@ -19,6 +19,8 @@ Dataview is an [Encore Feature](./encore-features), off by default. Maestro carr
 | Inline `` `= this.file.name` ``     | The value, in place of the code span                                              |
 | A `dataviewjs` block                | Whatever the script draws with the `dv` API (see [DataviewJS](#dataviewjs))       |
 | Inline `` `$= dv.pages().length` `` | The value of the JavaScript expression (DataviewJS)                               |
+| `![[Note]]` on its own line         | The note itself, or one part of it (see [Note embeds](#note-embeds))              |
+| `%%a comment%%`                     | Nothing (see [Comments](#comments))                                               |
 
 Queries support `FROM` (tags, folders, links, and `and` / `or` / `-` combinations), `WHERE`, `SORT`, `GROUP BY`, `FLATTEN`, `LIMIT`, and `WITHOUT ID`, plus Dataview's full function library. For example:
 
@@ -59,13 +61,41 @@ Markdown with no agent behind it stays code: release notes, Marketplace and Symp
 
 ## Turning it on
 
-1. Open **Settings > Plugins**, select **Dataview**, and turn it on (or run `maestro-cli encore enable dataview`). `dataview` blocks and inline `=` spans render from now on.
-2. To run DataviewJS too, turn on **Run DataviewJS** in the Dataview tile's settings. It is off by default.
+1. Open **Settings > Plugins**, select **Obsidian Compatibility**, and turn it on (or run `maestro-cli encore enable dataview`). `dataview` blocks and inline `=` spans render from now on.
+2. To run DataviewJS too, turn on **Run DataviewJS** in the same tile's settings. It is off by default.
 3. Trust a vault before its scripts run. Open a note with a `dataviewjs` block: it shows the script and two buttons.
    - **Run once** runs that block for this app session. Editing the script asks again.
    - **Always trust this vault** adds the vault to **Trusted Vaults**, and every DataviewJS block in it runs from then on.
 
 To trust a vault before you open one of its notes, choose **Add vault…** under **Trusted Vaults** and pick its folder, or run `maestro-cli dataview trust <root>`. Remove a vault from **Trusted Vaults** in the same settings, or with `maestro-cli dataview untrust`. Turning the feature off stops every index and watcher, and Dataview blocks render as plain code again.
+
+## Note embeds
+
+An embed on its own line shows the content of another note in place:
+
+| You write                  | What you see                                                 |
+| -------------------------- | ------------------------------------------------------------ |
+| `![[Note]]`                | The whole note, without its frontmatter                      |
+| `![[Note#Heading]]`        | The section under that heading, with its subsections         |
+| `![[Note#^block-id]]`      | The paragraph, list item, or other block that carries the id |
+| `![[#Heading]]`            | A section of the note you are reading                        |
+| `![[Note\|Another title]]` | The note under a title of your choice                        |
+
+Click the title to open the note. Links, images, and queries inside an embed belong to the embedded note, and the embed follows that note as it changes. Its task checkboxes are read-only: open the note to tick them.
+
+Embeds can hold embeds, up to three deep, and a note is never shown inside itself. Past either limit you see the title only. A note larger than 512 KB is not embedded.
+
+Embeds show in File Preview and in the Auto Run document preview, not in agent messages. In a very large note, which File Preview draws with its fast renderer, an embed inside a list item or a quote stays a link.
+
+## Comments
+
+File Preview hides text between two `%%` marks, on one line or across many, as Obsidian does in reading view. Marks inside code are left alone, so comments in a Mermaid diagram still work, and a single `%%` with no partner stays visible. A query or script inside a comment does not run.
+
+The Auto Run document preview still shows comments, because an unchecked task inside one still runs. The editor always shows them.
+
+## Open a note in Obsidian
+
+Right-click a markdown file in the Files panel, or a link to one, or open the menu of its tab, and choose **Open in Obsidian**. The note must be on this computer and inside a vault (a folder with `.obsidian/`), and Obsidian must be installed. From a terminal, run `maestro-cli dataview open <file>`.
 
 ## Tasks blocks
 
@@ -92,7 +122,7 @@ Agents on an [SSH remote](./ssh-remote-execution) work too. Their vault is index
 
 ## Tasks browser
 
-The **Tasks** window lists every task in the active agent's vault, so you can review and tick off work without writing a query. Open it with <kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>, from the command palette (**Tasks**), or from the hamburger menu (**Tasks**). It is part of the Dataview feature and appears only while Dataview is on.
+The **Tasks** window lists every task in the active agent's vault, so you can review and tick off work without writing a query. Open it with <kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>X</kbd>, from the command palette (**Tasks**), or from the hamburger menu (**Tasks**). It appears only while Obsidian Compatibility is on.
 
 - **Status** chips: **Open** (the default), **Done**, or **All**.
 - **Due**: any time, overdue, due today, due this week, due later, or no due date.
@@ -154,6 +184,9 @@ maestro-cli dataview eval notes/today.md '= this.file.name'
 # Show when a note's blocks were last rendered, or render them all again in the app
 maestro-cli dataview rendered "People/Ada Lovelace.md"
 maestro-cli dataview refresh "People/Ada Lovelace.md"
+
+# Open a note in the Obsidian app
+maestro-cli dataview open "People/Ada Lovelace.md"
 
 # Show the state of each open vault index, or rebuild one from scratch
 maestro-cli dataview index status

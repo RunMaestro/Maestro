@@ -38,6 +38,7 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{GOAL}}              - Goal-Driven Auto Run: the free-text objective the agent pursues
  *   {{GOAL_EXIT_CRITERIA}} - Goal-Driven Auto Run: free-text description of what "done" looks like
  *   {{GOAL_PERSISTENCE}}  - Goal-Driven Auto Run: the persistence window brief (empty when persistence is off)
+ *   {{GOAL_VERIFICATION}} - Goal-Driven Auto Run: the verify command and the last rejected check
  *
  * Date/Time Variables:
  *   {{DATE}}              - Current date (YYYY-MM-DD)
@@ -67,7 +68,7 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{MAESTRO_CLI_PATH}}  - Platform-appropriate path to maestro-cli
  *
  * Cue Variables (Cue automation only):
- *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, autorun.completed, github.*, task.pending, cli.trigger, presence.*, webhook.received)
+ *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, autorun.completed, github.*, task.pending, cli.trigger, presence.*, system.wake, agent.idle, webhook.received)
  *   {{CUE_EVENT_TIMESTAMP}} - Cue event timestamp
  *   {{CUE_TRIGGER_NAME}}   - Cue trigger/subscription name
  *   {{CUE_RUN_ID}}         - Cue run UUID
@@ -117,6 +118,11 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{CUE_PRESENCE_REASON}} - What marked the transition: unlock, input, session-active (return) or lock, idle, suspend, session-inactive (leave) - presence.* events
  *   {{CUE_AWAY_SINCE}}      - ISO timestamp of the user's last input before the absence (presence.* events)
  *   {{CUE_AWAY_MINUTES}}    - How long the user was away, in whole minutes (presence.* events)
+ *
+ *   {{CUE_SLEPT_AT}}        - ISO timestamp of when the computer went to sleep (system.wake events)
+ *   {{CUE_SLEEP_MINUTES}}   - How long the computer slept, in whole minutes (system.wake events)
+ *   {{CUE_IDLE_SINCE}}      - ISO timestamp of when the agent's last work ended (agent.idle events)
+ *   {{CUE_IDLE_MINUTES}}    - How long the agent has been idle, in whole minutes (agent.idle events)
 
  *   {{CUE_WEBHOOK_BODY}}        - Webhook payload, pretty-printed JSON (webhook.received events)
  *   {{CUE_WEBHOOK_EVENT}}       - Vendor event name, e.g. "pull_request" (webhook.received events)
@@ -230,6 +236,12 @@ export interface TemplateContext {
 	 * src/shared/goalDriven/goalPersistence.ts). Empty when persistence is off.
 	 */
 	goalPersistence?: string;
+	/**
+	 * Pre-formatted verify-command block (see
+	 * src/shared/goalDriven/goalVerification.ts). Empty when the run has no
+	 * verify command.
+	 */
+	goalVerification?: string;
 	// History file path for task recall
 	historyFilePath?: string;
 	/**
@@ -330,6 +342,12 @@ export interface TemplateContext {
 		presenceReason?: string;
 		awaySince?: string;
 		awayMinutes?: string;
+		// Wake fields (system.wake)
+		sleptAt?: string;
+		sleepMinutes?: string;
+		// Idle fields (agent.idle)
+		idleSince?: string;
+		idleMinutes?: string;
 		// CLI trigger fields (cli.trigger)
 		cliPrompt?: string;
 		sourceAgentId?: string;
@@ -531,6 +549,26 @@ export const TEMPLATE_VARIABLES = [
 		description: 'How long the user was away, in minutes (presence.*)',
 		cueOnly: true,
 	},
+	{
+		variable: '{{CUE_SLEPT_AT}}',
+		description: 'When the computer went to sleep (system.wake)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_SLEEP_MINUTES}}',
+		description: 'How long the computer slept, in minutes (system.wake)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_IDLE_SINCE}}',
+		description: "When the agent's last work ended (agent.idle)",
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_IDLE_MINUTES}}',
+		description: 'How long the agent has been idle, in minutes (agent.idle)',
+		cueOnly: true,
+	},
 	{ variable: '{{CUE_RUN_ID}}', description: 'Cue run UUID', cueOnly: true },
 	{
 		variable: '{{CUE_SOURCE_DURATION}}',
@@ -608,6 +646,12 @@ export const TEMPLATE_VARIABLES = [
 	{
 		variable: '{{PREDECESSOR_HANDOFF}}',
 		description: "Goal-Driven Auto Run: previous iteration's handoff note (empty on the first)",
+		autoRunOnly: true,
+	},
+	{
+		variable: '{{GOAL_VERIFICATION}}',
+		description:
+			'Goal-Driven Auto Run: the verify command, its rules and the last rejected check (empty without one)',
 		autoRunOnly: true,
 	},
 	{ variable: '{{GROUP_DEEP_LINK}}', description: 'Deep link to agent group (maestro://)' },
@@ -810,6 +854,7 @@ export function substituteTemplateVariables(
 		goalExitCriteria,
 		predecessorHandoff,
 		goalPersistence,
+		goalVerification,
 		historyFilePath,
 		journeyFilePath,
 		computerHistoryDir,
@@ -977,12 +1022,23 @@ export function substituteTemplateVariables(
 		CUE_PRESENCE_REASON: context.cue?.presenceReason || '',
 		CUE_AWAY_SINCE: context.cue?.awaySince || '',
 		CUE_AWAY_MINUTES: context.cue?.awayMinutes || '',
+
+		// Cue wake and idle variables
+		CUE_SLEPT_AT: context.cue?.sleptAt || '',
+		CUE_SLEEP_MINUTES: context.cue?.sleepMinutes || '',
+		CUE_IDLE_SINCE: context.cue?.idleSince || '',
+		CUE_IDLE_MINUTES: context.cue?.idleMinutes || '',
+
 		// Cue webhook.received variables
 		CUE_WEBHOOK_PATH: context.cue?.webhookPath || '',
 		CUE_WEBHOOK_EVENT: context.cue?.webhookEvent || '',
 		CUE_WEBHOOK_DELIVERY_ID: context.cue?.webhookDeliveryId || '',
 		CUE_WEBHOOK_BODY: context.cue?.webhookBody || '',
 		CUE_WEBHOOK_HEADERS: context.cue?.webhookHeaders || '',
+
+		// Last on purpose: it carries raw command output, and a value is scanned for
+		// every variable listed after it.
+		GOAL_VERIFICATION: goalVerification || '',
 	};
 
 	// Add dynamic per-source output variables from the Cue context.

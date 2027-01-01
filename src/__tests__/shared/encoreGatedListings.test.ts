@@ -108,6 +108,8 @@ describe('the base system prompt', () => {
 		expect(section).toContain('**Identity & responsibilities:**');
 		expect(section).toContain('{{MAESTRO_CLI_PATH}} cue list --json');
 		expect(section).toContain('cue schedule');
+		// An agent that promises to watch something is told how to wake itself up.
+		expect(section).toMatch(/nothing you leave running wakes you.*cue schedule --in \S+ --here/);
 		expect(section).toContain('{{REF:_maestro-cue}}');
 		// With Cue off, the base prompt's duty answer stands on its own.
 		expect(read('maestro-system-prompt.md')).toMatch(/no scheduled or automated duties/);

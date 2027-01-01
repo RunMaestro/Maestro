@@ -48,7 +48,7 @@ export const SessionDetailHeader = React.memo(function SessionDetailHeader({
 
 	return (
 		<>
-			<div className="flex items-center gap-4">
+			<div className="flex items-center gap-4 phone:gap-1 min-w-0">
 				<GhostIconButton
 					onClick={onClearViewingSession}
 					padding="p-1.5"
@@ -81,7 +81,7 @@ export const SessionDetailHeader = React.memo(function SessionDetailHeader({
 								onKeyDown={onRenameKeyDown}
 								onBlur={onRenameBlur}
 								placeholder="Enter session name..."
-								className="bg-transparent outline-none text-sm font-semibold px-2 py-0.5 rounded border"
+								className="min-w-0 bg-transparent outline-none text-sm font-semibold px-2 py-0.5 rounded border"
 								style={{
 									color: theme.colors.accent,
 									borderColor: theme.colors.accent,
@@ -126,7 +126,10 @@ export const SessionDetailHeader = React.memo(function SessionDetailHeader({
 							{viewingSession.sessionId.toUpperCase()}
 						</div>
 					)}
-					<div className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
+					<div
+						className="text-xs flex items-center gap-1 whitespace-nowrap"
+						style={{ color: theme.colors.textDim }}
+					>
 						<span>{totalMessages} messages</span>
 						{viewingSession.modifiedAt && (
 							<>
@@ -137,7 +140,7 @@ export const SessionDetailHeader = React.memo(function SessionDetailHeader({
 								>
 									{formatRelativeTime(viewingSession.modifiedAt)}
 									<span
-										className="absolute left-0 top-0 opacity-0 group-hover:opacity-100 transition-opacity px-1 rounded whitespace-nowrap"
+										className="absolute left-0 top-0 opacity-0 group-hover:opacity-100 transition-opacity px-1 rounded whitespace-nowrap pointer-events-none"
 										style={{
 											backgroundColor: theme.colors.bgActivity,
 											color: theme.colors.textMain,
@@ -151,7 +154,7 @@ export const SessionDetailHeader = React.memo(function SessionDetailHeader({
 					</div>
 				</div>
 			</div>
-			<div className="flex items-center gap-2">
+			<div className="flex items-center gap-2 shrink-0">
 				<HeaderActionButton
 					theme={theme}
 					onClick={onResume}
@@ -163,6 +166,7 @@ export const SessionDetailHeader = React.memo(function SessionDetailHeader({
 				<button
 					onClick={onClose}
 					className="p-2 rounded hover:bg-white/5 transition-colors"
+					aria-label="Close agent sessions"
 					style={{ color: theme.colors.textDim }}
 				>
 					<X className="w-4 h-4" />

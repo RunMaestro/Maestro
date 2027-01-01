@@ -11,20 +11,21 @@ const METHODS: Record<string, string> = {
 	agent: 'clearError retryAfterError',
 	agentRun: 'cancel event events list merge record resolveFinding retry show',
 	agentSessions:
-		'deleteMessagePair getAllNamedSessions getAvailableStorages getGlobalStats getOrigins getPath hasStorage list listPaginated read releaseSnoozedTranscript search setSessionName setSessionPins setSessionStarred snapshotStarredTranscript',
+		'deleteMessagePair getAllNamedSessions getAvailableStorages getGlobalStats getOrigins getPath hasStorage list listPaginated read readHandoffRows releaseSnoozedTranscript removeHandoffRows saveHandoffRows search setSessionName setSessionPins setSessionStarred snapshotStarredTranscript',
 	agents:
 		'translateProvider checkAcpConnection checkCommand consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getAntigravityUsageSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
 	aiCommand: 'suggest',
 	antigravity: 'usage:refresh-all',
 	// Read-only: what a bug report says about the host (version, commit, OS), and its hostname.
 	// A browser client draws an agent's modal and answers it like any window.
-	agentModals: 'list respond',
-	app: 'getDiagnostics getHostName',
+	agentModals: 'list recent reopen respond',
+	app: 'getDiagnostics getHostName getStartedAt',
 	attachments: 'delete getPath list load save',
 	autorun:
-		'countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
+		'cancelVerifyCommand countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup runVerifyCommand saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
 	bmad: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
-	browser: 'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen',
+	browser:
+		'clearSessionData createTab liveClose liveOpen relayAction relayClose relayFrame relayInput relayOpen tunnelPrepare tunnelRetry',
 	campaign: 'list record show',
 	claude:
 		'getCommands getProjectStats getSessionOrigins getSkills registerSessionOrigin updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
@@ -41,13 +42,13 @@ const METHODS: Record<string, string> = {
 	// (`model-profile-update`, `model-profile-reset`, `flashmob-config-set`) stay desktop-only.
 	crew: 'analytics-chemistry analytics-quadrant banter banter-history diagram-export diff-attribution dossier dossier-export draft-squad export-playbook export-review export-yearbook highlights meter-get model-efficacy pack-opt-in pack-opt-out packs-list posture-get posture-set pushback-list pushback-resolve refresh refresh-highlight resolve-workspace-hash roster roster-action settings-get settings-set setup-status setup-validate standup-digest status task-graph tasks trophies validate-repo-file-path watchdog-ack',
 	'cross-agent': 'cancel send',
-	'cue-stats': 'get-aggregation get-historical-conductor-credit',
+	'cue-stats': 'get-aggregation get-historical-conductor-credit get-source-totals',
 	// A browser client closes and raises the curtains with every other window.
 	curtains: 'getState setClosed toggle',
 	// setActive is absent on purpose: it is one host-wide visibility flag, and a
 	// browser reporting its own visibility paused the host's scanners on every
 	// phone lock.
-	cue: 'cancelScheduledTask createScheduledTask deleteYaml disable enable getActiveRuns getActivityLog getFanInHealth getFleetHourRuns getFleetSummary getGraphData getMetrics getQueueStatus getRunLiveOutput getSettings getStatus listScheduledTasks loadPipelineLayout notifyAutoRunCompleted readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
+	cue: 'cancelScheduledTask createScheduledTask deleteYaml disable enable getActiveRunProgress getActiveRuns getActivityLog getFanInHealth getFleetHourRuns getFleetSummary getGraphData getMetrics getQueueStatus getRunLiveOutput getRunStory getSettings getStatus listScheduledTasks loadPipelineLayout notifyAutoRunCompleted readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings setPipelinesEnabled stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
 	cueBackup: 'create delete getDiffStatus inspect list readFile readLive restoreAll restoreFile',
 	// Remote-safe read & low-risk policy controls only (PM-04). Tier 2/3 grants,
 	// batch grants, preset changes, escalation approvals, and revoke-all stay
@@ -56,8 +57,9 @@ const METHODS: Record<string, string> = {
 		'abortEscalation evaluateConfig getPreset grantTier1Waiver listAudit listEscalations listRules listWaivers queryAudit revokeWaiver',
 	// Read-only quarantine visibility; allowBlock and dismissBlock stay Desktop + CLI only.
 	cueSusFactor: 'listBlocks',
-	// DQL only (DV-14). DataviewJS reads and the trust list stay desktop and CLI only.
-	dataview: 'query queryInline rebuild status',
+	// DQL and note embeds (DV-14). DataviewJS reads, the trust list, and opening Obsidian stay desktop and
+	// CLI only.
+	dataview: 'noteEmbed query queryInline rebuild status',
 	'director-notes':
 		'generateSynopsis getGraphData getOffsetForTimestamp getRichOverviewStats getUnifiedHistory',
 	documentGraph: 'unwatchFolder watchFolder',
@@ -66,14 +68,14 @@ const METHODS: Record<string, string> = {
 	// host lifecycle (setupHost, stopHost, autoRun, comeHome, lift, unlift, migrateStations,
 	// windowRequest) stay desktop + CLI only.
 	federation:
-		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage historyUpdate hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript turnCancel turnStart turnWait unlinkStation',
+		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript turnCancel turnStart turnWait unlinkStation',
 	feedback:
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
 	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeBatchRemote listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
 	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status statusSummaryBatch switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRemovalStatus worktreeRunSetup worktreeSetup',
 	groupChat:
-		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update',
+		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update workflowAction',
 	groups: 'getAll setAll',
 	harnessControl: 'listPending respond',
 	history:
@@ -95,26 +97,31 @@ const METHODS: Record<string, string> = {
 	parquet: 'close export open query',
 	permission: 'respond',
 	pianola:
-		'apply-suggestion approve-plan-task check-instructions dismiss-ask get-asks get-attention get-brief get-briefing get-damaged-files get-decisions get-instructions get-profiles get-programs get-rules get-suggestions leave-out memory note-attention resolve-ask resolve-decision review-suggestion revise-plan-task save-rules set-aside-file set-drive set-instructions set-judge-answers set-program-status skip-plan-task supervise-program supervisor-add supervisor-list supervisor-remove supervisor-set-enabled',
+		'apply-suggestion approve-plan-task check-instructions dismiss-ask get-asks get-attention get-brief get-briefing get-damaged-files get-decisions get-instructions get-profiles get-programs get-reader get-rules get-suggestions hold-saved-work keep-agent leave-out memory merge-reviewed note-attention pr-status resolve-ask resolve-decision review-suggestion revise-plan-task save-rules saved-instructions set-aside-file set-drive set-instructions set-judge-answers set-program-status set-reader skip-plan-task supervise-program supervisor-add supervisor-list supervisor-remove supervisor-set-enabled sweep-waiting test-reader',
 	playbooks: 'create delete deleteAll export import list update',
 	plugins: 'contributions get-activity get-grants get-groupings invoke-command invoke-tool list',
 	process:
-		'broadcast-transcript-changed broadcast-user-input cancelCommand getActiveProcesses getHeadlessActivity interrupt isTerminalBusy kill resize runCommand spawn spawnTerminalTab write',
+		'broadcast-transcript-changed broadcast-user-input cancelCommand closeAgent getActiveProcesses getHeadlessActivity interrupt isTerminalBusy kill resize runCommand spawn spawnTerminalTab write',
 	prompts:
 		'get getAll getAllIds getBundledDefault getPath getSystemPromptPaths listFiles reset save',
 	// getEnvVars answers with names, not values; editEnvVars changes them one by one (#2432).
+	// The conversation only. The window (show, pin, size, text zoom) and the engine's own reports
+	// (snapshot, saveRecent) stay with the desktop.
+	quickChat: 'command getRecents getSnapshot',
 	sessions:
 		'editEnvVars getActiveSessionId getAll getBootstrap getDeferredContent getEnvVars getFileTabContent setActiveSessionId setAll setMany',
 	settings: 'addTotalActiveTimeMs get getAll set markDidYouKnowTipSeen',
 	shell: 'trashItem',
 	shells: 'detect',
+	// A /btw question: a read-only fork of the conversation with its tools off.
+	sideQuestion: 'ask',
 	speckit: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	sqlite:
-		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readSummary readTransaction runQuery saveBlob undoEdit updateCell',
+		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readTransaction runQuery saveBlob undoEdit updateCell',
 	'ssh-remote':
 		'checkReachability deleteConfig getConfigs getDefaultId getReachability getSshConfigHosts saveConfig setDefaultId test',
 	stats:
-		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
+		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-pianola get-resilience get-season-review get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
 	symphony:
 		'cancel checkPRStatuses clearCache cloneRepo complete createDraftPR fetchDocumentContent getActive getCompleted getIssueCounts getIssues getRegistry getState getStats manualCredit registerActive start startContribution syncContribution updateStatus',
 	tabNaming: 'generateTabName',
@@ -123,7 +130,7 @@ const METHODS: Record<string, string> = {
 	// claimAutoRunStart / releaseAutoRunStartClaim serialize Auto Run starts across every
 	// client, so a browser must reach them to start a run (#1862). Reclaiming orphaned
 	// runs (takeOrphanedAutoRuns, abandonAutoRunReclaim) stays desktop-owned.
-	web: 'broadcastSessionState broadcastTabsChange broadcastUserInput claimAutoRunStart controlAutoRun getAutoRunStates releaseAutoRunStartClaim requestCloseTab requestNewTab requestReopenTab startAutoRun',
+	web: 'broadcastSessionState broadcastTabsChange broadcastUserInput claimAutoRunStart controlAutoRun controlWizard getAutoRunStates releaseAutoRunStartClaim requestCloseTab requestNewTab requestReopenTab requestSteerQueueItem startAutoRun',
 	windows: 'getForSession getState list',
 	// floatingWidgets:* is absent on purpose: the browser build never opens widget windows.
 };
@@ -131,6 +138,7 @@ const EVENTS: Record<string, string> = {
 	agent: 'authExpired error',
 	agentRun: 'eventAppended updated',
 	agentModals: 'changed',
+	browser: 'tunnelStatus',
 	agentSessions: 'globalStatsUpdate',
 	agents: 'snapshot-updated',
 	app: 'systemResume',
@@ -149,7 +157,7 @@ const EVENTS: Record<string, string> = {
 	federation: 'auto comeHomeReport event reset stationsChanged',
 	git: 'commandOutput',
 	groupChat:
-		'autoRunBatchComplete autoRunTriggered historyEntry message moderatorSessionIdChanged moderatorUsage participantLiveOutput participantState participantsChanged queueState stateChange',
+		'autoRunBatchComplete autoRunTriggered historyEntry message moderatorSessionIdChanged moderatorUsage participantLiveOutput participantState participantsChanged queueState stateChange workflowRunChanged',
 	history: 'entryAdded externalChange',
 	logger: 'levelChanged',
 	marketplace: 'manifestChanged',
@@ -159,6 +167,7 @@ const EVENTS: Record<string, string> = {
 	plugins: 'changed groupings-changed',
 	process:
 		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity model-reported permission-request session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
+	quickChat: 'snapshotChanged',
 	// Display-only remote pushes, not owner command/reply listeners. Movement
 	// is mirrored intentionally so host-created Concerto panels remain visible.
 	remote:
@@ -218,7 +227,7 @@ export function isRemoteSettingReadable(key: unknown): key is string {
 export function isRemoteSettingWritable(key: unknown): key is string {
 	return (
 		isRemoteSettingReadable(key) &&
-		!/^(?:pianolaLearningIdentity|pianolaJudgeAnswers|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings|federationHostedAgents|federationAutoMove)/.test(
+		!/^(?:pianolaLearningIdentity|pianolaJudgeAnswers|pianolaReader|hostPianolaEnabled|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings|federationHostedAgents|federationAutoMove)/.test(
 			key
 		)
 	);

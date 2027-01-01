@@ -5,6 +5,7 @@ import { KEYBOARD_MASTERY_LEVELS } from '../../../constants/keyboardMastery';
 import { formatPlaygroundDuration, sliderToTime, timeToSlider } from '../utils/achievementTime';
 import type { Theme } from '../../../types';
 import type { AchievementPlaygroundState } from '../types';
+import { Checkbox } from '../../ui/Checkbox';
 
 interface AchievementsViewProps {
 	theme: Theme;
@@ -138,11 +139,11 @@ export function AchievementsView({ theme, achievements }: AchievementsViewProps)
 							</select>
 						</div>
 						<div className="flex items-center gap-2">
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								id="isNewRecord"
 								checked={achievements.ovationIsNewRecord}
-								onChange={(e) => achievements.setOvationIsNewRecord(e.target.checked)}
+								onChange={(on) => achievements.setOvationIsNewRecord(on)}
 							/>
 							<label
 								htmlFor="isNewRecord"

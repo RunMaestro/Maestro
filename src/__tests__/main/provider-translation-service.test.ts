@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveClaudeMemoryPath } from '../../shared/maestro-lib/translation/memory';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import * as zlib from 'node:zlib';
 import { createMockSession } from '../helpers/mockSession';
 import { createMockAITab } from '../helpers/mockTab';
 import { canCreateFileSymlink } from '../helpers/symlink';
@@ -11,6 +13,7 @@ import {
 	extractNativeConversation,
 } from '../../shared/maestro-lib/translation/native-records';
 import { execFileNoThrow } from '../../main/utils/execFile';
+import { supportsZstdTranscripts } from '../../main/utils/jsonl-stream';
 import { execGitReadOnly } from '../../main/utils/remote-git';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
 import { translationArtifact } from '../../shared/maestro-lib/translation/identity';
@@ -163,6 +166,53 @@ describe('provider translation read scope', () => {
 			}),
 		]);
 	});
+	it.skipIf(!supportsZstdTranscripts())(
+		'translates the records of a rollout Codex compressed, not its zstd bytes',
+		async () => {
+			const root = await fs.realpath(
+				await fs.mkdtemp(path.join(os.tmpdir(), 'translation-codex-zst-'))
+			);
+			try {
+				const file = path.join(root, 'rollout-packed-session.jsonl.zst');
+				const jsonl = [
+					{ type: 'session_meta', payload: { id: 'packed-session', cwd: '/isolated/project' } },
+					{
+						type: 'response_item',
+						payload: {
+							type: 'message',
+							role: 'user',
+							content: [{ type: 'input_text', text: 'carried across' }],
+						},
+					},
+				]
+					.map((row) => JSON.stringify(row))
+					.join('\n');
+				await fs.writeFile(file, zlib.zstdCompressSync(Buffer.from(jsonl)));
+				vi.mocked(CodexSessionStorage).mockImplementation(function () {
+					return { findSessionFile: vi.fn(async () => file) } as unknown as CodexSessionStorage;
+				});
+				const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+				const conversation = await (service as any).conversation(
+					{
+						provider: 'codex' as const,
+						version: '0.0.0',
+						accountRoot: root,
+						projectRoot: '/isolated/project',
+					},
+					'tab',
+					'packed-session'
+				);
+				expect(conversation.limitations.map((l: { code: string }) => l.code)).not.toContain(
+					'malformed-native-record'
+				);
+				expect(JSON.stringify(conversation.records)).toContain('carried across');
+				expect(conversation.artifacts[0].sourcePath).toBe(file);
+				expect(Buffer.from(conversation.artifacts[0].bytesBase64, 'base64').toString()).toBe(jsonl);
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		}
+	);
 	it('refuses a Codex lookup that could not read every session folder, never calling it missing (#2406)', async () => {
 		const findSessionFile = vi.fn(
 			async (_id: string, _root: string, _ssh: unknown, unreadable: { dirs: number }) => {
@@ -196,7 +246,7 @@ describe('provider translation read scope', () => {
 			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
 			const identity = {
 				provider: 'grok' as const,
-				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 				accountRoot,
 				projectRoot,
 			};
@@ -225,7 +275,7 @@ describe('provider translation read scope', () => {
 			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
 			const identity = {
 				provider: 'grok' as const,
-				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 				accountRoot,
 				projectRoot,
 			};
@@ -249,7 +299,7 @@ describe('provider translation read scope', () => {
 			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
 			const identity = {
 				provider: 'grok' as const,
-				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				version: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0],
 				accountRoot,
 				projectRoot,
 			};
@@ -364,13 +414,9 @@ describe('provider translation read scope', () => {
 			}
 		}
 	);
-	it.for(['transcript', 'memory', 'knowledge-directory'] as const)(
-		'rejects a source %s link retargeted after preflight even when its bytes match',
-		async (variant, context) => {
-			context.skip(
-				variant !== 'knowledge-directory' && !canCreateFileSymlink,
-				'needs a file symlink'
-			);
+	it.skipIf(!canCreateFileSymlink)(
+		'rejects a source transcript link retargeted after preflight even when its bytes match',
+		async () => {
 			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-source-retarget-'));
 			try {
 				const source = {
@@ -379,27 +425,19 @@ describe('provider translation read scope', () => {
 					accountRoot: path.join(root, 'account'),
 					projectRoot: path.join(root, 'project'),
 				};
-				const kind = variant === 'transcript' ? 'transcript' : 'memory';
-				const knowledge = path.join(source.projectRoot, '.maestro/knowledge');
-				const file =
-					kind === 'transcript'
-						? path.join(source.accountRoot, 'native.jsonl')
-						: path.join(knowledge, 'memory/topic.md');
+				const file = path.join(source.accountRoot, 'native.jsonl');
 				await fs.mkdir(path.dirname(file), { recursive: true });
 				const bytes = Buffer.from('synthetic native transcript');
 				await fs.writeFile(file, bytes);
-				const artifact = translationArtifact(kind, file, 'native.jsonl', bytes);
 				const journal = {
 					plan: { agentId: 'agent', source, destination: { ...source, provider: 'codex' } },
-					resources: kind === 'memory' ? [artifact] : [],
-					conversations: kind === 'transcript' ? [{ artifacts: [artifact] }] : [],
+					resources: [],
+					conversations: [
+						{ artifacts: [translationArtifact('transcript', file, 'native.jsonl', bytes)] },
+					],
 				} as unknown as TranslationJournal;
-				const session = createMockSession({
-					id: 'agent',
-					providerTranslationKnowledgeDirectory: kind === 'memory' ? knowledge : undefined,
-				});
 				const service = new ProviderTranslationService({
-					sessionsStore: { get: vi.fn(() => [session]) },
+					sessionsStore: { get: vi.fn(() => [createMockSession({ id: 'agent' })]) },
 					getProcessManager: () => ({ get: () => undefined }),
 				} as unknown as ProviderTranslationDependencies);
 				vi.spyOn(service as any, 'identity').mockImplementation(
@@ -408,16 +446,9 @@ describe('provider translation read scope', () => {
 				const host = (service as any).host(journal);
 				await host.assertSourceUnchanged(journal);
 				const external = path.join(root, 'unselected.jsonl');
-				if (variant === 'knowledge-directory') {
-					await fs.mkdir(path.join(external, 'memory'), { recursive: true });
-					await fs.writeFile(path.join(external, 'memory/topic.md'), bytes);
-					await fs.rm(knowledge, { recursive: true });
-					await fs.symlink(external, knowledge, 'junction');
-				} else {
-					await fs.writeFile(external, bytes);
-					await fs.unlink(file);
-					await fs.symlink(external, file);
-				}
+				await fs.writeFile(external, bytes);
+				await fs.unlink(file);
+				await fs.symlink(external, file);
 				await expect(host.assertSourceUnchanged(journal)).rejects.toThrow(
 					'escapes its selected root'
 				);
@@ -426,9 +457,9 @@ describe('provider translation read scope', () => {
 			}
 		}
 	);
-	it.skipIf(!canCreateFileSymlink).each(['memory', 'owned-projection'] as const)(
-		'refuses return-trip %s reads through links outside project knowledge',
-		async (variant) => {
+	it.skipIf(!canCreateFileSymlink)(
+		'refuses to read back a projected resource through a link outside the project',
+		async () => {
 			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-knowledge-scope-'));
 			try {
 				const source = {
@@ -437,19 +468,15 @@ describe('provider translation read scope', () => {
 					accountRoot: path.join(root, 'account'),
 					projectRoot: path.join(root, 'project'),
 				};
-				const knowledge = path.join(source.projectRoot, '.maestro/knowledge');
-				await fs.mkdir(path.join(knowledge, 'memory'), { recursive: true });
-				const file = path.join(knowledge, 'memory/topic.md');
-				const bytes = Buffer.from('selected project memory');
+				const file = path.join(source.projectRoot, '.claude/skills/topic/SKILL.md');
+				await fs.mkdir(path.dirname(file), { recursive: true });
+				const bytes = Buffer.from('selected project skill');
 				await fs.writeFile(file, bytes);
-				const base = translationArtifact('memory', file, 'memory/topic.md', bytes);
+				const base = translationArtifact('skill', file, '.claude/skills/topic/SKILL.md', bytes);
 				const external = path.join(root, 'unselected.md');
 				await fs.writeFile(external, 'unselected account knowledge');
 				const ownedPath = path.join(source.projectRoot, 'native-topic.md');
-				if (variant === 'memory') {
-					await fs.unlink(file);
-					await fs.symlink(external, file);
-				} else await fs.symlink(external, ownedPath);
+				await fs.symlink(external, ownedPath);
 				vi.spyOn(TranslationArchive.prototype, 'checkpoint').mockResolvedValue({
 					observed: {},
 					lineage: {},
@@ -457,22 +484,15 @@ describe('provider translation read scope', () => {
 					resources: [base],
 					resourceBases: {},
 					providerRoots: {},
-					ownedResources:
-						variant === 'owned-projection'
-							? {
-									[ownedPath]: {
-										sha256: base.sha256,
-										resourceKey: base.relativePath,
-										format: 'markdown',
-									},
-								}
-							: {},
+					ownedResources: {
+						[ownedPath]: {
+							sha256: base.sha256,
+							resourceKey: base.relativePath,
+							format: 'markdown',
+						},
+					},
 				});
-				const session = createMockSession({
-					id: 'agent',
-					toolType: 'codex',
-					providerTranslationKnowledgeDirectory: knowledge,
-				});
+				const session = createMockSession({ id: 'agent', toolType: 'codex' });
 				const service = new ProviderTranslationService({
 					sessionsStore: { get: vi.fn(() => [session]) },
 					getProcessManager: () => ({ get: () => undefined }),
@@ -497,8 +517,8 @@ describe('provider translation read scope', () => {
 			}
 		}
 	);
-	it('keeps managed resource limitations in the return-trip preflight', async () => {
-		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-managed-limitations-'));
+	it('keeps project resource limitations in the return-trip preflight', async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-return-limitations-'));
 		try {
 			const source = {
 				provider: 'codex',
@@ -506,9 +526,9 @@ describe('provider translation read scope', () => {
 				accountRoot: path.join(root, 'account'),
 				projectRoot: path.join(root, 'project'),
 			};
-			const knowledge = path.join(source.projectRoot, '.maestro/knowledge');
-			await fs.mkdir(path.join(knowledge, '.codex/agents'), { recursive: true });
-			await fs.writeFile(path.join(knowledge, '.codex/agents/reviewer.toml'), 'name = "reviewer"');
+			const agents = path.join(source.projectRoot, '.codex/agents');
+			await fs.mkdir(agents, { recursive: true });
+			await fs.writeFile(path.join(agents, 'reviewer.toml'), 'name = "reviewer"');
 			vi.spyOn(TranslationArchive.prototype, 'checkpoint').mockResolvedValue({
 				observed: {},
 				lineage: {},
@@ -518,11 +538,7 @@ describe('provider translation read scope', () => {
 				providerRoots: {},
 			});
 			vi.mocked(getHistoryManager).mockReturnValue({ getEntries: vi.fn(async () => []) } as any);
-			const session = createMockSession({
-				id: 'agent',
-				toolType: 'codex',
-				providerTranslationKnowledgeDirectory: knowledge,
-			});
+			const session = createMockSession({ id: 'agent', toolType: 'codex' });
 			const service = new ProviderTranslationService({
 				sessionsStore: { get: vi.fn(() => [session]) },
 				getProcessManager: () => ({ get: () => undefined }),
@@ -863,7 +879,7 @@ describe('provider translation operation ownership', () => {
 // Grok host seams: the stored agent the transaction commits into, with
 // synthetic accounts only. Deterministic tests, not native qualification.
 describe('provider translation Grok host', () => {
-	const grokVersion = TRANSLATION_PROVIDER_VERSIONS.grok[0];
+	const grokVersion = TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0];
 	function grokAgent() {
 		const tabs = ['one', 'two'].map((id) =>
 			createMockAITab({
@@ -895,7 +911,11 @@ describe('provider translation Grok host', () => {
 			plan: {
 				id: 'operation',
 				agentId: 'agent',
-				source: { provider: 'claude-code', accountRoot: '/isolated/claude-source' },
+				source: {
+					provider: 'claude-code',
+					accountRoot: '/isolated/claude-source',
+					projectRoot: '/isolated/project',
+				},
 				destination: {
 					provider: 'grok',
 					version: grokVersion,
@@ -904,6 +924,7 @@ describe('provider translation Grok host', () => {
 					projectRoot: '/isolated/project',
 				},
 			},
+			resources: [],
 			mappings: tabs.map((tab) => ({
 				tabId: tab.id,
 				sourceSessionId: tab.agentSessionId,
@@ -1019,8 +1040,8 @@ describe('provider translation Grok host', () => {
 // Grok carry-over boundary: the one plan UI and CLI both reach, through
 // the real prepare() on synthetic accounts. Deterministic tests, not native qualification.
 describe('provider translation Grok boundary', () => {
-	const grokVersion = TRANSLATION_PROVIDER_VERSIONS.grok[0];
-	const claudeVersion = TRANSLATION_PROVIDER_VERSIONS['claude-code'][0];
+	const grokVersion = TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions[0];
+	const claudeVersion = TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions[0];
 
 	async function claudeToGrok(options: { grokAccount?: boolean; grokBinary?: string } = {}) {
 		const root = await fs.realpath(
@@ -1499,13 +1520,13 @@ describe('provider translation round trip', () => {
 				aiTabs: [tab],
 				customModel: 'gpt-synthetic',
 				customEnvVars: { CODEX_HOME: '/isolated/codex', RITTO: 'IS A GOOD DOG' },
+				projectKnowledge: { memoryDirectory: '/isolated/own-claude/memory' },
 				providerOverrides: {
 					'claude-code': {
 						customModel: 'opus-synthetic',
 						customEnvVars: {
 							CLAUDE_CONFIG_DIR: '/isolated/own-claude',
 							OWN: 'kept',
-							MAESTRO_TRANSLATION_KNOWLEDGE: '/isolated/stale-knowledge',
 						},
 					},
 				},
@@ -1524,6 +1545,7 @@ describe('provider translation round trip', () => {
 				source: { provider: 'codex', accountRoot: '/isolated/codex' },
 				destination: { provider: 'claude-code', accountRoot: '/isolated/own-claude' },
 			},
+			resources: [],
 			mappings: [
 				{
 					tabId: 'one',
@@ -1550,5 +1572,46 @@ describe('provider translation round trip', () => {
 			},
 		});
 		expect(agent.aiTabs[0].agentSessionId).toBe('claude-one');
+		// Claude loads its own memory, so nothing is named for it.
+		expect(agent.projectKnowledge).toBeUndefined();
+	});
+
+	it('points Codex at the live Claude memory, so there is no copy to bring back', async () => {
+		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'translation-live-')));
+		try {
+			const projectRoot = path.join(root, 'project');
+			const accountRoot = path.join(root, 'claude');
+			await fs.mkdir(projectRoot);
+			await fs.mkdir(accountRoot);
+			let stored = [createMockSession({ id: 'agent', toolType: 'claude-code', aiTabs: [] })];
+			const service = new ProviderTranslationService({
+				sessionsStore: {
+					get: vi.fn(() => stored),
+					set: vi.fn((_key: string, next: typeof stored) => {
+						stored = next;
+					}),
+				},
+				agentConfigsStore: { get: vi.fn(() => ({})) },
+			} as unknown as ProviderTranslationDependencies);
+			const journal = {
+				plan: {
+					id: 'out',
+					agentId: 'agent',
+					source: { provider: 'claude-code', version: '2.1.296', accountRoot, projectRoot },
+					destination: { provider: 'codex', accountRoot: path.join(root, 'codex'), projectRoot },
+				},
+				resources: [],
+				mappings: [],
+			} as unknown as TranslationJournal;
+			await (service as any).host(journal).commit(journal);
+			expect(stored[0].toolType).toBe('codex');
+			expect(stored[0].projectKnowledge).toEqual({
+				memoryDirectory: resolveClaudeMemoryPath(projectRoot, accountRoot),
+			});
+			expect(JSON.stringify(stored[0].customEnvVars ?? {})).not.toContain('KNOWLEDGE');
+			expect(await fs.readdir(projectRoot)).toEqual([]);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
 	});
 });

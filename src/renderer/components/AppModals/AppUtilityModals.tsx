@@ -14,6 +14,7 @@ import type {
 	ThinkingMode,
 	ModalSaveOutcome,
 	QueuedItemEditPatch,
+	UnifiedTabRef,
 } from '../../types';
 import type { FileNode } from '../../types/fileTree';
 import type { MainPanelHandle } from '../MainPanel/types';
@@ -63,8 +64,12 @@ import { promptLinksAvailable } from '../../services/promptLinks';
 import { snoozeTabWithMirror } from '../../services/snoozeActions';
 import { canReceiveReview } from '../../services/reviewDelivery';
 import { pathPickerRemoteId } from '../../services/pathPicker';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 // Lazy-loaded heavy/on-demand utility modals (never open at cold start)
+const QuickChatModal = createRetryableLazy(async () => ({
+	default: (await import('../../quickChat/QuickChatModal')).QuickChatModal,
+}));
 const LightboxModal = createRetryableLazy(async () => ({
 	default: (await import('../LightboxModal')).LightboxModal,
 }));
@@ -356,6 +361,8 @@ export interface AppUtilityModalsProps {
 	onFileTabSelect?: (tabId: string) => void;
 	onTerminalTabSelect?: (tabId: string) => void;
 	onBrowserTabSelect?: (tabId: string) => void;
+	/** Close any kind of tab of the active agent, with its usual confirmations. */
+	onCloseTab?: (ref: UnifiedTabRef) => void;
 	onNamedSessionSelect: NamedSessionSelectHandler;
 	/** Whether colorblind-friendly colors should be used for extension badges */
 	colorBlindMode?: boolean;
@@ -609,6 +616,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	onFileTabSelect,
 	onTerminalTabSelect,
 	onBrowserTabSelect,
+	onCloseTab,
 	onNamedSessionSelect,
 	colorBlindMode,
 	// FileSearchModal
@@ -706,6 +714,9 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		promptLinksAvailable(s.encoreFeatures.promptLinks)
 	);
 	const recallOpen = useModalStore(selectModalOpen('recall'));
+	// Quick Chat in a browser. The desktop opens its own window for it.
+	const quickChatEnabled = useSettingsStore((s) => s.encoreFeatures.quickChat !== false);
+	const quickChatOpen = useModalStore(selectModalOpen('quickChat')) && quickChatEnabled;
 	const taskBrowserOpen = useModalStore(selectModalOpen('taskBrowser'));
 	const dataviewEnabled = useSettingsStore((s) => s.encoreFeatures.dataview === true);
 	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
@@ -736,6 +747,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	);
 	const activeOmpTab = activeSession?.aiTabs?.find((t) => t.id === activeSession.activeTabId);
 	const closeRecall = modalCloser('recall');
+	const closeQuickChat = modalCloser('quickChat');
 	const closeTaskBrowser = modalCloser('taskBrowser');
 	const closePromptLinks = modalCloser('promptLinks');
 	const closeSnoozedTabs = modalCloser('snoozedTabs');
@@ -1012,13 +1024,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onClose={onCloseGitLog}
 						onOpenFile={onOpenGitFile}
 						sshRemoteId={
-							gitLogTarget
-								? gitLogTarget.sshRemoteId
-								: activeSession?.sshRemoteId ||
-									(activeSession?.sessionSshRemoteConfig?.enabled
-										? activeSession.sessionSshRemoteConfig.remoteId
-										: undefined) ||
-									undefined
+							gitLogTarget ? gitLogTarget.sshRemoteId : getSessionSshRemoteId(activeSession)
 						}
 					/>
 				)}
@@ -1054,6 +1060,9 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			>
 				{batchRunnerModalOpen && activeSession && activeSession.autoRunFolderPath && (
 					<BatchRunnerModal
+						// One dialog per agent: its inputs, the verify command among them, must
+						// never carry over to the agent that becomes active while it is open.
+						key={activeSession.id}
 						theme={theme}
 						onClose={onCloseBatchRunner}
 						onGo={onStartBatchRun}
@@ -1101,6 +1110,8 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onTerminalTabSelect={onTerminalTabSelect}
 						onBrowserTabSelect={onBrowserTabSelect}
 						onNamedSessionSelect={onNamedSessionSelect}
+						onCloseTab={onCloseTab}
+						closeTabShortcut={tabShortcuts.closeTab}
 						onClose={onCloseTabSwitcher}
 						colorBlindMode={colorBlindMode}
 					/>
@@ -1219,6 +1230,15 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				}
 			>
 				{recallOpen && <RecallModal theme={theme} onClose={closeRecall} />}
+			</LazyBoundary>
+
+			{/* --- QUICK CHAT (browser only) --- */}
+			<LazyBoundary
+				errorFallback={
+					quickChatOpen ? renderLazyModalErrorFallback(theme, 'Quick Chat', closeQuickChat) : null
+				}
+			>
+				{quickChatOpen && <QuickChatModal theme={theme} onClose={closeQuickChat} />}
 			</LazyBoundary>
 
 			{/* --- TASKS (every task in the active agent's vault; Dataview Encore Feature) --- */}

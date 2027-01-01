@@ -4,8 +4,10 @@ import {
 	cycleFacetFilter,
 	hasFacetFilters,
 	nextFacetState,
+	recentRecallTabs,
 	resolveRecallWireFilters,
 	searchRecall,
+	searchableAiTabs,
 	speakerOf,
 	RECALL_LOCAL_HOST,
 	RECALL_MAX_RAW_MATCHES,
@@ -111,6 +113,24 @@ describe('buildRecallCorpus', () => {
 		const a2 = corpus.find((a) => a.agentId === 'a2')!;
 		expect(a2.groupLabel).toBe('Ungrouped');
 		expect(a2.hostKey).toBe('ssh:box');
+	});
+});
+
+describe('searchableAiTabs', () => {
+	it("keeps Quick Chat's hidden daily tabs, and no other hidden tab", () => {
+		const tabs = [
+			createMockAITab({ id: 'shown' }),
+			createMockAITab({ id: 'consult', hidden: true }),
+			createMockAITab({ id: 'ephemeral', name: 'A question', hidden: true, quickChat: true }),
+			createMockAITab({
+				id: 'daily',
+				name: 'Quick Chat 2026-12-07',
+				hidden: true,
+				quickChat: true,
+			}),
+		];
+		expect(searchableAiTabs(tabs).map((t) => t.id)).toEqual(['shown', 'daily']);
+		expect(searchableAiTabs(undefined)).toEqual([]);
 	});
 });
 
@@ -408,5 +428,54 @@ describe('facet filter cycling', () => {
 		expect(filters.agent?.a1).toBe('exclude');
 		filters = cycleFacetFilter(filters, 'agent', 'a1');
 		expect(hasFacetFilters(filters)).toBe(false);
+	});
+});
+
+describe('recentRecallTabs', () => {
+	it('lists open, closed and History tabs by newest activity, without blank or excluded ones', () => {
+		const history: HistoryTabSummary = {
+			agentSessionId: 'sess-old',
+			name: 'Long gone',
+			firstTimestamp: NOW - 3 * DAY,
+			lastTimestamp: NOW - 2 * DAY,
+			entryCount: 1,
+			first: [],
+			last: [],
+		};
+		const sessions = [
+			createMockSession({
+				id: 'a1',
+				name: 'Frontend',
+				aiTabs: [
+					createMockAITab({ id: 'here', name: 'Here', logs: [log('l0', 'x', { timestamp: NOW })] }),
+					createMockAITab({ id: 'open', name: 'Open', logs: [log('l1', 'x')] }),
+					createMockAITab({ id: 'blank', name: null, agentSessionId: null, logs: [] }),
+				],
+				unifiedClosedTabHistory: [
+					closedAi(
+						createMockAITab({
+							id: 'closed',
+							name: 'Closed',
+							logs: [log('l2', 'x', { timestamp: NOW - DAY })],
+						})
+					),
+				],
+			}),
+		];
+		const corpus = buildRecallCorpus(
+			sessions,
+			groups,
+			() => RECALL_LOCAL_HOST,
+			() => [history]
+		);
+		const except = { agentId: 'a1', tabId: 'here' };
+		expect(
+			recentRecallTabs(corpus, { except }).map((t) => [t.tabName, t.tabState, t.tabId])
+		).toEqual([
+			['Open', 'open', 'open'],
+			['Closed', 'closed', 'closed'],
+			['Long gone', 'history', null],
+		]);
+		expect(recentRecallTabs(corpus, { except, limit: 1 })).toHaveLength(1);
 	});
 });

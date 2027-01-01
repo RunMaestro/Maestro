@@ -153,13 +153,27 @@ describe('deriveWatchOverview', () => {
 	});
 });
 
-it('lists an agent on another host with the reason it cannot be watched', () => {
-	const far = session({
-		id: 'far',
+it('allows SSH and hosted agents to be watched alongside local agents', () => {
+	const sshAgent = session({
+		id: 'ssh-agent',
 		sessionSshRemoteConfig: { enabled: true, remoteId: 'studio-mac' },
 	});
+	const hostedAgent = session({
+		id: 'hosted-agent',
+		liftedTo: { peer: 'studio-mac', agentId: 'remote-1', at: 1000 },
+	});
+	const unknownRemote = session({
+		id: 'unknown-remote',
+		sessionSshRemoteConfig: { enabled: true, remoteId: null },
+	});
 	const near = session({ id: 'near' });
-	expect(pickableAgents([far, near]).map(({ id }) => id)).toEqual(['far', 'near']);
-	expect(watchRefusal(far)).toContain('another host');
+	expect(pickableAgents([sshAgent, hostedAgent, near]).map(({ id }) => id)).toEqual([
+		'ssh-agent',
+		'hosted-agent',
+		'near',
+	]);
+	expect(watchRefusal(sshAgent)).toBeNull();
+	expect(watchRefusal(hostedAgent)).toBeNull();
 	expect(watchRefusal(near)).toBeNull();
+	expect(watchRefusal(unknownRemote)).toContain('another host');
 });

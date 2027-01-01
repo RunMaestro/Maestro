@@ -34,8 +34,9 @@ const TERMINAL_SUFFIX = '-terminal';
  * Resolve the owning agent id from a raw `process:*` session id.
  *
  * Process events arrive keyed by decorated session ids - `{agentId}-ai-{tabId}`,
- * `{agentId}-terminal`, `{agentId}-batch-{ts}`, `{agentId}-synopsis-{ts}`, or a
- * bare `{agentId}`. {@link parseSessionId} strips the AI/batch/synopsis forms;
+ * `{agentId}-terminal`, `{agentId}-batch-{ts}`, `{agentId}-synopsis-{ts}`,
+ * `{agentId}-cue-assist-{ts}`, or a bare `{agentId}`. {@link parseSessionId}
+ * strips the AI/batch/synopsis/Cue assistant forms;
  * the terminal suffix it does not know about, so we peel that first. The
  * returned id is what `ownsSession` is keyed on (an agent lives in one window,
  * and all of its decorated ids - including its background batch/synopsis runs -

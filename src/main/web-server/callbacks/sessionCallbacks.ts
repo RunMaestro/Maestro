@@ -17,6 +17,14 @@ import {
 import { isAiTabRetryPending } from '../../utils/ai-tab-retry-state';
 import { getHeadlessAgentActivity } from '../../utils/headless-agent-activity';
 import { isImageRef, resolveToDataUrlSync } from '../../storage/session-image-store';
+import { withStoredTranscriptSync } from '../../storage/parked-transcript-store';
+import {
+	PARKED_TRANSCRIPT_UNREADABLE,
+	isTranscriptParked,
+	readParkedTranscript,
+	type ParkableTab,
+} from '../../../shared/parkedTranscript';
+import { trimPersistedLogs } from '../../../shared/deferredSessionContent';
 import { findStoredAiTab } from '../../stores/deferred-session-content';
 import { getDeferredStoreWriteRevision, onDeferredStoreWrite } from '../../stores/deferred-writes';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
@@ -52,14 +60,22 @@ import {
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import { requestFromRenderer } from './remoteRequest';
 
-/** Where an agent runs, for Pianola: here, here through ssh, or on another Maestro. */
-const ownerPlace = (session: Record<string, any>): { remote: boolean; ssh?: true } => ({
-	remote:
-		!!session.sshRemoteId ||
-		!!session.sshRemote ||
-		session.sessionSshRemoteConfig?.enabled === true,
-	...(runsOverSsh(session) ? { ssh: true as const } : {}),
-});
+/** Where an agent runs, for Pianola: here, here through ssh, or hosted on another Maestro. */
+const ownerPlace = (
+	session: Record<string, any>,
+	hostingOn = false
+): { remote: boolean; ssh?: true; hosted?: true } => {
+	const hosted = hostedPointer({ liftedTo: session.liftedTo }, hostingOn) !== undefined;
+	return {
+		remote:
+			hosted ||
+			!!session.sshRemoteId ||
+			!!session.sshRemote ||
+			session.sessionSshRemoteConfig?.enabled === true,
+		...(runsOverSsh(session) ? { ssh: true as const } : {}),
+		...(hosted ? { hosted: true as const } : {}),
+	};
+};
 
 /** How long `session show` waits for the renderer's live transcript before the store answers. */
 const LIVE_HISTORY_TIMEOUT_MS = 1500;
@@ -85,6 +101,16 @@ export function sessionHistoryMessages(
 		logs = logs.slice(Math.max(logs.length - tail, 0));
 	}
 	return logs.flatMap((log) => toSessionHistoryMessages(tabId, [log]));
+}
+
+/**
+ * A stored tab's transcript, read back from its own file when it is parked there. Throws when that
+ * file cannot be read, so a caller never answers with an empty conversation in its place.
+ */
+function storedTabLogs(tab: Record<string, any>): HistoryLog[] {
+	const whole = withStoredTranscriptSync(tab as ParkableTab);
+	if (isTranscriptParked(whole)) throw new Error(PARKED_TRANSCRIPT_UNREADABLE);
+	return (whole.logs as HistoryLog[] | undefined) ?? [];
 }
 
 /** `session show`'s answer for one tab of an agent. */
@@ -139,6 +165,20 @@ function hostedTabState(
 		tabId
 	);
 	return busy === undefined ? undefined : busy ? 'busy' : 'idle';
+}
+
+/**
+ * Whether the peer host drives this hosted agent with headless Pianola. When true, this desktop
+ * pauses its own Pianola scope coverage for the agent so the two never answer the same turn.
+ */
+function hostedAgentDrivesPianola(pointer: LiftedToPointer | undefined): boolean {
+	if (!pointer) return false;
+	return (
+		getPeerMirrorService()?.hostedAgentDrivesPianola?.(
+			mirrorAddressOf(pointer),
+			pointer.agentId
+		) === true
+	);
 }
 
 export function registerSessionCallbacks(
@@ -472,7 +512,7 @@ export function registerSessionCallbacks(
 				parentSessionId: typeof s.parentSessionId === 'string' ? s.parentSessionId : null,
 				groupId: typeof s.groupId === 'string' && s.groupId ? s.groupId : null,
 				isPianola: s.isPianola === true,
-				...ownerPlace(s),
+				...ownerPlace(s, hostingOn()),
 			}));
 			const stripTabs: DesktopStripTabEntry[] = [];
 			for (const s of sessions) {
@@ -503,7 +543,7 @@ export function registerSessionCallbacks(
 						parentSessionId:
 							typeof parent.parentSessionId === 'string' ? parent.parentSessionId : null,
 						isPianola: parent.isPianola === true,
-						...ownerPlace(parent),
+						...ownerPlace(parent, hostingOn()),
 					});
 					parentId = typeof parent.parentSessionId === 'string' ? parent.parentSessionId : null;
 				}
@@ -512,7 +552,7 @@ export function registerSessionCallbacks(
 						.filter((ref) => ref?.type === 'ai')
 						.map((ref) => ref.id)
 				);
-				const pointer = hostedPointer({ liftedTo: s.liftedTo }, hostingOn);
+				const pointer = hostedPointer({ liftedTo: s.liftedTo }, hostingOn());
 				for (const tab of aiTabs) {
 					if (!tab || typeof tab.id !== 'string') {
 						complete = false;
@@ -520,6 +560,7 @@ export function registerSessionCallbacks(
 					}
 					const logs = Array.isArray(tab.logs) ? tab.logs : [];
 					const lastLog = logs[logs.length - 1];
+					const parked = readParkedTranscript(tab);
 					const isActiveTab = tab.id === s.activeTabId;
 					const managedProcessActive = isAiTabProcessActive(
 						processManager,
@@ -527,15 +568,17 @@ export function registerSessionCallbacks(
 						tab.id,
 						isActiveTab
 					);
-					const reported =
-						hostedTabState(pointer, tab.id) ??
-						reportedAiTabState(
-							processManager,
-							s.id,
-							{ id: tab.id, state: tab.state },
-							isActiveTab,
-							cliBusy
-						);
+					// A hosted tab runs on its peer host. Never fall back to local process
+					// state when the peer is disconnected or its state is unavailable.
+					const reported = pointer
+						? hostedTabState(pointer, tab.id)
+						: reportedAiTabState(
+								processManager,
+								s.id,
+								{ id: tab.id, state: tab.state },
+								isActiveTab,
+								cliBusy
+							);
 					const state =
 						reported === 'busy' || reported === 'idle' ? reported : ('unknown' as const);
 					entries.push({
@@ -575,7 +618,7 @@ export function registerSessionCallbacks(
 							ancestors,
 							lineageComplete,
 							isPianola: s.isPianola === true,
-							...ownerPlace(s),
+							...ownerPlace(s, hostingOn()),
 							errorPaused: s.agentErrorPaused === true,
 							paused:
 								s.agentErrorPaused === true ||
@@ -583,10 +626,13 @@ export function registerSessionCallbacks(
 								!!tab.wizardState?.isActive ||
 								autoRun?.isRunning === true ||
 								autoRun?.errorPaused === true ||
-								autoRun?.isStopping === true,
+								autoRun?.isStopping === true ||
+								(!!pointer && reported === undefined) ||
+								hostedAgentDrivesPianola(pointer),
 							// CLI activity is agent-scoped; do not infer which sibling
 							// tab is safe to address from its selected-tab status.
-							busy: managedProcessActive || cliBusy,
+							// A hosted tab runs on its peer host, so trust the host's live state.
+							busy: pointer ? reported !== 'idle' : managedProcessActive || cliBusy,
 							nativeQuestion: (() => {
 								if (!managedProcessActive || cliBusy || s.toolType !== 'claude-code')
 									return undefined;
@@ -611,32 +657,44 @@ export function registerSessionCallbacks(
 							})(),
 							consult: !!tab.consultOrigin,
 							ephemeral: tab.quickChat === true && tab.hidden === true,
-							currentTurn: (() => {
-								const { messages: _messages, ...observation } = nativeCurrentTurns.read(
-									{
-										agentId: s.id,
-										tabId: tab.id,
-										createdAt: tab.createdAt,
-										provider: s.toolType,
-										agentSessionId: tab.agentSessionId ?? null,
-										open: true,
-									},
-									undefined,
-									false
-								);
-								return observation;
-							})(),
+							// Hosted tabs run on their peer host and have no local nativeCurrentTurns
+							// stream; omit currentTurn so Pianola reads their mirrored stored cursor.
+							currentTurn: pointer
+								? undefined
+								: (() => {
+										const { messages: _messages, ...observation } = nativeCurrentTurns.read(
+											{
+												agentId: s.id,
+												tabId: tab.id,
+												createdAt: tab.createdAt,
+												provider: s.toolType,
+												agentSessionId: tab.agentSessionId ?? null,
+												open: true,
+											},
+											undefined,
+											false
+										);
+										return observation;
+									})(),
 							cursorAvailable:
 								Array.isArray(tab.logs) &&
-								(!lastLog || (typeof lastLog.id === 'string' && lastLog.id.length > 0)),
+								(lastLog
+									? typeof lastLog.id === 'string' && lastLog.id.length > 0
+									: parked !== null || !isTranscriptParked(tab)),
 							cursor:
 								lastLog && typeof lastLog.id === 'string' && lastLog.id.length > 0
 									? {
 											id: lastLog.id,
-											count: logs.length,
+											count: logs.length + (parked?.storedRows ?? 0),
 											textLength: typeof lastLog.text === 'string' ? lastLog.text.length : 0,
 										}
-									: null,
+									: !lastLog && parked?.lastId
+										? {
+												id: parked.lastId,
+												count: parked.storedRows,
+												textLength: parked.lastTextLength,
+											}
+										: null,
 						},
 					});
 				}
@@ -692,7 +750,10 @@ export function registerSessionCallbacks(
 		// a tab a browser client wrote to last (clients do not share transcripts).
 		getSessionHistory: async (tabId, options) => {
 			const stored = findTab(tabId);
-			const storedLogs = (stored?.tab.logs as HistoryLog[] | undefined) ?? [];
+			const storedLastAt = Math.max(
+				lastLogTimestamp((stored?.tab.logs as HistoryLog[] | undefined) ?? []),
+				readParkedTranscript(stored?.tab)?.lastAt ?? 0
+			);
 
 			const targetWindow =
 				(stored && getWindowForSession?.(stored.agent.id)) ?? getMainWindow?.() ?? null;
@@ -708,7 +769,7 @@ export function registerSessionCallbacks(
 							}
 						)
 					: null;
-			if (live && live.lastTimestamp >= lastLogTimestamp(storedLogs)) {
+			if (live && live.lastTimestamp >= storedLastAt) {
 				const { agentId, agentSessionId, projectPath, messages } = live;
 				return { tabId, sessionId: tabId, agentId, agentSessionId, projectPath, messages };
 			}
@@ -717,7 +778,7 @@ export function registerSessionCallbacks(
 			return historyResult(
 				stored.agent,
 				stored.tab,
-				sessionHistoryMessages(storedLogs, tabId, options)
+				sessionHistoryMessages(storedTabLogs(stored.tab), tabId, options)
 			);
 		},
 
@@ -753,7 +814,11 @@ export function registerSessionCallbacks(
 					currentTurn,
 				};
 			}
-			const logs = (tab.logs as HistoryLog[] | undefined) ?? [];
+			// A parked file can hold more rows than a save keeps. The cursors of
+			// `listDesktopSessions` count the saved ones, so this answer has to as well.
+			const logs = isTranscriptParked(tab)
+				? trimPersistedLogs(storedTabLogs(tab) as (HistoryLog & { source: string })[])
+				: storedTabLogs(tab);
 			return historyResult(s, tab, sessionHistoryMessages(logs, tabId, options));
 		},
 
@@ -801,7 +866,7 @@ export function registerSessionCallbacks(
 					agentSessionId =
 						typeof resolvedTab?.agentSessionId === 'string' ? resolvedTab.agentSessionId : null;
 					if (includeLogs) {
-						const rawLogs = resolvedTab?.logs || [];
+						const rawLogs = resolvedTab ? storedTabLogs(resolvedTab) : [];
 						// Include thinking and tool logs for UX parity with desktop.
 						// Web/mobile clients run in a plain browser and can't load the
 						// maestro-image protocol, so resolve any relocated image refs back

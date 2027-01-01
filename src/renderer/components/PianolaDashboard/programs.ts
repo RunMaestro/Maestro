@@ -6,8 +6,10 @@
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
 import type {
 	PianolaAsk,
+	PianolaAskOption,
 	PianolaAskSeverity,
 	PianolaBrief,
+	PianolaBriefGoal,
 	PianolaBriefItem,
 	PianolaBriefProgram,
 	PianolaBriefVerified,
@@ -16,6 +18,7 @@ import type {
 } from '../../../shared/pianola/pianola-programs';
 import { stripMarkdown } from '../../../shared/markdown';
 import type { LogEntry, Session } from '../../types';
+import { isTranscriptElsewhere } from '../../utils/transcriptParking';
 import { isReply, type UnreadChat } from './needs';
 
 export interface PortfolioSnapshot {
@@ -34,6 +37,8 @@ export interface AskRow {
 	detail: string;
 	severity: PianolaAskSeverity;
 	requestedAction?: string;
+	/** Ready-made answers, in the order the agent gave them. */
+	options?: PianolaAskOption[];
 	programId?: string;
 	programTitle?: string;
 	halt?: ProgramHalt;
@@ -42,6 +47,8 @@ export interface AskRow {
 	tabId?: string;
 	/** Epoch ms the ask was opened. */
 	since: number;
+	/** The version shown, sent with the answer so it cannot settle a newer question. */
+	updatedAt: string;
 }
 
 /** A plan task that stopped and needs the user. */
@@ -89,6 +96,12 @@ export interface ResultRow {
 	checkName: string;
 	/** Epoch ms the proving check completed. */
 	completedAt: number;
+	runId?: string;
+	canMergeReviewed?: boolean;
+	merged?: boolean;
+	reviewedCommit?: string;
+	branch?: string;
+	baseBranch?: string;
 }
 
 /** Rows of one program. `programTitle` is absent for rows outside any program. */
@@ -100,6 +113,8 @@ export interface ProgramGroup<T> {
 
 export interface PortfolioData {
 	programs: PianolaBriefProgram[];
+	/** Active and recently completed multi-step plans rendered as live Goal DAG cards on Now. */
+	goals: PianolaBriefGoal[];
 	/** Open founder asks, most severe first, then oldest first. */
 	asks: AskRow[];
 	stuckTasks: StuckTaskRow[];
@@ -174,6 +189,12 @@ export function deriveResults(
 			planTitle: entry.planTitle,
 			checkName: entry.checkName,
 			completedAt: Date.parse(entry.completedAt),
+			...(entry.runId ? { runId: entry.runId } : {}),
+			...(entry.canMergeReviewed ? { canMergeReviewed: true } : {}),
+			...(entry.merged ? { merged: true } : {}),
+			...(entry.reviewedCommit ? { reviewedCommit: entry.reviewedCommit } : {}),
+			...(entry.branch ? { branch: entry.branch } : {}),
+			...(entry.baseBranch ? { baseBranch: entry.baseBranch } : {}),
 		},
 		programId: entry.programId,
 		programTitle: entry.programTitle,
@@ -210,7 +231,7 @@ export function derivePortfolio(
 		const session = sessions.find((entry) => entry.id === agentId);
 		const tab = session?.aiTabs?.find((entry) => entry.id === tabId);
 		if (!session || !tab) return undefined;
-		const deferred = session.deferredContent?.tabIds.includes(tab.id);
+		const deferred = isTranscriptElsewhere(session, tab);
 		const stored = deferred ? transcripts.get(tab.id) : [];
 		if (!stored) {
 			unread.push({ agentId: session.id, tabId: tab.id });
@@ -232,6 +253,7 @@ export function derivePortfolio(
 			detail: ask.detail,
 			severity: ask.severity,
 			requestedAction: ask.requestedAction,
+			options: ask.options,
 			programId: ask.programId,
 			halt: haltOf(brief?.programs, ask.programId),
 			...(ask.agentId && nameById.has(ask.agentId)
@@ -239,6 +261,7 @@ export function derivePortfolio(
 				: {}),
 			programTitle: ask.programId ? (titleById.get(ask.programId) ?? ask.programId) : undefined,
 			since: Date.parse(ask.createdAt),
+			updatedAt: ask.updatedAt,
 		}))
 		.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || a.since - b.since);
 
@@ -286,6 +309,7 @@ export function derivePortfolio(
 
 	return {
 		programs: brief?.programs ?? [],
+		goals: brief?.goals ?? [],
 		asks,
 		stuckTasks,
 		waiting: brief?.waiting ?? [],

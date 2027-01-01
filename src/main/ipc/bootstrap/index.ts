@@ -87,6 +87,23 @@ const getCueHistoryGroups: CueStatsQueryModule['getCueHistoryGroups'] = (...args
 	loadCueStatsQuery().getCueHistoryGroups(...args);
 
 /**
+ * Register Pianola's handlers (rules, decisions, the supervised daemon) once it is there. At
+ * startup that is only when it is enabled; otherwise when it is switched on while the app runs.
+ */
+export function registerPianolaIpc(deps: IpcBootstrapDependencies): void {
+	const supervisor = deps.getPianolaSupervisor();
+	if (!supervisor) return;
+	const { registerPianolaHandlers } =
+		require('../handlers/pianola') as typeof import('../handlers/pianola');
+	registerPianolaHandlers({
+		settingsStore: deps.settingsStore,
+		supervisor,
+		getAppWindows: () => deps.windowRegistry.getAppWindows().map((entry) => entry.browserWindow),
+		getWebServer: deps.getWebServer,
+	});
+}
+
+/**
  * Register all boot-critical IPC handlers required before `loadURL()` runs so
  * initial renderer IPC calls never race handler registration.
  */
@@ -101,6 +118,8 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../../federation/hosting-gate') as typeof import('../../federation/hosting-gate');
 	const { MAX_ENTRIES_PER_SESSION, resolveHistoryEntryLimit } =
 		require('../../../shared/history') as typeof import('../../../shared/history');
+	const { watchStoreValue } =
+		require('../../stores/store-watch') as typeof import('../../stores/store-watch');
 	const { filterLiveAgents } =
 		require('../../../shared/agentVisibility') as typeof import('../../../shared/agentVisibility');
 	const { saveWindowState } =
@@ -160,7 +179,8 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		},
 		// Automatic Federation runs only while hosted agents are on; off, moved agents come home.
 		hosting: hostingSettingOf(deps.settingsStore),
-		watchSessions: (onChange) => deps.sessionsStore.onDidChange('sessions', () => onChange()),
+		watchAgents: (read, onChange) =>
+			watchStoreValue({ store: deps.sessionsStore, key: 'sessions', read, onChange }),
 		safeSend: deps.safeSend,
 		// A hosted agent's Cue runs run here: its History panel lists them as a local agent's does.
 		getCueHistoryEntries,
@@ -249,6 +269,14 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 	const { registerAutoRunRestartResumeHandlers } =
 		require('../../autorun-restart-resume') as typeof import('../../autorun-restart-resume');
 	registerAutoRunRestartResumeHandlers(deps.app.getPath('userData'));
+
+	// Goal-run verify command - src/main/ipc/handlers/goalVerify.ts
+	const { registerGoalVerifyHandlers } =
+		require('../handlers/goalVerify') as typeof import('../handlers/goalVerify');
+	registerGoalVerifyHandlers({
+		settingsStore: deps.settingsStore,
+		getCustomEnvVarsForAgent: deps.getCustomEnvVarsForAgent,
+	});
 
 	// Playbook operations - extracted to src/main/ipc/handlers/playbooks.ts
 	const { registerPlaybooksHandlers } =
@@ -354,6 +382,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/persistence') as typeof import('../handlers/persistence');
 	const persistenceHandlers = registerPersistenceHandlers({
 		getWindowForSession: (sessionId) => resolveSessionWindow(sessionId, deps),
+		getProcessManager: deps.getProcessManager,
 		settingsStore: deps.settingsStore,
 		sessionsStore: deps.sessionsStore,
 		groupsStore: deps.groupsStore,
@@ -453,20 +482,14 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/context-timeline') as typeof import('../handlers/context-timeline');
 	registerContextTimelineHandlers();
 
-	// Register Pianola handlers (autonomous manager: rules, decisions, and the
-	// supervised daemon). The supervisor is constructed during core-service init
-	// when enabled; guard to avoid loading the handler module while off.
-	const pianolaSupervisor = deps.getPianolaSupervisor();
-	if (pianolaSupervisor) {
-		const { registerPianolaHandlers } =
-			require('../handlers/pianola') as typeof import('../handlers/pianola');
-		registerPianolaHandlers({
-			settingsStore: deps.settingsStore,
-			supervisor: pianolaSupervisor,
-			getAppWindows: () => deps.windowRegistry.getAppWindows().map((entry) => entry.browserWindow),
-			getWebServer: deps.getWebServer,
-		});
-	}
+	registerPianolaIpc(deps);
+	const { registerPianolaOffHandlers } =
+		require('../handlers/pianola-off') as typeof import('../handlers/pianola-off');
+	registerPianolaOffHandlers(() => {
+		const { isEncoreFeatureEnabled } =
+			require('../../../shared/encoreFeatureDefaults') as typeof import('../../../shared/encoreFeatureDefaults');
+		return isEncoreFeatureEnabled(deps.settingsStore, 'pianola');
+	});
 
 	// Register Plugins handlers (community plugin subsystem, list-only in Phase 0).
 	// Guard to avoid loading when lazy plugin bootstrap handles IPC.
@@ -748,7 +771,7 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register Browser Session handlers (clear per-partition browsing data)
 	const { registerBrowserSessionHandlers } =
 		require('../handlers/browser-session') as typeof import('../handlers/browser-session');
-	registerBrowserSessionHandlers();
+	registerBrowserSessionHandlers({ safeSend: deps.safeSend });
 
 	// Start the Coworking IPC bridge socket + refresh the bundled MCP-server
 	// script only while the coworking Encore flag is on.

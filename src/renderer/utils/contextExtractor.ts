@@ -576,6 +576,7 @@ export function estimateTokenCount(context: ContextSource): number {
 				inputTokens: context.usageStats.inputTokens ?? 0,
 				outputTokens: context.usageStats.outputTokens ?? 0,
 				cacheCreationInputTokens: context.usageStats.cacheCreationInputTokens ?? 0,
+				inputCacheWriteTokens: context.usageStats.inputCacheWriteTokens,
 				cacheReadInputTokens: context.usageStats.cacheReadInputTokens ?? 0,
 			},
 			context.agentType
@@ -614,6 +615,7 @@ export async function countContextTokens(context: ContextSource): Promise<number
 				inputTokens: context.usageStats.inputTokens ?? 0,
 				outputTokens: context.usageStats.outputTokens ?? 0,
 				cacheCreationInputTokens: context.usageStats.cacheCreationInputTokens ?? 0,
+				inputCacheWriteTokens: context.usageStats.inputCacheWriteTokens,
 				cacheReadInputTokens: context.usageStats.cacheReadInputTokens ?? 0,
 			},
 			context.agentType

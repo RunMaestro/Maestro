@@ -35,7 +35,11 @@ import { MaestroSettings, SessionsData } from './persistence';
 import { captureException } from '../../utils/sentry';
 import { createSafeSend } from '../../utils/safe-send';
 import type { BootstrapSettings } from '../../stores/types';
-import { INSTALL_DIR_SYNC_PATH_ERROR, isInsideInstallDir } from '../../../shared/syncPath';
+import {
+	INSTALL_DIR_SYNC_PATH_ERROR,
+	isInsideInstallDir,
+	PARKED_TRANSCRIPTS_DIR,
+} from '../../../shared/syncPath';
 import { isMacOS } from '../../../shared/platformDetection';
 import { openLocalPath } from '../../utils/open-local-path';
 import { getAppDiagnostics } from '../../utils/app-diagnostics';
@@ -822,6 +826,23 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 			}
 		}
 
+		// Parked transcripts go first, and the move stops when they cannot: a sessions file that
+		// names files its new folder does not hold would show those tabs as unreadable.
+		const parkedSource = path.join(currentPath, PARKED_TRANSCRIPTS_DIR);
+		if (fsSync.existsSync(parkedSource)) {
+			try {
+				fsSync.cpSync(parkedSource, path.join(targetPath, PARKED_TRANSCRIPTS_DIR), {
+					recursive: true,
+				});
+			} catch (error) {
+				logger.error('Failed to copy parked transcripts', 'Sync', error);
+				return {
+					success: false,
+					error: `Failed to copy stored transcripts: ${error instanceof Error ? error.message : String(error)}`,
+				};
+			}
+		}
+
 		// Migrate settings files
 		let migratedCount = 0;
 		const errors: string[] = [];
@@ -942,7 +963,8 @@ const LOGGER_FORWARD_FLUSH_INTERVAL_MS = 50;
 /** Hard cap on buffered entries - flush early if we exceed this size. */
 const LOGGER_FORWARD_FLUSH_SIZE = 100;
 
-/** Active IPC listeners for ref-counted log forwarding (replaced on re-setup in tests). */
+/** Active listeners for ref-counted log forwarding (replaced when the main window is set up again). */
+let activeLoggerListener: ((entry: unknown) => void) | null = null;
 let activeLoggerSubscribeListener: ((event: Electron.IpcMainEvent) => void) | null = null;
 let activeLoggerUnsubscribeListener: ((event: Electron.IpcMainEvent) => void) | null = null;
 
@@ -959,6 +981,10 @@ let activeLoggerUnsubscribeListener: ((event: Electron.IpcMainEvent) => void) | 
  * buffering and IPC are skipped completely.
  */
 export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | null): void {
+	// The new setup starts with no subscribers, so there is no viewer to hand
+	// entries the old listener still held to.
+	if (activeLoggerListener) logger.off('newLog', activeLoggerListener);
+
 	const safeSend = createSafeSend(getMainWindow);
 	const subscribers = new Set<number>();
 	const destroyListeners = new Map<
@@ -1048,7 +1074,7 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 		safeSend('logger:newLogBatch', batch);
 	};
 
-	logger.on('newLog', (entry) => {
+	activeLoggerListener = (entry: unknown) => {
 		if (subscribers.size === 0) return;
 		buffer.push(entry);
 
@@ -1060,5 +1086,7 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 		if (!flushTimer) {
 			flushTimer = setTimeout(flush, LOGGER_FORWARD_FLUSH_INTERVAL_MS);
 		}
-	});
+	};
+
+	logger.on('newLog', activeLoggerListener);
 }

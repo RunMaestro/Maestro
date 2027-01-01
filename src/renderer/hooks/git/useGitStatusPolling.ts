@@ -10,6 +10,7 @@ import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { isPhoneLayout } from '../ui/useViewportBreakpoint';
 import { isPairedStationSession } from '../../../shared/executionTarget';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 /**
  * Extended git status data for a session.
@@ -202,8 +203,7 @@ async function detectGitRepoTransitions(sessions: Session[]): Promise<void> {
 	for (const session of sessions) {
 		if (isPairedStationSession(session)) continue;
 		const cwd = session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
-		const sshRemoteId =
-			session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+		const sshRemoteId = getSessionSshRemoteId(session);
 		const key = `${sshRemoteId ?? ''}\0${cwd}`;
 		const existing = targetsByKey.get(key);
 		if (existing) {
@@ -314,7 +314,7 @@ async function demoteIfNoLongerGitRepo(
  */
 function getSessionRepoKey(session: Session): string {
 	const cwd = session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
-	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	const sshRemoteId = getSessionSshRemoteId(session);
 	return `${sshRemoteId ?? ''}\0${cwd}`;
 }
 
@@ -398,8 +398,7 @@ export function useGitStatusPolling(
 				// Get SSH remote ID from session for remote git operations
 				// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
 				// we must fall back to sessionSshRemoteConfig.remoteId. See CLAUDE.md "SSH Remote Sessions".
-				const sshRemoteId =
-					session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+				const sshRemoteId = getSessionSshRemoteId(session);
 				const queryKey = `${sshRemoteId ?? ''}\0${cwd}`;
 
 				// For non-active sessions, just get basic status (file count)
@@ -740,8 +739,7 @@ export function useGitStatusPolling(
 										session.inputMode === 'terminal'
 											? session.shellCwd || session.cwd
 											: session.cwd;
-									const sshRemoteId =
-										session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+									const sshRemoteId = getSessionSshRemoteId(session);
 									const queryKey = `${sshRemoteId ?? ''}\0${cwd}`;
 									let group = uniqueRepoMap.get(queryKey);
 									if (!group) {

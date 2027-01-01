@@ -16,7 +16,7 @@
  *
  * IPC handlers and the WS bridge (the CLI) both call this one instance (`getDataviewService()`), so every
  * surface reads the same index. The request methods (`query`, `queryInline`, `indexStatus`, `rebuildIndex`,
- * and DataviewJS's `jsSnapshot` and `readInRoot`) are the handler bodies: they take the wire requests,
+ * `noteEmbed`, and DataviewJS's `jsSnapshot` and `readInRoot`) are the handler bodies: they take the wire requests,
  * resolve the agent in main, and answer in wire form. The quit handler calls `shutdownDataviewService()`.
  *
  * DataviewJS (D3, D4): `jsSnapshot` and `readInRoot` are what a sandboxed script can learn about a vault, so
@@ -55,8 +55,12 @@ import type {
 	DataviewJsRoot,
 	DataviewJsRootRequest,
 	DataviewJsSnapshotRequest,
+	DataviewNoteEmbed,
+	DataviewNoteEmbedRequest,
 	DataviewReadInRootRequest,
 	DataviewReadInRootResponse,
+	OpenInObsidianRequest,
+	OpenInObsidianResponse,
 	DataviewRebuildRequest,
 	DataviewResult,
 	DataviewStatusRequest,
@@ -100,6 +104,9 @@ import {
 	type DataviewRenderCacheEntryKey,
 } from './render-cache';
 import { normalizeRootRelativePath } from '../../shared/pathContainment';
+import { IMAGE_EMBED_PATTERN } from '../../shared/fileLinkPatterns';
+import { stripObsidianComments } from '../../shared/obsidian/comments';
+import { parseWikiReference } from '../../shared/wikiReference';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { DATAVIEW_CACHE_DIR_NAME, dataviewCachePath, deleteVaultCache } from './vault-cache';
@@ -111,12 +118,16 @@ import {
 } from './vault-fs';
 import type { VaultIndex } from './vault-index';
 import type { DataviewQueryRunner, DataviewQueryRunnerOptions } from './query-runner';
+import { openInObsidian } from './open-in-obsidian';
 import { resolveVaultRoot } from './vault-root';
 import { toVaultRelativePath } from './vault-watcher';
 import { resolveDataviewAgentContext } from './agent-context';
 import type { FirstPartySupervisorHooks } from '../plugins/first-party-bridge';
 
 const LOG_CONTEXT = 'Dataview';
+
+/** The largest note an embed draws. It renders whole, inside another note. */
+const NOTE_EMBED_MAX_BYTES = 512 * 1024;
 
 /** An index with no query for this long is disposed (watcher stopped, cache flushed). */
 export const DATAVIEW_INDEX_IDLE_MS = 10 * 60 * 1000;
@@ -136,7 +147,7 @@ export const DATAVIEW_JS_MAX_READ_BYTES = 16 * 1024 * 1024;
 
 /** Why a DataviewJS request was refused while the DataviewJS setting is off. */
 export const DATAVIEW_JS_DISABLED_MESSAGE =
-	'Dataview: DataviewJS is turned off. Turn on Run DataviewJS in the Dataview settings.';
+	'Dataview: DataviewJS is turned off. Turn on Run DataviewJS in the Obsidian Compatibility settings.';
 
 /** Why a DataviewJS request was refused in a vault that is not trusted. */
 export function dataviewJsUntrustedMessage(root: string): string {
@@ -382,6 +393,55 @@ export class DataviewService {
 				return { kind: 'blocks', blockCount: position, blocks };
 			}
 		);
+	}
+
+	/**
+	 * What an `![[embed]]` in the note at `filePath` shows (`dataview:noteEmbed`). The link resolves by
+	 * Obsidian's rules against the vault's index, and the note is read through the vault's own file system, so
+	 * an SSH note is read on its remote. A path the index does not hold cannot be named, and one that resolves
+	 * outside the vault is refused.
+	 */
+	async noteEmbed(
+		request: DataviewNoteEmbedRequest
+	): Promise<DataviewQueryResponse<DataviewNoteEmbed>> {
+		this.requireEnabled();
+		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
+		const reference = requireString(request.reference, 'reference').trim();
+		return this.runForNote(
+			{ filePath, agentId: request.agentId },
+			async ({ index }, thisPath): Promise<DataviewNoteEmbed> => {
+				// As written first, so a file whose name really holds a `#` still resolves.
+				const literal = index.resolveLink(reference, thisPath);
+				const wanted = literal
+					? { target: reference, headings: [] }
+					: parseWikiReference(reference);
+				const target = literal ?? index.resolveLink(wanted.target, thisPath);
+				if (!target) return { kind: 'missing-note' };
+
+				const [{ isMarkdownPagePath }, { extractNoteSection }] = await Promise.all([
+					import('../../shared/dataview'),
+					import('../../shared/obsidian/noteSection'),
+				]);
+				if (!isMarkdownPagePath(target)) return { kind: 'file', path: target };
+				const text = await index.fs.readTextInRoot(target, NOTE_EMBED_MAX_BYTES);
+				if (text === null) return { kind: 'missing-note' };
+				const markdown = extractNoteSection(stripObsidianComments(text), wanted);
+				if (markdown === null) return { kind: 'missing-section', path: target };
+
+				const images: Record<string, string> = {};
+				for (const [, name] of markdown.matchAll(IMAGE_EMBED_PATTERN)) {
+					const image = index.resolveLink(name, target);
+					if (image) images[name] = image;
+				}
+				return { kind: 'note', path: target, markdown, images };
+			}
+		);
+	}
+
+	/** Open a file of this computer in Obsidian (`dataview:openInObsidian`, `maestro-cli dataview open`). */
+	async openInObsidian(request: OpenInObsidianRequest): Promise<OpenInObsidianResponse> {
+		this.requireEnabled();
+		return openInObsidian(requireAbsolutePath(request?.filePath, 'filePath'));
 	}
 
 	/**

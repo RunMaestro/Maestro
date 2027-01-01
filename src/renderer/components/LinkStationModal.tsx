@@ -26,6 +26,8 @@ import { Spinner } from './ui/Spinner';
 import { ThemedSelect } from './shared/ThemedSelect';
 
 import type { PairedStationConfig } from '../../shared/federationCommands';
+import type { MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
+import { Checkbox } from './ui/Checkbox';
 
 export type { PairedStationConfig };
 
@@ -70,12 +72,14 @@ function getPairingBridge(): PairingFederationBridge | undefined {
 	return window.maestro?.federation as PairingFederationBridge | undefined;
 }
 
-function transportBadgeLabel(kind: 'tailscale' | 'lan' | 'cloudflare' | 'ssh' | undefined): string {
+function transportBadgeLabel(kind: MirroredPeer['transportKind']): string {
 	switch (kind) {
 		case 'tailscale':
 			return 'Tailscale';
 		case 'lan':
 			return 'LAN';
+		case 'local':
+			return 'This Computer';
 		case 'cloudflare':
 			return 'Temporary';
 		default:
@@ -830,13 +834,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 							className="flex items-center gap-2 cursor-pointer text-sm"
 							style={{ color: theme.colors.textMain }}
 						>
-							<input
-								type="checkbox"
-								checked={includeLan}
-								onChange={(e) => setIncludeLan(e.target.checked)}
-								className="w-4 h-4 rounded"
-								style={{ accentColor: theme.colors.accent }}
-							/>
+							<Checkbox theme={theme} checked={includeLan} onChange={setIncludeLan} />
 							<span>Also search local network (LAN)</span>
 						</label>
 						<p className="text-xs pl-6" style={{ color: theme.colors.warning }}>

@@ -14,7 +14,12 @@ import {
 	type BatchedUpdater,
 	type UseAgentListenersDeps,
 } from '../../../renderer/hooks/agent/useAgentListeners';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	takePendingProviderHandoff,
+	updateSessionWith,
+	useSessionStore,
+} from '../../../renderer/stores/sessionStore';
+import { closeTab, reopenClosedTab } from '../../../renderer/utils/tabHelpers';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
@@ -1208,7 +1213,7 @@ describe('useAgentListeners', () => {
 			expect(errorLog).toBeDefined();
 		});
 
-		it('pauses batch on error when batch is running', () => {
+		it('pauses batch when its own task process errors', () => {
 			const pauseBatchOnError = vi.fn();
 			const deps = createMockDeps({
 				getBatchStateRef: {
@@ -1236,7 +1241,7 @@ describe('useAgentListeners', () => {
 
 			renderHook(() => useAgentListeners(deps));
 
-			onAgentErrorHandler?.('sess-1-ai-tab-1', baseError);
+			onAgentErrorHandler?.('sess-1-batch-1700000000000', baseError);
 
 			expect(pauseBatchOnError).toHaveBeenCalledWith('sess-1', baseError, 2, 'Processing doc3.md');
 		});
@@ -2073,6 +2078,8 @@ describe('useAgentListeners', () => {
 				true
 			);
 			expect(orphan?.state).toBe('busy');
+			// The error belonged to the turn before this one.
+			expect(orphan?.agentError).toBeUndefined();
 			// And the spawn is dispatched for the orphan's item.
 			expect(processQueuedItem).toHaveBeenCalledWith('sess-1', queueItem);
 		});
@@ -2086,7 +2093,18 @@ describe('useAgentListeners', () => {
 			const tabB = createMockTab({ id: 'tab-b', state: 'idle' });
 			// Closed while its turn still runs: dispatching onto it would collide with
 			// that turn's process ("Agent process already running").
-			const orphanTab = createMockTab({ id: 'tab-new', state: 'busy', logs: [] });
+			const orphanTab = createMockTab({
+				id: 'tab-new',
+				state: 'busy',
+				logs: [],
+				agentError: {
+					type: 'unknown',
+					message: 'An earlier turn failed',
+					recoverable: true,
+					agentId: 'claude-code',
+					timestamp: 1,
+				},
+			});
 			const orphanItem = {
 				id: 'q1',
 				tabId: 'tab-new',
@@ -2434,6 +2452,7 @@ describe('useAgentListeners', () => {
 			{ event: 'exit', remainingState: 'idle', pausedError: true },
 			{ event: 'error', remainingState: 'idle', pausedError: true },
 			{ event: 'exit', remainingState: 'idle', pausedError: true, keepPending: true },
+			{ event: 'exit', remainingState: 'busy', keepPending: true },
 		] as const)(
 			'keeps state consistent on orphan $event with a $remainingState orphan remaining',
 			async (scenario) => {
@@ -2543,6 +2562,98 @@ describe('useAgentListeners', () => {
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
 			expect(updated?.orphanedThinkingTabs ?? []).toHaveLength(0);
 			expect(updated?.state).toBe('idle');
+		});
+
+		// The first turn after a provider switch carries the earlier conversation, so a failed one has
+		// to give it back, and one that worked must not send it again.
+		describe.each([
+			{ where: 'an open tab', closed: false },
+			{ where: 'a tab closed mid-turn', closed: true },
+		])('the provider handoff of $where', ({ closed }) => {
+			it.each<{
+				turn: string;
+				code: number;
+				errorsOn?: string[];
+				staleError?: boolean;
+				context?: string;
+			}>([
+				{ turn: 'returns when the turn exits with an error', code: 1, context: 'earlier thread' },
+				{
+					turn: 'returns when the turn reports an error and exits with 0',
+					code: 0,
+					errorsOn: ['tab-a'],
+					context: 'earlier thread',
+				},
+				{
+					turn: 'returns when the turn and then another tab report an error',
+					code: 0,
+					errorsOn: ['tab-a', 'tab-b'],
+					context: 'earlier thread',
+				},
+				{ turn: 'is spent when the turn succeeds', code: 0 },
+				{
+					turn: 'is spent when the turn succeeds after another tab failed',
+					code: 0,
+					errorsOn: ['tab-b'],
+				},
+				{
+					turn: 'is spent when the turn succeeds on a tab with an older error',
+					code: 0,
+					staleError: true,
+				},
+			])('$turn', async ({ code, errorsOn = [], staleError, context }) => {
+				const thinkingStartTime = Date.now();
+				const session = createMockSession({
+					id: 'sess-1',
+					toolType: 'codex',
+					state: 'busy',
+					busySource: 'ai',
+					aiTabs: [
+						createMockTab({
+							id: 'tab-a',
+							state: 'busy',
+							thinkingStartTime,
+							agentError: staleError
+								? {
+										type: 'unknown',
+										message: 'Earlier turn failed',
+										recoverable: true,
+										agentId: 'codex',
+										timestamp: thinkingStartTime - 1000,
+									}
+								: undefined,
+							pendingProviderHandoff: {
+								fromProvider: 'claude-code',
+								toProvider: 'codex',
+								context: 'earlier thread',
+							},
+						}),
+						createMockTab({ id: 'tab-b' }),
+					],
+					activeTabId: 'tab-a',
+				});
+				useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-1' });
+				renderHook(() => useAgentListeners(createMockDeps()));
+				takePendingProviderHandoff('sess-1', 'tab-a', 'codex', 'hello');
+				if (closed) updateSessionWith('sess-1', (s) => closeTab(s, 'tab-a')!.session);
+
+				for (const tabId of errorsOn) {
+					await onAgentErrorHandler?.(`sess-1-ai-${tabId}`, {
+						type: 'unknown',
+						message: 'Turn failed',
+						timestamp: Date.now(),
+						agentId: 'codex',
+					});
+				}
+				await onExitHandler?.('sess-1-ai-tab-a', code);
+
+				const settled = useSessionStore.getState().sessions[0];
+				const tab = closed
+					? reopenClosedTab(settled)?.tab
+					: settled.aiTabs.find((t) => t.id === 'tab-a');
+				expect(tab).toBeDefined();
+				expect(tab?.pendingProviderHandoff?.context).toBe(context);
+			});
 		});
 	});
 

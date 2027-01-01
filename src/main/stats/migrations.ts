@@ -38,6 +38,8 @@ import {
 	CREATE_RESILIENCE_EVENTS_INDEXES_SQL,
 	CREATE_WIZARD_RUNS_SQL,
 	CREATE_WIZARD_RUNS_INDEXES_SQL,
+	CREATE_PIANOLA_EVENTS_SQL,
+	CREATE_PIANOLA_EVENTS_INDEXES_SQL,
 	ADD_AUTO_RUN_SESSION_KIND_COLUMN_SQL,
 	runStatements,
 } from './schema';
@@ -172,6 +174,12 @@ function getMigrations(): Migration[] {
 				'Add activity_counters table (lifetime consult, dispatch, group chat and Cue run counts)',
 			up: (db) => migrateV17(db),
 			isApplied: (db) => hasTable(db, 'activity_counters'),
+		},
+		{
+			version: 18,
+			description: 'Add pianola_events table for Pianola turn-driving usage statistics',
+			up: (db) => migrateV18(db),
+			isApplied: (db) => hasTable(db, 'pianola_events'),
 		},
 	];
 }
@@ -579,6 +587,15 @@ function migrateV16(db: Database.Database): void {
 function migrateV17(db: Database.Database): void {
 	db.prepare(CREATE_ACTIVITY_COUNTERS_SQL).run();
 	logger.debug('Created activity_counters table', LOG_CONTEXT);
+}
+
+/**
+ * Migration v18: pianola_events, one row per finished turn Pianola evaluated.
+ */
+function migrateV18(db: Database.Database): void {
+	runStatements(db, CREATE_PIANOLA_EVENTS_SQL);
+	runStatements(db, CREATE_PIANOLA_EVENTS_INDEXES_SQL);
+	logger.debug('Created pianola_events table', LOG_CONTEXT);
 }
 
 /**

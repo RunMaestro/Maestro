@@ -77,12 +77,12 @@ export interface DataviewResultTask {
  * `toggle.task`) both route through here. Resolves false when the surface offers no toggle.
  */
 export function toggleDataviewResultTask(
-	toggleOwnTask: ((sourceLine: number) => Promise<boolean>) | undefined,
+	toggleOwnTask: ((sourceLine: number, text: string) => Promise<boolean>) | undefined,
 	origin: DataviewResultOrigin,
 	task: DataviewResultTask
 ): Promise<boolean> {
 	if (task.path === origin.path) {
-		return toggleOwnTask ? toggleOwnTask(task.line) : Promise.resolve(false);
+		return toggleOwnTask ? toggleOwnTask(task.line, task.text) : Promise.resolve(false);
 	}
 	return toggleDataviewTaskInFile({
 		filePath: joinPath(origin.root, task.path),

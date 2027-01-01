@@ -97,6 +97,7 @@ interface UpdateAgentOptions {
 	codexTransport?: string;
 	controlMode?: string;
 	bookmark?: string;
+	browserTunnel?: string;
 	kind?: string;
 	archive?: boolean;
 	unarchive?: boolean;
@@ -134,6 +135,13 @@ function buildConfigPatch(options: UpdateAgentOptions): Record<string, unknown> 
 
 	if (options.bookmark !== undefined) {
 		patch.bookmarked = parseCliBool(options.bookmark, '--bookmark');
+	}
+
+	if (options.browserTunnel !== undefined) {
+		// On is the default and is stored as unset.
+		patch.remoteBrowserTunnel = parseCliBool(options.browserTunnel, '--browser-tunnel')
+			? null
+			: false;
 	}
 
 	if (options.kind !== undefined) {
@@ -244,6 +252,9 @@ function peerRefusals(options: UpdateAgentOptions): string[] {
 	if (options.kind !== undefined) {
 		refused.push('--kind (Studio Left Bar presentation belongs to each machine)');
 	}
+	if (options.browserTunnel !== undefined) {
+		refused.push('--browser-tunnel (it decides how browser tabs load on this machine)');
+	}
 	if (options.archive || options.unarchive) {
 		refused.push('--archive / --unarchive (Studio thread archiving belongs to each machine)');
 	}
@@ -353,7 +364,7 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 
 	if (configPatch === undefined && cwd === undefined && provider === undefined) {
 		return failCommand(
-			'Specify at least one field to update (e.g. --cwd, --nudge, --model, --effort, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --cwd, --nudge, --model, --effort, --token-source, --codex-transport, --control-mode, --browser-tunnel, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}
@@ -459,6 +470,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		customArgs: 'Custom args',
 		customEnvVars: 'Env vars',
 		customModel: 'Model',
+		remoteBrowserTunnel: 'Browser tunnel',
 		customEffort: 'Effort',
 		cyberAccessProgram: 'Cyber access program',
 		customContextWindow: 'Context window',
@@ -475,8 +487,10 @@ function printConfigLines(config: Record<string, unknown>): void {
 		// `--context-window` and printing it just adds noise (finding AD1).
 		if (key === 'contextWindowSource') continue;
 		const label = labels[key] ?? key;
-		// A cleared transport is not "unset", it is the default transport.
-		if (key === 'codexTransport') {
+		if (key === 'remoteBrowserTunnel') {
+			console.log(`  ${label}: ${value === false ? 'off' : 'on (default)'}`);
+			// A cleared transport is not "unset", it is the default transport.
+		} else if (key === 'codexTransport') {
 			console.log(`  ${label}: ${value ?? 'exec'}`);
 		} else if (key === 'cyberAccessProgram') {
 			// A cleared program is not "unset", it is the Codex default.
@@ -521,7 +535,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		options.migration === undefined
 	) {
 		return failCommand(
-			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --cyber-access-program, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --cyber-access-program, --token-source, --codex-transport, --control-mode, --browser-tunnel, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}

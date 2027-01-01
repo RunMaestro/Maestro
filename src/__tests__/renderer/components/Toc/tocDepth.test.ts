@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
+	deepestListedLevel,
 	describeTocDepth,
 	filterTocByDepth,
 	loadTocDepth,
@@ -37,6 +38,20 @@ describe('tocDepth', () => {
 			expect(tocLevels(doc)).toEqual([1, 2, 3]);
 			expect(tocLevels([entry(4, 'x'), entry(2, 'y'), entry(4, 'z')])).toEqual([2, 4]);
 			expect(tocLevels([])).toEqual([]);
+		});
+	});
+
+	describe('deepestListedLevel', () => {
+		it("is the document's deepest level while nothing is hidden", () => {
+			expect(deepestListedLevel([1, 2, 4], null)).toBe(4);
+		});
+
+		it('is the chosen depth while levels are hidden', () => {
+			expect(deepestListedLevel([1, 2, 4], 2)).toBe(2);
+		});
+
+		it('is zero for a document with no headings', () => {
+			expect(deepestListedLevel([], null)).toBe(0);
 		});
 	});
 

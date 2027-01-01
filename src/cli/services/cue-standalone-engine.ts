@@ -80,6 +80,10 @@ import type { CueExternalNotification } from '../../main/cue/cue-notify-webhook'
 import { formatJsonLogLine } from '../../shared/jsonLogLine';
 import { errorText } from '../../shared/serializeError';
 import {
+	hostedAgentsEnabled,
+	liftedSendRefusal,
+} from '../../shared/maestro-lib/agents/lift-pointer';
+import {
 	readLiveSessions,
 	readSessions,
 	readSshRemotes,
@@ -89,6 +93,29 @@ import {
 	readSettings,
 } from './storage';
 import { prepareMaestroSystemPromptCli } from './system-prompt';
+
+/**
+ * A hosted agent's runs belong to its Federation host. The desktop hands them over through its
+ * peer connection; this engine has none, so it fails the run with the reason instead of starting
+ * the provider over SSH from here, on a session the host owns.
+ */
+function installStandaloneHostedGuard(
+	guard: typeof import('../../main/utils/hosted-launch-guard')
+): void {
+	guard.installHostedLaunchGuard({
+		sessions: () => readSessions(),
+		hostedEnabled: () => hostedAgentsEnabled(readSettings()),
+		runTurn: async ({ agentId, pointer }) => ({
+			status: 'failed',
+			error:
+				liftedSendRefusal({
+					name: readSessions().find((session) => session.id === agentId)?.name,
+					liftedTo: pointer,
+				}) ?? 'This agent runs on its Federation host.',
+			started: false,
+		}),
+	});
+}
 
 /** Lazily import every executor module once, cached for the process lifetime - see the module doc above for why these are dynamic rather than top-level imports. */
 let executorsPromise: ReturnType<typeof loadExecutorsUncached> | undefined;
@@ -110,6 +137,7 @@ function loadExecutorsUncached() {
 		import('../../main/cue/cue-process-lifecycle'),
 		import('../../main/cue/cue-autorun-executor'),
 		import('../../shared/maestro-lib/launch/agent-binary'),
+		import('../../main/utils/hosted-launch-guard').then(installStandaloneHostedGuard),
 	]).then(([, executor, shell, cli, notify, authDetector, lifecycle, autoRun, agentBinary]) => ({
 		countLiveCueProcesses: () => lifecycle.getActiveProcessMap().size,
 		killAllCueProcessesNow: lifecycle.stopAllProcesses,

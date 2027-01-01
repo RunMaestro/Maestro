@@ -28,15 +28,12 @@ import {
 	type HaltMarker,
 } from '../../../../shared/autorunMarkers';
 import { resolveAutoResumePolicy } from '../../../../shared/autorunAutoResume';
+import { carriedTaskBaseline } from '../../../../shared/autorunRestartResume';
 import { historySummaryLine } from '../../../../shared/history';
 import { clearAutoResume } from '../../../stores/autoRunResumeStore';
 import { DEFAULT_BATCH_STATE, type BatchAction } from '../batchReducer';
 import { createLoopSummaryEntry } from './batchLoopSummary';
-import {
-	aggregateAutoRunHistoryTotals,
-	buildFinalSummary,
-	mergeFinalSummaryTotals,
-} from './batchFinalSummary';
+import { buildFinalSummary, reconcileFinalTotals } from './batchFinalSummary';
 import {
 	MAX_CONSECUTIVE_NO_CHANGES,
 	describeStall,
@@ -78,6 +75,7 @@ import {
 	formatDelegationHistory,
 	type AutoRunDelegation,
 } from '../../../../shared/autoRunDelegation';
+import { reportedInputTokens } from '../../../../shared/modelUsage';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
 import type { BatchCompleteInfo, NewAutoRunHistoryEntry, PRResultInfo } from '../useBatchProcessor';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
@@ -87,6 +85,7 @@ import type {
 	DocumentRunOverrides,
 	UseDocumentProcessorReturn,
 } from '../useDocumentProcessor';
+import { getSessionSshRemoteId } from '../../../utils/sessionHelpers';
 
 const AUTO_RUN_PROGRESS_POLL_INTERVAL_MS = 20000;
 
@@ -338,8 +337,7 @@ export function useBatchRunner({
 			// having started that long ago. The downtime itself is never counted.
 			const carriedElapsedMs = Math.max(0, config.carryOver?.elapsedMs ?? 0);
 			const runStartTime = batchStartTime - carriedElapsedMs;
-			const sshRemoteId =
-				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+			const sshRemoteId = getSessionSshRemoteId(session);
 			let effectiveCwd = session.cwd;
 			let worktreeActive = false;
 			let worktreePath: string | undefined;
@@ -477,6 +475,7 @@ export function useBatchRunner({
 				// Initialize batch run state using START_BATCH action directly
 				// (not updateBatchStateAndBroadcast which only supports UPDATE_PROGRESS)
 				const lockedDocuments = documents.map((d) => d.filename);
+				const taskBaseline = carriedTaskBaseline(config.carryOver, initialCheckedTasks);
 				dispatch({
 					type: 'START_BATCH',
 					sessionId,
@@ -485,6 +484,7 @@ export function useBatchRunner({
 						lockedDocuments,
 						totalTasksAcrossAllDocs: initialTotalTasks,
 						completedTasksAcrossAllDocs: initialCheckedTasks,
+						initialCompletedTasks: taskBaseline,
 						loopEnabled,
 						maxLoops,
 						loopIteration: resumeFrom?.loopIteration,
@@ -524,7 +524,7 @@ export function useBatchRunner({
 					currentDocTasksCompleted: 0,
 					totalTasksAcrossAllDocs: initialTotalTasks,
 					completedTasksAcrossAllDocs: initialCheckedTasks,
-					initialCompletedTasks: initialCheckedTasks,
+					initialCompletedTasks: taskBaseline ?? undefined,
 					loopEnabled,
 					loopIteration: resumeFrom?.loopIteration ?? 0,
 					maxLoops,
@@ -1197,6 +1197,7 @@ export function useBatchRunner({
 								usageStats,
 								contextUsage,
 								elapsedTimeMs,
+								completedAt,
 								agentSessionId,
 								success,
 								errorKind,
@@ -1301,11 +1302,12 @@ export function useBatchRunner({
 
 							// Track token usage for loop summary and cumulative totals
 							if (usageStats) {
-								loopTotalInputTokens += usageStats.inputTokens || 0;
+								const inputTokens = reportedInputTokens(usageStats);
+								loopTotalInputTokens += inputTokens;
 								loopTotalOutputTokens += usageStats.outputTokens || 0;
 								loopTotalCost += usageStats.totalCostUsd || 0;
 								// Also track cumulative totals for final summary
-								totalInputTokens += usageStats.inputTokens || 0;
+								totalInputTokens += inputTokens;
 								totalOutputTokens += usageStats.outputTokens || 0;
 								totalCost += usageStats.totalCostUsd || 0;
 							}
@@ -1396,7 +1398,7 @@ export function useBatchRunner({
 							try {
 								await onAddHistoryEntry({
 									type: 'AUTO',
-									timestamp: Date.now(),
+									timestamp: completedAt,
 									summary: shortSummary,
 									fullResponse: fullSynopsis,
 									agentSessionId,
@@ -1861,11 +1863,7 @@ export function useBatchRunner({
 					: undefined;
 				const mainRepoCwd = parentSession?.cwd || session.cwd;
 				// config.worktree never carries the SSH remote; without it the push runs locally
-				const prSshRemoteId =
-					sshRemoteId ||
-					parentSession?.sshRemoteId ||
-					parentSession?.sessionSshRemoteConfig?.remoteId ||
-					undefined;
+				const prSshRemoteId = sshRemoteId || getSessionSshRemoteId(parentSession);
 
 				const prResult = await worktreeManager.createPR({
 					worktreePath,
@@ -1922,10 +1920,7 @@ export function useBatchRunner({
 
 			try {
 				const historyEntries = await window.maestro.history.getAll(undefined, sessionId);
-				finalTotals = mergeFinalSummaryTotals(
-					finalTotals,
-					aggregateAutoRunHistoryTotals(historyEntries)
-				);
+				finalTotals = reconcileFinalTotals(finalTotals, historyEntries);
 			} catch (historyError) {
 				logger.warn('[BatchProcessor] Failed to aggregate Auto Run history totals:', undefined, {
 					sessionId,

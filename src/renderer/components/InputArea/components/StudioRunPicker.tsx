@@ -13,7 +13,7 @@ import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import {
 	studioEffortName,
 	studioModelName,
-	studioResolvedModelName,
+	studioResolvedModelParts,
 } from '../../../utils/modelFamily';
 import { DaybreakSwitchRow } from '../../shared/CodexDaybreak';
 import { shortcutSuffix } from '../../ui/ShortcutHint';
@@ -236,10 +236,12 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 	const agentName = provider ? getAgentDisplayName(provider) : '';
 	const inheritedModel = lastReportedModel || cliDefaultModel;
 	const picksModel = offersModel && !!onModelChange;
-	const model =
+	const modelParts =
 		picksModel && (currentModel || inheritedModel)
-			? studioResolvedModelName(currentModel, inheritedModel)
-			: '';
+			? studioResolvedModelParts(currentModel, inheritedModel)
+			: null;
+	const model = modelParts?.model ?? '';
+	const modelProvider = modelParts?.provider ?? null;
 	const hasEfforts = offersModel && !!onEffortChange && availableEfforts.some((e) => e !== '');
 	const effort = hasEfforts ? currentEffort || cliDefaultEffort : '';
 	if (!canSwitch && !picksModel && !hasEfforts) return null;
@@ -321,7 +323,7 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 			)}
 			{thinkingMode !== undefined && onThinkingModeChange && (
 				<Choices
-					label="Show thinking"
+					label="Thinking"
 					options={THINKING_CHOICES.map((choice) => ({
 						...choice,
 						title: thinkingKeys?.length ? `Change${shortcutSuffix(thinkingKeys)}` : undefined,
@@ -348,8 +350,20 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 				onClick={() => setOpen((shown) => !shown)}
 			>
 				{agentName && <span data-studio-run-agent>{agentName}</span>}
-				{model && <span data-studio-run-model>{model}</span>}
-				{effort && <span>{studioEffortName(effort).toLowerCase()}</span>}
+				{model && (
+					<span data-studio-run-identity>
+						{modelProvider && (
+							<>
+								<span data-studio-run-provider>{modelProvider}</span>
+								<span data-studio-run-slash aria-hidden="true">
+									/
+								</span>
+							</>
+						)}
+						<span data-studio-run-model>{model}</span>
+					</span>
+				)}
+				{effort && <span data-studio-run-effort>{studioEffortName(effort).toLowerCase()}</span>}
 				<ChevronDown size={13} aria-hidden="true" />
 			</button>
 			{open &&

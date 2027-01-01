@@ -370,10 +370,14 @@ export interface SessionInfo {
 	 * Set on parent agents from the Git menu's Configure Worktrees dialog.
 	 */
 	worktreeConfig?: SessionWorktreeConfig;
+	/** Links a worktree child session back to its parent agent session. */
+	parentSessionId?: string;
 	/** Left Bar bookmark - pins the agent to the Bookmarks section at the top. */
 	bookmarked?: boolean;
 	/** Studio session kind: omitted or `'agent'` = long-lasting configured agent; `'conversation'` = lightweight project thread. */
 	sessionKind?: 'agent' | 'conversation';
+	/** Browser tabs load through the machine the agent runs on. Unset means on; only `false` is stored. */
+	remoteBrowserTunnel?: boolean;
 	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
 	archivedAt?: number;
 	/** The pinned Pianola manager agent; its system prompt gets the Pianola role section. */
@@ -403,6 +407,12 @@ export interface SessionInfo {
 	 * and never reads it; bundle export writes it back into `env.required`.
 	 */
 	requiredSecrets?: string[];
+	/**
+	 * Live project files the agent's provider does not load by itself, chiefly
+	 * Claude's project memory for a Codex agent. Written by a provider switch and
+	 * named in the prompt of a local launch; the paths are this machine's.
+	 */
+	projectKnowledge?: import('./maestro-lib/translation/types').ProjectKnowledge;
 	/** Prefixed to the first message of every new session (not shown in chat). */
 	newSessionMessage?: string;
 	/** Appended to every message sent to the agent (not shown in chat). */
@@ -583,6 +593,13 @@ export interface UsageStats {
 	outputTokens: number;
 	cacheReadInputTokens: number;
 	cacheCreationInputTokens: number;
+	/**
+	 * The part of `cacheCreationInputTokens` the provider counted inside its input
+	 * and Maestro took out of `inputTokens` (Codex, Copilot). Kept on the record, because a
+	 * total can span providers. Read through `reportedInputTokens()`; add up with
+	 * `sumInputCacheWrites()`.
+	 */
+	inputCacheWriteTokens?: number;
 	/** Legacy numeric projection; consult accounting.cost before treating zero as free. */
 	totalCostUsd: number;
 	accounting?: UsageAccounting;
@@ -633,11 +650,10 @@ export interface UsageStats {
 	 * Absolute context-occupancy snapshot for the turn, set by providers whose
 	 * top-level fields above are NOT occupancy. Two sources today:
 	 *
-	 * - Codex: its CLI reports cumulative session usage which we delta-normalize
-	 *   before emitting (see normalizeUsageToDelta in StdoutHandler), so the
-	 *   top-level fields are per-turn DELTAS - correct for token accumulation,
-	 *   wrong for context fill. The pre-normalization cumulative total is the
-	 *   occupancy.
+	 * - Codex: its CLI reports the thread's running total, which counts the resent
+	 *   conversation once per model call. The snapshot is the LAST call's usage,
+	 *   read from the session log (see `readCodexLastCallUsage`). Undefined for an
+	 *   agent on an SSH host, whose log is not on this machine.
 	 * - Claude Code: its result message sums every internal API call of the turn,
 	 *   so the top-level fields are token SPEND and a tool-heavy turn can exceed
 	 *   the window entirely. Its parser attaches the LAST internal call's usage
@@ -656,6 +672,7 @@ export interface UsageStats {
 		outputTokens: number;
 		cacheReadInputTokens: number;
 		cacheCreationInputTokens: number;
+		inputCacheWriteTokens?: number;
 		reasoningTokens: number;
 	};
 }
@@ -708,7 +725,6 @@ export interface HistoryEntry {
 	success?: boolean;
 	elapsedTimeMs?: number;
 	completedTaskCount?: number;
-	validated?: boolean;
 	cueTriggerName?: string;
 	cueEventType?: string;
 	cueSourceSession?: string;
@@ -961,9 +977,10 @@ export interface BatchRunConfig {
 	resumeFrom?: import('./autorunRestartResume').AutoRunResumePoint;
 	/**
 	 * Set only on a launch that continues a run the app quit in the middle of,
-	 * document or goal: the active time already spent and the Usage Dashboard
-	 * row to keep recording into, so the quit leaves no seam in the run's clock
-	 * or its longest-run record. Never set by a launch modal.
+	 * document or goal: the active time already spent, the checked-task count it
+	 * is measured from, and the Usage Dashboard row to keep recording into, so
+	 * the quit leaves no seam in the run's clock or its longest-run record. Never
+	 * set by a launch modal.
 	 */
 	carryOver?: import('./autorunRestartResume').AutoRunCarryOver;
 	/**

@@ -10,7 +10,13 @@ import { timingSafeEqual } from 'node:crypto';
 import { invalidateTailnetCache, tailnetDestination } from './tailnet';
 import { directTailnetOrigin } from './tailnet-origin';
 import { lanDestination, lanOrigin } from './lan';
-import { CONNECT_PATH, ADMISSION_HEADER, DEVICE_CREDENTIAL_RE } from './pairing/protocol';
+import {
+	ADMISSION_HEADER,
+	CONNECT_PATH,
+	CONNECT_TCP_PATH,
+	CONNECT_WS_PATH,
+	DEVICE_CREDENTIAL_RE,
+} from './pairing/protocol';
 
 const RELAY_UPSTREAM_TIMEOUT_MS = 15_000;
 const RELAY_UPGRADE_TIMEOUT_MS = 10_000;
@@ -276,7 +282,10 @@ async function openPairedRelay<T extends { hostname: string; port: number; local
 	});
 	server.on('connection', track);
 	server.on('upgrade', async (req, socket, head) => {
-		if (!accepted(req) || new URL(req.url!, local).pathname !== CONNECT_PATH + '/ws') {
+		if (
+			!accepted(req) ||
+			![CONNECT_WS_PATH, CONNECT_TCP_PATH].includes(new URL(req.url!, local).pathname)
+		) {
 			socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
 			return;
 		}

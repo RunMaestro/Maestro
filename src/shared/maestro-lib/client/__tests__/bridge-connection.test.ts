@@ -58,6 +58,7 @@ import {
 	CallerRunUnavailableError,
 	CommandTimeoutError,
 	ConnectionClosedError,
+	CommandRefusedError,
 	UnsupportedCommandError,
 	withBridgeConnection,
 } from '../bridge-connection';
@@ -173,7 +174,7 @@ describe('BridgeConnection', () => {
 			client.disconnect();
 		});
 
-		it('sanitizes a missing or malformed proof file without leaking contents or path', async () => {
+		it('sends no credentials for a missing or malformed proof file, and leaks neither contents nor path', async () => {
 			mockRunningServer({ ...RUNNING_SERVER, cliSecret: 'host-secret' });
 			vi.stubEnv(CALLER_RUN_PROOF_FILE_ENV_VAR, '/private/proof');
 			for (const read of [
@@ -183,7 +184,13 @@ describe('BridgeConnection', () => {
 				() => 'secret-invalid',
 			]) {
 				vi.mocked(readFileSync).mockImplementation(read as never);
-				const error = await new BridgeConnection().connect().catch((e: unknown) => e);
+				const refused = new BridgeConnection().connect().catch((e: unknown) => e);
+				expect(mockWsUrl).toBe('ws://127.0.0.1:3000');
+				expect(mockWsOptions).toBeUndefined();
+				mockWsInstance.emit('open');
+				const error = await refused;
+				expect(mockWsInstance.close).toHaveBeenCalledTimes(1);
+				expect(mockWsInstance.send).not.toHaveBeenCalled();
 				expect(error).toBeInstanceOf(CallerRunUnavailableError);
 				expect((error as CallerRunUnavailableError).message).toBe('CallerRunUnavailable');
 				expect((error as CallerRunUnavailableError).code).toBe(CALLER_RUN_UNAVAILABLE_CODE);
@@ -191,6 +198,62 @@ describe('BridgeConnection', () => {
 				expect((error as CallerRunUnavailableError).hint).not.toContain('/private/proof');
 				expect((error as CallerRunUnavailableError).hint).not.toContain('secret');
 			}
+		});
+
+		// A crashed app leaves its discovery file, and on Windows a reused pid passes for the app
+		// (CodeRabbit on #2364). Only a port nobody listens on proves the app is gone.
+		describe('without a readable proof', () => {
+			const connectWithoutProof = () => {
+				mockRunningServer({ ...RUNNING_SERVER, cliSecret: 'host-secret' });
+				vi.stubEnv(CALLER_RUN_PROOF_FILE_ENV_VAR, '/private/proof');
+				vi.mocked(readFileSync).mockImplementation(() => {
+					throw new Error('/private/proof secret');
+				});
+				return new BridgeConnection().connect().catch((e: unknown) => e);
+			};
+
+			it('says the app is not running when nothing listens on its port', async () => {
+				const failed = connectWithoutProof();
+				mockWsInstance.emit(
+					'error',
+					Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+				);
+				const error = await failed;
+				expect(error).toBeInstanceOf(MaestroNotRunningError);
+				expect(error).toMatchObject({ reason: 'connect-failed' });
+			});
+
+			it.each<[string, () => void]>([
+				[
+					'rejects the upgrade',
+					() => mockWsInstance.emit('unexpected-response', {}, { statusCode: 403 }),
+				],
+				[
+					'answers with a bad handshake',
+					() => mockWsInstance.emit('error', new Error('bad handshake')),
+				],
+				[
+					'answers with something that is not HTTP',
+					() =>
+						mockWsInstance.emit(
+							'error',
+							Object.assign(new Error('Parse Error'), { code: 'HPE_INVALID_CONSTANT' })
+						),
+				],
+				['accepts the socket and says nothing', () => vi.runOnlyPendingTimers()],
+				[
+					'accepts the socket and drops it',
+					() =>
+						mockWsInstance.emit(
+							'error',
+							Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })
+						),
+				],
+			])('refuses an app that %s', async (_answer, answer) => {
+				const refused = connectWithoutProof();
+				answer();
+				expect(await refused).toBeInstanceOf(CallerRunUnavailableError);
+			});
 		});
 
 		it('rejects pending commands with CallerRunUnavailableError when the host closes with 1008', async () => {
@@ -576,6 +639,20 @@ describe('BridgeConnection', () => {
 			await expect(commandPromise).rejects.toMatchObject({ commandType: 'brand_new_cmd' });
 		});
 
+		it('rejects with the reason when the app answers with an error frame', async () => {
+			const client = await createConnectedClient();
+
+			const commandPromise = client.sendCommand({ type: 'start_goal' }, 'start_goal_result');
+			const sent = lastSentPayload();
+			mockWsInstance.emit(
+				'message',
+				JSON.stringify({ type: 'error', message: 'Missing goal', requestId: sent.requestId })
+			);
+
+			await expect(commandPromise).rejects.toBeInstanceOf(CommandRefusedError);
+			await expect(commandPromise).rejects.toThrow('Missing goal');
+		});
+
 		it('says the headless host does not support the command when the peer is one', async () => {
 			mockRunningServer({ ...RUNNING_SERVER, hostKind: 'headless' });
 			const client = new BridgeConnection();
@@ -644,6 +721,94 @@ describe('BridgeConnection', () => {
 			await expect(client.sendCommand({ type: 'ping' }, 'pong')).rejects.toThrow(
 				'Not connected to Maestro'
 			);
+		});
+	});
+
+	describe('waitWhileReceiving (#2526)', () => {
+		const TIMEOUT_MS = 1000;
+		const PING = Buffer.from([0x89, 0x00]);
+		let socket: EventEmitter & { bytesRead: number };
+
+		function receive(chunk: Buffer): void {
+			socket.bytesRead += chunk.length;
+			socket.emit('data', chunk);
+		}
+
+		/** An unmasked text frame with a 64-bit length, as a host sends a large reply. */
+		function textFrame(payloadBytes: number): Buffer {
+			const header = Buffer.alloc(10);
+			header[0] = 0x81;
+			header[1] = 127;
+			header.writeBigUInt64BE(BigInt(payloadBytes), 2);
+			return Buffer.concat([header, Buffer.alloc(payloadBytes, 'x')]);
+		}
+
+		/** Start a call on a connection whose raw socket the test feeds. */
+		async function startCall(): Promise<{ outcome: () => unknown; requestId: unknown }> {
+			mockRunningServer();
+			const client = new BridgeConnection({ waitWhileReceiving: true });
+			const connecting = client.connect();
+			socket = Object.assign(new EventEmitter(), { bytesRead: 0 });
+			mockWsInstance.emit('upgrade', { socket });
+			mockWsInstance.emit('open');
+			await connecting;
+			let outcome: unknown;
+			client.sendCommand({ type: 'ask' }, 'answer', TIMEOUT_MS).then(
+				(reply) => (outcome = reply),
+				(error) => (outcome = error)
+			);
+			return { outcome: () => outcome, requestId: lastSentPayload().requestId };
+		}
+
+		it('waits when one read holds the end of a message and the start of the next', async () => {
+			const { outcome, requestId } = await startCall();
+			const other = textFrame(20);
+			const reply = textFrame(500);
+			receive(other.subarray(0, 12));
+			receive(Buffer.concat([other.subarray(12), reply.subarray(0, 100)]));
+			mockWsInstance.emit('message', JSON.stringify({ type: 'padding' }));
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS + 1);
+			expect(outcome()).toBeUndefined();
+
+			receive(reply.subarray(100));
+			mockWsInstance.emit('message', JSON.stringify({ type: 'answer', requestId }));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(outcome()).toMatchObject({ type: 'answer' });
+		});
+
+		it.each([
+			['control pings', PING],
+			['complete messages', textFrame(20)],
+		])('does not wait longer because of %s', async (_name, frame) => {
+			const { outcome } = await startCall();
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS / 2);
+			receive(frame);
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS / 2);
+			expect(outcome()).toBeInstanceOf(CommandTimeoutError);
+		});
+
+		it('does not count control pings as progress of a message that stopped part way', async () => {
+			const { outcome } = await startCall();
+			const firstFragment = textFrame(20);
+			firstFragment[0] = 0x01;
+			receive(firstFragment);
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+			expect(outcome()).toBeUndefined();
+			receive(PING);
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+			expect(outcome()).toBeInstanceOf(CommandTimeoutError);
+		});
+
+		it('gives up after 11 more timeouts, even while bytes keep arriving', async () => {
+			const { outcome } = await startCall();
+			receive(textFrame(100_000).subarray(0, 100));
+			for (let window = 1; window <= 11; window++) {
+				await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+				expect(outcome()).toBeUndefined();
+				receive(Buffer.alloc(100, 'x'));
+			}
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+			expect(outcome()).toBeInstanceOf(CommandTimeoutError);
 		});
 	});
 

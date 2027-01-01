@@ -31,7 +31,7 @@ import {
 	type PromptCadence,
 } from '../../shared/promptCadence';
 import { addLocalDays, toLocalYmd } from '../../shared/localDay';
-import { fillDaySeries } from '../../shared/daySeries';
+import { fillDaySeries, longestDayStreak } from '../../shared/daySeries';
 import { getTimeRangeStart, perfMetrics, LOG_CONTEXT, StatementCache } from './utils';
 import { countImageAnnotationsSince } from './image-annotations';
 import { logger } from '../utils/logger';
@@ -629,15 +629,7 @@ export function computeDayStreak(
 	activeDays: readonly string[],
 	today: string
 ): StatsAggregation['streak'] {
-	let longest = 0;
-	let run = 0;
-	let previous: string | null = null;
-	for (const day of activeDays) {
-		run = previous !== null && addLocalDays(previous, 1) === day ? run + 1 : 1;
-		longest = Math.max(longest, run);
-		previous = day;
-	}
-
+	const longest = longestDayStreak(activeDays);
 	const active = new Set(activeDays);
 	let cursor = active.has(today) ? today : addLocalDays(today, -1);
 	let current = 0;

@@ -12,7 +12,7 @@
  */
 
 import { useState, useCallback, useMemo } from 'react';
-import type { Session, ToolType, LogEntry, AITab, QueuedItem } from '../../types';
+import type { Session, ToolType, LogEntry, QueuedItem } from '../../types';
 import type { GroomingProgress } from '../../types/contextMerge';
 import type { MergeOptions } from '../../components/MergeSessionModal';
 import type { SendToAgentOptions } from '../../components/SendToAgentModal';
@@ -32,10 +32,12 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
 import { notifyToast, showOsNotification } from '../../stores/notificationStore';
 import { useMergeSessionWithSessions } from './useMergeSession';
+import { TRANSCRIPT_NOT_LOADED, withTabTranscript } from '../../services/parkedTranscripts';
 import { useSendToAgentWithSessions } from './useSendToAgent';
 import { captureException } from '../../utils/sentry';
 import {
 	aiTabFocusFields,
+	createBlankAiTab,
 	getActiveTab,
 	permissionModeFields,
 	settleTabThinkingState,
@@ -421,10 +423,12 @@ export function useMergeTransferHandlers(
 			placement: TransferPlacement = {}
 		): Promise<TransferTabContextResult> => {
 			const background = placement.background === true;
-			const sourceSession = selectSessionById(sourceSessionId)(useSessionStore.getState());
-			if (!sourceSession) {
+			const requestedSource = selectSessionById(sourceSessionId)(useSessionStore.getState());
+			if (!requestedSource) {
 				return { success: false, error: `Agent not found: ${sourceSessionId}` };
 			}
+			const sourceSession = await withTabTranscript(requestedSource, sourceTabId);
+			if (!sourceSession) return { success: false, error: TRANSCRIPT_NOT_LOADED };
 
 			// Find the target session
 			const targetSession = useSessionStore
@@ -576,19 +580,13 @@ You are taking over this conversation. Based on the context above, provide a bri
 			const forceParallel =
 				options.forceSend === true && useSettingsStore.getState().forcedParallelExecution;
 			if (targetSession.state === 'busy' && !forceParallel) {
-				const queuedTab: AITab = {
+				const queuedTab = createBlankAiTab({
 					id: newTabId,
 					name: `From: ${sourceName}`,
 					// The user entry is appended when the queue dispatches the item.
 					logs: [transferNotice],
-					agentSessionId: null,
-					starred: false,
-					inputValue: '',
-					stagedImages: [],
-					createdAt: Date.now(),
-					state: 'idle',
 					...permissionModeFields(transferPermissionMode),
-				};
+				});
 				const queuedItem: QueuedItem = {
 					id: generateId(),
 					timestamp: Date.now(),
@@ -639,20 +637,15 @@ You are taking over this conversation. Based on the context above, provide a bri
 				text: contextMessage,
 			};
 
-			const newTab: AITab = {
+			const newTab = createBlankAiTab({
 				id: newTabId,
 				name: `From: ${sourceName}`,
 				logs: [transferNotice, userContextMessage],
-				agentSessionId: null,
-				starred: false,
-				inputValue: '',
-				stagedImages: [],
-				createdAt: Date.now(),
 				state: 'busy', // Start in busy state since we're spawning immediately
 				thinkingStartTime: Date.now(),
 				awaitingSessionId: true, // Mark as awaiting session ID
 				...permissionModeFields(transferPermissionMode),
-			};
+			});
 
 			// Add the new tab to the target session and set it as active
 			setSessions((prev) =>

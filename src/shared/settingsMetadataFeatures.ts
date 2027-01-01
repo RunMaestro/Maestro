@@ -108,19 +108,20 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	directorNotesSettings: {
 		description:
-			"Director's Notes settings: provider (or auto-select), lookback window, default reading mode, optional ideal end state.",
+			"Director's Notes settings: provider (or auto-select), lookback window, default reading mode, optional ideal end state, and includeComputerHistory (let the AI Overview read Computer History digests; off by default).",
 		type: 'object',
 		default: {
 			provider: 'claude-code',
 			autoSelectProvider: true,
 			defaultLookbackDays: 7,
 			defaultMode: 'rich',
+			includeComputerHistory: false,
 		},
 		category: 'advanced',
 	},
 	quickChatSettings: {
 		description:
-			'Quick Chat settings: system-wide hotkey (key array, empty disables it), agent id (empty = the active agent), whether new chats are kept as visible tabs, whether ephemeral chats write History entries, and whether the window shows the agent thinking (off, on, sticky).',
+			"Quick Chat settings: system-wide hotkey (key array, empty disables it), agent id (empty = the active agent), whether new chats are kept as visible tabs, whether ephemeral chats write History entries, whether the window shows the agent thinking (off, on, sticky), and the model and effort it answers at (`models` and `efforts`, keyed by provider id: `fast`, `agent` for the agent's own, or a value the provider offers; a provider with no entry runs fast).",
 		type: 'object',
 		default: { ...DEFAULT_QUICK_CHAT_SETTINGS, hotkey: [...DEFAULT_QUICK_CHAT_SETTINGS.hotkey] },
 		category: 'advanced',
@@ -190,7 +191,7 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	dataviewJsEnabled: {
 		description:
-			'Run `dataviewjs` blocks and inline `$=` spans in File Preview (Dataview Encore Feature). DataviewJS runs code from your notes, in an isolated sandbox, and only in vault roots you trust.',
+			'Run `dataviewjs` blocks and inline `$=` spans in File Preview (Obsidian Compatibility Encore Feature). DataviewJS runs code from your notes, in an isolated sandbox, and only in vault roots you trust.',
 		type: 'boolean',
 		default: false,
 		category: 'advanced',

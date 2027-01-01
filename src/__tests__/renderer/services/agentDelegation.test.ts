@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
 	buildDelegationLogEntry,
 	recordAgentDelegation,
@@ -44,6 +44,13 @@ const logsOf = (sessionId: string, tabId: string) =>
 describe('resolveDelegationSourceTab', () => {
 	it('uses the tab the spawn named', () => {
 		expect(resolveDelegationSourceTab(maestro(), 'caller-tab')?.id).toBe('caller-tab');
+	});
+
+	it('keeps a tab closed mid-turn while its turn runs', () => {
+		const session = maestro();
+		const [closed, ...open] = session.aiTabs;
+		const parked = { ...session, aiTabs: open, orphanedThinkingTabs: [closed] };
+		expect(resolveDelegationSourceTab(parked, 'caller-tab')?.id).toBe('caller-tab');
 	});
 
 	it('refuses to guess another tab when the named one has closed', () => {
@@ -136,6 +143,23 @@ describe('recordAgentDelegation / settleAgentDelegation', () => {
 			error: 'timed out',
 			toTabId: 'consult-1',
 		});
+	});
+
+	it('stores a dispatch at once and an ask when it settles, under the provider session', () => {
+		const save = vi.mocked(window.maestro.agentSessions.saveHandoffRows);
+		save.mockClear();
+		const session = maestro();
+		session.aiTabs[0] = { ...session.aiTabs[0], agentSessionId: 'provider-1' };
+		useSessionStore.setState({ sessions: [proxmox(), session] } as never);
+
+		recordAgentDelegation(notice());
+		expect(save).toHaveBeenCalledWith('provider-1', [logsOf('maestro', 'caller-tab')[0]]);
+
+		save.mockClear();
+		const ref = recordAgentDelegation(notice({ kind: 'ask' }), { pending: true })!;
+		expect(save).not.toHaveBeenCalled();
+		settleAgentDelegation(ref, { status: 'done' });
+		expect(save).toHaveBeenCalledWith('provider-1', [logsOf('maestro', 'caller-tab')[1]]);
 	});
 
 	it('settling is a no-op once the entry is gone', () => {

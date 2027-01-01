@@ -45,7 +45,13 @@ import {
 } from '../../../shared/group-chat-types';
 
 // Group chat log imports
-import { appendToLog, readLog, saveImage, GroupChatMessage } from '../../group-chat/group-chat-log';
+import {
+	appendToLog,
+	clearLogCache,
+	readLog,
+	saveImage,
+	GroupChatMessage,
+} from '../../group-chat/group-chat-log';
 import {
 	addToQueue,
 	editQueuedItem,
@@ -91,13 +97,12 @@ import {
 import {
 	routeUserMessage,
 	clearPendingParticipants,
-	routeAgentResponse,
-	markParticipantResponded,
-	settleGroupChatToIdle,
-	spawnModeratorSynthesis,
+	autoRunCompleted,
 	steerRunningRound,
 	forgetWorkflow,
 	noteWorkflowParticipantRemoved,
+	resetGroupChatModeratorSessionState,
+	resetGroupChatParticipantWatermark,
 } from '../../group-chat/group-chat-router';
 import { runDesktopGroupChatWorkflowAction } from '../../group-chat/group-chat-workflow';
 import {
@@ -112,6 +117,7 @@ import { groomContext, GroomingAgentError } from '../../utils/context-groomer';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { getSessionsStore, getSettingsStore } from '../../stores';
 import { generateUUID as uuidv4 } from '../../../shared/uuid';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { hostedTurnRunner } from '../../utils/hosted-launch-guard';
 import { captureException } from '../../utils/sentry';
 import { cheapTurnSettings } from '../../../shared/modelTiers';
@@ -410,10 +416,13 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 			logger.info(`Deleting group chat: ${id}`, LOG_CONTEXT);
 
 			// Kill moderator and all participants first
+			const existingChat = await loadGroupChat(id);
 			const processManager = getProcessManager();
 			await killModerator(id, processManager ?? undefined);
 			await clearAllParticipantSessions(id, processManager ?? undefined);
 			clearPendingParticipants(id);
+			resetGroupChatModeratorSessionState(id);
+			if (existingChat) clearLogCache(existingChat.logPath);
 			await forgetWorkflow(id);
 
 			// Delete the group chat data
@@ -496,7 +505,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 						enableMaestroP?: boolean;
 						maestroPMode?: 'interactive' | 'dynamic';
 						maestroPPath?: string;
-					};
+					} | null;
 					requireIdleParticipants?: boolean;
 				}
 			): Promise<GroupChat> => {
@@ -507,29 +516,53 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 					throw new Error(`Group chat not found: ${id}`);
 				}
 
-				if (updates.moderatorAgentId) {
+				// Check if moderator agent or provider config changed - if so, stop any running
+				// moderator turn and invalidate the stored session id so the next turn cannot
+				// resume an incompatible session or let an old process write its id back.
+				// Accept `null` as a wire-safe explicit clear (for JSON bridges such as web-desktop).
+				const hasModeratorConfig = Object.prototype.hasOwnProperty.call(updates, 'moderatorConfig');
+				const normalizedModeratorConfig = updates.moderatorConfig ?? undefined;
+				if (updates.moderatorAgentId || hasModeratorConfig) {
 					const refusal = moderatorCommandRefusal(
-						updates.moderatorAgentId,
-						updates.moderatorConfig
+						updates.moderatorAgentId ?? chat.moderatorAgentId,
+						hasModeratorConfig ? normalizedModeratorConfig : chat.moderatorConfig
 					);
 					if (refusal) throw new Error(refusal);
 				}
-
-				// Check if moderator agent changed - if so, we need to restart it
 				const moderatorChanged =
-					updates.moderatorAgentId && updates.moderatorAgentId !== chat.moderatorAgentId;
+					updates.moderatorAgentId !== undefined &&
+					updates.moderatorAgentId !== chat.moderatorAgentId;
+				const moderatorConfigChanged =
+					hasModeratorConfig &&
+					canonicalJson(normalizedModeratorConfig ?? null) !==
+						canonicalJson(chat.moderatorConfig ?? null);
+				const moderatorNeedsRestart = Boolean(moderatorChanged || moderatorConfigChanged);
 
-				// Kill existing moderator if agent is changing
-				if (moderatorChanged && !areGroupChatProviderProcessesDisabled()) {
+				// Kill existing moderator if agent or config is changing. For config-only
+				// updates keep the moderator registered so any active participant round
+				// finishing during the metadata write still triggers synthesis cleanly.
+				if (moderatorNeedsRestart && !areGroupChatProviderProcessesDisabled()) {
 					const processManager = getProcessManager();
-					await killModerator(id, processManager ?? undefined);
+					if (moderatorChanged) {
+						await killModerator(id, processManager ?? undefined);
+					} else {
+						await killModerator(id, processManager ?? undefined, { keepRegistration: true });
+					}
 				}
 
-				// Update the group chat
+				if (moderatorNeedsRestart) {
+					resetGroupChatModeratorSessionState(id);
+				}
+
+				// Update only fields explicitly supplied by the caller so partial updates
+				// (such as config-only edits) never erase existing name/moderatorAgentId.
 				const updated = await updateGroupChat(id, {
-					name: updates.name,
-					moderatorAgentId: updates.moderatorAgentId,
-					moderatorConfig: updates.moderatorConfig,
+					...(updates.name !== undefined ? { name: updates.name } : {}),
+					...(updates.moderatorAgentId !== undefined
+						? { moderatorAgentId: updates.moderatorAgentId }
+						: {}),
+					...(hasModeratorConfig ? { moderatorConfig: normalizedModeratorConfig } : {}),
+					...(moderatorNeedsRestart ? { moderatorAgentSessionId: undefined } : {}),
 					// Only written when the caller actually stated it: `updateGroupChat`
 					// spreads its updates, so an explicit `undefined` would erase the
 					// stored choice and silently fall back to the default.
@@ -538,13 +571,13 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 						: {}),
 				});
 
-				// Restart moderator if agent changed
-				if (moderatorChanged && !areGroupChatProviderProcessesDisabled()) {
+				// Restart moderator if agent or config changed
+				if (moderatorNeedsRestart && !areGroupChatProviderProcessesDisabled()) {
 					const processManager = getProcessManager();
 					if (processManager) {
 						await waitForPromptsReady();
 						logger.info(
-							`Restarting moderator for group chat: ${id} with new agent: ${updates.moderatorAgentId}`,
+							`Restarting moderator for group chat: ${id} with agent: ${updated.moderatorAgentId}`,
 							LOG_CONTEXT
 						);
 						await spawnModerator(updated, processManager);
@@ -591,7 +624,9 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				}
 				const messages = await readLog(chat.logPath);
 
-				// Convert stored image filenames to base64 data URLs for display
+				// Convert stored image filenames to base64 data URLs on fresh message objects
+				// so cached log entries are never mutated in place.
+				const hydratedMessages: GroupChatMessage[] = [];
 				for (const msg of messages) {
 					if (msg.images && msg.images.length > 0) {
 						const dataUrls: string[] = [];
@@ -607,12 +642,17 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 								logger.warn(`Failed to read image ${filename} for group chat ${id}`, LOG_CONTEXT);
 							}
 						}
-						msg.images = dataUrls.length > 0 ? dataUrls : undefined;
+						hydratedMessages.push({
+							...msg,
+							images: dataUrls.length > 0 ? dataUrls : undefined,
+						});
+					} else {
+						hydratedMessages.push(msg);
 					}
 				}
 
-				logger.debug(`Read ${messages.length} messages from ${id}`, LOG_CONTEXT);
-				return messages;
+				logger.debug(`Read ${hydratedMessages.length} messages from ${id}`, LOG_CONTEXT);
+				return hydratedMessages;
 			}
 		)
 	);
@@ -895,9 +935,9 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 		})
 	);
 
-	// Report that an Auto Run batch triggered by !autorun has completed
-	// Called by the renderer's batch processor onComplete handler to notify the
-	// group chat router so it can trigger the synthesis round.
+	// Report that an Auto Run batch triggered by !autorun has completed.
+	// Routes through the shared engine completion path so active fan-out ownership
+	// and synthesis serialization match every other completion surface.
 	ipcMain.handle(
 		'groupChat:reportAutoRunComplete',
 		withIpcErrorLogging(
@@ -910,59 +950,14 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 					LOG_CONTEXT
 				);
 				const processManager = getProcessManager();
-
-				// Log the autorun summary as the participant's response
-				await routeAgentResponse(
+				const agentDetector = getAgentDetector();
+				await autoRunCompleted(
 					groupChatId,
 					participantName,
 					summary,
-					processManager ?? undefined
+					processManager ?? undefined,
+					agentDetector ?? undefined
 				);
-
-				// Reset participant state to idle (mirrors what exit-listener does for regular participants).
-				// Without this the participant card stays "Working" because no process exit fires for
-				// autorun participants (the batch runs in a separate Maestro session, not a group-chat session).
-				groupChatEmitters.emitParticipantState?.(groupChatId, participantName, 'idle');
-
-				// Signal the renderer to definitively complete the batch run for this participant.
-				// In the happy path this is a no-op (COMPLETE_BATCH was already dispatched by startBatchRun).
-				// In edge cases (synthesis re-triggered a second batch, or the process was slow to exit)
-				// this ensures the AUTO badge and progress bar are always cleared.
-				groupChatEmitters.emitAutoRunBatchComplete?.(groupChatId, participantName);
-
-				// Mark participant as done and trigger synthesis if all participants have responded.
-				// Unlike regular participants (whose process exit triggers this via exit-listener),
-				// autorun participants never exit a group-chat process - the batch runs as a separate
-				// Maestro session - so we must call markParticipantResponded here.
-				const agentDetector = getAgentDetector();
-				const isLast = markParticipantResponded(groupChatId, participantName);
-				if (isLast) {
-					// Same split as the exit listener and the participant timeout: the
-					// room is finished whether or not synthesis can run, so the clear
-					// must not ride on the spawn's preconditions. A synthesis THROW has
-					// to settle the room too - this one is awaited rather than caught,
-					// so a rejection used to leave the room on 'agent-working' with its
-					// power block held, which the quit dialog reports as a running chat.
-					if (processManager && agentDetector) {
-						logger.info(
-							`All participants responded after autorun, spawning synthesis for ${groupChatId}`,
-							LOG_CONTEXT
-						);
-						try {
-							await spawnModeratorSynthesis(groupChatId, processManager, agentDetector);
-						} catch (err) {
-							logger.error(
-								`Failed to spawn synthesis after autorun for ${groupChatId}`,
-								LOG_CONTEXT,
-								{ error: err, participantName }
-							);
-							settleGroupChatToIdle(groupChatId);
-							throw err;
-						}
-					} else {
-						settleGroupChatToIdle(groupChatId);
-					}
-				}
 			}
 		)
 	);
@@ -1085,6 +1080,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 					`Resetting context for participant ${participantName} in ${groupChatId}`,
 					LOG_CONTEXT
 				);
+				resetGroupChatParticipantWatermark(groupChatId, participantName);
 
 				const chat = await loadGroupChat(groupChatId);
 				if (!chat) {
@@ -1480,7 +1476,8 @@ Respond with ONLY the summary text, no additional commentary.`;
 
 	/**
 	 * Emit live output chunks from a participant to the renderer.
-	 * Called as data streams in from participant processes.
+	 * Called as data streams in from participant processes, and from the
+	 * moderator's under MODERATOR_LIVE_OUTPUT_NAME.
 	 */
 	groupChatEmitters.emitParticipantLiveOutput = (
 		groupChatId: string,

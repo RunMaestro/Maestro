@@ -1101,6 +1101,26 @@ describe('crewStore', () => {
 		expect(s()).toMatchObject({ activeDraft: null, draftLoading: false });
 	});
 
+	it('restores a completed draft and discards a pending replacement after switching scope', async () => {
+		const { crew } = setupCrewMocks();
+		const previous = makeDraft({ personas: ['neckbeard'] });
+		const deferred = createDeferred<CrewSquadDraft>();
+		vi.mocked(crew.draftSquad).mockReturnValueOnce(deferred.promise);
+
+		s().switchComposerDraftScope('agent-a::/shared');
+		s().setActiveDraft(previous);
+		const pending = s().requestDraftSquad({ presetId: 'auto', targetMode: 'composer' });
+
+		s().switchComposerDraftScope('agent-b::/shared');
+		expect(s()).toMatchObject({ activeDraft: null, draftLoading: false });
+		s().switchComposerDraftScope('agent-a::/shared');
+		expect(s().activeDraft).toBe(previous);
+
+		deferred.resolve(makeDraft({ presetId: 'auto', personas: [] }));
+		expect(await pending).toBeNull();
+		expect(s().activeDraft).toBe(previous);
+	});
+
 	it('clears previous peer snapshot on peer switch and refreshes selected peer snapshot on task_updated delta', async () => {
 		const { crew } = setupCrewMocks();
 		const snapA = {

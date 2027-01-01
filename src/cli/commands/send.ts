@@ -613,6 +613,7 @@ export async function send(
 					additionalDirectories: agent.additionalDirectories,
 					customEnvVars: agent.customEnvVars,
 					requiredSecrets: agent.requiredSecrets,
+					projectKnowledge: agent.projectKnowledge,
 					sshRemoteConfig: agent.sessionSshRemoteConfig,
 					// Honor the agent's Claude token source for every CLI transport.
 					enableMaestroP: agent.enableMaestroP,
@@ -846,6 +847,7 @@ async function sendToPeer(
 						tabId,
 						text: message,
 						...(overrides ? { overrides } : {}),
+						automated: true,
 					},
 					// The host stamps the turn's History entry with this machine.
 					{ originHost: os.hostname() }

@@ -52,6 +52,8 @@ import { remarkAlert } from '../Markdown/remarkAlert';
 import { hardBreakInlineFields } from '../Markdown/preprocess';
 import { REMARK_GFM_PLUGINS, createMarkdownComponents } from '../../utils/markdownConfig';
 import { remarkMaestroMarkers } from '../Markdown/remarkMaestroMarkers';
+import { remarkNoteEmbed } from '../Markdown/remarkNoteEmbed';
+import { stripObsidianComments } from '../../../shared/obsidian/comments';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useSurfaceTypography } from '../../hooks/ui/useSurfaceTypography';
 import {
@@ -114,6 +116,7 @@ import { findHeadingLine } from '../../../shared/markdownHeadings';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from './shared/floatingControls';
 import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
+import { fontZoomForKey } from '../../../shared/scaleRange';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 import { isTextEditingKey } from '../../utils/editableTarget';
@@ -817,6 +820,34 @@ export const FilePreview = React.memo(
 		// flip between modes; selection is persisted via onPreviewTierChange.
 		const previewTier = previewTierOverride ?? autoTier;
 
+		// Obsidian Compatibility (the `dataview` Encore Feature): its renderers load on demand.
+		const dataviewEnabled = useDataviewEnabled();
+		const [dataviewSurface, setDataviewSurface] = useState<DataviewSurfaceModule | null>(
+			cachedDataviewSurface
+		);
+		useEffect(() => {
+			if (!dataviewEnabled || dataviewSurface) return;
+			let live = true;
+			loadDataviewSurface().then(
+				(mod) => {
+					if (live) setDataviewSurface(mod);
+				},
+				(err) => logger.warn('Dataview surface failed to load for FilePreview', 'Dataview', err)
+			);
+			return () => {
+				live = false;
+			};
+		}, [dataviewEnabled, dataviewSurface]);
+		// Whether this file is a note the plugin renders: see `dataviewScope`.
+		const isVaultNote = dataviewEnabled && isMarkdown && !!sessionId && !!file?.path;
+
+		// What the reader sees of the note: without its Obsidian `%%comments%%`. Every line stays, so a line
+		// number in it is a line number in the file.
+		const visibleMarkdown = useMemo(() => {
+			if (!isMarkdown || !file?.content) return '';
+			return isVaultNote ? stripObsidianComments(file.content) : file.content;
+		}, [isMarkdown, isVaultNote, file?.content]);
+
 		// Markdown source both preview tiers render. Only rewrite that both
 		// share: a run of Dataview-style `Key:: value` lines gets a hard break
 		// per line so an Obsidian note's header block does not fold into one
@@ -824,10 +855,7 @@ export const FilePreview = React.memo(
 		// (and therefore lineSync) are untouched, and the Fast tier's search
 		// offsets stay self-consistent because findHits and buildBlocks both
 		// read this same string.
-		const markdownSource = useMemo(
-			() => (isMarkdown && file?.content ? hardBreakInlineFields(file.content) : ''),
-			[isMarkdown, file?.content]
-		);
+		const markdownSource = useMemo(() => hardBreakInlineFields(visibleMarkdown), [visibleMarkdown]);
 
 		// Offer the font-zoom control only where it moves type (see
 		// canScaleFontForView for which views opt out and why).
@@ -1086,10 +1114,10 @@ export const FilePreview = React.memo(
 		}, [isMarkdown, file?.content]);
 
 		// Extract table of contents entries for markdown files
-		const tocEntries = useMemo(() => {
-			if (!isMarkdown || !file?.content) return [];
-			return extractHeadings(file.content);
-		}, [isMarkdown, file?.content]);
+		const tocEntries = useMemo(
+			() => (visibleMarkdown ? extractHeadings(visibleMarkdown) : []),
+			[visibleMarkdown]
+		);
 
 		// Dynamic ToC overlay width - shared with Director's Notes so an equally
 		// long heading yields an equally wide panel on both surfaces.
@@ -1218,6 +1246,8 @@ export const FilePreview = React.memo(
 			}
 		}, [homeDir]);
 
+		const noteEmbeds = isVaultNote && dataviewSurface !== null;
+
 		// Memoize remarkPlugins to prevent infinite render loops
 		// Creating new arrays/objects on each render causes ReactMarkdown to re-render children
 		const remarkPlugins = useMemo(
@@ -1226,6 +1256,8 @@ export const FilePreview = React.memo(
 				// GitHub `[!NOTE]`-style callouts. Runs right after GFM, matching the
 				// chat stack, so the marker is still the head of a single text node.
 				remarkAlert,
+				// Before the plugins that rewrite text nodes, so an embed is still as written.
+				...(noteEmbeds ? [remarkNoteEmbed] : []),
 				remarkFrontmatter,
 				remarkFrontmatterTable,
 				remarkHighlight,
@@ -1238,7 +1270,7 @@ export const FilePreview = React.memo(
 						? [[remarkFileLinks, { cwd: cwd || '', homeDir }] as any]
 						: []),
 			],
-			[fileTree, fileTreeIndices, cwd, homeDir]
+			[noteEmbeds, fileTree, fileTreeIndices, cwd, homeDir]
 		);
 
 		// Memoize rehypePlugins array to prevent unnecessary re-renders.
@@ -1353,23 +1385,6 @@ export const FilePreview = React.memo(
 		// paths, read by `dataview` blocks and `= expr` spans through context. Null
 		// while the Encore Feature is off, for an untitled buffer, or without an
 		// agent, so nothing of Dataview mounts and fences stay plain code.
-		const dataviewEnabled = useDataviewEnabled();
-		const [dataviewSurface, setDataviewSurface] = useState<DataviewSurfaceModule | null>(
-			cachedDataviewSurface
-		);
-		useEffect(() => {
-			if (!dataviewEnabled || dataviewSurface) return;
-			let live = true;
-			loadDataviewSurface().then(
-				(mod) => {
-					if (live) setDataviewSurface(mod);
-				},
-				(err) => logger.warn('Dataview surface failed to load for FilePreview', 'Dataview', err)
-			);
-			return () => {
-				live = false;
-			};
-		}, [dataviewEnabled, dataviewSurface]);
 		const dataviewFilePath = file?.path;
 		const dataviewContentHash = useDataviewContentHash(
 			isMarkdown ? (file?.content ?? '') : '',
@@ -1384,6 +1399,7 @@ export const FilePreview = React.memo(
 				openLink: (absolutePath, options) => onFileClick?.(absolutePath, options),
 				toggleOwnTask: onSave ? stableToggleTask : undefined,
 				contentHash: dataviewContentHash,
+				showRemoteImages,
 			};
 		}, [
 			dataviewEnabled,
@@ -1394,6 +1410,7 @@ export const FilePreview = React.memo(
 			onSave,
 			stableToggleTask,
 			dataviewContentHash,
+			showRemoteImages,
 		]);
 		// Starts every Dataview block of the note, and times them for the header.
 		const dataviewRender = useDataviewNoteRender(
@@ -2442,7 +2459,7 @@ export const FilePreview = React.memo(
 				onShortcutUsed?.('toggleFilePreviewToc');
 			} else if (
 				canScaleFont &&
-				(e.key === '-' || e.key === '_' || e.key === '+' || e.key === '=' || e.key === '0') &&
+				fontZoomForKey(e.key) !== undefined &&
 				!e.metaKey &&
 				!e.ctrlKey &&
 				!e.altKey &&
@@ -2453,12 +2470,16 @@ export const FilePreview = React.memo(
 				// user never has to think about Shift. Guarded on canScaleFont, so
 				// views the zoom doesn't move (images, editor, CSV) still type
 				// normally, and on the event target so the find bar keeps its keys.
-				if (useUIStore.getState().activeFocus !== 'main') return;
+				// A key raised on a DataviewJS guest was pressed in it, so the preview has
+				// the focus, whatever activeFocus says: a click in a guest never reaches
+				// the handlers that set it.
+				const fromGuest = (e.target as HTMLElement).tagName === 'WEBVIEW';
+				if (!fromGuest && useUIStore.getState().activeFocus !== 'main') return;
 				e.preventDefault();
 				e.stopPropagation();
-				if (e.key === '0') fontScaleControl.resetFontScale();
-				else if (e.key === '-' || e.key === '_') fontScaleControl.adjustFontScale(-1);
-				else fontScaleControl.adjustFontScale(1);
+				const zoom = fontZoomForKey(e.key);
+				if (zoom) fontScaleControl.adjustFontScale(zoom);
+				else fontScaleControl.resetFontScale();
 			} else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
 				// In edit mode, let the editor handle arrow keys for cursor movement.
 				if (isEditableText && markdownEditMode) return;
@@ -2669,8 +2690,8 @@ export const FilePreview = React.memo(
 						isDataViewer
 							? 'flex-1 min-h-0 overflow-hidden'
 							: isTablePane
-								? 'flex-1 min-h-0 flex flex-col overflow-hidden px-6 pt-3 pb-6'
-								: 'flex-1 overflow-y-auto px-6 pt-3 scrollbar-thin'
+								? 'flex-1 min-h-0 flex flex-col overflow-hidden px-6 phone:px-2 pt-3 pb-6'
+								: 'flex-1 overflow-y-auto px-6 phone:px-2 pt-3 scrollbar-thin'
 					}
 					style={
 						{
@@ -2949,7 +2970,7 @@ export const FilePreview = React.memo(
 										{SYNTAX_EXAMPLES.map(({ expr, desc }) => (
 											<button
 												key={expr}
-												className="w-full flex items-center gap-3 px-3 py-1.5 text-left hover:bg-white/5 transition-colors"
+												className="w-full flex phone:flex-col phone:items-start phone:gap-0.5 items-center gap-3 px-3 py-1.5 text-left hover:bg-white/5 transition-colors"
 												onClick={() => {
 													setSearchQuery(expr);
 													setShowJqHelp(false);
@@ -2967,7 +2988,10 @@ export const FilePreview = React.memo(
 												>
 													{expr}
 												</code>
-												<span className="text-xs truncate" style={{ color: theme.colors.textDim }}>
+												<span
+													className="text-xs truncate phone:whitespace-normal"
+													style={{ color: theme.colors.textDim }}
+												>
 													{desc}
 												</span>
 											</button>

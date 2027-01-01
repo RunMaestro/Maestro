@@ -664,6 +664,14 @@ function updateKeptAiTab(sessionId: string, tabId: string, update: (tab: AITab) 
 	}));
 }
 
+/** The AI tab a message is sent from: the open tab, or one closed with a message still queued. */
+function getSendingAiTab(sessionId: string, tabId: string): AITab | undefined {
+	return (
+		getSessionAiTab(sessionId, tabId) ??
+		getSessionById(sessionId)?.orphanedThinkingTabs?.find((orphan) => orphan.id === tabId)
+	);
+}
+
 /**
  * Prepend a tab's `pendingMergedContext` (set by merge, Send to Agent, and
  * session-not-found recovery) to the prompt about to be spawned, and clear it
@@ -685,10 +693,7 @@ export function takePendingMergedContext(
 	tabId: string,
 	prompt: string
 ): { prompt: string; mergedContext?: string } {
-	const tab =
-		getSessionAiTab(sessionId, tabId) ??
-		getSessionById(sessionId)?.orphanedThinkingTabs?.find((orphan) => orphan.id === tabId);
-	const context = tab?.pendingMergedContext;
+	const context = getSendingAiTab(sessionId, tabId)?.pendingMergedContext;
 	if (!context) return { prompt };
 	updateKeptAiTab(sessionId, tabId, (kept) => ({ ...kept, pendingMergedContext: undefined }));
 	return { prompt: prependMergedContext(prompt, context), mergedContext: context };
@@ -744,7 +749,7 @@ export function peekPendingProviderHandoff(
 	targetProvider: Session['toolType'],
 	prompt: string
 ): { prompt: string; claimed?: NonNullable<AITab['pendingProviderHandoff']> } {
-	const handoff = getSessionAiTab(sessionId, tabId)?.pendingProviderHandoff;
+	const handoff = getSendingAiTab(sessionId, tabId)?.pendingProviderHandoff;
 	if (!handoff || handoff.toProvider !== targetProvider) {
 		return { prompt };
 	}
@@ -761,7 +766,7 @@ export function consumePendingProviderHandoff(
 	expected: NonNullable<AITab['pendingProviderHandoff']> | undefined
 ): void {
 	if (!expected) return;
-	const current = getSessionAiTab(sessionId, tabId)?.pendingProviderHandoff;
+	const current = getSendingAiTab(sessionId, tabId)?.pendingProviderHandoff;
 	if (
 		!current ||
 		current.toProvider !== expected.toProvider ||
@@ -770,7 +775,7 @@ export function consumePendingProviderHandoff(
 	) {
 		return;
 	}
-	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, pendingProviderHandoff: undefined }));
+	updateKeptAiTab(sessionId, tabId, (tab) => ({ ...tab, pendingProviderHandoff: undefined }));
 	inFlightProviderHandoffs.set(handoffKey(sessionId, tabId), expected);
 }
 
@@ -796,7 +801,11 @@ export function takePendingProviderHandoff(
 	return peeked;
 }
 
-/** Restore a claimed provider handoff if spawn fails before the turn starts. */
+/**
+ * Put a claimed provider handoff back when its turn did not start or failed. A newer one on the
+ * tab stays. A tab closed or snoozed meanwhile gets it in its kept copies, as in
+ * {@link restorePendingMergedContext}.
+ */
 export function restorePendingProviderHandoff(
 	sessionId: string,
 	tabId: string,
@@ -809,7 +818,7 @@ export function restorePendingProviderHandoff(
 	}
 	const session = getSessionById(sessionId);
 	if (!session || session.toolType !== claimed.toProvider) return;
-	updateAiTab(sessionId, tabId, (tab) =>
+	updateKeptAiTab(sessionId, tabId, (tab) =>
 		tab.pendingProviderHandoff ? tab : { ...tab, pendingProviderHandoff: claimed }
 	);
 }
@@ -826,14 +835,6 @@ export function settleInFlightProviderHandoff(
 ): void {
 	const key = handoffKey(sessionId, tabId);
 	const claimed = inFlightProviderHandoffs.get(key);
-	if (!claimed) return;
 	inFlightProviderHandoffs.delete(key);
-	if (succeeded) return;
-	const session = getSessionById(sessionId);
-	const tab = session?.aiTabs.find((t) => t.id === tabId);
-	if (!session || !tab || session.toolType !== claimed.toProvider) return;
-	if (tab.pendingProviderHandoff) return;
-	updateAiTab(sessionId, tabId, (t) =>
-		t.pendingProviderHandoff ? t : { ...t, pendingProviderHandoff: claimed }
-	);
+	if (!succeeded) restorePendingProviderHandoff(sessionId, tabId, claimed);
 }

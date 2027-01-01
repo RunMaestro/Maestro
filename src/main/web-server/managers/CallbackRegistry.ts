@@ -32,6 +32,7 @@ import type {
 	MessagePinCommandCallback,
 	MessageDeleteCallback,
 	SessionRefreshCallback,
+	AgentErrorClearCallback,
 	DraftCommandCallback,
 	AccountCommandCallback,
 	ChatShellCommandCallback,
@@ -149,6 +150,7 @@ import type {
 	GetHostedSessionHistoryCallback,
 } from '../types';
 import type { StartAutoRunCallback, ControlAutoRunCallback } from '../../../shared/autoRunRemote';
+import type { ControlWizardCallback } from '../../../shared/wizardRemote';
 
 const DEFAULT_WEB_SETTINGS: Omit<WebSettings, 'shortcuts'> = {
 	theme: 'dracula',
@@ -202,6 +204,7 @@ export interface WebServerCallbacks {
 	messagePinCommand: MessagePinCommandCallback | null;
 	deleteMessage: MessageDeleteCallback | null;
 	refreshSession: SessionRefreshCallback | null;
+	clearAgentErrors: AgentErrorClearCallback | null;
 	draftCommand: DraftCommandCallback | null;
 	accountCommand: AccountCommandCallback | null;
 	chatShellCommand: ChatShellCommandCallback | null;
@@ -252,6 +255,7 @@ export interface WebServerCallbacks {
 	stopAutoRun: StopAutoRunCallback | null;
 	startAutoRun: StartAutoRunCallback | null;
 	controlAutoRun: ControlAutoRunCallback | null;
+	controlWizard: ControlWizardCallback | null;
 	resetAutoRunDocTasks: ResetAutoRunDocTasksCallback | null;
 	resumeAutoRunError: ResumeAutoRunErrorCallback | null;
 	skipAutoRunDocument: SkipAutoRunDocumentCallback | null;
@@ -321,6 +325,8 @@ export interface WebServerCallbacks {
 
 /** Message handler callbacks supplied directly by WebServer rather than CallbackRegistry. */
 type WebServerLocalCallbackKey =
+	| 'getFederationDevices'
+	| 'setFederationDeviceNetworkAccess'
 	| 'getAutoRunState'
 	| 'getLiveSessionInfo'
 	| 'isSessionLive'
@@ -355,6 +361,7 @@ const NON_MESSAGE_HANDLER_KEYS: Record<NonMessageHandlerCallbackKey, true> = {
 	getHistory: true,
 	startAutoRun: true,
 	controlAutoRun: true,
+	controlWizard: true,
 };
 
 /** Callbacks with custom argument handling, dynamic fallbacks, or throw-on-missing semantics. */
@@ -449,6 +456,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	chatShellCommand: () => notConfigured('Chat shell commands are not configured'),
 	deleteMessage: () => notConfigured('Deleting messages is not configured'),
 	refreshSession: () => notConfigured('Refreshing sessions is not configured'),
+	clearAgentErrors: () => notConfigured('Clearing agent errors is not configured'),
 	autoRunSteeringCommand: () => notConfigured('Auto Run steering is not configured'),
 	autoRunProgrammeCommand: () => notConfigured('Auto Run programmes are not configured'),
 	achievementCardCommand: () => notConfigured('The achievement card is not configured'),
@@ -495,6 +503,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	stopAutoRun: () => false,
 	startAutoRun: () => notConfigured('Host Auto Run is unavailable'),
 	controlAutoRun: () => notConfigured('Host Auto Run is unavailable'),
+	controlWizard: () => notConfigured('The desktop wizard is unavailable'),
 	resetAutoRunDocTasks: () => false,
 	resumeAutoRunError: () => false,
 	skipAutoRunDocument: () => false,
@@ -703,7 +712,8 @@ export class CallbackRegistry {
 		turnOverrides?: Parameters<EnqueueCommandCallback>[10],
 		agentText?: Parameters<EnqueueCommandCallback>[11],
 		entryId?: string,
-		originHost?: string
+		originHost?: string,
+		automated?: boolean
 	): Promise<EnqueueCommandResult> {
 		if (!this.callbacks.enqueueCommand) return notConfigured('not configured');
 		const args: Parameters<EnqueueCommandCallback> = [
@@ -722,6 +732,7 @@ export class CallbackRegistry {
 		if (agentText || entryId || originHost) args.push(agentText);
 		if (entryId || originHost) args.push(entryId);
 		if (originHost) args.push(originHost);
+		if (originHost && automated) args.push(true);
 		return this.callbacks.enqueueCommand(...args);
 	}
 

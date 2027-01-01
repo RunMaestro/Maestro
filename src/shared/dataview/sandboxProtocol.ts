@@ -58,6 +58,13 @@ export const SANDBOX_TO_HOST_CHANNEL = 'maestro:dataview-sandbox:to-host';
  */
 export const SANDBOX_TO_GUEST_CHANNEL = 'maestro:dataview-sandbox:to-guest';
 
+/**
+ * The `<webview>` IPC channel the preload sends a text zoom key on (`fontZoomForKey()`), with the key as its
+ * payload. A focused guest swallows key presses, so the surface around it would never see them. It is no part
+ * of the page's bridge: only the preload sends on it, and only for a real key press.
+ */
+export const SANDBOX_ZOOM_KEY_CHANNEL = 'maestro:dataview-sandbox:zoom-key';
+
 export type SandboxChannel = typeof SANDBOX_TO_HOST_CHANNEL | typeof SANDBOX_TO_GUEST_CHANNEL;
 
 /**

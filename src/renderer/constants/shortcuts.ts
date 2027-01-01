@@ -167,7 +167,7 @@ export const DEFAULT_SHORTCUTS = {
 	// Opt+Cmd+D is the macOS Dock toggle, which never reaches the app.
 	sendAllDrafts: {
 		id: 'sendAllDrafts',
-		label: 'Send All Draft Messages',
+		label: 'Review All Draft Messages',
 		keys: ['Alt', 'Meta', 'Shift', 'd'],
 	},
 	editLastQueuedMessage: {
@@ -539,7 +539,7 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	// Brings back a report or form an agent opened that is waiting or set aside.
-	agentModals: { id: 'agentModals', label: 'Open Waiting Agent Modal', keys: [] },
+	agentModals: { id: 'agentModals', label: 'Agent Modals', keys: [] },
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
 	autoRunProgramme: {
 		id: 'autoRunProgramme',
@@ -547,6 +547,19 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
+	remoteDesktopAccess: {
+		id: 'remoteDesktopAccess',
+		label: 'Remote Desktop Access',
+		keys: [],
+	},
+	// R for Review. Opt+Cmd+R refreshes the git state and Cmd+Shift+R renames a
+	// tab, so the four-key chord is the free one in the R family. Inert outside
+	// December 1 to January 15.
+	seasonReview: {
+		id: 'seasonReview',
+		label: 'Season in Review',
+		keys: ['Alt', 'Meta', 'Shift', 'r'],
+	},
 	clearAllNotifications: {
 		id: 'clearAllNotifications',
 		label: 'Clear All Notifications',

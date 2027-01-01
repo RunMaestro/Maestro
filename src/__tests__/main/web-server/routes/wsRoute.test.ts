@@ -658,6 +658,23 @@ describe('WsRoute', () => {
 			expect(errorMsg.type).toBe('error');
 			expect(errorMsg.message).toBe('Invalid message format');
 		});
+
+		it('should echo the requestId when handling a parsed message throws', () => {
+			const route = mockFastify.getRoute('GET', `/${securityToken}/ws`);
+			const connection = createMockConnection();
+			route!.handler(connection, createMockRequest());
+			vi.mocked(callbacks.handleMessage!).mockImplementation(() => {
+				throw new Error('handler threw');
+			});
+			(connection.send as any).mockClear();
+
+			connection.emit('message', JSON.stringify({ type: 'ping', requestId: 'req-1' }));
+
+			expect(JSON.parse((connection.send as any).mock.calls[0][0])).toMatchObject({
+				type: 'error',
+				requestId: 'req-1',
+			});
+		});
 	});
 
 	describe('Disconnection Handling', () => {

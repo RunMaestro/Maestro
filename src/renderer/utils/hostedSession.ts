@@ -23,6 +23,7 @@
  */
 
 import { canonicalJson } from '../../shared/canonicalJson';
+import { isSteerBubbleState, type SteerBubbleState } from '../../shared/chatSteering';
 import {
 	readDeletedEntryIds,
 	withDeletedEntryIds,
@@ -38,6 +39,7 @@ import { HAND_OVER_MAX_MS } from '../../shared/maestro-lib/turns/queue';
 import { logsKeptAtTurnEnd, logsShownMidTurn, type AgentError } from '../../shared/types';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { normalizeMessagePins, sameMessagePins, type MessagePin } from '../../shared/messagePins';
+import { tabHasTranscript } from '../../shared/parkedTranscript';
 import type { AITab, LogEntry, QueuedItem, Session, UnifiedTabRef } from '../types';
 import { mirrorLogEntry, mirrorQueuedItem, mirrorTab, mirrorUsageStats } from './peerMirrorView';
 import { ensureAgentHasVisibleTab, isAiTabHidden } from './unifiedTabOrderUtils';
@@ -294,7 +296,8 @@ function withLinkNote(logs: LogEntry[], prior: readonly LogEntry[], note: LogEnt
 
 /**
  * Whether two transcripts draw the same: the same entries in the same order, each with the same
- * text, tool card, and delivered tick (the fields a pass of `mergeHostedLogs()` can move on).
+ * text, tool card, delivered tick, and steer verdict (the fields a pass of `mergeHostedLogs()` can
+ * move on).
  */
 function sameEntries(a: readonly LogEntry[], b: readonly LogEntry[]): boolean {
 	if (!sameIds(a, b)) return false;
@@ -303,6 +306,7 @@ function sameEntries(a: readonly LogEntry[], b: readonly LogEntry[]): boolean {
 			entry === b[i] ||
 			(entry.text === b[i].text &&
 				!!entry.delivered === !!b[i].delivered &&
+				entry.steerState === b[i].steerState &&
 				sameMetadata(entry.metadata, b[i].metadata) &&
 				sameShellCard(entry, b[i]))
 	);
@@ -577,6 +581,20 @@ function atPlace(entry: LogEntry, at: number): LogEntry {
 const placedCopies = new WeakMap<LogEntry, LogEntry>();
 
 /**
+ * What the agent did with each steered message, by entry id, from every copy that says it. A verdict
+ * is final, so it also holds for a copy saved or read before it, which still says `pending`.
+ */
+function steerVerdicts(
+	...copies: ReadonlyArray<ReadonlyArray<Pick<LogEntryRecord, 'id' | 'steerState'>>>
+): Map<string, SteerBubbleState> {
+	const verdicts = new Map<string, SteerBubbleState>();
+	for (const { id, steerState } of copies.flat()) {
+		if (isSteerBubbleState(steerState) && steerState !== 'pending') verdicts.set(id, steerState);
+	}
+	return verdicts;
+}
+
+/**
  * A tab's transcript with the host's folded in. `persisted` undefined (never read) keeps the local
  * entries; the live tail still shows. Returns `local` itself when nothing changed. A host user
  * entry shows "Message delivered" when the agent's answer to it arrived (`withAnswerDelivery()`).
@@ -589,9 +607,14 @@ export function mergeHostedLogs(
 	// A live entry with the id of one already drawn is that entry rewritten in place while a turn
 	// runs (a `/history` progress line settled to its outcome, M22): the line takes its new text.
 	const rewrites = new Map((tail ?? []).map((record) => [record.id, record.text]));
+	const verdicts = steerVerdicts(local, tail ?? []);
+	const withVerdict = (entry: LogEntry): LogEntry => {
+		const steerState = entry.steerState === 'pending' ? verdicts.get(entry.id) : undefined;
+		return steerState ? { ...entry, steerState } : entry;
+	};
 	const rewritten = (entry: LogEntry): LogEntry => {
 		const text = rewrites.get(entry.id);
-		return text === undefined || text === entry.text ? entry : { ...entry, text };
+		return withVerdict(text === undefined || text === entry.text ? entry : { ...entry, text });
 	};
 	// A kept message the host now runs under its own id (its live entry has that id) is the
 	// host's from here on: no longer kept, so a later cut finds it as the turn's message.
@@ -621,7 +644,7 @@ export function mergeHostedLogs(
 	for (const record of tail ?? []) {
 		if (seen.has(record.id)) continue;
 		seen.add(record.id);
-		live.push({ ...mirrorLogEntry(record), hostLive: true });
+		live.push({ ...withVerdict(mirrorLogEntry(record)), hostLive: true });
 	}
 	const fromHost = new Set([...hostIds, ...live.map((entry) => entry.id)]);
 	const placed = new Map<string, number>();
@@ -656,7 +679,11 @@ export function mergeHostedLogs(
 				!entry.hostLive && (entry.text !== local[i].text || !sameShellCard(entry, local[i]))
 		);
 		const keptChanged = next.some((entry, i) => !!entry.keptForHost !== !!local[i].keptForHost);
-		if (!liveChanged && !tickChanged && !savedChanged && !keptChanged) return local;
+		// The host stamps what the agent did with a steered message on the entry it already has.
+		const steerChanged = next.some((entry, i) => entry.steerState !== local[i].steerState);
+		if (!liveChanged && !tickChanged && !savedChanged && !keptChanged && !steerChanged) {
+			return local;
+		}
 	}
 	return withDrawnEntriesKept(next, local);
 }
@@ -1152,7 +1179,7 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		!input.opening?.has(tab.id) &&
 		!hostListed.has(tab.id) &&
 		!tab.agentSessionId &&
-		(tab.logs?.length ?? 0) === 0 &&
+		!tabHasTranscript(tab) &&
 		!tab.inputValue &&
 		(tab.stagedImages?.length ?? 0) === 0;
 	// Only a host tab this machine will draw replaces it: one closing here is not drawn, so the blank

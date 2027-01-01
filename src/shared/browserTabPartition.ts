@@ -24,6 +24,39 @@ export const EPHEMERAL_BROWSER_TAB_PARTITION_PREFIX = 'maestro-ephemeral-';
 export const PERSISTENT_BROWSER_TAB_PARTITION_PATTERN =
 	/^persist:maestro-browser-session-[A-Za-z0-9_-]+$/;
 
+const PERSISTENT_PREFIX = 'persist:maestro-browser-session-';
+
+/** An agent id as it is written inside a partition name. */
+export function sanitizeBrowserPartitionKey(value: string): string {
+	return value.trim().replace(/[^a-zA-Z0-9_-]+/g, '-') || 'default';
+}
+
+/**
+ * The partition behind every ordinary browser tab of an agent, so logins survive a restart:
+ * `persist:` makes Electron keep the session on disk, and the value is a pure function of the
+ * agent id (no random part, unlike an incognito tab's), so every save, restore and new tab of that
+ * agent reopens the SAME session. Keep it that way; browserTabLoginPersistence.test.ts pins it.
+ */
+export function getBrowserTabPartition(sessionId: string): string {
+	return `${PERSISTENT_PREFIX}${sanitizeBrowserPartitionKey(sessionId)}`;
+}
+
+/**
+ * The sanitized agent id a minted partition belongs to, or undefined for any other partition. The
+ * main process routes a partition by its agent (`src/main/browser-tunnel/`), so it reads the owner
+ * from the name rather than from what a renderer says about it.
+ */
+export function browserPartitionAgentKey(partition: string): string | undefined {
+	if (PERSISTENT_BROWSER_TAB_PARTITION_PATTERN.test(partition)) {
+		return partition.slice(PERSISTENT_PREFIX.length);
+	}
+	if (EPHEMERAL_BROWSER_TAB_PARTITION_PATTERN.test(partition)) {
+		// `<agent key>-<random8>`
+		return partition.slice(EPHEMERAL_BROWSER_TAB_PARTITION_PREFIX.length, -9);
+	}
+	return undefined;
+}
+
 /** Ephemeral (in-memory / incognito) browser-tab partition, e.g. `maestro-ephemeral-abc-1a2b3c4d`. */
 export const EPHEMERAL_BROWSER_TAB_PARTITION_PATTERN =
 	/^maestro-ephemeral-[A-Za-z0-9_-]+-[a-z0-9]{8}$/;

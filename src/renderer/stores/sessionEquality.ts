@@ -236,6 +236,7 @@ export function activeSessionChromeEquality(a: Session | null, b: Session | null
 		a.id !== b.id ||
 		a.name !== b.name ||
 		a.sessionKind !== b.sessionKind ||
+		a.remoteBrowserTunnel !== b.remoteBrowserTunnel ||
 		a.archivedAt !== b.archivedAt ||
 		a.groupId !== b.groupId ||
 		a.toolType !== b.toolType ||
@@ -459,6 +460,7 @@ function mainPanelAiTabEqual(a: AITab, b: AITab): boolean {
 		a.wizardState === b.wizardState &&
 		a.isGeneratingName === b.isGeneratingName &&
 		a.hidden === b.hidden &&
+		a.parkedTranscript === b.parkedTranscript &&
 		a.origin === b.origin &&
 		a.pendingHostTab === b.pendingHostTab &&
 		a.relayConversation === b.relayConversation
@@ -487,6 +489,7 @@ export function mainPanelChromeEquality(a: Session | null, b: Session | null): b
 		a.id !== b.id ||
 		a.name !== b.name ||
 		a.sessionKind !== b.sessionKind ||
+		a.remoteBrowserTunnel !== b.remoteBrowserTunnel ||
 		a.archivedAt !== b.archivedAt ||
 		a.deferredContent !== b.deferredContent ||
 		a.groupId !== b.groupId ||
@@ -539,7 +542,7 @@ export function mainPanelChromeEquality(a: Session | null, b: Session | null): b
 		a.customEffort !== b.customEffort ||
 		a.customContextWindow !== b.customContextWindow ||
 		a.contextWindowSource !== b.contextWindowSource ||
-		a.providerTranslationKnowledgeDirectory !== b.providerTranslationKnowledgeDirectory ||
+		a.projectKnowledge !== b.projectKnowledge ||
 		a.enableMaestroP !== b.enableMaestroP ||
 		a.maestroPMode !== b.maestroPMode ||
 		a.codexTransport !== b.codexTransport ||

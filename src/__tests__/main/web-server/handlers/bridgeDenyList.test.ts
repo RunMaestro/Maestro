@@ -33,6 +33,10 @@ describe('remote method inventory', () => {
 			sanitizeRemoteResult('sessions:getAll', [{ id: 'a', customEnvVars: { A: '1' } }])
 		).toEqual([{ id: 'a' }]);
 	});
+	it('lets a browser client draw note embeds but not start Obsidian on the host', () => {
+		expect(isRemoteMethodAllowed('dataview:noteEmbed')).toBe(true);
+		expect(isRemoteMethodAllowed('dataview:openInObsidian')).toBe(false);
+	});
 	it('lets a browser client add its hands-on time to the shared counter', () => {
 		expect(isRemoteMethodAllowed('settings:addTotalActiveTimeMs')).toBe(true);
 	});
@@ -60,11 +64,31 @@ describe('remote method inventory', () => {
 		}
 		expect(isRemoteEventAllowed('curtains:changed')).toBe(true);
 	});
-	it('lets a browser client read and answer agent modals', () => {
-		for (const channel of ['agentModals:list', 'agentModals:respond']) {
+	it('lets a browser client read, reopen, and answer agent modals', () => {
+		for (const method of ['list', 'recent', 'reopen', 'respond']) {
+			const channel = `agentModals:${method}`;
 			expect(isRemoteMethodAllowed(channel)).toBe(true);
 		}
 		expect(isRemoteEventAllowed('agentModals:changed')).toBe(true);
+	});
+	it.each([
+		'sideQuestion:ask',
+		'autorun:runVerifyCommand',
+		'autorun:cancelVerifyCommand',
+		'web:requestSteerQueueItem',
+		'process:closeAgent',
+		'groupChat:workflowAction',
+		'cue:setPipelinesEnabled',
+		'cue-stats:get-source-totals',
+		'app:getStartedAt',
+	])('lets a browser client use %s, which backs a control it draws', (channel) => {
+		expect(isRemoteMethodAllowed(channel)).toBe(true);
+	});
+	it("pushes a group chat's workflow changes to browser clients", () => {
+		expect(isRemoteEventAllowed('groupChat:workflowRunChanged')).toBe(true);
+	});
+	it('keeps the raw steering channel off the bridge: a browser steers through the desktop', () => {
+		expect(isRemoteMethodAllowed('process:steer')).toBe(false);
 	});
 	it.each(['updates:rollback', 'webLogin:createUser', 'promptLinks:create'])(
 		'refuses %s',
@@ -80,6 +104,11 @@ describe('remote method inventory', () => {
 	it('keeps who owns Pianola, and whether its judge may answer, out of generic web writes', () => {
 		expect(isRemoteSettingWritable('pianolaLearningIdentity')).toBe(false);
 		expect(isRemoteSettingWritable('pianolaJudgeAnswers')).toBe(false);
+	});
+
+	it('keeps who reads finished turns, and whether a host answers them, out of generic web writes', () => {
+		expect(isRemoteSettingWritable('pianolaReader')).toBe(false);
+		expect(isRemoteSettingWritable('hostPianolaEnabled')).toBe(false);
 	});
 
 	it('blocks remote settings:set writes to crewSettings so desktop-only path overrides cannot be bypassed', () => {

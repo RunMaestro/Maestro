@@ -103,15 +103,17 @@ export function createAgentsApi() {
 	function getConfigOptions(
 		agentId: string,
 		optionKey: string,
-		forceRefresh?: boolean
+		forceRefresh?: boolean,
+		model?: string
 	): Promise<string[]>;
 	function getConfigOptions(
 		request: string | AgentDiscoveryRequest,
 		optionKey: string,
-		forceRefresh?: boolean
+		forceRefresh?: boolean,
+		model?: string
 	): Promise<string[] | AgentDiscoveryResult> {
 		return typeof request === 'string'
-			? ipcRenderer.invoke('agents:getConfigOptions', request, optionKey, forceRefresh)
+			? ipcRenderer.invoke('agents:getConfigOptions', request, optionKey, forceRefresh, model)
 			: ipcRenderer.invoke('agents:getConfigOptions', request, optionKey);
 	}
 	function discoverSlashCommands(

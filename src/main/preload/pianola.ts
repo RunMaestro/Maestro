@@ -27,7 +27,10 @@ import type {
 	PianolaAttention,
 	PianolaAttentionChange,
 } from '../../shared/pianola/pianola-attention';
-import type { PianolaReaderSetting } from '../pianola/pianola-turn-reader';
+import type { PianolaReaderSetting, PianolaReaderTestResult } from '../pianola/pianola-turn-reader';
+import type { PianolaSweepResult } from '../pianola/pianola-driver-host';
+import type { PianolaPrWatchResult } from '../pianola/pianola-pr-watch';
+import type { MergeReviewedResult } from '../../shared/pianola/pianola-merge-reviewed';
 import type { PianolaBriefingReport } from '../../shared/pianola/pianola-briefing';
 import type { PianolaInstructions } from '../../shared/pianola/turn/instructions';
 import type { PianolaScopeDeliveryResult } from '../../shared/pianola/pianola-scope-cycle';
@@ -69,8 +72,14 @@ export function createPianolaApi() {
 			ipcRenderer.invoke('pianola:set-program-status', programId, status),
 		getAsks: (status?: PianolaAskStatus): Promise<PianolaAsk[]> =>
 			ipcRenderer.invoke('pianola:get-asks', status),
-		resolveAsk: (id: string, option: string, note?: string): Promise<PianolaAsk> =>
-			ipcRenderer.invoke('pianola:resolve-ask', id, option, note),
+		/** `seenUpdatedAt` is the version the user read: a question that changed since is refused. */
+		resolveAsk: (
+			id: string,
+			option: string,
+			note?: string,
+			seenUpdatedAt?: string
+		): Promise<PianolaAsk> =>
+			ipcRenderer.invoke('pianola:resolve-ask', id, option, note, seenUpdatedAt),
 		dismissAsk: (id: string): Promise<PianolaAsk> => ipcRenderer.invoke('pianola:dismiss-ask', id),
 		getBrief: (): Promise<PianolaBrief> => ipcRenderer.invoke('pianola:get-brief'),
 		revisePlanTask: (planId: string, taskId: string, prompt?: string): Promise<PianolaPlan> =>
@@ -111,12 +120,30 @@ export function createPianolaApi() {
 			subject: { agentId: string } | { groupId: string },
 			out: boolean
 		): Promise<PianolaSupervisorSnapshot> => ipcRenderer.invoke('pianola:leave-out', subject, out),
+		/** Keep one agent moving, beside the ones Pianola already keeps moving. */
+		keepAgent: (agentId: string): Promise<PianolaSupervisorSnapshot> =>
+			ipcRenderer.invoke('pianola:keep-agent', { agentId }),
+		/** The saved instructions, also while Pianola is off. */
+		savedInstructions: (): Promise<PianolaInstructions> =>
+			ipcRenderer.invoke('pianola:saved-instructions'),
+		/** Before Pianola is switched on for one agent: nothing saved for others may start again. */
+		holdSavedWork: (): Promise<void> => ipcRenderer.invoke('pianola:hold-saved-work'),
 		/** Say what the person wants instead of an answer Pianola gave. It learns from it. */
 		changeDecided: (decisionId: string, answer: string): Promise<void> =>
 			ipcRenderer.invoke('pianola:change-decided', decisionId, answer),
 		/** Choose the model that reads finished turns. */
 		setReader: (setting: PianolaReaderSetting): Promise<PianolaSupervisorSnapshot> =>
 			ipcRenderer.invoke('pianola:set-reader', setting),
+		/** Probe the currently configured turn reader and report latency or error. */
+		testReader: (): Promise<PianolaReaderTestResult> => ipcRenderer.invoke('pianola:test-reader'),
+		/** Immediately sweep pre-existing idle waiting chats across active driving scopes. */
+		sweepWaiting: (): Promise<PianolaSweepResult> => ipcRenderer.invoke('pianola:sweep-waiting'),
+		/** Inspect open pull requests and CI checks for driven agents, optionally dispatching fixes. */
+		getPrStatus: (options?: { fix?: boolean }): Promise<PianolaPrWatchResult> =>
+			ipcRenderer.invoke('pianola:pr-status', options),
+		/** Locally merge the exact reviewed commit SHA of an eligible AgentRun (never pushes). */
+		mergeReviewed: (runId: string): Promise<MergeReviewedResult> =>
+			ipcRenderer.invoke('pianola:merge-reviewed', runId),
 		/** What the person dismissed, and when they were last here. */
 		getAttention: (): Promise<PianolaAttention> => ipcRenderer.invoke('pianola:get-attention'),
 		noteAttention: (change: PianolaAttentionChange): Promise<PianolaAttention> =>

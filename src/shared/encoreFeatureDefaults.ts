@@ -121,3 +121,28 @@ export function encoreFeatureCliName(flag: keyof EncoreFeatureDefaults): string 
 export function encoreDisabledMessage(flag: keyof EncoreFeatureDefaults): string {
 	return `${encoreFeatureName(flag)} is turned off. Turn it on in Settings > Plugins, or run: maestro-cli encore enable ${encoreFeatureCliName(flag)}`;
 }
+
+// ----- Season in Review -----
+// Part of the Usage Dashboard (`usageStats`), offered for six weeks a year.
+
+/** Last day in January the film is still offered. */
+const LAST_SEASON_DAY_IN_JANUARY = 15;
+
+export const SEASON_REVIEW_CLOSED_MESSAGE =
+	'Season in Review runs from December 1 to January 15. It is closed right now.';
+
+/**
+ * The year under review at `now`, or null outside the season. December reviews
+ * its own year and January the one that just ended.
+ */
+export function seasonReviewYear(now: number = Date.now()): number | null {
+	const date = new Date(now);
+	if (date.getMonth() === 11) return date.getFullYear();
+	if (date.getMonth() === 0 && date.getDate() <= LAST_SEASON_DAY_IN_JANUARY)
+		return date.getFullYear() - 1;
+	return null;
+}
+
+export function isSeasonReviewOpen(now: number = Date.now()): boolean {
+	return seasonReviewYear(now) !== null;
+}

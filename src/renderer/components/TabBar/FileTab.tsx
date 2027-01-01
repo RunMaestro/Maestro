@@ -7,6 +7,7 @@ import {
 	ExternalLink,
 	FolderOpen,
 	FileText,
+	BookText,
 	Share2,
 } from 'lucide-react';
 import type { FilePreviewTab, Theme } from '../../types';
@@ -17,7 +18,12 @@ import { getTabKindColor } from './tabBarUtils';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useTabStore } from '../../stores/tabStore';
 import { isGistPublishableFile } from '../FilePreview/filePreviewUtils';
-import { openFileInDefaultApp, revealInFileManager } from '../../services/fileActions';
+import {
+	openFileInDefaultApp,
+	openFileInObsidian,
+	revealInFileManager,
+} from '../../services/fileActions';
+import { useCanOpenInObsidian } from '../../hooks/file/useCanOpenInObsidian';
 import { TabChipShell } from './TabChipShell';
 import {
 	TabOverlayDivider,
@@ -166,6 +172,7 @@ export const FileTab = memo(function FileTab({
 	// App sent '' to `shell:openPath`, which rejects it (MAESTRO-17Q). Same rule
 	// as the File Preview toolbar (MAESTRO-YS); the actions return once saved.
 	const hasDiskPath = !!tab.path;
+	const canOpenInObsidian = useCanOpenInObsidian(tab.path);
 
 	// A gist body is plain text, so the action is offered only for files whose
 	// contents can survive the trip (see isGistPublishableFile).
@@ -237,6 +244,16 @@ export const FileTab = memo(function FileTab({
 							label="Open in Default App"
 							onClick={() => {
 								void openFileInDefaultApp({ path: tab.path, sshRemoteId });
+							}}
+						/>
+					)}
+
+					{canOpenInObsidian && (
+						<TabOverlayMenuItem
+							icon={BookText}
+							label="Open in Obsidian"
+							onClick={() => {
+								void openFileInObsidian({ path: tab.path, sshRemoteId });
 							}}
 						/>
 					)}

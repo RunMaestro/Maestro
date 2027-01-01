@@ -262,8 +262,14 @@ export const Markdown = memo(function Markdown({
 
 	// Dataview fences and inline queries, for markdown that belongs to an agent
 	// (`DataviewSourceProvider`). Null everywhere else.
-	const dataview = useMarkdownDataview({ content, onFileClick, sshRemoteId });
+	const dataview = useMarkdownDataview({
+		content,
+		onFileClick,
+		sshRemoteId,
+		noteEmbeds: preset === 'document',
+	});
 	const dataviewSurface = dataview?.surface;
+	const noteEmbeds = preset === 'document' && Boolean(dataview?.scope.filePath);
 
 	// Right-click context menus (chat only).
 	const [linkMenu, setLinkMenu] = useState<LinkContextMenuState | null>(null);
@@ -292,6 +298,7 @@ export const Markdown = memo(function Markdown({
 			// authored, where the same string is content.
 			codexDirectives: hasCodexDirectives,
 			dataview: dataviewSurface !== undefined,
+			noteEmbeds,
 			allowRawHtml: effectiveAllowRawHtml,
 			fileLinks: { indices: fileTreeIndices, cwd, projectRoot, homeDir, pathExists },
 			mentionChips: hasMentions,
@@ -308,6 +315,7 @@ export const Markdown = memo(function Markdown({
 		katexPlugin,
 		hasCodexDirectives,
 		dataviewSurface,
+		noteEmbeds,
 		effectiveAllowRawHtml,
 		fileTreeIndices,
 		cwd,
@@ -430,7 +438,7 @@ export const Markdown = memo(function Markdown({
 			// emits between table/list elements into visible blank lines (#1726).
 			// Line breaks the user wrote are already <br>s via chatLineBreaks, and
 			// code fences set their own white-space.
-			className={`prose prose-sm max-w-none whitespace-normal ${className}`}
+			className={`prose prose-sm max-w-none whitespace-normal break-words ${className}`}
 			style={{ color: theme.colors.textMain, lineHeight: 1.4, paddingLeft: '0.5em' }}
 			onCopy={(event) => {
 				writeRenderedChatSelectionToClipboard(event.nativeEvent, event.currentTarget);

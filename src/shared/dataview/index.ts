@@ -201,6 +201,10 @@ export type {
 	DataviewStatusRequest,
 	DataviewRebuildRequest,
 	DataviewChangeEvent,
+	DataviewNoteEmbedRequest,
+	DataviewNoteEmbed,
+	OpenInObsidianRequest,
+	OpenInObsidianResponse,
 	DataviewJsSnapshotRequest,
 	DataviewReadInRootRequest,
 	DataviewReadInRootResponse,
@@ -247,6 +251,7 @@ export {
 	SANDBOX_MAX_GUEST_MESSAGE_BYTES,
 	SNAPSHOT_ENCODE_BATCH_PAGES,
 	SANDBOX_TO_HOST_CHANNEL,
+	SANDBOX_ZOOM_KEY_CHANNEL,
 	SANDBOX_TO_GUEST_CHANNEL,
 } from './sandboxProtocol';
 export type {

@@ -335,6 +335,29 @@ export const CREATE_WIZARD_RUNS_INDEXES_SQL = `
 `;
 
 // ============================================================================
+// Pianola Events (Migration v18)
+// ============================================================================
+
+/**
+ * One row per finished turn Pianola evaluated while keeping agents moving.
+ * Keyed by decision id (`INSERT OR REPLACE`) so a turn initially recorded as
+ * `unavailable` updates in place once a reader answers and settles it.
+ */
+export const CREATE_PIANOLA_EVENTS_SQL = `
+  CREATE TABLE IF NOT EXISTS pianola_events (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    agent_type TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('sent', 'done', 'person', 'held', 'unavailable', 'superseded')),
+    decided_at INTEGER NOT NULL
+  )
+`;
+
+export const CREATE_PIANOLA_EVENTS_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_pianola_decided ON pianola_events(decided_at)
+`;
+
+// ============================================================================
 // Compound Indexes (Migration v4)
 // ============================================================================
 

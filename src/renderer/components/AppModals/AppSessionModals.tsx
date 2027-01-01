@@ -122,6 +122,7 @@ export type SaveEditAgentHandler = (
 	convertProviderHistory?: boolean,
 	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 	cyberAccessProgram?: CodexCyberAccessProgram,
+	remoteBrowserTunnel?: boolean,
 	/** ACP only: the known agent this one was set up from. */
 	acpPresetId?: AcpPresetId
 ) => void | Promise<void>;

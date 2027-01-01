@@ -143,7 +143,7 @@ group chat storage and `maestro-cli group-chat` refuse it.
 - **JSON Output:** `--format json --thinking` (`--thinking` is what makes `run` emit `reasoning` events; it rides `jsonOutputArgs` so read-only runs keep it)
 - **Batch Mode:** `run` subcommand
 - **Resume:** `--session <session-id>`
-- **Read-only:** `--agent plan` (CLI-enforced)
+- **Read-only:** `--agent plan` (CLI-enforced), plus deny rules for that agent's shell, edits and subagents in `OPENCODE_CONFIG_CONTENT`
 - **YOLO Mode:** No flag; `OPENCODE_CONFIG_CONTENT` env var (`"permission":{"*":"allow",...}`, question tool disabled) is set on every spawn, read-only included, so batch mode never blocks on a stdin prompt
 - **Session Storage:** SQLite `opencode.db` (v1.2+) with a fallback to the older `storage/` JSON folder, under `$XDG_DATA_HOME/opencode`, `~/.local/share/opencode`, or `%APPDATA%\opencode`
 - **Server transport:** opt-in `opencode serve` SDK path (`OpencodeServerSpawner`) behind the `encoreFeatures.opencodeServer` Encore gate, off by default, local + interactive + text prompts only; everything else stays on the CLI path
@@ -186,7 +186,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **JSON Output:** `-o stream-json`
 - **Batch Mode:** `exec` subcommand with `--skip-permissions-unsafe`
 - **Resume:** `-s <session-id>` (requires a prompt)
-- **Read-only:** Default for `exec`, no flag needed (CLI-enforced)
+- **Read-only:** `--disabled-tools=Execute` on top of the `exec` default (CLI-enforced)
 - **YOLO Mode:** `--skip-permissions-unsafe` (same as batch mode)
 - **Session Storage:** `~/.factory/sessions/<encoded-project-path>/<uuid>.jsonl` (plus `<uuid>.settings.json` metadata)
 
@@ -213,7 +213,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **JSON Output:** `--output-format stream-json`
 - **Batch Mode:** `-y` (no subcommand)
 - **Resume:** `--resume <session-id>`
-- **Read-only:** `--approval-mode plan` (`readOnlyCliEnforced: true` in definitions)
+- **Read-only:** `--approval-mode plan` plus `--exclude-tools=` for the file-writing tools (`readOnlyCliEnforced: true` in definitions)
 - **YOLO Mode:** `-y`
 - **Working Directory:** `--include-directories <dir>`
 - **Login:** bare `qwen`, then `/auth` (the binary in `AGENT_LOGIN_COMMANDS` must equal the definition's `binaryName`; `definitions.test.ts` enforces that and the read-only parity for every agent)
@@ -265,7 +265,9 @@ First decide whether the agent needs its own provider: see [Protocol Providers](
 13. (If the agent has an output parser) Add error patterns to `src/shared/agentErrorPatterns.ts` - required, not optional: `agent-completeness.test.ts` fails CI when a registered parser has no patterns. The bank is shared so the renderer wizard classifies through the same patterns; `src/main/parsers/error-patterns.ts` is the main-process face of it
 14. **Declare provider translation support or its explicit limits**: follow [Provider Translation Contract](PROVIDER-SUPPORT.md#provider-translation-contract) for native session import/export, memory discovery, skill/subagent projection, incremental sync, and directional/versioned validation. A History reader or resume flag alone does not qualify a provider for warning-free switching.
 
-Translation registration lives in `src/shared/maestro-lib/translation/adapters.ts` (`createTranslationRegistry`). Implement `TranslationAdapter.extract`/`stage`, declare each direction and version pair, and use `planTranslation`/`applyTranslation`/`recoverTranslation` through the shared host service. Claude Code 2.1.296/2.1.302 ↔ Codex 0.162.1/0.163.0 directions remain unverified. Project knowledge and explicitly selected user resources are the scope; account-global imports and file-write-only certification are excluded. See the [implemented contract](PROVIDER-SUPPORT.md#implemented-entry-points-and-registration).
+Translation registration lives in `src/shared/maestro-lib/translation/adapters.ts` (`createTranslationRegistry`). Implement `TranslationAdapter.extract`/`stage`, declare each direction's source/destination minimum and tested versions, and use `planTranslation`/`applyTranslation`/`recoverTranslation` through the shared host service. Every direction remains unverified. Project knowledge and explicitly selected user resources are the scope; account-global imports and file-write-only certification are excluded. See the [implemented contract](PROVIDER-SUPPORT.md#implemented-entry-points-and-registration).
+
+Reuse `translationVersionLimitation()` from `translation/support.ts`: invalid semver or a version below `minVersion` blocks with `unknown-version`; a version at or above the minimum but absent from `testedVersions` warns with `untested-version`, naming the installed and tested versions. A certified direction remains unverified for untested versions. Tested versions describe schema coverage, not native certification; per-record schema blocks still apply.
 
 Keep picker hints and native registration on the renderer-safe declarations in `src/shared/maestro-lib/translation/support.ts`. Edit Agent marks declared destinations with a memory/history preview indicator, reads preflight on selection, and applies migration on Save Changes with activity status. The indicator does not bypass version checks or certify native resume.
 

@@ -129,6 +129,57 @@ remote input/capture lease without destroying the page; actual owner-window
 destruction ends its workload. Live bootstrap includes incognito tabs without
 persisting their browsing state to disk.
 
+**Live dev sites.** `WebBrowserTabView` shows a dev site on the host as a real page
+(`LiveSiteView`, an iframe) and streams everything else (`RemoteBrowserTabView`).
+`useLiveSite` chooses. The client still loads no workload URL itself: it loads the
+proxy in `src/main/live-site/`, which listens on a port of its own. Keep these rules:
+
+- **Never serve a dev page from the web server's origin**, under any path. A page there
+  could read the URL token, call the API and open the WebSocket. Another port is another
+  origin, and `originPolicy.ts` refuses its requests.
+- **Cookies ignore the port.** The proxy drops every `maestro_*` cookie in both directions
+  and removes `Clear-Site-Data`. Name any new cookie of ours `maestro_...`.
+- **The host decides what opens.** The client names a tab, never an address. The host reads
+  the tab's URL, and the name must resolve to loopback. The checked addresses are pinned.
+- **A tab of an agent on another machine is never live.** With a browser tunnel its
+  `localhost` is that machine, and the proxy reaches only the host. The host refuses it
+  (`isOnOtherMachine`).
+- **A page can move its own tab.** Only the first site of a tab goes live by itself; for any
+  other local address the user chooses Live.
+- **The web server refuses `x-maestro-live-site`**, so the proxy cannot show Maestro itself.
+- **A public address needs the user's click.** Behind a tunnel or a proxy, the client asks
+  for one only after the user chose Live (`publicAddressFor` names that site, and the host
+  opens it for no other). `public-address.ts` starts a quick tunnel to a loopback-only
+  listener. It is never restarted: a new tunnel is a new address.
+- **Another tunnel is another site, not only another origin.** `trycloudflare.com` is on the
+  Public Suffix List, so every cookie in that frame must be
+  `SameSite=None; Secure; Partitioned` (`CROSS_SITE_COOKIE`), the dev site's own included.
+  `/ready` checks that the browser kept the access cookie. Keep `cdn-cache-control: no-store`
+  there, or Cloudflare could serve a script to someone without the cookie.
+- **Trust nothing the page posts.** Read it with `parseLiveSiteMessage()`, and do not give
+  the iframe more sandbox flags or permissions: a microphone grant to Maestro would be the
+  page's too.
+
+`RemoteBrowserTabView` draws the page as frames and sends input back through one
+serial queue per lease, which frames, input and scripts share. A script that does
+not answer stops the picture, so Design Mode does not run the Space watch over the
+relay and does not probe while the main document loads (`frame.page.loading`).
+`frame.page` also carries the frame pixels per page CSS pixel, which crops and
+finger scrolling need, and the count of finished loads. A host that does not send
+it gets no Design Mode. The Design Mode layer sits beside the input surface, not
+inside it, or its keys would reach the page.
+
+A frame's `width` and `height` are the space that input, crops and Design Mode count
+in; the picture in `dataUrl` can hold more pixels. An offscreen page is always
+painted at `MAX_BROWSER_FRAME_PIXEL_RATIO`, because Electron fixes the ratio when it
+creates the window, and `browser-pages.ts` scales each picture down to the
+`devicePixelRatio` the view sent. A view that sends none gets one light pixel per CSS
+pixel, which is what an older client and the agent screenshots use. While large paints
+follow each other the picture is light, and the sharp one follows when they stop. The
+client sends back the `frameRevision` it shows, so a still page costs no picture.
+Nothing may call `invalidate()` on each poll: that makes every frame a new one. A
+native `<webview>` guest keeps the pixels of the host's own display.
+
 The bridge has explicit remote method/event inventories in
 `src/main/web-server/handlers/bridgeDenyList.ts`; registering an IPC handler does
 not expose it remotely. Host administration, credentials, and trusted native
@@ -269,8 +320,8 @@ These rules keep the clients in sync:
   without host drafts, attachments or transcript payloads. Missing owners mark
   cached inventory unavailable; authoritative recovery then retains the current
   workflow and waits rather than interpreting stale absence as deletion. Active
-  client-only wizard tabs survive reconciliation and subsequent queued tab
-  inventories. Canonical AI and shell rows replace pre-outage rows, including
+  wizard tabs that this browser runs itself survive reconciliation and subsequent
+  queued tab inventories; a mirrored one follows the desktop's inventory. Canonical AI and shell rows replace pre-outage rows, including
   same-ID completions and host removals.
 - **Slow-client output is bounded per connection.** Live broadcasts, replay,
   snapshots, control frames, and bridge replies share an 8 MiB pending-output
@@ -322,6 +373,14 @@ These rules keep the clients in sync:
   `tabs_changed`, which is an inventory snapshot and never a navigation request.
   With several operators connected, the desktop user switching agents used to
   yank every phone along with it.
+- **A client can open the page on one tab.** Before the page loads, set
+  `maestro:web-desktop:activeSessionId` to the agent id and
+  `maestro:web-desktop:activeTabId` to the AI tab id, both in the same storage
+  (`sessionStorage` wins over `localStorage`). This is how a
+  `maestro://session/<agent>/tab/<tab>` link reaches its tab on a phone. The
+  tab key is used once: `takeRequestedActiveTabId()` clears it on load, so a
+  later reload does not pull the user back. A tab id that is not one of the
+  agent's AI tabs is ignored.
 - **One-shot turn side effects and queue consumption belong to the host.**
   `useOwnedSideEffectGate()`
   (`src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`) is false on
@@ -330,6 +389,14 @@ These rules keep the clients in sync:
   refuses remote consumption: queued work must survive the client disconnecting.
   Auto Run starts and controls route through `web:startAutoRun` /
   `web:controlAutoRun` to the owning renderer, not a second client-side loop.
+- **A desktop wizard is mirrored, and driven through the desktop.** An inline
+  wizard lives in the renderer that started it and never reaches the session
+  store. The desktop publishes `AITab.wizardState` on the transcript channel
+  (`SessionTranscriptPatch.wizard`) and in the tab inventory; a browser keeps it
+  with `mirrored: true` (`src/renderer/utils/wizardMirror.ts`). Every action on a
+  mirrored tab goes through `web:controlWizard` to the owning window. A browser's
+  save never adds or removes that tab's stored row. The reverse does not exist: a
+  wizard started in a browser runs in that browser only.
 - **A tab the browser creates is minted by the DESKTOP, and the browser draws it
   from the answer.** `createNewAITab` (`src/renderer/hooks/tabs/internal/useAITabHandlers.ts`)
   calls `window.maestro.web.requestNewTab` rather than `createTab`, because the
@@ -361,6 +428,20 @@ These rules keep the clients in sync:
   transcript data. Its history entry is consumed only on success; an inventory
   snapshot arriving before the reply must not create a duplicate. Close and
   reopen requests share a per-agent queue in `desktopTabClose.ts`.
+- **A name, star or unread mark made in the browser goes through the desktop
+  too.** `renameTabThroughDesktop()`, `starTabThroughDesktop()` and
+  `markTabUnreadThroughDesktop()` (`src/renderer/services/desktopTabEdit.ts`)
+  show the edit at once, send it through `web.requestRenameTab` /
+  `web.requestStarTab` / `web.requestMarkTabUnread`, and put the old value back
+  if the desktop refuses. Automatic tab names use the same path. A dot cleared
+  by looking at the tab stays local. A snooze does NOT reach the desktop, so its
+  tab comes back with the next frame.
+- **A `tabs_changed` frame is the whole inventory, not a list of changes.** It is
+  sent when any tab of the agent changes, so `reconcileTabInventory()`
+  (`src/renderer/utils/tabHelpers/inventorySync.ts`) compares it with the last
+  frame, and keeps this client's names, stars and cleared dots when the desktop
+  only repeated its old values. The desktop can always clear a dot, except while
+  an unread mark made here is on its way (`holdUnreadMarks()`).
 - **Focus the composer INSIDE the tap, never when the round trip answers.** iOS
   raises the on-screen keyboard only for a `focus()` that runs in the user
   gesture's own call stack. Deferred into a `.then()`, the caret moves and the
@@ -368,6 +449,25 @@ These rules keep the clients in sync:
   is the whole reason for focusing it. `useTabHandlers(inputRef)` threads the
   composer ref down for exactly this, and the textarea is not keyed on the tab,
   so it keeps focus through the switch that follows.
+- **A tap that opens a surface with a text field goes through
+  `openWithSoftKeyboard(open)`.** The same iOS rule, for a field that does not
+  exist yet: the tap focuses a stand-in, the surface opens when the keyboard is
+  up, and its own mount focus takes over. Moving focus before the keyboard is up
+  cancels it, and jsdom cannot show that: check a change here in iOS Safari. The
+  command palette does this, so open it with `openCommandPalette()`, never with
+  `openModal('quickAction')` from a button.
+- **A full-screen phone modal follows the iOS pan.** iOS pans the page to where a
+  field was and only then shrinks the viewport, so a modal that stayed at the top
+  of the page would take a field near its bottom off the screen.
+  `--maestro-viewport-top` (in `standaloneStatusBar.ts`) carries the pan, and
+  every `[data-modal-resize-key]` modal is padded by it. Do not key such a rule on
+  `data-keyboard-open`: while panned, iOS shrinks `innerHeight` too and that flag
+  drops.
+- **Quick Chat in a browser is the desktop's chat, not a second one.**
+  `openQuickChat()` opens the window in Electron and `<QuickChatModal>` in a
+  browser. Both draw `<QuickChatView>`, and what differs is a `QuickChatChrome`.
+  The desktop pushes only `quickChat:snapshotChanged`; the open modal reads the
+  snapshot itself, one read at a time.
 
 ### Server-Injected Config
 
@@ -456,6 +556,8 @@ Phones get the desktop renderer with a **phone layout**: fewer controls, icon-on
 
 `src/renderer/hooks/ui/useViewportBreakpoint.ts`. True for the web-desktop bundle at the `xs` breakpoint (below 640px, a phone held upright). Its CSS twin is `html[data-runtime='web-desktop'][data-bp='xs']` (the "Phone layout" section of `src/renderer/index.css`), so a surface simplified in JS and one simplified in CSS agree about when a phone is a phone.
 
+In a component, reach for the CSS twin through the `phone:` Tailwind variant (`tailwind.config.mjs`): `px-6 phone:px-3`, `phone:flex-wrap`, `phone:hidden`. Use `phone:!w-full` to beat an inline style. Take the hook only when a phone renders different CONTENT or behaves differently; a hook that only swaps class names costs a re-render for nothing.
+
 It is viewport-driven on purpose, not pointer-driven: space is the constraint, and a desktop browser squeezed to phone width gets the same layout, which is also what makes it testable without touch emulation. Touch GESTURES (long-press, swipe) gate on `isCoarsePointer()` separately, because a tablet has a finger without being short on room. The native Electron app never reports phone layout, however narrow its window.
 
 ### What changes on a phone
@@ -463,20 +565,20 @@ It is viewport-driven on purpose, not pointer-driven: space is the constraint, a
 | Surface                                        | Desktop                                                                                                                                                       | Phone                                                                                                                                                                                                                                                                                                     |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Tab bar magnifier (`SearchPopover`)            | Menu: search tabs / messages / all tabs / snoozed                                                                                                             | Opens the tab switcher directly                                                                                                                                                                                                                                                                           |
-| Tab switcher (`TabSwitcherModal`)              | Resizable modal, mode pills, id / tokens / cost / gauge per row, keyboard legend                                                                              | Full screen, open tabs only, name + kind glyph + star per row (`PhoneTabRow`)                                                                                                                                                                                                                             |
+| Tab switcher (`TabSwitcherModal`)              | Resizable modal, mode pills, id / tokens / cost / gauge per row, keyboard legend                                                                              | Full screen, open tabs only, name + kind glyph + star + close per row (`PhoneTabRow`)                                                                                                                                                                                                                     |
 | Tab chip actions (all five chip types)         | Hover opens an anchored popover; on touch, tapping the active tab opened it                                                                                   | Tap always selects; LONG-PRESS opens a bottom sheet (`TabOverlayPortal`); native drag off                                                                                                                                                                                                                 |
 | Left / Right drawers                           | 320px overlays over a backdrop                                                                                                                                | Full screen; close by swipe (the handlers ride the drawer itself, see `AppShell`), the panel's own close button, or by picking anything listed in them                                                                                                                                                    |
 | Left Bar rows (`SessionItem`)                  | Name, provider line, location pills, bookmark, git count, Cue / startup glyphs                                                                                | Name and status dot; AUTO / ERR / unread / wizard state stays                                                                                                                                                                                                                                             |
 | Auto Run toolbar and editor bar, Files toolbar | Icon + label                                                                                                                                                  | Icon only; the label lives on as the tooltip / accessible name                                                                                                                                                                                                                                            |
 | Auto Run document row                          | Dropdown + new / refresh / folder buttons                                                                                                                     | Dropdown only ("Change Folder..." stays in its footer)                                                                                                                                                                                                                                                    |
 | Composer (`InputArea`, `GroupChatInput`)       | Always shown                                                                                                                                                  | Folds behind `PhoneComposerHandle` (default folded, remembered per surface in `phone.composer.collapsed` and `phone.groupChatComposer.collapsed`); tap or swipe reveals it                                                                                                                                |
-| Composer toolbar (`ToolbarControls`)           | Prompt composer, attach, mic, model + effort pills, History / Access / Thinking / Enter-to-send toggles, and a send + notification-bell column beside the box | Attach, mic, send (centre), and a "..." on one row. The pencil and the bell are dropped, everything else moves into `ComposerOptionsSheet` - a half-screen bottom sheet of expandable sections                                                                                                            |
+| Composer toolbar (`ToolbarControls`)           | Prompt composer, attach, mic, model + effort pills, History / Access / Thinking / Enter-to-send toggles, and a send + notification-bell column beside the box | Attach, mic, send (centre), and a "..." on one row. The pencil and the bell are dropped, everything else moves into `ComposerOptionsSheet` - a bottom sheet with Switch Agent and Next Unread in its header, over expandable sections                                                                     |
 | Modals                                         | Escape / close pill                                                                                                                                           | Same, plus a swipe down from the top band closes the top layer (`useLayerSwipeDismiss`)                                                                                                                                                                                                                   |
 | Resizable modals (`data-modal-resize-key`)     | Remembered size, clamped inside a padded overlay, resize grips                                                                                                | Full screen, no grips, no overlay padding (one CSS rule in the "Phone layout" block)                                                                                                                                                                                                                      |
 | Turn setting pills (`data-turn-setting-pill`)  | Model and effort badges in the message footer and on every queued-item row                                                                                    | Hidden by one CSS rule. Readouts, not controls: the queued card's footer is a three-column grid whose Force Send button and four-icon cluster cannot yield width, so at 390px they overflowed into the centered pills and all three groups painted on top of each other                                   |
 | Keyboard hints (`data-shortcut-hint`)          | Chord badges beside menu rows, keycap in search boxes, arrow-key legends in footers                                                                           | Hidden, all of them, by one CSS rule                                                                                                                                                                                                                                                                      |
 | Command palette                                | Number badges for Cmd+1..9, chord badges on rows                                                                                                              | Neither                                                                                                                                                                                                                                                                                                   |
-| Hamburger menu                                 | Every entry                                                                                                                                                   | No "Keyboard Shortcuts" and no "Introductory Tour" (nothing to press, nowhere to anchor)                                                                                                                                                                                                                  |
+| Hamburger menu                                 | Every entry                                                                                                                                                   | A `PhoneBottomSheet`; no "Keyboard Shortcuts", no "Introductory Tour" (nothing to press, nowhere to anchor)                                                                                                                                                                                               |
 | Main panel                                     | 400px floor so the header survives two sidebars                                                                                                               | No floor: the panel is the screen, and the floor pushed the header's last button off it                                                                                                                                                                                                                   |
 | Main panel header readouts                     | Session cost pill, context-remaining %, LOCAL badge                                                                                                           | All three hidden by one CSS rule (`.header-cost-widget`, `.header-context-widget`, `.header-local-badge`). Readouts, not controls: cost and context live on in the Usage Dashboard and the context timeline, and the LOCAL badge has no behavior. The git pill's icon and menu stay                       |
 | Main panel AUTO pill (`MainPanelHeader`)       | Wand, "AUTO", the task count or goal percent, and a worktree branch icon                                                                                      | The wand alone in the red button. The label, the count and the branch fold into its tooltip, and an `aria-label` gives the now text-free button a name. It is a CONTROL, not a readout, so it is narrowed rather than hidden - tapping it still stops the run                                             |
@@ -502,7 +604,9 @@ It is viewport-driven on purpose, not pointer-driven: space is the constraint, a
 - A swipe gesture reuses the shared start guards in `src/renderer/utils/touch.ts`: `SWIPE_START_IGNORED_SELECTOR` (text fields, resize grips, `data-no-swipe-dismiss`) and, for a horizontal swipe, `swipeWouldScroll()` so a tab strip or a wide table keeps its own scroll.
 - A tab chip's menu renders through `TabOverlayPortal`; do not `createPortal` a `fixed z-[100]` shell by hand. Any OTHER surface that needs a bottom sheet uses `<PhoneBottomSheet>` directly - it is the shell `TabOverlayPortal` itself draws, so the scrim, the grip swipe, the close button and the safe-area padding are written once.
 - A three-state setting that tap-cycles beside a mouse becomes a LIST on a phone. Cycling one step per tap hides the options, offers no way back, and makes the user tap through a state they did not want (see `ComposerOptionsSheet`, which lists Access, Thinking, Effort, and Model instead of stepping them). Write the "set this mode" field patch beside the existing cycle patch in `tabHelpers/focusFields.ts` and have the cycle delegate to it, rather than adding a second copy of the invariant.
-- A control that hides its label on a phone keeps its `title` (or `aria-label`), so it keeps an accessible name and a long-press tooltip.
+- A control that hides its label on a phone keeps its `title` (or `aria-label`), so it keeps an accessible name and a long-press tooltip. In a panel header that is `<HeaderActionButton iconOnlyOnPhone>`; elsewhere wrap the label in `phone:sr-only` or `phone:hidden` plus an `aria-label`.
+- A header that can be the top row of the window renders `<SidebarOpenerButton>` (`src/renderer/components/ui/SidebarOpenerButton.tsx`). Without it a phone user who lands there cannot reach the Left Bar.
+- A native `<select>` is as wide as its longest option. Beside other controls, give it `min-w-0` and let it shrink.
 - Any keyboard-only hint (a chord badge, a `<kbd>` keycap in a search box, an `↑↓ navigate` legend) carries `data-shortcut-hint`; the phone stylesheet hides them all. Do not gate one in JSX.
 - A readout that shares a crowded row with controls carries an attribute the phone stylesheet hides, the same way `data-shortcut-hint` works: `data-turn-setting-pill` retires the model and effort badges. Hide the readout, keep every control - a control is narrowed (icon-only, label into the tooltip) rather than dropped.
 - **A fixed pixel width in a layout rule is what overflows a phone**, and it fails in three shapes that all read as one bug (the tab scrolls sideways and the values are unreadable): a `minmax(440px, 1fr)` grid floor produces a 440px track in a 340px column, so floor it at `min(<width>, 100%)`; a `repeat(<n>, 1fr)` with a hard-coded `n` has no responsive rung at all, so use `auto-fit` over a floor; and a row of `w-44` + `whitespace-nowrap` + gaps can add up to more than the screen before the flexible child gets any, so wrap it below `sm`. Measure rather than eyeball: compare the scroll container's `scrollWidth` to its `clientWidth` per tab, then report the outermost element whose `right` exceeds the container's.
@@ -599,8 +703,8 @@ runtime reports 0 for the insets and the same value for `100%` and `100dvh`:
 ### A dead button on the phone is usually the bridge, not the button
 
 Every `window.maestro.*` call in the browser is a `bridge.invoke` frame over one
-WebSocket (`src/web-desktop/electron-shim.ts`). Two properties of that path make
-a working control look broken, and both are fixed in the bridge rather than per
+WebSocket (`src/web-desktop/electron-shim.ts`). These properties of that path make
+a working control look broken, and each is fixed in the bridge rather than per
 caller:
 
 - **A suspended socket does not reliably fire `close`.** iOS freezes the
@@ -621,8 +725,23 @@ caller:
   now falls back to `ipcMain.emit` when a channel has `on` listeners. This was
   per-DIRECTION, not per-channel: any `send` API added later was born broken.
 
+- **The bridge is an allowlist.** A channel that `METHODS` / `EVENTS` in
+  `src/main/web-server/handlers/bridgeDenyList.ts` does not name is refused, so a
+  new IPC channel behind a control the browser draws is born dead there. Add the
+  name in the same change, or do not draw the control. `/btw`, Steer, a group
+  chat's workflow strip, and Suspend in the Cue modal all shipped without it.
+- **A browser never holds an agent's env vars**, so any turn it asks main to run
+  as an agent needs them put back on the host: `withHostAgentEnv()` for
+  `process:spawn`, and one row in `HELPER_TURN_ENV`
+  (`src/main/web-server/handlers/remoteSpawnEnv.ts`) for a one-shot helper turn.
+  Without it the turn runs on the default provider account.
+- **A steer runs on the desktop.** `process:steer` stays off the bridge: the turn,
+  its queue, and the transcript verdict belong to the desktop, so a browser's
+  `steerQueuedItem()` asks through `web:requestSteerQueueItem`, the callback
+  behind `maestro-cli queue steer`, and parks nothing itself.
+
 When a control genuinely does nothing on the phone but works on the desktop,
-check for a third shape before hunting the component: a handler that `await`s an
+check for one more shape before hunting the component: a handler that `await`s an
 IPC call **before** it renders anything. `probeSessionAiProcesses` did, so a slow
 or hung round trip meant Enter produced no bubble, no queued card, and no error.
 Draw the optimistic state first, or bound the call.
@@ -680,7 +799,7 @@ page beacon its numbers to the serving host; screenshots are not needed for them
 
 ## PWA (Progressive Web App)
 
-The install prompt, offline shell, and app icons come from a small set of static assets that are the only load-bearing part of `src/web/` at runtime.
+The install prompt, offline shell, and app icons come from a small set of static assets in `src/web/`.
 
 ### Assets - `src/web/public/`
 
@@ -691,7 +810,7 @@ src/web/public/
 └── icons/              # icon-72x72 ... icon-512x512 (8 sizes)
 ```
 
-The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-desktop` copies these into `dist/web-desktop/` alongside the app. This is the ONLY surviving consumer of `src/web/public/`.
+The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-desktop` copies these into `dist/web-desktop/` alongside the app. This is the only consumer of `src/web/public/`.
 
 ### Serving
 
@@ -703,7 +822,7 @@ The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-de
 
 `registerServiceWorker()` (called from `bootstrap.ts`) reads the security token from `window.__MAESTRO_CONFIG__` and registers `/$TOKEN/sw.js` at scope `/$TOKEN/`. It swallows its own failures (unsupported browser, registration error) so it never affects boot. Its only dependency inside `src/web/` is `src/web/utils/logger.ts`.
 
-**Load-bearing subset of `src/web/`:** `public/`, `utils/serviceWorker.ts`, and its transitive dep `utils/logger.ts`. Everything else under `src/web/` (`components/`, most of `hooks/` and `utils/`, `constants/`) is orphaned dead code after the legacy mobile retirement; nothing outside `src/web/` imports it. It is a candidate for a future sweep.
+**All of `src/web/`:** `public/`, `utils/serviceWorker.ts`, and its dependency `utils/logger.ts`. Do not add browser UI here; it belongs in `src/renderer/`.
 
 ---
 
@@ -757,6 +876,8 @@ Phase 06 retired it in three steps:
 2. **Deletion (step 2):** `git rm -r src/web/mobile`; removed the four orphaned hoisted hooks from `src/web/hooks/`; removed the mobile entry points (`src/web/{App.tsx,main.tsx,index.html,index.ts}`); removed npm scripts `dev:web`/`build:web`, dropped `&& npm run build:web` from `build`, and deleted `vite.config.web.mts`; removed the legacy `dist/web/assets/` static mount. To keep the PWA alive, the asset source was repointed: the web-desktop Vite config gained `publicDir: src/web/public`, and `resolveWebAssetsPath()` now probes `manifest.json` in the web-desktop bundle instead of the retired `dist/web` directory.
 3. **Documentation (step 3):** this rewrite.
 
+The leftovers that nothing imported (`src/web/{components,constants,hooks}`, `index.css`, and `utils/{config,cssCustomProperties,index,viewState}.ts`, with their tests) were deleted on 2026-12-28.
+
 ### Retirement inventory (references outside `src/web/`)
 
 Compiled 2026-07-03 (step 1). Acted on in step 2.
@@ -785,14 +906,31 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Phone and touch (web-desktop)
 
+- **HTTPS on the web interface (its setting, address, and certificate):** `WebHttpsStatus`, `readWebHttpsConfig()`, `toHttpsUrl()` in `src/shared/webHttps.ts`; `loadWebCertificate()` in `src/main/web-server/https-certificate.ts`; `createSelfSignedCertificate()` in `src/main/utils/self-signed-cert.ts`
+- **A second port, address or TLS on a Fastify server that already runs:** `openForwardingListener()` in `src/main/utils/forwarding-listener.ts`
+- **An HTTP(S) listener with handlers of its own:** `openHttpListener()` in `src/main/utils/forwarding-listener.ts`
+- **A port number the user types in the LIVE panel:** `<PortField>` in `src/renderer/components/SessionList/PortField.tsx`
+- **A desktop wizard on the web interface (whose it is, and acting on it):** `isMirroredWizard()`, `ownWizardState()` in `src/renderer/utils/wizardMirror.ts`; `controlMirroredWizard()`, `toggleWizardThinking()` in `src/renderer/services/wizardControl.ts`; `WizardRemoteAction` in `src/shared/wizardRemote.ts`
 - **The typed WebSocket protocol's version and push frames (`host_capabilities`):** `TYPED_PROTOCOL_VERSION`, `PUSH_FRAME_TYPES`, `PushFrame` in `src/shared/typedProtocol.ts`; `pushFramesFor(client)` in `src/main/web-server/services/broadcastService.ts`
 - **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.
+- **Settling a desktop tab frame (`tabs_changed`) against what a browser user changed:** `reconcileTabInventory(session, frame, { lastFrame, isActiveAgent, heldUnreadTabIds })` in `src/renderer/utils/tabHelpers/inventorySync.ts`.
+- **Renaming, starring, or marking an AI tab read / unread from the browser:** `renameTabThroughDesktop()`, `starTabThroughDesktop()`, `markTabUnreadThroughDesktop()` in `src/renderer/services/desktopTabEdit.ts`, only behind `isWebDesktop()`.
 - **Whether a surface is on a phone:** `usePhoneLayout()` / `isPhoneLayout()` in `src/renderer/hooks/ui/useViewportBreakpoint.ts` (never `window.innerWidth < 640`)
+- **A layout change for a phone only:** the `phone:` Tailwind variant in `tailwind.config.mjs` (`px-6 phone:px-3`, `phone:hidden`)
+- **Bringing the Left Bar back from a top row:** `<SidebarOpenerButton>`, `useShowSidebarOpener()` in `src/renderer/components/ui/SidebarOpenerButton.tsx`
+- **Jumping to the next unread / draft tab from anywhere in the tree:** `requestNextUnreadTab()` in `src/renderer/services/unreadNavigation.ts`
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
+- **Opening a surface with its text field focused and the iOS keyboard up:** `openWithSoftKeyboard(open)`, `softKeyboardHeight()` in `src/renderer/utils/softKeyboard.ts`; the command palette through `openCommandPalette()` in `src/renderer/services/commandPalette.ts`
+- **Opening Quick Chat (window or browser), and showing a tab that may be hidden:** `openQuickChat()` in `src/renderer/services/openQuickChat.ts`, `showAgentTab(agentId, tabId)` in `src/renderer/services/showAgentTab.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)
+- **A finger on a surface the browser cannot scroll (tap or pan):** `createTouchPan()` in `src/renderer/utils/touchPan.ts`
+- **Whether a browser tab is in Design Mode (toggle, arming, hand-off of a pick):** `useBrowserDesignMode()` in `src/renderer/hooks/ui/useBrowserDesignMode.ts`
+- **Placing a streamed frame in a tab of another shape:** `computeStreamedFrameBox()` in `src/renderer/utils/browserViewport.ts`
+- **Scroll steps over a slow link (added up while one is in flight):** `createScrollBatcher()` in `src/renderer/utils/scrollBatcher.ts`
+- **Double and triple clicks from pointer events:** `createClickCounter()` in `src/renderer/utils/clickCounter.ts`
 - **Editing an agent's env vars from a browser:** `listAgentEnvVars()`, `diffAgentEnvVarDraft()`, `applyAgentEnvVarChanges()` in `src/shared/agentEnvVarEdit.ts`
 - **A bottom sheet on a phone:** `<PhoneBottomSheet>` in `src/renderer/components/ui/PhoneBottomSheet.tsx`
-- **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetSwitchRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`
+- **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetSwitchRow`, `PhoneSheetButtonRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`
 - **A tab chip's action menu shell:** `<TabOverlayPortal>` in `src/renderer/components/TabBar/TabOverlayPortal.tsx`
 - **The file preview toolbar on a phone:** `<FilePreviewActionsSheet>` in `src/renderer/components/FilePreview/FilePreviewActionsSheet.tsx`
 - **Every composer setting on a phone:** `<ComposerOptionsSheet>` in `src/renderer/components/InputArea/components/ComposerOptionsSheet.tsx`

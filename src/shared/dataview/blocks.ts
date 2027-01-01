@@ -5,9 +5,10 @@
  *
  * Fences come from markdown-it tokens (DEV-4), the parser M1 indexes with, so a fence nested in a list or
  * a blockquote counts, while a fence-shaped line inside another code block, an indented code block, or
- * the frontmatter does not.
+ * the frontmatter does not. Neither does one inside an Obsidian `%%comment%%`, which no reader sees.
  */
 
+import { stripObsidianComments } from '../obsidian/comments';
 import { tokenizeMarkdownLines } from './metadata';
 
 /** The fence languages Dataview renders. Matched exactly, as Obsidian matches a code block processor. */
@@ -30,7 +31,7 @@ function blockLanguage(info: string): DataviewBlockLanguage | null {
 
 /** Every `dataview`, `dataviewjs`, and `tasks` fence in `markdown`, top to bottom. */
 export function extractDataviewBlocks(markdown: string): DataviewBlock[] {
-	const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+	const lines = stripObsidianComments(markdown).replace(/\r\n?/g, '\n').split('\n');
 	const blocks: DataviewBlock[] = [];
 	for (const token of tokenizeMarkdownLines(lines)) {
 		if (token.type !== 'fence' || !token.map) continue;

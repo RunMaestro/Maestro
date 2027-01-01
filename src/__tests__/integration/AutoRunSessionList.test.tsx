@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import React, { useState, useCallback, useEffect } from 'react';
 import { SessionList } from '../../renderer/components/SessionList';
 import { AutoRun, AutoRunHandle } from '../../renderer/components/AutoRun';
@@ -502,6 +502,30 @@ describe('Auto Run + Session List Integration', () => {
 		vi.clearAllMocks();
 		vi.useRealTimers();
 		vi.restoreAllMocks();
+	});
+
+	describe('Left Bar status icons', () => {
+		const all = ['Achievements: no level yet', 'Web interface off', 'Agent Modals'];
+		const iconsIn = (testId: string) =>
+			within(screen.getByTestId(testId))
+				.getAllByRole('button')
+				.map((button) => button.getAttribute('aria-label'))
+				.filter((label) => label !== null && all.includes(label));
+
+		it('sit in the header while the Left Bar is open and in the strip once it collapses', () => {
+			render(<IntegrationTestWrapper />);
+			act(() => useSettingsStore.setState({ leftSidebarWidth: 400 }));
+			expect(iconsIn('sidebar-header-indicators')).toEqual(all);
+			expect(screen.queryByTestId('left-bar-status-strip')).toBeNull();
+			act(() => useUIStore.setState({ leftSidebarOpen: false }));
+			expect(iconsIn('left-bar-status-strip')).toEqual(all);
+		});
+
+		it('drop only the trophy when the header is too narrow for all three', () => {
+			render(<IntegrationTestWrapper />);
+			act(() => useSettingsStore.setState({ leftSidebarWidth: 160 }));
+			expect(iconsIn('sidebar-header-indicators')).toEqual(all.slice(1));
+		});
 	});
 
 	describe('Session Selection Loads Correct Document', () => {

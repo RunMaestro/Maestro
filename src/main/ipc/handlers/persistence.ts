@@ -47,6 +47,17 @@ import type { Group, SessionCliActivity } from '../../../shared/types';
 import type { PluginEvent } from '../../../shared/plugins/events';
 import { buildSessionLifecycleEvents } from './plugin-session-events';
 import { relocateSessionImages, resolveToDataUrl } from '../../storage/session-image-store';
+import {
+	parkTabTranscript,
+	parkedTranscripts,
+	readParkedRows,
+	withParkedTabsForOldClient,
+	type ParkTranscriptResult,
+	type ParkedTranscriptReadResult,
+} from '../../storage/parked-transcript-store';
+import type { ParkableRow, ParkableTab } from '../../../shared/parkedTranscript';
+import { isAiTabProcessActive, type ProcessLivenessProbe } from '../../utils/agent-busy';
+import { isAiTabRetryPending } from '../../utils/ai-tab-retry-state';
 import { backupGroupsBeforeWipe } from '../../stores/groups-backup';
 import { backupSessionsBeforeWipe } from '../../stores/sessions-backup';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
@@ -57,7 +68,7 @@ import { mergeKeyboardMasteryStats } from '../../../shared/keyboardMasteryMerge'
 import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
-import { withRestingAiTabs } from '../../../shared/aiTabTurnState';
+import { withRestingAgent } from '../../../shared/aiTabTurnState';
 import { withShellCardsClosed } from '../../../shared/chatShellCommands';
 import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
@@ -70,6 +81,7 @@ import {
 	projectWebSessionForBroadcast,
 	readDeferredContent,
 	readDeferredFileTabContent,
+	withStoredTabTranscript,
 } from '../../stores/deferred-session-content';
 import { hydrateRemoteSessionLogs } from '../../../shared/deferredSessionContent';
 import { nativeCurrentTurns } from '../../pianola/current-turn';
@@ -98,6 +110,7 @@ import type {
 	QueueItemReceipt,
 	QueueItemReceiptRequest,
 } from '../../stores/queue-item-receipt';
+import { onStoreKeyWrite } from '../../stores/store-watch';
 import { mergeGroupPersistenceChanges } from '../../../shared/groupHierarchy';
 import { withFederationHostingDefaultOff } from '../../../shared/federationAuto';
 import { isStationPointer, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
@@ -456,6 +469,8 @@ function senderWebContentsIdOf(event: unknown): number | undefined {
  */
 export interface PersistenceHandlerDependencies {
 	getWindowForSession?: (sessionId: string) => BrowserWindow | null;
+	/** Asked before a tab's transcript is parked: a tab with a running turn keeps its rows. */
+	getProcessManager?: () => ProcessLivenessProbe | null | undefined;
 	cancelQueueItem?: (agentId: string, tabId: string, itemId: string) => void;
 	settingsStore: Store<MaestroSettings>;
 	sessionsStore: Store<SessionsData>;
@@ -1040,6 +1055,11 @@ export function registerPersistenceHandlers(
 		});
 		syncTranscriptSubscribers();
 	});
+	// External writes (such as `maestro-cli encore enable pianola`) change `encoreFeatures`
+	// outside the renderer IPC path; keep transcript subscribers in sync automatically.
+	settingsStore.onDidChange?.('encoreFeatures', () => {
+		syncTranscriptSubscribers();
+	});
 
 	// Guarantee the last focus is persisted on a normal quit. before-quit fires
 	// before windows close; the write is synchronous so it completes in-line.
@@ -1327,20 +1347,15 @@ export function registerPersistenceHandlers(
 			internalSessionsStoreWrite = false;
 		}
 	};
-	const unsubscribeSessionsExternalChange =
-		typeof sessionsStore.onDidChange === 'function'
-			? sessionsStore.onDidChange('sessions', () => {
-					if (!internalSessionsStoreWrite) {
-						sessionsHealed = false;
-						lastHealedSessionRefs = null;
-					}
-				})
-			: undefined;
-	if (typeof unsubscribeSessionsExternalChange === 'function') {
-		app.on('before-quit', () => {
-			unsubscribeSessionsExternalChange();
-		});
-	}
+	// A write from outside this handler (an import, a plugin, a migration) can carry a record in the
+	// old form, and it leaves `lastHealedSessionRefs` holding the records it replaced.
+	const unsubscribeSessionsExternalChange = onStoreKeyWrite(sessionsStore, 'sessions', () => {
+		if (!internalSessionsStoreWrite) {
+			sessionsHealed = false;
+			lastHealedSessionRefs = null;
+		}
+	});
+	app.on('before-quit', () => unsubscribeSessionsExternalChange());
 	const loadStoredSessions = async (): Promise<StoredSession[]> => {
 		const sessions = sessionsStore.get('sessions', []);
 		if (
@@ -1459,7 +1474,13 @@ export function registerPersistenceHandlers(
 		const isFederationPeer =
 			isBridgeInvokeEvent(event) && (event as { federationPeer?: unknown }).federationPeer === true;
 		const visible = isFederationPeer ? sessions.filter((s) => !readLiftedTo(s.liftedTo)) : sessions;
-		return visible.map(projectDesktopSession);
+		const projected = visible.map(projectDesktopSession);
+		if (!isBridgeInvokeEvent(event)) return projected;
+		// Only a client from before parked transcripts asks for whole agents over the bridge (a newer
+		// one asks for `sessions:getBootstrap`). It would draw a marker as an empty chat.
+		const whole: StoredSession[] = [];
+		for (const session of projected) whole.push(await withParkedTabsForOldClient(session));
+		return whole;
 	});
 	const TRANSCRIPT_REQUEST_TIMEOUT_MS = 5000;
 	const transcriptRequests = new Map<
@@ -1721,6 +1742,7 @@ export function registerPersistenceHandlers(
 			const isFederationPeer =
 				isBridgeInvokeEvent(event) &&
 				(event as { federationPeer?: unknown }).federationPeer === true;
+			const drawsWizards = !isFederationPeer && !isCliBridgeInvokeEvent(event);
 			const visible = isFederationPeer
 				? stored.filter((s) => !readLiftedTo(s.liftedTo))
 				: isCliBridgeInvokeEvent(event)
@@ -1793,7 +1815,10 @@ export function registerPersistenceHandlers(
 				for (const tab of session.aiTabs ?? []) storedTabs.set(tab.id, tab);
 				const inventory: Array<
 					Record<string, unknown> & { id: string; clearRuntimeFields?: string[] }
-				> = live.tabInventory ?? session.aiTabs ?? [];
+				> = (live.tabInventory ?? session.aiTabs ?? []).filter(
+					// Only the web interface draws an unfinished wizard; a peer or the CLI cannot act on one.
+					(tab: { wizardState?: unknown }) => drawsWizards || !tab.wizardState
+				);
 				const aiTabs = inventory.map(({ clearRuntimeFields, ...tab }) => {
 					const current: Record<string, unknown> = {
 						...storedTabs.get(tab.id),
@@ -1852,7 +1877,56 @@ export function registerPersistenceHandlers(
 						})),
 				};
 			}
-			return readDeferredContent(stored, sessionId, tabId, includeCommands);
+			const whole = await withStoredTabTranscript(stored, tabId, (tab) =>
+				parkedTranscripts.unpark(tab as ParkableTab & typeof tab)
+			);
+			return readDeferredContent(whole, sessionId, tabId, includeCommands);
+		}
+	);
+	// Both parked-transcript channels are for the app's own windows. A bridge client has no marker
+	// to send, and one that could write or name these files could change a transcript behind its owner.
+	ipcMain.handle(
+		'sessions:parkTranscript',
+		async (
+			event,
+			sessionId: string,
+			tabId: string,
+			rows: ParkableRow[]
+		): Promise<ParkTranscriptResult> => {
+			if (isBridgeInvokeEvent(event)) {
+				throw new Error('Only the owning host renderer can park a transcript');
+			}
+			if (!sessionId || !tabId || !Array.isArray(rows) || rows.length === 0) {
+				throw new Error('Refusing to park a transcript with no tab or no rows');
+			}
+			// Asked before and after the write: a turn or a callback can start while it runs.
+			const held = (): string | null => {
+				if (isAiTabProcessActive(deps.getProcessManager?.(), sessionId, tabId, false)) {
+					return 'a turn is running';
+				}
+				if (isAiTabRetryPending(sessionId, tabId)) return 'a retry is pending';
+				const callbacks = getDispatchCallbackRegistry()?.list() ?? [];
+				const processSessionId = `${sessionId}-ai-${tabId}`;
+				return callbacks.some(
+					(entry) => entry.processSessionId === processSessionId || entry.callerTabId === tabId
+				)
+					? 'a dispatch callback is pending'
+					: null;
+			};
+			const before = held();
+			if (before) return { ok: false, held: before };
+			const marker = await parkTabTranscript(sessionId, tabId, rows);
+			const after = held();
+			return after ? { ok: false, held: after } : { ok: true, marker };
+		}
+	);
+	ipcMain.handle(
+		'sessions:readParkedTranscript',
+		async (event, parkedTranscript: unknown): Promise<ParkedTranscriptReadResult> => {
+			if (isBridgeInvokeEvent(event)) {
+				throw new Error('Only a host renderer can read a parked transcript file');
+			}
+			return readParkedRows({ parkedTranscript });
 		}
 	);
 	ipcMain.handle('sessions:getFileTabContent', async (_event, sessionId: string, tabId: string) => {
@@ -2090,13 +2164,13 @@ export function registerPersistenceHandlers(
 				}
 				// Normalize after the merge, never before: a peer baseline can hold a
 				// stack in a form the stored side would not, and normalizing only one
-				// side would turn that into a conflict. A tab's turn state never rests
-				// on disk: a save that skipped the renderer's persistence reset (a raw
-				// write of the live agent mid-turn) left a tab busy forever, and the
-				// tracked saves after it read that field as unchanged.
+				// side would turn that into a conflict. The turn state of a tab or its
+				// agent never rests on disk: a save that skipped the renderer's persistence
+				// reset (a raw write of the live agent mid-turn) left it busy forever, and
+				// the tracked saves after it read that field as unchanged.
 				const sessionsToPersist = merged.map((session) =>
 					touchedIds.has(session.id)
-						? withRestingAiTabs(
+						? withRestingAgent(
 								withoutFileTreeCache(
 									compactSessionToolOutputs(normalizeStoredClosedTabs(session)).session
 								)
@@ -2127,18 +2201,21 @@ export function registerPersistenceHandlers(
 
 				const webServer = getWebServer();
 				if (hasNonBridgeWebClients(webServer)) {
+					// What rests on disk is not what runs now: a client hears the live state.
+					const liveStates = new Map(merged.map((session) => [session.id, session.state]));
 					for (const session of sessionsToPersist) {
 						if (!touchedIds.has(session.id)) continue;
+						const state = liveStates.get(session.id) ?? session.state;
 						const prev = previousMap.get(session.id);
 						if (prev) {
 							if (
-								prev.state !== session.state ||
+								prev.state !== state ||
 								prev.inputMode !== session.inputMode ||
 								prev.name !== session.name ||
 								prev.cwd !== session.cwd ||
 								cliActivityChanged(prev.cliActivity, session.cliActivity)
 							) {
-								webServer!.broadcastSessionStateChange(session.id, session.state, {
+								webServer!.broadcastSessionStateChange(session.id, state, {
 									name: session.name,
 									toolType: session.toolType,
 									inputMode: session.inputMode,
@@ -2151,7 +2228,7 @@ export function registerPersistenceHandlers(
 								id: session.id,
 								name: session.name,
 								toolType: session.toolType,
-								state: session.state,
+								state,
 								inputMode: session.inputMode,
 								cwd: session.cwd,
 								groupId: session.groupId || null,

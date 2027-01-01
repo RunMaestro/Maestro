@@ -56,8 +56,9 @@ export function asTierLevel(value: unknown): ModelTier | undefined {
  *
  * Mirrors the `effort` / `reasoningEffort` option in `src/main/agents/definitions.ts`
  * minus the leading empty string (which means "provider default", not a rung).
- * OpenCode is absent on purpose: it exposes no effort knob at all, so an effort
- * hint on an OpenCode agent has nothing to write and resolves to `undefined`.
+ * OpenCode is absent on purpose: its levels are the variants of ONE model
+ * (`opencodeModelVariant.ts`) and many models have none, so there is no rung an
+ * effort hint could name that every model accepts. It resolves to `undefined`.
  *
  * These are static rather than read from runtime discovery because a document
  * must resolve identically on every machine. Discovery can ADD rungs a given
@@ -188,7 +189,7 @@ export function unofferedTierModel(
 
 /**
  * The provider's effort string for a level, or `undefined` when the provider
- * has no effort knob (OpenCode) or is not mapped. Same contract as
+ * has no fixed ladder (OpenCode) or is not mapped. Same contract as
  * {@link resolveTierModel}: `undefined` is inherit-and-say-so.
  *
  * For Grok, `supportedEfforts` must contain the advertised wire values for the

@@ -18,7 +18,7 @@ import { getSettingsStore } from '../../stores';
 import { requireEncoreFeature } from '../../../shared/encoreFeatureDefaults';
 import { compileGrep } from '../../../shared/computer-history/reader';
 import type { ComputerHistoryConfigPatch } from '../../../shared/computer-history/config';
-import type { DigestKind } from '../../../shared/computer-history/paths';
+import { isDigestKind, type DigestKind } from '../../../shared/computer-history/paths';
 import type {
 	CaptureRuleAction,
 	CaptureRuleMatch,
@@ -154,6 +154,12 @@ export function registerComputerHistoryHandlers(): void {
 		)
 	);
 	ipcMain.handle(
+		'computerHistory:overview',
+		withIpcErrorLogging(opts('overview'), async (range: ComputerHistoryRangeRequest) =>
+			requireService().overview({ sinceMs: range?.sinceMs, untilMs: range?.untilMs })
+		)
+	);
+	ipcMain.handle(
 		'computerHistory:knownApps',
 		withIpcErrorLogging(opts('knownApps'), async () => requireService().knownApps())
 	);
@@ -168,7 +174,7 @@ export function registerComputerHistoryHandlers(): void {
 				return requireService().digestsWithBodies({
 					sinceMs: r.sinceMs,
 					untilMs: r.untilMs,
-					kind: r.kind === '15m' || r.kind === '6h' ? r.kind : undefined,
+					kind: isDigestKind(r.kind) ? r.kind : undefined,
 					limit: r.limit,
 					grep: typeof r.grep === 'string' ? r.grep : undefined,
 				});

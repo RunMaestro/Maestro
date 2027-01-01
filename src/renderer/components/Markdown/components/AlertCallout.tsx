@@ -8,6 +8,10 @@
  * passing the body children. `remarkAlert` puts the header text first, as a
  * `markdown-alert-title` element; the type's own name is only a fallback.
  *
+ * An Obsidian callout with a fold marker (`[!NOTE]-`, `[!NOTE]+`) is a native
+ * `<details>`, so the keyboard and assistive technology work as they do for any
+ * other disclosure.
+ *
  * Accents and icon geometry live in `../alertMeta` because the File
  * Preview Fast tier renders the same callouts as HTML strings and must not
  * drift from this component.
@@ -19,12 +23,26 @@
  * list these icons.
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import type { Theme } from '../../../types';
-import { ALERT_TITLE_CLASS, alertLabel, type AlertType } from '../remarkAlert';
-import { ALERT_ICON_NODES, alertAccent, alertTint } from '../alertMeta';
+import { ALERT_TITLE_CLASS, alertLabel, type AlertFold, type AlertType } from '../remarkAlert';
+import {
+	ALERT_FOLD_ICON,
+	ALERT_ICON_NODES,
+	alertAccent,
+	alertTint,
+	type IconNode,
+} from '../alertMeta';
 
-function AlertIcon({ type, color }: { type: AlertType; color: string }) {
+function AlertIcon({
+	nodes,
+	color,
+	style,
+}: {
+	nodes: IconNode;
+	color: string;
+	style?: React.CSSProperties;
+}) {
 	return (
 		<svg
 			width={15}
@@ -36,11 +54,9 @@ function AlertIcon({ type, color }: { type: AlertType; color: string }) {
 			strokeLinecap="round"
 			strokeLinejoin="round"
 			aria-hidden={true}
-			style={{ flexShrink: 0 }}
+			style={{ flexShrink: 0, ...style }}
 		>
-			{ALERT_ICON_NODES[type].map(([tag, attrs], i) =>
-				React.createElement(tag, { key: i, ...attrs })
-			)}
+			{nodes.map(([tag, attrs], i) => React.createElement(tag, { key: i, ...attrs }))}
 		</svg>
 	);
 }
@@ -49,6 +65,8 @@ export interface AlertCalloutProps {
 	type: AlertType;
 	theme: Theme;
 	children: React.ReactNode;
+	/** Set for a callout the reader can open and close: how it starts out. */
+	fold?: AlertFold;
 	/**
 	 * Text transform (search highlight, Bionify) for the title and the body. Passed
 	 * in rather than applied by the caller, because the transform wraps the children
@@ -68,40 +86,63 @@ export function AlertCallout({
 	type,
 	theme,
 	children,
+	fold,
 	transformText = (text) => text,
 }: AlertCalloutProps) {
+	const [open, setOpen] = useState(fold !== 'closed');
 	const accent = alertAccent(type, theme);
 	const parts = React.Children.toArray(children);
 	const title = parts.find(isAlertTitle);
 	const body = title ? parts.filter((part) => part !== title) : children;
 
-	return (
-		<div
-			className="markdown-alert"
-			data-alert-type={type}
-			style={{
-				borderLeft: `4px solid ${accent}`,
-				background: alertTint(type, theme),
-				borderRadius: '6px',
-				padding: '8px 12px',
-				margin: '0.5em 0',
-			}}
-		>
-			<div
-				style={{
-					display: 'flex',
-					alignItems: 'center',
-					gap: '6px',
-					color: accent,
-					fontWeight: 600,
-					fontSize: '0.85em',
-					marginBottom: '4px',
-				}}
-			>
-				<AlertIcon type={type} color={accent} />
-				{title ? transformText(title) : <span>{alertLabel(type)}</span>}
+	const frame = {
+		className: 'markdown-alert',
+		'data-alert-type': type,
+		style: {
+			borderLeft: `4px solid ${accent}`,
+			background: alertTint(type, theme),
+			borderRadius: '6px',
+			padding: '8px 12px',
+			margin: '0.5em 0',
+		},
+	};
+	const headerStyle: React.CSSProperties = {
+		display: 'flex',
+		alignItems: 'center',
+		gap: '6px',
+		color: accent,
+		fontWeight: 600,
+		fontSize: '0.85em',
+		marginBottom: open ? '4px' : 0,
+	};
+	const header = (
+		<>
+			<AlertIcon nodes={ALERT_ICON_NODES[type]} color={accent} />
+			{title ? transformText(title) : <span>{alertLabel(type)}</span>}
+		</>
+	);
+	const content = <div style={{ color: theme.colors.textMain }}>{transformText(body)}</div>;
+
+	if (!fold) {
+		return (
+			<div {...frame}>
+				<div style={headerStyle}>{header}</div>
+				{content}
 			</div>
-			<div style={{ color: theme.colors.textMain }}>{transformText(body)}</div>
-		</div>
+		);
+	}
+
+	return (
+		<details {...frame} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+			<summary style={{ ...headerStyle, listStyle: 'none', cursor: 'pointer' }}>
+				{header}
+				<AlertIcon
+					nodes={ALERT_FOLD_ICON}
+					color={accent}
+					style={{ transform: open ? 'rotate(90deg)' : undefined }}
+				/>
+			</summary>
+			{content}
+		</details>
 	);
 }

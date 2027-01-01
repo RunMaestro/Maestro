@@ -6,7 +6,7 @@ import { readRequestedTabId } from '../../../../shared/maestro-lib/client/types'
  * Extracted from WebSocketMessageHandler.ts. Handles: select_tab, new_tab,
  * close_tab, rename_tab, star_tab, reorder_tab, toggle_bookmark,
  * open_file_tab, open_browser_tab, pick_browser_element, browser_viewport,
- * design_pick_command, open_terminal_tab, new_ai_tab_with_prompt,
+ * browser_tunnel, design_pick_command, open_terminal_tab, new_ai_tab_with_prompt,
  * open_document_graph.
  */
 
@@ -32,6 +32,7 @@ import { captureException } from '../../../utils/sentry';
 import { readBackgroundField, readSwitchToAgentField } from '../../../../shared/focusPlacement';
 import { isRemoteMediaUrl, type MediaOpenMode } from '../../../../shared/mediaTypes';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
+import { readCallerMessageFields } from '../../../../shared/agentDelegation';
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
 import { bridgeGuardViolation } from '../bridgePathGuard';
@@ -51,6 +52,7 @@ import {
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 import {
 	UI_SURFACES,
+	isSurfaceInSeason,
 	resolveUiSurface,
 	resolveUiSurfaceTab,
 	surfaceTabIds,
@@ -65,6 +67,12 @@ import {
 	BROWSER_VIEWPORT_PRESETS,
 	parseBrowserViewportPreset,
 } from '../../../../shared/browserViewport';
+import { getBrowserTabPartition } from '../../../../shared/browserTabPartition';
+import {
+	browserPartitionStatus,
+	openBrowserPartition,
+	retryBrowserTunnel,
+} from '../../../browser-tunnel';
 import { normalizeRenameTabResult } from '../../types';
 
 const newTabAdmissions = new WeakMap<MessageHandlerContext['callbacks'], PianolaNewTabDispatch>();
@@ -708,6 +716,41 @@ export function handlePickBrowserElement(
 	});
 }
 
+/**
+ * The machine an agent's browser tabs load through, and whether it is reachable
+ * (`maestro-cli browser-tunnel`). `retry` is the Retry button: dial now, then answer once the
+ * tunnel is up or has failed.
+ */
+async function handleBrowserTunnel(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
+	const reply = (fields: Record<string, unknown>) =>
+		ctx.send(client, {
+			type: 'browser_tunnel_result',
+			sessionId,
+			requestId: message.requestId,
+			...fields,
+		});
+	if (!getLiveSessions().some((session) => session.id === sessionId)) {
+		reply({ success: false, error: 'Agent not found' });
+		return;
+	}
+	const partition = getBrowserTabPartition(sessionId);
+	try {
+		if (message.retry === true) await retryBrowserTunnel(partition);
+		const status =
+			message.retry === true
+				? await openBrowserPartition(partition)
+				: browserPartitionStatus(partition);
+		reply({ success: true, status });
+	} catch (error) {
+		reply({ success: false, error: error instanceof Error ? error.message : String(error) });
+	}
+}
+
 export function handleBrowserViewport(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -1048,7 +1091,16 @@ export function handleNewAITabWithPrompt(
 	}
 
 	ctx.callbacks
-		.newAITabWithPrompt(sessionId, prompt, background, hidden, routingField.routing)
+		.newAITabWithPrompt(
+			sessionId,
+			prompt,
+			background,
+			hidden,
+			routingField.routing,
+			undefined,
+			undefined,
+			readCallerMessageFields(message)?.fromSessionId
+		)
 		.then((result) => {
 			// Arm the callback only once the fresh tab id is known - that id is
 			// the correlation key. `isNewTab` lets the registry adopt a spawn the
@@ -1427,7 +1479,11 @@ export function handleOpenModal(
 	if (!surface) {
 		sendResult(
 			false,
-			`Unknown surface "${surfaceName}". Valid surfaces: ${UI_SURFACES.map((s) => s.id).join(', ')}`
+			`Unknown surface "${surfaceName}". Valid surfaces: ${UI_SURFACES.filter((s) =>
+				isSurfaceInSeason(s)
+			)
+				.map((s) => s.id)
+				.join(', ')}`
 		);
 		return;
 	}
@@ -1498,6 +1554,7 @@ export const TABS_HANDLERS: Record<string, MessageHandlerFn> = {
 	close_browser_tab: handleCloseBrowserTab,
 	pick_browser_element: handlePickBrowserElement,
 	browser_viewport: handleBrowserViewport,
+	browser_tunnel: handleBrowserTunnel,
 	design_pick_command: handleDesignPickCommand,
 	open_terminal_tab: handleOpenTerminalTab,
 	write_terminal_tab: handleWriteTerminalTab,

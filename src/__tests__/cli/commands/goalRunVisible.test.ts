@@ -34,6 +34,7 @@ vi.mock('../../../cli/services/maestro-client', async () => {
 		withMaestroClient: vi.fn(),
 		UnsupportedCommandError: actual.UnsupportedCommandError,
 		CommandTimeoutError: actual.CommandTimeoutError,
+		CommandRefusedError: actual.CommandRefusedError,
 	};
 });
 
@@ -45,6 +46,7 @@ import {
 	withMaestroClient,
 	UnsupportedCommandError,
 	CommandTimeoutError,
+	CommandRefusedError,
 } from '../../../cli/services/maestro-client';
 
 /** Stands in for a real `process.exit`, which never returns to its caller. */
@@ -253,6 +255,17 @@ describe('goal-run --visible', () => {
 		});
 	});
 
+	it('reports a refused launch as rejected, not as an unreachable app', async () => {
+		mockDesktopFailure(new CommandRefusedError('Missing goal'));
+
+		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true }));
+
+		expect(jsonLines(consoleSpy).find((e) => e.type === 'error')).toMatchObject({
+			code: 'VISIBLE_LAUNCH_REJECTED',
+			message: 'Missing goal',
+		});
+	});
+
 	it("surfaces the desktop's own rejection code verbatim", async () => {
 		mockDesktop({ success: false, code: 'AGENT_BUSY', error: 'already running' });
 
@@ -379,4 +392,38 @@ describe('goal-run --visible', () => {
 		expect(errorIdx).toBeGreaterThanOrEqual(0);
 		expect(hintIdx).toBe(errorIdx + 1);
 	});
+
+	it('sends the verify command, and reports it once the desktop confirms it', async () => {
+		const sendCommand = mockDesktop({ success: true, tabId: 't', verifyCommand: 'npm test' });
+		await goalRun('agent-123', 'ship it', { visible: true, json: true, verify: ' npm test ' });
+		expect(sendCommand.mock.calls[0][0]).toMatchObject({ verifyCommand: 'npm test' });
+		expect(jsonLines(consoleSpy)[0]).toMatchObject({ ok: true, verifyCommand: 'npm test' });
+	});
+
+	it('leaves the field out of a launch without one', async () => {
+		const sendCommand = mockDesktop({ success: true });
+		await goalRun('agent-123', 'ship it', { visible: true, json: true });
+		expect(sendCommand.mock.calls[0][0]).not.toHaveProperty('verifyCommand');
+	});
+
+	it('stops the run and fails when an older desktop drops the verify command', async () => {
+		const sendCommand = mockDesktop({ success: true, tabId: 't' });
+		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true, verify: 'x' }));
+		expect(jsonLines(consoleErrorSpy).concat(jsonLines(consoleSpy))).toContainEqual(
+			expect.objectContaining({ code: 'VERIFY_UNSUPPORTED' })
+		);
+		expect(sendCommand).toHaveBeenLastCalledWith(
+			{ type: 'stop_auto_run', sessionId: 'agent-123' },
+			'stop_auto_run_result'
+		);
+	});
+
+	it.each(['  ', 'npm test\nrm -rf x'])(
+		'refuses an unusable verify command (%j)',
+		async (verify) => {
+			const sendCommand = mockDesktop({ success: true });
+			await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true, verify }));
+			expect(sendCommand).not.toHaveBeenCalled();
+		}
+	);
 });

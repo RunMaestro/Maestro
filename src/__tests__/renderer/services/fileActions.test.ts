@@ -14,6 +14,7 @@ import {
 	fetchLocalFolderCopy,
 	openFileInDefaultApp,
 	openFileInMaestroBrowser,
+	openFileInObsidian,
 	openFolderInFileManager,
 	resolveOpenSource,
 	revealInFileManager,
@@ -395,5 +396,42 @@ describe('fetch progress and failure', () => {
 		expect(openPath).not.toHaveBeenCalled();
 		const toasts = useNotificationStore.getState().toasts;
 		expect(toasts.at(-1)).toMatchObject({ title: 'Open failed', message: 'Remote file not found' });
+	});
+});
+
+describe('openFileInObsidian', () => {
+	let openInObsidian: ReturnType<typeof vi.fn>;
+	const lastToast = () => useNotificationStore.getState().toasts.at(-1);
+
+	beforeEach(() => {
+		openInObsidian = vi.fn().mockResolvedValue({ root: '/vault', path: 'A.md' });
+		(window as any).maestro.dataview = { ...original.dataview, openInObsidian };
+	});
+
+	it('hands a local note over by its path', async () => {
+		await expect(openFileInObsidian({ path: '/vault/A.md' })).resolves.toBe(true);
+		expect(openInObsidian).toHaveBeenCalledWith({ filePath: '/vault/A.md' });
+	});
+
+	it('explains that a remote note cannot open here, and fetches no copy of it', async () => {
+		await expect(openFileInObsidian({ path: '/vault/A.md', sshRemoteId: 'r1' })).resolves.toBe(
+			false
+		);
+		expect(openInObsidian).not.toHaveBeenCalled();
+		expect(downloadRemoteFile).not.toHaveBeenCalled();
+		expect(lastToast()?.message).toContain('remote host');
+	});
+
+	it('shows why main refused, without the IPC wrapper', async () => {
+		openInObsidian.mockRejectedValue(
+			new Error(
+				"Error invoking remote method 'dataview:openInObsidian': Error: A.md is not in an Obsidian vault."
+			)
+		);
+		await expect(openFileInObsidian({ path: '/work/A.md' })).resolves.toBe(false);
+		expect(lastToast()).toMatchObject({
+			title: 'Cannot open in Obsidian',
+			message: 'A.md is not in an Obsidian vault.',
+		});
 	});
 });

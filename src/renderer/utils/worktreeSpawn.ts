@@ -22,8 +22,13 @@ import {
 	sessionOwnedByParent,
 } from './worktreeDedup';
 import { sanitizeGitBranchName } from '../../shared/gitUtils';
-import { isPairedStationSession, PAIRED_STATION_LOCAL_OP_UNAVAILABLE } from './sessionHelpers';
+import {
+	getSessionSshRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from './sessionHelpers';
 import { runWorktreeSetupScript } from './worktreeSetupScript';
+import { refuseAgentOutsideHost } from '../services/attachedHost';
 
 /**
  * TTL for the pre-`git worktree add` dedup mark. Sized to comfortably outlast a
@@ -36,17 +41,6 @@ import { runWorktreeSetupScript } from './worktreeSetupScript';
 const WORKTREE_SETUP_MARK_TTL_MS = 60000;
 
 /**
- * Get the SSH remote ID for a session, checking both runtime and config values.
- *
- * Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH
- * sessions, fall back to sessionSshRemoteConfig.remoteId. See CLAUDE.md "SSH
- * Remote Sessions".
- */
-function getSshRemoteId(session: Session): string | undefined {
-	return session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
-}
-
-/**
  * Spawn a worktree agent session and prepare config for dispatch.
  * Handles both 'create-new' (creates worktree on disk first) and
  * 'existing-closed' (worktree already on disk, just needs a session).
@@ -57,6 +51,7 @@ export async function spawnWorktreeAgentAndDispatch(
 	parentSession: Session,
 	config: BatchRunConfig
 ): Promise<string | null> {
+	if (refuseAgentOutsideHost()) return null;
 	if (isPairedStationSession(parentSession)) {
 		notifyToast({
 			color: 'orange',
@@ -67,7 +62,7 @@ export async function spawnWorktreeAgentAndDispatch(
 		});
 		return null;
 	}
-	const sshRemoteId = getSshRemoteId(parentSession);
+	const sshRemoteId = getSessionSshRemoteId(parentSession);
 	const target = config.worktreeTarget!;
 	let worktreePath: string;
 	let branchName: string;

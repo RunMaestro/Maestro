@@ -30,6 +30,8 @@ import {
 import { WEB_LOGIN_PATHS, WEB_LOGIN_WS_CLOSE_CODE } from '../shared/webLogin';
 import { ACP_CONNECTION_CHECK_MAX_MS } from '../shared/acp/connection-check';
 import { SQLITE_EXPORT_TIMEOUT_MS } from '../shared/sqlite/query';
+import { GOAL_VERIFY_TIMEOUT_MS } from '../shared/goalDriven/goalVerification';
+import { SIDE_QUESTION_TIMEOUT_MS } from '../shared/sideQuestion';
 import { selectHostFolder, selectHostSaveFile } from './remote-file-dialog';
 import {
 	readClientViewState,
@@ -183,6 +185,7 @@ const BACKGROUND_CHANNELS = new Set([
 	'claude:usage:refresh-all',
 	'codex:usage:refresh-all',
 	'stats:record-image-annotation',
+	'stats:record-pianola',
 	'stats:record-query',
 	'stats:record-resilience',
 	'stats:record-session-closed',
@@ -236,6 +239,9 @@ function isUnpromptedInvoke(channel: string, args: readonly unknown[]): boolean 
 	if (UNPROMPTED_SUBMISSION_CHANNELS.has(channel)) return true;
 	if (channel === 'pianola:memory')
 		return PIANOLA_MEMORY_READS.has((args[0] as { action?: string } | undefined)?.action ?? '');
+	// Quick Chat asks for the current state when it opens, and again after a reconnect.
+	if (channel === 'quickChat:command')
+		return (args[0] as { type?: string } | undefined)?.type === 'sync';
 	return (
 		channel === 'settings:set' &&
 		typeof args[0] === 'string' &&
@@ -371,6 +377,13 @@ function requestTimeoutMs(channel: string): number {
 	}
 	// Main stops waiting for a slow agent at its own limits; leave room for the reply.
 	if (channel === 'agents:checkAcpConnection') return ACP_CONNECTION_CHECK_MAX_MS + 30_000;
+	// One-shot turns main stops at its own timeout (a /btw answer, a tab name, a
+	// summary); leave room for the reply.
+	if (channel === 'sideQuestion:ask') return SIDE_QUESTION_TIMEOUT_MS + 30_000;
+	// Main stops a verify command at its own limit; a hosted agent's host adds time to answer.
+	if (channel === 'autorun:runVerifyCommand') return GOAL_VERIFY_TIMEOUT_MS + 2 * 60_000;
+	if (channel === 'tabNaming:generateTabName') return BRIDGE_MUTATION_TIMEOUT_MS + 30_000;
+	if (channel === 'context:groomContext') return 6 * 60_000;
 	return isSubmissionChannel(channel) ? BRIDGE_MUTATION_TIMEOUT_MS : BRIDGE_READ_TIMEOUT_MS;
 }
 

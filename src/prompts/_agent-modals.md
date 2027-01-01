@@ -28,15 +28,16 @@ A modal takes the user's attention, so it must earn it. One per task is usual. N
 {{MAESTRO_CLI_PATH}} modal open tuner --title "Tune the retry policy" --html-file ./tuner.html --size lg
 {{MAESTRO_CLI_PATH}} modal update release-check --body-file ./report-2.json
 {{MAESTRO_CLI_PATH}} modal inspect release-check --output ./check.png   # look at what you made
-{{MAESTRO_CLI_PATH}} modal result pick-db --json                        # kept for an hour after it ends
-{{MAESTRO_CLI_PATH}} modal list
+{{MAESTRO_CLI_PATH}} modal result pick-db --json                        # kept for a day after it ends
+{{MAESTRO_CLI_PATH}} modal list --recent                                 # the open ones, and those that ended in the last day
+{{MAESTRO_CLI_PATH}} modal reopen release-check                          # bring an ended one back
 {{MAESTRO_CLI_PATH}} modal close release-check
 ```
 
 - **Content:** exactly one of `--body` / `--body-file` (blocks, as JSON), `--markdown` / `--markdown-file`, or `--html-file`.
 - **Size:** `--size sm|md|lg|xl|full`. The default is `md`. The height follows the content. A short form is `sm`; a table or a chart grid is `lg`.
 - **Buttons:** `--action id:Label[:tone]`, up to five, with a tone of `primary`, `neutral`, or `danger`. The first one is primary unless you say otherwise. A `neutral` button skips validation, so use it for "Skip". Without any, a form gets Submit and a report gets Done. Name the outcome: "Use Postgres" is better than "OK".
-- **It waits its turn.** A modal never covers another one and never comes up while the user is typing. Until then the user sees a notice they can click.
+- **It waits its turn.** A modal never covers another one and never comes up while the user is typing. Until then the user sees a notice they can click. If they dismiss the notice or set the modal aside, it stays open and is counted in the Left Bar.
 
 ### Getting the answer
 
@@ -50,6 +51,8 @@ A modal takes the user's attention, so it must earn it. One per task is usual. N
 | 5         | `--timeout` passed. The modal is still open, and the answer can still come   |
 
 A dismissed modal and a report the user finished reading send no message.
+
+The user can reopen a modal for a day after it ends (Quick Actions -> **Agent Modals**), so an answer can come after a dismissal, and a changed answer can come after the first one. Act on the newest. Use `modal reopen` only when the user asks for a modal back. An HTML page starts again from `maestro.data`; a blocks form starts from the last answer.
 
 ## Blocks: the default
 

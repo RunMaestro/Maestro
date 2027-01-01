@@ -43,7 +43,11 @@ import { migrateWindowStateToMultiWindow } from './migrations/multi-window-state
 import { readExistingAgentIds } from '../window-state-persistence';
 import { trackStoreWrites } from './write-tracker';
 import { cacheStoreReads } from './cached-reads';
-import { deferStoreWrites, type DeferredWriteStore } from './deferred-writes';
+import {
+	captureParsedDocument,
+	deferStoreWrites,
+	type DeferredWriteStore,
+} from './deferred-writes';
 
 /**
  * `deserialize` hook for the store named `name` under `cwd`.
@@ -75,21 +79,12 @@ function createCapturedStore<T extends Record<string, any>>(
 	},
 	storeDir: string
 ): { store: Store<T>; initialDocument: Record<string, unknown> } {
-	const baseDeserialize = deserializeStoreJson<T>(options.name, storeDir);
-	let capturedParsed: Record<string, unknown> | null = null;
-	let captureActive = true;
-	const deserialize = (value: string): T => {
-		const parsed = baseDeserialize(value);
-		if (captureActive) {
-			capturedParsed = parsed as Record<string, unknown>;
-		}
-		return parsed;
-	};
+	const capture = captureParsedDocument(deserializeStoreJson<T>(options.name, storeDir));
 	const store = new Store<T>({
 		...options,
-		deserialize,
+		deserialize: capture.deserialize,
 	});
-	captureActive = false;
+	const capturedParsed: Record<string, unknown> | null = capture.take();
 
 	// Mirror conf's constructor merge (`Object.assign(plain, defaults, fileStore)`),
 	// cloning nested default values so read-only deepFreeze never freezes shared

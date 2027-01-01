@@ -20,6 +20,14 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
+const tunnels = vi.hoisted(() => ({
+	configureBrowserTunnels: vi.fn(),
+	prepareBrowserPartition: vi.fn(async () => ({ route: 'local' as const })),
+	retryBrowserTunnel: vi.fn(async () => ({ route: 'local' as const })),
+	fetchBrowserPartitionIcon: vi.fn(async () => null),
+}));
+vi.mock('../../../../main/browser-tunnel', () => tunnels);
+
 interface FakeIpcEvent {
 	sender: { getType: () => string };
 }
@@ -39,6 +47,7 @@ describe('browser-session IPC handlers', () => {
 	};
 
 	const ipc = createIpcMainHarness(ipcMain);
+	const safeSend = vi.fn();
 
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -54,10 +63,26 @@ describe('browser-session IPC handlers', () => {
 			mockTabSession as unknown as Electron.Session
 		);
 
-		registerBrowserSessionHandlers();
+		registerBrowserSessionHandlers({ safeSend });
 
 		expect(ipc.has('browser:clearSessionData')).toBe(true);
 		handler = ipc.get('browser:clearSessionData') as unknown as ClearSessionDataHandler;
+	});
+
+	it('routes a tab for the app window and for a web client, never for a page or a foreign partition', async () => {
+		const prepare = ipc.get('browser:tunnelPrepare') as unknown as (
+			event: object,
+			partition: unknown
+		) => Promise<unknown>;
+		const partition = 'persist:maestro-browser-session-sess-1';
+		await expect(prepare(windowEvent, partition)).resolves.toEqual({ route: 'local' });
+		await expect(prepare({ type: 'bridge' }, partition)).resolves.toEqual({ route: 'local' });
+		expect(tunnels.prepareBrowserPartition).toHaveBeenCalledTimes(2);
+
+		const guest = { sender: { getType: () => 'webview' } };
+		expect(() => prepare(guest, partition)).toThrow(/Not allowed/);
+		expect(() => prepare(windowEvent, 'persist:evil')).toThrow(/Invalid/);
+		expect(tunnels.prepareBrowserPartition).toHaveBeenCalledTimes(2);
 	});
 
 	it('clears storage data AND cache for a valid persistent browser-tab partition', async () => {

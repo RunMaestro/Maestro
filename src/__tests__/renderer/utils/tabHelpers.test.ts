@@ -79,12 +79,15 @@ import {
 	findNextUnreadSession,
 	findPreviousUnreadSession,
 	resolveQueuedItemTarget,
+	markOrphanRunningQueuedItem,
 	markTabRunningQueuedItem,
 	isSoleAiTabReplacement,
 	aiTabRowStatus,
 	groupHasUnreadTabs,
 	computeUnreadGroupIds,
 	computeQueuedTabIds,
+	restoreOrphanedTab,
+	findChatTab,
 	settleTabThinkingState,
 	settleAgentStateFromTabs,
 	syncAgentStateToTabs,
@@ -231,6 +234,51 @@ describe('tabHelpers', () => {
 			const session = createMockSession({ ...tabs(), activeTabId: 'closed-by-a-peer' });
 
 			expect(getValidTabSelection(session).activeTabId).toBe('ai-1');
+		});
+
+		// On Web-Desktop the desktop performs every close, so the browser learns of
+		// its own close here. It must land where closeTab() lands on the desktop.
+		describe('when the AI tab in front was closed', () => {
+			const strip = (overrides: Partial<Session> = {}) =>
+				createMockSession({
+					...tabs(),
+					aiTabs: ['a', 'b', 'c', 'd'].map((id) => createMockTab({ id })),
+					unifiedTabOrder: [
+						{ type: 'ai', id: 'a' },
+						{ type: 'ai', id: 'b' },
+						{ type: 'file', id: 'file-1' },
+						{ type: 'ai', id: 'c' },
+						{ type: 'ai', id: 'd' },
+					],
+					inputMode: 'ai',
+					...overrides,
+				});
+			const without = (session: Session, ...ids: string[]): Session => ({
+				...session,
+				aiTabs: session.aiTabs.filter((tab) => !ids.includes(tab.id)),
+			});
+
+			it.each(['a', 'b', 'c', 'd'])('lands where a desktop close of "%s" lands', (id) => {
+				const before = strip({ activeTabId: id });
+				const desktop = closeTab(before, id)!.session;
+				const selection = getValidTabSelection(without(before, id), before);
+
+				expect(selection.activeFileTabId ?? null).toBe(desktop.activeFileTabId ?? null);
+				if (!desktop.activeFileTabId) expect(selection.activeTabId).toBe(desktop.activeTabId);
+				expect(selection.inputMode).toBe(desktop.inputMode);
+			});
+
+			it('skips neighbors that closed in the same update', () => {
+				const before = strip({ activeTabId: 'd', filePreviewTabs: [] });
+
+				expect(getValidTabSelection(without(before, 'c', 'd'), before).activeTabId).toBe('b');
+			});
+
+			it('keeps the file tab in front when only the remembered AI tab closed', () => {
+				const before = strip({ activeTabId: 'd', activeFileTabId: 'file-1' });
+
+				expect(getValidTabSelection(without(before, 'd'), before).activeFileTabId).toBe('file-1');
+			});
 		});
 
 		it('drops a file, browser or terminal selection whose tab is gone', () => {
@@ -1027,6 +1075,38 @@ describe('tabHelpers', () => {
 			expect(result!.session.unifiedTabOrder).toEqual([{ type: 'ai', id: 'mock-generated-id' }]);
 		});
 
+		describe('replacement tab defaults', () => {
+			afterEach(() => {
+				useSettingsStore.setState({ defaultSaveToHistory: true, defaultShowThinking: 'off' });
+			});
+
+			const closeLastTab = (closing: Partial<AITab> = {}) => {
+				const tab = createMockTab({ id: 'tab-1', ...closing });
+				const session = createMockSession({
+					aiTabs: [tab],
+					activeTabId: 'tab-1',
+					unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
+				});
+				return closeTab(session, 'tab-1')!;
+			};
+
+			it.each([true, false])('honors defaultSaveToHistory = %s', (defaultSaveToHistory) => {
+				useSettingsStore.setState({ defaultSaveToHistory });
+				expect(closeLastTab().session.aiTabs[0].saveToHistory).toBe(defaultSaveToHistory);
+			});
+
+			it('honors defaultShowThinking', () => {
+				useSettingsStore.setState({ defaultShowThinking: 'sticky' });
+				expect(closeLastTab().session.aiTabs[0].showThinking).toBe('sticky');
+			});
+
+			it('leaves an explicit History off on the closed tab alone', () => {
+				useSettingsStore.setState({ defaultSaveToHistory: true });
+				const { session } = closeLastTab({ saveToHistory: false });
+				expect(session.closedTabHistory[0].tab.saveToHistory).toBe(false);
+			});
+		});
+
 		it('maintains max 25 items in closed tab history', () => {
 			const existingHistory: ClosedTab[] = Array.from({ length: 25 }, (_, i) => ({
 				tab: createMockTab({ id: `old-tab-${i}` }),
@@ -1279,6 +1359,31 @@ describe('tabHelpers', () => {
 				expect(result!.session.executionQueue[0].tabId).toBe('tab-1');
 				expect(result!.session.orphanedThinkingTabs ?? []).toHaveLength(0);
 			});
+		});
+
+		it('lands on the tiled group to the left of the closed tab', () => {
+			const session = createMockSession({
+				aiTabs: [createMockTab({ id: 'tiled' }), createMockTab({ id: 'closing' })],
+				activeTabId: 'closing',
+				tabGroups: [
+					{
+						id: 'g1',
+						name: 'Group',
+						createdAt: 0,
+						focusedPaneId: 'leaf-1',
+						layout: { kind: 'leaf', id: 'leaf-1', tab: { type: 'ai', id: 'tiled' } },
+					},
+				],
+				unifiedTabOrder: [
+					{ type: 'group', id: 'g1' },
+					{ type: 'ai', id: 'closing' },
+				],
+			});
+
+			const result = closeTab(session, 'closing', false);
+
+			expect(result!.session.activeGroupId).toBe('g1');
+			expect(result!.session.activeTabId).toBe('tiled');
 		});
 	});
 
@@ -3892,7 +3997,108 @@ describe('tabHelpers', () => {
 		);
 	});
 
+	describe('a tab id is open or parked, never both', () => {
+		const row = (id: string) => ({ id, timestamp: 1, source: 'stdout' as const, text: id });
+		const both = (overrides: Partial<Session> = {}) =>
+			createMockSession({
+				state: 'busy',
+				busySource: 'ai',
+				aiTabs: [
+					createMockTab({ id: 'other' }),
+					createMockTab({ id: 'dup', state: 'idle', logs: [row('asked'), row('canceled')] }),
+				],
+				activeTabId: 'other',
+				orphanedThinkingTabs: [
+					createMockTab({
+						id: 'dup',
+						state: 'busy',
+						thinkingStartTime: 5,
+						logs: [row('asked'), row('reply')],
+					}),
+				],
+				...overrides,
+			});
+
+		it('closing a tab replaces a parked copy of it', () => {
+			const session = both();
+			session.aiTabs[1] = { ...session.aiTabs[1], state: 'busy', thinkingStartTime: 9 };
+			const closed = closeTab(session, 'dup')!.session;
+			expect(closed.aiTabs.map((tab) => tab.id)).toEqual(['other']);
+			expect(closed.orphanedThinkingTabs?.map((tab) => tab.thinkingStartTime)).toEqual([9]);
+			expect(closed.orphanedThinkingTabs?.[0].logs.map((log) => log.id)).toEqual([
+				'asked',
+				'reply',
+				'canceled',
+			]);
+		});
+
+		it('restoring a parked tab that is open folds it into the open one', () => {
+			const { tab, session } = restoreOrphanedTab(both(), 'dup')!;
+			expect(session.aiTabs.map((t) => t.id)).toEqual(['other', 'dup']);
+			expect(session.orphanedThinkingTabs).toBeUndefined();
+			expect(session.activeTabId).toBe('dup');
+			// The running turn and every row of both copies survive.
+			expect(tab).toBe(session.aiTabs[1]);
+			expect(tab).toMatchObject({ state: 'busy', thinkingStartTime: 5 });
+			expect(tab.logs.map((log) => log.id)).toEqual(['asked', 'reply', 'canceled']);
+		});
+
+		it('takes the settings the running turn was sent with over from the parked copy', () => {
+			const session = both();
+			session.aiTabs[1] = { ...session.aiTabs[1], turnModel: 'opus', turnEffort: 'high' };
+			session.orphanedThinkingTabs![0] = {
+				...session.orphanedThinkingTabs![0],
+				turnProvider: 'claude-code',
+				turnModel: 'haiku',
+				turnEffort: undefined,
+			};
+			const { tab } = restoreOrphanedTab(session, 'dup')!;
+			expect(tab).toMatchObject({ turnProvider: 'claude-code', turnModel: 'haiku' });
+			expect(tab.turnEffort).toBeUndefined();
+		});
+
+		it('does not bring back a row the user deleted from either copy', () => {
+			const session = both();
+			session.aiTabs[1] = {
+				...session.aiTabs[1],
+				logs: [row('canceled')],
+				deletedEntryIds: ['asked'],
+			};
+			session.orphanedThinkingTabs![0].deletedEntryIds = ['canceled'];
+			const { tab } = restoreOrphanedTab(session, 'dup')!;
+			expect(tab.logs.map((log) => log.id)).toEqual(['reply']);
+			expect(tab.deletedEntryIds).toEqual(['canceled', 'asked']);
+		});
+
+		it('settling the turn leaves one idle tab', () => {
+			const queued = { id: 'q', timestamp: 1, tabId: 'dup', type: 'message', text: 'next' };
+			const settled = settleTabThinkingState(both({ executionQueue: [queued] as never }), 'dup');
+			expect(settled.aiTabs.map((tab) => tab.state)).toEqual(['idle', 'idle']);
+			expect(settled.orphanedThinkingTabs).toBeUndefined();
+			expect(settled.state).toBe('idle');
+		});
+
+		it('finds the copy that is running its turn', () => {
+			expect(findChatTab(both(), 'dup')?.state).toBe('busy');
+		});
+	});
+
 	describe('reopening a tab that was closed mid-turn', () => {
+		it('leaves no closed-tab entry behind when the parked tab is opened again', () => {
+			const running = createMockTab({ id: 'closed', state: 'busy', agentSessionId: null });
+			const open = createMockSession({
+				aiTabs: [createMockTab({ id: 'other' }), running],
+				activeTabId: 'closed',
+			});
+			const session = addAiTabToUnifiedHistory(closeTab(open, 'closed')!.session, running, 1);
+
+			const restored = restoreOrphanedTab(session, 'closed')!.session;
+
+			expect(restored.aiTabs.map((tab) => tab.id)).toEqual(['other', 'closed']);
+			expect(restored.closedTabHistory).toEqual([]);
+			expect(restored.unifiedClosedTabHistory).toEqual([]);
+		});
+
 		const closedMidTurn = () => {
 			const tab = createMockTab({ id: 'closed', state: 'busy', thinkingStartTime: 5 });
 			const session = createMockSession({
@@ -5781,6 +5987,32 @@ describe('tabHelpers', () => {
 		});
 	});
 
+	describe('markOrphanRunningQueuedItem', () => {
+		it('starts the turn on the named tab only, and ends the error it was left with', () => {
+			const agentError = {
+				type: 'unknown' as const,
+				message: 'failed',
+				recoverable: true,
+				agentId: 'claude-code',
+				timestamp: 1,
+			};
+			const orphans = [
+				createMockTab({ id: 't1', state: 'idle', logs: [], agentError }),
+				createMockTab({ id: 't2', state: 'idle', logs: [], agentError }),
+			];
+			const item: QueuedItem = { id: 'q1', tabId: 't1', type: 'message', text: 'go', timestamp: 1 };
+			const [started, other] = markOrphanRunningQueuedItem(
+				orphans,
+				't1',
+				item,
+				createMockSession({ orphanedThinkingTabs: orphans })
+			);
+			expect(started).toMatchObject({ state: 'busy', agentError: undefined });
+			expect(started.logs.map((log) => log.text)).toEqual(['go']);
+			expect(other).toBe(orphans[1]);
+		});
+	});
+
 	describe('markTabRunningQueuedItem', () => {
 		// Parity R26: on a desktop host, a Federation client's message takes the id it named
 		// (`TurnInput.entryId`), read as a headless host reads it.
@@ -6479,6 +6711,29 @@ describe('settleTabThinkingState', () => {
 		expect(result.busySource).toBeUndefined();
 	});
 
+	it('leaves what the retired tab wrote after the close in its closed-tab entry', () => {
+		const row = (id: string) => ({ id, timestamp: 1, source: 'stdout' as const, text: id });
+		const closed = createMockTab({ id: 'gone', state: 'busy', logs: [row('before')] });
+		const session = addAiTabToUnifiedHistory(
+			createMockSession({
+				state: 'busy',
+				busySource: 'ai',
+				aiTabs: [createMockTab({ id: 't1', state: 'idle' })],
+				orphanedThinkingTabs: [{ ...closed, logs: [row('before'), row('after')] }],
+			}),
+			closed,
+			0
+		);
+
+		const result = settleTabThinkingState(session, 'gone');
+
+		expect(result.orphanedThinkingTabs).toBeUndefined();
+		expect(result.unifiedClosedTabHistory[0].tab).toMatchObject({
+			state: 'idle',
+			logs: [{ id: 'before' }, { id: 'after' }],
+		});
+	});
+
 	it('keeps the agent busy for an orphan that is not the one being settled', () => {
 		const session = createMockSession({
 			state: 'busy',
@@ -6638,6 +6893,15 @@ describe('syncAgentStateToTabs', () => {
 		expect(syncAgentStateToTabs(error)).toBe(error);
 		expect(syncAgentStateToTabs(shell)).toBe(shell);
 		expect(syncAgentStateToTabs(playbook)).toBe(playbook);
+	});
+
+	it('keeps an agent that waits for an answer waiting while its tab is busy', () => {
+		const asking = createMockSession({
+			state: 'waiting_input',
+			aiTabs: [createMockTab({ id: 't1', state: 'busy' })],
+		});
+
+		expect(syncAgentStateToTabs(asking)).toBe(asking);
 	});
 });
 

@@ -22,7 +22,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseJsonWithBom } from '../../jsonUtils';
-import { BOOTSTRAP_STORE_FILE, isValidSyncPath } from '../../syncPath';
+import { BOOTSTRAP_STORE_FILE, isValidSyncPath, PARKED_TRANSCRIPTS_DIR } from '../../syncPath';
 import {
 	resolveProductionDataDir,
 	resolveUserDataDir,
@@ -66,6 +66,8 @@ export interface MaestroPaths {
 	statsFile: string;
 	groupChatsDir: string;
 	sessionImagesDir: string;
+	/** Files of the transcripts idle hidden tabs parked (`store/parked-transcripts.ts`). */
+	parkedTranscriptsDir: string;
 	cliServerFile: string;
 }
 
@@ -144,6 +146,7 @@ export function resolveMaestroPaths(options: ResolveMaestroPathsOptions = {}): M
 		statsFile: path.join(userDataDir, 'stats.db'),
 		groupChatsDir: path.join(syncDir, GROUP_CHATS_DIR_NAME),
 		sessionImagesDir: path.join(syncDir, 'session-images'),
+		parkedTranscriptsDir: path.join(syncDir, PARKED_TRANSCRIPTS_DIR),
 		cliServerFile: path.join(userDataDir, 'cli-server.json'),
 	};
 }

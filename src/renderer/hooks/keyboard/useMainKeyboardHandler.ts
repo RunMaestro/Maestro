@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session, AITab } from '../../types';
 import { moveActiveUnifiedTabToEdge, toggleReadOnlyModeFields } from '../../utils/tabHelpers';
+import { toggleWizardThinking } from '../../services/wizardControl';
 import { cycleTabThinkingMode } from '../../services/tabThinkingMode';
 import {
 	resolveActiveTabRef,
@@ -14,13 +15,13 @@ import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { reopenDesktopTabIfNeeded } from '../../services/desktopTabClose';
 import { isPromptLinksEnabled, openPromptLinks } from '../../services/promptLinks';
+import { canOpenSeasonReview } from '../../utils/seasonReviewAvailability';
 import { requestEditLastQueuedMessage } from '../../services/editQueuedMessage';
 import { requestOpenStagedImagesOrganizer } from '../../services/stagedImagesOrganizer';
 import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
 import { openLastAutoRunProgramme } from '../../services/autoRunProgramme';
 import { toggleAllUnreadFilters } from '../../services/unreadFilters';
 import { toggleInAppToasts } from '../../services/inAppToasts';
-import { openWaitingAgentModal } from '../../services/agentModals';
 import { toggleCurtains } from '../../services/curtains';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { getGitShortcutActions } from '../../services/gitShortcutActions';
@@ -862,7 +863,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				trackShortcut('curtains');
 			} else if (ctx.isShortcut(e, 'agentModals')) {
 				e.preventDefault();
-				openWaitingAgentModal();
+				useModalStore.getState().openModal('agentModals');
 				trackShortcut('agentModals');
 			} else if (ctx.isShortcut(e, 'didYouKnow')) {
 				e.preventDefault();
@@ -879,6 +880,17 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('linkStation');
 				trackShortcut('linkFederationStation');
+			} else if (ctx.isShortcut(e, 'remoteDesktopAccess') && !isWebDesktop()) {
+				e.preventDefault();
+				useModalStore.getState().openModal('remoteDesktopAccess');
+				trackShortcut('remoteDesktopAccess');
+			} else if (
+				ctx.isShortcut(e, 'seasonReview') &&
+				canOpenSeasonReview(useSettingsStore.getState().encoreFeatures)
+			) {
+				e.preventDefault();
+				useModalStore.getState().openModal('seasonReview');
+				trackShortcut('seasonReview');
 			} else if (ctx.isShortcut(e, 'clearAllNotifications')) {
 				e.preventDefault();
 				useNotificationStore.getState().clearToasts();
@@ -1781,20 +1793,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 							(tab: AITab) => tab.id === activeSession!.activeTabId
 						);
 						if (thinkingTab?.wizardState?.isActive) {
-							updateActiveSessionAiTab((tab) =>
-								tab.wizardState
-									? {
-											...tab,
-											wizardState: {
-												...tab.wizardState,
-												showWizardThinking: !tab.wizardState.showWizardThinking,
-												thinkingContent: !tab.wizardState.showWizardThinking
-													? ''
-													: tab.wizardState.thinkingContent,
-											},
-										}
-									: tab
-							);
+							toggleWizardThinking(activeSession!.id, thinkingTab.id);
 						} else if (thinkingTab) {
 							// The same write the Thinking pill makes, so a hosted tab's host gets it too.
 							cycleTabThinkingMode(activeSession!.id, thinkingTab.id);

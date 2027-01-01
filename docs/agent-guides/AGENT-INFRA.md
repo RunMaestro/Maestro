@@ -185,7 +185,7 @@ Four shapes that cover most CLIs. The definitions file has the rest.
 - No `batchModePrefix` - `--print` is part of base `args`
 - fullAccessArgs: `['--dangerously-skip-permissions']` (not in the base args, so Standard and Read-Only turns never carry it)
 - resumeArgs: `(id) => ['--resume', id]`
-- readOnlyArgs: `['--permission-mode', 'plan']`
+- readOnlyArgs: `['--permission-mode', 'plan']` plus one `--disallowedTools=` each for `Bash`, `PowerShell` and `Monitor`
 - modelArgs: `(id) => ['--model', id]`
 
 **Codex** args: `[]` (interactive mode has no base args)
@@ -205,7 +205,7 @@ Four shapes that cover most CLIs. The definitions file has the rest.
 - batchModePrefix: `['run']`
 - jsonOutputArgs: `['--format', 'json', '--thinking']`
 - resumeArgs: `(id) => ['--session', id]`
-- readOnlyArgs: `['--agent', 'plan']`
+- readOnlyArgs: `['--agent', 'plan']`, with `readOnlyEnvOverrides` denying that agent the shell, edits and subagents
 - modelArgs: `(id) => ['--model', id]`
 - imageArgs: `(path) => ['-f', path]`
 - Note: No `promptArgs` - prompt is positional. `noPromptSeparator` is NOT set on OpenCode (it uses the default `--` separator; see comment in definitions.ts)
@@ -216,7 +216,7 @@ Four shapes that cover most CLIs. The definitions file has the rest.
 - batchModeArgs: `['--skip-permissions-unsafe']`
 - jsonOutputArgs: `['-o', 'stream-json']`
 - resumeArgs: `(id) => ['-s', id]`
-- readOnlyArgs: `[]` (exec is read-only by default)
+- readOnlyArgs: `['--disabled-tools=Execute']` (exec has no file-writing tools by default; this turns the shell off)
 - modelArgs: `(id) => ['-m', id]`
 - imageArgs: `(path) => ['-f', path]`
 - workingDirArgs: `(dir) => ['--cwd', dir]`
@@ -889,11 +889,13 @@ First decide whether the agent needs its own provider at all: see [Protocol Prov
 
 Reuse `src/shared/maestro-lib/translation/index.ts`: `TranslationRegistry`, `TranslationAdapter`, `planTranslation`, `applyTranslation`, `recoverTranslation`, `reconcileConversation`, `collectTranslationResources` and `planResourceProjections`. Register native adapters in `translation/adapters.ts` and keep versions/directions in renderer-safe `translation/support.ts`; the provider picker reads the same declarations. The canonical atomic writer and Codex RPC now live in `maestro-lib/storage/` and `maestro-lib/codex/`; existing main imports are compatibility exports, not separate implementations. Native History parsers share `parseNativeLines` without using flattened display messages as transport.
 
+Adapters declare `minVersion` and `testedVersions`; directions declare `sourceMinVersion`, `destinationMinVersion`, `sourceTestedVersions` and `destinationTestedVersions`. Reuse `translationVersionLimitation()` for every version check. Invalid semver and versions below the minimum block with `unknown-version`; versions at or above the minimum outside the tested list warn with `untested-version`, naming the installed and tested versions. Untested versions keep a plan unverified even for a certified direction. Record/schema validation remains unchanged.
+
 Shared native extraction blocks duplicate calls/results, results preceding their calls, missing tool linkage and invalid tool message roles. Preserve parallel-call ordering and original bytes; never replay tools or reorder history to force a native projection.
 
 The host `src/main/provider-translation-service.ts` resolves actual accounts, versions, local project ownership and live source processes. `window.maestro.agents.translateProvider` carries `TranslationRequest` actions `plan/apply/status/recover/rollback`; Edit Agent and CLI remote updates both use `src/renderer/services/providerTranslation.ts`. Persist only migration references, minimal native mappings and queue provenance on Session; private raw archives/checkpoints stay in app-local `provider-translations`. Preserve `providerSessions`, all tabs/histories, drafts and queue, and hold new turns through staging/commit recovery. `commitTranslationSession` rejects changed native source IDs in open/closed tabs and the saved inventory before returning the new agent state; already applied destination mappings remain idempotent.
 
-Knowledge projection is project scope plus exact selected user resources. Use the shared launch binding and existing Memory Viewer; exclude global generated memory, credentials and account databases. Skills/subagents retain original bytes and unsupported execution metadata with limitations, and incompatible definitions are not installed natively. Claude Code 2.1.296/2.1.302 ↔ Codex 0.162.1/0.163.0 declarations remain unverified overall. Live checks on 2.1.302/0.163.0 verified native conversation recall and carried resource reads; execution continuity and repeated incremental synchronization remain uncertified. See [the full contract and adapter example](../../PROVIDER-SUPPORT.md#provider-translation-contract).
+Knowledge projection is project scope plus exact selected user resources. Use the shared launch binding and existing Memory Viewer; exclude global generated memory, credentials and account databases. Skills/subagents retain original bytes and unsupported execution metadata with limitations, and incompatible definitions are not installed natively. Every declared direction remains unverified overall. Live checks on 2.1.302/0.163.0 and 2.1.358/0.180.0 verified native conversation recall and carried resource reads; execution continuity and repeated incremental synchronization remain uncertified. See [the full contract and adapter example](../../PROVIDER-SUPPORT.md#provider-translation-contract).
 
 Native writes/injection reuse `assertTranslationTarget` to reject parent symlink escapes. Resource collection archives links to unselected bodies without importing them. The journal's staged `destinationObserved` hashes survive commit recovery; later native edits/turns must not become the imported baseline. The host requires recovery/rollback of unfinished operations before a new plan/apply and resolves status from the persisted operation ID.
 
@@ -964,8 +966,16 @@ The preload API is `src/main/preload/process.ts`.
 
 These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
 
+#### Spawning and stopping agents (process, SSH, env, prompts)
+
+- **Project memory and files a switched agent's provider must be told about:** `buildProjectKnowledge()`, `bindProjectKnowledge()`, `projectKnowledgePrompt()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `resolveProjectMemory()` in `src/shared/maestro-lib/translation/resources.ts`
+- **Args an env var switches on or off (Claude's `Monitor` denial), and the env a spawn inherits:** `envGatedArgs` on the agent definition, `applyAgentConfigOverrides()`, `gatedDefaultEnvVars()`, `inheritedSpawnEnv()` in `src/shared/maestro-lib/launch/agent-args.ts`
+- **Spawning an agent turn that keeps the computer awake until it exits:** `spawnTurn()`, `holdAwakeForTurn()` in `src/main/ipc/handlers/process/spawn-turn.ts`
+- **Saving an agent's resolved Claude mode (`claudeInteractive`) from a process id:** `writeClaudeInteractiveState()` in `src/main/ipc/handlers/process/persist-claude-interactive-mode.ts`; `agentIdFromProcessSessionId()` in `src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`
+
 #### Providers, accounts, and auth
 
+- **Continuing the provider session of a wizard's previous message:** `wizardSessionToResume()`, `recordWizardTurn()` in `src/renderer/utils/wizardContinuation.ts`
 - **A provider that belongs to an Encore Feature (`acp`):** `enabledProviderIds()`, `enabledProviders()`, `isProviderEnabled()`, `providerDisabledReason()` in `src/shared/providerEncoreGate.ts`; `usePickableProviderIds()` in `src/renderer/hooks/agent/usePickableProviderIds.ts`
 - **Known ACP agents, and the `acpPresetId` an agent may store:** `ACP_PRESETS`, `getAcpPreset()`, `acpPresetDescription()`, `acpPresetLaunchFields()`, `acpPresetIdFor()`, `acpPresetProblem()` in `src/shared/acp/presets.ts`
 - **The protocol steps of an ACP turn:** `connectAcpClient()`, `initializeAcpAgent()`, `openAcpSession()`, `submitAcpPrompt()`, `cancelAcpPrompt()` in `src/shared/maestro-lib/harness/acp/client.ts`; `askAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts`
@@ -1005,6 +1015,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Whether a provider has a CLI turn, or a program of its own:** `cliTransportRefusal()`, `isNativeOnlyProvider()` in `src/shared/maestro-lib/providers/native-control.ts`; `hasOwnBinary()` in `src/shared/maestro-lib/providers/definitions.ts`
 - **Whether a provider can be started on this machine:** `canStartProvider()` in `src/shared/maestro-lib/providers/native-control.ts`
 - **Sending waiting startup retries once an account signs in:** `retryStartupOutagesNow()` in `src/renderer/stores/retryStore.ts`; `sharesProviderAccount()` in `src/renderer/stores/authOutageStore.ts`
+- **Provider translation version compatibility:** `translationVersionLimitation()` in `src/shared/maestro-lib/translation/support.ts`
 - **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`
 - **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`
 - **Parsing a Codex assistant directive:** `parseCodexDirective()`, `findCodexDirectives()`, `KNOWN_CODEX_DIRECTIVES` in `src/shared/codexDirectives.ts`; U+E200 content references via `findCodexContentReferences()`, `KNOWN_CODEX_CONTENT_REFERENCES`
@@ -1012,4 +1023,37 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Acting on a clicked Codex followup chip:** `requestCodexFollowup()`, `resolveCodexFollowup()`, `codexDirectivesLiveForSource()` in `src/renderer/services/codexFollowup.ts`, drawn by `FollowupChip`
 - **Codex Cyber Access Program (Daybreak) and model compatibility:** `codexModelStatus()`, `filterModelsForCyberProgram()`, `describeHiddenCodexModels()`, `describeCodexModelIssue()`, `describeCodexModelReroute()` in `src/shared/codexCyberAccess.ts`, `readCodexAccountAccess()` in `src/main/agents/codex-model-access.ts`
 - **The Daybreak switch and per-model Daybreak support (every Codex model picker):** `describeCodexDaybreak()` in `src/shared/codexCyberAccess.ts`, `useCodexDaybreak()` in `src/renderer/hooks/agent/useCodexDaybreak.ts`, `pickTabModel()`, `setTabDaybreak()` in `src/renderer/services/codexDaybreak.ts`
+- **OpenCode effort levels (`provider/model#variant` on 2.x, `--variant` on 1.x):** `withEffortSupport()`, `getOpenCodeEffortSupport()` in `src/shared/maestro-lib/launch/opencode-effort.ts`, over `openCodeModelEffortArgs()`, `splitOpenCodeVariant()`, `hasPerModelEffort()` in `src/shared/opencodeModelVariant.ts`
 - **Antigravity models and per-model efforts:** `parseAntigravityModelList()`, `resolveAntigravitySelection()`, `resolveAntigravityModelEffortArgs()`, `readAntigravityModelEffortArgs()`, `antigravitySdkSelection()`, `parseAntigravityUnknownModel()` in `src/shared/antigravityModels.ts`
+
+#### Providers, accounts, and auth
+
+- **Native Pianola question cores:** `extractQuestionCores()` in `src/shared/pianola/pianola-awaiting-detector.ts`
+
+- **Claude Code's memory folder for a project:** `resolveClaudeMemoryPath()`, `discoverClaudeMemoryRoot()` in `src/shared/maestro-lib/translation/memory.ts`, `resolveConfigDirKeyFromEnv()` in `src/shared/maestro-lib/launch/interactive-mode.ts`
+- **Which Hermes home (profile) an agent runs in:** `resolveHermesHome()`, `scanHermesProfileFlag()` in `src/shared/maestro-lib/providers/hermes-home.ts`
+- **Discovering a project's Claude Code skills:** `discoverClaudeSkills()` in `src/shared/maestro-lib/agents/claude-skills.ts`
+- **Agent display name:** `getAgentDisplayName()` in `src/shared/agentMetadata.ts`
+- **Whether a recorded pid is still that process (PID reuse):** `probeProcess(identity)`, `currentProcessIdentity()` in `src/shared/processIdentity.ts`
+- **A small JSON file several processes rewrite (CLI + desktop):** `withFileLockSync(lockPath, fn)`, `atomicWriteFileSync()`, `isTransientFsError()`, `isWindowsBusyRefusal()` in `src/shared/crossProcessLock.ts`
+- **Switching the account an agent runs as:** `accountSwitchBlocker()`, `buildSwitchableAccounts()`, `accountSwitchEnv()` in `src/shared/providerAccountSwitch.ts`; `switchAgentAccount()` in `src/renderer/services/agentAccountSwitch.ts`; `carryProviderSession()` in `src/main/agents/provider-account-switch.ts`
+- **Two-letter labels for a set of agents:** `buildAgentInitials(agents)`, `agentInitialCandidates(name)` in `src/shared/agentInitials.ts`
+- **Installing a missing provider CLI / telling "not installed" from "crashed":** `getAgentInstallInfo()`, `getAgentInstallCommand()`, `classifyMissingBinary()`, `classifyAgentErrorMissingBinary()`, `agentNotInstalledMessage()`, `agentCliLabel()` in `src/shared/agentInstall.ts`
+- **Detecting or installing an agent's CLI where the agent runs:** `useRemoteAgentDetection()` in `src/renderer/hooks/agent/useRemoteAgentDetection.ts`; `agentInstallPlatform()` in `src/shared/agentInstall.ts`; `loginTerminalSshConfig(session)` in `src/renderer/components/LoginTerminal.tsx`
+- **Which providers a user can pick:** `AGENT_PICKER_META`, `PICKABLE_AGENT_IDS`, `getAgentPickerMeta()`, `AGENT_AUTOSELECT_ORDER` in `src/shared/agentMetadata.ts`
+- **"Show only providers this machine can run":** `filterToAvailableProviders()`, `providerLocationLabel()` in `src/renderer/utils/providerAvailability.ts`, rendered by `<ProviderAvailabilityBar>`
+- **Whether a provider can read images:** `agentCanReadImages()`, `agentIdCanReadImages()`, `PROVIDER_IMAGE_MEDIA_TYPES`, `isProviderImageMediaType()` in `src/shared/maestro-lib/providers/capabilities.ts`
+- **Which provider account an agent runs as:** `resolveAgentProfile()`, `resolveAgentAccountKey()`, `effectiveAgentCustomEnvVars()`, `resolveAgentBillingCredential()`, `isImplicitDefaultProfile()` in `src/shared/providerProfiles.ts`; `useProviderProfiles()` in `src/renderer/hooks/stats/useProviderProfiles.ts`
+- **Naming an agent's provider account on a surface about that one agent:** `profileAccountShortLabel()`, `isImplicitDefaultProfile()` in `src/shared/providerProfiles.ts`
+- **An agent's model list, and refreshing it:** `discoverAgentModels()` in `src/main/agents/model-discovery.ts`; `refreshModels()` on `useAgentModelEffortOptions()`; `MODELS_REFRESHED_CHANNEL` in `src/shared/agentModelsRefresh.ts`
+- **Which provider CLIs are detected, and re-checking:** `detectProviders()`, `refreshProviders()` in `src/main/agents/provider-detection.ts`; rows via `toDetectedProviderRows()` in `src/shared/detectedProviders.ts`
+- **Which account dirs exist for a provider (main):** `getProviderAccountDirs(toolType, options?)` in `src/main/agents/provider-account-dirs.ts`
+- **Keeping a user's OpenCode deny rules over Maestro's auto-approve:** `withOpenCodeUserDenyRules()` in `src/main/agents/opencode-config.ts`; `composeOpencodeAutoApproveConfig()`, `collectOpencodeDenyRules()`, `OPENCODE_AUTO_APPROVE_CONFIG_CONTENT` in `src/shared/opencodePermissions.ts`
+- **OpenCode config paths and JSONC (`opencode.json` / `opencode.jsonc`):** `withOpenCodeJsoncVariants()`, `stripJsonc()` in `src/main/agents/opencode-config.ts`
+- **Which account dir an agent runs under:** `resolveAgentAccountDir()`, `resolveAgentEnvValue()` in `src/shared/agentAccountDir.ts` (store-reading wrappers in `src/main/agents/provider-account-dirs.ts`)
+- **Naming the account a login acts on:** `<AccountPill>`, `ghAccountLabel()` in `src/renderer/components/ui/AccountPill.tsx`; `parseGhActiveAccount()` in `src/main/utils/ghErrors.ts`
+- **Whether a login flow can fix an auth failure:** `classifyCredentialKind()`, `credentialKindBlocksLogin()`, `providerAuthKey()` in `src/shared/providerAuthIdentity.ts`
+- **Typing a login command into a shell:** `formatAgentLoginCommand()`, `loginShellSyntaxFor()` in `src/shared/agentMetadata.ts`
+- **Which provider generates a synopsis:** `synopsisProviderChoice()`, `pickFirstAvailableProvider()` in `src/shared/directorNotesProvider.ts`; `resolveSynopsisProvider()` in `src/main/utils/director-notes-provider.ts`
+- **Changing an agent's provider:** `switchAgentProvider()`, `switchTabProvider()`, `resolveTurnProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `swapProviderOverrides()` in `src/shared/maestro-lib/agents/providerOverrides.ts`
+- **A Claude cyber-safeguard refusal and the account's Cyber Verification Program (CVP) status:** `parseClaudeCyberRefusal()`, `describeClaudeCyberRefusal()` in `src/shared/claudeCyberRefusal.ts`, shown through the optional `AgentOutputParser.extractNotice()` hook.

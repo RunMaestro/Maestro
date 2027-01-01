@@ -10,7 +10,6 @@
 
 import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
 import { openRandomDidYouKnowTip } from '../services/didYouKnow';
-import { openWaitingAgentModal } from '../services/agentModals';
 import { openLastAutoRunProgramme } from '../services/autoRunProgramme';
 import type { CueModalData, ModalId } from '../stores/modalStore';
 import { useModalStore } from '../stores/modalStore';
@@ -28,6 +27,7 @@ import {
 	isUsageDashboardTabAvailable,
 	loadUsageDashboardTabData,
 } from '../components/UsageDashboard/availableTabs';
+import { openQuickChat } from '../services/openQuickChat';
 import { isPromptLinksEnabled, openPromptLinks } from '../services/promptLinks';
 import type { SettingsTab, UsageDashboardViewMode } from '../types';
 
@@ -67,10 +67,6 @@ export function openUiSurface(
 		case 'did-you-know':
 			openRandomDidYouKnowTip();
 			return { ok: true };
-		case 'agent-modals': {
-			const refusal = openWaitingAgentModal();
-			return refusal ? { ok: false, error: refusal } : { ok: true };
-		}
 		case 'auto-run-programme':
 			// The modal needs a run; the service finds the newest one, or says
 			// there is none.
@@ -142,15 +138,9 @@ export function openUiSurface(
 			}
 			openModal('usageDashboard');
 			return { ok: true };
-		case 'quick-chat': {
-			// A separate window owned by the main process, and only the Electron
-			// app has one: the web-desktop bridge exposes no Quick Chat window.
-			const quickChat = isWebDesktop() ? undefined : window.maestro?.quickChat;
-			if (!quickChat)
-				return { ok: false, error: 'Quick Chat is only available in the desktop app' };
-			void quickChat.window('show');
+		case 'quick-chat':
+			openQuickChat();
 			return { ok: true };
-		}
 		case 'throughput-gauge':
 			// A floating card, not a modal: show it through its own store. Showing
 			// never moves focus, so the user keeps typing where they were.
@@ -191,6 +181,13 @@ export function openUiSurface(
 			else useModalStore.getState().openModal('feedback');
 			return { ok: true };
 		}
+		case 'remote-desktop-access':
+			// Approving a device is for the person at the desktop app.
+			if (isWebDesktop()) {
+				return { ok: false, error: 'Remote Desktop Access is available only in the desktop app' };
+			}
+			openModal('remoteDesktopAccess');
+			return { ok: true };
 		default:
 			// Surfaces with no data payload open generically - one line here beats
 			// a switch arm per modal that would drift as the registry grows.

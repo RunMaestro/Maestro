@@ -1647,6 +1647,7 @@ export const AGENT_EDITABLE_KEYS: ReadonlySet<string> = new Set([
 	'acpPresetId',
 	'bookmarked',
 	'sessionKind',
+	'remoteBrowserTunnel',
 	// Validated by `runSettingsProblem()`.
 	...AGENT_RUN_SETTINGS,
 ]);
@@ -1696,6 +1697,9 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
 		put('harnessControlMode', 'harnessControlMode', patch.harnessControlMode);
 	if (patch.acpPresetId !== undefined) put('acpPresetId', 'acpPresetId', patch.acpPresetId);
 	if (patch.sessionKind !== undefined) put('sessionKind', 'sessionKind', patch.sessionKind);
+	if (patch.remoteBrowserTunnel !== undefined) {
+		put('remoteBrowserTunnel', 'remoteBrowserTunnel', patch.remoteBrowserTunnel);
+	}
 	for (const key of runSettingsIn(patch)) put(key, key, patch[key]);
 	return { fields, patch: out };
 }
@@ -1734,6 +1738,10 @@ export function applyAgentConfigPatch(
 	) {
 		return invalid("Invalid value for field 'sessionKind'");
 	}
+	const tunnel = patch.remoteBrowserTunnel;
+	if (tunnel !== undefined && tunnel !== null && typeof tunnel !== 'boolean') {
+		return invalid("Invalid value for field 'remoteBrowserTunnel'");
+	}
 	const runProblem = runSettingsProblem(patch, agent.toolType);
 	if (runProblem) return invalid(runProblem);
 	const presetProblem = acpPresetProblem(patch.acpPresetId, agent.toolType);
@@ -1751,6 +1759,7 @@ export function applyAgentConfigPatch(
 		if (key === 'customEffort' && typeof value === 'string') value = value.trim() || null;
 		if (key === 'harnessControlMode' && value === 'current') value = null;
 		if (key === 'sessionKind' && value === 'agent') value = null;
+		if (key === 'remoteBrowserTunnel' && value === true) value = null;
 		if (key === 'customEnvVars' && keepEnv) {
 			value = withKeptEnvVars(value as Record<string, string> | null, agent.customEnvVars, keepEnv);
 		}

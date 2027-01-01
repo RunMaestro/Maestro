@@ -74,30 +74,20 @@ import {
 import { noteBlockedTabDispatched, sharesProviderAccount } from './authOutageStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
-import type { AgentError, LogEntry, QueuedItem, Session } from '../types';
+import type { AgentError, AITab, LogEntry, QueuedItem, Session } from '../types';
 import { failedHostedTurnItem } from '../services/hostedLinkLoss';
 import { hostedTargetOf } from '../services/hostedTurns';
 import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
-import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
 import { isArchivedConversation } from '../utils/studioThreads';
 import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
+import { isQueueHeldForQuit } from './quitWhenIdleStore';
 
 // ============================================================================
 // Types
 // ============================================================================
 
 export type RetryStatus = 'scheduled' | 'in-flight';
-
-/**
- * How the retry re-runs the failed work:
- *  - `resend` - interactive turn: replay the snapshotted QueuedItem through
- *    `processQueuedItem`.
- *  - `batch-resume` - an Auto Run batch owns the turn: the batch loop is parked
- *    at its error-resolution await, so we resume it (goal-based or spec-driven
- *    alike) via the registered resumer instead of resending a prompt.
- */
-export type RetryMode = 'resend' | 'batch-resume';
 
 /**
  * What drives an entry: one of the backoff strategies, or `context-compaction`,
@@ -130,7 +120,6 @@ export interface RetryEntry {
 	 */
 	outageId: string;
 	strategy: RetryEntryStrategy;
-	mode: RetryMode;
 	status: RetryStatus;
 	/** 0-indexed count of the NEXT resend (0 = first retry). */
 	attempt: number;
@@ -534,9 +523,6 @@ async function forgetPersistedSnapshot(key: string): Promise<void> {
 	writePersistedSnapshots(next);
 }
 
-/** Re-exported for App and tests that register batch resumers through this module. */
-export { registerBatchResumer };
-
 /** Supplies `ProcessQueuedItemDeps` for replays, registered once by `useQueueProcessing`. */
 let dispatchDepsProvider: (() => ProcessQueuedItemDeps) | null = null;
 
@@ -838,7 +824,6 @@ export function scheduleRetryForError(
 	tabId: string,
 	error: AgentError,
 	opts?: {
-		batch?: boolean;
 		/**
 		 * Replaces the tab's existing retry: ends the prior outage as recovered with this patch
 		 * and starts a fresh outage at attempt 0 in a single write of the retry map.
@@ -846,8 +831,7 @@ export function scheduleRetryForError(
 		freshOutage?: Partial<OutageRecord>;
 	}
 ): boolean {
-	if (!opts?.batch && scheduleContextCompaction(sessionId, tabId, error, opts?.freshOutage ?? null))
-		return true;
+	if (scheduleContextCompaction(sessionId, tabId, error, opts?.freshOutage ?? null)) return true;
 
 	const strategy = resolveStrategy(sessionId, error);
 	if (!strategy) return false;
@@ -863,17 +847,13 @@ function armRetry(
 	tabId: string,
 	error: AgentError,
 	strategy: RetryStrategy,
-	opts?: { batch?: boolean; freshOutage?: Partial<OutageRecord>; delayMs?: number }
+	opts?: { freshOutage?: Partial<OutageRecord>; delayMs?: number }
 ): boolean {
-	const mode: RetryMode = opts?.batch ? 'batch-resume' : 'resend';
 	const key = keyFor(sessionId, tabId);
+	const heldSnapshot = snapshots.get(key);
 
-	if (mode === 'resend' && !snapshots.has(key)) {
+	if (!heldSnapshot) {
 		logger.warn('[retry] No prompt snapshot to resend; falling back to modal', undefined, { key });
-		return false;
-	}
-	if (mode === 'batch-resume' && !getBatchResumer()) {
-		logger.warn('[retry] No batch resumer registered; falling back', undefined, { key });
 		return false;
 	}
 
@@ -893,25 +873,23 @@ function armRetry(
 			: computeNextRetryAt(strategy, error, attempt, now);
 
 	clearTimer(key);
-	const heldSnapshot = mode === 'resend' ? snapshots.get(key) : undefined;
 	const entry: RetryEntry = {
 		sessionId,
 		tabId,
 		key,
 		outageId,
 		strategy,
-		mode,
 		status: 'scheduled',
 		attempt,
 		startedAt,
 		nextRetryAt,
 		lastMessage: error.message,
-		heldItemId: heldSnapshot?.item.id,
+		heldItemId: heldSnapshot.item.id,
 		...(continueAfterSleep && { continueAfterSleep: true }),
 	};
 	setRetry(key, entry);
 
-	if (heldSnapshot) holdFailedItemInQueue(sessionId, tabId, heldSnapshot.item);
+	holdFailedItemInQueue(sessionId, tabId, heldSnapshot.item);
 	startProviderWatch(key, sessionId);
 
 	patchOutageRecord(outageId, {
@@ -949,16 +927,15 @@ function armRetry(
 export function scheduleHarnessRulesRetry(
 	sessionId: string,
 	tabId: string,
-	error: AgentError,
-	opts?: { batch?: boolean }
+	error: AgentError
 ): boolean {
 	const existing = getRetry(keyFor(sessionId, tabId));
 	if (existing) {
 		if (existing.status !== 'scheduled') return false;
-		retryNow(sessionId, tabId);
+		retryEarly(sessionId, tabId);
 		return true;
 	}
-	return armRetry(sessionId, tabId, error, 'availability', { batch: opts?.batch, delayMs: 0 });
+	return armRetry(sessionId, tabId, error, 'availability', { delayMs: 0 });
 }
 
 /**
@@ -970,7 +947,11 @@ function replayItem(entry: RetryEntry, item: QueuedItem): QueuedItem {
 	const resumed = entry.continueAfterSleep ? withSleepContinuation(item) : item;
 	const session = getSessionById(entry.sessionId);
 	if (!session) return resumed;
-	const tab = session.aiTabs?.find((t) => t.id === entry.tabId);
+	// A tab closed mid-turn is parked in orphanedThinkingTabs and keeps its own
+	// model and effort there.
+	const tab =
+		session.aiTabs?.find((t) => t.id === entry.tabId) ??
+		session.orphanedThinkingTabs?.find((t) => t.id === entry.tabId);
 	return { ...resumed, turnSettings: captureQueuedTurnSettings(tab, session) };
 }
 
@@ -1079,8 +1060,23 @@ function endBlockedResend(entry: RetryEntry, item: QueuedItem, reason: ReplayBlo
 	finishRetryEntry(entry, 'stopped');
 }
 
-/** Fire a scheduled retry now: mark in-flight and re-run the failed work. */
-async function fireRetry(key: string): Promise<void> {
+/** How long a retry held by a deferred quit waits before it looks again. */
+const QUIT_HOLD_RECHECK_MS = 1000;
+
+/**
+ * Whether "Quit after active agents finish" holds an automatic retry of `session`. The prompt then
+ * stays in the saved queue for the next launch, and a cancelled quit lets the retry go on. A hosted
+ * agent's turn runs on its host, where it outlives the quit, so its retry still goes.
+ */
+function isRetryHeldForQuit(session: Session | undefined): boolean {
+	return isQueueHeldForQuit() && !hostedTargetOf(session);
+}
+
+/**
+ * Fire a scheduled retry now: mark in-flight and re-run the failed work. `byUser` is a click on
+ * Try Now, which starts the turn even while a deferred quit holds the queues, as Force Send does.
+ */
+async function fireRetry(key: string, { byUser = false } = {}): Promise<void> {
 	const entry = getRetry(key);
 	if (!entry) {
 		removeEntry(key);
@@ -1094,7 +1090,12 @@ async function fireRetry(key: string): Promise<void> {
 
 	// Wait for an in-flight provider account switch to finish copying transcripts.
 	if (isAccountSwitchInFlight(entry.sessionId)) {
-		scheduleTimer(key, ACCOUNT_SWITCH_HOLD_MS);
+		scheduleTimer(key, ACCOUNT_SWITCH_HOLD_MS, () => void fireRetry(key, { byUser }));
+		return;
+	}
+
+	if (!byUser && isRetryHeldForQuit(liveSession)) {
+		scheduleTimer(key, QUIT_HOLD_RECHECK_MS);
 		return;
 	}
 
@@ -1104,21 +1105,22 @@ async function fireRetry(key: string): Promise<void> {
 
 	logger.info('[retry] Re-running failed work', undefined, {
 		key,
-		mode: entry.mode,
 		strategy: entry.strategy,
 		attempt: entry.attempt,
 	});
 
 	try {
-		if (entry.mode === 'batch-resume') {
-			const resumer = getBatchResumer();
-			if (resumer) resumer(entry.sessionId);
-			else removeEntry(key);
-			return;
-		}
 		if (entry.compaction && !entry.compaction.compacted) {
 			const compacted = await compactBeforeResend(key, entry);
 			if (!compacted) return;
+			// The quit can be armed while the compaction runs.
+			const current = getRetry(key);
+			if (!byUser && current && isRetryHeldForQuit(getSessionById(entry.sessionId))) {
+				settleTab(entry.sessionId, entry.tabId);
+				setRetry(key, { ...current, status: 'scheduled' });
+				scheduleTimer(key, QUIT_HOLD_RECHECK_MS);
+				return;
+			}
 		}
 		const snapshot = snapshots.get(key);
 		if (!snapshot) {
@@ -1198,7 +1200,6 @@ function scheduleContextCompaction(
 		key,
 		outageId: generateId(),
 		strategy: 'context-compaction',
-		mode: 'resend',
 		status: 'scheduled',
 		attempt: 0,
 		startedAt: now,
@@ -1393,13 +1394,23 @@ export function cancelContextCompaction(sessionId: string, tabId?: string): numb
 	return ended;
 }
 
-/** Fire a `'scheduled'` retry immediately (ignores `'in-flight'` entries). */
-export function retryNow(sessionId: string, tabId: string): void {
+/** Fire a `'scheduled'` retry ahead of its countdown (ignores `'in-flight'` entries). */
+function fireScheduledRetry(sessionId: string, tabId: string, byUser: boolean): void {
 	const key = keyFor(sessionId, tabId);
 	const entry = getRetry(key);
 	if (!entry || entry.status !== 'scheduled') return;
 	clearTimer(key);
-	void fireRetry(key);
+	void fireRetry(key, { byUser });
+}
+
+/** The user's Try Now: fires even while a deferred quit holds the queues. */
+export function retryNow(sessionId: string, tabId: string): void {
+	fireScheduledRetry(sessionId, tabId, true);
+}
+
+/** Maestro's own early retry, once what the turn waited for is back. A deferred quit holds it. */
+export function retryEarly(sessionId: string, tabId: string): void {
+	fireScheduledRetry(sessionId, tabId, false);
 }
 
 /**
@@ -1425,7 +1436,7 @@ function fireScheduledRetries(cause: OutageCause, matches: (entry: RetryEntry) =
 	for (const entry of Object.values(retries)) {
 		if (entry.status !== 'scheduled' || outages[entry.outageId]?.cause !== cause) continue;
 		if (!matches(entry)) continue;
-		retryNow(entry.sessionId, entry.tabId);
+		retryEarly(entry.sessionId, entry.tabId);
 		fired += 1;
 	}
 	return fired;
@@ -1827,6 +1838,22 @@ export function settleRetryOnHost(
 	return true;
 }
 
+/**
+ * End this tab's outage because the host had the kept message all along (its turn still runs there,
+ * or its answer is in the transcript), and take the outage's card out of the transcript. Nothing was
+ * lost or sent, so the card has nothing to tell, and a link that drops often (a sleeping laptop's
+ * dark wakes) would otherwise leave one behind per drop (#2498).
+ */
+export function settleAnsweredRetryOnHost(sessionId: string, tabId: string): void {
+	const outageId = getRetryEntry(sessionId, tabId)?.outageId;
+	if (!outageId || !settleRetryOnHost(sessionId, tabId)) return;
+	updateAiTab(sessionId, tabId, (tab) =>
+		tab.logs.some((entry) => entry.retryOutageId === outageId)
+			? { ...tab, logs: tab.logs.filter((entry) => entry.retryOutageId !== outageId) }
+			: tab
+	);
+}
+
 /** End an `'in-flight'` retry as `'failed'` when the resend fails with a non-retryable error. */
 export function failInFlightRetry(sessionId: string, tabId: string, message: string): void {
 	const entry = getRetry(keyFor(sessionId, tabId));
@@ -1864,13 +1891,33 @@ function dropRecoveredFailureText(sessionId: string, tabId: string, outageId: st
 
 /** Drop the tab's `agentError` after a retry succeeds, if it still matches `retriedMessage`. */
 function clearTabAgentError(sessionId: string, tabId: string, retriedMessage: string): void {
-	const tab = getSessionAiTab(sessionId, tabId);
-	if (!tab?.agentError || tab.agentError.message !== retriedMessage) return;
+	const session = getSessionById(sessionId);
+	const tab =
+		session?.aiTabs?.find((t) => t.id === tabId) ??
+		session?.orphanedThinkingTabs?.find((t) => t.id === tabId);
+	if (!tab?.agentError) return;
 
+	// agent-error fires BEFORE process-exit, so if the resend failed with a
+	// non-retryable error the tab already carries that NEW error by the time we
+	// get here. Clearing it would swallow the failure the user still has to deal
+	// with. A repeat of the same retryable error reschedules instead of settling,
+	// so a mismatch here means a genuinely different failure - leave it alone.
+	if (tab.agentError.message !== retriedMessage) return;
+
+	const withoutError = (t: AITab): AITab => (t.id === tabId ? { ...t, agentError: undefined } : t);
 	updateSessionWith(sessionId, (s) => ({
 		...s,
-		...(s.state === 'error' ? { state: 'idle' as const, agentError: undefined } : {}),
-		aiTabs: mapSessionTab(s.aiTabs, tabId, { agentError: undefined }),
+		// The blocking session-level error state belongs to the modal path; a
+		// recovered outage never entered it, but clear it defensively so a stale
+		// banner can't outlive the outage that raised it. Only when this tab owns
+		// it: a parked tab's recovery must not clear another tab's error.
+		...(s.state === 'error' && s.agentErrorTabId === tabId
+			? { state: 'idle' as const, agentError: undefined }
+			: {}),
+		aiTabs: s.aiTabs.map(withoutError),
+		...(s.orphanedThinkingTabs && {
+			orphanedThinkingTabs: s.orphanedThinkingTabs.map(withoutError),
+		}),
 	}));
 }
 

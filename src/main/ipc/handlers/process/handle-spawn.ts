@@ -16,6 +16,7 @@ import { RESTART_COMMITTED_SPAWN_ERROR } from '../../../process-manager/constant
 import { AgentDetector } from '../../../agents';
 import { checkBinaryExists, checkCustomPath } from '../../../agents/path-prober';
 import { withOpenCodeUserDenyRules } from '../../../agents/opencode-config';
+import { withEffortSupport } from '../../../agents/opencode-effort';
 import { resolveMaestroCliScriptPath } from '../../../cue/cue-cli-executor';
 import { hostCallerRuns } from '../../../agent-run/caller-identity';
 import { getAutoRunStateTracker } from '../../../autorun/autorun-state-tracker';
@@ -101,6 +102,7 @@ import {
 	buildAgentArgs,
 	applyAgentConfigOverrides,
 	getContextWindowValue,
+	inheritedSpawnEnv,
 } from '../../../utils/agent-args';
 import { requireProcessManager, requireDependency } from '../../../utils/ipcHandler';
 import { getPrompt } from '../../../prompt-manager';
@@ -119,12 +121,16 @@ import { observePathRemote } from '../../../utils/remote-fs';
 import { isExpectedSessionReadError } from '../../../utils/session-read-errors';
 import { isExpectedRemoteError } from '../../../storage/remote-error-utils';
 import type { SshRemoteConfig } from '../../../../shared/types';
-import { powerManager } from '../../../power-manager';
 import { MaestroSettings } from '../persistence';
 import { getDefaultShell } from '../../../stores/defaults';
 import { sanitizeClaudeTranscriptBeforeApiResume } from './claude-transcript-sanitize';
 import { findOwningSessionRecord, resolveClaudeSpawnContext } from './resolve-claude-spawn-context';
 import { resolveCodexSpawnTransport } from './resolve-codex-spawn-transport';
+import {
+	bindProjectKnowledge,
+	projectKnowledgePrompt,
+	readProjectKnowledge,
+} from '../../../../shared/maestro-lib/translation/knowledge-binding';
 import { resolveHarnessControlSpawnMode } from './resolve-harness-control-mode';
 import {
 	buildNativeAcpBaseArgs,
@@ -133,6 +139,7 @@ import {
 	nativeRpcProtocol,
 } from '../../../../shared/maestro-lib/providers/native-control';
 import {
+	isMaestroPBinaryPath,
 	mergeClaudeSpawnEnvLayers,
 	type ClaudeSpawnEnvLayers,
 } from '../../../agents/claudeSpawnCore';
@@ -140,6 +147,7 @@ import { resolveConfigDirKey } from '../../../stores/claudeUsageStore';
 import { hasStandardApprovalChannel } from '../../../../shared/agentMetadata';
 import { applyLocalInteractiveSpawnDecision } from './apply-local-interactive-spawn';
 import { persistClaudeInteractiveMode } from './persist-claude-interactive-mode';
+import { holdAwakeForTurn } from './spawn-turn';
 import { wrapSpawnForSsh } from './wrap-spawn-for-ssh';
 import {
 	createSshRemoteStoreAdapter,
@@ -228,6 +236,32 @@ export interface SpawnHandlerDependencies {
 }
 
 /**
+ * The full env a local Windows agent is spawned with, so PATH covers every
+ * binary location.
+ *
+ * The expanded env carries every INHERITED variable, and custom vars are applied
+ * after the global shell layer. An inherited copy of a key the global layer sets
+ * would therefore beat it, which no other platform does (and which sent the
+ * API-resume sanitizer, keyed off the global CLAUDE_CONFIG_DIR, to a different
+ * transcript than claude used). Drop those inherited copies so the global value
+ * wins. PATH stays expanded.
+ */
+function expandWindowsAgentEnv(
+	customEnvVars: Record<string, string> | undefined,
+	globalShellEnvVars: Record<string, string>
+): Record<string, string> {
+	const explicitKeys = new Set(Object.keys(customEnvVars ?? {}).map((k) => k.toUpperCase()));
+	const globalKeys = new Set(Object.keys(globalShellEnvVars).map((k) => k.toUpperCase()));
+	return Object.fromEntries(
+		Object.entries(buildExpandedEnv(customEnvVars)).filter(([key, value]) => {
+			if (value === undefined) return false;
+			const upper = key.toUpperCase();
+			return upper === 'PATH' || explicitKeys.has(upper) || !globalKeys.has(upper);
+		})
+	) as Record<string, string>;
+}
+
+/**
  * Orchestrate a full agent/terminal spawn: resolve Claude mode, build args,
  * apply config overrides, wrap SSH, and delegate to ProcessManager.spawn().
  */
@@ -241,7 +275,6 @@ export async function handleProcessSpawn(
 		config.pianolaQueueItemId,
 		config.transcriptBoundaryId
 	);
-	config = prepareDrivenTurn(config);
 	const proofCleanup: { release?: () => void; privatePrompt?: boolean; notStarted: boolean } = {
 		notStarted: true,
 	};
@@ -467,6 +500,7 @@ async function handleProcessSpawnImpl(
 	const getStoredSessions = () =>
 		deps.sessionsStore.get('sessions', []) as Array<
 			SavedAcpAgent & {
+				projectKnowledge?: unknown;
 				isPianola?: boolean;
 				providerMigration?: import('../../../../shared/maestro-lib/translation/types').ProviderMigrationState;
 				aiTabs?: Array<{ id?: string; agentSessionId?: string | null }>;
@@ -616,6 +650,13 @@ async function handleProcessSpawnImpl(
 		isClaudeCode,
 		isSshEnabled,
 	} = claudeContext;
+	// Read from the saved record, like the Codex transport below. A utility turn
+	// on another provider is not the agent, so it gets none.
+	const knowledgeAgent = getStoredSessions().find((session) => session?.id === baseSessionId);
+	const projectKnowledge =
+		knowledgeAgent?.toolType === config.toolType && !isSshEnabled
+			? readProjectKnowledge(knowledgeAgent.projectKnowledge)
+			: undefined;
 	const codexTransport = resolveCodexSpawnTransport(config, baseSessionId, deps.sessionsStore);
 	const ompWorkbenchEnabled = isEncoreFeatureEnabled(deps.settingsStore, 'ompWorkbench');
 	const ompWorkbenchSettings = ompWorkbenchEnabled
@@ -640,6 +681,9 @@ async function handleProcessSpawnImpl(
 	if (agent?.id === 'antigravity' && isReadOnly) {
 		harnessControlMode = 'current';
 	}
+	config = prepareDrivenTurn(config, { native: harnessControlMode === 'native' });
+	const drivenEffectivePermissionMode =
+		config.permissionMode ?? (config.readOnlyMode === true ? 'readonly' : undefined);
 	const ompWorkbenchWarmRpc =
 		isLocalWorkbenchNative &&
 		ompWorkbenchSettings?.warmRpc === true &&
@@ -649,7 +693,7 @@ async function handleProcessSpawnImpl(
 		ompWorkbenchSettings?.leanInteractiveWrapper === true &&
 		config.querySource === 'user';
 
-	let finalArgs = buildAgentArgs(agent, {
+	const buildArgsInput = {
 		baseArgs: config.args,
 		prompt: config.prompt,
 		forceBatchMode:
@@ -662,20 +706,37 @@ async function handleProcessSpawnImpl(
 		permissionMode: config.permissionMode,
 		agentSessionId: config.agentSessionId,
 		additionalDirectories: config.sessionAdditionalDirectories,
-	});
-
-	// Apply agent config options and session overrides (session-level wins).
-	const baseOverrideInput = {
-		agentConfigValues,
-		sessionCustomModel: config.sessionCustomModel,
-		sessionCustomEffort: config.sessionCustomEffort,
-		sessionCustomArgs: config.sessionCustomArgs,
-		sessionCustomEnvVars: config.sessionCustomEnvVars,
-		sessionCyberAccessProgram: config.sessionCyberAccessProgram,
 	};
-	const configResolution = applyAgentConfigOverrides(agent, finalArgs, baseOverrideInput);
-	finalArgs = configResolution.args;
-	const nativeOverrideInput = { ...baseOverrideInput, readOnlyMode: isReadOnly };
+
+	// Agent config options and session overrides (session-level wins). Read once:
+	// a quota replay may run minutes later and has to be the turn the user sent,
+	// not one built from settings they changed since.
+	// `agentBinary` is the binary before any TUI, shell or SSH transform further down.
+	const agentBinary =
+		config.sessionCustomPath ||
+		(invalidLocalCustomPath ? agent?.path : undefined) ||
+		config.command;
+	const overrideInput = await withEffortSupport(
+		config.toolType,
+		{ command: agentBinary, remote: isSshEnabled },
+		{
+			agentConfigValues,
+			sessionCustomModel: config.sessionCustomModel,
+			sessionCustomEffort: config.sessionCustomEffort,
+			sessionCustomArgs: config.sessionCustomArgs,
+			sessionCustomEnvVars: config.sessionCustomEnvVars,
+			sessionCyberAccessProgram: config.sessionCyberAccessProgram,
+			readOnlyMode: isReadOnly,
+			inheritedEnv: inheritedSpawnEnv({ remote: isSshEnabled, globalShellEnvVars }),
+		}
+	);
+	signal.throwIfAborted();
+	const configResolution = applyAgentConfigOverrides(
+		agent,
+		buildAgentArgs(agent, buildArgsInput),
+		overrideInput
+	);
+	let finalArgs = configResolution.args;
 	const useAntigravityAcp =
 		ompWorkbenchEnabled &&
 		harnessControlMode === 'native' &&
@@ -684,24 +745,26 @@ async function handleProcessSpawnImpl(
 		!isSshEnabled;
 	const nativeAcpBaseArgs = useAntigravityAcp
 		? buildAntigravityAcpArgs(
-				effectivePermissionMode,
+				drivenEffectivePermissionMode,
 				config.sessionAdditionalDirectories?.map((dir) => dir.path)
 			)
 		: harnessControlMode === 'native' && agent
-			? buildNativeAcpBaseArgs(agent, effectivePermissionMode)
+			? buildNativeAcpBaseArgs(agent, drivenEffectivePermissionMode)
 			: null;
 	// Antigravity ACP negotiates model & effort over ACP protocol methods, not CLI flags.
 	const nativeAcpArgs = nativeAcpBaseArgs
 		? useAntigravityAcp
 			? nativeAcpBaseArgs
-			: applyAgentConfigOverrides(agent, nativeAcpBaseArgs, nativeOverrideInput).args
+			: applyAgentConfigOverrides(agent, nativeAcpBaseArgs, overrideInput).args
 		: undefined;
 	const nativeRpcProtocolId =
 		(harnessControlMode === 'native' && agent ? nativeRpcProtocol(agent.id) : null) ?? undefined;
 	const nativeRpcBaseArgs =
-		nativeRpcProtocolId && agent ? buildNativeRpcBaseArgs(agent, effectivePermissionMode) : null;
-	const nativeRpcArgs = nativeRpcBaseArgs
-		? applyAgentConfigOverrides(agent, nativeRpcBaseArgs, nativeOverrideInput).args
+		nativeRpcProtocolId && agent
+			? buildNativeRpcBaseArgs(agent, drivenEffectivePermissionMode)
+			: null;
+	let nativeRpcArgs = nativeRpcBaseArgs
+		? applyAgentConfigOverrides(agent, nativeRpcBaseArgs, overrideInput).args
 		: undefined;
 
 	if (configResolution.modelSource === 'session' && config.sessionCustomModel) {
@@ -775,6 +838,7 @@ async function handleProcessSpawnImpl(
 			// Keep typed grants for planner validation even without a native arg builder.
 			// The final file replan below retains them through this captured input.
 			additionalDirectories: config.sessionAdditionalDirectories,
+			projectKnowledge,
 			prompt: placed
 				? applyCopilotPreamble(agent?.id ?? config.toolType, placed.prompt, copilotPreamble)
 				: config.prompt,
@@ -1101,7 +1165,20 @@ async function handleProcessSpawnImpl(
 	// the flag it bypasses permissions, so a Standard-mode turn would run every
 	// tool unasked. Not applicable to full/read-only modes or non-claude agents.
 	// ========================================================================
-	if (harnessControlMode !== 'native' && isClaudeCode && config.permissionMode === 'standard') {
+	const needsPermissionRelay =
+		harnessControlMode !== 'native' && isClaudeCode && config.permissionMode === 'standard';
+	// A relay token is bound to a single spawn, so each spawn prepares its own.
+	const preparePermissionRelay = () =>
+		preparePermissionRelayArgs({
+			sessionId: config.sessionId,
+			tabId: config.tabId,
+			userDataDir: app.getPath('userData'),
+			execPath: process.execPath,
+		});
+	const relayFailedMessage =
+		'Could not start the permission relay for Standard mode. ' +
+		'Switch to Full Access or Read-Only to continue.';
+	if (needsPermissionRelay) {
 		if (isSshEnabled) {
 			return refuseSpawn(
 				'Standard permission mode is not available for Claude Code over SSH. ' +
@@ -1117,39 +1194,30 @@ async function handleProcessSpawnImpl(
 		}
 		signal.throwIfAborted();
 		try {
-			const relayArgs = await preparePermissionRelayArgs({
-				sessionId: config.sessionId,
-				tabId: config.tabId,
-				userDataDir: app.getPath('userData'),
-				execPath: process.execPath,
-			});
-			finalArgs = [...finalArgs, ...relayArgs];
+			finalArgs = [...finalArgs, ...(await preparePermissionRelay())];
 		} catch (e) {
-			return refuseSpawn(
-				'Could not start the permission relay for Standard mode. ' +
-					'Switch to Full Access or Read-Only to continue.',
-				{
-					cleanup: true,
-					log: [
-						'Failed to prepare permission relay',
-						{ sessionId: config.sessionId, error: errorText(e) },
-					],
-				}
-			);
+			return refuseSpawn(relayFailedMessage, {
+				cleanup: true,
+				log: [
+					'Failed to prepare permission relay',
+					{ sessionId: config.sessionId, error: errorText(e) },
+				],
+			});
 		}
 	}
 
 	// A turn of Pianola's on Oh My Pi asks Maestro before each call, or it does not start.
 	if (config.toolType === 'omp' && isGuardedTurn(config.sessionId)) {
 		try {
-			finalArgs = [
-				...finalArgs,
-				...(await prepareToolGuardArgs({
-					sessionId: config.sessionId,
-					tabId: config.tabId,
-					userDataDir: app.getPath('userData'),
-				})),
-			];
+			const guardArgs = await prepareToolGuardArgs({
+				sessionId: config.sessionId,
+				tabId: config.tabId,
+				userDataDir: app.getPath('userData'),
+			});
+			finalArgs = [...finalArgs, ...guardArgs];
+			if (nativeRpcArgs) {
+				nativeRpcArgs = [...nativeRpcArgs, ...guardArgs];
+			}
 		} catch (e) {
 			return refuseSpawn('Pianola could not guard this turn, so it was not started.', {
 				cleanup: true,
@@ -1215,20 +1283,34 @@ async function handleProcessSpawnImpl(
 	// The rules live in applySystemPromptDelivery so Cue and Group Chat spawns
 	// deliver the prompt exactly the way an interactive tab does.
 	// ========================================================================
-	const delivered = await applySystemPromptDelivery({
-		args: finalArgs,
+	const systemPrompt = ompWorkbenchLeanWrapper ? undefined : config.appendSystemPrompt;
+	// A provider with a system-prompt flag takes the project knowledge there; the
+	// others carry it in the prompt. A prompt-file launch gets it from its plan.
+	const knowledgeInSystemPrompt =
+		!!agent?.capabilities?.supportsAppendSystemPrompt && !agent.promptFile;
+	const systemPromptInput = {
 		prompt: config.prompt,
-		systemPrompt: ompWorkbenchLeanWrapper ? undefined : config.appendSystemPrompt,
+		systemPrompt: knowledgeInSystemPrompt
+			? [systemPrompt, projectKnowledgePrompt(projectKnowledge)].filter(Boolean).join('\n\n') ||
+				undefined
+			: systemPrompt,
 		supportsAppendSystemPrompt: !!agent?.capabilities?.supportsAppendSystemPrompt,
-		isResume: !!config.agentSessionId,
 		isSshSession: !!config.sessionSshRemoteConfig?.enabled,
 		sessionId: config.sessionId,
 		agentId: agent?.id,
 		logContext: LOG_CONTEXT,
+	};
+	const delivered = await applySystemPromptDelivery({
+		...systemPromptInput,
+		args: finalArgs,
+		isResume: !!config.agentSessionId,
 	});
 	signal.throwIfAborted();
 	finalArgs = delivered.args;
-	let effectivePrompt = delivered.prompt;
+	let effectivePrompt =
+		knowledgeInSystemPrompt || agent?.promptFile
+			? delivered.prompt
+			: bindProjectKnowledge(delivered.prompt, projectKnowledge);
 	const systemPromptTempFile = delivered.tempFile;
 
 	// Copilot-CLI batch-mode preamble.
@@ -1387,10 +1469,7 @@ async function handleProcessSpawnImpl(
 	// so PATH and other environment variables are available. This ensures cross-platform
 	// compatibility and correct agent behavior.
 	// ========================================================================
-	let commandToSpawn =
-		config.sessionCustomPath ||
-		(invalidLocalCustomPath ? agent?.path : undefined) ||
-		config.command;
+	let commandToSpawn = agentBinary;
 	let argsToSpawn = finalArgs;
 	let useShell = false;
 	let sshRemoteUsed: SshRemoteConfig | null = null;
@@ -1426,26 +1505,9 @@ async function handleProcessSpawnImpl(
 	// On Windows (except SSH), always use shell execution for agents
 	// This avoids cmd.exe command line length limits (~8191 chars) which can cause
 	// "Die Befehlszeile ist zu lang" errors with long prompts
-	if (isWindows() && !config.sessionSshRemoteConfig?.enabled) {
-		// Use expanded environment with custom env vars to ensure PATH includes all binary locations
-		const expandedEnv = buildExpandedEnv(customEnvVarsToPass);
-		// The expanded env carries every INHERITED variable, and custom vars are
-		// applied after the global shell layer. An inherited copy of a key the
-		// global layer sets would therefore beat it, which no other platform
-		// does (and which sent the API-resume sanitizer, keyed off the global
-		// CLAUDE_CONFIG_DIR, to a different transcript than claude used). Drop
-		// those inherited copies so the global value wins. PATH stays expanded.
-		const explicitKeys = new Set(
-			Object.keys(customEnvVarsToPass ?? {}).map((k) => k.toUpperCase())
-		);
-		const globalKeys = new Set(Object.keys(globalShellEnvVars).map((k) => k.toUpperCase()));
-		customEnvVarsToPass = Object.fromEntries(
-			Object.entries(expandedEnv).filter(([key, value]) => {
-				if (value === undefined) return false;
-				const upper = key.toUpperCase();
-				return upper === 'PATH' || explicitKeys.has(upper) || !globalKeys.has(upper);
-			})
-		) as Record<string, string>;
+	const isLocalWindows = isWindows() && !config.sessionSshRemoteConfig?.enabled;
+	if (isLocalWindows) {
+		customEnvVarsToPass = expandWindowsAgentEnv(customEnvVarsToPass, globalShellEnvVars);
 
 		// Get the preferred shell for Windows (custom -> current -> PowerShell)
 		// PowerShell is preferred over cmd.exe to avoid command line length limits
@@ -1948,7 +2010,8 @@ async function handleProcessSpawnImpl(
 	// through maestro-p. If the wrapper exits with code 2 (Max-plan
 	// quota hit mid-turn), the controller re-spawns the same prompt
 	// under `claude --print` so the user sees one continuous response
-	// after a single visible mode switch.
+	// after a single visible mode switch. A refused spawn emits no exit and
+	// threw above, so a prompt is never left waiting on another turn's exit.
 	if (
 		claudeResolvedMode === 'interactive' &&
 		resolvedMaestroPBinPath &&
@@ -1957,25 +2020,21 @@ async function handleProcessSpawnImpl(
 		harnessControlMode !== 'native' &&
 		agent
 	) {
-		const replayPrompt = config.prompt ?? '';
-		const originalConfig = config;
-		const originalAgent = agent;
-		const originalEffectivePrompt = effectivePrompt;
-		const originalCustomEnvVars = effectiveCustomEnvVars;
-		const originalContextWindow = contextWindow;
-		// Snapshot the global shell vars at registration time so the replay
-		// spawn uses the same environment as the original turn even if settings
-		// change before the quota retry fires.
-		const originalGlobalShellEnvVars = globalShellEnvVars;
+		// maestro-p's claude, so the rerun is the same binary. Only a setup whose
+		// every path points at maestro-p leaves that name here.
+		const headlessCommand =
+			interactiveClaudeBinPath && !isMaestroPBinaryPath(interactiveClaudeBinPath)
+				? interactiveClaudeBinPath
+				: (agent.apiCommand ?? 'claude');
 
 		deps.interactiveReplayController.registerInteractiveReplay(config.sessionId, {
 			configDirKey: resolvedConfigDirKey,
-			prompt: replayPrompt,
-			buildApiSpawnConfig: async ({ prompt }): Promise<ProcessSpawnConfig | null> => {
+			prompt: config.prompt ?? '',
+			buildApiSpawnConfig: async (): Promise<ProcessSpawnConfig | null> => {
 				// Pull the freshest agentSessionId for this session/tab off the
 				// sessions store - maestro-p's session-id watcher may have stamped
 				// one between spawn and exit.
-				let freshAgentSessionId: string | undefined = originalConfig.agentSessionId;
+				let freshAgentSessionId: string | undefined = config.agentSessionId;
 				try {
 					const sessions = deps.sessionsStore.get('sessions', []) as Array<{
 						id?: string;
@@ -1985,9 +2044,9 @@ async function handleProcessSpawnImpl(
 					// replay config carries the `{agentId}-ai-{tabId}` spawn id, but
 					// sessions are keyed by the bare agent id. Strip the suffix or the
 					// owner lookup misses and we never pick up the fresh agentSessionId.
-					const ownerSessionId = originalConfig.sessionId.replace(REGEX_AI_SUFFIX, '');
+					const ownerSessionId = config.sessionId.replace(REGEX_AI_SUFFIX, '');
 					const ownerSession = sessions.find((s) => s?.id === ownerSessionId);
-					const targetTab = ownerSession?.aiTabs?.find((t) => t?.id === originalConfig.tabId);
+					const targetTab = ownerSession?.aiTabs?.find((t) => t?.id === config.tabId);
 					if (targetTab?.agentSessionId) {
 						freshAgentSessionId = targetTab.agentSessionId;
 					}
@@ -2001,53 +2060,58 @@ async function handleProcessSpawnImpl(
 				if (freshAgentSessionId) {
 					await sanitizeClaudeTranscriptBeforeApiResume({
 						configDirKey: resolvedConfigDirKey,
-						cwd: originalConfig.cwd,
+						cwd: config.cwd,
 						agentSessionId: freshAgentSessionId,
-						sessionId: originalConfig.sessionId,
+						sessionId: config.sessionId,
 					});
 				}
 
-				const apiArgs = buildAgentArgs(originalAgent, {
-					baseArgs: originalAgent.apiModeArgs ?? originalConfig.args,
-					prompt,
-					cwd: originalConfig.cwd,
-					readOnlyMode: originalConfig.readOnlyMode,
-					modelId: originalConfig.modelId,
-					yoloMode: originalConfig.yoloMode,
-					permissionMode: originalConfig.permissionMode,
-					agentSessionId: freshAgentSessionId,
-					additionalDirectories: originalConfig.sessionAdditionalDirectories,
+				// The same argument steps as the first spawn, for the session to resume.
+				// The plugin tool bridge stays off: the TUI turn being rerun had none,
+				// and its run proof was revoked when it exited.
+				let replayArgs = applyAgentConfigOverrides(
+					agent,
+					buildAgentArgs(agent, { ...buildArgsInput, agentSessionId: freshAgentSessionId }),
+					overrideInput
+				).args;
+				if (needsPermissionRelay) {
+					try {
+						replayArgs = [...replayArgs, ...(await preparePermissionRelay())];
+					} catch (e) {
+						refuseSpawn(relayFailedMessage, {
+							log: [
+								'Failed to prepare permission relay for a quota replay',
+								{ sessionId: config.sessionId, error: errorText(e) },
+							],
+						});
+						return null;
+					}
+				}
+				const replayDelivery = await applySystemPromptDelivery({
+					...systemPromptInput,
+					args: replayArgs,
+					isResume: !!freshAgentSessionId,
 				});
 
-				const replayEnv = originalCustomEnvVars ? { ...originalCustomEnvVars } : undefined;
-				if (replayEnv) {
-					delete replayEnv.MAESTRO_CLAUDE_BIN;
-					// This replay bypasses handleProcessSpawn. It cannot inherit the
-					// completed generation's authority; admission must see it as unmanaged.
-					delete replayEnv[CALLER_RUN_PROOF_FILE_ENV_VAR];
-				}
+				// Built from the turn's env, not the spawned one: that carries what
+				// maestro-p needs (Electron as Node, its claude pointer).
+				const replayEnv = isLocalWindows
+					? expandWindowsAgentEnv(effectiveCustomEnvVars, globalShellEnvVars)
+					: { ...effectiveCustomEnvVars };
+				delete replayEnv.MAESTRO_CLAUDE_BIN;
+				// This replay bypasses handleProcessSpawn. It cannot inherit the
+				// completed generation's authority; admission must see it as unmanaged.
+				delete replayEnv[CALLER_RUN_PROOF_FILE_ENV_VAR];
 
-				const apiCommand = originalAgent.apiCommand ?? 'claude';
-				const apiCommandToSpawn = originalConfig.sessionCustomPath || apiCommand;
-
+				// The original spawn with the token source swapped. Anything else that
+				// spawn carries (images, stdin delivery, shell, PATH) comes along.
 				return {
-					sessionId: originalConfig.sessionId,
-					toolType: originalConfig.toolType,
-					cwd: originalConfig.cwd,
-					command: apiCommandToSpawn,
-					args: apiArgs,
-					prompt: originalEffectivePrompt,
-					requiresPty: originalAgent.requiresPty,
-					contextWindow: originalContextWindow,
+					...finalSpawnConfig,
+					command: headlessCommand,
+					args: replayDelivery.args,
+					prompt: replayDelivery.prompt,
 					customEnvVars: replayEnv,
-					imageArgs: originalAgent.imageArgs,
-					imagePromptBuilder: originalAgent.imagePromptBuilder,
-					promptArgs: originalAgent.promptArgs,
-					noPromptSeparator: originalAgent.noPromptSeparator,
-					projectPath: originalConfig.cwd,
-					querySource: originalConfig.querySource,
-					shellEnvVars: originalGlobalShellEnvVars,
-					tabId: originalConfig.tabId,
+					agentSessionId: freshAgentSessionId,
 				};
 			},
 		});
@@ -2056,11 +2120,7 @@ async function handleProcessSpawnImpl(
 	// Temp file cleanup is scheduled at creation time (30s safety net)
 	// so it's cleaned up even if spawn fails above.
 
-	// Add power block reason for AI sessions (not terminals)
-	// This prevents system sleep while AI is processing
-	if (config.toolType !== 'terminal') {
-		powerManager.addBlockReason(`session:${config.sessionId}`);
-	}
+	holdAwakeForTurn(config);
 
 	const sshRemoteInfo = sshRemoteUsed
 		? { id: sshRemoteUsed.id, name: sshRemoteUsed.name, host: sshRemoteUsed.host }

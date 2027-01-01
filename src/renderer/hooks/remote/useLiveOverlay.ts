@@ -3,6 +3,7 @@ import { useClickOutside } from '../ui';
 import { logger } from '../../utils/logger';
 import type { NamedTunnelSummary } from '../../../shared/liveMode';
 import type { StableLinkAction, StableLinkSummary } from '../../../shared/stableLink';
+import type { WebHttpsChange, WebHttpsStatus } from '../../../shared/webHttps';
 
 /**
  * Tunnel status states for remote access via Cloudflare tunnel
@@ -59,6 +60,12 @@ export interface UseLiveOverlayReturn {
 	/** Turn it on, off, or replace it. Resolves with an error message, or null on success. */
 	changeStableLink: (action: StableLinkAction) => Promise<string | null>;
 
+	// HTTPS (a second listener on the local address)
+	/** HTTPS as main sees it, or null until it has answered */
+	https: WebHttpsStatus | null;
+	/** Turn it on or off, or change its port. Resolves with an error message, or null on success. */
+	changeHttps: (change: WebHttpsChange) => Promise<string | null>;
+
 	// Copy flash state
 	/** Flash message shown after copying URL */
 	copyFlash: string | null;
@@ -104,6 +111,7 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 	const [activeUrlTab, setActiveUrlTab] = useState<UrlTab>('local');
 	const [namedTunnel, setNamedTunnel] = useState<NamedTunnelSummary | null>(null);
 	const [stableLink, setStableLink] = useState<StableLinkSummary | null>(null);
+	const [https, setHttps] = useState<WebHttpsStatus | null>(null);
 
 	// Copy flash state
 	const [copyFlash, setCopyFlashState] = useState<string | null>(null);
@@ -167,6 +175,14 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 			})
 			.catch((error: unknown) => {
 				logger.error('[useLiveOverlay] Failed to read the stable link:', undefined, error);
+			});
+		window.maestro?.live
+			?.getState?.()
+			.then((state) => {
+				if (!cancelled) setHttps(state?.https ?? null);
+			})
+			.catch((error: unknown) => {
+				logger.error('[useLiveOverlay] Failed to read HTTPS:', undefined, error);
 			});
 		return () => {
 			cancelled = true;
@@ -275,6 +291,7 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 			// A push from an older main omits the field; keep what we have then.
 			if (state.namedTunnel !== undefined) setNamedTunnel(state.namedTunnel);
 			if (state.stableLink !== undefined) setStableLink(state.stableLink);
+			if (state.https !== undefined) setHttps(state.https);
 			// Live going off is handled by the isLiveMode reset above.
 			if (!state.live) return;
 			if (state.remoteControl && state.remoteControlUrl) {
@@ -447,6 +464,17 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 		}
 	}, []);
 
+	const changeHttps = useCallback(async (change: WebHttpsChange): Promise<string | null> => {
+		try {
+			const result = await window.maestro.live.setHttps(change);
+			setHttps(result.https);
+			return result.success ? null : (result.error ?? 'Failed to change HTTPS');
+		} catch (error) {
+			logger.error('[changeHttps] Failed to change HTTPS:', undefined, error);
+			return error instanceof Error ? error.message : 'Failed to change HTTPS';
+		}
+	}, []);
+
 	return {
 		// Overlay state
 		liveOverlayOpen,
@@ -471,6 +499,10 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 		// Stable link
 		stableLink,
 		changeStableLink,
+
+		// HTTPS
+		https,
+		changeHttps,
 
 		// Copy flash state
 		copyFlash,

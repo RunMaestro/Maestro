@@ -33,11 +33,11 @@ The group chat system enables multi-agent collaboration through a hub-and-spoke 
 2. The IPC handler (`groupChat:sendToModerator`) calls `routeUserMessage()`
 3. The router auto-adds any `@mentioned` agents not yet in the chat (matching against available Maestro sessions)
 4. The message is appended to the pipe-delimited chat log
-5. A moderator batch process is spawned with the full system prompt, participant list, chat history, and user message
+5. A moderator batch process is spawned. On the first turn (or when the provider does not support resume), it receives the full system prompt, participant list, chat history, and user message; on follow-up turns it resumes `moderatorAgentSessionId` with a compact delta prompt containing only unseen log entries
 6. The moderator responds with `@mentions` targeting specific participants
-7. The router extracts mentions, dispatches requests to each mentioned participant in parallel
-8. Each participant runs as its own agent process and responds
-9. When all pending participants have responded, a moderator synthesis round is spawned
+7. The router extracts mentions and dispatches requests to each mentioned participant concurrently (`Promise.allSettled`), preserving the full handoff text verbatim with a one-line focus directive when 2+ participants are addressed
+8. Each participant runs as its own agent process and responds (streaming sanitized text previews into the typing bubble while working)
+9. When all pending participants have responded, a moderator synthesis round is spawned (resuming `moderatorAgentSessionId` with only the new responses when available)
 10. The moderator reviews all responses and either delegates again or returns to the user
 
 **The routing protocol is injected at runtime.** A participant process starts only
@@ -54,6 +54,14 @@ that omits any addressed participant is withheld and retried once with a routing
 correction. If the retry still lacks any required executable mention, the response
 is rejected and the chat receives an explicit system error instead of a false or
 partial handoff.
+
+### Session Resume, Delta History, and Live Streaming
+
+- **Moderator session resume:** When the moderator's provider supports `resumeArgs`, the router captures `moderatorAgentSessionId` from session announcements and resumes that provider session on follow-up routing and synthesis turns instead of starting cold every turn. If a resumed turn fails with `session_not_found`, the engine clears `moderatorAgentSessionId` and transparently retries once with a fresh session and full context (including saved image paths for the active round). Changing moderator config or agent resets the moderator session generation so delayed announcements or exits from stopped turns are ignored.
+- **Delta history watermarks:** The engine tracks in-memory per-session chat-log watermarks for both the moderator and participants (`src/shared/maestro-lib/groupchat/router.ts`). Provisional watermarks advance only after a turn finishes cleanly (exit code 0 and no `agentError`), so failed spawns or crashes never drop unseen messages. Active staged workflows with recorded stage handoffs project history through `workflows.projectHistory()` instead of raw delta slicing. On a cold app restart (persisted session ID, empty in-memory watermark), `formatDeltaHistory()` falls back to the standard moderator history window (20 messages for routing, 30 for synthesis), and participants fall back to their standard 15-message history window (500 chars per entry) so unseen replies are preserved.
+- **Compact resumed prompts (`src/shared/maestro-lib/groupchat/prompt-context.ts`):** `buildResumedModeratorTurnPrompt()` and `buildResumedSynthesisTurnPrompt()` send only unseen delta history, the live participant roster, active workflow stage context, and `MODERATOR_ROUTING_PROTOCOL` (delivering any customized `group-chat-moderator-synthesis` template on the first synthesis turn per session). `scopeMessageForParticipant()` keeps multi-participant handoffs verbatim and prepends a single focus line naming the target participant (including its matched GUID or alias when addressed indirectly). `stripUnusedAutoRunBoilerplate()` omits Auto Run authoring sections from resumed participant continuations when the participant has no Auto Run folder and the request does not mention Auto Run or playbooks.
+- **Stat-validated log cache (`src/shared/maestro-lib/groupchat/log.ts`):** `readLog()` caches parsed `chat.log` entries keyed by `ino`, `size`, `mtimeNs`, and `ctimeNs`, while `appendToLog()` invalidates the cache entry so concurrent or same-length external writes never leave a stale prefix cached. Reads return cloned message objects so caller mutations cannot corrupt cached entries.
+- **Inline live stream previews:** While a participant runs, raw stdout chunks flow into `GroupChatMessages.tsx` through `parsePeekOutput()` and `formatInlinePreviewLines()`, rendering only user-facing text inside the existing typing bubble (never thinking blocks or raw tool-call JSON).
 
 ## Data Model
 
@@ -380,12 +388,7 @@ goes idle. Rules the implementation depends on:
   probed and is never blocked, or a participant whose agent was renamed becomes
   permanently unreachable. `waitForAgentToFree()` applies the same rule: a session
   that vanishes mid-wait counts as free.
-- **The wait is a poll, not an event.** "Busy" is a property of the whole agent
-  (any AI tab, an Auto Run, a CLI run), so there is no single process exit that
-  means "free now". The loop re-reads the session callback every
-  `QUEUED_DELEGATION_POLL_MS` (5s) and gives up after
-  `QUEUED_DELEGATION_MAX_WAIT_MS` (15 min) so a wedged agent cannot pin a room on
-  `'agent-working'` forever.
+- **Event-driven wakeup with polling fallback.** "Busy" is a property of the whole agent (any AI tab, an Auto Run, a CLI run), so there is no single process exit that means "free now". `notifyGroupChatAgentIdle()` wakes waiting delegations immediately when an agent becomes idle, while the loop still re-reads the session callback every `QUEUED_DELEGATION_POLL_MS` (5s) as a safety fallback and gives up after `QUEUED_DELEGATION_MAX_WAIT_MS` (15 min) so a wedged agent cannot pin a room on `'agent-working'` forever.
 - **The participant is registered as pending BEFORE the wait starts.** The room
   stays on `'agent-working'` and synthesis waits for a reply that has not been
   handed out yet. `trackPendingParticipant()` writes to whichever pending set is
@@ -733,6 +736,9 @@ Group chat uses four prompt templates from `src/prompts/`:
 | `src/main/group-chat/output-buffer.ts`                        | Streaming output buffering                                                     |
 | `src/main/group-chat/output-parser.ts`                        | Agent JSON/JSONL text extraction                                               |
 | `src/main/group-chat/session-parser.ts`                       | Session ID parsing                                                             |
+| `src/shared/maestro-lib/groupchat/router.ts`                  | Shared routing engine (resume, delta watermarks, parallel fan-out, rounds)     |
+| `src/shared/maestro-lib/groupchat/prompt-context.ts`          | Resumed delta prompt builders, focus directive, Auto Run boilerplate stripping |
+| `src/shared/maestro-lib/groupchat/log.ts`                     | Stat-validated cached pipe-delimited log reader and writer                     |
 | `src/shared/maestro-lib/groupchat/session-recovery.ts`        | Session-not-found recovery                                                     |
 | `src/shared/maestro-lib/groupchat/workflow/controller.ts`     | The run inside a round: plans, approval, stages, nudges, handoffs, persistence |
 | `src/shared/maestro-lib/groupchat/workflow/actions.ts`        | Show, approve, cancel, dismiss, and edit, shared by every host and surface     |
@@ -771,3 +777,4 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Running a consult (prompt, budgets, completion, Stop):** `createConsultService()` in `src/shared/maestro-lib/agents/consult.ts`
 - **Capping an agent's hidden consult tabs:** `MAX_CONSULT_TABS_PER_AGENT`, `consultTabToReplace()`, `consultTabLastUsedAt()` in `src/shared/maestro-lib/agents/rules.ts`
 - **Which agents a message mentions, and the `@` picker's rules:** `planMentions()`, `resolveMentionedTargetSessionIds()`, `buildAgentMentionSuggestions()` in `src/shared/maestro-lib/mentions/roster.ts`
+- **Whether an agent is answering a consult right now:** `useSessionIsBeingConsulted(sessionId)`, `useConsultedSessionIds()` in `src/renderer/stores/crossAgentInFlightStore.ts`

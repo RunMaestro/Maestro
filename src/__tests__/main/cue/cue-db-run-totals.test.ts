@@ -25,6 +25,7 @@ import {
 	getCueRunTotals,
 	getCueRunTotalsByDay,
 	getCueRunIntervals,
+	getCueTypicalRuntime,
 } from '../../../main/cue/cue-db';
 // After the helpers import: the hoisted mock factory above reads it.
 import Database from 'better-sqlite3';
@@ -106,6 +107,19 @@ describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
 			{ agentKey: 'agent-1', startMs: BASE_MS - 5_000, endMs: BASE_MS + 5_000 },
 			{ agentKey: 'agent-1', startMs: BASE_MS + 20_000, endMs: BASE_MS + 70_000 },
 		]);
+	});
+
+	it('takes the usual run time from completed runs of that subscription only', () => {
+		seedRun('one', BASE_MS, 'completed', 10_000);
+		expect(getCueTypicalRuntime('agent-1', 'sub')).toBeNull();
+
+		seedRun('two', BASE_MS + 100_000, 'completed', 20_000);
+		seedRun('three', BASE_MS + 200_000, 'completed', 90_000);
+		seedRun('broke', BASE_MS + 300_000, 'failed', 1);
+
+		expect(getCueTypicalRuntime('agent-1', 'sub')).toEqual({ medianMs: 20_000, runs: 3 });
+		expect(getCueTypicalRuntime('agent-1', 'other')).toBeNull();
+		expect(getCueTypicalRuntime('agent-2', 'sub')).toBeNull();
 	});
 
 	it('reads the totals from the covering index, never the table rows', () => {

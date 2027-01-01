@@ -68,7 +68,7 @@ export function liftSshRemoteId(agent: AgentRecord): string | undefined {
  * The directory the agent's provider runs in on the remote: the SSH override, else `cwd` (an agent
  * created on the remote's path keeps it in `cwd`). The same rule `buildDuplicateAgentInput()` uses.
  */
-export function liftRemoteCwd(agent: AgentRecord): string {
+export function liftRemoteCwd(agent: { cwd?: string; sessionSshRemoteConfig?: unknown }): string {
 	const ssh = sshRecordOf(agent.sessionSshRemoteConfig);
 	const override =
 		ssh?.enabled && typeof ssh.workingDirOverride === 'string' ? ssh.workingDirOverride.trim() : '';

@@ -64,6 +64,9 @@ import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffor
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
+import { Checkbox } from '../ui/Checkbox';
+import { LOCAL_HOST_STATION_ID } from '../../../shared/hostAttach';
+import { useAttachedToHost } from '../../services/attachedHost';
 
 /** The path-status row for an SSH draft whose remote is not chosen yet. */
 const UNRESOLVED_PATH_STATUS: RemotePathValidationState = {
@@ -99,6 +102,7 @@ function stationTransportBadge(
 	if (peer.temporary || peer.transportKind === 'cloudflare') return 'Temporary';
 	if (peer.transportKind === 'tailscale') return 'Tailscale';
 	if (peer.transportKind === 'lan') return 'LAN';
+	if (peer.transportKind === 'local') return 'This Computer';
 	return 'SSH';
 }
 
@@ -209,6 +213,7 @@ export function NewInstanceModal({
 				.filter((peer): peer is MirroredPeer => !!peer && peer.connection === 'connected'),
 		[mirrorOrder, mirrorPeers]
 	);
+	const attachedToHost = useAttachedToHost();
 	const [selectedStationRemoteId, setSelectedStationRemoteId] = useState<string>('');
 	const [stationProviders, setStationProviders] = useState<ProviderInfo[]>([]);
 	const [stationProvidersLoading, setStationProvidersLoading] = useState(false);
@@ -1368,7 +1373,10 @@ export function NewInstanceModal({
 	useEffect(() => {
 		if (isOpen) {
 			const initialStationRemoteId = !sourceSession
-				? (targetStationRemoteIdProp ?? modalTargetStationRemoteId ?? '')
+				? (targetStationRemoteIdProp ??
+					modalTargetStationRemoteId ??
+					// Beside a headless host, this computer's agents are the host's.
+					(attachedToHost ? LOCAL_HOST_STATION_ID : ''))
 				: '';
 			stationProvidersSeqRef.current++;
 			stationModelsSeqRef.current++;
@@ -1434,6 +1442,7 @@ export function NewInstanceModal({
 		presetSshRemoteId,
 		targetStationRemoteIdProp,
 		modalTargetStationRemoteId,
+		attachedToHost,
 		handleWorkingDirChange,
 		resetDraftOnTargetChange,
 	]);
@@ -1577,7 +1586,7 @@ export function NewInstanceModal({
 							value={selectedStationRemoteId}
 							onChange={handleTargetMachineChange}
 							options={[
-								{ value: '', label: 'This Computer' },
+								...(attachedToHost ? [] : [{ value: '', label: 'This Computer' }]),
 								...connectedStations.map((peer) => ({
 									value: peer.remoteId,
 									label: `${peer.name} (${stationTransportBadge(peer)})`,
@@ -2106,12 +2115,11 @@ export function NewInstanceModal({
 											We recommend using a unique directory for each managed agent.
 										</p>
 										<label className="flex items-center gap-2 mt-3 cursor-pointer">
-											<input
-												type="checkbox"
+											<Checkbox
+												theme={theme}
 												checked={directoryWarningAcknowledged}
-												onChange={(e) => setDirectoryWarningAcknowledged(e.target.checked)}
-												className="w-4 h-4 rounded"
-												style={{ accentColor: theme.colors.warning }}
+												onChange={setDirectoryWarningAcknowledged}
+												color={theme.colors.warning}
 											/>
 											<span className="text-sm" style={{ color: theme.colors.textMain }}>
 												I understand the risk and want to proceed

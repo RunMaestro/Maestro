@@ -6,7 +6,7 @@
  * double-click or the X to clear it. The bars ignore the window, so what lies
  * outside it stays visible to drag back to.
  */
-import { memo, useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useRef, useState, type MouseEvent } from 'react';
 import { X } from 'lucide-react';
 import type { Theme } from '../../types';
 import { formatCalendarDay } from '../../../shared/formatters';
@@ -50,6 +50,9 @@ export const RecallTimeline = memo(function RecallTimeline({
 	onChange,
 	readout,
 	theme,
+	inline = false,
+	width,
+	onControlMouseDown,
 }: {
 	model: RecallTimelineModel | null;
 	window: RecallTimeWindow | null;
@@ -57,6 +60,12 @@ export const RecallTimeline = memo(function RecallTimeline({
 	/** Counts for the readout, e.g. "42 messages · 3 tabs". */
 	readout: string;
 	theme: Theme;
+	/** Render beside the search box (aligned over the preview column) instead of stacked below it. */
+	inline?: boolean;
+	/** Fixed width matching the preview column when `inline` is true. */
+	width?: number;
+	/** Keeps the caret in the search box when controls here are pressed. */
+	onControlMouseDown?: (e: MouseEvent) => void;
 }) {
 	const stripRef = useRef<HTMLDivElement>(null);
 	const [drag, setDrag] = useState<DragState | null>(null);
@@ -141,13 +150,19 @@ export const RecallTimeline = memo(function RecallTimeline({
 
 	return (
 		<div
-			className="px-3 pt-2 pb-1.5 border-b select-none"
-			style={{ borderColor: theme.colors.border }}
+			className={
+				inline
+					? 'px-3 py-1.5 border-l shrink-0 select-none flex flex-col justify-center'
+					: 'px-3 pt-2 pb-1.5 border-b select-none'
+			}
+			style={{ borderColor: theme.colors.border, width: inline ? width : undefined }}
+			onMouseDown={onControlMouseDown}
 			data-testid="recall-timeline"
+			data-layout={inline ? 'inline' : 'stacked'}
 		>
 			<div
 				ref={stripRef}
-				className="relative h-10 cursor-crosshair touch-none"
+				className={`relative ${inline ? 'h-7' : 'h-10'} cursor-crosshair touch-none`}
 				onPointerDown={onPointerDown}
 				onPointerMove={onPointerMove}
 				onPointerUp={onPointerUp}
@@ -185,11 +200,9 @@ export const RecallTimeline = memo(function RecallTimeline({
 					</div>
 				) : (
 					<div
-						className="absolute inset-0 flex items-center justify-center text-xs"
-						style={{ color: dim, borderBottom: `1px dashed ${theme.colors.border}` }}
-					>
-						When the matches happened shows here
-					</div>
+						className="absolute inset-0"
+						style={{ borderBottom: `1px dashed ${theme.colors.border}` }}
+					/>
 				)}
 				{shown && (
 					<>
@@ -231,7 +244,7 @@ export const RecallTimeline = memo(function RecallTimeline({
 					) : (
 						'All time'
 					)}
-					{readout ? ` · ${readout}` : ''}
+					{!inline && readout ? ` · ${readout}` : ''}
 					{!labelWindow && model ? ' · drag to narrow' : ''}
 				</span>
 				{window && (

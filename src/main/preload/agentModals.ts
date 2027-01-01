@@ -13,6 +13,7 @@ import {
 	type AgentModalRespondResult,
 	type AgentModalResponse,
 	type AgentModalSnapshot,
+	type AgentModalSummary,
 } from '../../shared/agentModal';
 import { bindInvoke, subscribeIpc, subscribeIpcWithFallback } from './ipc-helpers';
 
@@ -22,6 +23,10 @@ export function createAgentModalsApi() {
 	return {
 		/** Every open modal, oldest first. */
 		list: invoke<[], AgentModalRecord[]>('list'),
+		/** The ended ones that can still be reopened, newest first. */
+		recent: invoke<[], AgentModalSummary[]>('recent'),
+		/** Bring an ended modal back. Rejects when it is no longer kept. */
+		reopen: invoke<[id: string], AgentModalRecord>('reopen'),
 		/** Send the user's answer. The first one, from any window, wins. */
 		respond: invoke<[id: string, response: AgentModalResponse], AgentModalRespondResult>('respond'),
 		/** The open modals, after every change. Returns the unsubscribe. */

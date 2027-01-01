@@ -58,7 +58,8 @@ export function AgentModalView({ theme, modal, hidden }: AgentModalViewProps) {
 	const { colors } = theme;
 
 	const blocks = useMemo(() => toBlocks(modal.blocks), [modal.blocks]);
-	const [entered, setEntered] = useState<BlockFormValues>({});
+	// A reopened form starts from the last answer.
+	const [entered, setEntered] = useState(() => (modal.previousValues ?? {}) as BlockFormValues);
 	// A field the agent adds in an update starts at its own value. The rest keep what was entered.
 	const values = useMemo(() => initialFormValues(blocks, entered), [blocks, entered]);
 	const [errors, setErrors] = useState<Record<string, string>>({});

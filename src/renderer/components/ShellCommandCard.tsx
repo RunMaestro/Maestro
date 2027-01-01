@@ -28,7 +28,6 @@ import {
 	Check,
 	ChevronDown,
 	ChevronRight,
-	Loader2,
 	Sparkles,
 	Square,
 	Terminal,
@@ -44,6 +43,7 @@ import { useStickToBottom } from '../hooks/ui/useStickToBottom';
 import { useFixedPitchFont } from '../hooks/ui/useFixedPitchFont';
 import { CopyIconButton } from './ui/CopyIconButton';
 import { OriginHostPill } from './ui/OriginHostPill';
+import { Spinner } from './ui/Spinner';
 import { formatDuration } from '../../shared/performance-metrics';
 import { truncatePath } from '../../shared/formatters';
 import { stripAnsiCodes } from '../../shared/stringUtils';
@@ -235,7 +235,7 @@ export function ShellCommandCard({
 
 					{isRunning ? (
 						<>
-							<Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: statusColor }} />
+							<Spinner size={14} color={statusColor} decorative />
 							<button
 								type="button"
 								onClick={handleStop}

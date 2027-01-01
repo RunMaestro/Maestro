@@ -74,6 +74,7 @@ import {
 } from '../constants';
 import { parseParticipantSessionId } from '../group-chat/session-parser';
 import { CROSS_AGENT_SESSION_PREFIX } from '../../shared/crossAgentTypes';
+import { GROOMER_SESSION_PREFIX } from '../../shared/groomerSession';
 import { findSessionForParticipantName } from '../../shared/group-chat-types';
 import type { CotTurnOrigin } from '../../shared/cotExport/types';
 import { logger } from '../utils/logger';
@@ -155,7 +156,7 @@ export type CotSessionShape =
  * agent id: agent ids are generated UUIDs.
  */
 const INTERNAL_PREFIXES = [
-	'groomer-',
+	GROOMER_SESSION_PREFIX,
 	'tab-naming-',
 	'feedback-',
 	'inline-wizard-',

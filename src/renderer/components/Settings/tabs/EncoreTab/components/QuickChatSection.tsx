@@ -7,6 +7,7 @@ import { RadioGroup, type RadioOption } from '../../../../ui/RadioGroup';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
 import { SectionCard, ToggleSettingRow } from '../../../primitives';
 import type { SettingsSectionProps } from '../../../settingsSections';
+import { QuickChatSpeedSettings } from './QuickChatSpeedSettings';
 
 const DEFAULT_TAB_OPTIONS: ReadonlyArray<RadioOption<QuickChatDefaultTab>> = [
 	{
@@ -29,13 +30,13 @@ const DEFAULT_TAB_OPTIONS: ReadonlyArray<RadioOption<QuickChatDefaultTab>> = [
 	},
 ];
 
-/** The day's tab is always kept, so in Daily tab mode this toggle covers only the tabs you start yourself. */
+/** The day's tab is hidden or shown by this toggle too, but starting the next chat never deletes it. */
 const DAILY_PERSISTENCE_NOTE =
-	" In Daily tab mode the day's tab is always kept; this applies to a new tab you pick in the window.";
+	" The day's tab follows this setting too, but it is never deleted: every chat that day goes back to it.";
 
 /**
  * Quick Chat's settings, shown in its Extensions tile: the system-wide hotkey,
- * the agent chats run on, where a chat's first message goes, and what happens
+ * the agent chats run on, how fast they answer, where a chat's first message goes, and what happens
  * to a chat when the next one starts.
  */
 export function QuickChatSection({ theme }: SettingsSectionProps) {
@@ -48,6 +49,11 @@ export function QuickChatSection({ theme }: SettingsSectionProps) {
 		quickChatSettings.agentId !== '' && !agents.some((a) => a.id === quickChatSettings.agentId);
 	const primaryAgentId = useSettingsStore((s) => s.primaryAgentId);
 	const primaryAgent = primaryAgentId ? agents.find((a) => a.id === primaryAgentId) : undefined;
+	const activeSessionId = useSessionStore((s) => s.activeSessionId);
+	const targetAgent =
+		agents.find((a) => a.id === quickChatSettings.agentId) ??
+		primaryAgent ??
+		agents.find((a) => a.id === activeSessionId);
 	const fallbackLabel = primaryAgent
 		? `The Primary Agent (${primaryAgent.name})`
 		: 'The agent active in the main window';
@@ -104,6 +110,13 @@ export function QuickChatSection({ theme }: SettingsSectionProps) {
 				</SectionCard>
 			</div>
 
+			<QuickChatSpeedSettings
+				theme={theme}
+				agent={targetAgent}
+				settings={quickChatSettings}
+				onChange={update}
+			/>
+
 			<div data-setting-id="encore-quick-chat-default-tab">
 				<SettingsSectionHeading
 					icon={PanelTop}
@@ -127,8 +140,8 @@ export function QuickChatSection({ theme }: SettingsSectionProps) {
 						title="Keep new chats as tabs"
 						description={
 							(quickChatSettings.persistent
-								? 'A tab a chat creates is visible on its agent and stays after you start the next chat.'
-								: 'A tab a chat creates is ephemeral: hidden, and deleted when you start the next chat. The bookmark in the window keeps one. Tabs you already had are never touched.') +
+								? 'A tab a chat creates or reopens is visible on its agent and stays after you start the next chat.'
+								: 'A tab a chat creates or reopens is ephemeral: hidden, and deleted when you start the next chat. The bookmark in the window keeps one. Tabs you already had open are never touched.') +
 							(quickChatSettings.defaultTab === 'daily' ? DAILY_PERSISTENCE_NOTE : '')
 						}
 						checked={quickChatSettings.persistent}

@@ -111,15 +111,15 @@ export function AgentConfigurationView({
 	return (
 		<div
 			ref={containerRef}
-			className={`flex flex-col flex-1 min-h-0 px-8 py-6 overflow-y-auto transition-opacity duration-150 ${
+			className={`flex flex-col flex-1 min-h-0 px-8 phone:px-3 py-6 phone:py-4 overflow-y-auto transition-opacity duration-150 ${
 				isTransitioning ? 'opacity-0' : 'opacity-100'
 			}`}
 			tabIndex={-1}
 		>
-			<div className="flex items-center justify-between mb-6">
+			<div className="flex items-center justify-between gap-2 mb-6">
 				<button
 					onClick={onCloseConfig}
-					className="flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-white/10 transition-colors focus:outline-none focus:ring-2 focus:ring-offset-1"
+					className="shrink-0 flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-white/10 transition-colors focus:outline-none focus:ring-2 focus:ring-offset-1"
 					style={{
 						color: theme.colors.textDim,
 						['--tw-ring-color' as any]: theme.colors.accent,
@@ -129,8 +129,11 @@ export function AgentConfigurationView({
 					<ArrowLeft className="w-4 h-4" />
 					Back
 				</button>
-				<div className="flex flex-col items-center gap-2">
-					<h3 className="text-xl font-semibold" style={{ color: theme.colors.textMain }}>
+				<div className="min-w-0 flex flex-col items-center phone:items-end gap-2">
+					<h3
+						className="text-xl phone:text-base font-semibold"
+						style={{ color: theme.colors.textMain }}
+					>
 						Configure {configuringTile.name}
 					</h3>
 					<AgentLocationSelect
@@ -141,7 +144,7 @@ export function AgentConfigurationView({
 						compact
 					/>
 				</div>
-				<div className="w-20" />
+				<div className="w-20 phone:hidden" />
 			</div>
 
 			{isDetecting && !detectedConfigAgent && (

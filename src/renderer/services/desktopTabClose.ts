@@ -10,7 +10,10 @@ import { logger } from '../utils/logger';
 import { reopenClosedTabWithTiling } from '../utils/panelLayout';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { snapshotClosedTabTranscript } from '../utils/starredSessions';
+import { isMirroredWizard } from '../utils/wizardMirror';
+import { persistHandoffRows } from './handoffRows';
 import { persistTabPins } from './messagePins';
+import { controlMirroredWizard } from './wizardControl';
 import { reopenHostedTabIfNeeded } from './closedTabCommands';
 import {
 	addAiTabToUnifiedHistory,
@@ -72,7 +75,11 @@ export function requestDesktopTabCloses(
 			clearLiveDraft(tabId);
 			snapshotClosedTabTranscript(session, tab);
 			if (tab.pinnedMessages?.length) persistTabPins(session, tab);
-			if (hasActiveWizard(tab) && endWizard) {
+			persistHandoffRows(tab);
+			if (isMirroredWizard(tab)) {
+				// The desktop closed the tab; its wizard and agent process end there too.
+				await controlMirroredWizard(sessionId, tabId, { action: 'exit' });
+			} else if (hasActiveWizard(tab) && endWizard) {
 				await endWizard(tabId).catch((error) =>
 					logger.warn('Failed to end closed wizard', undefined, error)
 				);

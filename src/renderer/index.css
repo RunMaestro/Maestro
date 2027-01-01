@@ -1958,8 +1958,7 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
  * ============================================================================
  * Web-desktop mobile groundwork
  * ============================================================================
- * Touch/PWA hardening ported from the legacy mobile app (src/web/index.css
- * ~lines 147-260). Every rule below is scoped under
+ * Touch/PWA hardening ported from the retired mobile app. Every rule below is scoped under
  * html[data-runtime='web-desktop'] (the attribute set by
  * src/web-desktop/bootstrap.ts) so the native Electron desktop app - which
  * loads this same stylesheet but never sets data-runtime - is unaffected.
@@ -2001,23 +2000,16 @@ html[data-runtime='web-desktop'] body {
  * Lift the app shell above the on-screen keyboard. App.tsx sets
  * `--keyboard-offset` (from useKeyboardVisibility, Visual Viewport API) to the
  * pixel height the virtual keyboard eats. Because the shell is box-sizing:
- * border-box with height:100dvh, adding that to the bottom padding shrinks the
+ * border-box with height:100dvh, using that as the bottom padding shrinks the
  * content box so the flex column re-lays with the AI input and send controls
  * sitting just above the keyboard. Defaults to 0px (no keyboard visible, or the
  * Visual Viewport API is unavailable), so this is inert until a keyboard
- * appears. Scoped to web-desktop so the native Electron app keeps its plain
+ * appears. The offset is measured from the bottom of the screen, so it already
+ * covers the safe area: take the larger, never the sum. Scoped to web-desktop so the native Electron app keeps its plain
  * safe-area padding.
  */
 html[data-runtime='web-desktop'] .maestro-app-shell {
-	padding-bottom: env(safe-area-inset-bottom);
-}
-
-/* When the virtual keyboard is open, `--keyboard-offset` already measures from
-   the physical bottom of the screen (covering the home-indicator safe area).
-   Adding `env(safe-area-inset-bottom)` on top would create a 34px dead gap
-   between the composer and the keyboard. */
-html[data-runtime='web-desktop'] .maestro-app-shell[data-keyboard-open='true'] {
-	padding-bottom: var(--keyboard-offset, 0px);
+	padding-bottom: max(env(safe-area-inset-bottom), var(--keyboard-offset, 0px));
 }
 
 /*
@@ -2145,6 +2137,18 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	line-height: 1.4;
 }
 
+/*
+ * A form control is as wide as its content by default (about 200px for a text
+ * input at the 16px above, the longest option for a <select>) and a flex row
+ * cannot shrink it past that. On a phone that pushes the buttons beside it off
+ * the screen. `:where()` keeps the specificity at zero, so any min-width a
+ * component asks for still wins.
+ */
+:where(html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']))
+	:where(input:not([type='checkbox'], [type='radio']), select, textarea) {
+	min-width: 0;
+}
+
 html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	.maestro-input-text-overlay {
 	font-size: 16px !important;
@@ -2178,6 +2182,12 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 @media (pointer: coarse) {
 	[class*='group-hover:opacity-100']:not([class*='pointer-events-none']) {
 		opacity: 1 !important;
+	}
+
+	/* The quieter form of the same pattern: message footer actions (copy, replay,
+	   fork, delete) rest at half strength under a mouse. */
+	[class*='group-hover:opacity-50']:not([class*='pointer-events-none']) {
+		opacity: 0.6 !important;
 	}
 }
 
@@ -2361,30 +2371,6 @@ html[data-runtime='web-desktop'][data-bp='xs'] [data-shortcut-hint] {
 }
 
 /*
- * Empty-state paintings (EmptyStateArt) are decoration. Each is capped at its
- * size or 28% of the window, whichever is less, and dropped outright when the
- * window is short, so the button under it stays in view. On a phone the room
- * runs out sooner, so the painting goes earlier there.
- */
-.empty-state-art {
-	display: block;
-	width: auto;
-	max-width: 100%;
-	height: min(var(--empty-state-art-height, 200px), 28vh);
-	object-fit: contain;
-}
-@media (max-height: 560px) {
-	.empty-state-art {
-		display: none;
-	}
-}
-@media (max-height: 760px) {
-	html[data-runtime='web-desktop'][data-bp='xs'] .empty-state-art {
-		display: none;
-	}
-}
-
-/*
  * Readouts leave the main panel header on a phone: the session cost pill and the
  * context-remaining percentage. The container-query
  * rungs above drop these too, but only below 350px / 400px, and a phone header
@@ -2442,9 +2428,11 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	:has(> [data-modal-resize-key]) {
 	/* Top-align full-screen mobile modals so shrinking height to visualViewport when
 	   the soft keyboard opens keeps the modal pinned to the top instead of vertically
-	   centered 150px down behind the keyboard. */
+	   centered 150px down behind the keyboard. iOS then pans the page to reveal a field
+	   near the bottom, and the modal follows (--maestro-viewport-top, 0 when not panned). */
 	align-items: flex-start !important;
-	padding: var(--maestro-top-inset, 0px) 0 env(safe-area-inset-bottom, 0px) 0 !important;
+	padding: calc(var(--maestro-top-inset, 0px) + var(--maestro-viewport-top, 0px)) 0
+		env(safe-area-inset-bottom, 0px) 0 !important;
 }
 html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [data-phone='true'])
 	.modal-overlay,

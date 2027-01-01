@@ -31,6 +31,13 @@ import { wizardDebugLogger } from './phaseGenerator';
 import { agentNotInstalledMessage } from '../../../../shared/agentInstall';
 import { hostPlatform } from '../../../utils/platformUtils';
 import { generateId } from '../../../utils/ids';
+import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../../../utils/claudeWizard';
+import { wizardInterviewSpawnFields } from '../../../utils/wizardInterview';
+import {
+	recordWizardTurn,
+	wizardSessionToResume,
+	type WizardContinuation,
+} from '../../../utils/wizardContinuation';
 import { readGrokWizardOutput, GROK_WIZARD_DISCOVERY_ARGS } from '../../../utils/grokWizard';
 import {
 	wizardHasOwnCommand,
@@ -102,6 +109,10 @@ export interface SendMessageResult {
 	rawOutput?: string;
 	/** Detected provider error (auth, rate limit, etc.) */
 	detectedError?: WizardError;
+	/** The provider session an answered message ran in, unless its turn failed */
+	agentSessionId?: string;
+	/** The provider no longer has the session this message was to continue */
+	sessionLost?: boolean;
 }
 
 /**
@@ -170,6 +181,8 @@ interface ConversationSession extends Pick<
 	dataListenerCleanup?: () => void;
 	/** Cleanup function for normalized provider errors */
 	errorListenerCleanup?: () => void;
+	/** Cleanup function for the provider session id listener */
+	sessionIdListenerCleanup?: () => void;
 	/** Cleanup function for exit listener */
 	exitListenerCleanup?: () => void;
 	/** Cleanup function for stderr listener */
@@ -208,6 +221,11 @@ class ConversationManager {
 	/** Current active session (only one wizard conversation at a time) */
 	private session: ConversationSession | null = null;
 	private conversationGeneration = 0;
+	/**
+	 * The provider session the last answered message ran in. Kept here because the
+	 * wizard starts a new `session` for every message, to pick up changed settings.
+	 */
+	private continuation: WizardContinuation | null = null;
 
 	/**
 	 * Start a new conversation session
@@ -280,7 +298,8 @@ class ConversationManager {
 	 * Send a message to the agent and wait for a response
 	 *
 	 * This method:
-	 * 1. Spawns a new agent process with the full conversation context
+	 * 1. Spawns a new agent process, which continues the provider session of the
+	 *    previous message, or gets the full conversation when it cannot
 	 * 2. Waits for the agent to complete its response
 	 * 3. Parses the structured output
 	 * 4. Returns the result
@@ -312,8 +331,6 @@ class ConversationManager {
 
 		// Update callbacks
 		session.callbacks = callbacks;
-		session.outputBuffer = '';
-		session.stderrBuffer = '';
 
 		// Log message send
 		wizardDebugLogger.log('info', 'Sending message to agent', {
@@ -328,7 +345,10 @@ class ConversationManager {
 		try {
 			callbacks?.onSending?.();
 			// Get the agent configuration
-			const agent = await window.maestro.agents.get(session.agentType);
+			const [agent, providerSettings] = await Promise.all([
+				window.maestro.agents.get(session.agentType),
+				window.maestro.agents.getConfig(session.agentType),
+			]);
 			if (this.session !== session || !session.isActive) {
 				return { success: false, error: 'Wizard conversation was cancelled.' };
 			}
@@ -388,16 +408,46 @@ class ConversationManager {
 				);
 			}
 
-			// Build the full prompt with conversation context
-			const fullPrompt = this.buildPromptWithContext(
-				messageWithAttachments(userMessage, options?.attachments),
-				conversationHistory
-			);
+			const messageText = messageWithAttachments(userMessage, options?.attachments);
+			const fullPrompt = this.buildPromptWithContext(messageText, conversationHistory);
+
+			const launch = {
+				agentType: session.agentType,
+				directoryPath: session.directoryPath,
+				systemPrompt: session.systemPrompt,
+				sshRemoteConfig: session.sshRemoteConfig,
+				additionalDirectories: session.additionalDirectories,
+				customPath: session.sessionCustomPath,
+				customArgs: session.sessionCustomArgs,
+				customEnvVars: session.sessionCustomEnvVars,
+				model: session.model,
+				effort: session.sessionCustomEffort,
+				claudeTokenSource: session.claudeTokenSource,
+				harnessControlMode: session.harnessControlMode,
+				providerSettings,
+			};
+			const history = conversationHistory.map(({ role, content, attachments }) => ({
+				role,
+				content: messageWithAttachments(content, attachments),
+			}));
+			const resumeSessionId = wizardSessionToResume(agent, this.continuation, launch, history);
+			// Only an answered message leaves a session to continue.
+			this.continuation = null;
 
 			// Spawn the agent process and wait for completion
 			// spawnAgentForMessage returns when the agent exits with parsed response
-			const result = await this.spawnAgentForMessage(agent, fullPrompt, options?.images);
+			let result = await this.spawnAgentForMessage(
+				agent,
+				resumeSessionId ? formatUserMessage(messageText) : fullPrompt,
+				options?.images,
+				resumeSessionId
+			);
 			if (this.session !== session || !session.isActive) return result;
+			if (resumeSessionId && result.sessionLost) {
+				// The provider no longer has the session, and refused before it did any work.
+				result = await this.spawnAgentForMessage(agent, fullPrompt, options?.images);
+				if (this.session !== session || !session.isActive) return result;
+			}
 
 			if (!result.success) {
 				wizardDebugLogger.log('error', 'Message send failed', {
@@ -410,6 +460,8 @@ class ConversationManager {
 				callbacks?.onError?.(result.error || 'Failed to get response from agent');
 				return result;
 			}
+
+			this.continuation = recordWizardTurn(result.agentSessionId, launch, history, messageText);
 
 			// Log success
 			wizardDebugLogger.log('info', 'Message response received', {
@@ -489,24 +541,40 @@ class ConversationManager {
 	private async spawnAgentForMessage(
 		agent: any,
 		prompt: string,
-		images?: string[]
+		images?: string[],
+		resumeSessionId?: string
 	): Promise<SendMessageResult> {
 		const session = this.session;
 		if (!session?.isActive) {
 			return { success: false, error: 'No active session' };
 		}
 
+		session.outputBuffer = '';
+		session.stderrBuffer = '';
+
 		return new Promise<SendMessageResult>((resolveResult) => {
 			let settled = false;
 			let providerError: string | undefined;
 			let spawnAccepted = false;
 			let pendingExit: SendMessageResult | undefined;
+			let providerSessionId: string | undefined;
+			let sessionLost = false;
+			// An answer can parse even though its turn failed. The user still sees it,
+			// but a session that ended that way is not continued.
+			let turnFailed = false;
 			const resolve = (result: SendMessageResult) => {
 				if (settled) return;
 				settled = true;
 				this.cleanupListeners(session);
 				session.pendingResolve = undefined;
-				resolveResult(result);
+				resolveResult(
+					result.success
+						? {
+								...result,
+								agentSessionId: turnFailed ? undefined : (providerSessionId ?? resumeSessionId),
+							}
+						: { ...result, sessionLost }
+				);
 			};
 			wizardDebugLogger.log('spawn', 'Setting up agent spawn', {
 				sessionId: session.sessionId,
@@ -560,19 +628,23 @@ class ConversationManager {
 				session.resetResponseTimeout = resetTimeout;
 			}
 
-			if (wizardTurnNamesAccess(session.agentType)) {
-				session.errorListenerCleanup = window.maestro.process.onAgentError((id, error) => {
-					if (
-						!settled &&
-						session.isActive &&
-						this.session === session &&
-						id === session.sessionId
-					) {
-						providerError ??=
-							error.message || `${wizardProviderLabel(session.agentType)} wizard turn failed.`;
-					}
-				});
-			}
+			session.errorListenerCleanup = window.maestro.process.onAgentError((id, error) => {
+				if (settled || !session.isActive || this.session !== session || id !== session.sessionId) {
+					return;
+				}
+				turnFailed = true;
+				if (error.type === 'session_not_found') sessionLost = true;
+				if (wizardTurnNamesAccess(session.agentType)) {
+					providerError ??=
+						error.message || `${wizardProviderLabel(session.agentType)} wizard turn failed.`;
+				}
+			});
+
+			session.sessionIdListenerCleanup = window.maestro.process.onSessionId(
+				(id, startedSessionId) => {
+					if (id === session.sessionId) providerSessionId = startedSessionId;
+				}
+			);
 
 			// Set up data listener
 			session.dataListenerCleanup = window.maestro.process.onData(
@@ -667,6 +739,7 @@ class ConversationManager {
 						sessionId === session.sessionId
 					) {
 						wizardDebugLogger.log('exit', 'Session ID matched, processing exit', { sessionId });
+						if (code !== 0 || signal != null) turnFailed = true;
 
 						if (session.agentType === 'grok') {
 							const response = this.parseAgentOutput();
@@ -865,6 +938,8 @@ class ConversationManager {
 					command: commandToUse,
 					args: argsForSpawn,
 					prompt: prompt,
+					...(resumeSessionId ? { agentSessionId: resumeSessionId } : {}),
+					...wizardInterviewSpawnFields(agent),
 					// Images attached to this message. The main process delivers them
 					// per provider (stream-json, -i temp files) locally and over SSH.
 					...(images && images.length > 0 ? { images } : {}),
@@ -984,6 +1059,8 @@ class ConversationManager {
 				if (!args.includes('--include-partial-messages')) {
 					args.push('--include-partial-messages');
 				}
+				// The interview reads the project and must not change it.
+				args.push(...CLAUDE_WIZARD_INTERVIEW_ARGS);
 				return args;
 			}
 
@@ -994,11 +1071,6 @@ class ConversationManager {
 
 				// Add base args (if any) - batchModePrefix will be added by buildAgentArgs
 				args.push(...(agent.args || []));
-
-				// Add batch mode args: '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check'
-				if (agent.batchModeArgs) {
-					args.push(...agent.batchModeArgs);
-				}
 
 				// Add JSON output: '--json'
 				if (agent.jsonOutputArgs) {
@@ -1025,15 +1097,11 @@ class ConversationManager {
 			}
 
 			case 'copilot-cli': {
-				// Copilot: base args + JSON output format + read-only enforcement
+				// Copilot: base args + JSON output format
 				const args = [...(agent.args || [])];
 
 				if (agent.jsonOutputArgs) {
 					args.push(...agent.jsonOutputArgs);
-				}
-
-				if (agent.readOnlyArgs) {
-					args.push(...agent.readOnlyArgs);
 				}
 
 				return args;
@@ -1213,6 +1281,8 @@ class ConversationManager {
 	private cleanupListeners(session = this.session): void {
 		session?.errorListenerCleanup?.();
 		if (session) session.errorListenerCleanup = undefined;
+		session?.sessionIdListenerCleanup?.();
+		if (session) session.sessionIdListenerCleanup = undefined;
 		if (session?.dataListenerCleanup) {
 			session.dataListenerCleanup();
 			session.dataListenerCleanup = undefined;

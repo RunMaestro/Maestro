@@ -504,7 +504,7 @@ export const MainPanel = React.memo(
 		// Get agent capabilities for conditional feature rendering
 		const { hasCapability } = useAgentCapabilities(
 			activeSession,
-			activeSession?.providerTranslationKnowledgeDirectory
+			activeSession?.projectKnowledge?.memoryDirectory
 		);
 
 		// Model/Effort pills: available options, current values, and agent-level
@@ -559,7 +559,10 @@ export const MainPanel = React.memo(
 			loaded: discoveryLoaded,
 			modelStatus,
 			effortStatus,
-		} = useAgentModelEffortOptions(activeSession?.toolType, discoveryContext, activeSession);
+		} = useAgentModelEffortOptions(activeSession?.toolType, discoveryContext, activeSession, {
+			model: activeTab?.customModel || activeSession?.customModel,
+			effort: activeTab?.customEffort || activeSession?.customEffort,
+		});
 		const setSessions = useSessionStore((s) => s.setSessions);
 
 		// Navigate to agent/tab when clicking an agent pill in the log viewer

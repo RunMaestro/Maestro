@@ -3,6 +3,7 @@ import React, {
 	useCallback,
 	useEffect,
 	useImperativeHandle,
+	useMemo,
 	useRef,
 	useState,
 } from 'react';
@@ -21,20 +22,96 @@ import { resolveBrowserTabNavigationTarget } from '../../utils/browserTabPersist
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { DEFAULT_BROWSER_VIEWPORT_PRESET } from '../../../shared/browserViewport';
 import { chunkBrowserRelayText } from '../../../shared/browserRelay';
+import { BrowserDesignModeLayer } from './BrowserDesignModeLayer';
+import { BrowserDesignModeToggle } from './BrowserDesignModeToggle';
+import { BrowserTunnelNotice, BrowserTunnelPill } from './BrowserTunnelNotice';
+import type { BrowserTunnelView } from '../../hooks/browser/useBrowserTunnel';
+import cropImageDataUrl from '../ImageAnnotator/cropImageDataUrl';
+import {
+	useBrowserDesignMode,
+	type BrowserDesignModeProps,
+} from '../../hooks/ui/useBrowserDesignMode';
+import { useElementSize } from '../../hooks/ui/useElementWidth';
+import { DEFAULT_BROWSER_TAB_URL } from '../../utils/browserTabPersistence';
+import { computeStreamedFrameBox } from '../../utils/browserViewport';
+import {
+	captureDesignPick,
+	captureDesignRegion,
+	designModeGuestCall,
+	type DesignModeGuestAccess,
+	type DesignModeRect,
+} from '../../utils/designModePicker';
+import { createClickCounter } from '../../utils/clickCounter';
+import { createScrollBatcher } from '../../utils/scrollBatcher';
+import type { TouchPoint } from '../../utils/touch';
+import { createTouchPan } from '../../utils/touchPan';
 
-interface RemoteBrowserTabViewProps {
+const FRAME_DELAY_MS = 125;
+/** A sharp picture costs about three light ones, so a page that never rests sends fewer of them. */
+const SHARP_FRAME_DELAY_MS = 250;
+
+/** The furthest one scroll step may go: the host refuses more. */
+const MAX_SCROLL_STEP = 10_000;
+const scrollStep = (delta: number) => Math.max(-MAX_SCROLL_STEP, Math.min(MAX_SCROLL_STEP, delta));
+
+export interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	tab: BrowserTab;
 	theme: Theme;
 	onUpdateTab: (tabId: string, updates: Partial<BrowserTab>) => void;
 	isActive?: boolean;
+	/** The machine the host loads the tab through, or null for the host itself. */
+	tunnel?: BrowserTunnelView['tunnel'];
+	onRetryTunnel?: () => void;
+	/** The user is looking at the tab, even with a dialog open over it (see BrowserTabView). */
+	isCurrent?: boolean;
+	/** The Live / Stream choice, for a tab that has one. */
+	viewSwitch?: React.ReactNode;
+	/** Why a site that could be live is streamed. */
+	notice?: React.ReactNode;
 }
 
-/** Pixels and input only. No iframe/webview on the client ever loads the workload URL. */
+/**
+ * The last open of each tab, until the host has answered it. The host gives a tab to one view at a
+ * time, so a view that replaces another waits for the one it replaces to be given back.
+ */
+const openings = new Map<string, Promise<void>>();
+
+/**
+ * Pixels and input only: nothing here loads the workload URL. The one page a client
+ * does load is a dev site on the host, from an origin of its own (see LiveSiteView).
+ */
 export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserTabViewProps>(
-	function RemoteBrowserTabView({ tab, theme, onUpdateTab, isActive = true }, ref) {
+	function RemoteBrowserTabView(
+		{
+			tab,
+			theme,
+			onUpdateTab,
+			isActive = true,
+			isCurrent = isActive,
+			onDesignPick,
+			onDesignQueue,
+			designTargets,
+			viewSwitch,
+			notice,
+			tunnel = null,
+			onRetryTunnel,
+		},
+		ref
+	) {
+		// The room the tab has: the size the host is asked to show the page at.
+		const host = useRef<HTMLDivElement>(null);
+		// The page's picture, which takes the input. It fills the host unless the
+		// page has another shape (see computeStreamedFrameBox).
 		const surface = useRef<HTMLDivElement>(null);
 		const keyboardInput = useRef<HTMLTextAreaElement>(null);
 		const lease = useRef<string | null>(null);
+		// A view the host could not open has no lease to retry with, so the tunnel's return opens it.
+		const [openAttempt, setOpenAttempt] = useState(0);
+		const openFailed = useRef(false);
+		const tunnelUp = tunnel === null || tunnel.state === 'up';
+		useEffect(() => {
+			if (tunnelUp && openFailed.current) setOpenAttempt((count) => count + 1);
+		}, [tunnelUp]);
 		const viewport = useRef<BrowserRelayViewport>({ width: 1024, height: 768 });
 		const queue = useRef<Promise<unknown>>(Promise.resolve());
 		const queued = useRef(0);
@@ -71,34 +148,68 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 		const coworkingEnabled = useSettingsStore((s) => s.encoreFeatures?.coworking === true);
 		const clearTimer = useRef<number>();
 
-		const enqueue = useCallback(<T,>(operation: (id: string) => Promise<T>): Promise<T> => {
-			if (!lease.current || !alive.current)
-				return Promise.reject(new Error('Remote browser is not connected'));
-			if (queued.current >= 128)
-				return Promise.reject(new Error('Remote browser input is waiting for the host'));
-			const id = lease.current;
-			queued.current++;
-			const result = queue.current.then(() => {
-				if (!alive.current || lease.current !== id)
-					throw new Error('Remote browser connection changed');
-				return operation(id);
-			});
-			queue.current = result
-				.catch((err: unknown) => {
-					if (alive.current) setError(err instanceof Error ? err.message : String(err));
-				})
-				.finally(() => {
-					queued.current--;
+		// `quiet` is for a request the user did not make (a Design Mode probe): its
+		// failure goes to the caller alone.
+		const enqueue = useCallback(
+			<T,>(operation: (id: string) => Promise<T>, { quiet = false } = {}): Promise<T> => {
+				if (!lease.current || !alive.current)
+					return Promise.reject(new Error('Remote browser is not connected'));
+				if (queued.current >= 128)
+					return Promise.reject(new Error('Remote browser input is waiting for the host'));
+				const id = lease.current;
+				queued.current++;
+				const result = queue.current.then(() => {
+					if (!alive.current || lease.current !== id)
+						throw new Error('Remote browser connection changed');
+					return operation(id);
 				});
-			return result;
-		}, []);
+				queue.current = result
+					.catch((err: unknown) => {
+						if (alive.current && !quiet) setError(err instanceof Error ? err.message : String(err));
+					})
+					.finally(() => {
+						queued.current--;
+					});
+				return result;
+			},
+			[]
+		);
 		const action = useCallback(
 			(value: BrowserRelayAction) =>
 				enqueue((id) => window.maestro.browserSession.relayAction(id, value)),
 			[enqueue]
 		);
+		const scroll = useMemo(
+			() =>
+				createScrollBatcher<{ x: number; y: number; modifiers: string[] }>((at, dx, dy) =>
+					enqueue((id) =>
+						window.maestro.browserSession.relayInput(id, {
+							type: 'mouseWheel',
+							...at,
+							deltaX: scrollStep(dx),
+							deltaY: scrollStep(dy),
+						})
+					)
+				),
+			[enqueue]
+		);
+		// A move has no distance to add up: the batcher keeps the newest. The last move must always
+		// arrive, or a pointer that stops on a menu never opens it. Not under a later lease, though.
+		const moves = useMemo(
+			() =>
+				createScrollBatcher<{ from: string | null; input: BrowserRelayInput }>(
+					async ({ from, input }) => {
+						if (from !== lease.current) return;
+						await enqueue((id) => window.maestro.browserSession.relayInput(id, input));
+					}
+				),
+			[enqueue]
+		);
 		const send = useCallback(
 			(input: BrowserRelayInput) => {
+				// A click or a key acts on the page as pointed at and scrolled so far.
+				moves.flush();
+				scroll.flush();
 				void enqueue(async (id) => {
 					const api = window.maestro.browserSession;
 					if (input.type !== 'text') return api.relayInput(id, input);
@@ -109,7 +220,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					}
 				}).catch(() => {});
 			},
-			[enqueue]
+			[enqueue, moves, scroll]
 		);
 		const navigate = useCallback(
 			(url: string, onSettled?: () => void) => {
@@ -158,6 +269,63 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			}
 		}, [tab.id, tab.requestedUrl, frame, navigate]);
 
+		// The host's frame, or a rect of it (frame px) cut out here. No pixel ratio
+		// is sent, so the picture is one pixel per frame px and the rect fits it.
+		const captureFrame = useCallback(
+			async (rect?: DesignModeRect): Promise<string> => {
+				const { dataUrl } = await enqueue((id) =>
+					window.maestro.browserSession.relayFrame(id, viewport.current)
+				);
+				if (!rect) return dataUrl;
+				const { x, y, width: w, height: h } = rect;
+				return (await cropImageDataUrl(dataUrl, { x, y, w, h }, 1)).dataUrl;
+			},
+			[enqueue]
+		);
+		const designAccess = useMemo<DesignModeGuestAccess>(
+			() => ({
+				run: (request) => {
+					// The page's Space watch answers only when Space is released, which
+					// would hold up every frame and input behind it. It is not needed:
+					// the keyboard is always in this document, so the layer hears the
+					// release itself.
+					if (request.type === 'passthrough')
+						return Promise.reject(new Error('The streamed page does not watch for Space'));
+					if (request.type === 'endPassthrough') return Promise.resolve(null);
+					// The host runs a script once the document has loaded, and the
+					// frames would wait with it.
+					if (frameRef.current?.page?.loading)
+						return Promise.reject(new Error('The page is still loading'));
+					return enqueue(
+						(id) =>
+							window.maestro.browserSession.relayAction(id, {
+								kind: 'eval',
+								code: designModeGuestCall(request),
+							}),
+						{ quiet: true }
+					);
+				},
+				zoom: () => frameRef.current?.page?.scale ?? 1,
+				capture: captureFrame,
+				// Not while the app is in the background, where no key is heard.
+				focused: () => document.hasFocus() && document.activeElement === keyboardInput.current,
+				blur: () => keyboardInput.current?.blur(),
+			}),
+			[captureFrame, enqueue]
+		);
+		// A host that predates `page` cannot say how its frames map to the page, so
+		// its tabs do not offer Design Mode.
+		const designMode = useBrowserDesignMode({
+			tab,
+			pageReady: !!frame?.page && frame.url !== DEFAULT_BROWSER_TAB_URL,
+			isActive,
+			isCurrent,
+			onUpdateTab,
+			onDesignPick,
+			onDesignQueue,
+		});
+		const { toggle: toggleDesignMode } = designMode;
+
 		useImperativeHandle(
 			ref,
 			() => ({
@@ -169,12 +337,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				getContent: async () => String(await action({ kind: 'extract', format: 'text' })),
 				extract: async (format) => String(await action({ kind: 'extract', format })),
 				executeJavaScript: (code) => action({ kind: 'eval', code }),
-				capturePage: async () => {
-					const image = await enqueue((id) =>
-						window.maestro.browserSession.relayFrame(id, viewport.current)
-					);
-					return image.dataUrl;
-				},
+				capturePage: captureFrame,
 				navigate,
 				goBack: () => {
 					void action({ kind: 'back' }).catch(() => {});
@@ -190,34 +353,43 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				},
 				openFind: () => setFindOpen(true),
 				focusWebview: () => keyboardInput.current?.focus(),
-				// Design Mode scripts and crops a live guest; a streamed page has neither.
-				toggleDesignMode: () => {},
-				inspectElement: async () => {
-					throw new Error('Design Mode needs a browser tab running in this window');
-				},
-				inspectRegion: async () => {
-					throw new Error('Design Mode needs a browser tab running in this window');
-				},
+				toggleDesignMode,
+				inspectElement: (selector) =>
+					captureDesignPick(designAccess, { type: 'describeSelector', selector }),
+				inspectRegion: ({ x, y, width, height }) =>
+					captureDesignRegion(designAccess, { type: 'region', x, y, width, height }),
 				// The preset is tab state: it is saved here and applied when the tab
 				// opens in a window with a live guest. A streamed page is drawn at the
 				// size this view relays, so it shows no preset of its own.
 				getViewportPreset: () => tab.viewportPreset ?? DEFAULT_BROWSER_VIEWPORT_PRESET,
 				setViewportPreset: (preset) => updateRef.current(tab.id, { viewportPreset: preset }),
 			}),
-			[action, enqueue, navigate, tab.id, tab.title, tab.url, tab.viewportPreset]
+			[
+				action,
+				captureFrame,
+				designAccess,
+				navigate,
+				tab.id,
+				tab.title,
+				tab.url,
+				tab.viewportPreset,
+				toggleDesignMode,
+			]
 		);
 
 		useEffect(() => {
 			if (!isActive || !bridgeConnected) return;
-			const host = surface.current;
-			if (!host) return;
+			const room = host.current;
+			if (!room) return;
 			alive.current = true;
 			setError(null);
 			let stopped = false;
 			let timer: number | undefined;
 			let id: string | undefined;
+			// The picture on screen, for this lease only.
+			let shown: BrowserRelayFrame | undefined;
 			const measure = () => {
-				const rect = host.getBoundingClientRect();
+				const rect = room.getBoundingClientRect();
 				viewport.current = {
 					width: Math.min(2560, Math.max(1, Math.round(rect.width))),
 					height: Math.min(1600, Math.max(1, Math.round(rect.height))),
@@ -225,20 +397,34 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			};
 			measure();
 			const observer = new ResizeObserver(measure);
-			observer.observe(host);
+			observer.observe(room);
 			const preventLocalScroll = (event: WheelEvent) => event.preventDefault();
-			host.addEventListener('wheel', preventLocalScroll, { passive: false });
+			room.addEventListener('wheel', preventLocalScroll, { passive: false });
 			const api = window.maestro.browserSession;
 			const pump = async () => {
 				if (stopped || !id) return;
-				let delay = 125;
+				let delay = FRAME_DELAY_MS;
 				try {
-					const next = await enqueue((current) => api.relayFrame(current, viewport.current));
+					// The ratio is read each time: it changes when the window moves to another screen.
+					const received = await enqueue((current) =>
+						api.relayFrame(
+							current,
+							{ ...viewport.current, devicePixelRatio: window.devicePixelRatio },
+							shown?.frameRevision
+						)
+					);
 					if (stopped) return;
-					const image = new Image();
-					image.src = next.dataUrl;
-					await image.decode();
-					if (stopped) return;
+					let next = received;
+					if (received.unchanged && shown) {
+						next = { ...received, dataUrl: shown.dataUrl };
+					} else {
+						const image = new Image();
+						image.src = received.dataUrl;
+						await image.decode();
+						if (stopped) return;
+						if (image.naturalWidth > next.width) delay = SHARP_FRAME_DELAY_MS;
+					}
+					shown = next;
 					frameRef.current = next;
 					setFrame(next);
 					setError(null);
@@ -257,8 +443,14 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			const session = useSessionStore
 				.getState()
 				.sessions.find((s) => s.browserTabs?.some((t) => t.id === tab.id));
+			openFailed.current = false;
+			const earlier = openings.get(tab.id);
+			const opening = Promise.withResolvers<void>();
+			openings.set(tab.id, opening.promise);
 			void (async () => {
 				try {
+					await earlier;
+					if (stopped) return;
 					if (!session) throw new Error('Browser tab host session is unavailable');
 					id = await api.relayOpen({ sessionId: session.id, tabId: tab.id }, viewport.current);
 					if (stopped) {
@@ -266,9 +458,16 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						return;
 					}
 					lease.current = id;
+					opening.resolve();
 					await pump();
 				} catch (err) {
-					if (!stopped) setError(err instanceof Error ? err.message : String(err));
+					if (!stopped) {
+						openFailed.current = !lease.current;
+						setError(err instanceof Error ? err.message : String(err));
+					}
+				} finally {
+					opening.resolve();
+					if (openings.get(tab.id) === opening.promise) openings.delete(tab.id);
 				}
 			})();
 			return () => {
@@ -279,10 +478,10 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				navigationGeneration.current++;
 				observer.disconnect();
 				if (timer) window.clearTimeout(timer);
-				host.removeEventListener('wheel', preventLocalScroll);
+				room.removeEventListener('wheel', preventLocalScroll);
 				if (id) void api.relayClose(id).catch(() => {});
 			};
-		}, [tab.id, isActive, bridgeConnected, enqueue]);
+		}, [tab.id, isActive, bridgeConnected, openAttempt, enqueue]);
 
 		useEffect(() => {
 			if (!addressFocused.current) setAddress(tab.url);
@@ -293,7 +492,9 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			},
 			[]
 		);
-		const point = (event: React.PointerEvent | React.WheelEvent) => {
+		const hostSize = useElementSize(host);
+		const frameBox = useMemo(() => computeStreamedFrameBox(frame, hostSize), [frame, hostSize]);
+		const point = (event: { clientX: number; clientY: number }) => {
 			const rect = surface.current!.getBoundingClientRect();
 			const dimensions = frameRef.current ?? viewport.current;
 			return {
@@ -314,24 +515,55 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				event.altKey ? 'alt' : '',
 				event.metaKey ? 'meta' : '',
 			].filter(Boolean);
+		const clicks = useMemo(() => createClickCounter(), []);
 		const pointer = (event: React.PointerEvent, type: 'mouseDown' | 'mouseUp' | 'mouseMove') => {
 			event.preventDefault();
 			event.stopPropagation();
+			// The side buttons of a mouse are not for the page.
+			if (event.button > 2) return;
 			if (type === 'mouseDown') {
 				keyboardInput.current?.focus();
 				event.currentTarget.setPointerCapture(event.pointerId);
 			}
+			const at = { ...point(event), buttons: event.buttons & 7, modifiers: modifiers(event) };
+			if (type === 'mouseMove') {
+				// No button: the host reads the held one from `buttons`.
+				moves.push({ from: lease.current, input: { type, ...at } }, 0, 0);
+				return;
+			}
 			send({
 				type,
-				...point(event),
+				...at,
 				button: event.button === 2 ? 'right' : event.button === 1 ? 'middle' : 'left',
-				buttons: event.buttons,
-				clickCount: Math.min(3, Math.max(1, event.detail)),
-				modifiers: modifiers(event),
+				clickCount: type === 'mouseDown' ? clicks.press(event) : clicks.current(),
 			});
+		};
+		const touchPan = useMemo(() => createTouchPan(), []);
+		const panPage = ({ x, y }: TouchPoint, dx: number, dy: number) => {
+			const current = frameRef.current;
+			// The page follows the finger: client px to frame px to page CSS px.
+			const width = surface.current!.getBoundingClientRect().width;
+			const ratio = current ? current.width / width / (current.page?.scale ?? 1) : 1;
+			scroll.push({ ...point({ clientX: x, clientY: y }), modifiers: [] }, dx * ratio, dy * ratio);
+		};
+		const tapPage = ({ x, y }: TouchPoint) => {
+			const at = { ...point({ clientX: x, clientY: y }), button: 'left' as const, clickCount: 1 };
+			send({ type: 'mouseMove', ...at, buttons: 0 });
+			send({ type: 'mouseDown', ...at, buttons: 1 });
+			send({ type: 'mouseUp', ...at, buttons: 0 });
+			// On a tap only: this raises a phone's keyboard, which must not come up
+			// under a finger that scrolls.
+			keyboardInput.current?.focus();
 		};
 		const key = (event: React.KeyboardEvent, type: 'keyDown' | 'keyUp') => {
 			if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+			// Under the Design Mode layer the page has the keyboard only while Space
+			// is held to use it, and that Space is not for the page.
+			if (designMode.armed && event.key === ' ') {
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
 			if (
 				(event.ctrlKey || event.metaKey) &&
 				!event.altKey &&
@@ -421,6 +653,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					>
 						↻
 					</button>
+					{tunnel ? <BrowserTunnelPill theme={theme} tunnel={tunnel} /> : null}
 					<form
 						className="flex-1 min-w-0"
 						onSubmit={(event) => {
@@ -446,9 +679,18 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 							}}
 						/>
 					</form>
+					{viewSwitch}
 					<button title="Find in page" onClick={() => setFindOpen(!findOpen)}>
 						Find
 					</button>
+					{onDesignPick && (
+						<BrowserDesignModeToggle
+							theme={theme}
+							on={designMode.designMode}
+							available={designMode.available}
+							onToggle={designMode.toggle}
+						/>
+					)}
 					<button
 						title="Open in host external browser"
 						onClick={() => {
@@ -486,6 +728,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						{clearArmed ? 'Confirm clear' : 'Clear'}
 					</button>
 				</div>
+				{notice}
 				{(navigationError || error) && (
 					<div role="alert" className="px-3 py-2 text-sm" style={{ color: theme.colors.error }}>
 						{navigationError || error}
@@ -532,64 +775,99 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					</form>
 				)}
 				<div
-					ref={surface}
-					tabIndex={0}
-					role="application"
-					aria-label="Host browser page"
-					className="relative flex-1 min-h-0 overflow-hidden outline-none"
-					style={{ touchAction: 'none' }}
-					onPointerDown={(event) => pointer(event, 'mouseDown')}
-					onPointerUp={(event) => pointer(event, 'mouseUp')}
-					onPointerMove={(event) => {
-						if (queued.current < 2) pointer(event, 'mouseMove');
-					}}
-					onContextMenu={(event) => event.preventDefault()}
-					onKeyDown={(event) => key(event, 'keyDown')}
-					onKeyUp={(event) => key(event, 'keyUp')}
-					onCompositionEnd={(event) => {
-						send({ type: 'text', text: event.data });
-						if (keyboardInput.current) keyboardInput.current.value = '';
-					}}
-					onPaste={(event) => {
-						event.preventDefault();
-						send({ type: 'text', text: event.clipboardData.getData('text/plain') });
-					}}
-					onWheel={(event) => {
-						event.preventDefault();
-						event.stopPropagation();
-						const scale =
-							event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.current.height : 1;
-						send({
-							type: 'mouseWheel',
-							...point(event),
-							deltaX: event.deltaX * scale,
-							deltaY: event.deltaY * scale,
-							modifiers: modifiers(event),
-						});
-					}}
+					ref={host}
+					className="relative flex-1 min-h-0 overflow-hidden"
+					// A drag here scrolls the page; it does not open a side panel.
+					data-no-swipe-dismiss
 				>
-					{frame ? (
-						<img
-							alt="Host browser page"
-							src={frame.dataUrl}
-							draggable={false}
-							className="w-full h-full pointer-events-none"
-						/>
-					) : (
-						<div className="p-4 text-sm">Connecting to the host browser…</div>
-					)}
-					<textarea
-						ref={keyboardInput}
-						aria-label="Host browser keyboard input"
-						tabIndex={-1}
-						className="absolute w-px h-px opacity-0"
-						onChange={(event) => {
-							if (!(event.nativeEvent as InputEvent).isComposing && event.target.value) {
-								send({ type: 'text', text: event.target.value });
-								event.target.value = '';
-							}
-						}}
-					/>
+					{tunnel && !tunnelUp && onRetryTunnel ? (
+						<BrowserTunnelNotice theme={theme} tunnel={tunnel} onRetry={onRetryTunnel} />
+					) : null}
+					<div className="absolute" style={frameBox ?? { inset: 0 }}>
+						<div
+							ref={surface}
+							tabIndex={0}
+							role="application"
+							aria-label="Host browser page"
+							className="absolute inset-0 overflow-hidden outline-none"
+							style={{ touchAction: 'none' }}
+							onPointerDown={(event) => {
+								if (event.pointerType !== 'touch') {
+									pointer(event, 'mouseDown');
+									return;
+								}
+								event.preventDefault();
+								event.stopPropagation();
+								touchPan.down(event);
+							}}
+							onPointerUp={(event) => {
+								if (event.pointerType === 'touch') touchPan.up(event, { onTap: tapPage });
+								else pointer(event, 'mouseUp');
+							}}
+							onPointerMove={(event) => {
+								if (event.pointerType === 'touch') touchPan.move(event, { onPan: panPage });
+								else pointer(event, 'mouseMove');
+							}}
+							onPointerCancel={touchPan.cancel}
+							onContextMenu={(event) => event.preventDefault()}
+							onKeyDown={(event) => key(event, 'keyDown')}
+							onKeyUp={(event) => key(event, 'keyUp')}
+							onCompositionEnd={(event) => {
+								send({ type: 'text', text: event.data });
+								if (keyboardInput.current) keyboardInput.current.value = '';
+							}}
+							onPaste={(event) => {
+								event.preventDefault();
+								send({ type: 'text', text: event.clipboardData.getData('text/plain') });
+							}}
+							onWheel={(event) => {
+								event.preventDefault();
+								event.stopPropagation();
+								const scale =
+									event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.current.height : 1;
+								scroll.push(
+									{ ...point(event), modifiers: modifiers(event) },
+									event.deltaX * scale,
+									event.deltaY * scale
+								);
+							}}
+						>
+							{frame ? (
+								<img
+									alt="Host browser page"
+									src={frame.dataUrl}
+									draggable={false}
+									className="w-full h-full pointer-events-none"
+								/>
+							) : (
+								<div className="p-4 text-sm">Connecting to the host browser…</div>
+							)}
+							<textarea
+								ref={keyboardInput}
+								aria-label="Host browser keyboard input"
+								tabIndex={-1}
+								className="absolute w-px h-px opacity-0"
+								onChange={(event) => {
+									if (!(event.nativeEvent as InputEvent).isComposing && event.target.value) {
+										send({ type: 'text', text: event.target.value });
+										event.target.value = '';
+									}
+								}}
+							/>
+						</div>
+						{/* Beside the surface, not in it: its keys must not reach the page. */}
+						{designMode.armed ? (
+							<BrowserDesignModeLayer
+								theme={theme}
+								access={designAccess}
+								pageLoadCount={frame?.page?.loads ?? 0}
+								onExit={designMode.exit}
+								onDeliver={designMode.deliver}
+								onQueue={designMode.queue}
+								targets={designTargets}
+							/>
+						) : null}
+					</div>
 				</div>
 			</div>
 		);

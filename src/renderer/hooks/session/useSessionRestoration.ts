@@ -30,7 +30,10 @@ import {
 import { useModalStore } from '../../stores/modalStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
-import { loadAllSettings, useSettingsStore } from '../../stores/settingsStore';
+import { loadAllSettings, useSettingsStore, whenSettingsLoaded } from '../../stores/settingsStore';
+import { readParkedTranscript } from '../../../shared/parkedTranscript';
+import { startTranscriptParking } from '../../services/parkedTranscripts';
+import { useOwnedSideEffectGate } from '../agent/internal/useOwnedSessionGate';
 import { isAgentDormant } from '../../../shared/agentVisibility';
 import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
@@ -41,10 +44,15 @@ import { applyLiveAiTurns, settleEndedToolCalls } from '../../utils/liveTurnReat
 import { fetchLiveAiTurns } from '../../services/process';
 import { useOwnedSessionGate } from '../agent/internal/useOwnedSessionGate';
 import {
+	agentHasVisibleTab,
+	createBlankAiTab,
 	ensureAgentHasVisibleTab,
+	focusAiTabInSession,
 	getRepairedUnifiedTabOrder,
 	getValidTabSelection,
 } from '../../utils/tabHelpers';
+import { foldParkedIntoOpenTabs, withRestingOrphans } from '../../../shared/aiTabTurnState';
+import { ownWizardState } from '../../utils/wizardMirror';
 import {
 	collectLeafTabRefs,
 	normalizeTabGroups,
@@ -61,6 +69,7 @@ import { captureException } from '../../utils/sentry';
 import {
 	readPersistedActiveSessionId,
 	restoreClientSessionView,
+	takeRequestedActiveTabId,
 } from '../../utils/activeSessionPersistence';
 import { useSessionLifecycleSync } from './useSessionLifecycleSync';
 import { applyRuntime } from './useSessionTranscriptSync';
@@ -106,6 +115,7 @@ import {
 	mergeDeferredItems,
 	mergeDeferredLogs,
 } from '../../../shared/deferredSessionContent';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 const CONNECTION_RECONCILE_RETRY_MS = 1000;
 
@@ -833,17 +843,18 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		if (isWebDesktop()) return;
 		return startReopenedTabContentLoader();
 	}, []);
+	// Idle hidden tabs keep their transcript on disk; whatever needs one gets it back from here.
+	const ownedParkingGate = useOwnedSideEffectGate();
+	useEffect(() => {
+		if (isWebDesktop()) return;
+		return startTranscriptParking((sessionId) => ownedParkingGate.current?.(sessionId) ?? false);
+	}, [ownedParkingGate]);
 	// --- fetchGitInfoInBackground ---
-	const resolveSessionSshRemoteId = (s: Session): string | undefined =>
-		s.sshRemoteId ||
-		(s.sessionSshRemoteConfig?.enabled ? s.sessionSshRemoteConfig.remoteId : undefined) ||
-		undefined;
-
 	const matchesGitTarget = (
 		s: Session,
 		targetCwd: string,
 		targetSshRemoteId: string | undefined
-	): boolean => s.cwd === targetCwd && resolveSessionSshRemoteId(s) === targetSshRemoteId;
+	): boolean => s.cwd === targetCwd && getSessionSshRemoteId(s) === targetSshRemoteId;
 
 	const fetchGitInfoInBackground = useCallback(
 		async (
@@ -863,7 +874,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			if (initialSession && isPairedStationSession(initialSession)) return;
 			const expectedCwd = initialSession ? initialSession.cwd : cwd;
 			const expectedSshRemoteId = initialSession
-				? resolveSessionSshRemoteId(initialSession)
+				? getSessionSshRemoteId(initialSession)
 				: sshRemoteId;
 
 			try {
@@ -917,6 +928,9 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// A tab collection persisted as a non-array would throw in every helper
 			// below and then in the tab strip, so coerce it before anything reads it.
 			session = withArrayTabCollections(session);
+			// A closed tab stored for its running turn has no turn any more. One that is open as well
+			// first hands over the rows only it received.
+			session = withRestingOrphans(session);
 			session = restoreClientSessionView(session);
 
 			// Migration: tag snoozes parked before SnoozedTabEntry carried a kind.
@@ -960,6 +974,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				const candidates: number[] = [];
 				for (const tab of session.aiTabs ?? []) {
 					if (tab.createdAt) candidates.push(tab.createdAt);
+					const parkedFrom = readParkedTranscript(tab)?.firstAt;
+					if (parkedFrom) candidates.push(parkedFrom);
 					for (const log of tab.logs ?? []) {
 						if (log.timestamp) candidates.push(log.timestamp);
 					}
@@ -986,6 +1002,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					undefined,
 					session.id
 				);
+				// The new tab copies the user's defaults, and settings load in parallel.
+				await whenSettingsLoaded();
 				const defaultTabId = generateId();
 				return {
 					...session,
@@ -995,11 +1013,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					isLive: false,
 					liveUrl: undefined,
 					aiTabs: [
-						{
+						createBlankAiTab({
 							id: defaultTabId,
-							agentSessionId: null,
-							name: null,
-							state: 'idle' as const,
 							logs: [
 								{
 									id: generateId(),
@@ -1008,11 +1023,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 									text: '⚠️ Session data was corrupted and has been recovered with a new tab.',
 								},
 							],
-							starred: false,
-							inputValue: '',
-							stagedImages: [],
-							createdAt: Date.now(),
-						},
+						}),
 					],
 					activeTabId: defaultTabId,
 					filePreviewTabs: [],
@@ -1083,12 +1094,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// at 0 until the user sends their first message.
 
 			// Get SSH remote ID for remote git operations
-			const sshRemoteId =
-				correctedSession.sshRemoteId ||
-				(correctedSession.sessionSshRemoteConfig?.enabled
-					? correctedSession.sessionSshRemoteConfig.remoteId
-					: undefined) ||
-				undefined;
+			const sshRemoteId = getSessionSshRemoteId(correctedSession);
 
 			const isRemoteSession = !!sshRemoteId;
 			// A dormant Pianola (flag off) runs no git in its folder: it keeps the
@@ -1297,45 +1303,46 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// round-trips untouched. An agent saved with only hidden consult tabs (an
 			// older build let the last file/terminal/browser close strand it there)
 			// comes back with a blank AI chat instead of a chipless conversation.
+			const normalizedSession = normalizeTabGroups({
+				...restoredSession,
+				aiPid: 0,
+				terminalPid: 0,
+				state: isLimitPause ? ('error' as SessionState) : ('idle' as SessionState),
+				busySource: undefined,
+				thinkingStartTime: undefined,
+				currentCycleTokens: undefined,
+				currentCycleBytes: undefined,
+				statusMessage: undefined,
+				isGitRepo,
+				gitBranches,
+				gitTags,
+				gitRefsCacheTime,
+				isLive: false,
+				liveUrl: undefined,
+				aiLogs: [],
+				aiTabs: resetAiTabs,
+				shellLogs: correctedSession.shellLogs,
+				// A cold desktop start kills every consult process, so a turn still
+				// waiting on one would hold its tab forever: release it with an
+				// "interrupted" reply. A web-desktop reload is different - main kept
+				// running and the consult with it, so the hold settles normally.
+				executionQueue: isWebDesktop()
+					? correctedSession.executionQueue || []
+					: interruptConsultHolds(correctedSession.executionQueue || []),
+				activeTimeMs: correctedSession.activeTimeMs || 0,
+				// Keep a limit pause live so auto-resume re-attaches; clear anything else.
+				// `agentErrorTabId` rides through the spread above (persistence only keeps
+				// it for limit pauses, so it's already undefined for everything else).
+				agentError: isLimitPause ? correctedSession.agentError : undefined,
+				agentErrorPaused: isLimitPause ? true : false,
+				closedTabHistory: [],
+				unifiedClosedTabHistory: restoreClosedTabHistory(correctedSession),
+				unifiedTabOrder: repairedUnifiedTabOrder,
+			});
+			// The blank chat copies the user's defaults, and settings load in parallel.
+			if (!agentHasVisibleTab(normalizedSession)) await whenSettingsLoaded();
 			return applyRelayConversationRuntime(
-				ensureAgentHasVisibleTab(
-					normalizeTabGroups({
-						...restoredSession,
-						aiPid: 0,
-						terminalPid: 0,
-						state: isLimitPause ? ('error' as SessionState) : ('idle' as SessionState),
-						busySource: undefined,
-						thinkingStartTime: undefined,
-						currentCycleTokens: undefined,
-						currentCycleBytes: undefined,
-						statusMessage: undefined,
-						isGitRepo,
-						gitBranches,
-						gitTags,
-						gitRefsCacheTime,
-						isLive: false,
-						liveUrl: undefined,
-						aiLogs: [],
-						aiTabs: resetAiTabs,
-						shellLogs: correctedSession.shellLogs,
-						// A cold desktop start kills every consult process, so a turn still
-						// waiting on one would hold its tab forever: release it with an
-						// "interrupted" reply. A web-desktop reload is different - main kept
-						// running and the consult with it, so the hold settles normally.
-						executionQueue: isWebDesktop()
-							? correctedSession.executionQueue || []
-							: interruptConsultHolds(correctedSession.executionQueue || []),
-						activeTimeMs: correctedSession.activeTimeMs || 0,
-						// Keep a limit pause live so auto-resume re-attaches; clear anything else.
-						// `agentErrorTabId` rides through the spread above (persistence only keeps
-						// it for limit pauses, so it's already undefined for everything else).
-						agentError: isLimitPause ? correctedSession.agentError : undefined,
-						agentErrorPaused: isLimitPause ? true : false,
-						closedTabHistory: [],
-						unifiedClosedTabHistory: restoreClosedTabHistory(correctedSession),
-						unifiedTabOrder: repairedUnifiedTabOrder,
-					})
-				),
+				ensureAgentHasVisibleTab(normalizedSession),
 				undefined,
 				relayRuntimeSource
 			);
@@ -1464,7 +1471,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							const recoveredTabs = [
 								...merged.aiTabs,
 								...current.aiTabs.filter(
-									(tab) => tab.wizardState?.isActive && !hostTabs.has(tab.id)
+									(tab) => ownWizardState(tab)?.isActive && !hostTabs.has(tab.id)
 								),
 							];
 							// The host owns the shared strip. Keep a local editor with unsaved work
@@ -1540,16 +1547,17 @@ export function useSessionRestoration(): SessionRestorationReturn {
 												logs: host.deferredContent?.tabIds.includes(tab.id)
 													? previous.logs
 													: (hostTabs.get(tab.id)?.logs ?? previous.logs),
-												wizardState: previous.wizardState,
+												// A wizard run here is live; a mirrored one is the host's to say.
+												wizardState: ownWizardState(previous) ?? tab.wizardState,
 												scrollTop: previous.scrollTop,
 											}
 										: { ...tab, inputValue: '', stagedImages: [] };
 								}),
 								deferredContent: host.deferredContent,
 							};
-							Object.assign(updated, getValidTabSelection(updated));
+							Object.assign(updated, getValidTabSelection(updated, current));
 							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
-							return [normalizeTabGroups(updated)];
+							return [normalizeTabGroups(foldParkedIntoOpenTabs(updated))];
 						});
 						return {
 							sessions,
@@ -1669,7 +1677,17 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								logger.warn('[Restore] Failed to prune terminal scrollback:', undefined, err);
 							});
 					}
+					const requestedTabId = takeRequestedActiveTabId();
 					if (savedActiveSessionId && restoredSessions.find((s) => s.id === savedActiveSessionId)) {
+						// A deep link can name the tab too. Focus it before the agent, so the
+						// deferred load fetches that conversation and not the stored tab's.
+						if (requestedTabId) {
+							updateSessionWith(savedActiveSessionId, (s) =>
+								s.aiTabs.some((tab) => tab.id === requestedTabId)
+									? focusAiTabInSession(s, requestedTabId)
+									: s
+							);
+						}
 						// Saved ID is valid - hydrate locally without writing back to disk
 						hydrateActiveSessionId(savedActiveSessionId);
 					} else if (restoredSessions[0]?.id) {
@@ -1704,12 +1722,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							if (isAgentDormant(session, encoreFeatures) || isPairedStationSession(session)) {
 								continue;
 							}
-							const sshRemoteId =
-								session.sshRemoteId ||
-								(session.sessionSshRemoteConfig?.enabled
-									? session.sessionSshRemoteConfig.remoteId
-									: undefined) ||
-								undefined;
+							const sshRemoteId = getSessionSshRemoteId(session);
 
 							const agentKey = `${session.toolType}::${sshRemoteId ?? ''}`;
 							const existingAgent = sessionsByAgentKey.get(agentKey);
@@ -1755,7 +1768,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 											prev.map((s) =>
 												idSet.has(s.id) &&
 												s.toolType === toolType &&
-												resolveSessionSshRemoteId(s) === sshRemoteId
+												getSessionSshRemoteId(s) === sshRemoteId
 													? { ...s, aiPid: -1, state: 'error' as SessionState }
 													: s
 											)

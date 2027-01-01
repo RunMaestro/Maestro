@@ -32,7 +32,10 @@ vi.mock('electron', async () =>
 );
 
 vi.mock('../../../../main/utils/shellDetector', () => ({ detectShells: vi.fn() }));
-vi.mock('../../../../main/utils/cliDetection', () => ({ isCloudflaredInstalled: vi.fn() }));
+vi.mock('../../../../main/utils/cliDetection', () => ({
+	isCloudflaredInstalled: vi.fn(),
+	resolveSshPath: vi.fn(),
+}));
 vi.mock('../../../../main/utils/execFile', () => ({ execFileNoThrow: vi.fn() }));
 vi.mock('../../../../main/update-checker', () => ({ checkForUpdates: vi.fn() }));
 vi.mock('../../../../main/auto-updater', () => ({ setAllowPrerelease: vi.fn() }));
@@ -223,5 +226,33 @@ describe('setupLoggerEventForwarding', () => {
 		expect(mockBroadcastBridgeEvent).toHaveBeenCalledWith('logger:newLogBatch', [
 			[{ id: 1 }, { id: 2 }],
 		]);
+	});
+
+	it('replaces the previous listener when called more than once', () => {
+		setupLoggerEventForwarding(() => mainWindow as never);
+		subscribeWindow(1);
+		setupLoggerEventForwarding(() => mainWindow as never);
+		subscribeWindow(1);
+
+		(logger as unknown as EventEmitter).emit('newLog', { id: 1 });
+		vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
+
+		expect(logger.listenerCount('newLog')).toBe(1);
+		expect(mainWindow.webContents.send).toHaveBeenCalledTimes(1);
+		expect(mainWindow.webContents.send).toHaveBeenCalledWith('logger:newLogBatch', [{ id: 1 }]);
+	});
+
+	it('delivers entries emitted before a repeated setup once', () => {
+		setupLoggerEventForwarding(() => mainWindow as never);
+		subscribeWindow(1);
+		(logger as unknown as EventEmitter).emit('newLog', { id: 1 });
+
+		setupLoggerEventForwarding(() => mainWindow as never);
+		vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
+
+		expect(mainWindow.webContents.send).toHaveBeenCalledTimes(1);
+		expect(mainWindow.webContents.send).toHaveBeenCalledWith('logger:newLogBatch', [{ id: 1 }]);
+		expect(mockBroadcastBridgeEvent).toHaveBeenCalledTimes(1);
+		expect(mockBroadcastBridgeEvent).toHaveBeenCalledWith('logger:newLogBatch', [[{ id: 1 }]]);
 	});
 });

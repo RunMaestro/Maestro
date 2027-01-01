@@ -62,7 +62,7 @@ export function AgentModalBanner({ theme, modal, onSetAside, onClose }: AgentMod
 						size="compact"
 						icon={<Minimize2 />}
 						onClick={onSetAside}
-						title="Keep it open and come back to it later"
+						title="Keep it open. The robot icon in the Left Bar brings it back"
 						className="!text-[var(--text-main)]"
 					>
 						Set aside

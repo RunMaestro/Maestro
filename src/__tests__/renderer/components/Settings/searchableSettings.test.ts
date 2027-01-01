@@ -374,7 +374,7 @@ describe('searchableSettings', () => {
 			['Auto Run Inactivity Timeout', 'general-autorun-inactivity-timeout'],
 			['refactor', 'general-autorun-inactivity-timeout'],
 			['Show the programme when an Auto Run finishes', 'general-autorun-programme'],
-			["don't show this again", 'general-autorun-programme'],
+			["don't show these again", 'general-autorun-programme'],
 			['completion', 'general-autorun-programme'],
 			['resume paused', 'general-auto-resume'],
 			['rate limit', 'general-auto-resume'],
@@ -516,6 +516,8 @@ describe('searchableSettings', () => {
 			['reset peak', 'encore-throughput-gauge-display'],
 			['dataview', 'encore-dataview'],
 			['obsidian', 'encore-dataview'],
+			['obsidian compatibility', 'encore-dataview'],
+			['obsidian tasks', 'encore-dataview'],
 			['dataviewjs', 'encore-dataview-js'],
 			['trusted vaults', 'encore-dataview-trusted-roots'],
 

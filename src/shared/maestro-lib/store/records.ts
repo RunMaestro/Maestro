@@ -144,6 +144,8 @@ export interface AgentRecord extends UnknownFields {
 	bookmarked?: boolean;
 	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = lightweight project thread. */
 	sessionKind?: 'agent' | 'conversation';
+	/** Browser tabs load through the machine the agent runs on. Unset means on; only `false` is stored. */
+	remoteBrowserTunnel?: boolean;
 	/** Timestamp (ms) when a lightweight Studio thread was archived (hidden from active lists, reversible). */
 	archivedAt?: number;
 	/** Set on a worktree agent: the agent it was created from. */
@@ -184,6 +186,11 @@ export interface AgentRecord extends UnknownFields {
 	liftedFromAgentId?: string;
 	/** Federation: home again, with a host copy still to remove. Read it through `readHostCopyLeft()`. */
 	hostCopyLeft?: import('../agents/lift-return-record').HostCopyLeft;
+	/**
+	 * Reported live by a headless host when it drives this agent with Pianola itself, never stored.
+	 * Connected desktops leave its turns alone so both never answer the same turn.
+	 */
+	hostPianolaDrives?: boolean;
 }
 
 /** One Left Bar group, mirroring `Group` in `src/shared/types.ts`. */

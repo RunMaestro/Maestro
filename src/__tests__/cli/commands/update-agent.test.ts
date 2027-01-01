@@ -320,6 +320,21 @@ describe('update-agent command', () => {
 		);
 	});
 
+	it('stores the default of --browser-tunnel as unset, and off as false', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
+
+		await updateAgent('agent-1', { browserTunnel: 'false' });
+		await updateAgent('agent-1', { browserTunnel: 'true' });
+		expect(sendCommand.mock.calls.map(([message]) => message.configPatch)).toEqual([
+			{ remoteBrowserTunnel: false },
+			{ remoteBrowserTunnel: null },
+		]);
+	});
+
 	it('rejects a non-boolean --bookmark value before contacting the app', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		const sendCommand = vi.fn();

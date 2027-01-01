@@ -12,7 +12,8 @@ import type { CueSubscription } from './cue-types';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 import type { SessionInfo } from '../../shared/types';
 import { getAgentDefinition, getAgentCapabilities } from '../agents';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../utils/agent-args';
+import { withEffortSupport } from '../agents/opencode-effort';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../utils/agent-args';
 import {
 	wrapSpawnWithSsh,
 	sshUnresolvedRemoteMessage,
@@ -661,15 +662,24 @@ export async function buildSpawnSpec(
 	});
 
 	// 3. Apply config overrides (custom model, custom args, custom env vars)
-	const configResolution = applyAgentConfigOverrides(agentConfig, finalArgs, {
-		agentConfigValues: (agentConfigValues ?? {}) as Record<string, any>,
-		sessionCustomModel: customModel,
-		sessionCustomEffort: customEffort,
-		sessionCustomArgs: customArgs,
-		sessionCustomEnvVars: customEnvVars,
-		readOnlyMode: effectivePermissionMode === 'readonly',
-		sessionCyberAccessProgram: cyberAccessProgram,
-	});
+	const configResolution = applyAgentConfigOverrides(
+		agentConfig,
+		finalArgs,
+		await withEffortSupport(
+			toolType,
+			{ command: customPath || agentDef.command, remote: !!sshRemoteConfig?.enabled },
+			{
+				agentConfigValues: (agentConfigValues ?? {}) as Record<string, any>,
+				sessionCustomModel: customModel,
+				sessionCustomEffort: customEffort,
+				sessionCustomArgs: customArgs,
+				sessionCustomEnvVars: customEnvVars,
+				readOnlyMode: effectivePermissionMode === 'readonly',
+				sessionCyberAccessProgram: cyberAccessProgram,
+				inheritedEnv: inheritedSpawnEnv({ remote: !!sshRemoteConfig?.enabled }),
+			}
+		)
+	);
 	finalArgs = configResolution.args;
 
 	// 3a. Deliver the Maestro system prompt the way `process:spawn` does: the
@@ -729,6 +739,7 @@ export async function buildSpawnSpec(
 		cwd: projectRoot,
 		// Preserve grants for planner refusal when the provider has no native builder.
 		additionalDirectories: session?.additionalDirectories,
+		projectKnowledge: session?.projectKnowledge,
 		prompt: promptToSend,
 		...(agentDef.promptFile && fileTarget?.kind === 'remote'
 			? {

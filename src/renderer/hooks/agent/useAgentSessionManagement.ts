@@ -1,3 +1,4 @@
+import { tabHasTranscript } from '../../../shared/parkedTranscript';
 import { translatedHistorySessionId } from '../../../shared/maestro-lib/translation/session';
 import {
 	updateProviderSlot,
@@ -464,7 +465,7 @@ export function useAgentSessionManagement(
 							const updatedTabs = focused.aiTabs.map((tab) => {
 								if (tab.id !== freshExistingTab.id) return tab;
 								// Already-loaded tabs own newer metadata than History's snapshot.
-								if (tab.logs?.length) return { ...tab, origin: origin ?? tab.origin };
+								if (tabHasTranscript(tab)) return { ...tab, origin: origin ?? tab.origin };
 								return {
 									...tab,
 									logs: messages,

@@ -9,7 +9,8 @@
  * machine and is refused.
  *
  * The records come from the desktop's stores, installed once by the process handlers. A process
- * with no stores installed (the headless Cue engine, a test) reads every agent as not hosted.
+ * with no stores installed (a test) reads every agent as not hosted. The headless Cue engine
+ * installs its own (`cue-standalone-engine.ts`): it has no peer connection, so it fails the run.
  */
 
 import {

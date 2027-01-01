@@ -43,7 +43,7 @@ import {
 	type CueEvent,
 	type CueSubscription,
 } from './cue-types';
-import { getCueRunLiveOutput } from './cue-executor';
+import { getCueRunLiveOutput, getCueRunStory } from './cue-executor';
 import { normalizeCueYamlRootKey, withCueYamlLocks } from './config/cue-yaml-lock';
 import {
 	scanTaskFilesNow,
@@ -91,6 +91,7 @@ import {
 	type CueEscalationApprovedQueueInfo,
 	type CueEscalationGate,
 } from './policy/cue-escalation-gate';
+import type { AgentWorkItem } from './cue-idle-monitor';
 import { createCueRunManager } from './cue-run-manager';
 import type {
 	CueCliRouteSupportRequest,
@@ -134,6 +135,7 @@ import {
 import {
 	getCueFailureStreakRecords,
 	getCueRuntimeGuardHistory,
+	getCueTypicalRuntime,
 	getRecentCueEvents,
 	isCueDbReady,
 	listWebhookPendingScores,
@@ -149,6 +151,11 @@ import {
 } from './cue-webhook-server';
 import { getCueFleetHourRuns, getCueFleetSummary, type CueFleetSources } from './cue-fleet-summary';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
+import {
+	summarizeCueRunStory,
+	type CueRunProgress,
+	type CueRunStory,
+} from '../../shared/cue/run-story';
 import { resolveCueHistoryRetentionDays } from '../../shared/cue/retention';
 import type { ResolveCueRunAttribution } from './stats/cue-run-attribution';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
@@ -2067,7 +2074,26 @@ export class CueEngine {
 	 * agent without leaving the modal.
 	 */
 	getRunLiveOutput(runId: string): { stdout: string; stderr: string } | null {
-		return getCueRunLiveOutput(runId);
+		return getCueRunLiveOutput(this.liveProcessId(runId));
+	}
+
+	/** What an active run's agent has said and done. Null for a run with no story (a shell command). */
+	getRunStory(runId: string): CueRunStory | null {
+		return getCueRunStory(this.liveProcessId(runId));
+	}
+
+	/** Where each active run is now, and how long its completed runs usually take. */
+	getActiveRunProgress(): CueRunProgress[] {
+		return this.getActiveRuns().map((run) => ({
+			runId: run.runId,
+			...summarizeCueRunStory(this.getRunStory(run.runId)),
+			typical: getCueTypicalRuntime(run.sessionId, run.subscriptionName),
+		}));
+	}
+
+	/** A run in its output-prompt phase is working in a second process, under that process's id. */
+	private liveProcessId(runId: string): string {
+		return this.runManager.getActiveRunMap().get(runId)?.processRunId ?? runId;
 	}
 
 	/** Returns recent completed/failed runs */
@@ -2464,6 +2490,11 @@ export class CueEngine {
 		this.forEachTriggerSource('cue.handleTimeZoneChange', 'onTimeZoneChange() threw', (source) => {
 			if (typeof source.onTimeZoneChange === 'function') source.onTimeZoneChange();
 		});
+	}
+
+	/** An agent's active and queued Cue runs, for the idle monitor. */
+	getSessionWork(sessionId: string): AgentWorkItem[] {
+		return this.runManager.getSessionWork(sessionId);
 	}
 
 	/** Returns queue depth per session (for the Cue Modal) */

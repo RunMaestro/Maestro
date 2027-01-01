@@ -3,8 +3,8 @@
  *
  * Several surfaces want the same behavior and used to hand-roll it: the send
  * paths (`useInputProcessing`, the queue drain, remote dispatch), the manual
- * "Auto" rename in the rename modal (`useSessionLifecycle`), and the inline
- * wizard. Each copy repeated the
+ * "Auto" rename in the rename modal (`useSessionLifecycle`), the inline wizard,
+ * and consult tabs. Each copy repeated the
  * same four steps - build a capped prompt from the user's own messages, try the
  * cheap client-side pattern match, spawn the ephemeral namer, then write the
  * result back only if the tab has not been renamed in the meantime - and the
@@ -16,6 +16,7 @@
  */
 
 import { getClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
+import { deriveConsultSubject } from '../../shared/crossAgentContext';
 import {
 	useSessionStore,
 	getSessionById,
@@ -23,6 +24,8 @@ import {
 	updateAiTab,
 	updateSessionWith,
 } from '../stores/sessionStore';
+import { isTranscriptParked } from '../../shared/parkedTranscript';
+import { ensureTabTranscript } from './parkedTranscripts';
 import { renameHostedTab } from './hostedTurns';
 import { useSettingsStore } from '../stores/settingsStore';
 import { extractQuickTabName } from '../utils/tabHelpers';
@@ -33,7 +36,10 @@ import {
 	isDefaultConversationName,
 	makeUniqueConversationName,
 } from '../utils/studioThreads';
+import { isWebDesktop } from '../utils/runtimeContext';
 import { captureException } from '../utils/sentry';
+import { renameTabThroughDesktop } from './desktopTabEdit';
+import { isMirroredWizard } from '../utils/wizardMirror';
 import type { AITab, QueuedItem, Session } from '../types';
 
 /**
@@ -171,7 +177,11 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 			return;
 		}
 		const name = `${prefix}${generatedName}`;
-		updateAiTab(sessionId, tabId, (t) => ({ ...t, name, isGeneratingName: false }));
+		if (isWebDesktop()) {
+			void renameTabThroughDesktop(sessionId, tabId, name, { automatic: !force });
+		} else {
+			updateAiTab(sessionId, tabId, (t) => ({ ...t, name, isGeneratingName: false }));
+		}
 		// For Studio single-conversation threads (which hide the tab bar and show
 		// `session.name` in the header & sidebar), upgrade `session.name` when it
 		// still carries the default placeholder or auto-derived prompt prefix.
@@ -188,8 +198,9 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 				updateSessionWith(sessionId, (s) => ({ ...s, name: uniqueName }));
 			}
 		}
-		// A hosted tab's name lives on its host (a wizard that runs here names it here).
-		renameHostedTab(getSessionById(sessionId), tabId, name);
+		// A hosted tab's name lives on its host (a wizard that runs here names it here). From a
+		// browser the desktop's rename above already reaches the host.
+		if (!isWebDesktop()) renameHostedTab(getSessionById(sessionId), tabId, name);
 		window.maestro.logger.log('info', `Tab named (${how}): "${name}"`, 'TabNaming', {
 			tabId,
 			sessionId,
@@ -258,6 +269,30 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 }
 
 /**
+ * Run a naming request that must never throw into a send path. A failure is
+ * reported to Sentry and the send carries on.
+ */
+function nameWithoutThrowing(
+	sessionId: string,
+	tabId: string,
+	label: string,
+	request: () => void
+): void {
+	// Whether a namer was already running when we got here. If the request throws
+	// after flagging the tab, the flag is ours to clear - left set, it would
+	// block every later attempt and the tab would never be named.
+	const wasGenerating = !!getSessionAiTab(sessionId, tabId)?.isGeneratingName;
+	try {
+		request();
+	} catch (error) {
+		if (!wasGenerating && getSessionAiTab(sessionId, tabId)?.isGeneratingName) {
+			setGeneratingName(sessionId, tabId, false);
+		}
+		captureException(error, { extra: { operation: 'tab-auto-name', label, tabId } });
+	}
+}
+
+/**
  * Name an AI tab from a message that is about to run in it, whatever produced
  * that message: the composer, a queue drain, or a remote dispatch
  * (`maestro-cli dispatch`, `send --live`, `dispatch --new-tab`, a web client).
@@ -278,9 +313,9 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
  * started by another send during that gap is invisible to the snapshot - which
  * would spawn a second, paid naming job for the same tab. `session` is only the
  * fallback for a caller whose agent is not in the store. A cross-agent consult
- * tab (`consultOrigin`) is never named: it already carries `↩ <Agent>`, and the
- * text it receives was written by the agent that asked, not by the user. Other
- * hidden tabs ARE named - a hand-off from `dispatch --new-tab` runs hidden by
+ * tab (`consultOrigin`) is skipped here: it is named once, when it is created, by
+ * `requestConsultTabAutoName`, which keeps the `↩ <Agent>` prefix this path knows
+ * nothing about. Other hidden tabs ARE named - a hand-off from `dispatch --new-tab` runs hidden by
  * default, and its name is what the completion toast, History, and the chip
  * read once the user opens it.
  *
@@ -295,17 +330,19 @@ export function requestTabAutoNameForMessage(
 	message: string,
 	label = 'auto'
 ): void {
-	// Whether a namer was already running when we got here. If this call throws
-	// after flagging the tab, the flag is ours to clear - left set, it would
-	// block every later attempt and the tab would never be named.
-	let wasGenerating = true;
-	try {
+	nameWithoutThrowing(session.id, tabId, label, () => {
 		const text = message.trim();
 		if (!text) return;
 		const liveSession = getSessionById(session.id) ?? session;
 		const tab = liveSession.aiTabs.find((t) => t.id === tabId);
 		if (!tab || tab.consultOrigin) return;
-		wasGenerating = !!tab.isGeneratingName;
+		if (isTranscriptParked(tab) && !tab.name) {
+			// The earlier messages are on disk. Name the tab once they are back, or not at all.
+			void ensureTabTranscript(session.id, tabId).then((loaded) => {
+				if (loaded) requestTabAutoNameForMessage(session, tabId, message, label);
+			});
+			return;
+		}
 
 		const prior = tab.logs.filter((entry) => entry.source === 'user').map((entry) => entry.text);
 		if (prior.length > 0 && prior[prior.length - 1]?.trim() === text) prior.pop();
@@ -316,12 +353,51 @@ export function requestTabAutoNameForMessage(
 			prompt: collectNamingPrompt(prior, message),
 			label,
 		});
-	} catch (error) {
-		if (!wasGenerating && getSessionAiTab(session.id, tabId)?.isGeneratingName) {
-			setGeneratingName(session.id, tabId, false);
-		}
-		captureException(error, { extra: { operation: 'tab-auto-name', label, tabId } });
-	}
+	});
+}
+
+export interface RequestConsultTabAutoNameOptions {
+	/** The consulted (or dispatched-to) agent, which owns the tab and runs the namer. */
+	sessionId: string;
+	/** The tab that was just created. */
+	tabId: string;
+	/** Kept in front of the generated description, e.g. `↩ Pedsidian `. */
+	prefix: string;
+	/** The name the tab was created with. Any other name means someone renamed it. */
+	createdName: string;
+	/** The question or dispatched prompt the tab was created for. */
+	question: string;
+	/** Distinguishes this trigger in the TabNaming logs. Defaults to `consult`. */
+	label?: string;
+}
+
+/**
+ * Replace the description part of a new consult tab's name with a generated one,
+ * as `↩ <Agent> <name>`. The tab is created with a subject cut from the question,
+ * which is often half a sentence. Tabs that `maestro-cli dispatch --new-tab` opens
+ * for another agent are named the same way, through this function.
+ *
+ * Call it only for a tab that was just created. The tab is reused by every later
+ * consult from the same source tab, and its first description must stay. A name
+ * the user typed no longer equals `createdName` and is left alone. With the
+ * setting off, the tab keeps the derived subject. Never throws: a naming bug must
+ * not cost the caller its consult.
+ */
+export function requestConsultTabAutoName(options: RequestConsultTabAutoNameOptions): void {
+	const { sessionId, tabId, prefix, createdName, question, label = 'consult' } = options;
+	nameWithoutThrowing(sessionId, tabId, label, () => {
+		const session = getSessionById(sessionId);
+		if (!session) return;
+		requestTabAutoName({
+			session,
+			tabId,
+			// Without the `@mention`: it names the agent being asked, not the topic.
+			prompt: deriveConsultSubject(question, NAMING_PROMPT_MAX_CHARS),
+			prefix,
+			canApply: (tab) => tab.name === createdName,
+			label,
+		});
+	});
 }
 
 /**
@@ -358,4 +434,24 @@ export function requestWizardTabAutoName(
 		canApply: isWizardTabAutoNameable,
 		label: 'wizard',
 	});
+}
+
+/**
+ * Name a wizard tab from a message the user sends into it. A wizard mirrored from the desktop is
+ * named there, by the window that receives the message.
+ */
+export function requestWizardTabAutoNameForMessage(
+	session: Session,
+	tab: AITab,
+	message: string
+): void {
+	if (isMirroredWizard(tab)) return;
+	requestWizardTabAutoName(
+		session,
+		tab.id,
+		message,
+		(tab.wizardState?.conversationHistory ?? [])
+			.filter((entry) => entry.role === 'user')
+			.map((entry) => entry.content)
+	);
 }

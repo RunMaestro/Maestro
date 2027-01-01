@@ -1,6 +1,6 @@
 /**
  * Wire shape for the `draft_command` message - the CLI half of the Draft
- * Messages review modal (Cmd+K -> "Send All Draft Messages").
+ * Messages review modal (Cmd+K -> "Review All Draft Messages").
  *
  * A draft is an AI tab's unsent composer text, with any staged images and
  * Design Mode chips. The modal lists them across agents and lets the user edit,
@@ -14,8 +14,14 @@
  * would be four chances to drift from the click path each mirrors.
  */
 
+import {
+	parseStationAttachmentRequest,
+	type StationAttachmentRequest,
+	type StationAttachmentResult,
+} from './stationChatAttachments';
+
 /** The verbs a draft command can carry. */
-export const DRAFT_COMMAND_ACTIONS = ['list', 'edit', 'send', 'delete'] as const;
+export const DRAFT_COMMAND_ACTIONS = ['list', 'edit', 'send', 'delete', 'attach'] as const;
 
 export type DraftCommandAction = (typeof DRAFT_COMMAND_ACTIONS)[number];
 
@@ -25,8 +31,18 @@ export function isDraftCommandAction(value: unknown): value is DraftCommandActio
 }
 
 /** One draft command, already validated. */
-export interface DraftCommandRequest {
-	action: DraftCommandAction;
+export type DraftCommandRequest =
+	| {
+			action: 'attach';
+			sessionId: string;
+			attachment: StationAttachmentRequest;
+			all?: never;
+			tabIds?: never;
+	  }
+	| DraftCommandBody;
+
+export interface DraftCommandBody {
+	action: Exclude<DraftCommandAction, 'attach'>;
 	/**
 	 * The agent the request is about. Optional filter on `list`; on a write it
 	 * scopes the request to that agent's tabs, which is also what routes it to
@@ -76,6 +92,7 @@ export interface DraftCommandResult {
 	drafts?: DraftMessageSummary[];
 	/** Requested tab ids that hold no sendable draft (nothing done for them). */
 	missing?: string[];
+	attachment?: StationAttachmentResult;
 }
 
 /**
@@ -92,11 +109,13 @@ export function normalizeDraftCommandResult(raw: unknown): DraftCommandResult {
 		return {
 			success: false,
 			error: typeof candidate.error === 'string' ? candidate.error : 'Draft command failed',
+			...(candidate.attachment ? { attachment: candidate.attachment } : {}),
 		};
 	}
 	return {
 		success: true,
 		...(Array.isArray(candidate.drafts) ? { drafts: candidate.drafts } : {}),
+		...(candidate.attachment ? { attachment: candidate.attachment } : {}),
 		...(Array.isArray(candidate.missing) ? { missing: candidate.missing } : {}),
 	};
 }
@@ -120,6 +139,23 @@ export function parseDraftCommandRequest(
 			ok: false,
 			error: `Invalid or missing draft action. Must be one of: ${DRAFT_COMMAND_ACTIONS.join(', ')}`,
 		};
+	}
+
+	if (action === 'attach') {
+		try {
+			const attachment = parseStationAttachmentRequest(message.attachment);
+			if (message.sessionId !== attachment.sessionId) {
+				return { ok: false, error: 'The attachment target must match the requested agent.' };
+			}
+			if (!attachment.placement)
+				return { ok: false, error: 'Choose temporary or project placement.' };
+			return { ok: true, request: { action, sessionId: attachment.sessionId, attachment } };
+		} catch (error) {
+			return {
+				ok: false,
+				error: error instanceof Error ? error.message : 'Invalid attachment request',
+			};
+		}
 	}
 
 	const sessionId = typeof message.sessionId === 'string' ? message.sessionId.trim() : '';

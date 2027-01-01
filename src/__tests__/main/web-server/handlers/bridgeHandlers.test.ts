@@ -593,6 +593,26 @@ describe('broadcastBridgeEvent', () => {
 		uninstallWebContentsBridgeHook();
 	});
 
+	// A Director's Notes synopsis may read Computer History, which no browser may.
+	it.each([
+		'process:data',
+		'process:thinking-chunk',
+		'process:tool-execution',
+		'process:stderr',
+		'process:exit',
+		'agent:error',
+	])('never fans out %s of a background turn', (channel) => {
+		const broadcastToAll = vi.fn();
+		installWebContentsBridgeHook({
+			broadcastToAll,
+		} as unknown as Parameters<typeof installWebContentsBridgeHook>[0]);
+
+		broadcastBridgeEvent(channel, ['groomer-1234', 'what the digest said']);
+
+		expect(broadcastToAll).not.toHaveBeenCalled();
+		uninstallWebContentsBridgeHook();
+	});
+
 	it('delivers and replays the right lifecycle projection for each client', () => {
 		const service = new BroadcastService();
 		const legacyBrowser = { ...makeClient(), bridgeClient: true };
@@ -1239,6 +1259,67 @@ describe('Dataview over the bridge', () => {
 	it('refuses browser writes to the DataviewJS settings', () => {
 		expect(isRemoteSettingWritable('dataviewJsEnabled')).toBe(false);
 		expect(isRemoteSettingWritable('dataviewJsTrustedRoots')).toBe(false);
+	});
+});
+
+describe('Pianola settings over the bridge', () => {
+	it.each(['pianolaReader', 'hostPianolaEnabled'])(
+		'refuses a generic write of %s, from a browser and from the CLI',
+		async (key) => {
+			const handler = vi.fn(async () => true);
+			invokeHandlers.set('settings:set', handler);
+			for (const cli of [false, true]) {
+				const send = vi.fn();
+				await handleBridgeInvoke(
+					{ ...makeClient(), cli },
+					{
+						type: 'bridge.invoke',
+						requestId: 21,
+						channel: 'settings:set',
+						args: [key, true],
+					},
+					send
+				);
+				expect(send.mock.calls[0][1]).toMatchObject({ requestId: 21, ok: false });
+			}
+			expect(handler).not.toHaveBeenCalled();
+		}
+	);
+
+	it('still lets the CLI ask the owner for another reader', async () => {
+		const handler = vi.fn(async () => ({}));
+		invokeHandlers.set('pianola:set-reader', handler);
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			{ ...makeClient(), cli: true },
+			{
+				type: 'bridge.invoke',
+				requestId: 23,
+				channel: 'pianola:set-reader',
+				args: [{ mode: 'small' }],
+			},
+			send
+		);
+		expect(handler).toHaveBeenCalledOnce();
+		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 23, ok: true });
+	});
+
+	it('refuses CLI dismissal of Pianola attention items', async () => {
+		const handler = vi.fn(async () => ({}));
+		invokeHandlers.set('pianola:note-attention', handler);
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			{ ...makeClient(), cli: true },
+			{
+				type: 'bridge.invoke',
+				requestId: 24,
+				channel: 'pianola:note-attention',
+				args: [{ dismissMany: ['chat:t1:m1'] }],
+			},
+			send
+		);
+		expect(handler).not.toHaveBeenCalled();
+		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 24, ok: false });
 	});
 });
 

@@ -45,6 +45,7 @@ export function PipelineDrawer({
 				top: 0,
 				bottom: 0,
 				width,
+				maxWidth: '100%',
 				zIndex: 20,
 				backgroundColor: theme.colors.bgMain,
 				[isLeft ? 'borderRight' : 'borderLeft']: `1px solid ${theme.colors.border}`,

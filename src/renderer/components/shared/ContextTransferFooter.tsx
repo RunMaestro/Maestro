@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { Theme } from '../../types';
 import { formatTokensCompact } from '../../utils/formatters';
 import { Spinner } from '../ui/Spinner';
+import { Checkbox } from '../ui/Checkbox';
 
 /** The context-cleaning option of a transfer that can groom what it sends. */
 export interface ContextGroomingOption {
@@ -94,11 +95,10 @@ export function ContextTransferFooter({
 							className="flex items-center gap-2 cursor-pointer"
 							style={{ color: theme.colors.textMain }}
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={grooming.enabled}
-								onChange={(e) => grooming.onChange(e.target.checked)}
-								className="rounded"
+								onChange={(on) => grooming.onChange(on)}
 								aria-describedby={grooming.descriptionId}
 							/>
 							<span className="text-xs" id={grooming.descriptionId}>

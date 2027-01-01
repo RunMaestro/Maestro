@@ -38,6 +38,9 @@ import { getActiveTab } from '../../utils/tabHelpers';
 import { setLiveDraft } from '../../utils/liveDraftStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { notifyToast } from '../../stores/notificationStore';
+import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { isPairedStationSession } from '../../../shared/executionTarget';
+import { attachStationFilesToDraft } from '../../services/draftMessages';
 import { uploadPathlessFile } from '../../utils/osFileDrop';
 import { readBlobAsDataUrl } from '../../utils/imageData';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
@@ -79,6 +82,7 @@ import {
 	FILE_TREE_SINGLE_MIME,
 	FILE_TREE_MULTI_MIME,
 } from '../../components/FileExplorerPanel/types';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 function isImagePath(path: string): boolean {
 	const ext = path.toLowerCase().split('.').pop();
@@ -1147,10 +1151,7 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 				// reads against fullPath first to match the explorer's own absolute-path
 				// construction.
 				const treeRoot = activeSession?.fullPath ?? activeSession?.projectRoot;
-				const sshRemoteId =
-					activeSession?.sshRemoteId ??
-					activeSession?.sessionSshRemoteConfig?.remoteId ??
-					undefined;
+				const sshRemoteId = getSessionSshRemoteId(activeSession);
 
 				const mentionPaths: string[] = [];
 				for (const p of internalPaths) {
@@ -1196,6 +1197,10 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 
 			const files = e.dataTransfer.files;
 			const externalPaths: string[] = [];
+			const stationPaths: string[] = [];
+			const stationDrop =
+				!isGroupChatActive && isDirectAIMode && !!readLiftedTo(activeSession.liftedTo);
+			let stationFileUnavailable = false;
 			// Files with no resolvable path (browser drops) get uploaded instead.
 			const pathlessFiles: File[] = [];
 			// In a room, dropped paths must be absolute: a room has no single project
@@ -1256,7 +1261,10 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 					// `File.path` was removed in modern Electron; resolve via webUtils
 					// (bridged through the preload as `getPathForFile`).
 					const filePath = window.maestro.fs.getPathForFile(file);
-					if (filePath) {
+					if (stationDrop) {
+						if (filePath && !isPairedStationSession(activeSession)) stationPaths.push(filePath);
+						else stationFileUnavailable = true;
+					} else if (filePath) {
 						externalPaths.push(toMentionPath(filePath, projectRoot));
 					} else {
 						// No path to mention: the web-desktop build is a browser, where
@@ -1264,6 +1272,39 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 						// so the agent has something real to read.
 						pathlessFiles.push(file);
 					}
+				}
+			}
+
+			if (stationFileUnavailable) {
+				notifyToast({
+					color: 'yellow',
+					title: 'Could not attach file',
+					message: isPairedStationSession(activeSession)
+						? 'Chat file uploads require an SSH-linked station.'
+						: 'Drag a file from the local file manager in the Maestro desktop app.',
+				});
+			}
+			if (stationPaths.length > 0 && activeSession) {
+				const tabId = getActiveTab(activeSession)?.id;
+				if (tabId) {
+					void attachStationFilesToDraft({
+						sessionId: activeSession.id,
+						tabId,
+						files: stationPaths,
+					}).then(({ success, error }) => {
+						if (!success)
+							notifyToast({
+								color: 'red',
+								title: 'Station attachment',
+								message: error ?? 'Could not attach files.',
+							});
+					});
+				} else {
+					notifyToast({
+						color: 'yellow',
+						title: 'Could not attach file',
+						message: 'Open an AI chat tab before attaching files.',
+					});
 				}
 			}
 

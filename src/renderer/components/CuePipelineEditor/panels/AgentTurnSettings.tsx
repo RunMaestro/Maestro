@@ -80,7 +80,11 @@ export function AgentTurnSettings({ data, theme, onChange }: AgentTurnSettingsPr
 	} as const;
 
 	return (
-		<div style={{ display: 'flex', gap: 10, flexShrink: 0 }} data-testid="agent-turn-settings">
+		<div
+			className="phone:flex-col"
+			style={{ display: 'flex', gap: 10, flexShrink: 0 }}
+			data-testid="agent-turn-settings"
+		>
 			<div style={labelStyle}>
 				<span style={captionStyle}>Model</span>
 				<CueSelect

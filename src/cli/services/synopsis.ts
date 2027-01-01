@@ -99,6 +99,7 @@ export async function requestCliSynopsis(
 					additionalDirectories: session.additionalDirectories,
 					customEnvVars: session.customEnvVars,
 					requiredSecrets: session.requiredSecrets,
+					projectKnowledge: session.projectKnowledge,
 					sshRemoteConfig: session.sessionSshRemoteConfig,
 					harnessControlMode: session.harnessControlMode,
 					nativeSessionId: session.id,

@@ -18,9 +18,10 @@ import type { AITab, LogEntry, Session } from '../types';
 import type { Group } from '../../shared/types';
 import type { HistoryTabSummary } from '../../shared/history';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { isQuickChatDailyTab } from '../../shared/quickChatDaily';
 import { compileSearchRegex } from '../components/FilePreview/search/queryMatch';
 import { searchTabsMessages, type CrossTabSearchMatch } from './crossTabSearch';
-import { visibleAiTabs } from './unifiedTabOrderUtils';
+import { isAiTabHidden } from './unifiedTabOrderUtils';
 import { getTabDisplayName } from './tabHelpers';
 import {
 	RECALL_SCOPES,
@@ -36,6 +37,8 @@ export const RECALL_MAX_RAW_MATCHES = 5000;
 export const RECALL_DEFAULT_LIMIT = 500;
 /** Default number of tab hits handed back after filtering. */
 export const RECALL_DEFAULT_TAB_LIMIT = 500;
+/** Tabs offered before anything is typed (Jump back in). */
+export const RECALL_RECENT_TABS = 8;
 /** Opening and closing turns a tab hit carries for its preview, each. */
 export const RECALL_TAB_EDGE_TURNS = 2;
 
@@ -196,6 +199,19 @@ export interface RecallTabHit {
 	hostLabel: string;
 }
 
+/** A tab offered before anything is typed: enough to draw its row and open it. */
+export type RecallRecentTab = Pick<
+	RecallTabHit,
+	| 'key'
+	| 'agentId'
+	| 'agentName'
+	| 'tabId'
+	| 'agentSessionId'
+	| 'tabName'
+	| 'tabState'
+	| 'timestamp'
+>;
+
 /** A message hit or a tab hit: what the facets, the scope and the time window count. */
 export type RecallItem = RecallHit | RecallTabHit;
 
@@ -292,8 +308,16 @@ export function speakerOf(source: LogEntry['source']): RecallSpeaker {
 }
 
 /**
- * Build the corpus from the session store. Searches what the user can see:
- * visible AI tabs (hidden consult tabs hold agent-to-agent chatter), plus AI
+ * An agent's open tabs that hold the user's own conversations: every visible one,
+ * and Quick Chat's daily tabs, which stay hidden until the user opens them.
+ */
+export function searchableAiTabs(tabs: AITab[] | undefined): AITab[] {
+	return (tabs ?? []).filter((tab) => !isAiTabHidden(tab) || isQuickChatDailyTab(tab));
+}
+
+/**
+ * Build the corpus from the session store. Searches the user's conversations:
+ * open AI tabs (not hidden consult tabs, which hold agent-to-agent chatter), plus AI
  * tabs in the closed-tab stack (their names always, their messages while they
  * keep them), plus the named conversations History remembers that neither of
  * those holds (`historyTabsFor`, names and synopses only).
@@ -309,7 +333,7 @@ export function buildRecallCorpus(
 ): RecallCorpusAgent[] {
 	const groupNames = new Map(groups.map((g) => [g.id, g.name]));
 	return sessions.map((session) => {
-		const open = visibleAiTabs(session.aiTabs);
+		const open = searchableAiTabs(session.aiTabs);
 		const openIds = new Set((session.aiTabs ?? []).map((t) => t.id));
 		const tabs: RecallCorpusTab[] = open.map((tab) => ({ tab, state: 'open' }));
 		for (const entry of session.unifiedClosedTabHistory ?? []) {
@@ -547,6 +571,53 @@ function matchAgentTabs(agent: RecallCorpusAgent, regex: RegExp): RecallTabHit[]
 		});
 	}
 	return hits;
+}
+
+/**
+ * The tabs with the newest activity across the corpus, newest first: open,
+ * closed and History alike. A blank tab (never named, never used) is left out,
+ * and so is `except`, the tab the user is already in.
+ */
+export function recentRecallTabs(
+	corpus: RecallCorpusAgent[],
+	options: { limit?: number; except?: { agentId: string; tabId: string } } = {}
+): RecallRecentTab[] {
+	const { limit = RECALL_RECENT_TABS, except } = options;
+	const recent: RecallRecentTab[] = [];
+	for (const agent of corpus) {
+		const { agentId, agentName } = agent;
+		for (const { tab, state } of agent.tabs) {
+			if (except && except.agentId === agentId && except.tabId === tab.id) continue;
+			if (!tab.name?.trim() && !tab.agentSessionId && !tab.logs?.length) continue;
+			let timestamp = 0;
+			for (const log of tab.logs ?? []) timestamp = Math.max(timestamp, log.timestamp);
+			timestamp ||= tab.createdAt ?? 0;
+			if (timestamp <= 0) continue;
+			recent.push({
+				key: `${agentId}:tab:${tab.id}`,
+				agentId,
+				agentName,
+				tabId: tab.id,
+				agentSessionId: tab.agentSessionId ?? null,
+				tabName: getTabDisplayName(tab),
+				tabState: state,
+				timestamp,
+			});
+		}
+		for (const summary of agent.historyTabs) {
+			recent.push({
+				key: `${agentId}:session:${summary.agentSessionId}`,
+				agentId,
+				agentName,
+				tabId: null,
+				agentSessionId: summary.agentSessionId,
+				tabName: summary.name,
+				tabState: 'history',
+				timestamp: summary.lastTimestamp,
+			});
+		}
+	}
+	return recent.sort((a, b) => b.timestamp - a.timestamp).slice(0, limit);
 }
 
 function sortFacetValues(dimension: RecallFacetDimension, values: RecallFacetValue[]): void {

@@ -1,3 +1,5 @@
+import { tabLastLogAt } from '../../shared/parkedTranscript';
+import { withTabTranscript } from './parkedTranscripts';
 import { translatedHistorySessionId } from '../../shared/maestro-lib/translation/session';
 import {
 	updateProviderSlot,
@@ -74,6 +76,11 @@ export interface RouteContext {
 
 /** How long the routing model gets. Past this the message is routed without it. */
 export const ROUTE_MODEL_TIMEOUT_MS = 20_000;
+/**
+ * How long it gets to say which question a message follows up on. Shorter: the
+ * message only waits to learn whether it may start now, and no answer means it may.
+ */
+export const FOLLOW_UP_MODEL_TIMEOUT_MS = 8_000;
 /** History entries scanned for closed conversations (newest first). */
 const HISTORY_SCAN_LIMIT = 400;
 /** Turn summaries kept per closed conversation. */
@@ -241,7 +248,7 @@ function routableTabs(session: Session, context: RouteContext): AITab[] {
 }
 
 function tabLastActiveAt(tab: AITab): number {
-	return tab.logs[tab.logs.length - 1]?.timestamp ?? tab.createdAt ?? 0;
+	return tabLastLogAt(tab) ?? tab.createdAt ?? 0;
 }
 
 /**
@@ -250,10 +257,11 @@ function tabLastActiveAt(tab: AITab): number {
  * @returns The 0-based shortlist index, `'new'`, or null when there is no usable
  * answer (the model is unavailable, too slow, or said something else).
  */
-async function askRoutingModel(
+export async function askRoutingModel(
 	session: Session,
 	message: string,
-	shortlist: readonly RouteCandidate[]
+	shortlist: readonly RouteCandidate[],
+	timeoutMs: number = ROUTE_MODEL_TIMEOUT_MS
 ): Promise<number | 'new' | null> {
 	try {
 		const template = await window.maestro.prompts.get(PROMPT_IDS.QUICK_CHAT_ROUTE);
@@ -273,7 +281,7 @@ async function askRoutingModel(
 				cheapTurn: true,
 				readOnly: true,
 				disableTools: true,
-				timeoutMs: ROUTE_MODEL_TIMEOUT_MS,
+				timeoutMs,
 				ownerAgentId: session.id,
 				quickChatRoute: true,
 			}
@@ -305,12 +313,14 @@ export async function routeQuickChatMessage(
 
 	for (const tab of routableTabs(session, context)) {
 		const key = `tab:${tab.id}`;
+		const whole = await withTabTranscript(session, tab.id);
+		const logs = whole?.aiTabs.find((item) => item.id === tab.id)?.logs ?? tab.logs;
 		targets.set(key, { kind: 'open', tabId: tab.id });
 		candidates.push({
 			key,
 			kind: 'open',
 			title: tab.name ?? '',
-			text: collectRouteText(tab.logs),
+			text: collectRouteText(logs),
 			lastActiveAt: tabLastActiveAt(tab),
 			current: tab.id === context.currentTabId,
 		});

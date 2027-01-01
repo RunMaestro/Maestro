@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { rename } from 'node:fs/promises';
@@ -157,5 +157,43 @@ describe('host paired device persistence', () => {
 		await restarted.load();
 		expect(restarted.resolve(first, 'aster-id', origin)).toBeUndefined();
 		expect(restarted.resolve(second, 'aster-id', origin)?.name).toBe('Second device');
+	});
+	it('allows the network to a new Federation pairing only, and never to one made before', async () => {
+		const store = new PairedDevices(directory);
+		await store.add(first, 'Laptop', 'aster-id', origin, 'federation');
+		await store.add(second, 'Phone', 'aster-id', origin, 'lite');
+		expect(store.resolve(first, 'aster-id', origin)?.networkAccess).toBe(true);
+		const phone = store.resolve(second, 'aster-id', origin)!;
+		expect(phone.networkAccess).toBeUndefined();
+		await expect(store.setNetworkAccess(phone.id, true)).rejects.toThrow('No such paired');
+
+		const file = path.join(directory, 'lite-paired-devices.json');
+		const rows = JSON.parse(readFileSync(file, 'utf8')) as { networkAccess?: boolean }[];
+		for (const row of rows) delete row.networkAccess;
+		writeFileSync(file, JSON.stringify(rows));
+		const updated = new PairedDevices(directory);
+		await updated.load();
+		const laptop = updated.resolve(first, 'aster-id', origin)!;
+		expect(laptop.networkAccess).toBeUndefined();
+
+		await updated.setNetworkAccess(laptop.id, true);
+		const restarted = new PairedDevices(directory);
+		await restarted.load();
+		expect(restarted.resolve(first, 'aster-id', origin)?.networkAccess).toBe(true);
+	});
+	it('ends network access before the change is on disk, and takes back a yes that did not save', async () => {
+		const store = new PairedDevices(directory);
+		await store.add(first, 'Laptop', 'aster-id', origin, 'federation');
+		const id = first.split('.')[0];
+		const access = () => store.resolve(first, 'aster-id', origin)?.networkAccess;
+		const reduced = vi.fn(() => expect(access()).toBe(false));
+		store.onReduced(reduced);
+		const turningOff = store.setNetworkAccess(id, false);
+		expect(reduced).toHaveBeenCalledTimes(1);
+		await turningOff;
+
+		vi.mocked(rename).mockRejectedValueOnce(new Error('Synthetic disk failure'));
+		await expect(store.setNetworkAccess(id, true)).rejects.toThrow('Synthetic disk failure');
+		expect(access()).toBe(false);
 	});
 });

@@ -13,6 +13,7 @@ import type { AdditionalDirectory, AgentSshRemoteConfig } from '../../types';
 import { sshRecordOf } from '../agents/rules';
 import { presentDirectories } from '../launch/cwd';
 import type { AgentRecord, AITabRecord } from '../store/records';
+import { readProjectKnowledge } from '../translation/knowledge-binding';
 import type { TurnAgent, TurnTab } from './assemble';
 import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 
@@ -25,7 +26,7 @@ const bool = (value: unknown): boolean | undefined =>
 const num = (value: unknown): number | undefined =>
 	typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
-function stringMap(value: unknown): Record<string, string> | undefined {
+export function stringMap(value: unknown): Record<string, string> | undefined {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
 	const entries = Object.entries(value).filter(
 		(entry): entry is [string, string] => typeof entry[1] === 'string'
@@ -95,6 +96,7 @@ export function toTurnAgent(record: AgentRecord): TurnAgent | undefined {
 		customArgs: str(record.customArgs),
 		customEnvVars: stringMap(record.customEnvVars),
 		acpPresetId: acpPresetIdFor(record.toolType, record.acpPresetId),
+		projectKnowledge: readProjectKnowledge(record.projectKnowledge),
 		customModel: str(record.customModel),
 		customEffort: str(record.customEffort),
 		cyberAccessProgram: isCodexCyberAccessProgram(record.cyberAccessProgram)

@@ -12,7 +12,12 @@ import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { createSafeSend, SafeSendFn } from '../../utils/safe-send';
 import { getStatsDB } from '../../stats';
 import { isStatsCollectionEnabled } from '../../stats/utils';
-import { getDelegationByDay, getDelegationTotals } from '../../stats/usage-dashboard-reads';
+import {
+	getDelegationByDay,
+	getDelegationTotals,
+	getSeasonReview,
+} from '../../stats/usage-dashboard-reads';
+import type { SeasonReviewStats } from '../../../shared/seasonReview';
 import { flushQueryEventsSync, setQueryEventsFlushListener } from '../../stats/query-events-buffer';
 import { recordQueryEvent } from '../../stats/record-query';
 import type {
@@ -22,6 +27,7 @@ import type {
 	SessionLifecycleEvent,
 	ResilienceEvent,
 	WizardRun,
+	PianolaEvent,
 	StatsTimeRange,
 	StatsTable,
 	StatsFilters,
@@ -261,6 +267,14 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	});
 
 	registerStatsWrite({
+		channel: 'stats:record-pianola',
+		op: 'recordPianola',
+		table: 'pianola',
+		disabledLabel: 'Pianola event',
+		run: (db, event: PianolaEvent) => db.recordPianolaEvent(event),
+	});
+
+	registerStatsWrite({
 		channel: 'stats:record-shortcut-usage',
 		op: 'recordShortcutUsage',
 		table: 'shortcut_usage',
@@ -314,6 +328,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		'getDelegationTotals',
 		(range: StatsTimeRange = 'all'): DelegationTotals => getDelegationTotals(range)
 	);
+	registerStatsRead('stats:get-season-review', 'getSeasonReview', (): SeasonReviewStats | null =>
+		settingsStore ? getSeasonReview(settingsStore) : null
+	);
 	registerStatsRead(
 		'stats:get-delegation-by-day',
 		'getDelegationByDay',
@@ -356,6 +373,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	);
 	registerStatsRead('stats:get-wizard-runs', 'getWizardRuns', (range: StatsTimeRange) =>
 		getStatsDB().getWizardRuns(range)
+	);
+	registerStatsRead('stats:get-pianola', 'getPianola', (range: StatsTimeRange) =>
+		getStatsDB().getPianolaEvents(range)
 	);
 	registerStatsRead('stats:get-session-lifecycle', 'getSessionLifecycle', (range: StatsTimeRange) =>
 		getStatsDB().getSessionLifecycleEvents(range)

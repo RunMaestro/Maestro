@@ -1,7 +1,7 @@
 /**
  * QuickChatRouteLine - what became of one message sent from Quick Chat.
  *
- * Every message is routed on its own, so one chat can move between tabs. This
+ * Messages of one chat can run in different tabs, side by side. This
  * is the line under a message that says where it went: "Searching tabs" while a
  * tab is being chosen, then a pill naming the tab. The pill is the way to that
  * tab in the main window. A message whose tab is mid-reply shows that it is
@@ -15,7 +15,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { Clock, History, MessagesSquare, Navigation, Plus, ThumbsDown } from 'lucide-react';
+import { Clock, History, MessagesSquare, Navigation, Plus, Split, ThumbsDown } from 'lucide-react';
 import { formatDurationHuman } from '../../shared/duration';
 import type { QuickChatRoute, QuickChatRouteOrigin } from '../../shared/quickChat';
 import { HoverTooltip } from '../components/ui/HoverTooltip';
@@ -34,6 +34,8 @@ const ORIGINS: Record<QuickChatRouteOrigin, { icon: typeof Plus; label: string }
 	reopened: { icon: History, label: 'Reopened a closed tab' },
 	new: { icon: Plus, label: 'Started a new tab' },
 };
+/** A message that did not wait for the reply before it. */
+const PARALLEL = { icon: Split, label: 'Answered in parallel' };
 
 function useElapsedSeconds(since: number | null): number {
 	const [now, setNow] = useState(() => Date.now());
@@ -133,7 +135,7 @@ export function QuickChatRouteLine({
 		) : null;
 	}
 
-	const { icon: Icon, label } = ORIGINS[route.origin];
+	const { icon: Icon, label } = route.parallel ? PARALLEL : ORIGINS[route.origin];
 	const name = route.tabName ?? 'Tab';
 	return (
 		<div className={lineClass} data-testid="quick-chat-route">

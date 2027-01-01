@@ -34,6 +34,7 @@ import {
 } from '../../../renderer/services/sessionResumer';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
+import { rememberSearch } from '../../../renderer/utils/recentSearches';
 import { outputSearchKeyFor } from '../../../renderer/utils/outputSearch';
 import { createMockAITab, createMockSession, resetAllStores } from '../../helpers';
 import type { LogEntry } from '../../../renderer/types';
@@ -86,6 +87,21 @@ describe('recall service', () => {
 		expect(slot).toMatchObject({ open: true, query: 'needle' });
 		expect(ui.activeFocus).toBe('main');
 		expect(runRemoteClosedTabCommand).not.toHaveBeenCalled();
+	});
+
+	it('gives a hidden tab its chip when the user opens it', async () => {
+		seed();
+		useSessionStore.setState((state) => ({
+			sessions: state.sessions.map((s) => ({
+				...s,
+				aiTabs: s.aiTabs.map((t) => ({ ...t, hidden: true })),
+			})),
+		}));
+		expect(await openRecallTab({ agentId: 'other-agent', tab: 'open-tab' })).toMatchObject({
+			ok: true,
+			tabId: 'open-tab',
+		});
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].hidden).toBe(false);
 	});
 
 	it('reopens a closed tab in the background before jumping', async () => {
@@ -272,5 +288,17 @@ describe('recall service', () => {
 		} finally {
 			window.maestro.sessions.getDeferredContent = prevGetDeferredContent;
 		}
+	});
+
+	it('answers `search recent` with the recent searches and tabs, and clears the searches on request', async () => {
+		seed();
+		rememberSearch('deploy');
+		const listed = await runRemoteRecallCommand({ action: 'recent' });
+		expect(listed.recentSearches).toEqual(['deploy']);
+		expect(listed.recentTabs?.map((t) => [t.tabId, t.state])).toEqual(
+			expect.arrayContaining([['gone-tab', 'closed']])
+		);
+		const cleared = await runRemoteRecallCommand({ action: 'recent', clear: true });
+		expect(cleared.recentSearches).toEqual([]);
 	});
 });

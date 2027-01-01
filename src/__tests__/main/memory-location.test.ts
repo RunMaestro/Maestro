@@ -64,20 +64,39 @@ describe('resolveMemoryLayout', () => {
 		expect(layout.scope).toBe('account');
 	});
 
-	it('prefers the translation-managed knowledge directory over the native store', async () => {
+	it('shows the project memory an agent shares with Claude over its native store', async () => {
 		const projectPath = path.join(tempDir, 'project');
-		const managed = path.join(projectPath, '.maestro', 'knowledge');
+		const shared = path.join(
+			fs.realpathSync.native(tempDir),
+			'claude',
+			'projects',
+			'-project',
+			'memory'
+		);
 		sessions = [
 			{
 				id: 'a1',
 				toolType: 'codex',
 				projectRoot: projectPath,
-				providerTranslationKnowledgeDirectory: managed,
+				projectKnowledge: { memoryDirectory: shared },
 			},
 		];
 		const layout = await resolveMemoryLayout({ projectPath, toolType: 'codex', agentId: 'a1' });
-		expect(layout.directoryPath).toBe(path.join(managed, 'memory'));
+		expect(layout.directoryPath).toBe(shared);
 		expect(layout.nested).toBe(false);
+		// A link put there after the switch would show files nobody chose to share.
+		fs.mkdirSync(path.join(tempDir, 'elsewhere'));
+		fs.mkdirSync(path.dirname(shared), { recursive: true });
+		fs.symlinkSync(path.join(tempDir, 'elsewhere'), shared, 'junction');
+		await expect(
+			resolveMemoryLayout({ projectPath, toolType: 'codex', agentId: 'a1' })
+		).rejects.toThrow('leads somewhere else');
+		// Back on Claude, its own location rules decide.
+		sessions = [{ ...sessions[0], toolType: 'claude-code' }];
+		expect(
+			(await resolveMemoryLayout({ projectPath, toolType: 'claude-code', agentId: 'a1' }))
+				.directoryPath
+		).not.toBe(shared);
 	});
 
 	it('refuses a project path that is not the agent root', async () => {

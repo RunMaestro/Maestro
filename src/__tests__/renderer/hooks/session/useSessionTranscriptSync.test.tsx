@@ -169,6 +169,46 @@ describe('owning host transcript identities', () => {
 		}
 	});
 
+	it('never tells a client that parked rows were deleted, and answers a read with all of them', async () => {
+		const rows: LogEntry[] = [
+			{ id: 'ask', source: 'user', text: 'Explain', timestamp: 1 },
+			{ id: 'reply', source: 'stdout', text: 'Done', timestamp: 2 },
+		];
+		const sync = renderHook(() => useSessionTranscriptSync(ready));
+		await act(async () =>
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'host', aiTabs: [createMockAITab({ id: 'tab', logs: rows })] }),
+				],
+			})
+		);
+		published = [];
+		await act(async () =>
+			updateAiTab('host', 'tab', (tab) => ({
+				...tab,
+				logs: [],
+				parkedTranscript: { v: 1 } as never,
+			}))
+		);
+		expect(published.flatMap((patch) => patch.removedIds)).toEqual([]);
+		expect(published.some((patch) => patch.snapshot)).toBe(false);
+
+		const read = vi.fn().mockResolvedValue({ ok: true, rows });
+		window.maestro.sessions.readParkedTranscript = read;
+		const answer = (id: string) =>
+			vi
+				.mocked(window.maestro.sessions.publishTranscript)
+				.mock.calls.find(([, requestId]) => requestId === id)?.[0];
+		await act(async () => request({ sessionId: 'host', tabId: 'tab', requestId: 'whole' }));
+		await vi.waitFor(() => expect(answer('whole')).toBeDefined(), { interval: 5 });
+		expect(answer('whole')?.upserts.map((row) => row.id)).toEqual(['ask', 'reply']);
+
+		read.mockResolvedValue({ ok: false, code: 'missing', message: 'Missing' });
+		await act(async () => request({ sessionId: 'host', tabId: 'tab', requestId: 'unreadable' }));
+		expect(answer('unreadable')).toBeUndefined();
+		sync.unmount();
+	});
+
 	it('publishes ordered native observation commits for same-length rewrites and snooze', async () => {
 		const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
 		const session = createMockSession({
@@ -459,6 +499,43 @@ describe('owning host transcript identities', () => {
 		expect(snapshot.tabInventory?.[0]).not.toHaveProperty('stagedImages');
 		expect(useSessionStore.getState().sessions[0].shellLogs).toEqual(shellLogs);
 		owner.unmount();
+	});
+
+	it('carries a wizard from the desktop to a web client, by event and by inventory', async () => {
+		const wizardState = { isActive: true, mode: 'new', confidence: 10, conversationHistory: [] };
+		const chat = createMockAITab({ id: 'chat', logs: [] });
+		const wiz = createMockAITab({ id: 'wiz', logs: [] });
+		useSessionStore.setState({ sessions: [createMockSession({ id: 's', aiTabs: [chat, wiz] })] });
+		const owner = renderHook(() => useSessionTranscriptSync(ready));
+		published = [];
+		const setWizard = (state: object | undefined) =>
+			act(() => updateAiTab('s', 'wiz', (tab) => ({ ...tab, wizardState: state as never })));
+		setWizard(wizardState);
+		setWizard({ ...wizardState, confidence: 70 });
+		expect(published.map((patch) => patch.wizard?.state)).toEqual([
+			expect.objectContaining({ isActive: true, confidence: 10 }),
+			{ confidence: 70 },
+		]);
+		await act(async () => {
+			request({ sessionId: 's', tabId: '', requestId: 'inventory', metadataOnly: true });
+		});
+		const inventory = published.find((patch) => patch.snapshot)!.tabInventory!;
+		expect(inventory[1].wizardState).toMatchObject({ confidence: 70, mirrored: true });
+		setWizard(undefined);
+		const patches = published.filter((patch) => patch.wizard);
+		expect(patches.at(-1)!.wizard!.state).toBeNull();
+		owner.unmount();
+
+		web = true;
+		useSessionStore.setState({ sessions: [createMockSession({ id: 's', aiTabs: [chat] })] });
+		const mirror = renderHook(() => useSessionTranscriptSync(ready));
+		const drawn = () =>
+			useSessionStore.getState().sessions[0].aiTabs.find((tab) => tab.id === 'wiz');
+		await act(async () => patches.slice(0, 2).forEach((patch) => receive(patch)));
+		expect(drawn()?.wizardState).toMatchObject({ confidence: 70, mirrored: true });
+		await act(async () => receive(patches.at(-1)!));
+		expect(drawn()?.wizardState).toBeUndefined();
+		mirror.unmount();
 	});
 
 	it('drops pre-recovery transcript work without delaying fresh host output', async () => {
@@ -970,8 +1047,27 @@ describe('transcript publish coalescing and zero-subscriber bypass', () => {
 // #2291: a host announces a steered message (`steerQueuedItem()`). It joins the running turn, so a
 // window watching that turn draws the bubble without restarting the turn's clock or counters.
 describe('a steered message from another window', () => {
+	const answer: LogEntry = { id: 'answer', timestamp: 100, source: 'stdout', text: 'working' };
+	const steered: LogEntry = {
+		id: 'steer-bubble',
+		timestamp: 500,
+		source: 'user',
+		text: 'go left instead',
+		steered: true,
+		steerState: 'pending',
+	};
+	const send = (entry: LogEntry) =>
+		act(() =>
+			user({
+				originId: 'host-origin',
+				sessionId: 'session',
+				tabId: 'tab',
+				inputMode: 'ai',
+				entry,
+			})
+		);
+
 	it('draws the bubble into the running turn and takes its stamp in place', async () => {
-		const answer: LogEntry = { id: 'answer', timestamp: 100, source: 'stdout', text: 'working' };
 		useSessionStore.setState({
 			sessions: [
 				createMockSession({
@@ -988,24 +1084,6 @@ describe('a steered message from another window', () => {
 			],
 		});
 		renderHook(() => useAgentUserInputListener());
-		const steered: LogEntry = {
-			id: 'steer-bubble',
-			timestamp: 500,
-			source: 'user',
-			text: 'go left instead',
-			steered: true,
-			steerState: 'pending',
-		};
-		const send = (entry: LogEntry) =>
-			act(() =>
-				user({
-					originId: 'host-origin',
-					sessionId: 'session',
-					tabId: 'tab',
-					inputMode: 'ai',
-					entry,
-				})
-			);
 
 		send(steered);
 		send({ ...steered, steerState: 'absorbed' });
@@ -1015,5 +1093,36 @@ describe('a steered message from another window', () => {
 		expect(session.aiTabs[0].thinkingStartTime).toBe(100);
 		expect(session.thinkingStartTime).toBe(100);
 		expect(session.currentCycleTokens).toBe(42);
+	});
+
+	// A tab closed while its turn runs is kept aside until the turn ends (CodeRabbit on #2376).
+	it('reaches a tab closed here while its turn runs, and leaves the open tab alone', () => {
+		const closed = createMockAITab({
+			id: 'tab',
+			state: 'busy',
+			thinkingStartTime: 100,
+			logs: [answer],
+		});
+		const open = createMockAITab({ id: 'other', logs: [] });
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'session',
+					activeTabId: 'other',
+					aiTabs: [open],
+					orphanedThinkingTabs: [closed],
+				}),
+			],
+		});
+		renderHook(() => useAgentUserInputListener());
+
+		send(steered);
+		send({ ...steered, steerState: 'queued' });
+
+		const session = useSessionStore.getState().sessions[0];
+		expect(session.orphanedThinkingTabs).toEqual([
+			{ ...closed, logs: [answer, { ...steered, steerState: 'queued' }] },
+		]);
+		expect(session.aiTabs).toEqual([open]);
 	});
 });

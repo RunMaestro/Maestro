@@ -1,3 +1,4 @@
+import * as path from 'path';
 import Store from 'electron-store';
 import type { AgentConfig } from '../../../agents/definitions';
 import { resolveClaudeSpawnMode } from '../../../agents/resolveClaudeSpawnMode';
@@ -8,12 +9,15 @@ import {
 import { ensureRemoteMaestroPProbed } from '../../../agents/probeRemoteMaestroP';
 import { getRemoteMaestroPCanSteer } from '../../../agents/remoteMaestroPCache';
 import { getClaudeTokenMode } from '../../../../shared/claudeTokenMode';
+import { encodeClaudeProjectPath } from '../../../../shared/pathUtils';
 import { resolveConfigDirKey } from '../../../stores/claudeUsageStore';
 import { REGEX_AI_SUFFIX } from '../../../constants';
 import {
 	getSshRemoteConfig,
 	createSshRemoteStoreAdapter,
 } from '../../../utils/ssh-remote-resolver';
+import { restoreTranscriptMirrorTo } from '../../../storage/starred-transcript-mirror';
+import { captureException } from '../../../utils/sentry';
 import { MaestroSettings } from '../persistence';
 import { sanitizeClaudeTranscriptBeforeApiResume } from './claude-transcript-sanitize';
 import type { SpawnProcessConfig } from './spawn-types';
@@ -23,12 +27,6 @@ export interface ClaudeSpawnContext {
 	isClaudeCode: boolean;
 	isSshEnabled: boolean;
 	baseSessionId: string;
-	/**
-	 * Id of the persisted agent whose token source this spawn resolved from
-	 * (falls back to `baseSessionId` when no record owns the process id). The
-	 * `claudeInteractive` write-back targets this record.
-	 */
-	tokenSourceSessionId: string;
 	claudeResolvedMode: 'interactive' | 'api';
 	claudeResolvedReason: 'auto' | 'limit';
 	resolvedMaestroPBinPath: string | null;
@@ -112,13 +110,6 @@ export async function resolveClaudeSpawnContext(
 	// renderer mirror (`process:claude-mode-resolved`) already strips this suffix on
 	// its side, so it still receives `config.sessionId` unchanged.
 	const baseSessionId = config.sessionId.replace(REGEX_AI_SUFFIX, '');
-	// The persisted agent this spawn runs on behalf of. Stripping `-ai-` is not
-	// enough: Auto Run and goal iterations spawn as `{agentId}-batch-{ts}`, the Cue
-	// assistant as `{agentId}-cue-assist-{ts}`, and none of those send the token
-	// fields inline, so they all missed the record and ran `claude --print` on an
-	// agent set to TUI. Matching the record whose id prefixes the process id
-	// covers every `{agentId}-*` shape, including ones added later.
-	let tokenSourceSessionId = baseSessionId;
 
 	let claudeResolvedMode: 'interactive' | 'api' = 'api';
 	let claudeResolvedReason: 'auto' | 'limit' = 'auto';
@@ -141,12 +132,17 @@ export async function resolveClaudeSpawnContext(
 	// dynamic/interactive selection, the direct-maestro-p-Path power-user
 	// case, and stale `claudeInteractive` cleanup.
 	if (isClaudeCode) {
+		// The persisted agent this spawn runs on behalf of. Stripping `-ai-` is not
+		// enough: Auto Run and goal iterations spawn as `{agentId}-batch-{ts}`, the Cue
+		// assistant as `{agentId}-cue-assist-{ts}`, and none of those send the token
+		// fields inline, so they all missed the record and ran `claude --print` on an
+		// agent set to TUI. Matching the record whose id prefixes the process id
+		// covers every `{agentId}-*` shape, including ones added later.
 		const persistedSession = findOwningSessionRecord(
 			deps.sessionsStore.get('sessions', []) as PersistedSessionRecord[],
 			config.sessionId,
 			baseSessionId
 		);
-		if (persistedSession?.id) tokenSourceSessionId = persistedSession.id;
 
 		// Over SSH, warm the remote maestro-p probe BEFORE resolving so the
 		// resolver's TUI->API backstop fires on the very first spawn - the
@@ -209,22 +205,47 @@ export async function resolveClaudeSpawnContext(
 		}
 	}
 
+	const localResumeId = isClaudeCode && !isSshEnabled ? config.agentSessionId : undefined;
+	// `resolvedConfigDirKey` is unset when no TUI state was involved (Batch Mode
+	// off, no maestro-p Path, no stale interactive state), so compute it here to
+	// locate the transcript on disk.
+	const resumeConfigDirKey = localResumeId
+		? (resolvedConfigDirKey ?? resolveConfigDirKey(mergeClaudeSpawnEnvLayers(deps.envLayers)))
+		: undefined;
+
+	// Claude deletes old transcripts, and `--resume` on a deleted one fails with
+	// "No conversation found", which drops the tab's session id. A starred or
+	// snoozed conversation has a Maestro copy, so put it back first.
+	if (localResumeId && resumeConfigDirKey) {
+		await restoreTranscriptMirrorTo({
+			agentId: 'claude-code',
+			sessionId: localResumeId,
+			dest: path.join(
+				resumeConfigDirKey,
+				'projects',
+				encodeClaudeProjectPath(config.cwd),
+				`${localResumeId}.jsonl`
+			),
+		}).catch((error) =>
+			// Best effort: the resume still runs, and Claude reports what it finds.
+			captureException(error, {
+				extra: { context: 'restoreBeforeClaudeResume', agentSessionId: localResumeId },
+			})
+		);
+	}
+
 	// Resuming a Claude Code conversation under the API token source? Strip
 	// any subscription-account thinking shells first. The sanitizer is
 	// narrowly scoped to empty-thinking blocks (maestro-p's signature-only
 	// shells); validly-signed API thinking blocks always carry non-empty
 	// reasoning text and are preserved, so this is safe to run on any
 	// transcript - including pure-API sessions that never touched
-	// Adaptive Mode. If `resolvedConfigDirKey` wasn't already computed
-	// (Batch Mode currently off, no maestro-p Path, no stale interactive
-	// state), compute it now so we can locate the transcript on disk.
-	if (claudeResolvedMode === 'api' && config.agentSessionId && isClaudeCode && !isSshEnabled) {
-		const configDirKey =
-			resolvedConfigDirKey ?? resolveConfigDirKey(mergeClaudeSpawnEnvLayers(deps.envLayers));
+	// Adaptive Mode.
+	if (claudeResolvedMode === 'api' && localResumeId && resumeConfigDirKey) {
 		await sanitizeClaudeTranscriptBeforeApiResume({
-			configDirKey,
+			configDirKey: resumeConfigDirKey,
 			cwd: config.cwd,
-			agentSessionId: config.agentSessionId,
+			agentSessionId: localResumeId,
 			sessionId: config.sessionId,
 		});
 	}
@@ -233,7 +254,6 @@ export async function resolveClaudeSpawnContext(
 		isClaudeCode,
 		isSshEnabled,
 		baseSessionId,
-		tokenSourceSessionId,
 		claudeResolvedMode,
 		claudeResolvedReason,
 		resolvedMaestroPBinPath,

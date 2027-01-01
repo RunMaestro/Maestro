@@ -17,6 +17,7 @@ import { resetStores } from '../../../helpers';
 import { AGENT_MODES, createModeSession, type AgentMode } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import type { Session } from '../../../../renderer/types';
+import { registerSessionPersistenceFlush } from '../../../../renderer/services/sessionPersistenceFlush';
 import { dispatchRemoteEvent, mountRemoteEventListeners } from './remoteEventListenersHarness';
 
 const maestro = window.maestro as unknown as Record<string, any>;
@@ -87,10 +88,12 @@ describe('tab thinking from the CLI (T6)', () => {
 		maestro.federation = { act: act$ };
 		maestro.process = { ...maestro.process, sendRemoteUpdateSessionConfigResponse: respond };
 		maestro.sessions = { ...maestro.sessions, setMany };
+		registerSessionPersistenceFlush(async (sessions) => (await setMany(sessions, [])) !== false);
 		hydrateHost();
 	});
 
 	afterEach(() => {
+		registerSessionPersistenceFlush(null);
 		delete maestro.federation;
 	});
 

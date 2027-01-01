@@ -18,6 +18,7 @@ import {
 	GROUP_CHAT_WORKFLOW_ACTION_ERROR,
 	isGroupChatWorkflowAction,
 } from '../../group-chat-workflow-types';
+import { goalVerifyCommandField } from '../../goalDriven/goalVerification';
 import type { AgentRecord } from '../store/records';
 import {
 	parseWireAgentName,
@@ -63,6 +64,7 @@ import {
 	groupChatToWire,
 	queuedTurnsToWire,
 	withLiveTabState,
+	type PianolaDrivesLookup,
 	type RetryingTabsLookup,
 	type Frame,
 	type LiveTabsLookup,
@@ -143,6 +145,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	take('harnessControlMode', 'harnessControlMode');
 	take('acpPresetId', 'acpPresetId');
 	take('sessionKind', 'sessionKind');
+	take('remoteBrowserTunnel', 'remoteBrowserTunnel');
 	for (const key of AGENT_RUN_SETTINGS) take(key, key);
 	return patch as AgentPatch;
 }
@@ -561,6 +564,11 @@ function originHostOf(message: Request): { originHost?: string } {
 	return originHost ? { originHost } : {};
 }
 
+/** The mark of a message no person typed (`TurnInput.automated`), which `maestro-cli dispatch` sets. */
+function automatedOf(message: Request): { automated?: true } {
+	return message.automated === true ? { automated: true } : {};
+}
+
 /** The sender's own tab choices for this one turn (`TurnInput.overrides`), when the message carries any. */
 function turnOverridesOf(message: Request): { overrides?: TurnOverrides } {
 	const overrides = normalizeTurnOverrides(message.turnOverrides);
@@ -593,6 +601,8 @@ export interface RequestHandlerOptions {
 	liveTabs?: LiveTabsLookup;
 	/** The tabs whose failed turn the runtime retries, laid over them the same way. */
 	retryingTabs?: RetryingTabsLookup;
+	/** Whether this headless host drives finished Pianola turns for an agent. */
+	pianolaDrives?: PianolaDrivesLookup;
 }
 
 /** Answer the desktop bridge's typed messages with `client`. */
@@ -601,9 +611,10 @@ export function createRequestHandler(
 	options: RequestHandlerOptions = {}
 ): RequestHandler {
 	const sessionId = (message: Request): string => str(message.sessionId) ?? '';
-	const { liveTabs, retryingTabs } = options;
+	const { liveTabs, retryingTabs, pianolaDrives } = options;
 	const live: LiveAgent = liveTabs
-		? (agent) => withLiveTabState(agent, liveTabs(agent.id), retryingTabs?.(agent.id))
+		? (agent) =>
+				withLiveTabState(agent, liveTabs(agent.id), retryingTabs?.(agent.id), pianolaDrives)
 		: (agent) => agent;
 
 	return async (message) => {
@@ -821,9 +832,13 @@ export function createRequestHandler(
 					text: typeof message.command === 'string' ? message.command : '',
 					...(images ? { images } : {}),
 					...originHostOf(message),
+					...automatedOf(message),
 					...turnOverridesOf(message),
 					// Queue Held (`dispatch --queue --held`): queued paused, even on an idle agent.
 					...(message.held === true ? { held: true } : {}),
+					...(typeof message.expectedLastMessageId === 'string' && message.expectedLastMessageId
+						? { expectedLastMessageId: message.expectedLastMessageId }
+						: {}),
 					...turnAgentTextOf(message),
 				});
 				if (!result.ok) return sendFailure(type, agentId, target.tabId, result);
@@ -849,6 +864,7 @@ export function createRequestHandler(
 					text: typeof message.command === 'string' ? message.command : '',
 					...(images ? { images } : {}),
 					...originHostOf(message),
+					...automatedOf(message),
 					...turnOverridesOf(message),
 				});
 				if (!result.ok) return sendFailure(type, agentId, target.tabId, result);
@@ -882,6 +898,7 @@ export function createRequestHandler(
 				const result = await client.turns.send(agentId, tabId, {
 					text: prompt,
 					...originHostOf(message),
+					...automatedOf(message),
 				});
 				// The tab exists by now, so a prompt that could not start is reported with it.
 				if (!result.ok) return refusal(type, errorText(result), { sessionId: agentId, tabId });
@@ -911,18 +928,6 @@ export function createRequestHandler(
 					await client.history.remove(sessionId(message), str(message.entryId) ?? ''),
 					(value) => ({ removed: value.removed })
 				);
-			case 'update_history_entry': {
-				const validated = bool(message.validated);
-				return outcome(
-					'update_history_entry_result',
-					await client.history.update(
-						sessionId(message),
-						str(message.entryId) ?? '',
-						validated !== undefined ? { validated } : {}
-					),
-					(value) => ({ updated: value.updated })
-				);
-			}
 			// What this host does beyond the base protocol; an older host echoes the request.
 			case 'host_capabilities':
 				return {
@@ -1083,6 +1088,9 @@ export function createRequestHandler(
 				const result = await client.autoRun.launchGoal(sessionId(message), {
 					goal: typeof message.goal === 'string' ? message.goal : '',
 					...(str(message.exitCriteria) ? { exitCriteria: str(message.exitCriteria) } : {}),
+					...(message.verifyCommand !== undefined
+						? { verifyCommand: message.verifyCommand as string }
+						: {}),
 					...(message.maxIterations === null || num(message.maxIterations) !== undefined
 						? { maxIterations: message.maxIterations as number | null }
 						: {}),
@@ -1093,9 +1101,11 @@ export function createRequestHandler(
 					...(str(message.model) ? { model: str(message.model) } : {}),
 					...(str(message.effort) ? { effort: str(message.effort) } : {}),
 				});
-				return outcome('launch_goal_run_result', result, (value) =>
-					value.tabId ? { tabId: value.tabId } : {}
-				);
+				return outcome('launch_goal_run_result', result, (value) => ({
+					...(value.tabId ? { tabId: value.tabId } : {}),
+					// Echoed so a newer CLI can tell that this host enforces it.
+					...goalVerifyCommandField(str(message.verifyCommand)),
+				}));
 			}
 			case 'stop_auto_run':
 				return outcome('stop_auto_run_result', await client.autoRun.stop(sessionId(message)));

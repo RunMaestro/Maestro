@@ -13,7 +13,7 @@ import {
 import { InputArea } from '../InputArea';
 import type { FilePreviewHandle } from '../FilePreview';
 import type { WizardConversationViewProps } from '../InlineWizard/WizardConversationView';
-import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
+import { useWizardCrewToggle } from '../../hooks/wizard/useWizardCrewToggle';
 const WizardConversationView = React.lazy(() =>
 	import('../InlineWizard/WizardConversationView').then((m) => ({
 		default: m.WizardConversationView,
@@ -94,24 +94,14 @@ import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
  * without subscribing normal terminal renders to inline wizard context updates.
  */
 function InlineWizardConversationHost({
+	sessionId,
 	tabId,
 	...props
 }: Omit<WizardConversationViewProps, 'crewCompatible' | 'onToggleCrewCompatible'> & {
+	sessionId: string;
 	tabId?: string;
 }) {
-	const { getStateForTab, setCrewCompatible } = useInlineWizardContext();
-	const crewCompatible = tabId ? Boolean(getStateForTab(tabId)?.crewCompatible) : false;
-	const handleToggleCrewCompatible = React.useCallback(() => {
-		setCrewCompatible(!crewCompatible, tabId);
-	}, [crewCompatible, setCrewCompatible, tabId]);
-
-	return (
-		<WizardConversationView
-			{...props}
-			crewCompatible={crewCompatible}
-			onToggleCrewCompatible={handleToggleCrewCompatible}
-		/>
-	);
+	return <WizardConversationView {...props} {...useWizardCrewToggle(sessionId, tabId)} />;
 }
 
 // Lazy-loaded: FilePreview is the single aggregation point that pulls mermaid,
@@ -1139,7 +1129,11 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 					{/* Logs Area - Show DocumentGenerationView while generating OR when docs exist (waiting for user to click Exit Wizard), WizardConversationView when wizard is active, otherwise show TerminalOutput */}
 					{/* Note: wizardState is per-tab (stored on activeTab), not per-session */}
 					{/* User clicks "Exit Wizard" button in DocumentGenerationView which calls onWizardComplete to convert tab to normal session */}
-					<div className="flex-1 overflow-hidden flex flex-col relative" data-tour="main-terminal">
+					{/* `isolate`: the transcript's own layers (z-20) stay under the browser tabs beside it (z-2). */}
+					<div
+						className="flex-1 overflow-hidden flex flex-col relative isolate"
+						data-tour="main-terminal"
+					>
 						{activeSession.inputMode === 'ai' &&
 						(activeTab?.wizardState?.isGeneratingDocs ||
 							(activeTab?.wizardState?.generatedDocuments?.length ?? 0) > 0) ? (
@@ -1171,6 +1165,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							<React.Suspense fallback={null}>
 								<InlineWizardConversationHost
 									key={`wizard-${activeSession.id}-${activeSession.activeTabId}`}
+									sessionId={activeSession.id}
 									tabId={activeSession.activeTabId}
 									theme={theme}
 									conversationHistory={activeTab.wizardState.conversationHistory}

@@ -11,6 +11,7 @@
 import MarkdownIt from 'markdown-it';
 import * as yaml from 'js-yaml';
 import { WIKI_LINK_PATTERN } from '../fileLinkPatterns';
+import { findFrontmatter, type FrontmatterBlock } from '../obsidian/frontmatter';
 import type {
 	CachedMetadata,
 	EmbedCache,
@@ -58,7 +59,7 @@ const INLINE_TAG = /(?<=^|\s)#([^\u2000-\u206F\u2E00-\u2E7F'!"#$%&()*+,.:;<=>?@^
 const COMMENT = /%%[\s\S]*?%%/g;
 
 /** A trailing block id (`text ^my-id`). */
-const BLOCK_ID = /(?:^|\s)\^([A-Za-z0-9-]+)\s*$/;
+export const BLOCK_ID = /(?:^|\s)\^([A-Za-z0-9-]+)\s*$/;
 
 /** A URL scheme (`https:`, `mailto:`, `obsidian:`) or a protocol-relative `//host`: not a vault link. */
 const EXTERNAL_HREF = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
@@ -76,21 +77,6 @@ const SECTION_TYPES: Record<string, string> = {
 	hr: 'thematicBreak',
 	html_block: 'html',
 };
-
-export interface FrontmatterBlock {
-	/** 0-based line of the closing `---`. */
-	endLine: number;
-	text: string;
-}
-
-/** The YAML block between a first-line `---` and the next `---` line, as Obsidian reads it. */
-export function findFrontmatter(lines: string[]): FrontmatterBlock | null {
-	if (lines.length < 2 || lines[0].trimEnd() !== '---') return null;
-	for (let i = 1; i < lines.length; i++) {
-		if (lines[i].trimEnd() === '---') return { endLine: i, text: lines.slice(1, i).join('\n') };
-	}
-	return null;
-}
 
 /**
  * markdown-it's tokens for a file's lines. The frontmatter, when there is one, is blanked first so its

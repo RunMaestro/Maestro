@@ -35,6 +35,17 @@ export function sumUsageTokens(usage?: UsageStats | null): number {
 	);
 }
 
+/**
+ * `inputCacheWriteTokens` added up over usage records, as a field to spread into
+ * the sum. Empty when no record has it, so other providers' records stay as they are.
+ */
+export function sumInputCacheWrites(
+	...usages: Array<Pick<UsageStats, 'inputCacheWriteTokens'> | null | undefined>
+): Pick<UsageStats, 'inputCacheWriteTokens'> {
+	const total = usages.reduce((sum, usage) => sum + (usage?.inputCacheWriteTokens || 0), 0);
+	return total > 0 ? { inputCacheWriteTokens: total } : {};
+}
+
 /** True when a usage record carries any tokens at all. */
 export function hasUsage(usage?: UsageStats | null): boolean {
 	return sumUsageTokens(usage) > 0;
@@ -42,9 +53,9 @@ export function hasUsage(usage?: UsageStats | null): boolean {
 
 /**
  * Resolve a usage record's cost: the provider-reported `totalCostUsd` when it's
- * present and non-zero, otherwise a rate-table estimate for `model`. Returns
- * `{ costUsd, estimated }` so callers can flag estimates in the UI. `agentType` keeps an
- * agent whose model has no known price from getting an invented one.
+ * present and non-zero, otherwise a rate-table estimate for `model` as
+ * `agentType` counts its tokens. Returns `{ costUsd, estimated }` so callers can
+ * flag estimates in the UI. An agent whose model has no known price gets no estimate.
  */
 export function resolveUsageCost(
 	usage?: UsageStats | null,
@@ -63,7 +74,7 @@ export function resolveUsageCost(
 			cacheReadTokens: usage.cacheReadInputTokens || 0,
 			cacheCreationTokens: usage.cacheCreationInputTokens || 0,
 		},
-		resolveAgentPricing(model, agentType === 'acp' ? agentType : undefined)
+		resolveAgentPricing(model, agentType)
 	);
 	return { costUsd, estimated: costUsd > 0 };
 }

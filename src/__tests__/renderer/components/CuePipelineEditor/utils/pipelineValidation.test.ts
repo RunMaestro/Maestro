@@ -78,8 +78,8 @@ function pipeline(
 
 describe('pipelineValidation', () => {
 	describe('DEFAULT_TRIGGER_LABELS', () => {
-		it('covers all 16 CueEventType values', () => {
-			expect(Object.keys(DEFAULT_TRIGGER_LABELS)).toHaveLength(16);
+		it('covers all 18 CueEventType values', () => {
+			expect(Object.keys(DEFAULT_TRIGGER_LABELS)).toHaveLength(18);
 			expect(DEFAULT_TRIGGER_LABELS['autorun.completed']).toBe('Auto Run Done');
 			expect(DEFAULT_TRIGGER_LABELS['app.startup']).toBe('Startup');
 			expect(DEFAULT_TRIGGER_LABELS['time.heartbeat']).toBe('Heartbeat');
@@ -94,6 +94,8 @@ describe('pipelineValidation', () => {
 			expect(DEFAULT_TRIGGER_LABELS['cli.trigger']).toBe('CLI Trigger');
 			expect(DEFAULT_TRIGGER_LABELS['presence.return']).toBe('User Returns');
 			expect(DEFAULT_TRIGGER_LABELS['presence.leave']).toBe('User Leaves');
+			expect(DEFAULT_TRIGGER_LABELS['system.wake']).toBe('Computer Wakes');
+			expect(DEFAULT_TRIGGER_LABELS['agent.idle']).toBe('Agent Idle');
 
 			expect(DEFAULT_TRIGGER_LABELS['webhook.received']).toBe('Webhook');
 			expect(DEFAULT_TRIGGER_LABELS['plugin.event']).toBe('Plugin Event');

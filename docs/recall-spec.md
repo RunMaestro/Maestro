@@ -57,6 +57,20 @@ To keep many tab hits from burying the messages, the results have three scopes (
 
 The When facet (Today, Past 7 days, Past 30 days, Older) is replaced by a time strip across the top of the modal: bars per day (per week past 120 days, per month past 840), stacked by you, the agent and tab names, with a brush to pick a window. The bars count hits that pass every filter and the scope but ignore the window, so the hits outside it stay visible to drag back to. A drag snaps to whole bins; a click picks one bin. The CLI takes the same window as `--since` / `--until` (`parseTimeInput()`), and the `when` filter dimension is gone from the wire.
 
+### D8. Before anything is typed
+
+The empty modal used to draw the whole results layout with nothing in it. Now the search box spans the top in every state, and three views share the space under it:
+
+| View       | When                                                            | Shows                                                                                         |
+| ---------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Home       | The box is empty, and until the first search has run            | One centered column (`RecallHome`): the last 5 searches, then the 8 tabs with newest activity |
+| No matches | The query matches nothing and no filter, scope or window is set | One line                                                                                      |
+| Results    | Everything else                                                 | The time strip, filters, chips, results and preview, faded in                                 |
+
+A search that comes up empty because it was narrowed stays in Results, so the controls that narrowed it are still there. Emptying the box is a new search: it resets the scope, filters and window, which would otherwise narrow the next query unseen.
+
+The tab list leaves out the tab on screen and blank tabs. It is read when Home shows and again when History lands, not on every corpus rebuild, because working agents would reorder the rows under the pointer. Enter does nothing while typed text waits for its search, so a fast Enter never opens a recent tab. Recent searches live in `localStorage` (`recentSearches.ts`), per device. A Spotlight-style box that grows was rejected: it fights the remembered modal size.
+
 ### D3. SSH agents and Federation
 
 - **Hosted (Federation) agents** are drawn as ordinary agents (`projectHostedSession()`), so their mirrored tabs are in the session store and Recall searches them with no extra code. A jump opens the hosted tab like any other.
@@ -87,9 +101,9 @@ The design canvas offered three layouts. O3 won because Recall has many filter d
 
 | Column    | Content                                                                                                                                                                   |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Top       | The time strip (D7), across all three columns.                                                                                                                            |
+| Top       | The search box (with regex and case toggles), then the time strip (D7), across all three columns.                                                                         |
 | Left rail | Facets: Groups, Agents, Provider, Host, Who said it, Tab (Open, Closed, History). Each row shows its match count and cycles **include**, **exclude**, **clear** on click. |
-| Center    | The search box (with regex and case toggles), the scope chips (D6), then tab hits and message hits, newest first.                                                         |
+| Center    | The scope chips (D6), then tab hits and message hits, newest first.                                                                                                       |
 | Right     | Preview of the selected message, rendered as markdown the way the chat renders it, with every match highlighted; or a tab's first and last turns.                         |
 
 - Facets combine as AND across dimensions. Inside one dimension, include rows OR together, and an exclude row removes its matches.
@@ -123,27 +137,29 @@ While Recall was an Encore Feature, every entry point existed only while the fla
 
 ## CLI parity
 
-| UI action        | CLI                                                                                                                                                                                     |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Search           | `maestro-cli search <query> [--regex] [--case-sensitive] [--agent <id>] [--filter/--exclude <dim=value>] [--in all\|messages\|tabs] [--since <t>] [--until <t>] [--limit <n>] [--json]` |
-| Scope chips      | `--in all\|messages\|tabs`                                                                                                                                                              |
-| Time strip       | `--since <t>` / `--until <t>`                                                                                                                                                           |
-| Jump to a result | `maestro-cli search open <agentId> <tabId> <logId> [--query <q>]` (reopens a closed tab first)                                                                                          |
-| Open a tab hit   | `maestro-cli search open <agentId> <tabId-or-sessionId>` (reopens a closed tab, resumes a History tab)                                                                                  |
-| Open the modal   | `maestro-cli open search`                                                                                                                                                               |
+| UI action                       | CLI                                                                                                                                                                                     |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Search                          | `maestro-cli search <query> [--regex] [--case-sensitive] [--agent <id>] [--filter/--exclude <dim=value>] [--in all\|messages\|tabs] [--since <t>] [--until <t>] [--limit <n>] [--json]` |
+| Scope chips                     | `--in all\|messages\|tabs`                                                                                                                                                              |
+| Time strip                      | `--since <t>` / `--until <t>`                                                                                                                                                           |
+| Jump to a result                | `maestro-cli search open <agentId> <tabId> <logId> [--query <q>]` (reopens a closed tab first)                                                                                          |
+| Open a tab hit                  | `maestro-cli search open <agentId> <tabId-or-sessionId>` (reopens a closed tab, resumes a History tab)                                                                                  |
+| Recent searches and tabs, Clear | `maestro-cli search recent [--clear] [--json]`                                                                                                                                          |
+| Open the modal                  | `maestro-cli open search`                                                                                                                                                               |
 
 Both verbs reach the running desktop over the WebSocket bridge (`recall_command`) and run the same renderer service the modal uses, the same pattern as `maestro-cli tab closed` and `tab reopen`. The search runs where the corpus lives; the CLI never keeps a second copy.
 
 ## Files
 
-| Part                                   | File                                                                               |
-| -------------------------------------- | ---------------------------------------------------------------------------------- |
-| Corpus, facets, filtering (pure)       | `src/renderer/utils/recallSearch.ts`                                               |
-| Gathering, jump, tab open, CLI handler | `src/renderer/services/recall.ts`                                                  |
-| History tab names (main, pure)         | `summarizeHistoryTabs()` in `src/shared/history.ts`, IPC `history:listTabNames`    |
-| Resume from outside App                | `src/renderer/services/sessionResumer.ts`                                          |
-| Time strip                             | `RecallTimeline.tsx`, `recallTimelineBins.ts` in `src/renderer/components/Recall/` |
-| Tab preview                            | `src/renderer/components/Recall/RecallTabPreview.tsx`                              |
-| Wire types for the CLI round trip      | `src/shared/recallCommands.ts`                                                     |
-| Modal                                  | `src/renderer/components/Recall/RecallModal.tsx`                                   |
-| CLI verb                               | `src/cli/commands/recall.ts`                                                       |
+| Part                                   | File                                                                                                |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Corpus, facets, filtering (pure)       | `src/renderer/utils/recallSearch.ts`                                                                |
+| Gathering, jump, tab open, CLI handler | `src/renderer/services/recall.ts`                                                                   |
+| History tab names (main, pure)         | `summarizeHistoryTabs()` in `src/shared/history.ts`, IPC `history:listTabNames`                     |
+| Resume from outside App                | `src/renderer/services/sessionResumer.ts`                                                           |
+| Time strip                             | `RecallTimeline.tsx`, `recallTimelineBins.ts` in `src/renderer/components/Recall/`                  |
+| Tab preview                            | `src/renderer/components/Recall/RecallTabPreview.tsx`                                               |
+| Before anything is typed               | `RecallHome.tsx`, `src/renderer/utils/recentSearches.ts`, `recentRecallTabs()` in `recallSearch.ts` |
+| Wire types for the CLI round trip      | `src/shared/recallCommands.ts`                                                                      |
+| Modal                                  | `src/renderer/components/Recall/RecallModal.tsx`                                                    |
+| CLI verb                               | `src/cli/commands/recall.ts`                                                                        |

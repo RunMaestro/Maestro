@@ -63,12 +63,26 @@ export interface TranslationArtifact {
 	metadata?: Record<string, unknown>;
 }
 
+/**
+ * What an agent's provider must be told about because it does not load it by
+ * itself: Claude's project memory and resources in another provider's format.
+ * Stored on the agent record as `projectKnowledge`. Every path is the live
+ * file or folder on this machine, never a copy.
+ */
+export interface ProjectKnowledge {
+	/** Claude's project memory folder, the one store both providers read and write. */
+	memoryDirectory?: string;
+	resources?: Array<{ kind: TranslationArtifact['kind']; path: string }>;
+}
+
 export interface TranslationLimitation {
 	code: string;
 	message: string;
 	severity: 'warning' | 'block';
 	artifactId?: string;
 	tabId?: string;
+	/** On an entry that stands for many: a hash of them all, so consent to it covers exactly those. */
+	digest?: string;
 }
 
 export interface PortableConversation {
@@ -137,11 +151,24 @@ export interface ResourceProjection extends OwnedTranslationWrite {
 	expectedHash: string | null;
 }
 
+export interface TranslationVersionSupport {
+	minVersion: string;
+	/** Schema versions exercised by synthetic cases, not native resume certification. */
+	testedVersions: readonly string[];
+	/**
+	 * Only the tested versions have a schema mapping: any other version blocks instead of
+	 * warning as untested. For a provider whose native schema is pinned, not versioned.
+	 */
+	exactVersionsOnly?: boolean;
+}
+
 export interface TranslationDirection {
 	source: TranslationIdentity['provider'];
 	destination: TranslationIdentity['provider'];
-	sourceVersions: readonly string[];
-	destinationVersions: readonly string[];
+	sourceMinVersion: string;
+	destinationMinVersion: string;
+	sourceTestedVersions: readonly string[];
+	destinationTestedVersions: readonly string[];
 	verification: 'unverified' | 'verified';
 	/** Verified declarations require recorded native reload, round-trip and capability evidence. */
 	evidence?: {
@@ -236,10 +263,8 @@ export class NativeSessionMissingError extends Error {
 	}
 }
 
-export interface TranslationAdapter {
+export interface TranslationAdapter extends TranslationVersionSupport {
 	provider: ToolType;
-	/** Schema versions exercised by synthetic cases, not native resume certification. */
-	versions: readonly string[];
 	extract(
 		identity: TranslationIdentity,
 		tabId: string,

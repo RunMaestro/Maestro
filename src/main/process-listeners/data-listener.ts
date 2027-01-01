@@ -3,6 +3,7 @@
  * Handles process output data, including group chat buffering and web broadcasting.
  */
 
+import { isGroomerSessionId } from '../../shared/groomerSession';
 import type { ProcessManager } from '../process-manager';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
 
@@ -118,6 +119,9 @@ export function setupDataListener(
 			return;
 		}
 
+		// A background turn's output is its asker's alone.
+		if (isGroomerSessionId(sessionId)) return;
+
 		// Don't broadcast background batch/synopsis output to web clients
 		// These are internal Auto Run operations that should only appear in history, not as chat messages
 		// Use proper regex patterns to avoid false positives from UUIDs containing "batch" or "synopsis"
@@ -216,7 +220,8 @@ export function setupDataListener(
 		safeSend('process:command-exit', sessionId, code);
 	});
 
-	// Listen to raw stdout for live output streaming to group chat participant peek panels.
+	// Listen to raw stdout for live output streaming to group chat peek panels
+	// (the moderator's, on routing and synthesis turns alike, and each participant's).
 	// The 'data' event for stream-json sessions only fires at turn completion (result ready),
 	// so we need raw-stdout to stream chunks in real time during agent work.
 	processManager.on('raw-stdout', (sessionId: string, chunk: string) => {

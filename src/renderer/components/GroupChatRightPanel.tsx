@@ -8,7 +8,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { PanelRightClose } from 'lucide-react';
 import type { Theme, GroupChatParticipant, SessionState, Shortcut } from '../types';
-import type { GroupChatHistoryEntry } from '../../shared/group-chat-types';
+import {
+	MODERATOR_LIVE_OUTPUT_NAME,
+	type GroupChatHistoryEntry,
+} from '../../shared/group-chat-types';
 import { ParticipantCard } from './ParticipantCard';
 import { GroupChatHistoryPanel } from './GroupChatHistoryPanel';
 import { HoverTooltip } from './ui/HoverTooltip';
@@ -299,7 +302,13 @@ export function GroupChatRightPanel({
 					: `relative border-l flex flex-col ${transitionClass}`
 			}
 			style={{
-				...(isPhone ? {} : { width: `${width}px` }),
+				...(isPhone
+					? {
+							// Full screen, so it has to clear the status bar and home bar itself.
+							paddingTop: 'var(--maestro-top-inset, 0px)',
+							paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+						}
+					: { width: `${width}px` }),
 				backgroundColor: theme.colors.bgSidebar,
 				borderColor: theme.colors.border,
 			}}
@@ -358,6 +367,7 @@ export function GroupChatRightPanel({
 						state={moderatorState}
 						color={participantColors['Moderator']}
 						costTitle={describeGroupChatCost(costs, 'Moderator')}
+						liveOutput={participantLiveOutput.get(`${groupChatId}:${MODERATOR_LIVE_OUTPUT_NAME}`)}
 					/>
 
 					{/* Separator between moderator and participants */}

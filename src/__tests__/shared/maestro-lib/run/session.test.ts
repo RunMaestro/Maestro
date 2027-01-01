@@ -49,8 +49,6 @@ import { QUERY_SOURCE_ENV_VAR } from '../../../../shared/querySource';
 // The desktop spawners' own import path: the shim must escape with that code.
 import { escapeCmdArg } from '../../../../main/process-manager/utils/shellEscape';
 import { createScratchDir, FAKE_AGENT_PATH } from './fakeAgent';
-import { isolateAgentEnv } from '../../../helpers/agentEnvIsolation';
-import { TRANSLATION_KNOWLEDGE_ENV_VAR } from '../../../../shared/maestro-lib/translation/knowledge-binding';
 
 const CWD = path.resolve(__dirname);
 const SESSION_ID = 'ses_f16769d8cffe7rc1MP406tiARM';
@@ -243,7 +241,6 @@ describe('planSessionTurn', () => {
 });
 
 describe('planSessionTurn with explicit prompt-file delivery', () => {
-	isolateAgentEnv([TRANSLATION_KNOWLEDGE_ENV_VAR]);
 	let scratch: ReturnType<typeof createScratchDir>;
 	let fileProvider: definitions.AgentDefinition;
 

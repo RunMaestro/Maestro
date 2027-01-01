@@ -283,7 +283,7 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 			'completion',
 			'popup',
 			'open by itself',
-			"don't show this again",
+			"don't show these again",
 			'view programme',
 			'review',
 		],

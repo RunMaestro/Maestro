@@ -699,6 +699,68 @@ describe('WebSocketMessageHandler', () => {
 		});
 	});
 
+	describe('requestId on error replies (#2465)', () => {
+		const replies = () =>
+			vi.mocked(client.socket.send).mock.calls.map(([frame]) => JSON.parse(frame as string));
+
+		it('echoes the requestId when a handler refuses the request', () => {
+			handler.handleMessage(client, { type: 'refresh_auto_run_docs', requestId: 'req-1' });
+
+			expect(replies()).toEqual([
+				expect.objectContaining({
+					type: 'error',
+					message: 'Missing sessionId',
+					requestId: 'req-1',
+				}),
+			]);
+		});
+
+		it('sends no requestId when the message had none', () => {
+			handler.handleMessage(client, { type: 'refresh_auto_run_docs' });
+
+			expect(replies()[0].type).toBe('error');
+			expect(replies()[0]).not.toHaveProperty('requestId');
+		});
+
+		it('keeps overlapping async failures matched to their own requests', async () => {
+			let failRefresh!: (error: Error) => void;
+			vi.mocked(callbacks.refreshAutoRunDocs).mockReturnValue(
+				new Promise((_, reject) => {
+					failRefresh = reject;
+				})
+			);
+			vi.mocked(callbacks.resetAutoRunDocTasks).mockRejectedValue(new Error('disk full'));
+
+			handler.handleMessage(client, {
+				type: 'refresh_auto_run_docs',
+				requestId: 'slow',
+				sessionId: 'session-1',
+			});
+			handler.handleMessage(client, {
+				type: 'reset_auto_run_doc_tasks',
+				requestId: 'fast',
+				sessionId: 'session-1',
+				filename: 'step-1',
+			});
+			await vi.waitFor(() => expect(replies()).toHaveLength(1), { interval: 5 });
+			failRefresh(new Error('gone'));
+			await vi.waitFor(() => expect(replies()).toHaveLength(2), { interval: 5 });
+
+			expect(replies()).toEqual([
+				expect.objectContaining({
+					type: 'error',
+					message: 'Failed to reset auto-run doc tasks: disk full',
+					requestId: 'fast',
+				}),
+				expect.objectContaining({
+					type: 'error',
+					message: 'Failed to refresh auto-run docs: gone',
+					requestId: 'slow',
+				}),
+			]);
+		});
+	});
+
 	describe('Session Subscription', () => {
 		it('should subscribe client to session updates', () => {
 			handler.handleMessage(client, { type: 'subscribe', sessionId: 'session-1' });
@@ -1259,6 +1321,31 @@ describe('WebSocketMessageHandler', () => {
 
 			expect(response).toMatchObject({ type: 'command_result', success: false });
 			expect(callbacks.executeCommand).not.toHaveBeenCalled();
+		});
+
+		it('answers a failed send_command with one frame carrying its requestId', async () => {
+			(callbacks.executeCommand as any).mockRejectedValue(new Error('Execution failed'));
+
+			handler.handleMessage(client, {
+				type: 'send_command',
+				sessionId: 'session-1',
+				command: 'test',
+				requestId: 'req-1',
+			});
+
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			// The CLI client matches by requestId first. A second frame with the same id
+			// would reject the wrong pending request, so exactly one may carry it.
+			const frames = (client.socket.send as any).mock.calls.map((c: any[]) => JSON.parse(c[0]));
+			expect(frames.filter((f: any) => f.requestId === 'req-1')).toHaveLength(1);
+			expect(frames.find((f: any) => f.requestId === 'req-1')).toMatchObject({
+				type: 'command_result',
+				success: false,
+			});
 		});
 
 		it('should handle command execution failure', async () => {
@@ -3292,6 +3379,9 @@ describe('WebSocketMessageHandler', () => {
 				'Summarize the repo',
 				false,
 				false,
+				undefined,
+				undefined,
+				undefined,
 				undefined
 			);
 			expect(response).toMatchObject({
@@ -3334,7 +3424,37 @@ describe('WebSocketMessageHandler', () => {
 			} as WebClientMessage);
 
 			await vi.waitFor(() => {
-				expect(callbacks.newAITabWithPrompt).toHaveBeenCalledWith('session-1', ...expectedArgs);
+				expect(callbacks.newAITabWithPrompt).toHaveBeenCalledWith(
+					'session-1',
+					...expectedArgs,
+					undefined,
+					undefined,
+					undefined
+				);
+			});
+		});
+
+		it('passes the dispatching agent on, so the new tab can be named after it', async () => {
+			handler.handleMessage(client, {
+				type: 'new_ai_tab_with_prompt',
+				sessionId: 'session-1',
+				prompt: 'Summarize the repo',
+				background: true,
+				fromSessionId: 'caller-1',
+				fromTabId: 'caller-tab',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.newAITabWithPrompt).toHaveBeenCalledWith(
+					'session-1',
+					'Summarize the repo',
+					true,
+					false,
+					undefined,
+					undefined,
+					undefined,
+					'caller-1'
+				);
 			});
 		});
 
@@ -3405,6 +3525,31 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.success).toBe(true);
 			expect(response.callbackId).toBeTruthy();
 			expect(getDispatchCallbackRegistry()!.hasArmedFor('session-1', 'tab-mock-123')).toBe(true);
+		});
+
+		it('ties a queued dispatch to its own queue item', async () => {
+			vi.mocked(callbacks.enqueueCommand).mockResolvedValueOnce({
+				success: true,
+				tabId: 'tab-1',
+				queued: true,
+				queuePosition: 2,
+				queueLength: 2,
+				itemId: 'item-ours',
+			});
+			const response = await sendAndAwaitReply({
+				type: 'enqueue_command',
+				sessionId: 'session-1',
+				command: 'go',
+				tabId: 'tab-1',
+				notifyOnComplete: 'caller-1',
+			});
+
+			expect(response.callbackId).toBeTruthy();
+			const registry = getDispatchCallbackRegistry()!;
+			registry.noteSpawn('session-1-ai-tab-1', 'item-ahead');
+			expect(registry.list()[0]).toMatchObject({ queueItemId: 'item-ours', state: 'pending' });
+			registry.noteSpawn('session-1-ai-tab-1', 'item-ours');
+			expect(registry.list()[0].state).toBe('armed');
 		});
 
 		it('arms a callback on send_command for an explicit tab', async () => {
@@ -3722,6 +3867,23 @@ describe('WebSocketMessageHandler', () => {
 			expect(unnamed[13]).toBeUndefined();
 		});
 
+		it('says a message from another computer was dispatched, and leaves a typed one unmarked', async () => {
+			for (const automated of [true, undefined, 'yes']) {
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command: 'hello',
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					originHost: 'laptop.local',
+					automated,
+				});
+			}
+			await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalledTimes(3));
+			const calls = vi.mocked(callbacks.enqueueCommand).mock.calls;
+			expect(calls.map((call) => call[14])).toEqual([true, undefined, undefined]);
+		});
+
 		// Parity R19: the resend of a message this tab already answered (the client lost track of
 		// the turn: a cut link, a restart) never runs again, as a headless host refuses it.
 		describe('the resend of a message the tab already answered (entryId, R19)', () => {
@@ -4018,6 +4180,7 @@ describe('WebSocketMessageHandler', () => {
 					'shell-command',
 					'message-pins',
 					'agent-run-settings',
+					'goal-verify',
 				],
 			});
 		});
@@ -6560,6 +6723,48 @@ describe('WebSocketMessageHandler', () => {
 
 			expect(callbacks.updateGroup).not.toHaveBeenCalled();
 			if (expectedMessage) expect(payload.message).toContain(expectedMessage);
+		});
+	});
+
+	describe('launch_goal_run verify command', () => {
+		const launch = (extra: Record<string, unknown>) =>
+			handler.handleMessage(client, {
+				type: 'launch_goal_run',
+				sessionId: 'session-1',
+				goal: 'ship it',
+				...extra,
+			});
+		const replies = () =>
+			vi.mocked(client.socket.send).mock.calls.map((call) => JSON.parse(String(call[0])));
+		let launchGoalRun: ReturnType<typeof vi.fn>;
+
+		beforeEach(() => {
+			launchGoalRun = vi.fn().mockResolvedValue({ success: true, tabId: 't' });
+			handler.setCallbacks({ ...callbacks, launchGoalRun });
+		});
+
+		it('passes it on trimmed and echoes it, so the caller knows it is enforced', async () => {
+			launch({ verifyCommand: ' npm test ' });
+			expect(launchGoalRun).toHaveBeenCalledWith(
+				'session-1',
+				expect.objectContaining({ verifyCommand: 'npm test' })
+			);
+			await vi.waitFor(() =>
+				expect(replies()).toContainEqual(
+					expect.objectContaining({ type: 'launch_goal_run_result', verifyCommand: 'npm test' })
+				)
+			);
+		});
+
+		it('adds nothing to a launch without one', () => {
+			launch({});
+			expect(launchGoalRun.mock.calls[0][1]).not.toHaveProperty('verifyCommand');
+		});
+
+		it.each([42, 'a\nb'])('refuses %j', (verifyCommand) => {
+			launch({ verifyCommand });
+			expect(launchGoalRun).not.toHaveBeenCalled();
+			expect(replies()[0].type).toBe('error');
 		});
 	});
 });

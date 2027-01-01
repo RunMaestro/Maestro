@@ -15,97 +15,54 @@ import type {
 	MemoryCliProviderInfo,
 	MemoryConfig,
 } from '../../shared/pianola/memory';
-import { MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
+import {
+	askLocalEndpoint,
+	DEFAULT_LOCAL_ENDPOINT,
+	formatReaderName,
+	hasInvalidLocalEndpoint,
+	normalizeLocalEndpoint,
+	PIANOLA_READER_SETTING,
+	READER_PROBE_TIMEOUT_MS,
+	readReaderSetting,
+	resolveReaderChoice,
+	shouldEscalateTieredReading,
+	type PianolaReaderChoice,
+	type PianolaReaderSetting,
+	type PianolaReaderState,
+	type PianolaReaderTestResult,
+} from '../../shared/pianola/reader-setting';
 import {
 	describeTurn,
 	parseTurnReading,
 	TURN_READING_SCHEMA,
 	type TurnReader,
 } from '../../shared/pianola/turn/decide-turn';
+import { onlyProse } from '../../shared/pianola/turn/turn-evidence';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { estimateTokenCount } from '../../shared/formatters';
-import { resolveTierModel } from '../../shared/modelTiers';
-import { isRecord } from '../../shared/typeGuards';
 import { getPrompt } from '../prompt-manager';
 import { logger } from '../utils/logger';
 import { memoryCliInvocation, parseMemoryCliOutput, type MemoryCliInput } from './memory-cli';
-import { runMemoryCli } from './memory-transport';
+import { runMemoryCli } from './memory-cli-runner';
 
 const LOG_CONTEXT = '[PianolaDriver]';
 /** A cold local model needs a while to load. */
 const READ_TIMEOUT_MS = 2 * 60_000;
-const OUTPUT_TOKENS = 900;
+const OUTPUT_TOKENS = 2048;
 
-/** Where Ollama listens on this device. */
-const LOCAL_ENDPOINT = 'http://127.0.0.1:11434';
-
-export const PIANOLA_READER_SETTING = 'pianolaReader';
-
-/**
- * Which model reads finished turns: the strongest one of the provider Pianola's agent runs
- * on, its small one, or one on this device.
- */
-export type PianolaReaderSetting =
-	| { mode: 'strong' }
-	| { mode: 'small' }
-	| { mode: 'local'; model: string };
-
-/** The stored choice. Anything unreadable is the default. */
-export function readReaderSetting(raw: unknown): PianolaReaderSetting {
-	if (isRecord(raw) && raw.mode === 'small') return { mode: 'small' };
-	if (isRecord(raw) && raw.mode === 'local' && typeof raw.model === 'string' && raw.model.trim())
-		return { mode: 'local', model: raw.model.trim().slice(0, 200) };
-	return { mode: 'strong' };
-}
-
-export type PianolaReaderChoice =
-	| {
-			mode: 'cli';
-			provider: MemoryCliProvider;
-			model: string;
-			path?: string;
-			/** Asked instead when `model` was Maestro's pick and the account does not have it. */
-			fallback?: string;
-	  }
-	| { mode: 'local'; endpoint: string; model: string };
-
-const isCliProvider = (value: unknown): value is MemoryCliProvider =>
-	(MEMORY_CLI_PROVIDER_IDS as readonly unknown[]).includes(value);
-
-/** The Claude models for a turn over Oh My Pi, which reaches many vendors. */
-const OMP_CLAUDE = { strong: 'anthropic/claude-opus-5-6', small: 'anthropic/claude-haiku-5-5' };
-
-/**
- * The model of that size at the provider a chat already goes to, or undefined where
- * Maestro does not know it. Reading must never send a chat to another vendor.
- */
-function modelOf(
-	size: 'strong' | 'small',
-	provider: MemoryCliProvider,
-	own: string
-): string | undefined {
-	if (provider === 'omp') return own.startsWith('anthropic/') ? OMP_CLAUDE[size] : undefined;
-	return resolveTierModel(provider, size === 'strong' ? 'high' : 'low');
-}
-
-/** The person's choice, or the strongest model of the provider Pianola's own agent runs on. */
-export function resolveReaderChoice(
-	setting: unknown,
-	manager: { toolType?: string; customModel?: string; customPath?: string } | undefined
-): PianolaReaderChoice | null {
-	const chosen = readReaderSetting(setting);
-	if (chosen.mode === 'local') return { ...chosen, endpoint: LOCAL_ENDPOINT };
-	if (!isCliProvider(manager?.toolType)) return null;
-	const own = manager.customModel ?? '';
-	const picked = modelOf(chosen.mode, manager.toolType, own);
-	return {
-		mode: 'cli',
-		provider: manager.toolType,
-		model: picked ?? own,
-		...(picked && picked !== own ? { fallback: own } : {}),
-		...(manager.customPath ? { path: manager.customPath } : {}),
-	};
-}
+export {
+	DEFAULT_LOCAL_ENDPOINT,
+	hasInvalidLocalEndpoint,
+	normalizeLocalEndpoint,
+	PIANOLA_READER_SETTING,
+	READER_PROBE_TIMEOUT_MS,
+	readReaderSetting,
+	resolveReaderChoice,
+	type PianolaReaderChoice,
+	type PianolaReaderSetting,
+	type PianolaReaderState,
+	type PianolaReaderTestResult,
+};
 
 export interface TurnReaderDeps {
 	/** Read at every call: the person may change it, or the CLI may be gone. */
@@ -119,14 +76,32 @@ class SilentReader extends Error {}
 const isSilence = (error: unknown): boolean =>
 	error instanceof SilentReader || (error instanceof Error && error.name === 'TimeoutError');
 
+const DISCOVER_CACHE_TTL_MS = 60_000;
+const discoverCache = new WeakMap<
+	TurnReaderDeps['discover'],
+	{ providers: MemoryCliProviderInfo[]; expiresAt: number }
+>();
+
+async function discoverCached(
+	discover: TurnReaderDeps['discover']
+): Promise<MemoryCliProviderInfo[]> {
+	const now = Date.now();
+	const cached = discoverCache.get(discover);
+	if (cached && cached.expiresAt > now) return cached.providers;
+	const providers = await discover();
+	discoverCache.set(discover, { providers, expiresAt: now + DISCOVER_CACHE_TTL_MS });
+	return providers;
+}
+
 async function askCli(
 	choice: Extract<PianolaReaderChoice, { mode: 'cli' }>,
 	input: MemoryCliInput,
-	deps: TurnReaderDeps
+	deps: TurnReaderDeps,
+	timeoutMs = READ_TIMEOUT_MS
 ): Promise<{ content: string; cost?: number }> {
 	const found = choice.path
 		? { path: choice.path, model: '' }
-		: (await deps.discover()).find((entry) => entry.id === choice.provider);
+		: (await discoverCached(deps.discover)).find((entry) => entry.id === choice.provider);
 	if (!found) throw new Error(`${getAgentDisplayName(choice.provider)} is not installed`);
 	const invocation = memoryCliInvocation(
 		{
@@ -146,9 +121,9 @@ async function askCli(
 				env: { ...deps.environment(choice.provider), ...invocation.env },
 			},
 			workspace,
-			READ_TIMEOUT_MS
+			timeoutMs
 		);
-		if (result.exitCode !== 0 && Date.now() - startedAt >= READ_TIMEOUT_MS)
+		if (result.exitCode !== 0 && Date.now() - startedAt >= timeoutMs)
 			throw new SilentReader(`${getAgentDisplayName(choice.provider)} did not answer in time`);
 		if (result.exitCode !== 0)
 			throw new Error(`${getAgentDisplayName(choice.provider)} stopped with ${result.exitCode}`);
@@ -161,53 +136,24 @@ async function askCli(
 
 async function askLocal(
 	choice: Extract<PianolaReaderChoice, { mode: 'local' }>,
-	input: MemoryCliInput
+	input: MemoryCliInput,
+	timeoutMs = READ_TIMEOUT_MS
 ): Promise<{ content: string; cost: number }> {
-	const url = new URL('/api/chat', choice.endpoint);
-	if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
-		throw new Error('A local model has to run on this device');
-	const response = await fetch(url, {
-		method: 'POST',
-		headers: { 'content-type': 'application/json' },
-		signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-		body: JSON.stringify({
-			model: choice.model,
-			stream: false,
-			format: input.schema,
-			options: { temperature: 0, num_predict: input.output },
-			messages: [
-				{ role: 'system', content: input.system },
-				{ role: 'user', content: input.user },
-			],
-		}),
-	});
-	if (!response.ok) throw new Error(`The local model answered ${response.status}`);
-	const body: unknown = await response.json();
-	const message = isRecord(body) ? body.message : undefined;
-	if (!isRecord(message) || typeof message.content !== 'string')
-		throw new Error('The local model gave no answer');
-	return { content: message.content, cost: 0 };
-}
-
-/** What reads turns, and what kept the last one from being read. */
-export interface PianolaReaderState {
-	/** "Claude Code (opus)" or "qwen3 on this device". Null when nothing can read. */
-	name: string | null;
-	setting: PianolaReaderSetting;
-	problem?: string;
+	return askLocalEndpoint(choice.endpoint, choice.model, input, timeoutMs);
 }
 
 let lastProblem: string | undefined;
+
+export function clearReaderProblem(): void {
+	lastProblem = undefined;
+}
 
 export function readerState(
 	choice: PianolaReaderChoice | null,
 	setting: PianolaReaderSetting
 ): PianolaReaderState {
-	if (!choice) return { name: null, setting };
-	const name =
-		choice.mode === 'local'
-			? `${choice.model} on this device`
-			: `${getAgentDisplayName(choice.provider)}${choice.model ? ` (${choice.model})` : ''}`;
+	const name = formatReaderName(choice);
+	if (!name) return { name: null, setting };
 	return { name, setting, ...(lastProblem ? { problem: lastProblem } : {}) };
 }
 
@@ -216,10 +162,17 @@ export async function askReader(
 	deps: TurnReaderDeps,
 	system: string,
 	user: string,
-	schema: Record<string, unknown>
+	schema: Record<string, unknown>,
+	options?: {
+		timeoutMs?: number;
+		retryOnSilence?: boolean;
+		choiceOverride?: PianolaReaderChoice;
+	}
 ): Promise<{ content: string; cost?: number } | null> {
-	const choice = deps.choice();
+	const choice = options?.choiceOverride ?? deps.choice();
 	if (!choice) return null;
+	const timeoutMs = options?.timeoutMs ?? READ_TIMEOUT_MS;
+	const retryOnSilence = options?.retryOnSilence ?? true;
 	const input: MemoryCliInput = {
 		system,
 		user,
@@ -229,15 +182,15 @@ export async function askReader(
 	};
 	const ask = (): Promise<{ content: string; cost?: number }> =>
 		choice.mode === 'local'
-			? askLocal(choice, input)
-			: askCli(choice, input, deps).catch((error: unknown) => {
+			? askLocal(choice, input, timeoutMs)
+			: askCli(choice, input, deps, timeoutMs).catch((error: unknown) => {
 					if (choice.fallback === undefined || isSilence(error)) throw error;
-					return askCli({ ...choice, model: choice.fallback }, input, deps);
+					return askCli({ ...choice, model: choice.fallback }, input, deps, timeoutMs);
 				});
 	const startedAt = Date.now();
 	try {
 		const answer = await ask().catch((error: unknown) => {
-			if (!isSilence(error)) throw error;
+			if (!retryOnSilence || !isSilence(error)) throw error;
 			return ask();
 		});
 		lastProblem = undefined;
@@ -256,17 +209,102 @@ export async function askReader(
 
 export function createTurnReader(deps: TurnReaderDeps): TurnReader {
 	return async (turn, brief) => {
-		const answer = await askReader(
-			deps,
-			getPrompt('pianola-turn'),
-			describeTurn(turn, brief),
-			TURN_READING_SCHEMA
-		);
+		const system = getPrompt('pianola-turn');
+		const user = describeTurn(turn, brief);
+		const choice = deps.choice();
+		let totalCost: number | undefined;
+		const canTryFast =
+			choice?.mode === 'cli' &&
+			!!choice.fastModel &&
+			!turn.observedHigh &&
+			!turn.stopped &&
+			!brief.proposed &&
+			(turn.looked?.unclear.length ?? 0) === 0 &&
+			(turn.looked?.shown.length ?? 0) === 0;
+		if (canTryFast) {
+			// Keep the fast pass fast-only so a fast-model failure falls through cleanly
+			// to the single strong-reader pass below instead of invoking the strong model twice.
+			const fastChoice: Extract<PianolaReaderChoice, { mode: 'cli' }> = {
+				...choice,
+				model: choice.fastModel!,
+				fastModel: undefined,
+				fallback: undefined,
+			};
+			const fastAnswer = await askReader(deps, system, user, TURN_READING_SCHEMA, {
+				choiceOverride: fastChoice,
+			});
+			if (fastAnswer) {
+				if (fastAnswer.cost !== undefined) totalCost = (totalCost ?? 0) + fastAnswer.cost;
+				const fastReading = parseTurnReading(fastAnswer.content);
+				const editedCode = brief.evidence.files.length > 0 && !onlyProse(brief.evidence.files);
+				if (
+					!shouldEscalateTieredReading(fastReading, { proven: brief.evidence.proven, editedCode })
+				) {
+					logger.info('Turn read (fast tier)', LOG_CONTEXT, {
+						outcome: fastReading!.outcome,
+					});
+					return totalCost !== undefined ? { ...fastReading!, cost: totalCost } : fastReading!;
+				}
+				logger.info('Escalating tiered turn read to strong model', LOG_CONTEXT, {
+					fastOutcome: fastReading?.outcome ?? 'unparsed',
+				});
+			}
+		}
+		const answer = await askReader(deps, system, user, TURN_READING_SCHEMA);
 		if (!answer) return null;
+		if (answer.cost !== undefined) totalCost = (totalCost ?? 0) + answer.cost;
 		const reading = parseTurnReading(answer.content);
 		logger.info(reading ? 'Turn read' : 'Turn read, no clear decision', LOG_CONTEXT, {
 			outcome: reading?.outcome,
 		});
-		return reading && answer.cost !== undefined ? { ...reading, cost: answer.cost } : reading;
+		return reading && totalCost !== undefined ? { ...reading, cost: totalCost } : reading;
 	};
+}
+
+const READER_PROBE_SYSTEM =
+	'You are verifying a Maestro turn-reader connection. Return one JSON object matching the schema with outcome "done", reason "Reader check passed.", empty strings for unused string fields, empty parts array, repairable false, and repeats false.';
+const READER_PROBE_USER = JSON.stringify({
+	person: { requests: ['Ping check'] },
+	agent: { reply: 'Done.' },
+});
+
+/** Run a single tool-less health probe against the currently configured turn reader. */
+export async function testTurnReader(deps: TurnReaderDeps): Promise<PianolaReaderTestResult> {
+	const choice = deps.choice();
+	const readerName = formatReaderName(choice);
+	if (!choice || !readerName) {
+		return {
+			ok: false,
+			readerName: null,
+			latencyMs: 0,
+			error: "Pianola's agent runs on a CLI that cannot read turns.",
+		};
+	}
+	const startedAt = Date.now();
+	const answer = await askReader(
+		deps,
+		READER_PROBE_SYSTEM,
+		READER_PROBE_USER,
+		TURN_READING_SCHEMA,
+		{ timeoutMs: READER_PROBE_TIMEOUT_MS, retryOnSilence: false }
+	);
+	const latencyMs = Date.now() - startedAt;
+	if (!answer) {
+		return {
+			ok: false,
+			readerName,
+			latencyMs,
+			error: lastProblem ?? `${readerName} did not respond.`,
+		};
+	}
+	const parsed = parseTurnReading(answer.content);
+	if (!parsed) {
+		return {
+			ok: false,
+			readerName,
+			latencyMs,
+			error: `${readerName} responded, but did not return valid turn-reading JSON.`,
+		};
+	}
+	return { ok: true, readerName, latencyMs };
 }

@@ -33,6 +33,7 @@ import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { isSupersededGeneration } from '../generation';
 import { redactAnswerTail, redactSecrets } from '../../../shared/agent-run/redact';
+import { sumInputCacheWrites } from '../../../shared/usageStats';
 import {
 	resolveTurnOutcome,
 	type TurnFacts,
@@ -753,6 +754,7 @@ export class ExitHandler {
 					outputTokens: usage.outputTokens,
 					cacheReadInputTokens: usage.cacheReadInputTokens,
 					cacheCreationInputTokens: usage.cacheCreationInputTokens,
+					...sumInputCacheWrites(usage),
 					totalCostUsd: 0,
 					contextWindow,
 					reasoningTokens: usage.reasoningTokens,

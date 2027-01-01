@@ -8,6 +8,7 @@ import {
 	type RefObject,
 } from 'react';
 import {
+	AlertCircle,
 	AppWindow,
 	Archive,
 	ArchiveRestore,
@@ -45,6 +46,7 @@ import { GitChangeCounts } from '../ui/GitChangeCounts';
 import { GitRunningBadge, PR_RUNNING_TITLE } from '../ui/GitRunningBadge';
 import { ShortcutKeys } from '../ui/ShortcutHint';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
+import { clearAgentErrors, countAgentErrors } from '../../services/agentErrors';
 import { pianolaMenuEntry } from '../../services/pianolaDriving';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { useAgentFederationStatus, useMoveBackTarget } from '../../hooks/federation/useAgentLift';
@@ -327,6 +329,15 @@ export function StudioSessionMenu({
 	});
 
 	const identity: MenuEntry[] = [];
+	const errorCount = countAgentErrors(session);
+	if (errorCount > 0) {
+		identity.push({
+			id: 'clear-error',
+			label: errorCount === 1 ? 'Clear Error' : 'Clear Errors',
+			icon: AlertCircle,
+			onSelect: () => clearAgentErrors(session.id),
+		});
+	}
 	if (!session.isPianola) {
 		identity.push({
 			id: 'rename',

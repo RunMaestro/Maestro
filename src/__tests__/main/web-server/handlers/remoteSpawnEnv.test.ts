@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	findSpawnOwner,
 	withHostAgentEnv,
+	withHostHelperTurnEnv,
 } from '../../../../main/web-server/handlers/remoteSpawnEnv';
 import type { StoredSession } from '../../../../main/stores/types';
 
@@ -57,5 +58,44 @@ describe('withHostAgentEnv', () => {
 		const config = { sessionId: 'one-ai-t' };
 		withHostAgentEnv(config, [agent('one', { A: '1' })]);
 		expect(config).toEqual({ sessionId: 'one-ai-t' });
+	});
+});
+
+describe('withHostHelperTurnEnv', () => {
+	const sessions = [agent('one', { CLAUDE_CONFIG_DIR: '/saved', KEEP: '1' }), agent('bare')];
+
+	it.each([
+		{ channel: 'aiCommand:suggest', arg: 0, field: 'customEnvVars' },
+		{ channel: 'sideQuestion:ask', arg: 0, field: 'customEnvVars' },
+		{ channel: 'autorun:runVerifyCommand', arg: 0, field: 'customEnvVars' },
+		{ channel: 'tabNaming:generateTabName', arg: 0, field: 'sessionCustomEnvVars' },
+		{ channel: 'context:groomContext', arg: 3, field: 'customEnvVars' },
+	])("restores the owner's saved env on $channel", ({ channel, arg, field }) => {
+		const args: unknown[] = Array.from({ length: arg }, (_, i) => `arg-${i}`);
+		args.push({ ownerAgentId: 'one', [field]: { KEEP: 'sent' } });
+
+		const out = withHostHelperTurnEnv(channel, args, sessions);
+
+		expect(out.slice(0, arg)).toEqual(args.slice(0, arg));
+		expect(out[arg]).toEqual({
+			ownerAgentId: 'one',
+			[field]: { CLAUDE_CONFIG_DIR: '/saved', KEEP: 'sent' },
+		});
+		expect(args[arg]).toEqual({ ownerAgentId: 'one', [field]: { KEEP: 'sent' } });
+	});
+
+	it('leaves other channels and turns without a saved env alone', () => {
+		const owned = [{ ownerAgentId: 'one' }];
+		expect(withHostHelperTurnEnv('git:status', owned, sessions)).toBe(owned);
+		for (const args of [
+			[],
+			[null],
+			[{}],
+			[{ ownerAgentId: 'bare' }],
+			// The owner is named exactly: a process-style id is not an agent id.
+			[{ ownerAgentId: 'one-ai-t1' }],
+		]) {
+			expect(withHostHelperTurnEnv('sideQuestion:ask', args, sessions)).toBe(args);
+		}
 	});
 });

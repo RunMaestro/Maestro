@@ -1,4 +1,5 @@
 import type { OpenSurfaceResult } from '../../../../shared/uiSurfaces';
+import type { PairedDevice } from '../../../lite/pairing/paired-devices';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowActionResult,
@@ -69,6 +70,7 @@ import type {
 	MessagePinCommandCallback,
 	MessageDeleteCallback,
 	SessionRefreshCallback,
+	AgentErrorClearCallback,
 	TabContextOpCallback,
 	DraftCommandCallback,
 	AccountCommandCallback,
@@ -164,6 +166,10 @@ export interface MessageHandlerCallbacks {
 	 * does not carry it.
 	 */
 	getAutoRunState?: (sessionId: string) => AutoRunState | undefined;
+	/** The computers paired with this one for Federation (`federation devices`). */
+	getFederationDevices?: () => Promise<PairedDevice[]>;
+	/** Off at once. On only after a person at this computer said yes, and it rejects on a no. */
+	setFederationDeviceNetworkAccess?: (id: string, allowed: boolean) => Promise<PairedDevice>;
 	executeCommand: (
 		sessionId: string,
 		command: string,
@@ -208,6 +214,8 @@ export interface MessageHandlerCallbacks {
 	deleteMessage: MessageDeleteCallback;
 	/** `maestro-cli tab refresh` - reload a tab from its provider session on disk. */
 	refreshSession: SessionRefreshCallback;
+	/** `maestro-cli clear-error` - drop an agent's error state. */
+	clearAgentErrors: AgentErrorClearCallback;
 	/** `maestro-cli drafts` - list, edit, send, delete unsent composer drafts. */
 	draftCommand: DraftCommandCallback;
 	/** `maestro-cli account` - list provider accounts, switch the agent to one. */
@@ -287,7 +295,8 @@ export interface MessageHandlerCallbacks {
 		hidden?: boolean,
 		mentionRouting?: MentionRouting,
 		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
-		quietCompletion?: boolean
+		quietCompletion?: boolean,
+		fromSessionId?: string
 	) => Promise<import('../../types').NewAITabWithPromptResult>;
 	/** Stop a running turn, the agent's or one tab's (`maestro-cli interrupt`). */
 	interruptSession: InterruptSessionCallback;
@@ -311,7 +320,9 @@ export interface MessageHandlerCallbacks {
 		/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
 		entryId?: string,
 		/** The computer the person sent it from (`TurnInput.originHost`). */
-		originHost?: string
+		originHost?: string,
+		/** No person typed it (`TurnInput.automated`). Said only beside `originHost`. */
+		automated?: boolean
 	) => Promise<EnqueueCommandResult>;
 	confirmQueueItem?: import('../../../stores/queue-item-receipt').ConfirmQueueItem;
 	releaseQueueItem?: import('../../../stores/queue-item-receipt').ReleaseQueueItem;
@@ -535,7 +546,8 @@ export interface MessageHandlerCallbacks {
 	getAchievements: () => Promise<AchievementData[]>;
 	generateDirectorNotesSynopsis: (
 		lookbackDays: number,
-		provider: string
+		provider: string,
+		remoteCaller: boolean
 	) => Promise<DirectorNotesSynopsisResult>;
 	writeToTerminal: (sessionId: string, data: string) => boolean;
 	resizeTerminal: (sessionId: string, cols: number, rows: number) => boolean;

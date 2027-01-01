@@ -6,6 +6,7 @@
  */
 
 import type { LogEntry, Session, ToolType } from '../types';
+import { tabHasTranscript } from '../../shared/parkedTranscript';
 import type { OmpSessionSyncState, OmpRecentSessionCandidate } from '../../shared/ompWorkbench';
 import {
 	formatUserFacingBridgeError,
@@ -104,7 +105,7 @@ export function focusExistingImportedThread(match: ExistingImportedMatch): void 
 	const targetSession = store.sessions.find((s) => s.id === match.maestroSessionId);
 	const targetTab = targetSession?.aiTabs?.find((t) => t.id === match.tabId);
 	const isDeferred = Boolean(targetSession?.deferredContent?.tabIds.includes(match.tabId));
-	if (targetTab && !isDeferred && targetTab.logs.length === 0 && targetTab.agentSessionId) {
+	if (targetTab && !isDeferred && !tabHasTranscript(targetTab) && targetTab.agentSessionId) {
 		void refreshTabFromExternalSession(match.maestroSessionId, match.tabId, { silent: true });
 	}
 }
@@ -221,7 +222,7 @@ export async function importRecentSessionsAsThreads(
 				(s) => s.id === firstExistingMatch?.maestroSessionId
 			);
 			const existingTab = existingSession?.aiTabs?.find((t) => t.id === firstExistingMatch?.tabId);
-			if (existingTab && existingTab.logs.length === 0 && existingTab.agentSessionId) {
+			if (existingTab && !tabHasTranscript(existingTab) && existingTab.agentSessionId) {
 				void refreshTabFromExternalSession(
 					firstExistingMatch.maestroSessionId,
 					firstExistingMatch.tabId

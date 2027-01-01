@@ -57,6 +57,7 @@ import { MultiDeleteModal } from './components/MultiDeleteModal';
 import { MoveConflictModal } from './components/MoveConflictModal';
 import { FileTreeRow } from './components/FileTreeRow';
 import { EscCloseButton } from '../ui/EscCloseButton';
+import { Spinner } from '../ui/Spinner';
 import { FileTreeContextMenu } from './components/FileTreeContextMenu';
 import { FileTreeRootBanner, FileTreeRootSwitcher } from './components/FileTreeRootSwitcher';
 
@@ -466,6 +467,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 		handleCopyFileName,
 		handleDownloadFile,
 		handleOpenInDefaultApp,
+		handleOpenInObsidian,
 		handleOpenInMaestroBrowser,
 		handleOpenInExplorer,
 		handleOpenNewFile,
@@ -739,7 +741,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 								: 'Refresh file tree'
 						}
 					>
-						{!compact && <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />}
+						{!compact && <Spinner icon={RefreshCw} size={12} spinning={isRefreshing} decorative />}
 						{!iconOnly && 'Refresh'}
 					</button>
 					{/* Expand / Collapse all - hidden on phone Studio to keep 44px labeled buttons clean. */}
@@ -879,7 +881,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 									className="flex items-center gap-2 px-3 py-2 rounded border hover:bg-white/5 transition-colors text-xs disabled:opacity-50 disabled:cursor-not-allowed"
 									style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 								>
-									<RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+									<Spinner icon={RefreshCw} size={16} spinning={isRefreshing} decorative />
 									{isRefreshing ? 'Connecting...' : 'Retry Connection'}
 								</button>
 							)}
@@ -1192,6 +1194,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					onCopyFileName={handleCopyFileName}
 					onDownloadFile={handleDownloadFile}
 					onOpenInDefaultApp={handleOpenInDefaultApp}
+					onOpenInObsidian={handleOpenInObsidian}
 					onOpenInMaestroBrowser={handleOpenInMaestroBrowser}
 					onOpenInExplorer={handleOpenInExplorer}
 					onOpenNewFile={handleOpenNewFile}

@@ -1,6 +1,6 @@
 /**
  * The progress pieces of a running Auto Run, shared by the Auto Run card at the
- * bottom of the Right Bar and the Run Book (the expanded Auto Run view scoped
+ * bottom of the Right Bar and the Playbook view (the expanded Auto Run view scoped
  * to the run's own documents). One component per piece so each surface can
  * slot its own rows between them (the card puts the playbook STATUS.json block
  * between the overall bar and the document line).
@@ -8,15 +8,83 @@
 
 import { memo } from 'react';
 import type { BatchRunState, Theme } from '../../types';
-import { autoRunProgressPercent } from '../../../shared/autorunProgress';
+import {
+	AUTO_RUN_MAX_SEGMENTS,
+	autoRunDocumentSegments,
+	autoRunProgressPercent,
+} from '../../../shared/autorunProgress';
+import { useBatchStore } from '../../stores/batchStore';
 import { StartTruncatedText } from '../ui/StartTruncatedText';
 import { useAutoRunElapsedMs } from '../../hooks/batch/useTimeTracking';
 import { AutoRunProgressStats } from './AutoRunProgressStats';
+import type { AutoRunProgressLayout } from './AutoRunProgressStats';
+import { Checkbox } from '../ui/Checkbox';
+
+interface AutoRunProgressBarProps {
+	theme: Theme;
+	batchState: BatchRunState;
+	halted: boolean;
+}
+
+/**
+ * The run's one progress bar. A multi-document run is split into a segment per
+ * document, as wide as its task count: finished documents in the warning color,
+ * the current one in the accent color. A goal run, a single document, or more
+ * documents than `AUTO_RUN_MAX_SEGMENTS` draws one plain bar.
+ */
+function AutoRunProgressBar({ theme, batchState, halted }: AutoRunProgressBarProps) {
+	const documentTaskCounts = useBatchStore((s) => s.documentTaskCounts);
+	const documentCount = batchState.documents?.length ?? 0;
+	const isSegmented =
+		!batchState.goalMode && documentCount > 1 && documentCount <= AUTO_RUN_MAX_SEGMENTS;
+	const segments = isSegmented
+		? autoRunDocumentSegments(batchState, documentTaskCounts)
+		: [
+				{
+					document: '',
+					weight: 1,
+					percent: autoRunProgressPercent(batchState),
+					tasks: null,
+					isCurrent: false,
+				},
+			];
+
+	return (
+		<div className="flex gap-0.5 h-1.5" data-testid="autorun-progress-bar">
+			{segments.map((segment, index) => (
+				<div
+					// A run may list the same document twice, so the name is not a key.
+					key={index}
+					className="min-w-0 rounded-full overflow-hidden"
+					style={{ flex: `${segment.weight} 1 0px`, backgroundColor: theme.colors.border }}
+					title={
+						segment.document
+							? `${segment.document}.md${segment.tasks ? ` (${segment.tasks.total} task${segment.tasks.total === 1 ? '' : 's'})` : ''}`
+							: undefined
+					}
+				>
+					<div
+						className="h-full transition-all duration-500 ease-out"
+						style={{
+							width: `${segment.percent}%`,
+							backgroundColor: halted
+								? theme.colors.error
+								: segment.isCurrent
+									? theme.colors.accent
+									: theme.colors.warning,
+						}}
+					/>
+				</div>
+			))}
+		</div>
+	);
+}
 
 interface AutoRunOverallProgressProps {
 	theme: Theme;
 	batchState: BatchRunState;
 	errorPaused: boolean;
+	layout: AutoRunProgressLayout;
 	/**
 	 * Whether the Elapsed column ticks. The Right Bar card passes whether the
 	 * Right Bar is open; a hidden window stops the tick either way.
@@ -25,41 +93,29 @@ interface AutoRunOverallProgressProps {
 }
 
 /**
- * Progress / Elapsed / Remaining strip plus the overall bar under it. It owns
- * the 1s Elapsed tick, so ticking re-renders only this strip, never the Right
- * Bar or the Run Book around it.
+ * Progress / Elapsed / Remaining and the run's bar. It owns the 1s Elapsed
+ * tick, so ticking re-renders only this strip, never the Right Bar or the
+ * Playbook view around it.
  */
 export const AutoRunOverallProgress = memo(function AutoRunOverallProgress({
 	theme,
 	batchState,
 	errorPaused,
+	layout,
 	tickActive = true,
 }: AutoRunOverallProgressProps) {
 	const elapsedMs = useAutoRunElapsedMs(batchState, { active: tickActive });
 	const halted = batchState.isStopping || errorPaused;
 	return (
-		<>
-			<AutoRunProgressStats
-				theme={theme}
-				batchState={batchState}
-				elapsedMs={elapsedMs}
-				halted={halted}
-				errorPaused={errorPaused}
-			/>
-			{/* Same percent as the strip above it */}
-			<div
-				className="h-1.5 rounded-full overflow-hidden mb-2"
-				style={{ backgroundColor: theme.colors.border }}
-			>
-				<div
-					className="h-full transition-all duration-500 ease-out"
-					style={{
-						width: `${autoRunProgressPercent(batchState)}%`,
-						backgroundColor: halted ? theme.colors.error : theme.colors.warning,
-					}}
-				/>
-			</div>
-		</>
+		<AutoRunProgressStats
+			theme={theme}
+			batchState={batchState}
+			elapsedMs={elapsedMs}
+			halted={halted}
+			errorPaused={errorPaused}
+			layout={layout}
+			bar={<AutoRunProgressBar theme={theme} batchState={batchState} halted={halted} />}
+		/>
 	);
 });
 
@@ -70,12 +126,14 @@ interface AutoRunDocumentProgressProps {
 
 /**
  * The document the run is on. A single-document run shows its name; a
- * multi-document run shows "Document i/n: name" with that document's own bar.
+ * multi-document run shows "Document i/n: name" and that document's task count.
+ * Its progress is drawn as its segment of the run's bar, not as a second bar.
  */
 export const AutoRunDocumentProgress = memo(function AutoRunDocumentProgress({
 	theme,
 	batchState,
 }: AutoRunDocumentProgressProps) {
+	const documentTaskCounts = useBatchStore((s) => s.documentTaskCounts);
 	const documents = batchState.documents;
 	if (!documents || documents.length === 0) return null;
 
@@ -95,10 +153,7 @@ export const AutoRunDocumentProgress = memo(function AutoRunDocumentProgress({
 
 	const index = batchState.currentDocumentIndex;
 	const name = documents[index];
-	const docPercent =
-		batchState.currentDocTasksTotal > 0
-			? (batchState.currentDocTasksCompleted / batchState.currentDocTasksTotal) * 100
-			: 0;
+	const tasks = autoRunDocumentSegments(batchState, documentTaskCounts)[index]?.tasks;
 	return (
 		<div className="flex items-center gap-2 min-w-0">
 			<StartTruncatedText
@@ -108,15 +163,14 @@ export const AutoRunDocumentProgress = memo(function AutoRunDocumentProgress({
 			>
 				Document {index + 1}/{documents.length}: {name}
 			</StartTruncatedText>
-			<div
-				className="flex-1 h-1 rounded-full overflow-hidden shrink-0"
-				style={{ backgroundColor: theme.colors.border, minWidth: '60px' }}
-			>
-				<div
-					className="h-full transition-all duration-300 ease-out"
-					style={{ width: `${docPercent}%`, backgroundColor: theme.colors.accent }}
-				/>
-			</div>
+			{tasks && (
+				<span
+					className="text-xs shrink-0 whitespace-nowrap tabular-nums"
+					style={{ color: theme.colors.textDim }}
+				>
+					{tasks.completed} of {tasks.total} task{tasks.total === 1 ? '' : 's'}
+				</span>
+			)}
 		</div>
 	);
 });
@@ -125,22 +179,20 @@ interface AutoFollowToggleProps {
 	theme: Theme;
 	checked: boolean;
 	onChange: (checked: boolean) => void;
-	className?: string;
+	/** Label it "Follow", for a row with no room for the full words. */
+	short?: boolean;
 }
 
 /** The "Follow active task" checkbox: keeps the view on the task being worked. */
-export function AutoFollowToggle({ theme, checked, onChange, className }: AutoFollowToggleProps) {
+export function AutoFollowToggle({ theme, checked, onChange, short }: AutoFollowToggleProps) {
 	return (
-		<label className={`flex items-center gap-1.5 cursor-pointer shrink-0 ${className ?? ''}`}>
-			<input
-				type="checkbox"
-				checked={checked}
-				onChange={(e) => onChange(e.target.checked)}
-				className="w-3 h-3 rounded cursor-pointer accent-current"
-				style={{ accentColor: theme.colors.accent }}
-			/>
+		<label
+			className="flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+			title={short ? 'Follow active task' : undefined}
+		>
+			<Checkbox theme={theme} checked={checked} onChange={onChange} size="sm" />
 			<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-				Follow active task
+				{short ? 'Follow' : 'Follow active task'}
 			</span>
 		</label>
 	);

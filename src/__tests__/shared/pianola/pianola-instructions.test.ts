@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
 	draftLines,
+	findInstructionPreset,
 	instructionsFor,
+	NO_INSTRUCTIONS,
 	parseTextReading,
+	PIANOLA_INSTRUCTION_PRESETS,
 	readPianolaInstructions,
 	readingOf,
 	STARTER_INSTRUCTIONS,
@@ -98,5 +101,24 @@ describe('what a saved text allows, as it is shown beside it', () => {
 		const quotes = readingOf(saved, STARTER_INSTRUCTIONS)!;
 		for (const { quote } of [...quotes.allows, ...quotes.asks])
 			expect(STARTER_INSTRUCTIONS.split('\n')).toContain(quote);
+	});
+
+	it('ships built-in instruction presets with valid verbatim readings and case-insensitive lookup', () => {
+		expect(PIANOLA_INSTRUCTION_PRESETS.map((p) => p.id)).toEqual([
+			'ship-it',
+			'balanced',
+			'overnight',
+			'cautious',
+			'read-only',
+		]);
+		for (const preset of PIANOLA_INSTRUCTION_PRESETS) {
+			expect(findInstructionPreset(preset.id.toUpperCase())).toEqual(preset);
+			const reading = readingOf(NO_INSTRUCTIONS, preset.text);
+			expect(reading).toEqual(preset.reading);
+			for (const { quote } of [...preset.reading.allows, ...preset.reading.asks]) {
+				expect(preset.text.split('\n')).toContain(quote);
+			}
+		}
+		expect(findInstructionPreset('does-not-exist')).toBeUndefined();
 	});
 });

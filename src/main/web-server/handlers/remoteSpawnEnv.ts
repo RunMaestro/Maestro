@@ -13,6 +13,9 @@
  * handler runs, the same value a desktop spawn sends (`session.customEnvVars`).
  * Values the client did send win over the saved ones: the browser cannot see
  * the saved values, so anything it sends is a deliberate choice.
+ *
+ * The same holds for the one-shot turns main runs on an agent's behalf (tab
+ * naming, summaries, AI command, /btw): see {@link withHostHelperTurnEnv}.
  */
 
 import type { StoredSession } from '../../stores/types';
@@ -51,8 +54,24 @@ export function savedAgentRemoteId(agentId: string): string | undefined {
 	return ssh?.enabled ? (ssh.remoteId ?? undefined) : undefined;
 }
 
-function isEnvRecord(value: unknown): value is EnvRecord {
+function isRecord(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isEnvRecord(value: unknown): value is EnvRecord {
+	return isRecord(value);
+}
+
+/** `config` with `owner`'s saved env layered under whatever `field` already holds. */
+function withSavedEnv<T extends Record<string, unknown>>(
+	config: T,
+	field: string,
+	owner: StoredSession | undefined
+): T {
+	const saved = owner?.customEnvVars;
+	if (!isEnvRecord(saved) || Object.keys(saved).length === 0) return config;
+	const sent = config[field];
+	return { ...config, [field]: { ...saved, ...(isEnvRecord(sent) ? sent : {}) } };
 }
 
 /**
@@ -85,8 +104,37 @@ export function withHostAgentEnv<T extends Record<string, unknown>>(
 ): T & { sessionCustomEnvVars?: EnvRecord } {
 	const processSessionId = config.sessionId;
 	if (typeof processSessionId !== 'string' || !processSessionId) return config;
-	const saved = findSpawnOwner(processSessionId, sessions)?.customEnvVars;
-	if (!isEnvRecord(saved) || Object.keys(saved).length === 0) return config;
-	const sent = isEnvRecord(config.sessionCustomEnvVars) ? config.sessionCustomEnvVars : {};
-	return { ...config, sessionCustomEnvVars: { ...saved, ...sent } };
+	return withSavedEnv(config, 'sessionCustomEnvVars', findSpawnOwner(processSessionId, sessions));
+}
+
+/**
+ * The channels that run a one-shot turn as an agent, with the argument that
+ * carries its config and the field that config keeps the agent's env in. Each
+ * config names the agent in `ownerAgentId`.
+ */
+const HELPER_TURN_ENV: Readonly<Record<string, { arg: number; field: string }>> = {
+	'aiCommand:suggest': { arg: 0, field: 'customEnvVars' },
+	'autorun:runVerifyCommand': { arg: 0, field: 'customEnvVars' },
+	'context:groomContext': { arg: 3, field: 'customEnvVars' },
+	'sideQuestion:ask': { arg: 0, field: 'customEnvVars' },
+	'tabNaming:generateTabName': { arg: 0, field: 'sessionCustomEnvVars' },
+};
+
+/**
+ * Return a helper turn's arguments with the owning agent's saved env restored,
+ * or `args` unchanged for any other channel, or when the turn names no saved
+ * agent.
+ */
+export function withHostHelperTurnEnv(
+	channel: string,
+	args: unknown[],
+	sessions?: readonly StoredSession[]
+): unknown[] {
+	if (!Object.prototype.hasOwnProperty.call(HELPER_TURN_ENV, channel)) return args;
+	const { arg, field } = HELPER_TURN_ENV[channel];
+	const config = args[arg];
+	if (!isRecord(config) || typeof config.ownerAgentId !== 'string') return args;
+	const owner = (sessions ?? savedAgents()).find((agent) => agent.id === config.ownerAgentId);
+	const restored = withSavedEnv(config, field, owner);
+	return restored === config ? args : args.map((value, i) => (i === arg ? restored : value));
 }

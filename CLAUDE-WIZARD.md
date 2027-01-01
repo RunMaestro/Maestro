@@ -84,6 +84,15 @@ screens and offers the provider's top tier where `resolveTierModel` knows one.
 The override is scoped to the wizard run and is deliberately NOT copied onto
 the created agent.
 
+#### The interview is read-only
+
+Both interviews (onboarding and inline) spawn with `wizardInterviewSpawnFields(agent)`
+from `src/renderer/utils/wizardInterview.ts`. It sets `readOnlyMode: true`, and the
+main process adds the provider's `readOnlyArgs` and leaves out its `batchModeArgs`.
+Do not add either in the renderer. Hermes and Antigravity enforce no read-only
+mode, so their interviews keep the normal launch and CAN change files. Document
+generation writes files and does not use this.
+
 #### Skipping the playbook
 
 `useSkipPlaybookLaunch` calls the same `onLaunchSession` the final step uses,
@@ -252,6 +261,16 @@ The Inline Wizard creates Auto Run Playbook documents from within an existing ag
   when the host tab has no non-`system` log entries. Otherwise a wizard started
   in a tab with a real conversation would throw that conversation away.
 
+### One provider session per interview
+
+Each message runs its own provider process, in both wizards, and that process
+continues the provider session of the previous message. Only the new message is
+sent. `wizardSessionToResume()` (`src/renderer/utils/wizardContinuation.ts`)
+decides this, and the whole conversation goes to a new session when the launch
+settings or the messages changed, the previous message failed, the app was
+restarted, or the provider lost the session. Grok and hosted agents always get
+the whole conversation.
+
 ### A hosted agent's wizard: the conversation here, the turns on the host
 
 Wizard state is renderer memory for every agent. For a hosted (Federation) agent,
@@ -298,13 +317,18 @@ user their progress is lost when the in-place path keeps it.
 ### Which wizard is running: one source of truth
 
 `useInlineWizard`'s internal `tabStates` map is the authority on what is running.
-`AITab.wizardState` is a **render mirror** of it, and the sync effect in
-`useWizardHandlers` only writes the ACTIVE tab, so the mirror drifts both ways: a
-wizard started on a background tab has none, and a wizard that ends while its tab
-is in the background keeps a stale one. Read activity from
+`AITab.wizardState` is the **drawn copy** of it. The sync effects in
+`useWizardHandlers` write every live wizard, but a wizard that ends while its tab
+is in the background can keep a stale copy. Read activity from
 `useInlineWizardContext().wizardActiveTabs` (or `useWizardActiveTabs()`, the
 non-throwing variant for leaf surfaces rendered outside the provider); read
-`wizardState` only for the conversation content the mirror exists to render.
+`wizardState` only for the conversation content the copy exists to render.
+
+On the web interface a tab can also show a wizard that runs on the DESKTOP. Its
+`wizardState.mirrored` is true and `tabStates` has no entry for it. Use
+`ownWizardState(tab)` before you end or flatten a wizard, and give every new wizard
+control an action in `src/shared/wizardRemote.ts`. See
+[WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md), "A desktop wizard is mirrored".
 
 Two rules follow:
 

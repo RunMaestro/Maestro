@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-	Check,
 	CheckCircle2,
 	Clock,
 	Download,
@@ -26,6 +25,7 @@ import {
 	focusExistingImportedThread,
 	importRecentSessionsAsThreads,
 } from '../../services/ompSessionImporter';
+import { Checkbox, CheckboxMark } from '../ui/Checkbox';
 
 interface OmpImportSessionsModalProps {
 	theme: Theme;
@@ -520,16 +520,7 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 								className="inline-flex items-center gap-1.5 text-xs-plus cursor-pointer select-none px-1.5"
 								style={{ color: theme.colors.textDim }}
 							>
-								<input
-									type="checkbox"
-									checked={hideImported}
-									onChange={(e) => setHideImported(e.target.checked)}
-									className="rounded"
-									style={{
-										accentColor: theme.colors.accent,
-										colorScheme: theme.mode === 'light' ? 'light' : 'dark',
-									}}
-								/>
+								<Checkbox theme={theme} checked={hideImported} onChange={setHideImported} />
 								<span>Hide imported</span>
 							</label>
 							<button
@@ -604,16 +595,7 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 								color: hideImported ? theme.colors.accent : theme.colors.textDim,
 							}}
 						>
-							<span
-								className="w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0"
-								style={{
-									borderColor: hideImported ? theme.colors.accent : theme.colors.border,
-									backgroundColor: hideImported ? theme.colors.accent : 'transparent',
-									color: theme.colors.accentForeground || '#ffffff',
-								}}
-							>
-								{hideImported && <Check className="w-2.5 h-2.5" />}
-							</span>
+							<CheckboxMark theme={theme} checked={hideImported} size="sm" />
 							<span>Hide imported ({alreadyImportedCount})</span>
 						</button>
 					</div>
@@ -740,16 +722,7 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 												<CheckCircle2 className="w-4 h-4 opacity-70" />
 											</span>
 										) : (
-											<span
-												className="w-5 h-5 sm:w-4 sm:h-4 rounded flex items-center justify-center border transition-colors"
-												style={{
-													borderColor: checked ? theme.colors.accent : theme.colors.border,
-													backgroundColor: checked ? theme.colors.accent : 'transparent',
-													color: theme.colors.accentForeground || '#ffffff',
-												}}
-											>
-												{checked && <Check className="w-3 h-3" />}
-											</span>
+											<CheckboxMark theme={theme} checked={checked} />
 										)}
 									</div>
 

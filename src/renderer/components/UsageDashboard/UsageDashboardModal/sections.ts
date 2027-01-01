@@ -35,9 +35,12 @@ export const TOKENS_SECTIONS = ['token-stats', 'resilience'] as const;
 export const ACTIVITY_SECTIONS = [
 	'prompt-cadence',
 	'delegation-trend',
+	'pianola',
 	'activity-heatmap',
 	'duration-trends',
 ] as const;
+/** Pianola is an Encore Feature: switched off, Activity shows nothing of it. */
+const ACTIVITY_WITHOUT_PIANOLA_SECTIONS = ACTIVITY_SECTIONS.filter((id) => id !== 'pianola');
 export const AUTORUN_SECTIONS = [
 	'autorun-stats',
 	'wizard-stats',
@@ -71,6 +74,7 @@ const SECTION_LABELS: Record<SectionId, string> = {
 	'delegation-score': 'Delegation Score',
 	'prompt-cadence': 'Prompts',
 	'delegation-trend': 'Interactive vs Delegated Trend',
+	pianola: 'Pianola',
 	'query-percentiles': 'Query Duration Percentiles',
 	'autorun-task-percentiles': 'Auto Run Agent Turn Duration Percentiles',
 	'agent-overview-cards': 'Agent Cards',
@@ -103,6 +107,8 @@ interface SectionOptions {
 	hasWorktreeAnalytics?: boolean;
 	/** Whether any query in range ran on an SSH remote (draws the location donut). */
 	hasRemoteQueries?: boolean;
+	/** Whether Pianola is switched on (draws its section in Activity). */
+	pianolaEnabled?: boolean;
 }
 
 export function getSectionsForViewMode(
@@ -123,7 +129,7 @@ export function getSectionsForViewMode(
 		case 'tokens':
 			return TOKENS_SECTIONS;
 		case 'activity':
-			return ACTIVITY_SECTIONS;
+			return options.pianolaEnabled ? ACTIVITY_SECTIONS : ACTIVITY_WITHOUT_PIANOLA_SECTIONS;
 		case 'autorun':
 			return AUTORUN_SECTIONS;
 		case 'provider-usage':

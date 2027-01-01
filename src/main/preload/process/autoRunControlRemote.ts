@@ -3,6 +3,7 @@ import { subscribeIpc, subscribeIpcWithFallback } from '../ipc-helpers';
 import type { AutoRunBroadcastState } from '../../../shared/autoRunBroadcast';
 import type { BatchRunConfig } from '../../../shared/types';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../../shared/autoRunRemote';
+import type { WizardRemoteAction } from '../../../shared/wizardRemote';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -25,8 +26,21 @@ export function createAutoRunControlRemoteApi() {
 		onRemoteControlAutoRun: (
 			callback: (sessionId: string, control: AutoRunRemoteControl, responseChannel: string) => void
 		): (() => void) => subscribeIpc('remote:controlAutoRun', callback),
+		/** Answered through `sendRemoteAutoRunResponse`, which carries the same result. */
+		onRemoteControlWizard: (
+			callback: (
+				sessionId: string,
+				tabId: string,
+				action: WizardRemoteAction,
+				responseChannel: string
+			) => void
+		): (() => void) => subscribeIpc('remote:controlWizard', callback),
 		sendRemoteAutoRunResponse: (responseChannel: string, result: AutoRunRemoteResult): void => {
-			if (/^remote:(startAutoRun|controlAutoRun):response:[a-f0-9-]+$/i.test(responseChannel)) {
+			if (
+				/^remote:(startAutoRun|controlAutoRun|controlWizard):response:[a-f0-9-]+$/i.test(
+					responseChannel
+				)
+			) {
 				ipcRenderer.send(responseChannel, result);
 			}
 		},

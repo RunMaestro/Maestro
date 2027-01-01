@@ -1,7 +1,8 @@
 /**
- * The three-column stat strip at the top of the Auto Run progress card:
- * how far along the run is, how long it has been working, and how long it has
- * left. The math lives in `shared/autorunProgress.ts`; this only lays it out.
+ * The run's three stats and its progress bar: how far along the run is, how long
+ * it has been working, and how long it has left. The math lives in
+ * `shared/autorunProgress.ts`; this only lays it out, as columns over a full-width
+ * bar (the Right Bar card) or as one line around a short bar (the Run Book).
  *
  * A goal run has no task count to project an ETA from, so its third column
  * shows momentum instead: what the last loop gained and how close the run is
@@ -9,6 +10,7 @@
  */
 
 import { memo } from 'react';
+import type { ReactNode } from 'react';
 import type { BatchRunState, Theme } from '../../types';
 import {
 	autoRunProgressPercent,
@@ -33,7 +35,13 @@ interface AutoRunProgressStatsProps {
 	/** Paints the percent in the error color (error-paused or stopping), matching the bar. */
 	halted: boolean;
 	errorPaused: boolean;
+	layout: AutoRunProgressLayout;
+	/** The progress bar, placed by the layout. It fills whatever width it is given. */
+	bar: ReactNode;
 }
+
+/** `card`: three columns over the bar. `row`: one line, for a wide surface. */
+export type AutoRunProgressLayout = 'card' | 'row';
 
 const ETA_TOOLTIP =
 	"Projected from this run's average time per task. Approximate: the total grows when a document resets its tasks.";
@@ -193,43 +201,89 @@ export const AutoRunProgressStats = memo(function AutoRunProgressStats({
 	elapsedMs,
 	halted,
 	errorPaused,
+	layout,
+	bar,
 }: AutoRunProgressStatsProps) {
 	const columns = batchState.goalMode
 		? goalColumns(theme, batchState, elapsedMs, halted)
 		: taskColumns(theme, batchState, elapsedMs, halted, errorPaused);
 
-	return (
-		<div className="grid grid-cols-3 mb-2" data-testid="autorun-progress-stats">
-			{columns.map((col, index) => (
-				<div
-					key={col.id}
-					className={`min-w-0 ${index > 0 ? 'pl-3 border-l' : ''} ${index < columns.length - 1 ? 'pr-3' : ''}`}
-					style={index > 0 ? { borderColor: theme.colors.border } : undefined}
-					title={col.title}
-					data-testid={`autorun-stat-${col.id}`}
+	if (layout === 'row') {
+		const [progress, ...timings] = columns;
+		return (
+			<div
+				className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2 text-xs whitespace-nowrap"
+				style={{ color: theme.colors.textDim }}
+				data-testid="autorun-progress-stats"
+			>
+				<span
+					className="text-base font-bold tabular-nums"
+					style={{ color: progress.valueColor }}
+					data-testid={`autorun-stat-${progress.id}-value`}
 				>
-					<div
-						className="text-2xs font-semibold uppercase tracking-wider truncate"
-						style={{ color: theme.colors.textDim }}
-					>
-						{col.label}
-					</div>
-					<div
-						className="text-base font-bold tabular-nums whitespace-nowrap truncate"
-						style={{ color: col.valueColor }}
-						data-testid={`autorun-stat-${col.id}-value`}
-					>
-						{col.value}
-					</div>
-					<div
-						className="text-2xs truncate"
-						style={{ color: col.subColor ?? theme.colors.textDim }}
-						data-testid={`autorun-stat-${col.id}-sub`}
-					>
-						{col.sub}
-					</div>
+					{progress.value}
+				</span>
+				<div className="w-60 max-w-full">{bar}</div>
+				<span data-testid={`autorun-stat-${progress.id}-sub`}>{progress.sub}</span>
+				<div className="flex flex-wrap items-center gap-x-5 gap-y-1 ml-auto phone:ml-0">
+					{timings.map((col) => (
+						<span key={col.id} title={col.title} data-testid={`autorun-stat-${col.id}`}>
+							{col.label}{' '}
+							<span
+								className="font-bold tabular-nums"
+								style={{ color: col.valueColor }}
+								data-testid={`autorun-stat-${col.id}-value`}
+							>
+								{col.value}
+							</span>{' '}
+							<span
+								style={{ color: col.subColor ?? theme.colors.textDim }}
+								data-testid={`autorun-stat-${col.id}-sub`}
+							>
+								({col.sub})
+							</span>
+						</span>
+					))}
 				</div>
-			))}
-		</div>
+			</div>
+		);
+	}
+
+	return (
+		<>
+			<div className="grid grid-cols-3 mb-2" data-testid="autorun-progress-stats">
+				{columns.map((col, index) => (
+					<div
+						key={col.id}
+						className={`min-w-0 ${index > 0 ? 'pl-3 border-l' : ''} ${index < columns.length - 1 ? 'pr-3' : ''}`}
+						style={index > 0 ? { borderColor: theme.colors.border } : undefined}
+						title={col.title}
+						data-testid={`autorun-stat-${col.id}`}
+					>
+						<div
+							className="text-2xs font-semibold uppercase tracking-wider truncate"
+							style={{ color: theme.colors.textDim }}
+						>
+							{col.label}
+						</div>
+						<div
+							className="text-base font-bold tabular-nums whitespace-nowrap truncate"
+							style={{ color: col.valueColor }}
+							data-testid={`autorun-stat-${col.id}-value`}
+						>
+							{col.value}
+						</div>
+						<div
+							className="text-2xs truncate"
+							style={{ color: col.subColor ?? theme.colors.textDim }}
+							data-testid={`autorun-stat-${col.id}-sub`}
+						>
+							{col.sub}
+						</div>
+					</div>
+				))}
+			</div>
+			<div className="mb-2">{bar}</div>
+		</>
 	);
 });

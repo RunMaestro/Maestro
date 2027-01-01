@@ -107,6 +107,50 @@ describe('useSessionLifecycleSync', () => {
 		expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([unsent]);
 	});
 
+	it('keeps a live wizard tab, which the store never holds, when the agent is written', async () => {
+		const chat = createMockAITab({ id: 'chat' });
+		const wizard = createMockAITab({
+			id: 'wiz',
+			wizardState: { isActive: true, mirrored: true } as never,
+		});
+		const baseline = createMockSession({ id: 'shared', aiTabs: [chat] });
+		useSessionStore.setState({
+			sessions: [{ ...baseline, aiTabs: [chat, wizard] }],
+			activeSessionId: 'shared',
+		});
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		handler!({ updated: [{ ...baseline, name: 'Renamed' }], baselines: [baseline] });
+		await waitFor(() => expect(useSessionStore.getState().sessions[0].name).toBe('Renamed'));
+		expect(useSessionStore.getState().sessions[0].aiTabs.map((tab) => tab.id)).toEqual([
+			'chat',
+			'wiz',
+		]);
+	});
+
+	it('folds a tab closed mid-turn here into the one another client reopened', async () => {
+		const other = createMockAITab({ id: 'other' });
+		const baseline = createMockSession({ id: 'shared', aiTabs: [other] });
+		const parked = createMockAITab({ id: 'back', state: 'busy', thinkingStartTime: 5 });
+		useSessionStore.setState({
+			sessions: [{ ...baseline, orphanedThinkingTabs: [parked] }],
+			activeSessionId: 'shared',
+		});
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		handler!({
+			updated: [{ ...baseline, aiTabs: [other, createMockAITab({ id: 'back' })] }],
+			baselines: [baseline],
+		});
+		await waitFor(() =>
+			expect(useSessionStore.getState().sessions[0].aiTabs.map((tab) => tab.id)).toEqual([
+				'other',
+				'back',
+			])
+		);
+		const current = useSessionStore.getState().sessions[0];
+		expect(current.orphanedThinkingTabs).toBeUndefined();
+		expect(current.aiTabs[1]).toMatchObject({ state: 'busy', thinkingStartTime: 5 });
+	});
+
 	it('adds an agent another client created', async () => {
 		useSessionStore.setState({
 			sessions: [createMockSession({ id: 'local' })],
@@ -347,6 +391,30 @@ describe('useSessionLifecycleSync', () => {
 		});
 		await waitFor(() => expect(useSessionStore.getState().sessions[0].aiTabs).toHaveLength(1));
 		expect(useSessionStore.getState().sessions[0].activeTabId).toBe(remaining.id);
+	});
+
+	it('lands on the neighbor of the closed tab, not the first tab', async () => {
+		const aiTabs = ['one', 'two', 'three'].map((id) => createMockAITab({ id }));
+		const baseline = createMockSession({
+			activeTabId: 'three',
+			aiTabs,
+			unifiedTabOrder: aiTabs.map((tab) => ({ type: 'ai' as const, id: tab.id })),
+		});
+		useSessionStore.setState({ sessions: [baseline] });
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		handler!({
+			baselines: [baseline],
+			updated: [
+				{
+					...baseline,
+					activeTabId: 'one',
+					aiTabs: aiTabs.slice(0, 2),
+					unifiedTabOrder: baseline.unifiedTabOrder.slice(0, 2),
+				},
+			],
+		});
+		await waitFor(() => expect(useSessionStore.getState().sessions[0].aiTabs).toHaveLength(2));
+		expect(useSessionStore.getState().sessions[0].activeTabId).toBe('two');
 	});
 
 	it('converges peer queue and tab updates without stealing focus, drafts or a live turn', async () => {

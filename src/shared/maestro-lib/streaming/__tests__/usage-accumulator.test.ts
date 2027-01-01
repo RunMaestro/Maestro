@@ -38,7 +38,7 @@ describe('Grok scoped usage reconciliation', () => {
 	it.each(['snapshot', 'delta'] as const)(
 		'counts only new %s spend after a covering turn snapshot',
 		(reporting) => {
-			const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+			const acc = new UsageAccumulator();
 			acc.accumulate(usage({ inputTokens: 10 }, { responseId: 'call' }));
 			acc.accumulate(usage({ inputTokens: 20 }, { scope: 'turn' }));
 			const update = usage(
@@ -54,7 +54,7 @@ describe('Grok scoped usage reconciliation', () => {
 	);
 
 	it('accepts equal deltas as distinct observations and snapshots as replacements', () => {
-		const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+		const acc = new UsageAccumulator();
 		const delta = usage({ inputTokens: 3 }, { responseId: 'call', reporting: 'delta' });
 		acc.accumulate(delta);
 		expect(acc.accumulate(delta)?.inputTokens).toBe(6);
@@ -62,7 +62,7 @@ describe('Grok scoped usage reconciliation', () => {
 	});
 
 	it('deduplicates raw cost-omitting snapshots and retains stronger partial cost bounds', () => {
-		const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+		const acc = new UsageAccumulator();
 		acc.accumulate(
 			usage({ inputTokens: 10 }, { cost: { status: 'exact', costUsdTicks: '9007199254740993' } })
 		);
@@ -90,7 +90,6 @@ describe('Grok scoped usage reconciliation', () => {
 	it('does not advance an accepted process watermark on regressed or still-stale reports', () => {
 		const baseline = usage({ inputTokens: 100 }, { scope: 'process-session' });
 		const acc = new UsageAccumulator({
-			attachesAbsoluteUsage: false,
 			processSessionBaseline: baseline,
 		});
 		for (const [inputTokens, expected] of [
@@ -125,7 +124,7 @@ describe('Grok scoped usage reconciliation', () => {
 				turnId: 'turn-1',
 				requestId: 'prompt-request',
 			};
-			const acc = new UsageAccumulator({ attachesAbsoluteUsage: false, identity });
+			const acc = new UsageAccumulator({ identity });
 			const anonymous = usage(
 				{ inputTokens: 7 },
 				{
@@ -158,7 +157,6 @@ describe('Grok scoped usage reconciliation', () => {
 			expect(
 				() =>
 					new UsageAccumulator({
-						attachesAbsoluteUsage: false,
 						identity: { processGeneration: 'process-1' },
 						processSessionBaseline: usage({}, { scope: 'process-session', ...accounting }),
 					})
@@ -167,7 +165,7 @@ describe('Grok scoped usage reconciliation', () => {
 	);
 
 	it('retains running/completed child and lifetime facts without adding them to parent spend', () => {
-		const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+		const acc = new UsageAccumulator();
 		const parent = acc.accumulate(usage({ inputTokens: 20 }, { childInclusion: 'completed' }));
 		for (const status of ['running', 'completed'] as const) {
 			const child = usage(
@@ -203,14 +201,14 @@ describe('Grok scoped usage reconciliation', () => {
 
 describe('UsageAccumulator', () => {
 	it('returns the first event verbatim - nothing to delta against yet', () => {
-		const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+		const acc = new UsageAccumulator();
 		const first = usage({ inputTokens: 500, outputTokens: 100 });
 
 		expect(acc.normalize(first)).toEqual(first);
 	});
 
 	it('computes a per-turn delta from cumulative, monotonically increasing totals', () => {
-		const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+		const acc = new UsageAccumulator();
 		acc.normalize(usage({ inputTokens: 500, outputTokens: 100, cacheReadInputTokens: 50 }));
 
 		const second = acc.normalize(
@@ -222,23 +220,17 @@ describe('UsageAccumulator', () => {
 		expect(second.cacheReadInputTokens).toBe(40);
 	});
 
-	it('re-attaches absoluteUsage with the pre-normalization cumulative totals when attachesAbsoluteUsage is true', () => {
-		const acc = new UsageAccumulator({ attachesAbsoluteUsage: true });
+	it('never presents the running totals as absoluteUsage', () => {
+		const acc = new UsageAccumulator();
 		acc.normalize(usage({ inputTokens: 500, outputTokens: 100 }));
 
 		const second = acc.normalize(usage({ inputTokens: 800, outputTokens: 150 }));
 
-		expect(second.absoluteUsage).toEqual({
-			inputTokens: 800,
-			outputTokens: 150,
-			cacheReadInputTokens: 0,
-			cacheCreationInputTokens: 0,
-			reasoningTokens: 0,
-		});
+		expect(second.absoluteUsage).toBeUndefined();
 	});
 
-	it('does not attach absoluteUsage when attachesAbsoluteUsage is false, but preserves an incoming one untouched', () => {
-		const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+	it('preserves an incoming absoluteUsage untouched', () => {
+		const acc = new UsageAccumulator();
 		acc.normalize(usage({ inputTokens: 500, outputTokens: 100 }));
 
 		const incomingAbsolute = {
@@ -252,14 +244,13 @@ describe('UsageAccumulator', () => {
 			usage({ inputTokens: 800, outputTokens: 150, absoluteUsage: incomingAbsolute })
 		);
 
-		// This provider doesn't get a computed absoluteUsage, but the one its
-		// own parser already attached (e.g. Claude Code's last-call snapshot)
-		// must survive the delta computation unmodified.
+		// The last-call snapshot the parser attached must survive the delta
+		// computation unmodified.
 		expect(second.absoluteUsage).toEqual(incomingAbsolute);
 	});
 
 	it('detects a non-cumulative (already per-turn) stream and passes every event through unmodified', () => {
-		const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+		const acc = new UsageAccumulator();
 		acc.normalize(usage({ inputTokens: 500, outputTokens: 100 }));
 
 		// A decrease means this provider reports per-turn, not cumulative.
@@ -273,7 +264,7 @@ describe('UsageAccumulator', () => {
 	});
 
 	it('defaults reasoningTokens to 0 when absent and includes it in the delta', () => {
-		const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+		const acc = new UsageAccumulator();
 		acc.normalize(usage({ inputTokens: 100, reasoningTokens: 10 }));
 
 		const second = acc.normalize(usage({ inputTokens: 200, reasoningTokens: 25 }));
@@ -282,8 +273,8 @@ describe('UsageAccumulator', () => {
 	});
 
 	it('keeps separate instances fully independent (matches one-accumulator-per-process scoping)', () => {
-		const accA = new UsageAccumulator({ attachesAbsoluteUsage: false });
-		const accB = new UsageAccumulator({ attachesAbsoluteUsage: false });
+		const accA = new UsageAccumulator();
+		const accB = new UsageAccumulator();
 
 		accA.normalize(usage({ inputTokens: 1000, outputTokens: 500 }));
 		// B has seen nothing yet, so its first event is still verbatim even
@@ -294,13 +285,13 @@ describe('UsageAccumulator', () => {
 
 	describe('lastTotals / isCumulative getters', () => {
 		it('start undefined before any event is seen', () => {
-			const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+			const acc = new UsageAccumulator();
 			expect(acc.lastTotals).toBeUndefined();
 			expect(acc.isCumulative).toBeUndefined();
 		});
 
 		it('expose the raw totals and cumulative flag after a monotonic second event, for a caller mirroring state externally (e.g. ManagedProcess.lastUsageTotals / usageIsCumulative)', () => {
-			const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+			const acc = new UsageAccumulator();
 			acc.normalize(usage({ inputTokens: 500, outputTokens: 100 }));
 			acc.normalize(usage({ inputTokens: 800, outputTokens: 150 }));
 
@@ -314,8 +305,21 @@ describe('UsageAccumulator', () => {
 			});
 		});
 
+		it('reports the cache writes a turn took out of the input, not the running total', () => {
+			const acc = new UsageAccumulator();
+			const total = (turns: number) =>
+				usage({
+					inputTokens: 700 * turns,
+					cacheCreationInputTokens: 300 * turns,
+					inputCacheWriteTokens: 300 * turns,
+				});
+
+			expect(acc.normalize(total(1)).inputCacheWriteTokens).toBe(300);
+			expect(acc.normalize(total(3)).inputCacheWriteTokens).toBe(600);
+		});
+
 		it('returns a defensive copy from lastTotals - mutating the getter result does not affect internal state', () => {
-			const acc = new UsageAccumulator({ attachesAbsoluteUsage: false });
+			const acc = new UsageAccumulator();
 			acc.normalize(usage({ inputTokens: 500, outputTokens: 100 }));
 
 			const snapshot = acc.lastTotals;
@@ -346,7 +350,7 @@ describe('UsageAccumulator over a resumed Codex process', () => {
 
 	function runProcess(lines: string[]): UsageStats {
 		const parser = new CodexOutputParser();
-		const acc = new UsageAccumulator({ attachesAbsoluteUsage: true });
+		const acc = new UsageAccumulator();
 		const summed = usage();
 		for (const line of lines) {
 			const parsed = parser.parseJsonLine(line)?.usage;

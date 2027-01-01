@@ -7,6 +7,7 @@ import { agentInstallPlatform } from '../../shared/agentInstall';
 import { acpCapabilityLabels } from '../../shared/acp/connection-check';
 import { NOT_REPORTED } from '../../shared/acp/usage-display';
 import type { AcpAgentReport } from '../services/acp-capabilities';
+import { stripAnsiCodes } from '../../shared/stringUtils';
 import {
 	codexCyberAccessLabel,
 	type CodexModelDaybreakSupport,
@@ -518,6 +519,14 @@ export function formatRunEvent(event: RunEvent, options?: { debug?: boolean }): 
 			return `${timeStr}    ${c('green', '✓')} Iteration ${iteration} ${bold(`${progress}%`)} ${dim(summary)}`;
 		}
 
+		case 'goal_verify_start':
+			return `${timeStr}    ${c('yellow', '⏳')} Verifying: ${truncate((event.command as string) || '', 70)}`;
+
+		case 'goal_verify_complete': {
+			const icon = event.passed ? c('green', '✓') : c('red', '✗');
+			return `${timeStr}    ${icon} ${truncate((event.summary as string) || '', 90)}`;
+		}
+
 		case 'goal_complete': {
 			const success = event.success as boolean;
 			const finalProgress = event.finalProgress as number;
@@ -563,6 +572,8 @@ export interface AgentDetailDisplay {
 	customContextWindow?: number | null;
 	tokenSource?: string | null;
 	codexTransport?: string | null;
+	/** Only for an agent on another machine. */
+	browserTunnel?: boolean;
 	/** Control Mode (current | native); null for a provider without native control. */
 	harnessControlMode?: string | null;
 	acpPresetId?: string | null;
@@ -696,6 +707,9 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	}
 	if (agent.toolType === 'codex' && agent.codexTransport) {
 		addConfig('Codex transport', agent.codexTransport);
+	}
+	if (agent.browserTunnel !== undefined) {
+		addConfig('Browser tunnel', agent.browserTunnel ? 'on' : 'off');
 	}
 	// Only the opt-in is shown, like the other settings: current is the default.
 	if (agent.harnessControlMode === 'native') {
@@ -1170,17 +1184,27 @@ function capColumnWidths(widths: number[], budget: number): number[] {
 }
 
 /**
+ * Text the CLI did not write (an agent's words, a name, a database cell) as one line that is safe to
+ * print. A terminal obeys escape sequences wherever they come from, so a page an agent quoted could
+ * otherwise retitle the window, write the clipboard, or draw over the lines above it.
+ */
+export function terminalSafeLine(text: string): string {
+	return stripAnsiCodes(text).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
+}
+
+/**
  * Lay `rows` out under `headers` as plain-text columns: each column as wide as its widest cell, two
- * spaces between columns, the last column unpadded and trailing spaces trimmed. Newlines and tabs in a
- * cell become spaces so a row stays on one line.
+ * spaces between columns, the last column unpadded and trailing spaces trimmed. Every cell goes
+ * through `terminalSafeLine()`, so a row stays on one line and a cell cannot carry its own color.
  */
 export function formatTextTable(
 	headers: string[],
 	rows: string[][],
 	options: TextTableOptions = {}
 ): string {
-	const clean = (cell: string) => cell.replace(/[\r\n\t]+/g, ' ');
-	const lines = [headers, ...rows].map((row) => headers.map((_, i) => clean(row[i] ?? '')));
+	const lines = [headers, ...rows].map((row) =>
+		headers.map((_, i) => terminalSafeLine(row[i] ?? ''))
+	);
 	const natural = headers.map((_, i) => Math.max(...lines.map((line) => line[i].length)));
 	const gaps = 2 * Math.max(0, headers.length - 1);
 	const widths =

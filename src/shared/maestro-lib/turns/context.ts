@@ -22,6 +22,7 @@ import { PROMPT_IDS } from '../../promptDefinitions';
 import { asRecord } from '../../typeGuards';
 import { logger } from '../host';
 import { getShellPath } from '../launch/getShellPath';
+import { withEffortSupport } from '../launch/opencode-effort';
 import type { BinaryDetectionResult } from '../launch/path-prober';
 import type { MaestroPaths } from '../paths/resolve';
 import { readGitBranch } from '../runtime/git';
@@ -41,6 +42,7 @@ import {
 	buildPluginSectionsSystemPrompt,
 	type SystemPromptContext,
 	type TurnCommand,
+	readCustomCommands,
 } from './prompt';
 
 const LOG_CONTEXT = '[TurnContext]';
@@ -323,22 +325,7 @@ export async function loadTurnContext(
 		capabilities,
 	};
 
-	const commands: TurnCommand[] = Array.isArray(settingsData.customAICommands)
-		? (settingsData.customAICommands as unknown[]).flatMap((entry) => {
-				const record = asRecord(entry) ?? {};
-				return typeof record.command === 'string' && typeof record.prompt === 'string'
-					? [
-							{
-								command: record.command,
-								prompt: record.prompt,
-								...(typeof record.description === 'string'
-									? { description: record.description }
-									: {}),
-							},
-						]
-					: [];
-			})
-		: [];
+	const commands = readCustomCommands(settingsData.customAICommands);
 
 	const copilotPreamble =
 		agent.toolType === 'copilot-cli' ? loader?.get(PROMPT_IDS.COPILOT_PREAMBLE) : undefined;
@@ -351,6 +338,7 @@ export async function loadTurnContext(
 			command,
 			providerConfig,
 			globalEnvVars: stringRecord(settingsData.shellEnvVars),
+			processEnv: process.env,
 			...system,
 			prompts: {
 				...system.prompts,
@@ -363,4 +351,25 @@ export async function loadTurnContext(
 			isWindowsHost: sources.isWindowsHost ?? process.platform === 'win32',
 		},
 	};
+}
+
+/**
+ * What the binary of this turn can do with its effort. Read apart from `loadTurnContext()`
+ * because it depends on the model the turn runs, and only OpenCode has to be asked.
+ */
+export async function readTurnEffortSupport(
+	agent: Pick<TurnAgent, 'toolType' | 'sessionSshRemoteConfig'>,
+	context: Pick<TurnContext, 'command' | 'providerConfig'>,
+	selection: { model?: string; effort?: string }
+): Promise<Pick<TurnContext, 'effortSupport'>> {
+	const { effortSupport } = await withEffortSupport(
+		agent.toolType,
+		{ command: context.command, remote: agent.sessionSshRemoteConfig?.enabled === true },
+		{
+			agentConfigValues: context.providerConfig,
+			sessionCustomModel: selection.model,
+			sessionCustomEffort: selection.effort,
+		}
+	);
+	return { effortSupport };
 }
