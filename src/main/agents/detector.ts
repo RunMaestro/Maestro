@@ -35,7 +35,7 @@ import { resolveConfigDirKeyFromEnv } from './claudeSpawnCore';
 import { discoverModelsFromLocalConfigs } from './opencode-config';
 import { clearOpenCodeEffortCache, getOpenCodeEffortSupport } from './opencode-effort';
 import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
-import { isWindows } from '../../shared/platformDetection';
+import { isMacOS, isWindows } from '../../shared/platformDetection';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import { parseCodexModelsCache, parseOmpModelsJson } from './model-discovery';
 import { capabilitySnapshots } from './capability-snapshot';
@@ -671,9 +671,10 @@ export class AgentDetector {
 
 			const detectedApp =
 				!detection.exists && !agentDef.hidden ? detectCompanionApp(agentDef.id) : undefined;
+			const currentPlatform = isMacOS() ? 'darwin' : isWindows() ? 'win32' : 'linux';
 			const installCommand =
 				!detection.exists && !agentDef.hidden
-					? (getAgentInstallCommand(agentDef.id, process.platform) ?? undefined)
+					? (getAgentInstallCommand(agentDef.id, currentPlatform) ?? undefined)
 					: undefined;
 
 			const result: AgentConfig = {

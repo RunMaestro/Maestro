@@ -19,7 +19,7 @@
  * nothing: it names the host and the command to run there, and offers Retry.
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, ExternalLink, Terminal as TerminalIcon } from 'lucide-react';
 import { Modal } from './ui/Modal';
 import {
@@ -83,6 +83,8 @@ export function ProviderInstallModal({
 	const storeDetectedApp = useAgentStore(
 		(s) => s.availableAgents.find((a) => a.id === session.toolType)?.detectedApp
 	);
+	const agentsDetected = useAgentStore((s) => s.agentsDetected);
+	const refreshAgents = useAgentStore((s) => s.refreshAgents);
 	const effectiveDetectedApp = detectedApp ?? storeDetectedApp;
 
 	const agentName = getAgentDisplayName(session.toolType);
@@ -101,6 +103,11 @@ export function ProviderInstallModal({
 		[onStation, session.sessionSshRemoteConfig, session.sshRemoteId, session.remoteCwd]
 	);
 	const remote = onStation || Boolean(sshConfig?.enabled);
+	useEffect(() => {
+		if (!remote && !detectedApp && !agentsDetected) {
+			void refreshAgents().catch(() => undefined);
+		}
+	}, [remote, detectedApp, agentsDetected, refreshAgents]);
 	const platform = agentInstallPlatform(remote, getPlatform());
 	const installCommand = info && platform ? (info.commands[platform] ?? null) : null;
 
@@ -245,8 +252,8 @@ export function ProviderInstallModal({
 						style={{ color: theme.colors.accent }}
 						data-testid="provider-install-detected-app"
 					>
-						{effectiveDetectedApp} is installed on this machine — installing its CLI lets Maestro
-						drive it directly.
+						Local {effectiveDetectedApp} app or config files were detected on this machine.
+						Installing its CLI lets Maestro drive it directly.
 					</p>
 				)}
 				{reason && (

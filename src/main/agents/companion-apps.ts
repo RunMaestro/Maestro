@@ -10,6 +10,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { isLinux, isMacOS, isWindows } from '../../shared/platformDetection';
 
 export interface CompanionAppRule {
 	label: string;
@@ -118,7 +119,9 @@ export function detectCompanionApp(
 	const rule = COMPANION_APP_RULES[agentId];
 	if (!rule) return undefined;
 
-	const platform = options.platform ?? process.platform;
+	const platform =
+		options.platform ??
+		(isMacOS() ? 'darwin' : isWindows() ? 'win32' : isLinux() ? 'linux' : undefined);
 	const homeDir = options.homeDir ?? os.homedir();
 	const env = options.env ?? process.env;
 	const exists = options.existsSync ?? fs.existsSync;
