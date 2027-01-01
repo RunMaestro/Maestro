@@ -9,6 +9,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { formatNumberWhole } from '../../../shared/formatters';
 import {
 	describeAddedLatency,
 	describeTokensSaved,
@@ -216,6 +217,7 @@ describe('describeAddedLatency', () => {
 
 	it('leaves the saved-token description as it was', () => {
 		expect(describeTokensSaved(TOTALS)).toBe('10,000 (25%)');
+		expect(describeTokensSaved(TOTALS, formatNumberWhole)).toBe('10K (25%)');
 		expect(describeTokensSaved({ ...TOTALS, compressRequests: 0 })).toBe('-');
 		// A small share is said, never rounded to a 0% that reads as "nothing".
 		const share = (tokensSaved: number) =>

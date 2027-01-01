@@ -375,13 +375,15 @@ export function describeShare(part: number, whole: number): string {
  * Tokens saved, with the share of what arrived: `10,000 (25%)`. A dash when
  * the proxy read no request body in the range, because a passthrough request
  * is counted and nothing else. The figure is an estimate: show
- * {@link TOKEN_PROXY_ESTIMATE_NOTE} beside it.
+ * {@link TOKEN_PROXY_ESTIMATE_NOTE} beside it. A headline passes a compact
+ * `format` (`formatNumberWhole`); tables and the CLI keep the exact count.
  */
 export function describeTokensSaved(
-	totals: Pick<ProxyRequestTotals, 'compressRequests' | 'originalTokens' | 'tokensSaved'>
+	totals: Pick<ProxyRequestTotals, 'compressRequests' | 'originalTokens' | 'tokensSaved'>,
+	format: (tokens: number) => string = formatCount
 ): string {
 	if (totals.compressRequests === 0) return '-';
-	return `${formatCount(totals.tokensSaved)} (${describeShare(totals.tokensSaved, totals.originalTokens)})`;
+	return `${format(totals.tokensSaved)} (${describeShare(totals.tokensSaved, totals.originalTokens)})`;
 }
 
 /**

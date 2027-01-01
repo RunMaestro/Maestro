@@ -38,6 +38,7 @@ import {
 	formatCount,
 	formatCountNoun,
 	formatNumber,
+	formatNumberWhole,
 	formatTimestamp,
 	formatTokensCompact,
 } from '../../../../shared/formatters';
@@ -1008,7 +1009,7 @@ function proxyHeadlineCards(
 			label: 'Payload reduction (est.)',
 			icon: Minimize2,
 			value: totals.tokensSaved,
-			displayValue: describeTokensSaved(totals),
+			displayValue: describeTokensSaved(totals, formatNumberWhole),
 			caption:
 				read > 0
 					? `of ${formatTokensCompact(totals.originalTokens)} estimated tokens in ${formatCountNoun(read, 'read request')}`
@@ -1018,7 +1019,7 @@ function proxyHeadlineCards(
 			label: 'Request coverage',
 			icon: Eye,
 			value: read,
-			displayValue: `${formatCount(read)} / ${formatCount(totals.requests)}`,
+			displayValue: `${formatNumberWhole(read)} / ${formatNumberWhole(totals.requests)}`,
 			caption: 'requests the proxy read, of those it carried',
 		},
 		{

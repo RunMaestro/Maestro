@@ -392,7 +392,7 @@ describe('ModelUsageStats', () => {
 
 			// 18,000 of the 100,000 estimated tokens in the 100 requests the proxy read.
 			expect(headline().getByText('Payload reduction (est.)')).toBeInTheDocument();
-			expect(headline().getByText('18,000 (18%)')).toBeInTheDocument();
+			expect(headline().getByText('18K (18%)')).toBeInTheDocument();
 			expect(
 				headline().getByText('of 100.0K estimated tokens in 100 read requests')
 			).toBeInTheDocument();
@@ -967,7 +967,7 @@ describe('ModelUsageStats', () => {
 				await renderProxy(BUSY_MODEL_USAGE);
 
 				// The totals alone give the reduction, the coverage and the mean.
-				expect(headline().getByText('10,000 (25%)')).toBeInTheDocument();
+				expect(headline().getByText('10K (25%)')).toBeInTheDocument();
 				expect(headline().getByText('5 / 12')).toBeInTheDocument();
 				expect(headline().getByText('14 ms')).toBeInTheDocument();
 				// Nothing that needs the newer record is drawn, or invented.
