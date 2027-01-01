@@ -88,7 +88,10 @@ describe('a page that may stay blank', () => {
 		});
 		const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
 		const box = () => ({ width: 10, height: 10 }) as DOMRect;
-		window.HTMLElement.prototype.getBoundingClientRect = box;
+		window.HTMLElement.prototype.getBoundingClientRect = function () {
+			const isBoxless = window.getComputedStyle(this).display === 'contents';
+			return isBoxless ? ({ width: 0, height: 0 } as DOMRect) : box();
+		};
 		window.Range.prototype.getBoundingClientRect = box;
 		window.eval(
 			buildPageScript({
