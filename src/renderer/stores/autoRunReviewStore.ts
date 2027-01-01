@@ -4,7 +4,8 @@
  * Holds the review queue (`src/shared/autoRunReviewQueue.ts`, which owns every
  * rule: order, dedupe, stepping, dismissal) and the programmes already built
  * for it. The programme modal is a VIEW over this store: the modal store only
- * says whether it is open, so closing it never throws a queued review away.
+ * says whether it is open. Closing it drops the runs of the agent it showed and
+ * no other agent's.
  *
  * Every write goes through `src/renderer/services/autoRunProgramme.ts`, which
  * also opens and closes the modal; nothing else should call these actions.
@@ -52,6 +53,7 @@ interface AutoRunReviewActions {
 	step: (step: ReviewStep) => void;
 	dismiss: (entryId: string) => void;
 	dismissAll: (scope?: { sessionId: string | undefined }) => void;
+	/** The review closed: the agent on screen is done, the other agents' runs stay. */
 	close: () => void;
 	/** Mark an agent's run to open by itself; an agent already waiting keeps its first run. */
 	markPending: (sessionId: string, entryId: string) => void;

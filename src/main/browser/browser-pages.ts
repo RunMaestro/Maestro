@@ -7,12 +7,15 @@ import {
 	type NativeImage,
 	type IpcMainInvokeEvent,
 } from 'electron';
-import type {
-	BrowserRelayTarget,
-	BrowserRelayViewport,
-	BrowserRelayFrame,
-	BrowserRelayPageFacts,
-	BrowserRelayInput,
+import {
+	browserFramePixelRatio,
+	MAX_BROWSER_FRAME_PIXEL_RATIO,
+	type BrowserRelayTarget,
+	type BrowserRelayView,
+	type BrowserRelayViewport,
+	type BrowserRelayFrame,
+	type BrowserRelayPageFacts,
+	type BrowserRelayInput,
 } from '../../shared/browserRelay';
 import type {
 	BrowserPageState,
@@ -32,6 +35,20 @@ import {
 	hardenBrowserTabSession,
 	isAllowedBrowserTabUrl,
 } from '../app-lifecycle/guest-webview-security';
+
+/** A still page: text edges stay clean, and the picture is sent once. */
+const STILL_JPEG_QUALITY = 85;
+/** A page in motion: many pictures a second, so each one is small. */
+const MOVING_JPEG_QUALITY = 75;
+/** Two large paints this close together are motion: a scroll or a video, not one click. */
+const MOVING_PAINT_GAP_MS = 500;
+/** How long after its last large paint a page still counts as moving. */
+const MOVING_HOLD_MS = 500;
+/** The share of the page one paint must cover to count. A spinner or typed text stays sharp. */
+const MOVING_PAINT_AREA = 0.25;
+/** Room for a desktop view, a remote view and a screenshot. A still page never clears these. */
+const MAX_ENCODED_IMAGES = 4;
+
 const browserPageWindows = new WeakSet<BrowserWindow>();
 
 /** Close the offscreen pages of one browser session. A tab that is still in use opens a new one. */
@@ -65,7 +82,13 @@ interface Page {
 	nativeViews: Map<string, boolean>;
 	remoteActive: boolean;
 	remoteRetained: boolean;
+	painting: boolean;
 	image: NativeImage | null;
+	/** The current image as sent, by pixel ratio and quality: views of one page can differ. */
+	encoded: Map<string, { dataUrl: string; revision: number }>;
+	lastLargePaint: number;
+	movingUntil: number;
+	/** A native guest's latest capture. It has no paint event, so its bytes say what changed. */
 	encodedJPEG: string | null;
 	lastJpegBytes: Buffer | null;
 	frameRevision: number;
@@ -77,10 +100,7 @@ interface Page {
 	}>;
 }
 
-export type BrowserRelayVersionedFrame = BrowserRelayFrame & {
-	frameRevision: number;
-	unchanged?: boolean;
-};
+export type BrowserRelayVersionedFrame = BrowserRelayFrame & { frameRevision: number };
 
 function key(target: BrowserRelayTarget): string {
 	if (
@@ -93,7 +113,7 @@ function key(target: BrowserRelayTarget): string {
 		throw new Error('Invalid registered browser tab target');
 	return JSON.stringify([target.sessionId, target.tabId]);
 }
-function viewport(value: BrowserRelayViewport): void {
+function viewport(value: BrowserRelayView): void {
 	if (
 		!value ||
 		!Number.isInteger(value.width) ||
@@ -104,6 +124,19 @@ function viewport(value: BrowserRelayViewport): void {
 		value.height > 1600
 	)
 		throw new Error('Invalid browser viewport');
+	browserFramePixelRatio(value.devicePixelRatio);
+}
+/** Scale an offscreen image, painted at the maximum ratio, down to `ratio` pixels per CSS pixel. */
+function atPixelRatio(image: NativeImage, size: BrowserRelayViewport, ratio: number): NativeImage {
+	if (ratio >= MAX_BROWSER_FRAME_PIXEL_RATIO) return image;
+	return image.resize({
+		width: Math.round(size.width * ratio),
+		height: Math.round(size.height * ratio),
+		quality: 'good',
+	});
+}
+function jpegDataUrl(jpeg: Buffer): string {
+	return 'data:image/jpeg;base64,' + jpeg.toString('base64');
 }
 
 /** The single page for a host tab. Presentations and relay leases never create independent workloads. */
@@ -111,6 +144,8 @@ export class HostBrowserPages {
 	private pages = new Map<string, Page>();
 	private opening = new Map<string, Promise<Page>>();
 	private watchedOwners = new Set<BrowserWindow>();
+	/** Shared by all pages, so a page that reopens never repeats a revision a client holds. */
+	private lastRevision = 0;
 	constructor(
 		private deps: {
 			resolve: (target: BrowserRelayTarget) => Promise<{
@@ -199,7 +234,12 @@ export class HostBrowserPages {
 	private updatePainting(page: Page): void {
 		if (!page.window) return;
 		const guest = page.guest;
-		if (this.painting(page)) {
+		const painting = this.painting(page);
+		// Every frame request comes through here. Repainting a page that already
+		// paints would make each frame a new one and a still page look busy.
+		if (painting === page.painting) return;
+		page.painting = painting;
+		if (painting) {
 			guest.startPainting();
 			guest.invalidate();
 		} else {
@@ -211,14 +251,13 @@ export class HostBrowserPages {
 		viewport(size);
 		if (!page.window) return;
 		if (page.viewport.width === size.width && page.viewport.height === size.height) return;
-		page.viewport = { ...size };
+		page.viewport = { width: size.width, height: size.height };
 		page.image = null;
-		page.encodedJPEG = null;
-		page.lastJpegBytes = null;
+		page.encoded.clear();
 		page.window.setContentSize(size.width, size.height);
 		if (this.painting(page)) page.guest.invalidate();
 	}
-	private async ensure(target: BrowserRelayTarget, size: BrowserRelayViewport): Promise<Page> {
+	private async ensure(target: BrowserRelayTarget, size: BrowserRelayView): Promise<Page> {
 		const id = key(target);
 		viewport(size);
 		const current = this.pages.get(id);
@@ -262,7 +301,9 @@ export class HostBrowserPages {
 						height: size.height,
 						webPreferences: {
 							partition: resolved.partition,
-							offscreen: true,
+							// Fixed for the life of the window, so it is the most any view can
+							// ask for. A view with fewer pixels gets the image scaled down.
+							offscreen: { deviceScaleFactor: MAX_BROWSER_FRAME_PIXEL_RATIO },
 							backgroundThrottling: false,
 							nodeIntegration: false,
 							nodeIntegrationInSubFrames: false,
@@ -281,7 +322,7 @@ export class HostBrowserPages {
 				initialUrl: resolved.url,
 				window,
 				guest,
-				viewport: { ...size },
+				viewport: { width: size.width, height: size.height },
 				nativeSize: null,
 				ready: !!nativeGuest && !nativeGuest.isLoading(),
 				loads: 0,
@@ -290,7 +331,11 @@ export class HostBrowserPages {
 				nativeViews: new Map(),
 				remoteActive: false,
 				remoteRetained: false,
+				painting: false,
 				image: null,
+				encoded: new Map(),
+				lastLargePaint: -Infinity,
+				movingUntil: -Infinity,
 				encodedJPEG: null,
 				lastJpegBytes: null,
 				frameRevision: 0,
@@ -305,13 +350,18 @@ export class HostBrowserPages {
 				// neither replaces the other's handler. It denies this offscreen page every kind.
 				hardenBrowserTabSession(guest.session);
 				attachBrowserPageSecurity(guest, resolved.owner, () => page.owner);
-				guest.on('paint', (_event, _dirty, image) => {
+				guest.on('paint', (_event, dirty, image) => {
 					// Offscreen startup can emit an empty image before the first usable frame.
 					if (image.isEmpty()) return;
 					page.image = image;
-					page.encodedJPEG = null;
-					page.lastJpegBytes = null;
-					page.frameRevision += 1;
+					page.encoded.clear();
+					const painted = image.getSize();
+					if (dirty.width * dirty.height >= painted.width * painted.height * MOVING_PAINT_AREA) {
+						const now = Date.now();
+						if (now - page.lastLargePaint < MOVING_PAINT_GAP_MS)
+							page.movingUntil = now + MOVING_HOLD_MS;
+						page.lastLargePaint = now;
+					}
 					for (const waiter of page.waiters) {
 						clearTimeout(waiter.timer);
 						waiter.resolve(image);
@@ -421,7 +471,7 @@ export class HostBrowserPages {
 	}
 	async resolveRemote(
 		target: BrowserRelayTarget,
-		size: BrowserRelayViewport
+		size: BrowserRelayView
 	): Promise<BrowserPageState> {
 		const page = await this.ensure(target, size);
 		page.remoteActive = true;
@@ -436,28 +486,35 @@ export class HostBrowserPages {
 		page.remoteActive = false;
 		this.updatePainting(page);
 	}
+	/**
+	 * The offscreen image as a view should get it now: at the view's own ratio when
+	 * still, light while it moves. A view that sends no ratio always gets it light.
+	 */
+	private encode(page: Page, image: NativeImage, view: BrowserRelayView) {
+		const sharp = view.devicePixelRatio !== undefined && Date.now() >= page.movingUntil;
+		const ratio = sharp ? browserFramePixelRatio(view.devicePixelRatio) : 1;
+		const quality = sharp ? STILL_JPEG_QUALITY : MOVING_JPEG_QUALITY;
+		const id = `${ratio}:${quality}`;
+		let encoded = page.encoded.get(id);
+		if (!encoded) {
+			const jpeg = atPixelRatio(image, page.viewport, ratio).toJPEG(quality);
+			encoded = { dataUrl: jpegDataUrl(jpeg), revision: ++this.lastRevision };
+			// The ratio comes from the client, so the oldest goes before this grows with it.
+			if (page.encoded.size >= MAX_ENCODED_IMAGES)
+				page.encoded.delete(page.encoded.keys().next().value!);
+			page.encoded.set(id, encoded);
+		}
+		return encoded;
+	}
 	async frame(
 		target: BrowserRelayTarget,
-		size: BrowserRelayViewport,
+		size: BrowserRelayView,
 		lastFrameRevision?: number
 	): Promise<BrowserRelayVersionedFrame> {
 		// A native guest follows the desktop keep-alive policy. If it was unmounted,
 		// an attached remote view can reopen this still-registered tab offscreen.
 		const page = await this.ensure(target, size);
 		if (!this.nativeActive(page)) this.resize(page, size);
-		if (
-			page.window &&
-			page.image &&
-			typeof lastFrameRevision === 'number' &&
-			lastFrameRevision === page.frameRevision
-		) {
-			return {
-				...this.frameState(page),
-				dataUrl: '',
-				frameRevision: page.frameRevision,
-				unchanged: true,
-			};
-		}
 		let image = await this.image(page);
 		if (!page.window) {
 			if (image.isEmpty()) throw new Error('Native browser did not paint a frame');
@@ -481,12 +538,12 @@ export class HostBrowserPages {
 					height: Math.max(1, Math.floor(physicalSize.height * scale)),
 				});
 			page.viewport = image.getSize();
-			const jpeg = image.toJPEG(75);
+			const jpeg = image.toJPEG(STILL_JPEG_QUALITY);
 			const bytesUnchanged = page.lastJpegBytes !== null && page.lastJpegBytes.equals(jpeg);
 			if (!bytesUnchanged) {
 				page.lastJpegBytes = jpeg;
-				page.frameRevision += 1;
-				page.encodedJPEG = 'data:image/jpeg;base64,' + jpeg.toString('base64');
+				page.frameRevision = ++this.lastRevision;
+				page.encodedJPEG = jpegDataUrl(jpeg);
 			} else if (
 				typeof lastFrameRevision === 'number' &&
 				lastFrameRevision === page.frameRevision
@@ -498,19 +555,22 @@ export class HostBrowserPages {
 					unchanged: true,
 				};
 			}
-			page.encodedJPEG ??= 'data:image/jpeg;base64,' + jpeg.toString('base64');
+			page.encodedJPEG ??= jpegDataUrl(jpeg);
 			return {
 				...this.frameState(page),
 				dataUrl: page.encodedJPEG,
 				frameRevision: page.frameRevision,
 			};
 		}
-		page.encodedJPEG ??= 'data:image/jpeg;base64,' + image.toJPEG(75).toString('base64');
-		return {
-			...this.frameState(page),
-			dataUrl: page.encodedJPEG,
-			frameRevision: page.frameRevision,
-		};
+		const { dataUrl, revision } = this.encode(page, image, size);
+		if (revision === lastFrameRevision)
+			return {
+				...this.frameState(page),
+				dataUrl: '',
+				frameRevision: revision,
+				unchanged: true,
+			};
+		return { ...this.frameState(page), dataUrl, frameRevision: revision };
 	}
 	async input(
 		target: BrowserRelayTarget,
@@ -620,7 +680,9 @@ export class HostBrowserPages {
 				guest.invalidate();
 				page.image = null;
 				try {
-					return (await this.image(page)).toDataURL();
+					// A caller crops this in viewport pixels, and an agent reads it whole.
+					const image = await this.image(page);
+					return atPixelRatio(image, page.viewport, 1).toDataURL();
 				} finally {
 					if (!this.painting(page)) {
 						guest.stopPainting();
@@ -657,7 +719,7 @@ export class HostBrowserPages {
 				event: IpcMainInvokeEvent,
 				target: BrowserRelayTarget,
 				viewId: string,
-				size: BrowserRelayViewport,
+				size: BrowserRelayView,
 				lastFrameRevision?: number
 			) => {
 				const page = this.owned(event, target);
@@ -665,7 +727,7 @@ export class HostBrowserPages {
 				page.nativeViews.set(viewId, true);
 				this.resize(page, size);
 				this.updatePainting(page);
-				return this.frame(target, page.viewport, lastFrameRevision);
+				return this.frame(target, size, lastFrameRevision);
 			}
 		);
 		ipcMain.handle(

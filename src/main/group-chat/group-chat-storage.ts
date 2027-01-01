@@ -47,6 +47,7 @@ export const {
 	getGroupChatDir,
 	createGroupChat,
 	loadGroupChat,
+	loadGroupChatConsistent,
 	listGroupChats,
 	deleteGroupChat,
 	updateGroupChat,

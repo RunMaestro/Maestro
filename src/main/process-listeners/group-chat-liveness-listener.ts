@@ -19,7 +19,7 @@
 import type { ProcessManager } from '../process-manager';
 import { GROUP_CHAT_PREFIX } from './types';
 import { AGENT_LIVENESS_EVENTS } from '../utils/agent-liveness';
-import { noteGroupChatActivity } from '../group-chat/group-chat-router';
+import { noteGroupChatActivity, notifyGroupChatAgentIdle } from '../group-chat/group-chat-router';
 
 export function setupGroupChatLivenessListener(processManager: ProcessManager): void {
 	const note = (sessionId: string): void => {
@@ -31,4 +31,10 @@ export function setupGroupChatLivenessListener(processManager: ProcessManager): 
 
 	for (const event of AGENT_LIVENESS_EVENTS) processManager.on(event, note);
 	processManager.on('raw-stdout', note);
+
+	// Wake any group chat delegation waiting on a busy agent as soon as any process exits
+	// instead of waiting up to QUEUED_DELEGATION_POLL_MS (5s).
+	processManager.on('exit', () => {
+		notifyGroupChatAgentIdle();
+	});
 }
