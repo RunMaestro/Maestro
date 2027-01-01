@@ -25,7 +25,7 @@
  */
 
 import { describeCodexModelReroute } from '../../codexCyberAccess';
-import { splitCodexInput } from '../../codexTokenUsage';
+import { codexCallOccupancy, splitCodexInput } from '../../codexTokenUsage';
 import type { ToolType, AgentError } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
 import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
@@ -739,6 +739,8 @@ export class CodexOutputParser extends BaseOutputParser {
 				this.contextWindowReported = true;
 			}
 
+			const lastCall = codexCallOccupancy(payload.info.last_token_usage);
+
 			return {
 				type: 'usage',
 				usage: {
@@ -755,6 +757,7 @@ export class CodexOutputParser extends BaseOutputParser {
 						? true
 						: this.contextWindowReported,
 					reasoningTokens: reasoningOutputTokens,
+					...(lastCall ? { absoluteUsage: lastCall } : {}),
 				},
 				raw: msg,
 			};

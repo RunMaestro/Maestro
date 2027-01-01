@@ -44,6 +44,7 @@ import {
 	focusAiTabInSession,
 	getBusyTabs,
 	getTabDisplayName,
+	markOrphanRunningQueuedItem,
 	markTabRunningQueuedItem,
 	markTabRunningTurn,
 	reopenClosedAiTabById,
@@ -1237,8 +1238,12 @@ export function applyQueuedItemDispatch(
 	);
 	const orphans =
 		target.location === 'orphan' && session.orphanedThinkingTabs
-			? session.orphanedThinkingTabs.map((tab) =>
-					tab.id === target.tabId ? markRunning(tab, item, session) : tab
+			? markOrphanRunningQueuedItem(
+					session.orphanedThinkingTabs,
+					target.tabId,
+					item,
+					session,
+					markRunning
 				)
 			: session.orphanedThinkingTabs;
 

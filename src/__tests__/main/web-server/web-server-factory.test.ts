@@ -1011,6 +1011,22 @@ describe('web-server/web-server-factory', () => {
 		});
 	});
 
+	describe('consultAgentCallback behavior', () => {
+		it('sends the renderer the moment its own wait ends', async () => {
+			const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+			const result = callbackOf('consultAgent')({
+				targetSessionId: 'session-1',
+				question: 'q',
+				timeoutMs: 60_000,
+			});
+			now.mockRestore();
+
+			const call = answerRemoteRequest('remote:crossAgentAsk', { success: true, answer: 'a' });
+			expect(call[1]).toMatchObject({ question: 'q', startBefore: 1_700_000_060_000 });
+			await expect(result).resolves.toMatchObject({ success: true });
+		});
+	});
+
 	describe('executeCommandCallback behavior', () => {
 		const answerReceipt = (accepted: boolean, reason?: string, queued?: unknown): void => {
 			answerRemoteRequest(

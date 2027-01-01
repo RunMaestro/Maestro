@@ -32,6 +32,7 @@ import { useAgentStore, type ProcessQueuedItemDeps } from '../../stores/agentSto
 import {
 	isQueueHeldByHosting,
 	isQueuedItemTargetBusy,
+	markOrphanRunningQueuedItem,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
 } from '../../utils/tabHelpers';
@@ -297,9 +298,7 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 
 					const updatedOrphans =
 						target.location === 'orphan' && s.orphanedThinkingTabs
-							? s.orphanedThinkingTabs.map((tab) =>
-									tab.id === target.tabId ? markTabRunningQueuedItem(tab, firstItem, s) : tab
-								)
+							? markOrphanRunningQueuedItem(s.orphanedThinkingTabs, target.tabId, firstItem, s)
 							: s.orphanedThinkingTabs;
 
 					dequeuedOntoTabId = target.tabId;

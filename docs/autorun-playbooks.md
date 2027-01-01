@@ -252,7 +252,7 @@ Stopping the run also stops a verify command that is running. Each check is reco
 With **Persistence** on, the verify command changes from a finish line into feedback:
 
 - **Inside the window,** Maestro still runs the command each time the agent says it is done, and tells the next iteration the result. A failure is what to fix. A pass is a base to harden. Neither ends the run, and neither does the same failure twice in a row.
-- **When the window closes,** the last check decides. If it passed, the run ends as **Completed**. If it failed, or no iteration claimed completion, the run ends as **Persisted**, and the reason says that the check failed.
+- **When the window closes,** the last check decides. If it passed, the run ends as **Completed**. If it failed, or no iteration claimed completion, the run ends as **Persisted**, and the reason says that the check failed. From the CLI, a headless `maestro-cli goal-run --verify` then exits `1`; see [exit codes](./cli#goal-driven-auto-run).
 - **A check that is running when the window closes** finishes first, and its result counts. It takes 30 minutes at most. **Stop** still ends it at once.
 
 ### Progress Markers

@@ -842,7 +842,7 @@ describe('resolveGaugeTokenStats (issue #1782)', () => {
 	const ONE_M = 1_000_000;
 
 	it('measures the occupancy snapshot instead of the summed turn spend for Claude', () => {
-		const stats = resolveGaugeTokenStats({ ...turnSpend, absoluteUsage: lastCall }, 'claude-code');
+		const stats = resolveGaugeTokenStats({ ...turnSpend, absoluteUsage: lastCall });
 		const display = calculateContextDisplay(stats, ONE_M, 'claude-code');
 
 		expect(display.tokens).toBe(83_403);
@@ -861,20 +861,25 @@ describe('resolveGaugeTokenStats (issue #1782)', () => {
 	});
 
 	it('falls back to the top-level fields when no snapshot was attached', () => {
-		expect(resolveGaugeTokenStats(turnSpend, 'claude-code')).toBe(turnSpend);
+		expect(resolveGaugeTokenStats(turnSpend)).toBe(turnSpend);
 	});
 
-	it('uses the snapshot when the agent is unknown (Claude semantics are the default)', () => {
-		expect(resolveGaugeTokenStats({ ...turnSpend, absoluteUsage: lastCall })).toBe(lastCall);
-	});
+	it('measures the last call of a Codex turn, not the running total', () => {
+		// Numbers from a real two-turn thread: four calls of ~16.6k input.
+		const stats = {
+			inputTokens: 66_412,
+			outputTokens: 260,
+			cacheReadInputTokens: 52_000,
+			cacheCreationInputTokens: 0,
+			absoluteUsage: {
+				inputTokens: 16_694,
+				outputTokens: 5,
+				cacheReadInputTokens: 16_520,
+				cacheCreationInputTokens: 0,
+			},
+		};
 
-	it('keeps the top-level fields for combined-context providers', () => {
-		// Codex's snapshot is its CLI's running session total, not one call's
-		// input, and its gauge has always read the per-turn fields.
-		const stats = { ...turnSpend, absoluteUsage: lastCall };
-
-		expect(resolveGaugeTokenStats(stats, 'codex')).toBe(stats);
-		expect(resolveGaugeTokenStats(stats, 'copilot-cli')).toBe(stats);
+		expect(calculateContextTokens(resolveGaugeTokenStats(stats), 'codex')).toBe(16_699);
 	});
 });
 

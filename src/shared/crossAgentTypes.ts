@@ -286,12 +286,14 @@ export interface CrossAgentRequest {
 	 */
 	handoffAnswer?: string;
 	/**
-	 * How long this request may wait behind an earlier consult on the same consult
-	 * tab before it is dropped unasked. Set by a caller that stops listening at a
-	 * known time (`maestro-cli ask --timeout`), so no provider process is started
-	 * for an answer nobody will read. Absent: it waits until its turn comes.
+	 * Latest time (epoch ms) this request may start after waiting behind an earlier
+	 * consult on the same consult tab. Past it, the request is dropped unasked. Set
+	 * by a caller that stops listening at a known time (`maestro-cli ask --timeout`),
+	 * so no provider process is started for an answer nobody will read. An absolute
+	 * time, so the steps between that caller and the router cannot extend it.
+	 * Absent: it waits until its turn comes.
 	 */
-	startWithinMs?: number;
+	startBefore?: number;
 	/** When the request was created (epoch ms). */
 	createdAt: number;
 }

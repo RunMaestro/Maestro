@@ -517,6 +517,12 @@ describe('ChildProcessSpawner', () => {
 			if (expectedBatch !== undefined) expect(proc?.isBatchMode).toBe(expectedBatch);
 		});
 
+		it('records the CODEX_HOME a Codex process uses, resolved against its cwd', () => {
+			vi.mocked(buildChildProcessEnv).mockReturnValueOnce({ CODEX_HOME: '.codex-work' });
+			const { proc } = spawnWith({ toolType: 'codex', cwd: '/project' });
+			expect(proc?.codexHome).toBe(nodePath.resolve('/project', '.codex-work'));
+		});
+
 		it('treats --resume=<id> as a resumed session when building env', () => {
 			spawnWith({
 				toolType: 'copilot-cli',

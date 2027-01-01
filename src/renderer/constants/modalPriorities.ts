@@ -48,6 +48,9 @@ export const MODAL_PRIORITIES = {
 	/** Quit confirmation modal - highest priority, blocks app quit */
 	QUIT_CONFIRM: 1020,
 
+	/** Switch Account (pick the provider account an agent runs as) - above the login prompt that opens it */
+	ACCOUNT_SWITCHER: 1017,
+
 	/** Provider CLI install terminal - above the agent error modal it replaces */
 	PROVIDER_INSTALL: 1016,
 
@@ -271,9 +274,6 @@ export const MODAL_PRIORITIES = {
 
 	/** Prompt Links window (Opt+Cmd+Shift+L): create, copy, and revoke maestro://run links */
 	PROMPT_LINKS: 713,
-
-	/** Switch Account (pick the provider account an agent runs as) */
-	ACCOUNT_SWITCHER: 702,
 
 	/** Prompt composer modal for long prompts */
 	PROMPT_COMPOSER: 725,
