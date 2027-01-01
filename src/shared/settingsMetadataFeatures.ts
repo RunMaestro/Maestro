@@ -62,15 +62,23 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	browserTabKeepAlive: {
 		description:
-			"How background browser tabs are handled when inactive. 'off' unloads them (lowest memory, page reloads on return); 'recent' keeps the N most-recently-used tabs alive; 'all' keeps every browser tab in the agent alive.",
+			"How background browser tabs are handled when inactive. 'idle' keeps recently used tabs alive across tab and agent switches and automatically unloads them after browserTabKeepAliveIdleMinutes of inactivity; 'off' unloads immediately; 'recent' keeps the N most-recently-used tabs alive; 'all' keeps every browser tab in the agent alive.",
 		type: 'string',
-		default: 'off',
+		default: 'idle',
 		category: 'editor',
 	},
 	browserTabKeepAliveLimit: {
-		description: "How many recent browser tabs to keep alive when browserTabKeepAlive is 'recent'.",
+		description:
+			"Maximum number of background browser tabs kept alive when browserTabKeepAlive is 'recent' or 'idle'.",
 		type: 'number',
 		default: 10,
+		category: 'editor',
+	},
+	browserTabKeepAliveIdleMinutes: {
+		description:
+			"Minutes of inactivity before an unused background browser tab is automatically unloaded when browserTabKeepAlive is 'idle'.",
+		type: 'number',
+		default: 15,
 		category: 'editor',
 	},
 	designModeCollapsePanels: {

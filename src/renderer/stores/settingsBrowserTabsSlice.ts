@@ -30,6 +30,11 @@ const TAB_PLACEMENTS = ['end', 'after-current'] as const;
 type TabPlacement = (typeof TAB_PLACEMENTS)[number];
 const hydrateTabPlacement = asEnum(TAB_PLACEMENTS);
 
+export const BROWSER_TAB_KEEP_ALIVE_MODES = ['idle', 'off', 'recent', 'all'] as const;
+export type BrowserTabKeepAliveMode = (typeof BROWSER_TAB_KEEP_ALIVE_MODES)[number];
+const hydrateBrowserTabKeepAlive = asEnum(BROWSER_TAB_KEEP_ALIVE_MODES);
+export const DEFAULT_BROWSER_TAB_KEEP_ALIVE_IDLE_MINUTES = 15;
+
 const browserTabsSettings = createPersistedSettings({
 	showBrowserTabDomain: true,
 	showTabCountBadge: true,
@@ -54,9 +59,14 @@ const browserTabsSettings = createPersistedSettings({
 	// lands in the address bar ready for it. Users who want a landing page set one in Settings.
 	browserHomeUrl: DEFAULT_BROWSER_TAB_URL,
 	htmlDoubleClickOpensInBrowser: false,
-	browserTabKeepAlive: persistedSetting<'off' | 'recent' | 'all'>('off'),
+	browserTabKeepAlive: persistedSetting<BrowserTabKeepAliveMode>('idle', {
+		hydrate: hydrateBrowserTabKeepAlive,
+	}),
 	browserTabKeepAliveLimit: persistedSetting(10, {
 		sanitize: (value) => Math.max(1, Math.floor(value) || 1),
+	}),
+	browserTabKeepAliveIdleMinutes: persistedSetting(DEFAULT_BROWSER_TAB_KEEP_ALIVE_IDLE_MINUTES, {
+		sanitize: (value) => Math.min(240, Math.max(1, Math.floor(value) || 1)),
 	}),
 	// On: Design Mode folds the Left Bar and Right Bar away while it is up so the
 	// page does not trip its mobile breakpoint on a laptop screen.
