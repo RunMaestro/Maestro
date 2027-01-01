@@ -50,8 +50,14 @@ const READ_ONLY_CHANNELS = new Set([
 	'acappella:input-devices',
 	'acappella:last-turn',
 	'acappella:voice-studio-status',
+	'browser:relayFrame',
 	'cross-agent:consultBudget',
 	'plugins:contributions',
+	'devServer:detect',
+	'devServer:getLogs',
+	'devServer:list',
+	'selfImprove:aiSearch',
+	'selfImprove:getState',
 	'agentRun:events',
 	'agentRun:show',
 	'campaign:show',
@@ -234,6 +240,13 @@ const BACKGROUND_CHANNELS = new Set([
 	'federation:reconnect',
 	// Asks for the answer of a turn already started, again and again.
 	'federation:turnWait',
+	// Remote browser viewport, live-site, and tunnel lifecycle (re-established automatically on reconnect).
+	'browser:relayOpen',
+	'browser:relayClose',
+	'browser:liveOpen',
+	'browser:liveClose',
+	'browser:tunnelPrepare',
+	'browser:tunnelRetry',
 ]);
 
 /**
@@ -250,6 +263,10 @@ const UNPROMPTED_SUBMISSION_CHANNELS = new Set([
 	'ompWorkbench:closeWarmSession',
 	// Hands-on time, added on every visibility change. Not idempotent: never replay it.
 	'settings:addTotalActiveTimeMs',
+	// Transient remote-browser viewport input/navigation; never auto-replayed, and the
+	// live viewport reflects whether it landed without needing a sticky banner.
+	'browser:relayInput',
+	'browser:relayAction',
 ]);
 
 /**
@@ -301,18 +318,54 @@ function showSubmissionNotice(message: string): void {
 			notice = document.createElement('div');
 			notice.id = 'maestro-submission-notice';
 			notice.setAttribute('role', 'alert');
-			notice.style.cssText =
-				'position:fixed;bottom:12px;left:12px;right:12px;z-index:100000;background:#713f12;color:white;padding:12px;border:1px solid #facc15;border-radius:6px';
+			Object.assign(notice.style, {
+				position: 'fixed',
+				top: '12px',
+				right: '12px',
+				maxWidth: '420px',
+				zIndex: '100000',
+				display: 'flex',
+				alignItems: 'flex-start',
+				gap: '10px',
+				background: 'rgba(36, 24, 12, 0.95)',
+				backdropFilter: 'blur(10px)',
+				color: '#fef3c7',
+				padding: '10px 12px',
+				border: '1px solid rgba(250, 204, 21, 0.38)',
+				borderRadius: '10px',
+				boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
+				fontFamily: 'system-ui, -apple-system, sans-serif',
+				fontSize: '12px',
+				lineHeight: '1.45',
+			});
 			document.body.appendChild(notice);
 		}
-		notice.replaceChildren(document.createTextNode(message + ' '));
+		const text = document.createElement('span');
+		Object.assign(text.style, {
+			flex: '1',
+			minWidth: '0',
+			wordBreak: 'break-word',
+		});
+		text.textContent = message;
 		const dismiss = document.createElement('button');
+		dismiss.type = 'button';
 		dismiss.textContent = 'Dismiss';
+		Object.assign(dismiss.style, {
+			flexShrink: '0',
+			background: 'rgba(250, 204, 21, 0.16)',
+			color: '#fde68a',
+			border: '1px solid rgba(250, 204, 21, 0.35)',
+			borderRadius: '6px',
+			padding: '3px 8px',
+			fontSize: '11px',
+			fontWeight: '600',
+			cursor: 'pointer',
+		});
 		dismiss.onclick = () => {
 			writeClientViewState(UNCERTAIN_SUBMISSION_KEY, '');
 			notice?.remove();
 		};
-		notice.appendChild(dismiss);
+		notice.replaceChildren(text, dismiss);
 	};
 	if (document.body) render();
 	else document.addEventListener('DOMContentLoaded', render, { once: true });
@@ -585,7 +638,11 @@ class BridgeClient {
 		setConnectionState('connecting');
 		try {
 			const notice = readClientViewState(UNCERTAIN_SUBMISSION_KEY);
-			if (notice) showSubmissionNotice(notice);
+			if (notice && !notice.includes('browser:relay')) {
+				showSubmissionNotice(notice);
+			} else if (notice) {
+				writeClientViewState(UNCERTAIN_SUBMISSION_KEY, '');
+			}
 		} catch {
 			/* Storage may be disabled. */
 		}

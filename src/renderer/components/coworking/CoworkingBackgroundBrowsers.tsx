@@ -18,6 +18,7 @@ import { useCoworkingBackgroundBrowserStore } from '../../stores/coworkingBackgr
 import { useSessionStore, updateSessionWith, selectActiveSession } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { normalizeBrowserTabUpdates } from '../../hooks/tabs/internal/browserTabHelpers';
+import { isBrowserTabMountedInMainPanel } from '../../hooks/browser/useBrowserTabMounting';
 
 export function CoworkingBackgroundBrowsers({ theme }: { theme: Theme }) {
 	const mounts = useCoworkingBackgroundBrowserStore((s) => s.mounts);
@@ -64,7 +65,9 @@ export function CoworkingBackgroundBrowsers({ theme }: { theme: Theme }) {
 		);
 	}, [enabled, sessions, pruneMounts]);
 
-	const visibleMounts = mounts.filter((m) => m.sessionId !== activeSessionId);
+	const visibleMounts = mounts.filter(
+		(m) => m.sessionId !== activeSessionId && !isBrowserTabMountedInMainPanel(m.tabUuid)
+	);
 	if (!enabled || visibleMounts.length === 0) return null;
 
 	return (

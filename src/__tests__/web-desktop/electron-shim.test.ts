@@ -1377,3 +1377,54 @@ describe('links from the browser', () => {
 		}
 	});
 });
+
+describe('browser relay channels and submission notice placement', () => {
+	it.each([
+		'browser:relayFrame',
+		'browser:relayOpen',
+		'browser:relayClose',
+		'browser:relayInput',
+		'browser:relayAction',
+	])('does not raise a submission notice when %s loses connection mid-flight', async (channel) => {
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', {
+			data: JSON.stringify({ type: 'connected', bridgeEpoch: 'run-relay' }),
+		});
+		document.getElementById('maestro-submission-notice')?.remove();
+
+		const pending = ipcRenderer.invoke(channel, 'lease-1');
+		const settled = pending.catch(() => {});
+		await Promise.resolve();
+		socket.emit('close', { code: 1006 });
+		await settled;
+
+		expect(document.getElementById('maestro-submission-notice')).toBeNull();
+	});
+
+	it('renders genuine submission uncertainty notices as a compact top-right toast', async () => {
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', {
+			data: JSON.stringify({ type: 'connected', bridgeEpoch: 'run-toast' }),
+		});
+		document.getElementById('maestro-submission-notice')?.remove();
+
+		const pending = ipcRenderer.invoke('process:spawn', {});
+		const rejected = expect(pending).rejects.toThrow('Submission uncertainty');
+		await Promise.resolve();
+		socket.emit('close', { code: 1006 });
+		await rejected;
+
+		const notice = document.getElementById('maestro-submission-notice');
+		expect(notice).not.toBeNull();
+		expect(notice?.style.top).toBe('12px');
+		expect(notice?.style.right).toBe('12px');
+		expect(notice?.style.bottom).toBe('');
+		expect(notice?.style.maxWidth).toBe('420px');
+		expect(notice?.textContent).toContain('process:spawn');
+		expect(notice?.querySelector('button')?.textContent).toBe('Dismiss');
+	});
+});

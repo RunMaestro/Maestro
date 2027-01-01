@@ -712,7 +712,7 @@ export const RightPanel = memo(
 				{/* Tab Header */}
 				{/* `data-panel-header` is a styling hook only (studio.css). */}
 				<div
-					className="flex border-b h-16"
+					className="flex border-b h-11"
 					style={{ borderColor: theme.colors.border }}
 					data-panel-header
 				>

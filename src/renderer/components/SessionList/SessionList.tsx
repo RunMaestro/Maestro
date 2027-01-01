@@ -35,7 +35,11 @@ import {
 	PanelLeftClose,
 	MonitorDown,
 	Unlink2,
+	MessageCircle,
+	Copy,
+	Check,
 } from 'lucide-react';
+import { openOrCreateQuickChat } from '../../utils/quickChat';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { HamburgerDropdown } from './HamburgerDropdown';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
@@ -67,6 +71,8 @@ import { canSetGroupParent, removeGroupAndPromoteChildren } from '../../../share
 import { orderLeftBarGroups } from '../../utils/leftBarOrder';
 import { resolveGroupAppearance } from '../ui/groupAppearanceOptions';
 import { SafeSvgIcon } from '../ui/SafeSvgIcon';
+import { HeaderNavControls } from '../ui/HeaderNavControls';
+import { shouldShowAppTitleStrip } from '../../utils/appTitleStrip';
 import { getBadgeForTime } from '../../constants/conductorBadges';
 import { COLORBLIND_STATUS_COLORS } from '../../constants/colorblindPalettes';
 import { getConnectingColor } from '../../utils/theme';
@@ -486,6 +492,7 @@ function SessionListInner(props: SessionListProps) {
 	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
 	const groupsPlusEnabled = useSettingsStore(selectGroupsPlusEnabled);
 	const pianolaSession = useMemo(() => sessions.find((x) => x.isPianola), [sessions]);
+	const quickChatSession = useMemo(() => sessions.find((x) => x.isQuickChat), [sessions]);
 	// The agents the Left Bar may surface: drops a dormant Pianola agent (its
 	// Encore flag is off) so header tells - busy wand, unread bell dot, the
 	// "no agents" state, the group-chat agent count - never react to it.
@@ -639,6 +646,16 @@ function SessionListInner(props: SessionListProps) {
 
 	const groupChats = useGroupChatStore((s) => s.groupChats);
 	const activeGroupChatId = useGroupChatStore((s) => s.activeGroupChatId);
+	const isQuickChatActive =
+		Boolean(quickChatSession) && activeSessionId === quickChatSession?.id && !activeGroupChatId;
+	const quickChatBusy = Boolean(
+		quickChatSession &&
+		(quickChatSession.state === 'busy' || quickChatSession.aiTabs?.some((t) => t.state === 'busy'))
+	);
+	const quickChatUnread = Boolean(
+		quickChatSession && !isQuickChatActive && quickChatSession.aiTabs?.some((t) => t.hasUnread)
+	);
+	const quickChatTabCount = quickChatSession?.aiTabs?.length ?? 0;
 	const groupChatState = useGroupChatStore((s) => s.groupChatState);
 	const participantStates = useGroupChatStore((s) => s.participantStates);
 	const groupChatStates = useGroupChatStore((s) => s.groupChatStates);
@@ -2447,6 +2464,55 @@ function SessionListInner(props: SessionListProps) {
 
 	const statusIconClass = leftSidebarOpen ? HEADER_ICON_CLASS : STATUS_CELL_CLASS;
 
+	const [liveUrlCopied, setLiveUrlCopied] = useState(false);
+	const liveUrlCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	useEffect(() => {
+		return () => {
+			if (liveUrlCopiedTimerRef.current) {
+				clearTimeout(liveUrlCopiedTimerRef.current);
+			}
+		};
+	}, []);
+
+	const handleQuickCopyLiveUrl = useCallback(async () => {
+		if (!isLiveMode) return;
+		try {
+			const [liveNamedTunnel, liveStableLink, liveTunnelStatus] = await Promise.all([
+				namedTunnel
+					? Promise.resolve(namedTunnel)
+					: (window.maestro?.tunnel?.getNamedTunnel?.().catch(() => null) ?? Promise.resolve(null)),
+				stableLink
+					? Promise.resolve(stableLink)
+					: (window.maestro?.tunnel?.getStableLink?.().catch(() => null) ?? Promise.resolve(null)),
+				tunnelUrl
+					? Promise.resolve({ isRunning: true, url: tunnelUrl })
+					: (window.maestro?.tunnel?.getStatus?.().catch(() => null) ?? Promise.resolve(null)),
+			]);
+
+			const preferredUrl =
+				liveStableLink?.url && !liveNamedTunnel
+					? liveStableLink.url
+					: liveTunnelStatus?.isRunning && liveTunnelStatus.url
+						? liveTunnelStatus.url
+						: webInterfaceUrl;
+
+			if (!preferredUrl) return;
+			const ok = await safeClipboardWrite(preferredUrl);
+			if (ok) {
+				setLiveUrlCopied(true);
+				if (liveUrlCopiedTimerRef.current) {
+					clearTimeout(liveUrlCopiedTimerRef.current);
+				}
+				liveUrlCopiedTimerRef.current = setTimeout(() => {
+					setLiveUrlCopied(false);
+				}, 1800);
+			}
+		} catch {
+			// Best-effort clipboard copy.
+		}
+	}, [isLiveMode, namedTunnel, stableLink, tunnelUrl, webInterfaceUrl]);
+
 	// The LIVE toggle and its overlay, drawn in the header or in the collapsed
 	// rail's status strip. Hidden in the web-desktop bundle, where toggling it would kill the
 	// webserver the user's browser is currently connected to.
@@ -2454,8 +2520,8 @@ function SessionListInner(props: SessionListProps) {
 		<div
 			className={
 				studio
-					? 'ml-2 relative z-10'
-					: `relative flex ${leftSidebarOpen ? 'shrink-0' : 'min-w-0 flex-1'}`
+					? 'ml-2 relative z-10 flex items-center gap-1'
+					: `relative flex items-center gap-1 ${leftSidebarOpen ? 'shrink-0' : 'min-w-0 flex-1'}`
 			}
 			ref={liveOverlayRef}
 			data-tour="remote-control"
@@ -2477,7 +2543,13 @@ function SessionListInner(props: SessionListProps) {
 									? 'bg-green-500/20 text-green-500 hover:bg-green-500/30'
 									: 'text-gray-500 hover:bg-white/10'
 							}`
-						: `${statusIconClass} ${isLiveMode ? 'text-green-500' : 'text-gray-500'}`
+						: leftSidebarOpen
+							? `flex items-center gap-1 px-2 py-1 rounded text-2xs font-bold transition-colors ${
+									isLiveMode
+										? 'bg-green-500/20 text-green-500 hover:bg-green-500/30'
+										: 'text-gray-500 hover:bg-white/10'
+								}`
+							: `${statusIconClass} ${isLiveMode ? 'text-green-500' : 'text-gray-500'}`
 				}
 				aria-label={studio ? undefined : isLiveMode ? 'Web interface on' : 'Web interface off'}
 				title={
@@ -2496,6 +2568,30 @@ function SessionListInner(props: SessionListProps) {
 				)}
 				{studio && headerForm.liveLabel && (isLiveMode ? 'Live' : 'Web')}
 			</button>
+
+			{isLiveMode && leftSidebarOpen && (
+				<button
+					type="button"
+					onClick={(e) => {
+						e.stopPropagation();
+						void handleQuickCopyLiveUrl();
+					}}
+					className={
+						studio
+							? 'flex items-center justify-center self-stretch px-1.5 rounded bg-green-500/20 text-green-500 hover:bg-green-500/30 transition-colors'
+							: 'flex items-center justify-center self-stretch px-1.5 rounded bg-green-500/20 text-green-500 hover:bg-green-500/30 transition-colors'
+					}
+					title={liveUrlCopied ? 'Copied Live URL!' : 'Copy Live URL'}
+					aria-label="Copy Live URL"
+					data-testid="live-copy-url-btn"
+				>
+					{liveUrlCopied ? (
+						<Check className="w-3.5 h-3.5" strokeWidth={2.2} />
+					) : (
+						<Copy className="w-3.5 h-3.5" strokeWidth={2} />
+					)}
+				</button>
+			)}
 
 			{/* LIVE Overlay with URL and QR Code */}
 			{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
@@ -2558,7 +2654,7 @@ function SessionListInner(props: SessionListProps) {
 			data-panel="left"
 			data-collapsed={leftSidebarOpen ? 'false' : 'true'}
 			data-hidden={leftSidebarHidden ? 'true' : 'false'}
-			className={`chrome-sheen border-r flex flex-col shrink-0 ${sidebarTransitionClass} outline-none relative z-20 maestro-side-panel maestro-side-panel--left`}
+			className={`${studio ? 'chrome-sheen border-r ' : ''}flex flex-col shrink-0 ${sidebarTransitionClass} outline-none relative z-20 maestro-side-panel maestro-side-panel--left`}
 			style={
 				{
 					width: leftSidebarOpen ? `${leftSidebarWidthState}px` : '64px',
@@ -2615,6 +2711,16 @@ function SessionListInner(props: SessionListProps) {
 				}
 			}}
 		>
+			{/* Vertical right divider that fades cleanly to transparent at the top */}
+			{!studio && (
+				<div
+					className="pointer-events-none absolute top-0 bottom-0 right-0 w-px z-30"
+					style={{
+						background: `linear-gradient(180deg, transparent 0px, ${theme.colors.border} 64px, ${theme.colors.border} 100%)`,
+					}}
+				/>
+			)}
+
 			{/* Resize Handle */}
 			{leftSidebarOpen && (
 				<div
@@ -2625,146 +2731,207 @@ function SessionListInner(props: SessionListProps) {
 
 			{/* Branding Header */}
 			<div
-				className="p-4 border-b flex items-center justify-between h-16 shrink-0 relative z-20"
+				className="px-3 border-b flex items-center justify-between h-11 shrink-0 relative z-20"
 				// Styling hook only (studio.css).
 				data-panel-header
-				style={{ borderColor: theme.colors.border }}
+				style={{
+					borderColor: theme.colors.border,
+					backgroundImage:
+						!studio && theme.mode !== 'light'
+							? 'linear-gradient(180deg, rgba(139, 92, 246, 0.05) 0%, rgba(139, 92, 246, 0) 100%)'
+							: undefined,
+				}}
 			>
+				{/* Continuous luminous cosmic bottom hairline matching MainPanelHeader */}
+				{!studio && theme.mode !== 'light' && (
+					<div
+						className="pointer-events-none absolute inset-x-0 bottom-0 h-px transition-opacity duration-500"
+						style={{
+							background:
+								'linear-gradient(90deg, transparent 0%, rgba(168, 85, 247, 0.45) 45%, rgba(168, 85, 247, 0.52) 100%)',
+							opacity: isAnyBusy ? 0.9 : 0.45,
+						}}
+					/>
+				)}
 				{leftSidebarOpen ? (
-					<>
-						{/* Three zones, left to right: identity, indicators, menu. The
-						    indicator band is the flexible one, so it centers itself in
-						    whatever the other two leave behind and reads as its own group
-						    rather than as a tail on the wordmark.
+					studio ? (
+						<>
+							{/* Three zones, left to right: identity, indicators, menu. The
+							    indicator band is the flexible one, so it centers itself in
+							    whatever the other two leave behind and reads as its own group
+							    rather than as a tail on the wordmark.
 
-						    This row neither wraps nor scrolls, and nothing in it shrinks,
-						    so too much content overflows the measured element and
-						    `useSidebarHeaderForm` drops the next label. The menu stays
-						    outside that element: its open dropdown would count as overflow. */}
-						<div ref={headerRowRef} className="flex flex-1 items-center gap-2 min-w-0">
-							<div className="flex items-center gap-2 shrink-0">
-								<button
-									type="button"
-									onClick={() => {
-										if (sessions.length > 0) {
-											openCommandPalette('agents');
-										}
-									}}
-									className="flex items-center justify-center rounded hover:bg-white/10 transition-colors p-0.5 -m-0.5"
-									title="Switch agent"
-									aria-label="Switch agent"
+							    This row neither wraps nor scrolls, and nothing in it shrinks,
+							    so too much content overflows the measured element and
+							    `useSidebarHeaderForm` drops the next label. The menu stays
+							    outside that element: its open dropdown would count as overflow. */}
+							<div ref={headerRowRef} className="flex flex-1 items-center gap-2 min-w-0">
+								<div className="flex items-center gap-2 shrink-0">
+									<button
+										type="button"
+										onClick={() => {
+											if (sessions.length > 0) {
+												openCommandPalette('agents');
+											}
+										}}
+										className="flex items-center justify-center rounded hover:bg-white/10 transition-colors p-0.5 -m-0.5"
+										title="Switch agent"
+										aria-label="Switch agent"
+									>
+										<BusyWand
+											busy={isAnyBusy}
+											profiling={profilingActive}
+											sizeClass="w-5 h-5"
+											color={theme.colors.textMain}
+										/>
+									</button>
+									{headerForm.wordmark && (
+										<Wordmark
+											as="h1"
+											className="text-lg shrink-0 whitespace-nowrap"
+											style={{ color: theme.colors.textMain }}
+										/>
+									)}
+								</div>
+
+								{/* Indicator band. `flex-1` is what centers it: it takes the space
+								    the identity and menu zones do not, and centers its contents in
+								    that. Anything status-shaped added to the header belongs here,
+								    not beside the wordmark. No `min-w-0`: the band must overflow the row,
+								    not its own box, for the row to be measured. */}
+								<div
+									data-testid="sidebar-header-indicators"
+									className="flex flex-1 items-center justify-center gap-2"
 								>
-									<BusyWand
-										busy={isAnyBusy}
-										profiling={profilingActive}
-										sizeClass="w-5 h-5"
-										color={studio ? theme.colors.textMain : theme.colors.accent}
+									{statusIcons}
+									{headerForm.trophy && <AchievementBadgeButton theme={theme} />}
+									<AgentModalButton theme={theme} className={STUDIO_ICON_CLASS} />
+									<CueDecisionIndicator
+										theme={theme}
+										count={cueDecisionCount}
+										className={STUDIO_ICON_CLASS}
 									/>
-								</button>
-								{headerForm.wordmark && (
-									<Wordmark
-										as="h1"
-										className="text-lg shrink-0 whitespace-nowrap"
-										style={{ color: theme.colors.textMain }}
-									/>
+									<NowPlayingIndicator theme={theme} compact={!headerForm.nowPlayingLabel} />
+									<ThroughputGaugeDockedPill theme={theme} />
+									{liveToggle}
+									{notificationCenterEnabled && <NotificationCenter theme={theme} />}
+								</div>
+							</div>
+							<div className="flex items-center shrink-0">
+								{/* Hamburger Menu */}
+								<div className="relative z-30" ref={menuRef} data-tour="hamburger-menu">
+									<GhostIconButton
+										onClick={() => setMenuOpen(!menuOpen)}
+										padding="p-2"
+										title="Menu"
+										color={theme.colors.textDim}
+									>
+										{isXs ? <MoreHorizontal className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+									</GhostIconButton>
+									{/* Menu Overlay */}
+									{menuOpen && (
+										<HamburgerDropdown
+											theme={theme}
+											isPhone={isPhone}
+											onClose={() => setMenuOpen(false)}
+											dataTour="hamburger-menu-contents"
+										>
+											<HamburgerMenuContent
+												theme={theme}
+												onNewAgentSession={onNewAgentSession}
+												onCreateNewGroup={
+													!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined
+												}
+												openWizard={openWizard}
+												startTour={startTour}
+												setMenuOpen={setMenuOpen}
+												openFeedback={props.openFeedback}
+											/>
+										</HamburgerDropdown>
+									)}
+								</div>
+								{!isXs && (
+									<GhostIconButton
+										onClick={() => setLeftSidebarOpen(false)}
+										disabled={liveSessions.length === 0}
+										padding="p-2"
+										title={`Collapse Sidebar${shortcutSuffix(shortcuts.toggleSidebar?.keys)}`}
+										ariaLabel="Collapse Sidebar"
+										color={theme.colors.textDim}
+									>
+										<PanelLeftClose className="w-4 h-4" />
+									</GhostIconButton>
+								)}
+								{isXs && (
+									<button
+										type="button"
+										onClick={() => setLeftSidebarOpen(false)}
+										aria-label="Close sidebar"
+										title="Close sidebar"
+										className="flex h-10 w-10 items-center justify-center rounded-full transition-colors active:bg-white/10"
+										style={{ color: theme.colors.textDim }}
+									>
+										<X className="w-4 h-4" />
+									</button>
 								)}
 							</div>
+						</>
+					) : (
+						<>
+							{/* Left zone: hamburger menu and Agents section title. */}
+							<div className="flex items-center gap-2 shrink-0">
+								<div className="relative z-30" ref={menuRef} data-tour="hamburger-menu">
+									<GhostIconButton
+										onClick={() => setMenuOpen(!menuOpen)}
+										padding="p-2"
+										title="Menu"
+										color={theme.colors.textDim}
+									>
+										<Menu className="w-4 h-4" />
+									</GhostIconButton>
+									{menuOpen && (
+										<HamburgerDropdown
+											theme={theme}
+											isPhone={isPhone}
+											onClose={() => setMenuOpen(false)}
+											dataTour="hamburger-menu-contents"
+										>
+											<HamburgerMenuContent
+												theme={theme}
+												onNewAgentSession={onNewAgentSession}
+												onCreateNewGroup={
+													!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined
+												}
+												openWizard={openWizard}
+												startTour={startTour}
+												setMenuOpen={setMenuOpen}
+											/>
+										</HamburgerDropdown>
+									)}
+								</div>
+								<h1
+									className="text-sm font-semibold tracking-tight shrink-0 whitespace-nowrap"
+									style={{ color: theme.colors.textMain }}
+								>
+									Agents
+								</h1>
+							</div>
 
-							{/* Indicator band. `flex-1` is what centers it: it takes the space
-							    the identity and menu zones do not, and centers its contents in
-							    that. Anything status-shaped added to the header belongs here,
-							    not beside the wordmark. No `min-w-0`: the band must overflow the row,
-							    not its own box, for the row to be measured. */}
+							{/* Indicator band: centers status indicators in remaining header width */}
 							<div
 								data-testid="sidebar-header-indicators"
-								className="flex flex-1 items-center justify-center gap-2"
+								className="flex flex-1 items-center justify-center gap-2 min-w-0"
 							>
-								{statusIcons}
-								{studio && (
-									<>
-										{headerForm.trophy && <AchievementBadgeButton theme={theme} />}
-										<AgentModalButton theme={theme} className={STUDIO_ICON_CLASS} />
-										<CueDecisionIndicator
-											theme={theme}
-											count={cueDecisionCount}
-											className={STUDIO_ICON_CLASS}
-										/>
-									</>
-								)}
-								{/* Now playing - only while the floating player is hidden, so the
-								    user can always see that audio is coming from Maestro and get
-								    the widget back with one click. Sheds its label on a narrow
-								    sidebar. */}
 								<NowPlayingIndicator theme={theme} compact={!headerForm.nowPlayingLabel} />
-								{/* Docked Throughput Gauge - self-gating (Encore flag on and
-								    docked). Hover peeks at the reading, click floats the card. */}
 								<ThroughputGaugeDockedPill theme={theme} />
-								{studio && liveToggle}
-								{/* Notification Center bell (Encore Feature). App-wide history, so it
-								    lives with the other global indicators, not in an agent's header. */}
 								{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 							</div>
-						</div>
-						<div className="flex items-center shrink-0">
-							{/* Hamburger Menu */}
-							<div className="relative z-30" ref={menuRef} data-tour="hamburger-menu">
-								<GhostIconButton
-									onClick={() => setMenuOpen(!menuOpen)}
-									padding="p-2"
-									title="Menu"
-									color={theme.colors.textDim}
-								>
-									{studio && isXs ? (
-										<MoreHorizontal className="w-4 h-4" />
-									) : (
-										<Menu className="w-4 h-4" />
-									)}
-								</GhostIconButton>
-								{/* Menu Overlay */}
-								{menuOpen && (
-									<HamburgerDropdown
-										theme={theme}
-										isPhone={isPhone}
-										onClose={() => setMenuOpen(false)}
-										dataTour="hamburger-menu-contents"
-									>
-										<HamburgerMenuContent
-											theme={theme}
-											onNewAgentSession={onNewAgentSession}
-											openWizard={openWizard}
-											startTour={startTour}
-											setMenuOpen={setMenuOpen}
-											openFeedback={studio ? props.openFeedback : undefined}
-										/>
-									</HamburgerDropdown>
-								)}
-							</div>
-							{studio && !isXs && (
-								<GhostIconButton
-									onClick={() => setLeftSidebarOpen(false)}
-									disabled={liveSessions.length === 0}
-									padding="p-2"
-									title={`Collapse Sidebar${shortcutSuffix(shortcuts.toggleSidebar?.keys)}`}
-									ariaLabel="Collapse Sidebar"
-									color={theme.colors.textDim}
-								>
-									<PanelLeftClose className="w-4 h-4" />
-								</GhostIconButton>
-							)}
-							{studio && isXs && (
-								<button
-									type="button"
-									onClick={() => setLeftSidebarOpen(false)}
-									aria-label="Close sidebar"
-									title="Close sidebar"
-									className="flex h-10 w-10 items-center justify-center rounded-full transition-colors active:bg-white/10"
-									style={{ color: theme.colors.textDim }}
-								>
-									<X className="w-4 h-4" />
-								</button>
-							)}
-						</div>
-					</>
+							{!shouldShowAppTitleStrip({
+								isMobileLandscape: false,
+								useNativeTitleBar: useSettingsStore.getState().useNativeTitleBar,
+							}) && <HeaderNavControls theme={theme} compact />}
+						</>
+					)
 				) : (
 					// The collapsed rail carries no media pill and no docked gauge. The
 					// rail is an icon strip for agents; both are restored by expanding
@@ -2938,6 +3105,110 @@ function SessionListInner(props: SessionListProps) {
 									))}
 								</select>
 							</label>
+						)}
+
+						{/* PINNED QUICK CHAT - one-click lightweight scratchpad for temporary
+						    questions & ad-hoc chats, separate from persistent project agents. */}
+						{!studio && !isSecondaryWindow && (
+							<div className="px-3 mb-2">
+								<div
+									data-testid="quick-chat-pinned-row"
+									className="group relative flex items-center gap-2 rounded-lg border pl-3 pr-[11px] py-2 transition-all cursor-pointer"
+									style={{
+										backgroundColor: isQuickChatActive
+											? `color-mix(in srgb, ${theme.colors.accent} 18%, ${theme.colors.bgActivity})`
+											: `color-mix(in srgb, ${theme.colors.bgActivity} 55%, transparent)`,
+										borderColor: isQuickChatActive
+											? `${theme.colors.accent}70`
+											: theme.colors.border,
+										boxShadow: isQuickChatActive
+											? `inset 2px 0 0 ${theme.colors.accent}`
+											: undefined,
+									}}
+									onClick={(e) => {
+										e.stopPropagation();
+										void openOrCreateQuickChat();
+									}}
+									role="button"
+									tabIndex={0}
+									onKeyDown={(e) => {
+										if (e.key === 'Enter' || e.key === ' ') {
+											e.preventDefault();
+											e.stopPropagation();
+											void openOrCreateQuickChat();
+										}
+									}}
+									title="Open Quick Chat scratchpad (temporary questions without creating a project folder)"
+								>
+									<MessageCircle
+										className="w-3.5 h-3.5 shrink-0"
+										style={{
+											color: isQuickChatActive ? theme.colors.accent : theme.colors.textDim,
+										}}
+									/>
+									<span
+										className="text-xs font-medium truncate flex-1"
+										style={{ color: theme.colors.textMain }}
+									>
+										Quick Chat
+									</span>
+									{quickChatTabCount > 1 && (
+										<span
+											className="text-2xs px-1.5 py-0.5 rounded shrink-0 opacity-70"
+											style={{
+												backgroundColor: `${theme.colors.textDim}20`,
+												color: theme.colors.textDim,
+											}}
+										>
+											{quickChatTabCount}
+										</span>
+									)}
+									<button
+										type="button"
+										onClick={(e) => {
+											e.stopPropagation();
+											void openOrCreateQuickChat({ createFreshTab: true });
+										}}
+										className="p-0.5 rounded opacity-0 group-hover:opacity-75 hover:!opacity-100 hover:bg-white/10 transition-opacity shrink-0"
+										style={{ color: theme.colors.textDim }}
+										title="New temp chat tab"
+										aria-label="New temp chat tab"
+									>
+										<Plus className="w-3.5 h-3.5" />
+									</button>
+									{/* Status dot pinned at the exact same right inset as SessionItem rows */}
+									<div className="relative w-2 h-2 shrink-0">
+										{quickChatBusy && (
+											<span
+												className="absolute inset-0 rounded-full animate-ping"
+												style={{ backgroundColor: theme.colors.warning, opacity: 0.3 }}
+												aria-hidden="true"
+											/>
+										)}
+										<div
+											className="relative w-2 h-2 rounded-full"
+											style={{
+												backgroundColor: quickChatBusy
+													? theme.colors.warning
+													: theme.colors.success,
+												boxShadow: quickChatBusy ? `0 0 6px ${theme.colors.warning}60` : undefined,
+											}}
+											title={quickChatBusy ? 'Quick Chat is answering' : 'Quick Chat ready'}
+										/>
+										{quickChatUnread && !isQuickChatActive && (
+											<div
+												className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full"
+												style={{ backgroundColor: theme.colors.error }}
+												title="Unread Quick Chat reply"
+											/>
+										)}
+									</div>
+								</div>
+								<div
+									className="mt-2 border-t opacity-60"
+									style={{ borderColor: theme.colors.border }}
+								/>
+							</div>
 						)}
 
 						{/* PIANOLA - the single pinned manager agent, rendered as one clean row at
@@ -3554,21 +3825,31 @@ function SessionListInner(props: SessionListProps) {
 									)}
 								</div>
 								{!studio && !showUnreadAgentsOnly && !isSecondaryWindow && (
-									<div className="mt-3 px-3">
+									<div className="mt-4 px-3">
 										<button
 											type="button"
-											onClick={() => createNewGroup()}
-											className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
-											style={{
-												backgroundColor: theme.colors.accent + '20',
-												color: theme.colors.accent,
-												border: `1px solid ${theme.colors.accent}40`,
-											}}
-											title="Create new group"
-											data-new-group-action
+											onClick={() => addNewSession()}
+											className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:brightness-115 transition-all flex items-center justify-center gap-1"
+											style={
+												theme.mode === 'light'
+													? {
+															backgroundColor: theme.colors.accent + '20',
+															color: theme.colors.accent,
+															border: `1px solid ${theme.colors.accent}40`,
+														}
+													: {
+															background:
+																'linear-gradient(135deg, rgba(124, 58, 237, 0.28) 0%, rgba(147, 51, 234, 0.24) 55%, rgba(192, 38, 211, 0.24) 100%)',
+															color: '#ddd6fe',
+															border: '1px solid rgba(196, 181, 253, 0.36)',
+															boxShadow: '0 0 16px rgba(139, 92, 246, 0.18)',
+														}
+											}
+											title="Create new agent"
+											data-testid="flat-list-new-agent-btn"
 										>
 											<Plus className="w-3 h-3" />
-											<span>New Group</span>
+											<span>New Agent</span>
 										</button>
 									</div>
 								)}
@@ -3675,6 +3956,34 @@ function SessionListInner(props: SessionListProps) {
 										setUngroupedCollapsed(false)
 									)
 								)}
+								{!studio && !showUnreadAgentsOnly && !isSecondaryWindow && (
+									<div className="mt-3 px-3">
+										<button
+											type="button"
+											onClick={() => addNewSession()}
+											className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:brightness-115 transition-all flex items-center justify-center gap-1"
+											style={
+												theme.mode === 'light'
+													? {
+															backgroundColor: theme.colors.accent + '20',
+															color: theme.colors.accent,
+															border: `1px solid ${theme.colors.accent}40`,
+														}
+													: {
+															background:
+																'linear-gradient(135deg, rgba(124, 58, 237, 0.28) 0%, rgba(147, 51, 234, 0.24) 55%, rgba(192, 38, 211, 0.24) 100%)',
+															color: '#ddd6fe',
+															border: '1px solid rgba(196, 181, 253, 0.36)',
+															boxShadow: '0 0 16px rgba(139, 92, 246, 0.18)',
+														}
+											}
+											title="Create new agent"
+										>
+											<Plus className="w-3 h-3" />
+											<span>New Agent</span>
+										</button>
+									</div>
+								)}
 							</div>
 						) : !activeVirtualGrouping &&
 						  !isSecondaryWindow &&
@@ -3711,18 +4020,27 @@ function SessionListInner(props: SessionListProps) {
 								{!studio && (
 									<button
 										type="button"
-										onClick={() => createNewGroup()}
-										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
-										style={{
-											backgroundColor: theme.colors.accent + '20',
-											color: theme.colors.accent,
-											border: `1px solid ${theme.colors.accent}40`,
-										}}
-										title="Create new group"
-										data-new-group-action
+										onClick={() => addNewSession()}
+										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:brightness-115 transition-all flex items-center justify-center gap-1"
+										style={
+											theme.mode === 'light'
+												? {
+														backgroundColor: theme.colors.accent + '20',
+														color: theme.colors.accent,
+														border: `1px solid ${theme.colors.accent}40`,
+													}
+												: {
+														background:
+															'linear-gradient(135deg, rgba(124, 58, 237, 0.28) 0%, rgba(147, 51, 234, 0.24) 55%, rgba(192, 38, 211, 0.24) 100%)',
+														color: '#ddd6fe',
+														border: '1px solid rgba(196, 181, 253, 0.36)',
+														boxShadow: '0 0 16px rgba(139, 92, 246, 0.18)',
+													}
+										}
+										title="Create new agent"
 									>
 										<Plus className="w-3 h-3" />
-										<span>New Group</span>
+										<span>New Agent</span>
 									</button>
 								)}
 							</div>
@@ -3869,23 +4187,60 @@ function SessionListInner(props: SessionListProps) {
 					</div>
 				) : (
 					/* SIDEBAR CONTENT: SKINNY MODE */
-					<SkinnySidebar
-						theme={theme}
-						sortedSessions={railSessions}
-						projectThreads={renderStudioThreadsSection}
-						activeSessionId={activeSessionId}
-						groups={sortedGroups}
-						activeBatchSessionIds={activeBatchSessionIds}
-						contextWarningYellowThreshold={contextWarningYellowThreshold}
-						contextWarningRedThreshold={contextWarningRedThreshold}
-						getFileCount={getFileCount}
-						setActiveSessionId={setActiveSessionId}
-						handleContextMenu={handleContextMenu}
-						visibleSessions={visibleRailSessions}
-						showInitials={showLeftPanelCollapsedInitials}
-						statusOf={studio ? statusOf : undefined}
-						worktreeChildrenByParentId={sortedWorktreeChildrenByParentId}
-					/>
+					<div className="flex-1 flex flex-col min-h-0">
+						{!studio && !isSecondaryWindow && (
+							<div
+								className="flex flex-col items-center py-2 border-b shrink-0"
+								style={{ borderColor: theme.colors.border }}
+							>
+								<button
+									type="button"
+									onClick={(e) => {
+										e.stopPropagation();
+										void openOrCreateQuickChat();
+									}}
+									className="relative w-9 h-9 rounded-lg flex items-center justify-center transition-colors hover:bg-white/10"
+									style={{
+										backgroundColor: isQuickChatActive ? `${theme.colors.accent}28` : undefined,
+										color: isQuickChatActive ? theme.colors.accent : theme.colors.textDim,
+									}}
+									title="Quick Chat (temporary scratchpad)"
+									aria-label="Quick Chat"
+								>
+									<MessageCircle className="w-4 h-4" />
+									{quickChatBusy && (
+										<span
+											className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full animate-pulse"
+											style={{ backgroundColor: theme.colors.warning }}
+										/>
+									)}
+									{!quickChatBusy && quickChatUnread && (
+										<span
+											className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
+											style={{ backgroundColor: theme.colors.error }}
+										/>
+									)}
+								</button>
+							</div>
+						)}
+						<SkinnySidebar
+							theme={theme}
+							sortedSessions={railSessions.filter((s) => !s.isQuickChat)}
+							projectThreads={renderStudioThreadsSection}
+							activeSessionId={activeSessionId}
+							groups={sortedGroups}
+							activeBatchSessionIds={activeBatchSessionIds}
+							contextWarningYellowThreshold={contextWarningYellowThreshold}
+							contextWarningRedThreshold={contextWarningRedThreshold}
+							getFileCount={getFileCount}
+							setActiveSessionId={setActiveSessionId}
+							handleContextMenu={handleContextMenu}
+							visibleSessions={visibleRailSessions}
+							showInitials={showLeftPanelCollapsedInitials}
+							statusOf={studio ? statusOf : undefined}
+							worktreeChildrenByParentId={sortedWorktreeChildrenByParentId}
+						/>
+					</div>
 				)}
 			</div>
 
@@ -3908,6 +4263,15 @@ function SessionListInner(props: SessionListProps) {
 					showUnreadAgentsOnly={showUnreadAgentsOnly}
 					hasUnreadAgents={hasUnreadAgents}
 					addNewSession={addNewSession}
+					onSwitchAgent={() => {
+						if (sessions.length > 0) {
+							openCommandPalette('agents');
+						}
+					}}
+					isAnyBusy={isAnyBusy}
+					profilingActive={profilingActive}
+					liveControl={!studio ? liveToggle : undefined}
+					createNewGroup={!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined}
 					openFeedback={props.openFeedback}
 					toggleShowUnreadAgentsOnly={toggleShowUnreadAgentsOnly}
 				/>

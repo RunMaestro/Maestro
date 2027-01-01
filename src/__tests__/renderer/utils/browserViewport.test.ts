@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	computeBrowserViewportBox,
 	computeStreamedFrameBox,
+	streamedPixelRatio,
 } from '../../../renderer/utils/browserViewport';
 
 describe('computeBrowserViewportBox', () => {
@@ -125,5 +126,22 @@ describe('computeStreamedFrameBox', () => {
 		expect(
 			computeStreamedFrameBox({ width: 390, height: 700 }, { width: 0, height: 0 })
 		).toBeNull();
+	});
+});
+
+describe('streamedPixelRatio', () => {
+	it('asks for the screen ratio when the page is shown at its own size', () => {
+		expect(streamedPixelRatio(1.25, 390.4, 390)).toBe(1.25);
+		expect(streamedPixelRatio(3, 390, 390)).toBe(3);
+	});
+
+	it('asks for a light picture of a page shown small, and a sharp one as it grows', () => {
+		expect(streamedPixelRatio(3, 390, 1440)).toBe(1);
+		expect(streamedPixelRatio(3, 390 * 1.6, 1440)).toBe(1.5);
+		expect(streamedPixelRatio(3, 390 * 4, 1440)).toBe(2);
+	});
+
+	it('keeps the screen ratio before anything is measured', () => {
+		expect(streamedPixelRatio(2, 0, 1440)).toBe(2);
 	});
 });

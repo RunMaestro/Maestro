@@ -280,6 +280,7 @@ export function activeSessionChromeEquality(a: Session | null, b: Session | null
 		a.parentSessionId !== b.parentSessionId ||
 		a.isGitRepo !== b.isGitRepo ||
 		a.isPianola !== b.isPianola ||
+		a.isQuickChat !== b.isQuickChat ||
 		a.activeTabId !== b.activeTabId ||
 		a.activeFileTabId !== b.activeFileTabId ||
 		a.activeBrowserTabId !== b.activeBrowserTabId ||

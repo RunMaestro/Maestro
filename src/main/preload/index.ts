@@ -87,6 +87,8 @@ import { createContextTimelineApi } from './contextTimeline';
 import { createAgentRunApi } from './agentRun';
 import { createCoworkingApi } from './coworking';
 import { createBrowserSessionApi } from './browserSession';
+import { createDevServerApi } from './devServer';
+import { createSelfImproveApi } from './selfImprove';
 import { createWindowsApi } from './windows';
 import { createImagesApi } from './images';
 import { createVoiceApi } from './acappella';
@@ -354,6 +356,10 @@ export function createMaestroApi() {
 		agentRun: createAgentRunApi(),
 		// Coworking API (per-agent MCP installer + terminal registry sync)
 		coworking: createCoworkingApi(),
+		// Dev Server API (auto-detect/start/restart local dev sites)
+		devServer: createDevServerApi(),
+		// Recursive Self-Improvement Loop API
+		selfImprove: createSelfImproveApi(),
 		// Browser Session API (clear per-partition browsing data)
 		browserSession: createBrowserSessionApi(),
 

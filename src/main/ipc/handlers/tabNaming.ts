@@ -10,6 +10,9 @@
  */
 
 import { ipcMain } from 'electron';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import Store from 'electron-store';
 import type { AgentConfigsData } from '../../stores/types';
 import { generateUUID as uuidv4 } from '../../../shared/uuid';
@@ -46,6 +49,15 @@ import { buildAgentLaunchPlan } from '../../../shared/maestro-lib/launch/launch-
 import { getPrompt } from '../../prompt-manager';
 import { isWindows } from '../../../shared/platformDetection';
 import { truncateAtWordBoundary } from '../../../shared/formatters';
+import {
+	buildWorkspaceSuggestionPrompt,
+	deriveQuickAgentDefaults,
+	matchExistingFolderFromPrompt,
+	parseAgentWorkspaceSuggestion,
+	type AgentWorkspaceSuggestionRequest,
+	type AgentWorkspaceSuggestionResult,
+	type ExistingWorkspaceMatchRequest,
+} from '../../../shared/quickAgentDefaults';
 import type { ProcessManager } from '../../process-manager';
 import type { SafeSendFn } from '../../utils/safe-send';
 import { runLocalTask, type LocalTaskResult } from '../../local-models/task-router';
@@ -927,6 +939,7 @@ export async function generateTabName(
 }
 
 export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): void {
+	const { getProcessManager, getAgentDetector, agentConfigsStore, settingsStore } = deps;
 	logger.info('Registering tab naming IPC handlers', LOG_CONTEXT);
 	ipcMain.handle(
 		'tabNaming:generateTabName',
@@ -934,6 +947,384 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 			generateTabName(deps, config)
 		)
 	);
+
+	// Fast (~1ms, no AI spawn) local matcher that checks if the user's prompt
+	// directly names an existing folder in the base working directory, session
+	// roots, or common developer roots so the agent can start immediately inside it.
+	ipcMain.handle(
+		'tabNaming:matchExistingWorkspace',
+		withIpcErrorLogging(
+			handlerOpts('matchExistingWorkspace'),
+			async (config: ExistingWorkspaceMatchRequest): Promise<string | null> => {
+				const trimmedPrompt = (config.prompt ?? '').trim();
+				if (!trimmedPrompt) return null;
+				const homeDir = os.homedir();
+				const expandLocalTilde = (raw: string): string => {
+					const trimmed = raw.trim();
+					if (trimmed === '~') return homeDir;
+					if (trimmed.startsWith('~/')) return path.join(homeDir, trimmed.slice(2));
+					return trimmed;
+				};
+				const expandedBaseDir = expandLocalTilde(config.baseWorkingFolder || '~/Maestro');
+				const candidateFolders = collectCandidateWorkspaceFolders(
+					expandedBaseDir,
+					config.existingSessions,
+					homeDir
+				);
+				return matchExistingFolderFromPrompt(trimmedPrompt, candidateFolders);
+			}
+		)
+	);
+
+	// Suggest a clean agent name and working directory (matching existing local
+	// project folders when relevant, or generating a concise slug inside the
+	// user's base working folder) using a fast ephemeral AI turn.
+	ipcMain.handle(
+		'tabNaming:suggestAgentWorkspace',
+		withIpcErrorLogging(
+			handlerOpts('suggestAgentWorkspace'),
+			async (config: AgentWorkspaceSuggestionRequest): Promise<AgentWorkspaceSuggestionResult> => {
+				const homeDir = os.homedir();
+				const expandLocalTilde = (raw: string): string => {
+					const trimmed = raw.trim();
+					if (trimmed === '~') return homeDir;
+					if (trimmed.startsWith('~/')) return path.join(homeDir, trimmed.slice(2));
+					return trimmed;
+				};
+
+				const expandedBaseDir = expandLocalTilde(config.baseWorkingFolder || '~/Maestro');
+				const fallbackDerived = deriveQuickAgentDefaults({
+					prompt: config.prompt,
+					baseWorkingFolder: expandedBaseDir,
+					existingSessions: config.existingSessions,
+					homeDir,
+				});
+				const fallbackResult: AgentWorkspaceSuggestionResult = {
+					name: fallbackDerived.name,
+					workingDir: expandLocalTilde(fallbackDerived.workingDir),
+					matchedExisting: false,
+					source: 'fallback',
+				};
+
+				const trimmedPrompt = (config.prompt ?? '').trim();
+				if (!trimmedPrompt) {
+					return fallbackResult;
+				}
+
+				const candidateFolders = collectCandidateWorkspaceFolders(
+					expandedBaseDir,
+					config.existingSessions,
+					homeDir
+				);
+
+				const processManager = requireDependency(getProcessManager, 'Process manager');
+				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
+
+				const utilityAgentId = settingsStore.get('utilityAgentId', null) as string | null;
+				const utilityModelId = settingsStore.get('utilityModelId', null) as string | null;
+				const preferredTypes = Array.from(
+					new Set(
+						[utilityAgentId, config.agentType, 'claude-code', 'codex'].filter((id): id is string =>
+							Boolean(id)
+						)
+					)
+				);
+
+				let selectedAgent: Awaited<ReturnType<AgentDetector['getAgent']>> = null;
+				let effectiveAgentType = config.agentType;
+				for (const candidateType of preferredTypes) {
+					const found = await agentDetector.getAgent(candidateType);
+					if (found?.available) {
+						selectedAgent = found;
+						effectiveAgentType = candidateType;
+						break;
+					}
+				}
+				if (!selectedAgent) {
+					return fallbackResult;
+				}
+
+				const fullPrompt = buildWorkspaceSuggestionPrompt({
+					prompt: trimmedPrompt,
+					baseWorkingFolder: expandedBaseDir,
+					candidateFolders,
+					existingNames: config.existingSessions.map((s) => s.name),
+				});
+
+				const sessionId = `workspace-naming-${uuidv4()}`;
+				const WORKSPACE_NAMING_TIMEOUT_MS = TAB_NAMING_TIMEOUT_MS;
+				const workspaceCwd = fs.existsSync(expandedBaseDir) ? expandedBaseDir : os.tmpdir();
+
+				try {
+					const baseArgs = (selectedAgent.args ?? []).filter(
+						(arg) => arg !== '--dangerously-skip-permissions'
+					);
+					let finalArgs = buildAgentArgs(selectedAgent, {
+						baseArgs,
+						prompt: fullPrompt,
+						cwd: workspaceCwd,
+						readOnlyMode: true,
+						modelId:
+							utilityAgentId && effectiveAgentType === utilityAgentId
+								? (utilityModelId ?? undefined)
+								: undefined,
+					});
+
+					const cheapSettings = cheapTurnSettings(effectiveAgentType as ToolType);
+					const allConfigs = agentConfigsStore.get('configs', {});
+					const agentConfigValues = allConfigs[effectiveAgentType] || {};
+					const configResolution = applyAgentConfigOverrides(selectedAgent, finalArgs, {
+						agentConfigValues,
+						readOnlyMode: true,
+						sessionCustomModel: cheapSettings.model,
+						sessionCustomEffort: cheapSettings.effort,
+					});
+					finalArgs = configResolution.args;
+
+					if (selectedAgent.noToolsArgs?.length) {
+						finalArgs = [...finalArgs, ...selectedAgent.noToolsArgs];
+					}
+
+					const command = selectedAgent.path || selectedAgent.command;
+					const globalShellEnvVars = settingsStore.get('shellEnvVars', {}) as Record<
+						string,
+						string
+					>;
+					const customEnvVars =
+						agentConfigValues.customEnvVars && typeof agentConfigValues.customEnvVars === 'object'
+							? (agentConfigValues.customEnvVars as Record<string, string>)
+							: undefined;
+
+					const aiSuggestion = await new Promise<AgentWorkspaceSuggestionResult | null>(
+						(resolve) => {
+							let output = '';
+							let rawOutput = '';
+							let resolved = false;
+
+							const cleanup = () => {
+								clearTimeout(timeoutId);
+								clearInterval(earlyExtractIntervalId);
+								processManager.off('data', onData);
+								processManager.off('raw-stdout', onRawStdout);
+								processManager.off('exit', onExit);
+							};
+
+							const resolveWith = (
+								result: AgentWorkspaceSuggestionResult | null,
+								reason: string
+							) => {
+								if (resolved) return;
+								resolved = true;
+								cleanup();
+								logger.info(`Workspace naming ${reason}`, LOG_CONTEXT, {
+									sessionId,
+									suggestedName: result?.name ?? null,
+									suggestedDir: result?.workingDir ?? null,
+								});
+								try {
+									processManager.kill(sessionId);
+								} catch {
+									// Already exited.
+								}
+								resolve(result);
+							};
+
+							const parseContext = {
+								baseWorkingFolder: expandedBaseDir,
+								candidateFolders,
+								existingSessions: config.existingSessions,
+								homeDir,
+							};
+
+							const tryParse = () => {
+								if (rawOutput.trim()) {
+									const extractedRaw = extractAgentResponse(effectiveAgentType, rawOutput);
+									if (extractedRaw?.text) {
+										const parsed = parseAgentWorkspaceSuggestion(extractedRaw.text, parseContext);
+										if (parsed) return parsed;
+									}
+									const parsedRawDirect = parseAgentWorkspaceSuggestion(rawOutput, parseContext);
+									if (parsedRawDirect) return parsedRawDirect;
+								}
+								if (output.trim()) {
+									const parsedDirect = parseAgentWorkspaceSuggestion(output, parseContext);
+									if (parsedDirect) return parsedDirect;
+									const extracted = extractAgentResponse(effectiveAgentType, output);
+									if (extracted?.text) {
+										return parseAgentWorkspaceSuggestion(extracted.text, parseContext);
+									}
+								}
+								return null;
+							};
+
+							const timeoutId = setTimeout(() => {
+								const parsed = tryParse();
+								resolveWith(parsed, parsed ? 'resolved at timeout' : 'timed out');
+							}, WORKSPACE_NAMING_TIMEOUT_MS);
+
+							const earlyExtractIntervalId = setInterval(() => {
+								if (resolved || (!output.trim() && !rawOutput.trim())) return;
+								const early = tryParse();
+								if (early) {
+									resolveWith(early, 'resolved early from partial output');
+								}
+							}, 250);
+
+							const onData = (dataSessionId: string, data: string) => {
+								if (dataSessionId !== sessionId) return;
+								output += data;
+								if (!resolved && output.trim()) {
+									const early = tryParse();
+									if (early) {
+										resolveWith(early, 'resolved from data chunk');
+									}
+								}
+							};
+
+							const onRawStdout = (dataSessionId: string, data: string) => {
+								if (dataSessionId !== sessionId) return;
+								rawOutput += data;
+								if (!resolved && rawOutput.trim()) {
+									const early = tryParse();
+									if (early) {
+										resolveWith(early, 'resolved from raw stdout');
+									}
+								}
+							};
+
+							const onExit = (exitSessionId: string, code?: number) => {
+								if (exitSessionId !== sessionId || resolved) return;
+								if (code !== undefined && code !== 0) {
+									resolveWith(null, `failed (exit code ${code})`);
+									return;
+								}
+								resolveWith(tryParse(), `completed (exit code ${code})`);
+							};
+
+							processManager.on('data', onData);
+							processManager.on('raw-stdout', onRawStdout);
+							processManager.on('exit', onExit);
+
+							const sendPromptViaStdinRaw =
+								isWindows() && (selectedAgent.capabilities?.supportsPromptViaStdin ?? false);
+
+							try {
+								const spawned = processManager.spawn({
+									sessionId,
+									toolType: effectiveAgentType,
+									cwd: workspaceCwd,
+									command,
+									args: finalArgs,
+									prompt: fullPrompt,
+									shellEnvVars: globalShellEnvVars,
+									customEnvVars,
+									promptArgs: selectedAgent.promptArgs,
+									noPromptSeparator: selectedAgent.noPromptSeparator,
+									sendPromptViaStdinRaw,
+								});
+								if (spawned && spawned.success === false) {
+									resolveWith(null, 'spawn refused');
+								}
+							} catch (spawnErr) {
+								logger.warn('Workspace naming spawn failed', LOG_CONTEXT, {
+									sessionId,
+									error: String(spawnErr),
+								});
+								resolveWith(null, 'spawn failed');
+							}
+						}
+					);
+
+					return aiSuggestion ?? fallbackResult;
+				} catch (error) {
+					logger.warn('Workspace naming failed; falling back to heuristic', LOG_CONTEXT, {
+						sessionId,
+						error: String(error),
+					});
+					try {
+						processManager.kill(sessionId);
+					} catch {
+						// Ignore cleanup errors.
+					}
+					return fallbackResult;
+				}
+			}
+		)
+	);
+}
+
+const IGNORED_SCAN_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.cache', 'Library']);
+const COMMON_PROJECT_ROOTS = [
+	'dev',
+	'Dev',
+	'Projects',
+	'projects',
+	'code',
+	'Code',
+	'src',
+	'workspace',
+	'work',
+	'repos',
+	'git',
+];
+const MAX_CANDIDATE_FOLDERS = 100;
+
+function collectCandidateWorkspaceFolders(
+	baseWorkingFolder: string,
+	existingSessions: ReadonlyArray<{ name: string; cwd?: string }>,
+	homeDir: string
+): string[] {
+	const results: string[] = [];
+	const seen = new Set<string>();
+	const addDir = (dirPath: string) => {
+		if (results.length >= MAX_CANDIDATE_FOLDERS) return;
+		const key = dirPath.replace(/[/\\]+$/, '').toLowerCase();
+		if (seen.has(key)) return;
+		seen.add(key);
+		results.push(dirPath);
+	};
+
+	const scanRoots: string[] = [baseWorkingFolder];
+	for (const session of existingSessions) {
+		if (!session.cwd) continue;
+		try {
+			if (fs.existsSync(session.cwd) && fs.statSync(session.cwd).isDirectory()) {
+				addDir(session.cwd);
+				const parent = path.dirname(session.cwd);
+				if (parent && parent !== homeDir && parent !== path.parse(parent).root) {
+					scanRoots.push(parent);
+				}
+			}
+		} catch {
+			// Ignore unreadable session paths.
+		}
+	}
+
+	for (const rel of COMMON_PROJECT_ROOTS) {
+		scanRoots.push(path.join(homeDir, rel));
+	}
+
+	const scannedRoots = new Set<string>();
+	for (const root of scanRoots) {
+		if (results.length >= MAX_CANDIDATE_FOLDERS) break;
+		const rootKey = root.replace(/[/\\]+$/, '').toLowerCase();
+		if (scannedRoots.has(rootKey)) continue;
+		scannedRoots.add(rootKey);
+
+		try {
+			const entries = fs.readdirSync(root, { withFileTypes: true });
+			for (const entry of entries) {
+				if (results.length >= MAX_CANDIDATE_FOLDERS) break;
+				if (!entry.isDirectory()) continue;
+				if (entry.name.startsWith('.') || IGNORED_SCAN_DIRS.has(entry.name)) continue;
+				addDir(path.join(root, entry.name));
+			}
+		} catch {
+			// Directory may not exist yet - ignore.
+		}
+	}
+
+	return results;
 }
 
 /** Tokens a local naming turn may spend. `{"name": "..."}` is well under this. */

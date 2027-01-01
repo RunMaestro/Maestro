@@ -72,7 +72,7 @@ export function GroupChatHeader({
 	return (
 		<div
 			ref={rowRef}
-			className={`group-chat-header-container flex items-center justify-between gap-2 sm:gap-3 ${isPhone ? 'px-3 h-12' : 'px-6 h-16'} border-b shrink-0 overflow-hidden ${state !== 'idle' ? 'group-chat-header-busy' : ''}`}
+			className={`group-chat-header-container flex items-center justify-between gap-2 sm:gap-3 ${isPhone ? 'px-3 h-11' : 'px-4 h-11'} border-b shrink-0 overflow-hidden ${state !== 'idle' ? 'group-chat-header-busy' : ''}`}
 			style={{
 				backgroundColor: theme.colors.bgSidebar,
 				borderColor: theme.colors.border,

@@ -456,6 +456,15 @@ textarea::placeholder {
 	}
 }
 
+@keyframes maestro-indeterminate {
+	0% {
+		transform: translateX(-100%);
+	}
+	100% {
+		transform: translateX(250%);
+	}
+}
+
 /* Usage Dashboard - New data indicator animations */
 @keyframes pulse-fade {
 	0% {

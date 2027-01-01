@@ -1,4 +1,6 @@
+export { AutoOptimizeSection } from './AutoOptimizeSection';
 export { ConductorProfileSection } from './ConductorProfileSection';
+export { DefaultWorkingFolderSection } from './DefaultWorkingFolderSection';
 export { GlobalHotkeySection } from './GlobalHotkeySection';
 export { MaestroCliSection } from './MaestroCliSection';
 export { PowerSection } from './PowerSection';

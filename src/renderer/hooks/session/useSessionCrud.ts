@@ -55,6 +55,10 @@ import {
 	type CodexCyberAccessProgram,
 } from '../../../shared/codexCyberAccess';
 import { refuseAgentOutsideHost } from '../../services/attachedHost';
+import {
+	requestQuickAgentAutoNaming,
+	type QuickWorkspaceAutoNameOptions,
+} from '../../services/quickAgentAutoNaming';
 
 // ============================================================================
 // Dependencies interface
@@ -71,6 +75,14 @@ export interface UseSessionCrudDeps {
 	inputRef: React.RefObject<HTMLTextAreaElement | null>;
 	/** Open the create-group modal (from group modal state) */
 	setCreateGroupModalOpen: (open: boolean) => void;
+	/** Ref to processInput for dispatching an initial prompt on a newly created session */
+	processInputRef?: React.MutableRefObject<
+		| ((
+				overrideInputValue?: string,
+				options?: { sessionId?: string; tabId?: string; images?: string[] }
+		  ) => void | Promise<void>)
+		| null
+	>;
 }
 
 // ============================================================================
@@ -126,7 +138,13 @@ export interface UseSessionCrudReturn {
 		/** What Auto Drive answers when a turn ends. `undefined` is off. */
 		autoDrive?: AutoDriveSettings,
 		/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
-		codexKeepAlive?: boolean
+		codexKeepAlive?: boolean,
+		/** Optional initial prompt dispatched immediately after the agent is created. */
+		initialPrompt?: string,
+		/** Optional background AI workspace naming/folder-rename instructions for quick start. */
+		quickWorkspaceAutoName?: QuickWorkspaceAutoNameOptions,
+		/** Optional initial images (data URLs) attached to the initial prompt. */
+		initialImages?: string[]
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -163,6 +181,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 		showConfirmation,
 		inputRef,
 		setCreateGroupModalOpen,
+		processInputRef,
 	} = deps;
 
 	// --- Store actions (stable via getState) ---
@@ -185,10 +204,10 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	);
 
 	// ========================================================================
-	// addNewSession - opens the new agent choice modal (Manual vs Wizard)
+	// addNewSession - opens the streamlined Create New Agent modal directly
 	// ========================================================================
 	const addNewSession = useCallback(() => {
-		useModalStore.getState().openModal('newAgentChoice');
+		useModalStore.getState().openModal('newInstance');
 	}, []);
 
 	// ========================================================================
@@ -239,7 +258,13 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			/** What Auto Drive answers when a turn ends. `undefined` is off. */
 			autoDrive?: AutoDriveSettings,
 			/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
-			codexKeepAlive?: boolean
+			codexKeepAlive?: boolean,
+			/** Optional initial prompt dispatched immediately after the agent is created. */
+			initialPrompt?: string,
+			/** Optional background AI workspace naming/folder-rename instructions for quick start. */
+			quickWorkspaceAutoName?: QuickWorkspaceAutoNameOptions,
+			/** Optional initial images (data URLs) attached to the initial prompt. */
+			initialImages?: string[]
 		) => {
 			if (refuseAgentOutsideHost()) return;
 			try {
@@ -290,6 +315,19 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 				let gitRefsCacheTime: number | undefined;
 
 				if (!isRemoteSession) {
+					// Ensure auto-created local working directories exist on disk before
+					// probing git state or launching the agent.
+					if (workingDir && (window as any).maestro?.fs?.mkdir) {
+						try {
+							await (window as any).maestro.fs.mkdir(workingDir);
+						} catch (mkdirErr) {
+							logger.warn(
+								`Failed to auto-create working directory ${workingDir}:`,
+								undefined,
+								mkdirErr
+							);
+						}
+					}
 					isGitRepo = await gitService.isRepo(workingDir);
 					if (isGitRepo) {
 						[gitBranches, gitTags] = await Promise.all([
@@ -411,7 +449,40 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 				startGroupOnboarding(newId);
 
 				setActiveFocus('main');
-				setTimeout(() => inputRef.current?.focus(), 50);
+				const trimmedInitialPrompt = initialPrompt?.trim() ?? '';
+				const validInitialImages =
+					Array.isArray(initialImages) && initialImages.length > 0 ? initialImages : undefined;
+				if ((trimmedInitialPrompt || validInitialImages) && processInputRef) {
+					setTimeout(() => {
+						void processInputRef.current?.(trimmedInitialPrompt, {
+							sessionId: newId,
+							tabId: newSession.activeTabId,
+							...(validInitialImages ? { images: validInitialImages } : {}),
+						});
+					}, 60);
+				} else {
+					setTimeout(() => inputRef.current?.focus(), 50);
+				}
+
+				// Fire-and-forget background AI naming & safe folder rename so the
+				// agent starts running immediately without blocking the modal.
+				if (
+					!isRemoteSession &&
+					trimmedInitialPrompt &&
+					quickWorkspaceAutoName &&
+					(quickWorkspaceAutoName.autoName || quickWorkspaceAutoName.autoFolder)
+				) {
+					requestQuickAgentAutoNaming({
+						sessionId: newId,
+						initialName: name,
+						initialWorkingDir: workingDir,
+						prompt: trimmedInitialPrompt,
+						agentType: agentId,
+						baseWorkingFolder: quickWorkspaceAutoName.baseWorkingFolder,
+						autoName: quickWorkspaceAutoName.autoName,
+						autoFolder: quickWorkspaceAutoName.autoFolder,
+					});
+				}
 			} catch (error) {
 				logger.error('Failed to create session:', undefined, error);
 			}
@@ -423,6 +494,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			inputRef,
 			registerNewSession,
 			flushSessionPersistence,
+			processInputRef,
 		]
 	);
 
@@ -432,7 +504,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	const deleteSession = useCallback(
 		(id: string) => {
 			const session = selectSessionById(id)(useSessionStore.getState());
-			if (!session || refuseStationAgentRemoval(session)) return;
+			if (!session || session.isQuickChat || refuseStationAgentRemoval(session)) return;
 			// Studio threads are lightweight conversations, not long-lasting agents
 			// whose working directories should ever be offered for deletion. Archive
 			// active threads in one click; only offer permanent thread-record removal

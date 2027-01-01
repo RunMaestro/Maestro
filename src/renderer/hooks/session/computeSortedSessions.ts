@@ -68,7 +68,7 @@ export interface SortedSessionsProjection {
  */
 export function computeSortedSessions(input: ComputeSortedSessionsInput): SortedSessionsProjection {
 	const {
-		sessions,
+		sessions: rawSessions,
 		groups,
 		bookmarksCollapsed,
 		showUnreadAgentsOnly = false,
@@ -83,6 +83,9 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		studioCollapsedProjects,
 		drawnRows,
 	} = input;
+	// Quick Chat is rendered as its own pinned scratchpad outside the regular
+	// agent list, so exclude it from jump-number slots and sidebar arrow navigation.
+	const sessions = rawSessions.filter((s) => !s.isQuickChat);
 	const attentionCtx: AttentionContext = {
 		headlessCounts: input.headlessCounts,
 		batchSessionIds: new Set(activeBatchSessionIds),

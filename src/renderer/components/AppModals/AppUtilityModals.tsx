@@ -107,6 +107,9 @@ const PromptLinksModal = createRetryableLazy(async () => ({
 const RecallModal = createRetryableLazy(async () => ({
 	default: (await import('../Recall/RecallModal')).RecallModal,
 }));
+const GlobalAiSearchModal = createRetryableLazy(async () => ({
+	default: (await import('../GlobalAiSearchModal')).GlobalAiSearchModal,
+}));
 const TaskBrowserModal = createRetryableLazy(async () => ({
 	default: (await import('../TaskBrowser/TaskBrowserModal')).TaskBrowserModal,
 }));
@@ -757,6 +760,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		promptLinksAvailable(s.encoreFeatures.promptLinks)
 	);
 	const recallOpen = useModalStore(selectModalOpen('recall'));
+	const globalAiSearchOpen = useModalStore(selectModalOpen('globalAiSearch'));
 	// Quick Chat in a browser. The desktop opens its own window for it.
 	const quickChatEnabled = useSettingsStore((s) => s.encoreFeatures.quickChat !== false);
 	const quickChatOpen = useModalStore(selectModalOpen('quickChat')) && quickChatEnabled;
@@ -790,6 +794,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	);
 	const activeOmpTab = activeSession?.aiTabs?.find((t) => t.id === activeSession.activeTabId);
 	const closeRecall = modalCloser('recall');
+	const closeGlobalAiSearch = modalCloser('globalAiSearch');
 	const closeQuickChat = modalCloser('quickChat');
 	const closeTaskBrowser = modalCloser('taskBrowser');
 	const closePromptLinks = modalCloser('promptLinks');
@@ -1287,6 +1292,23 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				}
 			>
 				{recallOpen && <RecallModal theme={theme} onClose={closeRecall} />}
+			</LazyBoundary>
+
+			{/* --- GLOBAL AI SEARCH ANYTHING (modal id `globalAiSearch`) --- */}
+			<LazyBoundary
+				errorFallback={
+					globalAiSearchOpen
+						? renderLazyModalErrorFallback(theme, 'AI Search', closeGlobalAiSearch)
+						: null
+				}
+			>
+				{globalAiSearchOpen && (
+					<GlobalAiSearchModal
+						theme={theme}
+						onClose={closeGlobalAiSearch}
+						onOpenGroupChat={onOpenGroupChat}
+					/>
+				)}
 			</LazyBoundary>
 
 			{/* --- QUICK CHAT (browser only) --- */}

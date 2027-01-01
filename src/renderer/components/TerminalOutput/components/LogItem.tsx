@@ -527,6 +527,13 @@ const LogItemInner = memo(
 		// entry above it; one taken as a follow-up stands alone.
 		const isSteered = isUserMessage && isAIMode && Boolean(log.steered);
 		const isStitchedSteer = isSteered && steerJoinsRunningTurn(log);
+		const isUnboxedAiReply =
+			!studio &&
+			isAIMode &&
+			!isUserMessage &&
+			!log.metadata?.crossAgent &&
+			log.source !== 'stderr' &&
+			log.source !== 'error';
 
 		// An AI-command entry is a header pill plus an ordinary prompt body. The
 		// body is authored markdown like any other chat message, so it goes through
@@ -943,33 +950,41 @@ const LogItemInner = memo(
 					/>
 				)}
 				<div
-					className={`flex-1 min-w-0 p-4 pb-10 rounded-xl border ${isReversed ? 'rounded-tr-none' : 'rounded-tl-none'} relative overflow-hidden ${isCrossAgentStreaming ? 'animate-status-glow' : ''}`}
+					className={
+						isUnboxedAiReply
+							? `flex-1 min-w-0 py-1 pb-8 relative overflow-hidden ${isCrossAgentStreaming ? 'animate-status-glow' : ''}`
+							: `flex-1 min-w-0 p-4 pb-10 rounded-xl border ${isReversed ? 'rounded-tr-none' : 'rounded-tl-none'} relative overflow-hidden ${isCrossAgentStreaming ? 'animate-status-glow' : ''}`
+					}
 					data-log-bubble
 					style={{
-						backgroundColor: crossAgent
-							? crossAgentBubbleBg
-							: sideStepBubbleBg
-								? sideStepBubbleBg
-								: isUserMessage
-									? isAIMode
-										? `color-mix(in srgb, ${theme.colors.accent} 20%, ${theme.colors.bgSidebar})`
-										: `color-mix(in srgb, ${theme.colors.accent} 15%, ${theme.colors.bgActivity})`
-									: log.source === 'stderr' || log.source === 'error'
-										? `color-mix(in srgb, ${theme.colors.error} 8%, ${theme.colors.bgActivity})`
-										: isAIMode
-											? theme.colors.bgActivity
-											: 'transparent',
-						borderColor: crossAgent
-							? crossAgentBubbleBorder
-							: sideStepColor
-								? sideStepColor + '66'
-								: isStitchedSteer
-									? theme.colors.accent + 'AA'
-									: isUserMessage && isAIMode
-										? theme.colors.accent + '40'
+						backgroundColor: isUnboxedAiReply
+							? 'transparent'
+							: crossAgent
+								? crossAgentBubbleBg
+								: sideStepBubbleBg
+									? sideStepBubbleBg
+									: isUserMessage
+										? isAIMode
+											? `color-mix(in srgb, ${theme.colors.accent} 20%, ${theme.colors.bgSidebar})`
+											: `color-mix(in srgb, ${theme.colors.accent} 15%, ${theme.colors.bgActivity})`
 										: log.source === 'stderr' || log.source === 'error'
-											? theme.colors.error
-											: theme.colors.border,
+											? `color-mix(in srgb, ${theme.colors.error} 8%, ${theme.colors.bgActivity})`
+											: isAIMode
+												? theme.colors.bgActivity
+												: 'transparent',
+						borderColor: isUnboxedAiReply
+							? 'transparent'
+							: crossAgent
+								? crossAgentBubbleBorder
+								: sideStepColor
+									? sideStepColor + '66'
+									: isStitchedSteer
+										? theme.colors.accent + 'AA'
+										: isUserMessage && isAIMode
+											? theme.colors.accent + '40'
+											: log.source === 'stderr' || log.source === 'error'
+												? theme.colors.error
+												: theme.colors.border,
 						// Studio draws its own bubbles; these let it keep the side-step pair's hue.
 						...(sideStepColor
 							? ({

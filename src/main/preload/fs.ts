@@ -243,6 +243,12 @@ export function createFsApi() {
 				return '';
 			}
 		},
+
+		/**
+		 * Resolve (and lazily create) the user-private scratch directory used by
+		 * Quick Chat scratchpad sessions.
+		 */
+		getQuickChatDir: (): Promise<string> => ipcRenderer.invoke('fs:getQuickChatDir'),
 	};
 }
 

@@ -179,9 +179,9 @@ export function useSessionCategories(
 			// Exclude worktree children from main list (they appear under parent)
 			if (s.parentSessionId) continue;
 
-			// Pianola is the pinned manager agent: it renders in its own top
-			// section, never in Bookmarks/Groups/Ungrouped, so exclude it here.
-			if (s.isPianola) continue;
+			// Pianola and Quick Chat render in their own pinned top slots, never in
+			// Bookmarks/Groups/Ungrouped, so exclude them from project categories.
+			if (s.isPianola || s.isQuickChat) continue;
 
 			// Apply the unread-agents filter through the SHARED predicate, which the
 			// Cmd+[ / Cmd+] cycle also uses - the two disagreeing about which agents

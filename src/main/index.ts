@@ -9,10 +9,14 @@ import {
 	powerMonitor,
 	protocol,
 	safeStorage,
+	session,
 	systemPreferences,
 	ipcMain,
 	type IpcMainInvokeEvent,
+	type Session,
 } from 'electron';
+import { parseLoopbackTarget } from '../shared/devServer';
+import { devServerManager } from './dev-server';
 import { isMacOS } from '../shared/platformDetection';
 import path from 'path';
 import os from 'os';
@@ -1138,6 +1142,50 @@ if (recordMainRuntime) {
 app
 	.whenReady()
 	.then(async () => {
+		// Allow self-signed TLS certificates strictly for local loopback / *.local.* dev
+		// servers (e.g. https://app.local.corva.ai:8089/) across ALL session partitions
+		// (default, shared browser, per-agent, incognito, and HostBrowserPages remote tabs)
+		// and ALL request types (documents, lazy ES chunks, fetch/XHR, and wss:// HMR).
+		const isLocalDevHostname = (hostname: string): boolean => {
+			const h = hostname
+				.trim()
+				.toLowerCase()
+				.replace(/^\[|\]$/g, '');
+			return (
+				h === 'localhost' ||
+				h === '127.0.0.1' ||
+				h === '::1' ||
+				h.endsWith('.localhost') ||
+				/(?:^|\.)local(?:\.[a-z0-9-]+)+$/.test(h)
+			);
+		};
+		const installLocalDevCertVerifier = (ses: Session): void => {
+			ses.setCertificateVerifyProc((request, callback) => {
+				if (request.verificationResult !== 'net::OK' && isLocalDevHostname(request.hostname)) {
+					callback(0);
+					return;
+				}
+				callback(-3);
+			});
+		};
+		installLocalDevCertVerifier(session.defaultSession);
+		app.on('session-created', installLocalDevCertVerifier);
+		app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
+			if (parseLoopbackTarget(url)) {
+				event.preventDefault();
+				callback(true);
+				return;
+			}
+			callback(false);
+		});
+		devServerManager.configurePersistence(path.join(app.getPath('userData'), 'dev-servers.json'));
+		void devServerManager.restorePersistedServers().catch((err) => {
+			logger.warn(
+				`Failed to restore persisted dev servers: ${err instanceof Error ? err.message : String(err)}`,
+				'DevServerManager'
+			);
+		});
+
 		// ================================================================
 		// Phase 1: Essential custom protocols + immediate dark window shell
 		// ================================================================

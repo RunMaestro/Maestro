@@ -255,6 +255,17 @@ export interface MaestroSettings {
 	spokenNotices: SpokenNoticeMode;
 	// Active host-level Cue boundary preset ('strict' | 'balanced' | 'power-user' | 'custom').
 	cueBoundaryPreset?: import('../../shared/cue/policy-contracts').CueBoundaryPreset;
+	// Share browser cookies/logins across agents by default (opt-out in Settings -> Browser)
+	shareBrowserSession: boolean;
+	// Recursive Self-Improvement Loop (Auto-Optimize) mode and refinement cap
+	selfImproveMode: import('../../shared/selfImprove').SelfImproveMode;
+	selfImproveMaxRefinements: number;
+	// Base folder where new agents auto-create their workspace directory (default ~/Maestro).
+	defaultWorkingFolder: string;
+	// Last agent provider id selected when creating a new agent.
+	lastUsedAgentId: string | null;
+	// Last model id chosen per agent provider when creating a new agent.
+	lastUsedAgentModel: Record<string, string>;
 	// Allow dynamic settings keys (electron-store is a key-value store
 	// with many settings not explicitly declared above)
 	[key: string]: any;

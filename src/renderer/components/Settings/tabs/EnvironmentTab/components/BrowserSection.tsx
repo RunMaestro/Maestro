@@ -15,6 +15,8 @@ export function BrowserSection({ theme }: SettingsSectionProps) {
 	const {
 		useSystemBrowser,
 		setUseSystemBrowser,
+		shareBrowserSession,
+		setShareBrowserSession,
 		browserHomeUrl,
 		setBrowserHomeUrl,
 		htmlDoubleClickOpensInBrowser,
@@ -23,6 +25,8 @@ export function BrowserSection({ theme }: SettingsSectionProps) {
 		setBrowserTabKeepAlive,
 		browserTabKeepAliveLimit,
 		setBrowserTabKeepAliveLimit,
+		browserTabKeepAliveIdleMinutes,
+		setBrowserTabKeepAliveIdleMinutes,
 		designModeCollapsePanels,
 		setDesignModeCollapsePanels,
 	} = useSettingsValues();
@@ -38,6 +42,22 @@ export function BrowserSection({ theme }: SettingsSectionProps) {
 				onChange={setUseSystemBrowser}
 				theme={theme}
 			/>
+			<SectionCard
+				theme={theme}
+				data-setting-id="general-share-browser-session"
+				className="mt-3 row-hover"
+			>
+				<ToggleSettingRow
+					theme={theme}
+					title="Share browser logins across agents"
+					titleClassName="font-medium"
+					description="When enabled, all persistent browser tabs share cookies and logins across agents (including remote web link sessions). Turn off to isolate each agent's browser cookies."
+					checked={shareBrowserSession}
+					onChange={setShareBrowserSession}
+					ariaLabel="Share browser logins across agents"
+					clickableRow
+				/>
+			</SectionCard>
 			<SectionCard
 				theme={theme}
 				data-setting-id="general-html-double-click"
@@ -87,8 +107,9 @@ export function BrowserSection({ theme }: SettingsSectionProps) {
 				<ChoiceSettingRow
 					theme={theme}
 					title="Background browser tabs"
-					description="An inactive browser tab is unloaded by default, so its page reloads and loses any in-memory state when you return. Keep recent or all tabs alive to preserve their state at the cost of memory (each live tab holds a full browser process)."
+					description="By default, browser tabs stay alive across tab and agent switches and automatically unload after sitting unused for the idle timeout. Choose another policy to unload immediately or pin recent/all tabs indefinitely."
 					options={[
+						{ value: 'idle' as const, label: 'Auto-unload when idle' },
 						{ value: 'off' as const, label: 'Unload when inactive' },
 						{ value: 'recent' as const, label: 'Keep recent alive' },
 						{ value: 'all' as const, label: 'Keep all alive' },
@@ -96,10 +117,25 @@ export function BrowserSection({ theme }: SettingsSectionProps) {
 					value={browserTabKeepAlive}
 					onChange={setBrowserTabKeepAlive}
 				/>
-				{browserTabKeepAlive === 'recent' && (
+				{browserTabKeepAlive === 'idle' && (
 					<NumberSettingRow
 						theme={theme}
-						label="Keep this many recent tabs alive"
+						label="Unload unused tabs after (minutes)"
+						min={1}
+						max={240}
+						value={browserTabKeepAliveIdleMinutes}
+						onChange={setBrowserTabKeepAliveIdleMinutes}
+						className="mt-3"
+					/>
+				)}
+				{(browserTabKeepAlive === 'recent' || browserTabKeepAlive === 'idle') && (
+					<NumberSettingRow
+						theme={theme}
+						label={
+							browserTabKeepAlive === 'idle'
+								? 'Maximum warm tabs to keep alive'
+								: 'Keep this many recent tabs alive'
+						}
 						min={1}
 						max={100}
 						value={browserTabKeepAliveLimit}

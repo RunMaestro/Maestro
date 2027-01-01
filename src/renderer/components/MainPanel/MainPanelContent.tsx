@@ -44,8 +44,8 @@ import {
 	splitPaneRectsByKind,
 } from '../../utils/panelLayout';
 import { filePaneAttrs, focusPaneInputWhenReady } from '../../utils/paneFocus';
-import { updateSessionWith } from '../../stores/sessionStore';
-import { useBrowserTabMounting } from '../../hooks/browser/useBrowserTabMounting';
+import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import { useMountedBrowserTabs } from '../../hooks/browser/useBrowserTabMounting';
 import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { setChatRawTextModeFromUser } from '../../services/chatRawTextMode';
@@ -585,12 +585,11 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		[outputSearchKey]
 	);
 
-	// Browser tab keep-alive: which of this agent's browser tabs stay mounted.
-	// Under the default 'off' policy this is just the active browser tab (mount-only-active,
-	// original behavior); 'recent'/'all' keep extra webviews mounted but hidden so their
-	// page state survives switching away. All mounted tabs render through the persistent
-	// overlay block below (mirroring the terminal keep-alive overlay).
-	const mountedBrowserTabIds = useBrowserTabMounting(activeSession);
+	// Browser tab keep-alive: which browser tabs stay mounted (including recently
+	// used tabs from other agents under the default dynamic 'idle' policy, which
+	// unloads inactive tabs after browserTabKeepAliveIdleMinutes of inactivity).
+	const allSessions = useSessionStore((s) => s.sessions);
+	const mountedBrowserTabs = useMountedBrowserTabs(activeSession, allSessions);
 	// The AI tabs a Design Mode pick card can send a pick to (its "To" dropdown).
 	const browserDesignTargets = React.useMemo(
 		() => designPickTargets(activeSession),
@@ -789,7 +788,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		browserViewRef,
 		activeSession.inputMode,
 		activeSession.activeBrowserTabId,
-		mountedBrowserTabIds,
+		mountedBrowserTabs,
 	]);
 
 	// The shared AI input renders exactly once, below whichever content the panel is
@@ -1144,7 +1143,13 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 					{/* Logs Area - Show DocumentGenerationView while generating OR when docs exist (waiting for user to click Exit Wizard), WizardConversationView when wizard is active, otherwise show TerminalOutput */}
 					{/* Note: wizardState is per-tab (stored on activeTab), not per-session */}
 					{/* User clicks "Exit Wizard" button in DocumentGenerationView which calls onWizardComplete to convert tab to normal session */}
-					<div className="flex-1 overflow-hidden flex flex-col relative" data-tour="main-terminal">
+					{/* Establish an isolated stacking context (`isolate`) so TerminalOutput's internal overlays
+					    (e.g. z-20 "Loading conversation..." scrim) stay under the keep-alive
+					    TerminalView (z-1) or BrowserTabView (z-2) overlays beside it. */}
+					<div
+						className="flex-1 overflow-hidden flex flex-col relative isolate"
+						data-tour="main-terminal"
+					>
 						{activeSession.inputMode === 'ai' &&
 						(activeTab?.wizardState?.isGeneratingDocs ||
 							(activeTab?.wizardState?.generatedDocuments?.length ?? 0) > 0) ? (
@@ -1446,34 +1451,35 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 					</div>
 				);
 			})}
-			{/* Browser tabs are kept alive as persistent overlays so their <webview> guest
-			    contents survive switching tabs. Which tabs stay mounted is decided by
-			    useBrowserTabMounting (the browserTabKeepAlive setting); under 'off' only the
-			    active tab is mounted, reproducing the original unload-on-switch behavior.
-			    visibility:hidden (not unmount) preserves the guest's JS heap and DOM. */}
-			{mountedBrowserTabIds.map((tabId) => {
-				const browserTab = activeSession.browserTabs?.find((t) => t.id === tabId);
-				if (!browserTab) return null;
+			{/* Browser tabs are kept alive as persistent overlays so their <webview> or live
+			    dev-site <iframe> contents survive switching tabs (and switching agents under
+			    the default time-based 'idle' policy). Unused tabs automatically unmount once
+			    their idle timeout expires. visibility:hidden preserves JS heap and DOM. */}
+			{mountedBrowserTabs.map(({ session: ownerSession, tab: browserTab }) => {
+				const tabId = browserTab.id;
+				const isOwnedByActiveSession = ownerSession.id === activeSession.id;
 				// Tiling: this browser tab is a leaf in the active group. Position its
 				// overlay onto the published pane rect (multiple browsers visible at
 				// once); BrowserTabView is untouched so the per-agent <webview> partition
 				// isolation stays intact. Falls back to standalone when no rect.
-				const browserPaneRect = browserPaneRects.get(tabId);
+				const browserPaneRect = isOwnedByActiveSession ? browserPaneRects.get(tabId) : undefined;
 				const isBrowserTiled = browserPaneRect != null;
 				// A tiled browser pane is only visible while the group is the active view
 				// (inputMode 'ai'). Gating on inputMode is defensive: if a standalone
 				// terminal is showing but pane rects haven't cleared yet, the tiled webview
 				// (z-index 2) would otherwise bleed over the terminal overlay (z-index 1).
-				const isBrowserVisible = isBrowserTiled
-					? activeSession.inputMode === 'ai'
-					: activeSession.inputMode === 'ai' && activeSession.activeBrowserTabId === tabId;
+				const isBrowserVisible =
+					isOwnedByActiveSession &&
+					(isBrowserTiled
+						? activeSession.inputMode === 'ai'
+						: activeSession.inputMode === 'ai' && activeSession.activeBrowserTabId === tabId);
 				// Hold keyboard focus only when no blocking layer is above the
 				// page. Layer blocking is subscribed inside BrowserTabFocusGate so
 				// opening/closing modals only re-renders mounted browser overlays,
 				// never MainPanelContent, FilePreview, or TerminalOutput.
-				const wantsBrowserFocus = isBrowserTiled
-					? groupFocusedBrowserTabId === tabId
-					: isBrowserVisible;
+				const wantsBrowserFocus =
+					isOwnedByActiveSession &&
+					(isBrowserTiled ? groupFocusedBrowserTabId === tabId : isBrowserVisible);
 				// The browser tab the user is looking at, whether or not a dialog is open
 				// over it: visible, and when tiled the group's focused browser pane.
 				const isBrowserCurrent =
@@ -1517,6 +1523,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 											else browserViewRefs.current.delete(tabId);
 											if (
 												browserViewRef &&
+												isOwnedByActiveSession &&
 												activeSession.inputMode === 'ai' &&
 												activeSession.activeBrowserTabId === tabId
 											) {
@@ -1528,13 +1535,13 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 										isActive={isBrowserFocusActive}
 										isCurrent={isBrowserCurrent}
 										onUpdateTab={(tid, updates) =>
-											handleBrowserTabUpdate?.(activeSession.id, tid, updates)
+											handleBrowserTabUpdate?.(ownerSession.id, tid, updates)
 										}
 										onDesignPick={async (capture) =>
 											(
 												await deliverDesignPick({
 													...capture,
-													sessionId: activeSession.id,
+													sessionId: ownerSession.id,
 													browserTabId: tabId,
 												})
 											)?.aiTabId ?? null
@@ -1542,7 +1549,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 										onDesignQueue={(capture) =>
 											queueDesignPick({
 												...capture,
-												sessionId: activeSession.id,
+												sessionId: ownerSession.id,
 												browserTabId: tabId,
 											})
 										}

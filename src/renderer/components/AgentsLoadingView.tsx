@@ -28,7 +28,7 @@ export function AgentsLoadingView({ theme, readFailed = false }: AgentsLoadingVi
 		<div className="flex-1 flex flex-col" style={{ backgroundColor: theme.colors.bgMain }}>
 			{/* Top Bar - mirrors EmptyStateView so the transition is seamless */}
 			<div
-				className="h-16 border-b flex items-center px-4 shrink-0"
+				className="h-11 border-b flex items-center px-4 shrink-0"
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 			>
 				<div className="flex items-center gap-2">

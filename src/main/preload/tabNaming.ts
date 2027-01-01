@@ -6,6 +6,11 @@
  */
 
 import { ipcRenderer } from 'electron';
+import type {
+	AgentWorkspaceSuggestionRequest,
+	AgentWorkspaceSuggestionResult,
+	ExistingWorkspaceMatchRequest,
+} from '../../shared/quickAgentDefaults';
 
 /**
  * Configuration for tab name generation request
@@ -54,6 +59,21 @@ export interface TabNamingApi {
 	 * @returns The generated tab name, or null if generation failed
 	 */
 	generateTabName: (config: TabNamingConfig) => Promise<string | null>;
+
+	/**
+	 * Fast local check (<1ms, no AI spawn) for whether the prompt directly names
+	 * an existing local project directory.
+	 */
+	matchExistingWorkspace: (config: ExistingWorkspaceMatchRequest) => Promise<string | null>;
+
+	/**
+	 * Ask a fast ephemeral AI turn to choose a concise agent name and either
+	 * match an existing local project directory or suggest a clean folder slug
+	 * inside the user's base working folder.
+	 */
+	suggestAgentWorkspace: (
+		config: AgentWorkspaceSuggestionRequest
+	) => Promise<AgentWorkspaceSuggestionResult>;
 }
 
 /**
@@ -63,5 +83,9 @@ export function createTabNamingApi(): TabNamingApi {
 	return {
 		generateTabName: (config: TabNamingConfig) =>
 			ipcRenderer.invoke('tabNaming:generateTabName', config),
+		matchExistingWorkspace: (config: ExistingWorkspaceMatchRequest) =>
+			ipcRenderer.invoke('tabNaming:matchExistingWorkspace', config),
+		suggestAgentWorkspace: (config: AgentWorkspaceSuggestionRequest) =>
+			ipcRenderer.invoke('tabNaming:suggestAgentWorkspace', config),
 	};
 }

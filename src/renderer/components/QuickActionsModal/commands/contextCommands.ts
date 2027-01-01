@@ -9,6 +9,7 @@ import { talkWithDocument } from '../../../services/documentVoice';
 import { requestDocumentChatPanel } from '../../../services/documentChatPanel';
 import { isTalkableDocumentPath } from '../../../../shared/fileKinds';
 import { isWebDesktop } from '../../../utils/runtimeContext';
+import { getClientBrowserViewport } from '../../../utils/clientBrowserViewport';
 import {
 	BROWSER_VIEWPORT_PRESETS,
 	DEFAULT_BROWSER_VIEWPORT_PRESET,
@@ -63,7 +64,7 @@ function buildBrowserViewportCommands(
 	const activeTab = activeSession.browserTabs?.find(
 		(tab) => tab.id === activeSession.activeBrowserTabId
 	);
-	const current = activeTab?.viewportPreset ?? DEFAULT_BROWSER_VIEWPORT_PRESET;
+	const current = activeTab ? getClientBrowserViewport(activeTab) : DEFAULT_BROWSER_VIEWPORT_PRESET;
 	return BROWSER_VIEWPORT_PRESETS.map((preset) => {
 		const width = browserViewportWidth(preset);
 		const doing =

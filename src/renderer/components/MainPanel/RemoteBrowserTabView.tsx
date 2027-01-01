@@ -20,10 +20,12 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { resolveBrowserTabNavigationTarget } from '../../utils/browserTabPersistence';
 import { safeClipboardWrite } from '../../utils/clipboard';
-import { DEFAULT_BROWSER_VIEWPORT_PRESET } from '../../../shared/browserViewport';
+import { browserViewportWidth, type BrowserViewportPreset } from '../../../shared/browserViewport';
 import { chunkBrowserRelayText } from '../../../shared/browserRelay';
 import { BrowserDesignModeLayer } from './BrowserDesignModeLayer';
 import { BrowserDesignModeToggle } from './BrowserDesignModeToggle';
+import { BrowserViewNotice } from './BrowserViewSwitch';
+import { BrowserViewportControl } from './BrowserViewportControl';
 import { BrowserTunnelNotice, BrowserTunnelPill } from './BrowserTunnelNotice';
 import type { BrowserTunnelView } from '../../hooks/browser/useBrowserTunnel';
 import cropImageDataUrl from '../ImageAnnotator/cropImageDataUrl';
@@ -33,7 +35,8 @@ import {
 } from '../../hooks/ui/useBrowserDesignMode';
 import { useElementSize } from '../../hooks/ui/useElementWidth';
 import { DEFAULT_BROWSER_TAB_URL } from '../../utils/browserTabPersistence';
-import { computeStreamedFrameBox } from '../../utils/browserViewport';
+import { computeBrowserViewportBox, streamedPixelRatio } from '../../utils/browserViewport';
+import { useStreamedPageZoom } from '../../hooks/browser/useStreamedPageZoom';
 import {
 	captureDesignPick,
 	captureDesignRegion,
@@ -53,7 +56,7 @@ const SHARP_FRAME_DELAY_MS = 250;
 const MAX_SCROLL_STEP = 10_000;
 const scrollStep = (delta: number) => Math.max(-MAX_SCROLL_STEP, Math.min(MAX_SCROLL_STEP, delta));
 
-interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
+export interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	tab: BrowserTab;
 	theme: Theme;
 	onUpdateTab: (tabId: string, updates: Partial<BrowserTab>) => void;
@@ -63,15 +66,25 @@ interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	onRetryTunnel?: () => void;
 	/** The user is looking at the tab, even with a dialog open over it (see BrowserTabView). */
 	isCurrent?: boolean;
+	/** The width this client lays the page out at. */
+	viewportPreset: BrowserViewportPreset;
+	onViewportPresetChange: (preset: BrowserViewportPreset) => void;
+	/** The Live / Stream choice, for a tab that has one. */
+	viewSwitch?: React.ReactNode;
+	/** Why a site that could be live is streamed. */
+	notice?: React.ReactNode;
 }
 
-/** Pixels and input only. No iframe/webview on the client ever loads the workload URL. */
 /**
  * The last open of each tab, until the host has answered it. The host gives a tab to one view at a
  * time, so a view that replaces another waits for the one it replaces to be given back.
  */
 const openings = new Map<string, Promise<void>>();
 
+/**
+ * Pixels and input only: nothing here loads the workload URL. The one page a client
+ * does load is a dev site on the host, from an origin of its own (see LiveSiteView).
+ */
 export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserTabViewProps>(
 	function RemoteBrowserTabView(
 		{
@@ -83,6 +96,10 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			onDesignPick,
 			onDesignQueue,
 			designTargets,
+			viewportPreset,
+			onViewportPresetChange,
+			viewSwitch,
+			notice,
 			tunnel = null,
 			onRetryTunnel,
 		},
@@ -91,7 +108,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 		// The room the tab has: the size the host is asked to show the page at.
 		const host = useRef<HTMLDivElement>(null);
 		// The page's picture, which takes the input. It fills the host unless the
-		// page has another shape (see computeStreamedFrameBox).
+		// page has another shape or the user zoomed in (see useStreamedPageZoom).
 		const surface = useRef<HTMLDivElement>(null);
 		const keyboardInput = useRef<HTMLTextAreaElement>(null);
 		const lease = useRef<string | null>(null);
@@ -103,6 +120,22 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			if (tunnelUp && openFailed.current) setOpenAttempt((count) => count + 1);
 		}, [tunnelUp]);
 		const viewport = useRef<BrowserRelayViewport>({ width: 1024, height: 768 });
+		const presetRef = useRef(viewportPreset);
+		const measure = useCallback(() => {
+			const rect = host.current?.getBoundingClientRect();
+			if (!rect) return;
+			// A narrow, tall screen at a wide preset asks for more height than the host
+			// paints. The page then ends above the bottom edge.
+			const { width, height } = computeBrowserViewportBox(presetRef.current, rect) ?? rect;
+			viewport.current = {
+				width: Math.min(2560, Math.max(1, Math.round(width))),
+				height: Math.min(1600, Math.max(1, Math.round(height))),
+			};
+		}, []);
+		useEffect(() => {
+			presetRef.current = viewportPreset;
+			measure();
+		}, [viewportPreset, measure]);
 		const queue = useRef<Promise<unknown>>(Promise.resolve());
 		const queued = useRef(0);
 		const alive = useRef(false);
@@ -335,11 +368,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					captureDesignPick(designAccess, { type: 'describeSelector', selector }),
 				inspectRegion: ({ x, y, width, height }) =>
 					captureDesignRegion(designAccess, { type: 'region', x, y, width, height }),
-				// The preset is tab state: it is saved here and applied when the tab
-				// opens in a window with a live guest. A streamed page is drawn at the
-				// size this view relays, so it shows no preset of its own.
-				getViewportPreset: () => tab.viewportPreset ?? DEFAULT_BROWSER_VIEWPORT_PRESET,
-				setViewportPreset: (preset) => updateRef.current(tab.id, { viewportPreset: preset }),
+				getViewportPreset: () => viewportPreset,
+				setViewportPreset: onViewportPresetChange,
 			}),
 			[
 				action,
@@ -349,7 +379,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				tab.id,
 				tab.title,
 				tab.url,
-				tab.viewportPreset,
+				viewportPreset,
+				onViewportPresetChange,
 				toggleDesignMode,
 			]
 		);
@@ -365,13 +396,6 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			let id: string | undefined;
 			// The picture on screen, for this lease only.
 			let shown: BrowserRelayFrame | undefined;
-			const measure = () => {
-				const rect = room.getBoundingClientRect();
-				viewport.current = {
-					width: Math.min(2560, Math.max(1, Math.round(rect.width))),
-					height: Math.min(1600, Math.max(1, Math.round(rect.height))),
-				};
-			};
 			measure();
 			const observer = new ResizeObserver(measure);
 			observer.observe(room);
@@ -382,13 +406,16 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				if (stopped || !id) return;
 				let delay = FRAME_DELAY_MS;
 				try {
-					// The ratio is read each time: it changes when the window moves to another screen.
+					// The ratio is read each time: it changes when the window moves to another
+					// screen, and when the user zooms.
+					const pageWidth = frameRef.current?.width ?? viewport.current.width;
+					const devicePixelRatio = streamedPixelRatio(
+						window.devicePixelRatio,
+						surface.current?.getBoundingClientRect().width ?? 0,
+						pageWidth
+					);
 					const received = await enqueue((current) =>
-						api.relayFrame(
-							current,
-							{ ...viewport.current, devicePixelRatio: window.devicePixelRatio },
-							shown?.frameRevision
-						)
+						api.relayFrame(current, { ...viewport.current, devicePixelRatio }, shown?.frameRevision)
 					);
 					if (stopped) return;
 					let next = received;
@@ -458,7 +485,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				room.removeEventListener('wheel', preventLocalScroll);
 				if (id) void api.relayClose(id).catch(() => {});
 			};
-		}, [tab.id, isActive, bridgeConnected, openAttempt, enqueue]);
+		}, [tab.id, isActive, bridgeConnected, openAttempt, enqueue, measure]);
 
 		useEffect(() => {
 			if (!addressFocused.current) setAddress(tab.url);
@@ -470,7 +497,24 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			[]
 		);
 		const hostSize = useElementSize(host);
-		const frameBox = useMemo(() => computeStreamedFrameBox(frame, hostSize), [frame, hostSize]);
+		const {
+			box: frameBox,
+			pan: panPicture,
+			touchHandlers,
+		} = useStreamedPageZoom({
+			host,
+			hostSize,
+			frame,
+			resetKey: viewportPreset,
+			// Its card is laid out on the picture, so a zoomed one would cut it off.
+			enabled: !designMode.armed,
+		});
+		// The desktop app lays out a tab it shows, and a client's pick must not change that.
+		const presetWidth = browserViewportWidth(viewportPreset);
+		const isDesktopWidth =
+			presetWidth !== null &&
+			frame?.offscreen === false &&
+			Math.abs(frame.width / (frame.page?.scale ?? 1) - presetWidth) > 1;
 		const point = (event: { clientX: number; clientY: number }) => {
 			const rect = surface.current!.getBoundingClientRect();
 			const dimensions = frameRef.current ?? viewport.current;
@@ -511,10 +555,17 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 		const touchPan = useMemo(() => createTouchPan(), []);
 		const panPage = ({ x, y }: TouchPoint, dx: number, dy: number) => {
 			const current = frameRef.current;
+			// A zoomed picture moves first, and the page scrolls once it is at its edge.
+			const rest = panPicture(dx, dy);
+			if (!rest.dx && !rest.dy) return;
 			// The page follows the finger: client px to frame px to page CSS px.
 			const width = surface.current!.getBoundingClientRect().width;
 			const ratio = current ? current.width / width / (current.page?.scale ?? 1) : 1;
-			scroll.push({ ...point({ clientX: x, clientY: y }), modifiers: [] }, dx * ratio, dy * ratio);
+			scroll.push(
+				{ ...point({ clientX: x, clientY: y }), modifiers: [] },
+				rest.dx * ratio,
+				rest.dy * ratio
+			);
 		};
 		const tapPage = ({ x, y }: TouchPoint) => {
 			const at = { ...point({ clientX: x, clientY: y }), button: 'left' as const, clickCount: 1 };
@@ -522,8 +573,9 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			send({ type: 'mouseDown', ...at, buttons: 1 });
 			send({ type: 'mouseUp', ...at, buttons: 0 });
 			// On a tap only: this raises a phone's keyboard, which must not come up
-			// under a finger that scrolls.
-			keyboardInput.current?.focus();
+			// under a finger that scrolls. The field is at the picture's corner, which can
+			// be out of view.
+			keyboardInput.current?.focus({ preventScroll: true });
 		};
 		const key = (event: React.KeyboardEvent, type: 'keyDown' | 'keyUp') => {
 			if (event.defaultPrevented || event.nativeEvent.isComposing) return;
@@ -594,7 +646,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				style={{ color: theme.colors.textMain, backgroundColor: theme.colors.bgMain }}
 			>
 				<div
-					className="flex items-center gap-2 px-3 py-2 border-b"
+					className="flex flex-wrap items-center gap-2 px-3 py-2 border-b"
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 				>
 					<button
@@ -625,7 +677,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					</button>
 					{tunnel ? <BrowserTunnelPill theme={theme} tunnel={tunnel} /> : null}
 					<form
-						className="flex-1 min-w-0"
+						className="flex-1 min-w-[10rem]"
 						onSubmit={(event) => {
 							event.preventDefault();
 							try {
@@ -649,6 +701,12 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 							}}
 						/>
 					</form>
+					{viewSwitch}
+					<BrowserViewportControl
+						theme={theme}
+						value={viewportPreset}
+						onChange={onViewportPresetChange}
+					/>
 					<button title="Find in page" onClick={() => setFindOpen(!findOpen)}>
 						Find
 					</button>
@@ -697,6 +755,12 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						{clearArmed ? 'Confirm clear' : 'Clear'}
 					</button>
 				</div>
+				{notice}
+				{isDesktopWidth && (
+					<BrowserViewNotice theme={theme}>
+						The desktop app has this tab open, so you see it at the width it has there.
+					</BrowserViewNotice>
+				)}
 				{(navigationError || error) && (
 					<div role="alert" className="px-3 py-2 text-sm" style={{ color: theme.colors.error }}>
 						{navigationError || error}
@@ -747,6 +811,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					className="relative flex-1 min-h-0 overflow-hidden"
 					// A drag here scrolls the page; it does not open a side panel.
 					data-no-swipe-dismiss
+					{...touchHandlers}
 				>
 					{tunnel && !tunnelUp && onRetryTunnel ? (
 						<BrowserTunnelNotice theme={theme} tunnel={tunnel} onRetry={onRetryTunnel} />

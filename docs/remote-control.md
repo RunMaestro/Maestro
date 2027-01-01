@@ -467,6 +467,42 @@ No public authority vouches for a self-signed certificate, so a browser warns yo
 
 The certificate is limited to this computer's own names and addresses, so trusting it does not let anyone pose as another site. It lasts about two years. Maestro makes a new one, which you must accept again, when it is about to expire or when this computer gets an address the certificate does not have. The private key stays in Maestro's data folder on this computer.
 
+## Dev Sites in a Browser Tab
+
+A browser tab in the web interface normally shows a stream: pictures of the page as the computer running Maestro sees it. A tab on a dev server of that computer (`http://localhost:5173`, for example) can show the page itself instead. The text is real text, scrolling and typing are local, and hot reload works. Use the `localhost` address in the tab: a dev site opened by the computer's network address is streamed.
+
+Maestro picks the live page for you when it can. The **Live / Stream** switch in the tab's toolbar changes it.
+
+| How you opened the web interface                                    | Dev site                                                          |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| The `http://` address, on your network or over a VPN                | Live                                                              |
+| Maestro's own `https://` address, with its certificate trusted      | Live                                                              |
+| Remote Control, a stable link, or another HTTPS proxy               | Stream                                                            |
+| Any way, for a site that is not on the computer itself              | Stream, with no switch                                            |
+| Any way, for an agent on another machine whose tabs load from there | Stream                                                            |
+| Any way, in an incognito tab                                        | Stream, because a live page would keep its logins in your browser |
+
+Maestro tells you above the page why it streams a dev site. A page that is not on the computer itself, which includes a dev site opened by its network address, is streamed without a message.
+
+### See the full site on a phone
+
+The [viewport control](/browser-design-mode#viewport-presets) in the tab's toolbar sets how wide the page is laid out. Choose **Desktop** to see the full desktop site on a phone, scaled to fit. It works in Live and in Stream.
+
+To read a page that is shown small, use **Stream** and zoom in with two fingers. Drag with one finger to move around; at the edge of the picture, the drag scrolls the page. Taps and typing work at any zoom. Zoom is off in Design Mode, and a live page cannot be zoomed.
+
+Your choice stays in your browser: it does not change the tab in the desktop app or in another browser. Until you choose, you see the width saved on the tab. While the desktop app has the same tab open, the stream shows the width it has there, and Maestro says so.
+
+**What to expect from a live page**
+
+- It is a second copy of the page, in your browser. It has its own login and storage. Agents and Design Mode use the copy on the computer, so Design Mode switches the tab to Stream.
+- It runs on another address than `localhost`. A login that goes through another site, or an API that accepts only `localhost`, can fail. A link or redirect to another site opens in the stream.
+- It reaches one port. If the page calls another port on `localhost`, Maestro names the address it could not reach. Use the stream for that page, or let the dev server forward those calls.
+- Over `http://`, browsers turn off features that `localhost` has, such as service workers. Use [HTTPS](#https-on-your-network) for those.
+- **Back** and **Forward** in the tab's toolbar need a browser with the Navigation API. In an older one they stay off; the browser's own Back button works.
+- The page cannot use the camera, microphone or location, and cannot read the clipboard by itself. Pasting works.
+
+**How it is kept apart.** Maestro serves the live page from a separate port that opens with the first live tab and closes with the last one. Only the browser that opened the tab gets in, and only while it is connected and [signed in](#requiring-a-login). The page cannot read Maestro's address token, login or data. A firewall on the computer may ask about the new port; if it is blocked, the tab streams.
+
 ## Network Exposure
 
 Maestro always runs a small server so `maestro-cli` can talk to the app. While the web interface is off (a gray icon), that server listens on `127.0.0.1` only, so nothing on your network can reach it. Turning it on restarts it on every interface (`0.0.0.0`) so your phone can connect, and turning it off puts it back on `127.0.0.1` with a new token.

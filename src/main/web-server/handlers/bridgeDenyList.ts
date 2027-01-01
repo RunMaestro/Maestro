@@ -35,7 +35,7 @@ const METHODS: Record<string, string> = {
 		'cancelVerifyCommand countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup runVerifyCommand saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
 	bmad: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	browser:
-		'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen tunnelPrepare tunnelRetry',
+		'clearSessionData createTab liveClose liveOpen relayAction relayClose relayFrame relayInput relayOpen tunnelPrepare tunnelRetry',
 	campaign: 'list record show',
 	claude:
 		'getCommands getProjectStats getSessionOrigins getSkills registerSessionOrigin updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
@@ -73,6 +73,7 @@ const METHODS: Record<string, string> = {
 	// DQL and note embeds (DV-14). DataviewJS reads, the trust list, and opening Obsidian stay desktop and
 	// CLI only.
 	dataview: 'noteEmbed query queryInline rebuild status',
+	devServer: 'detect expose getLogs list resolveUrl start stop stopAll',
 	'director-notes':
 		'generateSynopsis getGraphData getOffsetForTimestamp getRichOverviewStats getUnifiedHistory',
 	documentGraph: 'unwatchFolder watchFolder',
@@ -85,7 +86,7 @@ const METHODS: Record<string, string> = {
 	feedback:
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
-	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeBatchRemote listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
+	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 getQuickChatDir homeDir listTreeBatchRemote listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
 	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status statusSummaryBatch switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRemovalStatus worktreeRunSetup worktreeSetup',
 	groupChat:
 		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update workflowAction',
@@ -132,6 +133,8 @@ const METHODS: Record<string, string> = {
 	// The conversation only. The window (show, pin, size, text zoom) and the engine's own reports
 	// (snapshot, saveRecent) stay with the desktop.
 	quickChat: 'command getRecents getSnapshot',
+	selfImprove:
+		'addRule aiSearch clearHistory deleteRule distillNow getState polishNow rollback setPaused togglePinRule',
 	sessions:
 		'editEnvVars getActiveSessionId getAll getBootstrap getDeferredContent getEnvVars getFileTabContent setActiveSessionId setAll setMany',
 	settings: 'addTotalActiveTimeMs get getAll set markDidYouKnowTipSeen',
@@ -148,7 +151,7 @@ const METHODS: Record<string, string> = {
 		'cancel-refusal-import clear-initialization-result clear-old-data end-autorun export get-aggregation get-auto-drive get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-indexing-state get-initialization-result get-model-usage get-pianola get-refusal-import get-refusals get-resilience get-season-review get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-auto-drive record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run set-refusal-outcome start-autorun start-refusal-import',
 	symphony:
 		'cancel checkPRStatuses clearCache cloneRepo complete createDraftPR fetchDocumentContent getActive getCompleted getIssueCounts getIssues getRegistry getState getStats manualCredit registerActive start startContribution syncContribution updateStatus',
-	tabNaming: 'generateTabName',
+	tabNaming: 'generateTabName matchExistingWorkspace suggestAgentWorkspace',
 	tabs: 'aiTabClosed aiTabRetryState',
 	tempfile: 'delete read write',
 	// claimAutoRunStart / releaseAutoRunStartClaim serialize Auto Run starts across every
@@ -175,6 +178,7 @@ const EVENTS: Record<string, string> = {
 	curtains: 'changed',
 	cuePolicy: 'escalationOpened escalationResolved',
 	dataview: 'changed',
+	devServer: 'changed',
 	'director-notes': 'synopsisProgress',
 	documentGraph: 'filesChanged',
 	// The peer mirror's pushes, station link updates, and read-only Federation status events.
@@ -201,6 +205,7 @@ const EVENTS: Record<string, string> = {
 	remote:
 		'movement cadenza cadenzaFlash cadenzaHidden notifyToast notifyCenterFlash autoRunStateMirror',
 	runtimes: 'progress',
+	selfImprove: 'changed',
 	sessions: 'lifecycleSync transcriptSync transcriptCommitted',
 	settings: 'externalChange',
 	// The SQLite viewer's Log refreshes when any client or the CLI writes.

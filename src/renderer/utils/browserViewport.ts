@@ -7,9 +7,10 @@
  * page keeps the tab's full height: its viewport is that height divided by the
  * scale, so the scaled page ends exactly at the tab's bottom edge.
  *
- * Pure geometry; `BrowserTabView` applies it.
+ * Pure geometry; `BrowserTabView`, `LiveSiteView` and `RemoteBrowserTabView` apply it.
  */
 
+import { MAX_BROWSER_FRAME_PIXEL_RATIO } from '../../shared/browserRelay';
 import { browserViewportWidth, type BrowserViewportPreset } from '../../shared/browserViewport';
 
 export interface BrowserViewportBox {
@@ -50,6 +51,23 @@ export function computeBrowserViewportBox(
 		scale: host.width / width,
 		frame: { left: 0, width: host.width },
 	};
+}
+
+/**
+ * The pixel ratio to ask streamed frames at. `shownWidth` is how wide the picture is
+ * on screen now, and `pageWidth` how wide the page is laid out. A 1440 px page fitted
+ * to a phone has more pixels than the phone can show, so it is asked for light, and
+ * gets sharper as the user zooms in. In half steps: each new ratio is a new picture.
+ */
+export function streamedPixelRatio(
+	devicePixelRatio: number,
+	shownWidth: number,
+	pageWidth: number
+): number {
+	const scale = shownWidth / pageWidth;
+	if (!(scale > 0) || Math.abs(scale - 1) < 0.02) return devicePixelRatio;
+	const ratio = Math.ceil(devicePixelRatio * scale * 2) / 2;
+	return Math.min(MAX_BROWSER_FRAME_PIXEL_RATIO, Math.max(1, ratio));
 }
 
 /** Bars thinner than this are rounding (a fractional tab size), not a different shape. */

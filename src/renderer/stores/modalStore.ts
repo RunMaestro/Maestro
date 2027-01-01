@@ -119,6 +119,8 @@ export interface NewInstanceModalData {
 	presetSshRemoteId?: string | null;
 	/** When set, pre-targets the modal to create the new agent on this connected Federation Station. */
 	targetStationRemoteId?: string | null;
+	/** Optional initial prompt pre-filled into the quick-start prompt box (e.g. Promote Quick Chat to Agent). */
+	presetInitialPrompt?: string | null;
 }
 
 /** Edit agent modal data */
@@ -556,6 +558,8 @@ export type ModalId =
 	// Search: message search across every agent. The id stays `recall` (the
 	// feature's internal name); the user-facing name is Search.
 	| 'recall'
+	// Global AI Search Anything spotlight modal (opened from header search button).
+	| 'globalAiSearch'
 	// Quick Chat in a browser. The desktop has a window for it instead.
 	| 'quickChat'
 	// Tasks: every Obsidian-style task in the active agent's vault (Dataview Encore Feature).
@@ -771,6 +775,7 @@ export interface ModalDataMap {
 	editAgent: EditAgentModalData;
 	quickAction: QuickActionModalData;
 	recall: RecallModalData;
+	globalAiSearch: RecallModalData;
 	confirm: ConfirmModalData;
 	renameInstance: RenameInstanceModalData;
 	renameTab: RenameTabModalData;

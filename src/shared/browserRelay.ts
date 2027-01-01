@@ -88,6 +88,8 @@ export interface BrowserRelayFrame {
 	canGoBack: boolean;
 	canGoForward: boolean;
 	isLoading: boolean;
+	/** False while the desktop app shows the tab itself: the page then has the width of that window. */
+	offscreen?: boolean;
 	/** What a client needs to script the page. Missing from a host that predates it. */
 	page?: BrowserRelayPageFacts;
 	/** Names this picture. A client that sends it back is spared the same picture again. */
@@ -109,7 +111,8 @@ export interface BrowserRelayPageFacts {
 /** Private host-renderer request; never broadcast to remote clients. */
 export interface BrowserRelayRequest extends BrowserRelayTarget {
 	requestId: string;
-	kind: 'resolve' | 'frame' | 'action' | 'release';
+	/** `url` only reads the tab's address; it opens and reserves nothing. */
+	kind: 'resolve' | 'frame' | 'action' | 'release' | 'url';
 	viewport?: BrowserRelayView;
 	action?: BrowserRelayAction;
 }
@@ -119,6 +122,8 @@ export interface BrowserRelayHostResult {
 	error?: string;
 	target?: BrowserRelayTarget;
 	initialUrl?: string;
+	/** The tab loads through the machine its agent runs on, so its `localhost` is not this one. */
+	isOnOtherMachine?: boolean;
 	webContentsId?: number;
 	ownerWebContentsId?: number;
 	partition?: string;

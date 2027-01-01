@@ -10,6 +10,9 @@ import {
 	Brain,
 	MessageSquare,
 	Command,
+	MessageCircle,
+	RotateCcw,
+	ArrowUpRight,
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
@@ -33,7 +36,7 @@ import {
 	resolveContextSurfaceWidth,
 	type TimelineAnchorRect,
 } from '../../stores/contextTimelineStore';
-import type { Session, Theme, BatchRunState, AITab } from '../../types';
+import type { Session, Theme, BatchRunState, AITab, ToolType } from '../../types';
 import type { AgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
 import { useLiveTabUsage } from '../../hooks/mainPanel/useLiveTabUsage';
@@ -46,7 +49,7 @@ import {
 } from '../../stores/claudeUsageStore';
 import { formatCost, formatFutureTime } from '../../../shared/formatters';
 import { reportedInputTokens } from '../../../shared/modelUsage';
-import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { getAgentDisplayName, PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 import { autoRunTaskCounts } from '../../../shared/autorunProgress';
 import {
 	computeTabConversationStats,
@@ -69,6 +72,13 @@ import { unarchiveConversation } from '../../services/studioProviderSwitch';
 import { useSessionStore } from '../../stores/sessionStore';
 import { OmpStudioHeaderIndicators } from '../OmpWorkbench/OmpStudioHeaderIndicators';
 import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
+import { SelfImprovePill } from './SelfImprovePill';
+import { useModalStore } from '../../stores/modalStore';
+import {
+	clearQuickChatActiveTab,
+	switchQuickChatProvider,
+	buildPromoteToAgentPrompt,
+} from '../../utils/quickChat';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -264,6 +274,44 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 		!!activeSession &&
 		activeProfileLabel !== null &&
 		!isImplicitDefaultProfile(activeSession.toolType, activeProfile);
+
+	const isQuickChat = Boolean(activeSession.isQuickChat);
+	const [quickChatProviders, setQuickChatProviders] = useState<string[]>([]);
+
+	useEffect(() => {
+		if (!isQuickChat) return;
+		let cancelled = false;
+		void window.maestro?.agents
+			?.detect?.()
+			.then((detected) => {
+				if (cancelled || !Array.isArray(detected)) return;
+				const available = detected
+					.filter(
+						(a) =>
+							a.available &&
+							a.id !== 'terminal' &&
+							(PICKABLE_AGENT_IDS as readonly string[]).includes(a.id)
+					)
+					.map((a) => a.id);
+				if (!available.includes(activeSession.toolType)) {
+					available.unshift(activeSession.toolType);
+				}
+				setQuickChatProviders(available);
+			})
+			.catch(() => {
+				if (!cancelled) {
+					setQuickChatProviders([activeSession.toolType]);
+				}
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [isQuickChat, activeSession.toolType]);
+
+	const quickChatHasContent = Boolean(
+		isQuickChat &&
+		((activeTab?.logs && activeTab.logs.length > 0) || Boolean(activeTab?.inputValue?.trim()))
+	);
 
 	const headerRef = useRef<HTMLDivElement>(null);
 	// Anchors the git menu, and is the hover target that opens it. Wrapping both
@@ -477,13 +525,28 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	return (
 		<div
 			ref={headerRef}
-			className={`chrome-sheen header-container h-16 border-b flex items-center justify-between gap-4 px-6 shrink-0 relative z-20 ${isCurrentSessionAutoMode ? 'header-auto-mode' : ''}`}
+			className={`${studio ? 'chrome-sheen ' : ''}header-container h-11 border-b flex items-center justify-between gap-3 px-4 shrink-0 relative z-30 ${isCurrentSessionAutoMode ? 'header-auto-mode' : ''}`}
 			style={{
 				borderColor: theme.colors.border,
 				backgroundColor: theme.colors.bgSidebar,
+				backgroundImage:
+					!studio && theme.mode !== 'light'
+						? 'linear-gradient(180deg, rgba(139, 92, 246, 0.05) 0%, rgba(139, 92, 246, 0) 100%)'
+						: undefined,
 			}}
 			data-tour="header-controls"
 		>
+			{/* Continuous luminous cosmic bottom hairline seamlessly extending from sidebar header */}
+			{!studio && theme.mode !== 'light' && (
+				<div
+					className="pointer-events-none absolute inset-x-0 bottom-0 h-px transition-opacity duration-500"
+					style={{
+						background:
+							'linear-gradient(90deg, rgba(168, 85, 247, 0.52) 0%, rgba(56, 189, 248, 0.48) 38%, rgba(232, 121, 249, 0.4) 72%, transparent 100%)',
+						opacity: activeSession.state === 'busy' ? 0.95 : 0.45,
+					}}
+				/>
+			)}
 			<div className="flex items-center gap-4 phone:gap-2 min-w-0 overflow-hidden">
 				{/* Inline hamburger - appears when the left sidebar is fully hidden,
 				    or (on web-desktop phones) when it is collapsed, since the 64px
@@ -509,6 +572,12 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					    leaves a gap before the mode pill. No max-width either: a hard cap
 					    truncates a name that had space to spare. `truncate` already lets
 					    flex shrink it to zero, so it is only cut when the pills need room. */}
+					{isQuickChat && (
+						<MessageCircle
+							className="w-3.5 h-3.5 shrink-0"
+							style={{ color: theme.colors.accent }}
+						/>
+					)}
 					{showAgentName && (
 						<span
 							className="header-session-name truncate"
@@ -1132,6 +1201,82 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 
 				<PluginUiItemsSlot surface="toolbar" />
 
+				{!isPhone && !isQuickChat && (
+					<SelfImprovePill
+						sessionId={activeSession.id}
+						tabId={activeSession.activeTabId}
+						cwd={activeSession.cwd}
+						agentType={activeSession.toolType}
+						theme={theme}
+						isRemote={Boolean(
+							activeSession.sshRemoteId || activeSession.sessionSshRemoteConfig?.enabled
+						)}
+					/>
+				)}
+
+				{isQuickChat && (
+					<div className="flex items-center gap-1.5 shrink-0">
+						{quickChatProviders.length > 1 && (
+							<select
+								aria-label="Quick Chat provider"
+								value={activeSession.toolType}
+								onChange={(e) =>
+									switchQuickChatProvider(activeSession.id, e.target.value as ToolType)
+								}
+								className="px-2 py-1 rounded text-xs border outline-none cursor-pointer"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+							>
+								{quickChatProviders.map((id) => (
+									<option key={id} value={id}>
+										{getAgentDisplayName(id)}
+									</option>
+								))}
+							</select>
+						)}
+						{quickChatHasContent && (
+							<>
+								<button
+									type="button"
+									onClick={() => clearQuickChatActiveTab(activeSession.id)}
+									className="flex items-center gap-1 px-2 py-1 rounded text-xs border hover:bg-white/5 transition-colors"
+									style={{
+										borderColor: theme.colors.border,
+										color: theme.colors.textDim,
+									}}
+									title="Clear current temp chat"
+								>
+									<RotateCcw className="w-3 h-3" />
+									<span>Clear</span>
+								</button>
+								<button
+									type="button"
+									onClick={() => {
+										const prompt = buildPromoteToAgentPrompt(activeSession);
+										useModalStore.getState().openModal('newInstance', {
+											duplicatingSessionId: null,
+											presetInitialPrompt: prompt,
+										});
+									}}
+									className="flex items-center gap-1 px-2 py-1 rounded text-xs border hover:bg-white/5 transition-colors"
+									style={{
+										borderColor: `${theme.colors.accent}50`,
+										backgroundColor: `${theme.colors.accent}18`,
+										color: theme.colors.accent,
+									}}
+									title="Promote this Quick Chat into a dedicated project agent"
+								>
+									<ArrowUpRight className="w-3 h-3" />
+									<span>Promote to Agent</span>
+								</button>
+							</>
+						)}
+					</div>
+				)}
+
 				{studio && ompWorkbenchEnabled && (
 					<OmpStudioHeaderIndicators
 						theme={theme}
@@ -1382,7 +1527,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				{/* Studio keeps this toggle in place while the Right Bar is open,
 				    drawn pressed, so its state reads from the title row the way the
 				    references' panel toggles do. Classic shows it only to reopen. */}
-				{(studio || !rightPanelOpen) && (
+				{!isQuickChat && (studio || !rightPanelOpen) && (
 					<HoverTooltip
 						theme={theme}
 						label="Show right panel"

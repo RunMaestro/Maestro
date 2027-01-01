@@ -1,6 +1,7 @@
 import { ProviderTranslationService } from '../../provider-translation-service';
 import type { ProcessLivenessProbe } from '../../utils/agent-busy';
 import { ipcMain } from 'electron';
+import { spawn } from 'child_process';
 import Store from 'electron-store';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -32,7 +33,8 @@ import {
 	type GrokCommandObservationReader,
 } from '../../agents/grok-skills';
 import type { AITabRecord } from '../../../shared/maestro-lib/store/records';
-import { checkCustomPath } from '../../agents/path-prober';
+import { checkCustomPath, getExpandedEnv } from '../../agents/path-prober';
+import { getAgentInstallCommand } from '../../../shared/agentInstall';
 import { CodexRpcRequestError, CodexRpcTransportError } from '../../codex-app-server/rpc-client';
 import { buildChildProcessEnv } from '../../process-manager/utils/envBuilder';
 import {
@@ -976,6 +978,132 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		withIpcErrorLogging(handlerOpts('refresh'), async (agentId?: string, sshRemoteId?: string) =>
 			refreshProviders(detectionDeps, { agentId, sshRemoteId })
 		)
+	);
+
+	const inFlightInstalls = new Map<string, Promise<unknown>>();
+	const stripAnsiCodes = (text: string): string =>
+		text.replace(/\u001B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
+
+	// Install a missing provider CLI using the verified platform command from
+	// shared/agentInstall.ts, then refresh local agent detection.
+	ipcMain.handle(
+		'agents:installCli',
+		withIpcErrorLogging(handlerOpts('installCli'), async (agentId: string) => {
+			const existingInstall = inFlightInstalls.get(agentId);
+			if (existingInstall) {
+				return existingInstall;
+			}
+
+			const runInstall = (async () => {
+				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
+				const command = getAgentInstallCommand(agentId, process.platform);
+				if (!command) {
+					const agents = await agentDetector.detectAgents();
+					return {
+						success: false,
+						agentId,
+						agents: agents.map((a) => stripAgentFunctions(a)),
+						error: `No verified automatic installer is available for "${agentId}" on ${process.platform}.`,
+					};
+				}
+
+				logger.info(`Installing CLI for agent "${agentId}"`, LOG_CONTEXT, { command });
+
+				const env = getExpandedEnv();
+				const INSTALL_TIMEOUT_MS = 180_000;
+				const MAX_OUTPUT_CHARS = 16_000;
+
+				const runResult = await new Promise<{
+					exitCode: number | null;
+					output: string;
+					error?: string;
+				}>((resolve) => {
+					const isWin = process.platform === 'win32';
+					const shellCmd = isWin ? 'cmd.exe' : '/bin/sh';
+					const shellArgs = isWin ? ['/d', '/s', '/c', command] : ['-c', command];
+					const child = spawn(shellCmd, shellArgs, {
+						env,
+						detached: !isWin,
+						windowsHide: true,
+					});
+
+					let output = '';
+					let settled = false;
+					const append = (chunk: Buffer | string) => {
+						output += chunk.toString();
+						if (output.length > MAX_OUTPUT_CHARS) {
+							output = output.slice(-MAX_OUTPUT_CHARS);
+						}
+					};
+
+					const timer = setTimeout(() => {
+						if (settled) return;
+						settled = true;
+						try {
+							if (!isWin && child.pid) {
+								process.kill(-child.pid, 'SIGKILL');
+							} else {
+								child.kill('SIGTERM');
+							}
+						} catch {
+							// Ignore if already exited.
+						}
+						resolve({
+							exitCode: null,
+							output: stripAnsiCodes(output).trim(),
+							error: `Installation timed out after ${Math.round(INSTALL_TIMEOUT_MS / 1000)}s.`,
+						});
+					}, INSTALL_TIMEOUT_MS);
+
+					child.stdout?.on('data', append);
+					child.stderr?.on('data', append);
+
+					child.once('error', (err) => {
+						if (settled) return;
+						settled = true;
+						clearTimeout(timer);
+						resolve({
+							exitCode: null,
+							output: stripAnsiCodes(output).trim(),
+							error: err.message,
+						});
+					});
+
+					child.once('close', (code) => {
+						if (settled) return;
+						settled = true;
+						clearTimeout(timer);
+						resolve({
+							exitCode: code,
+							output: stripAnsiCodes(output).trim(),
+							error: code === 0 ? undefined : `Installer exited with code ${code ?? 'unknown'}.`,
+						});
+					});
+				});
+
+				agentDetector.clearCache();
+				const agents = await agentDetector.detectAgents();
+				const installed = agents.find((a) => a.id === agentId);
+				const success = runResult.exitCode === 0 && Boolean(installed?.available);
+
+				return {
+					success,
+					agentId,
+					agents: agents.map((a) => stripAgentFunctions(a)),
+					path: installed?.path ?? null,
+					output: runResult.output,
+					error: success
+						? undefined
+						: runResult.error ||
+							`Installer finished, but the "${agentId}" CLI was still not detected on PATH.`,
+				};
+			})().finally(() => {
+				inFlightInstalls.delete(agentId);
+			});
+
+			inFlightInstalls.set(agentId, runInstall);
+			return runInstall;
+		})
 	);
 
 	// Get a specific agent by ID (supports SSH remote detection via optional sshRemoteId)
