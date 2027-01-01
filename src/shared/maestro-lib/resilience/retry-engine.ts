@@ -199,12 +199,19 @@ export interface RetryHost<Item extends RetryItem, Deps> {
 			tabId: string,
 			step: RefusalSideStep<NonNullable<Item['turnSettings']>>
 		): Promise<RefusedExchangeRemoval>;
-		/** Put the person's message back, with the pill when it is asked again. */
+		/**
+		 * Put the person's message back, with the pill when it is asked again. `settings`
+		 * is what it is asked on, for a host that keeps the tab there.
+		 */
 		restore(
 			sessionId: string,
 			tabId: string,
 			message: Extract<RefusedExchangeRemoval, { ok: true }>['message'],
-			reask?: { itemId: string; pill: RefusalSideStep['pill'] }
+			reask?: {
+				itemId: string;
+				pill: RefusalSideStep['pill'];
+				settings: NonNullable<Item['turnSettings']>;
+			}
 		): void;
 		/** Say in the tab why the refusal stands. */
 		noteStands(sessionId: string, tabId: string, reason: string, explanation?: string): void;
@@ -1039,7 +1046,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 			sessionId,
 			tabId,
 			removal.message,
-			itemId ? { itemId, pill: step.pill } : undefined
+			itemId ? { itemId, pill: step.pill, settings: step.settings } : undefined
 		);
 		setRetry(key, { ...current, refusal: { ...current.refusal, removed: true } });
 		host.log.info('Refused exchange removed; asking the Refusal model', REFUSAL_LOG_CONTEXT, {

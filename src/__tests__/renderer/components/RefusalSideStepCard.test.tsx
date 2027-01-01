@@ -34,6 +34,13 @@ describe('RefusalSideStepCard', () => {
 		);
 	});
 
+	it('says when the tab stays on the other model', () => {
+		render(
+			<RefusalSideStepCard record={{ toModel: 'CyberKimi', tabStays: true }} theme={mockTheme} />
+		);
+		expect(screen.getByTestId('refusal-side-step-card')).toHaveTextContent('This tab stays on it.');
+	});
+
 	it('still reads as a sentence when the provider named no model or category', () => {
 		render(<RefusalSideStepCard record={{ toModel: 'Codex' }} theme={mockTheme} />);
 		expect(screen.getByTestId('refusal-side-step-card')).toHaveTextContent(

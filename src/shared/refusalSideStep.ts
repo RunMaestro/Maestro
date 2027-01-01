@@ -1,9 +1,8 @@
 /**
  * Automatic refusal side-stepping: when a model refuses a chat message, Maestro
  * takes the message and the refusal out of the conversation, asks a Refusal model
- * the same question, and leaves the tab on its own model. The Refusal models are an
- * ordered list (`ModelMap.refusal`): one that cannot answer, or that refuses too,
- * hands the message to the next.
+ * the same question. The Refusal models are an ordered list (`ModelMap.refusal`): one
+ * that cannot answer, or that refuses too, hands the message to the next.
  *
  * This module decides WHERE the message is asked again. It is shared because two
  * processes must agree: the renderer arms the recovery of a chat tab
@@ -12,8 +11,9 @@
  * tab (Cue, Auto Run, the CLI, consults, group chats) is planned here too, by
  * `maestro-lib/refusal/unattended.ts`.
  *
- * The answer is a set of per-turn settings. Nothing on the tab changes, so there
- * is nothing to switch back.
+ * The answer is a set of per-turn settings. A Claude Code tab then stays on the model
+ * that took the message (`refusalModelHold()` in `renderer/services/refusalSideStep.ts`).
+ * Any other tab keeps its own model.
  */
 
 import type { AgentCapabilitiesSnapshot } from './agentCapabilities';

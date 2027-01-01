@@ -56,7 +56,7 @@ export function RefusalHandlingSettings({
 		<div data-setting-id="local-models-refusal-side-step">
 			<SettingsSectionHeading
 				icon={ShieldAlert}
-				description="When a model refuses, ask these models in order, then return to your own model."
+				description="When a model refuses, ask these models in order. A Claude Code tab then stays on the one that took the message."
 			>
 				Refusal handling
 			</SettingsSectionHeading>
