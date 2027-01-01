@@ -125,9 +125,9 @@ export function toSiteRequestHeaders(
 	const cookie = siteCookies(given.cookie);
 	if (cookie) out.cookie = cookie;
 	else delete out.cookie;
-	if (headers.origin === frameOrigin) out.origin = target.origin;
-	if (headers.referer?.startsWith(`${frameOrigin}/`))
-		out.referer = target.origin + headers.referer.slice(frameOrigin.length);
+	if (given.origin === frameOrigin) out.origin = target.origin;
+	if (given.referer?.startsWith(`${frameOrigin}/`))
+		out.referer = target.origin + given.referer.slice(frameOrigin.length);
 	return out;
 }
 
@@ -243,7 +243,7 @@ export function toFrameResponseHeaders(
 	// A page on another port of this host must not read a script or an image from here.
 	out['cross-origin-resource-policy'] = 'same-origin';
 	// A copy in the browser's cache is used only after the proxy has checked access again.
-	if (!/no-store/i.test(headers['cache-control'] ?? '')) out['cache-control'] = 'no-cache';
+	if (!/no-store/i.test(given['cache-control'] ?? '')) out['cache-control'] = 'no-cache';
 	if (options.isCrossSite) {
 		// Cloudflare keeps copies of scripts and images, and would hand them to anyone.
 		if (!/private/i.test(String(out['cache-control'])))

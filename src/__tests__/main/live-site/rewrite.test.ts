@@ -225,7 +225,14 @@ it.each([
 	expect(await rewriteBody([html], '<s>')).toBe(expected);
 });
 
-it('does not bring back a cookie that Connection names', () => {
-	const headers = { connection: 'cookie', cookie: 'sid=1' };
-	expect(toSiteRequestHeaders(headers, target, FRAME)).not.toHaveProperty('cookie');
+it('does not bring back a header that Connection names', () => {
+	const headers = { connection: 'cookie, origin', cookie: 'sid=1', origin: FRAME };
+	const request = toSiteRequestHeaders(headers, target, FRAME);
+	expect(request).not.toHaveProperty('cookie');
+	expect(request).not.toHaveProperty('origin');
+	const answer = { connection: 'cache-control', 'cache-control': 'no-store' };
+	const options = { secure: true, pageOrigin: FRAME, isCrossSite: true, pageScript };
+	expect(toFrameResponseHeaders(answer, rewriter, options)).toMatchObject({
+		'cache-control': 'private, no-cache',
+	});
 });

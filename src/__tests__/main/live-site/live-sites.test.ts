@@ -442,6 +442,7 @@ describe('a public address', () => {
 		const first = (await choose()) as { id: string };
 		const second = (await choose({ clientId: 'client-2' })) as { id: string };
 		const otherTab = (await choose({ tabId: 'tab-2' })) as { id: string };
+		expect(otherTab.id).not.toBe(first.id);
 		expect(await choose()).toEqual(first);
 		await sites.close('client-2', first.id, { endAddress: true });
 		await sites.close('client-1', first.id, { endAddress: true });
