@@ -8,7 +8,7 @@
  * env/stamp the agent ends up with.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import {
 	loadAgentAccountContext,
 	switchAgentAccount,
@@ -16,7 +16,11 @@ import {
 import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useRetryStore, type RetryEntry } from '../../../renderer/stores/retryStore';
-import { reportAuthFailure, useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
+import {
+	reportAuthFailure,
+	resolveAuthOutage,
+	useAuthOutageStore,
+} from '../../../renderer/stores/authOutageStore';
 import { resolveAgentAccountDir } from '../../../shared/agentAccountDir';
 import { createMockAITab, createMockSession } from '../../helpers';
 import type { Session } from '../../../renderer/types';
@@ -270,6 +274,61 @@ describe('switchAgentAccount', () => {
 		await switchAgentAccount('s1', `${HOME}/.claude-b`);
 		expect(blocked()).toBe(1);
 		now.mockRestore();
+	});
+
+	describe('when the new account rejects a turn while the save is pending', () => {
+		const outage = () => useAuthOutageStore.getState().outages['claude-code'];
+		let now: MockInstance<typeof Date.now>;
+
+		beforeEach(() => {
+			now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+		});
+		afterEach(() => {
+			now.mockRestore();
+		});
+
+		/** The save settles as `saved` after B has rejected a turn and opened its own outage. */
+		function rejectDuringSave(saved: boolean): void {
+			vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(async () => {
+				resolveAuthOutage('claude-code');
+				now.mockReturnValue(2_000);
+				reportAuthFailure({ sessionId: 's1', message: 'B rejected' });
+				return saved;
+			});
+		}
+
+		it.each([
+			['the old outage was resumed', true],
+			['no outage held the agent before', false],
+		])('keeps the new outage when the save succeeds and %s', async (_when, heldBefore) => {
+			seed();
+			if (heldBefore) reportAuthFailure({ sessionId: 's1', message: 'A expired' });
+			rejectDuringSave(true);
+
+			const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+			expect(result.ok).toBe(true);
+			expect(outage()).toMatchObject({ startedAt: 2_000, message: 'B rejected' });
+		});
+
+		it.each([
+			['the old outage was resumed', true],
+			['no outage held the agent before', false],
+		])(
+			'keeps the new outage on a retry after the save failed and %s',
+			async (_when, heldBefore) => {
+				seed();
+				if (heldBefore) reportAuthFailure({ sessionId: 's1', message: 'A expired' });
+				rejectDuringSave(false);
+
+				const failed = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+				expect(failed.ok).toBe(false);
+
+				// The live account is already B, so this is the rejected login again.
+				const retried = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+				expect(retried).toMatchObject({ ok: true, unchanged: true });
+				expect(outage()).toMatchObject({ startedAt: 2_000, message: 'B rejected' });
+			}
+		);
 	});
 
 	it('refuses an agent that bills an API key', async () => {

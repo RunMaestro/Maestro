@@ -22,7 +22,6 @@ import {
 	providerKeyForSession,
 	releaseSwitchedAgent,
 	useAuthOutageStore,
-	type AuthOutage,
 } from '../stores/authOutageStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
@@ -176,19 +175,23 @@ interface UnsavedAccountMove {
 }
 const unsavedAccountMoves = new Map<string, UnsavedAccountMove>();
 
-/** The auth outage that currently holds this agent, or null. */
-function outageHolding(sessionId: string): AuthOutage | null {
+/** When the auth outage that currently holds this agent started, or null when none does. */
+function heldSince(sessionId: string): number | null {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) return null;
 	const outage = useAuthOutageStore.getState().outages[providerKeyForSession(session)];
-	return outage?.blocked.some((b) => b.sessionId === sessionId) ? outage : null;
+	return outage?.blocked.some((b) => b.sessionId === sessionId) ? outage.startedAt : null;
 }
 
 /**
- * `landed` is true only when the effective account changed, never for a same-account write.
+ * `repairedOutage` is the start of the outage that held the agent on the account it left.
+ * Null when none did, or when the effective account did not change.
  * `accountKey` is the account the agent ends on, set only for a successful move.
  */
-type MoveResult = SwitchAgentAccountResult & { landed?: boolean; accountKey?: string };
+type MoveResult = SwitchAgentAccountResult & {
+	repairedOutage?: number | null;
+	accountKey?: string;
+};
 
 /**
  * Point `sessionId` at `targetAccountKey`. The next turn on every tab runs on
@@ -215,19 +218,18 @@ export async function switchAgentAccount(
 	} finally {
 		endSwitch();
 	}
-	const { landed, accountKey, ...result } = moved;
-	if (result.ok) unsavedAccountMoves.delete(sessionId);
-	// A pending recovery counts only for the account it was saved for, and only while
-	// the outage it was saved in still holds this agent. Otherwise it would release a
-	// later failure that the switch never repaired.
-	const recovering =
-		!!pending &&
-		pending.accountKey === accountKey &&
-		outageHolding(sessionId)?.startedAt === pending.outageStartedAt;
+	const { repairedOutage, accountKey, ...result } = moved;
+	if (!result.ok) return result;
+	unsavedAccountMoves.delete(sessionId);
+	// A pending recovery counts only for the account it was saved for. A same-account
+	// write (including the default account) still presents the login that was rejected,
+	// so it repairs nothing and the agent stays blocked.
+	const repaired =
+		repairedOutage ?? (pending?.accountKey === accountKey ? pending?.outageStartedAt : null);
+	// Only while that same outage still holds the agent: the new account can reject a
+	// turn while the save is pending, and that failure is not one the switch repaired.
 	// After the hold ends, so the replayed turn is not one the switch keeps back.
-	// A same-account write (including the default account) still presents the login
-	// that was rejected, so it stays blocked.
-	if (result.ok && (landed || recovering)) releaseSwitchedAgent(sessionId);
+	if (repaired != null && heldSince(sessionId) === repaired) releaseSwitchedAgent(sessionId);
 	return result;
 }
 
@@ -324,6 +326,11 @@ async function moveAgentToAccount(
 		}
 	}
 
+	// Read before the account changes: an outage that starts during the save below was
+	// raised by the new account. A default-account write that moves nothing keeps the
+	// rejected login, so it repairs no outage.
+	const repairedOutage = fromAccountKey !== target ? heldSince(sessionId) : null;
+
 	updateSessionWith(sessionId, (s) => {
 		// The new account decides its key outright, including the default account.
 		// The env is built from the live session here, so an edit made during the
@@ -358,18 +365,15 @@ async function moveAgentToAccount(
 
 	const saveError = await saveAgentRecord(sessionId);
 	if (saveError) {
-		// Only a move that changed the account leaves a live login the retry must
-		// repair; a default-account write that moved nothing keeps the rejected one.
-		const outage = fromAccountKey !== target ? outageHolding(sessionId) : null;
-		if (outage) {
-			unsavedAccountMoves.set(sessionId, { accountKey: target, outageStartedAt: outage.startedAt });
+		if (repairedOutage !== null && heldSince(sessionId) === repairedOutage) {
+			unsavedAccountMoves.set(sessionId, { accountKey: target, outageStartedAt: repairedOutage });
 		}
 		return { ok: false, error: saveError };
 	}
 	return {
 		ok: true,
 		missingConversations: missing.size,
-		landed: fromAccountKey !== target,
+		repairedOutage,
 		accountKey: target,
 	};
 }
