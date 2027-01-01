@@ -1531,6 +1531,16 @@ export function CrewLiveSessionsPanel({
 				</div>
 
 				<div className="flex flex-wrap items-center gap-1.5">
+					{(sessions.length > 3 || searchQuery.length > 0) && (
+						<FilterInput
+							theme={theme}
+							value={searchQuery}
+							onChange={setSearchQuery}
+							placeholder="Filter sessions..."
+							ariaLabel="Filter active sessions"
+							width={180}
+						/>
+					)}
 					<div
 						className="inline-flex items-center rounded border p-0.5"
 						style={{
@@ -1565,17 +1575,6 @@ export function CrewLiveSessionsPanel({
 							Active ({activeSessionCount})
 						</button>
 					</div>
-
-					{(sessions.length > 3 || searchQuery.length > 0) && (
-						<FilterInput
-							theme={theme}
-							value={searchQuery}
-							onChange={setSearchQuery}
-							placeholder="Filter sessions..."
-							ariaLabel="Filter active sessions"
-							width={180}
-						/>
-					)}
 				</div>
 			</div>
 

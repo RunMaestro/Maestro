@@ -328,7 +328,7 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 						</div>
 						<div className="flex items-center gap-1.5 flex-shrink-0">
 							<span className="text-xs" style={{ color: theme.colors.textDim }}>
-								Sort
+								Sort by
 							</span>
 							<SegmentedControl
 								value={sort}
