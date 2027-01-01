@@ -125,11 +125,11 @@ function envVarsField(record: object | undefined, key: string): Record<string, s
 
 /** What the harness said went wrong, short enough for one line and with no key in it. */
 function failureDetail(text: string | undefined): string {
-	const trimmed = (text ?? '').trim();
+	// Redacted before it is cut: a key that lost its prefix to the cut is not recognized.
+	const trimmed = redactSecrets((text ?? '').trim()).text;
 	if (trimmed === '') return '';
 	const lines = trimmed.split('\n').filter((line) => line.trim() !== '');
-	const tail = lines.slice(-3).join(' ').slice(-RUN_ON_TEST_REPLY_MAX_CHARS);
-	return redactSecrets(tail).text;
+	return lines.slice(-3).join(' ').slice(-RUN_ON_TEST_REPLY_MAX_CHARS);
 }
 
 /**
@@ -368,6 +368,8 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 	);
 	const startedAt = Date.now();
 	let lastFailure: string | undefined;
+	let eventCount = 0;
+	let lastEvent: string | undefined;
 	const turn = await (resolver.runTurn ?? runToCompletion)(
 		spec,
 		{
@@ -382,6 +384,8 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 		{
 			onEvent: (event) => {
 				lastFailure = retriedFailure(event.raw) ?? lastFailure;
+				eventCount++;
+				lastEvent = event.type;
 			},
 		}
 	);
@@ -400,6 +404,18 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 		};
 	}
 	if (turn.outcome === 'interrupted') {
+		// The message says only that time ran out. No events means the harness never
+		// got going; events and then silence means it was waiting on the model.
+		logger.warn('The model source test ran out of time', LOG_CONTEXT, {
+			sessionId,
+			toolType,
+			model: prepared.model,
+			durationMs,
+			eventCount,
+			lastEvent,
+			lastFailure,
+			stderr: failureDetail(turn.exit.stderrText),
+		});
 		return failure(
 			'run-on-test-timeout',
 			`${agentName} did not finish a turn on ${prepared.label} within ${formatDurationVerbose(turnTimeoutMs)}, so the test stopped it.${lastFailure ? ` The model's server had already failed a request (${lastFailure}).` : ''}`,
