@@ -467,6 +467,7 @@ Maestro tells you above the page why it streams a dev site. A page that is not o
 - The browser must keep cookies for a page inside another page. Safari does from version 26.2. In an older browser the tab streams, and Maestro says why.
 - Cloudflare's quick tunnels do not carry server-sent events. Hot reload over a WebSocket, which Vite uses, works.
 - A link that opens a new window does not work there.
+- In Safari 27, scripts on the page cannot read or set cookies there. Cookies that the dev server sets, such as a login, work.
 - This needs `cloudflared` on the computer, which Remote Control uses too. Cloudflare limits how many new addresses it gives out. After many in a short time, wait a few minutes.
 
 **What to expect from a live page**
