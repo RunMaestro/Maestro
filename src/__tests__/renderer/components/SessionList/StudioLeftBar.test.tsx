@@ -240,6 +240,29 @@ describe('StudioPulse and header status parity', () => {
 		expect(onSelectThread).toHaveBeenCalledWith(unwatchedWaiting.id);
 	});
 
+	it('keeps an excluded worktree visible in StudioPulse even when its parent is watched by Pianola', () => {
+		const parent = thread('ParentAgent', { state: 'idle' });
+		const excludedWorktree = thread('ExcludedWorktree', {
+			parentSessionId: parent.id,
+			state: 'waiting_input',
+		});
+		const onSelectThread = vi.fn();
+
+		render(
+			<StudioPulse
+				sessions={[parent, excludedWorktree]}
+				statusOf={statusOf}
+				pianolaWatchedIds={new Set([parent.id])}
+				onSelectThread={onSelectThread}
+			/>
+		);
+
+		const waitPill = screen.getByRole('button', { name: /1 waiting/i });
+		expect(waitPill).toBeTruthy();
+		fireEvent.click(waitPill);
+		expect(onSelectThread).toHaveBeenCalledWith(excludedWorktree.id);
+	});
+
 	it('treats scheduled Auto Run resumes as retrying and does not mark empty deferred tabs as done', () => {
 		const emptyDeferred = thread('Deferred', {
 			deferredContent: { tabIds: ['Deferred-tab'], shell: false },

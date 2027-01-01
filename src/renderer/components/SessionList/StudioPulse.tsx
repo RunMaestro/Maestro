@@ -42,8 +42,7 @@ export const StudioPulse = memo(function StudioPulse({
 			count += 1;
 			const tone = studioRowTone(session, statusOf(session));
 			const ownedByPianola =
-				(tone === 'waiting' || tone === 'failed') &&
-				Boolean(pianolaWatchedIds?.has(session.parentSessionId ?? session.id));
+				(tone === 'waiting' || tone === 'failed') && Boolean(pianolaWatchedIds?.has(session.id));
 			tones.push(ownedByPianola ? 'ready' : tone);
 			if (ownedByPianola) continue;
 			const list = byTone.get(tone);

@@ -1413,10 +1413,7 @@ function SessionListInner(props: SessionListProps) {
 		[studio, liveSessions]
 	);
 	const attentionCandidates = useMemo(
-		() =>
-			pulseCandidates.filter(
-				(s) => s.isPianola || !pianolaWatchedIds.has(s.parentSessionId ?? s.id)
-			),
+		() => pulseCandidates.filter((s) => s.isPianola || !pianolaWatchedIds.has(s.id)),
 		[pulseCandidates, pianolaWatchedIds]
 	);
 	const attentionItems = useStudioAttention(attentionCandidates, statusOf, listHeld);

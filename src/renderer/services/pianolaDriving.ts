@@ -52,11 +52,9 @@ const getWatchedSnapshot = (): ReadonlySet<string> => reach.watched ?? EMPTY_IDS
 export const usePianolaWatchedIds = (): ReadonlySet<string> =>
 	useSyncExternalStore(subscribeReach, getWatchedSnapshot, getWatchedSnapshot);
 
-/** True when an active Pianola watch covers this agent or its worktree parent. */
-export const isWatchedByPianola = (
-	session: Pick<Session, 'id' | 'parentSessionId' | 'isPianola'>
-): boolean =>
-	!session.isPianola && (reach.watched?.has(session.parentSessionId ?? session.id) ?? false);
+/** True when an active Pianola watch covers this session directly. */
+export const isWatchedByPianola = (session: Pick<Session, 'id' | 'isPianola'>): boolean =>
+	!session.isPianola && (reach.watched?.has(session.id) ?? false);
 
 /** For such an agent a finished turn is not news: Pianola says so once the work is done. */
 export const isDrivenByPianola = (agentId: string): boolean => reach.driven.has(agentId);

@@ -1,5 +1,4 @@
 import type { AITab, Session } from '../types';
-import { sessionHasCompletedReply } from '../utils/studioStatus';
 import { isUntouchedThread } from '../utils/studioThreads';
 
 // Fields on Session that the sidebar (SessionList, useSessionCategories) actually
@@ -82,8 +81,6 @@ export function sidebarSessionEquality(a: Session[], b: Session[]): boolean {
 			x.activeTabId !== y.activeTabId ||
 			// Typing in, or attaching to, an empty Studio thread brings its row back.
 			isUntouchedThread(x) !== isUntouchedThread(y) ||
-			// Deleting or completing the last assistant reply flips Done <-> Ready in Studio.
-			sessionHasCompletedReply(x) !== sessionHasCompletedReply(y) ||
 			!modeFieldsEqual(x, y)
 		) {
 			return false;
