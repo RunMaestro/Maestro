@@ -7,6 +7,8 @@ import type {
 	StationAttachmentResult,
 } from '../../shared/stationChatAttachments';
 import { isPairedStationRemoteId } from '../../shared/executionTarget';
+import { liftRemoteCwd } from '../../shared/maestro-lib/agents/lift-plan';
+import { formatFileMention, scanMentionSpans } from '../../shared/mentionPatterns';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { errorText } from '../../shared/serializeError';
 import { getLiveSessions, getSshRemoteById } from '../stores/getters';
@@ -23,7 +25,11 @@ export function stationAttachmentTarget(sessionId: string) {
 	}
 	const remote = getSshRemoteById(remoteId);
 	if (!remote?.enabled) throw new Error('The station SSH connection is disabled or missing.');
-	return { remote, projectRoot: session.projectRoot || session.cwd, agentName: session.name };
+	return {
+		remote,
+		projectRoot: liftRemoteCwd(session),
+		agentName: session.name,
+	};
 }
 
 async function readAttachment(source: string): Promise<Buffer> {
@@ -47,6 +53,12 @@ async function readAttachment(source: string): Promise<Buffer> {
 	}
 }
 
+function canMentionPath(filePath: string): boolean {
+	const mention = formatFileMention(filePath);
+	const [span] = scanMentionSpans(mention);
+	return !!span?.isFile && span.end === mention.length && span.body === filePath;
+}
+
 export async function uploadStationChatAttachments(
 	request: StationAttachmentRequest,
 	placement: StationAttachmentPlacement,
@@ -68,6 +80,12 @@ export async function uploadStationChatAttachments(
 			) {
 				throw new Error('This file name cannot be used in a chat reference.');
 			}
+			if (
+				placement === 'project' &&
+				!canMentionPath(`${projectRoot.replace(/\/+$/, '')}/${name}`)
+			) {
+				throw new Error('The project path cannot be inserted as a chat reference.');
+			}
 			const uploaded = await uploadChatAttachmentRemote(
 				name,
 				await readAttachment(source),
@@ -75,6 +93,11 @@ export async function uploadStationChatAttachments(
 				remote
 			);
 			if (!uploaded.success || !uploaded.data) throw new Error(uploaded.error || 'Upload failed.');
+			if (!canMentionPath(uploaded.data)) {
+				throw new Error(
+					`The file was uploaded to ${uploaded.data}, but that path cannot be inserted as a chat reference.`
+				);
+			}
 			result.paths.push(uploaded.data);
 		} catch (error) {
 			result.errors.push(`${name}: ${errorText(error)}`);

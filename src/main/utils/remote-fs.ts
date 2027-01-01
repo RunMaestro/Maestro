@@ -17,6 +17,7 @@ import { posix } from 'node:path';
 import * as path from 'path';
 import { SshRemoteConfig } from '../../shared/types';
 import { normalizeRootRelativePath } from '../../shared/pathContainment';
+import { STATION_FILE_TRANSFER_TIMEOUT_MS } from '../../shared/stationChatAttachments';
 import { isWindows } from '../../shared/platformDetection';
 import { execFileNoThrow, ExecResult } from './execFile';
 import { shellEscape, shellEscapeRemotePath } from './shell-escape';
@@ -91,7 +92,12 @@ export interface RemoteFsDeps {
 	 * remote command's stdin (forwarded by ssh), letting large payloads bypass
 	 * the OS argv length limit (ARG_MAX) that inline command strings hit.
 	 */
-	execSsh: (command: string, args: string[], input?: string) => Promise<ExecResult>;
+	execSsh: (
+		command: string,
+		args: string[],
+		input?: string,
+		timeoutMs?: number
+	) => Promise<ExecResult>;
 	/** Function to build SSH args from config */
 	buildSshArgs: (config: SshRemoteConfig) => string[];
 }
@@ -100,8 +106,13 @@ export interface RemoteFsDeps {
  * Default dependencies using real implementations.
  */
 const defaultDeps: RemoteFsDeps = {
-	execSsh: (command: string, args: string[], input?: string): Promise<ExecResult> => {
-		return execFileNoThrow(command, args, undefined, { timeout: SSH_COMMAND_TIMEOUT_MS, input });
+	execSsh: (
+		command: string,
+		args: string[],
+		input?: string,
+		timeoutMs = SSH_COMMAND_TIMEOUT_MS
+	): Promise<ExecResult> => {
+		return execFileNoThrow(command, args, undefined, { timeout: timeoutMs, input });
 	},
 	buildSshArgs: (config: SshRemoteConfig): string[] => {
 		return sshRemoteManager.buildSshArgs(config);
@@ -274,7 +285,13 @@ async function execRemoteCommand(
 		retry = true,
 		retryOnStale = false,
 		keepPartialOutput = false,
-	}: { retry?: boolean; retryOnStale?: boolean; keepPartialOutput?: boolean } = {}
+		timeoutMs,
+	}: {
+		retry?: boolean;
+		retryOnStale?: boolean;
+		keepPartialOutput?: boolean;
+		timeoutMs?: number;
+	} = {}
 ): Promise<ExecResult> {
 	const { baseDelayMs, maxDelayMs } = DEFAULT_RETRY_CONFIG;
 	const maxRetries = retry ? DEFAULT_RETRY_CONFIG.maxRetries : 0;
@@ -286,7 +303,9 @@ async function execRemoteCommand(
 	const runOnce = (controlPath: string | undefined): Promise<ExecResult> => {
 		const sshArgs = withControlMasterArgs(deps.buildSshArgs(config), controlPath);
 		sshArgs.push(remoteCommand);
-		return deps.execSsh(sshPath, sshArgs, input);
+		return timeoutMs === undefined
+			? deps.execSsh(sshPath, sshArgs, input)
+			: deps.execSsh(sshPath, sshArgs, input, timeoutMs);
 	};
 
 	for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -1931,7 +1950,7 @@ export async function uploadChatAttachmentRemote(
 		`sh -c ${shellEscape(script)}`,
 		deps,
 		bytes.toString('base64'),
-		{ retry: false }
+		{ retry: false, timeoutMs: STATION_FILE_TRANSFER_TIMEOUT_MS }
 	);
 	if (result.exitCode !== 0 || !result.stdout.startsWith('/')) {
 		return remoteFsFailure(result.stderr, name, `Could not upload ${name}`, 'file-write');

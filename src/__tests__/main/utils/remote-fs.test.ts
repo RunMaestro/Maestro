@@ -52,6 +52,7 @@ import {
 } from '../../../main/utils/remote-fs';
 import { __resetSshHostLimitersForTest } from '../../../main/utils/ssh-host-limiter';
 import type { SshRemoteConfig } from '../../../shared/types';
+import { STATION_FILE_TRANSFER_TIMEOUT_MS } from '../../../shared/stationChatAttachments';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../../shared/sshConnection';
 import type { ExecResult } from '../../../main/utils/execFile';
 import { execFileNoThrow } from '../../../main/utils/execFile';
@@ -92,7 +93,8 @@ describe('remote-fs', () => {
 				const bytes = Buffer.from([0, 1, 200, 255]);
 				const deps: RemoteFsDeps = {
 					buildSshArgs: () => [],
-					execSsh: async (_ssh, [command], input) => {
+					execSsh: async (_ssh, [command], input, timeoutMs) => {
+						expect(timeoutMs).toBe(STATION_FILE_TRANSFER_TIMEOUT_MS);
 						const result = spawnSync('sh', ['-c', command], {
 							input,
 							encoding: 'utf8',

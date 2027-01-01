@@ -1,7 +1,10 @@
 export type StationAttachmentPlacement = 'temporary' | 'project';
 
 export const MAX_STATION_ATTACHMENTS = 10;
-export const STATION_ATTACHMENT_TIMEOUT_MS = 360_000;
+export const STATION_FILE_TRANSFER_TIMEOUT_MS = 120_000;
+// Transfers are sequential. Leave room for admission, reading and the renderer reply.
+export const STATION_ATTACHMENT_TIMEOUT_MS =
+	MAX_STATION_ATTACHMENTS * STATION_FILE_TRANSFER_TIMEOUT_MS + 60_000;
 
 export interface StationAttachmentRequest {
 	sessionId: string;
