@@ -365,7 +365,7 @@ The response echoes the armed callback:
 
 **Semantics**
 
-- **Correlated.** The callback is bound to the `(target agent, target tab)` pair established at dispatch time, and only arms once the dispatched process actually starts. Other tabs of the same agent, a predecessor turn a `--queue`d dispatch is waiting behind, and other messages queued on the same tab never trigger it. This is why an explicit `--new-tab` or `--tab` is required.
+- **Correlated.** The callback is bound to the `(target agent, target tab)` pair established at dispatch time, and only arms once the dispatched process actually starts. Other tabs of the same agent, a predecessor turn a `--queue`d dispatch is waiting behind, and other messages queued on the same tab never trigger it. This is why an explicit `--new-tab` or `--tab` is required. One exception: a hosted agent's turns do not say which queued message they run, so there the next turn of that tab triggers the callback, even when it runs another queued message. Use `--new-tab` for a hosted agent when that matters.
 - **Fires exactly once**, on final completion. A second exit is a no-op.
 - **Auto Run aware.** If the dispatched prompt starts an Auto Run, the callback waits for the whole batch, not for task 1. A 6-task run wakes the caller once.
 - **Retry aware.** If the provider refuses the turn for quota or availability and Agent Resilience holds it for a resend, the callback waits for the resend and reports how that went. It reports `failed` only if the retry is stopped or given up, and the callback timeout still applies while it waits.
