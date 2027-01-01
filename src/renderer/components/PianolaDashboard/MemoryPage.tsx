@@ -17,7 +17,8 @@ import { MemoryBank } from './MemoryBank';
 import { historyProviderName } from './MemoryAdvanced';
 import { MemorySetup } from './MemorySetup';
 
-const POLL_MS = 3000;
+const ACTIVE_POLL_MS = 2500;
+const IDLE_POLL_MS = 30_000;
 const SOURCES_PER_PAGE = 30;
 
 const request = <T,>(payload: MemoryRequest): Promise<T> =>
@@ -105,6 +106,7 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 		setSources(inventory);
 	}, []);
 
+	const isRunning = state?.progress.running === true;
 	useEffect(() => {
 		let live = true;
 		const load = (): Promise<void> =>
@@ -112,12 +114,12 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 				if (live) setError(ipcErrorMessage(cause));
 			});
 		void load();
-		const timer = setInterval(() => void load(), POLL_MS);
+		const timer = setInterval(() => void load(), isRunning ? ACTIVE_POLL_MS : IDLE_POLL_MS);
 		return () => {
 			live = false;
 			clearInterval(timer);
 		};
-	}, [refresh]);
+	}, [refresh, isRunning]);
 
 	const run = async (operation: () => Promise<unknown>): Promise<void> => {
 		setBusy(true);
@@ -202,11 +204,16 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 		progress.error ?? (progress.failed > 0 ? `${progress.failed} chats could not be read.` : null);
 	return (
 		<>
-			<div className="pnl-toolbar !mb-5">
-				<span className="flex min-w-0 flex-1 basis-56 items-center gap-2" role="status">
+			<div className="pnl-memory-bar">
+				<span className="flex min-w-0 flex-1 basis-56 items-center gap-2.5 text-sm" role="status">
 					<Dot tone={progress.paused ? 'off' : progress.running ? 'busy' : 'on'} />
-					{progress.paused ? 'Paused. ' : progress.running ? 'Reading. ' : ''}
-					{progressLine(progress)}
+					<span>
+						<strong>
+							{progress.paused ? 'Paused' : progress.running ? 'Learning' : 'Memory active'}
+						</strong>
+						{' · '}
+						<span className="pnl-soft">{progressLine(progress)}</span>
+					</span>
 				</span>
 				<div className="pnl-actions">
 					{(progress.running || progress.paused) && (
@@ -248,7 +255,7 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 				key={JSON.stringify([state.config.roots, state.config.exclusions])}
 				theme={theme}
 				sources={sources}
-				hostedReview={state.config.qualification?.provider === 'hosted'}
+				bankRevision={`${progress.memories}:${progress.completed}`}
 				request={request}
 			/>
 			{sources.length > 0 && <Reading theme={theme} progress={progress} sources={sources} />}

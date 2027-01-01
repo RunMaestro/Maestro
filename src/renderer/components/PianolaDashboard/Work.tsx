@@ -16,7 +16,7 @@ import { isImeComposing } from '../../utils/ime';
 import { getActiveTab } from '../../utils/tabHelpers';
 import { awaySentences, type AwaySummary } from './away';
 import { ChangeAnswer } from './ChangeAnswer';
-import { Notice, PnlButton, Section } from './controls';
+import { Dot, Notice, PnlButton, Section } from './controls';
 import type { DecidedForYou, DrivingData, FinishedChat, MovingChat } from './driving';
 import { clearAway } from './usePianolaFeed';
 import { useMergeReviewed } from './useMergeReviewed';
@@ -76,7 +76,7 @@ export function Moving({ chats: { moving }, onOpen }: { chats: DrivingData; onOp
 	const gitBranch = useOptionalGitBranch();
 	if (moving.length === 0) return null;
 	return (
-		<Section title={`Live fleet (${moving.length})`}>
+		<Section title={`Working now (${moving.length})`}>
 			<ul className="pnl-rows">
 				{moving.slice(0, all ? undefined : MOVING_SHOWN).map((chat) => {
 					const branch = chat.branch || gitBranch?.getBranchInfo(chat.agentId)?.branch;
@@ -88,6 +88,7 @@ export function Moving({ chats: { moving }, onOpen }: { chats: DrivingData; onOp
 								onClick={() => onOpen(chat.agentId, chat.tabId)}
 							>
 								<span className="pnl-work-head">
+									<Dot tone={chat.phase === 'reading' ? 'warn' : 'busy'} />
 									<strong>{chat.agentName}</strong>
 									<span className="pnl-pill" data-tone={chat.phase === 'reading' ? 'warn' : 'on'}>
 										{PHASE_LABEL[chat.phase]}
@@ -98,7 +99,7 @@ export function Moving({ chats: { moving }, onOpen }: { chats: DrivingData; onOp
 											{chat.steps} {chat.steps === 1 ? 'step' : 'steps'}
 										</span>
 									)}
-									<span className="pnl-meta">{formatRelativeTime(chat.since)}</span>
+									<span className="pnl-meta ml-auto">{formatRelativeTime(chat.since)}</span>
 								</span>
 								<span>{chat.goal}</span>
 								<small>{describeMoving(chat)}</small>
@@ -281,7 +282,7 @@ export function Goals({
 	const nameById = new Map(sessions.map((session) => [session.id, session.name]));
 
 	return (
-		<Section title="Goals">
+		<Section title={`Active goals (${goals.length})`}>
 			{mergeError && (
 				<p className="pnl-meta mb-2" role="alert">
 					{mergeError}
@@ -300,6 +301,8 @@ export function Goals({
 						: goal.complete && hasFailures && goal.done === 0
 							? 'Failed'
 							: `${goal.done}/${goal.total} done`;
+					const pct =
+						goal.total > 0 ? Math.min(100, Math.round((goal.done / goal.total) * 100)) : 0;
 					return (
 						<article key={goal.id} className="pnl-card pnl-goal">
 							<div className="pnl-card-head">
@@ -313,6 +316,15 @@ export function Goals({
 									)}
 								</span>
 							</div>
+							{goal.total > 0 && (
+								<div className="pnl-progress" aria-hidden="true">
+									<div
+										className="pnl-progress-fill"
+										data-tone={goalTone}
+										style={{ width: `${pct}%` }}
+									/>
+								</div>
+							)}
 							<ul className="pnl-goal-tasks">
 								{goal.tasks.map((task) => {
 									const agentName = task.agentId ? nameById.get(task.agentId) : undefined;
@@ -490,7 +502,7 @@ export function OutcomeBox() {
 					rows={1}
 					value={text}
 					aria-label="What do you want done?"
-					placeholder="What do you want done?"
+					placeholder="Tell Pianola what to get done..."
 					onChange={(event) => {
 						setText(event.target.value);
 						setSent(null);

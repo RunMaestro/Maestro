@@ -43,7 +43,7 @@ import { estimateTokenCount } from '../../shared/formatters';
 import { getPrompt } from '../prompt-manager';
 import { logger } from '../utils/logger';
 import { memoryCliInvocation, parseMemoryCliOutput, type MemoryCliInput } from './memory-cli';
-import { runMemoryCli } from './memory-transport';
+import { runMemoryCli } from './memory-cli-runner';
 
 const LOG_CONTEXT = '[PianolaDriver]';
 /** A cold local model needs a while to load. */

@@ -16,6 +16,7 @@ import { SegmentedControl } from '../ui/SegmentedControl';
 import { ChangeAnswer } from './ChangeAnswer';
 import { Dot, PnlButton, type Tone } from './controls';
 import { deriveHistory, filterHistory, type HistoryFilter, type HistoryRow } from './history';
+import { PianoRoll } from './PianoRoll';
 import { explainHighRisk } from './riskText';
 import { ruleTitle } from './ruleText';
 
@@ -24,15 +25,15 @@ const PAGE_SIZE = 40;
 const OUTCOMES: Record<PianolaOutcome, { label: string; tone: Tone }> = {
 	waiting: { label: 'Waiting for you', tone: 'warn' },
 	unconfirmed: { label: 'Not confirmed', tone: 'bad' },
-	deciding: { label: 'Being judged', tone: 'busy' },
+	deciding: { label: 'Evaluating', tone: 'busy' },
 	'answered-by-rule': { label: 'Rule answered', tone: 'on' },
 	'answered-by-you': { label: 'You answered', tone: 'on' },
 	'answered-by-pianola': { label: 'Pianola answered', tone: 'on' },
 	finished: { label: 'Finished', tone: 'on' },
-	'moved-on': { label: 'Brought to you', tone: 'off' },
+	'moved-on': { label: 'Sent to you', tone: 'off' },
 	failed: { label: 'Not delivered', tone: 'bad' },
 	dismissed: { label: 'Dismissed', tone: 'off' },
-	ignored: { label: 'Did nothing', tone: 'off' },
+	ignored: { label: 'No action taken', tone: 'off' },
 	'dry-run': { label: 'Dry run', tone: 'off' },
 };
 
@@ -123,20 +124,20 @@ function LogEntry({
 					</div>
 					{question !== classification.topic && (
 						<div>
-							<div className="pnl-meta">What {row.agentName} said</div>
-							<div className="pnl-quote">{stripMarkdown(question)}</div>
+							<div className="pnl-meta mb-1">What {row.agentName} asked</div>
+							<div className="pnl-well pnl-quote">{stripMarkdown(question)}</div>
 						</div>
 					)}
 					{row.sent && (
 						<div>
-							<div className="pnl-meta">What was sent</div>
-							<div className="pnl-quote">{row.sent}</div>
+							<div className="pnl-meta mb-1">Reply sent</div>
+							<div className="pnl-well pnl-quote">{row.sent}</div>
 						</div>
 					)}
 					{record.drive?.changed && (
 						<div>
-							<div className="pnl-meta">What you want instead, from now on</div>
-							<div className="pnl-quote">{record.drive.changed}</div>
+							<div className="pnl-meta mb-1">Preference updated</div>
+							<div className="pnl-well pnl-quote">{record.drive.changed}</div>
 						</div>
 					)}
 					{changing && (
@@ -235,9 +236,24 @@ export function HistoryPage({
 	}
 
 	if (rows.length === 0)
-		return incomplete ? null : <p className="pnl-soft">No decisions recorded yet.</p>;
+		return incomplete ? null : (
+			<div className="pnl-all-clear" data-tone="off">
+				<div>
+					<h3>No decisions recorded yet</h3>
+					<p>
+						Once Pianola handles or escalates a turn, every decision appears here on your timeline.
+					</p>
+				</div>
+			</div>
+		);
 	return (
 		<>
+			<PianoRoll
+				decisions={decisions}
+				variant="full"
+				activeFilter={filter}
+				onSelectFilter={onFilter}
+			/>
 			<div className="pnl-toolbar">
 				<SegmentedControl
 					theme={theme}
@@ -252,7 +268,7 @@ export function HistoryPage({
 							value: 'undelivered',
 							label: undelivered > 0 ? `Not delivered (${undelivered})` : 'Not delivered',
 						},
-						{ value: 'ignored', label: 'Did nothing' },
+						{ value: 'ignored', label: 'No action' },
 					]}
 				/>
 				<div className="min-w-0 flex-1 basis-48">
