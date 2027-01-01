@@ -163,6 +163,27 @@ export async function sweepOrphanTempFiles(filePath: string, now = Date.now()): 
 }
 
 /**
+ * {@link sweepOrphanTempFiles} in the background, now and once more later: a
+ * leftover too recent to judge at startup (a relaunch right after a crash) is
+ * looked at again once it is old enough, instead of at the next launch. Best
+ * effort, so a failure leaves the leftovers for that launch.
+ */
+export function sweepOrphanTempFilesNowAndLater(
+	filePath: string,
+	onRemoved: (removed: number) => void = () => {}
+): void {
+	const sweep = () =>
+		void sweepOrphanTempFiles(filePath).then(
+			(removed) => {
+				if (removed > 0) onRemoved(removed);
+			},
+			() => {}
+		);
+	sweep();
+	setTimeout(sweep, ORPHAN_TEMP_MIN_AGE_MS).unref?.();
+}
+
+/**
  * Per-chunk SHA-256 cache for immutable serialized session buffers.
  * The memoized encoder reuses the exact Uint8Array instance for every
  * unchanged session across saves, so caching each chunk's digest in a WeakMap
@@ -386,19 +407,9 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	// entire multi-MB byte copy of maestro-sessions.json in RAM.
 	let committedDigest: Buffer | null = null;
 
-	// Best-effort cleanup; a failure leaves the leftovers for the next launch. A
-	// leftover too recent to judge at startup (a relaunch right after a crash) is
-	// looked at again once it is old enough, instead of at the next launch.
-	const sweep = () =>
-		void sweepOrphanTempFiles(store.path).then(
-			(removed) => {
-				if (removed > 0)
-					logger.info(`Removed ${removed} orphaned temp file(s) beside ${store.path}`, 'Sessions');
-			},
-			() => {}
-		);
-	sweep();
-	setTimeout(sweep, ORPHAN_TEMP_MIN_AGE_MS).unref?.();
+	sweepOrphanTempFilesNowAndLater(store.path, (removed) =>
+		logger.info(`Removed ${removed} orphaned temp file(s) beside ${store.path}`, 'Sessions')
+	);
 
 	/** Mark the current revision dirty and arrange a future ordered drain. */
 	function scheduleWrite(delayMs: number = WRITE_COALESCE_MS): void {

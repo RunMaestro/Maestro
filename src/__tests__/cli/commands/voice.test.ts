@@ -230,6 +230,16 @@ describe('voice commands', () => {
 			expect(status(null)).not.toContain('Live mode');
 		});
 
+		it('says that live mode is on before its first answer', () => {
+			const text = formatVoiceStatus({
+				enabled: true,
+				session: session({ live: null, liveMode: true } as never),
+				readiness: null,
+				sendWait: SEND_WAIT,
+			});
+			expect(text).toContain('Live mode: on, nothing said yet');
+		});
+
 		it('says so when voice is switched off, without a readiness block', () => {
 			const text = formatVoiceStatus({
 				enabled: false,

@@ -499,9 +499,14 @@ describe('useAgentExitListener', () => {
 				[driven, reply, said('p'), reply],
 			]) {
 				(window as any).maestro.stats.recordQuery.mockClear();
-				rows.push((await recordedRow({ logs })).source);
+				const { source, autoDrive } = await recordedRow({ logs });
+				rows.push({ source, autoDrive });
 			}
-			expect(rows).toEqual(['auto', 'auto', 'user']);
+			expect(rows).toEqual([
+				{ source: 'auto', autoDrive: true },
+				{ source: 'auto', autoDrive: true },
+				{ source: 'user', autoDrive: undefined },
+			]);
 		});
 
 		it('records no tier for an Auto turn no router decided', async () => {

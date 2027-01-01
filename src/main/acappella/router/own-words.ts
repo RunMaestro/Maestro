@@ -3,9 +3,9 @@
  * model: what the agent is sent, whether an old tab was asked for, and whether
  * "the auth one" names one thing or two.
  *
- * A model chooses the target. It does not choose the words: it translates Farsi,
- * tidies a sentence into another one, and calls a shared word a return to old
- * work. These read English, Farsi, and Farsi in Latin letters.
+ * A model chooses the target. It does not choose the words: it tidies a sentence
+ * into another one, and calls a shared word a return to old work. These rules read
+ * English. In another language they find nothing, and the words go as they were said.
  */
 
 import type { RosterAgent, RosterTab } from '../../../shared/acappella/protocol';
@@ -17,23 +17,14 @@ interface Word {
 }
 
 function words(text: string): Word[] {
-	return [...text.matchAll(/[\p{L}\p{N}](?:[\p{L}\p{N}]|\p{M}|\u200c)*/gu)].map((match) => ({
-		text: normal(match[0]),
+	return [...text.matchAll(/[\p{L}\p{N}](?:[\p{L}\p{N}]|\p{M})*/gu)].map((match) => ({
+		text: match[0].toLowerCase(),
 		start: match.index,
 		end: match.index + match[0].length,
 	}));
 }
 
-/** One spelling per word: Farsi is typed with two kinds of yeh and kaf, and with joiners. */
-function normal(word: string): string {
-	return word
-		.toLowerCase()
-		.replace(/\u200c|\u0654/g, '')
-		.replace(/ي/g, 'ی')
-		.replace(/ك/g, 'ک');
-}
-
-const setOf = (list: string): ReadonlySet<string> => new Set(list.split(/\s+/).map(normal));
+const setOf = (list: string): ReadonlySet<string> => new Set(list.split(/\s+/));
 
 // ---------------------------------------------------------------------------
 // The request
@@ -42,26 +33,21 @@ const setOf = (list: string): ReadonlySet<string> => new Set(list.split(/\s+/).m
 /** Words that can stand before the name of who a request is for. */
 const BEFORE_NAME = setOf(
 	`hey ok okay um uh so please can could would will you go to ask tell have get let in on at over
-	switch take me send give hand the open for agent tab
-	به از در تو توی برو بگو بپرس ایجنت تب لطفا
-	be az dar too tooye boro begoo begu bego bepors lotfan`
+	switch take me send give hand the open for agent tab`
 );
 /** Words that join the name to the request. */
-const AFTER_NAME = setOf(
-	'to and that agent tab please که بگو بپرس تب ایجنت ke begoo begu bego bepors'
-);
+const AFTER_NAME = setOf('to and that agent tab please');
 /** With one of these, a name is somebody spoken to and not part of the work. */
-const ADDRESSES = setOf('ask tell agent tab ایجنت تب');
-const JOINS = setOf('to and that که بگو بپرس ke begoo begu bego bepors');
-/** Words of an address that no list holds, as a name said in another script. */
+const ADDRESSES = setOf('ask tell agent tab');
+const JOINS = setOf('to and that');
+/** Words of an address that no list holds, as a name the recogniser misheard. */
 const UNKNOWN_IN_ADDRESS = 2;
 
 /** "in a new tab": where the work goes, and nothing the agent can use. */
-const IN_A_NEW_TAB =
-	/[\s,]+(?:(?:in|into|on) an? (?:new|fresh|separate) tab|(?:تو|توی|در) (?:یه|یک) تب (?:جدید|تازه)|(?:too|tooye|dar) (?:ye|yek) tab(?:e)? (?:jadid|taze))\s*[.!?]*$/iu;
+const IN_A_NEW_TAB = /[\s,]+(?:in|into|on) an? (?:new|fresh|separate) tab\s*[.!?]*$/i;
 
 /** "the same for the API": the request itself was said a line ago. */
-const LEANS_BACK = setOf('same too also همین همینو همینطور hamin hamino hamintor');
+const LEANS_BACK = setOf('same too also');
 
 export interface RequestContext {
 	/** The agent the request goes to, or null when Maestro takes it. */
@@ -108,13 +94,12 @@ export function requestInOwnWords(
 	return withoutFillers(place || request);
 }
 
-const ABOUT = setOf('about regarding درباره دربارهی راجع darbare darbareye darbareh raje rajebe');
+const ABOUT = setOf('about regarding');
 
 /** "Ask" and "tell", which say that somebody is to get words. */
-const TELLS = setOf('ask tell بگو بپرس begoo begu bego bepors');
+const TELLS = setOf('ask tell');
 /** "Tell me" is to Maestro. */
 const TO_ME = setOf('me us');
-const TO_ME_FARSI = setOf('بهم بهمن behem beman');
 
 /**
  * Whether the user asks for an agent to be told something. That is a request, even
@@ -123,11 +108,7 @@ const TO_ME_FARSI = setOf('بهم بهمن behem beman');
  */
 export function tellsAnAgent(utterance: string): boolean {
 	const said = words(utterance).map((word) => word.text);
-	return said.some((word, at) => {
-		if (!TELLS.has(word) || TO_ME.has(said[at + 1] ?? '')) return false;
-		const toMe = `${said[at - 2] ?? ''}${said[at - 1] ?? ''}`;
-		return !TO_ME_FARSI.has(said[at - 1] ?? '') && !TO_ME_FARSI.has(toMe);
-	});
+	return said.some((word, at) => TELLS.has(word) && !TO_ME.has(said[at + 1] ?? ''));
 }
 
 // ---------------------------------------------------------------------------
@@ -136,12 +117,11 @@ export function tellsAnAgent(utterance: string): boolean {
 
 /** What people put in front of what they want. */
 const POLITE = setOf(
-	`hey ok okay um uh so well now just please can could would will you i id want wanna need like to lets let me s d ll
-	لطفا میشه خب lotfan mishe khob`
+	`hey ok okay um uh so well now just please can could would will you i id want wanna need like to lets let me s d ll`
 );
-const POLITE_END = setOf('please thanks now لطفا lotfan merci mersi');
+const POLITE_END = setOf('please thanks now');
 /** A word that goes somewhere, with what has to follow it. Null: nothing has to. */
-const ENGLISH_MOVES: ReadonlyMap<string, ReadonlySet<string> | null> = new Map([
+const MOVES: ReadonlyMap<string, ReadonlySet<string> | null> = new Map([
 	['open', null],
 	['reopen', null],
 	['see', null],
@@ -156,31 +136,12 @@ const ENGLISH_MOVES: ReadonlyMap<string, ReadonlySet<string> | null> = new Map([
 	['jump', setOf('to over back into')],
 	['move', setOf('to over back')],
 ]);
-const FARSI_MOVES = setOf(
-	`برگرد برگردیم برو بریم نشون نشونم سوییچ
-	bargard bargardim boro berim neshoon neshoonam neshun`
-);
-/** Two words together: "باز" alone is "again", and "ببر" alone can be "raise it". */
-const FARSI_MOVES_WITH: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-	['باز', setOf('کن')],
-	['baz', setOf('kon')],
-	['منو', setOf('ببر')],
-	['mano', setOf('bebar')],
-]);
-/** More follows, or something is asked. */
-const ADDS = setOf('and then و بعد va baad');
-const ASKS_FARSI = setOf(
-	`چی چه چیه چرا چطور چطوری چجوری کی کجا کدوم کدام آیا چند
-	chi che chie chera chetor chetori chejoori ki koja kodoom kodum aya chand`
-);
+/** More follows. */
+const ADDS = setOf('and then');
 /** "Show me why" is a question. "Take me to what we did" and "show me where" are not. */
 const ASKS_TO_BE_SHOWN = setOf('what which how why who when whether if');
 /** Words that stand around a name and say nothing by themselves. */
-const AROUND_NAME = setOf(
-	`the a that this one thing stuff tab agent to in on at of my
-	اون آن این همون که مال بود رو را تب ایجنت
-	oon un in hamoon hamun ke mal male bood bud ro ra`
-);
+const AROUND_NAME = setOf('the a that this one thing stuff tab agent to in on at of my');
 
 /**
  * Whether a line only asks to be taken somewhere, or only names a place.
@@ -209,20 +170,13 @@ export function onlyGoesThere(utterance: string, agent: RosterAgent | null): boo
 	let at = 0;
 	while (at < said.length && POLITE.has(said[at].text)) at++;
 	const first = said[at]?.text ?? '';
-	const needs = ENGLISH_MOVES.get(first);
+	const needs = MOVES.get(first);
 	const next = said[at + 1]?.text ?? '';
-	const inEnglish = needs === null || (needs?.has(next) ?? false);
-	const inFarsi = said.some(
-		(word, n) =>
-			FARSI_MOVES.has(word.text) || FARSI_MOVES_WITH.get(word.text)?.has(said[n + 1]?.text ?? '')
-	);
-	if (!inEnglish && !inFarsi) return false;
-
-	if (said.some((word) => ADDS.has(word.text) || ASKS_FARSI.has(word.text))) return false;
+	const moves = needs === null || (needs?.has(next) ?? false);
+	if (!moves || said.some((word) => ADDS.has(word.text))) return false;
 	if (first === 'show' && said.some((word) => ASKS_TO_BE_SHOWN.has(word.text))) return false;
 	// "Go back to auth. What broke?" A pause with more behind it is more to do.
-	const from = inEnglish ? said[at].start : 0;
-	return !PAUSE.test(utterance.slice(from, said[said.length - 1].start));
+	return !PAUSE.test(utterance.slice(said[at].start, said[said.length - 1].start));
 }
 
 // ---------------------------------------------------------------------------
@@ -230,25 +184,15 @@ export function onlyGoesThere(utterance: string, agent: RosterAgent | null): boo
 // ---------------------------------------------------------------------------
 
 /** Sounds with no meaning. "er" is not one: an ER diagram is. */
-const HUM = /^(?:u+m+|u+h+m*|e+rm+|e+m{2,}|اوم+|ا+م{2,})$/;
-/** Words that mean something, unless they stand alone between two commas. */
-const ASIDES: readonly string[][] = [
-	['you', 'know'],
-	['می‌دونی'],
-	['خب'],
-	['چیز'],
-	['midooni'],
-	['midoni'],
-	['miduni'],
-	['khob'],
-	['chiz'],
-].map((aside) => aside.map(normal));
+const HUM = /^(?:u+m+|u+h+m*|e+rm+|e+m{2,})$/;
+/** Means something, unless it stands alone between two commas. */
+const ASIDE: readonly string[] = ['you', 'know'];
 
-const PAUSE = /[,،;:.!?؟…]/;
-const COMMA = /[,،]/;
-const SENTENCE_END = /[.!?؟]/;
+const PAUSE = /[,;:.!?…]/;
+const COMMA = /,/;
+const SENTENCE_END = /[.!?]/;
 /** Words somebody quotes are not theirs to tidy. */
-const QUOTES = /["`“”«»]/;
+const QUOTES = /["`“”]/;
 
 /**
  * The text without the sounds people make while they think. Only at a pause: "run,
@@ -265,10 +209,11 @@ export function withoutFillers(text: string): string {
 function dropFiller(text: string): string | null {
 	const said = words(text);
 	for (let at = 0; at < said.length; at++) {
-		const aside = ASIDES.find((phrase) => phrase.every((word, n) => said[at + n]?.text === word));
+		const aside = ASIDE.every((word, n) => said[at + n]?.text === word);
+		const length = aside ? ASIDE.length : 1;
 		const { start } = said[at];
-		const last = said[at + (aside?.length ?? 1) - 1];
-		const next = said[at + (aside?.length ?? 1)];
+		const last = said[at + length - 1];
+		const next = said[at + length];
 		const before = text.slice(said[at - 1]?.end ?? 0, start);
 		const after = text.slice(last.end, next?.start ?? text.length);
 		const spoken = text.slice(start, last.end);
@@ -289,7 +234,7 @@ function dropFiller(text: string): string | null {
 		const keepsAfter = !next || !PAUSE.test(before) || SENTENCE_END.test(after);
 		return (
 			head +
-			(keepsAfter ? after.replace(/^\s*[,،]\s*$/, next ? ', ' : '') : `${before.trimEnd()} `) +
+			(keepsAfter ? after.replace(/^\s*,\s*$/, next ? ', ' : '') : `${before.trimEnd()} `) +
 			tail
 		);
 	}
@@ -326,12 +271,12 @@ function addressEnd(
 	if (!namesAgent) while (at < said.length && tabNames.has(said[at].text)) at++;
 	if (at === nameAt || at >= said.length) return 0;
 
-	const comma = /^\s*[,:،]/.test(utterance.slice(said[at - 1].end));
+	const comma = /^\s*[,:]/.test(utterance.slice(said[at - 1].end));
 	const next = said[at].text;
 	const before = said.slice(0, nameAt).map((word) => word.text);
 	const isAddress = namesAgent
 		? comma || JOINS.has(next) || [...before, next].some((word) => ADDRESSES.has(word))
-		: next === 'tab' || next === 'تب' || before.at(-1) === 'تب';
+		: next === 'tab';
 	if (!isAddress) return 0;
 	while (at < said.length && AFTER_NAME.has(said[at].text)) at++;
 	return at < said.length ? at : 0;
@@ -340,6 +285,12 @@ function addressEnd(
 function sharedWords(a: string, b: string): number {
 	const other = new Set(words(b).map((word) => word.text));
 	return words(a).filter((word) => other.has(word.text)).length;
+}
+
+/** How much of a text's words another one holds, 0 to 1. */
+export function shareOfWords(text: string, of: string): number {
+	const count = words(text).length;
+	return count === 0 ? 0 : sharedWords(text, of) / count;
 }
 
 /** Where a run of words stands in a text, or null. */
@@ -360,21 +311,11 @@ function findRun(
 // ---------------------------------------------------------------------------
 
 /** Going back to something, whatever it is. */
-const GOES_BACK = setOf(
-	`again resume continue reopen yesterday
-	برگرد برگردیم برگشتن دوباره ادامه دیروز قبلا
-	bargard bargardim dobare dobareh edame edameh dirooz diruz ghablan`
-);
+const GOES_BACK = setOf('again resume continue reopen yesterday');
 const GOES_BACK_PHRASE =
 	/\b(?:(?:go|come|get|went) back|back (?:to|on|in)|pick(?:ed|ing)? (?:\w+ ){0,3}up|pick up|left off|last (?:time|week|night)|we (?:did|had|were|discussed|decided|talked|started|tried)|re-open)\b/i;
 /** Points at old work when its name follows: "that rate limit spike", "the old auth one". */
-const POINTS_AHEAD = setOf(
-	`that those old previous earlier last
-	اون آن همون همان
-	oon un hamoon hamun`
-);
-/** Farsi puts these after the name. */
-const POINTS_BEHIND = setOf('قدیمی قبلی پیشین ghadimi ghabli');
+const POINTS_AHEAD = setOf('that those old previous earlier last');
 const POINTS_WITHIN = 4;
 
 /** The words of a tab's name that tell it from another. */
@@ -401,12 +342,10 @@ export function asksForOldTab(utterance: string, tab: RosterTab): boolean {
 	const said = words(utterance).map((word) => word.text);
 	const name = nameWords(tab);
 	if (name.length > 0 && name.every((word) => said.includes(word))) return true;
-	const near = (from: number, to: number): boolean =>
-		said.slice(Math.max(0, from), to).some((word) => name.includes(word));
 	return said.some(
 		(word, at) =>
-			(POINTS_AHEAD.has(word) && near(at + 1, at + 1 + POINTS_WITHIN)) ||
-			(POINTS_BEHIND.has(word) && near(at - POINTS_WITHIN, at))
+			POINTS_AHEAD.has(word) &&
+			said.slice(at + 1, at + 1 + POINTS_WITHIN).some((near) => name.includes(near))
 	);
 }
 
@@ -415,20 +354,11 @@ export function asksForOldTab(utterance: string, tab: RosterTab): boolean {
 // ---------------------------------------------------------------------------
 
 const THE_X_ONE = /\bthe ((?:[\w-]+ ){1,3})(?:one|thing|stuff)\b/i;
-const FARSI_THAT = setOf('اون آن oon un');
-const FARSI_OBJECT = setOf('رو را ro ra');
-const LONGEST_X = 4;
 
-/** What stands for the thing in "the auth one" or "oon auth ro", or null. */
+/** What stands for the thing in "the auth one", or null. */
 function vagueWords(utterance: string): string[] | null {
-	const english = THE_X_ONE.exec(utterance);
-	if (english) return words(english[1]).map((word) => word.text);
-	const said = words(utterance).map((word) => word.text);
-	const that = said.findIndex((word) => FARSI_THAT.has(word));
-	if (that < 0) return null;
-	const object = said.findIndex((word, at) => at > that + 1 && FARSI_OBJECT.has(word));
-	if (object < 0 || object - that - 1 > LONGEST_X) return null;
-	return said.slice(that + 1, object);
+	const match = THE_X_ONE.exec(utterance);
+	return match ? words(match[1]).map((word) => word.text) : null;
 }
 
 export interface NamedTab {

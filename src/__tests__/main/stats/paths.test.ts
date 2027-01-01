@@ -637,9 +637,9 @@ describe('File path normalization in database (forward slashes consistently)', (
 			});
 
 			// Verify that the statement was called with normalized path
-			// insertQueryEvent binds 19 parameters: id, sessionId, agentType, source,
+			// insertQueryEvent binds 20 parameters: id, sessionId, agentType, source,
 			// startTime, duration, projectPath, tabId, isRemote, isWorktree, userName,
-			// the five token/cost columns, then the model source and the routed tier.
+			// the five token/cost columns, the model source, the routed tier, then Auto Drive.
 			expect(mockStatement.run).toHaveBeenCalledWith(
 				expect.any(String), // id
 				'session-1',
@@ -659,7 +659,8 @@ describe('File path normalization in database (forward slashes consistently)', (
 				null, // costUsd
 				null, // runOnEndpoint
 				null, // runOnModel
-				null // routedTier
+				null, // routedTier
+				null // autoDrive
 			);
 		});
 
@@ -678,8 +679,8 @@ describe('File path normalization in database (forward slashes consistently)', (
 				tabId: 'tab-1',
 			});
 
-			// insertQueryEvent binds 19 parameters: identity, timing, flags, sender, tokens,
-			// then the model source and the routed tier.
+			// insertQueryEvent binds 20 parameters: identity, timing, flags, sender, tokens,
+			// the model source, the routed tier, then Auto Drive.
 			expect(mockStatement.run).toHaveBeenCalledWith(
 				expect.any(String),
 				'session-1',
@@ -699,7 +700,8 @@ describe('File path normalization in database (forward slashes consistently)', (
 				null, // costUsd
 				null, // runOnEndpoint
 				null, // runOnModel
-				null // routedTier
+				null, // routedTier
+				null // autoDrive
 			);
 		});
 
@@ -717,8 +719,8 @@ describe('File path normalization in database (forward slashes consistently)', (
 				// projectPath is undefined
 			});
 
-			// 19 parameters: identity, timing, flags, sender, the five token/cost
-			// columns, then the model source and the routed tier. Everything
+			// 20 parameters: identity, timing, flags, sender, the five token/cost
+			// columns, the model source, the routed tier, then Auto Drive. Everything
 			// optional and unreported binds as NULL.
 			expect(mockStatement.run).toHaveBeenCalledWith(
 				expect.any(String),
@@ -739,7 +741,8 @@ describe('File path normalization in database (forward slashes consistently)', (
 				null, // costUsd
 				null, // runOnEndpoint
 				null, // runOnModel
-				null // routedTier
+				null, // routedTier
+				null // autoDrive
 			);
 		});
 	});

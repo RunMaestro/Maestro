@@ -206,13 +206,13 @@ describe('query-events-buffer', () => {
 
 		expect(stmt.run).toHaveBeenCalledTimes(1);
 		const args = stmt.run.mock.calls[0];
-		// 19 columns: the 10 identity/timing/flag columns, the Web Login
-		// sender, the five token and cost columns, plus the model source
-		// (endpoint, model) and the routed tier. This used to be 9 - the
+		// 20 columns: the 10 identity/timing/flag columns, the Web Login
+		// sender, the five token and cost columns, the model source
+		// (endpoint, model), the routed tier and Auto Drive. This used to be 9 - the
 		// buffered statement had silently dropped is_worktree, so every
 		// interactive turn wrote NULL there while the direct insert path
 		// wrote the real flag.
-		expect(args).toHaveLength(19);
+		expect(args).toHaveLength(20);
 		// args[0] is the generated id; args[1..] mirror the event fields.
 		expect(args[1]).toBe('s1');
 		expect(args[2]).toBe('claude-code');
@@ -248,7 +248,7 @@ describe('query-events-buffer', () => {
 		flushQueryEventsSync();
 
 		// run_on_endpoint, run_on_model, routed_tier.
-		expect(stmt.run.mock.calls[0].slice(16)).toEqual([null, null, null]);
+		expect(stmt.run.mock.calls[0].slice(16, 19)).toEqual([null, null, null]);
 	});
 
 	it('carries the model source and the routed tier through the buffer', () => {
@@ -263,7 +263,17 @@ describe('query-events-buffer', () => {
 		});
 		flushQueryEventsSync();
 
-		expect(stmt.run.mock.calls[0].slice(16)).toEqual(['maestro-server', 'qwen3.5-4b', 'low']);
+		expect(stmt.run.mock.calls[0].slice(16, 19)).toEqual(['maestro-server', 'qwen3.5-4b', 'low']);
+	});
+
+	it('marks an Auto Drive turn, and leaves every other turn NULL', () => {
+		const { db, stmt } = makeMockDb();
+		enqueueQueryEvent(db as never, { ...sampleEvent, source: 'auto', autoDrive: true });
+		enqueueQueryEvent(db as never, { ...sampleEvent, source: 'auto' });
+		enqueueQueryEvent(db as never, sampleEvent);
+		flushQueryEventsSync();
+
+		expect(stmt.run.mock.calls.map((args) => args[19])).toEqual([1, null, null]);
 	});
 
 	it('carries per-turn token and cost values through the buffer', () => {

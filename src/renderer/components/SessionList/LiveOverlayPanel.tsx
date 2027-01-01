@@ -9,6 +9,7 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import type { TunnelStatus } from '../../hooks/remote/useLiveOverlay';
 import { openUrl } from '../../utils/openUrl';
 import { useModalStore } from '../../stores/modalStore';
+import { confirmDisconnectEveryone } from '../../services/disconnectEveryone';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { NamedTunnelSummary } from '../../../shared/liveMode';
 import { NamedTunnelSection } from './NamedTunnelSection';
@@ -617,6 +618,23 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 					>
 						Turn Off Web Interface
 					</button>
+					{!isWebDesktop() && (
+						<button
+							type="button"
+							onClick={() => {
+								setLiveOverlayOpen(false);
+								confirmDisconnectEveryone();
+							}}
+							title="Cut off every browser, phone and voice device, and replace the web link"
+							className="w-full mt-2 py-1.5 rounded text-2xs font-medium whitespace-nowrap transition-colors border hover:opacity-80"
+							style={{
+								color: theme.colors.error,
+								borderColor: `color-mix(in srgb, ${theme.colors.error} 30%, transparent)`,
+							}}
+						>
+							Disconnect Everyone
+						</button>
+					)}
 				</div>
 
 				{/* Remote Desktop Access (Inbound Pairing) */}

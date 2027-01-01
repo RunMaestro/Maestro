@@ -875,7 +875,7 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register Browser Session handlers (clear per-partition browsing data)
 	const { registerBrowserSessionHandlers } =
 		require('../handlers/browser-session') as typeof import('../handlers/browser-session');
-	registerBrowserSessionHandlers();
+	registerBrowserSessionHandlers({ safeSend: deps.safeSend });
 
 	// Register Dev Server handlers (auto-detect/start/restart local dev sites)
 	const { registerDevServerHandlers } =

@@ -13,42 +13,48 @@
 
 import type Database from 'better-sqlite3';
 import type { StatsTimeRange } from '../../shared/stats-types';
-import type { DelegationSlice } from '../../shared/delegation';
+import type { AutoDriveSlice, DelegationSlice } from '../../shared/delegation';
 import { toLocalYmd } from '../../shared/localDay';
 import { getStmt, getTimeRangeStart, perfMetrics } from './utils';
 
-/** Interactive and Auto Run turn counts + real summed durations for a window. */
+/** Interactive, Auto Run, and Auto Drive turn counts + real summed durations for a window. */
 export interface QuerySourceTotals {
 	interactive: DelegationSlice;
 	autoRun: DelegationSlice;
+	autoDrive: AutoDriveSlice;
 }
 
-/** One local-time day of the interactive / Auto Run split. */
+/** One local-time day of the interactive / Auto Run / Auto Drive split. */
 export interface QuerySourceDay {
 	date: string;
 	interactive: DelegationSlice;
 	autoRun: DelegationSlice;
+	autoDrive: DelegationSlice;
 }
 
 const TOTAL_CHANGES_SQL = 'SELECT total_changes() AS n';
 
 const QUERY_SOURCE_TOTALS_SQL = `
       SELECT source,
+             auto_drive as autoDrive,
              COUNT(*) as count,
-             COALESCE(SUM(duration), 0) as duration
+             COALESCE(SUM(duration), 0) as duration,
+             SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
+               + COALESCE(cache_read_tokens, 0) + COALESCE(cache_creation_tokens, 0)) as tokens
       FROM query_events
       WHERE start_time >= ?
-      GROUP BY source
+      GROUP BY source, auto_drive
     `;
 
 const QUERY_SOURCE_BY_DAY_SQL = `
       SELECT date(start_time / 1000, 'unixepoch', 'localtime') as date,
              source,
+             auto_drive as autoDrive,
              COUNT(*) as count,
              COALESCE(SUM(duration), 0) as duration
       FROM query_events
       WHERE start_time >= ?
-      GROUP BY date(start_time / 1000, 'unixepoch', 'localtime'), source
+      GROUP BY date(start_time / 1000, 'unixepoch', 'localtime'), source, auto_drive
       ORDER BY date ASC
     `;
 
@@ -94,7 +100,26 @@ function emptySlices(): QuerySourceTotals {
 	return {
 		interactive: { count: 0, durationMs: 0 },
 		autoRun: { count: 0, durationMs: 0 },
+		autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 	};
+}
+
+interface SourceRow {
+	source: string;
+	autoDrive: number | null;
+	count: number;
+	duration: number;
+}
+
+/**
+ * The slice a row belongs to. Anything that isn't the literal 'auto' is a turn a
+ * human waited on. Rows are written by our own recorder, so this only guards
+ * against a value from a future build, which should read as interactive rather
+ * than silently inflating the delegated share.
+ */
+function sliceKeyOf(row: SourceRow): 'interactive' | 'autoRun' | 'autoDrive' {
+	if (row.source !== 'auto') return 'interactive';
+	return row.autoDrive === 1 ? 'autoDrive' : 'autoRun';
 }
 
 /**
@@ -115,21 +140,16 @@ export function getQuerySourceTotals(
 
 	const perfStart = perfMetrics.start();
 	const startTime = getTimeRangeStart(range, now);
-	const rows = getStmt(db, QUERY_SOURCE_TOTALS_SQL).all(startTime) as Array<{
-		source: string;
-		count: number;
-		duration: number;
-	}>;
+	const rows = getStmt(db, QUERY_SOURCE_TOTALS_SQL).all(startTime) as Array<
+		SourceRow & { tokens: number }
+	>;
 
 	const totals = emptySlices();
 	for (const row of rows) {
-		// Anything that isn't the literal 'auto' is a turn a human waited on.
-		// Rows are written by our own recorder, so this only guards against a
-		// value from a future build, which should read as interactive rather
-		// than silently inflating the delegated share.
-		const slice = row.source === 'auto' ? totals.autoRun : totals.interactive;
-		slice.count += row.count;
-		slice.durationMs += row.duration;
+		const key = sliceKeyOf(row);
+		totals[key].count += row.count;
+		totals[key].durationMs += row.duration;
+		if (key === 'autoDrive') totals.autoDrive.tokens += row.tokens;
 	}
 	currentMemo?.totalsByRange.set(range, totals);
 	perfMetrics.end(perfStart, 'delegation:querySourceTotals');
@@ -137,7 +157,7 @@ export function getQuerySourceTotals(
 }
 
 /**
- * Per-local-day interactive / Auto Run split for the given range. Days with no
+ * Per-local-day interactive / Auto Run / Auto Drive split for the given range. Days with no
  * queries are omitted; the renderer zero-fills so the axis stays calendar-true.
  */
 export function getQuerySourceByDay(
@@ -152,21 +172,23 @@ export function getQuerySourceByDay(
 
 	const perfStart = perfMetrics.start();
 	const startTime = getTimeRangeStart(range, now);
-	const rows = getStmt(db, QUERY_SOURCE_BY_DAY_SQL).all(startTime) as Array<{
-		date: string;
-		source: string;
-		count: number;
-		duration: number;
-	}>;
+	const rows = getStmt(db, QUERY_SOURCE_BY_DAY_SQL).all(startTime) as Array<
+		SourceRow & { date: string }
+	>;
 
 	const byDate = new Map<string, QuerySourceDay>();
 	for (const row of rows) {
 		let day = byDate.get(row.date);
 		if (!day) {
-			day = { date: row.date, ...emptySlices() };
+			day = {
+				date: row.date,
+				interactive: { count: 0, durationMs: 0 },
+				autoRun: { count: 0, durationMs: 0 },
+				autoDrive: { count: 0, durationMs: 0 },
+			};
 			byDate.set(row.date, day);
 		}
-		const slice = row.source === 'auto' ? day.autoRun : day.interactive;
+		const slice = day[sliceKeyOf(row)];
 		slice.count += row.count;
 		slice.durationMs += row.duration;
 	}

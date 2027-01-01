@@ -1990,6 +1990,8 @@ describe('VoiceHud desktop window', () => {
 			.applyEvent(
 				event('listen-start', { scope: { kind: 'conductor' }, sttProviderId: 'mock-stt' })
 			);
+		// Live mode answers here. The widget has no source but this projection.
+		useVoiceSessionStore.setState({ liveMode: true });
 		const session = Object.fromEntries(
 			Object.entries(useVoiceSessionStore.getState()).filter(
 				([, value]) => typeof value !== 'function'
@@ -2020,7 +2022,7 @@ describe('VoiceHud desktop window', () => {
 		render(<VoiceWidget theme={mockTheme} />);
 		await act(async () => {});
 		expect(screen.getByTestId('floating-widget-frame')).toBeInTheDocument();
-		expect(screen.getByTestId('floating-widget-title-strip')).toHaveTextContent('Listening');
+		expect(screen.getByTestId('floating-widget-title-strip')).toHaveTextContent('Listening · Live');
 		expect(window.maestro.voice.onEvent).not.toHaveBeenCalled();
 		expect(window.maestro.voice.getState).not.toHaveBeenCalled();
 		expect(window.maestro.voice.inputDevices).not.toHaveBeenCalled();

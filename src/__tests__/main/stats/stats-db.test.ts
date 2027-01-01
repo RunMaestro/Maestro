@@ -224,12 +224,12 @@ describe('StatsDB class (mocked)', () => {
 			// the activity_counters table (v25), the auto_drive_events table (v26),
 			// the refusal_events table (v27), the pianola_events table (v28), and the
 			// proxy_requests holdout (v29) and pricing (v30) columns.
-			expect(db.getTargetVersion()).toBe(30);
+			expect(db.getTargetVersion()).toBe(31);
 		});
 
 		it('should return false from hasPendingMigrations() when up to date', async () => {
 			mockDb.pragma.mockImplementation((sql: string) => {
-				if (sql === 'user_version') return [{ user_version: 30 }];
+				if (sql === 'user_version') return [{ user_version: 31 }];
 				return undefined;
 			});
 
@@ -260,8 +260,8 @@ describe('StatsDB class (mocked)', () => {
 			db.initialize();
 
 			// At target version, no pending migrations
-			expect(db.getCurrentVersion()).toBe(30);
-			expect(db.getTargetVersion()).toBe(30);
+			expect(db.getCurrentVersion()).toBe(31);
+			expect(db.getTargetVersion()).toBe(31);
 			expect(db.hasPendingMigrations()).toBe(false);
 		});
 

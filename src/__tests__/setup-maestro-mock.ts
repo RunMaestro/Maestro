@@ -536,6 +536,10 @@ export function createMockMaestro() {
 			relayReady: vi.fn().mockResolvedValue(undefined),
 			relayRespond: vi.fn(),
 			pageClose: vi.fn().mockResolvedValue(undefined),
+			tunnelPrepare: vi.fn().mockResolvedValue({ route: 'local' }),
+			tunnelRetry: vi.fn().mockResolvedValue({ route: 'local' }),
+			tunnelIcon: vi.fn().mockResolvedValue(null),
+			onTunnelStatus: vi.fn(() => () => {}),
 		},
 		sketch: {
 			create: vi.fn().mockResolvedValue(null),
@@ -1131,6 +1135,7 @@ export function createMockMaestro() {
 			getDelegationTotals: vi.fn().mockResolvedValue({
 				interactive: { count: 0, durationMs: 0 },
 				autoRun: { count: 0, durationMs: 0 },
+				autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 				cue: { count: 0, durationMs: 0 },
 			}),
 			getSeasonReview: vi.fn().mockResolvedValue(null),

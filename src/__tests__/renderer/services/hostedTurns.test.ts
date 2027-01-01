@@ -22,6 +22,8 @@ import {
 	startHostedAutoRun,
 	startHostedConversation,
 	starHostedTab,
+	UNCONFIRMED_SEND_MS,
+	unconfirmedEntryId,
 } from '../../../renderer/services/hostedTurns';
 import { useFederationStationStore } from '../../../renderer/services/federationStations';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
@@ -239,6 +241,106 @@ describe('hostedTurns', () => {
 		await sendHostedTurn(session, 't1', 'later', []);
 		expect(act$.mock.calls[0][2]).toMatchObject({ entryId: expect.any(String) });
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual([]);
+	});
+
+	describe('a message whose receipt was lost', () => {
+		const LOST = { ok: false, code: 'timeout', unknown: true, error: 'No answer in time.' };
+		const image = 'data:image/png;base64,AA';
+		const sentIds = () =>
+			act$.mock.calls.map(([, , action]) => (action as { entryId?: string }).entryId);
+		const logs = () => useSessionStore.getState().sessions[0].aiTabs[0].logs;
+		const seed = () => {
+			hydrateHost();
+			const session = row();
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			useNotificationStore.setState({ toasts: [] });
+			return session;
+		};
+
+		it('goes again under the same id, so the host runs it once', async () => {
+			const session = seed();
+			act$.mockResolvedValueOnce(LOST).mockResolvedValueOnce(LOST);
+			await sendHostedTurn(session, 't1', 'look at this', [image]);
+			await sendHostedTurn(session, 't1', 'look at this', [image]);
+			await sendHostedTurn(session, 't1', 'look at this', [image]);
+			expect(new Set(sentIds()).size).toBe(1);
+
+			// The host confirmed it: the same words after that are a new message.
+			await sendHostedTurn(session, 't1', 'look at this', [image]);
+			expect(sentIds()[3]).not.toBe(sentIds()[0]);
+		});
+
+		it('keeps the id of each lost message, not only of the newest', async () => {
+			const session = seed();
+			act$.mockResolvedValueOnce(LOST).mockResolvedValueOnce(LOST);
+			await sendHostedTurn(session, 't1', 'first lost', []);
+			await sendHostedTurn(session, 't1', 'second lost', []);
+			await sendHostedTurn(session, 't1', 'first lost', []);
+			await sendHostedTurn(session, 't1', 'second lost', []);
+			expect(sentIds().slice(2)).toEqual(sentIds().slice(0, 2));
+		});
+
+		it('gives other words, or other images, an id of their own', async () => {
+			const session = seed();
+			act$.mockResolvedValueOnce(LOST);
+			await sendHostedTurn(session, 't1', 'lost words', [image]);
+			await sendHostedTurn(session, 't1', 'lost words', []);
+			await sendHostedTurn(session, 't1', 'other words', [image]);
+			expect(new Set(sentIds()).size).toBe(3);
+		});
+
+		it('is forgotten when it expires, with no later send to clear it', async () => {
+			const session = seed();
+			// Only the timer runs: the clock stands still, so no later lookup can call it expired.
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			try {
+				act$.mockResolvedValueOnce(LOST);
+				await sendHostedTurn(session, 't1', 'look at this', [image]);
+				vi.advanceTimersByTime(UNCONFIRMED_SEND_MS - 1);
+				expect(unconfirmedEntryId(session, 't1', 'look at this', [image])).toBe(sentIds()[0]);
+				vi.advanceTimersByTime(1);
+				expect(unconfirmedEntryId(session, 't1', 'look at this', [image])).toBeUndefined();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('is a new message once the tab shows that the first copy arrived', async () => {
+			const session = seed();
+			act$.mockResolvedValueOnce(LOST);
+			await sendHostedTurn(session, 't1', 'continue', []);
+			const lostId = sentIds()[0] as string;
+			updateAiTab('row', 't1', (tab) => ({
+				...tab,
+				logs: [{ id: lostId, timestamp: 1, source: 'user', text: 'continue' }],
+			}));
+			await sendHostedTurn(session, 't1', 'continue', []);
+			expect(sentIds()[1]).not.toBe(lostId);
+		});
+
+		it("keeps the host's copy when it lands while the second send waits", async () => {
+			const session = seed();
+			act$.mockResolvedValueOnce(LOST);
+			await sendHostedTurn(session, 't1', 'just once', []);
+			act$.mockImplementationOnce(async (_peer, _agent, action: { entryId: string }) => {
+				updateAiTab('row', 't1', (tab) => ({
+					...tab,
+					logs: [{ id: action.entryId, timestamp: 1, source: 'user', text: 'just once' }],
+				}));
+				return LOST;
+			});
+			await sendHostedTurn(session, 't1', 'just once', []);
+			expect(logs().map((entry) => entry.id)).toEqual([sentIds()[0]]);
+		});
+
+		it('is not called "not sent"', async () => {
+			const session = seed();
+			act$.mockResolvedValueOnce(LOST);
+			await sendHostedTurn(session, 't1', 'maybe there', []);
+			const [toast] = useNotificationStore.getState().toasts;
+			expect(toast.title).toBe('Message not confirmed');
+			expect(toast.message).toContain('may have taken it');
+		});
 	});
 
 	it.each([

@@ -686,6 +686,9 @@ export function useGoalRunner({
 				}
 
 				const iterationStart = Date.now();
+				// The turn spawns with the agent's settings as they are now, which the user
+				// may have changed since the run started. The verify command must match them.
+				const turnSession = selectSessionById(sessionId)(useSessionStore.getState()) ?? session;
 				delete resumedErrorRefs.current[sessionId];
 				// The programme's pass time comes off the run's own clock, as its running
 				// time does, so machine sleep in the pass never outgrows the run.
@@ -996,7 +999,7 @@ export function useGoalRunner({
 					showVerification({ goalRationale: `Running verify command: ${verifyCommand}` });
 					const verification = stopRequestedRefs.current[sessionId]
 						? null
-						: await runVerifyCommand(goalRunVerifyKey(sessionId), session, verifyCommand);
+						: await runVerifyCommand(goalRunVerifyKey(sessionId), turnSession, verifyCommand);
 					if (!verification) {
 						exitReason = 'stopped-by-user';
 						exitDetail = 'Stopped by user.';

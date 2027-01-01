@@ -36,7 +36,7 @@ import { INSERT_QUERY_EVENT_SQL } from '../../../main/stats/query-event-insert';
 import { logger } from '../../../main/utils/logger';
 
 /** rc's highest stats migration. Bump alongside a new entry in getMigrations(). */
-const RC_TARGET_VERSION = 30;
+const RC_TARGET_VERSION = 31;
 
 function openDb(): Database.Database {
 	const raw = new DatabaseSync(':memory:');
@@ -478,5 +478,35 @@ describe('runMigrations repairs schema skipped by a cross-branch user_version', 
 		expect(hasTable(db, 'pianola_events')).toBe(true);
 		expect(logger.warn).not.toHaveBeenCalled();
 		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+});
+
+describe('v31 tells recorded Auto Drive turns from Auto Run turns', () => {
+	it('marks only an automated turn that a send in the same agent began', () => {
+		const db = openDb();
+		runMigrations(db);
+		db.exec('ALTER TABLE query_events DROP COLUMN auto_drive');
+		db.exec('DELETE FROM _migrations WHERE version = 31');
+		db.pragma('user_version = 30');
+
+		const at = 1_798_000_000_000;
+		db.exec(`
+			INSERT INTO query_events (id, session_id, agent_type, source, start_time, duration) VALUES
+				('driven', 'a', 'claude-code', 'auto', ${at}, 10),
+				('auto-run', 'a', 'claude-code', 'auto', ${at + 60_000}, 10),
+				('other-agent', 'b', 'claude-code', 'auto', ${at}, 10),
+				('held', 'c', 'claude-code', 'auto', ${at}, 10),
+				('typed', 'a', 'claude-code', 'user', ${at}, 10);
+			INSERT INTO auto_drive_events (id, session_id, agent_type, outcome, decided_at) VALUES
+				('e1', 'a', 'claude-code', 'sent', ${at + 150}),
+				('e2', 'c', 'claude-code', 'held', ${at + 150});
+		`);
+
+		runMigrations(db);
+
+		const marked = db.prepare('SELECT id FROM query_events WHERE auto_drive = 1').all() as Array<{
+			id: string;
+		}>;
+		expect(marked.map((row) => row.id)).toEqual(['driven']);
 	});
 });

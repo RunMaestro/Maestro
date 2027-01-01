@@ -248,6 +248,19 @@ describe('hearing', () => {
 		expect(phone.reply('partial')?.text).toBe('fix the build then push');
 	});
 
+	it('leaves out the hints when the recogniser hands them back', async () => {
+		deps.readRoster = async () =>
+			['Backend', 'Docs', 'Jobs'].map((name) => ({ sessionId: name, name, tabs: [] })) as never;
+		const phone = connect();
+		service.handle(phone, { op: 'listen', id: 'a', sampleRate: RATE });
+		await settle();
+		stt.callbacks?.onFinal('Maestro, Backend, Docs, Jobs', 1);
+		stt.callbacks?.onFinal('fix the build', 1);
+		service.handle(phone, { op: 'finish', id: 'a' });
+		await settle();
+		expect(phone.reply('heard')?.text).toBe('fix the build');
+	});
+
 	it("answers with the engine's own refusal", async () => {
 		stt.open = async () => {
 			throw new VoiceProviderError('Parakeet is not downloaded.', {
@@ -350,6 +363,15 @@ describe('speaking', () => {
 			{ text: 'Two.', voiceId: 'other', rate: 1 },
 		]);
 		expect(deps.createTts).toHaveBeenCalledTimes(1);
+	});
+
+	it('turns markdown into prose, unless the client asks for the exact text', async () => {
+		tts.chunks = [sound(100, 24_000)];
+		const phone = connect();
+		service.handle(phone, { op: 'speak', id: 's', text: 'Run **this**.' });
+		service.handle(phone, { op: 'speak', id: 't', text: 'Run **this**.', literal: true });
+		await settle();
+		expect(tts.spoken.map((line) => line.text)).toEqual(['Run this.', 'Run **this**.']);
 	});
 
 	it('renders nothing more until the socket has room', async () => {

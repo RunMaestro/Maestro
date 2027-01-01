@@ -2003,6 +2003,20 @@ describe('ClaudeOutputParser failed results (is_error: true)', () => {
 		expect(error?.message).toBe('Claude Code stopped with an error before finishing the turn.');
 	});
 
+	// Captured from `claude -p --output-format stream-json --resume <unknown id>`.
+	it('finds a lost session that only the errors array names', () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			is_error: true,
+			num_turns: 0,
+			session_id: '00000000-0000-4000-8000-000000000001',
+			errors: ['No conversation found with session ID: 00000000-0000-4000-8000-000000000001'],
+		});
+
+		expect(error?.type).toBe('session_not_found');
+	});
+
 	it('leaves a successful result alone', () => {
 		expect(
 			parser.detectErrorFromParsed({

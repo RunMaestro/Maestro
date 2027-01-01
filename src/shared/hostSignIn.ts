@@ -3,7 +3,7 @@
  *
  * One provider login is good on one computer. Someone who runs agents on
  * several SSH hosts signs in once per account per host, and learns which login
- * lapsed only when an agent there fails. This module describes the grid of
+ * lapsed only when an agent there fails. This module describes the pairs of
  * accounts and hosts, the read-only check run on a host, and the login command
  * typed there.
  *
@@ -16,7 +16,7 @@
  *    The check asks the provider's CLI for its status; it reads no token.
  *  - **Nothing is assumed.** A host may be shared or belong to a client, so an
  *    account is checked or signed in on a host only when the user turned on that
- *    exact pair ({@link SignInTarget}), or when the host has that login already.
+ *    exact pair ({@link SignInTarget}), or when the host has that account's directory already.
  *    To find those, opening the window asks each enabled host to name its own
  *    account directories ({@link buildAccountListScript}), so a host never learns
  *    of an account it does not have. A pair the user turned off stays off.
@@ -235,12 +235,17 @@ export function isHostSignedIn(state: HostSignInState | undefined): boolean {
 }
 
 /**
- * Whether a search turns this pair on: the host holds a login, or its CLI
- * could not say. One that is signed out stays off, because the user may not want
- * that account there.
+ * Whether a search turns this pair on: the account is set up on the host, signed
+ * in or not. A signed-out one is shown because its login most likely lapsed, and
+ * turning it off dismisses it for good.
  */
+export function isAccountOnHost(state: HostSignInState): boolean {
+	return state !== 'not-set-up' && state !== 'not-installed' && state !== 'unreachable';
+}
+
+/** Whether the host holds a login for the pair, or its CLI could not say. */
 export function isHostLoginFound(state: HostSignInState): boolean {
-	return !needsHostSignIn(state) && state !== 'not-installed' && state !== 'unreachable';
+	return isAccountOnHost(state) && state !== 'signed-out' && state !== 'token-exposed';
 }
 
 /**

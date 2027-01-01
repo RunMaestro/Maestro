@@ -143,15 +143,17 @@ The current agent, agent names, tab titles, and the word "Maestro" provide recog
 
 ### Live mode (early version)
 
-**Live mode** in **Voice setup** is off by default and not ready for daily use. With it on, a line you type in Conductor or Agent mode goes to one ongoing OpenAI conversation, which remembers what you said before. OpenAI receives those lines, the names of your agents and tabs, and the text of a tab only when you ask about that tab. The privacy statement names OpenAI. The connection opens when the voice session starts, and carries nothing of yours until you type.
+**Live mode** in **Voice setup** is off by default. With it on, what you say in Conductor or Agent mode goes to one ongoing OpenAI conversation, which remembers what you said before. The voice panel shows **Live** beside its state while live mode answers.
 
-- Only a development build has a place to type a line today. What you say out loud still runs as a command.
+Your voice goes only to the Speech-to-Text engine you chose, as it does without live mode. OpenAI receives your words as text, the names of your agents and tabs, and the text of a tab only when you ask about that tab. The privacy statement names OpenAI. The connection opens when the voice session starts, and carries nothing of yours until you speak.
+
 - **Conductor mode:** it answers you, hands work to any agent, reads a tab you ask about, and runs a Maestro command when you ask for one.
-- **Agent mode:** it only picks the tab and cleans up your request. Your agent answers.
-- **Tab mode:** your words go to the tab as you wrote them. No live model is asked.
+- **Agent mode:** it only picks the tab. Your agent gets your words and answers.
+- **Tab mode:** your words go to the tab as you said them. No live model is asked.
+- A paired phone does not use live mode yet. What it hears runs as a command.
 - Maestro itself tells you who has your work, after it is delivered. The model is not allowed to say so: a sentence that claims it is replaced with what Maestro knows. It converses in English only: a line in another language, or in doubt, is handled as a command instead.
 - **Model:** `gpt-realtime-2.1`, or `gpt-realtime-2.1-mini`, which costs less but does not know what you heard after an interruption.
-- **Talk over it** and it knows which words you heard, and goes on from there. If the connection to OpenAI drops, it opens another and keeps the thread.
+- **Talk over it** and it stops, knows which words you heard, and goes on from there. If Maestro hears its own voice from the speaker, it does not take it for you: it says the rest of its answer, and tells you on screen. Where the microphone hears the speaker, speak clearly louder than it to stop an answer. Headphones or a lower volume help. Say only **"Stop"** and it is silent, with no reply. If the connection to OpenAI drops, it opens another and keeps the thread.
 - **Limit per session:** $20 unless you change it. At the limit Maestro says so and goes back to commands. `maestro-cli voice status` shows what the session has spent.
 
 The setting keys are `acappella.controls.liveMode`, `liveModel` and `liveLimitUsd`.

@@ -99,7 +99,8 @@ Answered with `audio` frames, then one `spoken`:
 - `voiceId` and `rate` are optional and default to the desktop's settings. `{ "op": "voices" }`
   lists the voices. An app that changes speed in its own player sends `"rate": 1`, or the speed is
   applied twice.
-- Markdown is cleaned up on the desktop. Send the reply as it is.
+- Markdown is cleaned up on the desktop. Send the reply as it is, or send `"literal": true` when the
+  app has done that already or the user asked to hear the exact text.
 - 8,000 characters at most. Split a longer reply at paragraphs, and ask for the next part while the
   current one plays.
 

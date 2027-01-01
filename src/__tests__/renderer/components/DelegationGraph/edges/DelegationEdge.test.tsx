@@ -19,6 +19,10 @@ import {
 	delegationEdgeOpacity,
 	delegationEdgeTypes,
 	delegationEdgeWidth,
+	delegationLineOpacity,
+	delegationLineWidth,
+	DELEGATION_EDGE_UNIT_VAR,
+	DelegationEdgeScale,
 	delegationAccessSentence,
 	describeDelegationEdge,
 	type DelegationEdgeData,
@@ -144,6 +148,25 @@ function pathOf(container: HTMLElement, edgeId = 'a->b'): SVGPathElement {
 	return container.querySelector(`path[id="${edgeId}"]`) as SVGPathElement;
 }
 
+/** The on-screen pixels of a length written as `calc(<n>px * var(--unit, 1))`. */
+function screenPixels(length: string): number {
+	return Number(
+		new RegExp(`^calc\\((.+)px \\* var\\(${DELEGATION_EDGE_UNIT_VAR}, 1\\)\\)$`).exec(length)?.[1]
+	);
+}
+
+function screenWidthOf(path: SVGPathElement): number {
+	return screenPixels(path.style.strokeWidth);
+}
+
+/** A dash list, each length held on screen like the width. */
+function screenDashOf(path: SVGPathElement): string {
+	return path.style.strokeDasharray
+		.split(/(?<=\)) /)
+		.map(screenPixels)
+		.join(' ');
+}
+
 function labelOf(edgeId = 'a->b'): HTMLElement {
 	return document.body.querySelector(
 		`[data-testid="delegation-edge-label"][data-edge-id="${edgeId}"]`
@@ -229,25 +252,54 @@ describe('delegationEdgeOpacity', () => {
 	});
 });
 
+describe('delegationLineOpacity', () => {
+	const BUSY = { consults: 1, delegations: 0 };
+	const NONE = { consults: 0, delegations: 0 };
+
+	it('leaves a line with traffic alone and fades one without, and keeps it visible', () => {
+		expect(delegationLineOpacity('explicit', BUSY)).toBe(delegationEdgeOpacity('explicit'));
+		for (const traffic of [undefined, NONE]) {
+			expect(delegationLineOpacity('explicit', traffic)).toBeLessThan(1);
+			expect(delegationLineOpacity('group', traffic)).toBeGreaterThan(0.1);
+		}
+	});
+
+	// The focus decides then: an agent's own quiet edges are what was asked for.
+	it.each(['highlighted', 'dimmed'] as const)('does not fade a %s line twice', (emphasis) => {
+		expect(delegationLineOpacity('group', NONE, emphasis)).toBe(
+			delegationEdgeOpacity('group', emphasis)
+		);
+	});
+});
+
 describe('delegationEdgeMarker', () => {
-	it('is a closed arrowhead in the color of the line, sized in user space', () => {
+	// On screen: the head is a multiple of the stroke, and the stroke holds its size.
+	const headOn = (width: number) => delegationEdgeMarker(mockTheme, width).width! * width;
+
+	it('is a closed arrowhead in the color of the line, sized by the stroke', () => {
 		expect(delegationEdgeMarker(mockTheme, 2)).toEqual({
 			type: MarkerType.ArrowClosed,
 			color: mockTheme.colors.textMain,
-			width: 22,
-			height: 22,
-			markerUnits: 'userSpaceOnUse',
+			width: 11,
+			height: 11,
+			markerUnits: 'strokeWidth',
 		});
 	});
 
-	// reactflow's default `strokeWidth` units would scale the head 1:1 with the
-	// line: the widest traffic line would carry a head ten times the hairline's.
+	// One fixed multiple would scale the head 1:1 with the line: the widest
+	// traffic line would carry a head ten times the hairline's.
 	it('grows with the line by less than the line grows', () => {
-		const idle = delegationEdgeMarker(mockTheme, DELEGATION_IDLE_EDGE_WIDTH).width!;
-		const busiest = delegationEdgeMarker(mockTheme, DELEGATION_MAX_EDGE_WIDTH).width!;
+		const idle = headOn(DELEGATION_IDLE_EDGE_WIDTH);
+		const busiest = headOn(DELEGATION_MAX_EDGE_WIDTH);
 
 		expect(busiest).toBeGreaterThan(idle);
 		expect(busiest / idle).toBeLessThan(DELEGATION_MAX_EDGE_WIDTH / DELEGATION_IDLE_EDGE_WIDTH);
+	});
+
+	it('barely grows when a hairline is raised', () => {
+		const raised = headOn(delegationLineWidth(undefined, true));
+
+		expect(raised - headOn(delegationLineWidth(undefined, false))).toBeLessThan(4);
 	});
 });
 
@@ -389,7 +441,7 @@ describe('DelegationEdge', () => {
 			const { container } = renderEdges({ edge: CONSULT });
 			const path = pathOf(container);
 
-			expect(path.style.strokeDasharray).toBe(DELEGATION_EDGE_LINES.consult.dash);
+			expect(screenDashOf(path)).toBe(DELEGATION_EDGE_LINES.consult.dash);
 			expect(badgeOf().textContent).toBe('C');
 		});
 
@@ -415,19 +467,19 @@ describe('DelegationEdge', () => {
 			for (const edge of [CONSULT, DELEGATE, BOTH]) {
 				const { container, unmount } = renderEdges({ edge });
 
-				expect(Number(pathOf(container).style.strokeWidth)).toBe(DELEGATION_IDLE_EDGE_WIDTH);
+				expect(screenWidthOf(pathOf(container))).toBe(DELEGATION_IDLE_EDGE_WIDTH);
 				unmount();
 			}
 		});
 
 		it('draws a busier edge wider', () => {
 			const quiet = renderEdges({ edge: DELEGATE, traffic: { consults: 0, delegations: 1 } });
-			const quietWidth = Number(pathOf(quiet.container).style.strokeWidth);
+			const quietWidth = screenWidthOf(pathOf(quiet.container));
 			quiet.unmount();
 			const busy = renderEdges({ edge: DELEGATE, traffic: { consults: 5, delegations: 4 } });
 
 			expect(quietWidth).toBe(2);
-			expect(Number(pathOf(busy.container).style.strokeWidth)).toBe(4);
+			expect(screenWidthOf(pathOf(busy.container))).toBe(4);
 		});
 
 		// A mutual pair is two edges, each in its own lane, each at its own width.
@@ -440,10 +492,34 @@ describe('DelegationEdge', () => {
 				},
 				{ edge: { ...CONSULT, sourceId: 'b', targetId: 'a' }, hasReverse: true }
 			);
-			const widthOf = (id: string) => Number(pathOf(container, id).style.strokeWidth);
+			const widthOf = (id: string) => screenWidthOf(pathOf(container, id));
 
 			expect(widthOf('a->b')).toBe(DELEGATION_MAX_EDGE_WIDTH);
 			expect(widthOf('b->a')).toBe(DELEGATION_IDLE_EDGE_WIDTH);
+		});
+
+		it('fades the line of an idle edge, and not its badge', () => {
+			const { container } = renderEdges({ edge: BOTH });
+
+			expect(Number(pathOf(container).style.opacity)).toBeLessThan(1);
+			expect(Number(labelOf().style.opacity)).toBe(1);
+		});
+
+		// Every line multiplies by this variable, so its width holds on screen.
+		it('follows the zoom of the canvas without rendering the edges again', () => {
+			render(
+				<ReactFlowProvider>
+					<CaptureFlowStore />
+					<DelegationEdgeScale />
+				</ReactFlowProvider>
+			);
+			const domNode = document.createElement('div');
+			const unit = () => domNode.style.getPropertyValue(DELEGATION_EDGE_UNIT_VAR);
+
+			flowStore.setState({ domNode, transform: [0, 0, 0.25] });
+			expect(unit()).toBe('4');
+			flowStore.setState({ transform: [50, 0, 2] });
+			expect(unit()).toBe('0.5');
 		});
 
 		it('names the counts in the tooltip of the badge', () => {
@@ -468,7 +544,10 @@ describe('DelegationEdge', () => {
 
 	describe('explicit and derived', () => {
 		it('draws an explicit edge and its badge at full contrast', () => {
-			const { container } = renderEdges({ edge: { source: 'explicit' } });
+			const { container } = renderEdges({
+				edge: { source: 'explicit' },
+				traffic: { consults: 1, delegations: 0 },
+			});
 
 			expect(Number(pathOf(container).style.opacity)).toBe(1);
 			expect(Number(labelOf().style.opacity)).toBe(1);
@@ -478,7 +557,10 @@ describe('DelegationEdge', () => {
 		it.each(['group', 'worktree'] as const)(
 			'draws a %s edge and its badge at lower contrast',
 			(grant) => {
-				const { container } = renderEdges({ edge: { source: grant } });
+				const { container } = renderEdges({
+					edge: { source: grant },
+					traffic: { consults: 1, delegations: 0 },
+				});
 
 				expect(Number(pathOf(container).style.opacity)).toBeLessThan(1);
 				expect(Number(labelOf().style.opacity)).toBe(Number(pathOf(container).style.opacity));
@@ -501,15 +583,13 @@ describe('DelegationEdge', () => {
 			const { container } = renderEdges({ edge: DELEGATE, ...options });
 
 			expect(container.querySelector('[data-testid="delegation-edge-glow"]')).not.toBeNull();
-			expect(Number(pathOf(container).style.strokeWidth)).toBeGreaterThan(
-				DELEGATION_IDLE_EDGE_WIDTH
-			);
+			expect(screenWidthOf(pathOf(container))).toBeGreaterThan(DELEGATION_IDLE_EDGE_WIDTH);
 		});
 
 		// Raising adds to the width, so a raised quiet edge stays the thinner one.
 		it('keeps a raised quiet edge thinner than a raised busy edge', () => {
 			const thin = renderEdges({ edge: DELEGATE, emphasis: 'highlighted' });
-			const thinWidth = Number(pathOf(thin.container).style.strokeWidth);
+			const thinWidth = screenWidthOf(pathOf(thin.container));
 			thin.unmount();
 			const thick = renderEdges({
 				edge: DELEGATE,
@@ -517,7 +597,7 @@ describe('DelegationEdge', () => {
 				traffic: { consults: 0, delegations: 9 },
 			});
 
-			expect(thinWidth).toBeLessThan(Number(pathOf(thick.container).style.strokeWidth));
+			expect(thinWidth).toBeLessThan(screenWidthOf(pathOf(thick.container)));
 		});
 
 		it('fades a dimmed edge and its badge, and keeps the dash', () => {
@@ -526,7 +606,7 @@ describe('DelegationEdge', () => {
 
 			expect(Number(path.style.opacity)).toBeLessThan(1);
 			expect(Number(labelOf().style.opacity)).toBeLessThan(1);
-			expect(path.style.strokeDasharray).toBe(DELEGATION_EDGE_LINES.consult.dash);
+			expect(screenDashOf(path)).toBe(DELEGATION_EDGE_LINES.consult.dash);
 			expect(container.querySelector('[data-testid="delegation-edge-glow"]')).toBeNull();
 		});
 	});
@@ -745,7 +825,7 @@ describe('DelegationEdge', () => {
 
 			expect(down.style.strokeDasharray).toBeFalsy();
 			expect(badgeOf('manager->employee').textContent).toBe('D');
-			expect(up.style.strokeDasharray).toBe(DELEGATION_EDGE_LINES.consult.dash);
+			expect(screenDashOf(up)).toBe(DELEGATION_EDGE_LINES.consult.dash);
 			expect(badgeOf('employee->manager').textContent).toBe('C');
 		});
 

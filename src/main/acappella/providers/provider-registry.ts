@@ -524,9 +524,11 @@ registerVoiceProvider({
 	create: ({ settings }) => new ElevenLabsTtsProvider({ voiceId: settings.voiceId }),
 });
 
+const OPENAI_BRAIN_PROVIDER_ID = 'openai-brain';
+
 registerVoiceProvider({
 	role: 'brain',
-	id: 'openai-brain',
+	id: OPENAI_BRAIN_PROVIDER_ID,
 	label: 'OpenAI (hosted)',
 	tier: 'cloud',
 	create: () => new OpenAiBrainProvider(),
@@ -800,8 +802,16 @@ function unresolved<R extends VoiceProviderRole>(
  *   2. Clear the mock provider trio an early build persisted.
  *   3. Move the old default wake phrase ("hey maestro") to the new one.
  *   4. Move a stored local Brain (`qwen3-local`) to the `voice-routing` assignment.
+ *   5. Move the old default send phrases to the new ones.
+ *   6. Move routing off an OpenAI model that OpenAI has shut down.
  */
-export const VOICE_PROVIDERS_SETTINGS_VERSION = 5;
+export const VOICE_PROVIDERS_SETTINGS_VERSION = 6;
+
+/** OpenAI's own server. */
+const OPENAI_API_HOST = 'api.openai.com';
+
+/** Routing models OpenAI closes on 2027-01-14, dated name or not. */
+const RETIRED_OPENAI_ROUTING_MODEL = /^gpt-4o-mini(-\d{4}-\d{2}-\d{2})?$/;
 
 /** Settings key of the Local Models task assignments, read here for the Brain. */
 const LOCAL_MODEL_ASSIGNMENTS_KEY = 'localModelAssignments';
@@ -840,6 +850,12 @@ const LEGACY_DEFAULT_STT_IDS = new Set<string>([MOCK_PROVIDER_IDS.stt, ECHO_STT_
  * go". The default now leads with "go maestro", and a stored copy of the old
  * list would keep winning over it. Only that exact list is cleared; an edited
  * list, and an emptied one, are the user's own and stay.
+ *
+ * Step 6: a user can route with a model they typed for an endpoint. If that is
+ * OpenAI's own server and a model it has closed, routing moves to the OpenAI
+ * Brain. A new name alone would not work: the replacement refuses a field that an
+ * endpoint request carries, and the Brain knows how to ask it. The same name on
+ * any other server is that server's own model and stays.
  *
  * @returns true when any step changed something.
  */
@@ -922,6 +938,29 @@ export function migrateLegacyVoiceProviders(store: {
 			next.controls = nextControls;
 			changed = true;
 			logger.info('Moved the send phrases off the old default list', LOG_CONTEXT);
+		}
+	}
+
+	if (version < 6) {
+		const assignments = parseLocalModelAssignments(store.get(LOCAL_MODEL_ASSIGNMENTS_KEY, {}));
+		const routing = resolveLocalModelAssignment(assignments, VOICE_ROUTING_TASK_ID);
+		const endpoint =
+			routing.type === 'endpoint' && RETIRED_OPENAI_ROUTING_MODEL.test(routing.model.trim())
+				? parseLocalModelEndpoints(store.get(LOCAL_MODEL_ENDPOINTS_KEY, [])).find(
+						({ id }) => id === routing.endpointId
+					)
+				: undefined;
+		if (endpoint && new URL(endpoint.baseUrl).hostname === OPENAI_API_HOST) {
+			store.set(
+				LOCAL_MODEL_ASSIGNMENTS_KEY,
+				withLocalModelAssignment(assignments, VOICE_ROUTING_TASK_ID, { type: 'off' })
+			);
+			next.providers = {
+				...((next.providers ?? {}) as Record<string, unknown>),
+				brain: OPENAI_BRAIN_PROVIDER_ID,
+			};
+			changed = true;
+			logger.info('Moved voice routing off an OpenAI model that has shut down', LOG_CONTEXT);
 		}
 	}
 

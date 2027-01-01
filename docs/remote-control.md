@@ -532,7 +532,7 @@ runmaestro.ai stores only the tunnel address, a hash of a write key that only th
 </Note>
 
 <Warning>
-Anyone who has the whole link can control your agents. Share it like a password. To cut off someone who has it, click **New link**. To also give the web interface a new token, turn **Stable Link** off, turn **Persistent Web Link** off, turn **LIVE** off and on, then turn **Stable Link** on again.
+Anyone who has the whole link can control your agents. Share it like a password. **New link** alone does not cut off someone who already opened the old one. For that, use [Disconnect Everyone](#if-someone-has-your-link).
 </Warning>
 
 ## A Fixed Remote Address (Your Own Domain)
@@ -616,6 +616,29 @@ On your own network the web interface is served over plain HTTP, so a password t
 <Note>
 A reverse proxy must forward the original `Host` header (nginx: `proxy_set_header Host $host;`, Caddy does this by default). Maestro refuses browser requests whose `Origin` does not match the `Host` they were sent to.
 </Note>
+
+## If Someone Has Your Link
+
+Use this when a device is lost or stolen, or the link went to the wrong person. In the LIVE panel on the computer that runs Maestro, click **Disconnect Everyone**, or run:
+
+```bash
+maestro-cli live disconnect-all
+```
+
+Maestro does this at once:
+
+- It replaces the access token. Every old link, including a Stable Link and a Home Screen icon, stops working.
+- It drops every open connection to the web interface.
+- It ends every [Web Login](#requiring-a-login) session.
+- It revokes every voice device paired through [A Cappella](./voice-mode). A browser that used voice has its own credential, so the new token alone would not be enough.
+
+The web interface and Remote Control then start again with a new link, if they were on. Your own devices need that link too, and voice devices must pair again. Maestro Lite computers keep their pairing, because each one was approved on this computer with a code. Remove those under **Remote Desktop Access**.
+
+You can do this while you are away: ask one of your agents to run the command. You then need someone at the computer, or `maestro-cli live status` over SSH, to get the new link.
+
+<Warning>
+This stops further access. It does not undo what was done before it. The web interface can run commands as you, so after a theft also check what your agents and terminals ran, and replace any keys on that computer. Agents and terminals that are running keep running. To make a stolen link useless without a password, turn on [Web Login](#requiring-a-login), and change the password of an account that was signed in on the lost device.
+</Warning>
 
 ## Connection Handling
 

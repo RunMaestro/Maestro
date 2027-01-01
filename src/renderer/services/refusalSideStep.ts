@@ -9,6 +9,7 @@
  * answers, and takes the refused exchange out of the provider's session.
  */
 
+import { isAutoModel } from '../../shared/autoModel';
 import { formatModelMapSlotSpec, modelMapSlotLabel } from '../../shared/local-models/model-map';
 import { RUN_ON_TEST_PROMPT } from '../../shared/local-models/run-on';
 import type { ModelRefusal } from '../../shared/modelRefusal';
@@ -48,7 +49,11 @@ import { permissionProblem } from '../../shared/maestro-lib/refusal/unattended';
 import { isAnswerEntry } from '../utils/logEntries';
 import { logger } from '../utils/logger';
 import { formatModelDisplayName } from '../utils/modelFamily';
-import { resolveTurnProvider } from '../utils/providerTabSessions';
+import {
+	projectTabProvider,
+	resolveTabProvider,
+	resolveTurnProvider,
+} from '../utils/providerTabSessions';
 import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 import { hostedTargetOf } from './hostedTurns';
 import { deleteTabMessage } from './messageDeletion';
@@ -338,14 +343,58 @@ export async function removeRefusedExchange(
 	return outcome.ok ? { ok: true, ...folded } : { ok: false, error: outcome.message };
 }
 
-/** Put the person's message back in the tab, with the pill when it is asked again. */
+/**
+ * The tab settings that keep a Claude Code tab on the Refusal model it was just moved
+ * to, or undefined when the tab keeps its own model.
+ *
+ * Claude refuses a conversation, not only a message: the answer a Refusal model wrote
+ * joins the session, and Claude refuses the messages after it too. So going back costs
+ * a refusal per message, and the user picks the model again when they want it back.
+ *
+ * Not for an excerpt: that answer is in a session of its own, and the tab's session does
+ * not fit the Refusal model, or the user chose not to send all of it there. Not for
+ * another provider either: a tab has no control to change its provider back.
+ */
+function refusalModelHold(
+	tab: AITab,
+	session: Session,
+	{ provider, model, runOn }: QueuedTurnSettings,
+	pill: RefusalSideStep['pill']
+): Partial<AITab> | undefined {
+	if (pill.excerpt || provider !== 'claude-code') return undefined;
+	if (resolveTabProvider(tab, session) !== provider) return undefined;
+	if (model) return { runOn, customModel: model };
+	const own = tab.customModel ?? projectTabProvider(session, tab).agent.customModel;
+	if (runOn?.type === 'source' && isAutoModel(own)) {
+		// Auto picks the place itself and would pass over the source.
+		const named = tab.turnModel ?? tab.lastReportedModel;
+		return named ? { runOn, customModel: named } : undefined;
+	}
+	// A source names its model, so the tab's own stays stored for the way back. The
+	// provider's default model has no name to store over one the tab or agent is set to.
+	return runOn?.type === 'source' || !own ? { runOn } : undefined;
+}
+
+/**
+ * Put the person's message back in the tab, with the pill when it is asked again. A
+ * Claude Code tab moves to the model it is asked on here, not when the answer arrives,
+ * so a message queued behind it is sent to that model too.
+ */
 export function restoreRefusedMessage(
 	sessionId: string,
 	tabId: string,
 	message: LogEntry,
-	reask?: { itemId: string; pill: RefusalSideStep['pill'] }
+	reask?: { itemId: string; pill: RefusalSideStep['pill']; settings: QueuedTurnSettings }
 ): void {
-	const restored = restoredMessageEntries(message, { newId: generateId, now: Date.now }, reask);
-	const added = [restored.message, restored.pill].filter(Boolean) as LogEntry[];
-	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, logs: [...tab.logs, ...added] }));
+	const session = getSessionById(sessionId);
+	updateAiTab(sessionId, tabId, (tab) => {
+		const hold = session && reask && refusalModelHold(tab, session, reask.settings, reask.pill);
+		const restored = restoredMessageEntries(
+			message,
+			{ newId: generateId, now: Date.now },
+			reask && { ...reask, pill: { ...reask.pill, ...(hold ? { tabStays: true } : {}) } }
+		);
+		const added = [restored.message, restored.pill].filter(Boolean) as LogEntry[];
+		return { ...tab, ...hold, logs: [...tab.logs, ...added] };
+	});
 }

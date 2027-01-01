@@ -1,7 +1,7 @@
 /**
  * What Sign in Everywhere shows: the accounts, the hosts, the pairs that are on,
  * and what each host last said. Every host is asked when the window opens, and
- * its row fills in as soon as it answers. The main process owns all of it
+ * it is shown as soon as it answers. The main process owns all of it
  * (`src/main/host-sign-in/`); this holds the last answer while the window is open.
  */
 
@@ -23,6 +23,8 @@ export interface HostSignInView {
 	checking: ReadonlySet<string>;
 	/** Hosts a search still waits for, by remote id. */
 	asking: ReadonlySet<string>;
+	/** Hosts a search has reported on since the window opened, reached or not. */
+	answered: ReadonlySet<string>;
 	/** Why a host could not be asked, by remote id. */
 	problems: ReadonlyMap<string, string>;
 	/** True once every host has been asked for the first time. */
@@ -30,7 +32,7 @@ export interface HostSignInView {
 	error: string | null;
 	/** Ask about these pairs only. Returns what the hosts said. */
 	check: (asked: SignInTarget[]) => Promise<HostSignInStatus[]>;
-	/** Ask every host again, and turn on each pair that is signed in there. */
+	/** Ask every host again, and turn on each account that is set up there. */
 	search: () => Promise<void>;
 	setTarget: (target: SignInTarget, included: boolean) => Promise<void>;
 }
@@ -40,6 +42,7 @@ export function useHostSignIn(): HostSignInView {
 	const [statuses, setStatuses] = useState<ReadonlyMap<string, HostSignInStatus>>(new Map());
 	const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
 	const [asking, setAsking] = useState<ReadonlySet<string>>(new Set());
+	const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
 	const [problems, setProblems] = useState<ReadonlyMap<string, string>>(new Map());
 	const [checkedOnce, setCheckedOnce] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -95,6 +98,7 @@ export function useHostSignIn(): HostSignInView {
 					else next.delete(remoteId);
 					return next;
 				});
+				setAnswered((heard) => new Set(heard).add(remoteId));
 				setAsking((waiting) => new Set([...waiting].filter((id) => id !== remoteId)));
 			}),
 		[showOverview, showStatuses]
@@ -151,6 +155,7 @@ export function useHostSignIn(): HostSignInView {
 		statuses,
 		checking,
 		asking,
+		answered,
 		problems,
 		checkedOnce,
 		error,

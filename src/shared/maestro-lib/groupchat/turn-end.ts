@@ -26,6 +26,7 @@ import type { GroupChatTurnEnd } from './types';
 export interface FinishedTurn {
 	answerText?: string;
 	exit: { exitCode: number | null; stdoutText: string; stderrText: string };
+	error?: { type: string; message: string } | null;
 }
 
 export function turnEndOf(
@@ -38,5 +39,15 @@ export function turnEndOf(
 	const rawOutput = detectSessionNotFoundError(tails, providerId)
 		? [text, tails].filter(Boolean).join('\n')
 		: text;
-	return { processId, text, rawOutput, exitCode: turn.exit.exitCode };
+	const agentError =
+		turn.error && typeof turn.error.type === 'string' && typeof turn.error.message === 'string'
+			? { type: turn.error.type, message: turn.error.message }
+			: undefined;
+	return {
+		processId,
+		text,
+		rawOutput,
+		exitCode: turn.exit.exitCode,
+		...(agentError ? { agentError } : {}),
+	};
 }

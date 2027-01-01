@@ -57,7 +57,11 @@ import {
 } from '../../shared/tokenUsage';
 import type { TokenSpeedGroup, TokenSpeedPoint, TokenSpeedStats } from '../../shared/tokenSpeed';
 import { usageCostUsd } from '../../shared/maestro-lib/streaming/usage-totals';
-import type { DelegationDay, DelegationTotals } from '../../shared/delegation';
+import {
+	DELEGATION_SLICE_KEYS,
+	type DelegationDay,
+	type DelegationTotals,
+} from '../../shared/delegation';
 import type {
 	CueChainNode,
 	CueHourBucket,
@@ -256,7 +260,7 @@ export function countUsageExportRows(bundle: UsageExportBundle): Record<string, 
 		'refusal-events': bundle.refusalEvents.length,
 		'wizard-runs': bundle.wizardRuns.length,
 		'shortcut-usage-by-day': bundle.shortcutUsageByDay.length,
-		'delegation-totals': DELEGATION_SOURCES.length,
+		'delegation-totals': DELEGATION_SLICE_KEYS.length,
 		'delegation-by-day': bundle.delegation.byDay.length,
 	};
 	if (bundle.cueEvents) counts['cue-events'] = bundle.cueEvents.length;
@@ -322,6 +326,7 @@ const QUERY_EVENT_COLUMNS: readonly (keyof UsageExportLabeled<QueryEvent>)[] = [
 	'sessionId',
 	'agentType',
 	'source',
+	'autoDrive',
 	'startTime',
 	'duration',
 	'projectPath',
@@ -456,11 +461,12 @@ const CUE_EVENT_COLUMNS: readonly (keyof UsageExportLabeled<CueEventRecord>)[] =
 	...AGENT_LABEL_COLUMNS,
 ];
 
-/** The three delegation slices, in the order the dashboard draws them. */
-const DELEGATION_SOURCES = ['interactive', 'autoRun', 'cue'] as const;
-
 function delegationTotalsRows(totals: DelegationTotals) {
-	return DELEGATION_SOURCES.map((source) => ({ source, ...totals[source] }));
+	return DELEGATION_SLICE_KEYS.map((source) => ({
+		source,
+		count: totals[source].count,
+		durationMs: totals[source].durationMs,
+	}));
 }
 
 function delegationDayRows(days: readonly DelegationDay[]) {
@@ -470,6 +476,8 @@ function delegationDayRows(days: readonly DelegationDay[]) {
 		interactiveDurationMs: day.interactive.durationMs,
 		autoRunCount: day.autoRun.count,
 		autoRunDurationMs: day.autoRun.durationMs,
+		autoDriveCount: day.autoDrive.count,
+		autoDriveDurationMs: day.autoDrive.durationMs,
 		cueCount: day.cue.count,
 		cueDurationMs: day.cue.durationMs,
 	}));
@@ -481,6 +489,8 @@ const DELEGATION_DAY_COLUMNS = [
 	'interactiveDurationMs',
 	'autoRunCount',
 	'autoRunDurationMs',
+	'autoDriveCount',
+	'autoDriveDurationMs',
 	'cueCount',
 	'cueDurationMs',
 ] as const satisfies readonly (keyof ReturnType<typeof delegationDayRows>[number])[];

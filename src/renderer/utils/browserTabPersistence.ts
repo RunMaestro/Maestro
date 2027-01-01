@@ -1,7 +1,9 @@
 import type { BrowserTab } from '../../shared/browserPage';
 import {
 	EPHEMERAL_BROWSER_TAB_PARTITION_PREFIX,
+	getBrowserTabPartition,
 	PERSISTENT_BROWSER_TAB_PARTITION_PATTERN,
+	sanitizeBrowserPartitionKey,
 } from '../../shared/browserTabPartition';
 import {
 	DEFAULT_BROWSER_VIEWPORT_PRESET,
@@ -10,11 +12,12 @@ import {
 
 export {
 	EPHEMERAL_BROWSER_TAB_PARTITION_PREFIX,
+	getBrowserTabPartition,
 	isEphemeralBrowserTab,
 } from '../../shared/browserTabPartition';
 
 const BROWSER_TAB_PARTITION_PREFIX = 'persist:maestro-browser-session-';
-/** Shared on-disk partition used across all agents when `shareBrowserSession` is enabled. */
+/** Shared on-disk partition used across all local agents when `shareBrowserSession` is enabled. */
 export const SHARED_BROWSER_TAB_PARTITION = `${BROWSER_TAB_PARTITION_PREFIX}shared`;
 export const DEFAULT_BROWSER_TAB_URL = 'about:blank';
 export const DEFAULT_BROWSER_TAB_TITLE = 'New Tab';
@@ -22,20 +25,6 @@ export const DEFAULT_BROWSER_TAB_TITLE = 'New Tab';
 export type BrowserTabNavigationTarget =
 	| { kind: 'url'; url: string }
 	| { kind: 'error'; message: string };
-
-function sanitizeBrowserPartitionKey(sessionId: string): string {
-	const normalized = sessionId.trim().replace(/[^a-zA-Z0-9_-]+/g, '-');
-	return normalized || 'default';
-}
-
-// The partition behind every ordinary browser tab, so logins survive a restart:
-// `persist:` makes Electron keep the session on disk, and the value is a pure
-// function of the agent id (no random part, unlike an incognito tab's), so every
-// save, restore and new tab of that agent reopens the SAME session. Keep it that
-// way; browserTabLoginPersistence.test.ts pins the rule.
-export function getBrowserTabPartition(sessionId: string): string {
-	return `${BROWSER_TAB_PARTITION_PREFIX}${sanitizeBrowserPartitionKey(sessionId)}`;
-}
 
 // 8 lowercase alphanumerics. Uniqueness (not unguessability) is the goal: each
 // ephemeral tab gets its own partition so no state is shared between incognito
@@ -257,7 +246,10 @@ export function sanitizeBrowserTabForPersistence(tab: BrowserTab, sessionId: str
 		...(preset && preset !== DEFAULT_BROWSER_VIEWPORT_PRESET ? { viewportPreset: preset } : {}),
 		url,
 		title,
-		partition: getSafeBrowserTabPartition(tab.partition, sessionId),
+		// Always the agent's own, whatever the record says. A record naming another agent's
+		// partition would share logins between the two, and send one agent's pages through the
+		// other one's machine (`src/main/browser-tunnel/` routes a partition by the agent in its name).
+		partition: getBrowserTabPartition(sessionId),
 		favicon: tab.favicon ?? null,
 		// Guest contents are recreated after restart, so persist clean runtime state.
 		canGoBack: false,

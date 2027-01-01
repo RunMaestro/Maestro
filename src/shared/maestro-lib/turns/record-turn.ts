@@ -65,7 +65,7 @@ import {
 	type StatsRecorder,
 } from './stats';
 import { summarizeAnswer } from './summary';
-import { chatTurnStatsSource } from '../../autoDrive';
+import { chatTurnStatsOrigin } from '../../autoDrive';
 import { thinkingLogsRecorded, turnDidMeaningfulWork } from '../../synopsis';
 
 /** The stderr kept in a failure entry when the provider named no error. */
@@ -548,7 +548,7 @@ export function createTurnRecorder(options: TurnRecorderOptions): TurnRecorder {
 		const stats = await statsRecorder.recordQuery({
 			sessionId: agent.id,
 			agentType: provider,
-			source: chatTurnStatsSource(turn),
+			...chatTurnStatsOrigin(turn),
 			startTime: turn.startedAt,
 			duration: turn.endedAt - turn.startedAt,
 			projectPath: turn.scope?.projectPath ?? agent.cwd,

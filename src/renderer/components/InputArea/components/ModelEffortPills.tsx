@@ -16,6 +16,7 @@ import {
 	studioEffortName,
 	studioModelName,
 	studioResolvedModelName,
+	studioResolvedModelParts,
 } from '../../../utils/modelFamily';
 import { COMPOSER_CARD } from '../../../utils/composerCard';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
@@ -311,6 +312,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const inheritedModel = lastReportedModel || cliDefaultModel;
 	const displayedModel = currentModel || (studio ? inheritedModel : undefined);
 	const displayedEffort = currentEffort || cliDefaultEffort;
+	// A source or Auto names no provider, so the pill shows its label as it is.
+	const modelParts =
+		studio && displayedModel && !runOn && !isAutoModel(currentModel)
+			? studioResolvedModelParts(currentModel, inheritedModel)
+			: null;
 	const modelLabel =
 		runOn ??
 		(isAutoModel(currentModel) ? autoLabel : undefined) ??
@@ -381,13 +387,23 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						title={modelTitle}
 					>
 						<Sparkles className="w-3 h-3 shrink-0" />
-						{suffixLength ? (
-							<span className="inline-flex min-w-0 max-w-[140px]" aria-label={modelLabel}>
+						{modelParts?.provider ? (
+							<span
+								className="inline-flex items-center gap-1.5 min-w-0 max-w-[260px]"
+								aria-label={modelLabel}
+							>
+								<span data-studio-run-provider>{modelParts.provider}</span>
+								<span className="truncate">{modelParts.model}</span>
+							</span>
+						) : suffixLength ? (
+							<span className="inline-flex min-w-0 max-w-[220px]" aria-label={modelLabel}>
 								<span className="truncate">{modelLabel.slice(0, -suffixLength)}</span>
 								<span className="shrink-0">{modelLabel.slice(-suffixLength)}</span>
 							</span>
 						) : (
-							<span className="max-w-[140px] truncate">{modelLabel}</span>
+							<span className={studio ? 'max-w-[240px] truncate' : 'max-w-[140px] truncate'}>
+								{modelLabel}
+							</span>
 						)}
 					</button>
 					{modelMenuOpen && onModelChange && (

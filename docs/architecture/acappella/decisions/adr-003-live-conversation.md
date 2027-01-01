@@ -16,8 +16,8 @@ related:
 
 # ADR-003: Live mode, one ongoing Realtime conversation
 
-**Status:** Accepted. Phases 0 to 3 are built, for typed text, with the language gate below. Speech in is
-closed until the maintainer decides.
+**Status:** Accepted. Phases 0 to 3 are built, with the language gate below. The maintainer opened it to
+speech on 2026-12-31: see "Speech in, as built". Off by default.
 **Date:** 2026-12-31
 
 ## Context
@@ -184,9 +184,10 @@ live mode, aloud, when it is reached.
 
 ## Privacy
 
-The microphone's audio goes to OpenAI for the whole session, and so does any tab text the model
-reads. The setting says both. Muting, the wake gate and the floor stop audio before it leaves the
-machine, because Maestro sends only the utterances its own detector heard.
+No audio goes to the live conversation. The microphone's audio goes where the Speech-to-Text setting
+sends it, as in command mode, and live mode gets the finished line as text. OpenAI also gets the names of
+agents and tabs, and any tab text the model reads. The setting says so. Muting, the wake gate and the floor
+stop audio before the recogniser, because Maestro sends only the utterances its own detector heard.
 
 ## Phases
 
@@ -216,7 +217,7 @@ machine, because Maestro sends only the utterances its own detector heard.
 - **The mode limits hold in live mode too,** checked in code.
 - **Transcription stays on `gpt-4o-mini-transcribe`** (ends 2027-02-26). In English, on ten 20 s clips,
   `gpt-transcribe` is about as accurate and slower (1.83 s against 1.52 s, median). It takes the same
-  prompt field and works with server turn detection. No switch until Farsi is tested.
+  prompt field and works with server turn detection. The switch has to happen before that date.
 - **Tab text:** the model reads a tab only when the user asks about it.
 
 ## Phase 1, as built, 2026-12-31
@@ -342,45 +343,76 @@ Maestro says "One moment, I am connecting.", and every 6 s "Still connecting." W
 there and only the model is slow, it says "One moment." once. In Agent mode the request does not wait: it
 goes to the agent as it was said, because the model only helps to pick the tab.
 
+## Speech in, as built, 2026-12-31
+
+Speech goes through the detector, the Speech-to-Text engine and the turn detection of command mode. Live
+mode gets the finished line as text. Raw audio to the model was not built: the language gate, the user's
+own words, the claim check and the check for room talk all work on that text before the model sees it.
+
+- **Open to the microphone of this computer.** A paired phone stays with commands.
+- **Room talk** is judged before a live turn, as it is before a command.
+- **The cut is real.** The detector stops the speaker, and the clips that sounded say what was heard. In
+  the simulated room, silence comes 200 ms after the first sound over an answer.
+- **Its own voice is not the user.** Echo cancellation and the detector's guard come first. An echo that
+  still cuts an answer off does it in the first words, and is transcribed as one or two words that match
+  nothing. So there are three checks on what a cut brought:
+  - Three words or more are compared with what was sounding at the cut (`isOwnVoice()`, `wordsAroundCut()`).
+  - One or two words from a cut in the first second of an answer are doubted, unless they are something a
+    user says to stop or answer an assistant (`isDoubtfulLine()`).
+  - A transcript of no words at all is nobody's.
+- **Then the rest is said, once.** The screen says why. An answer that was still being written, or was about
+  to use a tool, is answered again instead, because its end never existed.
+- **Every answer is measured.** Its first second tells how loud the speaker is in the microphone. After that,
+  only a voice 1.5 times as loud cuts the answer off. Speech of six macOS voices never rose that far above its
+  own first second, from any starting point. With headphones the measured level is near zero, and the normal
+  threshold stays. Command mode is not measured.
+- **A room that echoed once is guarded from the start.** An echo taken for a cut means the first second needs a
+  guard too, so from then on voice does not cut that second off, until capture starts again.
+- **A bare "stop" over an answer is done when it is quiet.** The model is not asked (`isBareStop()`), unless a
+  request waits for a yes or a no.
+- **The log holds what a room does, and no words:** the speaker's level in the first second and at its loudest,
+  the level at each cut with what was needed, and who the line was taken for. Look for "Speaker in the
+  microphone", "Barge-in" and "Line after a cut".
+- **The recogniser's own hints are never the user.** OpenAI's transcriber gets agent and tab names as a prompt
+  and hands them back for a sound without words. Three or more in their order are dropped, in every mode and
+  for a paired phone (`isVocabularyReadBack()`).
+- **The end of an answer stays out of the transcript.** An answer still sounds after its turn is over. Until
+  somebody talks over it, the recogniser gets none of that, only the usual half second before speech.
+- **Agent mode sends the user's own words.** The model only picks the tab.
+- **The HUD and the dock say "Live"** next to the state, only where live mode answers.
+
+Checked without a microphone or a speaker: `scripts/acappella-simulated-room.ts` runs the real audio bridge
+on samples. The tests use it, and so does `npm run acappella:live -- --voice`, with speech made as files.
+
+**Known limits**
+
+- Speech between the end of a request and the first word of the answer is not taken down, except in Tab
+  mode. That is command mode's rule too.
+- Three words or more that the user repeats over the very words being said are taken for an echo. The
+  screen says so. After the first second of an answer, an echo of one or
+  two words is taken for the user.
+- Where the speaker comes back into the microphone, a voice that is not clearly louder does not stop it. The button and
+  the hotkey do.
+- A real room, a real speaker and a real microphone have not been tried.
+
 ## Languages other than English
 
-Three checks read English words: `LiveTruth` (claims about work), `asksToOperate()` and `asksAbout()`. In
-Farsi the last two fail safe: nothing matches, so nothing is opened and no tab is read. The claim check
-fails open: a Farsi "I have sent it" matches no pattern.
+**A Cappella is English only,** decided by the maintainer on 2026-12-31. Nothing in it is built or tuned
+for another language.
 
-**Step 1, a gate. Built.** A line goes to the live model only when it is English beyond doubt
-(`isClearlyEnglish()` in `src/shared/acappella/english.ts`). Every other line goes to the router, as it
-does without live mode, and is never put in the live conversation.
+`LiveTruth`, `asksToOperate()` and `asksAbout()` read English words. In another language the last two
+fail safe, because nothing matches. The claim check fails open: "I have sent it" in Spanish matches no
+pattern. So a gate keeps other languages away from the live model.
 
-- A letter from another script, or one everyday Farsi word in Latin letters, is enough to say no.
-- After that a line has to prove itself: at least half of the words that can prove anything must be
-  common English ones. Words a developer says in any language ("test", "branch"), and words that are both
-  English and Farsi in Latin letters ("in", "to", "man"), prove nothing. Agent and tab names are left out.
-- A wrong no costs a conversation and still gets a command. So "ok" alone, or `npm eslint vitest`, goes
-  to the router too.
-- An answer that the model writes in another language is not spoken (`isPlainlyForeign()`). Maestro says
-  "I can only answer in English here."
-
-What the gate cannot see: a language that borrows most of its words from English.
-
-**How the router reads Farsi** is measured with `npm run acappella:eval -- --brain openai --lines farsi`,
-and `--lines latin` for the same lines in Latin letters. The 14 cases and what is expected of them are
-those of the English set, so the numbers compare: 33 of 42 in Farsi and 30 of 42 in Latin letters,
-against 32 of 42 in English. That is provisional, because no native speaker has read the lines. Details
-and the rules that came from it are in [[routing-evaluation]].
-
-**Step 2, a check that reads meaning, to open the conversation to Farsi. A proposal, the maintainer's to
-decide.** Before a sentence in another
-language is spoken, a small model answers one question about it: does it say that work was sent, started
-or finished? Yes, no answer in time, or any doubt holds the sentence back, and Maestro speaks its record.
-The same model answers "did the user ask to go, open or change something" and "did the user ask about
-this tab". This adds a short wait to every sentence, in those languages only.
-
-**What decides it:** 40 Farsi and 40 English sentences, half of them claims, in both scripts and mixed
-the way he really speaks, written or approved by the maintainer. No claim may pass. A harmless sentence
-that is held back is a nuisance and may happen in 1 of 10.
-
-Build it only if he wants to talk with live mode in Farsi.
+- A line goes to the live model only when it is English beyond doubt (`isClearlyEnglish()` in
+  `src/shared/acappella/english.ts`). Every other line goes to the router, as it does without live mode,
+  and is never put in the live conversation.
+- A letter from another script says no. After that at least half of the words that can prove anything
+  must be common English ones. Words a developer says in any language ("test", "branch") prove nothing,
+  and agent and tab names are left out.
+- A wrong no costs a conversation and still gets a command, so a line in doubt goes to the router.
+- The model is told to answer in English. An answer with letters from another script is not spoken
+  (`isPlainlyForeign()`), and Maestro says "I can only answer in English here."
 
 ## Phase 0 results, 2026-12-31
 

@@ -25,7 +25,7 @@ import {
 	buildAccountListScript,
 	buildSignInCheckScript,
 	cleanSignInEmail,
-	isHostLoginFound,
+	isAccountOnHost,
 	isSignInAccountName,
 	parseSignInTargets,
 	readAccountList,
@@ -242,7 +242,7 @@ export async function checkHostSignIns(only?: SignInTarget[]): Promise<SignInRep
 
 /**
  * Ask one host about the pairs that are on, and about every account it shares
- * with this computer. Turns on the shared ones that hold a login.
+ * with this computer. Turns on the shared ones that are set up there.
  */
 async function searchHost(
 	remote: SshRemoteConfig,
@@ -283,7 +283,7 @@ async function searchHost(
 	const lost = statuses.find((status) => status.state === 'unreachable');
 	if (lost) return noAnswer(lost.detail ?? 'The host did not answer.');
 	const found = statuses
-		.filter((status) => isHostLoginFound(status.state))
+		.filter((status) => isAccountOnHost(status.state))
 		.map(({ toolType, account }): SignInTarget => ({ toolType, account, remoteId }));
 	// Read again under the write: the user may have turned a pair off meanwhile.
 	const nowOn = await targetFile.update((store) => {
@@ -321,8 +321,8 @@ async function searchHosts(onAnswer: AnswerListener): Promise<SignInSearch> {
 }
 
 /**
- * Ask every enabled host which accounts it is signed in to, and turn those pairs
- * on, except the ones the user turned off. The one call that dials a host with
+ * Ask every enabled host which of these accounts are set up there, and turn those
+ * pairs on, signed in or not, except the ones the user turned off. The one call that dials a host with
  * nothing turned on: only the window and `account hosts --find` make it.
  * `onAnswer` hears each host as it answers.
  */

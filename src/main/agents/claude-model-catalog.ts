@@ -95,6 +95,24 @@ function readCatalogSurfaceModelIds(file: ClaudeCatalogFile): string[] {
 	return ids;
 }
 
+/**
+ * Anthropic's own IDs: bare (`claude-opus-5-5`), Bedrock's
+ * (`us.anthropic.claude-...`), and a Bedrock ARN, which need not name the model.
+ */
+const CLAUDE_MODEL_ID = /^(?:(?:(?:[\w-]+\.)?anthropic\.)?claude-|arn:aws[\w-]*:bedrock:)/i;
+
+/**
+ * Whether a model ID from the CLI's usage history is one of Claude's own.
+ *
+ * A model source (`run-on.ts`) runs another vendor's model through the Claude
+ * Code harness, and the CLI records that turn under the source's model ID. Such
+ * an ID works only on its source, so the history must not offer it as a Claude
+ * model. A gateway's `anthropic/claude-...` is a source's ID too.
+ */
+export function isClaudeModelId(modelId: string): boolean {
+	return CLAUDE_MODEL_ID.test(modelId);
+}
+
 /** One file of the Claude model catalog directory: its base name and its text. */
 export interface ClaudeCatalogFileText {
 	name: string;

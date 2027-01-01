@@ -63,6 +63,42 @@ export function splitCodexInput(usage: CodexUsageRecord): {
 	return { inputTokens: input - cacheWriteTokens, cachedTokens, cacheWriteTokens };
 }
 
+/** How full the context window was at one model call, in `UsageStats` field names. */
+export interface CodexCallOccupancy {
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadInputTokens: number;
+	cacheCreationInputTokens: number;
+	inputCacheWriteTokens?: number;
+	reasoningTokens: number;
+}
+
+/**
+ * One Codex model call's usage as an occupancy snapshot, or null when it is empty.
+ *
+ * After it compacts a conversation, Codex writes a record that is no call at all:
+ * every field is zero except `total_tokens`, its estimate of what is left. Taking
+ * that for an empty record would report the nearly full call before it.
+ */
+export function codexCallOccupancy(
+	call: CodexUsageRecord | null | undefined
+): CodexCallOccupancy | null {
+	const reportedInput = num(call?.input_tokens) || num(call?.total_tokens);
+	if (!call || reportedInput <= 0) return null;
+	const { inputTokens, cachedTokens, cacheWriteTokens } = splitCodexInput({
+		...call,
+		input_tokens: reportedInput,
+	});
+	return {
+		inputTokens,
+		outputTokens: num(call.output_tokens),
+		cacheReadInputTokens: cachedTokens,
+		cacheCreationInputTokens: cacheWriteTokens,
+		...(cacheWriteTokens > 0 ? { inputCacheWriteTokens: cacheWriteTokens } : {}),
+		reasoningTokens: num(call.reasoning_output_tokens),
+	};
+}
+
 /** Whether two cumulative usage records report the same totals. */
 function sameUsage(a: CodexUsageRecord, b: CodexUsageRecord): boolean {
 	return (

@@ -207,7 +207,7 @@ export function createCommandRemoteApi() {
 					consultChain?: ConsultChain;
 					sideQuestion?: boolean;
 					targetTabId?: string;
-					timeoutMs?: number;
+					startBefore?: number;
 				} & RemoteAskerContext,
 				responseChannel: string
 			) => void

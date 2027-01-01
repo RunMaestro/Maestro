@@ -18,6 +18,8 @@
  *   the LAN server, so it starts only while Live is on: the only server running
  *   otherwise is the loopback CLI server, and tunneling that would publish the
  *   CLI's control channel to the internet.
+ * - `disconnectAll()` is the answer to a stolen link. It replaces the saved token
+ *   before anything else, so no later failure can bring the old link back.
  * - A Persistent Web Link remembers that Live was on and which port it held
  *   (`LIVE_MODE_WAS_ON_KEY`, `LIVE_LAST_PORT_KEY`). `restorePersistent()` turns
  *   it back on at launch, and the factory binds the same port, so the whole
@@ -37,6 +39,7 @@
  *   HTTP address. A listener that cannot start never fails the Live switch.
  */
 
+import { randomUUID } from 'crypto';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { createKeyedWriteQueue } from '../utils/atomic-json-store';
@@ -308,6 +311,11 @@ export interface LiveModeControllerDeps {
 	 * not open a public tunnel on another.
 	 */
 	machineLocalStore?: MachineLocalStore;
+	/**
+	 * End the access people were given on top of the link: Web Login sessions and
+	 * paired voice devices. Each entry is run even when another one fails.
+	 */
+	accessRevokers?: Array<() => Promise<unknown>>;
 	/** Tell every window the new state. */
 	onStateChanged: (state: LiveModeStateEvent) => void;
 	/**
@@ -334,6 +342,13 @@ export interface LiveModeController {
 	stopServer(): Promise<{ success: boolean; error?: string }>;
 	/** Mark every live session offline, stop the server, bring the CLI server back. */
 	disableAll(): Promise<{ success: boolean; count: number; error?: string }>;
+	/**
+	 * Cut off everyone who has the web link: a new access token, every open
+	 * connection destroyed, Web Login sessions and voice pairings ended. Live and
+	 * Remote Control come back as they were, on the new link. The old link never
+	 * works again: when a new token cannot be saved, Live stays off.
+	 */
+	disconnectAll(): Promise<{ success: boolean; error?: string }>;
 	/** Start Remote Control (the Cloudflare tunnel). Refused while Live is off. */
 	startRemoteControl(): Promise<RemoteControlSetResult>;
 	/** Stop Remote Control. Live stays as it is. */
@@ -923,6 +938,73 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		return { success: true, count };
 	}
 
+	async function disconnectAllBody(): Promise<{ success: boolean; error?: string }> {
+		const wasLive = isLive();
+		const tunnelWasOn = readTunnel().remoteControl;
+		const problems: string[] = [];
+
+		// The new token comes first: whatever fails after this, no server started
+		// from here on accepts the old link. A saved token counts even while the
+		// Persistent Web Link is off, because turning it on would bring that one back.
+		let tokenReplaced = true;
+		try {
+			if (settingsStore.get<string | null>('webAuthToken', null)) {
+				settingsStore.set('webAuthToken', randomUUID());
+			}
+		} catch (error) {
+			tokenReplaced = false;
+			logger.error(`Failed to replace the web access token: ${errorText(error)}`, LOG_CONTEXT);
+		}
+
+		const revoked = await Promise.allSettled(
+			(deps.accessRevokers ?? []).map(async (revoke) => revoke())
+		);
+		for (const result of revoked) {
+			if (result.status === 'fulfilled') continue;
+			void captureException(result.reason, { operation: 'live-mode:disconnect-all' });
+			problems.push(`Some access could not be revoked: ${errorText(result.reason)}`);
+		}
+
+		const webServer = getWebServer();
+		if (webServer) {
+			await webServer.stop({ force: true });
+			setWebServer(null);
+			deleteCliServerInfo();
+		}
+		try {
+			if (tunnelWasOn) await deps.tunnel.stop();
+		} catch (error) {
+			logger.error(`Failed to stop the tunnel: ${errorText(error)}`, LOG_CONTEXT);
+		}
+
+		if (!tokenReplaced) {
+			markStableLinkOffline();
+			forgetLive();
+			await deps.ensureCliServer();
+			return {
+				success: false,
+				error:
+					'Everyone is disconnected and the web interface is off, but a new access token could not be saved. Do not turn it on again until settings can be saved: the old link would work.',
+			};
+		}
+
+		if (!wasLive) {
+			await deps.ensureCliServer();
+		} else {
+			const started = await startLiveBody(undefined);
+			if (!started.success) {
+				problems.push(`The web interface did not start again: ${started.error}`);
+			} else if (tunnelWasOn) {
+				const tunnel = await startRemoteControlBody();
+				if (!tunnel.success) problems.push(`Remote Control did not start again: ${tunnel.error}`);
+			}
+		}
+		logger.info('Disconnected everyone and replaced the web link', LOG_CONTEXT);
+		return problems.length === 0
+			? { success: true }
+			: { success: false, error: `Everyone is disconnected. ${problems.join(' ')}` };
+	}
+
 	async function set(live: boolean, options?: LiveStartOptions): Promise<LiveModeSetResult> {
 		// The check runs on the queue too, so a switch already in flight
 		// finishes first and a second `on` sees it and does nothing.
@@ -1134,6 +1216,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		startServer: (options) => runSwitch(() => startLiveBody(options)),
 		stopServer: () => runSwitch(stopServerBody),
 		disableAll: () => runSwitch(disableAllBody),
+		disconnectAll: () => runSwitch(disconnectAllBody),
 		startRemoteControl: () => remoteControlSwitch(startRemoteControlBody),
 		stopRemoteControl: () => remoteControlSwitch(stopRemoteControlBody),
 		getNamedTunnel,

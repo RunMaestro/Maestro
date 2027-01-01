@@ -431,6 +431,7 @@ async function buildService(
 		// the other door: a client button, and the Phase 10 phone.
 		duckPlayback: (gain, ms) => sharedState.audioBridge?.duckPlayback(gain, ms),
 		flushPlayback: () => sharedState.audioBridge?.flushPlayback(),
+		onOwnVoice: () => sharedState.audioBridge?.expectEcho(),
 		isPlaybackActive: () => sharedState.audioBridge?.isPlaybackActive() ?? false,
 		getPlaybackQueuedMs: () => sharedState.audioBridge?.getPlaybackQueuedMs() ?? null,
 		acknowledgesDispatches: true,

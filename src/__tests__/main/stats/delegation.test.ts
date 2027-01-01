@@ -49,6 +49,20 @@ describe('getQuerySourceTotals', () => {
 		expect(getQuerySourceTotals(db)).toEqual({
 			interactive: { count: 12, durationMs: 60_000 },
 			autoRun: { count: 3, durationMs: 900_000 },
+			autoDrive: { count: 0, durationMs: 0, tokens: 0 },
+		});
+	});
+
+	it('keeps Auto Drive turns and their tokens out of the Auto Run slice', () => {
+		const { db } = fakeDb([
+			{ source: 'user', autoDrive: null, count: 4, duration: 400, tokens: 40 },
+			{ source: 'auto', autoDrive: null, count: 3, duration: 300, tokens: 30 },
+			{ source: 'auto', autoDrive: 1, count: 2, duration: 200, tokens: 20 },
+		]);
+		expect(getQuerySourceTotals(db)).toEqual({
+			interactive: { count: 4, durationMs: 400 },
+			autoRun: { count: 3, durationMs: 300 },
+			autoDrive: { count: 2, durationMs: 200, tokens: 20 },
 		});
 	});
 
@@ -59,6 +73,7 @@ describe('getQuerySourceTotals', () => {
 		expect(getQuerySourceTotals(db)).toEqual({
 			interactive: { count: 5, durationMs: 5000 },
 			autoRun: { count: 0, durationMs: 0 },
+			autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 		});
 	});
 
@@ -67,6 +82,7 @@ describe('getQuerySourceTotals', () => {
 		expect(getQuerySourceTotals(db)).toEqual({
 			interactive: { count: 0, durationMs: 0 },
 			autoRun: { count: 0, durationMs: 0 },
+			autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 		});
 	});
 
@@ -91,11 +107,13 @@ describe('getQuerySourceByDay', () => {
 				date: '2026-01-01',
 				interactive: { count: 2, durationMs: 200 },
 				autoRun: { count: 1, durationMs: 800 },
+				autoDrive: { count: 0, durationMs: 0 },
 			},
 			{
 				date: '2026-01-02',
 				interactive: { count: 0, durationMs: 0 },
 				autoRun: { count: 1, durationMs: 500 },
+				autoDrive: { count: 0, durationMs: 0 },
 			},
 		]);
 	});

@@ -14,7 +14,10 @@
  *     Phase 05 can swap Whisper/Kokoro/OpenAI in without touching this file.
  */
 
-import { buildSpeechVocabulary } from '../../shared/acappella/speech-vocabulary';
+import {
+	buildSpeechVocabulary,
+	isVocabularyReadBack,
+} from '../../shared/acappella/speech-vocabulary';
 import type {
 	VoiceSendState,
 	DispatchAction,
@@ -117,6 +120,13 @@ import {
 } from '../../shared/acappella/voice-controls';
 import { isClearlyEnglish } from '../../shared/acappella/english';
 import {
+	isBareStop,
+	isDoubtfulLine,
+	isOwnVoice,
+	wordsAroundCut,
+} from '../../shared/acappella/own-voice';
+import { splitIntoSpokenSentences } from '../../shared/acappella/sentences';
+import {
 	DEFAULT_LIVE_LIMIT_USD,
 	liveLimitNotice,
 	type LiveModeConfig,
@@ -205,6 +215,12 @@ import {
 import type { SpeechEnding } from './audio/audio-pipeline';
 
 const LOG_CONTEXT = 'ACappella';
+
+/** How long after it was talked over its own voice can still come back as a transcript. */
+const OWN_VOICE_MS = 15_000;
+/** In an answer cut off sooner than this, too little has sounded to know an echo by its words. */
+const EARLY_CUT_MS = 1_000;
+const OWN_VOICE_LINE = 'Maestro heard its own voice. Headphones or a lower volume help.';
 
 /** Spoken replies stay short by default: nobody wants a diff read aloud. */
 const DEFAULT_MAX_SPOKEN_SENTENCES = 2;
@@ -635,6 +651,8 @@ export interface VoiceSessionServiceOptions {
 	duckPlayback?: (gain: number, rampMs: number) => void;
 	/** Discard audio already queued in the host. Same optionality as `duckPlayback`. */
 	flushPlayback?: () => void;
+	/** The speaker was taken for the user. Whoever listens should expect it again. */
+	onOwnVoice?: () => void;
 	/** Speech handed to the host is still being heard. Absent means unknown. */
 	isPlaybackActive?: () => boolean;
 	/** Speech the speaker still holds, in milliseconds. Null when it cannot say. */
@@ -731,6 +749,8 @@ export interface VoiceSessionSnapshot {
 	sendState?: VoiceSendState;
 	/** What the live conversation has used. Null until a line was answered live. */
 	live: LiveModeUsage | null;
+	/** Live mode answers what is said now. */
+	liveMode: boolean;
 }
 
 /** The body of an event before the service stamps `sessionId`, `seq`, and `ts`. */
@@ -742,6 +762,15 @@ export type VoiceEventBody<T extends VoiceEventType> = Omit<
 // ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
+
+/** What {@link VoiceSessionService} needs to take a line through live mode once more. */
+interface LiveTurnLine {
+	text: string;
+	confidence: number;
+	durationMs: number | undefined;
+	scope: VoiceScope;
+	move: string | undefined;
+}
 
 export class VoiceSessionService {
 	private readonly getForceSendAllowed: () => boolean;
@@ -841,6 +870,8 @@ export class VoiceSessionService {
 	private readonly bargeIn: BargeInController;
 	private readonly speechOutput: SpeechOutputCoordinator;
 	private readonly flushPlayback?: () => void;
+	/** See {@link VoiceSessionServiceOptions.onOwnVoice}. */
+	private readonly onOwnVoice?: () => void;
 	private readonly isPlaybackActive: () => boolean;
 
 	private readonly listeners = new Set<VoiceEventListener>();
@@ -879,6 +910,26 @@ export class VoiceSessionService {
 	>;
 	/** This session's live conversation. Null until a line first needs it. */
 	private live: LiveSession | null = null;
+	/** What was being said when the microphone last heard speech over it, and how far it came. */
+	private talkedOver: {
+		sounding: string;
+		whole: string;
+		heard: string;
+		/** It had sounded for less than {@link EARLY_CUT_MS}. */
+		early: boolean;
+		soundedMs: number;
+		/** The live model's words, and not a line of Maestro's own. */
+		isAnswer: boolean;
+		/** The line it answers, when the model had not come to the end of the answer. */
+		unfinished: LiveTurnLine | null;
+		at: number;
+	} | null = null;
+	/** The line the live model is answering, until the answer is whole. */
+	private liveLine: LiveTurnLine | null = null;
+	/** The answer went on once after its own voice stopped it. Twice would be a loop. */
+	private wentOn = false;
+	/** What the clients were last told of live mode. */
+	private announcedLive = '';
 	/** The turn that went through it last, and so may fail without ending the session. */
 	private liveTurn = -1;
 	/** The limit its last line ran under, still true to report once live mode is off. */
@@ -1062,6 +1113,7 @@ export class VoiceSessionService {
 		this.onSpeechChunk = options.onSpeechChunk;
 		this.acknowledgesDispatches = options.acknowledgesDispatches === true;
 		this.flushPlayback = options.flushPlayback;
+		this.onOwnVoice = options.onOwnVoice;
 		this.isPlaybackActive = options.isPlaybackActive ?? (() => false);
 		this.checkReadiness = options.checkReadiness;
 		this.getProviderState = options.getProviderState;
@@ -1315,6 +1367,7 @@ export class VoiceSessionService {
 			lastDispatch: this.lastDispatch?.result ?? null,
 			sendState: this.getSendState(),
 			live: this.liveUsage(),
+			liveMode: this.isLiveNow(),
 		};
 	}
 
@@ -1622,6 +1675,8 @@ export class VoiceSessionService {
 				isTabScope(this.scope) ||
 				(this.scope?.kind === 'group-chat' && !this.getHoldWhileBusy()))
 		) {
+			// "Backend is on it" is said while the agent works, and can stop itself too.
+			if (source === 'voice' && this.isPlaybackActive?.()) this.noteSpeechOver();
 			this.stopWaiting();
 			return true;
 		}
@@ -1642,6 +1697,7 @@ export class VoiceSessionService {
 		// Duck, flush, cancel the synthesis, cancel the rewrite behind it, then
 		// reopen the floor. The order is the controller's, not this file's.
 		this.bargeIn.trigger(source);
+		if (source === 'voice') this.noteSpeechOver();
 		return true;
 	}
 
@@ -1650,6 +1706,108 @@ export class VoiceSessionService {
 		if (!this.live) return;
 		this.speechOutput.stopHearing();
 		this.live.heard(this.speechOutput.heardWords(), true);
+		this.noteSpeechOver();
+	}
+
+	/** Remember what was being said, to tell its echo from the user. Live mode only. */
+	private noteSpeechOver(): void {
+		if (!this.live) return;
+		const { isAnswer, whole, heard, soundedMs } = this.speechOutput.sounding();
+		this.talkedOver = {
+			sounding: wordsAroundCut(whole, heard) || this.speechOutput.spokenLately(),
+			whole,
+			heard,
+			early: soundedMs < EARLY_CUT_MS,
+			soundedMs,
+			isAnswer,
+			unfinished: isAnswer ? this.liveLine : null,
+			at: Date.now(),
+		};
+	}
+
+	/**
+	 * Settle a line that needs no answer. Maestro's own voice, or the recogniser's own
+	 * hints, are dropped and the rest of the answer they stopped is said. A bare "stop"
+	 * over an answer has done its work already.
+	 *
+	 * @returns true when the line goes no further.
+	 */
+	private settleWithoutAnswer(text: string): boolean {
+		const over = this.talkedOver;
+		this.talkedOver = null;
+		const recent = over !== null && Date.now() - over.at <= OWN_VOICE_MS;
+		const readBack = isVocabularyReadBack(text, this.vocabulary);
+		if (readBack) {
+			logger.info('The recogniser handed its own hints back; not taken for speech', LOG_CONTEXT);
+		}
+		if (!recent) return readBack;
+		const own = isOwnVoice(text, over.sounding);
+		const doubtful = over.early && isDoubtfulLine(text, over.sounding);
+		const stop = !own && !doubtful && over.isAnswer && isBareStop(text) && !this.awaitsYesOrNo();
+		const kind = readBack
+			? 'the hints of the recogniser'
+			: own
+				? 'its own voice'
+				: doubtful
+					? 'too short to believe'
+					: stop
+						? 'the user, who wants silence'
+						: 'the user';
+		this.logCutLine(over, `${text.split(/\s+/).filter(Boolean).length} words, taken for ${kind}`);
+		if (stop) return true;
+		if (!own && !doubtful && !readBack) return false;
+		this.goOnAfterOwnVoice(over);
+		return true;
+	}
+
+	/** Counts and times only. This log is read to tune a room, and holds no words. */
+	private logCutLine(over: { soundedMs: number }, outcome: string): void {
+		logger.info(
+			`Line after a cut ${Math.round(over.soundedMs)} ms into what was said: ${outcome}`,
+			LOG_CONTEXT
+		);
+	}
+
+	/** Something waits for a yes or a no, so a "stop" is an answer to it. */
+	private awaitsYesOrNo(): boolean {
+		return this.pendingTerminalRun !== null || this.getSendState().pending.length > 0;
+	}
+
+	/** Nobody cut the answer off. Say so, and say the rest of it. */
+	private goOnAfterOwnVoice(over: NonNullable<VoiceSessionService['talkedOver']>): void {
+		logger.info('An answer was cut off by its own sound, not by the user', LOG_CONTEXT);
+		this.onOwnVoice?.();
+		if (this.origin.kind === 'local') this.flash?.(OWN_VOICE_LINE);
+		if (this.wentOn || this.state !== 'listening') return;
+		const { unfinished, isAnswer, whole, heard } = over;
+		// Cut while it was written, the end of it was never there, and neither was a tool
+		// it was about to use. Nothing was done yet, so the line is answered again.
+		if (unfinished) {
+			const { text, confidence, durationMs, scope, move } = unfinished;
+			void this.runTurn(text, confidence, durationMs, scope, move, true);
+			return;
+		}
+		const rest = whole.startsWith(heard) ? whole.slice(heard.length).trim() : '';
+		if (!rest) return;
+		this.wentOn = true;
+		if (isAnswer) void this.sayRest(over, rest);
+		else {
+			this.walkTo(['transcribing', 'routing', 'dispatching']);
+			void this.speakLine(rest, ++this.turn, 'acappella.goOnAfterOwnVoice');
+		}
+	}
+
+	/** Go on with an answer that nobody meant to stop. */
+	private async sayRest(over: { whole: string; heard: string }, rest: string): Promise<void> {
+		const live = this.live;
+		if (!live) return;
+		const turn = ++this.turn;
+		this.liveTurn = turn;
+		this.walkTo(['transcribing', 'routing']);
+		live.goOn(over.whole, over.heard);
+		await this.speechOutput.speakStream(async function* () {
+			yield* splitIntoSpokenSentences(rest);
+		}, turn);
 	}
 
 	/** Take the floor back from a delivered request. Its answer stays in its tab. */
@@ -1719,6 +1877,8 @@ export class VoiceSessionService {
 			return false;
 		}
 
+		// Typed words are never an echo.
+		this.talkedOver = null;
 		inject.call(this.providers.stt, text);
 		return true;
 	}
@@ -1849,7 +2009,8 @@ export class VoiceSessionService {
 	publishProviderState(): void {
 		const state = this.getProviderState?.();
 		if (!state) return;
-		this.emit('provider-state', state);
+		this.announcedLive = `${this.getLiveMode() !== null}:${this.isLiveNow()}`;
+		this.emit('provider-state', { ...state, liveMode: this.isLiveNow() });
 	}
 
 	/** Re-read the roster and push it to every client. */
@@ -1937,6 +2098,13 @@ export class VoiceSessionService {
 		if (this.unsettledUtterances > 0) return;
 		this.awaitingWordsSince = null;
 		this.emitAudioLevel();
+		// What cut the answer off had no words in it.
+		const over = this.talkedOver;
+		if (over && this.state === 'listening') {
+			this.talkedOver = null;
+			this.logCutLine(over, 'no words in it');
+			this.goOnAfterOwnVoice(over);
+		}
 		// The busy hold waited for this line to end.
 		if (isTabScope(this.scope)) this.refreshListeningGate();
 	}
@@ -2227,6 +2395,10 @@ export class VoiceSessionService {
 					return false;
 				}
 				const text = admitted.text;
+				if (!admitted.woke && this.settleWithoutAnswer(text)) {
+					this.partialInFlight = false;
+					return false;
+				}
 				// The phrase said over a reply is talking over it, the same as speech
 				// is in Open mic.
 				if (admitted.woke && this.state === 'speaking') this.interrupt('voice');
@@ -2277,9 +2449,12 @@ export class VoiceSessionService {
 		// are cleaned up or routed. That applies to the NEXT utterance.
 		scope: VoiceScope,
 		/** The command said at the end of the line, run once the tab has it. */
-		move?: string
+		move?: string,
+		/** The same line once more: its first answer was stopped by its own sound. */
+		again = false
 	): Promise<void> {
 		const turn = ++this.turn;
+		this.announceLive();
 		this.moveAfterLine = move ? { turn, text: move, scope } : null;
 		const turnStartedAt = Date.now();
 		const lineName = this.scopeName(scope);
@@ -2311,6 +2486,7 @@ export class VoiceSessionService {
 				this.providers.stt.acceptsAudio &&
 				this.providers.stt.transcribesSpeech !== false &&
 				!topUp &&
+				!again &&
 				!this.isFinishedCommand(text)
 			) {
 				const abort = new AbortController();
@@ -2322,7 +2498,7 @@ export class VoiceSessionService {
 				if (!this.isCurrentTurn(turn) || abort.signal.aborted) return;
 				this.transcriptAbort = null;
 			}
-			this.emit('final-transcript', { text, confidence, durationMs });
+			if (!again) this.emit('final-transcript', { text, confidence, durationMs });
 
 			let utterance = text.trim();
 			if (!utterance) {
@@ -2483,7 +2659,7 @@ export class VoiceSessionService {
 			this.rememberUtterance(utterance);
 			// Before routing, so the Brain sees this turn as part of the exchange
 			// rather than as a sentence with the exchange sitting behind it.
-			if (this.conversationalMode()) this.conversation.add('user', utterance);
+			if (this.conversationalMode() && !again) this.conversation.add('user', utterance);
 
 			// "Tell me more" is not a request, so it never reaches the router or the
 			// agent: it is served from the real output of the last turn, which makes
@@ -2559,12 +2735,16 @@ export class VoiceSessionService {
 
 			const startedAt = Date.now();
 			const context = this.routeContext(roster, scope);
-			// Live mode. Typed lines only, until it is proven to be spoken to. An answer
-			// to a question the router asked, and escaped words, stay with the router. So
+			// Live mode, for what is typed and for what this computer's microphone heard.
+			// A paired device keeps the router, which is proven with one. So do an answer
+			// to a question the router asked, and escaped words. So
 			// does a line that is not English beyond doubt: what guards the live model
 			// reads English, and what the router answers is checked in any language.
 			const liveMode =
-				!heard && verbatim === null && !context.clarification && liveModelReaches(scope)
+				(!heard || this.origin.kind === 'local') &&
+				verbatim === null &&
+				!context.clarification &&
+				liveModelReaches(scope)
 					? this.openLiveMode()
 					: null;
 			const english =
@@ -2597,6 +2777,12 @@ export class VoiceSessionService {
 				heard && verbatim === null && !context.clarification
 					? this.isOverheard(utterance, turn, context.frontTab)
 					: Promise.resolve(false);
+			// Talk in the room must not enter the conversation at all, so this one waits.
+			if (live && (await overheard)) {
+				if (this.isCurrentTurn(turn)) this.dropOverheard(utterance, true);
+				return;
+			}
+			if (!this.isCurrentTurn(turn)) return;
 			let decision: RouteDecision;
 			if (isTabScope(scope)) {
 				// Tab mode: the utterance IS the message, and the Conductor has nothing
@@ -2615,6 +2801,7 @@ export class VoiceSessionService {
 				if (live) {
 					// The tab in front by its id. What it says is read only when he asks.
 					const front = context.frontTab ?? this.frontTabRef;
+					this.liveLine = { text, confidence, durationMs, scope, move };
 					const next = await this.tryLive(
 						live,
 						{
@@ -2622,6 +2809,7 @@ export class VoiceSessionService {
 							scope,
 							roster,
 							front: front && { agentSessionId: front.agentSessionId, tabId: front.tabId },
+							again,
 						},
 						turn
 					);
@@ -3385,7 +3573,8 @@ export class VoiceSessionService {
 		this.disarmDictation({ quiet: true });
 		logger.info(`Voice session switched to ${voiceScopeMode(scope)} mode`, LOG_CONTEXT);
 		this.emit('scope-change', { scope });
-		if (this.warmLive()) this.publishProviderState();
+		this.warmLive();
+		this.announceLive();
 		this.sendLeftThought();
 		return true;
 	}
@@ -3476,9 +3665,8 @@ export class VoiceSessionService {
 		line: Omit<LiveLine, 'signal'>,
 		turn: number
 	): Promise<{ decision: RouteDecision; roster?: RosterAgent[] } | null> {
-		// The clients' "where your words go" was written before live mode was turned on.
-		if (!this.live) this.publishProviderState();
 		const live = this.liveSession(config);
+		this.wentOn = line.again === true;
 		const { limitUsd } = config;
 		this.liveTurn = turn;
 		// Whatever is left of the last answer was not talked over, and has sounded.
@@ -3492,15 +3680,22 @@ export class VoiceSessionService {
 		}
 
 		let action: LiveAction | null = null;
+		const answered = (): void => {
+			if (this.liveTurn === turn) this.liveLine = null;
+		};
 		const { said, cutOff } = await this.speechOutput.speakStream(
 			async function* (signal) {
 				action = yield* live.answer({ ...line, signal });
 				const notice = action || signal.aborted ? null : live.limitNotice(limitUsd);
 				if (notice) yield notice;
+				// With something left to do, a cut still loses the end of it.
+				if (!action && !signal.aborted) answered();
 			},
 			turn,
 			() => action !== null
 		);
+		// Whatever is said from here on, the request is under way and is not asked twice.
+		answered();
 		logger.info(
 			`Live answer by ${live.model}: ${said.length} chars, $${live.spentUsd.toFixed(4)} this session`,
 			LOG_CONTEXT
@@ -3509,6 +3704,8 @@ export class VoiceSessionService {
 		// What was heard of it was settled when it was cut: see `finishBargeIn()`.
 		if (cutOff) return null;
 		live.saidWhole(said);
+		// An answer that asks something is waiting for the user, who need not say the phrase.
+		if (said.trimEnd().endsWith('?')) this.setAwake(true, { window: true });
 
 		// Assigned inside the generator, where the compiler does not follow it.
 		const next = action as LiveAction | null;
@@ -3550,13 +3747,24 @@ export class VoiceSessionService {
 	}
 
 	/** Connect ahead of the first line, where a line would go there. @returns true when new. */
-	private warmLive(): boolean {
+	private warmLive(): void {
 		const config = this.getLiveMode();
-		if (!config || !liveModelReaches(this.scope)) return false;
-		const isNew = !this.live;
+		if (!config || !liveModelReaches(this.scope)) return;
 		const live = this.liveSession(config);
 		if (live.spentUsd < config.limitUsd) live.warm();
-		return isNew;
+	}
+
+	/** Live mode answers what is said now: it is on, reaches this mode, and has money left. */
+	isLiveNow(): boolean {
+		const config = this.getLiveMode();
+		if (!config || !liveModelReaches(this.scope) || this.origin.kind !== 'local') return false;
+		return !this.live || this.live.spentUsd < config.limitUsd;
+	}
+
+	/** Tell the clients when live mode, or where the words go because of it, has changed. */
+	private announceLive(): void {
+		const now = `${this.getLiveMode() !== null}:${this.isLiveNow()}`;
+		if (now !== this.announcedLive) this.publishProviderState();
 	}
 
 	private liveUsage(): LiveModeUsage | null {
@@ -3565,6 +3773,7 @@ export class VoiceSessionService {
 	}
 
 	private endLiveConversation(): void {
+		this.talkedOver = null;
 		this.live?.close();
 		this.live = null;
 	}

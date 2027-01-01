@@ -504,7 +504,7 @@ Two rules go with it. **Let a focused control keep its own keys**: bail out when
 
 ### Segmented Toolbars (`<SegmentedControl>`)
 
-A horizontal row of mutually exclusive options rendered as one joined pill bar - the "Sort by: [Name][Created][Queries]" control above a grid or chart. Use `<SegmentedControl>` (`src/renderer/components/ui/SegmentedControl.tsx`), not a hand-rolled `.map()` over buttons with `borderLeft` seams.
+A horizontal row of mutually exclusive options rendered as one joined pill bar - the "Sort by [Name][Created][Queries]" control above a grid or chart. Use `<SegmentedControl>` (`src/renderer/components/ui/SegmentedControl.tsx`), not a hand-rolled `.map()` over buttons with `borderLeft` seams.
 
 ```tsx
 <SegmentedControl
@@ -527,6 +527,16 @@ For a bar that must shrink, give an option a `shortLabel`. Both forms render, th
 **A bar wider than its row scrolls sideways; it does not clip.** The container was `overflow-hidden` (which is what rounds the corners), so a five-segment bar on a phone simply lost its last two options - invisible AND unclickable, with no scrollbar to hint they were there. It is now `overflow-x-auto overflow-y-hidden no-scrollbar` with `shrink-0` segments. Two things are load-bearing: `overflow-y-hidden` must accompany `overflow-x: auto` (alone, `overflow-y` computes to `auto` and adds a vertical bar), and the segments do NOT shrink, because a squeezed segment reads as a different label rather than a narrower one. So the host still owns the shrink decision via `shortLabel` - this is only the floor that stops an option disappearing.
 
 **This is not `<RadioGroup>`.** That primitive renders the same semantics as stacked, description-carrying list rows for settings panes. `SegmentedControl` is the compact toolbar form for short labels where vertical space is scarce. Pick by layout, and do not add a `variant` prop to either one to cover the other.
+
+### Toolbar Order: Filter First
+
+In a row that holds a text filter and other list controls, `<FilterInput>` comes first. It decides which rows exist and is what gets reached for most. The order is:
+
+1. **Text filter** (`<FilterInput>`).
+2. **Other narrowing controls:** category pills, dropdowns, toggles.
+3. **Controls that re-shape the list** (sort, group, layout), pushed right when the row has room.
+
+Label a sort or group bar `Sort by` or `Group by`, with no colon. View tabs that replace the whole pane are navigation, not filters, so they may hold the left side with the filter on the right (`ComputerHistoryViewer`). References: `ProcessMonitor` and `MemoryViewer`.
 
 ### Sortable Table Headers (`<SortableTh>` + `useTableSort`)
 

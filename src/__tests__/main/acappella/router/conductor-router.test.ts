@@ -543,9 +543,9 @@ describe('createConductorRouter - closed tab recall', () => {
 		'sends a question for an agent that the model read as %s, instead of losing it',
 		async (intent) => {
 			const { router } = makeRouter(fakeBrain(decision({ intent, prompt: 'Ask about the flow.' })));
-			const asked = await router.route('be backend begoo test benevise', context());
+			const asked = await router.route('go to backend and tell it to write a test', context());
 			expect(asked.intent).toBeUndefined();
-			expect(asked.prompt).toBe('test benevise');
+			expect(asked.prompt).toBe('tell it to write a test');
 
 			// Going there, or a command, is still that.
 			const went = await router.route('take me to the backend agent', context());
@@ -574,8 +574,8 @@ describe('createConductorRouter - closed tab recall', () => {
 
 	it('sends the words of the user and not those of the model', async () => {
 		const { router } = makeRouter(fakeBrain(decision({ prompt: 'Run the tests.' })));
-		expect((await router.route('test ha ro ejra kon', context())).prompt).toBe(
-			'test ha ro ejra kon'
+		expect((await router.route('um, run those tests again', context())).prompt).toBe(
+			'run those tests again'
 		);
 		// Talked through first, no one sentence is the request.
 		expect((await router.route('yes, do that', context({ conversational: true }))).prompt).toBe(

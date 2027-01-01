@@ -170,6 +170,7 @@ function harness(
 				machine[key] = value;
 			}),
 		},
+		accessRevokers: [vi.fn(async () => 2), vi.fn(async () => 1)],
 		onStateChanged: vi.fn(),
 		onSettingChanged: vi.fn(),
 	};
@@ -1012,6 +1013,94 @@ describe('Named tunnel', () => {
 		};
 		expect(controller.getNamedTunnel()).toEqual(expected);
 		expect(controller.getStatus().namedTunnel).toEqual(expected);
+	});
+});
+
+describe('disconnectAll (a stolen web link)', () => {
+	const OLD_TOKEN = '11111111-1111-4111-8111-111111111111';
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('replaces the saved token before it revokes access and destroys the connections', async () => {
+		const settings: Record<string, unknown> = { persistentWebLink: true, webAuthToken: OLD_TOKEN };
+		const server = fakeServer(true, true);
+		const { controller, deps, current } = harness(server, settings);
+		const tokenSeenBy: Record<string, unknown> = {};
+		deps.accessRevokers[0].mockImplementation(async () => {
+			tokenSeenBy.revoke = settings.webAuthToken;
+			return 1;
+		});
+		server.stop.mockImplementation(async () => {
+			tokenSeenBy.stop = settings.webAuthToken;
+			expect(deps.accessRevokers[1]).toHaveBeenCalled();
+			server.active = false;
+		});
+
+		expect(await controller.disconnectAll()).toEqual({ success: true });
+
+		expect(settings.webAuthToken).not.toBe(OLD_TOKEN);
+		expect(tokenSeenBy).toEqual({ revoke: settings.webAuthToken, stop: settings.webAuthToken });
+		expect(server.stop).toHaveBeenCalledExactlyOnceWith({ force: true });
+		expect(current()).not.toBe(server);
+		expect(controller.getStatus()).toMatchObject({ live: true, revision: 1 });
+	});
+
+	it('brings Remote Control back on the new server only when it was on', async () => {
+		const { controller, deps, current } = harness(fakeServer(true, true));
+		await controller.disconnectAll();
+		expect(deps.tunnel.start).not.toHaveBeenCalled();
+
+		deps.tunnel.getStatus.mockReturnValue({
+			isRunning: true,
+			url: 'https://abc.trycloudflare.com',
+			error: null,
+		});
+		await controller.disconnectAll();
+		expect(deps.tunnel.stop).toHaveBeenCalledOnce();
+		expect(deps.tunnel.start).toHaveBeenCalledExactlyOnceWith(current()!.port, null);
+	});
+
+	it('works while Live is off, and leaves it off', async () => {
+		const settings = { webAuthToken: OLD_TOKEN };
+		const { controller, deps } = harness(fakeServer(false, true), settings);
+		expect(await controller.disconnectAll()).toEqual({ success: true });
+		expect(settings.webAuthToken).not.toBe(OLD_TOKEN);
+		expect(deps.ensureCliServer).toHaveBeenCalledOnce();
+		expect(controller.getStatus().live).toBe(false);
+	});
+
+	it('keeps Live off when the new token cannot be saved, so the old link stays dead', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps, created } = harness(server, {
+			persistentWebLink: true,
+			webAuthToken: OLD_TOKEN,
+		});
+		vi.mocked(deps.settingsStore.set).mockImplementation((key: string) => {
+			if (key === 'webAuthToken') throw new Error('disk full');
+		});
+
+		const result = await controller.disconnectAll();
+
+		expect(result.success).toBe(false);
+		expect(result.error).toMatch(/new access token could not be saved/);
+		expect(server.stop).toHaveBeenCalledOnce();
+		expect(created).toEqual([]);
+		expect(controller.getStatus().live).toBe(false);
+	});
+
+	it('still disconnects everyone when one kind of access cannot be revoked, and says so', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps } = harness(server);
+		deps.accessRevokers[0].mockRejectedValue(new Error('no store'));
+
+		const result = await controller.disconnectAll();
+
+		expect(result).toMatchObject({ success: false, error: expect.stringContaining('no store') });
+		expect(deps.accessRevokers[1]).toHaveBeenCalledOnce();
+		expect(server.stop).toHaveBeenCalledOnce();
+		expect(controller.getStatus().live).toBe(true);
 	});
 });
 

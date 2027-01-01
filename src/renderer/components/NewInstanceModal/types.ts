@@ -213,7 +213,9 @@ export interface EditAgentModalProps {
 		/** What Auto Drive answers when a turn ends. `undefined` is off. */
 		autoDrive?: AutoDriveSettings,
 		/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
-		codexKeepAlive?: boolean
+		codexKeepAlive?: boolean,
+		/** `false` loads the agent's browser tabs from this machine. `undefined` is on. */
+		remoteBrowserTunnel?: boolean
 	) => void | Promise<void>;
 	theme: Theme;
 	session: Session | null;
@@ -265,6 +267,7 @@ export const EDIT_AGENT_SAVE_ARG_NAMES = [
 	'cyberAccessProgram',
 	'autoDrive',
 	'codexKeepAlive',
+	'remoteBrowserTunnel',
 ] as const satisfies { readonly length: Required<EditAgentSaveArgs>['length'] };
 
 type SaveArgNames = typeof EDIT_AGENT_SAVE_ARG_NAMES;

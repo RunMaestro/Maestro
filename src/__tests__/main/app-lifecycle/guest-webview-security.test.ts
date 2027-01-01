@@ -44,6 +44,13 @@ vi.mock('electron', () => ({
 	clipboard: { writeText: vi.fn() },
 }));
 vi.mock('../../../main/utils/logger', () => ({ logger }));
+const { attachProblem } = vi.hoisted(() => ({
+	attachProblem: vi.fn((_partition: string): string | null => null),
+}));
+vi.mock('../../../main/browser-tunnel', () => ({
+	browserPartitionAttachProblem: attachProblem,
+	applyBrowserTunnelGuestPolicy: vi.fn(),
+}));
 
 import {
 	attachGuestWebviewSecurity,
@@ -251,6 +258,15 @@ describe('the webview attach gate', () => {
 			expect(checkGrants(ses, webview, 'clipboard-sanitized-write')).toBe(true);
 		}
 	);
+
+	it('refuses a page whose route to its machine is not in place, so it cannot load from this one', () => {
+		const attach = wireWindow();
+		attachProblem.mockReturnValueOnce('its browser route (remote:r1) is not in place');
+		const partition = 'persist:maestro-browser-session-sess-1';
+		expect(attach(partition, 'http://localhost:3000/')).toHaveBeenCalledOnce();
+		expect(attachProblem).toHaveBeenLastCalledWith(partition);
+		expect(attach(partition, 'http://localhost:3000/')).not.toHaveBeenCalled();
+	});
 
 	it('opens no session for a partition or a page the gate refuses', () => {
 		const attach = wireWindow();

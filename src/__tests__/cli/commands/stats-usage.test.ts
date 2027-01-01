@@ -114,6 +114,7 @@ describe('stats usage verbs', () => {
 					totals: {
 						interactive: slice(10, 60_000),
 						autoRun: slice(2, 120_000),
+						autoDrive: { ...slice(3, 30_000), tokens: 0 },
 						cue: slice(1, 0),
 					},
 					percent: 66.6,
@@ -122,12 +123,14 @@ describe('stats usage verbs', () => {
 							date: '2026-11-08',
 							interactive: slice(0, 0),
 							autoRun: slice(0, 0),
+							autoDrive: slice(0, 0),
 							cue: slice(0, 0),
 						},
 						{
 							date: '2026-11-13',
 							interactive: slice(10, 60_000),
 							autoRun: slice(2, 120_000),
+							autoDrive: slice(3, 30_000),
 							cue: slice(1, 0),
 						},
 					],
@@ -141,7 +144,7 @@ describe('stats usage verbs', () => {
 			);
 			const text = output();
 			expect(text).toContain('Delegated:       67% of tracked time');
-			expect(text).toContain('Nov 13, 2026: 10 interactive, 2 Auto Run/Drive, 1 Cue');
+			expect(text).toContain('Nov 13, 2026: 10 interactive, 2 Auto Run, 3 Auto Drive, 1 Cue');
 			expect(text).not.toContain('Nov 8, 2026:');
 		});
 

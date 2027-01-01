@@ -780,6 +780,8 @@ export interface AgentDetailDisplay {
 	customContextWindow?: number | null;
 	tokenSource?: string | null;
 	codexTransport?: string | null;
+	/** Only for an agent on another machine. */
+	browserTunnel?: boolean;
 	/** Control Mode (current | native); null for a provider without native control. */
 	harnessControlMode?: string | null;
 	/** Federation: the peer whose host owns the agent. Absent for a local agent. */
@@ -958,6 +960,9 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	}
 	if (agent.toolType === 'codex' && agent.codexTransport) {
 		addConfig('Codex transport', agent.codexTransport);
+	}
+	if (agent.browserTunnel !== undefined) {
+		addConfig('Browser tunnel', agent.browserTunnel ? 'on' : 'off');
 	}
 	// Only the opt-in is shown, like the other settings: current is the default.
 	if (agent.harnessControlMode === 'native') {

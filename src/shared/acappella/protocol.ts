@@ -570,6 +570,8 @@ export interface ProviderStateEvent extends VoiceEventBase {
 	egressStatement: string;
 	/** True when the microphone's samples reach a service. */
 	audioLeavesMachine: boolean;
+	/** Live mode answers what is said now. Absent from an older app. */
+	liveMode?: boolean;
 }
 
 /** The bound agent's tab set or active tab changed. */

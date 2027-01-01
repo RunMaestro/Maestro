@@ -26,6 +26,8 @@ import {
 	withConsultPendingNote,
 	withHandoffPendingNote,
 } from '../../../renderer/services/crossAgentConsultHold';
+import { applyQueuedItemDispatchFailure } from '../../../renderer/utils/executionQueue';
+import { codifyQueuedTurnSettings } from '../../../renderer/utils/providerTabSessions';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
@@ -460,6 +462,76 @@ describe('store-bound hold', () => {
 		const [held] = queueOf();
 		expect(held.awaitingConsult?.deferred).toEqual({ message: 'check with @Backend first' });
 		expect(held.consultChain).toEqual({ chainId: 'chain-a', depth: 1 });
+	});
+
+	it('keeps the queue id of the message a consult-first hold parks', () => {
+		useSessionStore.setState({ sessions: [sourceSession()] });
+		holdTurnForConsults(SOURCE_ID, SOURCE_TAB, [BACKEND], {
+			deferred: { message: 'go' },
+			settings: { id: 'item-1' },
+		});
+		expect(queueOf()[0]).toMatchObject({ id: 'item-1', awaitingConsult: { deferred: {} } });
+	});
+
+	it('resumes a translated message on the settings the hold took, not on later ones', () => {
+		useSessionStore.setState({
+			sessions: [
+				sourceSession({
+					toolType: 'claude-code',
+					providerTranslationQueuedOrigins: { 'item-1': 'codex', other: 'codex' },
+					aiTabs: [createMockAITab({ id: SOURCE_TAB, customModel: 'model-at-hold' })],
+				}),
+			],
+		});
+		holdTurnForConsults(SOURCE_ID, SOURCE_TAB, [BACKEND], {
+			deferred: { message: 'go' },
+			settings: { id: 'item-1', turnSettings: { model: 'gpt-5' } },
+		});
+
+		const [session] = useSessionStore.getState().sessions;
+		const laterTab = { ...session.aiTabs[0], customModel: 'model-later' };
+		expect(codifyQueuedTurnSettings(queueOf()[0], laterTab, session).turnModel).toBe(
+			'model-at-hold'
+		);
+		// Messages still queued from the old provider keep their mark.
+		expect(session.providerTranslationQueuedOrigins).toEqual({ other: 'codex' });
+	});
+
+	it('keeps the question in the transcript when the resumed turn fails to start', () => {
+		const base = sourceSession();
+		const card = {
+			id: 'card',
+			timestamp: 1,
+			source: 'user' as const,
+			text: 'the question',
+			queuedItemId: 'item-1',
+		};
+		useSessionStore.setState({
+			sessions: [
+				{
+					...base,
+					aiTabs: base.aiTabs.map((t) => (t.id === SOURCE_TAB ? { ...t, logs: [card] } : t)),
+				},
+			],
+		});
+		holdTurnForConsults(SOURCE_ID, SOURCE_TAB, [BACKEND], {
+			deferred: { message: 'the question' },
+			settings: { id: 'item-1' },
+		});
+
+		// The resumed dispatch adds its own card under the same id, then throws.
+		const [session] = useSessionStore.getState().sessions;
+		const resumed = {
+			...session,
+			aiTabs: session.aiTabs.map((t) =>
+				t.id === SOURCE_TAB
+					? { ...t, logs: [...t.logs, { ...card, id: 'resumed', text: 'consult done' }] }
+					: t
+			),
+		};
+		const failed = applyQueuedItemDispatchFailure(resumed, queueOf()[0], { hold: false });
+		const logs = failed.aiTabs.find((t) => t.id === SOURCE_TAB)!.logs;
+		expect(logs.map((l) => l.text)).toEqual(['the question']);
 	});
 
 	it('does nothing without targets', () => {

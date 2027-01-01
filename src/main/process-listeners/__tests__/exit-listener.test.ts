@@ -474,5 +474,33 @@ describe('Exit Listener', () => {
 
 			expect(mockDeps.safeSend).not.toHaveBeenCalled();
 		});
+
+		it('forwards classified agent-error (session_not_found) onto turnEnded even with empty stdout', () => {
+			(
+				mockDeps.outputBuffer.getGroupChatBufferedOutput as ReturnType<typeof vi.fn>
+			).mockReturnValue('');
+			setupListener();
+			eventHandlers.get('agent-error')?.(MODERATOR_SESSION, {
+				type: 'session_not_found',
+				message: 'No conversation found with session ID: stale-id',
+				recoverable: true,
+				agentId: 'claude-code',
+				timestamp: Date.now(),
+			});
+			eventHandlers.get('exit')?.(MODERATOR_SESSION, 1);
+
+			expect(turnEnded()).toHaveBeenCalledWith(
+				expect.objectContaining({
+					processId: MODERATOR_SESSION,
+					rawOutput: '',
+					exitCode: 1,
+					agentError: {
+						type: 'session_not_found',
+						message: 'No conversation found with session ID: stale-id',
+					},
+				}),
+				expect.anything()
+			);
+		});
 	});
 });

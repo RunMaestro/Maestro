@@ -3,8 +3,8 @@
  *
  * The claim under test is the one a user cares about: a message the model refused
  * leaves the conversation with its refusal, is asked again on the Refusal model,
- * and the tab is still on its own model afterwards. When it cannot land, the
- * refusal and the error that came with it stand as they would have.
+ * and a Claude Code tab stays on that model. When it cannot land, the refusal and
+ * the error that came with it stand as they would have.
  *
  * It drives the same call order the app does: the refusal listener schedules, the
  * exit listener starts the work (`noteFailedTurnExited`), and the resend's own
@@ -37,6 +37,7 @@ import {
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { AUTO_MODEL } from '../../../shared/autoModel';
 import { DEFAULT_MODEL_MAP, type ModelMapSlot } from '../../../shared/local-models/model-map';
 import type { ModelRefusal } from '../../../shared/modelRefusal';
 import type { DeleteMessagePairResult } from '../../../main/agents/session-storage';
@@ -45,7 +46,8 @@ import { createMockAITab } from '../../helpers/mockTab';
 import { logger } from '../../../renderer/utils/logger';
 import { REFUSAL_LOG_CONTEXT } from '../../../shared/modelRefusal';
 import { __resetRefusalModelWindows } from '../../../renderer/services/refusalModelWindow';
-import type { AgentError, LogEntry, QueuedItem, Session } from '../../../renderer/types';
+import { codifyTurnSettings } from '../../../renderer/utils/providerTabSessions';
+import type { AgentError, AITab, LogEntry, QueuedItem, Session } from '../../../renderer/types';
 
 const SONNET = { type: 'provider', agentId: 'claude-code', modelId: 'sonnet' } as const;
 const CODEX = { type: 'provider', agentId: 'codex' } as const;
@@ -219,7 +221,7 @@ const outcomes = () => vi.mocked(window.maestro.stats.setRefusalOutcome).mock.ca
 describe('automatic refusal side-stepping', () => {
 	beforeEach(() => vi.mocked(window.maestro.stats.setRefusalOutcome).mockClear());
 
-	it('deletes the exchange, asks the Refusal model, and leaves the tab on its own model', async () => {
+	it('deletes the exchange, asks the Refusal model, and keeps the tab on it', async () => {
 		expect(refuse()).toBe(true);
 		// The refused process still holds the provider session, so nothing moves yet.
 		expect(deleteMessagePair()).not.toHaveBeenCalled();
@@ -259,9 +261,11 @@ describe('automatic refusal side-stepping', () => {
 		// The message is on its way again, so up-arrow still recalls it.
 		expect(session().aiCommandHistory).toEqual(['hello', 'explain']);
 
-		// "Switch back" is nothing to do: the tab never left its model or its session.
+		// Claude would refuse the rest of this conversation too, so the tab does not go back.
 		expect(tab().agentSessionId).toBe(PROVIDER_SESSION);
-		expect(tab().customModel).toBeUndefined();
+		expect(tab()).toMatchObject({ customModel: 'sonnet', runOn: { type: 'provider' } });
+		expect(logs[3].refusalSideStep).toMatchObject({ tabStays: true });
+		expect(codifyTurnSettings(tab(), session()).turnModel).toBe('sonnet');
 		expect(useRetryStore.getState().outages).toEqual({});
 
 		clearRetryIfSettled(SESSION, TAB);
@@ -681,6 +685,48 @@ describe('the Refusal model must answer before anything is deleted', () => {
 	});
 });
 
+describe('which model a Claude Code tab stays on', () => {
+	const SOURCE = { type: 'endpoint', endpointId: 'adverserial', model: 'cyberseek' } as const;
+
+	/** Refuse the tab's turn with `slot` as the only Refusal model, up to the re-ask. */
+	async function sideStepTo(slot: ModelMapSlot, tabPatch: Partial<AITab> = {}) {
+		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal: [slot] } });
+		useSessionStore.setState({
+			sessions: [{ ...session(), aiTabs: [{ ...tab(), ...tabPatch }] }],
+		} as never);
+		refuse();
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(dispatched).toHaveLength(1);
+	}
+
+	const nextTurn = () => codifyTurnSettings(tab(), session());
+
+	it('is the model source, with its own model kept for the way back', async () => {
+		await sideStepTo(SOURCE, { customModel: 'opus' });
+		expect(tab().customModel).toBe('opus');
+		expect(nextTurn().turnRunOnTarget).toMatchObject({
+			type: 'source',
+			endpointId: 'adverserial',
+			model: 'cyberseek',
+		});
+	});
+
+	it('is the model source on the Auto model too, which would pass over it', async () => {
+		await sideStepTo(SOURCE, { customModel: AUTO_MODEL });
+		expect(nextTurn().turnAuto).toBeUndefined();
+		expect(nextTurn().turnRunOnTarget).toMatchObject({ type: 'source', model: 'cyberseek' });
+	});
+
+	it('is its own when the Refusal model belongs to another provider', async () => {
+		await sideStepTo(CODEX, { customModel: 'opus' });
+		expect(tab().customModel).toBe('opus');
+		expect(tab().runOn).toBeUndefined();
+		expect(tab().tabProvider).toBeUndefined();
+		expect(tab().logs.at(-1)!.refusalSideStep!.tabStays).toBeUndefined();
+	});
+});
+
 describe('a refused message this window has no record of sending', () => {
 	const SENT_ELSEWHERE = [
 		log('m0', 'user', 'hello'),
@@ -810,8 +856,9 @@ describe('the Refusal model must hold the conversation', () => {
 		});
 		// The refusal and the refused message are not context, and secrets stay here.
 		expect(dispatched[0].agentContext).not.toMatch(/Refused\.|User: explain|hunter2/);
-		// The tab keeps the session the whole conversation is in.
+		// The tab keeps the session the whole conversation is in, and a model that holds it.
 		expect(tab().agentSessionId).toBe(PROVIDER_SESSION);
+		expect(tab().runOn).toBeUndefined();
 		expect(tab().logs.at(-1)!.refusalSideStep).toMatchObject({
 			excerpt: { included: 2, omitted: 0, redacted: false },
 		});

@@ -321,7 +321,7 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		kind: 'boolean',
 		default: DEFAULT_LIVE_MODE,
 		description:
-			'Whether typed lines in Conductor and Agent mode go to one ongoing OpenAI conversation, with agent and tab names, and the text of a tab when you ask about it. Speech still runs as commands. Not ready for daily use: only a development build has a place to type.',
+			'Whether what you say in Conductor and Agent mode goes, as text, to one ongoing OpenAI conversation, with agent and tab names, and the text of a tab when you ask about it. English only. Early version, off by default.',
 	},
 	'controls.liveModel': {
 		kind: 'enum',

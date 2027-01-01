@@ -239,6 +239,15 @@ export function HistoryPage({
 	return (
 		<>
 			<div className="pnl-toolbar">
+				<div className="min-w-0 flex-1 basis-48">
+					<FilterInput
+						theme={theme}
+						value={query}
+						onChange={setQuery}
+						placeholder="Search questions, replies and agents"
+						width="100%"
+					/>
+				</div>
 				<SegmentedControl
 					theme={theme}
 					ariaLabel="Show"
@@ -255,15 +264,6 @@ export function HistoryPage({
 						{ value: 'ignored', label: 'Did nothing' },
 					]}
 				/>
-				<div className="min-w-0 flex-1 basis-48">
-					<FilterInput
-						theme={theme}
-						value={query}
-						onChange={setQuery}
-						placeholder="Search questions, replies and agents"
-						width="100%"
-					/>
-				</div>
 				{pager.isPaginated && (
 					<Pager
 						theme={theme}

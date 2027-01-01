@@ -23,6 +23,11 @@ export interface QueryEvent {
 	sessionId: string;
 	agentType: string;
 	source: 'user' | 'auto';
+	/**
+	 * A message Auto Drive sent started this turn. Set only with `source: 'auto'`, so a reader
+	 * that asks "was this delegated" needs `source` alone. Absent for an Auto Run turn.
+	 */
+	autoDrive?: boolean;
 	startTime: number;
 	duration: number;
 	projectPath?: string;
@@ -1172,4 +1177,4 @@ export interface PianolaEvent {
 /**
  * Database schema version for migrations
  */
-export const STATS_DB_VERSION = 30;
+export const STATS_DB_VERSION = 31;

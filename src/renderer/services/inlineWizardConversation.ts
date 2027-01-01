@@ -18,6 +18,11 @@ import type { ExistingDocument as BaseExistingDocument } from '../utils/existing
 import { logger } from '../utils/logger';
 import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../utils/claudeWizard';
 import { wizardInterviewSpawnFields } from '../utils/wizardInterview';
+import {
+	recordWizardTurn,
+	wizardSessionToResume,
+	type WizardContinuation,
+} from '../utils/wizardContinuation';
 import { readGrokWizardOutput, GROK_WIZARD_DISCOVERY_ARGS } from '../utils/grokWizard';
 import {
 	parseStructuredOutput,
@@ -196,6 +201,8 @@ export interface InlineWizardConversationSession {
 	sessionCustomEffort?: string;
 	/** The agent's Claude token source, so a TUI agent's wizard runs through maestro-p */
 	sessionClaudeTokenSource?: ClaudeTokenSourceFields;
+	/** The provider session the last answered message ran in, for the next one to continue */
+	continuation?: WizardContinuation | null;
 }
 
 /**
@@ -221,6 +228,8 @@ export interface ConversationCallbacks {
 	onComplete?: (result: InlineWizardSendResult) => void;
 	/** Called when an error occurs */
 	onError?: (error: string) => void;
+	/** Whether the user stopped this message, so no process may start for it anymore */
+	isCanceled?: () => boolean;
 }
 
 /**
@@ -673,8 +682,9 @@ async function sendWizardMessageOnHost(
 /**
  * Send a message to the inline wizard conversation and wait for a response.
  *
- * This spawns a new agent process for each message (batch mode), waits for
- * completion, and parses the structured response.
+ * Each message runs a new agent process (batch mode). It continues the provider
+ * session of the previous message when there is one to continue, and otherwise
+ * sends the whole conversation.
  *
  * @param session The conversation session
  * @param userMessage The user's message to send
@@ -715,7 +725,10 @@ export async function sendWizardMessage(
 		}
 
 		// Get the agent configuration
-		const agent = await window.maestro.agents.get(session.agentType);
+		const [agent, providerSettings] = await Promise.all([
+			window.maestro.agents.get(session.agentType),
+			window.maestro.agents.getConfig(session.agentType),
+		]);
 		// For SSH remote sessions, skip local availability checks since agent may be remote
 		const isRemoteSession = session.sessionSshRemoteConfig?.enabled;
 		if (
@@ -740,6 +753,31 @@ export async function sendWizardMessage(
 			};
 		}
 
+		const launch = {
+			agentType: session.agentType,
+			directoryPath: session.directoryPath,
+			systemPrompt: session.systemPrompt,
+			sshRemoteConfig: session.sessionSshRemoteConfig,
+			customPath: session.sessionCustomPath,
+			customArgs: session.sessionCustomArgs,
+			customEnvVars: session.sessionCustomEnvVars,
+			model: session.sessionCustomModel,
+			effort: session.sessionCustomEffort,
+			claudeTokenSource: session.sessionClaudeTokenSource,
+			providerSettings,
+		};
+		const resumeSessionId = wizardSessionToResume(
+			agent,
+			session.continuation,
+			launch,
+			conversationHistory
+		);
+		// Only an answered message leaves a session to continue.
+		session.continuation = null;
+		const prompt = resumeSessionId
+			? userMessage + STRUCTURED_OUTPUT_SUFFIX
+			: buildPromptWithContext(session, userMessage, conversationHistory);
+
 		logger.info(
 			`Sending wizard message for remote execution: ${isRemoteSession}`,
 			'[InlineWizardConversation]',
@@ -747,13 +785,11 @@ export async function sendWizardMessage(
 				sessionId: session.sessionId,
 				agentType: session.agentType,
 				isRemote: isRemoteSession,
-				promptLength: buildPromptWithContext(session, userMessage, conversationHistory).length,
+				promptLength: prompt.length,
+				resumes: resumeSessionId !== undefined,
 				agentAvailable: agent?.available ?? false,
 			}
 		);
-
-		// Build the full prompt with conversation context
-		const fullPrompt = buildPromptWithContext(session, userMessage, conversationHistory);
 
 		// Build args for the agent
 		const argsForSpawn = agent
@@ -761,7 +797,16 @@ export async function sendWizardMessage(
 			: session.agentType === 'grok'
 				? [...GROK_WIZARD_DISCOVERY_ARGS]
 				: [];
-		if (!session.isActive) return { success: false, error: 'Session is not active' };
+		// The user may have ended the wizard or stopped this message in the meantime.
+		if (!session.isActive || callbacks?.isCanceled?.()) {
+			return { success: false, error: 'Session is not active' };
+		}
+
+		let providerSessionId = resumeSessionId;
+		let sessionLost = false;
+		// An answer can parse even though its turn failed. The user still sees it, but
+		// a session that ended that way is not continued.
+		let turnFailed = false;
 
 		// Spawn agent and collect output
 		const result = await new Promise<InlineWizardSendResult>((resolve) => {
@@ -769,6 +814,7 @@ export async function sendWizardMessage(
 			let dataListenerCleanup: (() => void) | undefined;
 			let exitListenerCleanup: (() => void) | undefined;
 			let errorListenerCleanup: (() => void) | undefined;
+			let sessionIdListenerCleanup: (() => void) | undefined;
 			let providerError: string | undefined;
 
 			// Activity-based timeout: resets whenever the agent produces output.
@@ -818,6 +864,8 @@ export async function sendWizardMessage(
 			function cleanupListeners() {
 				errorListenerCleanup?.();
 				errorListenerCleanup = undefined;
+				sessionIdListenerCleanup?.();
+				sessionIdListenerCleanup = undefined;
 				if (dataListenerCleanup) {
 					dataListenerCleanup();
 					dataListenerCleanup = undefined;
@@ -836,12 +884,18 @@ export async function sendWizardMessage(
 				}
 			}
 
-			if (session.agentType === 'grok') {
-				errorListenerCleanup = window.maestro.process.onAgentError((id, error) => {
-					if (id === session.sessionId)
-						providerError ??= error.message || 'Grok wizard turn failed.';
-				});
-			}
+			errorListenerCleanup = window.maestro.process.onAgentError((id, error) => {
+				if (id !== session.sessionId) return;
+				turnFailed = true;
+				if (error.type === 'session_not_found') sessionLost = true;
+				if (session.agentType === 'grok') {
+					providerError ??= error.message || 'Grok wizard turn failed.';
+				}
+			});
+
+			sessionIdListenerCleanup = window.maestro.process.onSessionId((id, startedSessionId) => {
+				if (id === session.sessionId) providerSessionId = startedSessionId;
+			});
 
 			// Set up data listener
 			dataListenerCleanup = window.maestro.process.onData(
@@ -903,6 +957,7 @@ export async function sendWizardMessage(
 			exitListenerCleanup = window.maestro.process.onExit(
 				(receivedSessionId: string, code: number, signal?: number) => {
 					if (receivedSessionId === session.sessionId) {
+						if (code !== 0 || signal != null) turnFailed = true;
 						clearTimeout(timeoutId);
 						cleanupListeners();
 
@@ -991,7 +1046,8 @@ export async function sendWizardMessage(
 					cwd: session.directoryPath,
 					command: commandToUse,
 					args: argsForSpawn,
-					prompt: fullPrompt,
+					prompt,
+					...(resumeSessionId ? { agentSessionId: resumeSessionId } : {}),
 					...wizardInterviewSpawnFields(agent),
 					...(session.agentType === 'grok'
 						? { permissionMode: 'readonly', readOnlyMode: true }
@@ -1031,7 +1087,19 @@ export async function sendWizardMessage(
 				});
 		});
 
+		if (resumeSessionId && sessionLost && !result.success && session.isActive) {
+			// The provider no longer has the session and refused before doing any work.
+			// The continuation is cleared, so this sends the whole conversation.
+			return sendWizardMessage(session, userMessage, conversationHistory, callbacks, images);
+		}
+
 		if (result.success) {
+			session.continuation = recordWizardTurn(
+				turnFailed ? undefined : providerSessionId,
+				launch,
+				conversationHistory,
+				userMessage
+			);
 			callbacks?.onComplete?.(result);
 		} else {
 			callbacks?.onError?.(result.error || 'Unknown error');

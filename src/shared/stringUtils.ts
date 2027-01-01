@@ -42,6 +42,14 @@ export function collapseWhitespace(text: string): string {
 }
 
 /**
+ * A filter box's query as lowercase words, for a filter that needs ALL of them.
+ * Blank gives an empty array, which callers read as "no filter".
+ */
+export function splitFilterTerms(query: string): string[] {
+	return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+/**
  * Collapse whitespace to a single line and optionally cap its length with `...`.
  */
 export function oneLine(text: string, maxChars?: number): string {

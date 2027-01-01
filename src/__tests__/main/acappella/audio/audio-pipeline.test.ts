@@ -685,6 +685,26 @@ describe('barge-in', () => {
 		// The floor is already the user's, so there is nothing to interrupt.
 		expect(h.session.interrupts).toBe(0);
 	});
+
+	it('keeps the end of a reply out of the next transcript, and loses nothing of the user', () => {
+		const h = harness({ preRollMs: 100 });
+		h.session.state = 'listening';
+		h.pipeline.start();
+		h.pipeline.handleStatus({
+			kind: 'playback-state',
+			playing: true,
+			utteranceId: 'u-1',
+			queuedMs: 3_000,
+		});
+		// Two seconds of it, quiet as an echo canceller leaves it.
+		h.push(tone(0.004), 100);
+		expect(h.stt.fed).toHaveLength(0);
+
+		h.push(tone(), 10);
+		// His ten frames, and no more than the pre-roll in front of them.
+		expect(h.stt.fed.length).toBeGreaterThanOrEqual(10);
+		expect(h.stt.fed.length).toBeLessThanOrEqual(15);
+	});
 });
 
 describe('early look', () => {

@@ -3,8 +3,8 @@
  *
  * When several runs finish around the same time, each one keeps its own
  * review: the user steps through them ("Auto Run 2 of 5", Prev / Next), and
- * dismisses one or all. Nothing here replaces or drops a review on its own,
- * except the oldest ones past `MAX_QUEUED_REVIEWS`.
+ * closing the review clears that agent's runs. Nothing here replaces or drops a
+ * review on its own, except the oldest ones past `MAX_QUEUED_REVIEWS`.
  *
  * Pure and immutable: every function returns a new queue, or the SAME queue
  * when nothing changed, so a store can skip a render on a no-op. The renderer
@@ -15,7 +15,7 @@
  * while the user reads another one joins the queue without moving the view.
  *
  * The queue holds every agent's runs, but the review shows one agent at a
- * time: the agent of the run on screen. Prev / Next, the counter and Dismiss
+ * time: the agent of the run on screen. Prev / Next, the counter and closing
  * stay inside that agent's runs (`agentReviews()`); the other agents' runs wait
  * until the user is on that agent (`useAutoRunReviewAutoOpen()`).
  */
@@ -150,22 +150,23 @@ export function dismissReview<T extends AutoRunReview>(
 }
 
 /**
- * The review closed (Escape, the close button): every queued completion stays
- * for later, and the transient reviews leave.
+ * The review closed (Escape, the close button): the user is done with the agent
+ * on screen, so all of its runs leave, and so does every transient review. The
+ * other agents' queued completions stay.
  */
 export function closeReviewQueue<T extends AutoRunReview>(
 	queue: AutoRunReviewQueue<T>
 ): AutoRunReviewQueue<T> {
-	let next = queue;
-	for (const review of queue.reviews) {
+	const shown = currentReview(queue);
+	let next = shown ? dismissAllReviews(queue, { sessionId: shown.sessionId }) : queue;
+	for (const review of next.reviews) {
 		if (review.transient) next = dismissReview(next, review.entryId);
 	}
 	return next;
 }
 
 /**
- * Dismiss every run, or with `scope`, every run of that one agent (the
- * review's Dismiss all). When the run on screen goes, the oldest run left
+ * Dismiss every run, or with `scope`, every run of that one agent. When the run on screen goes, the oldest run left
  * becomes current.
  */
 export function dismissAllReviews<T extends AutoRunReview>(

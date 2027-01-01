@@ -6,7 +6,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 // IDE infers a bare DOM Window unless this module's global augmentation loads.
 import type {} from '../../../renderer/global';
 import { useRemoteIntegration } from '../../../renderer/hooks/remote/useRemoteIntegration';
-import type { Session, AITab } from '../../../renderer/types';
+import type { Session, AITab, QueuedItem } from '../../../renderer/types';
 import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 import { mockTheme } from '../../helpers/mockTheme';
@@ -3818,6 +3818,78 @@ describe('useRemoteIntegration', () => {
 				// A person typed it on the other computer.
 				expect(queuedItem()?.automated).toBeUndefined();
 			});
+
+			it('keeps one queued copy when the sender lost the receipt and sends it again', () => {
+				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
+				enqueue('chan-first-copy');
+				const first = queuedItem() as QueuedItem;
+				// Another message waits behind it, so a copy queued again at the end would show.
+				const queue = [first, { ...first, id: 'behind', entryId: 'kept-2', text: 'next' }];
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((session) => ({ ...session, executionQueue: queue })),
+				}));
+
+				enqueue('chan-second-copy');
+				expect(getSession()?.executionQueue).toEqual(queue);
+				const replyOf = (channel: string) =>
+					mockProcess.sendRemoteEnqueueCommandResponse.mock.calls.find(
+						([to]: unknown[]) => to === channel
+					)?.[1];
+				expect(replyOf('chan-first-copy')).toMatchObject({ itemId: first.id, queuePosition: 1 });
+				expect(replyOf('chan-second-copy')).toMatchObject({
+					success: true,
+					queued: true,
+					itemId: first.id,
+					queuePosition: 1,
+					queueLength: 2,
+				});
+			});
+
+			it('queues no second copy of a message whose first copy just left the queue to run', () => {
+				const startedAt = Date.now();
+				mountQueuedSession(
+					{ state: 'busy' },
+					{
+						state: 'busy',
+						thinkingStartTime: startedAt,
+						logs: [{ id: 'kept-1', timestamp: startedAt, source: 'user', text: 'continue' }],
+					}
+				);
+				enqueue('chan-running-copy');
+				expect(getSession()?.executionQueue).toEqual([]);
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenLastCalledWith(
+					'chan-running-copy',
+					expect.objectContaining({ success: true, queued: false })
+				);
+			});
+
+			it.each([
+				['answered', { source: 'ai', text: 'Done.', turnEnded: true }, 0],
+				['failed', { source: 'error', text: 'Overloaded', turnEnded: true }, 1],
+			] as const)(
+				'takes a resend whose first copy just %s as the host rule says',
+				(_fate, end, queued) => {
+					mountQueuedSession(
+						{ state: 'busy' },
+						{
+							state: 'busy',
+							thinkingStartTime: Date.now() + 60_000,
+							logs: [
+								{ id: 'kept-1', timestamp: 1, source: 'user', text: 'continue' },
+								{ id: 'end-1', timestamp: 2, ...end },
+							],
+						}
+					);
+					enqueue('chan-ended-copy');
+					expect(getSession()?.executionQueue).toHaveLength(queued);
+					if (queued === 0) {
+						expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
+							'chan-ended-copy',
+							expect.objectContaining({ success: true, queued: false, answered: true })
+						);
+					}
+				}
+			);
 
 			it('marks a dispatch from the other computer, and still names that computer', () => {
 				mountQueuedSession({ state: 'busy' }, { state: 'busy' });

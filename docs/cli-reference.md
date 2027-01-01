@@ -788,13 +788,15 @@ Inspect and manage the desktop execution queue (from dispatch --queue)
 
 List queued execution items as JSON (all agents, or one with --agent)
 
-| Option             | Description                                                                 | Default |
-| ------------------ | --------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>` | Only list items for this agent (default: every agent with queued items)     | -       |
-| `--json`           | Output as JSON (this verb always does; accepted so every verb takes --json) | -       |
+| Option             | Description                                                                                                                      | Default |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>` | Only list items for this agent (default: every agent with queued items)                                                          | -       |
+| `--filter <text>`  | Only items that match every word, like the Execution Queue's filter box: fuzzy on agent and tab names, plain text on the message | -       |
+| `--json`           | Output as JSON (this verb always does; accepted so every verb takes --json)                                                      | -       |
 
 ```bash
 maestro-cli queue list --agent <agent-id>
+maestro-cli queue list --filter "release notes"
 ```
 
 ## `maestro-cli queue remove <item-id>`
@@ -977,11 +979,11 @@ maestro-cli account switch --agent <agent-id> --to <account-key>
 
 List the provider accounts turned on for each SSH host (Sign in Everywhere)
 
-| Option    | Description                                                                                              | Default |
-| --------- | -------------------------------------------------------------------------------------------------------- | ------- |
-| `--check` | Connect to those hosts and ask whether each account is signed in                                         | -       |
-| `--find`  | Connect to every enabled host, and turn on each account that is signed in there, except those turned off | -       |
-| `--json`  | Output as JSON                                                                                           | -       |
+| Option    | Description                                                                                           | Default |
+| --------- | ----------------------------------------------------------------------------------------------------- | ------- |
+| `--check` | Connect to those hosts and ask whether each account is signed in                                      | -       |
+| `--find`  | Connect to every enabled host, and turn on each account that is set up there, except those turned off | -       |
+| `--json`  | Output as JSON                                                                                        | -       |
 
 ```bash
 maestro-cli account hosts --check
@@ -2170,6 +2172,21 @@ Set or read the width a browser tab shows its page at (preset: fit, desktop, lap
 ```bash
 maestro-cli browser-viewport browser:1 phone --agent <agent-id>
 maestro-cli browser-viewport browser:1 --json
+```
+
+## `maestro-cli browser-tunnel`
+
+Show the machine a remote or hosted agent's browser tabs load through, and whether it is reachable. Switch it with update-agent --browser-tunnel
+
+| Option             | Description                               | Default |
+| ------------------ | ----------------------------------------- | ------- |
+| `-a, --agent <id>` | Agent to look at (defaults to active)     | -       |
+| `--retry`          | Connect again now and wait for the result | -       |
+| `--json`           | Output as JSON (for scripting)            | -       |
+
+```bash
+maestro-cli browser-tunnel --agent <agent-id> --json
+maestro-cli browser-tunnel --agent <agent-id> --retry
 ```
 
 ## `maestro-cli open-terminal`
@@ -4301,6 +4318,30 @@ Remove a paired zero-SSH Federation station, unlink it, and forget its saved cre
 maestro-cli federation unpair <station-id>
 ```
 
+## `maestro-cli federation devices`
+
+List the computers paired with this one for Federation, and whether their browser tabs may use its network
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation devices --json
+```
+
+## `maestro-cli federation network-access <device-id> <on|off>`
+
+Let a paired computer's browser tabs open pages through this computer's network, or stop it. On asks the person at this computer first
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation network-access <device-id> off
+```
+
 ## `maestro-cli federation agents`
 
 List every agent the mirrored hosts run, and which ones the Left Bar shows
@@ -4740,6 +4781,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--codex-transport <transport>`         | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                                                                                                                                                                            | -       |
 | `--control-mode <mode>`                 | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                                                                                                                                                                                        | -       |
 | `--bookmark <bool>`                     | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                                                                                                                                                                               | -       |
+| `--browser-tunnel <bool>`               | Load the browser tabs of a remote or hosted agent through its machine, so localhost is that machine (true/false, default true)                                                                                                                                                                                                                                | -       |
 | `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                      | -       |
 | `--retry-on-token-exhaustion <bool>`    | Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                | -       |
 | `--codex-auto-reset <bool>`             | Spend a Codex rate-limit reset credit when the quota is exhausted (true/false; "default" drops the choice; Codex only)                                                                                                                                                                                                                                        | -       |
@@ -5038,6 +5080,18 @@ Turn Live mode off and stop Remote Control, as the LIVE pill does (no-op when al
 
 ```bash
 maestro-cli live off --background
+```
+
+## `maestro-cli live disconnect-all`
+
+Cut off everyone who has the web link, as the LIVE panel's "Disconnect Everyone" does: new access token, all browsers and voice devices disconnected, Web Login sessions ended
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli live disconnect-all
 ```
 
 ## `maestro-cli live tunnel <state>`
@@ -11432,7 +11486,7 @@ maestro-cli stats-season --json
 
 ## `maestro-cli stats-delegation`
 
-Show the delegation split (interactive turns vs Auto Run tasks vs Cue runs) for a range and per day
+Show the delegation split (interactive vs Auto Run vs Auto Drive turns vs Cue runs) for a range and per day
 
 | Option                | Description                                                      | Default |
 | --------------------- | ---------------------------------------------------------------- | ------- |

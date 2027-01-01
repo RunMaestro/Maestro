@@ -1931,6 +1931,7 @@ export const TerminalOutput = memo(
 								<StudioEmptyState
 									theme={theme}
 									sessionId={session.id}
+									tabId={activeTab?.id}
 									sshRemoteId={pathPickerRemoteId(session)}
 									isConversation={isConversationSession(session)}
 									canChangeFolder={

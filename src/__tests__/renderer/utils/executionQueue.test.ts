@@ -19,6 +19,7 @@ import {
 	getSteerTitle,
 	applyQueuedItemEdit,
 	toQueuedCommandItem,
+	applyQueuedItemDispatch,
 	applyQueuedItemDispatchFailure,
 	isSameQueuedPrompt,
 	findQueuedDuplicate,
@@ -841,6 +842,34 @@ describe('applyQueuedItemEdit', () => {
 // ============================================================================
 // applyQueuedItemDispatchFailure
 // ============================================================================
+
+describe('applyQueuedItemDispatch', () => {
+	it('clears the error a closed tab was left with when its follow-up starts', () => {
+		const item = { id: 'q1', tabId: 'gone', type: 'message' as const, text: 'go', timestamp: 1 };
+		const next = applyQueuedItemDispatch(
+			createMockSession({
+				aiTabs: [createMockAITab({ id: 'open' })],
+				orphanedThinkingTabs: [
+					createMockAITab({
+						id: 'gone',
+						state: 'idle',
+						agentError: {
+							type: 'unknown',
+							message: 'failed',
+							recoverable: true,
+							agentId: 'claude-code',
+							timestamp: 1,
+						},
+					}),
+				],
+				executionQueue: [item],
+			}),
+			item
+		);
+		expect(next.orphanedThinkingTabs![0]).toMatchObject({ state: 'busy', agentError: undefined });
+		expect(next.executionQueue).toEqual([]);
+	});
+});
 
 describe('applyQueuedItemDispatchFailure', () => {
 	function sessionWithCard(overrides: Partial<Session> = {}): Session {

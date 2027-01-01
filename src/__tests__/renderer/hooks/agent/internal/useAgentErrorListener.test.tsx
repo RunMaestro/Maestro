@@ -354,7 +354,7 @@ describe('useAgentErrorListener', () => {
 		expect(useSessionStore.getState().sessions[0].agentError?.type).toBe('auth_expired');
 		// The failing tab is recorded now so the resume can replay exactly it.
 		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toEqual([
-			{ sessionId: 'sess-1', tabIds: ['tab-1'] },
+			{ sessionId: 'sess-1', tabIds: ['tab-1'], lastFailureAt: expect.any(Number) },
 		]);
 	});
 
@@ -433,7 +433,9 @@ describe('useAgentErrorListener', () => {
 		const outage = useAuthOutageStore.getState().outages['claude-code'];
 		expect(outage.fromPipeline).toBe(true);
 		// A pipeline run owns no AI tab, so there is no turn to replay for it.
-		expect(outage.blocked).toEqual([{ sessionId: 'sess-1', tabIds: [] }]);
+		expect(outage.blocked).toEqual([
+			{ sessionId: 'sess-1', tabIds: [], lastFailureAt: expect.any(Number) },
+		]);
 	});
 
 	it('ignores a pipeline auth failure for an agent that no longer exists', () => {

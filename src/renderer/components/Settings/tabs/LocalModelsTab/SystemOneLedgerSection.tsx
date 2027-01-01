@@ -156,6 +156,20 @@ export function SystemOneLedgerSection({ theme, systemOne }: SystemOneLedgerSect
 
 				<div className="space-y-3">
 					<div className="flex flex-wrap items-center gap-2">
+						<div className="flex-1 min-w-[12rem]" data-testid="system-one-ledger-text">
+							<FilterInput
+								theme={theme}
+								value={text}
+								onChange={(value) => setText(value.slice(0, SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS))}
+								placeholder="Filter decisions..."
+								ariaLabel="Filter decisions by text"
+								title="Matches the subject, question, answer, model, outcome and agent"
+								width="100%"
+								resultLabel={
+									settledText && page ? formatCountNoun(page.total, 'match', 'matches') : undefined
+								}
+							/>
+						</div>
 						<select
 							aria-label="Show decisions for task"
 							value={filters.taskId ?? ALL}
@@ -198,20 +212,6 @@ export function SystemOneLedgerSection({ theme, systemOne }: SystemOneLedgerSect
 								</option>
 							))}
 						</select>
-						<div className="flex-1 min-w-[12rem]" data-testid="system-one-ledger-text">
-							<FilterInput
-								theme={theme}
-								value={text}
-								onChange={(value) => setText(value.slice(0, SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS))}
-								placeholder="Filter decisions..."
-								ariaLabel="Filter decisions by text"
-								title="Matches the subject, question, answer, model, outcome and agent"
-								width="100%"
-								resultLabel={
-									settledText && page ? formatCountNoun(page.total, 'match', 'matches') : undefined
-								}
-							/>
-						</div>
 						<div className="ml-auto">
 							<CardButton
 								theme={theme}

@@ -93,6 +93,7 @@ function idleVoiceSessionSnapshot(
 			lastDecision: null,
 			lastDispatch: null,
 			live: null,
+			liveMode: false,
 		}
 	);
 }

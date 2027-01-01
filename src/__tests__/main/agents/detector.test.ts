@@ -1558,6 +1558,48 @@ describe('agent-detector', () => {
 			expect(models.filter((m) => m === 'claude-opus-5-5')).toHaveLength(1);
 		});
 
+		it('should not offer a model source model from the usage history as a Claude model', async () => {
+			const bedrockArn = 'arn:aws:bedrock:us-east-1:1234:application-inference-profile/abc';
+			mockReadFiles([
+				[
+					'.claude.json',
+					JSON.stringify({
+						projects: {
+							'/w': {
+								lastModelUsage: {
+									'adverserial/cyberkimi': {},
+									'qwen3:8b': {},
+									'anthropic/claude-opus-5.5': {},
+									'claude-preview-9': {},
+									'us.anthropic.claude-opus-5-5-v1:0': {},
+									[bedrockArn]: {},
+								},
+							},
+						},
+					}),
+				],
+				['stats-cache.json', JSON.stringify({ modelUsage: { 'kimi-k3.1-pro': {} } })],
+			]);
+			await detectClaude();
+
+			const models = await detector.discoverModels('claude-code');
+			expect(models).toEqual(
+				expect.arrayContaining([
+					'claude-preview-9',
+					'us.anthropic.claude-opus-5-5-v1:0',
+					bedrockArn,
+				])
+			);
+			for (const id of [
+				'adverserial/cyberkimi',
+				'qwen3:8b',
+				'anthropic/claude-opus-5.5',
+				'kimi-k3.1-pro',
+			]) {
+				expect(models).not.toContain(id);
+			}
+		});
+
 		it('should surface used models when there is no catalog at all', async () => {
 			_readdirSync.mockImplementation(() => {
 				throw new Error('ENOENT');

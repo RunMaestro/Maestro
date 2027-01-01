@@ -44,10 +44,10 @@ export function LiveModeSection({ theme, enabled, controls, children }: LiveMode
 						Live mode (early version)
 					</div>
 					<p className="text-xs opacity-70 mt-0.5">
-						Not ready for daily use. Typed lines in Conductor and Agent mode go to one ongoing
-						OpenAI conversation, with the names of your agents and tabs, and a tab&rsquo;s text when
-						you ask about it. It hands work to your agents. Only a development build has a place to
-						type. What you say out loud still runs as a command.
+						In Conductor and Agent mode, Maestro talks with you in one ongoing OpenAI conversation
+						and hands work to your agents. OpenAI gets your words as text, the names of your agents
+						and tabs, and a tab&rsquo;s text when you ask about it. Your voice goes only to your
+						Speech-to-Text engine, as before. English only.
 					</p>
 				</div>
 				<ToggleSwitch

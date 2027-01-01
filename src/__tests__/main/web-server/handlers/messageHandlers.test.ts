@@ -4904,6 +4904,31 @@ describe('WebSocketMessageHandler', () => {
 			expect(getDispatchCallbackRegistry()!.hasArmedFor('session-1', 'tab-mock-123')).toBe(true);
 		});
 
+		it('ties a queued dispatch to its own queue item', async () => {
+			vi.mocked(callbacks.enqueueCommand).mockResolvedValueOnce({
+				success: true,
+				tabId: 'tab-1',
+				queued: true,
+				queuePosition: 2,
+				queueLength: 2,
+				itemId: 'item-ours',
+			});
+			const response = await sendAndAwaitReply({
+				type: 'enqueue_command',
+				sessionId: 'session-1',
+				command: 'go',
+				tabId: 'tab-1',
+				notifyOnComplete: 'caller-1',
+			});
+
+			expect(response.callbackId).toBeTruthy();
+			const registry = getDispatchCallbackRegistry()!;
+			registry.noteSpawn('session-1-ai-tab-1', 'item-ahead');
+			expect(registry.list()[0]).toMatchObject({ queueItemId: 'item-ours', state: 'pending' });
+			registry.noteSpawn('session-1-ai-tab-1', 'item-ours');
+			expect(registry.list()[0].state).toBe('armed');
+		});
+
 		it('arms a callback on send_command for an explicit tab', async () => {
 			handler.handleMessage(client, {
 				type: 'send_command',

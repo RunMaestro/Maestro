@@ -155,6 +155,16 @@ describe('ProcessTable', () => {
 		expect(props.onToggleBand).toHaveBeenCalledTimes(1);
 	});
 
+	it('indents a row only when it sits under a heading', () => {
+		const props = makeProps();
+		const { rerender } = render(<ProcessTable {...props} />);
+		const agentCell = () => screen.getByText('My Agent').closest('td');
+		expect(agentCell()).toHaveClass('pl-6');
+		rerender(<ProcessTable {...props} entries={[bandEntry, rowEntry]} />);
+		expect(agentCell()).toHaveClass('pl-12');
+		expect(agentCell()).not.toHaveClass('pl-6');
+	});
+
 	it('selects on click and opens the detail on double-click', () => {
 		const props = makeProps();
 		render(<ProcessTable {...props} />);

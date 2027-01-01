@@ -47,6 +47,7 @@ import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
 import {
 	VOICE_HUD_STATE_DESCRIPTIONS,
 	voiceHudStateLabel,
+	withLiveMark,
 	voiceThinkingLabel,
 } from '../../../shared/acappella/hud-state';
 import {
@@ -211,6 +212,7 @@ export function VoiceHud({
 	const visualState = useVoiceSessionStore(selectVoiceVisualState);
 	const wakeWait = useVoiceSessionStore((s) => s.wakeWait);
 	const dictating = useVoiceSessionStore((s) => s.dictating);
+	const liveMode = useVoiceSessionStore((s) => s.liveMode);
 	const surfaced = useVoiceSessionStore((s) => s.surfaced);
 	/**
 	 * The paired device holding the floor, or null for this machine's own
@@ -778,7 +780,10 @@ export function VoiceHud({
 		visualState === 'thinking' && workingElsewhere
 			? voiceThinkingLabel(workingElsewhere.label)
 			: voiceHudStateLabel(visualState, { wakeWait, dictating });
-	const stateLabel = remoteDevice ? `${baseStateLabel} on ${remoteDevice}` : baseStateLabel;
+	const stateLabel = withLiveMark(
+		remoteDevice ? `${baseStateLabel} on ${remoteDevice}` : baseStateLabel,
+		liveMode
+	);
 	const stateLine = sentNotice ? `${stateLabel} · ${sentNotice}` : stateLabel;
 	const placement = position ?? { top: 0, left: 0 };
 

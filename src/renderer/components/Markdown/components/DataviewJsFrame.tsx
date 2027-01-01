@@ -20,6 +20,8 @@
  * - `open.link` and `toggle.task` with what `DataviewBlock` uses: the
  *   document scope's `openLink`, `openUrl`, and `toggleDataviewResultTask()`;
  * - `render.done` and `render.error` of the current run only.
+ * A zoom key pressed in a focused guest comes on a channel of its own and is raised again on the tag, so the
+ * surface around the block zooms as if the key had been pressed there.
  * `query.dql` and `io.load` are answered only while a run is in flight, at
  * most {@link DATAVIEW_JS_MAX_REQUESTS_IN_FLIGHT} at a time, so a script can
  * neither keep main busy after it finished nor flood it while it runs.
@@ -60,6 +62,7 @@ import {
 	DATAVIEW_JS_MAX_FRAME_HEIGHT,
 	DATAVIEW_JS_RUN_TIMEOUT_MS,
 	SANDBOX_TO_GUEST_CHANNEL,
+	SANDBOX_ZOOM_KEY_CHANNEL,
 	dataviewGuestPartition,
 	dataviewJsGuestFailureText,
 	type SandboxGuestMessage,
@@ -74,6 +77,8 @@ import {
 	type IdleWatchdog,
 } from '../../../../shared/maestro-lib/control/idle-watchdog';
 import { joinPath } from '../../../../shared/formatters';
+import { fontZoomForKey } from '../../../../shared/scaleRange';
+import { useElementSize } from '../../../hooks/ui/useElementWidth';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { useDataviewBlockRender } from '../../../hooks/file/useDataviewBlockRender';
 import {
@@ -100,6 +105,7 @@ import {
 	pushToGuest,
 	useDataviewJsGuestEvents,
 	useDataviewJsGuestLifecycle,
+	type GuestIpcMessageEvent,
 	type GuestRunBase,
 	type GuestWebviewElement,
 } from './dataviewJsGuestBridge';
@@ -110,6 +116,9 @@ const LOG_CONTEXT = 'DataviewJsFrame';
 
 /** How far past the viewport a block starts asking for a guest (clipping scroll containers still apply). */
 const NEAR_VIEWPORT_MARGIN = '600px 0px';
+
+/** Width of the text size probe. Element sizes are whole pixels, so ten of them read a size to 0.1px. */
+const FONT_SIZE_PROBE_EMS = 10;
 
 export interface DataviewJsFrameProps {
 	/** The block's script. */
@@ -346,14 +355,39 @@ function DataviewJsGuestFrame({
 	// --- Guest lifecycle: theme, crash, failed load, and validated IPC messages. ---
 	// The guest paints its own page, so it takes the color of the surface it sits on.
 	const surfaceColor = doc.background ?? theme.colors.bgMain;
+	// Nothing of the document's CSS reaches the guest, so it is told the text size around it. Measured, not
+	// passed down: every zoom and typography setting of every surface ends up in it.
+	const fontSizeProbeRef = useRef<HTMLSpanElement>(null);
+	const probedFontSize = useElementSize(fontSizeProbeRef).width / FONT_SIZE_PROBE_EMS;
+	const fontSizeRef = useRef<number | undefined>(undefined);
+	// A hidden document measures 0: keep the last real size.
+	if (probedFontSize > 0) fontSizeRef.current = probedFontSize;
+	const fontSizePx = fontSizeRef.current;
 	const themePayload = useMemo(
-		() => buildPanelThemePayload({ ...theme, colors: { ...theme.colors, bgMain: surfaceColor } }),
-		[theme, surfaceColor]
+		() => ({
+			...buildPanelThemePayload({ ...theme, colors: { ...theme.colors, bgMain: surfaceColor } }),
+			fontSizePx,
+		}),
+		[theme, surfaceColor, fontSizePx]
 	);
 
 	useEffect(() => {
 		if (ready && webview) pushToGuest(webview, PANEL_THEME_CHANNEL, themePayload);
 	}, [ready, webview, themePayload]);
+
+	useEventListener(
+		'ipc-message',
+		(event) => {
+			const { channel, args } = event as GuestIpcMessageEvent;
+			const key = args?.[0];
+			if (channel !== SANDBOX_ZOOM_KEY_CHANNEL || typeof key !== 'string') return;
+			if (fontZoomForKey(key) === undefined) return;
+			webview?.dispatchEvent(
+				new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+			);
+		},
+		{ target: webview }
+	);
 
 	useEventListener('render-process-gone', () => stopGuest({ kind: 'crashed' }), {
 		target: webview,
@@ -534,6 +568,17 @@ function DataviewJsGuestFrame({
 			aria-busy={refreshShown || undefined}
 			style={{ margin: '0.5em 0', position: 'relative' }}
 		>
+			{/* Clipped to nothing, so the probe never adds to what the document scrolls. */}
+			<span
+				aria-hidden="true"
+				style={{ position: 'absolute', width: 0, height: 0, overflow: 'hidden' }}
+			>
+				<span
+					ref={fontSizeProbeRef}
+					data-dataview-font-probe=""
+					style={{ display: 'block', width: `${FONT_SIZE_PROBE_EMS}em` }}
+				/>
+			</span>
 			{refreshShown && <DataviewCalculatingPill theme={theme} label="Recalculating" />}
 			{problem && <DataviewJsProblem problem={problem} theme={theme} onRunAgain={runAgain} />}
 			{!problem && height === null && (

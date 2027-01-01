@@ -125,6 +125,7 @@ export const LIVE_COMMAND_RESULT = 'live_command_result';
 
 /**
  * The verbs a `live_command` can carry. Explicit sets only, no toggle.
+ * `disconnect-all` cuts off everyone who has the web link and replaces the link.
  * `remote-on` / `remote-off` drive Remote Control (the Cloudflare tunnel); they
  * do not replace the server, so they answer after the switch, not before.
  * `tunnel-config-get` / `tunnel-config-set` read and save the user's own
@@ -138,6 +139,7 @@ export const LIVE_COMMAND_ACTIONS = [
 	'status',
 	'on',
 	'off',
+	'disconnect-all',
 	'remote-on',
 	'remote-off',
 	'tunnel-config-get',

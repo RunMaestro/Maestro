@@ -1,6 +1,6 @@
 /**
  * SegmentedControl - a horizontal row of mutually exclusive options rendered as
- * one joined pill bar (the "Sort by: [Name][Created][Queries]" control).
+ * one joined pill bar (the "Sort by [Name][Created][Queries]" control).
  *
  * Distinct from `RadioGroup`, which renders the same semantics as stacked list
  * rows for settings panes. This is the compact toolbar form: it belongs above a

@@ -27,6 +27,7 @@ import {
 	type DelegationGraphModel,
 	type DelegationGraphNode,
 } from '../../../../shared/delegationGraph';
+import { delegationLineOpacity } from '../../../../renderer/components/DelegationGraph/edges/DelegationEdge';
 import type { DelegationSavedPositions } from '../../../../shared/delegationGraphLayout';
 
 function node(id: string): DelegationGraphNode {
@@ -124,7 +125,8 @@ describe('computeDelegationLayout', () => {
 				directed: true,
 				dashed: true,
 				strokeWidth: DELEGATION_IDLE_EDGE_WIDTH,
-				opacity: 1,
+				opacity: delegationLineOpacity('explicit', undefined),
+				highlightedOpacity: 1,
 			},
 		]);
 	});
@@ -142,9 +144,13 @@ describe('computeDelegationLayout', () => {
 		};
 		const traffic = new Map([['a->b', { consults: 2, delegations: 2 }]]);
 
-		const widths = delegationMindMapData(model, traffic).links.map((link) => link.strokeWidth);
+		const [busy, idle] = delegationMindMapData(model, traffic).links;
 
-		expect(widths).toEqual([3, DELEGATION_IDLE_EDGE_WIDTH]);
+		expect([busy.strokeWidth, idle.strokeWidth]).toEqual([3, DELEGATION_IDLE_EDGE_WIDTH]);
+		// The idle one is faded until one of its agents is selected or hovered.
+		expect(busy.opacity).toBe(1);
+		expect(idle.opacity).toBeLessThan(1);
+		expect(idle.highlightedOpacity).toBe(1);
 	});
 	describe.each(DELEGATION_ALGORITHM_LAYOUTS.map((layout) => [layout]))('%s', (layout) => {
 		const positions = computeDelegationLayout(layout as DelegationAlgorithmLayout, TEAM);

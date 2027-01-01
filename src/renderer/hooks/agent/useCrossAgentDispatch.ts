@@ -135,8 +135,8 @@ export interface SendCrossAgentRequestOptions {
 	 * transcript BEFORE that turn, so the answer is not sent twice.
 	 */
 	handoffAnswer?: string;
-	/** Drop the request unasked if it is still waiting its turn after this long. */
-	startWithinMs?: number;
+	/** Drop the request unasked if it is still waiting its turn at this time (epoch ms). */
+	startBefore?: number;
 	/**
 	 * The context, already windowed, for an asker this machine does not hold (a consult a
 	 * Federation peer asked of this desktop). Wins over windowing `sourceLogs`.
@@ -520,6 +520,9 @@ function recordConsultHistory(
 			logger.warn('[useCrossAgentDispatch] Failed to record consult history', undefined, err);
 		});
 
+	// `projected` is the provider that ran the consult, with its own binary, args and
+	// env, so a target that switched mid-consult is still summarized by the one provider
+	// that can resume the session.
 	void enrichConsultDetail({
 		spawnBackgroundSynopsis,
 		target: {
@@ -896,7 +899,7 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): Promi
 			strategy,
 			sourceCwd: opts.sourceCwd,
 			...(opts.handoffAnswer !== undefined && { handoffAnswer: opts.handoffAnswer }),
-			...(opts.startWithinMs !== undefined && { startWithinMs: opts.startWithinMs }),
+			...(opts.startBefore !== undefined && { startBefore: opts.startBefore }),
 			...(opts.consultChain && { consultChain: opts.consultChain }),
 			...(opts.sourceConsultChain && { sourceConsultChain: opts.sourceConsultChain }),
 		});

@@ -105,7 +105,7 @@ export async function accountHosts(options: AccountHostsOptions): Promise<void> 
 	if (targets.length === 0) {
 		console.log(
 			action === 'find'
-				? 'No host that answered is signed in to an account of this computer.'
+				? 'No host that answered has an account of this computer.'
 				: 'No account is turned on for any host. Find the logins your hosts have with `account hosts --find`, or turn one on with `account host-add`.'
 		);
 		return;

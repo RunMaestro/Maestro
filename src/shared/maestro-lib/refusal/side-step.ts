@@ -4,9 +4,10 @@
  * afterwards. The retry engine (`resilience/retry-engine.ts`) runs the steps; the
  * host reads the tab and deletes the exchange from the provider's session.
  *
- * The message is asked again with per-turn settings, so the tab never leaves its
- * own model and the next message needs nothing switched back. A Refusal model can
- * refuse too: its turn carries the {@link RefusalChain}, and the next model gets it.
+ * The message is asked again with per-turn settings. Whether the tab then stays on the
+ * Refusal model is the host's decision, and the pill says so (`tabStays`). A Refusal
+ * model can refuse too: its turn carries the {@link RefusalChain}, and the next model
+ * gets it.
  */
 
 import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../modelRefusal';
@@ -40,6 +41,8 @@ export interface RefusalSideStepPill {
 	 * (`shared/relevantContext.ts`), in a session of its own. Counts of messages.
 	 */
 	excerpt?: { included: number; omitted: number; redacted: boolean };
+	/** The tab stays on `toModel` for the messages after this one. */
+	tabStays?: boolean;
 }
 
 /** What this module reads of a transcript entry. A host's own entry carries more. */
@@ -404,7 +407,9 @@ export function restoredMessageEntries<Entry extends SideStepEntry>(
 					timestamp: host.now(),
 					source: 'system',
 					// Plain-text fallback, and what cross-tab search matches on.
-					text: `Refused by ${reask.pill.fromModel ?? 'the model'}. Asked ${reask.pill.toModel} instead.`,
+					text:
+						`Refused by ${reask.pill.fromModel ?? 'the model'}. Asked ${reask.pill.toModel} instead.` +
+						(reask.pill.tabStays ? ' This tab stays on it.' : ''),
 					queuedItemId: reask.itemId,
 					refusalSideStep: reask.pill,
 				}

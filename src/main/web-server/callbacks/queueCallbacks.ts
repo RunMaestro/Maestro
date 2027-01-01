@@ -88,7 +88,7 @@ export function registerQueueCallbacks(
 				{
 					fallback: { success: false },
 					unavailableFallback: { success: false, error: 'Desktop window unavailable' },
-					timeoutFallback: { success: false, error: 'Renderer did not respond' },
+					timeoutFallback: { success: false, unknown: true, error: 'Renderer did not respond' },
 					timeoutMs: 5000,
 					timeoutLogDetail: `for session ${sessionId}`,
 					parse: (result) => {
@@ -102,6 +102,7 @@ export function registerQueueCallbacks(
 							queueLength: typeof r.queueLength === 'number' ? r.queueLength : undefined,
 							itemId: typeof r.itemId === 'string' ? r.itemId : undefined,
 							...(r.ran === true ? { ran: true } : {}),
+							...(r.answered === true ? { answered: true } : {}),
 							error: typeof r.error === 'string' ? r.error : undefined,
 							reason: parseEnqueueFailureReason(r.reason),
 						};

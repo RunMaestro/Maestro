@@ -64,7 +64,6 @@ npm run acappella:eval                          # the Conductor-agent Brain
 npm run acappella:eval -- --brain anthropic     # ANTHROPIC_API_KEY
 npm run acappella:eval -- --brain openai        # OPENAI_API_KEY
 npm run acappella:eval -- --brain openai --model gpt-6-luna   # any other model of that Brain
-npm run acappella:eval -- --brain openai --lines farsi        # or latin: Farsi in Latin letters
 npm run acappella:eval -- --brain local --model-path /path/to/model.gguf
 ```
 
@@ -226,59 +225,49 @@ a sample rather than a score. Three runs moved between 77% and 85% on fourteen u
 change between them. Read a one-row difference as noise; read a reproducible per-utterance miss, like
 the rate-limiter one above, as a finding.
 
-### Farsi, and three rules in code, 2026-12-31
+### Rules in code, 2026-12-31
 
-`gpt-6-luna`, 14 routed lines, three runs of each set, on `6e9c6e9bfa`. **Provisional:** the Farsi lines
-were written by an agent, and no native speaker has read them.
+`gpt-6-luna`, 14 routed lines, three runs each:
 
-| Lines                  | Before, `6e9c6e9bfa` | Replayed with the rules below | Measured with them, `3f5228dd74` |
-| ---------------------- | -------------------- | ----------------------------- | -------------------------------- |
-| English                | 32/42                | 36/42                         | 35/42                            |
-| Farsi                  | 33/42                | 39/42                         | 39/42                            |
-| Farsi in Latin letters | 30/42                | 36/42                         | 38/42                            |
+| On                                                      | Matched |
+| ------------------------------------------------------- | ------- |
+| `6e9c6e9bfa`, before the rules                          | 32/42   |
+| `3f5228dd74`, own words, old tabs and "the auth one"    | 35/42   |
+| `fe6554ee4e`, "ask" and "tell" are requests, fillers go | 34/42   |
+| `6952e1d541`, only a plain move sends nothing           | 37/42   |
 
-The three sets are within the noise of runs this small. The replay puts the decisions the model made in
-those nine runs through the new rules. It is an estimate: the model was not asked again.
+The steps between the last three rows are within the noise of runs this small. Since `6952e1d541` the
+eval also counts a question that sent nothing as a miss.
 
-The misses that repeated are not left to the prompt any more. `src/main/acappella/router/own-words.ts`
-reads English, Farsi and Farsi in Latin letters:
+The misses that repeated are not left to the prompt any more. They are rules in
+`src/main/acappella/router/own-words.ts`, and they read English:
 
-- **The agent gets the user's own words.** The model translated ("test ha ro ejra kon" became "Run the
-  tests."), and wrote other sentences. It still picks the target. The request is now a piece of what the
-  user said, with only the address taken off ("tell infra to"). Where the address ends is not always
-  clear, and then it stays on. The request of a talked-through discussion, of a document conversation, and
-  a command for Maestro are the model's words, as before.
+- **The agent gets the user's own words.** The model wrote other sentences. It still picks the target.
+  The request is now a piece of what the user said, with only the address taken off ("tell infra to").
+  Where the address ends is not always clear, and then it stays on. The request of a talked-through
+  discussion, of a document conversation, and a command for Maestro are the model's words, as before.
 - **An old tab comes back only when it is asked for.** Old means snoozed or closed. "Add a rate limiter"
   shares a word with Rate Limit Spike and gets a new tab. "Pick up that rate limit spike again" gets the
   old one. An open tab is still picked by its topic alone.
 - **"Do the auth one" asks** when two tabs have that name, however sure the model is. It does not ask when
   the user goes back to something ("back to the auth thing" means the last of them), names the agent, or
   answers the tab in front, which just offered "the auth one".
-
 - **Only a plain move sends nothing.** A model sometimes reads a question as going to a tab ("what did we
-  decide about webhook retries", once in Farsi and once in Latin letters on `fe6554ee4e`). The tab
-  opened, the question was lost, and the set counted a match. `onlyGoesThere()` now has to agree: the
-  line says to go, show or open and adds nothing ("back to the auth thing"), or it only names a place
-  ("the gateway one"). Any other line opens the tab and is sent with it. So a wrong guess costs an agent
-  one needless line, and never the user's words.
+  decide about webhook retries"). The tab opened, the question was lost, and the set counted a match.
+  `onlyGoesThere()` now has to agree: the line says to go, show or open and adds nothing ("back to the
+  auth thing"), or it only names a place ("the gateway one"). Any other line opens the tab and is sent
+  with it. So a wrong guess costs an agent one needless line, and never the user's words.
 - **A line that would be left as a fragment is kept whole.** "Ask the frontend agent about the checkout
   flow" without its address is "about the checkout flow".
-- **Fillers are dropped at a pause:** "um", "uh", "اممم", and between two commas "you know", "می‌دونی",
-  "khob", "chiz". Inside a sentence, in a quotation, or in doubt they stay. Tab mode still sends the
-  words exactly as they were said.
+- **Fillers are dropped at a pause:** "um", "uh", and "you know" between two commas. Inside a sentence, in
+  a quotation, or in doubt they stay. Tab mode still sends the words exactly as they were said.
 
-The table counts a question that sent nothing as a match. The eval counts it as a miss now. Counted that
-way, the runs on `fe6554ee4e` are English 34, Farsi 38 and Latin letters 36 of 42.
-
-**Confirmed on `6952e1d541`,** three runs of each set, with the stricter count: English 37/42, Farsi 39/42,
-Farsi in Latin letters 35/42, which is within the noise. No question was lost in any of the nine runs.
-The webhook retries question was sent 9 times of 9, and only "back to the auth thing" and "the gateway
-one" went somewhere without sending, as they should. Every request to an agent was in the user's own
+On `6952e1d541` no question was lost in any run, and every request to an agent was in the user's own
 words.
 
-The rate limiter and "do the auth one" are right 9 times of 9 since. What is left is "make the dark mode
-toggle stick" (the right agent in the wrong tab, 9 of 9), "the gateway one", which asks 3 times of 9, and
-the checkout flow line, twice in English.
+The rate limiter and "do the auth one" are right every time since. What is left is "make the dark mode
+toggle stick" (the right agent, often in the wrong tab), "the gateway one", which sometimes asks, and the
+checkout flow line, which sometimes gets the current tab.
 
 **No more rules from this set.** With 14 lines, the next rule would fit the test and not the user. Collect
 new lines from real use first.

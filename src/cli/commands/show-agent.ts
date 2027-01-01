@@ -62,6 +62,7 @@ import { ExitCode } from '../exit-codes';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { hostEnvUnknown } from '../../shared/maestro-lib/agents/lift-settings-sync';
 import { readAgentFederation, type AgentFederationReport } from '../services/federation-fields';
+import { isRemoteBrowserTunnelOn, runsOnAnotherMachine } from '../../shared/browserTunnel';
 import { listCodexModelDaybreakSupport } from '../../shared/codexCyberAccess';
 import { describeAgentCodexModelIssue, readAgentCodexAccess } from '../services/codex-access';
 
@@ -292,6 +293,8 @@ function showLocalAgent(
 			name: agent.name,
 			toolType: agent.toolType,
 			sessionKind: agent.sessionKind ?? 'agent',
+			// Only an agent on another machine has a tunnel to switch.
+			...(runsOnAnotherMachine(agent) ? { browserTunnel: isRemoteBrowserTunnelOn(agent) } : {}),
 			archived: typeof agent.archivedAt === 'number',
 			...(typeof agent.archivedAt === 'number' ? { archivedAt: agent.archivedAt } : {}),
 			cwd: agent.cwd,

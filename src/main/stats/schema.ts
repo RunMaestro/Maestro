@@ -96,6 +96,33 @@ export const ADD_QUERY_EVENT_MODEL_COLUMNS = [
 	'routed_tier',
 ] as const;
 
+/**
+ * Tell a turn Auto Drive started from an Auto Run turn (Migration v31). Both are
+ * `source = 'auto'`, whose CHECK takes no third value without a rebuild of the
+ * table. 1 for an Auto Drive turn, NULL for every other.
+ */
+export const ADD_QUERY_EVENT_AUTO_DRIVE_SQL = `
+  ALTER TABLE query_events ADD COLUMN auto_drive INTEGER
+`;
+
+/**
+ * Mark the Auto Drive turns recorded before the column. Auto Drive logs its send
+ * (`auto_drive_events`) within milliseconds of the start of the turn that send
+ * begins, in the same agent, so a send inside the first second of an automated
+ * turn names it. An Auto Run turn has no such send.
+ */
+export const BACKFILL_QUERY_EVENT_AUTO_DRIVE_SQL = `
+  UPDATE query_events
+  SET auto_drive = 1
+  WHERE source = 'auto'
+    AND EXISTS (
+      SELECT 1 FROM auto_drive_events e
+      WHERE e.session_id = query_events.session_id
+        AND e.outcome = 'sent'
+        AND e.decided_at BETWEEN query_events.start_time AND query_events.start_time + 1000
+    )
+`;
+
 // ============================================================================
 // Auto Run Sessions (Migration v1)
 // ============================================================================

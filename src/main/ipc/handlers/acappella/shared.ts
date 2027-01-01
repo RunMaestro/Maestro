@@ -223,5 +223,6 @@ export function toVoiceSessionView(snapshot: VoiceSessionSnapshot | null): Voice
 		startedAt: snapshot.startedAt,
 		providerIds: snapshot.providerIds,
 		live: snapshot.live,
+		liveMode: snapshot.liveMode,
 	};
 }

@@ -3,7 +3,7 @@
  *
  * The routing rules that are not left to a model: the agent gets the user's own
  * words, an old tab comes back only when it is asked for, and "the auth one" is a
- * question when it can be two things. In English, Farsi, and Farsi in Latin letters.
+ * question when it can be two things.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -17,7 +17,6 @@ import {
 	withoutFillers,
 } from '../../../../main/acappella/router/own-words';
 import type { RosterAgent, RosterTab } from '../../../../shared/acappella/protocol';
-import { FARSI_LINES } from '../../../../../scripts/acappella-farsi-lines';
 
 const tab = (id: string, name: string, extra: Partial<RosterTab> = {}): RosterTab => ({
 	id,
@@ -47,20 +46,6 @@ describe('requestInOwnWords', () => {
 		requestInOwnWords(utterance, { agent: to, modelPrompt });
 
 	it.each<[string, RosterAgent | null, string, string]>([
-		// What the live runs did: a translation, a new sentence, another script.
-		['test ha ro ejra kon', BACKEND, 'Run the tests.', 'test ha ro ejra kon'],
-		[
-			'oon spike rate limit ro dobare edame bede',
-			BACKEND,
-			'ادامهٔ همان آزمایش rate limit را پیش ببر.',
-			'oon spike rate limit ro dobare edame bede',
-		],
-		[
-			'alan kodoomeshoon saresh shoologhe',
-			null,
-			'Which agents are busy right now?',
-			'alan kodoomeshoon saresh shoologhe',
-		],
 		['run the tests', BACKEND, 'Please run the entire test suite.', 'run the tests'],
 	])('sends "%s" as it was said', (utterance, to, modelPrompt, expected) => {
 		expect(send(utterance, to, modelPrompt)).toBe(expected);
@@ -74,10 +59,8 @@ describe('requestInOwnWords', () => {
 		['in the auth tab, clean up the imports', BACKEND, '?', 'clean up the imports'],
 		['have backend run the tests', BACKEND, 'run the tests', 'run the tests'],
 		['fix the login in a new tab', BACKEND, 'fix the login', 'fix the login'],
-		['be infra begoo version cluster ro bebare bala', INFRA, '?', 'version cluster ro bebare bala'],
-		['به infra بگو نسخه‌ی کلاستر رو ببره بالا', INFRA, '?', 'نسخه‌ی کلاستر رو ببره بالا'],
-		// The name is in another script, and the model's words show where it ends.
-		['به ایجنت فرانت‌اند بگو تست بنویسه', FRONTEND, 'تست بنویسه', 'تست بنویسه'],
+		// The name was misheard, and the model's words show where it ends.
+		['ask the fronted agent to fix dark mode', FRONTEND, 'fix dark mode', 'fix dark mode'],
 	])('takes only the address off "%s"', (utterance, to, modelPrompt, expected) => {
 		expect(send(utterance, to, modelPrompt)).toBe(expected);
 	});
@@ -93,22 +76,14 @@ describe('requestInOwnWords', () => {
 		expect(sent).toMatch(/middleware|docs|tests fail|Backend/);
 	});
 
-	it.each([
-		['ask the frontend agent about the checkout flow', 'about the checkout flow'],
-		[FARSI_LINES[4].farsi, 'درباره‌ی checkout flow بپرس'],
-		[FARSI_LINES[4].latin, 'darbareye checkout flow bepors'],
-	])('keeps the whole line when what is left would be a fragment: %s', (utterance, modelPrompt) => {
-		expect(send(utterance, FRONTEND, modelPrompt)).toBe(utterance);
+	it('keeps the whole line when what is left would be a fragment', () => {
+		const line = 'ask the frontend agent about the checkout flow';
+		expect(send(line, FRONTEND, 'about the checkout flow')).toBe(line);
 	});
 
-	it('always sends a piece of what was said, whatever the model wrote', () => {
-		for (const line of Object.values(FARSI_LINES)) {
-			for (const utterance of [line.farsi, line.latin]) {
-				for (const to of [...ROSTER, null]) {
-					expect(utterance).toContain(send(utterance, to, 'Something else entirely.'));
-				}
-			}
-		}
+	it('sends another language as it was said, and not the translation', () => {
+		const line = 'ejecuta las pruebas de Backend';
+		expect(send(line, BACKEND, 'Run the Backend tests.')).toBe(line);
 	});
 
 	it('sends the request a question was about, not the answer to the question', () => {
@@ -137,8 +112,6 @@ describe('asksForOldTab', () => {
 		'back to the limiter',
 		'finish the rate limit spike',
 		'what about the old rate thing',
-		FARSI_LINES[9].farsi,
-		FARSI_LINES[9].latin,
 	])('hears the user go back: %s', (utterance) => {
 		expect(asksForOldTab(utterance, SPIKE)).toBe(true);
 	});
@@ -147,8 +120,6 @@ describe('asksForOldTab', () => {
 		'add a rate limiter to the public endpoints',
 		'limit the rate of retries to that server please',
 		'roll back the deploy',
-		FARSI_LINES[3].farsi,
-		FARSI_LINES[3].latin,
 	])('takes a shared word for new work: %s', (utterance) => {
 		expect(asksForOldTab(utterance, SPIKE)).toBe(false);
 	});
@@ -158,18 +129,13 @@ describe('vagueMatches', () => {
 	const names = (utterance: string, inFront?: string) =>
 		vagueMatches(utterance, ROSTER, inFront).map(({ tab: match }) => match.name);
 
-	it.each(['do the auth one', FARSI_LINES[14].farsi, FARSI_LINES[14].latin])(
-		'finds both tabs, the latest first: %s',
-		(utterance) => {
-			expect(names(utterance)).toEqual(['Auth Refactor', 'Old Auth Spike']);
-		}
-	);
+	it('finds both tabs, the latest first', () => {
+		expect(names('do the auth one')).toEqual(['Auth Refactor', 'Old Auth Spike']);
+	});
 
 	it.each([
 		['the gateway one', 'one tab has the name'],
 		['back to the auth thing', 'going back means the last of them'],
-		[FARSI_LINES[6].farsi, 'the same in Farsi'],
-		[FARSI_LINES[6].latin, 'the same in Latin letters'],
 		['do the auth one on backend', 'the agent settles it'],
 		['fix the second one', 'no tab has the name'],
 		['run the auth tests', 'it is not vague'],
@@ -183,23 +149,17 @@ describe('vagueMatches', () => {
 });
 
 describe('tellsAnAgent', () => {
-	it.each([
-		'ask the frontend agent about the checkout flow',
-		'go to backend and tell it to stop',
-		FARSI_LINES[4].farsi,
-		FARSI_LINES[4].latin,
-		FARSI_LINES[5].latin,
-	])('hears that an agent is to be told something: %s', (utterance) => {
-		expect(tellsAnAgent(utterance)).toBe(true);
-	});
+	it.each(['ask the frontend agent about the checkout flow', 'go to backend and tell it to stop'])(
+		'hears that an agent is to be told something: %s',
+		(utterance) => {
+			expect(tellsAnAgent(utterance)).toBe(true);
+		}
+	);
 
 	it.each([
 		'take me to the frontend agent',
 		'tell me where the auth tab is',
 		'back to the auth thing',
-		'به من بگو کدوم تب بازه',
-		'behem begoo kodoom tab baze',
-		FARSI_LINES[6].latin,
 	])('does not take going somewhere for it: %s', (utterance) => {
 		expect(tellsAnAgent(utterance)).toBe(false);
 	});
@@ -222,21 +182,12 @@ describe('onlyGoesThere', () => {
 		'um, switch to auth',
 		'auth refactor',
 		'the auth one',
-		'تب auth رو باز کن',
-		'منو ببر به backend',
-		'tab auth ro baz kon',
-		FARSI_LINES[6].farsi,
-		FARSI_LINES[6].latin,
-		FARSI_LINES[10].farsi,
-		FARSI_LINES[10].latin,
 	])('is a bare move: %s', (utterance) => {
 		expect(goes(utterance)).toBe(true);
 	});
 
-	it('is a bare move when it only names a tab, in any of the three', () => {
-		for (const line of ['the gateway one', FARSI_LINES[8].farsi, FARSI_LINES[8].latin]) {
-			expect(goes(line, API)).toBe(true);
-		}
+	it('is a bare move when it only names a tab', () => {
+		expect(goes('the gateway one', API)).toBe(true);
 	});
 
 	it.each([
@@ -254,10 +205,6 @@ describe('onlyGoesThere', () => {
 		'get the auth tests passing',
 		'pick up that rate limit spike again',
 		'auth is broken',
-		'برو تو تب auth و تست‌ها رو اجرا کن',
-		'برگرد به auth، چی خراب شد',
-		'باز تست‌ها خراب شد',
-		...[2, 4, 5, 7, 9, 13].flatMap((n) => [FARSI_LINES[n].farsi, FARSI_LINES[n].latin]),
 	])('holds something to send, or may: %s', (utterance) => {
 		expect(goes(utterance)).toBe(false);
 	});
@@ -273,9 +220,6 @@ describe('withoutFillers', () => {
 		['fix auth, uh, docs, and the db', 'fix auth, docs, and the db'],
 		['clean up the, you know, old runs', 'clean up the, old runs'],
 		['clean up the old runs, you know?', 'clean up the old runs?'],
-		['اممم، تست‌ها رو اجرا کن', 'تست‌ها رو اجرا کن'],
-		['تست‌ها رو، می‌دونی، اجرا کن', 'تست‌ها رو، اجرا کن'],
-		['test ha ro, khob, ejra kon', 'test ha ro, ejra kon'],
 	])('drops it at a pause: "%s"', (said, expected) => {
 		expect(withoutFillers(said)).toBe(expected);
 	});
@@ -289,19 +233,9 @@ describe('withoutFillers', () => {
 		'UM, the university site, is down',
 		'uh-huh, do that',
 		'name the variable "um, thing"',
-		'یه چیز جدید بساز',
-		'khob nist, dobare ejra kon',
-		'ye chiz begoo',
 		'um',
 	])('leaves it where it means something, or may: "%s"', (said) => {
 		expect(withoutFillers(said)).toBe(said);
-	});
-
-	it('takes nothing out of the lines of the routing set', () => {
-		for (const { farsi, latin } of Object.values(FARSI_LINES)) {
-			expect(withoutFillers(farsi)).toBe(farsi);
-			expect(withoutFillers(latin)).toBe(latin);
-		}
 	});
 
 	it('is applied to what the agent gets, after the address', () => {

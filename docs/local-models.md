@@ -317,7 +317,7 @@ Sometimes a model declines a message its safeguards flag by mistake. Turn on **S
 2. It asks the first Refusal model for a one-word answer, with nothing from your conversation, to prove that it works right now. If it does not answer, Maestro tries the next one. If none answers, Maestro deletes nothing, the refusal stays, and a note in the chat says why.
 3. It deletes your message and the refusal, from the tab and from the agent's own session, so the refusal does not color the rest of the conversation.
 4. It asks that model the same message, with the conversation or the [relevant part of it](#what-the-models-get). Your message and the Refusal model's reply are drawn in their own color, as one pair. Your message carries a marker, **Asked ... instead**, that names the model that refused and the model that answered, and the reply's model pills name the Refusal model.
-5. Your next message goes to the tab's own model again. Nothing has to be switched back, because the tab never left it.
+5. In a Claude Code tab, your next messages go to that Refusal model too, until you pick another model. Any other tab goes back to its own model.
 
 The switch is off by default and does nothing until you add a Refusal model. Maestro asks the models in the order of the list. Drag a row to change the order:
 
@@ -347,6 +347,7 @@ What to know:
 - **It works with Claude Code agents.** This automatic path acts on the refusal signal the provider sends, never on the wording of a reply, and Claude Code is the provider that sends one Maestro reads. A refusal written into an ordinary reply gets [an offer instead](#a-step-declined-inside-a-reply).
 - **Claude Code has a fallback of its own**, which picks the model for you and stays on it for the rest of the session. While side-stepping is on, Maestro turns that off for the turns it can side-step.
 - **Another provider as a Refusal model** needs the conversation translated first. If that translation wants your review, the message waits in the queue and its card says so.
+- **A Claude Code tab stays on the Refusal model.** Claude tends to refuse the rest of a conversation it refused once, so the tab does not go back by itself. The pill above the message says so. To go back, pick your model in the tab's model menu. The tab keeps its own model when the Refusal model got only the relevant part, or belongs to another provider.
 - **Each Refusal model is asked once.** When the last one declines too, you see its refusal.
 - **It works outside chat tabs too.** See [Turns with no chat tab](#turns-with-no-chat-tab).
 - **It does not matter which window sent the message.** One sent from the [web interface](./remote-control), or before a reload, is read from the chat and asked again too.

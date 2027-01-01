@@ -143,7 +143,19 @@ export const TurnSettingPills = memo(function TurnSettingPills({
 					data-turn-setting-pill
 				>
 					<Sparkles className="w-2.5 h-2.5 shrink-0" />
-					<span className="truncate">{model}</span>
+					<span className="truncate">
+						{model.includes('/') ? (
+							<>
+								<span data-turn-provider>{model.slice(0, model.lastIndexOf('/'))}</span>
+								<span data-turn-slash aria-hidden="true">
+									/
+								</span>
+								<span data-turn-model>{model.slice(model.lastIndexOf('/') + 1)}</span>
+							</>
+						) : (
+							model
+						)}
+					</span>
 				</span>
 			)}
 			{effort && (

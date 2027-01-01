@@ -106,6 +106,9 @@ export function ProcessTable(props: ProcessTableProps) {
 	);
 
 	const hasTaskColumn = columns.some(({ key }) => key === 'task');
+	// Under headings, a row starts to the right of its heading's label.
+	const isGrouped = entries.some(({ kind }) => kind === 'band');
+	const rowIndentClass = isGrouped ? 'pl-12' : 'pl-6';
 
 	const renderBody = () => {
 		if (isLoading) {
@@ -195,7 +198,7 @@ export function ProcessTable(props: ProcessTableProps) {
 									<td
 										key={column.key}
 										className={`${column.meter ? 'py-1' : 'py-1.5'} ${
-											index === 0 ? 'pl-6 pr-2' : 'px-2'
+											index === 0 ? `${rowIndentClass} pr-2` : 'px-2'
 										} ${cellTextClass(column)}`}
 									>
 										<ProcessCell

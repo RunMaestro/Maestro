@@ -1031,6 +1031,7 @@ const AGENT_PATCH_CHECKS: Partial<Record<keyof AgentPatch, FieldCheck>> = {
 	worktreePeerAccess: (value) => parsePeerGrantValue(value).ok,
 	allPeerAccess: (value) => parsePeerGrantValue(value).ok,
 	peerDescription: orNull(isString),
+	remoteBrowserTunnel: orNull(isBoolean),
 	...Object.fromEntries(
 		AGENT_RUN_SETTINGS.map((key) => [key, (value: unknown) => isRunSettingValue(key, value)])
 	),

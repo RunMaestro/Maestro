@@ -195,6 +195,13 @@ describe.skipIf(isWindows())('runGoalVerify', () => {
 		await vi.waitFor(() => expect(alive(child)).toBe(false));
 	});
 
+	it('does not time out a command that passed while a process it left holds its output', async () => {
+		const result = await runGoalVerify(
+			request('sleep 60 & echo $! > child.pid; exit 0', { timeoutMs: 1000 })
+		);
+		expect(result).toMatchObject({ status: 'passed', exitCode: 0 });
+	});
+
 	it('kills the whole process tree on cancel and reports no result', async () => {
 		const check = request('sleep 60 & echo $! > child.pid; wait');
 		const running = runGoalVerify(check);

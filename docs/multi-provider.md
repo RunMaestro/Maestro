@@ -99,10 +99,14 @@ without editing its variables by hand. Select the agent, press `Cmd+K` /
 `Ctrl+K`, and run **Switch Provider Account**. It acts on the active agent and
 has no menu entry: Command K is the way in.
 
-Two other ways reach the same dialog:
+Three other ways reach the same dialog:
 
 - **Switch account** on the quota outage card, shown when a tab stops because
   the account's plan window ran out.
+- **Switch account** on the re-authentication dialog, shown when a login
+  expires. When several agents are blocked, click an agent's name to switch that
+  one. The switched agent re-runs the turn it lost on the new account, and the
+  dialog stays open for the agents that still need the login.
 - A shortcut of your own. **Switch Provider Account** ships unbound; give it a
   chord in **Settings** → **Shortcuts**.
 
@@ -160,17 +164,23 @@ each account needs a login on each host. **Sign in Everywhere** shows which
 ones have it and runs the logins that are missing. Open it from `Cmd+K` /
 `Ctrl+K`, or with a shortcut of your own (it ships unbound).
 
-The grid has a row per SSH host and a column per Claude Code, Codex or
-Antigravity account on this computer (Antigravity keeps one per computer). When the
-window opens, Maestro asks every enabled host which of these accounts it is
-signed in to. Each row fills in as its host answers, and the accounts found
-there turn on. A host lists its own account folders first, so a shared host
-never learns the name of an account it does not have.
+When the window opens, Maestro asks every enabled SSH host which of this
+computer's Claude Code, Codex and Antigravity accounts are set up there
+(Antigravity keeps one per computer). Each host joins a group as it answers:
 
-Click **+** to turn on any other account for a host, or **x** to turn one off.
-An account you turn off stays off. **Check Again**, or
-`maestro-cli account hosts --find`, asks every host again. A host with a
-warning icon could not be reached: hold the pointer over the icon to see why.
+- **Needs a login**: an account there is signed out or not set up, or none of
+  its accounts has a login
+- **Signed in**: nothing to do
+- **No answer**: Maestro could not ask the host, with the reason
+- **No accounts**: none of this computer's accounts is set up there
+
+A host lists its own account folders first, so a shared host never learns the
+name of an account it does not have.
+
+Every account found on a host turns on, signed in or not. Click **+** on a host
+to turn on another, or **x** on an account to turn it off. An account you turn
+off stays off. **Check Again**, or `maestro-cli account hosts --find`, asks every
+host again.
 
 | Status              | Means                                                                               |
 | ------------------- | ----------------------------------------------------------------------------------- |
@@ -185,12 +195,12 @@ warning icon could not be reached: hold the pointer over the icon to see why.
 | **No CLI**          | The provider's CLI is not installed on the host                                     |
 | **Unreachable**     | SSH could not connect                                                               |
 
-**Sign In** takes every **Signed out** and **Not set up** pair in turn. It runs
+**Sign In** at the top takes every **Signed out** and **Not set up** account in turn. It runs
 the provider's own login on the host and opens the sign-in page in your
 browser. Approve it as the account named in the window. Codex also asks for the
 code shown in the terminal, and Antigravity shows a code to paste into it. When the host confirms the login, the next one
-starts. Click a status to sign in only that pair, which is also how you replace
-an **Other account** login.
+starts. **Sign In** on a host takes only that host's accounts. Click an account to
+sign in only that one, which is also how you replace an **Other account** login.
 
 Each host keeps its own login. Maestro never copies, reads, or stores a
 credential: a login shared by two computers signs both of them out when it

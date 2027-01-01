@@ -17,7 +17,7 @@ import type { ReactNode } from 'react';
 export interface MatchSegment {
 	text: string;
 	isMatch: boolean;
-	/** Character offset into the original string - a stable React key. */
+	/** Character offset into the original string. Not unique: an empty segment shares its neighbor's. */
 	start: number;
 }
 
@@ -82,12 +82,12 @@ export function highlightMatches(
 	if (!query || (Array.isArray(query) && query.length === 0)) return text;
 	const segments = splitOnMatches(text, query);
 	if (segments.length === 1) return text;
-	// The offset doubles as the key so identical substrings at different
-	// positions stay unique.
-	return segments.map((segment) =>
+	// Keyed by position in the list: text that opens with a hit has an empty segment
+	// and the hit at the same offset.
+	return segments.map((segment, i) =>
 		segment.isMatch ? (
 			<mark
-				key={segment.start}
+				key={i}
 				style={{
 					backgroundColor: accentColor,
 					color: '#fff',
@@ -98,7 +98,7 @@ export function highlightMatches(
 				{segment.text}
 			</mark>
 		) : (
-			<span key={segment.start}>{segment.text}</span>
+			<span key={i}>{segment.text}</span>
 		)
 	);
 }

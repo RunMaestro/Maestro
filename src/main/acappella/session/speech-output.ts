@@ -118,6 +118,9 @@ export interface SpeechOutputCoordinatorDeps {
 	onParkedReply?: (reply: ParkedReply) => void;
 }
 
+/** How many sentences back an echo is looked for. */
+const RECENT_SENTENCES = 12;
+
 export class SpeechOutputCoordinator {
 	private activeUtteranceId: string | null = null;
 	private scheduler: SpeechScheduler | null = null;
@@ -126,6 +129,12 @@ export class SpeechOutputCoordinator {
 	private translationAbort: AbortController | null = null;
 	/** How much of the last {@link speakStream} answer has sounded. */
 	private readonly heard = new HeardSpeech();
+	/** The pieces of that answer, as they were handed to the voice. */
+	private handed: string[] = [];
+	/** What was said last, whoever's words: an echo of any of it can come back. */
+	private recentSpeech: string[] = [];
+	/** The last thing said: its text when it was known whole, and when its sound began. */
+	private lastRun: { utteranceId: string; line: string; soundsFrom: number | null } | null = null;
 	/** The run that answer is spoken in. */
 	private heardUtteranceId: string | null = null;
 	/** Set while an answer that may end in something to do is on its last words. */
@@ -322,6 +331,7 @@ export class SpeechOutputCoordinator {
 
 		let scheduler: SpeechScheduler | null = null;
 		const said: string[] = [];
+		this.handed = said;
 		let failure: unknown = null;
 		try {
 			for await (const piece of write(abort.signal)) {
@@ -353,6 +363,30 @@ export class SpeechOutputCoordinator {
 	/** The sound of the last live answer stops here: the user talked over it. */
 	stopHearing(): void {
 		this.heard.stop(Date.now(), this.deps.getPlaybackQueuedMs?.() ?? null);
+	}
+
+	/**
+	 * What is being said, for a cut to be judged by. A line of Maestro's own ("Backend
+	 * is on it") does not say how far it came, so nothing of it counts as heard.
+	 */
+	sounding(): { isAnswer: boolean; whole: string; heard: string; soundedMs: number } {
+		const run = this.lastRun;
+		const now = Date.now();
+		if (run && run.utteranceId !== this.heardUtteranceId) {
+			const soundedMs = run.soundsFrom === null ? 0 : now - run.soundsFrom;
+			return { isAnswer: false, whole: run.line, heard: '', soundedMs };
+		}
+		return {
+			isAnswer: true,
+			whole: this.handed.join(' '),
+			heard: this.heardWords(),
+			soundedMs: this.heard.soundedMs(now, this.deps.getPlaybackQueuedMs?.() ?? null),
+		};
+	}
+
+	/** The last sentences that went to the speaker, whoever's words they were. */
+	spokenLately(): string {
+		return this.recentSpeech.join(' ');
 	}
 
 	/** The words of the last live answer that have sounded so far. */
@@ -498,6 +532,7 @@ export class SpeechOutputCoordinator {
 	}): SpeechScheduler {
 		const utteranceId = generateUUID();
 		this.activeUtteranceId = utteranceId;
+		this.lastRun = { utteranceId, line: params.seed ?? '', soundsFrom: null };
 		this.speechTeardown = false;
 
 		const scheduler = new SpeechScheduler({
@@ -520,9 +555,11 @@ export class SpeechOutputCoordinator {
 			onSentence: (event) => {
 				const stage = params.aside ? params.stage : 'firstSpokenSentence';
 				if (stage) this.deps.markTimer(stage);
+				this.recentSpeech = [...this.recentSpeech, event.text].slice(-RECENT_SENTENCES);
 				this.deps.emitSpeakSentence(event);
 			},
 			onChunk: (chunk) => {
+				if (this.lastRun?.utteranceId === chunk.utteranceId) this.lastRun.soundsFrom ??= Date.now();
 				if (chunk.utteranceId === this.heardUtteranceId) {
 					this.heard.add(chunk, Date.now(), this.deps.getSpeechOptions?.().rate);
 				}

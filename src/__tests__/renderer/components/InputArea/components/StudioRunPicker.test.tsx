@@ -119,6 +119,70 @@ describe('StudioRunPicker & inline provider handoff', () => {
 		expect(trigger()).toHaveTextContent(/^Claude CodeOpus 4\.5high$/);
 	});
 
+	it('displays provider badges separately in trigger and model dropdown for multi-provider CLIs like OMP', () => {
+		const ompSession = makeSession({ toolType: 'omp' });
+		useSessionStore.setState({ sessions: [ompSession], activeSessionId: ompSession.id });
+
+		render(
+			<Picker
+				session={ompSession}
+				offersModel
+				currentModel="openai-codex/gpt-5.3-codex"
+				currentEffort="high"
+				availableModels={[
+					'openai-codex/gpt-5.3-codex',
+					'anthropic/claude-opus-4-6',
+					'github-copilot/claude-opus-4-6',
+				]}
+				availableEfforts={['', 'high']}
+				onModelChange={vi.fn()}
+				onEffortChange={vi.fn()}
+			/>
+		);
+
+		const ompTrigger = screen.getByRole('button', { name: /^Oh My Pi .*Change$/ });
+		expect(ompTrigger.querySelector('[data-studio-run-provider]')).toHaveTextContent(
+			'openai-codex'
+		);
+		expect(ompTrigger.querySelector('[data-studio-run-model]')).toHaveTextContent('gpt-5.3-codex');
+		expect(ompTrigger.querySelector('[data-studio-run-effort]')).toHaveTextContent('high');
+
+		fireEvent.click(ompTrigger);
+		const providerBadges = Array.from(
+			document.querySelectorAll('[data-studio-model-provider]')
+		).map((el) => el.textContent);
+		expect(providerBadges).toEqual(['openai-codex', 'anthropic', 'github-copilot']);
+	});
+
+	it('disambiguates dated models whose friendly names collide within the same provider', () => {
+		const ompSession = makeSession({ toolType: 'omp' });
+		useSessionStore.setState({ sessions: [ompSession], activeSessionId: ompSession.id });
+
+		render(
+			<Picker
+				session={ompSession}
+				offersModel
+				currentModel="anthropic/claude-haiku-4-5-20251001"
+				availableModels={[
+					'anthropic/claude-haiku-4-5',
+					'anthropic/claude-haiku-4-5-20251001',
+					'anthropic/claude-opus-4-6',
+				]}
+				availableEfforts={['', 'high']}
+				onModelChange={vi.fn()}
+				onEffortChange={vi.fn()}
+			/>
+		);
+
+		fireEvent.click(screen.getByRole('button', { name: /^Oh My Pi .*Change$/ }));
+		const labels = Array.from(document.querySelectorAll('[data-studio-model-name]')).map(
+			(el) => el.textContent
+		);
+		expect(labels).toContain('claude-haiku-4-5');
+		expect(labels).toContain('claude-haiku-4-5-20251001');
+		expect(labels).toContain('Opus 4.6');
+	});
+
 	it('names the model source in force, and a provider model in its panel ends it', () => {
 		const session = makeSession();
 		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });

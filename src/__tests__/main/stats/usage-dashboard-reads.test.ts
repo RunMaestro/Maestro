@@ -89,9 +89,15 @@ describe('delegation reads', () => {
 		mockDb.getQuerySourceTotals.mockReturnValue({
 			interactive: slice(3, 3000),
 			autoRun: slice(1, 1000),
+			autoDrive: { ...slice(1, 2000), tokens: 500 },
 		});
 		mockDb.getQuerySourceByDay.mockReturnValue([
-			{ date: '2026-11-12', interactive: slice(3, 3000), autoRun: slice(1, 1000) },
+			{
+				date: '2026-11-12',
+				interactive: slice(3, 3000),
+				autoRun: slice(1, 1000),
+				autoDrive: slice(1, 2000),
+			},
 		]);
 		mockGetCueRunTotals.mockReturnValue(slice(2, 4000));
 		mockGetCueRunTotalsByDay.mockReturnValue([{ date: '2026-11-13', count: 2, durationMs: 4000 }]);
@@ -101,6 +107,7 @@ describe('delegation reads', () => {
 		expect(getDelegationTotals('week')).toEqual({
 			interactive: slice(3, 3000),
 			autoRun: slice(1, 1000),
+			autoDrive: { ...slice(1, 2000), tokens: 500 },
 			cue: slice(2, 4000),
 		});
 		expect(mockDb.getQuerySourceTotals).toHaveBeenCalledWith('week');
@@ -115,8 +122,8 @@ describe('delegation reads', () => {
 		expect(stats.window).toEqual({ startYmd: '2026-11-08', endYmd: '2026-11-14' });
 		expect(stats.byDay).toHaveLength(7);
 		expect(stats.byDay[0].interactive).toEqual(slice(0, 0));
-		// Delegated time: Auto Run 1000 + Cue 4000 of 8000 tracked.
-		expect(stats.percent).toBeCloseTo(62.5);
+		// Delegated time: Auto Run 1000 + Auto Drive 2000 + Cue 4000 of 10000 tracked.
+		expect(stats.percent).toBeCloseTo(70);
 	});
 });
 

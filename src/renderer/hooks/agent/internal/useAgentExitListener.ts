@@ -43,6 +43,7 @@ import { JUDGE_HANDOFF_OPENING } from '../../../../shared/pianola/ask-toast';
 import { isQuietCompletionTab } from '../../../utils/unifiedTabOrderUtils';
 import {
 	getActiveTab,
+	markOrphanRunningQueuedItem,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
 	settleClosedTabCopy,
@@ -74,7 +75,7 @@ import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsa
 import { turnModelStatsFields, type TurnModelStatsFields } from '../../../../shared/autoTurn';
 import { getPrompt } from '../../../services/promptCache';
 import { autoDriveFinishedTurn } from '../../../services/autoDrive';
-import { chatTurnStatsSource } from '../../../../shared/autoDrive';
+import { chatTurnStatsOrigin } from '../../../../shared/autoDrive';
 import { isUserTurnStart } from '../../../../shared/maestro-lib/agents/rules';
 import type { QueryEvent } from '../../../../shared/stats-types';
 import { checkFinishedTurnForDecline } from '../../../services/declinedStep';
@@ -132,12 +133,7 @@ function dispatchSelectedQueueItem(
 		...s,
 		aiTabs: mapSessionTab(s.aiTabs, target.tabId, (tab) => markTabRunningQueuedItem(tab, next, s)),
 		orphanedThinkingTabs:
-			orphans.length > 0
-				? mapSessionTab(orphans, target.tabId, (tab) => ({
-						...markTabRunningQueuedItem(tab, next, s),
-						agentError: undefined,
-					}))
-				: undefined,
+			orphans.length > 0 ? markOrphanRunningQueuedItem(orphans, target.tabId, next, s) : undefined,
 		executionQueue: remaining,
 		state: 'busy' as SessionState,
 		busySource: 'ai',
@@ -340,7 +336,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					/** Where the turn ran and what Auto chose, as frozen on the tab at send. */
 					modelStats?: TurnModelStatsFields;
 					/** Who the stats say started the turn. A message steered into it did not. */
-					statsSource: QueryEvent['source'];
+					statsOrigin: Pick<QueryEvent, 'source' | 'autoDrive'>;
 					/** The turn ended in an agent error (raised before this exit): it did not complete. */
 					endedOnError?: boolean;
 				} | null = null;
@@ -478,7 +474,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 								runOn: completedTab?.turnRunOnSource,
 								auto: completedTab?.turnAuto,
 							}),
-							statsSource: chatTurnStatsSource([...logs].reverse().find(isUserTurnStart)),
+							statsOrigin: chatTurnStatsOrigin([...logs].reverse().find(isUserTurnStart)),
 							endedOnError: turnRaisedError(completedTabData),
 						};
 
@@ -664,16 +660,18 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 								exitHeld(s)
 							);
 							if (dispatched) return dispatched;
-							const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
+							const stillThinking = [...(s.aiTabs ?? []), ...updatedOrphans].some(
+								(tab) => tab.state === 'busy'
+							);
 							return {
 								...s,
 								orphanedThinkingTabs: updatedOrphans,
 								state:
-									anyAiTabStillBusy || (s.state === 'error' && s.agentError)
+									stillThinking || (s.state === 'error' && s.agentError)
 										? s.state
 										: ('idle' as SessionState),
-								busySource: anyAiTabStillBusy ? s.busySource : undefined,
-								thinkingStartTime: anyAiTabStillBusy ? s.thinkingStartTime : undefined,
+								busySource: stillThinking ? s.busySource : undefined,
+								thinkingStartTime: stillThinking ? s.thinkingStartTime : undefined,
 							};
 						}
 
@@ -799,9 +797,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 							const updatedOrphans =
 								target.location === 'orphan' && s.orphanedThinkingTabs
-									? mapSessionTab(s.orphanedThinkingTabs, target.tabId, (tab) =>
-											markTabRunningQueuedItem(tab, nextItem, s)
-										)
+									? markOrphanRunningQueuedItem(s.orphanedThinkingTabs, target.tabId, nextItem, s)
 									: s.orphanedThinkingTabs;
 
 							return {
@@ -916,7 +912,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						.recordQuery({
 							sessionId: sessionIdForStats,
 							agentType: toastData.agentType,
-							source: isAutoRunQuery ? 'auto' : toastData.statsSource,
+							...(isAutoRunQuery ? { source: 'auto' as const } : toastData.statsOrigin),
 							startTime: toastData.startTime,
 							duration: toastData.duration,
 							projectPath: toastData.projectPath,

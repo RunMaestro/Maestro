@@ -57,6 +57,9 @@ export interface BaseProcessConfig {
 	sendPromptViaStdinRaw?: boolean;
 	/** Who asked for this turn: a human ('user') or Auto Run ('auto'). */
 	querySource?: 'user' | 'auto';
+	/** The execution-queue item this turn runs, when it runs a queued message. Lets a
+	 *  dispatch callback tell its own turn from the others queued on the same tab. */
+	queueItemId?: string;
 	/** Tab ID for multi-tab tracking. */
 	tabId?: string;
 	/** Codex transport fallback when the session has not yet flushed to disk. */

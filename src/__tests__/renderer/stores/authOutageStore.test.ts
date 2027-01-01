@@ -10,9 +10,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
 	noteBlockedTabDispatched,
+	releaseSwitchedAgent,
 	reportAuthFailure,
 	resolveAuthOutage,
 	providerKeyForSession,
+	selectAuthOutage,
 	startManualReauth,
 	startAccountReauth,
 	useAuthOutageStore,
@@ -117,6 +119,20 @@ describe('an agent only a Federation host knows', () => {
 		resolveAuthOutage(providerKey!, true);
 		vi.runAllTimers();
 		expect(replayAfterAuth.mock.calls).toEqual([['row', ['t2']]]);
+	});
+
+	it('keeps its host record and the time of its latest rejection', () => {
+		const hostAgent = { ...agent({ id: 'h1' }), onHost: 'Box' };
+		const fail = () =>
+			reportAuthFailure({ sessionId: 'h1', message: 'expired', tabId: 't1', hostAgent });
+		const { providerKey } = fail();
+		vi.advanceTimersByTime(5000);
+		fail();
+
+		const outage = selectAuthOutage(providerKey)(useAuthOutageStore.getState())!;
+		expect(outage.blocked).toEqual([
+			{ sessionId: 'h1', tabIds: ['t1'], hostAgent, lastFailureAt: outage.startedAt + 5000 },
+		]);
 	});
 });
 
@@ -228,7 +244,7 @@ describe('reportAuthFailure', () => {
 		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
 
 		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toEqual([
-			{ sessionId: 'a', tabIds: ['t1', 't2'] },
+			{ sessionId: 'a', tabIds: ['t1', 't2'], lastFailureAt: expect.any(Number) },
 		]);
 	});
 
@@ -377,6 +393,79 @@ describe('resolveAuthOutage', () => {
 	});
 });
 
+describe('releaseSwitchedAgent', () => {
+	it('resumes only the switched agent and keeps the outage for the rest', () => {
+		seed([agent({ id: 'a' }), agent({ id: 'b' })]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
+		reportAuthFailure({ sessionId: 'b', message: 'x', tabId: 't2' });
+
+		releaseSwitchedAgent('a');
+		vi.runAllTimers();
+
+		expect(clearAgentError.mock.calls).toEqual([['a', 't1']]);
+		expect(replayAfterAuth.mock.calls).toEqual([['a', ['t1']]]);
+		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toEqual([
+			{ sessionId: 'b', tabIds: ['t2'], lastFailureAt: expect.any(Number) },
+		]);
+	});
+
+	it('closes the outage when the last blocked agent switches', () => {
+		seed([agent({ id: 'a' })]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
+
+		releaseSwitchedAgent('a');
+
+		expect(useAuthOutageStore.getState().outages).toEqual({});
+	});
+
+	it('leaves an outage that holds the agent for a tab on another provider', () => {
+		seed([
+			agent({
+				id: 'a',
+				aiTabs: [
+					createMockAITab({ id: 't1' }),
+					createMockAITab({ id: 't2', tabProvider: 'codex' }),
+				],
+			}),
+		]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't2' });
+
+		releaseSwitchedAgent('a');
+
+		expect(replayAfterAuth.mock.calls).toEqual([['a', ['t1']]]);
+		expect(Object.values(useAuthOutageStore.getState().outages)).toMatchObject([
+			{ toolType: 'codex', blocked: [{ sessionId: 'a', tabIds: ['t2'] }] },
+		]);
+	});
+
+	it('resumes an agent once when the outages of two accounts hold it', () => {
+		const onAccount = (dir: string) =>
+			agent({ id: 'a', customEnvVars: { CLAUDE_CONFIG_DIR: `/home/testuser/${dir}` } });
+		seed([onAccount('.claude-a')]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
+		seed([onAccount('.claude-b')]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
+		expect(Object.keys(useAuthOutageStore.getState().outages)).toHaveLength(2);
+
+		releaseSwitchedAgent('a');
+
+		expect(useAuthOutageStore.getState().outages).toEqual({});
+		expect(replayAfterAuth.mock.calls).toEqual([['a', ['t1']]]);
+	});
+
+	it('does not touch an agent that no outage is holding', () => {
+		seed([agent({ id: 'a' }), agent({ id: 'b' })]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
+
+		releaseSwitchedAgent('b');
+
+		expect(clearAgentError).not.toHaveBeenCalled();
+		expect(replayAfterAuth).not.toHaveBeenCalled();
+		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toHaveLength(1);
+	});
+});
+
 /**
  * A login the user asks for from the command palette, with nothing broken.
  *
@@ -458,7 +547,7 @@ describe('startManualReauth', () => {
 		expect(outage.message).toBe('OAuth token has expired.');
 		// The agent the user signed in from is on the roster, so resume covers it.
 		expect(outage.blocked).toEqual([
-			{ sessionId: 'a', tabIds: ['t1'] },
+			{ sessionId: 'a', tabIds: ['t1'], lastFailureAt: expect.any(Number) },
 			{ sessionId: 'b', tabIds: [] },
 		]);
 	});
@@ -476,7 +565,7 @@ describe('startManualReauth', () => {
 		expect(outage.message).toBe('OAuth token has expired.');
 		expect(outage.blocked).toEqual([
 			{ sessionId: 'a', tabIds: [] },
-			{ sessionId: 'b', tabIds: ['t2'] },
+			{ sessionId: 'b', tabIds: ['t2'], lastFailureAt: expect.any(Number) },
 		]);
 	});
 
