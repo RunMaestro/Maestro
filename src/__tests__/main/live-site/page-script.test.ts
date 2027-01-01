@@ -87,8 +87,9 @@ describe('a page that may stay blank', () => {
 			},
 		});
 		const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
-		window.HTMLElement.prototype.getBoundingClientRect = () =>
-			({ width: 10, height: 10 }) as DOMRect;
+		const box = () => ({ width: 10, height: 10 }) as DOMRect;
+		window.HTMLElement.prototype.getBoundingClientRect = box;
+		window.Range.prototype.getBoundingClientRect = box;
 		window.eval(
 			buildPageScript({
 				pageOrigin: HERE,
@@ -97,6 +98,10 @@ describe('a page that may stay blank', () => {
 				isCrossSite: true,
 			})
 		);
+		const last = () => {
+			const sent = post.mock.calls.map(([message]) => message as { type: string });
+			return sent.filter(({ type }) => type === 'status').at(-1);
+		};
 		const status = () => {
 			window.dispatchEvent(
 				new window.MessageEvent('message', {
@@ -105,10 +110,9 @@ describe('a page that may stay blank', () => {
 					source: window.parent as never,
 				})
 			);
-			const sent = post.mock.calls.map(([message]) => message as { type: string });
-			return sent.filter(({ type }) => type === 'status').at(-1);
+			return last();
 		};
-		return { window, fetch, sockets, status };
+		return { window, fetch, sockets, status, last };
 	}
 
 	it('sends what the page builds at run time to the site, and never another port', () => {
@@ -116,11 +120,27 @@ describe('a page that may stay blank', () => {
 		const script = window.document.createElement('script');
 		script.src = 'https://app.example.test:8089/chunk.js';
 		expect(script.src).toBe(`${HERE}/chunk.js`);
+		script.setAttribute('SRC', 'https://localhost:8089/other.js');
+		expect(script.src).toBe(`${HERE}/other.js`);
 		script.src = 'https://localhost:3001/remote.js';
 		expect(script.src).toBe('https://localhost:3001/remote.js');
 		window.eval(`new WebSocket('wss://' + location.hostname + ':8089/ws')`);
 		window.eval(`new WebSocket('wss://' + location.hostname + ':9000/ws')`);
 		expect(sockets).toEqual(['wss://site.example.net/ws', 'wss://site.example.net:9000/ws']);
+	});
+
+	it('notices a page that clears what it showed', async () => {
+		const { window, status, last } = load('<p>Loading</p>');
+		expect(status()).toMatchObject({ isBlank: false });
+		window.document.querySelector('p')!.remove();
+		await vi.waitFor(() => expect(last()).toMatchObject({ isBlank: true }), { timeout: 3_000 });
+	});
+
+	it('gives the page the failure of its own request', async () => {
+		const { window, fetch } = load();
+		const error = new Error('offline');
+		fetch.mockRejectedValue(error);
+		await expect(window.fetch('/api/startup')).rejects.toBe(error);
 	});
 
 	it('says which error came first', () => {
@@ -158,6 +178,7 @@ describe('a page that may stay blank', () => {
 
 	it.each([
 		['text', '<p>Hello</p>', false],
+		['text in an element without a box', '<b style="display: contents">Hello</b>', false],
 		['a control', '<button></button>', false],
 		['an empty shell', '<div id="root"><div></div></div>', true],
 	])('looks for something to see: %s', (_what, html, isBlank) => {

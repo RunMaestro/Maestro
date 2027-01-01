@@ -171,12 +171,12 @@ function isPageLoad(request: IncomingMessage): boolean {
 	return request.headers.accept?.startsWith('text/html') === true;
 }
 
-/** Fast settings: this runs for every load. A server can send HTML in parts, so that is not held. */
-function createCompressor(encoding: 'br' | 'gzip', isHtml: boolean) {
+/** Fast settings: this runs for every load. A server can send a page or JSON in parts, which then must not wait. */
+function createCompressor(encoding: 'br' | 'gzip', inParts: boolean) {
 	if (encoding === 'gzip')
-		return createGzip({ level: 4, flush: isHtml ? constants.Z_SYNC_FLUSH : undefined });
+		return createGzip({ level: 4, flush: inParts ? constants.Z_SYNC_FLUSH : undefined });
 	return createBrotliCompress({
-		flush: isHtml ? constants.BROTLI_OPERATION_FLUSH : undefined,
+		flush: inParts ? constants.BROTLI_OPERATION_FLUSH : undefined,
 		params: { [constants.BROTLI_PARAM_QUALITY]: 4 },
 	});
 }
@@ -694,8 +694,9 @@ export class LiveSites {
 			pageLoad && isHtml
 				? `<script src="${LIVE_SITE_PREFIX}/page.js" nonce="${nonce}"></script>`
 				: undefined;
+		const inParts = !/javascript|css/i.test(answer.headers['content-type'] ?? '');
 		const body = answer.pipe(createBodyRewriter(view.rewriter, tag));
-		(encoding ? body.pipe(createCompressor(encoding, isHtml)) : body).pipe(response);
+		(encoding ? body.pipe(createCompressor(encoding, inParts)) : body).pipe(response);
 	}
 
 	/** Where a redirect goes when it leaves the dev site. */

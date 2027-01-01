@@ -80,6 +80,17 @@ it('says nothing about errors of a page that shows something', async () => {
 	expect(screen.queryByRole('status')).toBeNull();
 });
 
+it('gives each new page its own time', async () => {
+	open();
+	status({ started: true });
+	await wait(1_500);
+	expect(screen.getByRole('status')).toBeInTheDocument();
+	status({ started: true });
+	expect(screen.queryByRole('status')).toBeNull();
+	await wait(1_500);
+	expect(screen.getByRole('status')).toBeInTheDocument();
+});
+
 it('forgets what the last page could not reach', () => {
 	open();
 	say({ type: 'unreachable', origin: 'https://api.example.test' });

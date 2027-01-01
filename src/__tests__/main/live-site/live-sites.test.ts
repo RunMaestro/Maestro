@@ -5,7 +5,7 @@
 
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { gunzipSync } from 'node:zlib';
+import { createGunzip, gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiveSites, PUBLIC_IDLE_MS, type LiveSiteOpenOptions } from '../../../main/live-site';
 import { PublicAddressError } from '../../../main/live-site/public-address';
@@ -420,6 +420,27 @@ describe('a public address', () => {
 		expect(page.headers).toMatchObject({ 'content-encoding': 'gzip', vary: 'Accept-Encoding' });
 		expect(page.headers).not.toHaveProperty('content-length');
 		expect(gunzipSync(page.body).toString()).toContain(`<a href="https://${HOST}/b">`);
+	});
+
+	it('passes on each part of a JSON stream when it comes', async () => {
+		devServer.removeAllListeners('request').on('request', (_request, response) => {
+			response.writeHead(200, { 'content-type': 'application/json-seq' });
+			response.write('{"ready":true}');
+		});
+		const site = await opened();
+		const [setCookie] = (await through(site.frameUrl)).headers['set-cookie']!;
+		const headers = { host: HOST, cookie: setCookie.split(';')[0], 'accept-encoding': 'gzip' };
+		const port = openPublicAddress.mock.calls.at(-1)![0];
+		const part = await new Promise((resolve, reject) => {
+			const request = httpRequest({ port, host: '127.0.0.1', headers }, (response) =>
+				response.pipe(createGunzip()).once('data', (data) => {
+					resolve(String(data));
+					request.destroy();
+				})
+			);
+			request.once('error', reject).end();
+		});
+		expect(part).toBe('{"ready":true}');
 	});
 
 	it('outlives a view that may come back, and answers nobody meanwhile', async () => {

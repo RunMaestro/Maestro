@@ -68,23 +68,34 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 	let sentStatus = '';
 	let timer = 0;
 	const MEDIA = /^(img|svg|canvas|video|iframe|object|embed|input|button|select|textarea)$/;
-	const isVisible = (element) => {
-		const box = element.getBoundingClientRect();
-		if (!box.width || !box.height) return false;
+	const hasSize = (box) => box.width > 0 && box.height > 0;
+	const isOpaque = (element) => {
+		// An element without a box of its own shows what is in it.
+		while (element && getComputedStyle(element).display === 'contents')
+			element = element.parentElement;
 		return (
+			!element ||
 			!element.checkVisibility ||
 			element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
 		);
 	};
+	const showsText = (node) => {
+		if (node.nodeType !== 3 || !node.data.trim()) return false;
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		return hasSize(range.getBoundingClientRect()) && isOpaque(node.parentElement);
+	};
 	const hasContent = (root) => {
 		for (const element of root.querySelectorAll('*')) {
 			if (element.shadowRoot && hasContent(element.shadowRoot)) return true;
-			const shows =
+			const isMedia =
 				MEDIA.test(element.localName) ||
 				// Its closed shadow root cannot be read.
-				(!element.shadowRoot && element.localName.includes('-') && customElements.get(element.localName)) ||
-				[...element.childNodes].some((node) => node.nodeType === 3 && node.data.trim());
-			if (shows && isVisible(element)) return true;
+				(!element.shadowRoot &&
+					element.localName.includes('-') &&
+					customElements.get(element.localName));
+			if (isMedia && hasSize(element.getBoundingClientRect()) && isOpaque(element)) return true;
+			if ([...element.childNodes].some(showsText)) return true;
 		}
 		return false;
 	};
@@ -161,6 +172,8 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 	}
 	post({ type: 'status', started: true, isBlank: true, isLoading: true, files: 0, waiting: '', problem });
 	watchStatus();
+	// An app can also show something and then clear it.
+	new MutationObserver(watchStatus).observe(document, { childList: true, subtree: true });
 
 	// A URL built at run time can still name the dev server as its own computer knows it.
 	const unreachable = new Set();
@@ -217,21 +230,22 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 		let request = input;
 		if (moved(given, url)) request = input instanceof Request ? new Request(url, input) : url;
 		const response = originalFetch.call(window, request, init);
-		if (url) {
-			pending.add(url);
-			response.then(
-				({ status }) => {
-					pending.delete(url);
-					reportRefusal(url, status);
-				},
-				() => pending.delete(url)
-			);
-		}
-		if (url && url.origin !== location.origin && url.protocol.startsWith('http'))
-			response.catch((error) => {
-				if (error instanceof TypeError) reportUnreachable(url);
-			});
-		return response;
+		if (!url) return response;
+		pending.add(url);
+		// The page gets this promise, so a failure that it does not handle is still reported.
+		return response.then(
+			(answer) => {
+				pending.delete(url);
+				reportRefusal(url, answer.status);
+				return answer;
+			},
+			(error) => {
+				pending.delete(url);
+				const isOther = url.origin !== location.origin && url.protocol.startsWith('http');
+				if (isOther && error instanceof TypeError) reportUnreachable(url);
+				throw error;
+			}
+		);
 	};
 	const originalOpen = XMLHttpRequest.prototype.open;
 	XMLHttpRequest.prototype.open = function (method, target, ...rest) {
@@ -265,15 +279,24 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 		['HTMLLinkElement', 'href'],
 		['HTMLImageElement', 'src'],
 	]) {
-		const property = Object.getOwnPropertyDescriptor(window[type].prototype, name);
-		Object.defineProperty(window[type].prototype, name, {
+		const { prototype } = window[type];
+		const property = Object.getOwnPropertyDescriptor(prototype, name);
+		const { setAttribute } = prototype;
+		const toSite = (value) => {
+			// Only a full address can name the dev server. An image can be megabytes of data: URL.
+			const url = /^\s*(https?:)?\/\//i.test(value) ? resolve(value) : null;
+			return url && moved(value, url) ? url.href : value;
+		};
+		Object.defineProperty(prototype, name, {
 			...property,
 			set(value) {
-				// Only a full address can name the dev server. An image can be megabytes of data: URL.
-				const url = /^\s*(https?:)?\/\//i.test(value) ? resolve(value) : null;
-				property.set.call(this, url && moved(value, url) ? url.href : value);
+				property.set.call(this, toSite(value));
 			},
 		});
+		prototype.setAttribute = function (attribute, value) {
+			const isAddress = String(attribute).toLowerCase() === name;
+			setAttribute.call(this, attribute, isAddress ? toSite(value) : value);
+		};
 	}
 
 	// Most other sites refuse to be framed, so a link to one opens in the stream.

@@ -124,6 +124,9 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 		const [silent, setSilent] = useState(false);
 		const [status, setStatus] = useState(NEW_PAGE);
 		const [isBlankLong, setBlankLong] = useState(false);
+		const [pageCount, setPageCount] = useState(0);
+		/** Maestro asked for a page that has not started. Its wait counts from the request. */
+		const isRequested = useRef(true);
 		const [isAddressSeen, setAddressSeen] = useState(() => seenAddresses.has(site.frameOrigin));
 		const [error, setError] = useState<string | null>(null);
 		const lastReport = useRef(0);
@@ -147,7 +150,11 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 					onPathChange(site.siteOrigin, message.path);
 					if (!addressFocused.current) setAddress(site.siteOrigin + message.path);
 				} else if (message.type === 'status') {
-					if (message.started) setUnreachable([]);
+					if (message.started) {
+						setUnreachable([]);
+						if (!isRequested.current) setPageCount((count) => count + 1);
+						isRequested.current = false;
+					}
 					setStatus(message);
 				} else if (message.type === 'unreachable') {
 					setUnreachable((origins) =>
@@ -173,7 +180,7 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 			if (!status.isBlank) return;
 			const timer = window.setTimeout(() => setBlankLong(true), BLANK_GRACE_MS);
 			return () => window.clearTimeout(timer);
-		}, [status.isBlank]);
+		}, [status.isBlank, pageCount]);
 
 		const send = useCallback(
 			(message: LiveSiteViewMessage) =>
@@ -187,6 +194,8 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 			(path: string) => {
 				requestedPath.current = path;
 				setStatus(NEW_PAGE);
+				isRequested.current = true;
+				setPageCount((count) => count + 1);
 				if (frame.current) frame.current.src = site.frameOrigin + path;
 			},
 			[site.frameOrigin]
