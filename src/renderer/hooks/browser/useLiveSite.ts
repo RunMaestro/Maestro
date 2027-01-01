@@ -14,6 +14,8 @@ export type LiveSiteFallback =
 	| 'unreachable'
 	/** The page went to another site. */
 	| 'left'
+	/** The page that left is now on a site outside the host, where Live cannot work. */
+	| 'away'
 	/** The tab is on another local address than the one the user opened. */
 	| 'moved'
 	/** The user chose the stream. */
@@ -123,8 +125,12 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 
 	useEffect(() => {
 		if (streamed) {
-			const offersLive = streamed !== 'moved' || mayBeLocal(latest.current.tab.url);
-			setState({ kind: 'stream', fallback: offersLive ? streamed : null });
+			const isOutside = streamed === 'moved' && !mayBeLocal(latest.current.tab.url);
+			const hasLeft = streamedTabs.get(tab.id)?.reason === 'left';
+			setState({
+				kind: 'stream',
+				fallback: !isOutside ? streamed : hasLeft ? 'away' : null,
+			});
 			const at = path.current;
 			path.current = null;
 			// Show the page the user was on, not the one the host's copy is still on.

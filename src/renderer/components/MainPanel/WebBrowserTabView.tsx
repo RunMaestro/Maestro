@@ -10,6 +10,7 @@ import { RemoteBrowserTabView, type RemoteBrowserTabViewProps } from './RemoteBr
 const FALLBACK_NOTICE: Record<LiveSiteFallback, string | null> = {
 	chosen: null,
 	left: 'This site sent you to another address, which cannot be shown live. A login here stays on the host.',
+	away: 'Streaming: this page is not on the host. A login here stays on the host.',
 	moved: 'This tab moved to another address on the host. Choose Live to load it on this device.',
 	'not-running':
 		'Nothing answers at this address on the host. Start the dev server, then choose Live.',
@@ -66,7 +67,7 @@ export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserT
 				tab={streamTab}
 				onUpdateTab={updateStreamTab}
 				ref={ref}
-				viewSwitch={state.fallback && viewSwitch}
+				viewSwitch={state.fallback && state.fallback !== 'away' && viewSwitch}
 				notice={notice && <BrowserViewNotice theme={theme}>{notice}</BrowserViewNotice>}
 			/>
 		);

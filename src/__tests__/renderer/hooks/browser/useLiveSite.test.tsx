@@ -104,6 +104,11 @@ describe('useLiveSite', () => {
 		expect(result.current.streamTab.requestedUrl).toBe('https://login.example.com/');
 		act(() => result.current.updateStreamTab(tab.id, { requestedUrl: undefined }));
 		expect(result.current.streamTab.requestedUrl).toBeUndefined();
+		// The reason stays once the host's tab is on the other site, and for the way back.
+		rerender({ tab: { ...tab, url: 'https://login.example.com/' } });
+		expect(result.current.state).toEqual({ kind: 'stream', fallback: 'away' });
+		rerender({ tab });
+		expect(result.current.state).toEqual({ kind: 'stream', fallback: 'left' });
 	});
 
 	it('streams the page the user was on, and uses the stream for Design Mode', async () => {
