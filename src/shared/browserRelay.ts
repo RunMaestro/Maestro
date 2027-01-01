@@ -88,6 +88,8 @@ export interface BrowserRelayFrame {
 	canGoBack: boolean;
 	canGoForward: boolean;
 	isLoading: boolean;
+	/** False while the desktop app shows the tab itself: the page then has the width of that window. */
+	offscreen?: boolean;
 	/** What a client needs to script the page. Missing from a host that predates it. */
 	page?: BrowserRelayPageFacts;
 	/** Names this picture. A client that sends it back is spared the same picture again. */

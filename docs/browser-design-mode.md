@@ -148,6 +148,7 @@ The viewport control sits in the address bar, left of the Design Mode button. It
 - **A tab wider than the preset.** The page keeps its size and sits in the middle, with the tab's background on both sides.
 - **A tab narrower than the preset.** The page keeps the preset's width and is scaled down to fit the tab. It looks smaller, but it still lays out at the preset's width.
 - **One preset for each tab.** The preset belongs to the browser tab, not to Design Mode. It works with Design Mode off, it is saved with the tab, and it is still set after a restart.
+- **In the web interface.** Each browser can choose its own width for a tab, which does not change the desktop app. See [the full site on a phone](/remote-control#see-the-full-site-on-a-phone).
 - **With Design Mode.** The outline, the drag box, and the screenshots line up with the page as you see it, scaled or not. The sizes in the labels and on the cards are page pixels, so they do not change when the page is scaled down.
 
 To set a preset from the keyboard, open the command palette (`Cmd+K` / `Ctrl+K`) while a browser tab is open in front and run **Browser: Viewport Fit**, **Browser: Viewport Desktop (1440)**, **Browser: Viewport Laptop (1280)**, **Browser: Viewport Tablet (768)**, or **Browser: Viewport Phone (390)**.

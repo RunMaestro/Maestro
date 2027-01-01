@@ -484,6 +484,14 @@ Maestro picks the live page for you when it can. The **Live / Stream** switch in
 
 Maestro tells you above the page why it streams a dev site. A page that is not on the computer itself, which includes a dev site opened by its network address, is streamed without a message.
 
+### See the full site on a phone
+
+The [viewport control](/browser-design-mode#viewport-presets) in the tab's toolbar sets how wide the page is laid out. Choose **Desktop** to see the full desktop site on a phone, scaled to fit. It works in Live and in Stream.
+
+To read a page that is shown small, use **Stream** and zoom in with two fingers. Drag with one finger to move around; at the edge of the picture, the drag scrolls the page. Taps and typing work at any zoom. Zoom is off in Design Mode, and a live page cannot be zoomed.
+
+Your choice stays in your browser: it does not change the tab in the desktop app or in another browser. Until you choose, you see the width saved on the tab. While the desktop app has the same tab open, the stream shows the width it has there, and Maestro says so.
+
 **What to expect from a live page**
 
 - It is a second copy of the page, in your browser. It has its own login and storage. Agents and Design Mode use the copy on the computer, so Design Mode switches the tab to Stream.

@@ -7,8 +7,8 @@
  * need the same math; this is the one copy.
  *
  * The transform is `translate(x, y) scale(zoom)` with a CENTER origin, so the
- * offset is measured from the container's center. Zooming about a point keeps
- * that point fixed on screen: `offset' = p - s * (p - offset)`.
+ * offset is measured from the container's center (see `utils/panZoom`, which owns
+ * the math).
  *
  * The wheel listener is native and non-passive on purpose. React registers
  * `onWheel` as passive, so `preventDefault()` there is ignored, and a trackpad
@@ -18,12 +18,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
+import { FITTED_VIEW, zoomViewAbout, type PanZoomView } from '../../utils/panZoom';
 
-export interface PanZoomView {
-	zoom: number;
-	x: number;
-	y: number;
-}
+export type { PanZoomView };
 
 export interface UsePanZoomOptions {
 	minZoom?: number;
@@ -62,22 +59,20 @@ const PINCH_SENSITIVITY = 0.01;
 /** One zoom-button or keyboard step. */
 const ZOOM_STEP = 1.25;
 
-const FITTED: PanZoomView = { zoom: 1, x: 0, y: 0 };
-
 export function usePanZoom({
 	minZoom = DEFAULT_MIN_ZOOM,
 	maxZoom = DEFAULT_MAX_ZOOM,
 	resetKey,
 }: UsePanZoomOptions = {}): UsePanZoomReturn {
 	const containerRef = useRef<HTMLDivElement>(null);
-	const [view, setView] = useState<PanZoomView>(FITTED);
+	const [view, setView] = useState<PanZoomView>(FITTED_VIEW);
 	const [dragging, setDragging] = useState(false);
 	const dragStart = useRef({ x: 0, y: 0, offsetX: 0, offsetY: 0 });
 	const viewRef = useRef(view);
 	viewRef.current = view;
 
 	useEffect(() => {
-		setView(FITTED);
+		setView(FITTED_VIEW);
 		// A drag begun on the previous image must not carry over to the new one.
 		setDragging(false);
 	}, [resetKey]);
@@ -85,11 +80,7 @@ export function usePanZoom({
 	/** Scale by `factor` about (cx, cy), measured from the container center. */
 	const zoomAt = useCallback(
 		(factor: number, cx = 0, cy = 0) => {
-			setView((v) => {
-				const zoom = Math.min(maxZoom, Math.max(minZoom, v.zoom * factor));
-				const s = zoom / v.zoom;
-				return { zoom, x: cx - s * (cx - v.x), y: cy - s * (cy - v.y) };
-			});
+			setView((v) => zoomViewAbout(v, factor, { x: cx, y: cy }, { min: minZoom, max: maxZoom }));
 		},
 		[minZoom, maxZoom]
 	);
@@ -139,7 +130,7 @@ export function usePanZoom({
 
 	const zoomIn = useCallback(() => zoomAt(ZOOM_STEP), [zoomAt]);
 	const zoomOut = useCallback(() => zoomAt(1 / ZOOM_STEP), [zoomAt]);
-	const fitToView = useCallback(() => setView(FITTED), []);
+	const fitToView = useCallback(() => setView(FITTED_VIEW), []);
 	const panBy = useCallback((dx: number, dy: number) => {
 		setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
 	}, []);
@@ -148,7 +139,7 @@ export function usePanZoom({
 		containerRef,
 		zoom: view.zoom,
 		offset: { x: view.x, y: view.y },
-		fitted: view.zoom === FITTED.zoom && view.x === FITTED.x && view.y === FITTED.y,
+		fitted: view.zoom === FITTED_VIEW.zoom && view.x === FITTED_VIEW.x && view.y === FITTED_VIEW.y,
 		dragging,
 		transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
 		onMouseDown,
