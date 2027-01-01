@@ -278,6 +278,7 @@ export function Goals({
 }) {
 	const { mergingId, busy, mergeError, mergeWarning, mergedIds, handleMergeReviewed } =
 		useMergeReviewed();
+	const [expandedGoals, setExpandedGoals] = useState<Record<string, boolean>>({});
 	if (goals.length === 0) return null;
 	const nameById = new Map(sessions.map((session) => [session.id, session.name]));
 
@@ -303,6 +304,14 @@ export function Goals({
 							: `${goal.done}/${goal.total} done`;
 					const pct =
 						goal.total > 0 ? Math.min(100, Math.round((goal.done / goal.total) * 100)) : 0;
+					const isExpanded = !!expandedGoals[goal.id];
+					const doneTasks = goal.tasks.filter((t) => t.status === 'done' || t.status === 'skipped');
+					const activeTasks = goal.tasks.filter(
+						(t) => t.status !== 'done' && t.status !== 'skipped'
+					);
+					const shouldFoldDone =
+						!isExpanded && goal.tasks.length > 4 && activeTasks.length > 0 && doneTasks.length > 1;
+					const visibleTasks = shouldFoldDone ? activeTasks : goal.tasks;
 					return (
 						<article key={goal.id} className="pnl-card pnl-goal">
 							<div className="pnl-card-head">
@@ -326,7 +335,7 @@ export function Goals({
 								</div>
 							)}
 							<ul className="pnl-goal-tasks">
-								{goal.tasks.map((task) => {
+								{visibleTasks.map((task) => {
 									const agentName = task.agentId ? nameById.get(task.agentId) : undefined;
 									const canJump = !!task.agentId && nameById.has(task.agentId);
 									const isMerged = task.merged || (task.runId ? mergedIds[task.runId] : false);
@@ -335,40 +344,68 @@ export function Goals({
 										task.canMergeReviewed &&
 										!!task.runId &&
 										typeof window.maestro.pianola.mergeReviewed === 'function';
+									const hasMeta = !!agentName || isMerged || canMerge || canJump;
 									return (
 										<li key={task.id} className="pnl-goal-task">
-											<span className="pnl-pill" data-tone={GOAL_TASK_TONE[task.status]}>
-												{GOAL_TASK_LABEL[task.status]}
-											</span>
-											<span className="pnl-goal-task-title">{task.title}</span>
-											{agentName && <span className="pnl-meta pnl-truncate">{agentName}</span>}
-											{isMerged && (
-												<span className="pnl-pill" data-tone="on">
-													Merged
+											<div className="pnl-goal-task-top">
+												<span className="pnl-pill" data-tone={GOAL_TASK_TONE[task.status]}>
+													{GOAL_TASK_LABEL[task.status]}
 												</span>
-											)}
-											{canMerge && (
-												<PnlButton
-													kind="primary"
-													disabled={busy}
-													onClick={() => void handleMergeReviewed(task.runId!)}
-												>
-													{mergingId === task.runId ? 'Merging...' : 'Merge reviewed'}
-												</PnlButton>
-											)}
-											{canJump && (
-												<button
-													type="button"
-													className="pnl-link pnl-goal-jump"
-													onClick={() => onOpen(task.agentId!, task.tabId)}
-												>
-													Open
-												</button>
+												<span className="pnl-goal-task-title">{task.title}</span>
+											</div>
+											{hasMeta && (
+												<div className="pnl-goal-task-meta">
+													{agentName && <span className="pnl-meta pnl-truncate">{agentName}</span>}
+													<span className="pnl-actions ml-auto">
+														{isMerged && (
+															<span className="pnl-pill" data-tone="on">
+																Merged
+															</span>
+														)}
+														{canMerge && (
+															<PnlButton
+																kind="primary"
+																disabled={busy}
+																onClick={() => void handleMergeReviewed(task.runId!)}
+															>
+																{mergingId === task.runId ? 'Merging...' : 'Merge reviewed'}
+															</PnlButton>
+														)}
+														{canJump && (
+															<button
+																type="button"
+																className="pnl-link pnl-goal-jump"
+																onClick={() => onOpen(task.agentId!, task.tabId)}
+															>
+																Open
+															</button>
+														)}
+													</span>
+												</div>
 											)}
 										</li>
 									);
 								})}
 							</ul>
+							{(shouldFoldDone ||
+								(isExpanded &&
+									goal.tasks.length > 4 &&
+									activeTasks.length > 0 &&
+									doneTasks.length > 1)) && (
+								<div className="mt-2">
+									<PnlButton
+										kind="quiet"
+										className="-ml-2"
+										onClick={() =>
+											setExpandedGoals((prev) => ({ ...prev, [goal.id]: !isExpanded }))
+										}
+									>
+										{isExpanded
+											? 'Hide completed steps'
+											: `Show ${doneTasks.length} completed ${doneTasks.length === 1 ? 'step' : 'steps'}`}
+									</PnlButton>
+								</div>
+							)}
 						</article>
 					);
 				})}

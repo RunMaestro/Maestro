@@ -1524,4 +1524,99 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 			engine.store.close();
 		}
 	});
+
+	it('filters MemoryStore.list in SQL by state/category, keeps pinned first past limit, and prunes stale OMP artifact failures', async () => {
+		const dir = makeTempDir();
+		const engine = new MemoryEngine(dir);
+		try {
+			await engine.request({ action: 'configure', config: { enabled: true } });
+
+			// Pin an older preference, then add newer project notes past a small limit.
+			const pinnedPref = (await engine.request({
+				action: 'remember',
+				text: 'Older pinned preference that must always surface first.',
+				kind: 'preference',
+			})) as { id: string };
+			await engine.request({ action: 'pin', id: pinnedPref.id, pinned: true });
+
+			for (let i = 0; i < 8; i++) {
+				await engine.request({
+					action: 'remember',
+					text: `Newer project note number ${i} about build layout.`,
+					kind: 'project',
+				});
+			}
+
+			// Add a proposed (agent-authored) memory.
+			const proposed = (await engine.request({
+				action: 'remember',
+				text: 'Unverified agent suggestion that should stay out of active view.',
+				kind: 'preference',
+				actor: 'agent',
+			})) as { id: string };
+
+			const activeOnly = (await engine.request({
+				action: 'list',
+				includeProposed: false,
+				limit: 3,
+			})) as Array<{ id: string; pinned: boolean }>;
+			expect(activeOnly).toHaveLength(3);
+			expect(activeOnly[0]?.id).toBe(pinnedPref.id);
+			expect(activeOnly.map((m) => m.id)).not.toContain(proposed.id);
+
+			const prefsOnly = (await engine.request({
+				action: 'list',
+				includeProposed: false,
+				category: 'preference',
+				limit: 10,
+			})) as Array<{ id: string }>;
+			expect(prefsOnly.map((m) => m.id)).toEqual([pinnedPref.id]);
+
+			const pinnedOnly = (await engine.request({
+				action: 'list',
+				includeProposed: false,
+				category: 'pinned',
+				limit: 5,
+			})) as Array<{ id: string }>;
+			expect(pinnedOnly.map((m) => m.id)).toEqual([pinnedPref.id]);
+
+			const status = (await engine.request({ action: 'status' })) as {
+				progress: { activeMemories?: number; proposedMemories?: number };
+			};
+			expect(status.progress.activeMemories).toBe(9);
+			expect(status.progress.proposedMemories).toBe(1);
+
+			// Seed a stale failed OMP changes.jsonl source and verify reopening prunes it cleanly.
+			engine.store.upsertSource({
+				id: 'stale-omp-changes',
+				provider: 'omp',
+				root: dir,
+				host: 'local',
+				sessionId: 'changes.jsonl',
+				projectPath: '',
+				projectId: 'unattributed',
+				filePath: path.join(dir, 'agent', 'sessions', 'proj', 'sess-1', 'changes.jsonl'),
+				revision: '1:1',
+				size: 10,
+				modifiedAt: Date.now(),
+				userId: engine.store.config().userId,
+				authorship: 'unknown',
+				cursor: 0,
+				state: 'failed',
+				error: 'Historical project metadata is unavailable within the 1 MiB discovery prefix',
+			});
+			engine.store.set('memoryV2PruneOmpArtifactsVersion', 0);
+		} finally {
+			await engine.drain();
+			engine.store.close();
+		}
+
+		const reopened = new MemoryEngine(dir);
+		try {
+			expect(reopened.store.source('stale-omp-changes')).toBeNull();
+		} finally {
+			await reopened.drain();
+			reopened.store.close();
+		}
+	});
 });

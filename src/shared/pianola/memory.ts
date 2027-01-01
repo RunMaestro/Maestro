@@ -160,6 +160,8 @@ export interface MemoryProgress {
 	excluded: number;
 	pending: number;
 	memories: number;
+	activeMemories?: number;
+	proposedMemories?: number;
 	inputTokens: number;
 	outputTokens: number;
 	reservedTokens: number;
@@ -229,6 +231,7 @@ export interface MemoryTransportEligibility {
 	kind: 'never-submitted' | 'cached-complete';
 	evidence: MemoryTransportEvidence;
 }
+export type MemoryListCategory = 'all' | 'preference' | 'decision' | 'project' | 'pinned';
 export type MemoryRequest =
 	| { action: 'status' }
 	| { action: 'transport-status' | 'transport-fence' | 'transport-drain' }
@@ -239,7 +242,14 @@ export type MemoryRequest =
 	| { action: 'start' | 'pause' | 'resume' | 'retry' }
 	| { action: 'sources' }
 	| { action: 'recall'; query: MemoryRecall }
-	| { action: 'list'; projectPath?: string; includeHistory?: boolean }
+	| {
+			action: 'list';
+			projectPath?: string;
+			includeHistory?: boolean;
+			includeProposed?: boolean;
+			category?: MemoryListCategory;
+			limit?: number;
+	  }
 	| { action: 'evidence'; id: string }
 	| { action: 'remember'; text: string; projectPath?: string; kind?: MemoryKind; actor?: 'agent' }
 	| { action: 'correct'; id: string; text: string; projectPath?: string; actor?: 'agent' }

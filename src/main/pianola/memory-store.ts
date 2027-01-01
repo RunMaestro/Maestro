@@ -13,6 +13,7 @@ import path from 'node:path';
 import type {
 	ContextualMemory,
 	MemoryConfig,
+	MemoryListCategory,
 	MemoryProgress,
 	MemoryRecallIntent,
 	MemorySource,
@@ -363,6 +364,23 @@ export class MemoryStore {
 					DROP TABLE IF EXISTS relationships;
 				`);
 				this.set('memoryV2CleanupVersion', 1);
+			})();
+		}
+
+		// Remove stale failed OMP sidecar rows (`changes.jsonl` and nested subagent files) discovered before depth filtering.
+		if (this.get<number>('memoryV2PruneOmpArtifactsVersion') !== 1) {
+			this.db.transaction(() => {
+				this.db.exec(`
+					DELETE FROM sources
+					WHERE state = 'failed'
+						AND json_extract(data, '$.provider') = 'omp'
+						AND (
+							json_extract(data, '$.filePath') LIKE '%\\changes.jsonl'
+							OR json_extract(data, '$.filePath') LIKE '%/changes.jsonl'
+							OR json_extract(data, '$.error') = 'Historical project metadata is unavailable within the 1 MiB discovery prefix'
+						);
+				`);
+				this.set('memoryV2PruneOmpArtifactsVersion', 1);
 			})();
 		}
 
@@ -984,20 +1002,53 @@ export class MemoryStore {
 		return rows.map((r) => JSON.parse(r.data) as ContextualMemory);
 	}
 
-	list(userId: string, projectId?: string | null, includeHistory = false): ContextualMemory[] {
-		const stateClause = includeHistory ? '' : "AND state != 'superseded'";
+	list(
+		userId: string,
+		projectId?: string | null,
+		options:
+			| boolean
+			| {
+					includeHistory?: boolean;
+					includeProposed?: boolean;
+					category?: MemoryListCategory;
+					limit?: number;
+			  } = false
+	): ContextualMemory[] {
+		const opts = typeof options === 'boolean' ? { includeHistory: options } : options;
+		const includeHistory = opts.includeHistory ?? false;
+		const includeProposed = opts.includeProposed ?? true;
+		const category = opts.category ?? 'all';
+		const limit = Math.min(Math.max(Math.floor(opts.limit ?? 300), 1), 1000);
+
+		const stateClause = includeHistory
+			? ''
+			: includeProposed
+				? "AND state != 'superseded'"
+				: "AND state IN ('current', 'contested')";
+
+		let categoryClause = '';
+		if (category === 'pinned') {
+			categoryClause = 'AND pinned = 1';
+		} else if (category === 'preference') {
+			categoryClause = "AND kind IN ('preference', 'commitment')";
+		} else if (category === 'decision') {
+			categoryClause = "AND kind = 'decision'";
+		} else if (category === 'project') {
+			categoryClause = "AND kind IN ('project', 'context', 'episode')";
+		}
+
 		const rows = (
 			projectId
 				? this.db
 						.prepare(
-							`SELECT data FROM memories WHERE user_id = ? AND excluded = 0 AND project_id IN ('', ?) ${stateClause} ORDER BY id DESC LIMIT 300`
+							`SELECT data FROM memories WHERE user_id = ? AND excluded = 0 AND project_id IN ('', ?) ${stateClause} ${categoryClause} ORDER BY pinned DESC, id DESC LIMIT ?`
 						)
-						.all(userId, projectId)
+						.all(userId, projectId, limit)
 				: this.db
 						.prepare(
-							`SELECT data FROM memories WHERE user_id = ? AND excluded = 0 ${stateClause} ORDER BY id DESC LIMIT 300`
+							`SELECT data FROM memories WHERE user_id = ? AND excluded = 0 ${stateClause} ${categoryClause} ORDER BY pinned DESC, id DESC LIMIT ?`
 						)
-						.all(userId)
+						.all(userId, limit)
 		) as Array<{ data: string }>;
 		const parsed = rows.map((r) => JSON.parse(r.data) as ContextualMemory);
 		return parsed.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.learnedAt - a.learnedAt);
@@ -1196,11 +1247,15 @@ export class MemoryStore {
 			excluded: number | null;
 			pending: number | null;
 		};
-		const memCount = (
-			this.db
-				.prepare("SELECT COUNT(*) n FROM memories WHERE excluded = 0 AND state != 'superseded'")
-				.get() as { n: number }
-		).n;
+		const memCounts = this.db
+			.prepare(
+				`SELECT
+					SUM(CASE WHEN excluded = 0 AND state != 'superseded' THEN 1 ELSE 0 END) total,
+					SUM(CASE WHEN excluded = 0 AND state IN ('current', 'contested') THEN 1 ELSE 0 END) active,
+					SUM(CASE WHEN excluded = 0 AND state = 'proposed' THEN 1 ELSE 0 END) proposed
+				FROM memories`
+			)
+			.get() as { total: number | null; active: number | null; proposed: number | null };
 		const usage = this.usage();
 		return {
 			running,
@@ -1214,7 +1269,9 @@ export class MemoryStore {
 			failed: counts.failed ?? 0,
 			excluded: counts.excluded ?? 0,
 			pending: counts.pending ?? 0,
-			memories: memCount,
+			memories: memCounts.total ?? 0,
+			activeMemories: memCounts.active ?? 0,
+			proposedMemories: memCounts.proposed ?? 0,
 			inputTokens: usage.inputTokens,
 			outputTokens: usage.outputTokens,
 			reservedTokens: this.reservedTokensCount,

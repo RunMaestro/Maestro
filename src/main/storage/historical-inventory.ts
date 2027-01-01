@@ -510,11 +510,18 @@ export async function* discoverHistoricalSources(
 				: root.provider === 'omp'
 					? 'agent/sessions'
 					: 'sessions';
-	for await (const file of walk(path.join(account, subtree), policy)) {
+	const walkRoot = path.join(account, subtree);
+	for await (const file of walk(walkRoot, policy)) {
 		if (!file.endsWith('.jsonl')) continue;
 		if (root.provider === 'codex' && !path.basename(file).startsWith('rollout-')) continue;
 		if (root.provider === 'copilot-cli' && path.basename(file) !== 'events.jsonl') continue;
 		if (root.provider === 'grok' && path.basename(file) !== 'chat_history.jsonl') continue;
+		if (root.provider === 'omp') {
+			// OMP user transcripts live at `agent/sessions/<cwd-slug>/<timestamp>_<sessionId>.jsonl`.
+			// Nested `<cwd-slug>/<sessionId>/*.jsonl` files are subagent logs and `changes.jsonl` undo logs.
+			const relParts = path.relative(walkRoot, file).split(/[\\/]/).filter(Boolean);
+			if (relParts.length !== 2 || path.basename(file) === 'changes.jsonl') continue;
+		}
 		const knownProject = policy.projectForFile(file);
 		if (knownProject && (await policy.excludesProject(knownProject))) continue;
 		try {

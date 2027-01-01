@@ -310,9 +310,9 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		state.kind === 'watching' || state.kind === 'signed-out' || state.kind === 'partly';
 	const did = [
 		activity.byRules > 0 ? `${activity.byRules} answered by rules` : '',
-		activity.judged > 0 ? `${activity.judged} answered by the judge` : '',
+		activity.judged > 0 ? `${activity.judged} answered automatically` : '',
 		activity.undelivered > 0 ? `${activity.undelivered} not delivered` : '',
-		activity.ignored > 0 ? `${activity.ignored} left alone by a rule` : '',
+		activity.ignored > 0 ? `${activity.ignored} skipped by rule` : '',
 	].filter(Boolean);
 
 	// Starting again would fail the same way until the file is repaired.
@@ -353,7 +353,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 				? 'All clear. Pianola is handling routine turns automatically.'
 				: 'Nothing needs you.';
 	const included = [
-		`${overview.agentCount} ${overview.agentCount === 1 ? 'agent' : 'agents'} included`,
+		`${overview.agentCount} ${overview.agentCount === 1 ? 'agent' : 'agents'}`,
 		...(coverage.leftOut.length > 0 ? [`${coverage.leftOut.length} left out`] : []),
 		...(coverage.mode === 'everything' && coverage.seenOnly.length > 0
 			? [`${coverage.seenOnly.length} on another machine`]
@@ -427,7 +427,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 				<details id="pnl-sec-coverage" className="pnl-who min-w-0 flex-1">
 					<summary>
 						<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-						<span>Watching: {included}</span>
+						<span>Watching {included}</span>
 					</summary>
 					<WatchList
 						theme={theme}
@@ -727,10 +727,12 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 									!readError && (
 										<div className="pnl-offer">
 											<p>
-												Answers only where your rules or judge allow. Switch to Autopilot to keep
-												agents moving.
+												Pianola is only watching right now. Turn on Autopilot to handle routine
+												questions automatically.
 											</p>
-											<PnlButton onClick={() => setOffering(true)}>Turn on Autopilot</PnlButton>
+											<PnlButton kind="primary" onClick={() => setOffering(true)}>
+												Turn on Autopilot
+											</PnlButton>
 										</div>
 									)}
 								<div id="pnl-sec-needs">

@@ -754,26 +754,26 @@ export function NeedsYou({
 		<Section
 			title={`Needs your decision (${entries.length})`}
 			action={
-				<div className="pnl-actions">
-					{entries.length > 1 && (
-						<span className="pnl-meta pnl-kbd-hint" aria-hidden="true">
-							j/k navigate · o open
-						</span>
-					)}
-					{earlierIds.length >= 2 && (
+				earlierIds.length >= 2 ? (
+					<div className="pnl-actions">
 						<PnlButton
 							kind="quiet"
 							onClick={() => void changePianolaAttention({ dismissMany: earlierIds })}
 						>
 							Dismiss {earlierIds.length} pre-existing
 						</PnlButton>
-					)}
-				</div>
+					</div>
+				) : undefined
 			}
 		>
 			<ul className="pnl-only" onKeyDown={onInboxKeyDown}>
 				{entries.map((entry) => {
 					const badge = entryBadge(entry);
+					const redundantTaskLine =
+						entry.type === 'task' && /^(?:failed|waits for your review)$/i.test(entry.line.trim());
+					const displayLine = redundantTaskLine
+						? (entry.task.agentName ?? entry.task.programTitle ?? '')
+						: entry.line;
 					return (
 						<li
 							key={entry.key}
@@ -790,6 +790,7 @@ export function NeedsYou({
 									type="button"
 									className="pnl-line"
 									data-tone={badge.tone}
+									data-task={redundantTaskLine ? 'true' : undefined}
 									onClick={() => selectEntry(entry.key)}
 								>
 									<Dot tone={badge.tone} />
@@ -797,7 +798,7 @@ export function NeedsYou({
 										{badge.label}
 									</span>
 									<strong>{entry.name}</strong>
-									<span>{entry.line}</span>
+									{displayLine && <span>{displayLine}</span>}
 									{entry.since > 0 && (
 										<span className="pnl-meta">{formatRelativeTime(entry.since)}</span>
 									)}

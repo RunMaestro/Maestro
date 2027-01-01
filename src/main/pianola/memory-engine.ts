@@ -800,7 +800,12 @@ export class MemoryEngine {
 				const projectId = req.projectPath
 					? await historicalProjectIdentity(req.projectPath)
 					: undefined;
-				return this.store.list(config.userId, projectId, req.includeHistory ?? false);
+				return this.store.list(config.userId, projectId, {
+					includeHistory: req.includeHistory ?? false,
+					includeProposed: req.includeProposed ?? true,
+					category: req.category ?? 'all',
+					limit: req.limit ?? 300,
+				});
 			}
 			case 'recall':
 				return this.recall(req.query);
