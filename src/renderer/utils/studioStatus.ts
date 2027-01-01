@@ -45,9 +45,8 @@ export const STUDIO_TONE_WORDS: Record<StudioTone, string> = {
 	ready: 'Ready',
 };
 
-/** True when a tab has at least one completed assistant answer as its latest turn. */
-export function tabHasCompletedReply(session: Session, tab: Session['aiTabs'][number]): boolean {
-	if (session.deferredContent?.tabIds.includes(tab.id)) return true;
+/** True when a tab's loaded logs have a completed assistant answer as its latest turn. */
+export function tabHasCompletedReply(_session: Session, tab: Session['aiTabs'][number]): boolean {
 	for (let i = tab.logs.length - 1; i >= 0; i -= 1) {
 		const source = tab.logs[i]?.source;
 		if (source === 'stdout' || source === 'ai') return true;
@@ -72,10 +71,13 @@ export function studioHeaderTone(
 	session: Session,
 	activeTab: Session['aiTabs'][number] | null,
 	isAutoMode: boolean,
-	batchErrorPaused: boolean
+	batchErrorPaused: boolean,
+	isAutoRunResuming = false
 ): StudioTone {
 	if (session.state === 'waiting_input') return 'waiting';
+	if (batchErrorPaused && isAutoRunResuming) return 'retrying';
 	if (batchErrorPaused) return 'failed';
+	if (isAutoRunResuming) return 'retrying';
 	const failed = session.state === 'error' || Boolean(session.agentError);
 	if (failed && session.aiTabs.some((tab) => tab.agentError && tab.state !== 'busy')) {
 		return 'failed';

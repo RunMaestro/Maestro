@@ -15,6 +15,7 @@ import { StudioWorktreeChoice } from './StudioWorktreeChoice';
 interface StudioEmptyStateProps {
 	theme: Theme;
 	sessionId?: string;
+	tabId?: string;
 	sshRemoteId?: string | null;
 	isConversation?: boolean;
 	/** True only when the thread is an unstarted conversation whose cwd can still be changed. */
@@ -71,6 +72,7 @@ const STARTER_CARDS = [
 export const StudioEmptyState = memo(function StudioEmptyState({
 	theme,
 	sessionId,
+	tabId,
 	sshRemoteId,
 	isConversation = false,
 	canChangeFolder = false,
@@ -97,16 +99,30 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 		}
 	}, [sessionId, cwd, sshRemoteId]);
 
-	const handlePickStarter = useCallback((prompt: string) => {
-		useComposerInputStore.getState().setAiValue(prompt);
-		requestAnimationFrame(() => {
-			const box = document.querySelector<HTMLTextAreaElement>('[data-tour="input-area"] textarea');
-			if (box) {
-				box.focus();
-				box.setSelectionRange(prompt.length, prompt.length);
+	const handlePickStarter = useCallback(
+		(prompt: string) => {
+			if (sessionId && tabId) {
+				const sessionState = useSessionStore.getState();
+				const owner = sessionState.sessions.find((s) => s.id === sessionId);
+				if (owner && owner.activeTabId !== tabId) {
+					sessionState.setSessions((prev) =>
+						prev.map((s) => (s.id === sessionId ? { ...s, activeTabId: tabId } : s))
+					);
+				}
 			}
-		});
-	}, []);
+			useComposerInputStore.getState().loadAiDraft(tabId ?? null, prompt, 'off');
+			requestAnimationFrame(() => {
+				const box = document.querySelector<HTMLTextAreaElement>(
+					'[data-tour="input-area"] textarea'
+				);
+				if (box) {
+					box.focus();
+					box.setSelectionRange(prompt.length, prompt.length);
+				}
+			});
+		},
+		[sessionId, tabId]
+	);
 
 	return (
 		<div data-studio-empty className="flex flex-col items-start min-w-0">
@@ -155,6 +171,7 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 						<button
 							key={id}
 							type="button"
+							className="card-button"
 							data-studio-starter={id}
 							onClick={() => handlePickStarter(prompt)}
 						>

@@ -378,6 +378,7 @@ function publishStatus(): void {
 	notePianolaReach({
 		on: true,
 		driven: new Set(status.driving ? [...seen].filter((id) => !elsewhere.has(id)) : []),
+		watched: status.state.kind === 'paused' ? new Set() : new Set(seen),
 		covered: mode === 'everything' ? seen : null,
 		leftOut: new Set(
 			leftOut.flatMap(({ subject }) => ('agentId' in subject ? [subject.agentId] : []))

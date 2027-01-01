@@ -7,10 +7,14 @@ import { ConductorArc, StudioGlyph } from './StudioStatus';
 interface StudioPulseProps {
 	sessions: readonly Session[];
 	statusOf: (session: Session) => StudioStatus | null;
+	/** Agent/thread IDs actively watched by Pianola (deduplicated from Studio's waiting/failed counts). */
+	pianolaWatchedIds?: ReadonlySet<string>;
+	onSelectThread?: (sessionId: string) => void;
 }
 
 const PULSE_TONES: readonly { tone: StudioTone; label: string }[] = [
 	{ tone: 'waiting', label: 'waiting' },
+	{ tone: 'retrying', label: 'retrying' },
 	{ tone: 'working', label: 'working' },
 	{ tone: 'done', label: 'done' },
 	{ tone: 'failed', label: 'failed' },
@@ -19,9 +23,14 @@ const PULSE_TONES: readonly { tone: StudioTone; label: string }[] = [
 /**
  * Live Orchestra Pulse: sits directly under Search in the Studio rail so you can
  * read the status of every agent in 0.2 seconds and jump straight to who is
- * working, waiting on you, or finished.
+ * working, waiting on you, retrying, or finished.
  */
-export const StudioPulse = memo(function StudioPulse({ sessions, statusOf }: StudioPulseProps) {
+export const StudioPulse = memo(function StudioPulse({
+	sessions,
+	statusOf,
+	pianolaWatchedIds,
+	onSelectThread,
+}: StudioPulseProps) {
 	const cycleIndexRef = useRef<Record<string, number>>({});
 
 	const { buckets, nodeTones, trackedCount } = useMemo(() => {
@@ -32,7 +41,11 @@ export const StudioPulse = memo(function StudioPulse({ sessions, statusOf }: Stu
 			if (session.isPianola) continue;
 			count += 1;
 			const tone = studioRowTone(session, statusOf(session));
-			tones.push(tone);
+			const ownedByPianola =
+				(tone === 'waiting' || tone === 'failed') &&
+				Boolean(pianolaWatchedIds?.has(session.parentSessionId ?? session.id));
+			tones.push(ownedByPianola ? 'ready' : tone);
+			if (ownedByPianola) continue;
 			const list = byTone.get(tone);
 			if (list) list.push(session);
 			else byTone.set(tone, [session]);
@@ -43,7 +56,7 @@ export const StudioPulse = memo(function StudioPulse({ sessions, statusOf }: Stu
 			hits: byTone.get(tone) ?? [],
 		})).filter(({ hits }) => hits.length > 0);
 		return { buckets: activeBuckets, nodeTones: tones, trackedCount: count };
-	}, [sessions, statusOf]);
+	}, [sessions, statusOf, pianolaWatchedIds]);
 
 	if (trackedCount === 0) return null;
 
@@ -51,7 +64,12 @@ export const StudioPulse = memo(function StudioPulse({ sessions, statusOf }: Stu
 		if (hits.length === 0) return;
 		const nextIdx = (cycleIndexRef.current[tone] ?? 0) % hits.length;
 		cycleIndexRef.current[tone] = nextIdx + 1;
-		jumpToAgent(hits[nextIdx].id);
+		const targetId = hits[nextIdx].id;
+		if (onSelectThread) {
+			onSelectThread(targetId);
+		} else {
+			jumpToAgent(targetId);
+		}
 	};
 
 	return (

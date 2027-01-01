@@ -60,6 +60,7 @@ import {
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { StudioHeaderMoreMenu } from './StudioHeaderMoreMenu';
 import { StudioGlyph } from '../SessionList/StudioStatus';
+import { useAutoRunResumeStore } from '../../stores/autoRunResumeStore';
 import { STUDIO_TONE_WORDS, studioHeaderTone } from '../../utils/studioStatus';
 import { isArchivedConversation, projectFolderDisplayName } from '../../utils/studioThreads';
 import { unarchiveConversation } from '../../services/studioProviderSwitch';
@@ -451,12 +452,17 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	// Where the agent works. A worktree still belongs to the project it was made from.
 	const runsIn = projectFolderDisplayName(activeSession.worktreeOf || activeSession.cwd);
 	const rightPanelToggleLabel = `${studio && rightPanelOpen ? 'Hide' : 'Show'} right panel`;
+	const isAutoRunResuming = useAutoRunResumeStore((s) => {
+		const entry = s.entries[activeSession.id];
+		return Boolean(entry && !entry.exhausted && typeof entry.nextResumeAt === 'number');
+	});
 	const headerTone = studio
 		? studioHeaderTone(
 				activeSession,
 				activeTab,
 				isCurrentSessionAutoMode,
-				Boolean(currentSessionBatchState?.errorPaused)
+				Boolean(currentSessionBatchState?.errorPaused),
+				isAutoRunResuming
 			)
 		: null;
 	return (

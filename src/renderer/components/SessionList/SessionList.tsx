@@ -97,6 +97,7 @@ import { StudioStatusMark, StudioStatusSummary } from './StudioStatus';
 import { StudioAttention, visibleAttention } from './StudioAttention';
 import { StudioPulse } from './StudioPulse';
 import { StudioRow } from './StudioRow';
+import { usePianolaWatchedIds } from '../../services/pianolaDriving';
 import { STUDIO_STATUS_WORDS, studioStatusIn } from '../../utils/studioStatus';
 import {
 	useListHeld,
@@ -1403,10 +1404,20 @@ function SessionListInner(props: SessionListProps) {
 	);
 	// Studio gathers the threads and agents that wait for a person above the list,
 	// from wherever they live: a project, a group, Pinned or under a parent.
+	// Threads actively watched by Pianola are owned by Pianola's Needs You inbox,
+	// so Studio excludes them from its Needs Your Input dock to avoid double-surfacing.
 	const { held: listHeld, handlers: listHoldHandlers } = useListHeld();
-	const attentionCandidates = useMemo(
+	const pianolaWatchedIds = usePianolaWatchedIds();
+	const pulseCandidates = useMemo(
 		() => (studio ? liveSessions.filter((s) => !isArchivedConversation(s)) : []),
 		[studio, liveSessions]
+	);
+	const attentionCandidates = useMemo(
+		() =>
+			pulseCandidates.filter(
+				(s) => s.isPianola || !pianolaWatchedIds.has(s.parentSessionId ?? s.id)
+			),
+		[pulseCandidates, pianolaWatchedIds]
 	);
 	const attentionItems = useStudioAttention(attentionCandidates, statusOf, listHeld);
 	const attentionKey = attentionItems.map(({ session }) => session.id).join();
@@ -2862,7 +2873,12 @@ function SessionListInner(props: SessionListProps) {
 				}}
 			>
 				{studio && leftSidebarOpen && (
-					<StudioPulse sessions={attentionCandidates} statusOf={statusOf} />
+					<StudioPulse
+						sessions={pulseCandidates}
+						statusOf={statusOf}
+						pianolaWatchedIds={pianolaWatchedIds}
+						onSelectThread={selectStudioRow}
+					/>
 				)}
 				{studio && leftSidebarOpen && (
 					<StudioAttention

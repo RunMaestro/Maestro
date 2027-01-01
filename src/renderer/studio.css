@@ -8006,8 +8006,8 @@ html[data-studio] [data-studio-composer-row] > [data-studio-run] {
 	display: inline-flex;
 	align-items: center;
 	flex: 0 1 auto;
-	flex-wrap: wrap;
-	gap: 2px 0;
+	flex-wrap: nowrap;
+	gap: 0;
 	min-width: 0;
 	max-width: 100%;
 	min-height: 32px;
@@ -8019,6 +8019,7 @@ html[data-studio] [data-studio-composer-row] > [data-studio-run] {
 	box-shadow: inset 0 0 0 1px var(--studio-hairline);
 	font: 500 13px/1.4 var(--studio-ui);
 	color: var(--text-main);
+	white-space: nowrap;
 
 	&:is(:hover, [aria-expanded='true']) {
 		background-color: var(--studio-well);
@@ -8043,9 +8044,10 @@ html[data-studio] [data-studio-run-agent] {
 html[data-studio] [data-studio-run-identity] {
 	display: inline-flex;
 	align-items: baseline;
-	flex-wrap: wrap;
+	flex-wrap: nowrap;
 	gap: 0;
 	min-width: 0;
+	overflow: hidden;
 }
 
 html[data-studio] [data-studio-run-provider] {
@@ -8059,6 +8061,7 @@ html[data-studio] [data-studio-run-provider] {
 }
 
 html[data-studio] [data-studio-run-slash] {
+	flex: none;
 	margin-inline: 4px;
 	color: var(--studio-muted);
 	font-weight: 400;
@@ -8068,8 +8071,9 @@ html[data-studio] [data-studio-run-model] {
 	min-width: 0;
 	font-weight: 600;
 	color: var(--text-main);
-	white-space: normal;
-	overflow-wrap: anywhere;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 html[data-studio] [data-studio-run-effort] {
@@ -8465,10 +8469,10 @@ html[data-studio][data-phone='true'] {
 		}
 
 		& [data-studio-run-model] {
-			overflow: visible;
-			white-space: normal;
-			overflow-wrap: anywhere;
-			text-overflow: clip;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
 	}
 
@@ -8684,7 +8688,7 @@ html[data-studio] [data-studio-pulse-pills] {
 		border: 0;
 		border-radius: 999px;
 		background-color: color-mix(in srgb, var(--tone) 15%, transparent);
-		color: color-mix(in srgb, var(--tone) 78%, var(--text-main));
+		color: color-mix(in srgb, var(--tone) 34%, var(--text-main));
 		font: 600 12px/1.3 var(--studio-ui);
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
@@ -8728,7 +8732,7 @@ html[data-studio] [data-studio-status-word] {
 	border-radius: 999px;
 	font: 600 12px/1.35 var(--studio-ui);
 	white-space: nowrap;
-	color: color-mix(in srgb, var(--tone) 78%, var(--text-main)) !important;
+	color: color-mix(in srgb, var(--tone) 34%, var(--text-main)) !important;
 	background-color: color-mix(in srgb, var(--tone) 15%, transparent);
 }
 
@@ -8789,7 +8793,7 @@ html[data-studio] [data-studio-thread-status] {
 	padding: 2px 9px;
 	border-radius: 999px;
 	background-color: color-mix(in srgb, var(--tone) 14%, transparent);
-	color: color-mix(in srgb, var(--tone) 78%, var(--text-main));
+	color: color-mix(in srgb, var(--tone) 34%, var(--text-main));
 	font: 600 12px/1.4 var(--studio-ui);
 	white-space: nowrap;
 
