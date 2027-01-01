@@ -17,16 +17,21 @@
  *   envelope; the page parses it with `parseSandboxMessage(raw, 'host')`.
  * - **Theme.** `PANEL_THEME_CHANNEL` payloads are applied to the root style here, as the plugin panel preload
  *   does, so page scripts never see a bridge for it either.
+ * - **Zoom keys.** A bare `+`, `-`, or `0` pressed outside a text field goes to the host on
+ *   `SANDBOX_ZOOM_KEY_CHANNEL`, unless the page took it. Real key presses only (`isTrusted`).
  */
 
 import { ipcRenderer } from 'electron';
 import {
 	SANDBOX_TO_GUEST_CHANNEL,
 	SANDBOX_TO_HOST_CHANNEL,
+	SANDBOX_ZOOM_KEY_CHANNEL,
 	openSandboxEnvelope,
 	sandboxEnvelope,
 } from '../../shared/dataview/sandboxProtocol';
 import { applyPanelThemePayload, PANEL_THEME_CHANNEL } from '../../shared/plugins/panel-theme';
+import { fontZoomForKey } from '../../shared/scaleRange';
+import { acceptsTypedText, type TextEntryCandidate } from '../../shared/textEntry';
 
 /** Minimal DOM surface (tsconfig.main has no DOM lib). */
 interface GuestMessageEvent {
@@ -38,6 +43,16 @@ interface GuestClickEvent {
 	isTrusted: boolean;
 }
 
+interface GuestKeyEvent {
+	isTrusted: boolean;
+	defaultPrevented: boolean;
+	key: string;
+	metaKey: boolean;
+	ctrlKey: boolean;
+	altKey: boolean;
+	composedPath(): unknown[];
+}
+
 declare const window: {
 	addEventListener(type: 'message', listener: (event: GuestMessageEvent) => void): void;
 	addEventListener(
@@ -45,6 +60,7 @@ declare const window: {
 		listener: (event: GuestClickEvent) => void,
 		useCapture: boolean
 	): void;
+	addEventListener(type: 'keydown', listener: (event: GuestKeyEvent) => void): void;
 	postMessage(message: unknown, targetOrigin: string): void;
 };
 
@@ -96,7 +112,16 @@ ipcRenderer.on(SANDBOX_TO_GUEST_CHANNEL, (_event, message: unknown) => {
 	window.postMessage(sandboxEnvelope(SANDBOX_TO_GUEST_CHANNEL, message), '*');
 });
 
-/** Apply only host-approved CSS color slots; invalid updates clear stale values. */
+// Bubble phase, so a control of the page's own that handles the key keeps it.
+window.addEventListener('keydown', (event) => {
+	if (!event.isTrusted || event.defaultPrevented) return;
+	if (event.metaKey || event.ctrlKey || event.altKey) return;
+	if (fontZoomForKey(event.key) === undefined) return;
+	if (acceptsTypedText(event.composedPath()[0] as TextEntryCandidate)) return;
+	ipcRenderer.sendToHost(SANDBOX_ZOOM_KEY_CHANNEL, event.key);
+});
+
+/** Apply only host-approved CSS slots (colors and the text size); invalid updates clear stale values. */
 ipcRenderer.on(PANEL_THEME_CHANNEL, (_event, data: unknown) => {
 	applyPanelThemePayload(document.documentElement.style, data);
 });

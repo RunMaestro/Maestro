@@ -5,13 +5,14 @@
  * @description The bridge-only preload of DataviewJS guests (src/main/preload/dataview-guest.ts, D4). It
  * forwards to-host envelopes from the page's own window to the host and nothing else, lets `open.link`,
  * `toggle.task`, and `run.live` through only for a real click (one each, while its activation lasts), relays host messages
- * into the page, applies the theme in the isolated world, and exposes nothing on `window`.
+ * into the page, hands real zoom key presses to the host, applies the theme in the isolated world, and exposes nothing on `window`.
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import {
 	SANDBOX_TO_GUEST_CHANNEL,
 	SANDBOX_TO_HOST_CHANNEL,
+	SANDBOX_ZOOM_KEY_CHANNEL,
 	sandboxEnvelope,
 } from '../../../shared/dataview/sandboxProtocol';
 import { PANEL_THEME_CHANNEL } from '../../../shared/plugins/panel-theme';
@@ -28,6 +29,8 @@ vi.mock('electron', () => ({
 
 /** The preload's capture-phase click listener, called directly: jsdom cannot make a trusted event. */
 let clickListener: (event: { isTrusted: boolean }) => void;
+/** The preload's key listener, called directly for the same reason. */
+let keyListener: (event: object) => void;
 const activation = { isActive: false };
 
 beforeAll(async () => {
@@ -36,6 +39,7 @@ beforeAll(async () => {
 	const spy = vi
 		.spyOn(window, 'addEventListener')
 		.mockImplementation((type: string, listener: unknown, options?: unknown) => {
+			if (type === 'keydown') keyListener = listener as typeof keyListener;
 			if (type === 'click') clickListener = listener as typeof clickListener;
 			return addEventListener(
 				type,
@@ -119,6 +123,42 @@ describe('dataview-guest preload: guest to host', () => {
 		clickListener({ isTrusted: true });
 		activation.isActive = false;
 		post(toHost(openLink));
+		expect(sendToHost).not.toHaveBeenCalled();
+	});
+});
+
+describe('dataview-guest preload: zoom keys', () => {
+	const press = (key: string, overrides: object = {}, target: object = { tagName: 'BODY' }) =>
+		keyListener({
+			isTrusted: true,
+			defaultPrevented: false,
+			key,
+			metaKey: false,
+			ctrlKey: false,
+			altKey: false,
+			composedPath: () => [target],
+			...overrides,
+		});
+
+	it('hands a bare zoom key to the host, also from a task checkbox', () => {
+		press('+');
+		press('0', {}, { tagName: 'INPUT', type: 'checkbox' });
+		expect(sendToHost.mock.calls).toEqual([
+			[SANDBOX_ZOOM_KEY_CHANNEL, '+'],
+			[SANDBOX_ZOOM_KEY_CHANNEL, '0'],
+		]);
+	});
+
+	it('keeps a forged or handled key, a chord, any other key, and what is typed into a field', () => {
+		press('+', { isTrusted: false });
+		press('+', { defaultPrevented: true });
+		press('+', { metaKey: true });
+		press('-', { ctrlKey: true });
+		press('0', { altKey: true });
+		press('a');
+		press('0', {}, { tagName: 'INPUT', type: 'number' });
+		press('-', {}, { tagName: 'TEXTAREA' });
+		press('-', {}, { tagName: 'DIV', isContentEditable: true });
 		expect(sendToHost).not.toHaveBeenCalled();
 	});
 });
