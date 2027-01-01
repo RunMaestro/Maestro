@@ -72,10 +72,16 @@ export function readConfiguredSynopsisOverrides(
 	};
 }
 
-/** Whether a reply holds a whole, valid narrative with something in it. */
+/**
+ * Whether a reply holds a whole, valid narrative with something to read in it. The
+ * parser allows a section with no items and an item with blank text.
+ */
 function isCompleteNarrative(reply: string): boolean {
 	const parsed = parseDirectorNotesNarrative(reply);
-	return parsed.ok && parsed.narrative.sections.length > 0;
+	return (
+		parsed.ok &&
+		parsed.narrative.sections.some((section) => section.items.some((item) => item.text.trim()))
+	);
 }
 
 /**

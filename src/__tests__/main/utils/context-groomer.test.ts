@@ -1001,11 +1001,11 @@ describe('groomContext', () => {
 		const run = (error: unknown, acceptFlaggedReply?: (reply: string) => boolean) => {
 			mockPM.spawn = vi.fn((config: Record<string, unknown>) => {
 				const sessionId = config.sessionId as string;
-				setTimeout(() => {
+				queueMicrotask(() => {
 					mockPM._emitData(sessionId, 'narration');
 					mockPM._emitError(sessionId, error);
 					mockPM._emitExit(sessionId, 1);
-				}, 10);
+				});
 				return { pid: 12345, success: true };
 			});
 			return groomContext(

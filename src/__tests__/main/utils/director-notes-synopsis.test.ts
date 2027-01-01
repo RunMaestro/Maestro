@@ -49,6 +49,10 @@ const envelope = (over: Record<string, unknown>) => ({
 	...over,
 });
 
+/** A narrative whose one section holds these items. */
+const narrativeWith = (items: unknown[]) =>
+	JSON.stringify({ version: 1, sections: [{ ...NARRATIVE.sections[0], items }] });
+
 /** A process manager whose one turn ends on `result` and exits 1. */
 function processManagerEndingOn(result: Record<string, unknown>) {
 	const pm = new EventEmitter() as EventEmitter & {
@@ -57,11 +61,11 @@ function processManagerEndingOn(result: Record<string, unknown>) {
 	};
 	pm.kill = vi.fn();
 	pm.spawn = vi.fn((config: { sessionId: string }) => {
-		setTimeout(() => {
+		queueMicrotask(() => {
 			const error = new ClaudeOutputParser().detectErrorFromParsed(result);
 			if (error) pm.emit('agent-error', config.sessionId, error);
 			pm.emit('exit', config.sessionId, 1);
-		}, 0);
+		});
 		return { pid: 42, success: true };
 	});
 	return pm;
@@ -116,6 +120,11 @@ describe('generateDirectorNotesSynopsis with a turn flagged as an error', () => 
 		],
 		['a narrative cut off mid-way', envelope({ result: REPLY.slice(0, -20) })],
 		['a narrative with no sections', envelope({ result: '{"version":1,"sections":[]}' })],
+		['a narrative whose sections are empty', envelope({ result: narrativeWith([]) })],
+		[
+			'a narrative with only blank item text',
+			envelope({ result: narrativeWith([{ text: '' }, { text: ' \n\t' }]) }),
+		],
 	])('still fails on %s', async (_name, result) => {
 		const outcome = await generateDirectorNotesSynopsis(params(processManagerEndingOn(result)));
 		expect(outcome.success).toBe(false);
