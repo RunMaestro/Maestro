@@ -32,7 +32,7 @@ export type ProgrammeCommandAction = (typeof PROGRAMME_COMMAND_ACTIONS)[number];
  * - `step`: Prev / Next in the queue, as the modal's arrows do.
  * - `dismiss`: take one run out of the queue.
  * - `dismiss-all`: empty the queue, or with a `sessionId` take out every run
- *   of that agent (the modal's Dismiss all, which clears the agent on screen).
+ *   of that agent (what closing the modal clears).
  *
  * A `sessionId` routes the request to the window that owns that agent; without
  * one it goes to the main window.
