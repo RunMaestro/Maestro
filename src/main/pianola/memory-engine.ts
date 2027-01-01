@@ -22,6 +22,7 @@ import type {
 	MemorySource,
 } from '../../shared/pianola/memory';
 import { buildMemoryPacket, MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
+import { memoryProviderPreset } from '../../shared/pianola/memory-providers';
 import { PIANOLA_PROFILES_FILENAME, validatePianolaProfiles } from '../../shared/pianola/storage';
 import { redactSecrets } from '../../shared/agent-run/redact';
 import {
@@ -53,6 +54,25 @@ interface MemoryEngineCliOptions {
 const READ_WINDOW_BYTES = 256_000;
 const MAX_FAST_FORWARD_WINDOWS = 32;
 
+/**
+ * Bring a v1 off-device config to one v2 can run. v1 called the provider's own host whatever
+ * `endpoint` held, so its configs still carry the local Ollama default, and v2 has no Batch mode:
+ * Batch becomes hosted OpenAI. Excerpts go to the provider the person already chose, so consent,
+ * model, prices and budgets stay as they were.
+ */
+function upgradeLegacyHostedConfig(config: MemoryConfig): MemoryConfig {
+	if (config.mode !== 'batch' && config.mode !== 'hosted') return config;
+	const provider = config.mode === 'batch' ? 'openai' : (config.hostedProvider ?? 'openai');
+	let endpoint = config.endpoint;
+	try {
+		resolveSafeHostedEndpoint(provider, endpoint);
+	} catch {
+		endpoint = memoryProviderPreset(provider).endpoint;
+	}
+	if (config.mode === 'hosted' && endpoint === config.endpoint) return config;
+	return { ...config, mode: 'hosted', hostedProvider: provider, endpoint };
+}
+
 export class MemoryEngine {
 	readonly store: MemoryStore;
 	readonly extractor: MemoryExtractor;
@@ -70,7 +90,6 @@ export class MemoryEngine {
 	private policyKey = '';
 	private visibilityWork: Promise<void> = Promise.resolve();
 	private configGeneration = 0;
-	private readonly batchCheckpoints = new Map<string, number>();
 	private readonly cliProviders: () => MemoryCliProviderInfo[];
 
 	constructor(
@@ -81,11 +100,10 @@ export class MemoryEngine {
 		this.cliProviders = options.cliProviders ?? (() => []);
 		this.store = new MemoryStore(path.join(directory, 'pianola-memory.sqlite'));
 		this.extractor = new MemoryExtractor((provider) => options.cliEnvironments?.()[provider] ?? {});
-		const config = this.store.config();
-		if (!config.roots.length) {
-			config.roots = defaultHistoryRoots();
-			this.store.set('config', config);
-		}
+		const stored = this.store.config();
+		const upgraded = upgradeLegacyHostedConfig(stored);
+		const config = upgraded.roots.length ? upgraded : { ...upgraded, roots: defaultHistoryRoots() };
+		if (config !== stored) this.store.set('config', config);
 	}
 
 	private prepareVisibility(config?: MemoryConfig): Promise<void> {
@@ -123,14 +141,14 @@ export class MemoryEngine {
 	}
 
 	private validateConfig(config: MemoryConfig): void {
-		if (config.mode === 'batch' && config.enabled) {
+		if (config.mode === 'batch') {
 			throw new Error('Batch mode is not supported in Memory v2; use hosted mode instead');
 		}
 		if (
 			typeof config.enabled !== 'boolean' ||
 			typeof config.ongoing !== 'boolean' ||
 			typeof config.hostedConsent !== 'boolean' ||
-			!['local', 'cli', 'hosted', 'batch'].includes(config.mode) ||
+			!['local', 'cli', 'hosted'].includes(config.mode) ||
 			(config.cliProvider !== undefined && !MEMORY_CLI_PROVIDER_IDS.includes(config.cliProvider)) ||
 			(config.mode === 'cli' &&
 				(!config.cliProvider || !config.cliPath || !path.isAbsolute(config.cliPath))) ||
@@ -317,7 +335,7 @@ export class MemoryEngine {
 		try {
 			await this.prepareVisibility();
 			const config = this.store.config();
-			const concurrency = config.mode === 'hosted' || config.mode === 'batch' ? 6 : 2;
+			const concurrency = config.mode === 'hosted' ? 6 : 2;
 			const pending = this.store
 				.sourceList(config.userId)
 				.filter((s) => s.state === 'pending' && this.enabledSource(s, config))
@@ -396,11 +414,12 @@ export class MemoryEngine {
 
 	private async ingestSource(source: MemorySource, generation: number): Promise<void> {
 		// Commit authorization checks consent, config generation, and scope, while allowing an
-		// already-completed in-flight extraction to persist when drain() stops new intake at shutdown.
+		// already-completed in-flight extraction to persist when drain() or pause() stops new intake:
+		// that call is already paid for, and dropping its result would bill the same turns again.
 		const canCommitResult = (): MemoryConfig | null => {
 			if (generation !== this.configGeneration || !this.platformEnabled()) return null;
 			const liveConfig = this.store.config();
-			if (!liveConfig.enabled || (this.store.get<boolean>('paused') ?? false)) return null;
+			if (!liveConfig.enabled) return null;
 			if (!this.enabledSource(source, liveConfig)) return null;
 			if (
 				(liveConfig.mode === 'hosted' || liveConfig.mode === 'cli') &&
@@ -411,7 +430,7 @@ export class MemoryEngine {
 			return liveConfig;
 		};
 		const isStillAuthorized = (): MemoryConfig | null => {
-			if (this.draining) return null;
+			if (!this.processingEnabled()) return null;
 			return canCommitResult();
 		};
 
@@ -475,14 +494,12 @@ export class MemoryEngine {
 
 			this.phase = `extracting ${source.provider}`;
 			const batches = chunkDistilledTurns(unprocessedTurns);
-			const checkpointKey = `${source.id}:${source.revision}:${windowHash}`;
-			const startBatch = this.batchCheckpoints.get(checkpointKey) ?? 0;
 
-			for (let batchIdx = startBatch; batchIdx < batches.length; batchIdx++) {
+			// An interrupted window resumes from processed turns, which `unprocessedTurns` leaves out.
+			for (const batch of batches) {
 				const liveConfig = isStillAuthorized();
 				if (!liveConfig) return;
 
-				const batch = batches[batchIdx];
 				// Prioritize FTS5-relevant existing facts plus latest project-specific memories so
 				// superseding decisions always see prior conflicting claims (even past pinned global rows).
 				const batchQuery = batch
@@ -535,25 +552,27 @@ export class MemoryEngine {
 						source.id,
 						batch.map((t) => t.evidence.id)
 					);
-					this.batchCheckpoints.set(checkpointKey, batchIdx + 1);
 				} finally {
 					this.store.releaseBudget(reservation);
 				}
 			}
 
-			this.batchCheckpoints.delete(checkpointKey);
 			this.store.markProcessedWindow(source.id, windowHash);
 			const latestSource = this.store.source(source.id);
 			if (latestSource && latestSource.revision === source.revision) {
 				this.store.sourceState(source.id, window.cursor, window.complete ? 'complete' : 'pending');
 			}
 		} catch (err) {
+			// A pause or drain cancels a read or a provider retry part-way. The source did not fail, so
+			// it stays pending for resume, and a budget message that caused the pause is kept.
+			const stopped = !this.processingEnabled() && canCommitResult() !== null;
 			const message = sanitizeMemoryProviderError(err);
 			const latestSource = this.store.source(source.id);
 			if (latestSource && latestSource.revision === source.revision) {
-				this.store.sourceState(source.id, cursor, 'failed', message);
+				if (stopped) this.store.sourceState(source.id, cursor, 'pending');
+				else this.store.sourceState(source.id, cursor, 'failed', message);
 			}
-			this.error = message;
+			if (!stopped) this.error = message;
 		}
 	}
 
