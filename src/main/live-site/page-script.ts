@@ -143,9 +143,14 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 			reported = '';
 			report();
 		}
-		else if ((message.type === 'back' || message.type === 'forward') && navigation) {
+		else if (message.type === 'back' || message.type === 'forward') {
+			const isBack = message.type === 'back';
+			if (!navigation || !(isBack ? navigation.canGoBack : navigation.canGoForward)) return;
 			const result = navigation[message.type]();
-			result.committed.catch(() => {});
+			result.committed.catch((error) => {
+				// WebKit refuses this in a sandboxed frame. There is an entry, so history stays in the frame.
+				if (error && error.name === 'SecurityError') history[message.type]();
+			});
 			result.finished.catch(() => {});
 		} else if (message.type === 'extract') {
 			const body = document.body;

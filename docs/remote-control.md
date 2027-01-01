@@ -456,7 +456,7 @@ Maestro picks the live page for you when it can. The **Live / Stream** switch in
 | Any way, for an agent on another machine whose tabs load from there | Stream                                                            |
 | Any way, in an incognito tab                                        | Stream, because a live page would keep its logins in your browser |
 
-Maestro tells you above the page why it streams a dev site.
+Maestro tells you above the page why it streams a dev site. A page that is not on the computer itself, which includes a dev site opened by its network address, is streamed without a message.
 
 **What to expect from a live page**
 
@@ -464,6 +464,7 @@ Maestro tells you above the page why it streams a dev site.
 - It runs on another address than `localhost`. A login that goes through another site, or an API that accepts only `localhost`, can fail. A link or redirect to another site opens in the stream.
 - It reaches one port. If the page calls another port on `localhost`, Maestro names the address it could not reach. Use the stream for that page, or let the dev server forward those calls.
 - Over `http://`, browsers turn off features that `localhost` has, such as service workers. Use [HTTPS](#https-on-your-network) for those.
+- **Back** and **Forward** in the tab's toolbar need a browser with the Navigation API. In an older one they stay off; the browser's own Back button works.
 - The page cannot use the camera, microphone or location, and cannot read the clipboard by itself. Pasting works.
 
 **How it is kept apart.** Maestro serves the live page from a separate port that opens with the first live tab and closes with the last one. Only the browser that opened the tab gets in, and only while it is connected and [signed in](#requiring-a-login). The page cannot read Maestro's address token, login or data. A firewall on the computer may ask about the new port; if it is blocked, the tab streams.
