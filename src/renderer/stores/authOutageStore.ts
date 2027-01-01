@@ -53,6 +53,13 @@ export interface BlockedAgent {
 	 * There is no record here to clear or replay, so resume leaves it to the host.
 	 */
 	hostAgent?: ReauthHost;
+	/**
+	 * Epoch ms of this agent's latest rejection. Absent while only a login the
+	 * user started holds it. An outage outlives its first failure, so its
+	 * `startedAt` cannot tell an agent's old rejection from a newer one that
+	 * joined; an account switch has to know which one it repaired.
+	 */
+	lastFailureAt?: number;
 }
 
 export interface AuthOutage {
@@ -177,6 +184,11 @@ export interface ReportAuthFailureParams {
 	fromPipeline?: boolean;
 	/** The failed agent, when it lives only on a Federation host (see `BlockedAgent.hostAgent`). */
 	hostAgent?: ReauthHost;
+	/**
+	 * True when the user acts on a failure that was shown before, rather than a turn failing now.
+	 * The agent keeps the time of its latest rejection, which an account switch compares.
+	 */
+	shownBefore?: boolean;
 }
 
 /** Merge a newly blocked tab into an agent roster, without duplicating either. */
@@ -201,6 +213,21 @@ function withBlockedTab(
 	);
 }
 
+/** Add a rejection to the roster: the tab it cost, and when the agent was last rejected. */
+function withFailure(
+	blocked: BlockedAgent[],
+	sessionId: string,
+	tabId: string | undefined,
+	failedAt: number,
+	{ hostAgent, shownBefore }: Pick<ReportAuthFailureParams, 'hostAgent' | 'shownBefore'>
+): BlockedAgent[] {
+	return withBlockedTab(blocked, sessionId, tabId, hostAgent).map((b) =>
+		b.sessionId === sessionId
+			? { ...b, lastFailureAt: (shownBefore && b.lastFailureAt) || failedAt }
+			: b
+	);
+}
+
 /**
  * Record that an agent is blocked on expired credentials.
  *
@@ -215,6 +242,7 @@ export function reportAuthFailure({
 	tabId,
 	fromPipeline,
 	hostAgent,
+	shownBefore,
 }: ReportAuthFailureParams): { opened: boolean; providerKey: ProviderAuthKey | null } {
 	const session = hostAgent ?? selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) {
@@ -224,28 +252,30 @@ export function reportAuthFailure({
 
 	const key = providerKeyForSession(session);
 	const existing = useAuthOutageStore.getState().outages[key];
+	const failedAt = Date.now();
 
 	if (existing) {
 		// Already prompting for this provider. Joining is not a no-op: this agent
 		// has to be on the roster or its queued work is never resumed.
-		const blocked = withBlockedTab(existing.blocked, sessionId, tabId, hostAgent);
-		if (blocked !== existing.blocked || existing.initiatedBy === 'user') {
-			useAuthOutageStore.getState().setOutage(key, {
-				...existing,
-				blocked,
-				// A failure landing on a login the user started by hand turns it into
-				// a recovery flow, and the message is the first real evidence of what
-				// went wrong (a manual start has none).
-				message: existing.message || message,
-				fromPipeline: existing.fromPipeline || !!fromPipeline,
-				initiatedBy: 'failure',
-			});
-			logger.info('[auth-outage] Agent joined an existing provider outage', undefined, {
-				providerKey: key,
-				sessionId,
-				blockedAgents: blocked.length,
-			});
-		}
+		const blocked = withFailure(existing.blocked, sessionId, tabId, failedAt, {
+			hostAgent,
+			shownBefore,
+		});
+		useAuthOutageStore.getState().setOutage(key, {
+			...existing,
+			blocked,
+			// A failure landing on a login the user started by hand turns it into
+			// a recovery flow, and the message is the first real evidence of what
+			// went wrong (a manual start has none).
+			message: existing.message || message,
+			fromPipeline: existing.fromPipeline || !!fromPipeline,
+			initiatedBy: 'failure',
+		});
+		logger.info('[auth-outage] Agent joined an existing provider outage', undefined, {
+			providerKey: key,
+			sessionId,
+			blockedAgents: blocked.length,
+		});
 		return { opened: false, providerKey: key };
 	}
 
@@ -254,8 +284,8 @@ export function reportAuthFailure({
 		toolType: session.toolType,
 		sshRemoteId: credentialRemoteId(session),
 		message,
-		startedAt: Date.now(),
-		blocked: withBlockedTab([], sessionId, tabId, hostAgent),
+		startedAt: failedAt,
+		blocked: withFailure([], sessionId, tabId, failedAt, { hostAgent }),
 		fromPipeline: !!fromPipeline,
 		initiatedBy: 'failure',
 	});

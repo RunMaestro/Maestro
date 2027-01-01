@@ -60,6 +60,7 @@ export function signInAfterError(sessionId: string, tabId?: string): void {
 			(session?.aiTabs.find((tab) => tab.id === tabId)?.agentError ?? session?.agentError)
 				?.message ?? 'The provider rejected the stored credentials.',
 		tabId: tabId ?? session?.agentErrorTabId,
+		shownBefore: true,
 	});
 	useAgentStore.getState().authenticateAfterError(sessionId, tabId);
 	const store = useModalStore.getState();
