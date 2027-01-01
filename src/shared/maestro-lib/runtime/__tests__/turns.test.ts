@@ -398,13 +398,14 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			expect(launched[3].prompt).toContain('Only synopsize work done since the last synopsis');
 		});
 
-		// P7: a 'sticky' tab keeps the turn's thinking and tool cards past the turn's end, as a local
-		// tab's exit cleanup does; an 'on' tab drops them (`logsKeptAtTurnEnd()`). T2: a Claude reply
+		// P7: every tab keeps the turn's tool cards past the turn's end, and only a 'sticky' tab its
+		// thinking cards, as a local tab's exit cleanup does (`logsKeptAtTurnEnd()`). T2: a Claude reply
 		// is a thinking chunk too (`partialTextRoute()`), so a sticky tab keeps its copy, as a local
 		// and an SSH tab do.
 		it.each([
 			['sticky', ['user', 'thinking', 'tool', 'thinking', 'stdout']],
-			['on', ['user', 'stdout']],
+			['on', ['user', 'tool', 'stdout']],
+			['off', ['user', 'tool', 'stdout']],
 		])(
 			'keeps what a %s tab keeps of the thinking and tool cards',
 			async (showThinking, sources) => {
@@ -452,13 +453,13 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			}
 		);
 
-		// P12: the host folds the cards only a sticky tab keeps, never the answer text, and nothing
-		// for any other tab. T2: each Claude text partial is a thinking chunk (`partialTextRoute()`),
+		// P12: the host folds only the cards the tab keeps (thinking for a sticky tab alone), never
+		// the answer text. T2: each Claude text partial is a thinking chunk (`partialTextRoute()`),
 		// said once, so the chunks of one block stay one card; the result's answer closes the block.
 		it.each([
 			['sticky', ['thinking', 'thinking', 'thinking', 'tool', 'thinking', 'thinking', 'text']],
-			['on', []],
-			['off', []],
+			['on', ['tool']],
+			['off', ['tool']],
 		])('folds only what a %s tab keeps past the turn', async (showThinking, folded) => {
 			const line = (obj: unknown) => JSON.stringify(obj) + '\n';
 			const session = 'sess-fold-1';
@@ -492,7 +493,7 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			expect(sources).toEqual(
 				showThinking === 'sticky'
 					? ['user', 'thinking', 'tool', 'thinking', 'stdout']
-					: ['user', 'stdout']
+					: ['user', 'tool', 'stdout']
 			);
 		});
 
