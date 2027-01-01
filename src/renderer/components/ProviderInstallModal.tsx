@@ -34,6 +34,7 @@ import { usePairedStation } from '../hooks/federation/usePairedStation';
 import { agentShellPrefix } from '../../shared/executionTarget';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useSettingsStore } from '../stores/settingsStore';
+import { useAgentStore } from '../stores/agentStore';
 import { getPlatform, isWindowsPlatform } from '../utils/platformUtils';
 import {
 	exitWithCommandStatus,
@@ -53,6 +54,8 @@ export interface ProviderInstallModalProps {
 	session: Session;
 	/** Why the dialog opened (the classified error message), shown above the terminal. */
 	reason?: string;
+	/** Companion desktop app detected locally for this provider, if any (e.g. "Claude Desktop"). */
+	detectedApp?: string;
 	onClose: () => void;
 	/** The install finished (exit code 0, or the user's word for a paired station). Resend the turn. */
 	onRetry: () => void;
@@ -70,12 +73,17 @@ export function ProviderInstallModal({
 	theme,
 	session,
 	reason,
+	detectedApp,
 	onClose,
 	onRetry,
 }: ProviderInstallModalProps) {
 	const defaultShell = useSettingsStore((s) => s.defaultShell);
 	const shellArgs = useSettingsStore((s) => s.shellArgs);
 	const shellEnvVars = useSettingsStore((s) => s.shellEnvVars);
+	const storeDetectedApp = useAgentStore(
+		(s) => s.availableAgents.find((a) => a.id === session.toolType)?.detectedApp
+	);
+	const effectiveDetectedApp = detectedApp ?? storeDetectedApp;
 
 	const agentName = getAgentDisplayName(session.toolType);
 	const info = getAgentInstallInfo(session.toolType);
@@ -231,6 +239,16 @@ export function ProviderInstallModal({
 					then retry. Every agent on {agentName}
 					{station ? ` on ${station.name}` : ''} uses the same install.
 				</p>
+				{effectiveDetectedApp && !remote && (
+					<p
+						className="text-xs select-text"
+						style={{ color: theme.colors.accent }}
+						data-testid="provider-install-detected-app"
+					>
+						{effectiveDetectedApp} is installed on this machine — installing its CLI lets Maestro
+						drive it directly.
+					</p>
+				)}
 				{reason && (
 					<p className="text-xs select-text" style={{ color: theme.colors.textDim }}>
 						{reason}
