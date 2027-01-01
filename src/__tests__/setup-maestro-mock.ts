@@ -191,6 +191,7 @@ export function createMockMaestro() {
 			}),
 		},
 		attachments: {
+			uploadToStation: vi.fn().mockResolvedValue({ paths: [], errors: [] }),
 			// Mirrors userData/attachments/{sessionId}/{filename} on the host.
 			save: vi.fn((sessionId: string, _base64: string, filename: string) =>
 				Promise.resolve({ success: true, path: `/userData/attachments/${sessionId}/${filename}` })

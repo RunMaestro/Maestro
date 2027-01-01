@@ -231,6 +231,7 @@ A hosted agent is the same agent it was as an SSH agent. It opens in the same Ma
 What changes is where its AI turns run. A message you send goes to the Maestro host on the remote instead of starting the provider over SSH from here, so the turn keeps going while your laptop sleeps:
 
 - **Send** a message, with images (paste, drop, or **Attach Image**). While a tab is busy, the message queues on the host. It shows as a queued card, and **Remove** and **Hold** / **Resume** on it act on the host's queue.
+- **Attach a document** by dropping it into the desktop chat of an SSH-linked station. Choose **Attach temporarily** to keep it in the station's system temporary directory, or **Copy to project** to keep it at the agent's project root. Maestro inserts the remote reference into the draft after uploading. From the local CLI, use `maestro-cli drafts attach <tab-id> <local-file> --agent <local-agent-id> --placement temporary|project` (choose one placement).
 - **Stop** a running turn from the Thinking pill or the shortcut. The Stop reaches the host.
 - **A shell command** (`!command`, or **Run** on a code block) runs on the host too. Its card streams here, **Stop** ends it there, and the command goes on when this computer sleeps or quits Maestro. See [Shell commands on a hosted agent](#shell-commands-on-a-hosted-agent).
 - **New tab**, **close**, **rename**, **star**, and **pinned messages** act on the host's tabs, from the tab strip and the shortcuts, as for any agent.

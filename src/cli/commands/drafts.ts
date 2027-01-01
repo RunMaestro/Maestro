@@ -17,6 +17,11 @@ import {
 import { formatSuccess } from '../output/formatter';
 import { isQuiet } from '../output/verbosity';
 import { truncateAtWordBoundary } from '../../shared/formatters';
+import { resolveCliPath } from '../utils/parse';
+import {
+	STATION_ATTACHMENT_TIMEOUT_MS,
+	type StationAttachmentResult,
+} from '../../shared/stationChatAttachments';
 import type {
 	DraftCommandAction,
 	DraftCommandRequest,
@@ -32,6 +37,7 @@ export interface DraftsOptions {
 interface DraftsResponse extends SimpleResult {
 	drafts?: DraftMessageSummary[];
 	missing?: string[];
+	attachment?: StationAttachmentResult;
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -41,7 +47,8 @@ async function requestDrafts(request: DraftCommandRequest): Promise<DraftsRespon
 	try {
 		return (await sendSimpleCommand(
 			{ type: 'draft_command', ...request },
-			'draft_command_result'
+			'draft_command_result',
+			request.action === 'attach' ? STATION_ATTACHMENT_TIMEOUT_MS + 5_000 : undefined
 		)) as DraftsResponse;
 	} catch (error) {
 		return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -242,4 +249,27 @@ export async function draftsSend(tabIds: string[], options: DraftsOptions): Prom
 /** `maestro-cli drafts delete <tab-ids...> | --all` - discard drafts and their attachments. */
 export async function draftsDelete(tabIds: string[], options: DraftsOptions): Promise<void> {
 	await draftsBulk('delete', tabIds, options);
+}
+
+export async function draftsAttach(
+	tabId: string,
+	files: string[],
+	options: DraftsOptions & { placement?: string }
+): Promise<void> {
+	if (!options.agent)
+		failCommand('Set --agent to the local Linked Station agent ID.', options.json);
+	const sessionId = resolveAgentOrFail(options.agent, options.json);
+	const placement = options.placement;
+	if (placement !== 'temporary' && placement !== 'project') {
+		failCommand('Set --placement to temporary or project.', options.json);
+	}
+	const attachment = { sessionId, tabId, files: files.map(resolveCliPath), placement } as const;
+	const result = await requestDrafts({ action: 'attach', sessionId, attachment });
+	if (options.json) {
+		console.log(JSON.stringify(result));
+	} else {
+		for (const savedPath of result.attachment?.paths ?? []) console.log(savedPath);
+		if (!result.success) console.error(result.error || 'Could not attach files.');
+	}
+	if (!result.success) process.exitCode = 1;
 }

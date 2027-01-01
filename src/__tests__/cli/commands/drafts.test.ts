@@ -24,9 +24,16 @@ vi.mock('../../../cli/services/storage', () => ({
 	getSessionHistoryMtimeMs: vi.fn(() => 0),
 }));
 
-import { draftsDelete, draftsEdit, draftsList, draftsSend } from '../../../cli/commands/drafts';
+import {
+	draftsAttach,
+	draftsDelete,
+	draftsEdit,
+	draftsList,
+	draftsSend,
+} from '../../../cli/commands/drafts';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
-import type { DraftMessageSummary } from '../../../shared/draftCommands';
+import { parseDraftCommandRequest, type DraftMessageSummary } from '../../../shared/draftCommands';
+import path from 'node:path';
 
 const draft = (tabId: string, agentId: string): DraftMessageSummary => ({
 	agentId,
@@ -55,6 +62,11 @@ function stubDesktop(): void {
 		action({
 			sendCommand: vi.fn().mockImplementation((msg: Record<string, unknown>) => {
 				sent.push(msg);
+				if (msg.action === 'attach') {
+					const parsed = parseDraftCommandRequest(msg);
+					if (!parsed.ok) return { success: false, error: parsed.error };
+					return { success: true, attachment: { paths: ['/project/report.pdf'], errors: [] } };
+				}
 				if (msg.action === 'list') {
 					const scoped = msg.sessionId ? DRAFTS.filter((d) => d.agentId === msg.sessionId) : DRAFTS;
 					return { success: true, drafts: scoped };
@@ -92,6 +104,31 @@ describe('maestro-cli drafts', () => {
 		await expect(run).rejects.toThrow('process.exit');
 		expect(exitSpy).toHaveBeenCalledWith(1);
 	}
+
+	it('sends a station attachment the desktop parser accepts', async () => {
+		await draftsAttach('tab-aaa', ['report.pdf'], {
+			agent: 'agent-1',
+			placement: 'project',
+			json: true,
+		});
+		expect(parseDraftCommandRequest(sent[0])).toEqual({
+			ok: true,
+			request: {
+				action: 'attach',
+				sessionId: 'agent-1',
+				attachment: {
+					sessionId: 'agent-1',
+					tabId: 'tab-aaa',
+					files: [path.resolve('report.pdf')],
+					placement: 'project',
+				},
+			},
+		});
+		expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toMatchObject({
+			success: true,
+			attachment: { paths: ['/project/report.pdf'] },
+		});
+	});
 
 	it('lists drafts as JSON', async () => {
 		await draftsList({ json: true });

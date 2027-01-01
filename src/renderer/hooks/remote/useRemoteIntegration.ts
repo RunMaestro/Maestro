@@ -92,7 +92,7 @@ import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { programmeStock } from '../../components/AutoRunProgramme/programmeStyle';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
 import { runRemoteAchievementCardCommand } from '../../services/achievementShare';
-import { runRemoteDraftCommand } from '../../services/draftMessages';
+import { attachStationFilesToDraft, runRemoteDraftCommand } from '../../services/draftMessages';
 import { runRemoteDiffReviewCommand } from '../../services/diffReview';
 import { runRemoteFileReviewCommand } from '../../services/fileReview';
 import { runRemoteDesignPickCommand } from '../../services/designModePick';
@@ -1903,7 +1903,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			bindRemoteRpc(
 				proc.onRemoteDraftCommand,
 				proc.sendRemoteDraftCommandResponse,
-				(request) => runRemoteDraftCommand(request),
+				(request) =>
+					request.action === 'attach'
+						? attachStationFilesToDraft(request.attachment)
+						: runRemoteDraftCommand(request),
 				logRpcFailure('Draft command failed')
 			),
 			// `maestro-cli dispatch --shell` / `shell` - command mode in an AI chat. `run`
