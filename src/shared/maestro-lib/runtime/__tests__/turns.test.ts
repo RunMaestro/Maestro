@@ -453,6 +453,51 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			}
 		);
 
+		// Codex counts its items from `item_0` in every run, and a saved tool row is `tool-<call id>`:
+		// two turns must not share a row id, or a merge hides the later row and a delete takes both.
+		it('saves tool rows under ids no other turn uses, and a subagent row still names its parent', async () => {
+			const line = (obj: unknown) => JSON.stringify(obj) + '\n';
+			const use = (id: string, name: string, parent?: string) =>
+				line({
+					type: 'assistant',
+					...(parent ? { parent_tool_use_id: parent } : {}),
+					message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input: {} }] },
+				});
+			recordings['claude-code'] = writeFakeTurn(work, {
+				chunks: [
+					line({ type: 'system', subtype: 'init', session_id: 'sess-ids-1' }),
+					use('item_0', 'Task'),
+					use('item_1', 'Read', 'item_0'),
+					use('toolu_01AbCd', 'Bash'),
+					line({ type: 'result', result: 'Done.', session_id: 'sess-ids-1' }),
+				],
+				close: { code: 0, signal: null },
+			});
+			const runtime = await start([
+				seedAgent({ aiTabs: [{ id: 't1', agentSessionId: null, name: null, logs: [] }] }),
+			]);
+			for (const text of ['first', 'second']) {
+				const turn = watch(runtime);
+				value(await runtime.turns.send('a1', 't1', { text }));
+				await turn.outcome();
+			}
+
+			const tools = (await transcript(runtime)).filter((entry) => entry.source === 'tool');
+			expect(tools.map((entry) => entry.text)).toEqual([
+				'Task',
+				'Read',
+				'Bash',
+				'Task',
+				'Read',
+				'Bash',
+			]);
+			const [task, read, bash, laterTask, laterRead] = tools;
+			expect(new Set([task, read, laterTask, laterRead].map((entry) => entry.id)).size).toBe(4);
+			expect(`tool-${read.metadata?.parentToolUseId}`).toBe(task.id);
+			expect(`tool-${laterRead.metadata?.parentToolUseId}`).toBe(laterTask.id);
+			expect(bash.id).toBe('tool-toolu_01AbCd');
+		});
+
 		// P12: the host folds only the cards the tab keeps (thinking for a sticky tab alone), never
 		// the answer text. T2: each Claude text partial is a thinking chunk (`partialTextRoute()`),
 		// said once, so the chunks of one block stay one card; the result's answer closes the block.

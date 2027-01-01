@@ -195,7 +195,10 @@ export interface ConnectionApi {
 	connect(): Promise<ClientResult<HostInfo>>;
 	/** Try now instead of waiting out the backoff. */
 	reconnect(): Promise<ClientResult<HostInfo>>;
-	/** Detach. Calls in flight end with `host-unavailable`. Safe to call twice. */
+	/**
+	 * Detach. A call in flight ends with `host-lost`: the host may have acted on it. A call made
+	 * after this ends with `host-unavailable`: nothing was sent. Safe to call twice.
+	 */
 	close(): Promise<void>;
 	state(): ConnectionState;
 	/** The attached host, or undefined while not connected. */

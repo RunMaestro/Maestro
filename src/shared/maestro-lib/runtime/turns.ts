@@ -912,6 +912,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			parser: createOutputParser(provider) ?? undefined,
 			resumedSessionId: turn.resumeSessionId,
 			now: deps.now,
+			toolCallScope: ctx.newId(),
 		});
 		const receipt = provider === 'grok' ? run.nativeLaunchReceipt : undefined;
 		const scope =
