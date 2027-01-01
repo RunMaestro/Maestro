@@ -29,12 +29,6 @@ function Harness({
 	const ref = useRef<HTMLTextAreaElement>(null);
 	return (
 		<div className="relative">
-			<TextareaLineNumbers
-				textareaRef={ref}
-				value={value}
-				theme={createMockTheme()}
-				remeasureKey={remeasureKey}
-			/>
 			<textarea
 				ref={ref}
 				data-testid="editor"
@@ -44,6 +38,12 @@ function Harness({
 					paddingLeft: lineNumberGutterMetrics(value).textPaddingLeft,
 					...(fontSize ? { fontSize } : {}),
 				}}
+			/>
+			<TextareaLineNumbers
+				textareaRef={ref}
+				value={value}
+				theme={createMockTheme()}
+				remeasureKey={remeasureKey}
 			/>
 		</div>
 	);
@@ -105,10 +105,6 @@ describe('TextareaLineNumbers', () => {
 	});
 
 	describe('remeasureKey', () => {
-		// The gutter is a sibling rendered BEFORE the textarea, so its layout effect
-		// runs while `textareaRef.current` is still null and the mount pass measures
-		// nothing. The first real measurement therefore lands on the first re-run,
-		// which is what these tests drive with the key.
 		it('re-mirrors the textarea typography when the key changes', () => {
 			const { rerender } = render(<Harness value={'a\nb'} fontSize="14px" remeasureKey={1} />);
 			rerender(<Harness value={'a\nb'} fontSize="14px" remeasureKey={1.1} />);
