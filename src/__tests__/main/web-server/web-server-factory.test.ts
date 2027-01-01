@@ -231,6 +231,7 @@ describe('web-server/web-server-factory', () => {
 			groupsStore: mockGroupsStore,
 			getMainWindow: vi.fn().mockReturnValue(mockMainWindow as BrowserWindow),
 			getProcessManager: vi.fn().mockReturnValue(mockProcessManager),
+			getAgentDetector: vi.fn().mockReturnValue(null),
 		};
 	});
 
@@ -2510,6 +2511,7 @@ describe('web-server/web-server-factory', () => {
 		it('setGenerateDirectorNotesSynopsisCallback runs the real implementation', async () => {
 			const result = await callbackOf('generateDirectorNotesSynopsis', {
 				getProcessManager: () => null,
+				getAgentDetector: () => null,
 			})(7, 'claude-code');
 
 			expect(result).toEqual({
