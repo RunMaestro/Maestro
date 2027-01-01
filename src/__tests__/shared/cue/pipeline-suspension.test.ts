@@ -121,6 +121,7 @@ describe('summarizePipelineSuspension', () => {
 				subscriptionCount: 1,
 				enabledCount: 0,
 				state: 'suspended',
+				firstSeenAt: null,
 			},
 			{
 				name: 'X',
@@ -131,8 +132,18 @@ describe('summarizePipelineSuspension', () => {
 				subscriptionCount: 2,
 				enabledCount: 1,
 				state: 'partial',
+				firstSeenAt: null,
 			},
 		]);
+	});
+
+	it('takes the first-seen date from any agent that reports one', () => {
+		const dated = [graph[0], { ...graph[1], pipelineFirstSeenAt: { F: 500 } }];
+		const byName = new Map(
+			summarizePipelineSuspension(dated, [], []).map((p) => [p.name, p.firstSeenAt])
+		);
+		expect(byName.get('F')).toBe(500);
+		expect(byName.get('X')).toBeNull();
 	});
 });
 
@@ -150,6 +161,7 @@ describe('selectCuePipelines', () => {
 		subscriptionCount: 1,
 		enabledCount: 1,
 		state: 'active',
+		firstSeenAt: null,
 	});
 	const all = [
 		entry('Bench Lab', 'bench', 'sans'),

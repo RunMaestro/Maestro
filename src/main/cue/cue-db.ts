@@ -1782,6 +1782,39 @@ export function getCueStatsSince(): string | null {
 	return rolledUpDay < detailDay ? rolledUpDay : detailDay;
 }
 
+/**
+ * Start of the first local day each named pipeline has a recorded run, keyed by
+ * name. A name with no run is left out. Whole days, because that is all the
+ * rollup keeps once the runs themselves are pruned.
+ */
+export function getCuePipelineFirstRunDays(pipelineNames: readonly string[]): Map<string, number> {
+	const result = new Map<string, number>();
+	if (!db || pipelineNames.length === 0) return result;
+	const keep = (name: string, dayStart: number) =>
+		result.set(name, Math.min(dayStart, result.get(name) ?? Infinity));
+
+	const marks = pipelineNames.map(() => '?').join(', ');
+	const detail = db
+		.prepare(
+			`SELECT pipeline_id AS name, MIN(created_at) AS at FROM cue_events
+			 WHERE pipeline_id IN (${marks}) GROUP BY pipeline_id`
+		)
+		.all(...pipelineNames) as Array<{ name: string; at: number }>;
+	for (const row of detail) keep(row.name, startOfLocalDay(row.at));
+
+	const rolledUp = db
+		.prepare(
+			`SELECT pipeline_id AS name, MIN(day) AS day FROM cue_daily_stats
+			 WHERE pipeline_id IN (${marks}) GROUP BY pipeline_id`
+		)
+		.all(...pipelineNames) as Array<{ name: string; day: string }>;
+	for (const row of rolledUp) {
+		const dayStart = parseLocalYmd(row.day);
+		if (dayStart) keep(row.name, dayStart.getTime());
+	}
+	return result;
+}
+
 /** One subscription's open failure streak as recorded in `cue_events`. */
 export interface CueFailureStreakRecord {
 	sessionId: string;

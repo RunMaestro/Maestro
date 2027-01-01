@@ -119,6 +119,8 @@ export interface CuePipelineSuspension {
 	/** How many of them are switched on. */
 	enabledCount: number;
 	state: CuePipelineRunState;
+	/** When this install first saw the pipeline, epoch ms; null when not recorded yet. */
+	firstSeenAt: number | null;
 }
 
 /** Minimal agent and group shapes; satisfied by renderer `Session`/`Group` and the CLI's `SessionInfo`/`Group`. */
@@ -152,7 +154,9 @@ export function summarizePipelineSuspension(
 	owners: Map<string, PipelineOwner> = resolvePipelineOwners(graphSessions)
 ): CuePipelineSuspension[] {
 	const members = new Map<string, Map<string, CueSubscription>>();
+	const firstSeen = new Map<string, number>();
 	for (const gs of graphSessions) {
+		for (const [name, at] of Object.entries(gs.pipelineFirstSeenAt ?? {})) firstSeen.set(name, at);
 		for (const sub of gs.subscriptions) {
 			const key = pipelineKeyForSubscription(sub);
 			const byName = members.get(key) ?? new Map<string, CueSubscription>();
@@ -179,9 +183,24 @@ export function summarizePipelineSuspension(
 			subscriptionCount: subs.length,
 			enabledCount,
 			state: pipelineRunState(enabledCount, subs.length),
+			firstSeenAt: firstSeen.get(name) ?? null,
 		});
 	}
 	return result.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Newest pipeline first. One with no date sorts above the rest: the record is
+ * written when the engine loads a config, so a missing date means the pipeline
+ * was added since.
+ */
+export function compareNewestPipelineFirst(
+	a: Pick<CuePipelineSuspension, 'firstSeenAt'> | null,
+	b: Pick<CuePipelineSuspension, 'firstSeenAt'> | null
+): number {
+	const at = a?.firstSeenAt ?? Infinity;
+	const bt = b?.firstSeenAt ?? Infinity;
+	return at === bt ? 0 : bt - at;
 }
 
 /** What a suspend or resume request names. Every field adds to the selection. */

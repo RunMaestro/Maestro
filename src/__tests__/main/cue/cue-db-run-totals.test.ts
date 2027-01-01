@@ -25,6 +25,7 @@ import {
 	getCueRunTotals,
 	getCueRunTotalsByDay,
 	getCueRunIntervals,
+	getCuePipelineFirstRunDays,
 } from '../../../main/cue/cue-db';
 // After the helpers import: the hoisted mock factory above reads it.
 import Database from 'better-sqlite3';
@@ -67,6 +68,28 @@ describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
 		vi.setSystemTime(BASE_MS);
 		closeCueDb();
 		initCueDb(undefined, ':memory:');
+	});
+
+	it('reports the first day each named pipeline ran, and omits one that never did', () => {
+		const run = (id: string, pipelineId: string, createdAt: number) => {
+			vi.setSystemTime(createdAt);
+			recordCueEvent({
+				id,
+				type: 'time.heartbeat',
+				triggerName: 'trigger',
+				sessionId: 'agent-1',
+				subscriptionName: 'sub',
+				status: 'running',
+				pipelineId,
+			});
+		};
+		run('late', 'Digest', BASE_MS + 5 * 86_400_000);
+		run('early', 'Digest', BASE_MS);
+		run('other', 'Not asked', BASE_MS);
+
+		expect(getCuePipelineFirstRunDays(['Digest', 'Never ran'])).toEqual(
+			new Map([['Digest', new Date(BASE_MS).setHours(0, 0, 0, 0)]])
+		);
 	});
 
 	afterEach(() => {

@@ -65,6 +65,7 @@ import { createCueDispatchService } from './cue-dispatch-service';
 import type { CueDispatchService } from './cue-dispatch-service';
 import { createCueCompletionService } from './cue-completion-service';
 import type { CueCompletionService } from './cue-completion-service';
+import type { PipelineFirstSeen } from './cue-pipeline-first-seen';
 import { createCueQueryService } from './cue-query-service';
 import type { CueQueryService } from './cue-query-service';
 import { createCueSessionRuntimeService } from './cue-session-runtime-service';
@@ -172,6 +173,15 @@ export interface CueEngineDeps {
 	 * (tests) to run without cross-process exclusion.
 	 */
 	engineLease?: CueEngineLease;
+	/**
+	 * The record of when each pipeline was first seen (see
+	 * `cue-pipeline-first-seen.ts`). It lives in the data directory, so tests
+	 * omit it to stay off the disk.
+	 */
+	pipelineFirstSeen?: {
+		load: () => PipelineFirstSeen;
+		record: (projectRoot: string, subscriptions: readonly CueSubscription[]) => void;
+	};
 }
 
 /**
@@ -488,6 +498,7 @@ export class CueEngine {
 			onPreventSleep: deps.onPreventSleep,
 			onAllowSleep: deps.onAllowSleep,
 			registry: this.registry,
+			onConfigLoaded: deps.pipelineFirstSeen?.record,
 			dispatchSubscription: (ownerSessionId, sub, event, sourceSessionName, chainDepth) => {
 				return this.dispatchService.dispatchSubscription(
 					ownerSessionId,
@@ -569,6 +580,7 @@ export class CueEngine {
 				const result = loadCueConfigDetailed(projectRoot);
 				return result.ok ? result.config : null;
 			},
+			loadPipelineFirstSeen: deps.pipelineFirstSeen?.load,
 		});
 		this.cleanupService = createCueCleanupService({
 			fanInTracker: this.fanInTracker,

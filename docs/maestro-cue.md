@@ -258,11 +258,14 @@ The toolbar narrows the list three ways. All three combine.
 
 | Sort         | Orders by                                                                         |
 | ------------ | --------------------------------------------------------------------------------- |
+| **Newest**   | Most recently created first (default)                                             |
 | **Health**   | Worst first: Needs attention, Failing, Running, No recent runs, Disabled, Healthy |
 | **Name**     | Alphabetical, ignoring any leading emoji                                          |
 | **Last run** | Most recently finished first; pipelines that have not run land at the bottom      |
 
-Health is the default so anything needing a human sits at the top rather than being buried under a couple dozen working pipelines.
+Newest is the default because the pipeline you just built is the one you are most likely to be debugging. `cue.yaml` holds no creation date, so Maestro records when it first loads each pipeline. For pipelines that are older than that record, it uses the first recorded run or the last change to the file, whichever is earlier. A rename keeps the date. `maestro-cli cue pipelines --sort newest` prints the same order.
+
+To find what needs a human, sort by **Health** or filter by **Attention**.
 
 ### Row actions
 

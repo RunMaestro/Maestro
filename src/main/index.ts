@@ -37,7 +37,8 @@ import {
 } from './global-hotkey-manager';
 import { CueEngine } from './cue/cue-engine';
 import { createCueEngineLease } from './cue/cue-engine-lease';
-import { getCueSubscriptionTriggerStats } from './cue/cue-db';
+import { getCuePipelineFirstRunDays, getCueSubscriptionTriggerStats } from './cue/cue-db';
+import { loadPipelineFirstSeen, recordPipelinesSeen } from './cue/cue-pipeline-first-seen';
 import { resolveCueRunAttribution } from './cue/stats/cue-run-attribution';
 import { HOUR_MS } from '../shared/cue/fleet-summary';
 import { createCueSupervisorHooks } from './cue/cue-first-party';
@@ -1760,6 +1761,11 @@ app
 				version: app.getVersion(),
 				ownsDataDirectory: () => app.hasSingleInstanceLock(),
 			}),
+			pipelineFirstSeen: {
+				load: loadPipelineFirstSeen,
+				record: (projectRoot, subscriptions) =>
+					recordPipelinesSeen(projectRoot, subscriptions, getCuePipelineFirstRunDays),
+			},
 		});
 
 		// Configure Cue telemetry submitter. Reads installationId / encore flags
