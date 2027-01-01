@@ -73,7 +73,6 @@ import { getConnectingColor } from '../../utils/theme';
 import { SessionItem, selectSessionItemDisplayPrefs } from '../SessionItem';
 import { LongPressable, longPressMouseEvent } from '../shared/LongPressable';
 import { GroupChatList } from '../GroupChatList';
-import { useLiveOverlay } from '../../hooks/remote/useLiveOverlay';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
 import { useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
@@ -164,9 +163,6 @@ import {
 	unarchiveConversation,
 } from '../../services/studioProviderSwitch';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
-const LiveOverlayPanel = lazy(() =>
-	import('./LiveOverlayPanel').then((m) => ({ default: m.LiveOverlayPanel }))
-);
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
 import { useSessionFilterMode } from '../../hooks/session/useSessionFilterMode';
 import {
@@ -247,7 +243,6 @@ interface SessionListProps {
 	sortedSessions?: Session[];
 	navIndexMap?: Map<string, number>;
 	isLiveMode: boolean;
-	webInterfaceUrl: string | null;
 	showSessionJumpNumbers?: boolean;
 	visibleSessions?: Session[];
 
@@ -255,8 +250,6 @@ interface SessionListProps {
 	sidebarContainerRef?: React.RefObject<HTMLDivElement>;
 
 	// Domain handlers
-	toggleGlobalLive: () => Promise<void>;
-	restartWebServer: () => Promise<string | null>;
 	toggleGroup: (groupId: string) => void;
 	/** Park a group out of this list, or bring it back. */
 	toggleGroupHidden: (groupId: string) => void;
@@ -469,9 +462,6 @@ function SessionListInner(props: SessionListProps) {
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const leftSidebarWidthState = useSettingsStore((s) => s.leftSidebarWidth);
 	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
-	const persistentWebLink = useSettingsStore((s) => s.persistentWebLink);
-	const webInterfaceUseCustomPort = useSettingsStore((s) => s.webInterfaceUseCustomPort);
-	const webInterfaceCustomPort = useSettingsStore((s) => s.webInterfaceCustomPort);
 	const ungroupedCollapsed = useSettingsStore((s) => s.ungroupedCollapsed);
 	const showHiddenGroups = useSettingsStore((s) => s.showHiddenGroups);
 	// The first settings load applies its whole snapshot in one write, so a
@@ -774,9 +764,6 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const setSessions = useSessionStore.getState().setSessions;
 	const setGroups = useSessionStore.getState().setGroups;
-	const setPersistentWebLink = useSettingsStore.getState().setPersistentWebLink;
-	const setWebInterfaceUseCustomPort = useSettingsStore.getState().setWebInterfaceUseCustomPort;
-	const setWebInterfaceCustomPort = useSettingsStore.getState().setWebInterfaceCustomPort;
 	const setUngroupedCollapsed = useSettingsStore.getState().setUngroupedCollapsed;
 	const setShowHiddenGroups = useSettingsStore.getState().setShowHiddenGroups;
 	const setLeftSidebarWidthState = useSettingsStore.getState().setLeftSidebarWidth;
@@ -790,9 +777,6 @@ function SessionListInner(props: SessionListProps) {
 		sortedSessions: sortedSessionsProp,
 		navIndexMap: navIndexMapProp,
 		isLiveMode,
-		webInterfaceUrl,
-		toggleGlobalLive,
-		restartWebServer,
 		toggleGroup,
 		toggleGroupHidden,
 		handleDragStart,
@@ -899,30 +883,6 @@ function SessionListInner(props: SessionListProps) {
 		[liveSessions, attentionCtx, groupChats, unreadGroupChatIds]
 	);
 	const [menuOpen, setMenuOpen] = useState(false);
-
-	// Live overlay state (extracted hook)
-	const {
-		liveOverlayOpen,
-		setLiveOverlayOpen,
-		liveOverlayRef,
-		cloudflaredInstalled,
-		cloudflaredChecked: _cloudflaredChecked,
-		tunnelStatus,
-		tunnelUrl,
-		tunnelError,
-		activeUrlTab,
-		setActiveUrlTab,
-		namedTunnel,
-		saveNamedTunnel,
-		stableLink,
-		changeStableLink,
-		https,
-		changeHttps,
-		copyFlash,
-		setCopyFlash,
-		handleTunnelToggle,
-		restartTunnel,
-	} = useLiveOverlay(isLiveMode);
 
 	const SessionMenu: React.ComponentType<StudioSessionMenuProps> = studio
 		? StudioSessionMenu
@@ -1151,21 +1111,16 @@ function SessionListInner(props: SessionListProps) {
 		{ target: document, enabled: menuOpen && !isPhone }
 	);
 
-	// Close overlays/menus with Escape key
+	// Close the menu with Escape key
 	useEventListener(
 		'keydown',
 		(e: Event) => {
 			const ke = e as KeyboardEvent;
 			if (ke.key !== 'Escape') return;
-			if (liveOverlayOpen) {
-				setLiveOverlayOpen(false);
-				ke.stopPropagation();
-			} else if (menuOpen) {
-				setMenuOpen(false);
-				ke.stopPropagation();
-			}
+			setMenuOpen(false);
+			ke.stopPropagation();
 		},
-		{ target: document, enabled: liveOverlayOpen || menuOpen }
+		{ target: document, enabled: menuOpen }
 	);
 
 	// Listen for tour UI actions to control hamburger menu state
@@ -2447,9 +2402,10 @@ function SessionListInner(props: SessionListProps) {
 
 	const statusIconClass = leftSidebarOpen ? HEADER_ICON_CLASS : STATUS_CELL_CLASS;
 
-	// The LIVE toggle and its overlay, drawn in the header or in the collapsed
-	// rail's status strip. Hidden in the web-desktop bundle, where toggling it would kill the
-	// webserver the user's browser is currently connected to.
+	// Opens the Remote Control modal, from the header or the collapsed rail's
+	// status strip. It never switches the web interface by itself. Hidden in the
+	// web-desktop bundle, where switching it off would kill the webserver the
+	// user's browser is currently connected to.
 	const liveToggle = !isWebDesktop() && (
 		<div
 			className={
@@ -2457,19 +2413,11 @@ function SessionListInner(props: SessionListProps) {
 					? 'ml-2 relative z-10'
 					: `relative flex ${leftSidebarOpen ? 'shrink-0' : 'min-w-0 flex-1'}`
 			}
-			ref={liveOverlayRef}
 			data-tour="remote-control"
 			data-live={isLiveMode || undefined}
 		>
 			<button
-				onClick={() => {
-					if (!isLiveMode) {
-						void toggleGlobalLive();
-						setLiveOverlayOpen(true);
-					} else {
-						setLiveOverlayOpen(!liveOverlayOpen);
-					}
-				}}
+				onClick={() => useModalStore.getState().openModal('remoteControl')}
 				className={
 					studio
 						? `flex items-center gap-1.5 px-2 py-0.5 rounded text-2xs font-bold transition-colors ${
@@ -2480,9 +2428,7 @@ function SessionListInner(props: SessionListProps) {
 						: `${statusIconClass} ${isLiveMode ? 'text-green-500' : 'text-gray-500'}`
 				}
 				aria-label={studio ? undefined : isLiveMode ? 'Web interface on' : 'Web interface off'}
-				title={
-					isLiveMode ? 'Web interface active - Click to show URL' : 'Click to enable web interface'
-				}
+				title={`Remote Control (web interface ${isLiveMode ? 'on' : 'off'})`}
 			>
 				{/* Static on purpose. Live mode is a standing state that can stay on
 				    for days, so a pulse here never stops and keeps the window
@@ -2496,42 +2442,6 @@ function SessionListInner(props: SessionListProps) {
 				)}
 				{studio && headerForm.liveLabel && (isLiveMode ? 'Live' : 'Web')}
 			</button>
-
-			{/* LIVE Overlay with URL and QR Code */}
-			{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
-				<Suspense fallback={null}>
-					<LiveOverlayPanel
-						theme={theme}
-						webInterfaceUrl={webInterfaceUrl}
-						tunnelStatus={tunnelStatus}
-						tunnelUrl={tunnelUrl}
-						tunnelError={tunnelError}
-						cloudflaredInstalled={cloudflaredInstalled}
-						activeUrlTab={activeUrlTab}
-						setActiveUrlTab={setActiveUrlTab}
-						copyFlash={copyFlash}
-						setCopyFlash={setCopyFlash}
-						handleTunnelToggle={handleTunnelToggle}
-						persistentWebLink={persistentWebLink}
-						setPersistentWebLink={setPersistentWebLink}
-						webInterfaceUseCustomPort={webInterfaceUseCustomPort}
-						webInterfaceCustomPort={webInterfaceCustomPort}
-						setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
-						setWebInterfaceCustomPort={setWebInterfaceCustomPort}
-						isLiveMode={isLiveMode}
-						toggleGlobalLive={toggleGlobalLive}
-						setLiveOverlayOpen={setLiveOverlayOpen}
-						restartWebServer={restartWebServer}
-						restartTunnel={restartTunnel}
-						namedTunnel={namedTunnel}
-						saveNamedTunnel={saveNamedTunnel}
-						stableLink={stableLink}
-						changeStableLink={changeStableLink}
-						https={https}
-						changeHttps={changeHttps}
-					/>
-				</Suspense>
-			)}
 		</div>
 	);
 

@@ -1725,7 +1725,7 @@ describe('settingsStore', () => {
 			const encoreFeatures = useSettingsStore.getState().encoreFeatures;
 			return collectBoundShortcuts(
 				availableShortcuts(DEFAULT_SHORTCUTS, encoreFeatures),
-				TAB_SHORTCUTS,
+				availableShortcuts(TAB_SHORTCUTS, encoreFeatures),
 				availableShortcuts(FIXED_SHORTCUTS, encoreFeatures)
 			).map((s) => s.id);
 		};

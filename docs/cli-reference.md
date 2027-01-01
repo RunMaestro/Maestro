@@ -5084,7 +5084,7 @@ maestro-cli live off --background
 
 ## `maestro-cli live disconnect-all`
 
-Cut off everyone who has the web link, as the LIVE panel's "Disconnect Everyone" does: new access token, all browsers and voice devices disconnected, Web Login sessions ended
+Cut off everyone who has the web link, as the Remote Control modal's "Disconnect Everyone" does: new access token, all browsers and voice devices disconnected, Web Login sessions ended
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

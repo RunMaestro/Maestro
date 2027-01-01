@@ -22,7 +22,7 @@ database, automation engine, or host server.
 ### Prepare the host
 
 1. Start ordinary Maestro on the machine with your workspaces and agent CLIs.
-2. Click the radio icon at the top of the Left Bar to enable the web interface, then copy its URL.
+2. Click the radio icon at the top of the Left Bar, turn the web interface on, then copy its URL.
 3. Enable **Custom Port** and retain the current link if you want a saved Lite
    profile to keep working after a host restart. Otherwise update the profile
    when the port or URL token changes.
@@ -431,8 +431,8 @@ A few things act on the computer running Maestro itself, or manage its secrets, 
 
 ## Local Access (Same Network)
 
-1. Click the radio icon at the top of the Left Bar to enable the web interface
-2. The icon turns green and a QR code overlay appears automatically
+1. Open **Remote Control**: click the radio icon at the top of the Left Bar, press `Opt+Cmd+Shift+W` (`Alt+Ctrl+Shift+W` on Windows and Linux), or pick it from the hamburger menu or Quick Actions (`Cmd+K`)
+2. Turn on the **On/Off** switch in the header. The icon turns green and the QR code appears
 3. Scan the QR code or copy the secure URL to access from your phone on the same network
 
 To have the web interface on every time Maestro starts, turn on **Turn on web interface at launch** in **Settings -> General -> Web Interface** (off by default; turning it on also starts the web interface now). From a terminal: `maestro-cli live on` now, and `maestro-cli settings set webInterfaceAutoStart true` for every launch. A browser cannot change this setting.
@@ -445,9 +445,9 @@ The web interface uses your local IP address (e.g., `192.168.x.x`) for LAN acces
 
 Some apps and browser features refuse to connect over plain HTTP. Maestro can serve the web interface over HTTPS too, with a certificate it signs itself.
 
-1. Click the radio icon at the top of the Left Bar to open the LIVE panel.
+1. Click the radio icon at the top of the Left Bar to open **Remote Control**.
 2. Turn on **HTTPS**. The Local URL and QR code change to the `https://` address.
-3. Change the port under the switch if `8443` is taken. If the port is in use, the panel says so and the HTTP address keeps working.
+3. Change the port under the switch if `8443` is taken. If the port is in use, Maestro says so and the HTTP address keeps working.
 
 From a script: `maestro-cli live https on` (add `--port 9443` to choose a port), `maestro-cli live https off`, and `maestro-cli live https` to see the address and the certificate.
 
@@ -457,7 +457,7 @@ HTTPS is off by default and is set on each computer separately. It runs beside t
 
 No public authority vouches for a self-signed certificate, so a browser warns you the first time. You can continue past the warning, or trust the certificate on that device:
 
-1. In the LIVE panel, click **Copy certificate link** and open the link on the device. It downloads `maestro.crt`.
+1. In **Remote Control**, click **Copy certificate link** and open the link on the device. It downloads `maestro.crt`.
 2. Compare its SHA-256 fingerprint with the one `maestro-cli live https` prints.
 3. Trust it:
    - **macOS**: open the file, add it to Keychain Access, then set it to **Always Trust**.
@@ -482,25 +482,25 @@ The URL token is the only credential. Anyone who has the URL while the web inter
 To access Maestro from outside your local network (e.g., on mobile data or from another location):
 
 1. Install cloudflared: `brew install cloudflared` (macOS) or [download for other platforms](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
-2. Enable the web interface with the radio icon at the top of the Left Bar
-3. Toggle **Remote Control** in the Live overlay panel
+2. Click the radio icon at the top of the Left Bar and turn the web interface on
+3. Turn on **Cloudflare Tunnel**
 4. A secure Cloudflare tunnel URL (e.g., `https://abc123.trycloudflare.com`) will be generated within ~30 seconds
-5. Use the **Local/Remote** pill selector to switch between QR codes
+5. Use the **Local / Remote** switch above the QR code to choose which address it shows
 6. The tunnel stays active as long as Maestro is running - no time limits, no Cloudflare account required. Maestro checks the tunnel every 20 seconds: it asks cloudflared how many Cloudflare edge connections it holds, and it resolves and requests the public URL. If the tunnel stays unreachable for a minute (zero connections, or the `*.trycloudflare.com` name no longer resolves) while this computer is online, Maestro restarts it and the [Stable Link](#a-stable-link-free-no-account) follows the new address. `maestro-cli live status` shows the result on its `Tunnel health` line.
-7. If **Remote Control** was on when Maestro quit, the tunnel starts again when Maestro brings **LIVE** back at launch (with **Turn on web interface at launch** in Settings, or a **Persistent Web Link**). Turning **LIVE** on by hand, or with `maestro-cli live on`, never starts the tunnel. The tunnel URL is new each time, unless you turn on the [Stable Link](#a-stable-link-free-no-account) or use [your own domain](#a-fixed-remote-address-your-own-domain). This memory stays on the computer where you turned Remote Control on: a shared Storage Location does not carry it to another computer. Turning **Remote Control** or **LIVE** off first keeps it off.
+7. If **Cloudflare Tunnel** was on when Maestro quit, it starts again when Maestro brings the web interface back at launch (with **Turn on web interface at launch** in Settings, or a **Persistent Web Link**). Turning the web interface on by hand, or with `maestro-cli live on`, never starts the tunnel. The tunnel URL is new each time, unless you turn on the [Stable Link](#a-stable-link-free-no-account) or use [your own domain](#a-fixed-remote-address-your-own-domain). This memory stays on the computer where you turned the tunnel on: a shared Storage Location does not carry it to another computer. Turning the tunnel or the web interface off first keeps it off.
 
 <Tip>
-The Remote tab automatically activates when the tunnel connects successfully.
+The switch moves to **Remote** by itself when the tunnel connects.
 </Tip>
 
-You can also do all of this from a terminal: `maestro-cli live on --tunnel` starts the web interface and the tunnel, `maestro-cli live tunnel on` or `maestro-cli live tunnel off` starts or stops only the tunnel (it needs the web interface on), `maestro-cli live status` prints both URLs, and `maestro-cli live off` stops them. The LIVE panel follows whatever the CLI does. See [CLI: Live Mode](./cli#live-mode-live).
+You can also do all of this from a terminal: `maestro-cli live on --tunnel` starts the web interface and the tunnel, `maestro-cli live tunnel on` or `maestro-cli live tunnel off` starts or stops only the tunnel (it needs the web interface on), `maestro-cli live status` prints both URLs, and `maestro-cli live off` stops them. The Remote Control window follows whatever the CLI does, and `maestro-cli open remote-control` opens it. See [CLI: Live Mode](./cli#live-mode-live).
 
 ## Persistent Web Link
 
-By default, the LAN URL changes every time the server starts: new token, new random port. Turn on **Persistent Web Link** in the Live overlay panel to keep one URL you can bookmark:
+By default, the LAN URL changes every time the server starts: new token, new random port. Turn on **Persistent Web Link** in **Remote Control** to keep one URL you can bookmark:
 
 - The token and the port stay the same across restarts and app updates.
-- If **LIVE** was on when Maestro quit, it comes back on at launch. If you turned **LIVE** off first, it stays off.
+- If the web interface was on when Maestro quit, it comes back on at launch. If you turned it off first, it stays off.
 - If another program took the port while Maestro was closed, Maestro starts on a new port and keeps that one from then on. The token does not change.
 - The Cloudflare quick tunnel URL (`*.trycloudflare.com`) is still new each time the tunnel starts. Quick tunnels cannot keep a hostname. To keep one remote URL too, turn on the [Stable Link](#a-stable-link-free-no-account) or use [your own domain](#a-fixed-remote-address-your-own-domain).
 
@@ -510,13 +510,13 @@ The **Stable Link** gives this Maestro one remote address that survives restarts
 
 How it works: each time the quick tunnel connects, Maestro tells runmaestro.ai its new `*.trycloudflare.com` address. Your link, `https://runmaestro.ai/r/<id>#<token>`, opens a small page there that looks up the current address and forwards you to it. When Maestro is off, the page says so and waits for it to come back.
 
-Each time the tunnel starts, Cloudflare needs a few minutes (two to eight when we measured it) to make the new address work. Until then the LIVE panel says the link is starting and the page shows Maestro as offline. Leave the page open: it goes to Maestro when the address works, or shows **Open Maestro** in a normal browser tab.
+Each time the tunnel starts, Cloudflare needs a few minutes (two to eight when we measured it) to make the new address work. Until then **Remote Control** says the link is starting and the page shows Maestro as offline. Leave the page open: it goes to Maestro when the address works, or shows **Open Maestro** in a normal browser tab.
 
-1. Turn on **LIVE** and **Remote Control**.
-2. In the LIVE panel, turn on **Stable Link**. The **Remote** QR code and the copy button now give the stable link. This also turns on **Persistent Web Link**, which the link needs to survive a restart; it stays on while the Stable Link is on.
+1. Open **Remote Control** and turn on the web interface and **Cloudflare Tunnel**.
+2. Set **Address** to **Stable Link**. The **Remote** QR code and the **Copy** button now give the stable link. This also turns on **Persistent Web Link**, which the link needs to survive a restart; it stays on while the Stable Link is on.
 3. On the iPad or iPhone, scan the QR code (or open the link in Safari), then tap **Share** → **Add to Home Screen**. Add it from the runmaestro.ai page, not from the Maestro page it forwards to: the icon must point at the stable link.
 
-**New link** in the LIVE panel replaces the link: the old one stops working at once. Turning **Stable Link** off makes runmaestro.ai forget the link.
+**New link** replaces the link: the old one stops working at once. Setting **Address** back to **Temporary** makes runmaestro.ai forget the link. It cannot be brought back, so Maestro asks first.
 
 From a terminal:
 
@@ -542,10 +542,12 @@ A quick tunnel is free and needs no account, but Cloudflare gives it a new `*.tr
 **With a dashboard tunnel (recommended):**
 
 1. In the Cloudflare dashboard, open **Zero Trust** → **Networks** → **Tunnels** and create a tunnel (type **Cloudflared**). Copy its token (the long `eyJ...` value in the install command).
-2. Turn on **LIVE** and **Persistent Web Link**. With Persistent Web Link, Maestro keeps the same port, and the tunnel forwards to that port.
-3. In the LIVE panel, under **Remote Control**, click **Use your own domain**. Enter a hostname (for example `maestro.example.com`) and paste the token. Click **Save**.
-4. The panel shows **Cloudflare service: `http://127.0.0.1:<port>`**. In the tunnel's **Public Hostname** tab, add your hostname with that service URL.
-5. Turn on **Remote Control**. The remote URL is now `https://maestro.example.com/<token>`, and it stays the same across restarts and updates.
+2. In **Remote Control**, turn on the web interface and **Persistent Web Link**. With Persistent Web Link, Maestro keeps the same port, and the tunnel forwards to that port.
+3. Set **Address** to **Your Domain**. Enter a hostname (for example `maestro.example.com`) and paste the token. Click **Save**.
+4. Maestro shows **Cloudflare service: `http://127.0.0.1:<port>`**. In the tunnel's **Public Hostname** tab, add your hostname with that service URL.
+5. Turn on **Cloudflare Tunnel**. The remote URL is now `https://maestro.example.com/<token>`, and it stays the same across restarts and updates.
+
+Choosing another **Address** makes Maestro forget the hostname and the token, so it asks first.
 
 **With a locally managed tunnel:** run `cloudflared tunnel login`, `cloudflared tunnel create maestro`, and `cloudflared tunnel route dns maestro maestro.example.com`. Then enter the hostname and the tunnel name (`maestro`) instead of a token. Maestro tells the tunnel which port to use, so you do not need to update anything if the port changes.
 
@@ -559,7 +561,7 @@ maestro-cli live tunnel-config --clear    # back to quick tunnels
 ```
 
 <Note>
-The tunnel setting stays on this computer only. A shared Storage Location does not copy it to another computer: the token is a secret, and two computers that run one tunnel would split its traffic between them. If you save a new setting while Remote Control is on, the tunnel restarts on it at once.
+The tunnel setting stays on this computer only. A shared Storage Location does not copy it to another computer: the token is a secret, and two computers that run one tunnel would split its traffic between them. If you save a new setting while the tunnel is on, it restarts on it at once.
 </Note>
 
 <Warning>
@@ -572,9 +574,9 @@ By default, Maestro assigns a **random port** each time the web server starts. T
 
 However, if you need a **fixed port** (e.g., for firewall rules, reverse proxies, or persistent tunnel configurations), you can enable custom port mode:
 
-1. Click the **LIVE** button to open the Live overlay panel
-2. Toggle **Custom Port** to enable static port mode
-3. Enter your desired port number (1-65535)
+1. Click the radio icon at the top of the Left Bar to open **Remote Control**
+2. Turn on **Custom Port**
+3. Enter your port number (1024-65535)
 4. The server restarts automatically on the new port
 
 **Use cases for custom ports:**
@@ -619,7 +621,7 @@ A reverse proxy must forward the original `Host` header (nginx: `proxy_set_heade
 
 ## If Someone Has Your Link
 
-Use this when a device is lost or stolen, or the link went to the wrong person. In the LIVE panel on the computer that runs Maestro, click **Disconnect Everyone**, or run:
+Use this when a device is lost or stolen, or the link went to the wrong person. In **Remote Control** on the computer that runs Maestro, click **Disconnect Everyone**, or run:
 
 ```bash
 maestro-cli live disconnect-all

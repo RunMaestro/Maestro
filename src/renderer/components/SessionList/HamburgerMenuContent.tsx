@@ -23,6 +23,7 @@ import {
 	MessageCircle,
 	MessageSquarePlus,
 	Gauge,
+	Radio,
 	Link2,
 	Network,
 	ScanSearch,
@@ -490,6 +491,16 @@ export function HamburgerMenuContent({
 							data-testid="hamburger-draft-count"
 						/>
 					}
+				/>
+			)}
+			{!isWebDesktop() && (
+				<MenuRow
+					{...rowProps}
+					icon={Radio}
+					label="Remote Control"
+					description="Open Maestro on a phone or another computer"
+					onSelect={select(() => openModal('remoteControl'))}
+					shortcut={shortcuts.remoteControl?.keys}
 				/>
 			)}
 			<SectionHeader label="NAVIGATE" color={headingColor} padding={HEADER_PADDING} />

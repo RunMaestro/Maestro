@@ -2902,9 +2902,9 @@ describe('useRemoteHandlers', () => {
 				expected: 'QR code',
 			},
 			{
-				label: 'shows OFFLINE notification with left panel mention when disabling',
+				label: 'shows OFFLINE notification with Left Bar mention when disabling',
 				isLiveMode: true,
-				expected: 'left panel',
+				expected: 'Left Bar',
 			},
 		])('$label', async ({ isLiveMode, expected }) => {
 			const mockSetFlash = vi.fn();

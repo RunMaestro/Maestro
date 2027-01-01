@@ -12,11 +12,11 @@ interface PortFieldProps {
 	/** Called once per edit, on Enter or blur, with a port in range that differs from `port`. */
 	onCommit: (port: number) => void;
 	ariaLabel: string;
-	/** Under the field. */
+	/** Beside the field. */
 	hint?: string;
 }
 
-/** A port number the user types in the LIVE panel. Nothing applies until Enter or blur. */
+/** A port number the user types in the Remote Control modal. Nothing applies until Enter or blur. */
 export function PortField({ theme, port, onCommit, ariaLabel, hint }: PortFieldProps) {
 	const [draft, setDraft] = useState(String(port));
 	useEffect(() => setDraft(String(port)), [port]);
@@ -28,7 +28,7 @@ export function PortField({ theme, port, onCommit, ariaLabel, hint }: PortFieldP
 	};
 
 	return (
-		<div className="mt-2">
+		<div className="mt-2 flex items-center gap-2">
 			<input
 				type="text"
 				inputMode="numeric"
@@ -41,7 +41,7 @@ export function PortField({ theme, port, onCommit, ariaLabel, hint }: PortFieldP
 					// Blur commits, so Enter must not commit as well.
 					if (e.key === 'Enter' && !isImeComposing(e)) e.currentTarget.blur();
 				}}
-				className="w-full px-2 py-1 text-xs-plus font-mono rounded border outline-none"
+				className="w-24 px-2 py-1 text-xs font-mono rounded border focus-ring"
 				style={{
 					backgroundColor: theme.colors.bgActivity,
 					borderColor: theme.colors.border,
@@ -49,7 +49,7 @@ export function PortField({ theme, port, onCommit, ariaLabel, hint }: PortFieldP
 				}}
 			/>
 			{hint && (
-				<div className="text-3xs mt-1" style={{ color: theme.colors.textDim, opacity: 0.7 }}>
+				<div className="text-xs" style={{ color: theme.colors.textDim }}>
 					{hint}
 				</div>
 			)}

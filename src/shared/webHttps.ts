@@ -3,7 +3,7 @@
  * certificate this machine signs itself. Some clients refuse to connect over
  * plain HTTP, and a self-signed certificate is enough for them.
  *
- * Shared because main serves it, the LIVE panel switches it, and
+ * Shared because main serves it, the Remote Control modal switches it, and
  * `maestro-cli live https` does both from a script.
  */
 

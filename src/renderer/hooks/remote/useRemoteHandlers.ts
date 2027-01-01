@@ -1284,11 +1284,11 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 		await toggleGlobalLive();
 		if (isLiveMode) {
 			setSuccessFlashNotification(
-				'Remote Control: OFFLINE - See the radio icon at top of left panel'
+				'Remote Control: OFFLINE - Turn it on again from the radio icon in the Left Bar'
 			);
 		} else {
 			setSuccessFlashNotification(
-				'Remote Control: LIVE - Click the green radio icon at top of left panel for QR code'
+				'Remote Control: LIVE - Click the green radio icon in the Left Bar for the QR code'
 			);
 		}
 		setTimeout(() => setSuccessFlashNotification(null), 4000);

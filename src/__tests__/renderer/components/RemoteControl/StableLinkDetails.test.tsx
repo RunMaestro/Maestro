@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { StableLinkSection } from '../../../../renderer/components/SessionList/StableLinkSection';
+import { StableLinkDetails } from '../../../../renderer/components/RemoteControl/StableLinkDetails';
 import type { StableLinkSummary } from '../../../../shared/stableLink';
+import { useCenterFlashStore } from '../../../../renderer/stores/centerFlashStore';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { resetStore } from '../../../helpers/resetStores';
 
 vi.mock('../../../../renderer/utils/clipboard', () => ({
 	safeClipboardWrite: vi.fn().mockResolvedValue(true),
@@ -16,44 +18,39 @@ const LINK: StableLinkSummary = {
 	addressPending: false,
 };
 
-function renderSection(overrides: Partial<Parameters<typeof StableLinkSection>[0]> = {}) {
+function renderDetails(overrides: Partial<Parameters<typeof StableLinkDetails>[0]> = {}) {
 	const props = {
 		theme: mockTheme,
-		stableLink: LINK as StableLinkSummary | null,
+		stableLink: LINK,
 		changeStableLink: vi.fn().mockResolvedValue(null),
-		activeColor: '#22c55e',
-		setCopyFlash: vi.fn(),
 		...overrides,
 	};
-	render(<StableLinkSection {...props} />);
+	render(<StableLinkDetails {...props} />);
 	return props;
 }
 
-describe('StableLinkSection', () => {
+describe('StableLinkDetails', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		resetStore(useCenterFlashStore);
 	});
 
 	it('shows the link without the access token, and copies it whole', async () => {
 		const { safeClipboardWrite } = await import('../../../../renderer/utils/clipboard');
-		const { setCopyFlash } = renderSection();
+		renderDetails();
 
 		expect(screen.getByText('runmaestro.ai/r/3f2a-slug')).toBeInTheDocument();
 		expect(screen.queryByText(/secret-token/)).not.toBeInTheDocument();
 
 		fireEvent.click(screen.getByRole('button', { name: 'Copy stable link' }));
 		expect(safeClipboardWrite).toHaveBeenCalledWith(LINK.url);
-		await waitFor(() => expect(setCopyFlash).toHaveBeenCalledWith('Stable link copied!'));
-	});
-
-	it('turns the link off from the toggle', () => {
-		const { changeStableLink } = renderSection();
-		fireEvent.click(screen.getByRole('switch', { name: 'Stable Link' }));
-		expect(changeStableLink).toHaveBeenCalledWith('off');
+		await waitFor(() =>
+			expect(useCenterFlashStore.getState().active?.message).toBe('Stable link copied')
+		);
 	});
 
 	it('asks before replacing the link, since the old one stops working', async () => {
-		const { changeStableLink } = renderSection();
+		const { changeStableLink } = renderDetails();
 
 		fireEvent.click(screen.getByRole('button', { name: 'New link' }));
 		expect(changeStableLink).not.toHaveBeenCalled();
@@ -64,13 +61,14 @@ describe('StableLinkSection', () => {
 	});
 
 	it('shows the error a change returns', async () => {
-		renderSection({ changeStableLink: vi.fn().mockResolvedValue('Could not reach runmaestro.ai') });
-		fireEvent.click(screen.getByRole('switch', { name: 'Stable Link' }));
+		renderDetails({ changeStableLink: vi.fn().mockResolvedValue('Could not reach runmaestro.ai') });
+		fireEvent.click(screen.getByRole('button', { name: 'New link' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
 		expect(await screen.findByText('Could not reach runmaestro.ai')).toBeInTheDocument();
 	});
 
 	it.each([
-		[null, /updated when Remote Control connects/],
+		[null, /updated when the tunnel connects/],
 		[
 			{ ok: true, origin: 'https://a.trycloudflare.com', at: 1, error: null },
 			/forwards to this Maestro/,
@@ -78,12 +76,12 @@ describe('StableLinkSection', () => {
 		[{ ok: true, origin: null, at: 1, error: null }, /shows "offline"/],
 		[{ ok: false, origin: null, at: 1, error: 'runmaestro.ai answered 500.' }, /answered 500/],
 	])('reports the relay state %#', (lastPublish, text) => {
-		renderSection({ stableLink: { ...LINK, lastPublish } });
+		renderDetails({ stableLink: { ...LINK, lastPublish } });
 		expect(screen.getByText(text)).toBeInTheDocument();
 	});
 
 	it('says the address is still starting instead of "offline"', () => {
-		renderSection({
+		renderDetails({
 			stableLink: {
 				...LINK,
 				addressPending: true,
@@ -95,21 +93,12 @@ describe('StableLinkSection', () => {
 	});
 
 	it('warns when the link will not survive a restart', () => {
-		renderSection({ stableLink: { ...LINK, blocker: 'persistent-link-off' } });
+		renderDetails({ stableLink: { ...LINK, blocker: 'persistent-link-off' } });
 		expect(screen.getByText(/Turn on Persistent Web Link/)).toBeInTheDocument();
 	});
 
 	it('explains how to put the link on a Home Screen', () => {
-		renderSection();
+		renderDetails();
 		expect(screen.getByText(/Add to Home Screen/)).toBeInTheDocument();
-	});
-
-	it('shows only the toggle and its explanation while off', () => {
-		renderSection({ stableLink: null });
-		expect(screen.getByRole('switch', { name: 'Stable Link' })).toHaveAttribute(
-			'aria-checked',
-			'false'
-		);
-		expect(screen.queryByRole('button', { name: 'New link' })).not.toBeInTheDocument();
 	});
 });

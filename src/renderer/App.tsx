@@ -1109,9 +1109,10 @@ function MaestroConsoleInner() {
 	// See stagedImages/setStagedImages computed from active tab below
 
 	// Global Live Mode - extracted to useLiveMode hook (Tier 3B)
-	const { isLiveMode, webInterfaceUrl, toggleGlobalLive, restartWebServer } = useLiveMode(
+	const liveMode = useLiveMode(
 		appSettings.settingsLoaded && appSettings.webInterfaceAutoStart && !isWebDesktop()
 	);
+	const { isLiveMode, toggleGlobalLive } = liveMode;
 
 	// Auto Run document management state (from batchStore)
 	// Content is per-session in session.autoRunContent
@@ -3321,11 +3322,8 @@ function MaestroConsoleInner() {
 	const sessionListProps = useSessionListProps({
 		theme,
 		isLiveMode,
-		webInterfaceUrl,
 		showSessionJumpNumbers,
 		sidebarContainerRef,
-		toggleGlobalLive,
-		restartWebServer,
 		toggleGroup,
 		toggleGroupHidden,
 		handleDragStart,
@@ -3864,6 +3862,7 @@ function MaestroConsoleInner() {
 				standaloneModals={
 					<AppStandaloneModals
 						theme={theme}
+						liveMode={liveMode}
 						// Debug / Playground
 						onCloseDebugPackage={modalCloser('debugPackage')}
 						setSuppressWindowsWarning={setSuppressWindowsWarning}

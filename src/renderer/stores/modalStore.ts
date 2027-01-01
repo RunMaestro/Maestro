@@ -543,6 +543,7 @@ export type ModalId =
 	| 'agentImport'
 	| 'moveToHost'
 	| 'linkStation'
+	| 'remoteControl'
 	| 'remoteDesktopAccess'
 	| 'seasonReview'
 	| 'renameInstance'

@@ -482,7 +482,7 @@ describe('web handlers', () => {
 			expect(result).toEqual({ success: true, url: 'http://localhost:8080' });
 		});
 
-		it('should push the new state to every window so the LIVE panel follows a CLI toggle', async () => {
+		it('should push the new state to every window so the Remote Control modal follows a CLI toggle', async () => {
 			webServerRef.current = null;
 			mockWebServer.isActive.mockReturnValue(false);
 			mockWebServer.start.mockImplementation(async () => {

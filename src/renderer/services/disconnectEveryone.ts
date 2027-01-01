@@ -1,5 +1,5 @@
 /**
- * "Disconnect Everyone" on the LIVE panel: ask, then cut off everyone who has the
+ * "Disconnect Everyone" in the Remote Control modal: ask, then cut off everyone who has the
  * web link. The work is in the Live mode controller, which `maestro-cli live
  * disconnect-all` also calls.
  */
@@ -31,7 +31,7 @@ async function disconnectEveryone(): Promise<void> {
 	notifyToast({
 		color: 'green',
 		title: 'Everyone is disconnected',
-		message: 'The old web link no longer works. The LIVE panel has the new one.',
+		message: 'The old web link no longer works. Remote Control has the new one.',
 		showWhenToastsOff: true,
 	});
 }

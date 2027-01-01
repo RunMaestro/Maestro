@@ -3506,13 +3506,11 @@ html[data-studio] [data-tour='remote-control'] > button {
 	font-weight: 500;
 }
 
-html[data-studio] [data-tour='remote-control'] > button[title='Click to enable web interface'] {
+html[data-studio] [data-tour='remote-control']:not([data-live]) > button {
 	color: color-mix(in srgb, var(--text-main) 75%, var(--bg-main));
 }
 
-html[data-studio][data-theme-mode='light']
-	[data-tour='remote-control']
-	> button[title^='Web interface active'] {
+html[data-studio][data-theme-mode='light'] [data-tour='remote-control'][data-live] > button {
 	color: color-mix(in srgb, var(--success) 48%, var(--text-main)) !important;
 }
 

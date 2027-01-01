@@ -129,6 +129,17 @@ describe('HamburgerMenuContent', () => {
 		expect(rowLabels()).toContain('Tasks');
 	});
 
+	it('opens Remote Control from the first section', () => {
+		const setMenuOpen = vi.fn();
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={setMenuOpen} />);
+		const labels = rowLabels();
+		expect(labels.indexOf('Remote Control')).toBeLessThan(labels.indexOf('Command Palette'));
+		fireEvent.click(screen.getByText('Remote Control'));
+		expect(useModalStore.getState().isOpen('remoteControl')).toBe(true);
+		expect(setMenuOpen).toHaveBeenCalledWith(false);
+		useModalStore.getState().closeModal('remoteControl');
+	});
+
 	it('offers Season in Review only from December 1 to January 15', () => {
 		vi.useFakeTimers({ toFake: ['Date'], now: new Date(2027, 0, 15) });
 		try {

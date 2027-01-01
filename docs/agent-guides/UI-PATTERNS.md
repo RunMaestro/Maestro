@@ -2514,7 +2514,7 @@ Three rules for adding a control here:
 
 - **Nothing in the row shrinks.** The band has no `min-w-0` and each control keeps its full width. Too much content must overflow the measured element, because that overflow is the signal.
 - **Add what changes its width to the content key** in `SessionList` (shown or hidden, its count, its text). The remembered widths are stale without it.
-- **Keep an `absolute` dropdown out of the measured element.** It counts as overflow and drops every label while it is open. The hamburger sits outside for this reason; the LIVE panel is `fixed`, and the notification list is portalled.
+- **Keep an `absolute` dropdown out of the measured element.** It counts as overflow and drops every label while it is open. The hamburger sits outside for this reason, and the notification list is portalled.
 
 jsdom has no layout, so the test (`useSidebarHeaderForm.test.tsx`) supplies the row's widths and asserts the order.
 

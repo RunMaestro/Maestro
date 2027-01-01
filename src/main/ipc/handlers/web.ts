@@ -596,10 +596,10 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			)
 	);
 
-	// The LIVE panel's HTTPS row; `maestro-cli live https` reaches the same call.
+	// The Remote Control modal's HTTPS row; `maestro-cli live https` reaches the same call.
 	ipcMain.handle('live:setHttps', async (_, change: WebHttpsChange) => liveMode.setHttps(change));
 
-	// The LIVE panel's "Disconnect Everyone"; `maestro-cli live disconnect-all`
+	// The Remote Control modal's "Disconnect Everyone"; `maestro-cli live disconnect-all`
 	// reaches the same call. Not on the web bridge, like every other switch here.
 	ipcMain.handle('live:disconnectAll', async () => liveMode.disconnectAll());
 

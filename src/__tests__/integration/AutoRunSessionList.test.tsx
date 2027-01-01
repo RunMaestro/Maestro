@@ -98,24 +98,6 @@ vi.mock('../../renderer/contexts/GitStatusContext', () => ({
 	}),
 }));
 
-vi.mock('../../renderer/hooks/remote/useLiveOverlay', () => ({
-	useLiveOverlay: () => ({
-		liveOverlayOpen: false,
-		setLiveOverlayOpen: vi.fn(),
-		liveOverlayRef: { current: null },
-		cloudflaredInstalled: false,
-		cloudflaredChecked: true,
-		tunnelStatus: 'stopped',
-		tunnelUrl: null,
-		tunnelError: null,
-		activeUrlTab: 'local',
-		setActiveUrlTab: vi.fn(),
-		copyFlash: false,
-		setCopyFlash: vi.fn(),
-		handleTunnelToggle: vi.fn(),
-	}),
-}));
-
 vi.mock('qrcode.react', () => ({
 	QRCodeSVG: () => <div data-testid="qrcode">QR Code</div>,
 }));
@@ -351,9 +333,6 @@ const IntegrationTestWrapper = ({
 					<SessionList
 						theme={theme}
 						isLiveMode={false}
-						webInterfaceUrl={null}
-						toggleGlobalLive={() => {}}
-						restartWebServer={async () => null}
 						toggleGroup={(groupId) => {
 							setGroups((prev) =>
 								prev.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g))

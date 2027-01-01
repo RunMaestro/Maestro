@@ -275,6 +275,13 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 				.getState()
 				.openModal('sketchBooks', target.agent ? { agentId: target.agent } : undefined);
 			return { ok: true };
+		case 'remote-control':
+			// Switching the interface off from a browser cuts that browser off.
+			if (isWebDesktop()) {
+				return { ok: false, error: 'Remote Control is available only in the desktop app' };
+			}
+			openModal('remoteControl');
+			return { ok: true };
 		case 'remote-desktop-access':
 			// Approving a device is for the person at the desktop app.
 			if (isWebDesktop()) {

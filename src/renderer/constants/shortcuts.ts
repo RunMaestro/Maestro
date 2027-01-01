@@ -598,6 +598,12 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
+	// W for Web interface.
+	remoteControl: {
+		id: 'remoteControl',
+		label: 'Remote Control Web Interface',
+		keys: ['Alt', 'Meta', 'Shift', 'w'],
+	},
 	remoteDesktopAccess: {
 		id: 'remoteDesktopAccess',
 		label: 'Remote Desktop Access',

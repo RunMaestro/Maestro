@@ -82,6 +82,7 @@ Rebind either one in **Settings -> Shortcuts**, or under **Hotkeys** in **Settin
 | System Process Monitor        | `Opt+Cmd+P`             | `Alt+Ctrl+P`              |
 | Usage Dashboard               | `Opt+Cmd+U`             | `Alt+Ctrl+U`              |
 | Season in Review (Dec, Jan)   | `Opt+Cmd+Shift+R`       | `Alt+Ctrl+Shift+R`        |
+| Remote Control Web Interface  | `Opt+Cmd+Shift+W`       | `Alt+Ctrl+Shift+W`        |
 | View Execution Queue          | `Cmd+Shift+X`           | `Ctrl+Shift+X`            |
 | Review All Draft Messages     | `Opt+Cmd+Shift+D`       | `Alt+Ctrl+Shift+D`        |
 | Jump to Nearest Terminal      | `Opt+Cmd+J`             | `Alt+Ctrl+J`              |

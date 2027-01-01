@@ -802,6 +802,17 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Link Station...',
 	},
 	{
+		id: 'remote-control',
+		label: 'Remote Control Web Interface',
+		aliases: ['web-interface', 'live'],
+		modal: 'remoteControl',
+		description:
+			'Turn the web interface on or off, scan its QR code, and set its tunnel, address, HTTPS and port.',
+		shortcutId: 'remoteControl',
+		commandPalette: 'Remote Control Web Interface',
+		click: 'the radio icon in the Left Bar, or Remote Control in its hamburger menu',
+	},
+	{
 		id: 'remote-desktop-access',
 		label: 'Remote Desktop Access',
 		aliases: ['remote-access', 'pairing'],
@@ -810,7 +821,7 @@ export const UI_SURFACES: UiSurface[] = [
 			'Let another Maestro control this computer, and manage the devices paired with it.',
 		shortcutId: 'remoteDesktopAccess',
 		commandPalette: 'Remote Desktop Access',
-		click: 'the LIVE button in the Left Bar → Remote Desktop Access → Pair',
+		click: 'the radio icon in the Left Bar → Remote Desktop Access → Pair',
 	},
 	{
 		id: 'season-review',

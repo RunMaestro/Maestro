@@ -235,7 +235,7 @@ export function createWebServerFactory(deps: WebServerFactoryDependencies) {
 		// that is needed is telling every window to redraw the new address -
 		// no restart, no token rotation, and any phone already connected over
 		// the old address just reconnects. Broadcast rather than main-window
-		// only: each window draws its own Left Bar with its own LIVE panel.
+		// only: each window draws its own Left Bar with its own Remote Control modal.
 		server.setOnLocalAddressChanged((url) => {
 			logger.info(`Local network address changed, new web URL: ${url}`, 'WebServerFactory');
 			for (const win of BrowserWindow.getAllWindows()) {

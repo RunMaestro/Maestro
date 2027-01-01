@@ -9,17 +9,16 @@
 // the new server) and polls `status` until the switch has finished. Any other
 // maestro-cli call in flight at that moment drops, as it does for the pill.
 //
-// `live disconnect-all` cuts off everyone who has the web link, the LIVE panel's
+// `live disconnect-all` cuts off everyone who has the web link, the Remote Control modal's
 // "Disconnect Everyone". It replaces the server too, so it works the same way.
 //
 // `live tunnel-config` reads, saves, or clears the user's own Cloudflare
-// tunnel (a fixed Remote Control address), the LIVE panel's "Use your own
-// domain" form.
+// tunnel (a fixed Remote Control address), the Remote Control modal's "Your Domain" form.
 //
 // `live stable-link` reads or changes the one fixed Remote Control address
-// through runmaestro.ai, the LIVE panel's "Stable Link" row.
+// through runmaestro.ai, the Remote Control modal's "Stable Link" row.
 //
-// `live https` reads or changes HTTPS on the network address, the LIVE panel's
+// `live https` reads or changes HTTPS on the network address, the Remote Control modal's
 // "HTTPS" row.
 
 import { readFileSync } from 'fs';
@@ -267,7 +266,7 @@ export async function liveOff(options: LiveOptions): Promise<void> {
 
 /**
  * `maestro-cli live disconnect-all` - cut off everyone who has the web link and
- * replace the link. Mirrors the LIVE panel's "Disconnect Everyone".
+ * replace the link. Mirrors the Remote Control modal's "Disconnect Everyone".
  */
 export async function liveDisconnectAll(options: LiveOptions): Promise<void> {
 	const json = options.json;
@@ -369,8 +368,8 @@ function printNamedTunnel(reply: LiveCommandResult, json: boolean | undefined, h
 
 /**
  * `maestro-cli live tunnel-config` - show, set, or clear the user's own
- * Cloudflare tunnel (a fixed Remote Control address). Mirrors the LIVE panel's
- * "Use your own domain" form; both reach the Live mode controller.
+ * Cloudflare tunnel (a fixed Remote Control address). Mirrors the Remote Control modal's
+ * "Your Domain" form; both reach the Live mode controller.
  */
 export async function liveTunnelConfig(options: LiveTunnelConfigOptions): Promise<void> {
 	const json = options.json;
@@ -463,7 +462,7 @@ function printStableLink(reply: LiveCommandResult, json: boolean | undefined, he
 /**
  * `maestro-cli live stable-link [on|off|rotate]` - one fixed Remote Control
  * address through runmaestro.ai. No action reads the current state. Mirrors the
- * LIVE panel's "Stable Link" toggle and its "New link" button.
+ * Remote Control modal's "Stable Link" toggle and its "New link" button.
  */
 export async function liveStableLink(
 	action: string | undefined,
@@ -536,7 +535,7 @@ export interface LiveHttpsOptions extends LiveOptions {
 /**
  * `maestro-cli live https [on|off] [--port <n>]` - HTTPS on the network address,
  * with a certificate this machine signs itself. No argument reads the current
- * state; `--port` alone moves it. Mirrors the LIVE panel's "HTTPS" row.
+ * state; `--port` alone moves it. Mirrors the Remote Control modal's "HTTPS" row.
  */
 export async function liveHttps(
 	state: string | undefined,

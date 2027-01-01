@@ -190,9 +190,6 @@ function renderStationSidebar() {
 				<SessionList
 					theme={mockTheme}
 					isLiveMode={false}
-					webInterfaceUrl={null}
-					toggleGlobalLive={async () => {}}
-					restartWebServer={async () => null}
 					toggleGroup={(id) =>
 						useSessionStore
 							.getState()

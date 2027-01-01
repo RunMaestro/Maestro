@@ -87,9 +87,6 @@ function renderBar(sessions: Session[], groups: Group[] = []) {
 				<SessionList
 					theme={mockTheme}
 					isLiveMode={false}
-					webInterfaceUrl={null}
-					toggleGlobalLive={async () => {}}
-					restartWebServer={async () => null}
 					toggleGroup={noop}
 					toggleGroupHidden={noop}
 					handleDragStart={noop}

@@ -2622,8 +2622,8 @@ html[data-gloss='max'] .chrome-raised-active {
       to make these themes read richer, and it is wrong here: `filter` makes
       the element a containing block for `position: fixed` descendants, and
       `.chrome-sheen` is the Left Bar root, whose `SessionContextMenu`,
-      `GroupContextMenu`, `LiveOverlayPanel`, and collapsed-pill tooltips are
-      all fixed and NOT portaled. Every one of them would start measuring from
+      `GroupContextMenu`, and collapsed-pill tooltips are all
+      fixed and NOT portaled. Every one of them would start measuring from
       the sidebar instead of the viewport, which reads as right-click menus
       landing in the wrong place. The accent wash below buys the same warmth
       through `background-image`, which composes with the chrome's own

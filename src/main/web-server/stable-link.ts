@@ -43,7 +43,7 @@ let lastPublish: StableLinkPublishResult | null = null;
 let lastPublishSlug: string | null = null;
 let changeListener: (() => void) | null = null;
 
-/** Called after every publish attempt settles, so the LIVE panel can follow it. */
+/** Called after every publish attempt settles, so the Remote Control modal can follow it. */
 export function setStableLinkChangeListener(listener: (() => void) | null): void {
 	changeListener = listener;
 }

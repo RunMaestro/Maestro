@@ -48,6 +48,8 @@ import type { UnifiedHistoryTabProps } from './DirectorNotes/UnifiedHistoryTab';
 
 import { NotificationCenterHost } from './NotificationCenter';
 import { LinkStationModalHost } from './LinkStationModal';
+import { RemoteControlModalHost } from './RemoteControl/RemoteControlModalHost';
+import type { UseLiveModeReturn } from '../hooks/remote/useLiveMode';
 import { useRemoteAccessVisibility } from './RemoteDesktopAccess/useRemoteAccessVisibility';
 const RemoteDesktopAccessModal = createRetryableLazy(async () => ({
 	default: (await import('./RemoteDesktopAccess/RemoteDesktopAccessModal'))
@@ -269,6 +271,9 @@ function WizardLazyErrorFallback({ theme, onRetry }: { theme: Theme; onRetry: ()
 export interface AppStandaloneModalsProps {
 	theme: Theme;
 
+	// --- Remote Control ---
+	liveMode: UseLiveModeReturn;
+
 	// --- Debug / Playground ---
 	onCloseDebugPackage: () => void;
 	setSuppressWindowsWarning: (value: boolean) => void;
@@ -352,6 +357,7 @@ export interface AppStandaloneModalsProps {
 
 function AppStandaloneModalsInner({
 	theme,
+	liveMode,
 	// Debug / Playground
 	onCloseDebugPackage,
 	setSuppressWindowsWarning,
@@ -547,6 +553,15 @@ function AppStandaloneModalsInner({
 			</LazyBoundary>
 			<OffboardingProgressHost theme={theme} />
 			{linkStationOpen && <LinkStationModalHost theme={theme} />}
+			<RemoteControlModalHost
+				theme={theme}
+				{...liveMode}
+				errorFallback={renderLazyModalErrorFallback(
+					theme,
+					'Remote Control',
+					modalCloser('remoteControl')
+				)}
+			/>
 			<LazyBoundary
 				errorFallback={
 					remoteDesktopAccessOpen

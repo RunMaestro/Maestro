@@ -3775,7 +3775,7 @@ registerGroup(
 			(options) => liveCmd.liveOff(options),
 		],
 		'disconnect-all': [
-			'Cut off everyone who has the web link, as the LIVE panel\'s "Disconnect Everyone" does: new access token, all browsers and voice devices disconnected, Web Login sessions ended',
+			'Cut off everyone who has the web link, as the Remote Control modal\'s "Disconnect Everyone" does: new access token, all browsers and voice devices disconnected, Web Login sessions ended',
 			(options) => liveCmd.liveDisconnectAll(options),
 		],
 		'tunnel <state>': [

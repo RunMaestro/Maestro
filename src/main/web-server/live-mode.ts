@@ -321,7 +321,7 @@ export interface LiveModeControllerDeps {
 	/**
 	 * Tell every window (and web-desktop client) a setting the controller wrote
 	 * itself: the settings file watcher ignores main's own writes, so without
-	 * this the LIVE panel would keep showing the old value.
+	 * this the Remote Control modal would keep showing the old value.
 	 */
 	onSettingChanged?: (change: { key: string; value: unknown }) => void;
 }
@@ -688,7 +688,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 	// changes without any call from here; push that to every LIVE pill too.
 	deps.tunnel.onStateChanged?.(broadcastState);
 
-	// A publish settles after the tunnel call returned; push it to the LIVE panel.
+	// A publish settles after the tunnel call returned; push it to the Remote Control modal.
 	setStableLinkChangeListener(broadcastState);
 
 	/**
@@ -1139,7 +1139,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			};
 		}
 		return queue.enqueue(STABLE_LINK_QUEUE_KEY, async () => {
-			// One path for the LIVE panel and `maestro-cli live stable-link`: a link
+			// One path for the Remote Control modal and `maestro-cli live stable-link`: a link
 			// that cannot survive a restart is not made at all.
 			if (action !== 'off') {
 				const persistError = ensurePersistentWebLink();

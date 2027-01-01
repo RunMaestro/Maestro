@@ -47,6 +47,25 @@ describe('openUiSurface - feedback', () => {
 	});
 });
 
+describe('openUiSurface - remote-control', () => {
+	beforeEach(() => useModalStore.getState().closeModal('remoteControl'));
+	afterEach(() => vi.restoreAllMocks());
+
+	it('opens the modal in the desktop app, by its id and by its CLI alias', () => {
+		for (const surface of ['remote-control', 'live']) {
+			useModalStore.getState().closeModal('remoteControl');
+			expect(openUiSurface({ surface })).toEqual({ ok: true });
+			expect(selectModalOpen('remoteControl')(useModalStore.getState())).toBe(true);
+		}
+	});
+
+	it('refuses in a browser, which would cut itself off', () => {
+		vi.spyOn(runtimeContext, 'isWebDesktop').mockReturnValue(true);
+		expect(openUiSurface({ surface: 'remote-control' })).toMatchObject({ ok: false });
+		expect(selectModalOpen('remoteControl')(useModalStore.getState())).toBe(false);
+	});
+});
+
 describe('openUiSurface - remote-desktop-access', () => {
 	beforeEach(() => useModalStore.getState().closeModal('remoteDesktopAccess'));
 	afterEach(() => vi.restoreAllMocks());

@@ -882,8 +882,10 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			}),
 			...buildRemoteAccessCommands({
 				available: !isWebDesktop(),
+				openRemoteControl: () => openModal('remoteControl'),
 				openRemoteAccess: () => openModal('remoteDesktopAccess'),
 				setQuickActionOpen,
+				remoteControlShortcut: shortcuts.remoteControl,
 				shortcut: shortcuts.remoteDesktopAccess,
 			}),
 			...buildSeasonReviewCommands({

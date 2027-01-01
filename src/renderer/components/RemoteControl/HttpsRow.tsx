@@ -6,30 +6,30 @@ import {
 	type WebHttpsStatus,
 } from '../../../shared/webHttps';
 import { safeClipboardWrite } from '../../utils/clipboard';
+import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { PortField } from './PortField';
+import { RemoteControlRow } from './RemoteControlRow';
 
-interface HttpsSectionProps {
+interface HttpsRowProps {
 	theme: Theme;
 	https: WebHttpsStatus;
 	changeHttps: (change: WebHttpsChange) => Promise<string | null>;
-	/** Green used for "on" across the LIVE panel. */
+	/** Green used for "on" across the modal. */
 	activeColor: string;
-	setCopyFlash: (msg: string | null) => void;
 }
 
 /**
- * The LIVE panel's HTTPS setting: a second address for clients that refuse plain
- * HTTP, with a certificate this machine signs itself. Turning it on or off does
- * not restart the web interface.
+ * The Remote Control modal's HTTPS setting: a second address for clients that
+ * refuse plain HTTP. The certificate is self-signed, so the row also hands out
+ * the link a device opens to trust it.
  */
-export const HttpsSection = memo(function HttpsSection({
+export const HttpsRow = memo(function HttpsRow({
 	theme,
 	https,
 	changeHttps,
 	activeColor,
-	setCopyFlash,
-}: HttpsSectionProps) {
+}: HttpsRowProps) {
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -50,17 +50,11 @@ export const HttpsSection = memo(function HttpsSection({
 	const url = https.url;
 
 	return (
-		<div>
-			<div className="flex items-center justify-between gap-2">
-				<div>
-					<div className="text-2xs uppercase font-bold" style={{ color: theme.colors.textDim }}>
-						HTTPS
-					</div>
-					<div className="text-3xs mt-0.5" style={{ color: theme.colors.textDim, opacity: 0.7 }}>
-						For apps that refuse plain HTTP. The certificate is self-signed, so browsers warn you
-						the first time.
-					</div>
-				</div>
+		<RemoteControlRow
+			theme={theme}
+			title="HTTPS"
+			description="For apps that refuse plain HTTP. Browsers warn you the first time."
+			control={
 				<ToggleSwitch
 					checked={https.enabled}
 					onChange={(next) => void change({ enabled: next })}
@@ -70,10 +64,10 @@ export const HttpsSection = memo(function HttpsSection({
 					ariaLabel="HTTPS"
 					title={https.enabled ? 'Turn off HTTPS' : 'Turn on HTTPS'}
 				/>
-			</div>
-
+			}
+		>
 			{https.enabled && (
-				<>
+				<div className="flex flex-wrap items-center gap-x-3">
 					<PortField
 						theme={theme}
 						port={https.port}
@@ -85,22 +79,27 @@ export const HttpsSection = memo(function HttpsSection({
 							type="button"
 							onClick={() => {
 								void safeClipboardWrite(httpsCertificateUrl(url)).then((ok) => {
-									if (ok) setCopyFlash('Certificate link copied!');
+									if (ok) flashCopiedToClipboard(undefined, 'Certificate link copied');
 								});
 							}}
-							className="mt-1 text-3xs text-blue-400 hover:underline whitespace-nowrap"
+							className="mt-2 text-xs hover:underline whitespace-nowrap focus-ring rounded"
+							style={{ color: theme.colors.accent }}
 							title={`Open it on a device to trust this certificate. SHA-256: ${https.fingerprint}`}
 						>
 							Copy certificate link
 						</button>
 					)}
-				</>
+				</div>
 			)}
 			{shownError && (
-				<div role="alert" className="mt-1 text-2xs" style={{ color: theme.colors.error }}>
+				<div
+					role="alert"
+					className="mt-2 text-xs select-text"
+					style={{ color: theme.colors.error }}
+				>
 					{shownError}
 				</div>
 			)}
-		</div>
+		</RemoteControlRow>
 	);
 });

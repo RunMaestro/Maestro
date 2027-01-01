@@ -188,6 +188,9 @@ export const MODAL_PRIORITIES = {
 	/** Remote Desktop Access: let another Maestro control this computer */
 	REMOTE_DESKTOP_ACCESS: 824,
 
+	/** Remote Control: the web interface, its addresses, and who can reach it */
+	REMOTE_CONTROL: 822,
+
 	/** Create new group modal */
 	CREATE_GROUP: 800,
 
