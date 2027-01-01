@@ -892,7 +892,11 @@ const queue = registerGroup(
 	{
 		list: [
 			'List queued execution items as JSON (all agents, or one with --agent)',
-			agentOpt('Only list items for this agent (default: every agent with queued items)'),
+			{
+				...agentOpt('Only list items for this agent (default: every agent with queued items)'),
+				'--filter <text>':
+					"Only items that match every word, like the Execution Queue's filter box: fuzzy on agent and tab names, plain text on the message",
+			},
 			queueCmd.queueList,
 		],
 	},

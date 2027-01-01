@@ -21,6 +21,8 @@ interface AgentScopeToggleProps {
 	 * chord). Turn it off while a child surface owns the keyboard.
 	 */
 	cycleShortcutEnabled: boolean;
+	/** A `<FilterInput width="100%">`. It takes the space left of `trailing`, and wraps with it to a second row on a phone. */
+	filter?: ReactNode;
 	/** Content pinned to the right end of the bar (a Select All control). */
 	trailing?: ReactNode;
 }
@@ -37,6 +39,7 @@ export function AgentScopeToggle({
 	currentCount,
 	globalCount,
 	cycleShortcutEnabled,
+	filter,
 	trailing,
 }: AgentScopeToggleProps) {
 	useBracketTabCycle({
@@ -75,6 +78,7 @@ export function AgentScopeToggle({
 				All Agents
 				<span className="ml-1 text-xs opacity-80">({globalCount})</span>
 			</button>
+			{filter && <div className="flex-1 min-w-0 flex justify-end phone:basis-3/5">{filter}</div>}
 			{trailing && <div className="ml-auto flex items-center">{trailing}</div>}
 		</div>
 	);

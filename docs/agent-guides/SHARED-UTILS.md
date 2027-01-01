@@ -1323,6 +1323,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The last N lines of terminal or command output:** `tailLines(content, tail?)`, `MAX_TERMINAL_READ_LINES` in `src/shared/stringUtils.ts`
 - **Showing untrusted text a person must approve (hidden characters marked):** `revealHiddenCharacters()` in `src/shared/stringUtils.ts`
 - **Collapsing runs of whitespace to compare two texts:** `collapseWhitespace()` in `src/shared/stringUtils.ts`
+- **Splitting a filter box's query into words:** `splitFilterTerms()` in `src/shared/stringUtils.ts`
 - **Cutting the middle out of a long text for a small model:** `clipMiddle(text, head, tail)` in `src/shared/stringUtils.ts`
 - **Lines added and removed by a save:** `countLineChanges(before, after)` in `src/shared/lineChanges.ts`
 - **Matching error patterns against an agent's exit output:** `stripJsonEventLines()` in `src/shared/agentErrorPatterns.ts`

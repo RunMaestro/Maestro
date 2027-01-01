@@ -788,13 +788,15 @@ Inspect and manage the desktop execution queue (from dispatch --queue)
 
 List queued execution items as JSON (all agents, or one with --agent)
 
-| Option             | Description                                                                 | Default |
-| ------------------ | --------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>` | Only list items for this agent (default: every agent with queued items)     | -       |
-| `--json`           | Output as JSON (this verb always does; accepted so every verb takes --json) | -       |
+| Option             | Description                                                                                                                      | Default |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>` | Only list items for this agent (default: every agent with queued items)                                                          | -       |
+| `--filter <text>`  | Only items that match every word, like the Execution Queue's filter box: fuzzy on agent and tab names, plain text on the message | -       |
+| `--json`           | Output as JSON (this verb always does; accepted so every verb takes --json)                                                      | -       |
 
 ```bash
 maestro-cli queue list --agent <agent-id>
+maestro-cli queue list --filter "release notes"
 ```
 
 ## `maestro-cli queue remove <item-id>`

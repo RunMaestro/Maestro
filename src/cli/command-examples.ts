@@ -354,7 +354,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	ask: ['maestro-cli ask <agent-id> "Which module owns retries?" --from <your-agent-id>'],
 
 	// Execution queue
-	'queue list': ['maestro-cli queue list --agent <agent-id>'],
+	'queue list': [
+		'maestro-cli queue list --agent <agent-id>',
+		'maestro-cli queue list --filter "release notes"',
+	],
 	'queue remove': ['maestro-cli queue remove <item-id> --agent <agent-id>'],
 	'queue steer': ['maestro-cli queue steer <item-id> --agent <agent-id>'],
 
