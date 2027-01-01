@@ -33,7 +33,7 @@ export interface CuePipelinesOptions {
 }
 
 export interface CuePipelinesListOptions extends CuePipelinesOptions {
-	/** `name` (default) or `newest`, the Pipeline List's default order. */
+	/** `name` (default) or `creation`, the Pipeline List's default order. */
 	sort?: string;
 }
 
@@ -93,13 +93,13 @@ function describe(p: CuePipelineSuspension): string {
 /** `cue pipelines` - list pipelines and whether each is suspended. */
 export function cuePipelines(options: CuePipelinesListOptions): void {
 	const sort = options.sort ?? 'name';
-	if (sort !== 'name' && sort !== 'newest') {
-		errorOut(`--sort takes name or newest, not '${sort}'`, options, 'INVALID_SORT');
+	if (sort !== 'name' && sort !== 'creation') {
+		errorOut(`--sort takes name or creation, not '${sort}'`, options, 'INVALID_SORT');
 	}
 	const scope = resolveScope(options);
 	const all = readPipelineStates();
 	const shown = scope.agentId || scope.groupId ? selectCuePipelines(all, scope).selected : all;
-	if (sort === 'newest') shown.sort(compareNewestPipelineFirst);
+	if (sort === 'creation') shown.sort(compareNewestPipelineFirst);
 
 	if (options.json) {
 		console.log(JSON.stringify(shown.map(toJson), null, 2));

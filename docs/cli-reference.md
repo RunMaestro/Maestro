@@ -1242,12 +1242,12 @@ Turn a Cue subscription off without deleting it
 
 List Cue pipelines with their owning agent, group, and suspended state
 
-| Option                     | Description                                             | Default |
-| -------------------------- | ------------------------------------------------------- | ------- |
-| `-a, --agent <id-or-name>` | Only pipelines this agent owns                          | -       |
-| `-g, --group <id-or-name>` | Only pipelines owned by an agent in this Left Bar group | -       |
-| `--sort <order>`           | Order by name, or newest (most recently created first)  | `name`  |
-| `--json`                   | Output as JSON (for scripting)                          | -       |
+| Option                     | Description                                              | Default |
+| -------------------------- | -------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Only pipelines this agent owns                           | -       |
+| `-g, --group <id-or-name>` | Only pipelines owned by an agent in this Left Bar group  | -       |
+| `--sort <order>`           | Order by name, or creation (most recently created first) | `name`  |
+| `--json`                   | Output as JSON (for scripting)                           | -       |
 
 ## `maestro-cli cue suspend [pipelines]`
 
