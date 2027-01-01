@@ -330,6 +330,24 @@ describe('AcpServerSpawner', () => {
 			expect(h.errors).toHaveLength(0);
 		});
 
+		it('survives two steers sent together that the agent both rejects', async () => {
+			const { agent, h, control } = await runningTurn('antigravity');
+			agent.onPrompt = (index) =>
+				agent.send({ id: agent.prompts[index].id, error: { code: -32600, message: 'busy' } });
+
+			const verdicts = await Promise.all([
+				control.steer({ id: 'steer-1', text: 'stop' }),
+				control.steer({ id: 'steer-2', text: 'stop now' }),
+			]);
+			expect(verdicts.map((v) => [v.id, v.verdict])).toEqual([
+				['steer-1', 'refused'],
+				['steer-2', 'refused'],
+			]);
+			agent.answer(0);
+			await expect(h.exited).resolves.toBe(0);
+			expect(h.errors).toHaveLength(0);
+		});
+
 		it('sends nothing to a provider not known to steer over ACP', async () => {
 			const { agent, h, control } = await runningTurn('qwen3-coder');
 

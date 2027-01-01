@@ -73,6 +73,8 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	private sendPrompt?: (prompt: acp.ContentBlock[]) => Promise<PromptResponse>;
 	/** The prompt whose answer ends this turn: the turn's own, or the newest steer. */
 	private activePrompt?: Promise<PromptResponse>;
+	/** Settles when the newest steer has its verdict. */
+	private lastSteer: Promise<unknown> = Promise.resolve();
 
 	constructor(
 		ctx: AcpTurnContext,
@@ -175,6 +177,16 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	}
 
 	/**
+	 * One steer at a time: a rejected one puts back the prompt it replaced, which is only
+	 * right if no later steer has replaced it in turn.
+	 */
+	private steer(request: { id: string; text: string }): Promise<SteeringResultFrame> {
+		const verdict = this.lastSteer.then(() => this.sendSteer(request));
+		this.lastSteer = verdict.catch(() => undefined);
+		return verdict;
+	}
+
+	/**
 	 * Steer the running turn by sending a second prompt into its session.
 	 *
 	 * ACP v1 defines no steering operation, so this runs only for a provider seen to fold
@@ -183,7 +195,13 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	 * finish (or cancels a background wait), and answers the second. That early close is
 	 * the evidence for `absorbed`.
 	 */
-	private async steer({ id, text }: { id: string; text: string }): Promise<SteeringResultFrame> {
+	private async sendSteer({
+		id,
+		text,
+	}: {
+		id: string;
+		text: string;
+	}): Promise<SteeringResultFrame> {
 		if (!steersByAcpPrompt(this.config.toolType)) {
 			return {
 				type: 'steering',
@@ -218,7 +236,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		]);
 		if (!rejection) return { type: 'steering', id, verdict: 'absorbed' };
 		// The agent turned the steer down and the turn runs on: its own prompt ends it again.
-		if (this.activePrompt === steered) this.activePrompt = replaced;
+		this.activePrompt = replaced;
 		const { error } = rejection;
 		return {
 			type: 'steering',
