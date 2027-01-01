@@ -1,10 +1,10 @@
 /**
- * Companion Desktop App & Tool Detector.
+ * Companion Desktop App Detector.
  *
- * Detects installed desktop apps or local provider configuration directories
- * (e.g. Claude Desktop, ChatGPT, Google Antigravity, VS Code / GitHub CLI) so
- * Maestro can proactively offer 1-click CLI installation when a user has the
- * desktop app installed but not yet its command-line binary.
+ * Detects installed companion desktop applications (e.g. Claude Desktop,
+ * ChatGPT / Codex, Google Antigravity) by checking known application install
+ * paths so the CLI install dialog can clarify that Maestro runs the provider's
+ * separate CLI binary.
  */
 
 import * as fs from 'fs';
@@ -25,12 +25,9 @@ const COMPANION_APP_RULES: Record<string, CompanionAppRule> = {
 		darwinPaths: (home) => [
 			'/Applications/Claude.app',
 			path.join(home, 'Applications', 'Claude.app'),
-			path.join(home, '.claude'),
 		],
-		linuxPaths: (home) => [path.join(home, '.claude'), path.join(home, '.config', 'Claude')],
 		win32Paths: (home, env) => [
 			path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'AnthropicClaude'),
-			path.join(home, '.claude'),
 		],
 	},
 	codex: {
@@ -40,56 +37,28 @@ const COMPANION_APP_RULES: Record<string, CompanionAppRule> = {
 			'/Applications/ChatGPT.app',
 			path.join(home, 'Applications', 'Codex.app'),
 			path.join(home, 'Applications', 'ChatGPT.app'),
-			path.join(home, '.codex'),
 		],
-		linuxPaths: (home) => [path.join(home, '.codex')],
-		win32Paths: (home) => [path.join(home, '.codex')],
 	},
 	antigravity: {
 		label: 'Google Antigravity',
 		darwinPaths: (home) => [
 			'/Applications/Antigravity.app',
 			path.join(home, 'Applications', 'Antigravity.app'),
-			path.join(home, '.gemini', 'antigravity'),
-		],
-		linuxPaths: (home) => [path.join(home, '.gemini', 'antigravity')],
-		win32Paths: (home) => [path.join(home, '.gemini', 'antigravity')],
-	},
-	'copilot-cli': {
-		label: 'GitHub / VS Code',
-		darwinPaths: (home) => [
-			'/Applications/Visual Studio Code.app',
-			path.join(home, '.config', 'github-copilot'),
-			path.join(home, '.config', 'gh', 'hosts.yml'),
-		],
-		linuxPaths: (home) => [
-			path.join(home, '.config', 'github-copilot'),
-			path.join(home, '.config', 'gh', 'hosts.yml'),
-		],
-		win32Paths: (home, env) => [
-			path.join(
-				env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'),
-				'Programs',
-				'Microsoft VS Code'
-			),
-			path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'GitHub CLI', 'hosts.yml'),
 		],
 	},
 	opencode: {
 		label: 'OpenCode',
 		darwinPaths: (home) => [
 			'/Applications/OpenCode.app',
-			path.join(home, '.opencode'),
-			path.join(home, '.config', 'opencode'),
+			path.join(home, 'Applications', 'OpenCode.app'),
 		],
-		linuxPaths: (home) => [path.join(home, '.opencode'), path.join(home, '.config', 'opencode')],
-		win32Paths: (home) => [path.join(home, '.opencode')],
 	},
 	'factory-droid': {
 		label: 'Factory',
-		darwinPaths: (home) => ['/Applications/Factory.app', path.join(home, '.factory')],
-		linuxPaths: (home) => [path.join(home, '.factory')],
-		win32Paths: (home) => [path.join(home, '.factory')],
+		darwinPaths: (home) => [
+			'/Applications/Factory.app',
+			path.join(home, 'Applications', 'Factory.app'),
+		],
 	},
 	grok: {
 		label: 'Grok',

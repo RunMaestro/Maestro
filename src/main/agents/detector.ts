@@ -35,7 +35,7 @@ import { resolveConfigDirKeyFromEnv } from './claudeSpawnCore';
 import { discoverModelsFromLocalConfigs } from './opencode-config';
 import { clearOpenCodeEffortCache, getOpenCodeEffortSupport } from './opencode-effort';
 import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
-import { isMacOS, isWindows } from '../../shared/platformDetection';
+import { isWindows } from '../../shared/platformDetection';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import { parseCodexModelsCache, parseOmpModelsJson } from './model-discovery';
 import { capabilitySnapshots } from './capability-snapshot';
@@ -46,7 +46,6 @@ import {
 	buildOmpPrimeEnv,
 } from './omp-model-catalog';
 import { isBlankEnvValue } from '../../shared/agentEnvironment';
-import { getAgentInstallCommand } from '../../shared/agentInstall';
 import { detectCompanionApp } from './companion-apps';
 import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
 import { resolveAgentAccountKey } from '../../shared/providerProfiles';
@@ -671,11 +670,6 @@ export class AgentDetector {
 
 			const detectedApp =
 				!detection.exists && !agentDef.hidden ? detectCompanionApp(agentDef.id) : undefined;
-			const currentPlatform = isMacOS() ? 'darwin' : isWindows() ? 'win32' : 'linux';
-			const installCommand =
-				!detection.exists && !agentDef.hidden
-					? (getAgentInstallCommand(agentDef.id, currentPlatform) ?? undefined)
-					: undefined;
 
 			const result: AgentConfig = {
 				...agentDef,
@@ -684,7 +678,6 @@ export class AgentDetector {
 				customPath: resolvedCustomPath,
 				allPaths,
 				detectedApp,
-				installCommand,
 				capabilities: getAgentCapabilities(agentDef.id),
 			};
 

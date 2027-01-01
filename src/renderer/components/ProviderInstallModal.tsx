@@ -36,6 +36,7 @@ import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useAgentStore } from '../stores/agentStore';
 import { getPlatform, isWindowsPlatform } from '../utils/platformUtils';
+import { captureException } from '../utils/sentry';
 import {
 	exitWithCommandStatus,
 	getAgentDisplayName,
@@ -83,9 +84,9 @@ export function ProviderInstallModal({
 	const storeDetectedApp = useAgentStore(
 		(s) => s.availableAgents.find((a) => a.id === session.toolType)?.detectedApp
 	);
-	const agentsDetected = useAgentStore((s) => s.agentsDetected);
-	const refreshAgents = useAgentStore((s) => s.refreshAgents);
-	const effectiveDetectedApp = detectedApp ?? storeDetectedApp;
+	const [refreshedDetectedApp, setRefreshedDetectedApp] = useState<string | null | undefined>(
+		undefined
+	);
 
 	const agentName = getAgentDisplayName(session.toolType);
 	const info = getAgentInstallInfo(session.toolType);
@@ -104,10 +105,32 @@ export function ProviderInstallModal({
 	);
 	const remote = onStation || Boolean(sshConfig?.enabled);
 	useEffect(() => {
-		if (!remote && !detectedApp && !agentsDetected) {
-			void refreshAgents().catch(() => undefined);
-		}
-	}, [remote, detectedApp, agentsDetected, refreshAgents]);
+		if (remote || detectedApp) return;
+		const refresh = window.maestro?.agents?.refresh;
+		if (!refresh) return;
+		let cancelled = false;
+		setRefreshedDetectedApp(undefined);
+		void refresh(session.toolType).then(
+			(result) => {
+				if (cancelled) return;
+				const match = result?.agents?.find((a) => a.id === session.toolType);
+				setRefreshedDetectedApp(match?.detectedApp ?? null);
+			},
+			(err: unknown) => {
+				if (!cancelled) {
+					captureException(err, {
+						tags: { component: 'ProviderInstallModal', operation: 'refresh-agent' },
+						extra: { toolType: session.toolType },
+					});
+				}
+			}
+		);
+		return () => {
+			cancelled = true;
+		};
+	}, [remote, detectedApp, session.toolType]);
+	const effectiveDetectedApp =
+		detectedApp ?? (refreshedDetectedApp !== undefined ? refreshedDetectedApp : storeDetectedApp);
 	const platform = agentInstallPlatform(remote, getPlatform());
 	const installCommand = info && platform ? (info.commands[platform] ?? null) : null;
 
@@ -252,8 +275,8 @@ export function ProviderInstallModal({
 						style={{ color: theme.colors.accent }}
 						data-testid="provider-install-detected-app"
 					>
-						Local {effectiveDetectedApp} app or config files were detected on this machine.
-						Installing its CLI lets Maestro drive it directly.
+						{effectiveDetectedApp} is installed on this machine. Maestro runs the {agentName} CLI,
+						which is a separate install.
 					</p>
 				)}
 				{reason && (
