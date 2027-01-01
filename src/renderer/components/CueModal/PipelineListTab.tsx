@@ -121,7 +121,7 @@ interface AgentSectionInfo {
 }
 
 type StatusFilter = 'all' | 'attention' | 'running' | 'quiet';
-type SortMode = 'newest' | 'health' | 'name' | 'recent';
+type SortMode = 'creation' | 'health' | 'name' | 'recent';
 type GroupMode = 'none' | 'agent' | 'group';
 
 /** Health sort weight - lower sorts first, so the rows that need a human come first. */
@@ -257,7 +257,7 @@ export function PipelineListTab({
 }: PipelineListTabProps) {
 	const [query, setQuery] = useState('');
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-	const [sortMode, setSortMode] = useState<SortMode>('newest');
+	const [sortMode, setSortMode] = useState<SortMode>('creation');
 	// Opened for one agent: start grouped by agent, so its section is there to land on.
 	const [groupMode, setGroupMode] = useState<GroupMode>(() => (focusAgent ? 'agent' : 'none'));
 
@@ -507,7 +507,7 @@ export function PipelineListTab({
 			compareNamesIgnoringEmojis(a.pipeline.name, b.pipeline.name);
 		return [...filtered].sort((a, b) => {
 			if (sortMode === 'name') return byName(a, b);
-			if (sortMode === 'newest') {
+			if (sortMode === 'creation') {
 				const age = ({ pipeline, suspension }: PipelineRow) => ({
 					name: pipeline.name,
 					firstSeenAt: suspension?.firstSeenAt ?? null,
@@ -670,7 +670,7 @@ export function PipelineListTab({
 						value={sortMode}
 						onChange={setSortMode}
 						options={[
-							{ value: 'newest', label: 'Newest', title: 'Most recently created first' },
+							{ value: 'creation', label: 'Creation', title: 'Most recently created first' },
 							{ value: 'health', label: 'Health', title: 'Worst first' },
 							{ value: 'name', label: 'Name' },
 							{ value: 'recent', label: 'Last run' },

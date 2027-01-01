@@ -143,12 +143,12 @@ describe('cue pipelines / suspend / resume', () => {
 		]);
 	});
 
-	it('lists newest first with --sort newest, and refuses an unknown order', () => {
+	it('lists newest first with --sort creation, and refuses an unknown order', () => {
 		fs.writeFileSync(
 			path.join(dataDir, 'cue-pipeline-first-seen.json'),
 			JSON.stringify({ version: 1, pipelines: { 'Bench Lab': 1_000, Recon: 3_000, Tasks: 2_000 } })
 		);
-		cuePipelines({ sort: 'newest', json: true });
+		cuePipelines({ sort: 'creation', json: true });
 		expect(jsonOutput()).toEqual([
 			expect.objectContaining({ name: 'Recon', first_seen_at: '1970-01-01T00:00:03.000Z' }),
 			expect.objectContaining({ name: 'Tasks' }),

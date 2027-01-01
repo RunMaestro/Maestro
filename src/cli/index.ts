@@ -1659,7 +1659,7 @@ cue
 	.description('List Cue pipelines with their owning agent, group, and suspended state')
 	.option('-a, --agent <id-or-name>', 'Only pipelines this agent owns')
 	.option('-g, --group <id-or-name>', 'Only pipelines owned by an agent in this Left Bar group')
-	.option('--sort <order>', 'Order by name, or newest (most recently created first)', 'name')
+	.option('--sort <order>', 'Order by name, or creation (most recently created first)', 'name')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cuePipelines);
 
