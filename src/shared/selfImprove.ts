@@ -606,7 +606,14 @@ export function detectPlaybookRegression(params: {
 		return { shouldRollback: false };
 	}
 
-	const currentRuns = params.evaluations.filter((e) => e.playbookVersion === params.currentVersion);
+	// Ignore critic-failure heuristic scores that have neither objective checks nor an
+	// explicit user correction so an offline/unauthenticated evaluator never triggers a
+	// false playbook rollback.
+	const currentRuns = params.evaluations.filter(
+		(e) =>
+			e.playbookVersion === params.currentVersion &&
+			(e.source === 'ai' || e.userCorrectionDetected || e.checkPassRate !== null)
+	);
 	if (currentRuns.length < minRuns) {
 		return { shouldRollback: false };
 	}

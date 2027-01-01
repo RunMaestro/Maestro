@@ -139,6 +139,22 @@ describe('selfImprove shared helpers', () => {
 		expect(result.targetVersion).toBe(1);
 		expect(result.baselineAvg).toBe(90);
 		expect(result.currentAvg).toBe(70);
+
+		// Critic-failure heuristic fallback scores (no checks, no user correction) must NOT
+		// trigger a false playbook rollback.
+		const heuristicFallbackEvals: TurnEvaluation[] = [
+			makeEval(1, 92),
+			makeEval(1, 88),
+			{ ...makeEval(2, 70), source: 'heuristic' },
+			{ ...makeEval(2, 68), source: 'heuristic' },
+			{ ...makeEval(2, 72), source: 'heuristic' },
+		];
+		const noRollback = detectPlaybookRegression({
+			evaluations: heuristicFallbackEvals,
+			currentVersion: 2,
+			snapshots,
+		});
+		expect(noRollback.shouldRollback).toBe(false);
 	});
 
 	it('computes deterministic heuristic scores', () => {

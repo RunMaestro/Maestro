@@ -560,4 +560,126 @@ describe('SelfImproveService', () => {
 		expect(dispatched[0].prompt).toContain('Polish pass 1/5');
 		expect(dispatched[0].prompt).toContain('Something went wrong');
 	});
+
+	it('prefers the active tab agent for vision critic and falls back when a provider exits non-zero', async () => {
+		const { EventEmitter } = await import('events');
+		const emitter = new EventEmitter();
+		const spawnedCalls: Array<{
+			toolType: string;
+			args: string[];
+			images?: string[];
+			hasImagePromptBuilder: boolean;
+		}> = [];
+
+		const mockProcessManager = Object.assign(emitter, {
+			spawn: (cfg: any) => {
+				spawnedCalls.push({
+					toolType: cfg.toolType,
+					args: cfg.args,
+					images: cfg.images,
+					hasImagePromptBuilder: Boolean(cfg.imagePromptBuilder),
+				});
+				queueMicrotask(() => {
+					if (cfg.toolType === 'claude-code') {
+						// Simulate unauthenticated Claude CLI failing with exit code 1.
+						emitter.emit('exit', cfg.sessionId, 1);
+						return;
+					}
+					emitter.emit(
+						'data',
+						cfg.sessionId,
+						JSON.stringify({
+							score: 82,
+							satisfied: false,
+							gap: 'Chart tooltip clips on narrow viewport',
+							summary: 'Live screenshot shows clipped tooltip.',
+							lessons: [],
+						})
+					);
+					emitter.emit('exit', cfg.sessionId, 0);
+				});
+				return { success: true };
+			},
+			kill: vi.fn(),
+		});
+
+		const agentsById: Record<string, any> = {
+			'claude-code': {
+				id: 'claude-code',
+				command: 'claude',
+				available: true,
+				args: [],
+				noToolsArgs: ['--tools', ''],
+				capabilities: { supportsImageInput: true },
+			},
+			antigravity: {
+				id: 'antigravity',
+				command: 'agy',
+				available: true,
+				args: [],
+				readOnlyArgs: ['--settings', '{"deny":["bash"]}'],
+				noToolsArgs: ['--settings', '{"deny":["bash","view_file"]}'],
+				imagePromptBuilder: (paths: string[]) => `Images: ${paths.join(', ')}`,
+				capabilities: { supportsImageInput: true },
+			},
+		};
+
+		const dispatched: Array<{ prompt: string; attempt: number }> = [];
+		service.configure({
+			getProcessManager: () => mockProcessManager as any,
+			getAgentDetector: () =>
+				({
+					getAgent: async (id: string) => agentsById[id] ?? null,
+				}) as any,
+			settingsStore: createMockStore({
+				selfImproveMode: 'polish-until-great',
+				selfImproveMaxRefinements: 5,
+				// Configure utilityAgentId to broken claude-code to test fallback to active antigravity.
+				utilityAgentId: 'claude-code',
+			}),
+			agentConfigsStore: createMockStore(),
+			getUserDataPath: () => userDataDir,
+			dispatchContinuation: (params) => {
+				dispatched.push({ prompt: params.prompt, attempt: params.attempt });
+				return true;
+			},
+			runChecks: async () => [],
+			captureBrowserSnapshot: async () => ({
+				url: 'https://app.local.corva.ai:8095/app',
+				title: 'FIT Analyzer',
+				visibleTextSnippet: 'FIT Analyzer',
+				brokenImages: [],
+				errorSignals: [],
+				screenshotDataUrl: 'data:image/jpeg;base64,AAAA',
+			}),
+		});
+
+		const res = await service.polishNow({
+			sessionId: 'sess-1',
+			tabId: 'tab-1',
+			cwd: workspaceDir,
+			agentType: 'antigravity',
+		});
+
+		expect(res.dispatched).toBe(true);
+		// Tried utilityAgentId (claude-code) -> failed -> fell back to active antigravity!
+		expect(spawnedCalls.map((c) => c.toolType)).toEqual(['claude-code', 'antigravity']);
+		const agyCall = spawnedCalls[1];
+		expect(agyCall.images).toEqual(['data:image/jpeg;base64,AAAA']);
+		expect(agyCall.hasImagePromptBuilder).toBe(true);
+		// Must NOT pass noToolsArgs when imagePromptBuilder needs view_file to read the screenshot.
+		expect(agyCall.args).not.toContain('{"deny":["bash","view_file"]}');
+		expect(dispatched[0].prompt).toContain('Chart tooltip clips on narrow viewport');
+
+		// Next eval should skip the cooled-down claude-code provider and call antigravity directly.
+		spawnedCalls.length = 0;
+		const res2 = await service.polishNow({
+			sessionId: 'sess-1',
+			tabId: 'tab-1',
+			cwd: workspaceDir,
+			agentType: 'antigravity',
+		});
+		expect(res2.dispatched).toBe(true);
+		expect(spawnedCalls.map((c) => c.toolType)).toEqual(['antigravity']);
+	});
 });

@@ -78,6 +78,8 @@ const LOG_CONTEXT = 'SelfImprove';
 const MAX_TURN_BUFFER_CHARS = 12_288;
 const USER_CORRECTION_WINDOW_MS = 10 * 60 * 1000;
 const EPHEMERAL_AI_TIMEOUT_MS = 60_000;
+const EPHEMERAL_AI_VISION_TIMEOUT_MS = 90_000;
+const EPHEMERAL_PROVIDER_COOLDOWN_MS = 10 * 60 * 1000;
 const DISTILL_EVERY_N_EVALS = 3;
 const INTERNAL_SESSION_PREFIXES = [
 	'tab-naming-',
@@ -228,6 +230,7 @@ export class SelfImproveService {
 		{ status: SelfImproveActivityStatus; lastActivity?: string }
 	>();
 	private distillingCwds = new Set<string>();
+	private ephemeralProviderCooldownUntil = new Map<string, number>();
 	private listeners = new Set<(state: SelfImproveState) => void>();
 
 	configure(deps: SelfImproveServiceDeps): void {
@@ -243,6 +246,7 @@ export class SelfImproveService {
 		this.lastCompletedByTab.clear();
 		this.activeStatusByCwd.clear();
 		this.distillingCwds.clear();
+		this.ephemeralProviderCooldownUntil.clear();
 		this.listeners.clear();
 	}
 
@@ -1551,178 +1555,215 @@ export class SelfImproveService {
 		const utilityAgentId = this.deps.settingsStore.get('utilityAgentId', null) as string | null;
 		const utilityModelId = this.deps.settingsStore.get('utilityModelId', null) as string | null;
 		const hasImages = Boolean(params.images && params.images.length > 0);
+		// Always prefer the explicitly configured utility agent, then the tab's own active
+		// provider (which is already proven authenticated for this session), before trying
+		// other installed CLIs as fallbacks.
 		const preferredTypes = Array.from(
 			new Set(
-				(hasImages
-					? [utilityAgentId, 'claude-code', 'codex', params.agentType]
-					: [utilityAgentId, params.agentType, 'claude-code', 'codex']
-				).filter((id): id is string => Boolean(id))
+				[utilityAgentId, params.agentType, 'codex', 'claude-code'].filter((id): id is string =>
+					Boolean(id)
+				)
 			)
 		);
 
-		let selectedAgent: Awaited<ReturnType<AgentDetector['getAgent']>> = null;
-		let effectiveAgentType = params.agentType;
-		let fallbackAgent: Awaited<ReturnType<AgentDetector['getAgent']>> = null;
-		let fallbackType = params.agentType;
+		type DetectedAgent = NonNullable<Awaited<ReturnType<AgentDetector['getAgent']>>>;
+		const now = Date.now();
+		const healthyCandidates: Array<{ id: string; agent: DetectedAgent }> = [];
+		const cooledDownCandidates: Array<{ id: string; agent: DetectedAgent }> = [];
 		for (const candidate of preferredTypes) {
 			const found = await agentDetector.getAgent(candidate);
 			if (!found?.available) continue;
-			if (!fallbackAgent) {
-				fallbackAgent = found;
-				fallbackType = candidate;
-			}
-			if (!hasImages || found.capabilities?.supportsImageInput) {
-				selectedAgent = found;
-				effectiveAgentType = candidate;
-				break;
+			const cooldownUntil = this.ephemeralProviderCooldownUntil.get(candidate) ?? 0;
+			if (cooldownUntil > now) {
+				cooledDownCandidates.push({ id: candidate, agent: found });
+			} else {
+				healthyCandidates.push({ id: candidate, agent: found });
 			}
 		}
-		if (!selectedAgent) {
-			selectedAgent = fallbackAgent;
-			effectiveAgentType = fallbackType;
-		}
-		if (!selectedAgent) return null;
 
-		const sessionId = `self-improve-${params.purpose}-${uuidv4()}`;
+		// Try healthy providers first; if all healthy providers fail, still give cooled-down
+		// providers one shot (e.g. user re-authenticated).
+		const orderedCandidates = [...healthyCandidates, ...cooledDownCandidates];
+		if (orderedCandidates.length === 0) return null;
+
 		const spawnCwd = fs.existsSync(params.cwd) ? params.cwd : os.tmpdir();
+		const globalShellEnvVars = this.deps.settingsStore.get('shellEnvVars', {}) as Record<
+			string,
+			string
+		>;
+		const allConfigs = this.deps.agentConfigsStore.get('configs', {});
 
-		try {
-			const baseArgs = (selectedAgent.args ?? []).filter(
-				(arg) => arg !== '--dangerously-skip-permissions'
-			);
-			let finalArgs = buildAgentArgs(selectedAgent, {
-				baseArgs,
-				prompt: params.prompt,
-				cwd: spawnCwd,
-				readOnlyMode: true,
-				modelId:
-					utilityAgentId && effectiveAgentType === utilityAgentId
-						? (utilityModelId ?? undefined)
-						: undefined,
-			});
+		for (const { id: effectiveAgentType, agent: selectedAgent } of orderedCandidates) {
+			const sessionId = `self-improve-${params.purpose}-${uuidv4()}`;
+			const supportsImages =
+				Boolean(selectedAgent.capabilities?.supportsImageInput) ||
+				Boolean(selectedAgent.imageArgs) ||
+				Boolean(selectedAgent.imagePromptBuilder);
+			const attachImages = hasImages && supportsImages ? params.images : undefined;
 
-			const cheapSettings = cheapTurnSettings(effectiveAgentType as ToolType);
-			const allConfigs = this.deps.agentConfigsStore.get('configs', {});
-			const agentConfigValues = allConfigs[effectiveAgentType] || {};
-			const configResolution = applyAgentConfigOverrides(selectedAgent, finalArgs, {
-				agentConfigValues,
-				readOnlyMode: true,
-				sessionCustomModel: cheapSettings.model,
-				sessionCustomEffort: cheapSettings.effort,
-			});
-			finalArgs = configResolution.args;
+			try {
+				const baseArgs = (selectedAgent.args ?? []).filter(
+					(arg) => arg !== '--dangerously-skip-permissions'
+				);
+				let finalArgs = buildAgentArgs(selectedAgent, {
+					baseArgs,
+					prompt: params.prompt,
+					cwd: spawnCwd,
+					readOnlyMode: true,
+					modelId:
+						utilityAgentId && effectiveAgentType === utilityAgentId
+							? (utilityModelId ?? undefined)
+							: undefined,
+				});
 
-			if (selectedAgent.noToolsArgs?.length) {
-				finalArgs = [...finalArgs, ...selectedAgent.noToolsArgs];
-			}
+				const cheapSettings = cheapTurnSettings(effectiveAgentType as ToolType);
+				const agentConfigValues = allConfigs[effectiveAgentType] || {};
+				const configResolution = applyAgentConfigOverrides(selectedAgent, finalArgs, {
+					agentConfigValues,
+					readOnlyMode: true,
+					sessionCustomModel: cheapSettings.model,
+					sessionCustomEffort: cheapSettings.effort,
+				});
+				finalArgs = configResolution.args;
 
-			const command = selectedAgent.path || selectedAgent.command;
-			const globalShellEnvVars = this.deps.settingsStore.get('shellEnvVars', {}) as Record<
-				string,
-				string
-			>;
-			const customEnvVars =
-				agentConfigValues.customEnvVars && typeof agentConfigValues.customEnvVars === 'object'
-					? (agentConfigValues.customEnvVars as Record<string, string>)
-					: undefined;
-
-			return await new Promise<string | null>((resolve) => {
-				let output = '';
-				let rawOutput = '';
-				let resolved = false;
-
-				const cleanup = () => {
-					clearTimeout(timeoutId);
-					processManager.off('data', onData);
-					processManager.off('raw-stdout', onRawStdout);
-					processManager.off('exit', onExit);
-				};
-
-				const finish = (text: string | null) => {
-					if (resolved) return;
-					resolved = true;
-					cleanup();
-					try {
-						processManager.kill(sessionId);
-					} catch {
-						// Already exited.
-					}
-					resolve(text);
-				};
-
-				const extractBest = (): string | null => {
-					if (rawOutput.trim()) {
-						const structured = extractStreamText(effectiveAgentType, rawOutput);
-						if (structured) return structured;
-					}
-					if (output.trim()) {
-						const structured = extractStreamText(effectiveAgentType, output);
-						return structured ?? output.trim();
-					}
-					return rawOutput.trim() || null;
-				};
-
-				const timeoutId = setTimeout(() => {
-					finish(extractBest());
-				}, EPHEMERAL_AI_TIMEOUT_MS);
-
-				const onData = (sid: string, chunk: string) => {
-					if (sid !== sessionId) return;
-					output += chunk;
-				};
-
-				const onRawStdout = (sid: string, chunk: string) => {
-					if (sid !== sessionId) return;
-					rawOutput += chunk;
-				};
-
-				const onExit = (sid: string, code?: number) => {
-					if (sid !== sessionId || resolved) return;
-					if (code !== undefined && code !== 0) {
-						finish(null);
-						return;
-					}
-					finish(extractBest());
-				};
-
-				processManager.on('data', onData);
-				processManager.on('raw-stdout', onRawStdout);
-				processManager.on('exit', onExit);
-
-				const sendPromptViaStdinRaw =
-					isWindows() && (selectedAgent.capabilities?.supportsPromptViaStdin ?? false);
-
-				try {
-					const attachImages =
-						hasImages && selectedAgent.capabilities?.supportsImageInput ? params.images : undefined;
-					const spawned = processManager.spawn({
-						sessionId,
-						toolType: effectiveAgentType,
-						cwd: spawnCwd,
-						command,
-						args: finalArgs,
-						prompt: params.prompt,
-						images: attachImages,
-						shellEnvVars: globalShellEnvVars,
-						customEnvVars,
-						promptArgs: selectedAgent.promptArgs,
-						noPromptSeparator: selectedAgent.noPromptSeparator,
-						sendPromptViaStdinRaw,
-					});
-					if (spawned && spawned.success === false) {
-						finish(null);
-					}
-				} catch {
-					finish(null);
+				// Providers that inspect attached screenshots via imagePromptBuilder (e.g. antigravity
+				// calling view_file on temp image paths) need read-only file access rather than
+				// noToolsArgs, which denies even view_file. readOnlyMode above already blocks writes,
+				// shell commands, and MCP calls.
+				const needsReadToolForImages = Boolean(attachImages && selectedAgent.imagePromptBuilder);
+				if (selectedAgent.noToolsArgs?.length && !needsReadToolForImages) {
+					finalArgs = [...finalArgs, ...selectedAgent.noToolsArgs];
 				}
-			});
-		} catch (error) {
-			logger.warn('Ephemeral self-improve AI turn failed', LOG_CONTEXT, {
-				purpose: params.purpose,
-				error: String(error),
-			});
-			return null;
+
+				const command = selectedAgent.path || selectedAgent.command;
+				const customEnvVars =
+					agentConfigValues.customEnvVars && typeof agentConfigValues.customEnvVars === 'object'
+						? (agentConfigValues.customEnvVars as Record<string, string>)
+						: undefined;
+				const timeoutMs = attachImages ? EPHEMERAL_AI_VISION_TIMEOUT_MS : EPHEMERAL_AI_TIMEOUT_MS;
+
+				const attemptResult = await new Promise<string | null>((resolve) => {
+					let output = '';
+					let rawOutput = '';
+					let resolved = false;
+
+					const cleanup = () => {
+						clearTimeout(timeoutId);
+						processManager.off('data', onData);
+						processManager.off('raw-stdout', onRawStdout);
+						processManager.off('exit', onExit);
+					};
+
+					const finish = (text: string | null) => {
+						if (resolved) return;
+						resolved = true;
+						cleanup();
+						try {
+							processManager.kill(sessionId);
+						} catch {
+							// Already exited.
+						}
+						resolve(text);
+					};
+
+					const extractBest = (): string | null => {
+						if (rawOutput.trim()) {
+							const structured = extractStreamText(effectiveAgentType, rawOutput);
+							if (structured) return structured;
+						}
+						if (output.trim()) {
+							const structured = extractStreamText(effectiveAgentType, output);
+							return structured ?? output.trim();
+						}
+						return rawOutput.trim() || null;
+					};
+
+					const timeoutId = setTimeout(() => {
+						finish(extractBest());
+					}, timeoutMs);
+
+					const onData = (sid: string, chunk: string) => {
+						if (sid !== sessionId) return;
+						output += chunk;
+					};
+
+					const onRawStdout = (sid: string, chunk: string) => {
+						if (sid !== sessionId) return;
+						rawOutput += chunk;
+					};
+
+					const onExit = (sid: string, code?: number) => {
+						if (sid !== sessionId || resolved) return;
+						if (code !== undefined && code !== 0) {
+							finish(null);
+							return;
+						}
+						finish(extractBest());
+					};
+
+					processManager.on('data', onData);
+					processManager.on('raw-stdout', onRawStdout);
+					processManager.on('exit', onExit);
+
+					const sendPromptViaStdinRaw =
+						isWindows() && (selectedAgent.capabilities?.supportsPromptViaStdin ?? false);
+
+					try {
+						const spawned = processManager.spawn({
+							sessionId,
+							toolType: effectiveAgentType,
+							cwd: spawnCwd,
+							command,
+							args: finalArgs,
+							prompt: params.prompt,
+							images: attachImages,
+							imageArgs: selectedAgent.imageArgs,
+							imagePromptBuilder: selectedAgent.imagePromptBuilder,
+							shellEnvVars: globalShellEnvVars,
+							customEnvVars,
+							promptArgs: selectedAgent.promptArgs,
+							noPromptSeparator: selectedAgent.noPromptSeparator,
+							sendPromptViaStdinRaw,
+						});
+						if (spawned && spawned.success === false) {
+							finish(null);
+						}
+					} catch {
+						finish(null);
+					}
+				});
+
+				if (attemptResult) {
+					this.ephemeralProviderCooldownUntil.delete(effectiveAgentType);
+					return attemptResult;
+				}
+
+				this.ephemeralProviderCooldownUntil.set(
+					effectiveAgentType,
+					Date.now() + EPHEMERAL_PROVIDER_COOLDOWN_MS
+				);
+				logger.info(
+					'Ephemeral self-improve AI provider failed; trying next fallback candidate',
+					LOG_CONTEXT,
+					{
+						purpose: params.purpose,
+						provider: effectiveAgentType,
+					}
+				);
+			} catch (error) {
+				this.ephemeralProviderCooldownUntil.set(
+					effectiveAgentType,
+					Date.now() + EPHEMERAL_PROVIDER_COOLDOWN_MS
+				);
+				logger.warn('Ephemeral self-improve AI turn failed', LOG_CONTEXT, {
+					purpose: params.purpose,
+					provider: effectiveAgentType,
+					error: String(error),
+				});
+			}
 		}
+
+		return null;
 	}
 }
 
