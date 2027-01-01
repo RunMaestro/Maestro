@@ -129,11 +129,40 @@ describe('a page that may stay blank', () => {
 		expect(sockets).toEqual(['wss://site.example.net/ws', 'wss://site.example.net:9000/ws']);
 	});
 
-	it('notices a page that clears what it showed', async () => {
-		const { window, status, last } = load('<p>Loading</p>');
+	it.each([
+		['removes it', (shown: HTMLElement) => shown.remove()],
+		['empties its text', (shown: HTMLElement) => void ((shown.firstChild as Text).data = '')],
+	])('notices a page that showed something and then %s', async (_how, clear) => {
+		vi.useFakeTimers();
+		try {
+			const { window, status, last } = load('<p>Loading</p>');
+			expect(status()).toMatchObject({ isBlank: false });
+			await vi.advanceTimersByTimeAsync(1_000);
+			clear(window.document.querySelector('p')!);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(last()).toMatchObject({ isBlank: true });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('sees text directly in a shadow root', () => {
+		const { window, status } = load('<div id="root"></div>');
+		const root = window.document.querySelector('#root')!.attachShadow({ mode: 'open' });
+		root.append('Hello');
 		expect(status()).toMatchObject({ isBlank: false });
-		window.document.querySelector('p')!.remove();
-		await vi.waitFor(() => expect(last()).toMatchObject({ isBlank: true }), { timeout: 3_000 });
+	});
+
+	it('waits only for what a reused request does now', () => {
+		const { window, status } = load();
+		const request = new window.XMLHttpRequest();
+		request.open('GET', '/api/old');
+		request.dispatchEvent(new window.Event('loadstart'));
+		expect(status()).toMatchObject({ waiting: '/api/old' });
+		request.open('GET', '/api/new');
+		expect(status()).toMatchObject({ waiting: '' });
+		request.dispatchEvent(new window.Event('loadstart'));
+		expect(status()).toMatchObject({ waiting: '/api/new' });
 	});
 
 	it('gives the page the failure of its own request', async () => {

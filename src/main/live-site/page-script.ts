@@ -79,13 +79,15 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 			element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
 		);
 	};
-	const showsText = (node) => {
+	/** host: the element whose look decides, which for text in a shadow root is not its parent. */
+	const showsText = (host) => (node) => {
 		if (node.nodeType !== 3 || !node.data.trim()) return false;
 		const range = document.createRange();
 		range.selectNodeContents(node);
-		return hasSize(range.getBoundingClientRect()) && isOpaque(node.parentElement);
+		return hasSize(range.getBoundingClientRect()) && isOpaque(host);
 	};
 	const hasContent = (root) => {
+		if (root.host && [...root.childNodes].some(showsText(root.host))) return true;
 		for (const element of root.querySelectorAll('*')) {
 			if (element.shadowRoot && hasContent(element.shadowRoot)) return true;
 			const isMedia =
@@ -95,7 +97,7 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 					element.localName.includes('-') &&
 					customElements.get(element.localName));
 			if (isMedia && hasSize(element.getBoundingClientRect()) && isOpaque(element)) return true;
-			if ([...element.childNodes].some(showsText)) return true;
+			if ([...element.childNodes].some(showsText(element))) return true;
 		}
 		return false;
 	};
@@ -165,15 +167,22 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 	if (worker) {
 		const { register } = worker;
 		worker.register = (...args) => {
-			const result = register.apply(worker, args);
-			result.catch(() => reportProblem('service-worker', ''));
-			return result;
+			// The page gets this promise, as with fetch.
+			return register.apply(worker, args).catch((error) => {
+				reportProblem('service-worker', '');
+				throw error;
+			});
 		};
 	}
 	post({ type: 'status', started: true, isBlank: true, isLoading: true, files: 0, waiting: '', problem });
 	watchStatus();
 	// An app can also show something and then clear it.
-	new MutationObserver(watchStatus).observe(document, { childList: true, subtree: true });
+	new MutationObserver(watchStatus).observe(document, {
+		childList: true,
+		subtree: true,
+		characterData: true,
+		attributeFilter: ['class', 'style', 'hidden'],
+	});
 
 	// A URL built at run time can still name the dev server as its own computer knows it.
 	const unreachable = new Set();
@@ -247,20 +256,21 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 			}
 		);
 	};
+	const requests = new WeakMap();
 	const originalOpen = XMLHttpRequest.prototype.open;
 	XMLHttpRequest.prototype.open = function (method, target, ...rest) {
 		const url = resolve(target);
-		if (url) {
-			this.addEventListener('loadstart', () => pending.add(url), { once: true });
-			this.addEventListener(
-				'loadend',
-				() => {
-					pending.delete(url);
-					reportRefusal(url, this.status);
-				},
-				{ once: true }
-			);
+		if (requests.has(this)) {
+			// Opening it again cancels what it was doing, without an event.
+			pending.delete(requests.get(this));
+		} else {
+			this.addEventListener('loadstart', () => pending.add(requests.get(this)));
+			this.addEventListener('loadend', () => {
+				pending.delete(requests.get(this));
+				reportRefusal(requests.get(this), this.status);
+			});
 		}
+		requests.set(this, url || new URL(location.href));
 		if (url && url.origin !== location.origin)
 			this.addEventListener('error', () => reportUnreachable(url));
 		return originalOpen.call(this, method, moved(target, url) ? url : target, ...rest);
