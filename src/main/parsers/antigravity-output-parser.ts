@@ -122,6 +122,12 @@ function toolStatusFromStepState(
 	return 'running';
 }
 
+/**
+ * How many conversations' last answers are kept. Cue shares one parser across its runs, so
+ * the map has to be bounded; a conversation pushed out only falls back to the whole response.
+ */
+const MAX_TRACKED_ANSWERS = 32;
+
 /** Narrow an unknown payload to an Antigravity stream-json envelope. */
 function isAntigravityStreamMessage(data: unknown): data is AntigravityStreamMessage {
 	if (typeof data !== 'object' || data === null) {
@@ -144,7 +150,8 @@ export class AntigravityOutputParser implements AgentOutputParser {
 	 * a step with a status note each time it waits on a background task, and
 	 * `result.response` is every one of those notes joined ahead of the answer
 	 * (verified agy 1.6.7). Only the last step is the reply. One entry per
-	 * conversation, overwritten by every step that writes text.
+	 * conversation, overwritten by every step that writes text, oldest dropped
+	 * past MAX_TRACKED_ANSWERS.
 	 */
 	private readonly lastAnswer = new Map<string, { step: number | undefined; text: string }>();
 
@@ -327,6 +334,12 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		if (current && current.step === step.step_index) {
 			current.text += delta;
 		} else if (delta.trim()) {
+			// Delete first, so the map's order is oldest-written first.
+			this.lastAnswer.delete(conversationId);
+			if (this.lastAnswer.size >= MAX_TRACKED_ANSWERS) {
+				const [oldest] = this.lastAnswer.keys();
+				this.lastAnswer.delete(oldest);
+			}
 			this.lastAnswer.set(conversationId, { step: step.step_index, text: delta });
 		}
 	}
@@ -340,7 +353,7 @@ export class AntigravityOutputParser implements AgentOutputParser {
 	private finalAnswer(result: AntigravityResult | undefined): string {
 		const response = result?.response ?? '';
 		const answer = result?.conversation_id
-			? this.lastAnswer.get(result.conversation_id)?.text.trim()
+			? this.lastAnswer.get(result.conversation_id)?.text.trimEnd()
 			: undefined;
 		return answer && response.trimEnd().endsWith(answer) ? answer : response;
 	}

@@ -217,11 +217,16 @@ describe('AntigravityOutputParser', () => {
 	});
 
 	describe('final answer', () => {
-		const say = (parser: AntigravityOutputParser, step_index: number, text_delta: string) =>
+		const say = (
+			parser: AntigravityOutputParser,
+			step_index: number,
+			text_delta: string,
+			conversation_id = 'conv-bg'
+		) =>
 			parser.parseJsonObject({
 				event: 'step_update',
 				step_update: {
-					conversation_id: 'conv-bg',
+					conversation_id,
 					step_index,
 					state: 'DONE',
 					step_type: 'agent_response',
@@ -247,6 +252,23 @@ describe('AntigravityOutputParser', () => {
 			expect(finish(parser, response)?.text).toBe('FINAL both done');
 			// The same result line can be parsed more than once.
 			expect(finish(parser, response)?.text).toBe('FINAL both done');
+		});
+
+		it('keeps the indentation an answer opens with', () => {
+			const parser = new AntigravityOutputParser();
+			say(parser, 3, 'Waiting.\n');
+			say(parser, 5, '    const a = 1;\n');
+
+			expect(finish(parser, 'Waiting.\n    const a = 1;\n')?.text).toBe('    const a = 1;');
+		});
+
+		it('forgets old conversations instead of keeping every answer', () => {
+			const parser = new AntigravityOutputParser();
+			say(parser, 3, 'Waiting.\n');
+			say(parser, 5, 'Done.\n');
+			for (let i = 0; i < 40; i += 1) say(parser, 1, 'Other.', `conv-${i}`);
+
+			expect(finish(parser, 'Waiting.\nDone.\n')?.text).toBe('Waiting.\nDone.\n');
 		});
 
 		it('keeps the whole response when it does not end with the last streamed step', () => {
