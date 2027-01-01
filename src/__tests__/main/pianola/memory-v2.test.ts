@@ -1469,6 +1469,56 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 				projectPath: projPath,
 			})) as { id: string; projectId: string | null };
 			expect(editedGlobal.projectId).toBeNull();
+
+			// 7. $0 spend cap blocks paid hosted reservations while permitting $0 free hosted providers
+			const zeroCapPaid = {
+				...engine.store.config(),
+				mode: 'hosted' as const,
+				inputPrice: 0.75,
+				outputPrice: 4.5,
+				dollarBudget: 0,
+				tokenBudget: 100_000,
+			};
+			expect(engine.store.reserveBudget(1000, 0.2, zeroCapPaid)).toBeNull();
+			const zeroCapFree = { ...zeroCapPaid, inputPrice: 0, outputPrice: 0 };
+			const freeRes = engine.store.reserveBudget(1000, 0, zeroCapFree);
+			expect(freeRes).not.toBeNull();
+			engine.store.releaseBudget(freeRes!);
+
+			// 8. forget() purges unreferenced evidence rows (no orphaned raw text left in evidence table)
+			const toForget = (await engine.request({
+				action: 'remember',
+				text: 'Secret phrase that must not linger in evidence table.',
+				kind: 'preference',
+			})) as { id: string; evidence: Array<{ id: string }> };
+			const evId = toForget.evidence[0]?.id;
+			expect(evId).toBeTruthy();
+			await engine.request({ action: 'forget', id: toForget.id });
+			const remainingEv = engine.store.db.prepare('SELECT 1 FROM evidence WHERE id = ?').get(evId);
+			expect(remainingEv).toBeUndefined();
+
+			// 9. processed_turns tracks individual turns so growing final windows skip already-processed turns
+			engine.store.markProcessedTurns('src-grow', ['ev-turn-a']);
+			expect(engine.store.hasProcessedTurn('src-grow', 'ev-turn-a')).toBe(true);
+			expect(engine.store.hasProcessedTurn('src-grow', 'ev-turn-b')).toBe(false);
+
+			// 10. Projectless recall restricts to global memories unless allProjects: true is explicitly requested
+			await engine.request({
+				action: 'remember',
+				text: 'Project-only sentinel rule for isolatedrepo.',
+				projectPath: projPath,
+				kind: 'decision',
+			});
+			const globalOnly = (await engine.request({
+				action: 'recall',
+				query: { query: 'isolatedrepo sentinel', limit: 5 },
+			})) as MemoryPacket;
+			expect(globalOnly.memories).toHaveLength(0);
+			const crossProject = (await engine.request({
+				action: 'recall',
+				query: { query: 'isolatedrepo sentinel', allProjects: true, limit: 5 },
+			})) as MemoryPacket;
+			expect(crossProject.memories).toHaveLength(1);
 		} finally {
 			await engine.drain();
 			engine.store.close();

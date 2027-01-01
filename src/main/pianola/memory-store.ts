@@ -223,6 +223,11 @@ export class MemoryStore {
 				window_hash TEXT NOT NULL,
 				PRIMARY KEY(source_id, window_hash)
 			);
+			CREATE TABLE IF NOT EXISTS processed_turns (
+				source_id TEXT NOT NULL,
+				evidence_id TEXT NOT NULL,
+				PRIMARY KEY(source_id, evidence_id)
+			);
 		`);
 
 		this.ensureColumn('sources', 'excluded', 'INTEGER NOT NULL DEFAULT 0');
@@ -471,7 +476,7 @@ export class MemoryStore {
 		if (config.tokenBudget > 0 && nextTokens > config.tokenBudget) {
 			return null;
 		}
-		if (config.dollarBudget > 0 && nextDollars > config.dollarBudget) {
+		if (nextDollars > config.dollarBudget) {
 			return null;
 		}
 		this.reservedTokensCount += Math.max(0, estTokens);
@@ -524,6 +529,24 @@ export class MemoryStore {
 			.run(sourceId, windowHash);
 	}
 
+	hasProcessedTurn(sourceId: string, evidenceId: string): boolean {
+		return Boolean(
+			this.db
+				.prepare('SELECT 1 FROM processed_turns WHERE source_id = ? AND evidence_id = ?')
+				.get(sourceId, evidenceId)
+		);
+	}
+
+	markProcessedTurns(sourceId: string, evidenceIds: readonly string[]): void {
+		if (evidenceIds.length === 0) return;
+		const stmt = this.db.prepare(
+			'INSERT OR IGNORE INTO processed_turns(source_id, evidence_id) VALUES(?, ?)'
+		);
+		this.db.transaction(() => {
+			for (const id of evidenceIds) stmt.run(sourceId, id);
+		})();
+	}
+
 	upsertSource(source: MemorySource): void {
 		const existing = this.db
 			.prepare('SELECT revision, cursor, state, excluded, data FROM sources WHERE id = ?')
@@ -557,6 +580,7 @@ export class MemoryStore {
 		const changed = existing.revision !== source.revision || authorshipChanged;
 		if (authorshipChanged) {
 			this.db.prepare('DELETE FROM processed_windows WHERE source_id = ?').run(source.id);
+			this.db.prepare('DELETE FROM processed_turns WHERE source_id = ?').run(source.id);
 		}
 		const nextState: MemorySource['state'] = changed
 			? 'pending'
@@ -941,6 +965,14 @@ export class MemoryStore {
 				this.db.prepare('DELETE FROM memory_fts WHERE rowid = ?').run(id);
 				this.db.prepare('DELETE FROM memories WHERE id = ?').run(id);
 			}
+			// Remove orphaned raw evidence rows no remaining memory references (CWE-459).
+			for (const ev of mem.evidence) {
+				this.db
+					.prepare(
+						'DELETE FROM evidence WHERE id = ? AND user_id = ? AND NOT EXISTS (SELECT 1 FROM memory_evidence WHERE evidence_id = ?)'
+					)
+					.run(ev.id, userId, ev.id);
+			}
 		})();
 		return true;
 	}
@@ -980,7 +1012,8 @@ export class MemoryStore {
 		projectId: string | null,
 		query: string,
 		intent: MemoryRecallIntent = { mode: 'current' },
-		limit = 10
+		limit = 10,
+		allProjects = false
 	): Array<{ memory: ContextualMemory; score: number }> {
 		const normalizedIntent = validateMemoryRecallIntent(intent);
 		const ftsQuery = buildFtsQuery(query);
@@ -988,6 +1021,20 @@ export class MemoryStore {
 		const now = Date.now();
 		const atIso =
 			normalizedIntent.mode === 'as-of' ? normalizedIntent.at : new Date(now).toISOString();
+
+		// Projectless recall defaults to global scope (project_id = '') so unrelated project facts
+		// never leak into chats without a workspace; callers can explicitly pass allProjects=true for UI search.
+		const scopeClause = projectId
+			? "AND m.project_id IN ('', ?)"
+			: allProjects
+				? ''
+				: "AND m.project_id = ''";
+		const scopeParams = projectId ? [projectId] : [];
+		const plainScopeClause = projectId
+			? "AND project_id IN ('', ?)"
+			: allProjects
+				? ''
+				: "AND project_id = ''";
 
 		// Push status and validity bounds into SQL before LIMIT 80 so superseded/expired/proposed
 		// rows can never crowd out eligible current facts.
@@ -1015,36 +1062,24 @@ export class MemoryStore {
 		if (ftsQuery) {
 			let ftsRows: Array<{ id: number; data: string; score: number }> = [];
 			try {
-				ftsRows = (
-					projectId
-						? this.db
-								.prepare(
-									`SELECT m.id, m.data, bm25(memory_fts, 2.5, 1.0, 0.0) AS score
-									FROM memory_fts
-									JOIN memories m ON m.id = memory_fts.rowid
-									WHERE memory_fts MATCH ?
-										AND m.user_id = ?
-										AND m.excluded = 0
-										AND m.project_id IN ('', ?)
-										AND ${intentSql}
-									ORDER BY score
-									LIMIT 80`
-								)
-								.all(ftsQuery, userId, projectId, ...intentParams)
-						: this.db
-								.prepare(
-									`SELECT m.id, m.data, bm25(memory_fts, 2.5, 1.0, 0.0) AS score
-									FROM memory_fts
-									JOIN memories m ON m.id = memory_fts.rowid
-									WHERE memory_fts MATCH ?
-										AND m.user_id = ?
-										AND m.excluded = 0
-										AND ${intentSql}
-									ORDER BY score
-									LIMIT 80`
-								)
-								.all(ftsQuery, userId, ...intentParams)
-				) as Array<{ id: number; data: string; score: number }>;
+				ftsRows = this.db
+					.prepare(
+						`SELECT m.id, m.data, bm25(memory_fts, 2.5, 1.0, 0.0) AS score
+						FROM memory_fts
+						JOIN memories m ON m.id = memory_fts.rowid
+						WHERE memory_fts MATCH ?
+							AND m.user_id = ?
+							AND m.excluded = 0
+							${scopeClause}
+							AND ${intentSql}
+						ORDER BY score
+						LIMIT 80`
+					)
+					.all(ftsQuery, userId, ...scopeParams, ...intentParams) as Array<{
+					id: number;
+					data: string;
+					score: number;
+				}>;
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
 				if (!/fts5:\s*syntax error|malformed MATCH|unterminated string/i.test(msg)) {
@@ -1060,23 +1095,13 @@ export class MemoryStore {
 		}
 
 		// Always include pinned rules via the partial index (O(pinned), zero JSON scan).
-		const pinnedRows = (
-			projectId
-				? this.db
-						.prepare(
-							`SELECT id, data FROM memories
-							WHERE user_id = ? AND excluded = 0 AND project_id IN ('', ?) AND state = 'current' AND pinned = 1
-							ORDER BY id DESC LIMIT 40`
-						)
-						.all(userId, projectId)
-				: this.db
-						.prepare(
-							`SELECT id, data FROM memories
-							WHERE user_id = ? AND excluded = 0 AND state = 'current' AND pinned = 1
-							ORDER BY id DESC LIMIT 40`
-						)
-						.all(userId)
-		) as Array<{ id: number; data: string }>;
+		const pinnedRows = this.db
+			.prepare(
+				`SELECT id, data FROM memories
+				WHERE user_id = ? AND excluded = 0 ${plainScopeClause} AND state = 'current' AND pinned = 1
+				ORDER BY id DESC LIMIT 40`
+			)
+			.all(userId, ...scopeParams) as Array<{ id: number; data: string }>;
 
 		for (const row of pinnedRows) {
 			if (!candidates.has(row.id)) {
@@ -1086,23 +1111,13 @@ export class MemoryStore {
 
 		// When browsing without a lexical query, also include the most recent current rows.
 		if (!ftsQuery) {
-			const recentRows = (
-				projectId
-					? this.db
-							.prepare(
-								`SELECT id, data FROM memories
-								WHERE user_id = ? AND excluded = 0 AND project_id IN ('', ?) AND state = 'current'
-								ORDER BY pinned DESC, id DESC LIMIT 40`
-							)
-							.all(userId, projectId)
-					: this.db
-							.prepare(
-								`SELECT id, data FROM memories
-								WHERE user_id = ? AND excluded = 0 AND state = 'current'
-								ORDER BY pinned DESC, id DESC LIMIT 40`
-							)
-							.all(userId)
-			) as Array<{ id: number; data: string }>;
+			const recentRows = this.db
+				.prepare(
+					`SELECT id, data FROM memories
+					WHERE user_id = ? AND excluded = 0 ${plainScopeClause} AND state = 'current'
+					ORDER BY pinned DESC, id DESC LIMIT 40`
+				)
+				.all(userId, ...scopeParams) as Array<{ id: number; data: string }>;
 
 			for (const row of recentRows) {
 				if (!candidates.has(row.id)) {

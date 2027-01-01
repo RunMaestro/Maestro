@@ -301,6 +301,9 @@ export class MemoryEngine {
 		if (config.tokenBudget > 0 && u.inputTokens + u.outputTokens >= config.tokenBudget) {
 			return false;
 		}
+		if (config.dollarBudget === 0 && (config.inputPrice > 0 || config.outputPrice > 0)) {
+			return false;
+		}
 		if (config.dollarBudget > 0 && u.dollars >= config.dollarBudget) {
 			return false;
 		}
@@ -392,9 +395,12 @@ export class MemoryEngine {
 	}
 
 	private async ingestSource(source: MemorySource, generation: number): Promise<void> {
-		const isStillAuthorized = (): MemoryConfig | null => {
-			if (generation !== this.configGeneration || !this.processingEnabled()) return null;
+		// Commit authorization checks consent, config generation, and scope, while allowing an
+		// already-completed in-flight extraction to persist when drain() stops new intake at shutdown.
+		const canCommitResult = (): MemoryConfig | null => {
+			if (generation !== this.configGeneration || !this.platformEnabled()) return null;
 			const liveConfig = this.store.config();
+			if (!liveConfig.enabled || (this.store.get<boolean>('paused') ?? false)) return null;
 			if (!this.enabledSource(source, liveConfig)) return null;
 			if (
 				(liveConfig.mode === 'hosted' || liveConfig.mode === 'cli') &&
@@ -403,6 +409,10 @@ export class MemoryEngine {
 				return null;
 			}
 			return liveConfig;
+		};
+		const isStillAuthorized = (): MemoryConfig | null => {
+			if (this.draining) return null;
+			return canCommitResult();
 		};
 
 		if (!isStillAuthorized()) return;
@@ -413,6 +423,7 @@ export class MemoryEngine {
 			// to the outer tick loop, while preserving 100% of late-session and rewritten turns.
 			let window!: Awaited<ReturnType<typeof readHistoricalWindow>>;
 			let distilled!: ReturnType<typeof distillConversation>;
+			let unprocessedTurns: ReturnType<typeof distillConversation>['turns'] = [];
 			let windowHash = '';
 			for (let hop = 0; hop < MAX_FAST_FORWARD_WINDOWS; hop++) {
 				if (!isStillAuthorized()) {
@@ -443,13 +454,27 @@ export class MemoryEngine {
 					}
 					continue;
 				}
+				// Filter out already-processed turns so appending to the final window of a growing
+				// transcript only extracts newly added turns instead of re-billing earlier turns.
+				unprocessedTurns = distilled.turns.filter(
+					(t) => !this.store.hasProcessedTurn(source.id, t.evidence.id)
+				);
+				if (unprocessedTurns.length === 0) {
+					this.store.markProcessedWindow(source.id, windowHash);
+					cursor = window.cursor;
+					if (window.complete || hop === MAX_FAST_FORWARD_WINDOWS - 1) {
+						this.store.sourceState(source.id, cursor, window.complete ? 'complete' : 'pending');
+						return;
+					}
+					continue;
+				}
 				break;
 			}
 
 			if (!isStillAuthorized()) return;
 
 			this.phase = `extracting ${source.provider}`;
-			const batches = chunkDistilledTurns(distilled.turns);
+			const batches = chunkDistilledTurns(unprocessedTurns);
 			const checkpointKey = `${source.id}:${source.revision}:${windowHash}`;
 			const startBatch = this.batchCheckpoints.get(checkpointKey) ?? 0;
 
@@ -502,10 +527,14 @@ export class MemoryEngine {
 							this.store.addUsage(inputTokens, outputTokens, dollars);
 						},
 					});
-					if (!isStillAuthorized()) return;
+					if (!canCommitResult()) return;
 					if (result.memories.length > 0) {
 						this.store.storeMany(result.memories);
 					}
+					this.store.markProcessedTurns(
+						source.id,
+						batch.map((t) => t.evidence.id)
+					);
 					this.batchCheckpoints.set(checkpointKey, batchIdx + 1);
 				} finally {
 					this.store.releaseBudget(reservation);
@@ -618,7 +647,14 @@ export class MemoryEngine {
 		}
 		const intent = query.intent ?? { mode: 'current' };
 		const limit = Math.min(Math.max(query.limit ?? 10, 1), 50);
-		const hits = this.store.recall(config.userId, projectId, query.query, intent, limit);
+		const hits = this.store.recall(
+			config.userId,
+			projectId,
+			query.query,
+			intent,
+			limit,
+			Boolean(query.allProjects)
+		);
 		const memories = hits.map((h) => h.memory);
 		const packet = buildMemoryPacket(memories, MEMORY_ENGINE_SPACE, query.maxCharacters);
 		const includedIds = new Set(packet.memories.map((m) => m.id));

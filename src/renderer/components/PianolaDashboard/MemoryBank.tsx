@@ -103,6 +103,7 @@ export function MemoryBank({
 			query: {
 				query,
 				projectPath,
+				allProjects: !projectPath,
 				limit: 40,
 				intent: showHistory ? { mode: 'history' } : { mode: 'current' },
 			},

@@ -86,7 +86,15 @@ function buildNotches(
 		}
 	}
 
-	const notches: RollNotch[] = inWindow.slice(-limit).map(({ record, at }) => {
+	const sourceItems =
+		rows && !sinceMs
+			? [...rows]
+					.sort((a, b) => a.at - b.at)
+					.slice(-limit)
+					.map((row) => ({ record: row.record, at: row.at }))
+			: inWindow.slice(-limit);
+
+	const notches: RollNotch[] = sourceItems.map(({ record, at }) => {
 		const outcome = classifyDecision(record);
 		const topic = record.classification.topic || record.classification.questionText || 'Decision';
 		return {
