@@ -891,7 +891,8 @@ function indexSiblings(nodes: FileTreeNode[]): Map<string, FileTreeNode> | null 
  * time: memoized components and callbacks keep the version they last rendered
  * with. Without sharing, each of those is a full copy, which reached gigabytes on
  * an SSH agent with 800,000 entries. With it, an old version costs only the
- * folders that differ. Neither input is mutated.
+ * folders that differ. In a folder where two siblings share a type and name, nodes
+ * match by position only, so shifted ones are copied. Neither input is mutated.
  */
 export function shareUnchangedNodes(
 	previous: FileTreeNode[],
