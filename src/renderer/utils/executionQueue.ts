@@ -38,7 +38,7 @@ import {
 	moveQueueEntry,
 } from '../../shared/maestro-lib/turns/queue';
 import { isSessionRemote } from './sessionHelpers';
-import { hostRunView } from './hostedSession';
+import { hostRunView, sameImages } from './hostedSession';
 import {
 	createTab,
 	focusAiTabInSession,
@@ -104,6 +104,12 @@ export function applyQueuedItemEdit(
 							: true
 						: undefined,
 			...(crossAgent ?? {}),
+			// Changed words or images are another message. The host may have the first copy (its
+			// receipt was lost), and under that copy's id it would drop the edit.
+			...(item.keptEntryId &&
+			(patch.text !== (item.text ?? '') || !sameImages(patch.images, item.images))
+				? { keptEntryId: generateId() }
+				: {}),
 		};
 		if (!slashCommand) {
 			if (edited.type !== 'command') return edited;

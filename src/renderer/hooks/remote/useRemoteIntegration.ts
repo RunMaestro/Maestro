@@ -71,7 +71,9 @@ import {
 	renameHostedTabSettled,
 	sendHostedTurn,
 } from '../../services/hostedTurns';
+import { queuedItemHostText } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
+import { tabRunsUserEntry, userEntryAnswered } from '../../../shared/maestro-lib/agents/rules';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { runRemoteSnoozeCommand } from '../../services/snoozeActions';
 import {
@@ -2064,6 +2066,61 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							queuePosition: updated.executionQueue.length,
 						});
 						return;
+					}
+
+					// A second copy of a message that still waits here (its sender lost the first
+					// receipt): one line, one run. One that ran or runs now is known by its entry
+					// (`desktopTabAnswered()`); one edited while it waited is another message.
+					const queueNow = session.executionQueue ?? [];
+					const waitingAt = entryId
+						? queueNow.findIndex(
+								(queued) =>
+									queued.tabId === resolvedTabId &&
+									queued.entryId === entryId &&
+									queuedItemHostText(queued) === command &&
+									(queued.images?.length ?? 0) === (images?.length ?? 0)
+							)
+						: -1;
+					if (waitingAt !== -1) {
+						reply({
+							success: true,
+							tabId: resolvedTabId,
+							queued: true,
+							queuePosition: waitingAt + 1,
+							queueLength: queueNow.length,
+							itemId: queueNow[waitingAt].id,
+						});
+						return;
+					}
+					// The line drained that copy after the main process read the transcript for it: it
+					// runs now, or ran. Its own images are named, since this tab keeps them as store
+					// refs. A turn that failed or was cut is neither, and runs again.
+					const drained = entryId
+						? targetTab.logs.find((entry) => entry.id === entryId && entry.source === 'user')
+						: undefined;
+					const drainedEntry = drained && {
+						id: drained.id,
+						text: command,
+						images: drained.images,
+					};
+					if (drainedEntry && (drainedEntry.images?.length ?? 0) === (images?.length ?? 0)) {
+						// `answered`: no turn begins, so the sender must not wait for one to end.
+						const answered = userEntryAnswered(targetTab.logs, drainedEntry, 'desktop');
+						if (
+							answered ||
+							tabRunsUserEntry(targetTab.logs, drainedEntry, {
+								busy: targetTab.state === 'busy',
+								startedAt: targetTab.thinkingStartTime,
+							})
+						) {
+							reply({
+								success: true,
+								tabId: resolvedTabId,
+								queued: false,
+								...(answered ? { answered: true } : {}),
+							});
+							return;
+						}
 					}
 
 					// A hosted agent's line is its host's queue: the message goes there as typed, with
