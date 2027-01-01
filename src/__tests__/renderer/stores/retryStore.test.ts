@@ -16,6 +16,7 @@ import {
 	scheduleHarnessRulesRetry,
 	noteDispatch,
 	retryNow,
+	retryEarly,
 	cancelRetry,
 	clearRetryIfSettled,
 	noteRetryProgress,
@@ -58,6 +59,7 @@ import {
 import { settleTabThinkingState } from '../../../renderer/utils/tabHelpers';
 import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { useQuitWhenIdleStore } from '../../../renderer/stores/quitWhenIdleStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import {
 	availabilityDelayMs,
@@ -522,6 +524,47 @@ describe('firing the retry', () => {
 		// The scheduled timer must not also fire.
 		vi.advanceTimersByTime(availabilityDelayMs(0));
 		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	// "Quit after active agents finish" waits only for the turns already running.
+	describe('while a deferred quit holds the queues', () => {
+		beforeEach(() => {
+			setupSession('quit', 't1');
+			seedSnapshot('quit', 't1');
+			scheduleRetryForError('quit', 't1', overload());
+			useQuitWhenIdleStore.setState({ queueHeld: true });
+		});
+
+		afterEach(() => {
+			useQuitWhenIdleStore.setState({ queueHeld: false });
+		});
+
+		it('keeps the prompt queued past its countdown, then sends it once the quit is cancelled', () => {
+			vi.advanceTimersByTime(availabilityDelayMs(0) + 60_000);
+
+			expect(processQueuedItem).not.toHaveBeenCalled();
+			expect(getRetryEntry('quit', 't1')?.status).toBe('scheduled');
+			const queue = useSessionStore.getState().sessions[0].executionQueue;
+			expect(queue.map((item) => item.id)).toEqual(['item-1']);
+
+			useQuitWhenIdleStore.setState({ queueHeld: false });
+			vi.advanceTimersByTime(1_000);
+
+			expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		});
+
+		it('holds a retry Maestro fires early', () => {
+			retryEarly('quit', 't1');
+
+			expect(processQueuedItem).not.toHaveBeenCalled();
+			expect(getRetryEntry('quit', 't1')?.status).toBe('scheduled');
+		});
+
+		it('still sends on the user Try Now', () => {
+			retryNow('quit', 't1');
+
+			expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	// `startProviderWatch` has always refused to fire an in-flight entry ("a

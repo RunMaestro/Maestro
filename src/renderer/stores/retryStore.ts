@@ -81,6 +81,7 @@ import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/
 import { isSshTransportError } from './sshOutageStore';
 import { isArchivedConversation } from '../utils/studioThreads';
 import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
+import { isQueueHeldForQuit } from './quitWhenIdleStore';
 
 // ============================================================================
 // Types
@@ -931,7 +932,7 @@ export function scheduleHarnessRulesRetry(
 	const existing = getRetry(keyFor(sessionId, tabId));
 	if (existing) {
 		if (existing.status !== 'scheduled') return false;
-		retryNow(sessionId, tabId);
+		retryEarly(sessionId, tabId);
 		return true;
 	}
 	return armRetry(sessionId, tabId, error, 'availability', { delayMs: 0 });
@@ -1059,8 +1060,14 @@ function endBlockedResend(entry: RetryEntry, item: QueuedItem, reason: ReplayBlo
 	finishRetryEntry(entry, 'stopped');
 }
 
-/** Fire a scheduled retry now: mark in-flight and re-run the failed work. */
-async function fireRetry(key: string): Promise<void> {
+/** How long a retry held by a deferred quit waits before it looks again. */
+const QUIT_HOLD_RECHECK_MS = 1000;
+
+/**
+ * Fire a scheduled retry now: mark in-flight and re-run the failed work. `byUser` is a click on
+ * Try Now, which starts the turn even while a deferred quit holds the queues, as Force Send does.
+ */
+async function fireRetry(key: string, { byUser = false } = {}): Promise<void> {
 	const entry = getRetry(key);
 	if (!entry) {
 		removeEntry(key);
@@ -1074,7 +1081,14 @@ async function fireRetry(key: string): Promise<void> {
 
 	// Wait for an in-flight provider account switch to finish copying transcripts.
 	if (isAccountSwitchInFlight(entry.sessionId)) {
-		scheduleTimer(key, ACCOUNT_SWITCH_HOLD_MS);
+		scheduleTimer(key, ACCOUNT_SWITCH_HOLD_MS, () => void fireRetry(key, { byUser }));
+		return;
+	}
+
+	// "Quit after active agents finish" starts nothing new. The prompt stays in the saved queue for
+	// the next launch, and a cancelled quit lets the retry go on.
+	if (!byUser && isQueueHeldForQuit()) {
+		scheduleTimer(key, QUIT_HOLD_RECHECK_MS);
 		return;
 	}
 
@@ -1365,13 +1379,23 @@ export function cancelContextCompaction(sessionId: string, tabId?: string): numb
 	return ended;
 }
 
-/** Fire a `'scheduled'` retry immediately (ignores `'in-flight'` entries). */
-export function retryNow(sessionId: string, tabId: string): void {
+/** Fire a `'scheduled'` retry ahead of its countdown (ignores `'in-flight'` entries). */
+function fireScheduledRetry(sessionId: string, tabId: string, byUser: boolean): void {
 	const key = keyFor(sessionId, tabId);
 	const entry = getRetry(key);
 	if (!entry || entry.status !== 'scheduled') return;
 	clearTimer(key);
-	void fireRetry(key);
+	void fireRetry(key, { byUser });
+}
+
+/** The user's Try Now: fires even while a deferred quit holds the queues. */
+export function retryNow(sessionId: string, tabId: string): void {
+	fireScheduledRetry(sessionId, tabId, true);
+}
+
+/** Maestro's own early retry, once what the turn waited for is back. A deferred quit holds it. */
+export function retryEarly(sessionId: string, tabId: string): void {
+	fireScheduledRetry(sessionId, tabId, false);
 }
 
 /**
@@ -1397,7 +1421,7 @@ function fireScheduledRetries(cause: OutageCause, matches: (entry: RetryEntry) =
 	for (const entry of Object.values(retries)) {
 		if (entry.status !== 'scheduled' || outages[entry.outageId]?.cause !== cause) continue;
 		if (!matches(entry)) continue;
-		retryNow(entry.sessionId, entry.tabId);
+		retryEarly(entry.sessionId, entry.tabId);
 		fired += 1;
 	}
 	return fired;
