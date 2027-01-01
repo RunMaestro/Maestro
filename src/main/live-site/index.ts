@@ -27,12 +27,14 @@ import { request as httpRequest, type IncomingMessage, type ServerResponse } fro
 import { request as httpsRequest } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { isIP } from 'node:net';
+import { constants, createBrotliCompress, createGzip } from 'node:zlib';
 import { LIVE_SITE_PREFIX, type LiveSiteOpenResult } from '../../shared/liveSite';
 import {
 	openHttpListener,
 	type ForwardingListener,
 	type TlsCredentials,
 } from '../utils/forwarding-listener';
+import { negotiateAssetEncoding } from '../web-server/asset-compression';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { buildBlockedPage, buildLeavePage, buildPageScript } from './page-script';
@@ -167,6 +169,16 @@ function isPageLoad(request: IncomingMessage): boolean {
 	const destination = request.headers['sec-fetch-dest'];
 	if (destination) return destination === 'document' || destination === 'iframe';
 	return request.headers.accept?.startsWith('text/html') === true;
+}
+
+/** Fast settings: this runs for every load. A server can send a page or JSON in parts, which then must not wait. */
+function createCompressor(encoding: 'br' | 'gzip', inParts: boolean) {
+	if (encoding === 'gzip')
+		return createGzip({ level: 4, flush: inParts ? constants.Z_SYNC_FLUSH : undefined });
+	return createBrotliCompress({
+		flush: inParts ? constants.BROTLI_OPERATION_FLUSH : undefined,
+		params: { [constants.BROTLI_PARAM_QUALITY]: 4 },
+	});
 }
 
 /**
@@ -669,13 +681,22 @@ export class LiveSites {
 			return;
 		}
 		delete headers['content-length'];
+		// The dev server sends plain text, and the way to Cloudflare is the computer's upload.
+		const encoding =
+			site.route === 'public' ? negotiateAssetEncoding(request.headers['accept-encoding']) : null;
+		if (encoding) {
+			headers['content-encoding'] = encoding;
+			headers.vary = headers.vary ? `${headers.vary}, Accept-Encoding` : 'Accept-Encoding';
+		}
 		response.writeHead(status, headers);
 		const isHtml = /html/i.test(answer.headers['content-type'] ?? '');
 		const tag =
 			pageLoad && isHtml
 				? `<script src="${LIVE_SITE_PREFIX}/page.js" nonce="${nonce}"></script>`
 				: undefined;
-		answer.pipe(createBodyRewriter(view.rewriter, tag)).pipe(response);
+		const inParts = !/javascript|css/i.test(answer.headers['content-type'] ?? '');
+		const body = answer.pipe(createBodyRewriter(view.rewriter, tag));
+		(encoding ? body.pipe(createCompressor(encoding, inParts)) : body).pipe(response);
 	}
 
 	/** Where a redirect goes when it leaves the dev site. */

@@ -467,13 +467,15 @@ Maestro tells you above the page why it streams a dev site. A page that is not o
 - The browser must keep cookies for a page inside another page. Safari does from version 26.2. In an older browser the tab streams, and Maestro says why.
 - Cloudflare's quick tunnels do not carry server-sent events. Hot reload over a WebSocket, which Vite uses, works.
 - A link that opens a new window does not work there.
+- In Chrome and other Chromium browsers, a service worker cannot start there. An app that waits for one, such as for mock data, stays blank.
 - In Safari 27, scripts on the page cannot read or set cookies there. Cookies that the dev server sets, such as a login, work.
 - This needs `cloudflared` on the computer, which Remote Control uses too. Cloudflare limits how many new addresses it gives out. After many in a short time, wait a few minutes.
 
 **What to expect from a live page**
 
 - It is a second copy of the page, in your browser. It has its own login and storage. Agents and Design Mode use the copy on the computer, so Design Mode switches the tab to Stream.
-- It runs on another address than `localhost`. A login that goes through another site, or an API that accepts only `localhost`, can fail. A link or redirect to another site opens in the stream.
+- It runs on another address than `localhost`. A login that goes through another site, an API that accepts only `localhost`, or code that picks its settings from the address, can fail. A link or redirect to another site opens in the stream.
+- While it shows nothing, Maestro says what it waits for. If it stays blank, Maestro shows the first error, the file that did not load or the request that was refused, and offers the stream.
 - It reaches one port. If the page calls another port on `localhost`, Maestro names the address it could not reach. Use the stream for that page, or let the dev server forward those calls.
 - Over `http://`, browsers turn off features that `localhost` has, such as service workers. Use [HTTPS](#https-on-your-network) for those.
 - **Back** and **Forward** in the tab's toolbar need a browser with the Navigation API. In an older one they stay off; the browser's own Back button works.

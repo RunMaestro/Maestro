@@ -12,6 +12,8 @@ import {
 	LIVE_SITE_MESSAGE,
 	parseLiveSiteMessage,
 	type LiveSiteExtractFormat,
+	type LiveSiteProblem,
+	type LiveSiteStatus,
 	type LiveSiteViewMessage,
 } from '../../../shared/liveSite';
 import { DEFAULT_BROWSER_VIEWPORT_PRESET } from '../../../shared/browserViewport';
@@ -25,6 +27,38 @@ const EXTRACT_TIMEOUT_MS = 5_000;
 /** How long after a load the page's script has to say where it is. */
 const REPORT_GRACE_MS = 1_500;
 const MAX_LISTED_ORIGINS = 3;
+/** A page that shows something sooner needs no notice. */
+const BLANK_GRACE_MS = 1_500;
+
+const NEW_PAGE: LiveSiteStatus = {
+	isBlank: true,
+	isLoading: true,
+	files: 0,
+	waiting: '',
+	problem: null,
+};
+
+function describeProblem({ kind, detail }: LiveSiteProblem): string {
+	switch (kind) {
+		case 'error':
+			return `The page reported: "${detail}".`;
+		case 'file':
+			return `It could not load ${detail}.`;
+		case 'refused':
+			return `A request was refused (${detail}), so it may need a login.`;
+		case 'service-worker':
+			return 'It asked for a service worker, which could not start here.';
+	}
+}
+
+/** What a page that shows nothing is doing, or what stopped it. */
+export function describeBlankPage({ isLoading, files, waiting, problem }: LiveSiteStatus): string {
+	const reason = problem ? ` ${describeProblem(problem)}` : '';
+	if (!isLoading)
+		return `The live page shows nothing.${reason} It runs on another address than the stream, without the stream's login.`;
+	const count = files > 0 ? ` ${files} ${files === 1 ? 'file' : 'files'} so far.` : '';
+	return `Loading the live page.${count}${waiting ? ` Waiting for ${waiting}.` : ''}${reason}`;
+}
 
 /** Public addresses whose notice the user closed. */
 const seenAddresses = new Set<string>();
@@ -55,6 +89,7 @@ interface LiveSiteViewProps {
 	onBlocked: () => void;
 	/** Open the site again, at a new address if the old one is gone. */
 	onReopen: () => void;
+	onStream: () => void;
 	canDesign: boolean;
 }
 
@@ -71,6 +106,7 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 			onPathChange,
 			onBlocked,
 			onReopen,
+			onStream,
 			canDesign,
 		},
 		ref
@@ -86,6 +122,11 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 		const addressFocused = useRef(false);
 		const [unreachable, setUnreachable] = useState<string[]>([]);
 		const [silent, setSilent] = useState(false);
+		const [status, setStatus] = useState(NEW_PAGE);
+		const [isBlankLong, setBlankLong] = useState(false);
+		const [pageCount, setPageCount] = useState(0);
+		/** Maestro asked for a page that has not started. Its wait counts from the request. */
+		const isRequested = useRef(true);
 		const [isAddressSeen, setAddressSeen] = useState(() => seenAddresses.has(site.frameOrigin));
 		const [error, setError] = useState<string | null>(null);
 		const lastReport = useRef(0);
@@ -108,6 +149,13 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 					setPage(message);
 					onPathChange(site.siteOrigin, message.path);
 					if (!addressFocused.current) setAddress(site.siteOrigin + message.path);
+				} else if (message.type === 'status') {
+					if (message.started) {
+						setUnreachable([]);
+						if (!isRequested.current) setPageCount((count) => count + 1);
+						isRequested.current = false;
+					}
+					setStatus(message);
 				} else if (message.type === 'unreachable') {
 					setUnreachable((origins) =>
 						origins.includes(message.origin) || origins.length >= MAX_LISTED_ORIGINS
@@ -127,6 +175,12 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 			return () => window.removeEventListener('message', listener);
 		}, [site, onLeave, onPathChange, onBlocked]);
 		useEffect(() => () => window.clearTimeout(loadTimer.current), []);
+		useEffect(() => {
+			setBlankLong(false);
+			if (!status.isBlank) return;
+			const timer = window.setTimeout(() => setBlankLong(true), BLANK_GRACE_MS);
+			return () => window.clearTimeout(timer);
+		}, [status.isBlank, pageCount]);
 
 		const send = useCallback(
 			(message: LiveSiteViewMessage) =>
@@ -139,6 +193,9 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 		const load = useCallback(
 			(path: string) => {
 				requestedPath.current = path;
+				setStatus(NEW_PAGE);
+				isRequested.current = true;
+				setPageCount((count) => count + 1);
 				if (frame.current) frame.current.src = site.frameOrigin + path;
 			},
 			[site.frameOrigin]
@@ -289,6 +346,11 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 					<BrowserViewNotice theme={theme}>
 						This page does not answer Maestro. The dev server may have stopped, or the page went to
 						another site. Reload it, or switch to Stream.
+					</BrowserViewNotice>
+				)}
+				{!silent && isBlankLong && (
+					<BrowserViewNotice theme={theme} action={{ label: 'Use Stream', onClick: onStream }}>
+						{describeBlankPage(status)}
 					</BrowserViewNotice>
 				)}
 				{unreachable.length > 0 && (

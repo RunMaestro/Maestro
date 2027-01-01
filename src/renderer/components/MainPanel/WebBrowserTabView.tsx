@@ -83,6 +83,7 @@ export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserT
 					onPathChange={setPath}
 					onBlocked={block}
 					onReopen={reopen}
+					onStream={showStream}
 					canDesign={!!onDesignPick}
 				/>
 			);

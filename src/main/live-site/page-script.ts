@@ -61,6 +61,129 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 	});
 	report();
 
+	// Without this, a page that fails at its start is a blank area and no reason.
+	const finished = new Set();
+	const pending = new Set();
+	let problem = null;
+	let sentStatus = '';
+	let timer = 0;
+	const MEDIA = /^(img|svg|canvas|video|iframe|object|embed|input|button|select|textarea)$/;
+	const hasSize = (box) => box.width > 0 && box.height > 0;
+	const isOpaque = (element) => {
+		// An element without a box of its own shows what is in it.
+		while (element && getComputedStyle(element).display === 'contents')
+			element = element.parentElement;
+		return (
+			!element ||
+			!element.checkVisibility ||
+			element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+		);
+	};
+	/** host: the element whose look decides, which for text in a shadow root is not its parent. */
+	const showsText = (host) => (node) => {
+		if (node.nodeType !== 3 || !node.data.trim()) return false;
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		return hasSize(range.getBoundingClientRect()) && isOpaque(host);
+	};
+	const hasContent = (root) => {
+		if (root.host && [...root.childNodes].some(showsText(root.host))) return true;
+		for (const element of root.querySelectorAll('*')) {
+			if (element.shadowRoot && hasContent(element.shadowRoot)) return true;
+			const isMedia =
+				MEDIA.test(element.localName) ||
+				// Its closed shadow root cannot be read.
+				(!element.shadowRoot &&
+					element.localName.includes('-') &&
+					customElements.get(element.localName));
+			if (isMedia && hasSize(element.getBoundingClientRect()) && isOpaque(element)) return true;
+			if ([...element.childNodes].some(showsText(element))) return true;
+		}
+		return false;
+	};
+	const nameOf = (url) => (url.origin === location.origin ? '' : url.origin) + url.pathname;
+	const checkStatus = () => {
+		const isBlank = !hasContent(document);
+		const script = [...document.scripts].find(
+			({ src, type, noModule }) =>
+				src && !noModule && !finished.has(src) && (!type || /module|javascript/.test(type))
+		);
+		const [waiting] = script ? [new URL(script.src)] : pending;
+		const message = {
+			type: 'status',
+			started: false,
+			isBlank,
+			isLoading: document.readyState !== 'complete' || !!waiting,
+			files: finished.size,
+			waiting: waiting ? nameOf(waiting) : '',
+			problem,
+		};
+		const key = JSON.stringify(message);
+		if (isBlank) watchStatus();
+		else {
+			clearInterval(timer);
+			timer = 0;
+		}
+		if (key === sentStatus) return;
+		sentStatus = key;
+		post(message);
+	};
+	const watchStatus = () => {
+		if (!timer) timer = setInterval(checkStatus, 1000);
+	};
+	const reportProblem = (kind, detail) => {
+		// A page often fails because of the first thing that went wrong. A 401 may be normal.
+		if (!problem || (problem.kind === 'refused' && kind !== 'refused'))
+			problem = { kind, detail: String(detail).slice(0, 300) };
+		watchStatus();
+	};
+	if (window.PerformanceObserver)
+		new PerformanceObserver((list) => {
+			for (const { name } of list.getEntries()) finished.add(name);
+		}).observe({ type: 'resource', buffered: true });
+	window.addEventListener(
+		'error',
+		(event) => {
+			const from = event.target;
+			if (!(from instanceof Element)) {
+				if (event.message && !event.message.startsWith('ResizeObserver loop'))
+					reportProblem('error', event.message);
+				return;
+			}
+			const isScript = from.localName === 'script';
+			if (!isScript && !(from.localName === 'link' && from.relList.contains('stylesheet'))) return;
+			const url = resolve(isScript ? from.src : from.href);
+			if (!url) return;
+			finished.add(url.href);
+			if (url.origin !== location.origin) reportUnreachable(url);
+			reportProblem('file', nameOf(url));
+		},
+		true
+	);
+	window.addEventListener('unhandledrejection', ({ reason }) =>
+		reportProblem('error', (reason && reason.message) || reason)
+	);
+	const worker = navigator.serviceWorker;
+	if (worker) {
+		const { register } = worker;
+		worker.register = (...args) => {
+			// The page gets this promise, as with fetch.
+			return register.apply(worker, args).catch((error) => {
+				reportProblem('service-worker', '');
+				throw error;
+			});
+		};
+	}
+	post({ type: 'status', started: true, isBlank: true, isLoading: true, files: 0, waiting: '', problem });
+	watchStatus();
+	// An app can also show something and then clear it.
+	new MutationObserver(watchStatus).observe(document, {
+		childList: true,
+		subtree: true,
+		characterData: true,
+		attributeFilter: ['class', 'style', 'hidden'],
+	});
+
 	// A URL built at run time can still name the dev server as its own computer knows it.
 	const unreachable = new Set();
 	const reportUnreachable = (url) => {
@@ -76,8 +199,12 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 		} catch {
 			return null;
 		}
-		if (url.host === location.host || !config.siteHosts.includes(url.hostname)) return url;
+		if (url.host === location.host) return url;
+		// Code that adds the dev server's own port to this page's name, as webpack's hot reload does.
+		const isHere = url.hostname === location.hostname;
+		if (!isHere && !config.siteHosts.includes(url.hostname)) return url;
 		if (portOf(url) !== config.sitePort) {
+			if (isHere) return url;
 			// From here, another port on localhost is a port on the viewer's own device.
 			reportUnreachable(url);
 			return url;
@@ -102,6 +229,9 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 			},
 		});
 
+	const reportRefusal = (url, status) => {
+		if (status === 401 || status === 403) reportProblem('refused', status + ' ' + nameOf(url));
+	};
 	const originalFetch = window.fetch;
 	window.fetch = (input, init) => {
 		const given = input instanceof Request ? input.url : input;
@@ -109,15 +239,38 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 		let request = input;
 		if (moved(given, url)) request = input instanceof Request ? new Request(url, input) : url;
 		const response = originalFetch.call(window, request, init);
-		if (url && url.origin !== location.origin && url.protocol.startsWith('http'))
-			response.catch((error) => {
-				if (error instanceof TypeError) reportUnreachable(url);
-			});
-		return response;
+		if (!url) return response;
+		pending.add(url);
+		// The page gets this promise, so a failure that it does not handle is still reported.
+		return response.then(
+			(answer) => {
+				pending.delete(url);
+				reportRefusal(url, answer.status);
+				return answer;
+			},
+			(error) => {
+				pending.delete(url);
+				const isOther = url.origin !== location.origin && url.protocol.startsWith('http');
+				if (isOther && error instanceof TypeError) reportUnreachable(url);
+				throw error;
+			}
+		);
 	};
+	const requests = new WeakMap();
 	const originalOpen = XMLHttpRequest.prototype.open;
 	XMLHttpRequest.prototype.open = function (method, target, ...rest) {
 		const url = resolve(target);
+		if (requests.has(this)) {
+			// Opening it again cancels what it was doing, without an event.
+			pending.delete(requests.get(this));
+		} else {
+			this.addEventListener('loadstart', () => pending.add(requests.get(this)));
+			this.addEventListener('loadend', () => {
+				pending.delete(requests.get(this));
+				reportRefusal(requests.get(this), this.status);
+			});
+		}
+		requests.set(this, url || new URL(location.href));
 		if (url && url.origin !== location.origin)
 			this.addEventListener('error', () => reportUnreachable(url));
 		return originalOpen.call(this, method, moved(target, url) ? url : target, ...rest);
@@ -129,6 +282,31 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 				return Reflect.construct(Target, [moved(target, url) ? url : target, ...rest], newTarget);
 			},
 		});
+	}
+
+	for (const [type, name] of [
+		['HTMLScriptElement', 'src'],
+		['HTMLLinkElement', 'href'],
+		['HTMLImageElement', 'src'],
+	]) {
+		const { prototype } = window[type];
+		const property = Object.getOwnPropertyDescriptor(prototype, name);
+		const { setAttribute } = prototype;
+		const toSite = (value) => {
+			// Only a full address can name the dev server. An image can be megabytes of data: URL.
+			const url = /^\s*(https?:)?\/\//i.test(value) ? resolve(value) : null;
+			return url && moved(value, url) ? url.href : value;
+		};
+		Object.defineProperty(prototype, name, {
+			...property,
+			set(value) {
+				property.set.call(this, toSite(value));
+			},
+		});
+		prototype.setAttribute = function (attribute, value) {
+			const isAddress = String(attribute).toLowerCase() === name;
+			setAttribute.call(this, attribute, isAddress ? toSite(value) : value);
+		};
 	}
 
 	// Most other sites refuse to be framed, so a link to one opens in the stream.
@@ -157,6 +335,8 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 		else if (message.type === 'report') {
 			reported = '';
 			report();
+			sentStatus = '';
+			checkStatus();
 		}
 		else if (message.type === 'back' || message.type === 'forward') {
 			const isBack = message.type === 'back';

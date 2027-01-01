@@ -53,18 +53,29 @@ export function BrowserViewSwitch({ theme, value, onLive, onStream }: BrowserVie
 interface BrowserViewNoticeProps {
 	theme: Theme;
 	onDismiss?: () => void;
+	action?: { label: string; onClick: () => void };
 	children: React.ReactNode;
 }
 
 /** A line under a browser tab's toolbar. */
-export function BrowserViewNotice({ theme, onDismiss, children }: BrowserViewNoticeProps) {
+export function BrowserViewNotice({ theme, onDismiss, action, children }: BrowserViewNoticeProps) {
 	return (
 		<div
 			role="status"
 			className="flex items-center gap-2 px-3 py-1.5 text-xs border-b"
 			style={{ color: theme.colors.textDim, borderColor: theme.colors.border }}
 		>
-			<span className="flex-1 min-w-0">{children}</span>
+			<span className="flex-1 min-w-0 break-words">{children}</span>
+			{action && (
+				<button
+					type="button"
+					onClick={action.onClick}
+					className="shrink-0 rounded border px-2 py-0.5 whitespace-nowrap"
+					style={{ color: theme.colors.accent, borderColor: theme.colors.border }}
+				>
+					{action.label}
+				</button>
+			)}
 			{onDismiss && (
 				<button type="button" aria-label="Dismiss" title="Dismiss" onClick={onDismiss}>
 					<X className="w-3.5 h-3.5" />
