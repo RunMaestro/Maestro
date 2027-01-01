@@ -896,6 +896,21 @@ function settleUnconfirmed(key: string, settled: (sent: UnconfirmedSend) => bool
 }
 
 /**
+ * Remember a message whose receipt was lost. Dropped on its own when it expires, since its tab may
+ * never send again and the record holds the message's images.
+ */
+function rememberUnconfirmed(key: string, sent: UnconfirmedSend): void {
+	const { entryId, at } = sent;
+	settleUnconfirmed(key, (other) => other.entryId === entryId);
+	unconfirmedSends.set(key, [...(unconfirmedSends.get(key) ?? []), sent]);
+	// The id and time only: a message settled before then must not stay in memory for its timer.
+	setTimeout(
+		() => settleUnconfirmed(key, (other) => other.entryId === entryId && other.at === at),
+		UNCONFIRMED_SEND_MS
+	);
+}
+
+/**
  * The entry id a message must go out under when it is one of the tab's unconfirmed ones sent again:
  * the host knows the id and never runs that message twice. Undefined for any other message, and
  * once the tab shows the first copy, since the same words after that are a new message. Read by a
@@ -1174,11 +1189,7 @@ export async function sendHostedTurn(
 		opts.onHostUnavailable,
 		(message, answer) => {
 			if (sentBubbleId && mayHaveBeenDone(answer)) {
-				settleUnconfirmed(sendKey, (sent) => sent.entryId === sentBubbleId);
-				unconfirmedSends.set(sendKey, [
-					...(unconfirmedSends.get(sendKey) ?? []),
-					{ entryId: sentBubbleId, text, images, at: Date.now() },
-				]);
+				rememberUnconfirmed(sendKey, { entryId: sentBubbleId, text, images, at: Date.now() });
 			}
 			opts.onRefused?.(message);
 		}
