@@ -119,6 +119,10 @@ export function registerPairedTcpRoute(
 			upstream.once('timeout', onTimeout);
 			socket.once('close', () => upstream.destroy());
 			upstream.once('connect', () => {
+				if (ended) {
+					upstream.destroy();
+					return;
+				}
 				upstream.removeListener('error', onError);
 				upstream.removeListener('timeout', onTimeout);
 				upstream.setTimeout(0);
