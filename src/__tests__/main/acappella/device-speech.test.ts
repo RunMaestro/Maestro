@@ -352,6 +352,15 @@ describe('speaking', () => {
 		expect(deps.createTts).toHaveBeenCalledTimes(1);
 	});
 
+	it('turns markdown into prose, unless the client asks for the exact text', async () => {
+		tts.chunks = [sound(100, 24_000)];
+		const phone = connect();
+		service.handle(phone, { op: 'speak', id: 's', text: 'Run **this**.' });
+		service.handle(phone, { op: 'speak', id: 't', text: 'Run **this**.', literal: true });
+		await settle();
+		expect(tts.spoken.map((line) => line.text)).toEqual(['Run this.', 'Run **this**.']);
+	});
+
 	it('renders nothing more until the socket has room', async () => {
 		tts.chunks = [sound(100, 24_000), sound(100, 24_000)];
 		let room = (_open: boolean) => {};

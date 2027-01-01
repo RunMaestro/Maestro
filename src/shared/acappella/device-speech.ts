@@ -63,9 +63,18 @@ export type DeviceSpeechRequest =
 	| { op: 'voices'; id: string }
 	/**
 	 * Read text aloud. `voiceId` and `rate` default to the desktop's settings. A
-	 * client that changes the speed in its own player sends `rate: 1`.
+	 * client that changes the speed in its own player sends `rate: 1`. Markdown is
+	 * turned into speakable prose first, unless the client says `literal`: it has
+	 * done that itself, or the user asked to hear the exact text.
 	 */
-	| { op: 'speak'; id: string; text: string; voiceId?: string; rate?: number }
+	| {
+			op: 'speak';
+			id: string;
+			text: string;
+			voiceId?: string;
+			rate?: number;
+			literal?: boolean;
+	  }
 	/**
 	 * Start an utterance. Audio may follow at once, without waiting for
 	 * `listening`. `agentId` is the agent on the client's screen: its name is
@@ -154,16 +163,18 @@ export function parseDeviceSpeechRequest(raw: unknown): DeviceSpeechRequest | nu
 		case 'cancel':
 			return { op: raw.op, id };
 		case 'speak': {
-			const { text, voiceId, rate } = raw;
+			const { text, voiceId, rate, literal } = raw;
 			if (typeof text !== 'string' || text.length > DEVICE_SPEECH_MAX_TEXT_CHARS) return null;
 			if (voiceId !== undefined && !isShortString(voiceId, MAX_VOICE_ID_CHARS)) return null;
 			if (rate !== undefined && !isWithin(rate, MIN_SPEECH_RATE, MAX_SPEECH_RATE)) return null;
+			if (literal !== undefined && typeof literal !== 'boolean') return null;
 			return {
 				op: 'speak',
 				id,
 				text,
 				...(voiceId !== undefined ? { voiceId } : {}),
 				...(rate !== undefined ? { rate } : {}),
+				...(literal ? { literal } : {}),
 			};
 		}
 		case 'listen': {

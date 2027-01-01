@@ -268,7 +268,7 @@ export class DeviceSpeechService {
 		const run: Speaking = { cancelled: false };
 		speaking.set(id, run);
 		const settings = this.deps.readSettings();
-		const text = prepareSpeechText(request.text);
+		const text = request.literal ? request.text.trim() : prepareSpeechText(request.text);
 
 		try {
 			const samples = !text
