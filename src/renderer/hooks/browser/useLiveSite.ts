@@ -191,6 +191,8 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 		const api = window.maestro.browserSession;
 		let stopped = false;
 		let openId: string | null = null;
+		// On the stream by choice, the site needs no address. Otherwise this view may come back.
+		const close = (id: string) => api.liveClose(id, streamedTabs.has(tab.id));
 		// A stream stays up while this looks, so a page that only moved on does not blink.
 		setState((current) => (current.kind === 'stream' ? current : { kind: 'checking' }));
 		void (async () => {
@@ -210,23 +212,30 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 				);
 			};
 			let result = await open();
-			if (!stopped && !result.ok && result.reason === 'starting')
-				setState({ kind: 'stream', fallback: 'starting' });
 			while (!stopped && !result.ok && result.reason === 'starting') {
+				if (!openId) setState({ kind: 'stream', fallback: 'starting' });
+				openId = result.id;
 				await pause(STARTING_POLL_MS);
-				if (!stopped) result = await open();
+				// Leaving closed what `openId` names.
+				if (stopped) return;
+				result = await open();
 			}
+			if (stopped) {
+				// This answer came after the user left, and may have started an address again.
+				if ('id' in result) void close(result.id).catch(() => {});
+				return;
+			}
+			openId = null;
 			if (!result.ok) {
-				if (!stopped)
-					setState({
-						kind: 'stream',
-						fallback:
-							result.reason === 'not-local' ||
-							// The view says which machine it is; only a dev site needs the reason.
-							(result.reason === 'other-machine' && !mayBeLocal(latest.current.tab.url))
-								? null
-								: result.reason,
-					});
+				setState({
+					kind: 'stream',
+					fallback:
+						result.reason === 'not-local' ||
+						// The view says which machine it is; only a dev site needs the reason.
+						(result.reason === 'other-machine' && !mayBeLocal(latest.current.tab.url))
+							? null
+							: result.reason,
+				});
 				return;
 			}
 			openId = result.id;
@@ -253,8 +262,7 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 		});
 		return () => {
 			stopped = true;
-			// On the stream by choice, the site needs no address. Otherwise this view may come back.
-			if (openId) void api.liveClose(openId, streamedTabs.has(tab.id)).catch(() => {});
+			if (openId) void close(openId).catch(() => {});
 		};
 	}, [tab.id, origin, streamed, attempt, setPendingUrl]);
 

@@ -202,7 +202,11 @@ describe('useLiveSite', () => {
 });
 
 describe('over a tunnel', () => {
-	const refused = (reason: string) => ({ ok: false, reason });
+	const refused = (reason: string) => ({
+		ok: false,
+		reason,
+		...(reason === 'starting' ? { id: 'wait-1' } : {}),
+	});
 	const publicSite = { ...opened('public-1'), isPublic: true };
 	/** Let time pass in steps shorter than a poll, until the tab shows this. */
 	async function shows(result: { current: { state: object } }, state: object) {
@@ -249,6 +253,7 @@ describe('over a tunnel', () => {
 		act(() => result.current.showStream());
 		await vi.advanceTimersByTimeAsync(5_000);
 		expect(liveOpen).toHaveBeenCalledTimes(asked + 1);
+		expect(liveClose).toHaveBeenLastCalledWith('wait-1', true);
 	});
 
 	it('keeps the address for a tab that is only out of view', async () => {

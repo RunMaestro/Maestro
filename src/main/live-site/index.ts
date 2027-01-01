@@ -78,6 +78,8 @@ export interface LiveSitesHost {
 	https: () => { port: number; tls: TlsCredentials } | null;
 	/** Ports that serve Maestro itself. */
 	ownPorts: () => number[];
+	/** False from the moment the web server starts to stop. */
+	isRunning: () => boolean;
 	/** Give a port on loopback a public address. */
 	openPublicAddress: (port: number, onLost: () => void) => PublicAddress;
 }
@@ -91,6 +93,8 @@ export interface LiveSiteOpenOptions {
 	path?: string;
 	/** The site the user chose Live for, which may get a public address if it needs one. */
 	publicAddressFor?: string;
+	/** The browser is connected to Maestro's own HTTPS listener, not through something in front of it. */
+	overHttps?: boolean;
 }
 
 interface View {
@@ -122,6 +126,8 @@ interface Site {
 	publicOrigin: string | null;
 	failure: PublicAddressFailure | null;
 	idleTimer: NodeJS.Timeout | null;
+	/** Clients that wait for the public address, and what each of them closes to stop waiting. */
+	waiting: Map<string, string>;
 	views: Map<string, View>;
 	stopped: boolean;
 }
@@ -229,13 +235,16 @@ export class LiveSites {
 		const https = this.host.https();
 		// An HTTPS page cannot frame an HTTP one, and only Maestro's own HTTPS listener
 		// has a certificate to share. Anything else in front of it forwards one port.
-		const isOwnHttps = https !== null && (page.port || '443') === String(https.port);
+		// A tunnel has port 443 too, so the port alone does not tell.
+		const isOwnHttps =
+			options.overHttps === true && https !== null && (page.port || '443') === String(https.port);
 		const route: Route = page.protocol === 'http:' ? 'http' : isOwnHttps ? 'https' : 'public';
 		if (route === 'public' && options.publicAddressFor !== target.origin)
 			return { ok: false, reason: 'separate-address' };
 		if (await this.isOwnPort(target.port)) return { ok: false, reason: 'maestro' };
 		if (!(await isLiveSiteRunning(target))) return { ok: false, reason: 'not-running' };
 
+		if (!this.host.isRunning()) throw new Error('The web interface is stopping');
 		// A public address outlives the request, so nobody who is gone may open one.
 		if (route === 'public' && !options.isAuthorized())
 			throw new Error('Browser client disconnected');
@@ -250,7 +259,12 @@ export class LiveSites {
 				await this.stopSite(site);
 				return { ok: false, reason: site.failure };
 			}
-			if (!site.publicOrigin) return { ok: false, reason: 'starting' };
+			if (!site.publicOrigin) {
+				const waitId = site.waiting.get(options.clientId) ?? randomBytes(16).toString('hex');
+				site.waiting.set(options.clientId, waitId);
+				return { ok: false, reason: 'starting', id: waitId };
+			}
+			site.waiting.delete(options.clientId);
 		}
 		try {
 			if (site.views.size >= MAX_VIEWS) throw new Error('Too many live views of this site');
@@ -294,20 +308,23 @@ export class LiveSites {
 	async close(clientId: string, id: string, { endAddress = false } = {}): Promise<void> {
 		for (const site of await this.openSites()) {
 			const view = site.views.get(id);
-			if (view?.clientId !== clientId) continue;
-			await this.release(site, [view]);
-			if (endAddress && site.views.size === 0) await this.stopSite(site);
+			if (view?.clientId === clientId) await this.release(site, [view]);
+			else if (site.waiting.get(clientId) === id) site.waiting.delete(clientId);
+			else continue;
+			if (endAddress && site.views.size === 0 && site.waiting.size === 0) await this.stopSite(site);
 		}
 	}
 
 	async closeClient(clientId: string): Promise<void> {
 		for (const attempt of this.opening)
 			if (attempt.clientId === clientId) attempt.isCancelled = true;
-		for (const site of await this.openSites())
+		for (const site of await this.openSites()) {
+			site.waiting.delete(clientId);
 			await this.release(
 				site,
 				[...site.views.values()].filter((view) => view.clientId === clientId)
 			);
+		}
 	}
 
 	/** Close every site, or only those served over HTTPS. */
@@ -394,6 +411,7 @@ export class LiveSites {
 			publicOrigin: null,
 			failure: null,
 			idleTimer: null,
+			waiting: new Map(),
 			views: new Map(),
 			stopped: false,
 		};
@@ -618,10 +636,12 @@ export class LiveSites {
 			answer.resume();
 			return refuse(response, 502, 'The dev server sent an invalid answer.');
 		}
+		const nonce = randomBytes(16).toString('hex');
 		const headers = toFrameResponseHeaders(answer.headers, view.rewriter, {
 			secure: site.route !== 'http',
 			pageOrigin: view.pageOrigin,
 			isCrossSite: site.route === 'public',
+			pageScript: { url: `${view.frameOrigin}${LIVE_SITE_PREFIX}/page.js`, nonce },
 		});
 		const pageLoad = isPageLoad(request);
 		const away = pageLoad && this.redirectAway(view, status, headers.location);
@@ -646,7 +666,9 @@ export class LiveSites {
 		response.writeHead(status, headers);
 		const isHtml = /html/i.test(answer.headers['content-type'] ?? '');
 		const tag =
-			pageLoad && isHtml ? `<script src="${LIVE_SITE_PREFIX}/page.js"></script>` : undefined;
+			pageLoad && isHtml
+				? `<script src="${LIVE_SITE_PREFIX}/page.js" nonce="${nonce}"></script>`
+				: undefined;
 		answer.pipe(createBodyRewriter(view.rewriter, tag)).pipe(response);
 	}
 

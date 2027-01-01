@@ -46,7 +46,9 @@ export type LiveSiteRefusal =
 	| 'maestro';
 
 export type LiveSiteOpenResult =
-	| { ok: false; reason: LiveSiteRefusal }
+	| { ok: false; reason: Exclude<LiveSiteRefusal, 'starting'> }
+	/** `id`: what to close if the user does not wait. */
+	| { ok: false; reason: 'starting'; id: string }
 	| {
 			ok: true;
 			id: string;

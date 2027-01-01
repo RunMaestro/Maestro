@@ -462,7 +462,7 @@ Maestro tells you above the page why it streams a dev site. A page that is not o
 
 - The address is public, but only the browser that opened the tab gets in. Everyone else gets an error page with nothing of your site. Like the rest of Remote Control, the traffic passes through Cloudflare.
 - It usually takes about ten seconds. Cloudflare can take several minutes, and the stream stays up meanwhile. After ten minutes Maestro gives up and says so.
-- It closes when you choose **Stream** in the last live tab of that site, or when Maestro's web interface stops. If you only look at another tab, or your phone sleeps, Maestro keeps the address for five minutes so the page comes back at once. Nobody can use it during that time.
+- It closes when you choose **Stream** in the last live tab of that site, or when Maestro's web interface stops. A tab that your browser keep-alive setting holds in the background stays live. When Maestro unloads the tab, or your phone sleeps, it keeps the address for five minutes so the page comes back at once. Nobody can use it during that time.
 - Each new address is a new site to your browser, so the dev site starts without its earlier login and storage.
 - The browser must keep cookies for a page inside another page. Safari does from version 26.2. In an older browser the tab streams, and Maestro says why.
 - Cloudflare's quick tunnels do not carry server-sent events. Hot reload over a WebSocket, which Vite uses, works.

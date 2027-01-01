@@ -18,11 +18,13 @@ let devPort: number;
 let seen: IncomingMessage[];
 let sites: LiveSites;
 let ownPorts: number[];
+let isRunning: boolean;
 const openPublicAddress = vi.fn();
 
 beforeEach(async () => {
 	seen = [];
 	ownPorts = [];
+	isRunning = true;
 	openPublicAddress.mockReset();
 	devServer = createServer((request, response) => {
 		seen.push(request);
@@ -45,6 +47,7 @@ beforeEach(async () => {
 		bindAddress: () => '127.0.0.1',
 		https: () => null,
 		ownPorts: () => ownPorts,
+		isRunning: () => isRunning,
 		openPublicAddress,
 	});
 });
@@ -143,7 +146,7 @@ describe('who gets in', () => {
 		expect(location).toBe(`${site.frameOrigin}/start`);
 		expect(setCookie).toMatch(/HttpOnly; SameSite=Strict/);
 		const response = await get(`${site.frameOrigin}/start`, { cookie, accept: 'text/html' });
-		expect(await response.text()).toBe(
+		expect((await response.text()).replace(/ nonce="\w{32}"/, '')).toBe(
 			`<html><head><script src="/__maestro_live__/page.js"></script></head><a href="${site.frameOrigin}/b">b</a></html>`
 		);
 		expect(response.headers.get('content-security-policy')).toBe(`frame-ancestors ${PAGE_ORIGIN}`);
@@ -166,16 +169,23 @@ describe('who gets in', () => {
 			bindAddress: () => '127.0.0.1',
 			https: () => ({ port: 443, tls: {} as never }),
 			ownPorts: () => [],
+			isRunning: () => true,
+			openPublicAddress,
 		});
-		// Past the address check, it finds that nothing runs on port 1.
-		expect(
-			await onDefaultPort.open({
-				clientId: 'client-1',
-				isAuthorized: () => true,
-				url: 'http://127.0.0.1:1/',
-				pageOrigin: 'https://host.example',
-			})
-		).toEqual({ ok: false, reason: 'not-running' });
+		// Past the address check, it finds that nothing runs on port 1. A tunnel has port 443 too.
+		for (const [overHttps, reason] of [
+			[true, 'not-running'],
+			[false, 'separate-address'],
+		] as const)
+			expect(
+				await onDefaultPort.open({
+					clientId: 'client-1',
+					isAuthorized: () => true,
+					url: 'http://127.0.0.1:1/',
+					pageOrigin: 'https://host.example',
+					overHttps,
+				})
+			).toEqual({ ok: false, reason });
 	});
 
 	it('takes a ticket once', async () => {
@@ -425,11 +435,29 @@ describe('a public address', () => {
 		expect(stopAddress).toHaveBeenCalledTimes(1);
 	});
 
+	it('ends when nobody waits for it any more', async () => {
+		publish(new Promise(() => {}));
+		const first = (await choose()) as { id: string };
+		const second = (await choose({ clientId: 'client-2' })) as { id: string };
+		expect(await choose()).toEqual(first);
+		await sites.close('client-2', first.id, { endAddress: true });
+		await sites.close('client-1', first.id, { endAddress: true });
+		expect(stopAddress).not.toHaveBeenCalled();
+		await sites.close('client-2', second.id, { endAddress: true });
+		expect(stopAddress).toHaveBeenCalledTimes(1);
+	});
+
 	it('ends with the web server, also while it starts', async () => {
 		publish(new Promise(() => {}));
-		expect(await choose()).toEqual({ ok: false, reason: 'starting' });
+		expect(await choose()).toMatchObject({ ok: false, reason: 'starting' });
 		await sites.stop();
 		expect(stopAddress).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not open while the web server stops', async () => {
+		isRunning = false;
+		await expect(choose()).rejects.toThrow('stopping');
+		expect(openPublicAddress).not.toHaveBeenCalled();
 	});
 
 	it('says why there is none, and tries again the next time', async () => {

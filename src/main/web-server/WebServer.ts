@@ -290,6 +290,7 @@ export class WebServer {
 		bindAddress: () => (this.lanAccess ? LAN_BIND_HOST : LOOPBACK_BIND_HOST),
 		https: () => this.https && { port: this.https.port, tls: this.https.certificate },
 		ownPorts: () => [this.port, ...(this.https ? [this.https.port] : [])],
+		isRunning: () => this.isRunning,
 		openPublicAddress,
 	});
 

@@ -80,7 +80,11 @@ export function openPublicAddress(port: number, onLost: () => void): PublicAddre
 			};
 			proc.stdout.on('data', read);
 			proc.stderr.on('data', read);
-			proc.once('error', (error) => fail(error.message));
+			proc.once('error', (error) => {
+				// A process that never started has no exit.
+				process.off('exit', killOnExit);
+				fail(error.message);
+			});
 			proc.once('exit', (code) => {
 				process.off('exit', killOnExit);
 				fail(`cloudflared exited with code ${code}`);

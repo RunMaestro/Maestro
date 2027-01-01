@@ -97,3 +97,12 @@ it('ends the tunnel when Cloudflare never publishes the name', async () => {
 		vi.useRealTimers();
 	}
 });
+
+it('leaves nothing behind when cloudflared cannot be started', async () => {
+	const before = process.listenerCount('exit');
+	const address = openPublicAddress(6001, vi.fn());
+	await spawned();
+	proc.emit('error', new Error('ENOENT'));
+	await expect(address.ready).rejects.toMatchObject({ reason: 'no-address' });
+	expect(process.listenerCount('exit')).toBe(before);
+});

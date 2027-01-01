@@ -29,6 +29,8 @@ async function rewriteBody(chunks: string[], tag?: string): Promise<string> {
 	return Buffer.concat(out).toString();
 }
 
+const pageScript = { url: `${FRAME}/__maestro_live__/page.js`, nonce: 'n0' };
+
 describe('origin rewriting', () => {
 	it.each([
 		['http://localhost:5173/a', `${FRAME}/a`],
@@ -68,6 +70,7 @@ describe('origin rewriting', () => {
 			secure: false,
 			pageOrigin: FRAME,
 			isCrossSite: false,
+			pageScript,
 		});
 		expect(answer).not.toHaveProperty('x-hop');
 		expect(answer).toMatchObject({ 'x-kept': '1' });
@@ -142,6 +145,7 @@ describe('response headers', () => {
 			secure,
 			pageOrigin: 'http://192.0.2.10:6000',
 			isCrossSite: false,
+			pageScript,
 		});
 
 	it('lets only the Maestro page frame the site', () => {
@@ -187,4 +191,41 @@ it('gives a cookie of a page on another site what a browser needs to keep it', (
 		'sid=1; Path=/; HttpOnly; SameSite=None; Secure; Partitioned'
 	);
 	expect(toFrameCookie('maestro_live_1=x', options)).toBeNull();
+});
+
+it.each([
+	// Only the page's own nonce: the script gets its address, and nothing else changes.
+	["script-src 'nonce-page'", `script-src 'nonce-page' ${pageScript.url}`],
+	["script-src 'unsafe-inline'", `script-src 'unsafe-inline' ${pageScript.url}`],
+	// A browser ignores addresses here.
+	[
+		"script-src 'nonce-page' 'strict-dynamic'",
+		"script-src 'nonce-page' 'strict-dynamic' 'nonce-n0'",
+	],
+	[
+		"script-src 'self'; script-src-elem 'none'",
+		`script-src 'self'; script-src-elem ${pageScript.url}`,
+	],
+	["default-src 'none'", `default-src 'none'; script-src ${pageScript.url}`],
+	["img-src 'self'", "img-src 'self'"],
+])('lets its script run under the policy %s', (policy, expected) => {
+	const headers = toFrameResponseHeaders({ 'content-security-policy': policy }, rewriter, {
+		secure: true,
+		pageOrigin: 'https://[::1]',
+		isCrossSite: false,
+		pageScript,
+	});
+	expect(headers['content-security-policy']).toBe(expected);
+});
+
+it.each([
+	['<html><head data-a=">">x</head>', '<html><head data-a=">"><s>x</head>'],
+	["<html><script>a = '<head>'</script>", "<html><s><script>a = '<head>'</script>"],
+])('finds where the head starts in %s', async (html, expected) => {
+	expect(await rewriteBody([html], '<s>')).toBe(expected);
+});
+
+it('does not bring back a cookie that Connection names', () => {
+	const headers = { connection: 'cookie', cookie: 'sid=1' };
+	expect(toSiteRequestHeaders(headers, target, FRAME)).not.toHaveProperty('cookie');
 });

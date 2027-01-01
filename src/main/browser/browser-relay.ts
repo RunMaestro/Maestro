@@ -24,6 +24,7 @@ type RelayEvent = {
 	clientId?: string;
 	sender?: WebContents;
 	liveSites?: LiveSites;
+	overHttps?: boolean;
 	isCallerActive?: () => boolean;
 };
 interface Lease extends BrowserRelayTarget {
@@ -402,6 +403,7 @@ export function registerBrowserRelayHandlers(deps: {
 				pageOrigin: options.pageOrigin,
 				path: options.path,
 				publicAddressFor: options.publicAddressFor,
+				overHttps: event.overHttps === true,
 			});
 		}
 	);

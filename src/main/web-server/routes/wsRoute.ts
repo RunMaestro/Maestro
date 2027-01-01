@@ -185,6 +185,9 @@ export interface WsRouteCallbacks {
 	) => string[] | null;
 }
 
+const isTlsSocket = (socket: unknown): boolean =>
+	(socket as { encrypted?: boolean } | undefined)?.encrypted === true;
+
 /**
  * WebSocket Route Class
  *
@@ -389,6 +392,7 @@ export class WsRoute {
 				...(auth.user ? { user: auth.user, sessionId: auth.sessionId } : {}),
 				// Same moment, same reason: only the upgrade carries the CLI secret.
 				...(auth.cli ? { cli: true } : {}),
+				...(isTlsSocket(request.raw?.socket) ? { overHttps: true } : {}),
 				isAuthorized: (context) => {
 					const adm = checkAdmission(request, socket);
 					if (!adm.admitted) {
