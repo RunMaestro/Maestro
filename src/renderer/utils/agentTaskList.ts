@@ -176,7 +176,7 @@ export function summarizeAgentTaskList(list: AgentTaskList): string {
  * provider marks cancelled or unsupported stay pending (normalizeStatus), never
  * completed work.
  */
-function isEmptyPlanSnapshot(toolState: unknown): boolean {
+export function isEmptyPlanSnapshot(toolState: unknown): boolean {
 	if (!toolState || typeof toolState !== 'object') return false;
 	const { input, planUpdate } = toolState as { input?: unknown; planUpdate?: unknown };
 	return (

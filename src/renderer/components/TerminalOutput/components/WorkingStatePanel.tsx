@@ -153,11 +153,7 @@ export const WorkingStatePanel = React.memo(
 		const shimmerBright = theme.colors.textMain;
 
 		return (
-			<div
-				data-testid="working-state-panel"
-				className="px-4 sm:px-8 py-2 select-none"
-				aria-live="polite"
-			>
+			<div data-testid="working-state-panel" className="px-4 sm:px-8 py-2 select-none">
 				<style>{`
 				@keyframes maestro-working-shimmer {
 					0% { background-position: 120% 0; }
@@ -204,6 +200,7 @@ export const WorkingStatePanel = React.memo(
 				{workingState.taskList && workingState.taskList.tasks.length > 0 && (
 					<div
 						data-testid="working-state-steps-card"
+						aria-live="polite"
 						className="rounded-xl border px-4 py-3 mb-2.5"
 						style={{
 							backgroundColor: `color-mix(in srgb, ${theme.colors.bgSidebar} 55%, ${theme.colors.bgMain})`,
@@ -249,6 +246,7 @@ export const WorkingStatePanel = React.memo(
 					>
 						<span
 							data-testid="working-state-focus-label"
+							aria-live="polite"
 							className="maestro-working-shimmer-text truncate font-normal"
 						>
 							{workingState.focusLabel}
@@ -279,6 +277,7 @@ export const WorkingStatePanel = React.memo(
 					>
 						<span
 							data-testid="working-state-focus-label"
+							aria-live="polite"
 							className="maestro-working-shimmer-text truncate font-normal"
 						>
 							{workingState.focusLabel}

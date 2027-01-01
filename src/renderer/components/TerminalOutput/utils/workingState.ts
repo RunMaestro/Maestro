@@ -1,6 +1,10 @@
 import type { LogEntry } from '../../../types';
 import { DURATION_LADDER_HOURS, humanizeDuration } from '../../../../shared/duration';
-import { extractAgentTaskList, type AgentTaskList } from '../../../utils/agentTaskList';
+import {
+	extractAgentTaskList,
+	isEmptyPlanSnapshot,
+	type AgentTaskList,
+} from '../../../utils/agentTaskList';
 import { steerJoinsRunningTurn } from '../../../utils/logEntries';
 import { isHiddenProgressEntry } from './collapseAiResponseLogs';
 import { summarizeToolInput } from './toolSummaries';
@@ -246,10 +250,14 @@ export function extractActiveTurnWorkingState(
 				latestTaskList = taskList;
 				continue;
 			}
+			if (!isFailed && !isSubagentTool && isEmptyPlanSnapshot(log.metadata?.toolState)) {
+				latestTaskList = null;
+				continue;
+			}
 
 			activityLogs.push(log);
 
-			const label = !isFailed ? humanizeToolActivity(log) : null;
+			const label = !isFailed && !isSubagentTool ? humanizeToolActivity(log) : null;
 			if (label) {
 				if (log.metadata?.toolState?.status === 'running') {
 					runningToolLabel = label;

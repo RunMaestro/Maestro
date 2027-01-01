@@ -248,4 +248,60 @@ describe('workingState utilities', () => {
 		expect(state?.activityLogs.map((l) => l.id)).toEqual(['steps-err']);
 		expect(state?.foldedLogIds.has('steps-ok')).toBe(true);
 	});
+
+	it('clears taskList on an empty plan snapshot and ignores subagent tools for fallback focus', () => {
+		const logs: LogEntry[] = [
+			makeLog({ id: 'u1', source: 'user', text: 'Investigate' }),
+			makeLog({
+				id: 'plan-1',
+				source: 'tool',
+				text: 'update_plan',
+				metadata: {
+					toolState: {
+						status: 'completed',
+						input: { plan: [{ step: 'Check logs', status: 'in_progress' }] },
+					},
+				},
+			}),
+			makeLog({
+				id: 'plan-clear',
+				source: 'tool',
+				text: 'update_plan',
+				metadata: {
+					toolState: {
+						status: 'completed',
+						input: { plan: [] },
+						planUpdate: { reporting: 'snapshot' },
+					} as LogEntry['metadata'] extends { toolState?: infer T } ? T : never,
+				},
+			}),
+			makeLog({
+				id: 'parent-task',
+				source: 'tool',
+				text: 'Task',
+				metadata: {
+					toolState: {
+						status: 'running',
+						input: { role: 'Codebase Researcher' },
+					},
+				},
+			}),
+			makeLog({
+				id: 'child-focus',
+				source: 'tool',
+				text: 'update_focus',
+				metadata: {
+					parentToolUseId: 'parent-task',
+					toolState: {
+						status: 'running',
+						input: { focus: 'Subagent internal focus' },
+					},
+				},
+			}),
+		];
+
+		const state = extractActiveTurnWorkingState(logs, true);
+		expect(state?.taskList).toBeNull();
+		expect(state?.focusLabel).toBe('Delegating to Codebase Researcher');
+	});
 });

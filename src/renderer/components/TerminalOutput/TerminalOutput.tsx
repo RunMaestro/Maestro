@@ -806,15 +806,16 @@ export const TerminalOutput = memo(
 				),
 			[activeLogs, isTabBusy, activeTab?.thinkingStartTime, session.thinkingStartTime]
 		);
+		const isSearchActive = outputSearchOpen && outputSearchQuery.trim().length > 0;
 		const filteredLogs = useMemo(() => {
-			const foldedIds = activeTurnWorkingState?.foldedLogIds;
+			const foldedIds = isSearchActive ? undefined : activeTurnWorkingState?.foldedLogIds;
 			if (!foldedIds?.size && !toolsVisible) return rawFilteredLogs;
 			return rawFilteredLogs.filter((l) => {
-				if (foldedIds?.has(l.id)) return false;
+				if (foldedIds?.has(l.id) && l.id !== heldCallId) return false;
 				if (l.source === 'tool' && isFocusToolLog(l)) return false;
 				return true;
 			});
-		}, [rawFilteredLogs, activeTurnWorkingState, toolsVisible]);
+		}, [rawFilteredLogs, activeTurnWorkingState, toolsVisible, heldCallId, isSearchActive]);
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
 
 		// ============================================================================
