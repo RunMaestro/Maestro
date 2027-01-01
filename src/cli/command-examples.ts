@@ -1324,6 +1324,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli live tunnel-config --hostname maestro.example.com --token-file ./tunnel-token',
 		'maestro-cli live tunnel-config --clear',
 	],
+	'live disconnect-all': ['maestro-cli live disconnect-all'],
 	'live stable-link': ['maestro-cli live stable-link on'],
 	'live https': ['maestro-cli live https on --port 8443'],
 };

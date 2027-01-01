@@ -91,6 +91,28 @@ describe('WebUserStore', () => {
 		vi.restoreAllMocks();
 	});
 
+	it('logoutAll ends every session of every account and keeps the accounts', async () => {
+		const store = new WebUserStore(file);
+		await store.createUser({ username: 'pedram', password: 'hunter2hunter2' });
+		await store.createUser({ username: 'guest', password: 'hunter2hunter2' });
+		const ids: string[] = [];
+		for (const name of ['pedram', 'pedram', 'guest']) {
+			const res = await store.login(name, 'hunter2hunter2');
+			if (!res.ok) throw new Error('unreachable');
+			ids.push(res.sessionId);
+		}
+
+		expect(await store.logoutAll()).toBe(3);
+
+		const reloaded = new WebUserStore(file);
+		for (const id of ids) {
+			expect(store.resolveSession(id)).toBeUndefined();
+			expect(reloaded.resolveSession(id)).toBeUndefined();
+		}
+		expect(store.listUsers()).toHaveLength(2);
+		expect(await store.logoutAll()).toBe(0);
+	});
+
 	it('a password reset, a disable, and a delete all end the account sessions', async () => {
 		const store = new WebUserStore(file);
 		const u = await store.createUser({ username: 'pedram', password: 'hunter2hunter2' });

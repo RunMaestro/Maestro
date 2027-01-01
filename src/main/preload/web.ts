@@ -224,6 +224,9 @@ export function createLiveApi() {
 				error?: string;
 				https: WebHttpsStatus;
 			}>,
+		/** Cut off everyone who has the web link, and replace the link. */
+		disconnectAll: () =>
+			ipcRenderer.invoke('live:disconnectAll') as Promise<{ success: boolean; error?: string }>,
 		startServer: () => ipcRenderer.invoke('live:startServer'),
 		stopServer: () => ipcRenderer.invoke('live:stopServer'),
 		persistCurrentToken: () => ipcRenderer.invoke('live:persistCurrentToken'),

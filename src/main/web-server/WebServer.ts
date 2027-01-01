@@ -96,6 +96,7 @@ import {
 } from './asset-compression';
 import { clearStaticRouteCaches } from './routes/staticRoutes';
 import { webLoginPreHandler } from './auth/web-login-hook';
+import { closeServerNow } from './close-now';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
 import { closeBrowserRelayClient } from '../browser/browser-relay';
@@ -1674,7 +1675,8 @@ export class WebServer {
 		}
 	}
 
-	async stop(): Promise<void> {
+	/** Stop serving. `force` destroys open connections instead of waiting for them to close. */
+	async stop({ force = false }: { force?: boolean } = {}): Promise<void> {
 		const wasRunning = this.isRunning;
 		// Mark stopped first so an in-flight startTunnel observes shutdown immediately.
 		this.isRunning = false;
@@ -1735,8 +1737,9 @@ export class WebServer {
 		}
 
 		try {
+			if (force) await closeServerNow(this.server);
 			if (clientReleasePromise) await clientReleasePromise;
-			await this.server.close();
+			if (!force) await this.server.close();
 			this.isRunning = false;
 			logger.info('Server stopped', LOG_CONTEXT);
 		} catch (error) {

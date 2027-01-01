@@ -15,6 +15,7 @@ vi.mock('../../../cli/output/formatter', async () =>
 );
 
 import {
+	liveDisconnectAll,
 	liveOff,
 	liveOn,
 	liveStatus,
@@ -305,6 +306,29 @@ describe('live command', () => {
 				success: false,
 				error: 'Live mode cannot be switched over the web interface',
 			});
+		});
+	});
+
+	describe('live disconnect-all', () => {
+		it('waits for the switch and prints the new link', async () => {
+			const sent = mockDesktop([
+				{ success: true, changed: true, awaitRevision: 4, status: ON },
+				{ success: true, status: { ...ON, url: 'http://192.168.1.5:9000/new', revision: 4 } },
+			]);
+			await run(liveDisconnectAll({}));
+			expect(sent[0].payload).toEqual({ type: 'live_command', action: 'disconnect-all' });
+			expect(printed()).toContain('the old web link no longer works');
+			expect(printed()).toContain('http://192.168.1.5:9000/new');
+		});
+
+		it('fails when part of it failed', async () => {
+			mockDesktop([
+				{ success: true, changed: true, awaitRevision: 4, status: ON },
+				{ success: true, status: { ...ON, revision: 4, lastError: 'no store' } },
+			]);
+			const error = await run(liveDisconnectAll({ json: true }));
+			expect(String(error)).toContain('__exit__');
+			expect(lastJson()).toMatchObject({ success: false, error: 'no store' });
 		});
 	});
 

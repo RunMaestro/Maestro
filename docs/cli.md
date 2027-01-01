@@ -1660,6 +1660,9 @@ maestro-cli live on --tunnel
 maestro-cli live tunnel on
 maestro-cli live tunnel off
 
+# Someone has your link: new access token, and everyone is disconnected
+maestro-cli live disconnect-all
+
 # Also serve HTTPS on your network, with a self-signed certificate
 maestro-cli live https                                           # show the address and the certificate
 maestro-cli live https on

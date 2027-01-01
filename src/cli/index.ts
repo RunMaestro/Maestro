@@ -3737,6 +3737,10 @@ registerGroup(
 			{ '--background': 'Accepted for uniformity; Live mode moves no view' },
 			(options) => liveCmd.liveOff(options),
 		],
+		'disconnect-all': [
+			'Cut off everyone who has the web link, as the LIVE panel\'s "Disconnect Everyone" does: new access token, all browsers and voice devices disconnected, Web Login sessions ended',
+			(options) => liveCmd.liveDisconnectAll(options),
+		],
 		'tunnel <state>': [
 			'Start (on) or stop (off) Remote Control, the Cloudflare tunnel to the web interface. "on" needs Live mode on.',
 			(state, options) => liveCmd.liveTunnel(state, options),

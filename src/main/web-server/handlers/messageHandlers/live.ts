@@ -17,6 +17,9 @@
  * polls `status` until it gets there. Remote Control does not touch the
  * server, so `remote-on` / `remote-off` answer after the switch has finished.
  *
+ * `disconnect-all` (`maestro-cli live disconnect-all`, the LIVE panel's
+ * "Disconnect Everyone") also replaces the server, so it answers first too.
+ *
  * `tunnel-config-get` / `tunnel-config-set` read and save the user's own
  * Cloudflare tunnel (`maestro-cli live tunnel-config`), the same controller
  * call the LIVE panel's "Use your own domain" form makes. The read never
@@ -170,15 +173,17 @@ export function handleLiveCommand(
 	}
 
 	const target = action === 'on';
-	if (status.live === target) {
+	if (action !== 'disconnect-all' && status.live === target) {
 		reply({ success: true, changed: false, status });
 		return;
 	}
 
-	logger.info(`[Web] live_command: turning Live ${action}`, LOG_CONTEXT);
+	logger.info(`[Web] live_command: switching Live (${action})`, LOG_CONTEXT);
 	reply({ success: true, changed: true, awaitRevision: status.revision + 1, status }, () => {
 		setImmediate(() => {
-			controller.set(target).catch((error: unknown) => {
+			const switching: Promise<unknown> =
+				action === 'disconnect-all' ? controller.disconnectAll() : controller.set(target);
+			switching.catch((error: unknown) => {
 				logger.error(
 					`[Web] live_command ${action} failed: ${error instanceof Error ? error.message : String(error)}`,
 					LOG_CONTEXT

@@ -67,6 +67,24 @@ describe('LiveOverlayPanel', () => {
 		vi.clearAllMocks();
 	});
 
+	it('asks before it disconnects everyone, and is not offered to a browser', async () => {
+		const disconnectAll = vi.fn().mockResolvedValue({ success: true });
+		(window.maestro.live as unknown as Record<string, unknown>).disconnectAll = disconnectAll;
+		const { unmount } = renderPanel();
+		fireEvent.click(screen.getByRole('button', { name: 'Disconnect Everyone' }));
+		expect(disconnectAll).not.toHaveBeenCalled();
+
+		const confirm = useModalStore.getState().getData('confirm');
+		act(() => confirm!.onConfirm());
+		await waitFor(() => expect(disconnectAll).toHaveBeenCalledOnce());
+		useModalStore.getState().closeModal('confirm');
+		unmount();
+
+		webDesktopMode = true;
+		renderPanel();
+		expect(screen.queryByRole('button', { name: 'Disconnect Everyone' })).toBeNull();
+	});
+
 	it('opens the Remote Desktop Access modal and closes itself', () => {
 		const setLiveOverlayOpen = vi.fn();
 		renderPanel({ setLiveOverlayOpen });

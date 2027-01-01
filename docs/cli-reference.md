@@ -5042,6 +5042,18 @@ Turn Live mode off and stop Remote Control, as the LIVE pill does (no-op when al
 maestro-cli live off --background
 ```
 
+## `maestro-cli live disconnect-all`
+
+Cut off everyone who has the web link, as the LIVE panel's "Disconnect Everyone" does: new access token, all browsers and voice devices disconnected, Web Login sessions ended
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli live disconnect-all
+```
+
 ## `maestro-cli live tunnel <state>`
 
 Start (on) or stop (off) Remote Control, the Cloudflare tunnel to the web interface. "on" needs Live mode on.
