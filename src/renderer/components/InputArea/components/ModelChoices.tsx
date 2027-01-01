@@ -3,7 +3,7 @@ import { Check, Search } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 import { isImeComposing } from '../../../utils/ime';
-import { studioModelName } from '../../../utils/modelFamily';
+import { studioModelParts } from '../../../utils/modelFamily';
 import { DaybreakModelMark, daybreakNameOpacity } from '../../shared/CodexDaybreak';
 
 /** The models an agent offers, under a filter that also takes an ID nobody listed. */
@@ -52,6 +52,24 @@ export function ModelChoices({
 	const allModelOptions = useMemo(() => {
 		return availableModels.includes('') ? availableModels : ['', ...availableModels];
 	}, [availableModels]);
+	// Disambiguate colliding friendly labels within the same provider (for example
+	// `anthropic/claude-haiku-4-5` vs `anthropic/claude-haiku-4-5-20251001`) across
+	// the full catalog so labels never change while filtering.
+	const duplicateDisplayKeys = useMemo(() => {
+		if (!studio) return new Set<string>();
+		const counts = new Map<string, number>();
+		for (const id of allModelOptions) {
+			if (!id) continue;
+			const parts = studioModelParts(id);
+			const key = `${parts.provider ?? ''}\0${parts.model}`;
+			counts.set(key, (counts.get(key) ?? 0) + 1);
+		}
+		const dupes = new Set<string>();
+		for (const [key, count] of counts) {
+			if (count > 1) dupes.add(key);
+		}
+		return dupes;
+	}, [allModelOptions, studio]);
 	const filteredModels = useMemo(() => {
 		const q = typedModel.trim().toLowerCase();
 		// A saved custom ID belongs in the initial list, not in discovery's
@@ -92,6 +110,7 @@ export function ModelChoices({
 	return (
 		<>
 			<div
+				data-studio-model-filter={studio || undefined}
 				className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
 				style={{ borderColor: theme.colors.border }}
 			>
@@ -147,11 +166,20 @@ export function ModelChoices({
 			</div>
 			<div
 				ref={modelListRef}
+				data-studio-model-list={studio || undefined}
 				className={`${listClassName} overflow-y-auto scrollbar-thin flex flex-col`}
 			>
 				{displayedModels.map((model, idx) => {
 					const isSelected = model === (currentModel || '');
 					const isHighlighted = idx === highlightedModelIdx;
+					const parts = studio ? studioModelParts(model) : null;
+					const prevParts = studio && idx > 0 ? studioModelParts(displayedModels[idx - 1]) : null;
+					const startsProvider =
+						Boolean(parts?.provider) && (idx === 0 || prevParts?.provider !== parts?.provider);
+					const displayKey = parts ? `${parts.provider ?? ''}\0${parts.model}` : '';
+					const bareRaw = model.includes('/') ? model.slice(model.lastIndexOf('/') + 1) : model;
+					const studioModelLabel =
+						parts && duplicateDisplayKeys.has(displayKey) ? bareRaw : (parts?.model ?? model);
 					return (
 						<button
 							key={model || '__default__'}
@@ -159,6 +187,8 @@ export function ModelChoices({
 							role="menuitemradio"
 							aria-checked={isSelected}
 							data-model-option-idx={idx}
+							data-highlighted={(studio && isHighlighted) || undefined}
+							data-provider-start={startsProvider || undefined}
 							onMouseEnter={() => setHighlightedModelIdx(idx)}
 							onClick={() => onPick(model)}
 							className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
@@ -171,10 +201,17 @@ export function ModelChoices({
 							}}
 							title={model || '(default)'}
 						>
-							<span className="w-3.5 shrink-0 flex items-center justify-center">
+							<span
+								data-studio-model-check={studio || undefined}
+								className="w-3.5 shrink-0 flex items-center justify-center"
+							>
 								{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
 							</span>
+							{studio && parts?.provider && (
+								<span data-studio-model-provider>{parts.provider}</span>
+							)}
 							<span
+								data-studio-model-name={studio || undefined}
 								className={
 									studio && isSelected
 										? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
@@ -182,7 +219,7 @@ export function ModelChoices({
 								}
 								style={{ opacity: daybreakNameOpacity(daybreak, model) }}
 							>
-								{studio ? studioModelName(model) : model || '(default)'}
+								{studio ? studioModelLabel : model || '(default)'}
 							</span>
 							{studio && !model && <span data-studio-default-note>{defaultNote}</span>}
 							<DaybreakModelMark theme={theme} control={daybreak} model={model} />

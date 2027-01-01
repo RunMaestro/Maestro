@@ -59,6 +59,8 @@ import {
 } from '../../../shared/providerProfiles';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { StudioHeaderMoreMenu } from './StudioHeaderMoreMenu';
+import { StudioGlyph } from '../SessionList/StudioStatus';
+import { STUDIO_TONE_WORDS, studioHeaderTone } from '../../utils/studioStatus';
 import { isArchivedConversation, projectFolderDisplayName } from '../../utils/studioThreads';
 import { unarchiveConversation } from '../../services/studioProviderSwitch';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -449,6 +451,14 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	// Where the agent works. A worktree still belongs to the project it was made from.
 	const runsIn = projectFolderDisplayName(activeSession.worktreeOf || activeSession.cwd);
 	const rightPanelToggleLabel = `${studio && rightPanelOpen ? 'Hide' : 'Show'} right panel`;
+	const headerTone = studio
+		? studioHeaderTone(
+				activeSession,
+				activeTab,
+				isCurrentSessionAutoMode,
+				Boolean(currentSessionBatchState?.errorPaused)
+			)
+		: null;
 	return (
 		<div
 			ref={headerRef}
@@ -490,6 +500,16 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 							title={studio ? activeSession.name : undefined}
 						>
 							{activeSession.name}
+						</span>
+					)}
+					{studio && headerTone && (
+						<span
+							data-studio-thread-status
+							data-tone={headerTone}
+							title={`Thread status: ${STUDIO_TONE_WORDS[headerTone]}`}
+						>
+							<StudioGlyph tone={headerTone} />
+							<span>{STUDIO_TONE_WORDS[headerTone]}</span>
 						</span>
 					)}
 					{activeSession.bookmarked && (

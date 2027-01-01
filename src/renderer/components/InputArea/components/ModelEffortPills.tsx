@@ -15,6 +15,7 @@ import {
 	studioEffortName,
 	studioModelName,
 	studioResolvedModelName,
+	studioResolvedModelParts,
 } from '../../../utils/modelFamily';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
 import { useResizableAnchoredMenu } from '../../../hooks/ui/useResizableAnchoredMenu';
@@ -249,6 +250,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const inheritedModel = lastReportedModel || cliDefaultModel;
 	const displayedModel = currentModel || inheritedModel;
 	const displayedEffort = currentEffort || cliDefaultEffort;
+	const modelParts =
+		studio && displayedModel ? studioResolvedModelParts(currentModel, inheritedModel) : null;
 	const modelLabel = studio
 		? displayedModel
 			? studioResolvedModelName(currentModel, inheritedModel)
@@ -298,13 +301,23 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							}
 						>
 							<Sparkles className="w-3 h-3 shrink-0" />
-							{suffixLength ? (
-								<span className="inline-flex min-w-0 max-w-[140px]" aria-label={modelLabel}>
+							{studio && modelParts?.provider ? (
+								<span
+									className="inline-flex items-center gap-1.5 min-w-0 max-w-[260px]"
+									aria-label={modelLabel}
+								>
+									<span data-studio-run-provider>{modelParts.provider}</span>
+									<span className="truncate">{modelParts.model}</span>
+								</span>
+							) : suffixLength ? (
+								<span className="inline-flex min-w-0 max-w-[220px]" aria-label={modelLabel}>
 									<span className="truncate">{modelLabel.slice(0, -suffixLength)}</span>
 									<span className="shrink-0">{modelLabel.slice(-suffixLength)}</span>
 								</span>
 							) : (
-								<span className="max-w-[140px] truncate">{modelLabel}</span>
+								<span className={studio ? 'max-w-[240px] truncate' : 'max-w-[140px] truncate'}>
+									{modelLabel}
+								</span>
 							)}
 						</button>
 						{modelMenuOpen && (

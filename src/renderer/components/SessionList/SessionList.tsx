@@ -95,6 +95,7 @@ import { SessionContextMenu } from './SessionContextMenu';
 import { StudioSessionMenu, type StudioSessionMenuProps } from './StudioSessionMenu';
 import { StudioStatusMark, StudioStatusSummary } from './StudioStatus';
 import { StudioAttention, visibleAttention } from './StudioAttention';
+import { StudioPulse } from './StudioPulse';
 import { StudioRow } from './StudioRow';
 import { STUDIO_STATUS_WORDS, studioStatusIn } from '../../utils/studioStatus';
 import {
@@ -2860,6 +2861,9 @@ function SessionListInner(props: SessionListProps) {
 					event.stopPropagation();
 				}}
 			>
+				{studio && leftSidebarOpen && (
+					<StudioPulse sessions={attentionCandidates} statusOf={statusOf} />
+				)}
 				{studio && leftSidebarOpen && (
 					<StudioAttention
 						items={attentionItems}
