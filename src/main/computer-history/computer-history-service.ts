@@ -79,6 +79,11 @@ import type {
 	SeenApp,
 } from '../../shared/computer-history/status';
 import type { DigestKind } from '../../shared/computer-history/paths';
+import {
+	overviewRange,
+	type ComputerHistoryOverview,
+} from '../../shared/computer-history/overview';
+import { readOverview } from '../../shared/computer-history/overviewReader';
 import type {
 	CaptureRule,
 	CaptureRuleAction,
@@ -733,7 +738,7 @@ export class ComputerHistoryService {
 			const freedBytes = await deleteSegments(this.storeDir, doomed, this.queue);
 			// Digests covering the cleared range go too: 15-minute digests whose
 			// window overlaps it (deleteSegments got those with a segment) and every
-			// 6-hour roll-up whose block overlaps it.
+			// 6-hour roll-up or daily digest whose span overlaps it.
 			for (const d of await listDigests(this.storeDir, { sinceMs })) {
 				await fsp.rm(resolveStorePath(this.storeDir, d.file), { force: true });
 			}
@@ -849,6 +854,13 @@ export class ComputerHistoryService {
 			apps.push({ id, name: name || id, events: 0, activeMs: 0, lastWindowMs: 0 });
 		}
 		return apps;
+	}
+
+	/** The whole local days `range` touches, told from their digests (untrusted text). */
+	async overview(range: TimeRange): Promise<ComputerHistoryOverview> {
+		const days = overviewRange(range, this.now());
+		const activity = await this.activity({ sinceMs: days.sinceMs, untilMs: days.endMs - 1 });
+		return readOverview(this.storeDir, days, activity);
 	}
 
 	/** Newest digests (with bodies) overlapping `range`. */

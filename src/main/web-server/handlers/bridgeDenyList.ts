@@ -22,7 +22,7 @@ const METHODS: Record<string, string> = {
 	app: 'getDiagnostics getHostName getStartedAt',
 	attachments: 'delete getPath list load save',
 	autorun:
-		'countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
+		'cancelVerifyCommand countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup runVerifyCommand saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
 	bmad: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	browser:
 		'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen tunnelPrepare tunnelRetry',
@@ -117,11 +117,11 @@ const METHODS: Record<string, string> = {
 	sideQuestion: 'ask',
 	speckit: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	sqlite:
-		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readSummary readTransaction runQuery saveBlob undoEdit updateCell',
+		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readTransaction runQuery saveBlob undoEdit updateCell',
 	'ssh-remote':
 		'checkReachability deleteConfig getConfigs getDefaultId getReachability getSshConfigHosts saveConfig setDefaultId test',
 	stats:
-		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-pianola get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
+		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-pianola get-resilience get-season-review get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
 	symphony:
 		'cancel checkPRStatuses clearCache cloneRepo complete createDraftPR fetchDocumentContent getActive getCompleted getIssueCounts getIssues getRegistry getState getStats manualCredit registerActive start startContribution syncContribution updateStatus',
 	tabNaming: 'generateTabName',

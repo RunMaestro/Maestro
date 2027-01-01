@@ -56,6 +56,8 @@ import {
 } from './utils/groupSubagentToolLogs';
 import { buildRenderedIdMap } from './utils/renderedLogIds';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { isWebKitEngine } from '../../utils/platformUtils';
+import { useDeferredRestoreRows } from './hooks/useDeferredRestoreRows';
 import {
 	deleteCachedTabTail,
 	readCachedTabTail,
@@ -445,7 +447,7 @@ const INITIAL_VISIBLE_LOG_COUNT = 10;
 import { useUIStore } from '../../stores/uiStore';
 import { jumpToElement } from '../../utils/jumpHighlight';
 import { isSharedConversation, steerJoinsRunningTurn } from '../../utils/logEntries';
-import { LogItem } from './components/LogItem';
+import { DeferredLogRow, LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from '../ui/ScrollToBottomButton';
 import { MessagePinsPanel } from './components/MessagePinsPanel';
@@ -467,7 +469,10 @@ import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { useTerminalOutputScroll } from './hooks/useTerminalOutputScroll';
-import type { TranscriptScrollAnchor } from './utils/transcriptScrollAnchor';
+import {
+	captureTranscriptScrollAnchor,
+	type TranscriptScrollAnchor,
+} from './utils/transcriptScrollAnchor';
 import {
 	clearSavedScrollWindow,
 	hasSavedScrollWindow,
@@ -984,6 +989,27 @@ export const TerminalOutput = memo(
 			recollapseDelayMs: RECOLLAPSE_IDLE_MS,
 		});
 
+		// The restored window can be the whole transcript. Draw the rows around the
+		// reader now and the rest on idle ticks (#2500). Not on WebKit: it does not
+		// correct scrollTop when a row above the viewport changes height.
+		const restoresRows =
+			restoreInitialCount !== undefined &&
+			!isShowingPreview &&
+			filteredLogs.length > 0 &&
+			!isWebKitEngine();
+		const { pendingRowIds, drawAround, drawInView, drawRows } = useDeferredRestoreRows({
+			conversationKey,
+			getRestoredRowIds: restoresRows
+				? () => filteredLogs.slice(-restoreInitialCount).map((log) => log.id)
+				: null,
+			anchorId: effectiveInitialScrollAnchor?.logId,
+			getViewportRowId: () =>
+				scrollContainerRef.current
+					? captureTranscriptScrollAnchor(scrollContainerRef.current)?.logId
+					: undefined,
+			drawAll: outputSearchOpen,
+		});
+
 		const logStartIndexRef = useRef(logStartIndex);
 		logStartIndexRef.current = logStartIndex;
 		const filteredLogsLengthRef = useRef(filteredLogs.length);
@@ -1311,6 +1337,7 @@ export const TerminalOutput = memo(
 			// on a long transcript, so pull the entry in now instead of racing it.
 			const targetIndex = filteredLogs.findIndex((l) => l.id === renderedId);
 			if (targetIndex >= 0) revealLogIndex(targetIndex);
+			drawAround(renderedId);
 
 			jumpInFlightRef.current = true;
 			const releaseJump = () => {
@@ -1319,7 +1346,9 @@ export const TerminalOutput = memo(
 			const cancel = jumpToElement(
 				() => {
 					const target = Array.from(
-						scrollContainerRef.current?.querySelectorAll<HTMLElement>('[data-log-id]') ?? []
+						scrollContainerRef.current?.querySelectorAll<HTMLElement>(
+							'[data-log-id]:not([data-deferred-row])'
+						) ?? []
 					).find((el) => el.getAttribute('data-log-id') === renderedId);
 					if (target) {
 						// Expand any folded Studio turn activity or thinking <details>
@@ -1367,6 +1396,7 @@ export const TerminalOutput = memo(
 			pauseForJump,
 			filteredLogs,
 			revealLogIndex,
+			drawAround,
 		]);
 
 		// TerminalOutput only handles AI mode; terminal mode renders via TerminalView
@@ -1582,7 +1612,11 @@ export const TerminalOutput = memo(
 						// still arrives as a prop because individual rows override it.
 						fontSize: 'var(--maestro-size-chat, inherit)',
 					}}
-					onScroll={handleScroll}
+					onScroll={(e) => {
+						// First: it reads where the scroll landed, before drawn rows change heights.
+						handleScroll();
+						drawInView(e.currentTarget);
+					}}
 					onContextMenu={handleTranscriptContextMenu}
 					// The input events that prove a scroll is the user's. `scroll` itself
 					// cannot: this component writes `scrollTop` on every frame of a restore
@@ -1699,6 +1733,9 @@ export const TerminalOutput = memo(
 									) {
 										return null;
 									}
+									if (pendingRowIds?.has(log.id)) {
+										return <DeferredLogRow key={log.rowKey ?? log.id} log={log} index={index} />;
+									}
 									return (
 										<LogItem
 											key={log.rowKey ?? log.id}
@@ -1797,6 +1834,10 @@ export const TerminalOutput = memo(
 												logs={block.logs}
 												isRunning={block.isRunning}
 												durationMs={block.durationMs}
+												onToggled={() => {
+													if (scrollContainerRef.current) drawInView(scrollContainerRef.current);
+												}}
+												onPeek={drawRows}
 											>
 												{block.items.map((item) =>
 													renderLogItem(
@@ -1825,6 +1866,7 @@ export const TerminalOutput = memo(
 								<StudioEmptyState
 									theme={theme}
 									sessionId={session.id}
+									tabId={activeTab?.id}
 									sshRemoteId={pathPickerRemoteId(session)}
 									isConversation={isConversationSession(session)}
 									canChangeFolder={

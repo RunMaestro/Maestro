@@ -27,7 +27,8 @@ import {
 	type TokenCoverage,
 } from '../../../shared/tokenUsage';
 import { canonicalJson } from '../../../shared/canonicalJson';
-import { CACHE_READ_INSIDE_INPUT_AGENTS, withCurrentPrices } from '../../../shared/modelUsage';
+import { CACHE_READ_INSIDE_INPUT_AGENTS } from '../../../shared/modelPricing';
+import { withCurrentPrices } from '../../../shared/modelUsage';
 import { usageCostUsd } from '../../../shared/maestro-lib/streaming/usage-totals';
 import type {
 	ProjectTokenUsage,

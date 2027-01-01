@@ -67,7 +67,7 @@ All from the Maestro repo root (`node scripts/release.mjs <cmd>`):
 | `tag --branch main\|rc [--wait-min 15]`               | Refuses unless the version is untagged, exactly one draft with notes exists, rc contains main, every check passed, and no cascade is running (exit `3`). Then pushes the tag, which publishes                                                                           |
 | `watch --tag vX [--max-min 20]`                       | Follows the release run, cancels duplicate runs, then runs `verify`                                                                                                                                                                                                     |
 | `verify --tag vX [--repair]`                          | One published release, prerelease flag, "latest", all 16 files by name, sizes, `latest-mac.yml` version, one Full Changelog line, tag commit                                                                                                                            |
-| `bump --branch main\|rc`                              | After a release ships: next patch version (rc starts the line above main once main catches up), committed and pushed without touching any working tree                                                                                                                  |
+| `bump --branch main\|rc`                              | After a release ships: next patch version (rc starts the line above main once main catches up), committed and pushed without touching any working tree. On main the commit also regenerates `docs/releases.md`                                                          |
 | `jump --branch main\|rc [--dry-run]`                  | Start a new A.B line a draft asks for: moves that draft to the new tag and package.json (+ lockfile) to the new version, pushed the same way as `bump`                                                                                                                  |
 | `finish [--chat <id>] [--wait-min n]`                 | The supervisor. Done means every tag published and verified, every branch bumped past it, and a live tweet URL in a moderator message. Then it archives the chat and cancels its schedule. An idle chat with work left gets a message naming what is missing (exit `3`) |
 
@@ -87,9 +87,16 @@ changed), `3` still running (run it again later).
 - **An rc tag runs rc's copy of the workflow.** Until rc has merged the main
   commit that rewrote the publish step, an RC can still publish an empty
   duplicate release. `verify --tag vX-RC --repair` swaps it back safely.
-- **The docs bot commits to main after a stable release** (`docs: sync release
-notes for vX`). It only touches `docs/releases.md`; rc does not need to merge
-  it before tagging, and `tag` ignores it.
+- **`docs/releases.md` reaches the docs site with main's bump.** `bump` and
+  `jump` on main regenerate it from the published stable releases and put it in
+  the version commit. Notes edited after that show up at the next stable bump.
+- **`main` and `rc` may have a merge queue.** Repository admins can push past it, so
+  `release.mjs` runs under an admin's `gh` and git login. That login is not
+  permission: apart from the branch cascade (`main` into `rc`), every other change
+  lands through a PR and the queue. A workflow cannot push
+  to either branch: never add a job that does. Merge a PR with
+  `scripts/merge-pr.mjs`, because `gh pr merge` fails on a queued branch while
+  the repository has auto-merge off.
 - **Versions are bumped after a release ships**, so at release time
   `package.json` already holds the version to release. If `preflight` says the
   tag already exists, the last release was never bumped: run `bump` first.
@@ -156,6 +163,9 @@ Each owner, for their branch only:
 - Marketing copy that makes users want to update, not a changelog. Only changes
   a user saw. Cut refactors, type changes, tests, dependency bumps, docs syncs,
   and fixes nobody experienced. No source file paths or function names.
+- Never mention dormant, disabled, internal, or dev-only work, in any version.
+  A feature that ships switched off gets no entry until a release turns it on
+  for users. Release notes are for users, not for the maintainer and developers.
 - The audit runs both ways: also find user-visible features that shipped and
   never got written up, and promote them over weaker entries.
 - Significant prompt changes are user-facing, even though they are markdown.
@@ -230,7 +240,7 @@ release branch, and it overrides "Picking the headline" in every phase:
   uses only the approved headlines. Skip the re-scoring in Phase 3 step 2.
 - Report the file in the Phase 1 report instead of a headline table.
 
-Never put the framing in the notes as an HTML comment: `sync-release-notes.mjs`
+Never put the framing in the notes as an HTML comment: `scripts/release.mjs`
 copies the notes into `docs/releases.md`, where a comment is not valid MDX.
 
 ### Picking the headline

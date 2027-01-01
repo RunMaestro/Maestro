@@ -508,7 +508,11 @@ function ScopedAgentSessionsBrowser({
 
 			{viewingSession ? (
 				<div className="flex-1 flex flex-col overflow-hidden">
-					<SessionDetailStatsPanel viewingSession={viewingSession} theme={theme} />
+					<SessionDetailStatsPanel
+						viewingSession={viewingSession}
+						agentId={agentId}
+						theme={theme}
+					/>
 					<SessionMessagesView
 						messages={messages}
 						messagesLoading={messagesLoading}

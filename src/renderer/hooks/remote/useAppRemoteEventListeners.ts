@@ -32,6 +32,7 @@ import {
 	isSessionRemote,
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 } from '../../utils/sessionHelpers';
+import { goalVerifyCommandField } from '../../../shared/goalDriven/goalVerification';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { isEnvKeepList, withKeptEnvVars } from '../../../shared/agentEnvironment';
 import { asThinkingMode } from '../../../shared/types';
@@ -1163,6 +1164,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					goalConfig: {
 						goal,
 						exitCriteria: config.exitCriteria?.trim() ?? '',
+						...goalVerifyCommandField(config.verifyCommand),
 						maxIterations: config.maxIterations ?? null,
 						...(typeof config.persistHours === 'number' && { persistHours: config.persistHours }),
 					},

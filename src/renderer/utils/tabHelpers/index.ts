@@ -29,6 +29,7 @@ import { matchesNativeSessionBinding } from '../../../shared/maestro-lib/agents/
 import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
 import { DEFAULT_TAB_DEFAULTS, turnEntryIdFor } from '../../../shared/maestro-lib/agents/rules';
 import type { MessagePin } from '../../../shared/messagePins';
+import { foldParkedIntoOpenTabs } from '../../../shared/aiTabTurnState';
 import { collectGroupMemberTabKeys } from '../../../shared/tabStripMembership';
 import { getAutoRunFolderPath } from '../existingDocsDetector';
 import { createTerminalTab, nextTerminalCoworkingId } from '../terminalTabHelpers';
@@ -55,6 +56,7 @@ import {
 import { getLiveDraft } from '../liveDraftStore';
 import { hostedTabHoldsLine } from '../hostedTabLine';
 import { migrationHoldsTurns } from '../../../shared/maestro-lib/translation/session';
+import { mapSnoozedAiTabs } from '../snoozedAiTabs';
 import { getStuckTabIds } from '../stuckTabs';
 import { codifyQueuedTurnSettings } from '../providerTabSessions';
 import {
@@ -1165,6 +1167,23 @@ export function runningQueuedItemIds(tab: Pick<AITab, 'state' | 'logs'>): string
 }
 
 /**
+ * {@link markTabRunningQueuedItem} for a tab the user closed. The new turn ends the
+ * error the tab was left with, and nothing else clears it: the data listener only
+ * reaches tabs in `aiTabs`.
+ */
+export function markOrphanRunningQueuedItem(
+	orphans: AITab[],
+	tabId: string,
+	item: QueuedItem,
+	session: Session,
+	markRunning: typeof markTabRunningQueuedItem = markTabRunningQueuedItem
+): AITab[] {
+	return orphans.map((tab) =>
+		tab.id === tabId ? { ...markRunning(tab, item, session), agentError: undefined } : tab
+	);
+}
+
+/**
  * The busy-state half of {@link markTabRunningQueuedItem}, without the user log
  * entry.
  *
@@ -1210,7 +1229,7 @@ export function markTabRunningTurn(tab: AITab, item: QueuedItem, session: Sessio
  * its closed-tab history entry keeps (`settleClosedTabCopy`).
  */
 export function settleTabThinkingState(current: Session, tabId: string): Session {
-	const session = settleClosedTabCopy(current, tabId);
+	const session = settleClosedTabCopy(foldParkedIntoOpenTabs(current), tabId);
 	const settle = (tab: AITab): AITab =>
 		tab.id === tabId ? { ...tab, state: 'idle', thinkingStartTime: undefined } : tab;
 	const aiTabs = session.aiTabs.map(settle);
@@ -1579,7 +1598,7 @@ export interface CloseTabResult {
  * Closing the last AI tab creates a fresh replacement only when the agent has no
  * other tabs (terminal/file/browser) left, so an agent can sit at zero AI tabs.
  *
- * @param session - The Maestro session containing the tab
+ * @param current - The Maestro session containing the tab
  * @param tabId - The ID of the tab to close
  * @param showUnreadOnly - Override for the unread-filter state; omit to read the UI store
  * @param options - Optional close options (e.g., skipHistory for wizard tabs)
@@ -1597,14 +1616,15 @@ export interface CloseTabResult {
  * const result = closeTab(session, 'wizard-tab-id', false, { skipHistory: true });
  */
 export function closeTab(
-	session: Session,
+	current: Session,
 	tabId: string,
 	showUnreadOnly?: boolean,
 	options: CloseTabOptions = {}
 ): CloseTabResult | null {
-	if (!session || !session.aiTabs || session.aiTabs.length === 0) {
+	if (!current || !current.aiTabs || current.aiTabs.length === 0) {
 		return null;
 	}
+	const session = foldParkedIntoOpenTabs(current);
 
 	const unreadFilterActive = resolveUnreadFilterState(showUnreadOnly);
 
@@ -1790,14 +1810,17 @@ export function restoreOrphanedTab(
 	session: Session,
 	tabId: string
 ): RestoreOrphanedTabResult | null {
-	const orphan = session.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
-	if (!orphan) return null;
-	const remainingOrphans = (session.orphanedThinkingTabs ?? []).filter((tab) => tab.id !== tabId);
+	const parked = session.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
+	if (!parked) return null;
+	const folded = foldParkedIntoOpenTabs(session);
+	const open = folded.aiTabs.find((tab) => tab.id === tabId);
+	const orphan = open ?? parked;
+	const remainingOrphans = (folded.orphanedThinkingTabs ?? []).filter((tab) => tab.id !== tabId);
 	return {
 		tab: orphan,
 		session: {
-			...session,
-			aiTabs: [...session.aiTabs, orphan],
+			...folded,
+			aiTabs: open ? folded.aiTabs : [...folded.aiTabs, orphan],
 			activeTabId: orphan.id,
 			activeFileTabId: null,
 			activeBrowserTabId: null,
@@ -1824,11 +1847,15 @@ function restoreTabAs(tab: AITab, id: string): AITab {
 
 /**
  * The tab a turn writes to: an open one, or one closed mid-turn and still parked in
- * `orphanedThinkingTabs`. Pairs with {@link updateChatTabs}.
+ * `orphanedThinkingTabs`. Pairs with {@link updateChatTabs}. Should both exist, the busy one is
+ * the tab: its turn is what a caller acts on (see {@link foldParkedIntoOpenTabs}).
  */
 export function findChatTab(session: Session, tabId: string): AITab | undefined {
 	const isTab = (tab: AITab) => tab.id === tabId;
-	return session.aiTabs.find(isTab) ?? session.orphanedThinkingTabs?.find(isTab);
+	const open = session.aiTabs.find(isTab);
+	if (open?.state === 'busy') return open;
+	const parked = session.orphanedThinkingTabs?.find(isTab);
+	return parked?.state === 'busy' ? parked : (open ?? parked);
 }
 
 /**
@@ -1852,14 +1879,15 @@ export function updateChatTabs(
 }
 
 /**
- * Bring the closed-tab history up to date when a turn on a closed tab ends.
+ * Bring the stored copies of a closed or snoozed tab up to date when its turn ends.
  *
- * The history entry is a copy made at the close, so it is still busy and lacks everything the
- * turn wrote after it. The parked tab in `orphanedThinkingTabs` kept receiving the output (see
- * {@link updateChatTabs}), so the entry takes its messages over: the ones it had, local rows
- * the provider never saw (`!` output, system notes) included, plus the reply. Nothing is read
- * back from the provider, so nothing can fail or come twice. Call it BEFORE the parked tab is
- * retired. `endLogs` is the caller's turn-end cleanup, applied to the parked tab as well.
+ * A closed-tab history entry, or a snooze, is a copy made as the tab left the strip, so it lacks
+ * everything the turn wrote after it, and the conversation id when this is the first turn. The
+ * parked tab in `orphanedThinkingTabs` kept receiving the output (see {@link updateChatTabs}), so
+ * the copy takes its messages over: the ones it had, local rows the provider never saw (`!` output,
+ * system notes) included, plus the reply. Nothing is read back from the provider, so nothing can
+ * fail or come twice. Call it BEFORE the parked tab is retired. `endLogs` is the caller's turn-end
+ * cleanup, applied to the parked tab as well.
  *
  * Returns the session itself when no parked tab has this id.
  */
@@ -1889,6 +1917,9 @@ export function settleClosedTabCopy(
 		),
 		unifiedClosedTabHistory: session.unifiedClosedTabHistory?.map((entry) =>
 			entry.type === 'ai' && entry.tab.id === tabId ? { ...entry, tab: settle(entry.tab) } : entry
+		),
+		snoozedTabs: session.snoozedTabs?.map((entry) =>
+			mapSnoozedAiTabs(entry, (tab) => (tab.id === tabId ? settle(tab) : tab))
 		),
 	};
 }
@@ -2281,12 +2312,12 @@ function restoreClosedAiTab(
 	return {
 		tabType: 'ai',
 		tabId: restoredTab.id,
-		session: {
+		session: foldParkedIntoOpenTabs({
 			...session,
 			...placed,
 			activeTabId: restoredTab.id,
 			activeFileTabId: null,
-		},
+		}),
 		wasDuplicate: false,
 	};
 }

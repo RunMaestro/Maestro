@@ -1047,8 +1047,27 @@ describe('transcript publish coalescing and zero-subscriber bypass', () => {
 // #2291: a host announces a steered message (`steerQueuedItem()`). It joins the running turn, so a
 // window watching that turn draws the bubble without restarting the turn's clock or counters.
 describe('a steered message from another window', () => {
+	const answer: LogEntry = { id: 'answer', timestamp: 100, source: 'stdout', text: 'working' };
+	const steered: LogEntry = {
+		id: 'steer-bubble',
+		timestamp: 500,
+		source: 'user',
+		text: 'go left instead',
+		steered: true,
+		steerState: 'pending',
+	};
+	const send = (entry: LogEntry) =>
+		act(() =>
+			user({
+				originId: 'host-origin',
+				sessionId: 'session',
+				tabId: 'tab',
+				inputMode: 'ai',
+				entry,
+			})
+		);
+
 	it('draws the bubble into the running turn and takes its stamp in place', async () => {
-		const answer: LogEntry = { id: 'answer', timestamp: 100, source: 'stdout', text: 'working' };
 		useSessionStore.setState({
 			sessions: [
 				createMockSession({
@@ -1065,24 +1084,6 @@ describe('a steered message from another window', () => {
 			],
 		});
 		renderHook(() => useAgentUserInputListener());
-		const steered: LogEntry = {
-			id: 'steer-bubble',
-			timestamp: 500,
-			source: 'user',
-			text: 'go left instead',
-			steered: true,
-			steerState: 'pending',
-		};
-		const send = (entry: LogEntry) =>
-			act(() =>
-				user({
-					originId: 'host-origin',
-					sessionId: 'session',
-					tabId: 'tab',
-					inputMode: 'ai',
-					entry,
-				})
-			);
 
 		send(steered);
 		send({ ...steered, steerState: 'absorbed' });
@@ -1092,5 +1093,36 @@ describe('a steered message from another window', () => {
 		expect(session.aiTabs[0].thinkingStartTime).toBe(100);
 		expect(session.thinkingStartTime).toBe(100);
 		expect(session.currentCycleTokens).toBe(42);
+	});
+
+	// A tab closed while its turn runs is kept aside until the turn ends (CodeRabbit on #2376).
+	it('reaches a tab closed here while its turn runs, and leaves the open tab alone', () => {
+		const closed = createMockAITab({
+			id: 'tab',
+			state: 'busy',
+			thinkingStartTime: 100,
+			logs: [answer],
+		});
+		const open = createMockAITab({ id: 'other', logs: [] });
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'session',
+					activeTabId: 'other',
+					aiTabs: [open],
+					orphanedThinkingTabs: [closed],
+				}),
+			],
+		});
+		renderHook(() => useAgentUserInputListener());
+
+		send(steered);
+		send({ ...steered, steerState: 'queued' });
+
+		const session = useSessionStore.getState().sessions[0];
+		expect(session.orphanedThinkingTabs).toEqual([
+			{ ...closed, logs: [answer, { ...steered, steerState: 'queued' }] },
+		]);
+		expect(session.aiTabs).toEqual([open]);
 	});
 });

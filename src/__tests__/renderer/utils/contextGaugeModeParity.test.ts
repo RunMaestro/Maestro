@@ -135,6 +135,15 @@ describe('mirrorUsageStats: host usage is untrusted', () => {
 		expect(mirrorUsageStats({ ...TURN_USAGE, cacheReadInputTokens: Infinity })).toBeUndefined();
 	});
 
+	it('keeps the cache writes named by the usage and by its occupancy snapshot', () => {
+		const usage = {
+			...TURN_USAGE,
+			inputCacheWriteTokens: 2_000,
+			absoluteUsage: { ...TURN_USAGE.absoluteUsage, inputCacheWriteTokens: 500 },
+		};
+		expect(mirrorUsageStats(usage)).toEqual(usage);
+	});
+
 	it('keeps only the fields the header reads', () => {
 		const usage = mirrorUsageStats({
 			...TURN_USAGE,

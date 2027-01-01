@@ -50,10 +50,16 @@ describe('withReadOnlyRefusals', () => {
 		expect(['ExitPlanMode', 'AskUserQuestion'].some(matches)).toBe(false);
 	});
 
-	it('prints a deny decision that claude can parse', () => {
-		const [shell, flag] =
-			process.platform === 'win32' ? ['powershell.exe', '-Command'] : ['/bin/sh', '-c'];
-		const out = execFileSync(shell, [flag, REFUSE_PERMISSION_HOOK_COMMAND], { encoding: 'utf-8' });
+	// powershell.exe takes about 3s to start on a Windows CI runner, and now and then
+	// 12-17s while the tests beside it run at normal speed. The default limit is 10s.
+	it('prints a deny decision that claude can parse', { timeout: 60_000 }, () => {
+		const [shell, ...flags] =
+			process.platform === 'win32'
+				? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command']
+				: ['/bin/sh', '-c'];
+		const out = execFileSync(shell, [...flags, REFUSE_PERMISSION_HOOK_COMMAND], {
+			encoding: 'utf-8',
+		});
 		expect(JSON.parse(out).hookSpecificOutput).toMatchObject({
 			hookEventName: 'PermissionRequest',
 			decision: { behavior: 'deny', message: expect.stringContaining('read-only') },

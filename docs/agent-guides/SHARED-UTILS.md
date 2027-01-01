@@ -993,11 +993,15 @@ Per-model token pricing is the single source of truth in `src/shared/modelPricin
 
 **The two providers disagree about what `input_tokens` means, and that is a pricing input.** Anthropic reports cache reads BESIDE `input_tokens`; OpenAI reports them INSIDE it. `PricingConfig.CACHE_READ_SUBSET_OF_INPUT` carries that on the tier, and `calculateWithPricing` bills only `input - cacheRead` at the input rate when it is set. Without it the cached half of a Codex turn is charged at the full input rate AND again as a cache read, which inverts the whole point of a cache hit. Set it on any provider tier that counts cached tokens inside the input total; leave it off for Anthropic.
 
+**Codex cache WRITES are not left inside the input.** Codex counts `cache_write_input_tokens` inside `input_tokens` as well, but everything that adds a usage record up (context size, throughput, pricing, dashboard totals) adds cache writes to the input. `splitCodexInput()` in `src/shared/codexTokenUsage.ts` therefore takes the writes out once, where Codex usage is read. An OpenAI model with no published write rate bills them at its input rate.
+
+**Copilot counts the way Codex does, whichever model it runs.** Its `inputTokens` holds cache reads and writes, also for a Claude model, so the pricing tier alone cannot tell. `splitCopilotInput()` in `src/shared/copilotTokenUsage.ts` takes the writes out, and `resolveAgentPricing(model, agentType)` bills the reads once. Its `cost` field is the premium-request multiplier, never dollars.
+
 ---
 
 ## Codex Token Accounting (`src/shared/codexTokenUsage.ts` - Shared)
 
-`CodexTokenCounts` is the ONE accumulator for token totals scanned out of a Codex CLI rollout transcript. Feed it events; read `inputTokens` / `outputTokens` / `cachedTokens` / `isEmpty`.
+`CodexTokenCounts` is the ONE accumulator for token totals scanned out of a Codex CLI rollout transcript. Feed it events; read `inputTokens` / `outputTokens` / `cachedTokens` / `cacheWriteTokens` / `isEmpty`.
 
 | Method                     | Purpose                                                                |
 | -------------------------- | ---------------------------------------------------------------------- |
@@ -1006,7 +1010,7 @@ Per-model token pricing is the single source of truth in `src/shared/modelPricin
 
 **Codex reports usage in two shapes and only one of them is incremental.** `turn.completed.usage` and `info.last_token_usage` are per-turn; `info.total_token_usage` is the running SESSION TOTAL. Summing the latter across events makes a session with N turns report 1+2+...+N times its real tokens, so cost grows with the SQUARE of the conversation length - on a real corpus that turned 1.3B input tokens into 75B and a ~$350 estimate into ~$250,000, which is how Codex came to outrank Claude on a dashboard driven almost entirely by Claude agents. `addTokenCountEvent` prefers `last_token_usage` and, when only the cumulative total is present, adds the DELTA since the previous event; a total that moves backwards is read as a restarted counter (a resume or a fork) and taken whole rather than clamped to zero.
 
-Reasoning output is folded into `outputTokens` (it bills as output), and `cachedTokens` stays a SUBSET of `inputTokens`, matching how Codex reports it - see `CACHE_READ_SUBSET_OF_INPUT` above. Do NOT hand-roll another sum: the three call sites that did (`main/storage/codex-session-storage.ts` x2, `main/ipc/handlers/agentSessions.ts`) all carried this bug independently.
+Reasoning output is folded into `outputTokens` (it bills as output), and `cachedTokens` stays a SUBSET of `inputTokens`, matching how Codex reports it - see `CACHE_READ_SUBSET_OF_INPUT` above. `cacheWriteTokens` is beside `inputTokens`, never inside it. Do NOT hand-roll another sum: the three call sites that did (`main/storage/codex-session-storage.ts` x2, `main/ipc/handlers/agentSessions.ts`) all carried this bug independently.
 
 **A derivation fix needs a cache-version bump.** Both stats caches fingerprint a transcript on its mtime and size, neither of which a parser fix touches, so old numbers would be served forever. `TOKEN_USAGE_CACHE_VERSION` (`main/stats/token-usage/token-usage-cache.ts`) and `GLOBAL_STATS_CACHE_VERSION` (`main/utils/statsCache.ts`) both went to 4 for this.
 
@@ -1076,7 +1080,7 @@ the spelled-out platforms.
 | `calculateContextTokens(stats, agentId?)`                                               | `(UsageStats, string?) => number`               | Agent-specific context token calculation. Claude: input+cache. OpenAI: input+output.                                                                           |
 | `estimateContextUsage(stats, agentId?)`                                                 | `(UsageStats, string?) => number \| null`       | Estimate context usage %. Returns null for accumulated multi-tool turns.                                                                                       |
 | `calculateContextDisplay(usageStats, contextWindow, agentId?, fallbackPercentage?)`     | Returns `{ tokens, percentage, contextWindow }` | Single source of truth for context gauge rendering.                                                                                                            |
-| `resolveGaugeTokenStats(stats, agentId?)`                                               | Returns the token fields to measure             | Picks the provider occupancy snapshot (`absoluteUsage`) over a turn's summed token spend. Run a stored tab record through it before `calculateContextDisplay`. |
+| `resolveGaugeTokenStats(stats)`                                                         | Returns the token fields to measure             | Picks the provider occupancy snapshot (`absoluteUsage`) over a turn's summed token spend. Run a stored tab record through it before `calculateContextDisplay`. |
 | `estimateAccumulatedGrowth(currentUsage, outputTokens, cacheReadTokens, contextWindow)` | `(number, number, number, number) => number`    | Conservative growth estimate during tool-heavy turns. Bounded to 1-3% per turn.                                                                                |
 
 ### Context Window Precedence (`src/renderer/utils/contextWindowPrecedence.ts`)
@@ -1213,3 +1217,92 @@ unreadable).
 | `blendColors(c1, c2, ratio)`                         | Mix two colors; `ratio` is how much of `c2` lands in the result.                                                          |
 | `transparentize(color, bg, alpha)`                   | Flatten a tint into an opaque color, for renderers that only accept solid fills (SVG/canvas).                             |
 | `AA_CONTRAST` / `AA_LARGE_CONTRAST`                  | 4.5 (normal text) and 3 (large text) thresholds.                                                                          |
+
+## Commonly-reimplemented functions: formatting, paths, files, and strings
+
+These lines are part of the canonical utilities index verified by `npm run docs:verify` against `docs/agent-guides/CANONICAL-UTILITIES.md`. Keep each entry to one line of symbols and paths.
+
+#### Formatting, IDs, and pricing
+
+- **Fencing text that may hold a code fence of its own:** `markdownFenceFor(content)` in `src/shared/stringUtils.ts`.
+- **ID generation:** `generateId()` in `src/renderer/utils/ids.ts`, `generateUUID()` in `src/shared/uuid.ts`
+- **Browser relay text chunks:** `chunkBrowserRelayText()` in `src/shared/browserRelay.ts`
+- **Shuffling a list:** `shuffle()`, `shuffleWithSeed(array, seed)` in `src/shared/shuffle.ts`
+- **Cutting a spotlight hole in an overlay:** `getElementRect()`, `getSpotlightClipPath()` in `src/renderer/utils/spotlight.ts`
+- **Format file size:** `formatSize()` in `src/shared/formatters.ts`
+- **Format numbers:** `formatNumber()` (compact), `formatNumberWhole()` (compact, no decimal), `formatCount()` (exact) in `src/shared/formatters.ts`
+- **Format tokens:** `formatTokens()`, `formatTokensCompact()`, `estimateTokenCount()` in `src/shared/formatters.ts`
+- **Model display names:** `formatModelDisplayName()` in `src/renderer/utils/modelFamily.ts`
+- **Truncate prose without splitting a word:** `truncateAtWordBoundary()` in `src/shared/formatters.ts`
+- **A history `summary` from free-form text, and the part of one a row renders:** `historySummaryLine()`, `historySummaryPreview()`, `clampHistoryEntry()` in `src/shared/history.ts`
+- **Searching history entries:** `createHistorySearchMatcher()` in `src/shared/history.ts`
+- **Format elapsed time:** `formatElapsedTimeColon()` in `src/shared/formatters.ts`
+- **Humanized durations:** everything in `src/shared/duration.ts`: `humanizeDuration(ms, opts)` plus its presets (never another `Math.floor(ms / 86400000)` ladder)
+- **Format profiling spans (ms):** `formatDuration()` in `src/shared/performance-metrics.ts` (NOT formatters.ts; perf traces only)
+- **Format relative time:** `formatRelativeTime()` in `src/shared/formatters.ts`
+- **Format a calendar day:** `formatCalendarDay()` in `src/shared/formatters.ts`
+- **How long the app has been up:** `describeAppUptime()` in `src/shared/appUptime.ts`, `getAppStartedAt()` in `src/main/utils/app-uptime.ts`, `useAppStartedAt()` in `src/renderer/hooks/ui/useAppStartedAt.ts`
+- **Local calendar day keys:** `toLocalYmd()`, `parseLocalYmd()`, `addLocalDays()`, `startOfLocalDay()` in `src/shared/localDay.ts`
+- **ISO week keys:** `toLocalIsoWeek()`, `startOfLocalIsoWeek()`, `addLocalIsoWeeks()` in `src/shared/localDay.ts`
+- **Format an hour of day:** `formatHourOfDay()` in `src/shared/formatters.ts`
+- **Format cost:** `formatCost()` in `src/shared/formatters.ts`
+- **Format a large cost compactly:** `formatCostCompact()`, `COMPACT_COST_THRESHOLD_USD` in `src/shared/formatters.ts`
+- **Timestamp for a generated file name:** `fileTimestampSlug(dateOrTimestamp?)` in `src/shared/formatters.ts`
+- **Token pricing and Codex token totals:** `resolveModelPricing()` / `calculateModelCost()` / `priceModelSplits()` in `src/shared/modelPricing.ts`, `withCurrentPrices()` / `repriceableSplits()` in `src/shared/modelUsage.ts`, and `CodexTokenCounts` in `src/shared/codexTokenUsage.ts`
+- **How full a Codex turn left its context window:** `readCodexLastCallUsage(threadId, codexHome?)` in `src/main/process-manager/utils/codexLastCallUsage.ts`, over `codexCallOccupancy()` in `src/shared/codexTokenUsage.ts`
+- **Summing a Codex session's tokens:** `CodexTokenCounts` in `src/shared/codexTokenUsage.ts`
+- **Claude's cost and per-model usage for one turn:** `claudeTurnCost()`, `readClaudeTurnBaseline()`, `parseCostStateRow()` in `src/shared/claudeCostTracker.ts`
+- **Usage, cost and message count of a Claude transcript:** `computeClaudeSessionUsage()`, `computeClaudeUsageWithSubagents()`, `readClaudeSubagentTranscripts()` in `src/shared/claudeSessionUsage.ts`; `countClaudeTranscriptMessages()` in `src/shared/claudeTranscriptMessages.ts`
+
+#### Paths, files, and strings
+
+- **Path utilities:** `truncatePath()`, `getParentDir()`, `truncateCommand()`, `isAbsolutePath()`, `getBasename()`, `joinPath()` in `src/shared/formatters.ts`
+- **Worktree path comparisons:** `normalizeWorktreePath()`, `isPathAtOrUnderRoot()` in `src/shared/worktreePaths.ts`
+- **Empty transcript creation evidence:** `newEmptyTranscript()`, `consumeEmptyTranscriptCreation()` in `src/shared/sessionTranscript.ts`
+- **An untrusted relative path that must stay inside a root:** `normalizeRootRelativePath()`, `isPathInsideRoot()` in `src/shared/pathContainment.ts`
+- **An agent's playbooks file:** `playbooksFilePath(dataDir, agentId)` in `src/shared/playbookFile.ts`
+- **A path from outside that must not reach `.git` (or any name a file system folds):** `hasGitMetadataSegment()`, `foldPathSegment()` in `src/shared/pathContainment.ts`
+- **Whether a path stays inside a root once symlinks resolve (main):** `resolvePathInRealRoot()`, `isPathWithin()`, `foldPathCase()` in `src/main/utils/real-path-containment.ts`; `realpathThroughAncestor()` in `src/shared/pathUtils.ts`
+- **A performance trace path a caller hands in (Feedback attach, discard):** `checkFeedbackTraceBundle()`, `feedbackTraceBundlePath()`, `recordFeedbackTraceBundle()`, `forgetFeedbackTraceBundle()` in `src/main/profiling/feedback-trace.ts`
+- **Remote worktree aliases:** `resolveWorktreeAliasesRemote()` in `src/main/utils/remote-git.ts`
+- **Deleting a worktree folder, and what it would destroy:** `removeWorktree()`, `getWorktreeRemovalStatus()` in `src/main/utils/worktree-removal.ts`; `worktreeRemovalNeedsForce()` in `src/shared/worktreeRemoval.ts`; `checkWorktreeRemoval()` in `src/renderer/services/worktreeRemoval.ts`
+- **Classifying a file by extension:** `getFileCategory()`, `isPreviewableFile()`, `matchesFileCategory()`, `getFileExtension()`, `isHtmlFile()` in `src/shared/fileCategories.ts`
+- **Skill or subagent frontmatter read the way Claude Code reads it:** `lenientFrontmatterFields()` in `src/shared/frontmatterFields.ts`
+- **Opening a caller's local path or `file:` URL with the OS (never launching it):** `openLocalPath()`, `isLaunchableLocalPath()`, `openExternalUrl()` in `src/main/utils/open-local-path.ts`, over `isLaunchableFile()` in `src/shared/fileCategories.ts`
+- **A `file://` URL to a path and back (incl. Windows drives):** `fileUrlToPath(href)`, `pathToFileUrl(path)`, `windowsDrivePathToFileUrl(path)` in `src/renderer/utils/openFileUrl.ts`.
+- **A raw local path as a browser-tab `file://` URL, and what an open-browser request may carry:** `localPathToFileUrl()`, `parseOpenBrowserTabUrl()` in `src/shared/browserTabUrl.ts`
+- **Reading a zip from disk:** `readZipArchive()`, `extractZipTo()`, `isUnsafeZipEntryName()` in `src/main/utils/zip-archive.ts` (never `adm-zip`)
+- **A file handed back as a marker instead of its bytes (parquet, SQLite):** `createPreviewMarkerCodec()`, `utf8ToHex()`, `hexToUtf8()` in `src/shared/previewMarker.ts`
+- **Parsing a base64 data URL (an image payload):** `parseBase64DataUrl()`, `mediaSubtype()` in `src/shared/dataUrl.ts` (never a `base64,(.+)$` capture)
+- **Guarding a serialized JSON payload before it overwrites a file:** `assertSerializedJsonIsSafe(serialized, target)` in `src/shared/jsonUtils.ts`
+- **UTF-8 size of a JSON payload (a message size cap):** `serializedJsonByteLength(value)` in `src/shared/jsonUtils.ts`
+- **Deterministic JSON (same value, same text):** `canonicalJson(value)` in `src/shared/canonicalJson.ts` (never hash or compare `JSON.stringify` output)
+- **Redacting secrets from text you persist or show:** `redactSecrets(text, opts?)`, `passesLuhn()`, `SCREEN_REDACTION_OPTIONS` in `src/shared/redactSecrets.ts`
+- **A terminal screen kept beside a failure message, and an error message shown inline:** `formatFailureScreen()`, `inlineErrorText()`, `withoutFailureScreen()`, `withoutResendAdvice()` in `src/shared/failureScreen.ts`
+- **An Error in a log entry or JSON payload:** `serializeError()`, `toLoggableData()` in `src/shared/serializeError.ts`
+- **An ssh run that never reached the host (exit 255):** `isSshConnectionFailure()`, `describeSshUnreachable()` in `src/shared/sshConnection.ts`
+- **Running a one-shot command on an SSH host:** `execSshCommand()`, `execSshProbe()` in `src/main/utils/ssh-command-builder.ts`; many files: `readManyFilesRemote()` in `src/main/utils/remote-fs.ts`
+- **Telling the user an SSH remote went down:** `noteSshExit()`, `checkSshRemote()`, `noteHostConnection()`, `checkRemoteLink()`, `noteHostedAgentsChanged()` in `src/main/ssh-reachability.ts`
+- **Whether Claude refused a tool call for lack of an approver:** `unapprovedCallFromClaudeEvent()`, `unapprovedCallFromStderrLine()`, `describeUnapprovedToolCalls()` in `src/shared/unapprovedToolCalls.ts`.
+- **Strip ANSI / collapse progress overwrites:** `stripAnsiCodes()`, `processCarriageReturns()` in `src/shared/stringUtils.ts`
+- **The last N lines of terminal or command output:** `tailLines(content, tail?)`, `MAX_TERMINAL_READ_LINES` in `src/shared/stringUtils.ts`
+- **Showing untrusted text a person must approve (hidden characters marked):** `revealHiddenCharacters()` in `src/shared/stringUtils.ts`
+- **Collapsing runs of whitespace to compare two texts:** `collapseWhitespace()` in `src/shared/stringUtils.ts`
+- **Lines added and removed by a save:** `countLineChanges(before, after)` in `src/shared/lineChanges.ts`
+- **Matching error patterns against an agent's exit output:** `stripJsonEventLines()` in `src/shared/agentErrorPatterns.ts`
+- **Reading what a TUI painted from a raw capture:** `replayTerminalScreen(raw)`, `capturedAlternateScreen(raw)`, `TerminalScreen` (a live stream) in `src/maestro-p/screen-replay.ts`
+- **Whether an Enter typed into claude's TUI is safe:** `readKeyboardOwner()`, `editorIsAcceptingInput()` in `src/maestro-p/steering-screen.ts`; every Enter goes through `TuiDriver.pressEnter()`
+- **Loading a LOCAL file tree:** `walkLocalFileTree()` in `src/main/utils/file-tree-walk.ts`, wrapped by `loadFileTree()` in `src/renderer/utils/fileExplorer.ts`
+- **Counting a LOCAL directory's files, folders and bytes:** `createDirectorySizeReader()` in `src/main/utils/directory-size.ts`, over `walkDirectorySize()` in `src/main/utils/directory-size-walk.ts`
+- **Telling the Files panel a file appeared or vanished:** `requestFileTreeRefresh(sessionId)` in `src/renderer/utils/fileTreeRefresh.ts` (renderer) and `nudgeFileTreeForPaths(paths)` in `src/cli/services/file-tree-refresh.ts` (CLI)
+- **When the Files panel refreshes on its own:** `fileTreeAutoRefreshSeconds(session)`, `DEFAULT_FILE_TREE_AUTO_REFRESH_SECONDS` in `src/renderer/components/FileExplorerPanel/hooks/useAutoRefresh.ts`
+- **Whether an absolute path exists, from render code:** `checkPathExists()` in `src/renderer/utils/fileLinks/pathExistence.ts`, `usePathExistence(sshRemoteId?)` in `src/renderer/hooks/utils/usePathExistence.ts`
+- **Resolving a `[[wiki link]]` (incl. `#heading`, `#^block`, same-note `[[#Heading]]`):** `resolveWikiLink()`, `parseWikiReference()`, `splitLinkFragment()` in `src/renderer/utils/fileLinks/wikiReference.ts`.
+- **Finding the file a markdown embed points at:** `resolveEmbedCandidates()`, `findFirstExistingPath()`, `parseEmbedAltSize()` in `src/renderer/utils/fileLinks/embedResolution.ts`
+- **Delete the file the user is previewing:** `requestFileDeletion()` in `src/renderer/services/fileDeletion.ts`
+- **A file action that hands a file to this machine (open, reveal, play, save a copy):** `openFileInDefaultApp()`, `revealInFileManager()`, `openFolderInFileManager()`, `openFileInMaestroBrowser()`, `saveCopyOfFile()`, `resolveOpenSource()`, `fetchLocalCopy()` in `src/renderer/services/fileActions.ts`
+- **Saving an opened copy of a remote file back to the remote:** `createRemoteCopyWriteBack()`, `keptVersionPath()`, `REMOTE_COPY_WRITE_BACK_MAX_BYTES` in `src/main/utils/remote-copy-write-back.ts`; `replaceFileRemoteIfUnchanged()`, `sha256FileRemote()` in `src/main/utils/remote-fs.ts`
+- **Sending opened remote copies' unsent saves before the app quits:** `flushRemoteCopyWriteBack()`, `pendingRemoteCopyWrites()` in `src/main/ipc/handlers/filesystem.ts`; `REMOTE_WRITE_FLUSH_MAX_MS`, `REMOTE_WRITE_REPORT_MAX_MS` in `src/main/app-lifecycle/quit-handler.ts`
+- **Counting a folder's files for the Files panel footer (SSH on the remote, local on a worker):** `treeTotalsRemote()`, `caseFoldedFindGlob()` in `src/main/utils/remote-fs.ts`; `createDirectorySizeReader()` in `src/main/utils/directory-size.ts`
+- **A Browse button on a folder or file field:** `pickDirectory()`, `pickFile()`, `pathPickerRemoteId(session)`, `fileOpRemoteId()` in `src/renderer/services/pathPicker.ts`; `<PathPickerModal>`, `<PathPickerHost>` in `src/renderer/components/PathPicker/PathPickerModal.tsx`
+- **Which SSH remote an agent's files are on (renderer):** `getSessionSshRemoteId(session)`, `isSessionRemote(session)` in `src/renderer/utils/sessionHelpers.ts`

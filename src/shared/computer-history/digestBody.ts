@@ -11,10 +11,11 @@
  *     <summary markdown>
  *
  * A 6-hour roll-up has the same shape with a `From N 15-minute digest(s).`
- * provenance line, and ends with a `### Sources` list of the digests it was
- * written from (`formatDigestSources()` in `./digestFormat`). The header and
- * the sources are bookkeeping: the window is already known from
- * the file name, and the provenance line names the same writer on every file.
+ * provenance line (a daily digest says `From N digest(s).`), and ends with a
+ * `### Sources` list of the digests it was written from (`formatDigestSources()`
+ * in `./digestFormat`). The header and the sources are bookkeeping: the window
+ * is already known from the file name, and the provenance line names the same
+ * writer on every file.
  * Search matches the SUMMARY only, or every digest would match the model's name.
  */
 
@@ -27,7 +28,7 @@ export interface DigestBodyParts {
 	provenance: string | null;
 	/** The writer's answer: markdown, untrusted. */
 	summary: string;
-	/** A roll-up's source digests (store-relative paths), in time order. */
+	/** The source digests of a roll-up or a daily digest (store-relative paths), in time order. */
 	sources: string[];
 }
 
@@ -190,10 +191,53 @@ function isPlaceholder(bullet: DigestBullet): boolean {
 	return normalizedBullet(bullet).slice(2) === 'none seen.';
 }
 
-/** A thread bullet's bold name, lower-cased, or null for a bullet without one. */
-function threadName(bullet: DigestBullet): string | null {
+/** A thread bullet's bold name as written, or null for a bullet without one. */
+function threadLabel(bullet: DigestBullet): string | null {
 	const name = THREAD_NAME_RE.exec(bullet.lines[0])?.[1].replace(/:\s*$/, '');
-	return name ? collapseWhitespace(name).toLowerCase() : null;
+	return name ? collapseWhitespace(name) : null;
+}
+
+/** The same name, lower-cased for comparison. */
+function threadName(bullet: DigestBullet): string | null {
+	return threadLabel(bullet)?.toLowerCase() ?? null;
+}
+
+/** One thread of work, as a digest names it. */
+export interface DigestThread {
+	name: string;
+	/** What was done: inline markdown, untrusted. Empty when the bullet is a bare name. */
+	text: string;
+}
+
+/** A bullet's text on one line, without its marker. */
+function bulletText(bullet: DigestBullet): string {
+	return collapseWhitespace(bullet.lines.join(' ').replace(TOP_BULLET_RE, ''));
+}
+
+/**
+ * The named threads of a digest summary, in order. The "Other" bullet the
+ * format asks for (short unrelated moments) names no work and is left out, as
+ * is a bullet with no bold name.
+ */
+export function digestThreads(summary: string): DigestThread[] {
+	return digestBullets(parseDigestLines(summary))
+		.filter((b) => inSection(b, DIGEST_SECTIONS.threads))
+		.flatMap((b) => {
+			const name = threadLabel(b);
+			if (!name || name.toLowerCase() === 'other') return [];
+			const text = bulletText(b)
+				.replace(/^\*\*.+?\*\*/, '')
+				.replace(/^\s*:\s*/, '');
+			return [{ name, text: text.trim() }];
+		});
+}
+
+/** The open items of a digest summary (inline markdown, untrusted), without the placeholder. */
+export function digestOpenItems(summary: string): string[] {
+	return digestBullets(parseDigestLines(summary))
+		.filter((b) => inSection(b, DIGEST_SECTIONS.open) && !isPlaceholder(b))
+		.map(bulletText)
+		.filter(Boolean);
 }
 
 /** Share of a digest's bullets found word for word in the previous digest that marks a copy. */
@@ -247,6 +291,15 @@ const SUPPORT_STOP_WORDS = new Set(
 	)
 );
 const SUPPORT_TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}._@/-]*[\p{L}\p{N}]/gu;
+
+/** The words of a text that say what it is about: lower-cased, three characters or more, no filler. */
+export function subjectWords(text: string): Set<string> {
+	return new Set(
+		(text.match(SUPPORT_TOKEN_RE) ?? [])
+			.map((word) => word.toLowerCase())
+			.filter((word) => word.length >= 3 && !SUPPORT_STOP_WORDS.has(word))
+	);
+}
 
 /** A name nothing else is called: `PedTome`, `SEC590`, `runmaestro.ai`, `@golub`. */
 const IDENTIFIER_RE = /\p{Ll}\p{Lu}|\p{L}{2}\d|[\p{L}\p{N}]{2}\.\p{L}{2}|@\p{L}/u;

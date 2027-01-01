@@ -68,6 +68,7 @@ export type CodexTranslatedRequestMethod = 'thread/start' | 'thread/resume' | 't
 const USAGE_FIELDS = [
 	['inputTokens', 'input_tokens'],
 	['cachedInputTokens', 'cached_input_tokens'],
+	['cacheWriteInputTokens', 'cache_write_input_tokens'],
 	['outputTokens', 'output_tokens'],
 	['reasoningOutputTokens', 'reasoning_output_tokens'],
 ] as const;

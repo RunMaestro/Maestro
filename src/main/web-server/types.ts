@@ -822,7 +822,12 @@ export type EnqueueCommandCallback = (
 	/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
 	entryId?: string,
 	/** The computer the person sent it from (`TurnInput.originHost`). */
-	originHost?: string
+	originHost?: string,
+	/**
+	 * A message with an `originHost` that no person typed (`TurnInput.automated`). Without an
+	 * `originHost` the renderer already takes the message for a dispatch.
+	 */
+	automated?: boolean
 ) => Promise<EnqueueCommandResult>;
 /** A single queued item, mirrored from the renderer's executionQueue (`src/shared/queueSnapshot.ts`). */
 export type { QueuedItemSnapshot };
@@ -1934,7 +1939,9 @@ export type DirectorNotesSynopsisResult = SynopsisResult;
 
 export type GenerateDirectorNotesSynopsisCallback = (
 	lookbackDays: number,
-	provider: string
+	provider: string,
+	/** The caller is a browser or another machine, so nothing it may not read goes in. */
+	remoteCaller: boolean
 ) => Promise<DirectorNotesSynopsisResult>;
 
 // =============================================================================

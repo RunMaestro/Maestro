@@ -1,4 +1,5 @@
-import { Children, memo, useMemo, useState, type ReactNode } from 'react';
+import { Children, memo, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { ChevronRight, X } from 'lucide-react';
 import type { LogEntry } from '../../../types';
 import { summarizeTurnActivity, toolStepStatus } from '../utils/toolPresentation';
@@ -10,6 +11,10 @@ interface StudioTurnActivityFoldProps {
 	isRunning: boolean;
 	/** Optional turn duration (ms) for settled summaries ("Worked for 18s"). */
 	durationMs?: number;
+	/** The fold just opened or closed, and the page has its rows in their new places. */
+	onToggled?: () => void;
+	/** The ids of the steps a closed fold shows, which must not be left an empty box. */
+	onPeek?: (logIds: string[]) => void;
 	/** One rendered row per entry in `logs`, in the same order. */
 	children: ReactNode;
 }
@@ -24,6 +29,8 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 	logs,
 	isRunning,
 	durationMs,
+	onToggled,
+	onPeek,
 	children,
 }: StudioTurnActivityFoldProps) {
 	const [open, setOpen] = useState(false);
@@ -41,6 +48,10 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 				statuses.lastIndexOf('running'),
 			]
 		: [];
+	const peekedIds = open ? '' : peeks.flatMap((index) => logs[index]?.id ?? []).join('\n');
+	useLayoutEffect(() => {
+		if (peekedIds) onPeek?.(peekedIds.split('\n'));
+	}, [peekedIds, onPeek]);
 	const rows = Children.toArray(children);
 	// Edits are what the reader must know of; reads and searches are only steps.
 	const steps = [
@@ -53,7 +64,15 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 	return (
 		<div data-studio-turn-activity data-running={summary.hasRunning || undefined}>
 			{/* A real disclosure: Find in chat opens it to reach a match inside. */}
-			<details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+			<details
+				open={open}
+				onToggle={(event) => {
+					const next = event.currentTarget.open;
+					// Committed first: the steps a closed fold still shows move with it.
+					flushSync(() => setOpen(next));
+					onToggled?.();
+				}}
+			>
 				<summary data-studio-turn-activity-toggle>
 					<span className="truncate" data-studio-turn-activity-label>
 						{summary.hasRunning ? (summary.onlyThinking ? 'Thinking' : steps) : summary.label}

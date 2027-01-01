@@ -470,6 +470,7 @@ export type ModalId =
 	| 'addHostedAgent'
 	| 'linkStation'
 	| 'remoteDesktopAccess'
+	| 'seasonReview'
 	| 'renameInstance'
 	| 'agentError'
 	| 'reauth'

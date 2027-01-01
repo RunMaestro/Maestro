@@ -22,6 +22,7 @@ import { PROMPT_IDS } from '../../promptDefinitions';
 import { asRecord } from '../../typeGuards';
 import { logger } from '../host';
 import { getShellPath } from '../launch/getShellPath';
+import { withEffortSupport } from '../launch/opencode-effort';
 import type { BinaryDetectionResult } from '../launch/path-prober';
 import type { MaestroPaths } from '../paths/resolve';
 import { readGitBranch } from '../runtime/git';
@@ -338,4 +339,25 @@ export async function loadTurnContext(
 			isWindowsHost: sources.isWindowsHost ?? process.platform === 'win32',
 		},
 	};
+}
+
+/**
+ * What the binary of this turn can do with its effort. Read apart from `loadTurnContext()`
+ * because it depends on the model the turn runs, and only OpenCode has to be asked.
+ */
+export async function readTurnEffortSupport(
+	agent: Pick<TurnAgent, 'toolType' | 'sessionSshRemoteConfig'>,
+	context: Pick<TurnContext, 'command' | 'providerConfig'>,
+	selection: { model?: string; effort?: string }
+): Promise<Pick<TurnContext, 'effortSupport'>> {
+	const { effortSupport } = await withEffortSupport(
+		agent.toolType,
+		{ command: context.command, remote: agent.sessionSshRemoteConfig?.enabled === true },
+		{
+			agentConfigValues: context.providerConfig,
+			sessionCustomModel: selection.model,
+			sessionCustomEffort: selection.effort,
+		}
+	);
+	return { effortSupport };
 }

@@ -48,6 +48,9 @@ export const MODAL_PRIORITIES = {
 	/** Quit confirmation modal - highest priority, blocks app quit */
 	QUIT_CONFIRM: 1020,
 
+	/** Switch Account (pick the provider account an agent runs as) - above the login prompt that opens it */
+	ACCOUNT_SWITCHER: 1017,
+
 	/** Provider CLI install terminal - above the agent error modal it replaces */
 	PROVIDER_INSTALL: 1016,
 
@@ -133,6 +136,9 @@ export const MODAL_PRIORITIES = {
 	/** Director's Notes modal - unified history and AI overview */
 	DIRECTOR_NOTES: 848,
 
+	/** Group picker in Director's Notes search (above it so Escape closes the picker first) */
+	DIRECTOR_NOTES_GROUP_FILTER: 849,
+
 	/** Rename group modal */
 	RENAME_GROUP: 850,
 
@@ -153,6 +159,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Link a Federation host as a station in the Left Bar. */
 	LINK_STATION: 825,
+
+	/** Season in Review: the year's film, playing. */
+	SEASON_REVIEW: 823,
 
 	/** Remote Desktop Access: let another Maestro control this computer */
 	REMOTE_DESKTOP_ACCESS: 824,
@@ -265,9 +274,6 @@ export const MODAL_PRIORITIES = {
 
 	/** Prompt Links window (Opt+Cmd+Shift+L): create, copy, and revoke maestro://run links */
 	PROMPT_LINKS: 713,
-
-	/** Switch Account (pick the provider account an agent runs as) */
-	ACCOUNT_SWITCHER: 702,
 
 	/** Prompt composer modal for long prompts */
 	PROMPT_COMPOSER: 725,
@@ -398,6 +404,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Update check modal */
 	UPDATE_CHECK: 610,
+
+	/** One-time announcement of major news. Only ever opens over a clear screen. */
+	ONE_TIME_ANNOUNCEMENT: 590,
 
 	/** Feedback modal */
 	FEEDBACK: 595,

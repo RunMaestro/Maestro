@@ -13,10 +13,10 @@ import type { AgentError, TurnSettlement } from '../process-manager/types';
 import { getDispatchCallbackRegistry } from '../dispatch-callbacks';
 
 export function setupDispatchCallbackListener(processManager: ProcessManager): void {
-	processManager.on('spawn', (config: { sessionId?: string }) => {
+	processManager.on('spawn', (config: { sessionId?: string; queueItemId?: string }) => {
 		const sessionId = config?.sessionId;
 		if (!sessionId) return;
-		getDispatchCallbackRegistry()?.noteSpawn(sessionId);
+		getDispatchCallbackRegistry()?.noteSpawn(sessionId, config.queueItemId);
 	});
 
 	// The dispatched turn's reply, for {{DISPATCH_OUTPUT}}. `data` carries the

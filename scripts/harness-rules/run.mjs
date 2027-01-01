@@ -21,6 +21,7 @@ await build({
 	target: 'node22',
 	format: 'esm',
 	packages: 'external',
+	alias: { electron: path.join(repoRoot, 'scripts/harness-rules/electron-stand-in.ts') },
 	logLevel: 'error',
 });
 const { main } = await import(pathToFileURL(bundle).href);

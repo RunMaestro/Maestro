@@ -1,49 +1,12 @@
-#!/usr/bin/env node
+import { isRcVersion } from './release-versions.mjs';
 
 /**
- * Generates docs/releases.md from GitHub releases.
- *
- * Usage:
- *   node scripts/sync-release-notes.mjs
- *
- * Requires: gh CLI authenticated
+ * The text of docs/releases.md, generated from the GitHub releases. Free of git
+ * and GitHub calls so it can be tested. `release.mjs` commits it to main.
  */
 
-import { execFileSync } from 'child_process';
-import { writeFileSync } from 'fs';
-import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const projectRoot = join(__dirname, '..');
-
-function fetchReleases() {
-	try {
-		const output = execFileSync(
-			'gh',
-			['release', 'list', '--limit', '100', '--json', 'tagName,name,publishedAt,isPrerelease'],
-			{ encoding: 'utf-8', cwd: projectRoot }
-		);
-		return JSON.parse(output);
-	} catch (error) {
-		console.error('Failed to fetch releases:', error.message);
-		process.exit(1);
-	}
-}
-
-function fetchReleaseBody(tagName) {
-	try {
-		const output = execFileSync(
-			'gh',
-			['release', 'view', tagName, '--json', 'body', '-q', '.body'],
-			{ encoding: 'utf-8', cwd: projectRoot }
-		);
-		return output.trim();
-	} catch {
-		return '';
-	}
-}
+/** The page `bump` and `jump` keep in step with the stable releases. */
+export const RELEASE_NOTES_PAGE = 'docs/releases.md';
 
 function formatDate(isoDate) {
 	const date = new Date(isoDate);
@@ -51,6 +14,8 @@ function formatDate(isoDate) {
 		year: 'numeric',
 		month: 'long',
 		day: 'numeric',
+		// The page must not depend on where it is generated.
+		timeZone: 'UTC',
 	});
 }
 
@@ -67,16 +32,10 @@ function groupReleasesByMinor(releases) {
 	const groups = new Map();
 
 	for (const release of releases) {
-		// Skip pre-releases and RC versions for the main listing
-		if (
-			release.isPrerelease ||
-			release.tagName.includes('-rc') ||
-			release.tagName.includes('-RC')
-		) {
-			continue;
-		}
+		// An admin login also lists drafts, whose notes are not public yet.
+		if (release.draft || release.prerelease || isRcVersion(release.tag_name)) continue;
 
-		const minor = getMinorVersion(release.tagName);
+		const minor = getMinorVersion(release.tag_name);
 		if (!groups.has(minor)) {
 			groups.set(minor, []);
 		}
@@ -86,8 +45,8 @@ function groupReleasesByMinor(releases) {
 	// Sort each group by version descending
 	for (const [, releases] of groups) {
 		releases.sort((a, b) => {
-			const aVer = a.tagName.replace(/^v/, '').split('.').map(Number);
-			const bVer = b.tagName.replace(/^v/, '').split('.').map(Number);
+			const aVer = a.tag_name.replace(/^v/, '').split('.').map(Number);
+			const bVer = b.tag_name.replace(/^v/, '').split('.').map(Number);
 			for (let i = 0; i < 3; i++) {
 				if ((bVer[i] || 0) !== (aVer[i] || 0)) {
 					return (bVer[i] || 0) - (aVer[i] || 0);
@@ -102,11 +61,12 @@ function groupReleasesByMinor(releases) {
 
 function extractTitle(releaseName) {
 	// "v0.12.3 | Thinking, Spec-Kits, Context Management" -> "Thinking, Spec-Kits, Context Management"
-	const match = releaseName.match(/\|\s*(.+)$/);
+	const match = (releaseName ?? '').match(/\|\s*(.+)$/);
 	return match ? match[1].trim() : '';
 }
 
-function generateMarkdown(releases) {
+/** @param {object[]} releases Every release, as GitHub's REST API returns it */
+export function releaseNotesPage(releases) {
 	const grouped = groupReleasesByMinor(releases);
 
 	// Sort groups by version descending
@@ -145,10 +105,9 @@ Maestro can update itself automatically! This feature was introduced in **v0.8.7
 		const titleSuffix = title ? ` - ${title}` : '';
 
 		md += `## ${minor}.x${titleSuffix}\n\n`;
-		md += `**Latest: ${latest.tagName}** | Released ${formatDate(latest.publishedAt)}\n\n`;
+		md += `**Latest: ${latest.tag_name}** | Released ${formatDate(latest.published_at)}\n\n`;
 
-		// Fetch and include the release body for the latest in this minor
-		const body = fetchReleaseBody(latest.tagName);
+		const body = (latest.body ?? '').trim();
 		if (body) {
 			// Clean up the body - remove "Full Changelog" links as they're redundant
 			let cleanBody = body
@@ -171,7 +130,7 @@ Maestro can update itself automatically! This feature was introduced in **v0.8.7
 			for (let i = 1; i < minorReleases.length; i++) {
 				const rel = minorReleases[i];
 				const relTitle = extractTitle(rel.name);
-				md += `- **${rel.tagName}** (${formatDate(rel.publishedAt)})`;
+				md += `- **${rel.tag_name}** (${formatDate(rel.published_at)})`;
 				if (relTitle) {
 					md += ` - ${relTitle}`;
 				}
@@ -195,18 +154,3 @@ Maestro is available for:
 
 	return md;
 }
-
-async function main() {
-	console.log('Fetching releases from GitHub...');
-	const releases = fetchReleases();
-	console.log(`Found ${releases.length} releases`);
-
-	console.log('Generating markdown...');
-	const markdown = generateMarkdown(releases);
-
-	const outputPath = join(projectRoot, 'docs', 'releases.md');
-	writeFileSync(outputPath, markdown, 'utf-8');
-	console.log(`Written to ${outputPath}`);
-}
-
-main().catch(console.error);

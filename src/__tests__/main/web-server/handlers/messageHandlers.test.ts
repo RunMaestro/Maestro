@@ -3513,6 +3513,31 @@ describe('WebSocketMessageHandler', () => {
 			expect(getDispatchCallbackRegistry()!.hasArmedFor('session-1', 'tab-mock-123')).toBe(true);
 		});
 
+		it('ties a queued dispatch to its own queue item', async () => {
+			vi.mocked(callbacks.enqueueCommand).mockResolvedValueOnce({
+				success: true,
+				tabId: 'tab-1',
+				queued: true,
+				queuePosition: 2,
+				queueLength: 2,
+				itemId: 'item-ours',
+			});
+			const response = await sendAndAwaitReply({
+				type: 'enqueue_command',
+				sessionId: 'session-1',
+				command: 'go',
+				tabId: 'tab-1',
+				notifyOnComplete: 'caller-1',
+			});
+
+			expect(response.callbackId).toBeTruthy();
+			const registry = getDispatchCallbackRegistry()!;
+			registry.noteSpawn('session-1-ai-tab-1', 'item-ahead');
+			expect(registry.list()[0]).toMatchObject({ queueItemId: 'item-ours', state: 'pending' });
+			registry.noteSpawn('session-1-ai-tab-1', 'item-ours');
+			expect(registry.list()[0].state).toBe('armed');
+		});
+
 		it('arms a callback on send_command for an explicit tab', async () => {
 			const response = await sendAndAwaitReply({
 				type: 'send_command',
@@ -3828,6 +3853,23 @@ describe('WebSocketMessageHandler', () => {
 			expect(unnamed[13]).toBeUndefined();
 		});
 
+		it('says a message from another computer was dispatched, and leaves a typed one unmarked', async () => {
+			for (const automated of [true, undefined, 'yes']) {
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command: 'hello',
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					originHost: 'laptop.local',
+					automated,
+				});
+			}
+			await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalledTimes(3));
+			const calls = vi.mocked(callbacks.enqueueCommand).mock.calls;
+			expect(calls.map((call) => call[14])).toEqual([true, undefined, undefined]);
+		});
+
 		// Parity R19: the resend of a message this tab already answered (the client lost track of
 		// the turn: a cut link, a restart) never runs again, as a headless host refuses it.
 		describe('the resend of a message the tab already answered (entryId, R19)', () => {
@@ -4124,6 +4166,7 @@ describe('WebSocketMessageHandler', () => {
 					'shell-command',
 					'message-pins',
 					'agent-run-settings',
+					'goal-verify',
 				],
 			});
 		});
@@ -6666,6 +6709,48 @@ describe('WebSocketMessageHandler', () => {
 
 			expect(callbacks.updateGroup).not.toHaveBeenCalled();
 			if (expectedMessage) expect(payload.message).toContain(expectedMessage);
+		});
+	});
+
+	describe('launch_goal_run verify command', () => {
+		const launch = (extra: Record<string, unknown>) =>
+			handler.handleMessage(client, {
+				type: 'launch_goal_run',
+				sessionId: 'session-1',
+				goal: 'ship it',
+				...extra,
+			});
+		const replies = () =>
+			vi.mocked(client.socket.send).mock.calls.map((call) => JSON.parse(String(call[0])));
+		let launchGoalRun: ReturnType<typeof vi.fn>;
+
+		beforeEach(() => {
+			launchGoalRun = vi.fn().mockResolvedValue({ success: true, tabId: 't' });
+			handler.setCallbacks({ ...callbacks, launchGoalRun });
+		});
+
+		it('passes it on trimmed and echoes it, so the caller knows it is enforced', async () => {
+			launch({ verifyCommand: ' npm test ' });
+			expect(launchGoalRun).toHaveBeenCalledWith(
+				'session-1',
+				expect.objectContaining({ verifyCommand: 'npm test' })
+			);
+			await vi.waitFor(() =>
+				expect(replies()).toContainEqual(
+					expect.objectContaining({ type: 'launch_goal_run_result', verifyCommand: 'npm test' })
+				)
+			);
+		});
+
+		it('adds nothing to a launch without one', () => {
+			launch({});
+			expect(launchGoalRun.mock.calls[0][1]).not.toHaveProperty('verifyCommand');
+		});
+
+		it.each([42, 'a\nb'])('refuses %j', (verifyCommand) => {
+			launch({ verifyCommand });
+			expect(launchGoalRun).not.toHaveBeenCalled();
+			expect(replies()[0].type).toBe('error');
 		});
 	});
 });

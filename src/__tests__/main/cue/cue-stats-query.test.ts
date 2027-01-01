@@ -522,6 +522,38 @@ describe('cue-stats-query - getCueStatsAggregation', () => {
 			expect(result.totals.totalCacheCreationTokens).toBe(2);
 		});
 
+		it('counts the same input for a Copilot run saved before and after its writes were split out', async () => {
+			const createdAt = Date.now() - 60 * 60 * 1000;
+			const usage = { outputTokens: 50, cacheReadInputTokens: 200, cacheCreationInputTokens: 300 };
+			const runs = {
+				before: { ...usage, inputTokens: 1000 },
+				after: { ...usage, inputTokens: 700, inputCacheWriteTokens: 300 },
+				// More written over the turn than the window held at its end.
+				capped: { ...usage, inputTokens: 900, inputCacheWriteTokens: 100 },
+			};
+			mockAgentTypes.set('s-copilot', 'copilot-cli');
+			for (const [id, stream] of Object.entries(runs)) {
+				mockEvents.push(
+					makeEvent({
+						id,
+						sessionId: 's-copilot',
+						createdAt,
+						completedAt: createdAt + 1000,
+						streamUsageJson: JSON.stringify(stream),
+					})
+				);
+			}
+
+			const result = await getCueStatsAggregation('day');
+
+			expect(result.totals.totalInputTokens).toBe(3000);
+			expect(result.totals.totalCacheCreationTokens).toBe(900);
+			expect(result.timeSeries.reduce((sum, b) => sum + b.inputTokens, 0)).toBe(3000);
+			expect(result.slowestRuns.map((r) => r.tokens)).toEqual([1050, 1050, 1050]);
+			const nodes = result.chains.flatMap((chain) => chain.nodes);
+			expect(nodes.map((n) => n.inputTokens)).toEqual([1000, 1000, 1000]);
+		});
+
 		it('prefers a non-zero on-disk summary over the stream fallback', async () => {
 			mockEvents = [
 				makeEvent({
@@ -963,6 +995,34 @@ describe('cue-stats-query - getCueStatsAggregation', () => {
 			expect(result.totals.timedRunCount).toBe(1);
 			expect(result.durationPercentiles.count).toBe(1);
 			expect(result.durationPercentiles.max).toBe(5_000);
+		});
+	});
+
+	it('counts the input Codex reported, cache writes included, in every total', async () => {
+		const createdAt = Date.now() - 60 * 60 * 1000;
+		for (const [id, agentType] of [
+			['s-codex', 'codex'],
+			['s-claude', 'claude-code'],
+		]) {
+			mockEvents.push(makeEvent({ id, sessionId: id, createdAt, completedAt: createdAt + 1000 }));
+			mockSummaries.set(
+				sessionTokenLookupKey(id, id),
+				makeSummary({ sessionId: id, agentType, inputTokens: 700, cacheCreationTokens: 300 })
+			);
+		}
+
+		const result = await getCueStatsAggregation('day');
+
+		expect(result.totals.totalInputTokens).toBe(1000 + 700);
+		expect(result.timeSeries.reduce((sum, b) => sum + b.inputTokens, 0)).toBe(1000 + 700);
+		expect(Object.fromEntries(result.slowestRuns.map((r) => [r.eventId, r.tokens]))).toEqual({
+			's-codex': 1050,
+			's-claude': 750,
+		});
+		const nodes = result.chains.flatMap((chain) => chain.nodes);
+		expect(Object.fromEntries(nodes.map((n) => [n.eventId, n.inputTokens]))).toEqual({
+			's-codex': 1000,
+			's-claude': 700,
 		});
 	});
 

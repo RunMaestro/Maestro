@@ -7,6 +7,7 @@ import {
 	ensureConsultTab,
 	releaseConsultTab,
 	sendCrossAgentRequest,
+	applyCrossAgentChunk,
 } from '../../../renderer/hooks/agent/useCrossAgentDispatch';
 import { useCrossAgentInFlightStore } from '../../../renderer/stores/crossAgentInFlightStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -16,10 +17,12 @@ import {
 	getNavigableTabs,
 	revealAiTab,
 } from '../../../renderer/utils/tabHelpers';
+import { switchTabProvider } from '../../../renderer/utils/providerTabSessions';
 import { createMockSession } from '../../helpers/mockSession';
 import type { CrossAgentResponseChunk } from '../../../shared/crossAgentTypes';
 import { REMOTE_ASKER_SESSION_PREFIX } from '../../../shared/crossAgentTypes';
 import { MAX_CONSULT_TABS_PER_AGENT } from '../../../shared/maestro-lib/agents/rules';
+import type { ToolType } from '../../../shared/types';
 
 /**
  * Isolated tests for the pure chunk-accumulation logic behind
@@ -714,5 +717,132 @@ describe('sendCrossAgentRequest consult tab naming', () => {
 
 		expect(consultTab().name).toBe('Typed By User');
 		expect(consultTab().isGeneratingName).toBe(false);
+	});
+});
+
+describe('applyCrossAgentChunk consult session id across a provider switch', () => {
+	let requestCount: number;
+	const send = vi.fn();
+	const addHistory = vi.fn();
+	const spawnSynopsis = vi.fn();
+
+	beforeEach(() => {
+		requestCount = 0;
+		addHistory.mockReset().mockResolvedValue(true);
+		spawnSynopsis.mockReset().mockResolvedValue({ success: false });
+		send.mockReset();
+		// A distinct id per request: finished ids are remembered module-wide.
+		send.mockImplementation(async () => ({ requestId: `req-switch-${++requestCount}` }));
+		useSettingsStore.setState({ automaticTabNamingEnabled: false } as never);
+		useCrossAgentInFlightStore.setState({ requests: {} });
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'target', name: 'Maestro', toolType: 'claude-code' }),
+				createMockSession({ id: 'src', name: 'Scratch' }),
+			],
+		} as never);
+		(globalThis as unknown as { window: Record<string, unknown> }).window.maestro = {
+			crossAgent: {
+				send,
+			},
+			history: { add: addHistory },
+			logger: { log: vi.fn() },
+		} as never;
+	});
+
+	const target = () => useSessionStore.getState().sessions.find((s) => s.id === 'target')!;
+	const consultTab = () => target().aiTabs.find((t) => t.consultOrigin)!;
+
+	/** Send a consult and return the session id it asked the target to resume. */
+	const ask = async (): Promise<string | undefined> => {
+		await sendCrossAgentRequest({
+			sourceSessionId: 'src',
+			sourceAgentName: 'Scratch',
+			sourceTabId: 'src-tab',
+			sourceLogs: [],
+			targetSessionId: 'target',
+			userPrompt: 'what is the status?',
+		});
+		return send.mock.lastCall![0].resumeAgentSessionId;
+	};
+
+	const answer = (targetToolType: ToolType, targetAgentSessionId: string) =>
+		applyCrossAgentChunk(
+			chunk({
+				requestId: `req-switch-${requestCount}`,
+				sourceSessionId: 'src',
+				sourceTabId: 'src-tab',
+				targetSessionId: 'target',
+				targetTabId: consultTab().id,
+				targetToolType,
+				targetAgentSessionId,
+				chunk: 'All green.',
+				done: true,
+			}),
+			spawnSynopsis
+		);
+
+	/** What useSessionLifecycle does to the agent when its provider changes. */
+	const switchProvider = (toolType: ToolType) =>
+		useSessionStore.setState({
+			sessions: useSessionStore.getState().sessions.map((s) =>
+				s.id === 'target'
+					? {
+							...s,
+							toolType,
+							aiTabs: s.aiTabs.map((t) => switchTabProvider(t, s.toolType, toolType)),
+						}
+					: s
+			),
+		} as never);
+
+	it('stores the id on the provider that ran the consult when the target switched mid-consult', async () => {
+		await ask();
+		switchProvider('antigravity');
+		answer('claude-code', 'claude-session');
+
+		expect(consultTab().logs.at(-1)!.text).toBe('All green.');
+		expect(consultTab().agentSessionId).toBeNull();
+		expect(consultTab().providerSessions?.['claude-code']?.agentSessionId).toBe('claude-session');
+
+		// The new provider starts fresh, and its own id does not displace the parked one.
+		expect(await ask()).toBeUndefined();
+		answer('antigravity', 'antigravity-session');
+		expect(await ask()).toBe('antigravity-session');
+
+		switchProvider('claude-code');
+		expect(await ask()).toBe('claude-session');
+	});
+
+	it('starts the repeat consult fresh when the target switched while idle', async () => {
+		await ask();
+		answer('claude-code', 'claude-session');
+		expect(consultTab().agentSessionId).toBe('claude-session');
+
+		switchProvider('antigravity');
+		expect(await ask()).toBeUndefined();
+
+		switchProvider('claude-code');
+		expect(await ask()).toBe('claude-session');
+	});
+
+	it('keeps the raw answer instead of summarizing it when the target switched mid-consult', async () => {
+		await ask();
+		switchProvider('antigravity');
+		answer('claude-code', 'claude-session');
+
+		// The new provider cannot resume the session that holds the answer.
+		expect(spawnSynopsis).not.toHaveBeenCalled();
+		expect(addHistory).toHaveBeenCalledTimes(1);
+		expect(addHistory.mock.calls[0][0].fullResponse).toBe('All green.');
+	});
+
+	it('summarizes the answer on the provider that ran the consult when it did not change', async () => {
+		await ask();
+		answer('claude-code', 'claude-session');
+
+		expect(spawnSynopsis).toHaveBeenCalledTimes(1);
+		expect(spawnSynopsis.mock.calls[0][2]).toBe('claude-session');
+		expect(spawnSynopsis.mock.calls[0][4]).toBe('claude-code');
 	});
 });

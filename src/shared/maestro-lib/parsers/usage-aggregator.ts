@@ -13,6 +13,7 @@ import {
 	FALLBACK_CONTEXT_WINDOW,
 	getContextWindowForAgent,
 } from '../../agentConstants';
+import { reportedInputTokens } from '../../modelUsage';
 import { getCapabilitySnapshot } from '../host';
 
 // Re-export for consumers that import from this module. The local import
@@ -55,13 +56,17 @@ export interface ModelStats {
 export function calculateContextTokens(
 	stats: Pick<
 		UsageStats,
-		'inputTokens' | 'outputTokens' | 'cacheReadInputTokens' | 'cacheCreationInputTokens'
+		| 'inputTokens'
+		| 'outputTokens'
+		| 'cacheReadInputTokens'
+		| 'cacheCreationInputTokens'
+		| 'inputCacheWriteTokens'
 	>,
 	agentId?: ToolType
 ): number {
 	// OpenAI models have combined input+output context limits
 	if (agentId && COMBINED_CONTEXT_AGENTS.has(agentId)) {
-		return stats.inputTokens + (stats.cacheCreationInputTokens || 0) + stats.outputTokens;
+		return reportedInputTokens(stats) + stats.outputTokens;
 	}
 
 	// Claude models: total input = uncached + cache-hit + newly-cached
@@ -96,6 +101,7 @@ export function estimateContextUsage(
 		| 'outputTokens'
 		| 'cacheReadInputTokens'
 		| 'cacheCreationInputTokens'
+		| 'inputCacheWriteTokens'
 		| 'contextWindow'
 	>,
 	agentId?: ToolType,

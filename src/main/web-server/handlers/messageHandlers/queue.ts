@@ -312,10 +312,14 @@ export function handleEnqueueCommand(
 		// headless host does, so the client's kept bubble and the host's copy are one entry.
 		if (entryId || originHost) enqueueArgs.push(entryId);
 		if (originHost) enqueueArgs.push(originHost);
+		if (originHost && message.automated === true) enqueueArgs.push(true);
 
 		enqueueCommand(...enqueueArgs)
 			.then((result) => {
 				if (!result.success) cancelArmedCallback();
+				else if (enqueueCallbackId && result.queued && result.itemId) {
+					getDispatchCallbackRegistry()?.bindQueuedItem(enqueueCallbackId, result.itemId);
+				}
 				ctx.send(client, {
 					type: 'enqueue_command_result',
 					success: result.success,

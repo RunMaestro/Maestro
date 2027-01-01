@@ -7160,6 +7160,79 @@ describe('persistence IPC handlers', () => {
 			expect(lastSavedSessions()[0].aiTabs[0]).toMatchObject({ state: 'idle' });
 		});
 
+		// A raw save while a closed tab was still working stored that tab's busy copy. No tracked save
+		// removed it, and the next launch listed the finished turn as running.
+		it('never stores a closed tab for its turn, and drops one an earlier save left', async () => {
+			const open = { id: 'open', state: 'idle' };
+			const parked = { id: 'parked', state: 'busy', thinkingStartTime: 1_798_529_059_000 };
+			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
+			await invoke(
+				'sessions:setMany',
+				[makeSession({ aiTabs: [open], orphanedThinkingTabs: [parked] })],
+				[]
+			);
+			expect(lastSavedSessions()[0].orphanedThinkingTabs).toBeUndefined();
+
+			mockSessionsStore.get.mockReturnValue([
+				makeSession({ aiTabs: [open], orphanedThinkingTabs: [parked] }),
+			]);
+			const baseline = makeSession({ aiTabs: [open] });
+			await invoke('sessions:setMany', [{ ...baseline, name: 'Renamed' }], [], [baseline]);
+			expect(lastSavedSessions()[0].name).toBe('Renamed');
+			expect(lastSavedSessions()[0].orphanedThinkingTabs).toBeUndefined();
+		});
+
+		it('keeps the rows only the parked copy of an open tab received', async () => {
+			const row = (id: string) => ({ id, timestamp: 1, source: 'stdout', text: id });
+			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
+			await invoke(
+				'sessions:setMany',
+				[
+					makeSession({
+						aiTabs: [{ id: 'dup', state: 'idle', logs: [row('asked')] }],
+						orphanedThinkingTabs: [
+							{
+								id: 'dup',
+								state: 'busy',
+								thinkingStartTime: 5,
+								agentSessionId: 'conversation',
+								logs: [row('asked'), row('reply')],
+							},
+						],
+					}),
+				],
+				[]
+			);
+			const [saved] = lastSavedSessions();
+			expect(saved.orphanedThinkingTabs).toBeUndefined();
+			expect(saved.aiTabs).toHaveLength(1);
+			expect(saved.aiTabs[0]).toMatchObject({
+				state: 'idle',
+				thinkingStartTime: undefined,
+				agentSessionId: 'conversation',
+				logs: [row('asked'), row('reply')],
+			});
+		});
+
+		it('stores a closed tab at rest while a queued message still needs it', async () => {
+			const item = { id: 'item', type: 'message', text: 'next', tabId: 'parked' };
+			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
+			await invoke(
+				'sessions:setMany',
+				[
+					makeSession({
+						aiTabs: [{ id: 'open', state: 'idle' }],
+						orphanedThinkingTabs: [{ id: 'parked', state: 'busy', thinkingStartTime: 5 }],
+						executionQueue: [item],
+					}),
+				],
+				[]
+			);
+			expect(lastSavedSessions()[0].orphanedThinkingTabs).toEqual([
+				{ id: 'parked', state: 'idle', thinkingStartTime: undefined },
+			]);
+		});
+
 		// FedTest: a setting changed mid-turn saved the live agent as `busy`. Its tabs were reset, the
 		// agent was not, and the move to its host was refused as busy long after the turn ended.
 		it('never stores an agent mid-turn, and heals a busy agent an earlier save left', async () => {
@@ -7424,6 +7497,7 @@ describe('persistence IPC handlers', () => {
 					getActiveSessionId: () => disk.get('activeSessionId'),
 					setActiveSessionId: (id) => disk.set('activeSessionId', id),
 					getSupervisor: () => supervisor,
+					getNewTabSettings: () => ({}),
 				});
 				const owner = makeWindow(42) as unknown as BrowserWindow;
 				registerPersistenceHandlers({

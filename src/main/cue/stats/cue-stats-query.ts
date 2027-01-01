@@ -70,6 +70,7 @@ import {
 	type CueTimeBucket,
 	type CueTriggerTypeOption,
 } from '../../../shared/cue-stats-types';
+import { storedReportedInputTokens } from '../../../shared/modelUsage';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -328,7 +329,7 @@ function buildTimeSeries(
 		if (isFailure) bucket.failureCount += 1;
 		const tokens = tokensByEvent.get(event.id) ?? null;
 		if (tokens) {
-			bucket.inputTokens += tokens.inputTokens;
+			bucket.inputTokens += storedReportedInputTokens(tokens.agentType, tokens);
 			bucket.outputTokens += tokens.outputTokens;
 		}
 	}
@@ -399,7 +400,7 @@ function buildChains(
 				status: event.status,
 				startedAtMs: event.createdAt,
 				durationMs: computeDuration(event),
-				inputTokens: tokens?.inputTokens ?? 0,
+				inputTokens: storedReportedInputTokens(tokens?.agentType, tokens),
 				outputTokens: tokens?.outputTokens ?? 0,
 				costUsd: tokens?.costUsd ?? null,
 			});
@@ -478,7 +479,9 @@ function buildSlowestRuns(
 			status: event.status,
 			startedAtMs: event.createdAt,
 			durationMs,
-			tokens: tokens ? tokens.inputTokens + tokens.outputTokens : 0,
+			tokens: tokens
+				? storedReportedInputTokens(tokens.agentType, tokens) + tokens.outputTokens
+				: 0,
 		};
 	});
 	for (const { slowest } of profiles) {

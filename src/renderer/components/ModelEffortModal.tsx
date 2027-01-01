@@ -83,6 +83,7 @@ import { useTabStore } from '../stores/tabStore';
 import { useCodexDaybreak, useDaybreakSwitch } from '../hooks/agent/useCodexDaybreak';
 import { pickTabModel } from '../services/codexDaybreak';
 import { DaybreakModelMark, DaybreakSwitchRow } from './shared/CodexDaybreak';
+import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
 import { Keycap } from './ui/Keycap';
 import { ShortcutKeys } from './ui/ShortcutKeys';
 import { EscCloseButton } from './ui/EscCloseButton';
@@ -266,7 +267,12 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		effortStatus,
 		refreshModels,
 		refreshingModels,
-	} = useAgentModelEffortOptions(agentId, discoveryContext, activeSession);
+	} = useAgentModelEffortOptions(agentId, discoveryContext, activeSession, {
+		// The highlighted model, so the levels follow it before it is applied.
+		model: (pickedModel ?? tab?.customModel) || activeSession?.customModel,
+		// A level kept from the old model must not follow the user to a new one.
+		effort: pickedModel === null ? tab?.customEffort || activeSession?.customEffort : undefined,
+	});
 	const manualGrokOptions = agentId === 'grok';
 	const { model: currentModel, effort: currentEffort } = shownModelEffort(
 		agentId,
@@ -377,20 +383,34 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	const handleConfirm = useCallback(
 		(overrides?: { model?: string; effort?: string }) => {
 			if (!tab) return;
-			pickTabModel(tabId, overrides?.model ?? selectedModel, daybreak, draftDaybreak?.on);
-			if (manualGrokOptions || effortOptions.length > 0) {
-				const { setTabEffort } = useTabStore.getState();
+			const model = overrides?.model ?? selectedModel;
+			pickTabModel(tabId, model, daybreak, draftDaybreak?.on);
+			const { setTabEffort } = useTabStore.getState();
+			if (hasPerModelEffort(agentId)) {
+				// Write only a level the user picked here and the committed model is
+				// known to list ('' clears, which fits any model). Otherwise the saved
+				// level stays: turns leave it off while the model does not list it, and
+				// it applies again when the user goes back to a model that does.
+				const picked = overrides?.effort ?? pickedEffort;
+				const listed = loaded && model === selectedModel && effortOptions.includes(picked ?? '');
+				if (picked === '' || (picked !== null && listed)) {
+					setTabEffort(tabId, picked || undefined);
+				}
+			} else if (manualGrokOptions || effortOptions.length > 0) {
 				setTabEffort(tabId, (overrides?.effort ?? selectedEffort) || undefined);
 			}
 			onClose();
 		},
 		[
+			agentId,
 			tab,
 			tabId,
 			selectedModel,
 			selectedEffort,
+			pickedEffort,
 			manualGrokOptions,
-			effortOptions.length,
+			effortOptions,
+			loaded,
 			daybreak,
 			draftDaybreak,
 			onClose,

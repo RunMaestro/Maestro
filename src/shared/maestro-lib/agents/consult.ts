@@ -24,6 +24,8 @@
  *   on the target, one per (source, source tab). When it was consulted before, the caller
  *   forwards that tab's captured provider session id as `resumeAgentSessionId`, so the target
  *   remembers earlier consults while the forwarded transcript supplies the latest context.
+ * - Requests that share a consult tab share one provider conversation, so those run one at a
+ *   time. Requests on different consult tabs run concurrently.
  * - Non-blocking by contract: `start` resolves once the spawn is under way; the answer arrives
  *   later through `onChunk`.
  */
@@ -38,6 +40,7 @@ import type { GroupChatSpawn } from '../groupchat/types';
 import { captureException, logger } from '../host';
 import { applyAgentConfigOverrides, buildAgentArgs, inheritedSpawnEnv } from '../launch/agent-args';
 import { MAESTRO_P_WORKSPACE_UNTRUSTED_EXIT_CODE } from '../launch/interactive-mode';
+import { withEffortSupport } from '../launch/opencode-effort';
 import type { SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
 import type { AgentConfig } from '../providers/definitions';
 import { buildCrossAgentPrompt } from './consult-prompt';
@@ -214,8 +217,45 @@ interface ActiveConsult {
 	cancel: () => void;
 }
 
+/**
+ * The unfinished consults on one consult tab. They all resume the same provider
+ * conversation, so running them side by side loads that conversation once per
+ * process (six of them took 15 GB in #2540) and lets each run write to it blind
+ * to the others.
+ */
+interface ConsultThread {
+	/** Resolves once every consult that joined so far has finished. */
+	tail: Promise<void>;
+	/** Consults running or waiting. */
+	unfinished: number;
+	/** The provider session the last successful consult here ended on. */
+	agentSessionId?: string;
+}
+
+/** A chunk for this request with the fields every chunk shares filled in. */
+function buildChunk(
+	request: CrossAgentRequest,
+	target: CrossAgentTargetSession | null,
+	overrides: Partial<CrossAgentResponseChunk>
+): CrossAgentResponseChunk {
+	return {
+		requestId: request.requestId,
+		sourceSessionId: request.sourceSessionId,
+		sourceTabId: request.sourceTabId,
+		targetSessionId: request.targetSessionId,
+		targetTabId: request.targetTabId,
+		// Fall back to the raw id when the session can't be resolved.
+		targetAgentName: target?.name ?? request.targetSessionId,
+		targetToolType: (target?.toolType ?? 'claude-code') as ToolType,
+		chunk: '',
+		done: false,
+		...overrides,
+	};
+}
+
 export function createConsultService() {
 	const activeConsults = new Map<string, ActiveConsult>();
+	const consultThreads = new Map<string, ConsultThread>();
 
 	/**
 	 * Stop every consult the given source agent still has in flight.
@@ -268,14 +308,135 @@ export function createConsultService() {
 	}
 
 	/**
-	 * Dispatch a cross-agent request to the target agent without blocking the caller. Response
-	 * text is reported through `opts.onChunk`; the promise resolves once the spawn has been
-	 * initiated (or an error chunk emitted).
+	 * Wait behind the earlier consults on this tab. Resolves true when it is this
+	 * request's turn, or false when Stop or `startBefore` ended it first, after
+	 * emitting its terminal chunk.
+	 */
+	function waitForTurn(
+		request: CrossAgentRequest,
+		opts: ConsultStartOptions,
+		earlier: Promise<void>
+	): Promise<boolean> {
+		return new Promise((resolve) => {
+			let settled = false;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const settle = (isTurn: boolean): boolean => {
+				if (settled) return false;
+				settled = true;
+				clearTimeout(timer);
+				activeConsults.delete(request.requestId);
+				resolve(isTurn);
+				return true;
+			};
+			const giveUp = (reason: (targetName: string) => Partial<CrossAgentResponseChunk>): void => {
+				if (!settle(false)) return;
+				opts.onNotStarted?.();
+				const target = opts.getTargetSession(request.targetSessionId);
+				const name = target?.name ?? request.targetSessionId;
+				opts.onChunk(buildChunk(request, target, { done: true, ...reason(name) }));
+			};
+
+			activeConsults.set(request.requestId, {
+				sourceSessionId: request.sourceSessionId,
+				sourceTabId: request.sourceTabId,
+				targetSessionId: request.targetSessionId,
+				cancel: () => giveUp(() => ({ canceled: true })),
+			});
+			const { startBefore } = request;
+			const expire = (): void =>
+				giveUp((name) => ({
+					error: `${name} was not asked: an earlier consult ran past the time limit of this one.`,
+				}));
+			if (startBefore !== undefined) {
+				timer = setTimeout(expire, Math.max(0, startBefore - Date.now()));
+			}
+			// The deadline is checked again here: on a busy event loop the earlier consult
+			// can settle after it, but before the timer has run.
+			void earlier.then(() => {
+				if (startBefore !== undefined && Date.now() >= startBefore) expire();
+				else settle(true);
+			});
+		});
+	}
+
+	/**
+	 * Dispatch a cross-agent request, one at a time per consult tab. The promise
+	 * resolves once the consult was started or ended without starting, which for a
+	 * request that has to wait is after the earlier consults on its tab finished.
+	 */
+	async function start(request: CrossAgentRequest, opts: ConsultStartOptions): Promise<void> {
+		if (!request.targetTabId) return runConsult(request, opts);
+
+		const key = `${request.targetSessionId}\u0000${request.targetTabId}`;
+		const thread = consultThreads.get(key) ?? { tail: Promise.resolve(), unfinished: 0 };
+		consultThreads.set(key, thread);
+
+		const earlier = thread.tail;
+		const mustWait = thread.unfinished > 0;
+		let markFinished!: () => void;
+		const finished = new Promise<void>((resolve) => {
+			markFinished = resolve;
+		});
+		thread.tail = earlier.then(() => finished);
+		thread.unfinished += 1;
+
+		let left = false;
+		const leave = (): void => {
+			if (left) return;
+			left = true;
+			thread.unfinished -= 1;
+			if (thread.unfinished === 0) consultThreads.delete(key);
+			markFinished();
+		};
+
+		try {
+			if (mustWait) {
+				logger.info(`${LOG_CONTEXT} Waiting for an earlier consult on the same tab`, LOG_CONTEXT, {
+					requestId: request.requestId,
+					targetSessionId: request.targetSessionId,
+					unfinished: thread.unfinished,
+				});
+				if (!(await waitForTurn(request, opts, earlier))) {
+					leave();
+					return;
+				}
+			}
+			await runConsult(
+				{
+					...request,
+					// The caller chose the resume id when it sent this. A consult that
+					// finished during the wait may have opened or replaced the session.
+					resumeAgentSessionId: thread.agentSessionId ?? request.resumeAgentSessionId,
+				},
+				{
+					...opts,
+					onChunk: (chunk) => {
+						if (chunk.done && chunk.targetAgentSessionId) {
+							thread.agentSessionId = chunk.targetAgentSessionId;
+						}
+						try {
+							opts.onChunk(chunk);
+						} finally {
+							if (chunk.done) leave();
+						}
+					},
+				}
+			);
+		} catch (err) {
+			leave();
+			throw err;
+		}
+	}
+
+	/**
+	 * Run one consult now, without blocking the caller. Response text is reported through
+	 * `opts.onChunk`; the promise resolves once the spawn has been initiated (or an error
+	 * chunk emitted).
 	 *
 	 * MUST honor SSH: if the target opted into SSH but the config can't be resolved, we surface
 	 * an error chunk instead of silently running locally.
 	 */
-	async function start(request: CrossAgentRequest, opts: ConsultStartOptions): Promise<void> {
+	async function runConsult(request: CrossAgentRequest, opts: ConsultStartOptions): Promise<void> {
 		let runnerEntered = false;
 		let terminalDelivered = false;
 		// Resolve caller ownership outside provider preparation error handling.
@@ -305,18 +466,12 @@ export function createConsultService() {
 			activeConsults.delete(request.requestId);
 			captureException(error, { operation: 'crossAgent:prepare', requestId: request.requestId });
 			if (!runnerEntered) opts.onNotStarted?.();
-			opts.onChunk({
-				requestId: request.requestId,
-				sourceSessionId: request.sourceSessionId,
-				sourceTabId: request.sourceTabId,
-				targetSessionId: request.targetSessionId,
-				targetTabId: request.targetTabId,
-				targetAgentName: target?.name ?? request.targetSessionId,
-				targetToolType: target?.toolType ?? 'claude-code',
-				chunk: '',
-				done: true,
-				error: error instanceof Error ? error.message : String(error),
-			});
+			opts.onChunk(
+				buildChunk(request, target, {
+					done: true,
+					error: error instanceof Error ? error.message : String(error),
+				})
+			);
 		}
 	}
 
@@ -329,20 +484,8 @@ export function createConsultService() {
 
 		const target = getTargetSession(request.targetSessionId);
 
-		// Base fields shared by every chunk we emit for this request. targetToolType / name fall
-		// back to the raw id when the session can't be resolved.
-		const baseChunk = (overrides: Partial<CrossAgentResponseChunk>): CrossAgentResponseChunk => ({
-			requestId: request.requestId,
-			sourceSessionId: request.sourceSessionId,
-			sourceTabId: request.sourceTabId,
-			targetSessionId: request.targetSessionId,
-			targetTabId: request.targetTabId,
-			targetAgentName: target?.name ?? request.targetSessionId,
-			targetToolType: (target?.toolType ?? 'claude-code') as ToolType,
-			chunk: '',
-			done: false,
-			...overrides,
-		});
+		const baseChunk = (overrides: Partial<CrossAgentResponseChunk>): CrossAgentResponseChunk =>
+			buildChunk(request, target, overrides);
 
 		const emitError = (message: string): void => {
 			logger.warn(`${LOG_CONTEXT} ${message}`, LOG_CONTEXT, {
@@ -400,6 +543,23 @@ export function createConsultService() {
 				? { ...baseAgentConfig, contextWindow: target.customContextWindow }
 				: baseAgentConfig;
 
+		// Resolved once: a retry on a fresh session runs the same model and effort.
+		const remote = !!target.sshRemoteConfig?.enabled;
+		const overrides = await withEffortSupport(
+			agent.id,
+			{ command, remote },
+			{
+				agentConfigValues,
+				sessionCustomModel: target.customModel,
+				sessionCustomEffort: target.customEffort,
+				sessionCustomArgs: target.customArgs,
+				sessionCustomEnvVars: target.customEnvVars,
+				sessionCyberAccessProgram: target.cyberAccessProgram,
+				readOnlyMode: !writable,
+				inheritedEnv: inheritedSpawnEnv({ remote }),
+			}
+		);
+
 		// Build args exactly like Group Chat: base args -> batch/json/cwd args -> custom-config
 		// overrides. Read-only (readOnlyMode: true), matching the Group Chat moderator: a consult
 		// answers a question, it does not edit the user's project.
@@ -429,16 +589,7 @@ export function createConsultService() {
 				permissionMode: writable ? 'full' : 'readonly',
 				agentSessionId: resumeAgentSessionId,
 			});
-			return applyAgentConfigOverrides(agent, baseArgs, {
-				agentConfigValues,
-				sessionCustomModel: target.customModel,
-				sessionCustomEffort: target.customEffort,
-				sessionCustomArgs: target.customArgs,
-				sessionCustomEnvVars: target.customEnvVars,
-				sessionCyberAccessProgram: target.cyberAccessProgram,
-				readOnlyMode: !writable,
-				inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
-			});
+			return applyAgentConfigOverrides(agent, baseArgs, overrides);
 		};
 
 		const sessionId = `${CROSS_AGENT_SESSION_PREFIX}${request.requestId}`;

@@ -70,6 +70,8 @@ export interface CrossAgentAskRequest extends RemoteAskerContext {
 	 * transcript is what `@mention` is for.
 	 */
 	withContext?: boolean;
+	/** When the blocked caller stops waiting for the answer (epoch ms). */
+	startBefore?: number;
 }
 
 export interface CrossAgentAskResult {
@@ -188,6 +190,7 @@ export async function runCrossAgentAsk(
 			...(request.transcript ? { contextTranscript: request.transcript } : {}),
 			...(request.handoffAnswer !== undefined ? { handoffAnswer: request.handoffAnswer } : {}),
 			sourceCwd: source?.cwd,
+			startBefore: request.startBefore,
 			onComplete: finish,
 		});
 	});

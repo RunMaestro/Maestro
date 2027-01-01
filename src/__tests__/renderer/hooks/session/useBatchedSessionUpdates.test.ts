@@ -18,6 +18,7 @@ import {
 	useBatchedSessionUpdates,
 } from '../../../../renderer/hooks/session/useBatchedSessionUpdates';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { reportedInputTokens } from '../../../../shared/modelUsage';
 import type { Session, UsageStats } from '../../../../renderer/types';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
@@ -395,5 +396,60 @@ describe('useBatchedSessionUpdates carries the occupancy snapshot on a tab', () 
 			result.current.flushNow();
 		});
 		expect(tabStats()?.absoluteUsage).toEqual(snapshot(3));
+	});
+});
+
+/** Codex counts cache writes inside its input; an agent keeps its totals when it switches. */
+describe('useBatchedSessionUpdates keeps what each provider reported as input', () => {
+	const claude: UsageStats = {
+		inputTokens: 700,
+		outputTokens: 50,
+		cacheReadInputTokens: 0,
+		cacheCreationInputTokens: 300,
+		totalCostUsd: 0,
+		contextWindow: 200_000,
+	};
+	const codex: UsageStats = { ...claude, inputCacheWriteTokens: 300 };
+	const agent = () => useSessionStore.getState().sessions[0];
+	const tabUsage = () => agent().aiTabs[0].usageStats;
+
+	beforeEach(() => {
+		useSessionStore.setState({
+			sessions: [{ id: 's1', aiTabs: [{ id: 't1', logs: [] }] } as unknown as Session],
+		} as never);
+	});
+
+	const report = (tabId: string | null, batches: UsageStats[][]) => {
+		const { result } = renderHook(() => useBatchedSessionUpdates(10_000));
+		for (const batch of batches) {
+			act(() => {
+				for (const usage of batch) result.current.updateUsage('s1', tabId, usage);
+				result.current.flushNow();
+			});
+		}
+	};
+
+	it.each([
+		['in separate updates', [[claude], [codex], [codex]]],
+		['in one update', [[claude, codex, codex]]],
+	])('adds up an agent that ran Claude and then Codex, %s', (_when, batches) => {
+		report(null, batches);
+		expect(reportedInputTokens(agent().usageStats)).toBe(700 + 1000 + 1000);
+	});
+
+	it.each([
+		['in separate updates', [[claude], [codex]]],
+		['in one update', [[claude, codex]]],
+	])('shows the latest turn of a tab, %s', (_when, batches) => {
+		report('t1', batches);
+		expect(reportedInputTokens(tabUsage())).toBe(1000);
+	});
+
+	it('keeps the count across an output-only update and drops it with the next provider', () => {
+		report('t1', [[codex], [{ ...claude, inputTokens: 0, cacheCreationInputTokens: 0 }]]);
+		expect(reportedInputTokens(tabUsage())).toBe(1000);
+
+		report('t1', [[claude]]);
+		expect(reportedInputTokens(tabUsage())).toBe(700);
 	});
 });

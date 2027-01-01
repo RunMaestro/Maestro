@@ -164,6 +164,7 @@ export function createCommandRemoteApi() {
 					withContext?: boolean;
 					sideQuestion?: boolean;
 					targetTabId?: string;
+					startBefore?: number;
 				} & RemoteAskerContext,
 				responseChannel: string
 			) => void

@@ -239,7 +239,8 @@ describe('useRemoteIntegration', () => {
 				turnOverrides?: import('../../../shared/maestro-lib/client/types').TurnOverrides,
 				agentText?: import('../../../shared/maestro-lib/client/types').TurnAgentText,
 				entryId?: string,
-				originHost?: string
+				originHost?: string,
+				automated?: boolean
 		  ) => void)
 		| undefined;
 	let onRemoteSetQueueItemPausedHandler:
@@ -1471,6 +1472,38 @@ describe('useRemoteIntegration', () => {
 				{ type: 'ai', id: 'tab-1' },
 				{ type: 'ai', id: 'tab-2' },
 			]);
+		});
+
+		// A tab closed or snoozed mid-turn in the browser is parked there, and comes back open while the
+		// desktop still has it. The desktop's tab is the one that counts, and its rows load from there.
+		it('drops the parked copy of a tab the desktop still has open', () => {
+			const host = createMockTab({ id: 'host' });
+			const parked = createMockTab({
+				id: 'parked',
+				state: 'busy',
+				thinkingStartTime: 5,
+				logs: [{ id: 'reply', timestamp: 1, source: 'stdout', text: 'par' }],
+			});
+			const gone = createMockTab({ id: 'gone', state: 'busy' });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [host],
+				activeTabId: host.id,
+				orphanedThinkingTabs: [parked, gone],
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: session.id });
+			renderHook(() => useRemoteIntegration(deps));
+			act(() =>
+				onRemoteSelectTabHandler?.(session.id, host.id, [host, createMockTab({ id: 'parked' })])
+			);
+
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === session.id)!;
+			expect(updated.aiTabs.map((tab) => [tab.id, tab.state])).toEqual([
+				['host', 'idle'],
+				['parked', 'idle'],
+			]);
+			expect(updated.deferredContent?.tabIds).toEqual(['parked']);
+			expect(updated.orphanedThinkingTabs?.map((tab) => tab.id)).toEqual(['gone']);
 		});
 
 		it('preserves a client-only active wizard when the host inventory omits it', () => {
@@ -3378,7 +3411,7 @@ describe('useRemoteIntegration', () => {
 		// named (`TurnInput.entryId`), as a headless host does, so the client's kept bubble and the
 		// host's copy are one entry. The agent on the host may itself be local or SSH.
 		describe("a Federation sender's entry id (R26)", () => {
-			const enqueue = (channel: string) =>
+			const enqueue = (channel: string, automated?: boolean) =>
 				act(() => {
 					onRemoteEnqueueCommandHandler?.(
 						'session-1',
@@ -3395,7 +3428,8 @@ describe('useRemoteIntegration', () => {
 						undefined,
 						undefined,
 						'kept-1',
-						'laptop.local'
+						'laptop.local',
+						automated
 					);
 				});
 			const queuedItem = () =>
@@ -3424,6 +3458,12 @@ describe('useRemoteIntegration', () => {
 				expect(queuedItem()).toMatchObject({ entryId: 'kept-1', originHost: 'laptop.local' });
 				// A person typed it on the other computer.
 				expect(queuedItem()?.automated).toBeUndefined();
+			});
+
+			it('marks a dispatch from the other computer, and still names that computer', () => {
+				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
+				enqueue('chan-dispatched-busy', true);
+				expect(queuedItem()).toMatchObject({ automated: true, originHost: 'laptop.local' });
 			});
 		});
 
@@ -6795,6 +6835,9 @@ describe('useRemoteIntegration', () => {
 				const local = useSessionStore.getState().sessions[0].executionQueue;
 				expect(local.map((item) => item.text)).toEqual(mode === 'hosted' ? [] : ['later']);
 				expect(hostSends()).toHaveLength(mode === 'hosted' ? 1 : 0);
+				// `dispatch --queue`: nobody typed it, here or on the host.
+				const [sent] = mode === 'hosted' ? hostSends().map(([, , action]) => action) : local;
+				expect(sent.automated).toBe(true);
 			}
 		);
 

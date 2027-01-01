@@ -59,7 +59,7 @@ describe('messages a headless host left waiting', () => {
 
 	it('go behind what the agent already has queued, and the file goes', () => {
 		leave([
-			{ item: item('m1', { originHost: 'laptop' }) },
+			{ item: item('m1', { originHost: 'laptop', automated: true }) },
 			{ item: item('m2', { text: '/ship now' }) },
 		]);
 		run();
@@ -69,9 +69,11 @@ describe('messages a headless host left waiting', () => {
 			text: 'text m1',
 			timestamp: 5,
 			originHost: 'laptop',
+			automated: true,
 			turnSettings: { model: 'opus' },
 		});
 		expect(queue()[2]).toMatchObject({ type: 'command', command: '/ship', commandArgs: 'now' });
+		expect(queue()[2]).not.toHaveProperty('automated');
 		expect(fs.existsSync(file())).toBe(false);
 	});
 

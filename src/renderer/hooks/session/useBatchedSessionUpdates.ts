@@ -21,6 +21,7 @@ import { updateChatTabs } from '../../utils/tabHelpers';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
 import { generateId } from '../../utils/ids';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
+import { sumInputCacheWrites } from '../../../shared/usageStats';
 import { drainThinkingForTab } from '../agent/internal/useAgentThinkingListener';
 
 // Default flush interval in milliseconds: the one cadence every streaming reply is drawn at, a
@@ -436,6 +437,7 @@ export function useBatchedSessionUpdates(
 									cacheCreationInputTokens:
 										(existing?.cacheCreationInputTokens || 0) +
 										sessionUsageDelta.cacheCreationInputTokens,
+									...sumInputCacheWrites(existing, sessionUsageDelta),
 									totalCostUsd: (existing?.totalCostUsd || 0) + sessionUsageDelta.totalCostUsd,
 									reasoningTokens:
 										(existing?.reasoningTokens || 0) + (sessionUsageDelta.reasoningTokens || 0),
@@ -501,6 +503,7 @@ export function useBatchedSessionUpdates(
 										cacheCreationInputTokens: isOutputOnlyDelta
 											? (existing?.cacheCreationInputTokens ?? 0)
 											: tabUsageDelta.cacheCreationInputTokens,
+										...sumInputCacheWrites(isOutputOnlyDelta ? existing : tabUsageDelta),
 										...mergeContextWindow(tabUsageDelta, existing),
 										outputTokens: tabUsageDelta.outputTokens, // Current (not accumulated)
 										totalCostUsd: (existing?.totalCostUsd || 0) + tabUsageDelta.totalCostUsd,
@@ -711,6 +714,7 @@ export function useBatchedSessionUpdates(
 						inputTokens: usage.inputTokens,
 						cacheReadInputTokens: usage.cacheReadInputTokens,
 						cacheCreationInputTokens: usage.cacheCreationInputTokens,
+						...sumInputCacheWrites(usage),
 						...mergeContextWindow(usage, existing),
 						outputTokens: usage.outputTokens,
 						totalCostUsd: existing.totalCostUsd + usage.totalCostUsd,
@@ -725,6 +729,7 @@ export function useBatchedSessionUpdates(
 						cacheReadInputTokens: existing.cacheReadInputTokens + usage.cacheReadInputTokens,
 						cacheCreationInputTokens:
 							existing.cacheCreationInputTokens + usage.cacheCreationInputTokens,
+						...sumInputCacheWrites(existing, usage),
 						totalCostUsd: existing.totalCostUsd + usage.totalCostUsd,
 						reasoningTokens: (existing.reasoningTokens || 0) + (usage.reasoningTokens || 0),
 						...mergeContextWindow(usage, existing),

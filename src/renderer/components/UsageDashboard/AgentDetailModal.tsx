@@ -163,9 +163,9 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 	const lifetimeUsage = useMemo(() => {
 		const u = session.usageStats;
 		if (!hasUsage(u)) return null;
-		const { costUsd, estimated } = resolveUsageCost(u, session.customModel);
+		const { costUsd, estimated } = resolveUsageCost(u, session.customModel, session.toolType);
 		return { total: sumUsageTokens(u), costUsd, estimated };
-	}, [session.usageStats, session.customModel]);
+	}, [session.usageStats, session.customModel, session.toolType]);
 
 	const sourceSplit = useMemo(() => {
 		if (!events) return null;

@@ -203,7 +203,7 @@ The singleton is lazy-initialized on first call to `getStatsDB()`. The `StatsDB`
 3. WAL mode enablement
 4. Migration execution
 5. Daily backup creation (keeps 7 days)
-6. Weekly VACUUM scheduling (only if DB exceeds 100MB)
+6. Weekly VACUUM scheduling (only if DB exceeds 100MB with free space to give back)
 
 ## Migration System
 
@@ -491,7 +491,8 @@ On startup, the database runs `PRAGMA integrity_check`. If corruption is detecte
 ### VACUUM
 
 - Runs weekly (tracked via `_meta` table `last_vacuum_at` key)
-- Only triggers if database exceeds 100MB
+- Only triggers if database exceeds 100MB and at least a quarter of it is free pages
+  (`VACUUM` rewrites the whole file on the main thread, about a second per 200MB)
 - Logs before/after size and bytes freed
 
 ## Usage Dashboard Components
@@ -634,6 +635,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Where a dashboard time range starts:** `getTimeRangeStart()` in `src/shared/statsTimeRange.ts` (re-exported from `src/main/stats/utils.ts`)
 - **Agent busy time and concurrency per ISO week:** `summarizeAgentActivityWeeks()` in `src/shared/agentActivityWeeks.ts`, fed by `getAgentActivityWeeks()` in `src/main/stats/usage-dashboard-reads.ts`
 - **All-time peaks (busiest token hour, most delegated day):** `readTokenHourPeaks()` in `src/main/stats/token-hour-peaks.ts`, `delegationDayPeaks()` in `src/shared/delegation.ts`, joined by `leaderboardPeaks()` in `src/shared/leaderboardActivity.ts`
+- **Splitting a Copilot usage record's input tokens:** `splitCopilotInput(usage)` in `src/shared/copilotTokenUsage.ts`, priced through `resolveAgentPricing()` in `src/shared/modelPricing.ts`
 - **Live tokens-per-second rate:** `createThroughputTracker()`, `THROUGHPUT_WINDOWS_MS` in `src/shared/throughputRate.ts`
 - **Tokens per second:** `extractClaudeSpeedSamples()`, `computeClaudeTokenSpeed()`, `CodexTokenSpeedTracker`, `StreamCallTimer`, `summarizeTokenSpeed()` in `src/shared/tokenSpeed.ts`; `formatTokensPerSecond()` in `src/shared/formatters.ts`
 - **How fast the whole fleet produces output, as a named level:** `throughputLevelFor()`, `nextThroughputLevel()`, `measureThroughput()`, `mergeThroughputRecords()` in `src/shared/throughputLevels.ts`; `rememberThroughputRecord()` in `src/main/stats/token-speed.ts`; `<ThroughputLevelCard>`
@@ -644,6 +646,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Lifetime usage totals (About's Global Statistics, `stats-lifetime`):** `getLifetimeUsage()` in `src/main/stats/lifetime-usage/lifetime-usage-service.ts`, `summarizeLifetimeUsage()` in `src/main/stats/lifetime-usage/lifetime-summary.ts`, `loadFirstUsedMs()` in `src/main/stats/lifetime-usage/first-used.ts`
 - **Leaderboard standing (About's standing strip, `leaderboard-standing`):** `readLeaderboardStanding()` in `src/main/leaderboard/standing.ts`; `locateLeaderboardStanding()`, `leaderboardStandingWindow()` in `src/shared/leaderboardStanding.ts`
 - **Claude usage older than its transcripts (Claude Code's own counters):** `claudeCounterFileDays()`, `mergeClaudeCounterDays()`, `estimateFromClaudeCounters()` in `src/main/stats/lifetime-usage/claude-usage-counters.ts`
+- **Input tokens for a total of input and output:** `reportedInputTokens(usage)`, `storedReportedInputTokens(agentType, tokens)` in `src/shared/modelUsage.ts`; `sumInputCacheWrites()` in `src/shared/usageStats.ts` (never a bare `inputTokens + outputTokens`)
 
 #### Main process: stores, persistence, platform
 

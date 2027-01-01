@@ -365,14 +365,14 @@ The response echoes the armed callback:
 
 **Semantics**
 
-- **Correlated.** The callback is bound to the `(target agent, target tab)` pair established at dispatch time, and only arms once the dispatched process actually starts. Other tabs of the same agent, and a predecessor turn a `--queue`d dispatch is waiting behind, never trigger it. This is why an explicit `--new-tab` or `--tab` is required.
+- **Correlated.** The callback is bound to the `(target agent, target tab)` pair established at dispatch time, and only arms once the dispatched process actually starts. Other tabs of the same agent, a predecessor turn a `--queue`d dispatch is waiting behind, and other messages queued on the same tab never trigger it. This is why an explicit `--new-tab` or `--tab` is required. One exception: a hosted agent's turns do not say which queued message they run, so there the next turn of that tab triggers the callback, even when it runs another queued message. Use `--new-tab` for a hosted agent when that matters.
 - **Fires exactly once**, on final completion. A second exit is a no-op.
 - **Auto Run aware.** If the dispatched prompt starts an Auto Run, the callback waits for the whole batch, not for task 1. A 6-task run wakes the caller once.
 - **Retry aware.** If the provider refuses the turn for quota or availability and Agent Resilience holds it for a resend, the callback waits for the resend and reports how that went. It reports `failed` only if the retry is stopped or given up, and the callback timeout still applies while it waits.
 - **Carries a handle, not just a slice.** The inlined result is capped at 5000 characters (same as Cue's `{{CUE_SOURCE_OUTPUT}}`); `{{DISPATCH_TARGET_ID}}` and `{{DISPATCH_TAB_ID}}` let the caller read the untruncated transcript with `maestro-cli session show <tabId>`.
 - **Busy-safe delivery.** The wake-up turn goes through the same execution queue `dispatch --queue` uses, so a busy caller gets it on its next idle turn instead of having it dropped or interleaved.
 - **Lands where it was asked for.** The wake-up goes to the tab that ran `dispatch` (or `--callback-tab`). When there is no such tab, because the dispatch came from a Cue or bot run, from your own shell, or the tab was closed meanwhile, it opens a new hidden tab in the caller agent: no chip in the tab strip, no unread mark, no completion toast. The turn is still saved to History and listed in the Notification Center, and opening it from either reveals the tab. An agent error in that tab still raises the agent error dialog. It never lands in whatever tab happens to be active.
-- **Self-cleaning.** Entries live in a main-process registry, never in `cue.yaml`. They expire on timeout and are dropped when the dispatch is rejected. They do not survive a desktop restart.
+- **Self-cleaning.** Entries live in a main-process registry, never in `cue.yaml`. They expire on timeout and are dropped when the dispatch is rejected. A `--queue`d dispatch starts its timeout when its own turn starts, so time spent waiting in line does not count. They do not survive a desktop restart.
 - **Non-blocking.** The dispatching turn ends normally; the callback opens a new turn later.
 - **Shown as a result card.** In the caller's transcript the wake-up is a collapsed card, not the raw prompt: the agent it came from, the exit code, the duration, and Auto Run task counts. Click it to read a short preview of the result, with a link to the source tab for the full transcript. The agent still receives the full prompt. A custom `--callback-prompt` shows as plain text.
 
@@ -804,7 +804,7 @@ For text fields, passing an empty string (for example `--nudge ""`) clears the f
 | `--ssh-remote <id-or-name>`        | SSH remote (ID or name) for remote execution. Use `none` to revert to local. Agent must be stopped                       | -       |
 | `--ssh-cwd <path>`                 | Working directory override on the SSH remote. Agent must be stopped                                                      | -       |
 | `--sync-history-to-remote <bool>`  | Sync history entries to `.maestro/history/` on the remote host                                                           | -       |
-| `--nudge <message>`                | Nudge message appended to every message. Empty string clears                                                             | -       |
+| `--nudge <message>`                | Nudge message appended to every message you type (not to dispatch or automation). Empty string clears                    | -       |
 | `--new-session-message <message>`  | Message prefixed to the first message of new sessions. Empty string clears                                               | -       |
 | `--custom-path <path>`             | Override the agent binary path. Empty string clears                                                                      | -       |
 | `--custom-args <args>`             | Custom CLI arguments. Empty string clears                                                                                | -       |
@@ -834,7 +834,7 @@ The flag table below covers `create-agent`:
 | `-d, --cwd <path>`                | Working directory for the agent (required)                                                                               | -                          |
 | `-t, --type <type>`               | Agent type (claude-code, codex, opencode, factory-droid)                                                                 | `claude-code`              |
 | `-g, --group <id>`                | Group ID to assign the agent to                                                                                          | -                          |
-| `--nudge <message>`               | Nudge message appended to every user message                                                                             | -                          |
+| `--nudge <message>`               | Nudge message appended to every message you type (not to dispatch or automation)                                         | -                          |
 | `--new-session-message <message>` | Message prefixed to first message in new sessions                                                                        | -                          |
 | `--custom-path <path>`            | Custom binary path for the agent CLI                                                                                     | -                          |
 | `--custom-args <args>`            | Custom CLI arguments                                                                                                     | -                          |
@@ -1320,9 +1320,15 @@ Spec-Driven runs (the `playbook` command above) work through a checklist of docu
 # Run until the goal is reached or a deadlock is detected (infinite iterations)
 maestro-cli goal-run <agent-id> "Migrate the settings store from Redux to Zustand and keep all tests green"
 
-# Spell out what "done" looks like (guides the agent; not matched automatically)
-maestro-cli goal-run <agent-id> "Improve test coverage" \
-  --exit-criteria "Done when coverage is above 90% and all tests pass"
+# Make Maestro check the agent's claim: only exit code 0 completes the run
+maestro-cli goal-run <agent-id> "Fix the failing auth tests" --verify "npm run lint && npm test"
+
+# Try that command first. It should fail, because the work is not done yet
+maestro-cli goal-verify <agent-id> "npm run lint && npm test"
+
+# Describe what "done" looks like (guides the agent; Maestro does not enforce it)
+maestro-cli goal-run <agent-id> "Simplify the settings docs" \
+  --exit-criteria "Done when every setting has one short paragraph and an example"
 
 # Cap the number of iterations
 maestro-cli goal-run <agent-id> "Refactor the auth module" --max-iterations 10
@@ -1351,7 +1357,8 @@ maestro-cli goal-run <agent-id> "Migrate the settings store" --visible --wait --
 
 | Option                   | Description                                                                                        | Default       |
 | ------------------------ | -------------------------------------------------------------------------------------------------- | ------------- |
-| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                                              | _(none)_      |
+| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock (guides the agent; not enforced)             | _(none)_      |
+| `--verify <command>`     | Command Maestro runs when the agent says it is done; only exit code 0 completes the run            | _(none)_      |
 | `--max-iterations <n>`   | Cap the number of iterations                                                                       | Infinite      |
 | `--persist <window>`     | Keep the run going whatever the agent reports: `6h`, `12h`, `18h`, or `1d`-`7d` (no iteration cap) | Off           |
 | `--no-history`           | Do not write history entries                                                                       | Writes        |
@@ -1362,9 +1369,28 @@ maestro-cli goal-run <agent-id> "Migrate the settings store" --visible --wait --
 | `--model <model>`        | Model to use for this run only, overriding the agent's configured default                          | Agent default |
 | `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default                      | Agent default |
 
-The run writes an immediate "started" history entry (recording the goal and exit criteria), one entry per iteration, and a final summary with the stop reason and final progress. Goal-Driven runs honor the same per-agent SSH remote and model/effort/args overrides as `playbook`, and refuse to start if the agent is already busy in the desktop app or another CLI instance.
+**Exit criteria guide the agent. The verify command is what Maestro enforces.** Without `--verify`, the run ends when the agent says it is done. With it, Maestro runs the command in the agent's working directory (on the remote host for an SSH agent) each time the agent claims completion. A nonzero exit, a timeout (30 minutes), or a command that cannot start rejects the claim, and the next iteration gets the command, how it failed, and the end of its output. The same failure twice in a row stops the run with the exit reason `verification-failed`. Chain checks with `&&`; the command must be a single line.
 
-**JSON event stream:** `goal_start`, `goal_iteration_start`, `goal_iteration_complete` (carries `progress`, `rationale`, `complete`, `deadlock`), and `goal_complete` (carries `success`, `exitReason`, `finalProgress`, `iterations`).
+**With `--persist`,** a check never ends the run while the window is open. Maestro still runs the command on every completion claim, and the next iteration gets the result: a failure as what to fix, a pass as a base to harden. The same failure twice in a row does not stop the run either. When the window closes, the last check decides: a pass ends the run as `completed`, a failure as `persisted`. If no iteration ever claimed completion, nothing was checked and the run ends as `persisted`. A check that is running when the window closes finishes first (it is bounded by the 30-minute timeout), and its result counts. **Stop** and Ctrl+C still end a running check at once. With `--verify`, a `persisted` run exits `1`, because no check passed at the end. Its `goal_complete` event still says `success: true`, because the run did what the window asked. A script must read the exit code or `exitReason`, not `success`; `exitDetail` says whether the last check failed or nothing was checked.
+
+`goal-verify <agent-id> <command>` runs a command the same way without starting a run. It exits 0 whenever the check was made, pass or fail; with `--json` it prints one `goal_verify_test` line, and `passed` holds the answer. For a hosted agent it runs on the agent's host, in the agent's directory there.
+
+The run writes an immediate "started" history entry (recording the goal, exit criteria, and verify command), one entry per iteration, one per check, and a final summary with the stop reason and final progress. Goal-Driven runs honor the same per-agent SSH remote and model/effort/args overrides as `playbook`, and refuse to start if the agent is already busy in the desktop app or another CLI instance.
+
+**Exit codes:** with `--verify`, a script or CI job can trust the exit code alone. It answers "did the check pass?", while `success` in the `goal_complete` event answers "did the run do what it was asked?", so the two differ for a `persisted` run: trust the exit code. Without it, every ending the run reaches on its own exits `0`, so read `exitReason` in the `goal_complete` event.
+
+| How the run ended                                                                    | With `--verify` | Without `--verify` |
+| ------------------------------------------------------------------------------------ | --------------- | ------------------ |
+| Completed (with `--verify`, the check passed)                                        | `0`             | `0`                |
+| Verification failed                                                                  | `1`             | Does not occur     |
+| Persisted: the `--persist` window closed and the last check failed, or none was made | `1`             | `0`                |
+| Deadlock, stalled, iteration limit, or the safety limit on an infinite run           | `1`             | `0`                |
+| Stopped with Ctrl+C                                                                  | `130`           | `130`              |
+| Could not start (unknown agent, busy agent, bad option), or broke off with an error  | `1`             | `1`                |
+
+`--visible` only starts the run in the desktop app, so there the exit code reports the launch, not how the run ended, with or without `--verify`: `0` when the run started, `3` when Maestro is not running, and `1` when it refused the run or did not answer.
+
+**JSON event stream:** `goal_start`, `goal_iteration_start`, `goal_iteration_complete` (carries `progress`, `rationale`, `complete`, `deadlock`), and `goal_complete` (carries `success`, `exitReason`, `exitDetail`, `finalProgress`, `iterations`). With `--verify`, each completion claim adds `goal_verify_start` (carries `iteration`, `command`) and `goal_verify_complete` (carries `iteration`, `command`, `passed`, `status`, `exitCode`, `durationMs`, `output`). `status` is `passed`, `failed`, `timeout`, or `spawn-error`.
 
 #### Visible runs (`--visible`)
 
@@ -1387,8 +1413,9 @@ use the headless default for CI and scripting.
 fallback is invisible in exactly the surface you were pointing at. Other stable
 failure codes: `AGENT_BUSY` (the agent already has an Auto Run going - pass
 `--wait` to queue instead), `AUTO_RUN_DISABLED`, `SESSION_NOT_FOUND`,
-`LAUNCH_TIMEOUT`, and `UNSUPPORTED_COMMAND` (the desktop app is an older build
-than the CLI - rebuild and restart it).
+`LAUNCH_TIMEOUT`, `UNSUPPORTED_COMMAND` (the desktop app is an older build
+than the CLI - rebuild and restart it), and `VERIFY_UNSUPPORTED` (that older
+build ignores `--verify`, so the CLI tries to stop the run it started; if that fails, the error gives the command to stop it).
 
 With `--json`, a successful launch emits a single `visible_launch` event:
 
@@ -3284,6 +3311,9 @@ maestro-cli director-notes history --filter user -l 50
 
 # Search the whole lookback window (same match as the app's search box)
 maestro-cli director-notes history --search persona -d 30
+
+# Only the agents in these Left Bar groups (name or ID, or "ungrouped")
+maestro-cli director-notes history --group infra research
 
 # Markdown output for piping into a doc
 maestro-cli director-notes history -f markdown -d 1

@@ -72,8 +72,14 @@ export function createPianolaApi() {
 			ipcRenderer.invoke('pianola:set-program-status', programId, status),
 		getAsks: (status?: PianolaAskStatus): Promise<PianolaAsk[]> =>
 			ipcRenderer.invoke('pianola:get-asks', status),
-		resolveAsk: (id: string, option: string, note?: string): Promise<PianolaAsk> =>
-			ipcRenderer.invoke('pianola:resolve-ask', id, option, note),
+		/** `seenUpdatedAt` is the version the user read: a question that changed since is refused. */
+		resolveAsk: (
+			id: string,
+			option: string,
+			note?: string,
+			seenUpdatedAt?: string
+		): Promise<PianolaAsk> =>
+			ipcRenderer.invoke('pianola:resolve-ask', id, option, note, seenUpdatedAt),
 		dismissAsk: (id: string): Promise<PianolaAsk> => ipcRenderer.invoke('pianola:dismiss-ask', id),
 		getBrief: (): Promise<PianolaBrief> => ipcRenderer.invoke('pianola:get-brief'),
 		revisePlanTask: (planId: string, taskId: string, prompt?: string): Promise<PianolaPlan> =>

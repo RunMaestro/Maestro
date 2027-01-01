@@ -332,3 +332,47 @@ describe('Grok scoped usage totals', () => {
 		}
 	});
 });
+
+describe('cache writes taken out of the input', () => {
+	const codex = usage({
+		inputTokens: 700,
+		cacheCreationInputTokens: 300,
+		inputCacheWriteTokens: 300,
+	});
+
+	it('come from the parser, and only when it reports them', () => {
+		const parsed = { inputTokens: 700, outputTokens: 0, cacheCreationTokens: 300 };
+		expect(parsedUsageToStats({ ...parsed, inputCacheWriteTokens: 300 })).toMatchObject({
+			inputCacheWriteTokens: 300,
+		});
+		expect(parsedUsageToStats(parsed)).not.toHaveProperty('inputCacheWriteTokens');
+	});
+
+	it('add up over the steps of several providers', () => {
+		const claude = usage({ inputTokens: 700, cacheCreationInputTokens: 300 });
+		const total = [codex, claude, codex].reduce<UsageStats | undefined>(addUsageStats, undefined);
+
+		expect(total).toMatchObject({ inputTokens: 2100, inputCacheWriteTokens: 600 });
+		expect(addUsageStats(claude, claude)).not.toHaveProperty('inputCacheWriteTokens');
+	});
+
+	it('are subtracted with the rest of a snapshot', () => {
+		const accounting: UsageAccounting = {
+			source: 'runtime-stream',
+			scope: 'process-session',
+			reporting: 'snapshot',
+			cacheReadCounting: 'beside-input',
+			cacheCreationCounting: 'beside-input',
+			completeness: 'complete',
+			childInclusion: 'unknown',
+			childCompleteness: 'unknown',
+			cost: { status: 'unknown' },
+		};
+		const next = { ...addUsageStats(codex, codex), accounting };
+
+		expect(subtractUsageStats(next, { ...codex, accounting })).toMatchObject({
+			inputTokens: 700,
+			inputCacheWriteTokens: 300,
+		});
+	});
+});

@@ -1074,9 +1074,13 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						const pendingTabIds = aiTabs
 							.filter((tab) => deferredTabIds.has(tab.id))
 							.map((tab) => tab.id);
+						// A tab parked here that the desktop still has open is that same tab. Its rows load
+						// from the desktop, so the copy here is dropped, not folded in: it can be behind.
+						const parked = s.orphanedThinkingTabs?.filter((tab) => !hostTabIds.has(tab.id));
 						updatedSession = {
 							...s,
 							aiTabs,
+							orphanedThinkingTabs: parked?.length ? parked : undefined,
 							deferredContent:
 								pendingTabIds.length > 0 || s.deferredContent?.commands
 									? { ...s.deferredContent, tabIds: pendingTabIds }
@@ -1976,15 +1980,19 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// user entry takes it when the item runs, as a headless host writes it.
 				entryId?: string,
 				// The computer the person sent it from: the message and its History entry name it.
-				originHost?: string
+				originHost?: string,
+				// Said only beside `originHost`: a dispatch from another computer.
+				automatedThere?: boolean
 			) => {
+				// Only a Federation sender names the person's computer. The rest is `dispatch`.
+				const automated = automatedThere === true || !originHost;
 				const withAgentText = (item: QueuedItem): QueuedItem => ({
 					...item,
 					...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 					...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 					...(entryId ? { entryId } : {}),
-					// Only a Federation sender names the person's computer. The rest is `dispatch`.
-					...(originHost ? { originHost } : { automated: true }),
+					...(originHost ? { originHost } : {}),
+					...(automated ? { automated: true } : {}),
 				});
 				const reply = (result: {
 					success: boolean;
@@ -2125,6 +2133,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 							...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 							...(originHost ? { originHost } : {}),
+							...(automated ? { automated: true } : {}),
 						});
 						if (!receipt) {
 							reply({

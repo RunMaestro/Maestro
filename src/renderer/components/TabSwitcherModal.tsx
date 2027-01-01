@@ -135,7 +135,7 @@ function getContextPercentage(tab: AITab, agentId?: ToolType): number | null {
 	const { contextWindow } = tab.usageStats;
 	if (!contextWindow || contextWindow === 0) return null;
 	const result = calculateContextDisplay(
-		resolveGaugeTokenStats(tab.usageStats, agentId),
+		resolveGaugeTokenStats(tab.usageStats),
 		contextWindow,
 		agentId
 	);
