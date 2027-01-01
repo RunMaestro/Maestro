@@ -8,12 +8,20 @@
  *
  * A name the record does not hold yet can still be old: every pipeline is, on
  * the first launch with this record, and so is one in a project that was just
- * added. Each name therefore starts from the earliest proof that the pipeline
- * existed: now, the file's last write, or the day of its first recorded run.
+ * added. Each name therefore takes the earliest proof that the pipeline
+ * existed: now, the last write of a file that holds it, or the day of its first
+ * recorded run.
  *
- * Entries are never dropped. A `cue.yaml` that is briefly missing or invalid
- * must not make its pipelines look new again, at the price that a pipeline
- * deleted and built again under the same name keeps its first date.
+ * A rename is read from the subscriptions, whose names never change with the
+ * pipeline's: when a file's subscriptions move to a new name and the old one is
+ * gone from that file, the new name takes the old date. That covers the
+ * Pipeline List, the graph editor, and an edit by hand without any of them
+ * having to report it.
+ *
+ * A date is never dropped because its pipeline is missing: a `cue.yaml` that is
+ * briefly absent or invalid must not make its pipelines look new again. The
+ * price is that a pipeline deleted and built again under the same name keeps
+ * its first date.
  *
  * No Electron imports: the CLI bundles this module to read the record with the
  * desktop app closed.
@@ -33,8 +41,28 @@ const FILE_NAME = 'cue-pipeline-first-seen.json';
 /** Pipeline name to epoch ms. */
 export type PipelineFirstSeen = ReadonlyMap<string, number>;
 
+/** Which recorded runs belong to a set of pipelines. */
+export interface PipelineRunQuery {
+	/** Pipeline name to the names of its subscriptions. */
+	members: ReadonlyMap<string, readonly string[]>;
+	/** Agents those subscriptions run on, for runs recorded without a pipeline. */
+	sessionIds: readonly string[];
+}
+
 /** Start of the first day each pipeline ran, for the names that ever did. */
-export type FirstRunLookup = (pipelineNames: readonly string[]) => PipelineFirstSeen;
+export type FirstRunLookup = (query: PipelineRunQuery) => PipelineFirstSeen;
+
+/** The agent a config was loaded for. */
+export interface PipelineConfigSource {
+	id: string;
+	projectRoot: string;
+}
+
+interface FirstSeenRecord {
+	pipelines: Map<string, number>;
+	/** Project root, then subscription name, to the pipeline it was last seen in. */
+	memberships: Map<string, Map<string, string>>;
+}
 
 function recordPath(): string {
 	return path.join(resolveUserDataDir(), FILE_NAME);
@@ -44,80 +72,165 @@ function isMissingFile(err: unknown): boolean {
 	return (err as NodeJS.ErrnoException).code === 'ENOENT';
 }
 
-/** The whole record. Empty when nothing was recorded yet or the file is unusable. */
-export function loadPipelineFirstSeen(): Map<string, number> {
+function entriesOf(value: unknown): Array<[string, unknown]> {
+	return value && typeof value === 'object' ? Object.entries(value) : [];
+}
+
+/**
+ * Empty when nothing was recorded yet, or when the file is not JSON and so holds
+ * nothing to keep. Any other read failure throws: a caller that took it for an
+ * empty record would save over every date in it.
+ */
+function readRecord(): FirstSeenRecord {
 	const filePath = recordPath();
+	let parsed: { pipelines?: unknown; memberships?: unknown } | null = null;
 	try {
-		const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as {
-			pipelines?: Record<string, unknown>;
-		} | null;
-		return new Map(
-			Object.entries(parsed?.pipelines ?? {}).filter(
+		parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+	} catch (err) {
+		if (err instanceof SyntaxError) {
+			void captureException(err, { filePath, operation: 'cue.readPipelineFirstSeen' });
+		} else if (!isMissingFile(err)) {
+			throw err;
+		}
+	}
+	return {
+		pipelines: new Map(
+			entriesOf(parsed?.pipelines).filter(
 				(entry): entry is [string, number] =>
 					typeof entry[1] === 'number' && Number.isFinite(entry[1])
 			)
-		);
-	} catch (err) {
-		if (!isMissingFile(err)) {
-			void captureException(err, { filePath, operation: 'cue.loadPipelineFirstSeen' });
-		}
-		return new Map();
-	}
+		),
+		memberships: new Map(
+			entriesOf(parsed?.memberships).map(([root, members]) => [
+				root,
+				new Map(
+					entriesOf(members).filter(
+						(entry): entry is [string, string] => typeof entry[1] === 'string'
+					)
+				),
+			])
+		),
+	};
 }
 
-function save(record: PipelineFirstSeen): void {
-	const body = { version: 1, pipelines: Object.fromEntries(record) };
-	atomicWriteFileSync(recordPath(), JSON.stringify(body, null, 2));
+function serialize(record: FirstSeenRecord): string {
+	return JSON.stringify({
+		version: 1,
+		pipelines: Object.fromEntries(record.pipelines),
+		memberships: Object.fromEntries(
+			Array.from(record.memberships, ([root, members]) => [root, Object.fromEntries(members)])
+		),
+	});
+}
+
+/** Every recorded date. Empty when there is none, or the record cannot be read. */
+export function loadPipelineFirstSeen(): PipelineFirstSeen {
+	try {
+		return readRecord().pipelines;
+	} catch (err) {
+		void captureException(err, { operation: 'cue.loadPipelineFirstSeen' });
+		return new Map();
+	}
 }
 
 function configWrittenAt(projectRoot: string): number {
 	const configPath = resolveCueConfigPath(projectRoot);
 	if (!configPath) return Infinity;
 	try {
-		return fs.statSync(configPath).mtimeMs;
+		return Math.floor(fs.statSync(configPath).mtimeMs);
 	} catch (err) {
 		if (isMissingFile(err)) return Infinity;
 		throw err;
 	}
 }
 
-/**
- * Record every pipeline in a just-loaded config that the record does not hold.
- * Writes nothing when all of them are known, which is every load but the first.
- *
- * Never throws: it runs while the engine wires an agent's triggers, and a date
- * used for sorting must not stop automation. A failed write leaves the name
- * unrecorded, so the next load tries again.
- */
-export function recordPipelinesSeen(
+/** Give each renamed pipeline its old date, and forget a name no file uses any more. */
+function followRenames(
+	record: FirstSeenRecord,
 	projectRoot: string,
-	subscriptions: readonly Pick<CueSubscription, 'name' | 'pipeline_name'>[],
-	lookUpFirstRuns: FirstRunLookup
+	current: Map<string, string>
 ): void {
-	try {
-		const record = loadPipelineFirstSeen();
-		const unseen = Array.from(new Set(subscriptions.map(pipelineKeyForSubscription))).filter(
-			(name) => !record.has(name)
-		);
-		if (unseen.length === 0) return;
+	const previous = record.memberships.get(projectRoot);
+	record.memberships.set(projectRoot, current);
+	if (!previous) return;
 
-		const firstRuns = lookUpFirstRuns(unseen);
-		const upperBound = Math.min(Date.now(), configWrittenAt(projectRoot));
-		for (const name of unseen) {
-			record.set(name, Math.floor(Math.min(upperBound, firstRuns.get(name) ?? Infinity)));
+	const namesInFile = new Set(current.values());
+	const renamed = new Map<string, string[]>();
+	for (const [subscription, name] of current) {
+		const oldName = previous.get(subscription);
+		if (oldName === undefined || namesInFile.has(oldName)) continue;
+		renamed.set(oldName, [...(renamed.get(oldName) ?? []), name]);
+	}
+	for (const [oldName, newNames] of renamed) {
+		const date = record.pipelines.get(oldName);
+		if (date === undefined) continue;
+		for (const name of newNames) {
+			if (!record.pipelines.has(name)) record.pipelines.set(name, date);
 		}
-		save(record);
-	} catch (err) {
-		void captureException(err, { projectRoot, operation: 'cue.recordPipelinesSeen' });
+		// A pipeline can span several files, and each one is loaded on its own.
+		const stillUsed = Array.from(record.memberships.values()).some((members) =>
+			Array.from(members.values()).includes(oldName)
+		);
+		if (!stillUsed) record.pipelines.delete(oldName);
 	}
 }
 
-/** Carry a pipeline's date over to its new name, so a rename does not make it new. */
-export function renamePipelineFirstSeen(oldName: string, newName: string): void {
-	const record = loadPipelineFirstSeen();
-	const firstSeenAt = record.get(oldName);
-	if (firstSeenAt === undefined) return;
-	record.delete(oldName);
-	record.set(newName, firstSeenAt);
-	save(record);
+/**
+ * Bring the record up to date with a config the engine just loaded. Writes
+ * nothing when that changes nothing, which is almost every load.
+ *
+ * Never throws: it runs while the engine wires an agent's triggers, and a date
+ * used for sorting must not stop automation. After a failure the record is left
+ * as it was, so the next load tries again.
+ */
+export function recordPipelinesSeen(
+	source: PipelineConfigSource,
+	subscriptions: readonly CueSubscription[],
+	lookUpFirstRuns: FirstRunLookup
+): void {
+	const { projectRoot } = source;
+	try {
+		const record = readRecord();
+		const before = serialize(record);
+
+		const pipelineOf = new Map(
+			subscriptions.map((sub) => [sub.name, pipelineKeyForSubscription(sub)])
+		);
+		followRenames(record, projectRoot, pipelineOf);
+
+		const undated = new Map<string, string[]>();
+		for (const [subscription, name] of pipelineOf) {
+			if (record.pipelines.has(name)) continue;
+			undated.set(name, [...(undated.get(name) ?? []), subscription]);
+		}
+		if (undated.size > 0) {
+			const sessionIds = new Set([source.id]);
+			for (const sub of subscriptions) {
+				for (const id of [sub.agent_id, ...(sub.fan_out_ids ?? [])]) {
+					if (id) sessionIds.add(id);
+				}
+			}
+			const firstRuns = lookUpFirstRuns({
+				members: undated,
+				sessionIds: Array.from(sessionIds),
+			});
+			const now = Date.now();
+			for (const name of undated.keys()) {
+				record.pipelines.set(name, Math.min(now, firstRuns.get(name) ?? Infinity));
+			}
+		}
+
+		// Checked for a known name too: of the files a pipeline spans, the one
+		// loaded first is not always the oldest.
+		const writtenAt = configWrittenAt(projectRoot);
+		for (const name of new Set(pipelineOf.values())) {
+			const date = record.pipelines.get(name);
+			if (date !== undefined && writtenAt < date) record.pipelines.set(name, writtenAt);
+		}
+
+		const after = serialize(record);
+		if (after !== before) atomicWriteFileSync(recordPath(), after);
+	} catch (err) {
+		void captureException(err, { projectRoot, operation: 'cue.recordPipelinesSeen' });
+	}
 }

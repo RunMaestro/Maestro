@@ -13,6 +13,7 @@ import { resolveUserDataDir } from '../../shared/userDataDir';
 import { fileTimestampSlug } from '../../shared/formatters';
 import { captureException } from '../utils/sentry';
 import type { CueRunStatus } from '../../shared/cue/contracts';
+import type { PipelineRunQuery } from './cue-pipeline-first-seen';
 import { addLocalDays, parseLocalYmd, startOfLocalDay, toLocalYmd } from '../../shared/localDay';
 import {
 	buildCueDailyRollup,
@@ -1783,34 +1784,65 @@ export function getCueStatsSince(): string | null {
 }
 
 /**
- * Start of the first local day each named pipeline has a recorded run, keyed by
- * name. A name with no run is left out. Whole days, because that is all the
- * rollup keeps once the runs themselves are pruned.
+ * Start of the first local day each pipeline in `query.members` has a recorded
+ * run, keyed by name. A name with no run is left out. Whole days, because that
+ * is all the rollup keeps once the runs themselves are pruned.
+ *
+ * Runs recorded while usage stats were off, or for a subscription without a
+ * `pipeline_name`, carry no pipeline. Those are matched by subscription name on
+ * the agents in `query.sessionIds`.
  */
-export function getCuePipelineFirstRunDays(pipelineNames: readonly string[]): Map<string, number> {
+export function getCuePipelineFirstRunDays(query: PipelineRunQuery): Map<string, number> {
 	const result = new Map<string, number>();
-	if (!db || pipelineNames.length === 0) return result;
+	const names = Array.from(query.members.keys());
+	if (!db || names.length === 0) return result;
+
+	const pipelinesOf = new Map<string, string[]>();
+	for (const [name, subscriptions] of query.members) {
+		for (const sub of subscriptions) {
+			pipelinesOf.set(sub, [...(pipelinesOf.get(sub) ?? []), name]);
+		}
+	}
+	const subscriptions = Array.from(pipelinesOf.keys());
 	const keep = (name: string, dayStart: number) =>
 		result.set(name, Math.min(dayStart, result.get(name) ?? Infinity));
 
-	const marks = pipelineNames.map(() => '?').join(', ');
-	const detail = db
-		.prepare(
-			`SELECT pipeline_id AS name, MIN(created_at) AS at FROM cue_events
-			 WHERE pipeline_id IN (${marks}) GROUP BY pipeline_id`
-		)
-		.all(...pipelineNames) as Array<{ name: string; at: number }>;
-	for (const row of detail) keep(row.name, startOfLocalDay(row.at));
+	const marks = (values: readonly string[]) => values.map(() => '?').join(', ');
+	const sources = [
+		{ table: 'cue_events', first: 'MIN(created_at)', unnamed: 'pipeline_id IS NULL' },
+		{ table: 'cue_daily_stats', first: 'MIN(day)', unnamed: `pipeline_id = ''` },
+	];
+	const startOf = (first: number | string) =>
+		typeof first === 'number' ? startOfLocalDay(first) : parseLocalYmd(first)?.getTime();
 
-	const rolledUp = db
-		.prepare(
-			`SELECT pipeline_id AS name, MIN(day) AS day FROM cue_daily_stats
-			 WHERE pipeline_id IN (${marks}) GROUP BY pipeline_id`
-		)
-		.all(...pipelineNames) as Array<{ name: string; day: string }>;
-	for (const row of rolledUp) {
-		const dayStart = parseLocalYmd(row.day);
-		if (dayStart) keep(row.name, dayStart.getTime());
+	for (const { table, first, unnamed } of sources) {
+		const named = db
+			.prepare(
+				`SELECT pipeline_id AS name, ${first} AS first FROM ${table}
+				 WHERE pipeline_id IN (${marks(names)}) GROUP BY pipeline_id`
+			)
+			.all(...names) as Array<{ name: string; first: number | string }>;
+		for (const row of named) {
+			const dayStart = startOf(row.first);
+			if (dayStart !== undefined) keep(row.name, dayStart);
+		}
+
+		const bySubscription = db
+			.prepare(
+				`SELECT subscription_name AS name, ${first} AS first FROM ${table}
+				 WHERE ${unnamed} AND session_id IN (${marks(query.sessionIds)})
+				   AND subscription_name IN (${marks(subscriptions)})
+				 GROUP BY subscription_name`
+			)
+			.all(...query.sessionIds, ...subscriptions) as Array<{
+			name: string;
+			first: number | string;
+		}>;
+		for (const row of bySubscription) {
+			const dayStart = startOf(row.first);
+			if (dayStart === undefined) continue;
+			for (const name of pipelinesOf.get(row.name) ?? []) keep(name, dayStart);
+		}
 	}
 	return result;
 }

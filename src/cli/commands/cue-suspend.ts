@@ -99,7 +99,6 @@ export function cuePipelines(options: CuePipelinesListOptions): void {
 	const scope = resolveScope(options);
 	const all = readPipelineStates();
 	const shown = scope.agentId || scope.groupId ? selectCuePipelines(all, scope).selected : all;
-	// The list arrives in name order and sort() is stable, so ties stay by name.
 	if (sort === 'newest') shown.sort(compareNewestPipelineFirst);
 
 	if (options.json) {

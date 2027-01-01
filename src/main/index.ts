@@ -1763,8 +1763,8 @@ app
 			}),
 			pipelineFirstSeen: {
 				load: loadPipelineFirstSeen,
-				record: (projectRoot, subscriptions) =>
-					recordPipelinesSeen(projectRoot, subscriptions, getCuePipelineFirstRunDays),
+				record: (source, subscriptions) =>
+					recordPipelinesSeen(source, subscriptions, getCuePipelineFirstRunDays),
 			},
 		});
 

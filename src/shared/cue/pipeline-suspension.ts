@@ -15,6 +15,7 @@
  */
 
 import type { CueGraphSession, CueSubscription } from './contracts';
+import { compareNamesIgnoringEmojis } from '../emojiUtils';
 import { pipelineKeyForSubscription } from './subscription-id';
 
 /** The one agent a pipeline is filed under. */
@@ -190,17 +191,17 @@ export function summarizePipelineSuspension(
 }
 
 /**
- * Newest pipeline first. One with no date sorts above the rest: the record is
- * written when the engine loads a config, so a missing date means the pipeline
- * was added since.
+ * Newest pipeline first, ties by name. One with no date sorts above the rest:
+ * the record is written when the engine loads a config, so a missing date means
+ * the pipeline was added since.
  */
 export function compareNewestPipelineFirst(
-	a: Pick<CuePipelineSuspension, 'firstSeenAt'> | null,
-	b: Pick<CuePipelineSuspension, 'firstSeenAt'> | null
+	a: Pick<CuePipelineSuspension, 'name' | 'firstSeenAt'>,
+	b: Pick<CuePipelineSuspension, 'name' | 'firstSeenAt'>
 ): number {
-	const at = a?.firstSeenAt ?? Infinity;
-	const bt = b?.firstSeenAt ?? Infinity;
-	return at === bt ? 0 : bt - at;
+	const at = a.firstSeenAt ?? Infinity;
+	const bt = b.firstSeenAt ?? Infinity;
+	return at === bt ? compareNamesIgnoringEmojis(a.name, b.name) : bt - at;
 }
 
 /** What a suspend or resume request names. Every field adds to the selection. */

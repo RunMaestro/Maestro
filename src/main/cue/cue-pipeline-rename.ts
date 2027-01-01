@@ -17,10 +17,10 @@
  *   - **Prompt files.** `.maestro/prompts/<agent>/<sub>.md` is keyed by
  *     subscription name, which is unchanged, so the paths stay valid.
  *
- * Two records keyed by the name DO have to follow it: the saved layout entry
- * (the visual pipeline id is `pipeline-${name}` in yamlToPipeline), or the
- * pipeline reloads with no remembered node positions, and the first-seen date,
- * or the Pipeline List sorts the renamed pipeline as a new one.
+ * The one piece of bookkeeping a rename DOES owe: the visual pipeline id is
+ * derived from the name (`pipeline-${name}` in yamlToPipeline), so the saved
+ * layout entry has to be re-keyed or the pipeline reloads with no remembered
+ * node positions.
  */
 
 import * as fs from 'fs';
@@ -32,7 +32,6 @@ import {
 	guardedCueYamlWriteSync,
 	writeCueYamlAtomicSync,
 } from './cue-yaml-write';
-import { renamePipelineFirstSeen } from './cue-pipeline-first-seen';
 import { loadPipelineLayout, savePipelineLayout } from './pipeline-layout-store';
 
 /** Longest a pipeline name may be. Long enough for a sentence-ish label, short
@@ -202,11 +201,6 @@ export function renamePipelineOnDisk(
 
 	const layoutWarning = renamePipelineInLayout(oldName, trimmedNew);
 	if (layoutWarning) warnings.push(layoutWarning);
-	try {
-		renamePipelineFirstSeen(oldName, trimmedNew);
-	} catch (err) {
-		warnings.push(`pipeline renamed, but its first-seen date could not be moved: ${errText(err)}`);
-	}
 
 	return { renamed: true, subscriptionsUpdated, filesWritten, warnings };
 }

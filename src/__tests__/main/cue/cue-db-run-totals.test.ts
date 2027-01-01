@@ -71,13 +71,18 @@ describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
 	});
 
 	it('reports the first day each named pipeline ran, and omits one that never did', () => {
-		const run = (id: string, pipelineId: string, createdAt: number) => {
+		const run = (
+			id: string,
+			pipelineId: string | null,
+			createdAt: number,
+			sessionId = 'agent-1'
+		) => {
 			vi.setSystemTime(createdAt);
 			recordCueEvent({
 				id,
 				type: 'time.heartbeat',
 				triggerName: 'trigger',
-				sessionId: 'agent-1',
+				sessionId,
 				subscriptionName: 'sub',
 				status: 'running',
 				pipelineId,
@@ -86,9 +91,23 @@ describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
 		run('late', 'Digest', BASE_MS + 5 * 86_400_000);
 		run('early', 'Digest', BASE_MS);
 		run('other', 'Not asked', BASE_MS);
+		const firstDays = (members: Array<[string, string[]]>) =>
+			getCuePipelineFirstRunDays({ members: new Map(members), sessionIds: ['agent-1'] });
+		const dayOf = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
 
-		expect(getCuePipelineFirstRunDays(['Digest', 'Never ran'])).toEqual(
-			new Map([['Digest', new Date(BASE_MS).setHours(0, 0, 0, 0)]])
+		expect(
+			firstDays([
+				['Digest', ['digest-1']],
+				['Never ran', ['never-1']],
+			])
+		).toEqual(new Map([['Digest', dayOf(BASE_MS)]]));
+
+		// Recorded with usage stats off: no pipeline, so the subscription decides,
+		// and only on this pipeline's own agents.
+		run('unnamed', null, BASE_MS - 3 * 86_400_000);
+		run('elsewhere', null, BASE_MS - 9 * 86_400_000, 'agent-2');
+		expect(firstDays([['Digest', ['sub']]])).toEqual(
+			new Map([['Digest', dayOf(BASE_MS - 3 * 86_400_000)]])
 		);
 	});
 

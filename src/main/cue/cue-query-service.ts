@@ -153,13 +153,13 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 			const firstSeen = deps.loadPipelineFirstSeen?.();
 			const withFirstSeen = (subscriptions: CueSubscription[]) => {
 				if (!firstSeen) return { subscriptions };
-				const pipelineFirstSeenAt: Record<string, number> = {};
-				for (const sub of subscriptions) {
-					const name = pipelineKeyForSubscription(sub);
-					const at = firstSeen.get(name);
-					if (at !== undefined) pipelineFirstSeenAt[name] = at;
-				}
-				return { subscriptions, pipelineFirstSeenAt };
+				const names = new Set(subscriptions.map(pipelineKeyForSubscription));
+				return {
+					subscriptions,
+					pipelineFirstSeenAt: Object.fromEntries(
+						Array.from(firstSeen).filter(([name]) => names.has(name))
+					),
+				};
 			};
 			const isLocalParticipant = (
 				sub: CueConfig['subscriptions'][number],

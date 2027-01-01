@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { CueGraphSession, CueSubscription } from '../../../shared/cue/contracts';
 import {
+	compareNewestPipelineFirst,
 	graphInvolvement,
 	pipelineRunState,
 	resolvePipelineOwners,
@@ -144,6 +145,23 @@ describe('summarizePipelineSuspension', () => {
 		);
 		expect(byName.get('F')).toBe(500);
 		expect(byName.get('X')).toBeNull();
+	});
+});
+
+describe('compareNewestPipelineFirst', () => {
+	it('puts undated pipelines first, then newest, and breaks a tie by name without its emoji', () => {
+		const list = [
+			{ name: '🚀 Zulu', firstSeenAt: 1_000 },
+			{ name: 'Alpha', firstSeenAt: 1_000 },
+			{ name: 'Recent', firstSeenAt: 2_000 },
+			{ name: 'Undated', firstSeenAt: null },
+		];
+		expect(list.sort(compareNewestPipelineFirst).map((p) => p.name)).toEqual([
+			'Undated',
+			'Recent',
+			'Alpha',
+			'🚀 Zulu',
+		]);
 	});
 });
 

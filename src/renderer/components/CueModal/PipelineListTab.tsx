@@ -508,7 +508,11 @@ export function PipelineListTab({
 		return [...filtered].sort((a, b) => {
 			if (sortMode === 'name') return byName(a, b);
 			if (sortMode === 'newest') {
-				return compareNewestPipelineFirst(a.suspension, b.suspension) || byName(a, b);
+				const age = ({ pipeline, suspension }: PipelineRow) => ({
+					name: pipeline.name,
+					firstSeenAt: suspension?.firstSeenAt ?? null,
+				});
+				return compareNewestPipelineFirst(age(a), age(b));
 			}
 			if (sortMode === 'recent') {
 				// Never-run pipelines sink to the bottom rather than sorting as

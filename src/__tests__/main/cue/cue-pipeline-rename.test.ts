@@ -53,7 +53,6 @@ function readRaw(projectRoot: string): string {
 
 describe('cue-pipeline-rename', () => {
 	const roots: string[] = [];
-	let dataDir = '';
 
 	function makeRoot(): string {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-rename-'));
@@ -65,13 +64,10 @@ describe('cue-pipeline-rename', () => {
 		layoutState.value = null;
 		layoutState.saved = null;
 		layoutState.throwOnSave = false;
-		dataDir = makeRoot();
-		vi.stubEnv('MAESTRO_USER_DATA', dataDir);
 	});
 
 	afterEach(() => {
 		vi.restoreAllMocks();
-		vi.unstubAllEnvs();
 		while (roots.length > 0) {
 			const root = roots.pop()!;
 			if (fs.existsSync(root)) fs.rmSync(root, { recursive: true, force: true });
@@ -124,19 +120,6 @@ describe('cue-pipeline-rename', () => {
 			expect(result.renamed).toBe(true);
 			expect(result.subscriptionsUpdated).toBe(2);
 			expect(readSubs(root).map((s) => s.pipeline_name)).toEqual(['New', 'New']);
-		});
-
-		it('carries the first-seen date over, so the pipeline does not sort as new', () => {
-			const recordFile = path.join(dataDir, 'cue-pipeline-first-seen.json');
-			fs.writeFileSync(recordFile, JSON.stringify({ version: 1, pipelines: { Old: 1_000 } }));
-			const root = makeRoot();
-			writeConfig(
-				root,
-				yaml.dump({ subscriptions: [{ name: 'Old', event: 'time.scheduled', prompt: 'a' }] })
-			);
-
-			expect(renamePipelineOnDisk([root], 'Old', 'New').warnings).toEqual([]);
-			expect(JSON.parse(fs.readFileSync(recordFile, 'utf-8')).pipelines).toEqual({ New: 1_000 });
 		});
 
 		// Subscription names are stable identities - the layout store keys trigger

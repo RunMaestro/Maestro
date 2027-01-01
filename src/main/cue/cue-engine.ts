@@ -65,7 +65,7 @@ import { createCueDispatchService } from './cue-dispatch-service';
 import type { CueDispatchService } from './cue-dispatch-service';
 import { createCueCompletionService } from './cue-completion-service';
 import type { CueCompletionService } from './cue-completion-service';
-import type { PipelineFirstSeen } from './cue-pipeline-first-seen';
+import type { PipelineConfigSource, PipelineFirstSeen } from './cue-pipeline-first-seen';
 import { createCueQueryService } from './cue-query-service';
 import type { CueQueryService } from './cue-query-service';
 import { createCueSessionRuntimeService } from './cue-session-runtime-service';
@@ -180,7 +180,7 @@ export interface CueEngineDeps {
 	 */
 	pipelineFirstSeen?: {
 		load: () => PipelineFirstSeen;
-		record: (projectRoot: string, subscriptions: readonly CueSubscription[]) => void;
+		record: (source: PipelineConfigSource, subscriptions: readonly CueSubscription[]) => void;
 	};
 }
 
