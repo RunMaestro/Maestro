@@ -62,7 +62,7 @@ Open the Cue modal to monitor and manage all automation activity.
 
 - Press `Cmd+K` / `Ctrl+K` and search for "Maestro Cue"
 
-The modal has seven tabs - **Dashboard**, **Scheduled Tasks**, **Pipeline Graph**, **Pipeline List**, **Activity Log**, **Backup**, and **Safety** - plus a **Help** button, a safety pill, and an **Enabled** master toggle in the header that starts and stops the engine globally. Press `Cmd+Shift+[` / `Cmd+Shift+]` (`Ctrl+Shift+[` / `Ctrl+Shift+]`) to move to the previous or next tab. The modal opens on the tab you used last.
+The modal has seven tabs - **Dashboard**, **Scheduled Tasks**, **Pipeline Graph**, **Pipeline List**, **Activity Log**, **Backup**, and **Safety** - plus a **Help** button and an **Enabled** master toggle in the header that starts and stops the engine globally. Press `Cmd+Shift+[` / `Cmd+Shift+]` (`Ctrl+Shift+[` / `Ctrl+Shift+]`) to move to the previous or next tab. The modal opens on the tab you used last.
 
 **From an agent:** ask any Maestro agent to open it and it will run `maestro-cli open cue`, optionally on a tab (`maestro-cli open cue --tab scheduled`, `--tab safety`). See [Opening a surface from the CLI](./cli-reference#maestro-cli-open).
 
@@ -74,12 +74,12 @@ The Dashboard tab answers one question: is anything wrong right now?
 
 ![Cue Dashboard with the run chart, the items that need attention, and the active runs](./screenshots/cue-dashboard.png)
 
-| Section             | Description                                                                                   |
-| ------------------- | --------------------------------------------------------------------------------------------- |
-| **Stat strip**      | Pipelines, agents, runs in the last 24 hours, running now, queued, and how many runs failed   |
-| **When it runs**    | Runs per hour for the last 24 hours, then the next 8 hours. Click an hour to list its runs    |
-| **Needs attention** | Pipelines that are failing, late, never fired, or switched off. Click a row to see which ones |
-| **Active Runs**     | Runs in progress, each with a stop control, and **Stop All** for everything                   |
+| Section             | Description                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------------- |
+| **Stat strip**      | Pipelines, agents, runs in the last 24 hours, running now, queued, failed last run, and failing |
+| **When it runs**    | Runs per hour for the last 24 hours, then the next 8 hours. Click an hour to list its runs      |
+| **Needs attention** | Pipelines that are failing, late, never fired, or switched off. Click a row to see which ones   |
+| **Active Runs**     | Runs in progress, each with a stop control, and **Stop All** for everything                     |
 
 The actions for one agent are on the **Pipeline List** tab. Group the list **By agent**, and each agent's header has four:
 
@@ -119,8 +119,6 @@ back out to every pipeline. Opening one of the agent's pipelines keeps a back
 button to the agent's view; picking a pipeline that is not the agent's drops the
 scope. The scope only changes what the canvas draws - it never edits a pipeline,
 and the narrowed view is read-only like All Pipelines.
-
-Below the sessions table, the **Active Runs** section lists subscriptions that are currently executing, with a **Stop** button for each.
 
 Only one Cue engine runs per data directory. When another Maestro window or a [standalone engine](./maestro-cue-server) already runs Cue on the same data directory, this window does not start a second engine. The Dashboard shows a banner with the reason, and the **Enabled** switch stays on. This window takes over on its own when the other process stops. `maestro-cli cue status` reports the same state (`running`, `stopped`, or `blocked` with the reason), and `maestro-cli cue list` prints the reason as a warning.
 
@@ -192,7 +190,7 @@ Pick a pipeline from the selector in the top bar, or click its name in the legen
 
 ![Pipeline Detail](./screenshots/cue-pipeline.png)
 
-The Triggers drawer lists all event types with their configurations (filter patterns, poll intervals, etc.). The Agents drawer shows all available agents grouped by project with status indicators.
+The Triggers drawer lists all event types with their configurations (filter patterns, poll intervals, etc.). The Agents drawer shows all available agents by Left Bar group, and marks the ones that are already on the canvas.
 
 Use the **Switch to Agent** link to jump directly to that agent's workspace.
 
@@ -303,14 +301,14 @@ Apart from the rename, the list is read-only. Editing the wiring stays on the gr
 
 ## Activity Log
 
-The Activity Log tab is a chronological record of every completed, failed, timed-out, or stopped run. The header offers a search box and an **Expand all / Collapse all** toggle.
+The Activity Log tab is a chronological record of every completed, failed, timed-out, or stopped run. The header offers a search box, an **Expand all / Collapse all** toggle, and a **Keep** menu that sets how long the log is kept.
 
 ![Cue Activity Log](./screenshots/cue-activity-log.png)
 
 Each entry shows:
 
 - Timestamp (just the time for today's runs, full date for older)
-- Pipeline color dot and subscription name
+- Subscription name, with a pipeline color dot when the subscription is named after its pipeline, or a bolt when it is not
 - Trigger type (e.g. `(file.changed)`, `(github.pull_request)`)
 - Status (completed in N seconds, failed, timeout, stopped) with a duration
 
