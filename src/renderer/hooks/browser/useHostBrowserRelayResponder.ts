@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { BrowserRelayTarget } from '../../../shared/browserRelay';
+import { browserRouteOf } from '../../../shared/browserTunnel';
 import { useSessionStore, updateSessionWith } from '../../stores/sessionStore';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { createBrowserTab, normalizeBrowserTabUpdates } from '../tabs/internal/browserTabHelpers';
@@ -45,6 +46,14 @@ export function useHostBrowserRelayResponder(): void {
 				const tab = session?.browserTabs?.find((candidate) => candidate.id === request.tabId);
 				if (!tab?.partition)
 					throw new Error('Browser tab does not exist in the requested host session');
+				if (request.kind === 'url') {
+					api.relayRespond(request.requestId, {
+						ok: true,
+						initialUrl: toWebviewSrc(tab.url),
+						isOnOtherMachine: browserRouteOf(session!).kind !== 'local',
+					});
+					return;
+				}
 				// Resolve the actual DOM guest instead of a persisted/stale webContents id.
 				// A tab going back to a native webview is about to have one: wait for it
 				// rather than open a second, offscreen copy of the page.

@@ -465,7 +465,12 @@ function bridgeCallRefusal(
  */
 export async function handleBridgeInvoke<
 	TClient extends Pick<WebClient, 'id' | 'user' | 'cli'> &
-		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated' | 'federationPeer'>>,
+		Partial<
+			Pick<
+				WebClient,
+				'socket' | 'isAuthorized' | 'cliAuthenticated' | 'federationPeer' | 'liveSites'
+			>
+		>,
 >(
 	client: TClient,
 	message: InvokeMessage,
@@ -486,6 +491,8 @@ export async function handleBridgeInvoke<
 		clientId: client.id,
 		cli: client.cli === true,
 		federationPeer: client.federationPeer === true,
+		// Host object, never a bridge argument.
+		liveSites: client.liveSites,
 		// Host closure, never a bridge argument. Rechecked after native consent.
 		/**
 		 * Check that the bridge caller is still connected and authorized. Known run clients must

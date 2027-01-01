@@ -45,7 +45,7 @@ import {
 } from '../../utils/browserTabPersistence';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { RemoteBrowserTabView } from './RemoteBrowserTabView';
+import { WebBrowserTabView } from './WebBrowserTabView';
 import {
 	BrowserTunnelLoadError,
 	BrowserTunnelNotice,
@@ -1787,7 +1787,7 @@ export const BrowserTabView = React.memo(
 		}
 		if (isWebDesktop()) {
 			return (
-				<RemoteBrowserTabView
+				<WebBrowserTabView
 					key={`${props.tab.id}:${routeKey}`}
 					{...props}
 					tunnel={tunnel}

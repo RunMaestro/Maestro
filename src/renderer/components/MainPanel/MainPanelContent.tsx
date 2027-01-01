@@ -1144,9 +1144,9 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 					{/* Logs Area - Show DocumentGenerationView while generating OR when docs exist (waiting for user to click Exit Wizard), WizardConversationView when wizard is active, otherwise show TerminalOutput */}
 					{/* Note: wizardState is per-tab (stored on activeTab), not per-session */}
 					{/* User clicks "Exit Wizard" button in DocumentGenerationView which calls onWizardComplete to convert tab to normal session */}
-					{/* Establish an isolated stacking context so TerminalOutput's internal overlays
-					    (e.g. z-20 "Loading conversation..." scrim) never bleed above the keep-alive
-					    TerminalView (z-1) or BrowserTabView (z-2) overlays. */}
+					{/* Establish an isolated stacking context (`isolate`) so TerminalOutput's internal overlays
+					    (e.g. z-20 "Loading conversation..." scrim) stay under the keep-alive
+					    TerminalView (z-1) or BrowserTabView (z-2) overlays beside it. */}
 					<div
 						className="flex-1 overflow-hidden flex flex-col relative isolate"
 						data-tour="main-terminal"

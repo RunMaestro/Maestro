@@ -35,7 +35,7 @@ const METHODS: Record<string, string> = {
 		'cancelVerifyCommand countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup runVerifyCommand saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
 	bmad: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	browser:
-		'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen tunnelPrepare tunnelRetry',
+		'clearSessionData createTab liveClose liveOpen relayAction relayClose relayFrame relayInput relayOpen tunnelPrepare tunnelRetry',
 	campaign: 'list record show',
 	claude:
 		'getCommands getProjectStats getSessionOrigins getSkills registerSessionOrigin updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',

@@ -1293,6 +1293,12 @@ why: the action is interactive by nature, sits behind a human-consent boundary,
 or is a pure view preference with nothing for an agent to read back. A new
 entry needs a stated reason, the same way a Covered row needs a verb.
 
+- **Live or Stream for a dev site in the web interface** (a browser tab's toolbar
+  in a browser client). It is the view of one browser, kept in that browser: two
+  clients can show the same tab in two ways, and the desktop has no such choice.
+  The CLI has no browser window to address. What an agent reads or drives is the
+  host's copy of the page. Choosing Stream can navigate that copy to the page the
+  live view was on.
 - **The SQLite viewer's SQL editor and its completion** (File Preview on a
   database: the Browse / Query switch, typing SQL with table and column names
   completed from the open database). Typing into an editor has no result to
