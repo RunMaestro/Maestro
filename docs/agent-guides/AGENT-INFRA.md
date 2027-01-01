@@ -519,6 +519,9 @@ the renderer merges and draws.
    `toolCallId` (some providers) always emit and are attributed downstream by
    tool name.
 3. **Forward over IPC** (`src/main/process-listeners/forwarding-listeners.ts`).
+   A call id that is only a counter (`codex exec` restarts at `item_0` in every
+   run) is made unique to its run first, with `turnScopedCallId()` in
+   `src/shared/toolCallIds.ts`, since the renderer keeps rows as `tool-<id>`.
    The `tool-execution` event is sent to the renderer on the
    `process:tool-execution` channel and, for web-desktop parity, broadcast to
    connected web clients.
