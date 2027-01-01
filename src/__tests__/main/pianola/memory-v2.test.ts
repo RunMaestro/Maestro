@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MemoryPacket, MemorySource } from '../../../shared/pianola/memory';
-import type { SessionMessage } from '../../../main/agents/session-storage';
+import {
+	clearStorageRegistry,
+	registerSessionStorage,
+	type AgentSessionStorage,
+	type SessionMessage,
+} from '../../../main/agents/session-storage';
 import {
 	chunkDistilledTurns,
 	compactTurnText,
@@ -1519,6 +1524,130 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 				query: { query: 'isolatedrepo sentinel', allProjects: true, limit: 5 },
 			})) as MemoryPacket;
 			expect(crossProject.memories).toHaveLength(1);
+		} finally {
+			await engine.drain();
+			engine.store.close();
+		}
+	});
+});
+
+describe('MemoryEngine pause and v1 config upgrade', () => {
+	afterEach(() => clearStorageRegistry());
+
+	it('keeps the result of a call already in flight when paused, and resumes with the next batch', async () => {
+		vi.stubEnv('OPENAI_API_KEY', 'test-synthetic-openai-key');
+		const root = makeTempDir();
+		const filePath = path.join(root, 'sess-1.jsonl');
+		fs.writeFileSync(filePath, '{}\n');
+		const stat = fs.statSync(filePath);
+		// 20 long rules: more than one extraction batch.
+		const messages: SessionMessage[] = Array.from({ length: 20 }, (_, i) => ({
+			uuid: `u${i}`,
+			type: 'user',
+			role: 'user',
+			content: `Always use convention number ${i}. ${`detail${i} `.repeat(150)}`,
+			timestamp: new Date(Date.UTC(2026, 11, 1, 10, i)).toISOString(),
+		}));
+		registerSessionStorage({
+			agentId: 'claude-code',
+			readSessionMessages: async () => ({ messages, total: messages.length, hasMore: false }),
+		} as unknown as AgentSessionStorage);
+
+		const engine = new MemoryEngine(makeTempDir());
+		try {
+			engine.store.set('config', {
+				...engine.store.config(),
+				enabled: true,
+				userId: 'user-1',
+				ongoing: false,
+				mode: 'hosted',
+				endpoint: 'https://api.openai.com',
+				hostedConsent: true,
+				roots: [
+					{
+						provider: 'claude-code',
+						path: root,
+						userId: 'user-1',
+						authorship: 'human',
+						enabled: true,
+					},
+				],
+			});
+			engine.store.upsertSource(
+				makeSource({ root, filePath, revision: `${stat.size}:${stat.mtimeMs}`, size: stat.size })
+			);
+
+			const sentTurns: number[][] = [];
+			vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+				const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+				const { turns } = JSON.parse(body.messages.at(-1)!.content) as {
+					turns: Array<{ turnIndex: number; text: string }>;
+				};
+				sentTurns.push(turns.map((turn) => turn.turnIndex));
+				if (sentTurns.length === 1) engine.pause();
+				const memories = [
+					{
+						text: `Rule: ${turns[0].text.slice(0, 40)}`,
+						kind: 'decision',
+						turnIndex: turns[0].turnIndex,
+					},
+				];
+				return new Response(
+					JSON.stringify({
+						choices: [{ message: { content: JSON.stringify({ memories }) } }],
+						usage: { prompt_tokens: 100, completion_tokens: 10 },
+					}),
+					{ status: 200 }
+				);
+			});
+
+			await engine.tick();
+			expect(sentTurns).toHaveLength(1);
+			expect(engine.store.list('user-1', 'proj-billing', false)).toHaveLength(1);
+			expect(engine.store.source('src-1')?.state).toBe('pending');
+
+			engine.store.set('paused', false);
+			await engine.tick();
+			// Every turn went out exactly once: the paid batch was not resent, the next not skipped.
+			expect(sentTurns.length).toBeGreaterThan(1);
+			expect(sentTurns.flat()).toEqual(messages.map((_, i) => i));
+			expect(engine.store.source('src-1')?.state).toBe('complete');
+		} finally {
+			await engine.drain();
+			engine.store.close();
+		}
+	});
+
+	it.each([
+		['batch', 'openai', 'https://api.openai.com'],
+		['hosted', 'openai', 'https://api.openai.com'],
+		['hosted', 'nan', 'https://api.nan.builders'],
+	] as const)('upgrades a v1 %s %s config to one v2 accepts', async (mode, provider, endpoint) => {
+		const dir = makeTempDir();
+		const v1 = new MemoryEngine(dir);
+		const legacy = {
+			...v1.store.config(),
+			enabled: true,
+			mode,
+			hostedProvider: provider,
+			hostedConsent: true,
+			model: 'custom-model',
+			dollarBudget: 3,
+		};
+		// v1 never set an endpoint for off-device modes, so the local default stayed behind.
+		expect(legacy.endpoint).toBe('http://127.0.0.1:11434');
+		v1.store.set('config', legacy);
+		v1.store.close();
+
+		const engine = new MemoryEngine(dir);
+		try {
+			expect(engine.store.config()).toEqual({ ...legacy, mode: 'hosted', endpoint });
+			await expect(
+				engine.request({ action: 'configure', config: { ongoing: false } })
+			).resolves.toBeDefined();
+			await expect(
+				engine.request({ action: 'configure', config: { mode: 'batch' } })
+			).rejects.toThrow(/Batch mode is not supported/);
 		} finally {
 			await engine.drain();
 			engine.store.close();

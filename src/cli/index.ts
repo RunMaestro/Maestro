@@ -3889,7 +3889,7 @@ registerSubcommands(
 				'--provider <id>': 'Historical provider for a custom root',
 				'--root <path>': 'Custom account/data root',
 				'--mine': 'Explicitly attribute selected pools to your human-authored history',
-				'--mode <mode>': 'local, cli, hosted, or batch',
+				'--mode <mode>': 'local, cli, or hosted',
 				'--cli-provider <id>': 'Installed Maestro CLI to use for extraction',
 				'--hosted-provider <id>': 'Hosted extraction provider: openai or nan',
 				'--model <model>': 'Extraction model',
