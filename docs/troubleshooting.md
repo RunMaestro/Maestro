@@ -122,7 +122,7 @@ Two details worth knowing:
 
 ### Provider CLI Not Installed
 
-For an agent running on this machine, if its provider CLI is missing from your `PATH` (never installed, uninstalled, or installed under a Node.js version that is not active), every message to that agent fails before the provider sees it. Maestro reports this as **Provider CLI Not Installed** instead of a bare "exited with code N", and the error dialog offers an **Install** button with the provider's name on it. That opens a terminal inside Maestro running the install command for your platform (for example `npm install -g @openai/codex` for Codex). Once it exits with code 0, click **Retry** to refresh detection and resend the message that failed.
+For an agent running on this machine, if its provider CLI is missing from your `PATH` (never installed, uninstalled, or installed under a Node.js version that is not active), every message to that agent fails before the provider sees it. Maestro reports this as **Provider CLI Not Installed** instead of a bare "exited with code N", and the error dialog offers an **Install** button with the provider's name on it. That opens a terminal inside Maestro running the install command for your platform (for example `npm install -g @openai/codex` for Codex). If a companion desktop app such as Claude Desktop or ChatGPT is installed on this machine, the dialog notes that Maestro runs the provider's separate CLI rather than the desktop app. Once it exits with code 0, click **Retry** to refresh detection and resend the message that failed.
 
 The same command is available to scripts and agents: `maestro-cli install-command codex` prints it for the current platform (`--platform win32` for another one, `--json` for the docs link too).
 

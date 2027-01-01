@@ -1075,6 +1075,11 @@ export interface AgentConfig {
 	fullAccessArgs?: string[]; // Same as yoloModeArgs - preferred name. Args added in 'full' permission mode.
 	readOnlyCliEnforced?: boolean;
 	/**
+	 * Name of a companion desktop app detected locally when the CLI binary
+	 * itself is not yet installed (e.g. "Claude Desktop", "Google Antigravity").
+	 */
+	detectedApp?: string;
+	/**
 	 * Latest persisted capability snapshot for this agent in the requested
 	 * environment (local or per-SSH-remote). Attached by the IPC handlers
 	 * after stripping non-serializable agent fields. May be absent on first

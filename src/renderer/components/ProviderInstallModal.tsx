@@ -19,7 +19,7 @@
  * nothing: it names the host and the command to run there, and offers Retry.
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, ExternalLink, Terminal as TerminalIcon } from 'lucide-react';
 import { Modal } from './ui/Modal';
 import {
@@ -34,7 +34,9 @@ import { usePairedStation } from '../hooks/federation/usePairedStation';
 import { agentShellPrefix } from '../../shared/executionTarget';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useSettingsStore } from '../stores/settingsStore';
+import { useAgentStore } from '../stores/agentStore';
 import { getPlatform, isWindowsPlatform } from '../utils/platformUtils';
+import { captureException } from '../utils/sentry';
 import {
 	exitWithCommandStatus,
 	getAgentDisplayName,
@@ -53,6 +55,8 @@ export interface ProviderInstallModalProps {
 	session: Session;
 	/** Why the dialog opened (the classified error message), shown above the terminal. */
 	reason?: string;
+	/** Companion desktop app detected locally for this provider, if any (e.g. "Claude Desktop"). */
+	detectedApp?: string;
 	onClose: () => void;
 	/** The install finished (exit code 0, or the user's word for a paired station). Resend the turn. */
 	onRetry: () => void;
@@ -70,12 +74,19 @@ export function ProviderInstallModal({
 	theme,
 	session,
 	reason,
+	detectedApp,
 	onClose,
 	onRetry,
 }: ProviderInstallModalProps) {
 	const defaultShell = useSettingsStore((s) => s.defaultShell);
 	const shellArgs = useSettingsStore((s) => s.shellArgs);
 	const shellEnvVars = useSettingsStore((s) => s.shellEnvVars);
+	const storeDetectedApp = useAgentStore(
+		(s) => s.availableAgents.find((a) => a.id === session.toolType)?.detectedApp
+	);
+	const [refreshedDetectedApp, setRefreshedDetectedApp] = useState<string | null | undefined>(
+		undefined
+	);
 
 	const agentName = getAgentDisplayName(session.toolType);
 	const info = getAgentInstallInfo(session.toolType);
@@ -93,6 +104,33 @@ export function ProviderInstallModal({
 		[onStation, session.sessionSshRemoteConfig, session.sshRemoteId, session.remoteCwd]
 	);
 	const remote = onStation || Boolean(sshConfig?.enabled);
+	useEffect(() => {
+		if (remote || detectedApp) return;
+		const refresh = window.maestro?.agents?.refresh;
+		if (!refresh) return;
+		let cancelled = false;
+		setRefreshedDetectedApp(undefined);
+		void refresh(session.toolType).then(
+			(result) => {
+				if (cancelled) return;
+				const match = result?.agents?.find((a) => a.id === session.toolType);
+				setRefreshedDetectedApp(match?.detectedApp ?? null);
+			},
+			(err: unknown) => {
+				if (!cancelled) {
+					captureException(err, {
+						tags: { component: 'ProviderInstallModal', operation: 'refresh-agent' },
+						extra: { toolType: session.toolType },
+					});
+				}
+			}
+		);
+		return () => {
+			cancelled = true;
+		};
+	}, [remote, detectedApp, session.toolType]);
+	const effectiveDetectedApp =
+		detectedApp ?? (refreshedDetectedApp !== undefined ? refreshedDetectedApp : storeDetectedApp);
 	const platform = agentInstallPlatform(remote, getPlatform());
 	const installCommand = info && platform ? (info.commands[platform] ?? null) : null;
 
@@ -231,6 +269,16 @@ export function ProviderInstallModal({
 					then retry. Every agent on {agentName}
 					{station ? ` on ${station.name}` : ''} uses the same install.
 				</p>
+				{effectiveDetectedApp && !remote && (
+					<p
+						className="text-xs select-text"
+						style={{ color: theme.colors.accent }}
+						data-testid="provider-install-detected-app"
+					>
+						{effectiveDetectedApp} is installed on this machine. Maestro runs the {agentName} CLI,
+						which is a separate install.
+					</p>
+				)}
 				{reason && (
 					<p className="text-xs select-text" style={{ color: theme.colors.textDim }}>
 						{reason}
