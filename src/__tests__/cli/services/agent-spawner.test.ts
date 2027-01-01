@@ -2132,13 +2132,19 @@ describe('agent-spawner', () => {
 			expect(mockSpawn).not.toHaveBeenCalled();
 		});
 
-		const codexTokenCount = (input: number, output: number, modelContextWindow?: number) =>
+		const codexTokenCount = (
+			input: number,
+			output: number,
+			modelContextWindow?: number,
+			lastCall?: { input_tokens: number; output_tokens: number }
+		) =>
 			jsonl({
 				type: 'event_msg',
 				payload: {
 					type: 'token_count',
 					info: {
 						total_token_usage: { input_tokens: input, output_tokens: output },
+						...(lastCall ? { last_token_usage: lastCall } : {}),
 						...(modelContextWindow !== undefined
 							? { model_context_window: modelContextWindow }
 							: {}),
@@ -2164,15 +2170,18 @@ describe('agent-spawner', () => {
 			const result = await driveSpawnToCompletion(
 				spawnAgent('codex', '/project', 'prompt'),
 				0,
-				codexTokenCount(100, 10, 272_000) + codexTokenCount(300, 30, 272_000) + codexAssistantOk(),
+				codexTokenCount(100, 10, 272_000, { input_tokens: 100, output_tokens: 10 }) +
+					codexTokenCount(300, 30, 272_000, { input_tokens: 200, output_tokens: 20 }) +
+					codexAssistantOk(),
 				null
 			);
 			expect(result.usageStats).toMatchObject({
 				inputTokens: 300,
 				outputTokens: 30,
+				// The last call fills the window; the running total above is spend.
 				absoluteUsage: {
-					inputTokens: 300,
-					outputTokens: 30,
+					inputTokens: 200,
+					outputTokens: 20,
 					cacheReadInputTokens: 0,
 					cacheCreationInputTokens: 0,
 					reasoningTokens: 0,

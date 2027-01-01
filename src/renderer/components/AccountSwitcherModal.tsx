@@ -7,7 +7,7 @@
  * keeps them honest), with each account's live quota from the same snapshots
  * the Usage Dashboard draws. The ordering puts the account worth switching to
  * first when the current one is spent, which is the moment this is opened from
- * a quota outage card.
+ * a quota outage card or from the login prompt.
  *
  * Refuses, with the reason, for an agent whose credential is not a login (API
  * key, gateway, Bedrock/Vertex) or that runs over SSH - see
@@ -222,6 +222,8 @@ export function AccountSwitcherModal({ theme, session, onClose }: AccountSwitche
 			initialFocusRef={listContainerRef}
 			width={560}
 			resizeKey="account-switcher"
+			// Opened from ReauthModal, which sits at 10002.
+			zIndex={10003}
 			testId="account-switcher-modal"
 			headerActions={
 				context && !context.blocker ? (

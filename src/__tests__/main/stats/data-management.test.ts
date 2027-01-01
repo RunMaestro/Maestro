@@ -32,6 +32,15 @@ import type {
 	StatsAggregation,
 } from '../../../shared/stats-types';
 
+/** Answers the two page pragmas as a file of `pages` pages with `free` of them free. */
+const reportPages = (pages: number, free: number): void => {
+	mockDb.pragma.mockImplementation(((sql: string) => {
+		if (sql === 'page_count') return pages;
+		if (sql === 'freelist_count') return free;
+		return [{ user_version: 0 }];
+	}) as typeof mockDb.pragma);
+};
+
 describe('Database VACUUM functionality', () => {
 	beforeEach(() => {
 		resetStatsDbMocks(mocks);
@@ -219,6 +228,7 @@ describe('Database VACUUM functionality', () => {
 			mockDb.prepare.mockClear();
 
 			// With 0 threshold and 0 byte file: 0 is NOT greater than 0
+			reportPages(100, 50);
 			const result = db.vacuumIfNeeded(0);
 
 			// The condition is: databaseSize < thresholdBytes
@@ -247,7 +257,7 @@ describe('Database VACUUM functionality', () => {
 	});
 
 	describe('vacuumIfNeeded with custom thresholds', () => {
-		it('should respect custom threshold parameter (threshold = -1 means always vacuum)', async () => {
+		it('should respect custom threshold parameter (threshold = -1 means any size)', async () => {
 			const { StatsDB } = await import('../../../main/stats');
 			const db = new StatsDB();
 			db.initialize();
@@ -257,10 +267,37 @@ describe('Database VACUUM functionality', () => {
 			mockDb.prepare.mockClear();
 
 			// With -1 threshold, 0 > -1 is true, so should vacuum
+			reportPages(100, 50);
 			const result = db.vacuumIfNeeded(-1);
 
 			expect(result.vacuumed).toBe(true);
 			expect(mockDb.prepare).toHaveBeenCalledWith('VACUUM');
+		});
+
+		it('should not rewrite a large database that has little to give back', async () => {
+			const { StatsDB } = await import('../../../main/stats');
+			const db = new StatsDB();
+			db.initialize();
+			mockDb.prepare.mockClear();
+
+			// What one user's 385 MB database held when its VACUUM freed 2 MB.
+			reportPages(1000, 6);
+			const result = db.vacuumIfNeeded(-1);
+
+			expect(result.vacuumed).toBe(false);
+			expect(mockDb.prepare).not.toHaveBeenCalledWith('VACUUM');
+		});
+
+		it('should rewrite once a quarter of the file is free', async () => {
+			const { StatsDB } = await import('../../../main/stats');
+			const db = new StatsDB();
+			db.initialize();
+
+			reportPages(1000, 249);
+			expect(db.vacuumIfNeeded(-1).vacuumed).toBe(false);
+
+			reportPages(1000, 250);
+			expect(db.vacuumIfNeeded(-1).vacuumed).toBe(true);
 		});
 
 		it('should not vacuum with very large threshold', async () => {
@@ -377,7 +414,8 @@ describe('Database VACUUM functionality', () => {
 			const db = new StatsDB();
 			db.initialize();
 
-			// Use -1 threshold to force vacuum
+			// Any size, and half the file free
+			reportPages(100, 50);
 			const result = db.vacuumIfNeeded(-1);
 
 			expect(result.vacuumed).toBe(true);

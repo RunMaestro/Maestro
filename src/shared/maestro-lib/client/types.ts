@@ -1494,13 +1494,13 @@ export type WsMaestroClientOptions = WsMaestroClientTransportOptions &
 	);
 
 export interface WsMaestroClientTransportOptions {
-	/** Per call. Default 10000. */
+	/** Per call. Default 10000. A call waits longer while a frame is part way in. */
 	requestTimeoutMs?: number;
 	/** Default 500, doubling to 15000, with 20% jitter. */
 	reconnect?: { initialDelayMs?: number; maxDelayMs?: number };
 	/** A `ping` every this many ms. Default 15000. */
 	heartbeatIntervalMs?: number;
-	/** Silence after which the host counts as lost. Default 10000. */
+	/** Time with no byte received after which the host counts as lost. Default 10000. */
 	heartbeatTimeoutMs?: number;
 	/** The reconcile poll's period. Default 5000. 0 turns the poll off. */
 	reconcileIntervalMs?: number;

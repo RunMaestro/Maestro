@@ -2058,6 +2058,8 @@ describe('useAgentListeners', () => {
 				true
 			);
 			expect(orphan?.state).toBe('busy');
+			// The error belonged to the turn before this one.
+			expect(orphan?.agentError).toBeUndefined();
 			// And the spawn is dispatched for the orphan's item.
 			expect(processQueuedItem).toHaveBeenCalledWith('sess-1', queueItem);
 		});
@@ -2071,7 +2073,18 @@ describe('useAgentListeners', () => {
 			const tabB = createMockTab({ id: 'tab-b', state: 'idle' });
 			// Closed while its turn still runs: dispatching onto it would collide with
 			// that turn's process ("Agent process already running").
-			const orphanTab = createMockTab({ id: 'tab-new', state: 'busy', logs: [] });
+			const orphanTab = createMockTab({
+				id: 'tab-new',
+				state: 'busy',
+				logs: [],
+				agentError: {
+					type: 'unknown',
+					message: 'An earlier turn failed',
+					recoverable: true,
+					agentId: 'claude-code',
+					timestamp: 1,
+				},
+			});
 			const orphanItem = {
 				id: 'q1',
 				tabId: 'tab-new',
@@ -2419,6 +2432,7 @@ describe('useAgentListeners', () => {
 			{ event: 'exit', remainingState: 'idle', pausedError: true },
 			{ event: 'error', remainingState: 'idle', pausedError: true },
 			{ event: 'exit', remainingState: 'idle', pausedError: true, keepPending: true },
+			{ event: 'exit', remainingState: 'busy', keepPending: true },
 		] as const)(
 			'keeps state consistent on orphan $event with a $remainingState orphan remaining',
 			async (scenario) => {

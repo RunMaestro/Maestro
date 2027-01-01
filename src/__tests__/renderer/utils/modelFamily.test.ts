@@ -13,6 +13,10 @@ import {
 	formatModelDisplayName,
 	getModelFamily,
 	groupModelsByFamily,
+	splitModelDisplayParts,
+	studioModelName,
+	studioResolvedModelName,
+	studioResolvedModelParts,
 } from '../../../renderer/utils/modelFamily';
 
 describe('getModelFamily', () => {
@@ -90,5 +94,40 @@ describe('formatModelDisplayName', () => {
 		['', ''],
 	])('formats %s as %s', (id, expected) => {
 		expect(formatModelDisplayName(id)).toBe(expected);
+	});
+});
+
+describe('provider-preserving Studio model helpers', () => {
+	it('preserves provider prefixes for OMP, OpenCode, Copilot, and OpenRouter models', () => {
+		expect(splitModelDisplayParts('openai-codex/gpt-5.3-codex')).toEqual({
+			provider: 'openai-codex',
+			model: 'gpt-5.3-codex',
+		});
+		expect(splitModelDisplayParts('anthropic/claude-opus-4-6')).toEqual({
+			provider: 'anthropic',
+			model: 'Opus 4.6',
+		});
+		expect(splitModelDisplayParts('openrouter/anthropic/claude-opus-4-6')).toEqual({
+			provider: 'openrouter/anthropic',
+			model: 'Opus 4.6',
+		});
+		expect(splitModelDisplayParts('claude-opus-4-5-20251101')).toEqual({
+			provider: null,
+			model: 'Opus 4.5',
+		});
+	});
+
+	it('formats studioModelName and studioResolvedModelName with provider intact', () => {
+		expect(studioModelName('openai-codex/gpt-5.3-codex')).toBe('openai-codex / gpt-5.3-codex');
+		expect(studioModelName('github-copilot/claude-opus-4-6')).toBe('github-copilot / Opus 4.6');
+		expect(studioModelName('anthropic/claude-opus-4-6')).toBe('anthropic / Opus 4.6');
+		expect(studioModelName('opus[1m]')).toBe('Opus (1M context)');
+		expect(studioResolvedModelName('opus', 'anthropic/claude-opus-4-6')).toBe(
+			'anthropic / Opus 4.6'
+		);
+		expect(studioResolvedModelParts('opus', 'anthropic/claude-opus-4-6')).toEqual({
+			provider: 'anthropic',
+			model: 'Opus 4.6',
+		});
 	});
 });

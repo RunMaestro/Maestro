@@ -8,8 +8,9 @@
  * with a prompt and collect the response. It handles:
  * - Spawning the agent with proper batch mode args
  * - SSH remote execution when the session is configured for it
- * - Collecting response data with idle timeout detection
- * - Overall timeout for long-running operations
+ * - Collecting the response until the process exits, which is what ends the turn
+ * - Failing the turn, instead of returning part of an answer, when the process
+ *   fails or runs past its deadline
  * - Proper cleanup on completion or error
  *
  * A turn that belongs to a hosted agent (`ownerAgentId`) spawns nothing here: it
@@ -35,7 +36,7 @@ import {
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
 import { getSshRemoteConfig, type SshRemoteSettingsStore } from './ssh-remote-resolver';
 import { getClaudeTokenMode, type ClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
-import type { ProcessConfig } from '../process-manager/types';
+import type { ProcessConfig, ProcessManagerEvents } from '../process-manager/types';
 import {
 	resolvePromptDelivery,
 	selectPromptFileDestination,
@@ -117,16 +118,6 @@ export interface GroomingProcessManager {
  * Default timeout for grooming operations (5 minutes)
  */
 const DEFAULT_GROOMING_TIMEOUT_MS = 5 * 60 * 1000;
-
-/**
- * Idle timeout - if no data for this long and we have content, consider done
- */
-const IDLE_TIMEOUT_MS = 5000;
-
-/**
- * Minimum response length to consider valid for idle timeout
- */
-const MIN_RESPONSE_LENGTH = 100;
 
 /**
  * Track active grooming sessions for debugging/monitoring and cancellation
@@ -781,8 +772,6 @@ async function groomContextOnce(
 	// Create a promise that collects the response
 	return new Promise<GroomContextResult>((resolve, reject) => {
 		let responseBuffer = '';
-		let lastDataTime = Date.now();
-		let idleCheckInterval: NodeJS.Timeout | null = null;
 		let overallTimeout: NodeJS.Timeout | null = null;
 		let resolved = false;
 		let chunkCount = 0;
@@ -791,10 +780,6 @@ async function groomContextOnce(
 		const cleanup = () => {
 			signal.removeEventListener('abort', cancelOperation);
 			if (overallTimeout) clearTimeout(overallTimeout);
-			if (idleCheckInterval) {
-				clearInterval(idleCheckInterval);
-				idleCheckInterval = null;
-			}
 			processManager.off('data', onData);
 			processManager.off('exit', onExit);
 			processManager.off('agent-error', onError);
@@ -827,17 +812,6 @@ async function groomContextOnce(
 		const finishWithResponse = (reason: string) => {
 			if (resolved || cancelled) return;
 			resolved = true;
-			// The existing sink owns file cleanup until its reader closes. Stop a
-			// file-backed reader when an idle/deadline result abandons the turn.
-			if (fileDelivery && !reason.startsWith('process exited')) {
-				try {
-					processManager.kill(groomerSessionId);
-				} catch {
-					cleanup();
-					reject(new Error('Prompt-file grooming stop unavailable.'));
-					return;
-				}
-			}
 			cleanup();
 
 			const durationMs = Date.now() - startTime;
@@ -857,13 +831,19 @@ async function groomContextOnce(
 			});
 		};
 
+		const failWith = (error: Error) => {
+			if (resolved || cancelled) return;
+			resolved = true;
+			cleanup();
+			reject(error);
+		};
+
 		const onData = (...args: unknown[]) => {
 			const [eventSessionId, data] = args as [string, string];
 			if (eventSessionId !== groomerSessionId) return;
 
 			chunkCount++;
 			responseBuffer += data;
-			lastDataTime = Date.now();
 
 			if (chunkCount % 10 === 0 || chunkCount === 1) {
 				logger.debug('Grooming data chunk received', LOG_CONTEXT, {
@@ -884,14 +864,35 @@ async function groomContextOnce(
 		};
 
 		const onExit = (...args: unknown[]) => {
-			const [eventSessionId, exitCode] = args as [string, number];
+			const [eventSessionId, exitCode, exitSignal, settlement] = args as Parameters<
+				ProcessManagerEvents['exit']
+			>;
 			if (eventSessionId !== groomerSessionId) return;
 
 			logger.info('Grooming process exited', LOG_CONTEXT, {
 				groomerSessionId,
 				exitCode,
+				exitSignal,
+				outcome: settlement?.outcome,
 				responseLength: responseBuffer.length,
 			});
+
+			// The text of a turn that was stopped or failed is only part of an answer. Most
+			// failures arrive as an `agent-error` first; a stopped turn never does, and neither
+			// does a failed exit of a provider without an output parser.
+			if (settlement?.outcome === 'interrupted') {
+				failWith(new Error('Grooming cancelled by user'));
+				return;
+			}
+			if (exitCode !== 0 || exitSignal || settlement?.outcome === 'crashed') {
+				failWith(
+					new GroomingAgentError(
+						`Grooming error: the agent ${exitSignal ? 'was terminated' : `exited with code ${exitCode}`} before it finished`,
+						'agent_crashed'
+					)
+				);
+				return;
+			}
 
 			finishWithResponse(`process exited with code ${exitCode}`);
 		};
@@ -989,37 +990,27 @@ async function groomContextOnce(
 			pid: spawnResult.pid,
 		});
 
-		// Set up idle check
-		idleCheckInterval = setInterval(() => {
-			const idleTime = Date.now() - lastDataTime;
-			if (idleTime > IDLE_TIMEOUT_MS && responseBuffer.length >= MIN_RESPONSE_LENGTH) {
-				finishWithResponse('idle timeout with content');
-			}
-		}, 1000);
-
-		// Overall timeout
 		overallTimeout = setTimeout(() => {
-			if (!resolved) {
-				logger.warn('Grooming timeout', LOG_CONTEXT, {
-					groomerSessionId,
-					responseLength: responseBuffer.length,
-				});
+			if (resolved) return;
+			logger.warn('Grooming timeout', LOG_CONTEXT, {
+				groomerSessionId,
+				responseLength: responseBuffer.length,
+			});
 
-				if (responseBuffer.length > 0) {
-					finishWithResponse('overall timeout with content');
-				} else {
-					// Nobody is waiting for this process anymore. Left running it
-					// keeps its provider session open until it finishes on its own,
-					// which a caller with a short deadline (tab routing) would stack up.
-					try {
-						processManager.kill(groomerSessionId);
-					} catch {
-						// Process may have already exited
-					}
-					cleanup();
-					resolved = true;
-					reject(new Error('Grooming timed out with no response'));
-				}
+			failWith(
+				new Error(
+					responseBuffer
+						? 'Grooming timed out before the answer was complete'
+						: 'Grooming timed out with no response'
+				)
+			);
+			// Nobody is waiting for this process anymore. Left running it keeps its
+			// provider session open until it finishes on its own, which a caller with a
+			// short deadline (tab routing) would stack up.
+			try {
+				processManager.kill(groomerSessionId);
+			} catch {
+				// Process may have already exited
 			}
 		}, timeoutMs);
 	});

@@ -24,7 +24,7 @@ import {
 import { renderCrewDirectiveLine } from '../../../shared/crew/promptGuardrails';
 import type { CrewSquadDraft, CrewSquadDraftPreset } from '../../../shared/crew/types';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { useCrewStore } from '../../stores/crewStore';
+import { crewDraftForScope, useCrewStore } from '../../stores/crewStore';
 import { useModalStore } from '../../stores/modalStore';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
@@ -160,9 +160,20 @@ export function CrewSquadDraftPopover({
 	const loadSnapshot = useCrewStore((s) => s.loadSnapshot);
 	const crewSettings = useCrewStore((s) => s.settings);
 	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
-	const storeActiveDraft = useCrewStore((s) => s.activeDraft);
-	const storeDraftLoading = useCrewStore((s) => s.draftLoading);
-	const storeDraftError = useCrewStore((s) => s.draftError);
+	const storeActiveDraft = useCrewStore((s) =>
+		workspaceScopeKey === undefined ? s.activeDraft : crewDraftForScope(s, workspaceScopeKey)
+	);
+	const switchComposerDraftScope = useCrewStore((s) => s.switchComposerDraftScope);
+	const storeDraftLoading = useCrewStore(
+		(s) =>
+			(workspaceScopeKey === undefined || workspaceScopeKey === s.activeDraftScopeKey) &&
+			s.draftLoading
+	);
+	const storeDraftError = useCrewStore((s) =>
+		workspaceScopeKey === undefined || workspaceScopeKey === s.activeDraftScopeKey
+			? s.draftError
+			: null
+	);
 	const requestDraftSquad = useCrewStore((s) => s.requestDraftSquad);
 	const setStoreActiveDraft = useCrewStore((s) => s.setActiveDraft);
 	const clearStoreActiveDraft = useCrewStore((s) => s.clearActiveDraft);
@@ -229,7 +240,20 @@ export function CrewSquadDraftPopover({
 		};
 	}, []);
 
-	// Invalidate any pending or resolved draft whenever the target workspace/worktree changes.
+	const ownsSharedDraftScope = useCallback(
+		() =>
+			workspaceScopeKey === undefined ||
+			useCrewStore.getState().activeDraftScopeKey === workspaceScopeKey,
+		[workspaceScopeKey]
+	);
+
+	useEffect(() => {
+		if (enabled && !isolated && workspaceScopeKey !== undefined) {
+			switchComposerDraftScope(workspaceScopeKey);
+		}
+	}, [enabled, isolated, switchComposerDraftScope, workspaceScopeKey]);
+
+	// Reset picker-local state when the target workspace or worktree changes.
 	useEffect(() => {
 		if (resolvedScopeKey === null) return;
 		if (prevScopeKeyRef.current === resolvedScopeKey) return;
@@ -245,13 +269,20 @@ export function CrewSquadDraftPopover({
 			setLocalDraftError(null);
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
-		} else {
+		} else if (workspaceScopeKey === undefined) {
 			clearStoreActiveDraft();
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
 		}
 		onClearPreamble?.();
-	}, [clearStoreActiveDraft, isolated, onClearPreamble, onDraftChange, resolvedScopeKey]);
+	}, [
+		clearStoreActiveDraft,
+		isolated,
+		onClearPreamble,
+		onDraftChange,
+		resolvedScopeKey,
+		workspaceScopeKey,
+	]);
 
 	// Clear any pre-existing draft whose recorded workspaceHash belongs to a different workspace.
 	useEffect(() => {
@@ -267,7 +298,7 @@ export function CrewSquadDraftPopover({
 			setLocalDraftError(null);
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
-		} else {
+		} else if (ownsSharedDraftScope()) {
 			clearStoreActiveDraft();
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
@@ -281,6 +312,7 @@ export function CrewSquadDraftPopover({
 		isolated,
 		onClearPreamble,
 		onDraftChange,
+		ownsSharedDraftScope,
 	]);
 
 	const resolveTargetWorkspaceHash = useCallback(async (): Promise<string | undefined> => {
@@ -464,7 +496,7 @@ export function CrewSquadDraftPopover({
 			setLastFailedDraftReq(null);
 			const localToken = ++pickerIntentRef.current;
 			const targetWorkspaceHash = await resolveTargetWorkspaceHash();
-			if (pickerIntentRef.current !== localToken) {
+			if (pickerIntentRef.current !== localToken || !ownsSharedDraftScope()) {
 				return;
 			}
 			const hasHostBridge = Boolean(
@@ -479,6 +511,7 @@ export function CrewSquadDraftPopover({
 			const remote = await reqPromise;
 			if (
 				pickerIntentRef.current !== localToken ||
+				!ownsSharedDraftScope() ||
 				useCrewStore.getState().draftIntentSeq !== expectedStoreSeq
 			) {
 				return;
@@ -516,6 +549,7 @@ export function CrewSquadDraftPopover({
 			onApplyPreamble,
 			onClearPreamble,
 			onDraftChange,
+			ownsSharedDraftScope,
 			requestDraftSquad,
 			requestIsolatedDraft,
 			resolveTargetWorkspaceHash,
@@ -534,13 +568,13 @@ export function CrewSquadDraftPopover({
 			setLocalDraftError(null);
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
-		} else {
+		} else if (ownsSharedDraftScope()) {
 			clearStoreActiveDraft();
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
 		}
 		onClearPreamble?.();
-	}, [clearStoreActiveDraft, isolated, onClearPreamble, onDraftChange]);
+	}, [clearStoreActiveDraft, isolated, onClearPreamble, onDraftChange, ownsSharedDraftScope]);
 
 	const requestCustomDraft = useCallback(
 		async (next: string[]) => {
@@ -551,7 +585,7 @@ export function CrewSquadDraftPopover({
 			setLastFailedDraftReq(null);
 			const localToken = ++pickerIntentRef.current;
 			const targetWorkspaceHash = await resolveTargetWorkspaceHash();
-			if (pickerIntentRef.current !== localToken) {
+			if (pickerIntentRef.current !== localToken || !ownsSharedDraftScope()) {
 				return;
 			}
 			const hasHostBridge = Boolean(
@@ -567,6 +601,7 @@ export function CrewSquadDraftPopover({
 			const remote = await reqPromise;
 			if (
 				pickerIntentRef.current !== localToken ||
+				!ownsSharedDraftScope() ||
 				useCrewStore.getState().draftIntentSeq !== expectedStoreSeq
 			) {
 				return;
@@ -604,6 +639,7 @@ export function CrewSquadDraftPopover({
 			onApplyPreamble,
 			onClearPreamble,
 			onDraftChange,
+			ownsSharedDraftScope,
 			requestDraftSquad,
 			requestIsolatedDraft,
 			resolveTargetWorkspaceHash,

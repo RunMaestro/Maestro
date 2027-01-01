@@ -71,7 +71,9 @@
  * and saved by a clock: the whole file is written again every
  * `PERSIST_INTERVAL_MS`, whether or not anything changed, from the moment the
  * store holds its first agent until the app quits, and once more on the way
- * out (`flushSync`). An app that stops hard in between loses nothing for good:
+ * out (`flushSync`). The clock's save waits for the disk off the main thread
+ * and gives way to any later save; the others finish before they return. An
+ * app that stops hard in between loses nothing for good:
  * the writer finds the records past the stored head at its next write and
  * takes them up.
  *
@@ -94,6 +96,7 @@ import * as path from 'path';
 import { app, safeStorage } from 'electron';
 import Store from 'electron-store';
 import { COT_GENESIS_CHAIN_SEQ, COT_GENESIS_HASH } from '../../shared/cotExport/types';
+import { atomicWriteFile } from '../../shared/maestro-lib/store/atomic-write';
 import { isRecord } from '../../shared/typeGuards';
 import type {
 	CotAgentChoice,
@@ -106,6 +109,7 @@ import type {
 	CotPastChain,
 } from '../../shared/cotExport/types';
 import { corruptStorePath, createStoreDeserializer } from '../stores/corrupt-store-recovery';
+import { sweepOrphanTempFilesNowAndLater } from '../stores/deferred-writes';
 import { getLiveSessions, getSessionsStore, getSyncPath } from '../stores/getters';
 import { createKeyringAnchor, noAnchor } from '../utils/keyring-anchor';
 import type { AnchorStore } from '../utils/keyring-anchor';
@@ -348,6 +352,8 @@ export interface CotConfigStore {
 	getLedgerSince(agentId: string): number | null;
 	/** Saves now, without waiting for the clock. For the way out of the app. */
 	flushSync(): void;
+	/** Resolves once a save the clock started has landed or been dropped. For tests. */
+	settled(): Promise<void>;
 	/** Stops the clock that saves the file. `flushSync` still saves. For tests. */
 	dispose(): void;
 }
@@ -530,10 +536,30 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 		enabledAgents = next;
 	}
 
+	/** Counts the saves started, so that a slow one never lands on a later one. */
+	let savesStarted = 0;
+
+	/** The document for `next`: sealed when the OS can seal, and under the app's own key when not. */
+	function sealState(
+		next: Map<string, CotAgentEntry>,
+		freshness: { epoch: number; installSecret: string | null }
+	): CotStoreFile {
+		const state: CotStoreState = {
+			// First, so that it changes every block of a seal that chains its blocks.
+			nonce: randomBytes(16).toString('hex'),
+			agents: Object.fromEntries(next),
+			epoch: freshness.epoch,
+		};
+		if (freshness.installSecret !== null) state.installSecret = freshness.installSecret;
+		const text = JSON.stringify(state);
+		return deps.seal.available()
+			? { blob: deps.seal.seal(text).toString('base64') }
+			: { obscured: fallbackSeal.seal(text).toString('base64') };
+	}
+
 	/**
-	 * Writes `next` to disk: sealed when the OS can seal, and under the app's
-	 * own key when it cannot. It throws when the state could not be saved, and
-	 * then the file on disk is as it was.
+	 * Writes `next` to disk before it returns. It throws when the state could not
+	 * be saved, and then the file on disk is as it was.
 	 */
 	function write(
 		next: Map<string, CotAgentEntry>,
@@ -548,19 +574,24 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			}
 			unreadableOnDisk = false;
 		}
-		const state: CotStoreState = {
-			// First, so that it changes every block of a seal that chains its blocks.
-			nonce: randomBytes(16).toString('hex'),
-			agents: Object.fromEntries(next),
-			epoch: freshness.epoch,
-		};
-		if (freshness.installSecret !== null) state.installSecret = freshness.installSecret;
-		const text = JSON.stringify(state);
+		savesStarted += 1;
 		// Assigning the whole document replaces it, so an `obscured` left from a
 		// time without encryption does not stay beside a new `blob`.
-		store.store = deps.seal.available()
-			? { blob: deps.seal.seal(text).toString('base64') }
-			: { obscured: fallbackSeal.seal(text).toString('base64') };
+		store.store = sealState(next, freshness);
+	}
+
+	/**
+	 * A failed save keeps the state in memory, and the next beat tries again.
+	 * Logged once per run of failures, so a full disk does not fill the log as
+	 * well, and without the file's name: agents can read Maestro's logs, and the
+	 * name is what would point one at the file.
+	 */
+	function noteSaveFailure(error: unknown): void {
+		if (!saveFailing) {
+			const code = (error as NodeJS.ErrnoException | null)?.code ?? 'unknown error';
+			logger.warn(`Could not save a state file (${code}).`, LOG_CONTEXT);
+		}
+		saveFailing = true;
 	}
 
 	/**
@@ -575,25 +606,49 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			write(agents);
 			saveFailing = false;
 		} catch (error) {
-			// The state is still in memory, and the next beat tries again. Logged
-			// once per run of failures, so a full disk does not fill the log as
-			// well, and without the file's name: agents can read Maestro's logs,
-			// and the name is what would point one at the file.
-			if (!saveFailing) {
-				const code = (error as NodeJS.ErrnoException | null)?.code ?? 'unknown error';
-				logger.warn(`Could not save a state file (${code}).`, LOG_CONTEXT);
-			}
-			saveFailing = true;
+			noteSaveFailure(error);
 		}
 	}
 
 	let beat: ReturnType<typeof setInterval> | null = null;
 	let disposed = false;
+	/** The save the clock started that is still on its way to the disk. */
+	let beatSave: Promise<void> | null = null;
+
+	/**
+	 * The save the clock makes: what `save` does, with the flush to disk off the
+	 * main thread. `store.store` waits for that flush on it, which held the whole
+	 * app for several milliseconds at every beat. A later save overtakes this one.
+	 */
+	async function saveInBackground(): Promise<void> {
+		try {
+			if (!fs.existsSync(deps.cwd)) return;
+			savesStarted += 1;
+			const mine = savesStarted;
+			const document = sealState(agents, { epoch, installSecret });
+			// The bytes `store.store` writes, so the file reads the same either way.
+			await atomicWriteFile(storePath, JSON.stringify(document, undefined, '\t'), {
+				durable: true,
+				shouldCommit: () => mine === savesStarted && !disposed,
+			});
+			saveFailing = false;
+		} catch (error) {
+			noteSaveFailure(error);
+		}
+	}
+
+	function onBeat(): void {
+		// A save still on its way covers this beat: the next one takes up what came since.
+		if (beatSave || agents.size === 0) return;
+		beatSave = saveInBackground().finally(() => {
+			beatSave = null;
+		});
+	}
 
 	/** Starts the clock that saves the file, once the store holds an agent. */
 	function startBeat(): void {
 		if (beat !== null || disposed || agents.size === 0) return;
-		beat = setInterval(save, PERSIST_INTERVAL_MS);
+		beat = setInterval(onBeat, PERSIST_INTERVAL_MS);
 		// The clock must not keep the app from quitting.
 		beat.unref?.();
 	}
@@ -1028,6 +1083,10 @@ export function createCotConfigStore(deps: CotConfigStoreDeps): CotConfigStore {
 			save();
 		},
 
+		settled() {
+			return beatSave ?? Promise.resolve();
+		},
+
 		dispose() {
 			disposed = true;
 			if (beat !== null) clearInterval(beat);
@@ -1165,6 +1224,9 @@ function movedSyncPath(userDataPath: string): string | undefined {
 export function getCotConfigStore(): CotConfigStore {
 	if (_store === null) {
 		const userDataPath = app.getPath('userData');
+		// A save of the clock that a kill cut short leaves its temp file. No log
+		// line: it would name the file.
+		sweepOrphanTempFilesNowAndLater(path.join(userDataPath, `${COT_CONFIG_STORE_NAME}.json`));
 		_store = createCotConfigStore({
 			cwd: userDataPath,
 			seal: safeStorageSeal(safeStorage),

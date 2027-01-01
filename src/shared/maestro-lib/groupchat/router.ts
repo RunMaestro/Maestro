@@ -3404,8 +3404,7 @@ Review the agent responses above. Either:
 				let effectiveWindow = usage.contextWindow;
 				const windowReported = Number.isFinite(effectiveWindow) && effectiveWindow > 0;
 				let providerId = turnProviderId;
-				// The provider decides the fallback window, whether the snapshot is one call's usage, and
-				// whether cached reads are already part of the input.
+				// The provider decides the fallback window and how the tokens add up, so it is always needed.
 				if (!providerId) {
 					const chat = await loadGroupChat(groupChatId);
 					providerId = participant
@@ -3418,7 +3417,8 @@ Review the agent responses above. Either:
 					effectiveWindow =
 						providerId === 'grok' ? getContextWindowForAgent(providerId) : FALLBACK_CONTEXT_WINDOW;
 				}
-				const occupancy = resolveGaugeTokenStats(usage, providerId);
+				const occupancy = resolveGaugeTokenStats(usage);
+				// The provider decides whether cached input is on top of the input or inside it.
 				const totalContextTokens = calculateContextTokens(
 					{
 						inputTokens: occupancy.inputTokens ?? 0,
@@ -3427,7 +3427,7 @@ Review the agent responses above. Either:
 						cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
 						inputCacheWriteTokens: occupancy.inputCacheWriteTokens,
 					},
-					providerId as ToolType
+					providerId as ToolType | undefined
 				);
 				const windowKnown = effectiveWindow > 0;
 				const fits = windowKnown && totalContextTokens <= effectiveWindow;

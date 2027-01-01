@@ -560,6 +560,24 @@ registerSubcommands(program, {
 		},
 		(agentId: string, goal: string, options: Record<string, unknown>) =>
 			goalRunLazy(agentId, goal, options),
+		{
+			configure: (cmd) =>
+				cmd.addHelpText(
+					'after',
+					`
+Exit codes:
+  With --verify:     0 only when the run completed and the check passed. 1 for every
+                     other ending: verification failed, deadlock, stalled, iteration
+                     limit, safety limit, or a --persist window that closed without a
+                     passing last check (persisted).
+  Without --verify:  0 however the run ended. Read exitReason in the --json output.
+  With --visible:    0 when the run started in the app. It does not report how the
+                     run ended, with or without --verify. 3 when Maestro is not
+                     running.
+  Any run:           1 when the run could not start or broke off with an error,
+                     130 when stopped with Ctrl+C.`
+				),
+		},
 	],
 	// Try a goal run's --verify command first
 	'goal-verify <agent-id> <command>': [

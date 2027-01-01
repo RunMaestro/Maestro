@@ -9,7 +9,9 @@
  * exit listener sees for the dispatched tab (`{agentId}-ai-{tabId}`) and only
  * fires for exits that happen AFTER the dispatched process actually started.
  * That start gate is what makes `--queue` safe: a queued prompt can sit behind
- * another turn for minutes, and that predecessor's exit must not fire us.
+ * another turn for minutes, and that predecessor's exit must not fire us. A tab
+ * can hold several queued messages, so an entry that knows its queue item only
+ * arms on the spawn that carries that item's id (see bindQueuedItem).
  */
 
 import type {
@@ -58,6 +60,23 @@ export const SPAWN_LOOKBACK_MS = 60_000;
 export const CLOSE_SPAWN_GRACE_MS = 10_000;
 
 /**
+ * How long a queued message counts as waiting before `isItemQueued` has ever
+ * reported it. That check reads the saved queue, and the renderer postpones a save
+ * for as long as an agent keeps streaming, so "not in the queue" can also mean
+ * "not saved yet". Bounded, so a message that was removed before any save cannot
+ * hold its callback forever.
+ */
+export const UNSAVED_QUEUE_ITEM_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * How long a message counts as waiting after the saved queue last listed it. It
+ * leaves the queue before its process starts, and a sweep in that gap would time
+ * out a callback whose turn is about to run. Longer than one sweep interval, so
+ * the sweep that first misses the item is always inside it.
+ */
+export const DEQUEUED_ITEM_START_GRACE_MS = 2 * 60 * 1000;
+
+/**
  * How much of a dispatched turn's output to keep. Twice the rendered cap so
  * `truncateDispatchOutput` can still tell the caller the text was cut.
  */
@@ -84,6 +103,12 @@ export interface DispatchCallbackRegistryDeps {
 	 * to it and must not delay - or contribute its task counts to - our callback.
 	 */
 	autoRunRunningSince?: (agentId: string) => number | undefined;
+	/**
+	 * Whether this message is still waiting in the agent's execution queue. While
+	 * it is, its callback cannot expire: the timeout bounds the run, not the wait
+	 * for a turn. When absent, the timeout counts from the dispatch.
+	 */
+	isItemQueued?: (agentId: string, queueItemId: string) => boolean;
 	/** Invoked exactly once per entry when it fires. */
 	onFire: (fire: DispatchCallbackFire) => void;
 	/** Invoked when an entry is armed, before any replayed exit can fire it. */
@@ -221,10 +246,6 @@ export class DispatchCallbackRegistry {
 		return entry;
 	}
 
-	/**
-	 * A process started. Flips the matching pending entry to `armed` so the next
-	 * exit of that tab is recognised as ours.
-	 */
 	/** Next-stage host drain calls this only after its exact admission/release guard. */
 	releaseQueueAdmission(callbackId: string, dispatchId: string): void {
 		const entry = this.entries.get(callbackId);
@@ -241,7 +262,37 @@ export class DispatchCallbackRegistry {
 		this.fire(entry, failed ? 'failed' : 'completed');
 	}
 
-	noteSpawn(processSessionId: string): void {
+	/**
+	 * Tie a callback to the queue item its prompt became. The item id is only known
+	 * once the renderer has queued the prompt, so another turn of the tab may have
+	 * started in between and armed the entry: that turn is not ours, so the entry
+	 * goes back to waiting for its own item. A turn on a host cannot be told apart
+	 * from ours, and its host may have started ours already, so that one stays armed.
+	 */
+	bindQueuedItem(callbackId: string, queueItemId: string): void {
+		const entry = this.entries.get(callbackId);
+		if (!entry || this.isTerminal(entry) || entry.armedByUnnamedTurn) return;
+		this.clearTimers(callbackId);
+		entry.queueItemId = queueItemId;
+		entry.waitingUntil = this.now() + UNSAVED_QUEUE_ITEM_GRACE_MS;
+		entry.state = 'pending';
+		entry.startedAt = undefined;
+		entry.exitCode = undefined;
+		entry.turnFailed = undefined;
+		entry.stopped = undefined;
+		entry.errorMessage = undefined;
+		entry.retryPending = undefined;
+		entry.durationMs = undefined;
+		entry.output = undefined;
+	}
+
+	/**
+	 * A process started. Flips the matching pending entry to `armed` so the next
+	 * exit of that tab is recognised as ours. `queueItemId` names the queued
+	 * message this turn runs, when it runs one. `null` means the source cannot say
+	 * (a host's turn events name no message), so the next turn of the tab arms.
+	 */
+	noteSpawn(processSessionId: string, queueItemId?: string | null): void {
 		const now = this.now();
 		this.recentSpawns.set(processSessionId, now);
 		this.recentOutput.delete(processSessionId);
@@ -257,9 +308,15 @@ export class DispatchCallbackRegistry {
 				continue;
 			}
 			if (entry.state !== 'pending' || entry.pendingAdmissionId) continue;
+			if (entry.queueItemId !== undefined) {
+				// Another message of this tab started; ours is still in line.
+				if (queueItemId !== null && entry.queueItemId !== queueItemId) continue;
+				entry.expiresAt = now + entry.timeoutMs;
+			}
 			// The turn started after all, so a tab-close notice that raced it is void.
 			this.clearTimers(entry.callbackId);
 			entry.state = 'armed';
+			entry.armedByUnnamedTurn = queueItemId === null;
 			entry.startedAt = now;
 		}
 	}
@@ -434,17 +491,34 @@ export class DispatchCallbackRegistry {
 		}
 	}
 
-	/** Fire `timeout` callbacks for everything past its deadline. */
+	/**
+	 * Fire `timeout` callbacks for everything past its deadline. An entry whose
+	 * message is still queued has its deadline moved along instead.
+	 */
 	sweepExpired(): void {
 		const now = this.now();
 		for (const entry of [...this.entries.values()]) {
 			if (this.isTerminal(entry)) continue;
+			if (this.isWaitingInQueue(entry)) {
+				entry.expiresAt = now + entry.timeoutMs;
+				continue;
+			}
 			if (entry.expiresAt > now) continue;
 			this.deps.logger?.warn(
 				`[DispatchCallback] ${entry.callbackId} timed out after ${entry.timeoutMs}ms`
 			);
 			this.fire(entry, 'timeout');
 		}
+	}
+
+	private isWaitingInQueue(entry: DispatchCallbackEntry): boolean {
+		if (entry.state !== 'pending' || entry.queueItemId === undefined) return false;
+		if (!this.deps.isItemQueued) return false;
+		if (this.deps.isItemQueued(entry.targetAgentId, entry.queueItemId)) {
+			entry.waitingUntil = this.now() + DEQUEUED_ITEM_START_GRACE_MS;
+			return true;
+		}
+		return entry.waitingUntil !== undefined && this.now() < entry.waitingUntil;
 	}
 
 	/** Cancel a single callback by id. Returns false when unknown/terminal. */

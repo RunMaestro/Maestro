@@ -210,7 +210,7 @@ describe('group chat engine: observations of a running turn', () => {
 		});
 
 		describe('a turn that reports its last call beside the turn sum', () => {
-			const turnSum = () =>
+			const turnSum = (overrides: Partial<UsageStats> = {}) =>
 				usage({
 					cacheReadInputTokens: 5_800_000,
 					contextWindow: 1_000_000,
@@ -221,6 +221,7 @@ describe('group chat engine: observations of a running turn', () => {
 						cacheCreationInputTokens: 0,
 						reasoningTokens: 0,
 					},
+					...overrides,
 				});
 
 			it("measures a participant's context from the last call and bills the whole turn", async () => {
@@ -247,19 +248,30 @@ describe('group chat engine: observations of a running turn', () => {
 			});
 
 			it.each(['turn', 'chat'] as const)(
-				'gives Codex no reading from its running session total (provider from the %s)',
+				'counts the last call the way Codex reports it (provider from the %s)',
 				async (source) => {
 					await engine.addParticipant(chat.id, 'Coder', 'codex');
 					const processId = `group-chat-${chat.id}-participant-Coder-1700000000000`;
 					if (source === 'turn') metrics.begin(processId, { toolType: 'codex' });
 
-					// Codex counts the reads inside the input, so its total is never below them.
-					engine.usageReported(processId, { ...turnSum(), inputTokens: 5_801_000 });
+					// Codex counts cached input inside the input, and its output fills the window too.
+					engine.usageReported(
+						processId,
+						turnSum({
+							absoluteUsage: {
+								inputTokens: 250_000,
+								outputTokens: 500,
+								cacheReadInputTokens: 249_000,
+								cacheCreationInputTokens: 0,
+								reasoningTokens: 0,
+							},
+						})
+					);
 					await engine.drainUsageUpdates();
 
 					const stored = await store.getParticipant(chat.id, 'Coder');
 					expect(stored?.totalCost).toBe(0.05);
-					expect(stored?.contextUsage).toBeUndefined();
+					expect(stored).toMatchObject({ contextUsage: 25, tokenCount: 250_500 });
 				}
 			);
 		});
