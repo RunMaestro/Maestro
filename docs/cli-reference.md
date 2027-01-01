@@ -11446,7 +11446,7 @@ maestro-cli stats-season --json
 
 ## `maestro-cli stats-delegation`
 
-Show the delegation split (interactive turns vs Auto Run tasks vs Cue runs) for a range and per day
+Show the delegation split (interactive vs Auto Run vs Auto Drive turns vs Cue runs) for a range and per day
 
 | Option                | Description                                                      | Default |
 | --------------------- | ---------------------------------------------------------------- | ------- |

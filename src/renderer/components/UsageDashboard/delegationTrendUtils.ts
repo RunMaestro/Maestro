@@ -10,7 +10,14 @@
  * draw more bars than the chart has pixels for.
  */
 
-import type { DelegationDay, DelegationSlice } from '../../../shared/delegation';
+import {
+	addDelegationSlices,
+	delegatedCount,
+	delegatedMs,
+	emptyDelegationDay,
+	type DelegationDay,
+	type DelegationSlice,
+} from '../../../shared/delegation';
 import { localDaysBetween } from '../../../shared/daySeries';
 import { chunkIntoEqualGroups } from './chartUtils';
 
@@ -23,6 +30,7 @@ export interface DelegationBucket {
 	days: number;
 	interactive: DelegationSlice;
 	autoRun: DelegationSlice;
+	autoDrive: DelegationSlice;
 	cue: DelegationSlice;
 }
 
@@ -36,19 +44,7 @@ export interface BuildDelegationSeriesOptions {
 }
 
 function emptyBucket(date: string): DelegationBucket {
-	return {
-		date,
-		endDate: date,
-		days: 1,
-		interactive: { count: 0, durationMs: 0 },
-		autoRun: { count: 0, durationMs: 0 },
-		cue: { count: 0, durationMs: 0 },
-	};
-}
-
-function addInto(target: DelegationSlice, source: DelegationSlice): void {
-	target.count += source.count;
-	target.durationMs += source.durationMs;
+	return { ...emptyDelegationDay(date), endDate: date, days: 1 };
 }
 
 /**
@@ -73,11 +69,7 @@ export function buildDelegationSeries(
 	for (const ymd of localDaysBetween(firstDate, lastDate)) {
 		const bucket = emptyBucket(ymd);
 		const day = byDate.get(ymd);
-		if (day) {
-			addInto(bucket.interactive, day.interactive);
-			addInto(bucket.autoRun, day.autoRun);
-			addInto(bucket.cue, day.cue);
-		}
+		if (day) addDelegationSlices(bucket, day);
 		dense.push(bucket);
 	}
 
@@ -86,11 +78,7 @@ export function buildDelegationSeries(
 		const bucket = emptyBucket(slice[0].date);
 		bucket.endDate = slice[slice.length - 1].date;
 		bucket.days = slice.length;
-		for (const day of slice) {
-			addInto(bucket.interactive, day.interactive);
-			addInto(bucket.autoRun, day.autoRun);
-			addInto(bucket.cue, day.cue);
-		}
+		for (const day of slice) addDelegationSlices(bucket, day);
 		return bucket;
 	});
 }
@@ -103,11 +91,9 @@ export function bucketInteractiveValue(
 	return mode === 'count' ? bucket.interactive.count : bucket.interactive.durationMs;
 }
 
-/** Auto Run + Cue value for a bucket in the chart's current metric. */
+/** Auto Run + Auto Drive + Cue value for a bucket in the chart's current metric. */
 export function bucketDelegatedValue(bucket: DelegationBucket, mode: 'count' | 'duration'): number {
-	return mode === 'count'
-		? bucket.autoRun.count + bucket.cue.count
-		: bucket.autoRun.durationMs + bucket.cue.durationMs;
+	return mode === 'count' ? delegatedCount(bucket) : delegatedMs(bucket);
 }
 
 /** Delegated share of a bucket, 0-100. Zero when the bucket is empty. */

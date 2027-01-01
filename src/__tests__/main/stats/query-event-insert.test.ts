@@ -101,6 +101,7 @@ describe('bindQueryEvent', () => {
 			run_on_endpoint: 'ep-ollama',
 			run_on_model: 'qwen3:latest',
 			routed_tier: 'low',
+			auto_drive: null,
 		});
 	});
 
@@ -118,6 +119,23 @@ describe('bindQueryEvent', () => {
 		expect(row.run_on_endpoint).toBeNull();
 		expect(row.run_on_model).toBeNull();
 		expect(row.routed_tier).toBeNull();
+	});
+
+	it('marks a turn Auto Drive started, and only an automated one', () => {
+		const columns = insertColumns();
+		const markOf = (source: QueryEvent['source'], autoDrive?: boolean) =>
+			bindQueryEvent('id-6', {
+				sessionId: 'session-6',
+				agentType: 'claude-code',
+				source,
+				autoDrive,
+				startTime: 1,
+				duration: 2,
+			})[columns.indexOf('auto_drive')];
+
+		expect(markOf('auto', true)).toBe(1);
+		expect(markOf('auto')).toBeNull();
+		expect(markOf('user', true)).toBeNull();
 	});
 
 	it('writes the model source whole or not at all', () => {

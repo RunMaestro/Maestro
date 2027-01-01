@@ -228,6 +228,7 @@ describe('Leaderboard IPC Handlers', () => {
 			const delegationTotals = {
 				interactive: { count: 10, durationMs: 300_000 },
 				autoRun: { count: 2, durationMs: 600_000 },
+				autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 				cue: { count: 4, durationMs: 20_000 },
 			};
 
@@ -265,6 +266,7 @@ describe('Leaderboard IPC Handlers', () => {
 				mockGetDelegationTotals.mockReturnValue({
 					interactive: { count: 0, durationMs: 0 },
 					autoRun: { count: 0, durationMs: 0 },
+					autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 					cue: { count: 0, durationMs: 0 },
 				});
 
@@ -329,6 +331,7 @@ describe('Leaderboard IPC Handlers', () => {
 				date: '2026-12-16',
 				interactive: { count: 9, durationMs: 9_000 },
 				autoRun: { count: 2, durationMs: 50_000 },
+				autoDrive: { count: 0, durationMs: 0 },
 				cue: { count: 3, durationMs: 10_000 },
 			};
 

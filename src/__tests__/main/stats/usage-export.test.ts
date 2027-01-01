@@ -119,6 +119,7 @@ function fakeDb(): UsageExportStatsSource {
 const delegationTotals: DelegationTotals = {
 	interactive: { count: 4, durationMs: 4000 },
 	autoRun: { count: 2, durationMs: 6000 },
+	autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 	cue: { count: 1, durationMs: 500 },
 };
 
@@ -127,6 +128,7 @@ const delegationDays: DelegationDay[] = [
 		date: '2026-09-10',
 		interactive: { count: 4, durationMs: 4000 },
 		autoRun: { count: 2, durationMs: 6000 },
+		autoDrive: { count: 0, durationMs: 0 },
 		cue: { count: 1, durationMs: 500 },
 	},
 ];
@@ -303,7 +305,7 @@ describe('countUsageExportRows', () => {
 		expect(counts['query-events']).toBe(1);
 		expect(counts['auto-run-tasks']).toBe(1);
 		expect(counts['delegation-by-day']).toBe(1);
-		expect(counts['delegation-totals']).toBe(3);
+		expect(counts['delegation-totals']).toBe(4);
 		expect(counts.agents).toBe(2);
 		expect(counts).not.toHaveProperty('cue-events');
 		expect(counts).not.toHaveProperty('cue-stats-by-pipeline');
@@ -384,13 +386,14 @@ describe('usageExportToCsvFiles', () => {
 			'source,count,durationMs',
 			'"interactive","4","4000"',
 			'"autoRun","2","6000"',
+			'"autoDrive","0","0"',
 			'"cue","1","500"',
 		]);
 		const [header, row] = files
 			.find((f) => f.name === 'delegation-by-day.csv')!
 			.content.split('\n');
 		expect(header).toBe(
-			'date,interactiveCount,interactiveDurationMs,autoRunCount,autoRunDurationMs,cueCount,cueDurationMs'
+			'date,interactiveCount,interactiveDurationMs,autoRunCount,autoRunDurationMs,autoDriveCount,autoDriveDurationMs,cueCount,cueDurationMs'
 		);
 		expect(row).toBe('"2026-09-10","4","4000","2","6000","1","500"');
 	});
@@ -486,7 +489,7 @@ describe('usageExportToCsvFiles', () => {
 		const files = usageExportToCsvFiles(buildUsageExport(inputFor()));
 		const [header, row] = files.find((f) => f.name === 'query-events.csv')!.content.split('\n');
 		expect(header).toBe(
-			'id,sessionId,agentType,source,startTime,duration,projectPath,tabId,isRemote,isWorktree,inputTokens,outputTokens,cacheReadTokens,cacheCreationTokens,costUsd,userName,agentName,groupName'
+			'id,sessionId,agentType,source,autoDrive,startTime,duration,projectPath,tabId,isRemote,isWorktree,inputTokens,outputTokens,cacheReadTokens,cacheCreationTokens,costUsd,userName,agentName,groupName'
 		);
 		expect(row).toContain(`"${T_ISO}"`);
 		expect(row).toContain('"/work/""quoted"", project"');

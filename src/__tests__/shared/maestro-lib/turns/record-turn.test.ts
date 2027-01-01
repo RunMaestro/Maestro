@@ -708,7 +708,7 @@ describe('turn records', () => {
 		seed();
 		const { recorder: records } = await recorder();
 		await records.recordTurn(turn({ autoDrive: true }));
-		expect(statsEvents).toMatchObject([{ source: 'auto' }]);
+		expect(statsEvents).toMatchObject([{ source: 'auto', autoDrive: true }]);
 	});
 
 	it('records the turn in usage with the per-turn token deltas and the agent facts', async () => {

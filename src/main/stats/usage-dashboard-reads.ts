@@ -42,6 +42,7 @@ import type { CueStatsAggregation } from '../../shared/cue-stats-types';
 import { rateStart, summarizeRefusals, type RefusalStats } from '../../shared/refusalStats';
 import {
 	delegationPercent,
+	emptyDelegationDay,
 	type DelegationDay,
 	type DelegationTotals,
 } from '../../shared/delegation';
@@ -82,7 +83,7 @@ export interface UsageReadSettings {
 // ============================================================================
 
 /**
- * Interactive vs autonomous (Auto Run + Cue) split for the delegation
+ * Interactive vs autonomous (Auto Run, Auto Drive, Cue) split for the delegation
  * surfaces. This is the ONE place the two stats systems are joined: turn rows
  * live in the stats DB, Cue runs in the Cue DB, and neither knows the other
  * exists. Doing the merge here rather than in the renderer means the Overview
@@ -99,6 +100,7 @@ export function getDelegationTotals(range: StatsTimeRange = 'all'): DelegationTo
 	return {
 		interactive: querySources.interactive,
 		autoRun: querySources.autoRun,
+		autoDrive: querySources.autoDrive,
 		cue: getCueRunTotals(getTimeRangeStart(range)),
 	};
 }
@@ -136,12 +138,7 @@ export function getDelegationByDay(range: StatsTimeRange = 'all'): DelegationDay
 	const dayFor = (date: string): DelegationDay => {
 		let day = byDate.get(date);
 		if (!day) {
-			day = {
-				date,
-				interactive: { count: 0, durationMs: 0 },
-				autoRun: { count: 0, durationMs: 0 },
-				cue: { count: 0, durationMs: 0 },
-			};
+			day = emptyDelegationDay(date);
 			byDate.set(date, day);
 		}
 		return day;
@@ -151,6 +148,7 @@ export function getDelegationByDay(range: StatsTimeRange = 'all'): DelegationDay
 		const day = dayFor(row.date);
 		day.interactive = row.interactive;
 		day.autoRun = row.autoRun;
+		day.autoDrive = row.autoDrive;
 	}
 	for (const row of getCueRunTotalsByDay(getTimeRangeStart(range))) {
 		dayFor(row.date).cue = { count: row.count, durationMs: row.durationMs };

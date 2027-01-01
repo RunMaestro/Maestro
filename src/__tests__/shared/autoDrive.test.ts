@@ -11,7 +11,7 @@ import {
 	AUTO_DRIVE_MAX_INSTRUCTIONS_LENGTH,
 	AUTO_DRIVE_MAX_MESSAGE_LENGTH,
 	boundAutoDriveTurn,
-	chatTurnStatsSource,
+	chatTurnStatsOrigin,
 	countConsecutiveAutoDrives,
 	formatAutoDriveInput,
 	parseAutoDriveEdit,
@@ -152,11 +152,11 @@ describe('the input', () => {
 	});
 });
 
-describe('chatTurnStatsSource', () => {
+describe('chatTurnStatsOrigin', () => {
 	it('files a turn Auto Drive started as delegated, and any other as a prompt', () => {
-		expect(chatTurnStatsSource({ autoDrive: true })).toBe('auto');
-		expect(chatTurnStatsSource({})).toBe('user');
-		expect(chatTurnStatsSource(undefined)).toBe('user');
+		expect(chatTurnStatsOrigin({ autoDrive: true })).toEqual({ source: 'auto', autoDrive: true });
+		expect(chatTurnStatsOrigin({})).toEqual({ source: 'user' });
+		expect(chatTurnStatsOrigin(undefined)).toEqual({ source: 'user' });
 	});
 });
 

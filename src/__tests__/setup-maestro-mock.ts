@@ -1131,6 +1131,7 @@ export function createMockMaestro() {
 			getDelegationTotals: vi.fn().mockResolvedValue({
 				interactive: { count: 0, durationMs: 0 },
 				autoRun: { count: 0, durationMs: 0 },
+				autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 				cue: { count: 0, durationMs: 0 },
 			}),
 			getSeasonReview: vi.fn().mockResolvedValue(null),

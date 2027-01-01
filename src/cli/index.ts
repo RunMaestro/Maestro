@@ -7338,7 +7338,7 @@ withJson(
 
 const statsCommands: SubcommandMap = {
 	'stats-delegation': [
-		'Show the delegation split (interactive turns vs Auto Run tasks vs Cue runs) for a range and per day',
+		'Show the delegation split (interactive vs Auto Run vs Auto Drive turns vs Cue runs) for a range and per day',
 		rangeOpt(),
 		statsCmd.statsDelegation,
 		{ json: 'Output totals, delegated share, and the per-day split as JSON' },

@@ -19,7 +19,7 @@ import type {
 	StatsTimeRange,
 	WizardRun,
 } from './stats-types';
-import type { DelegationDay, DelegationTotals } from './delegation';
+import { emptyDelegationDay, type DelegationDay, type DelegationTotals } from './delegation';
 import type { AgentCountTimeline } from './agentCountTimeline';
 import { fillDaySeries } from './daySeries';
 import { computeAutoRunMetrics, isDocumentAutoRun, isFinishedAutoRun } from './autoRunMetrics';
@@ -43,15 +43,6 @@ export interface DelegationStats {
 	percent: number;
 	/** The same split per local day, GAP-FILLED over `window`. */
 	byDay: DelegationDay[];
-}
-
-function emptyDelegationDay(date: string): DelegationDay {
-	return {
-		date,
-		interactive: { count: 0, durationMs: 0 },
-		autoRun: { count: 0, durationMs: 0 },
-		cue: { count: 0, durationMs: 0 },
-	};
 }
 
 /** Gap-fill the sparse by-day rows main returns over the range's window. */

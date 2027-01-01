@@ -54,7 +54,9 @@ import {
 	CREATE_S1_DECISIONS_INDEXES_SQL,
 	ADD_S1_DECISION_TAB_ID_COLUMN_SQL,
 	ADD_S1_DECISION_CACHED_COLUMN_SQL,
+	ADD_QUERY_EVENT_AUTO_DRIVE_SQL,
 	ADD_QUERY_EVENT_MODEL_COLUMNS,
+	BACKFILL_QUERY_EVENT_AUTO_DRIVE_SQL,
 	CREATE_LOCAL_MODEL_RUNS_AGENT_INDEX_SQL,
 	CREATE_LOCAL_MODEL_RUNS_REBUILD_SQL,
 	LOCAL_MODEL_RUNS_REBUILD_TABLE,
@@ -287,6 +289,12 @@ function getMigrations(): Migration[] {
 			description: 'Add the answering model and the 1-hour cache write to proxy_requests',
 			up: (db) => migrateV30(db),
 			isApplied: (db) => hasProxyRequestColumns(db, ADD_PROXY_REQUEST_PRICING_COLUMNS),
+		},
+		{
+			version: 31,
+			description: 'Add auto_drive column to query_events to tell Auto Drive from Auto Run',
+			up: (db) => migrateV31(db),
+			isApplied: (db) => hasColumn(db, 'query_events', 'auto_drive'),
 		},
 	];
 }
@@ -843,6 +851,21 @@ function migrateV29(db: Database.Database): void {
 function migrateV30(db: Database.Database): void {
 	addProxyRequestColumns(db, ADD_PROXY_REQUEST_PRICING_COLUMNS);
 	logger.debug('Added pricing columns to proxy_requests', LOG_CONTEXT);
+}
+
+/**
+ * Migration v31: query_events gains `auto_drive`, and the Auto Drive turns already
+ * recorded are marked from the sends in `auto_drive_events`.
+ */
+function migrateV31(db: Database.Database): void {
+	if (!hasColumn(db, 'query_events', 'auto_drive')) {
+		db.prepare(ADD_QUERY_EVENT_AUTO_DRIVE_SQL).run();
+	}
+	db.prepare(BACKFILL_QUERY_EVENT_AUTO_DRIVE_SQL).run();
+	logger.debug(
+		'Added auto_drive to query_events and marked the past Auto Drive turns',
+		LOG_CONTEXT
+	);
 }
 
 /** Columns a migration adds to `proxy_requests`, as the schema's lists hold them. */

@@ -102,7 +102,8 @@ Interactive, Auto Run, and Auto Drive records are never deleted, so they go back
 **Query Source:** A donut that splits the range's work by source:
 
 - **Interactive** - prompts you typed
-- **Auto Run/Drive** - Auto Run document work, and turns that [Auto Drive](/general-usage#auto-drive) started for you
+- **Auto Run** - Auto Run document work
+- **Auto Drive** - turns that [Auto Drive](/general-usage#auto-drive) started for you
 - **Cue** - Maestro Cue runs (only when Maestro Cue is enabled)
 
 Toggle between **Queries**, **Time**, and **Tokens**. Queries and Time use the same split as the **Interactive vs Delegated** card and the Delegation Score, so the three always agree. When the range starts before the first day that has Cue statistics, the chart says that the Cue slice covers only part of the range.
@@ -152,7 +153,7 @@ The **N agents** chip on each row of the Providers tab opens this tab, filtered 
 - **Tokens & Cost**: total tokens, input and output, cache reads, and cost. A note shows when some queries have no token data. A separate line shows the agent's lifetime tokens and cost since it was created.
 - **Daily Activity** for every day of the range.
 - **Time per Query**: minimum, median, p95, and maximum.
-- **Query Source**: the split between your prompts and the turns that Auto Run and Auto Drive started.
+- **Query Source**: the split between your prompts, Auto Run turns, and the turns that Auto Drive started.
 - **Auto Run**: **Runs**, **Tasks completed**, **Longest run**, and **Total run time** for the agent's Auto Runs in the range.
 - The worktree relationship (the parent of a worktree, or the number of worktrees of a parent).
 - The tab breakdown, described below.
@@ -461,7 +462,7 @@ The Activity tab shows when and how you work over time.
 
 Below the cards are charts of prompts per day (with the range average and a 7-day rolling average), prompts by hour of day, the average for each weekday, and the full percentiles for prompts per day and time between prompts. Days are calendar days, and quiet days count as zero. Today is left out of the per-day figures because it is not complete. `maestro-cli stats` prints the same numbers, and `--json` puts them under `prompts`.
 
-**Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run, Auto Drive, and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run/Drive, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. Days before the first day that has Cue statistics have no Cue data, and the chart says so.
+**Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run, Auto Drive, and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run, Auto Drive, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. Days before the first day that has Cue statistics have no Cue data, and the chart says so.
 
 **Auto Drive:** How often [Auto Drive](./general-usage#auto-drive) answered a finished turn for you. The cards show:
 
@@ -634,7 +635,7 @@ Every figure on the dashboard is also available from `maestro-cli`, which reads 
 | `maestro-cli stats`                 | The dashboard totals for a range, including the Prompts figures                                               |
 | `maestro-cli stats-tokens`          | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts                 |
 | `maestro-cli stats-lifetime`        | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted               |
-| `maestro-cli stats-delegation`      | The interactive, Auto Run/Drive, and Cue split for a range and for each day                                   |
+| `maestro-cli stats-delegation`      | The interactive, Auto Run, Auto Drive, and Cue split for a range and for each day                             |
 | `maestro-cli stats-cue`             | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                                     |
 | `maestro-cli stats-plan-usage`      | The last plan quota reading for each Claude, Codex, and Antigravity account. `--provider <name>` picks one    |
 | `maestro-cli stats-agents`          | Agents Over Time: agents for each day, with created and deleted counts                                        |

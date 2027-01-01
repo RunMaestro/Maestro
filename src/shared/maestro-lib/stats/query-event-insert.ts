@@ -38,6 +38,7 @@ export const QUERY_EVENT_COLUMNS = [
 	'run_on_endpoint',
 	'run_on_model',
 	'routed_tier',
+	'auto_drive',
 ] as const;
 
 /** `INSERT INTO query_events (...) VALUES (?, ?, ...)` for the columns above. */
@@ -79,5 +80,6 @@ export function bindQueryEvent(
 		ranOnSource ? (event.runOnEndpoint ?? null) : null,
 		ranOnSource ? (event.runOnModel ?? null) : null,
 		asTierLevel(event.routedTier) ?? null,
+		event.source === 'auto' && event.autoDrive ? 1 : null,
 	];
 }
