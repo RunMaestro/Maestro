@@ -92,8 +92,9 @@ changed), `3` still running (run it again later).
   the version commit. Notes edited after that show up at the next stable bump.
 - **`main` and `rc` may have a merge queue.** Repository admins can push past it, so
   `release.mjs` runs under an admin's `gh` and git login. That login is not
-  permission: apart from the branch cascade (`main` into `rc`), every other change
-  lands through a PR and the queue. A workflow cannot push
+  permission: the only direct pushes are the ones `release.mjs` makes (`bump`,
+  `jump`, `tag`), the branch cascade (`main` into `rc`), and one the maintainer
+  asks for. Every other change lands through a PR and the queue. A workflow cannot push
   to either branch: never add a job that does. Merge a PR with
   `scripts/merge-pr.mjs`, because `gh pr merge` fails on a queued branch while
   the repository has auto-merge off.

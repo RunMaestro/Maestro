@@ -120,7 +120,7 @@ describe('reportAuthFailure', () => {
 		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 't1' });
 
 		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toEqual([
-			{ sessionId: 'a', tabIds: ['t1', 't2'] },
+			{ sessionId: 'a', tabIds: ['t1', 't2'], lastFailureAt: expect.any(Number) },
 		]);
 	});
 
@@ -263,7 +263,7 @@ describe('releaseSwitchedAgent', () => {
 		expect(clearAgentError.mock.calls).toEqual([['a']]);
 		expect(replayAfterAuth.mock.calls).toEqual([['a', ['t1']]]);
 		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toEqual([
-			{ sessionId: 'b', tabIds: ['t2'] },
+			{ sessionId: 'b', tabIds: ['t2'], lastFailureAt: expect.any(Number) },
 		]);
 	});
 
@@ -340,7 +340,7 @@ describe('startManualReauth', () => {
 		expect(outage.message).toBe('OAuth token has expired.');
 		// The agent the user signed in from is on the roster, so resume covers it.
 		expect(outage.blocked).toEqual([
-			{ sessionId: 'a', tabIds: ['t1'] },
+			{ sessionId: 'a', tabIds: ['t1'], lastFailureAt: expect.any(Number) },
 			{ sessionId: 'b', tabIds: [] },
 		]);
 	});
@@ -358,7 +358,7 @@ describe('startManualReauth', () => {
 		expect(outage.message).toBe('OAuth token has expired.');
 		expect(outage.blocked).toEqual([
 			{ sessionId: 'a', tabIds: [] },
-			{ sessionId: 'b', tabIds: ['t2'] },
+			{ sessionId: 'b', tabIds: ['t2'], lastFailureAt: expect.any(Number) },
 		]);
 	});
 
