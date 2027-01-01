@@ -2739,6 +2739,8 @@ Some text with [x] in it that's not a checkbox
 			expect(mockWithEffortSupport.mock.calls.at(-1)?.[1]).toEqual({ command, remote: false });
 
 			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost'] }));
+			// The drive helper waits for any recorded spawn, so the local one must not count.
+			mockSpawn.mockClear();
 			const remote = spawnAgent('opencode', '/p', 'hi', undefined, {
 				...options,
 				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
