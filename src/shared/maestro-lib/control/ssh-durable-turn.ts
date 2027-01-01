@@ -113,11 +113,20 @@ function assertOffset(offset: number): void {
 	if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid remote turn offset.');
 }
 
+/**
+ * From here on the frames go to fd 4, the channel's stderr, and fd 2 goes
+ * nowhere. bash prints warnings of its own (`child setpgid`, on a busy host)
+ * and so do `tail` and `wc`: on the channel, one that lands inside a data frame
+ * breaks it, and the agent's stderr in it is lost. Run after the steps whose
+ * errors the user must see.
+ */
+const FRAMES_ON_OWN_FD = 'exec 4>&2 2>/dev/null';
+
 /** The gone frame and exit: the remote proved the turn has no agent and no exit code. */
-const GONE = `{ printf '\\036G\\n' >&2; exit ${DURABLE_TURN_GONE_EXIT_CODE}; }`;
+const GONE = `{ printf '\\036G\\n' >&4; exit ${DURABLE_TURN_GONE_EXIT_CODE}; }`;
 
 /** The same, after the stream loop drained the files: with the stdout bytes sent in all. */
-const GONE_DRAINED = `{ printf '\\036G%d\\n' "$o" >&2; exit ${DURABLE_TURN_GONE_EXIT_CODE}; }`;
+const GONE_DRAINED = `{ printf '\\036G%d\\n' "$o" >&4; exit ${DURABLE_TURN_GONE_EXIT_CODE}; }`;
 
 /**
  * `_alive <record>`: true while the process a `<pid> <lstart>` record names
@@ -169,9 +178,9 @@ function streamLoop(outOffset: number, errOffset: number): string[] {
 		'  n=$(wc -c < "$d/err" 2>/dev/null) || { [ -e "$d/err" ] && exit 1; n=$e; }; n=$((n+0))',
 		'  if [ "$n" -gt "$e" ]; then',
 		`    z=$((n-e)); [ "$z" -gt ${MAX_STDERR_FRAME_BYTES} ] && z=${MAX_STDERR_FRAME_BYTES}`,
-		"    printf '\\036D%d\\n' $z >&2",
-		'    tail -c +$((e+1)) "$d/err" | head -c $z >&2 || exit 1',
-		"    printf '\\037' >&2; e=$((e+z)); m=1",
+		"    printf '\\036D%d\\n' $z >&4",
+		'    tail -c +$((e+1)) "$d/err" | head -c $z >&4 || exit 1',
+		"    printf '\\037' >&4; e=$((e+z)); m=1",
 		'  fi',
 		// A frame cap left stderr behind: copy the rest before the exit counts.
 		'  [ "$e" -lt "$n" ] && continue',
@@ -189,7 +198,7 @@ function streamLoop(outOffset: number, errOffset: number): string[] {
 		'case "$c" in ""|*[!0-9]*) c=1 ;; esac',
 		// With the stdout bytes the agent wrote: stdout and stderr reach this
 		// machine on separate streams, so the end frame can overtake stdout's last bytes.
-		'printf \'\\036E%d %d\\n\' "$c" "$o" >&2',
+		'printf \'\\036E%d %d\\n\' "$c" "$o" >&4',
 		'exit "$c"',
 	];
 }
@@ -252,6 +261,7 @@ export function buildDurableLaunchScript(innerStdin: string, dir: string, pidFil
 		// leave the disk before the agent starts.
 		'exec 3< "$d/in" || { rm -rf -- "$d"; exit 1; }',
 		'rm -f -- "$d/in"',
+		FRAMES_ON_OWN_FD,
 		'set -m',
 		'(',
 		'  set -m',
@@ -271,10 +281,11 @@ export function buildDurableLaunchScript(innerStdin: string, dir: string, pidFil
 		'  printf \'%s %s\\n\' "$a" "$s" > "$d/agent"',
 		'  wait "$a"; c=$?',
 		'  printf \'%s\\n\' "$c" > "$d/exit.tmp" && mv -f "$d/exit.tmp" "$d/exit"',
-		') < /dev/null > /dev/null 2>&1 &',
+		// No fd 4 either: the supervisor and the agent hold nothing of the channel.
+		') < /dev/null > /dev/null 2>&1 4>&- &',
 		'exec 3<&-',
 		'printf \'%s %s\\n\' "$!" "$(ps -o lstart= -p $! 2>/dev/null)" > "$d/sup"',
-		"printf '\\036S\\n' >&2",
+		"printf '\\036S\\n' >&4",
 		'g=0',
 		...streamLoop(0, 0),
 		'}',
@@ -299,6 +310,7 @@ export function buildDurableReattachScript(
 	const lines = [
 		'{',
 		`d=${shellEscape(dir)}; pf=${shellEscape(pidFile)}`,
+		FRAMES_ON_OWN_FD,
 		`[ -d "$d" ] || ${GONE}`,
 		...ALIVE_FUNCTION,
 		// Gone (no exit, nothing alive): still send what the agent wrote last
@@ -308,7 +320,7 @@ export function buildDurableReattachScript(
 		'if [ ! -e "$d/exit" ] && ! _alive "$d/sup" && ! _alive "$d/agent" && ! _alive "$pf"; then',
 		'  [ -e "$d/exit" ] || g=1',
 		'fi',
-		"printf '\\036S\\n' >&2",
+		"printf '\\036S\\n' >&4",
 		...streamLoop(outOffset, errOffset),
 		'}',
 	];
