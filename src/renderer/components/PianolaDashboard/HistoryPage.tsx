@@ -250,6 +250,7 @@ export function HistoryPage({
 		<>
 			<PianoRoll
 				decisions={decisions}
+				rows={rows}
 				variant="full"
 				activeFilter={filter}
 				onSelectFilter={onFilter}

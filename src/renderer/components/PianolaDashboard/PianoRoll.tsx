@@ -8,7 +8,12 @@ import { useMemo } from 'react';
 import { explainDecision } from '../../../shared/pianola/decision-explain';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import { formatRelativeTime } from '../../../shared/formatters';
-import { HISTORY_FILTER_OUTCOMES, type HistoryFilter } from './history';
+import {
+	filterHistory,
+	HISTORY_FILTER_OUTCOMES,
+	type HistoryFilter,
+	type HistoryRow,
+} from './history';
 
 export type RollOutcome = 'handled' | 'waiting' | 'failed' | 'quiet';
 
@@ -43,7 +48,8 @@ function classifyDecision(record: PianolaDecisionRecord): RollOutcome {
 function buildNotches(
 	decisions: readonly PianolaDecisionRecord[],
 	limit: number,
-	sinceMs?: number
+	sinceMs?: number,
+	rows?: readonly HistoryRow[]
 ): {
 	notches: RollNotch[];
 	totalInWindow: number;
@@ -65,12 +71,19 @@ function buildNotches(
 	let waiting = 0;
 	let failed = 0;
 	let quiet = 0;
-	for (const { record } of inWindow) {
-		const { outcome } = explainDecision(record);
-		if (HISTORY_FILTER_OUTCOMES.answered.includes(outcome)) handled += 1;
-		if (HISTORY_FILTER_OUTCOMES.yours.includes(outcome)) waiting += 1;
-		if (HISTORY_FILTER_OUTCOMES.undelivered.includes(outcome)) failed += 1;
-		if (HISTORY_FILTER_OUTCOMES.ignored.includes(outcome)) quiet += 1;
+	if (rows && !sinceMs) {
+		handled = filterHistory(rows, 'answered', '').length;
+		waiting = filterHistory(rows, 'yours', '').length;
+		failed = filterHistory(rows, 'undelivered', '').length;
+		quiet = filterHistory(rows, 'ignored', '').length;
+	} else {
+		for (const { record } of inWindow) {
+			const { outcome } = explainDecision(record);
+			if (HISTORY_FILTER_OUTCOMES.answered.includes(outcome)) handled += 1;
+			if (HISTORY_FILTER_OUTCOMES.yours.includes(outcome)) waiting += 1;
+			if (HISTORY_FILTER_OUTCOMES.undelivered.includes(outcome)) failed += 1;
+			if (HISTORY_FILTER_OUTCOMES.ignored.includes(outcome)) quiet += 1;
+		}
 	}
 
 	const notches: RollNotch[] = inWindow.slice(-limit).map(({ record, at }) => {
@@ -83,17 +96,26 @@ function buildNotches(
 			title: `${topic} (${formatRelativeTime(at)})`,
 		};
 	});
-	return { notches, totalInWindow: inWindow.length, handled, waiting, failed, quiet };
+	return {
+		notches,
+		totalInWindow: rows && !sinceMs ? rows.length : inWindow.length,
+		handled,
+		waiting,
+		failed,
+		quiet,
+	};
 }
 
 export function PianoRoll({
 	decisions,
+	rows,
 	variant,
 	activeFilter,
 	onOpenHistory,
 	onSelectFilter,
 }: {
 	decisions: readonly PianolaDecisionRecord[];
+	rows?: readonly HistoryRow[];
 	variant: 'compact' | 'full';
 	activeFilter?: HistoryFilter;
 	onOpenHistory?: () => void;
@@ -102,8 +124,8 @@ export function PianoRoll({
 	const limit = variant === 'compact' ? 28 : 64;
 	const windowMs = variant === 'compact' ? 86_400_000 : undefined;
 	const { notches, totalInWindow, handled, waiting, failed, quiet } = useMemo(
-		() => buildNotches(decisions, limit, windowMs),
-		[decisions, limit, windowMs]
+		() => buildNotches(decisions, limit, windowMs, rows),
+		[decisions, limit, windowMs, rows]
 	);
 
 	if (totalInWindow === 0) return null;

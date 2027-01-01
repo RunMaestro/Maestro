@@ -101,17 +101,23 @@ export function compactTurnText(raw: string, maxChars: number): string {
 
 /**
  * Split long human messages into paragraph-bounded segments (<= maxChars each) without truncating
- * late rules, so one-time directives in one paragraph never suppress lasting preferences in another.
+ * late rules. Durability is classified once per paragraph BEFORE splitting an oversized paragraph
+ * so a one-shot directive at the start of a long paragraph applies to every chunk of that paragraph,
+ * while separate paragraphs remain independently classified.
  */
-function splitHumanSegments(text: string, maxChars = MAX_TURN_CHARS): string[] {
+function splitHumanSegments(
+	text: string,
+	maxChars = MAX_TURN_CHARS
+): Array<{ text: string; durability: MemoryEvidence['durability'] }> {
 	const paragraphs = text
 		.split(/\n{2,}/)
 		.map((p) => p.trim())
 		.filter(Boolean);
-	const out: string[] = [];
+	const out: Array<{ text: string; durability: MemoryEvidence['durability'] }> = [];
 	for (const para of paragraphs) {
+		const durability = memoryEvidenceDurability(para);
 		if (para.length <= maxChars) {
-			out.push(para);
+			out.push({ text: para, durability });
 			continue;
 		}
 		let remaining = para;
@@ -131,10 +137,10 @@ function splitHumanSegments(text: string, maxChars = MAX_TURN_CHARS): string[] {
 						? wordBreak
 						: maxChars;
 			const part = remaining.slice(0, cut).trim();
-			if (part) out.push(part);
+			if (part) out.push({ text: part, durability });
 			remaining = remaining.slice(cut).trim();
 		}
-		if (remaining) out.push(remaining);
+		if (remaining) out.push({ text: remaining, durability });
 	}
 	return out;
 }
@@ -203,18 +209,22 @@ export function distillConversation(
 		const segments =
 			role === 'user'
 				? splitHumanSegments(compactTurnText(redacted, Number.POSITIVE_INFINITY), MAX_TURN_CHARS)
-				: [compactTurnText(redacted, MAX_ASSISTANT_CHARS)];
+				: [
+						{
+							text: compactTurnText(redacted, MAX_ASSISTANT_CHARS),
+							durability: memoryEvidenceDurability(redacted),
+						},
+					];
 
 		if (role === 'user') {
 			sessionOnly = false;
 		}
 
 		for (let segIdx = 0; segIdx < segments.length; segIdx++) {
-			const compact = segments[segIdx];
+			const { text: compact, durability: segDurability } = segments[segIdx];
 			if (!compact || compact === '[code omitted]' || compact === '[diff/trace omitted]') {
 				continue;
 			}
-			const segDurability = memoryEvidenceDurability(compact);
 			if (role === 'user') {
 				sessionOnly = segDurability === 'session';
 			}

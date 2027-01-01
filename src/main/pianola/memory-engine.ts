@@ -405,10 +405,11 @@ export class MemoryEngine {
 		this.phase = `distilling ${source.provider}`;
 		let cursor = source.cursor;
 		try {
-			// Fast-forward consecutive zero-signal windows (e.g. tool-dump stretches in giant logs)
-			// without yielding back to the outer tick loop, while preserving 100% of late-session turns.
+			// Fast-forward consecutive zero-signal or already-processed windows without yielding back
+			// to the outer tick loop, while preserving 100% of late-session and rewritten turns.
 			let window!: Awaited<ReturnType<typeof readHistoricalWindow>>;
 			let distilled!: ReturnType<typeof distillConversation>;
+			let windowHash = '';
 			for (let hop = 0; hop < MAX_FAST_FORWARD_WINDOWS; hop++) {
 				if (!isStillAuthorized()) {
 					if (cursor !== source.cursor) {
@@ -420,24 +421,28 @@ export class MemoryEngine {
 					Boolean(isStillAuthorized())
 				);
 				distilled = distillConversation(source, window.messages);
-				if (distilled.hasDurableSignal) break;
-
-				this.store.incrementSkippedLowSignal();
-				cursor = window.cursor;
-				if (window.complete || hop === MAX_FAST_FORWARD_WINDOWS - 1) {
-					this.store.sourceState(source.id, cursor, window.complete ? 'complete' : 'pending');
-					return;
+				if (!distilled.hasDurableSignal) {
+					this.store.incrementSkippedLowSignal();
+					cursor = window.cursor;
+					if (window.complete || hop === MAX_FAST_FORWARD_WINDOWS - 1) {
+						this.store.sourceState(source.id, cursor, window.complete ? 'complete' : 'pending');
+						return;
+					}
+					continue;
 				}
+				windowHash = sourceHash(distilled.turns.map((t) => t.evidence.id).join('|'));
+				if (this.store.hasProcessedWindow(source.id, windowHash)) {
+					cursor = window.cursor;
+					if (window.complete || hop === MAX_FAST_FORWARD_WINDOWS - 1) {
+						this.store.sourceState(source.id, cursor, window.complete ? 'complete' : 'pending');
+						return;
+					}
+					continue;
+				}
+				break;
 			}
 
 			if (!isStillAuthorized()) return;
-
-			// Skip windows whose exact distilled turns were already processed (prevents duplicate paid work).
-			const windowHash = sourceHash(distilled.turns.map((t) => t.evidence.id).join('|'));
-			if (this.store.hasProcessedWindow(source.id, windowHash)) {
-				this.store.sourceState(source.id, window.cursor, window.complete ? 'complete' : 'pending');
-				return;
-			}
 
 			this.phase = `extracting ${source.provider}`;
 			const batches = chunkDistilledTurns(distilled.turns);
@@ -449,7 +454,30 @@ export class MemoryEngine {
 				if (!liveConfig) return;
 
 				const batch = batches[batchIdx];
-				const existing = this.store.list(source.userId!, source.projectId, false);
+				// Prioritize FTS5-relevant existing facts plus latest project-specific memories so
+				// superseding decisions always see prior conflicting claims (even past pinned global rows).
+				const batchQuery = batch
+					.map((t) => t.compact)
+					.join(' ')
+					.slice(0, 1200);
+				const relevantHits = this.store
+					.recall(source.userId!, source.projectId, batchQuery, { mode: 'current' }, 15)
+					.map((h) => h.memory);
+				const recentInScope = this.store
+					.list(source.userId!, source.projectId, false)
+					.sort(
+						(a, b) =>
+							Number(b.projectId === source.projectId) - Number(a.projectId === source.projectId) ||
+							b.learnedAt - a.learnedAt
+					);
+				const seenExisting = new Set<string>();
+				const existing: ContextualMemory[] = [];
+				for (const item of [...relevantHits, ...recentInScope]) {
+					if (seenExisting.has(item.id)) continue;
+					seenExisting.add(item.id);
+					existing.push(item);
+					if (existing.length >= 25) break;
+				}
 				const estInput = this.extractor.estimateInputTokens(source, batch, existing);
 				const estOutput = EXTRACTION_MAX_OUTPUT_TOKENS;
 				const estDollars =

@@ -193,7 +193,7 @@ export class MemoryExtractor {
 		turns: readonly DistilledTurn[],
 		existing: readonly ContextualMemory[]
 	): string {
-		const existingLines = existing.slice(0, 15).map((m) => ({
+		const existingLines = existing.slice(0, 25).map((m) => ({
 			id: m.id,
 			kind: m.kind,
 			text: redactSecrets(m.text.slice(0, 240)),

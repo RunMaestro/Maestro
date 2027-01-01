@@ -552,20 +552,15 @@ export class MemoryStore {
 				);
 			return;
 		}
-		const prevSource = JSON.parse(existing.data) as MemorySource;
 		const changed = existing.revision !== source.revision;
 		const nextState: MemorySource['state'] = changed
 			? 'pending'
 			: existing.state === 'excluded'
 				? 'pending'
 				: existing.state;
-		// Preserve cursor for append-only growth so growing transcripts do not re-bill earlier windows.
-		const appendOnly =
-			changed &&
-			source.size >= prevSource.size &&
-			existing.cursor > 0 &&
-			existing.cursor <= source.size;
-		const nextCursor = !changed ? existing.cursor : appendOnly ? existing.cursor : 0;
+		// Always restart from byte 0 when a transcript revision changes so rewritten files never
+		// land mid-record or skip new turns; `processed_windows` skips unchanged windows with 0 LLM calls.
+		const nextCursor = changed ? 0 : existing.cursor;
 		const updated: MemorySource = {
 			...source,
 			cursor: nextCursor,
@@ -982,38 +977,40 @@ export class MemoryStore {
 		intent: MemoryRecallIntent = { mode: 'current' },
 		limit = 10
 	): Array<{ memory: ContextualMemory; score: number }> {
-		validateMemoryRecallIntent(intent);
+		const normalizedIntent = validateMemoryRecallIntent(intent);
 		const ftsQuery = buildFtsQuery(query);
 		const wantedPaths = extractPaths(query);
 		const now = Date.now();
-		const atIso = intent.mode === 'as-of' ? intent.at : new Date(now).toISOString();
+		const atIso =
+			normalizedIntent.mode === 'as-of' ? normalizedIntent.at : new Date(now).toISOString();
 
 		// Push status and validity bounds into SQL before LIMIT 80 so superseded/expired/proposed
 		// rows can never crowd out eligible current facts.
 		let intentSql: string;
 		let intentParams: string[];
-		if (intent.mode === 'history') {
+		if (normalizedIntent.mode === 'history') {
 			intentSql = '(m.valid_from IS NULL OR m.valid_from <= ?)';
 			intentParams = [atIso];
-		} else if (intent.mode === 'previous') {
+		} else if (normalizedIntent.mode === 'previous') {
 			intentSql =
 				"(m.valid_from IS NULL OR m.valid_from <= ?) AND (m.state = 'superseded' OR (m.state = 'current' AND m.valid_to IS NOT NULL AND m.valid_to <= ?))";
 			intentParams = [atIso, atIso];
-		} else if (intent.mode === 'as-of') {
+		} else if (normalizedIntent.mode === 'as-of') {
 			intentSql =
 				"(m.state = 'current' OR (m.state = 'superseded' AND m.valid_to IS NOT NULL)) AND (m.valid_from IS NULL OR m.valid_from <= ?) AND (m.valid_to IS NULL OR m.valid_to > ?)";
 			intentParams = [atIso, atIso];
 		} else {
 			intentSql =
 				'm.state = ? AND (m.valid_from IS NULL OR m.valid_from <= ?) AND (m.valid_to IS NULL OR m.valid_to > ?)';
-			intentParams = [intent.mode, atIso, atIso];
+			intentParams = [normalizedIntent.mode, atIso, atIso];
 		}
 
 		const candidates = new Map<number, { memory: ContextualMemory; bm25: number }>();
 
 		if (ftsQuery) {
+			let ftsRows: Array<{ id: number; data: string; score: number }> = [];
 			try {
-				const ftsRows = (
+				ftsRows = (
 					projectId
 						? this.db
 								.prepare(
@@ -1043,15 +1040,17 @@ export class MemoryStore {
 								)
 								.all(ftsQuery, userId, ...intentParams)
 				) as Array<{ id: number; data: string; score: number }>;
-
-				for (const row of ftsRows) {
-					candidates.set(row.id, {
-						memory: JSON.parse(row.data) as ContextualMemory,
-						bm25: row.score,
-					});
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				if (!/fts5:\s*syntax error|malformed MATCH|unterminated string/i.test(msg)) {
+					throw err;
 				}
-			} catch {
-				// Fall back cleanly if query contains exotic FTS syntax.
+			}
+			for (const row of ftsRows) {
+				candidates.set(row.id, {
+					memory: JSON.parse(row.data) as ContextualMemory,
+					bm25: row.score,
+				});
 			}
 		}
 
@@ -1110,7 +1109,7 @@ export class MemoryStore {
 		const scored: Array<{ memory: ContextualMemory; score: number }> = [];
 
 		for (const { memory, bm25 } of candidates.values()) {
-			if (!memoryIsEligible(memory, intent, now)) continue;
+			if (!memoryIsEligible(memory, normalizedIntent, now)) continue;
 
 			// BM25 is negative (more negative = better match). Convert to positive [0, 1].
 			const lexical = bm25 < 0 ? Math.min(1, -bm25 / (-bm25 + 3)) : 0;

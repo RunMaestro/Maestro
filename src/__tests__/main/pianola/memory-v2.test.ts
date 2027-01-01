@@ -1223,16 +1223,17 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 			).rejects.toThrow(/malformed JSON/i);
 			expect(envelopeBilled).toBe(255);
 
-			// Consent revocation before retry aborts without issuing a second fetch
-			let authorized = true;
-			const fetchRetrySpy = vi.spyOn(globalThis, 'fetch');
-			fetchRetrySpy.mockClear();
-			fetchRetrySpy.mockImplementationOnce(async () => {
-				authorized = false;
-				return new Response('rate limited', { status: 429, headers: { 'retry-after': '0' } });
-			});
-			await expect(
-				extractor.extract(
+			// Consent revocation before retry aborts without issuing a second fetch (uses fake timers)
+			vi.useFakeTimers();
+			try {
+				let authorized = true;
+				const fetchRetrySpy = vi.spyOn(globalThis, 'fetch');
+				fetchRetrySpy.mockClear();
+				fetchRetrySpy.mockImplementationOnce(async () => {
+					authorized = false;
+					return new Response('rate limited', { status: 429, headers: { 'retry-after': '0' } });
+				});
+				const pendingExtract = extractor.extract(
 					{
 						enabled: true,
 						userId: 'u1',
@@ -1252,20 +1253,29 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 					distilled.turns,
 					[],
 					{ isAuthorized: () => authorized }
-				)
-			).rejects.toThrow(/cancelled/i);
-			expect(fetchRetrySpy).toHaveBeenCalledTimes(1);
+				);
+				const assertion = expect(pendingExtract).rejects.toThrow(/cancelled/i);
+				await vi.advanceTimersByTimeAsync(2000);
+				await assertion;
+				expect(fetchRetrySpy).toHaveBeenCalledTimes(1);
+			} finally {
+				vi.useRealTimers();
+			}
 		} finally {
 			await engine.drain();
 			engine.store.close();
 		}
 	});
 
-	it('preserves append-only cursors, retires old facts when correcting to existing text, prevents superseded rows from crowding FTS5 recall, splits long human requests, and separates paragraph durability', async () => {
-		// 1. Long human prose (>1400 chars) keeps tail rules and separates one-shot vs durable paragraphs
+	it('resets cursor safely on transcript revision changes while deduplicating processed windows, preserves paragraph session scope across splits, normalizes date-only as-of queries, retires old facts on merged corrections, and prevents superseded rows from crowding FTS5 recall', async () => {
+		// 1. Long human prose (>1400 chars) keeps tail rules AND keeps session scope across split chunks of a one-shot paragraph
 		const source = makeSource();
+		const longOneShotPara =
+			'For this response only, omit diagrams. ' +
+			'Please keep this single reply short and direct. '.repeat(40);
 		const longMsg =
-			'For this response only, omit diagrams.\n\n' +
+			longOneShotPara +
+			'\n\n' +
 			'Background context about the repository setup. '.repeat(45) +
 			'\n\nAlways require pnpm test:integration before merging billing-api changes.';
 		const distilled = distillConversation(source, [
@@ -1278,7 +1288,11 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 			},
 		]);
 		expect(distilled.hasDurableSignal).toBe(true);
-		expect(distilled.turns.some((t) => t.evidence.durability === 'session')).toBe(true);
+		const oneShotChunks = distilled.turns.filter((t) =>
+			t.compact.includes('Please keep this single reply short')
+		);
+		expect(oneShotChunks.length).toBeGreaterThanOrEqual(2);
+		expect(oneShotChunks.every((t) => t.evidence.durability === 'session')).toBe(true);
 		expect(
 			distilled.turns.some(
 				(t) =>
@@ -1295,14 +1309,60 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 				config: { enabled: true, userId: 'u1', roots: [], exclusions: [] },
 			});
 
-			// 2. Append-only source growth preserves existing cursor instead of resetting to 0
+			// 2. Revision changes reset cursor to 0 cleanly while processed_windows skips unchanged windows
 			const src = makeSource({ id: 'src-grow', size: 1000, revision: '1000:1', userId: 'u1' });
 			engine.store.upsertSource(src);
 			engine.store.sourceState('src-grow', 1000, 'complete');
+			engine.store.markProcessedWindow('src-grow', 'win-hash-1');
 			engine.store.upsertSource({ ...src, size: 1500, revision: '1500:2' });
 			const grown = engine.store.source('src-grow');
 			expect(grown?.state).toBe('pending');
-			expect(grown?.cursor).toBe(1000);
+			expect(grown?.cursor).toBe(0);
+			expect(engine.store.hasProcessedWindow('src-grow', 'win-hash-1')).toBe(true);
+
+			// 2b. Date-only as-of recall normalizes to full ISO timestamp in SQL before LIMIT
+			engine.store.storeMany([
+				{
+					id: 'mem-exact-day',
+					userId: 'u1',
+					projectId: null,
+					kind: 'decision',
+					text: 'Exact-day datebound decision for as-of lookup.',
+					rationale: '',
+					alternatives: [],
+					support: 'explicit',
+					status: 'current',
+					validFrom: '2026-12-01T00:00:00.000Z',
+					validTo: null,
+					learnedAt: Date.now() - 10_000,
+					pinned: false,
+					evidence: [
+						{
+							id: 'ev-exact-day',
+							sourceId: 'src-day',
+							messageId: 'm-day',
+							role: 'user',
+							text: 'Exact-day datebound decision for as-of lookup.',
+							timestamp: '2026-12-01T00:00:00.000Z',
+							provenance: 'conversation',
+							authorship: 'human',
+							durability: 'durable',
+							attribution: 'human',
+						},
+					],
+					related: [],
+					supersedes: null,
+				},
+			]);
+			const asOfPacket = (await engine.request({
+				action: 'recall',
+				query: {
+					query: 'datebound decision',
+					intent: { mode: 'as-of', at: '2026-12-01' },
+					limit: 5,
+				},
+			})) as MemoryPacket;
+			expect(asOfPacket.memories.map((m) => m.id)).toContain('mem-exact-day');
 
 			// 3. Correcting memory A to existing memory B text still retires A
 			const memJest = (await engine.request({
