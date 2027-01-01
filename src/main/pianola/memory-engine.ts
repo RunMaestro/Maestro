@@ -563,12 +563,16 @@ export class MemoryEngine {
 				this.store.sourceState(source.id, window.cursor, window.complete ? 'complete' : 'pending');
 			}
 		} catch (err) {
+			// A pause or drain cancels a read or a provider retry part-way. The source did not fail, so
+			// it stays pending for resume, and a budget message that caused the pause is kept.
+			const stopped = !this.processingEnabled() && canCommitResult() !== null;
 			const message = sanitizeMemoryProviderError(err);
 			const latestSource = this.store.source(source.id);
 			if (latestSource && latestSource.revision === source.revision) {
-				this.store.sourceState(source.id, cursor, 'failed', message);
+				if (stopped) this.store.sourceState(source.id, cursor, 'pending');
+				else this.store.sourceState(source.id, cursor, 'failed', message);
 			}
-			this.error = message;
+			if (!stopped) this.error = message;
 		}
 	}
 
