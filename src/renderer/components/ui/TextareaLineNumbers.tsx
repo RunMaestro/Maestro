@@ -21,10 +21,16 @@
  * ```tsx
  * const metrics = lineNumberGutterMetrics(value);
  * <div className="relative w-full h-full">
- *   <TextareaLineNumbers textareaRef={ref} value={value} theme={theme} />
  *   <textarea ref={ref} value={value} style={{ paddingLeft: metrics.textPaddingLeft }} />
+ *   <TextareaLineNumbers textareaRef={ref} value={value} theme={theme} />
  * </div>
  * ```
+ *
+ * Render it AFTER the textarea. It measures in a layout effect, and React
+ * attaches a later sibling's ref after an earlier sibling's layout effects have
+ * run, so rendered first it finds no textarea on mount and draws unmeasured
+ * until the value changes. It is absolutely positioned, so the order changes
+ * nothing on screen.
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -164,7 +170,12 @@ export function TextareaLineNumbers({
 				})
 			);
 
-			setRowHeights(Array.from(mirror.children, (row) => (row as HTMLElement).offsetHeight));
+			// The computed height, because it keeps fractions and ignores transforms.
+			// `offsetHeight` rounds to a whole pixel, which adds up to whole rows down a
+			// long file, and `getBoundingClientRect()` is scaled by an open animation.
+			setRowHeights(
+				Array.from(mirror.children, (row) => parseFloat(window.getComputedStyle(row).height) || 0)
+			);
 		};
 
 		measure();

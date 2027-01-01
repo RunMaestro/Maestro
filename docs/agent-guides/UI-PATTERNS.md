@@ -2095,10 +2095,14 @@ push the text clear of the digits with `lineNumberGutterMetrics(value)`:
 ```tsx
 const metrics = lineNumberGutterMetrics(value);
 <div className="relative w-full h-full">
-	<TextareaLineNumbers textareaRef={ref} value={value} theme={theme} />
 	<textarea ref={ref} value={value} style={{ paddingLeft: metrics.textPaddingLeft }} />
+	<TextareaLineNumbers textareaRef={ref} value={value} theme={theme} />
 </div>;
 ```
+
+**Render the gutter after the textarea.** It measures the textarea in a layout
+effect, which runs before React attaches a later sibling's ref. Rendered first, it
+draws at the wrong size and offset until the first edit (#2604).
 
 The metrics are in `ch` units and reserve a minimum of two digits, so the editor
 does not reflow the first time the document reaches line 10, and the gutter
