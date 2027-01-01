@@ -169,12 +169,40 @@ export function useSessionNavigation(deps: UseSessionNavigationDeps): UseSession
 
 	// Keep Back/Forward availability in sync with live sessions, tabs, and group
 	// chats so closing the only remaining destination disables the button right away.
+	// Compare only navigation-relevant fields (IDs and active tabs) so streaming
+	// agent logs and group-chat output do not re-run availability checks.
 	useEffect(() => {
 		if (!syncNavAvailability) return;
-		const refresh = () => syncNavAvailability(canUseEntry);
-		refresh();
-		const unsubSessions = useSessionStore.subscribe(refresh);
-		const unsubGroupChats = useGroupChatStore.subscribe(refresh);
+		const sessionNavSignature = () => {
+			const { activeSessionId, sessions } = useSessionStore.getState();
+			return `${activeSessionId ?? ''}|${sessions
+				.map(
+					(s) =>
+						`${s.id}:${s.activeTabId ?? ''}:${s.activeFileTabId ?? ''}:${s.activeBrowserTabId ?? ''}:${s.activeTerminalTabId ?? ''}:${s.inputMode}:${(s.aiTabs ?? []).map((t) => t.id).join(',')}:${(s.filePreviewTabs ?? []).map((t) => t.id).join(',')}:${(s.browserTabs ?? []).map((t) => t.id).join(',')}:${(s.terminalTabs ?? []).map((t) => t.id).join(',')}`
+				)
+				.join(';')}`;
+		};
+		const groupChatNavSignature = () => {
+			const { activeGroupChatId, groupChats } = useGroupChatStore.getState();
+			return `${activeGroupChatId ?? ''}|${groupChats.map((c) => c.id).join(',')}`;
+		};
+
+		let lastSessionSig = sessionNavSignature();
+		let lastGroupChatSig = groupChatNavSignature();
+		syncNavAvailability(canUseEntry);
+
+		const unsubSessions = useSessionStore.subscribe(() => {
+			const nextSig = sessionNavSignature();
+			if (nextSig === lastSessionSig) return;
+			lastSessionSig = nextSig;
+			syncNavAvailability(canUseEntry);
+		});
+		const unsubGroupChats = useGroupChatStore.subscribe(() => {
+			const nextSig = groupChatNavSignature();
+			if (nextSig === lastGroupChatSig) return;
+			lastGroupChatSig = nextSig;
+			syncNavAvailability(canUseEntry);
+		});
 		return () => {
 			unsubSessions();
 			unsubGroupChats();
