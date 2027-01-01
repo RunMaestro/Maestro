@@ -124,6 +124,43 @@ export class AcpEventTranslator {
 }
 
 /**
+ * The translator of `agy acp`. Each time agy waits for background work it writes a status
+ * note as a message of its own, so the reply is the newest message and not all of them
+ * joined. agy 1.6.7 names each message (`messageId: "step-9"`). A turn whose messages have
+ * no id keeps all of its text, because nothing then says where the answer starts.
+ *
+ * The notes still stream as they come.
+ */
+export class AntigravityAcpEventTranslator extends AcpEventTranslator {
+	private lastMessageId?: string | null;
+	private lastMessageStart = 0;
+
+	override get finalText(): string {
+		// agy separates its messages with blank lines, which it puts in front of the next one.
+		return this.assistantText.slice(this.lastMessageStart).replace(/^\n+/, '');
+	}
+
+	override handle(notification: SessionNotification): AcpTranslationResult {
+		const { update } = notification;
+		if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
+			const { messageId } = update;
+			if (messageId && messageId !== this.lastMessageId && update.content.text.trim()) {
+				this.lastMessageId = messageId;
+				this.lastMessageStart = this.assistantText.length;
+			}
+		}
+		return super.handle(notification);
+	}
+}
+
+/** The translator of a provider that runs over ACP with an id of its own. */
+export function createAcpEventTranslator(toolType: string): AcpEventTranslator {
+	return toolType === 'antigravity'
+		? new AntigravityAcpEventTranslator()
+		: new AcpEventTranslator();
+}
+
+/**
  * The translator of the `acp` provider, whose agent can be any program. It handles every
  * ACP v1 update and content type: what the user must see becomes text, a tool card, the
  * task list or a notice, and nothing is dropped without a reason stated here.

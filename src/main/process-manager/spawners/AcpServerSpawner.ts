@@ -10,7 +10,8 @@ import type { DataBufferManager } from '../handlers/DataBufferManager';
 import type { TurnExit } from '../../../shared/maestro-lib/run/start-turn';
 import {
 	AcpAgentEventTranslator,
-	AcpEventTranslator,
+	type AcpEventTranslator,
+	createAcpEventTranslator,
 } from '../../../shared/maestro-lib/harness/acp/events';
 import { acpImageBlocks } from '../../../shared/maestro-lib/harness/acp/prompt';
 import {
@@ -138,7 +139,7 @@ export class AcpServerSpawner {
 
 abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	protected readonly logContext = LOG_CONTEXT;
-	private translator = new AcpEventTranslator();
+	private translator: AcpEventTranslator = createAcpEventTranslator(this.config.toolType);
 	/** What the open session told outside its answers. Only `acp` keeps one. */
 	private record?: AcpSessionRecord;
 	private reported?: AcpSessionRecord['observed'];

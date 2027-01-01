@@ -47,7 +47,7 @@ import {
 } from '../../shared/maestro-lib/harness/acp/failure';
 import {
 	AcpAgentEventTranslator,
-	AcpEventTranslator,
+	createAcpEventTranslator,
 } from '../../shared/maestro-lib/harness/acp/events';
 import { applyAcpTurnMode } from '../../shared/maestro-lib/harness/acp/session-mode';
 import { applyAcpTurnSelection } from '../../shared/maestro-lib/harness/acp/session-selection';
@@ -851,7 +851,7 @@ async function spawnAcpNative(
 	const record = nativeOnly ? new AcpSessionRecord(agentSessionId) : undefined;
 	const translator = record
 		? new AcpAgentEventTranslator(record, options.acpPresetId)
-		: new AcpEventTranslator();
+		: createAcpEventTranslator(toolType);
 	let providerSessionId = agentSessionId;
 	let promptSent = false;
 	let exitCode = 0;
