@@ -1784,26 +1784,22 @@ export function getCueStatsSince(): string | null {
 }
 
 /**
- * Start of the first local day each pipeline in `query.members` has a recorded
+ * Start of the first local day each pipeline in `query` has a recorded
  * run, keyed by name. A name with no run is left out. Whole days, because that
  * is all the rollup keeps once the runs themselves are pruned.
  *
  * Runs recorded while usage stats were off, or for a subscription without a
- * `pipeline_name`, carry no pipeline. Those are matched by subscription name on
- * the agents in `query.sessionIds`.
+ * `pipeline_name`, carry no pipeline. Those are matched by subscription name,
+ * each on its own agents: another agent can have a subscription of that name.
  */
 export function getCuePipelineFirstRunDays(query: PipelineRunQuery): Map<string, number> {
 	const result = new Map<string, number>();
-	const names = Array.from(query.members.keys());
+	const names = Array.from(query.keys());
 	if (!db || names.length === 0) return result;
 
-	const pipelinesOf = new Map<string, string[]>();
-	for (const [name, subscriptions] of query.members) {
-		for (const sub of subscriptions) {
-			pipelinesOf.set(sub, [...(pipelinesOf.get(sub) ?? []), name]);
-		}
-	}
-	const subscriptions = Array.from(pipelinesOf.keys());
+	const members = Array.from(query.values()).flat();
+	const subscriptions = Array.from(new Set(members.map((m) => m.subscription)));
+	const sessionIds = Array.from(new Set(members.flatMap((m) => m.sessionIds)));
 	const keep = (name: string, dayStart: number) =>
 		result.set(name, Math.min(dayStart, result.get(name) ?? Infinity));
 
@@ -1829,19 +1825,26 @@ export function getCuePipelineFirstRunDays(query: PipelineRunQuery): Map<string,
 
 		const bySubscription = db
 			.prepare(
-				`SELECT subscription_name AS name, ${first} AS first FROM ${table}
-				 WHERE ${unnamed} AND session_id IN (${marks(query.sessionIds)})
+				`SELECT session_id AS sessionId, subscription_name AS subscription, ${first} AS first
+				 FROM ${table}
+				 WHERE ${unnamed} AND session_id IN (${marks(sessionIds)})
 				   AND subscription_name IN (${marks(subscriptions)})
-				 GROUP BY subscription_name`
+				 GROUP BY session_id, subscription_name`
 			)
-			.all(...query.sessionIds, ...subscriptions) as Array<{
-			name: string;
+			.all(...sessionIds, ...subscriptions) as Array<{
+			sessionId: string;
+			subscription: string;
 			first: number | string;
 		}>;
 		for (const row of bySubscription) {
 			const dayStart = startOf(row.first);
 			if (dayStart === undefined) continue;
-			for (const name of pipelinesOf.get(row.name) ?? []) keep(name, dayStart);
+			for (const [name, own] of query) {
+				const ran = own.some(
+					(m) => m.subscription === row.subscription && m.sessionIds.includes(row.sessionId)
+				);
+				if (ran) keep(name, dayStart);
+			}
 		}
 	}
 	return result;

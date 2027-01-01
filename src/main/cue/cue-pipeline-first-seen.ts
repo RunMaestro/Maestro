@@ -41,13 +41,14 @@ const FILE_NAME = 'cue-pipeline-first-seen.json';
 /** Pipeline name to epoch ms. */
 export type PipelineFirstSeen = ReadonlyMap<string, number>;
 
-/** Which recorded runs belong to a set of pipelines. */
-export interface PipelineRunQuery {
-	/** Pipeline name to the names of its subscriptions. */
-	members: ReadonlyMap<string, readonly string[]>;
-	/** Agents those subscriptions run on, for runs recorded without a pipeline. */
+/** One subscription of a pipeline, with the agents it runs on. */
+export interface PipelineMember {
+	subscription: string;
 	sessionIds: readonly string[];
 }
+
+/** Pipeline name to its subscriptions, which identify runs recorded without a pipeline. */
+export type PipelineRunQuery = ReadonlyMap<string, readonly PipelineMember[]>;
 
 /** Start of the first day each pipeline ran, for the names that ever did. */
 export type FirstRunLookup = (query: PipelineRunQuery) => PipelineFirstSeen;
@@ -144,16 +145,16 @@ function configWrittenAt(projectRoot: string): number {
 	}
 }
 
+function keepEarliest(record: FirstSeenRecord, name: string, date: number): void {
+	record.pipelines.set(name, Math.min(date, record.pipelines.get(name) ?? Infinity));
+}
+
 /** Give each renamed pipeline its old date, and forget a name no file uses any more. */
 function followRenames(
 	record: FirstSeenRecord,
-	projectRoot: string,
-	current: Map<string, string>
+	previous: ReadonlyMap<string, string>,
+	current: ReadonlyMap<string, string>
 ): void {
-	const previous = record.memberships.get(projectRoot);
-	record.memberships.set(projectRoot, current);
-	if (!previous) return;
-
 	const namesInFile = new Set(current.values());
 	const renamed = new Map<string, string[]>();
 	for (const [subscription, name] of current) {
@@ -164,9 +165,7 @@ function followRenames(
 	for (const [oldName, newNames] of renamed) {
 		const date = record.pipelines.get(oldName);
 		if (date === undefined) continue;
-		for (const name of newNames) {
-			if (!record.pipelines.has(name)) record.pipelines.set(name, date);
-		}
+		for (const name of newNames) keepEarliest(record, name, date);
 		// A pipeline can span several files, and each one is loaded on its own.
 		const stillUsed = Array.from(record.memberships.values()).some((members) =>
 			Array.from(members.values()).includes(oldName)
@@ -196,36 +195,32 @@ export function recordPipelinesSeen(
 		const pipelineOf = new Map(
 			subscriptions.map((sub) => [sub.name, pipelineKeyForSubscription(sub)])
 		);
-		followRenames(record, projectRoot, pipelineOf);
+		const previous = record.memberships.get(projectRoot) ?? new Map<string, string>();
+		record.memberships.set(projectRoot, pipelineOf);
+		followRenames(record, previous, pipelineOf);
 
-		const undated = new Map<string, string[]>();
-		for (const [subscription, name] of pipelineOf) {
-			if (record.pipelines.has(name)) continue;
-			undated.set(name, [...(undated.get(name) ?? []), subscription]);
+		// Run history is read once per subscription, when this file first shows it.
+		// Asking by pipeline would stop at the first file of one that spans several.
+		const unread = new Map<string, PipelineMember[]>();
+		for (const sub of subscriptions) {
+			const name = pipelineKeyForSubscription(sub);
+			if (previous.has(sub.name) && record.pipelines.has(name)) continue;
+			const sessionIds = [sub.agent_id ?? source.id, ...(sub.fan_out_ids ?? [])];
+			unread.set(name, [...(unread.get(name) ?? []), { subscription: sub.name, sessionIds }]);
 		}
-		if (undated.size > 0) {
-			const sessionIds = new Set([source.id]);
-			for (const sub of subscriptions) {
-				for (const id of [sub.agent_id, ...(sub.fan_out_ids ?? [])]) {
-					if (id) sessionIds.add(id);
-				}
-			}
-			const firstRuns = lookUpFirstRuns({
-				members: undated,
-				sessionIds: Array.from(sessionIds),
-			});
+		if (unread.size > 0) {
+			const firstRuns = lookUpFirstRuns(unread);
 			const now = Date.now();
-			for (const name of undated.keys()) {
-				record.pipelines.set(name, Math.min(now, firstRuns.get(name) ?? Infinity));
+			for (const name of unread.keys()) {
+				keepEarliest(record, name, Math.min(now, firstRuns.get(name) ?? Infinity));
 			}
 		}
 
-		// Checked for a known name too: of the files a pipeline spans, the one
-		// loaded first is not always the oldest.
+		// Checked on every load: of the files a pipeline spans, the one loaded
+		// first is not always the oldest.
 		const writtenAt = configWrittenAt(projectRoot);
-		for (const name of new Set(pipelineOf.values())) {
-			const date = record.pipelines.get(name);
-			if (date !== undefined && writtenAt < date) record.pipelines.set(name, writtenAt);
+		if (writtenAt !== Infinity) {
+			for (const name of new Set(pipelineOf.values())) keepEarliest(record, name, writtenAt);
 		}
 
 		const after = serialize(record);

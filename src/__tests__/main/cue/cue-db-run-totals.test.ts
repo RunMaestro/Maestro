@@ -91,24 +91,30 @@ describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
 		run('late', 'Digest', BASE_MS + 5 * 86_400_000);
 		run('early', 'Digest', BASE_MS);
 		run('other', 'Not asked', BASE_MS);
-		const firstDays = (members: Array<[string, string[]]>) =>
-			getCuePipelineFirstRunDays({ members: new Map(members), sessionIds: ['agent-1'] });
+		const on = (subscription: string, ...sessionIds: string[]) => ({ subscription, sessionIds });
 		const dayOf = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
 
 		expect(
-			firstDays([
-				['Digest', ['digest-1']],
-				['Never ran', ['never-1']],
-			])
+			getCuePipelineFirstRunDays(
+				new Map([
+					['Digest', [on('digest-1', 'agent-1')]],
+					['Never ran', [on('never-1', 'agent-1')]],
+				])
+			)
 		).toEqual(new Map([['Digest', dayOf(BASE_MS)]]));
 
 		// Recorded with usage stats off: no pipeline, so the subscription decides,
-		// and only on this pipeline's own agents.
+		// and only on its own agents, whoever else the query names.
 		run('unnamed', null, BASE_MS - 3 * 86_400_000);
 		run('elsewhere', null, BASE_MS - 9 * 86_400_000, 'agent-2');
-		expect(firstDays([['Digest', ['sub']]])).toEqual(
-			new Map([['Digest', dayOf(BASE_MS - 3 * 86_400_000)]])
-		);
+		expect(
+			getCuePipelineFirstRunDays(
+				new Map([
+					['Digest', [on('sub', 'agent-1')]],
+					['Fan out', [on('other-sub', 'agent-2')]],
+				])
+			)
+		).toEqual(new Map([['Digest', dayOf(BASE_MS - 3 * 86_400_000)]]));
 	});
 
 	afterEach(() => {

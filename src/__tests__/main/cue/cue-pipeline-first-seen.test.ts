@@ -84,10 +84,9 @@ describe('cue-pipeline-first-seen', () => {
 			lookUp
 		);
 
-		expect(lookUp).toHaveBeenCalledExactlyOnceWith({
-			members: new Map([['New', ['New']]]),
-			sessionIds: ['agent-1'],
-		});
+		expect(lookUp).toHaveBeenCalledExactlyOnceWith(
+			new Map([['New', [{ subscription: 'New', sessionIds: ['agent-1'] }]]])
+		);
 		expect(dates()).toEqual({ Old: NOW, New: NOW + 3 * DAY });
 	});
 
@@ -137,6 +136,27 @@ describe('cue-pipeline-first-seen', () => {
 		recordPipelinesSeen(recent, [sub('a', 'Shared')], noRuns);
 		recordPipelinesSeen(old, [sub('b', 'Shared')], noRuns);
 		expect(dates()).toEqual({ Shared: NOW - 10 * DAY });
+	});
+
+	it('reads the run history of every file a pipeline spans, in any load order', () => {
+		recordPipelinesSeen(project(NOW), [sub('a', 'Shared')], noRuns);
+		recordPipelinesSeen(
+			project(NOW),
+			[sub('b', 'Shared')],
+			() => new Map([['Shared', NOW - 30 * DAY]])
+		);
+		expect(dates()).toEqual({ Shared: NOW - 30 * DAY });
+	});
+
+	it('keeps the earlier date when a rename reuses the name of a deleted pipeline', () => {
+		const old = project(NOW - 10 * DAY);
+		const other = project(NOW);
+		recordPipelinesSeen(old, [sub('a', 'Old')], noRuns);
+		recordPipelinesSeen(other, [sub('b', 'Target')], noRuns);
+		recordPipelinesSeen(other, [], noRuns);
+
+		recordPipelinesSeen(project(NOW, old.projectRoot), [sub('a', 'Target')], noRuns);
+		expect(dates()).toEqual({ Target: NOW - 10 * DAY });
 	});
 
 	// It runs inside the engine's trigger wiring: a throw would stop automation.
