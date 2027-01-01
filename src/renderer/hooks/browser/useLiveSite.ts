@@ -175,7 +175,12 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 				if (!stopped)
 					setState({
 						kind: 'stream',
-						fallback: result.reason === 'not-local' ? null : result.reason,
+						fallback:
+							result.reason === 'not-local' ||
+							// The view says which machine it is; only a dev site needs the reason.
+							(result.reason === 'other-machine' && !mayBeLocal(latest.current.tab.url))
+								? null
+								: result.reason,
 					});
 				return;
 			}

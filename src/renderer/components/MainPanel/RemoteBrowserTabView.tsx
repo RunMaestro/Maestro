@@ -24,6 +24,8 @@ import { DEFAULT_BROWSER_VIEWPORT_PRESET } from '../../../shared/browserViewport
 import { chunkBrowserRelayText } from '../../../shared/browserRelay';
 import { BrowserDesignModeLayer } from './BrowserDesignModeLayer';
 import { BrowserDesignModeToggle } from './BrowserDesignModeToggle';
+import { BrowserTunnelNotice, BrowserTunnelPill } from './BrowserTunnelNotice';
+import type { BrowserTunnelView } from '../../hooks/browser/useBrowserTunnel';
 import cropImageDataUrl from '../ImageAnnotator/cropImageDataUrl';
 import {
 	useBrowserDesignMode,
@@ -56,6 +58,9 @@ export interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	theme: Theme;
 	onUpdateTab: (tabId: string, updates: Partial<BrowserTab>) => void;
 	isActive?: boolean;
+	/** The machine the host loads the tab through, or null for the host itself. */
+	tunnel?: BrowserTunnelView['tunnel'];
+	onRetryTunnel?: () => void;
 	/** The user is looking at the tab, even with a dialog open over it (see BrowserTabView). */
 	isCurrent?: boolean;
 	/** The Live / Stream choice, for a tab that has one. */
@@ -63,6 +68,12 @@ export interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	/** Why a site that could be live is streamed. */
 	notice?: React.ReactNode;
 }
+
+/**
+ * The last open of each tab, until the host has answered it. The host gives a tab to one view at a
+ * time, so a view that replaces another waits for the one it replaces to be given back.
+ */
+const openings = new Map<string, Promise<void>>();
 
 /**
  * Pixels and input only: nothing here loads the workload URL. The one page a client
@@ -81,6 +92,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			designTargets,
 			viewSwitch,
 			notice,
+			tunnel = null,
+			onRetryTunnel,
 		},
 		ref
 	) {
@@ -91,6 +104,13 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 		const surface = useRef<HTMLDivElement>(null);
 		const keyboardInput = useRef<HTMLTextAreaElement>(null);
 		const lease = useRef<string | null>(null);
+		// A view the host could not open has no lease to retry with, so the tunnel's return opens it.
+		const [openAttempt, setOpenAttempt] = useState(0);
+		const openFailed = useRef(false);
+		const tunnelUp = tunnel === null || tunnel.state === 'up';
+		useEffect(() => {
+			if (tunnelUp && openFailed.current) setOpenAttempt((count) => count + 1);
+		}, [tunnelUp]);
 		const viewport = useRef<BrowserRelayViewport>({ width: 1024, height: 768 });
 		const queue = useRef<Promise<unknown>>(Promise.resolve());
 		const queued = useRef(0);
@@ -409,8 +429,14 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			const session = useSessionStore
 				.getState()
 				.sessions.find((s) => s.browserTabs?.some((t) => t.id === tab.id));
+			openFailed.current = false;
+			const earlier = openings.get(tab.id);
+			const opening = Promise.withResolvers<void>();
+			openings.set(tab.id, opening.promise);
 			void (async () => {
 				try {
+					await earlier;
+					if (stopped) return;
 					if (!session) throw new Error('Browser tab host session is unavailable');
 					id = await api.relayOpen({ sessionId: session.id, tabId: tab.id }, viewport.current);
 					if (stopped) {
@@ -418,9 +444,16 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						return;
 					}
 					lease.current = id;
+					opening.resolve();
 					await pump();
 				} catch (err) {
-					if (!stopped) setError(err instanceof Error ? err.message : String(err));
+					if (!stopped) {
+						openFailed.current = !lease.current;
+						setError(err instanceof Error ? err.message : String(err));
+					}
+				} finally {
+					opening.resolve();
+					if (openings.get(tab.id) === opening.promise) openings.delete(tab.id);
 				}
 			})();
 			return () => {
@@ -434,7 +467,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				room.removeEventListener('wheel', preventLocalScroll);
 				if (id) void api.relayClose(id).catch(() => {});
 			};
-		}, [tab.id, isActive, bridgeConnected, enqueue]);
+		}, [tab.id, isActive, bridgeConnected, openAttempt, enqueue]);
 
 		useEffect(() => {
 			if (!addressFocused.current) setAddress(tab.url);
@@ -599,6 +632,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					>
 						↻
 					</button>
+					{tunnel ? <BrowserTunnelPill theme={theme} tunnel={tunnel} /> : null}
 					<form
 						className="flex-1 min-w-0"
 						onSubmit={(event) => {
@@ -725,6 +759,9 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					// A drag here scrolls the page; it does not open a side panel.
 					data-no-swipe-dismiss
 				>
+					{tunnel && !tunnelUp && onRetryTunnel ? (
+						<BrowserTunnelNotice theme={theme} tunnel={tunnel} onRetry={onRetryTunnel} />
+					) : null}
 					<div className="absolute" style={frameBox ?? { inset: 0 }}>
 						<div
 							ref={surface}

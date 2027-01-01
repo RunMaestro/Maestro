@@ -120,6 +120,8 @@ export interface BrowserRelayHostResult {
 	error?: string;
 	target?: BrowserRelayTarget;
 	initialUrl?: string;
+	/** The tab loads through the machine its agent runs on, so its `localhost` is not this one. */
+	isOnOtherMachine?: boolean;
 	webContentsId?: number;
 	ownerWebContentsId?: number;
 	partition?: string;

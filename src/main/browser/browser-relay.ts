@@ -30,6 +30,8 @@ interface Lease extends BrowserRelayTarget {
 	clientId: string;
 	lastUsed: number;
 	busy: boolean;
+	/** The page is still being opened, which can take a slow machine longer than the idle limit. */
+	opening: boolean;
 	lastFrame: number;
 	viewport: BrowserRelayView;
 }
@@ -98,6 +100,7 @@ export class BrowserRelay {
 			clientId,
 			lastUsed: this.now(),
 			busy: true,
+			opening: true,
 			lastFrame: -Infinity,
 		};
 		this.leases.set(id, lease);
@@ -105,12 +108,14 @@ export class BrowserRelay {
 			const result = await this.request({ ...target, kind: 'resolve', viewport });
 			if (!result.ok) throw new Error(result.error || 'Browser tab is unavailable');
 			if (!this.leases.has(id)) throw new Error('Browser client disconnected while opening view');
+			lease.lastUsed = this.now();
 			return id;
 		} catch (error) {
 			if (this.leases.has(id)) this.close(clientId, id);
 			else await this.releaseUnusedPage(target);
 			throw error;
 		} finally {
+			lease.opening = false;
 			lease.busy = false;
 		}
 	}
@@ -178,7 +183,8 @@ export class BrowserRelay {
 	}
 	expire(): void {
 		for (const [id, lease] of this.leases)
-			if (this.now() - lease.lastUsed > LEASE_IDLE_MS) this.close(lease.clientId, id);
+			if (!lease.opening && this.now() - lease.lastUsed > LEASE_IDLE_MS)
+				this.close(lease.clientId, id);
 	}
 }
 
@@ -383,6 +389,7 @@ export function registerBrowserRelayHandlers(deps: {
 			});
 			if (!tab.ok || typeof tab.initialUrl !== 'string')
 				throw new Error(tab.error || 'Host browser tab is not registered');
+			if (tab.isOnOtherMachine !== false) return { ok: false, reason: 'other-machine' };
 			return liveSites.open({
 				clientId,
 				isAuthorized: isCallerActive,

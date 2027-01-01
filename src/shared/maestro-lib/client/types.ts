@@ -377,6 +377,8 @@ export interface AgentPatch {
 	harnessControlMode?: HarnessControlMode | null;
 	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
 	sessionKind?: 'agent' | 'conversation' | null;
+	/** Browser tabs load through the machine the agent runs on. `true` and `null` are stored as unset (on). */
+	remoteBrowserTunnel?: boolean | null;
 	/**
 	 * The run settings (`AGENT_RUN_SETTINGS`): a host without `agent-run-settings` in its
 	 * capabilities is not asked, the update answers `unsupported`. A directory the host does not

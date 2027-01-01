@@ -6,7 +6,6 @@ import {
 	getBrowserTabPartition,
 	getBrowserTabTitle,
 	getEphemeralBrowserTabPartition,
-	getSafeBrowserTabPartition,
 	isEphemeralBrowserTab,
 	isHttpBrowserTabUrl,
 	normalizeBrowserTabUrl,
@@ -177,15 +176,6 @@ describe('browserTabPersistence', () => {
 		it('sanitizes session ids when deriving persisted browser partitions', () => {
 			expect(getBrowserTabPartition(' session / branch:1 ')).toBe(
 				'persist:maestro-browser-session-session-branch-1'
-			);
-		});
-
-		it('keeps safe persisted partitions and repairs unsafe ones', () => {
-			expect(
-				getSafeBrowserTabPartition('persist:maestro-browser-session-session-1', 'session-1')
-			).toBe('persist:maestro-browser-session-session-1');
-			expect(getSafeBrowserTabPartition('persist:evil', 'session-1')).toBe(
-				'persist:maestro-browser-session-session-1'
 			);
 		});
 

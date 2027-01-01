@@ -1,6 +1,8 @@
 /**
  * The printed programme's paper, ink and type. It is a piece of theatre
  * stationery, so its colours are the house's rather than the active theme's.
+ * Its font is not: the sheet inherits the user's interface font, and the saved
+ * image reads the same one (`programmeFont()`).
  * It comes in two card stocks: cream (the playbill on runmaestro.ai,
  * `.v3-playbill` / `.v3-leaf*` in the site's v3.css) on a light theme, and
  * midnight velvet on a dark one. `programmeStock()` picks; the modal and the
@@ -24,15 +26,13 @@ export const PROGRAMME_STAGE_ART = stageArt;
 /** Pixel size of `PROGRAMME_STAGE_ART`, for laying it out before it decodes. */
 export const PROGRAMME_STAGE_ART_SIZE = { width: 1280, height: 420 } as const;
 
-/** The bundled webfont that leads `PROGRAMME_SERIF`; a canvas must load it by name first. */
-export const PROGRAMME_WEBFONT = 'Gelasio';
 /**
- * Book serif for the title, act names and notes. A sturdy screen face on every
- * platform: Baskerville's hairline strokes fade out at reading size.
+ * The font stack the sheet prints in: the user's interface font, as `body`
+ * resolves it. The modal inherits it; a canvas inherits nothing and has to ask.
  */
-export const PROGRAMME_SERIF = `${PROGRAMME_WEBFONT}, Georgia, "Times New Roman", serif`;
-/** The small print: kickers, numerals, captions, the colophon. */
-export const PROGRAMME_MONO = MONO_FALLBACK_STACK;
+export function programmeFont(): string {
+	return getComputedStyle(document.body).fontFamily || MONO_FALLBACK_STACK;
+}
 /** Weight of the act names, notes and footer values: a step over regular, so the strokes hold. */
 export const PROGRAMME_TEXT_WEIGHT = 500;
 /** Weight of the title and the small print. */

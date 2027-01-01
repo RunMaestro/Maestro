@@ -257,6 +257,16 @@ describe('when access ends', () => {
 		await socket.closed;
 	});
 
+	it("does not let a revoked client in through another client's view", async () => {
+		const first = await enter();
+		const second = await enter({ clientId: 'client-2' });
+		// One browser can hold both, for example when a page planted one of them.
+		const both = `${first.cookie}; ${second.cookie}`;
+		expect((await get(`${first.site.frameOrigin}/`, { cookie: both })).status).toBe(200);
+		await sites.closeClient('client-1');
+		expect((await get(`${first.site.frameOrigin}/`, { cookie: first.cookie })).status).toBe(403);
+	});
+
 	it('does not close a view for a client that does not own it', async () => {
 		const { site, cookie } = await enter();
 		await sites.close('client-2', site.id);

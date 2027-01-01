@@ -72,6 +72,37 @@ afterEach(() => {
 });
 
 describe('native browser relay resolution', () => {
+	it("says whether the tab's localhost is this computer, and opens nothing for it", () => {
+		renderHook(() => useHostBrowserRelayResponder());
+		const ask = () => act(() => request({ ...target, kind: 'url' }));
+		ask();
+		expect(respond).toHaveBeenLastCalledWith(
+			target.requestId,
+			expect.objectContaining({ ok: true, isOnOtherMachine: false })
+		);
+		const overSsh = (remoteBrowserTunnel?: boolean) =>
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((session) => ({
+					...session,
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+					remoteBrowserTunnel,
+				})),
+			}));
+		overSsh();
+		ask();
+		expect(respond).toHaveBeenLastCalledWith(
+			target.requestId,
+			expect.objectContaining({ isOnOtherMachine: true })
+		);
+		// With the tunnel off, the agent's tabs load from this computer.
+		overSsh(false);
+		ask();
+		expect(respond).toHaveBeenLastCalledWith(
+			target.requestId,
+			expect.objectContaining({ isOnOtherMachine: false })
+		);
+	});
+
 	it('resolves the live DOM guest instead of a stale stored id without changing presentation', async () => {
 		const guest = Object.assign(document.createElement('webview'), { getWebContentsId: () => 42 });
 		guest.setAttribute('data-maestro-browser-tab', target.tabId);

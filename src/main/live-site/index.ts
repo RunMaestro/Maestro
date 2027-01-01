@@ -81,12 +81,9 @@ interface View {
 	path: string;
 	ticket: string | null;
 	ticketExpires: number;
-}
-
-/** One browser's access to a site. Two tabs of that browser share it. */
-interface Grant {
-	views: Set<View>;
-	/** What is open for it: ended when its last view closes. */
+	/** Its access cookie, once the iframe has used the ticket. No other view shares it. */
+	cookie: string | null;
+	/** What it let in and is still open. */
 	open: Set<{ destroy: () => unknown }>;
 }
 
@@ -96,12 +93,13 @@ interface Site {
 	secure: boolean;
 	listener: ForwardingListener;
 	views: Map<string, View>;
-	grants: Map<string, Grant>;
 	stopped: boolean;
 }
 
 interface Admission {
-	grant: Grant;
+	/** Every view whose cookie the request has. Tabs of one browser send each other's. */
+	views: View[];
+	/** The one that answers. */
 	view: View;
 }
 
@@ -206,6 +204,8 @@ export class LiveSites {
 				path: (options.path && pathOn(target.origin, options.path)) || ownPath,
 				ticket,
 				ticketExpires: Date.now() + TICKET_TTL_MS,
+				cookie: null,
+				open: new Set(),
 			});
 			return {
 				ok: true,
@@ -259,12 +259,9 @@ export class LiveSites {
 
 	private async release(site: Site, views: View[]): Promise<void> {
 		for (const view of views) site.views.delete(view.id);
-		for (const [cookie, grant] of site.grants) {
-			for (const view of views) grant.views.delete(view);
-			if (grant.views.size > 0) continue;
-			site.grants.delete(cookie);
-			for (const stream of grant.open) stream.destroy();
-		}
+		const kept = [...site.views.values()];
+		for (const stream of views.flatMap((view) => [...view.open]))
+			if (!kept.some((view) => view.open.has(stream))) stream.destroy();
 		await this.stopIfUnused(site);
 	}
 
@@ -295,7 +292,6 @@ export class LiveSites {
 			target,
 			secure: !!tls,
 			views: new Map(),
-			grants: new Map(),
 			stopped: false,
 		};
 		const bind = (port: number) =>
@@ -322,34 +318,25 @@ export class LiveSites {
 		return site as Site;
 	}
 
-	/**
-	 * The access a request's cookies give. Two windows that start at once each get a
-	 * cookie. A request with both shows that they are one browser, so from then on
-	 * they share, and closing one window ends nothing for the other.
-	 */
-	private grantOf(site: Site, request: IncomingMessage): Grant | undefined {
-		const [grant, ...others] = readAccessCookies(site, request).flatMap(
-			([, value]) => site.grants.get(value) ?? []
+	/** The views a request belongs to, or null when its cookies give no access. */
+	private admit(site: Site, request: IncomingMessage): Admission | null {
+		const cookies = new Set(readAccessCookies(site, request).map(([, value]) => value));
+		const views = [...site.views.values()].filter(
+			(view) =>
+				view.cookie !== null &&
+				cookies.has(view.cookie) &&
+				new URL(view.frameOrigin).host === request.headers.host &&
+				view.isAuthorized()
 		);
-		for (const { views, open } of others) {
-			if (views === grant.views) continue;
-			for (const view of views) grant.views.add(view);
-			for (const stream of open) grant.open.add(stream);
-			for (const member of site.grants.values())
-				if (member.views === views) Object.assign(member, { views: grant.views, open: grant.open });
-		}
-		return grant;
+		return views.length > 0 ? { views, view: views[0] } : null;
 	}
 
-	/** The view a request belongs to, or null when its cookies give no access. */
-	private admit(site: Site, request: IncomingMessage): Admission | null {
-		const grant = this.grantOf(site, request);
-		if (!grant) return null;
-		for (const view of grant.views) {
-			if (new URL(view.frameOrigin).host !== request.headers.host) continue;
-			if (view.isAuthorized()) return { grant, view };
-		}
-		return null;
+	/** End `stream` with the last view that let it in. */
+	private track(views: View[], stream: Duplex | ServerResponse): void {
+		for (const view of views) view.open.add(stream);
+		stream.once('close', () => {
+			for (const view of views) view.open.delete(stream);
+		});
 	}
 
 	private handle(site: Site, request: IncomingMessage, response: ServerResponse): void {
@@ -415,26 +402,20 @@ export class LiveSites {
 		}
 		if (name !== '/start') return refuse(response, 404, 'Not found');
 		view.ticket = null;
-		const shared = this.grantOf(site, request);
+		view.cookie = randomBytes(32).toString('hex');
 		const attributes = `; Path=/; HttpOnly; SameSite=Strict${site.secure ? '; Secure' : ''}`;
-		const ended = readAccessCookies(site, request).filter(([, value]) => !site.grants.has(value));
-		const cookies = ended.map(([name]) => `${name}=; Max-Age=0${attributes}`);
-		const headers: Record<string, string> = {
+		const current = new Set([...site.views.values()].map((other) => other.cookie));
+		const ended = readAccessCookies(site, request).filter(([, value]) => !current.has(value));
+		response.setHeader('set-cookie', [
+			`${cookiePrefix(site)}${view.id.slice(0, 8)}=${view.cookie}${attributes}`,
+			...ended.map(([name]) => `${name}=; Max-Age=0${attributes}`),
+		]);
+		const headers = {
 			// Absolute: a path that starts with two slashes would name another host.
 			location: view.frameOrigin + view.path,
 			'cache-control': 'no-store',
 			'referrer-policy': 'no-referrer',
 		};
-		if (shared) {
-			shared.views.add(view);
-		} else {
-			const cookie = randomBytes(32).toString('hex');
-			site.grants.set(cookie, { views: new Set([view]), open: new Set() });
-			cookies.unshift(
-				`${cookiePrefix(site)}${randomBytes(4).toString('hex')}=${cookie}${attributes}`
-			);
-		}
-		if (cookies.length > 0) response.setHeader('set-cookie', cookies);
 		response.writeHead(302, headers);
 		response.end();
 	}
@@ -461,16 +442,13 @@ export class LiveSites {
 
 	private forward(
 		site: Site,
-		{ grant, view }: Admission,
+		{ views, view }: Admission,
 		request: IncomingMessage,
 		response: ServerResponse
 	): void {
 		const upstream = this.send(site, view, request);
-		grant.open.add(response);
-		response.once('close', () => {
-			grant.open.delete(response);
-			upstream.destroy();
-		});
+		this.track(views, response);
+		response.once('close', () => upstream.destroy());
 		upstream.once('error', () => {
 			if (response.headersSent) response.destroy();
 			else if (!response.destroyed)
@@ -543,13 +521,10 @@ export class LiveSites {
 		// Browsers always name the page that opens a WebSocket, and CORS does not guard one.
 		if (!admission || request.headers.origin !== admission.view.frameOrigin)
 			return refuseUpgrade(socket, '403 Forbidden');
-		const { grant, view } = admission;
+		const { views, view } = admission;
 		const upstream = this.send(site, view, request, request.headers.upgrade ?? 'websocket');
-		grant.open.add(socket);
-		socket.once('close', () => {
-			grant.open.delete(socket);
-			upstream.destroy();
-		});
+		this.track(views, socket);
+		socket.once('close', () => upstream.destroy());
 		upstream.once('error', () => refuseUpgrade(socket, '502 Bad Gateway'));
 		upstream.once('response', (answer) => {
 			answer.resume();

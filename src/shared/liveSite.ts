@@ -24,7 +24,13 @@ export interface LiveSiteOpenRequest {
  * - `separate-address`: the client came through a tunnel or a proxy, which has no second port.
  * - `maestro`: the port is Maestro's own.
  */
-export type LiveSiteRefusal = 'not-local' | 'not-running' | 'separate-address' | 'maestro';
+export type LiveSiteRefusal =
+	| 'not-local'
+	/** The tab loads from the machine its agent runs on (see `browserTunnel.ts`). */
+	| 'other-machine'
+	| 'not-running'
+	| 'separate-address'
+	| 'maestro';
 
 export type LiveSiteOpenResult =
 	| { ok: false; reason: LiveSiteRefusal }

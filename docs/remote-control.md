@@ -447,13 +447,14 @@ A browser tab in the web interface normally shows a stream: pictures of the page
 
 Maestro picks the live page for you when it can. The **Live / Stream** switch in the tab's toolbar changes it.
 
-| How you opened the web interface                               | Dev site                                                          |
-| -------------------------------------------------------------- | ----------------------------------------------------------------- |
-| The `http://` address, on your network or over a VPN           | Live                                                              |
-| Maestro's own `https://` address, with its certificate trusted | Live                                                              |
-| Remote Control, a stable link, or another HTTPS proxy          | Stream                                                            |
-| Any way, for a site that is not on the computer itself         | Stream, with no switch                                            |
-| Any way, in an incognito tab                                   | Stream, because a live page would keep its logins in your browser |
+| How you opened the web interface                                    | Dev site                                                          |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| The `http://` address, on your network or over a VPN                | Live                                                              |
+| Maestro's own `https://` address, with its certificate trusted      | Live                                                              |
+| Remote Control, a stable link, or another HTTPS proxy               | Stream                                                            |
+| Any way, for a site that is not on the computer itself              | Stream, with no switch                                            |
+| Any way, for an agent on another machine whose tabs load from there | Stream                                                            |
+| Any way, in an incognito tab                                        | Stream, because a live page would keep its logins in your browser |
 
 Maestro tells you above the page why it streams a dev site.
 

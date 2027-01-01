@@ -13,6 +13,8 @@ const FALLBACK_NOTICE: Record<LiveSiteFallback, string | null> = {
 	away: 'Streaming: this page is not on the host. A login here stays on the host.',
 	incognito: 'Streaming: a live page would keep the logins of this incognito tab in this browser.',
 	moved: 'This tab moved to another address on the host. Choose Live to load it on this device.',
+	'other-machine':
+		'Streaming: this tab loads from the machine its agent runs on. Only a dev site on the host can be live.',
 	'not-running':
 		'Nothing answers at this address on the host. Start the dev server, then choose Live.',
 	'separate-address':
@@ -24,7 +26,7 @@ const FALLBACK_NOTICE: Record<LiveSiteFallback, string | null> = {
 };
 
 /** Live cannot work for these, so there is nothing to choose. */
-const STREAM_ONLY: (LiveSiteFallback | null)[] = [null, 'away', 'incognito'];
+const STREAM_ONLY: (LiveSiteFallback | null)[] = [null, 'away', 'incognito', 'other-machine'];
 
 /** A browser tab in the browser client: a dev site on the host live, everything else streamed. */
 export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserTabViewProps>(

@@ -771,7 +771,7 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register Browser Session handlers (clear per-partition browsing data)
 	const { registerBrowserSessionHandlers } =
 		require('../handlers/browser-session') as typeof import('../handlers/browser-session');
-	registerBrowserSessionHandlers();
+	registerBrowserSessionHandlers({ safeSend: deps.safeSend });
 
 	// Start the Coworking IPC bridge socket + refresh the bundled MCP-server
 	// script only while the coworking Encore flag is on.

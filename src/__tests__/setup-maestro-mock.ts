@@ -520,6 +520,10 @@ export function createMockMaestro() {
 			relayReady: vi.fn().mockResolvedValue(undefined),
 			relayRespond: vi.fn(),
 			pageClose: vi.fn().mockResolvedValue(undefined),
+			tunnelPrepare: vi.fn().mockResolvedValue({ route: 'local' }),
+			tunnelRetry: vi.fn().mockResolvedValue({ route: 'local' }),
+			tunnelIcon: vi.fn().mockResolvedValue(null),
+			onTunnelStatus: vi.fn(() => () => {}),
 		},
 		web: {
 			onLiteReady: vi.fn(() => () => {}),

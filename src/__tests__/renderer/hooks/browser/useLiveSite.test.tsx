@@ -72,6 +72,19 @@ describe('useLiveSite', () => {
 		});
 	});
 
+	it('streams a tab of an agent on another machine, and says so for a dev site only', async () => {
+		liveOpen.mockResolvedValue({ ok: false, reason: 'other-machine' });
+		for (const [url, fallback] of [
+			[`${DEV}/`, 'other-machine'],
+			['https://example.com/', null],
+		] as const) {
+			const { result } = render(makeTab(url));
+			await waitFor(() => expect(result.current.state).toEqual({ kind: 'stream', fallback }), {
+				interval: 5,
+			});
+		}
+	});
+
 	it('streams, and gives the view back, when this browser cannot reach the site', async () => {
 		probe.mockRejectedValue(new TypeError('Failed to fetch'));
 		const { result } = render(makeTab(`${DEV}/`));

@@ -217,7 +217,7 @@ describe('Finish the last task', () => {
 		const programme = (await loadAutoRunProgramme({ sessionId: 'agent-1', entryId: 'run-1' }))!;
 		expect(finishProgrammeBlocker(programme)).toBeNull();
 
-		await expect(finishProgrammeTasks(programme)).resolves.toBe(true);
+		expect(finishProgrammeTasks(programme)).toBe(true);
 		expect(launch).toHaveBeenCalledTimes(1);
 		const [sessionId, config, folderPath] = launch.mock.calls[0] as unknown as [
 			string,
@@ -233,7 +233,7 @@ describe('Finish the last task', () => {
 
 	it('uses the default prompt when the agent has none saved', async () => {
 		const programme = (await loadAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-2' }))!;
-		await finishProgrammeTasks(programme);
+		finishProgrammeTasks(programme);
 		expect((launch.mock.calls[0] as unknown as [string, { prompt: string }])[1].prompt).toBe(
 			'DEFAULT PROMPT'
 		);
@@ -245,7 +245,7 @@ describe('Finish the last task', () => {
 			batchRunStates: { 'agent-2': { isRunning: true } as never },
 		});
 		expect(finishProgrammeBlocker(programme)).toBe('This agent is already running an Auto Run.');
-		await expect(finishProgrammeTasks(programme)).resolves.toBe(false);
+		expect(finishProgrammeTasks(programme)).toBe(false);
 		expect(launch).not.toHaveBeenCalled();
 	});
 
@@ -255,7 +255,7 @@ describe('Finish the last task', () => {
 		});
 		const programme = (await loadAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-2' }))!;
 		expect(finishProgrammeBlocker(programme)).toContain('different Auto Run folder');
-		await expect(finishProgrammeTasks(programme)).resolves.toBe(false);
+		expect(finishProgrammeTasks(programme)).toBe(false);
 		expect(launch).not.toHaveBeenCalled();
 	});
 
@@ -264,7 +264,7 @@ describe('Finish the last task', () => {
 		for (const name of ['../../etc/passwd', '/etc/passwd']) {
 			const hostile = { ...programme, remainingDocuments: [name] };
 			expect(finishProgrammeBlocker(hostile)).toContain('outside the Auto Run folder');
-			await expect(finishProgrammeTasks(hostile)).resolves.toBe(false);
+			expect(finishProgrammeTasks(hostile)).toBe(false);
 		}
 		expect(launch).not.toHaveBeenCalled();
 	});
@@ -280,7 +280,7 @@ describe('Finish the last task', () => {
 		});
 		const programme = (await loadAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-2' }))!;
 		expect(finishProgrammeBlocker(programme)).toContain('runs on its host');
-		await finishProgrammeTasks(programme);
+		finishProgrammeTasks(programme);
 		expect(launch).not.toHaveBeenCalled();
 	});
 });
@@ -401,12 +401,12 @@ describe('the review queue', () => {
 		expect(openedProgramme()?.entryId).toBe('run-c');
 	});
 
-	it("Escape keeps the queue without reopening it, until the agent's next run finishes", async () => {
+	it("closing clears that agent's runs, and its next run opens by itself", async () => {
 		finishAll();
 		await settle();
 		openPendingAutoRunReview('agent-1');
 		closeAutoRunReview();
-		expect(queuedIds()).toEqual(['run-a', 'run-b', 'run-c']);
+		expect(queuedIds()).toEqual(['run-b', 'run-c']);
 		expect(pending()['agent-1']).toBeUndefined();
 		// agent-2 still waits for the user to come to it.
 		expect(pending()['agent-2']).toBe('run-c');
@@ -417,7 +417,7 @@ describe('the review queue', () => {
 		await settle();
 		expect(openPendingAutoRunReview('agent-1')).toBe(true);
 		expect(openedProgramme()?.entryId).toBe('run-e');
-		expect(counter()).toBe('Auto Run 2 of 2');
+		expect(counter()).toBe('Auto Run 1 of 1');
 	});
 
 	it("opening a run on request settles that agent's automatic open only", async () => {
@@ -484,7 +484,7 @@ describe('the review queue', () => {
 		expect(pending()).toEqual({});
 	});
 
-	it('closing keeps the queued completions and drops a run opened only to look at it', async () => {
+	it("closing keeps the other agents' queued completions", async () => {
 		queueAutoRunReview({ sessionId: 'agent-2', entryId: 'run-c', finishedAt: 300 });
 		await settle();
 		await openAutoRunProgramme({ sessionId: 'agent-1', entryId: 'run-a' });

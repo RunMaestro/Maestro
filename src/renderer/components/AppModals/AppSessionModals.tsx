@@ -118,7 +118,8 @@ export type SaveEditAgentHandler = (
 	/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
 	convertProviderHistory?: boolean,
 	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-	cyberAccessProgram?: CodexCyberAccessProgram
+	cyberAccessProgram?: CodexCyberAccessProgram,
+	remoteBrowserTunnel?: boolean
 ) => void | Promise<void>;
 
 /** Shared callback signature for saving a renamed tab. */

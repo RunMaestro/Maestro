@@ -141,6 +141,9 @@ proxy in `src/main/live-site/`, which listens on a port of its own. Keep these r
   and removes `Clear-Site-Data`. Name any new cookie of ours `maestro_...`.
 - **The host decides what opens.** The client names a tab, never an address. The host reads
   the tab's URL, and the name must resolve to loopback. The checked addresses are pinned.
+- **A tab of an agent on another machine is never live.** With a browser tunnel its
+  `localhost` is that machine, and the proxy reaches only the host. The host refuses it
+  (`isOnOtherMachine`).
 - **A page can move its own tab.** Only the first site of a tab goes live by itself; for any
   other local address the user chooses Live.
 - **The web server refuses `x-maestro-live-site`**, so the proxy cannot show Maestro itself.

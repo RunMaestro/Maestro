@@ -19,11 +19,19 @@ import type {
 } from '../../shared/browserPage';
 import type { BrowserTab } from '../../shared/browserPage';
 import type { LiveSiteOpenRequest, LiveSiteOpenResult } from '../../shared/liveSite';
+import type { BrowserTunnelEvent, BrowserTunnelStatus } from '../../shared/browserTunnel';
 
 export interface BrowserSessionApi {
 	createTab: (sessionId: string, options?: BrowserTabCreationOptions) => Promise<BrowserTab>;
 	onCreateTabRequest: (callback: (request: BrowserTabCreateRequest) => void) => () => void;
 	clearSessionData: (partition: string) => Promise<{ ok: boolean; error?: string }>;
+	/** Put a tab's route in place. Await it before mounting the page of an agent on another machine. */
+	tunnelPrepare: (partition: string) => Promise<BrowserTunnelStatus>;
+	/** Dial the machine behind a tab again now. */
+	tunnelRetry: (partition: string) => Promise<BrowserTunnelStatus>;
+	/** A tab's icon as a data URL, fetched through its tunnel. Null when there is none. */
+	tunnelIcon: (partition: string, url: string) => Promise<string | null>;
+	onTunnelStatus: (callback: (event: BrowserTunnelEvent) => void) => () => void;
 	relayOpen: (target: BrowserRelayTarget, viewport: BrowserRelayViewport) => Promise<string>;
 	relayFrame: (
 		leaseId: string,
@@ -73,6 +81,10 @@ export function createBrowserSessionApi(): BrowserSessionApi {
 			ipcRenderer.invoke('browser:createTab', sessionId, options),
 		onCreateTabRequest: (callback) => subscribeIpc('browser:createTabRequest', callback),
 		clearSessionData: invoke('clearSessionData'),
+		tunnelPrepare: invoke('tunnelPrepare'),
+		tunnelRetry: invoke('tunnelRetry'),
+		tunnelIcon: invoke('tunnelIcon'),
+		onTunnelStatus: (callback) => subscribeIpc('browser:tunnelStatus', callback),
 		relayOpen: invoke('relayOpen'),
 		relayFrame: invoke('relayFrame'),
 		relayInput: invoke('relayInput'),
