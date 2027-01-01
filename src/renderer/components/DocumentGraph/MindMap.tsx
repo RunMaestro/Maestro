@@ -100,6 +100,8 @@ export interface MindMapLink {
 	dashed?: boolean;
 	strokeWidth?: number;
 	opacity?: number;
+	/** The opacity while either end is selected or hovered. Defaults to `opacity`. */
+	highlightedOpacity?: number;
 }
 
 /**
@@ -139,6 +141,11 @@ export interface MindMapProps {
 	clusterAllNodes?: boolean;
 	/** Hide algorithm hulls when the caller is displaying hand-placed nodes. */
 	showClusters?: boolean;
+	/**
+	 * Hold each link's `strokeWidth` at that many pixels on screen at every zoom,
+	 * for a caller whose widths carry data. Off, links zoom with the graph.
+	 */
+	screenSpaceLinks?: boolean;
 	/** Noun used in cluster captions. */
 	nodeLabel?: string;
 	selectCenterOnOpen?: boolean;
@@ -220,6 +227,7 @@ export function MindMap({
 	showOrphans = false,
 	clusterAllNodes = false,
 	showClusters = true,
+	screenSpaceLinks = false,
 	nodeLabel = 'document',
 	selectCenterOnOpen = true,
 	selectedNodeId,
@@ -584,7 +592,7 @@ export function MindMap({
 				targetY = geometry.end.y;
 			}
 
-			ctx.globalAlpha = link.opacity ?? 1;
+			ctx.globalAlpha = (isHighlighted ? link.highlightedOpacity : undefined) ?? link.opacity ?? 1;
 			drawLink(
 				ctx,
 				sourceX,
@@ -595,7 +603,8 @@ export function MindMap({
 				lineWidth,
 				link.dashed ?? link.type === 'external',
 				link.directed,
-				geometry
+				geometry,
+				screenSpaceLinks ? 1 / zoom : 1
 			);
 			ctx.globalAlpha = 1;
 		});
@@ -667,6 +676,7 @@ export function MindMap({
 		zoom,
 		nodesWithState,
 		layout.links,
+		screenSpaceLinks,
 		layout.axisLabels,
 		layout.clusters,
 		showClusters,

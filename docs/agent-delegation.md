@@ -280,7 +280,7 @@ An arrow from A to B means **A may reach B**. Two arrows between a pair mean eac
 | Solid                     | **C D** | Consult and delegate                                                |
 | Any of the three, fainter |         | The arrow comes from a group or worktree grant, and no row names it |
 
-The **width** of an arrow shows how much went that way in the last 30 days: the consults and delegations from A to B, counted together. An arrow nothing travelled is a hairline, and the width stops growing at about 50. The counts come from what the conversations keep: the questions in a consult tab, and the **Delegated to** notes `maestro-cli dispatch` leaves in the delegating agent's chat. A closed tab, or an old message dropped from a long chat, no longer counts.
+The **width** of an arrow shows how much went that way in the last 30 days: the consults and delegations from A to B, counted together. An arrow nothing travelled is a faded hairline, so the busy arrows stand out, and the width stops growing at about 50. Widths stay the same on screen when you zoom, so you can compare them with the whole fleet in view. Select an agent to see its quiet arrows at full strength. The counts come from what the conversations keep: the questions in a consult tab, and the **Delegated to** notes `maestro-cli dispatch` leaves in the delegating agent's chat. A closed tab, or an old message dropped from a long chat, no longer counts.
 
 **C** is consult, the **R** square of the Peers tab. **D** is delegate, the **W** square. Badges appear on the editor's arrows and in the selected-agent panel. The buttons of the graph and the CLI call an arrow an **edge**.
 

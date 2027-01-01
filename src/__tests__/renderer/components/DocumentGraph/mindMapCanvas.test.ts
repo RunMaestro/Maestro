@@ -51,4 +51,46 @@ describe('drawLink', () => {
 				geometry!.end.y
 			);
 	});
+
+	// A link at 4x unit (zoomed out to 25%) is four times the canvas size, which
+	// is the same size on screen.
+	it('scales the line, the dash and a wide arrowhead by the unit', () => {
+		const draw = (lineWidth: number, unit?: number) => {
+			const context = {
+				lineWidth: 0,
+				beginPath: vi.fn(),
+				moveTo: vi.fn(),
+				lineTo: vi.fn<(x: number, y: number) => void>(),
+				stroke: vi.fn(),
+				setLineDash: vi.fn(),
+				closePath: vi.fn(),
+				fill: vi.fn(),
+			};
+			drawLink(
+				context as unknown as CanvasRenderingContext2D,
+				0,
+				0,
+				100,
+				0,
+				'#9146FF',
+				lineWidth,
+				true,
+				true,
+				undefined,
+				unit
+			);
+			const [headX] = context.lineTo.mock.lastCall!;
+			return { context, head: 100 - headX };
+		};
+		const plain = draw(8);
+		const scaled = draw(8, 4);
+
+		expect(scaled.context.lineWidth).toBe(32);
+		expect(scaled.context.setLineDash).toHaveBeenCalledWith([24, 16]);
+		expect(scaled.head).toBeCloseTo(plain.head * 4);
+		// A thin line's head shrinks with the graph instead, but stays past the line.
+		const thin = draw(0.75, 4);
+		expect(thin.head).toBeLessThan(draw(0.75).head * 4);
+		expect(thin.head).toBeGreaterThan(thin.context.lineWidth);
+	});
 });

@@ -93,6 +93,33 @@ describe('MindMap shared canvas', () => {
 		expect(call[9]?.end).toEqual({ x: call[3], y: call[4] });
 	});
 
+	// Traffic widths must compare with the whole fleet in view. A document link
+	// carries no data in its width, so it zooms with the graph.
+	it('holds link widths on screen only when asked to', () => {
+		render(<MindMap {...props} />);
+		expect(drawing.drawLink.mock.lastCall![10]).toBe(1);
+
+		const farApart = new Map([
+			['a', { x: 0, y: 0 }],
+			['b', { x: 8000, y: 0 }],
+		]);
+		render(<MindMap {...props} nodePositions={farApart} fitToken={1} screenSpaceLinks />);
+		const [zoom] = context.scale.mock.lastCall!;
+		expect(zoom).toBeLessThan(1);
+		expect(drawing.drawLink.mock.lastCall![10]).toBeCloseTo(1 / zoom);
+	});
+
+	it('shows a faded link in full while one of its agents is selected', () => {
+		const alpha: number[] = [];
+		drawing.drawLink.mockImplementation((ctx) => void alpha.push(ctx.globalAlpha));
+		const view = render(<MindMap {...props} />);
+		expect(alpha.at(-1)).toBe(data.links[0].opacity);
+		view.rerender(<MindMap {...props} selectedNodeId="a" />);
+		expect(alpha.at(-1)).toBe(data.links[0].highlightedOpacity);
+		expect(data.links[0].opacity).toBeLessThan(data.links[0].highlightedOpacity!);
+		drawing.drawLink.mockReset();
+	});
+
 	it('captures every displayed position on a drag and does not refit under the pointer', () => {
 		const positions = new Map([
 			['a', { x: 0, y: 0 }],

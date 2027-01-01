@@ -17,8 +17,10 @@
  * The WIDTH says something else: how much delegation actually flowed along the
  * edge in the last `DELEGATION_TRAFFIC_WINDOW_DAYS` days, consults and
  * delegations together (`delegationTrafficWidth`: `1 + sqrt(count)`, at most
- * `DELEGATION_MAX_EDGE_WIDTH`). An edge nothing travelled is a hairline. The
- * two edges of a mutual pair run in separate lanes (`graphEdgeGeometry`), so
+ * `DELEGATION_MAX_EDGE_WIDTH`). An edge nothing travelled is a hairline, and a
+ * faded one (`delegationLineOpacity`), so the busy edges stand out. A width is
+ * in SCREEN pixels: it is the same at every zoom, so the busy edges still read
+ * with the whole fleet in view (`DelegationEdgeScale`). The two edges of a mutual pair run in separate lanes (`graphEdgeGeometry`), so
  * A->B and B->A are two lines of their own widths.
  *
  * The badge has two fixed slots, `C` on the left and `D` on the right. A bit
@@ -40,12 +42,13 @@
  * edge it belongs to, so the canvas would open the same edge a second time.
  */
 
-import { memo, useCallback, type KeyboardEvent, type MouseEvent } from 'react';
+import { memo, useCallback, useLayoutEffect, type KeyboardEvent, type MouseEvent } from 'react';
 import {
 	BaseEdge,
 	EdgeLabelRenderer,
 	MarkerType,
 	useStore,
+	useStoreApi,
 	type EdgeMarker,
 	type EdgeProps,
 	type ReactFlowState,
@@ -105,9 +108,42 @@ export const DELEGATION_EDGE_LINES: Record<DelegationEdgeKind, DelegationEdgeLin
 	both: {},
 };
 
+/** How many canvas units one screen pixel spans. Set on the canvas by `DelegationEdgeScale`. */
+export const DELEGATION_EDGE_UNIT_VAR = '--delegation-edge-unit';
+
+/** A length in screen pixels, as CSS for a line inside the zoomed canvas. */
+function screenPx(pixels: number): string {
+	return `calc(${pixels}px * var(${DELEGATION_EDGE_UNIT_VAR}, 1))`;
+}
+
+/**
+ * Keeps every edge of the reactflow canvas it is a child of at a constant
+ * on-screen width. It writes the inverse of the zoom to one CSS variable on the
+ * canvas, which every line multiplies by. An edge that read the zoom itself
+ * would render again on each wheel tick, and a fleet has hundreds of them.
+ * (`vector-effect: non-scaling-stroke` is no help: it does not see the CSS
+ * transform reactflow zooms with, which is on an HTML ancestor of the SVG.)
+ */
+export function DelegationEdgeScale(): null {
+	const store = useStoreApi();
+	useLayoutEffect(() => {
+		let applied: string | undefined;
+		const apply = () => {
+			const { domNode, transform } = store.getState();
+			const unit = String(1 / transform[2]);
+			if (!domNode || unit === applied) return;
+			applied = unit;
+			domNode.style.setProperty(DELEGATION_EDGE_UNIT_VAR, unit);
+		};
+		apply();
+		return store.subscribe(apply);
+	}, [store]);
+	return null;
+}
+
 /** The stroke width of an edge: its traffic, consults and delegations together. */
 export function delegationEdgeWidth(traffic: DelegationEdgeTraffic | undefined): number {
-	return delegationTrafficWidth(traffic ? traffic.consults + traffic.delegations : 0);
+	return delegationTrafficWidth(trafficCount(traffic));
 }
 
 export const DELEGATION_EDGE_KIND_LABELS: Record<DelegationEdgeKind, string> = {
@@ -116,10 +152,17 @@ export const DELEGATION_EDGE_KIND_LABELS: Record<DelegationEdgeKind, string> = {
 	both: 'Consult and delegate',
 };
 
+/** What travelled along an edge, consults and delegations together. */
+function trafficCount(traffic: DelegationEdgeTraffic | undefined): number {
+	return traffic ? traffic.consults + traffic.delegations : 0;
+}
+
 /** How much fainter an edge is when a grant derived it and no row names it. */
 const DERIVED_OPACITY = 0.5;
 /** How much fainter an edge is while another agent has the focus. */
 const DIMMED_OPACITY = 0.3;
+/** How much fainter a line is when nothing travelled along it. */
+const IDLE_OPACITY = 0.5;
 /** How much a raised edge thickens. Added, so a busier edge stays the wider one. */
 const RAISED_EXTRA_WIDTH = 1;
 const GLOW_EXTRA_WIDTH = 6;
@@ -173,24 +216,32 @@ export function delegationEdgeColor(theme: Theme): string {
 	return theme.colors.textMain;
 }
 
+/** The width an edge is drawn at, in screen pixels: its traffic, and a little more while raised. */
+export function delegationLineWidth(
+	traffic: DelegationEdgeTraffic | undefined,
+	raised: boolean
+): number {
+	return delegationEdgeWidth(traffic) + (raised ? RAISED_EXTRA_WIDTH : 0);
+}
+
 /**
- * The arrowhead of an edge `strokeWidth` wide, for the `markerEnd` of the
- * reactflow edge. It is painted with the line, so it fades with the line and
- * needs no state of its own.
+ * The arrowhead of an edge drawn `strokeWidth` wide (`delegationLineWidth`), for
+ * the `markerEnd` of the reactflow edge. It is painted with the line, so it
+ * fades with the line and needs no state of its own.
  *
- * Sized in user space, not reactflow's default `strokeWidth` units: those scale
- * the head with the line, so the widest traffic line would carry a head five
- * times the size of an idle one. Here the head grows by a fraction of the line
- * (`16 + 3 * width`), enough to stay wider than the line it ends.
+ * The head is `16 + 3 * width` screen pixels: it grows by a fraction of the
+ * line, enough to stay wider than the line it ends. It is written as a multiple
+ * of the stroke (`strokeWidth` units) because the stroke is what holds its size
+ * on screen at every zoom, so the head holds its size too.
  */
 export function delegationEdgeMarker(theme: Theme, strokeWidth: number): EdgeMarker {
-	const size = Math.round(MARKER_BASE_SIZE + MARKER_SIZE_PER_WIDTH * strokeWidth);
+	const size = (MARKER_BASE_SIZE + MARKER_SIZE_PER_WIDTH * strokeWidth) / strokeWidth;
 	return {
 		type: MarkerType.ArrowClosed,
 		color: delegationEdgeColor(theme),
 		width: size,
 		height: size,
-		markerUnits: 'userSpaceOnUse',
+		markerUnits: 'strokeWidth',
 	};
 }
 
@@ -205,6 +256,21 @@ export function delegationEdgeOpacity(
 	return (
 		(grant === 'explicit' ? 1 : DERIVED_OPACITY) * (emphasis === 'dimmed' ? DIMMED_OPACITY : 1)
 	);
+}
+
+/**
+ * How opaque the LINE of an edge is: `delegationEdgeOpacity`, and fainter again
+ * when nothing travelled along it. Only while nothing has the focus: an edge of
+ * the selected agent is shown in full, and a dimmed one is faint enough. The
+ * badge keeps `delegationEdgeOpacity`, because a reader still has to read it.
+ */
+export function delegationLineOpacity(
+	grant: DelegationGraphEdge['source'],
+	traffic: DelegationEdgeTraffic | undefined,
+	emphasis?: DelegationEdgeEmphasis
+): number {
+	const idle = !emphasis && trafficCount(traffic) === 0;
+	return delegationEdgeOpacity(grant, emphasis) * (idle ? IDLE_OPACITY : 1);
 }
 
 /**
@@ -319,9 +385,13 @@ export const DelegationEdge = memo(function DelegationEdge({
 	);
 
 	const line = DELEGATION_EDGE_LINES[kind];
-	const width = delegationEdgeWidth(traffic);
-	const opacity = delegationEdgeOpacity(edge.source, emphasis);
 	const raised = selected || emphasis === 'highlighted';
+	const width = delegationLineWidth(traffic, raised);
+	const lineOpacity = delegationLineOpacity(
+		edge.source,
+		traffic,
+		raised ? 'highlighted' : emphasis
+	);
 	// An agent can be deleted a render before the graph drops its edges.
 	const sourceLabel = sourceName ?? removedAgentLabel(sourceId);
 	const targetLabel = targetName ?? removedAgentLabel(targetId);
@@ -350,7 +420,7 @@ export const DelegationEdge = memo(function DelegationEdge({
 					fill="none"
 					style={{
 						stroke: theme.colors.accent,
-						strokeWidth: width + GLOW_EXTRA_WIDTH,
+						strokeWidth: screenPx(width + GLOW_EXTRA_WIDTH),
 						strokeLinecap: 'round',
 						opacity: 0.3,
 						pointerEvents: 'none',
@@ -363,9 +433,11 @@ export const DelegationEdge = memo(function DelegationEdge({
 				markerEnd={markerEnd}
 				style={{
 					stroke: delegationEdgeColor(theme),
-					strokeWidth: raised ? width + RAISED_EXTRA_WIDTH : width,
-					strokeDasharray: line.dash,
-					opacity,
+					strokeWidth: screenPx(width),
+					strokeDasharray: line.dash?.split(' ').map(Number).map(screenPx).join(' '),
+					// The shared edge CSS eases `stroke-width`, which would trail the zoom.
+					transition: 'stroke 0.2s ease, filter 0.2s ease',
+					opacity: lineOpacity,
 				}}
 			/>
 
@@ -390,7 +462,7 @@ export const DelegationEdge = memo(function DelegationEdge({
 						pointerEvents: 'all',
 						display: 'flex',
 						cursor: onOpen ? 'pointer' : undefined,
-						opacity,
+						opacity: delegationEdgeOpacity(edge.source, emphasis),
 					}}
 				>
 					<HoverTooltip

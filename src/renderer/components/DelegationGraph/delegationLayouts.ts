@@ -32,7 +32,7 @@ import type { Edge, Node } from 'reactflow';
 import dagre from '@dagrejs/dagre';
 import type { MindMapNode, MindMapLink } from '../DocumentGraph/MindMap';
 import { buildAdjacencyMap, calculateLayout } from '../DocumentGraph/mindMapLayouts';
-import { delegationEdgeOpacity, delegationEdgeWidth } from './edges/DelegationEdge';
+import { delegationEdgeWidth, delegationLineOpacity } from './edges/DelegationEdge';
 import {
 	connectedAgentIds,
 	delegationEdgeTraffic,
@@ -123,7 +123,7 @@ function toLayoutNodes(nodes: readonly DelegationGraphNode[]): LayoutNode[] {
 /**
  * Adapt relationships to the Document Graph canvas without copying its renderer
  * or layouts. A link is as wide as its edge's `traffic`, the same as on the
- * canvas; without it every link is an idle hairline.
+ * canvas; without it every link is an idle, faded hairline.
  */
 export function delegationMindMapData(
 	model: DelegationGraphModel,
@@ -145,15 +145,19 @@ export function delegationMindMapData(
 			depth: 0,
 			side: 'center',
 		})),
-		links: model.edges.map((edge) => ({
-			source: edge.sourceId,
-			target: edge.targetId,
-			type: 'internal',
-			directed: true,
-			dashed: edge.read && !edge.write,
-			strokeWidth: delegationEdgeWidth(delegationEdgeTraffic(traffic, edge.id)),
-			opacity: delegationEdgeOpacity(edge.source),
-		})),
+		links: model.edges.map((edge) => {
+			const edgeTraffic = delegationEdgeTraffic(traffic, edge.id);
+			return {
+				source: edge.sourceId,
+				target: edge.targetId,
+				type: 'internal',
+				directed: true,
+				dashed: edge.read && !edge.write,
+				strokeWidth: delegationEdgeWidth(edgeTraffic),
+				opacity: delegationLineOpacity(edge.source, edgeTraffic),
+				highlightedOpacity: delegationLineOpacity(edge.source, edgeTraffic, 'highlighted'),
+			};
+		}),
 	};
 }
 
