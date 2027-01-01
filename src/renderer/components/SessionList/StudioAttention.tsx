@@ -59,6 +59,10 @@ export function StudioAttention({
 			</p>
 			{items.length > 0 && (
 				<section data-studio-attention aria-label="Waiting for you">
+					<header data-studio-attention-head>
+						<span>Needs your input</span>
+						<span data-studio-attention-count>{items.length}</span>
+					</header>
 					{rows.map(({ session, kind }) =>
 						renderRow(session, studioAttentionReason(session, kind, requests.get(session.id)))
 					)}

@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react';
+import { FileDiff } from 'lucide-react';
 import type { LogEntry, Session } from '../../../types';
 import { useGitDetail } from '../../../contexts/GitStatusContext';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
@@ -85,6 +86,7 @@ export const StudioChangesCard = memo(function StudioChangesCard({
 
 	return (
 		<section data-studio-changes aria-label="Uncommitted changes">
+			<FileDiff size={15} className="shrink-0" aria-hidden="true" />
 			<p>
 				{own.length > 0 ? (
 					<>
@@ -96,7 +98,7 @@ export const StudioChangesCard = memo(function StudioChangesCard({
 				)}
 			</p>
 			<button type="button" onClick={onReview}>
-				Review
+				Review changes
 			</button>
 		</section>
 	);

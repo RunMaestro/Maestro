@@ -18,7 +18,12 @@ import {
 	isConversationSession,
 	projectFolderDisplayName,
 } from '../../utils/studioThreads';
-import { needsPerson, STUDIO_STATUS_WORDS, type StudioStatus } from '../../utils/studioStatus';
+import {
+	needsPerson,
+	STUDIO_STATUS_WORDS,
+	studioRowTone,
+	type StudioStatus,
+} from '../../utils/studioStatus';
 import { LongPressable, longPressMouseEvent } from '../shared/LongPressable';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import type { SessionItemDisplayPrefs } from '../SessionItem';
@@ -185,12 +190,20 @@ export const StudioRow = memo(function StudioRow({
 }: StudioRowProps) {
 	const { id, name } = session;
 	const archived = isArchivedConversation(session);
+	const visualTone = !archived && !isBranch ? studioRowTone(session, status) : status;
+	const showsVisibleWord =
+		status === 'waiting' ||
+		status === 'failed' ||
+		status === 'working' ||
+		status === 'retrying' ||
+		status === 'done';
 	return (
 		<LongPressable
 			data-studio-row={id}
 			data-studio-thread={isConversationSession(session) && !archived ? id : undefined}
 			data-studio-archived-thread={archived ? id : undefined}
 			data-status={status ?? undefined}
+			data-tone={visualTone ?? undefined}
 			data-row-active={isActive || undefined}
 			data-branch={isBranch || undefined}
 			data-cursor={isKeyboardSelected || undefined}
@@ -228,9 +241,9 @@ export const StudioRow = memo(function StudioRow({
 					data-studio-row-open
 				>
 					<span data-studio-row-name>{name}</span>
-					{status && <StudioStatusMark status={status} theme={theme} />}
+					{visualTone && <StudioStatusMark status={visualTone} theme={theme} />}
 					{isBranch && !status && <GitBranch size={12} data-studio-mark="branch" aria-hidden />}
-					{status && (jumpNumber || !needsPerson(status)) && (
+					{status && (jumpNumber || !showsVisibleWord) && (
 						<span className="sr-only">{STUDIO_STATUS_WORDS[status]}</span>
 					)}
 					{jumpNumber ? (
@@ -240,7 +253,11 @@ export const StudioRow = memo(function StudioRow({
 							<StudioStatusWord status={status} />
 							{reason && <span data-studio-row-reason>{reason}</span>}
 						</span>
-					) : status === 'working' || status === 'retrying' ? null : (
+					) : status === 'working' || status === 'retrying' || status === 'done' ? (
+						<span data-studio-row-side>
+							<StudioStatusWord status={status} />
+						</span>
+					) : (
 						<span data-studio-row-side>{age}</span>
 					)}
 				</button>

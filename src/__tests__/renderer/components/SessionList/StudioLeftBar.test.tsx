@@ -2,12 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { StudioAttention } from '../../../../renderer/components/SessionList/StudioAttention';
 import { StudioProjectThreadsSection } from '../../../../renderer/components/SessionList/StudioProjectThreadsSection';
+import { StudioPulse } from '../../../../renderer/components/SessionList/StudioPulse';
 import { StudioRow } from '../../../../renderer/components/SessionList/StudioRow';
 import type { SessionItemDisplayPrefs } from '../../../../renderer/components/SessionItem';
 import { useStudioAttention } from '../../../../renderer/hooks/session/useStudioAttention';
 import { useStudioThreadsStore } from '../../../../renderer/stores/studioThreadsStore';
 import type { LogEntry, Session } from '../../../../renderer/types';
-import { studioAttentionReason, studioStatusIn } from '../../../../renderer/utils/studioStatus';
+import {
+	studioAttentionReason,
+	studioHeaderTone,
+	studioStatusIn,
+	tabHasCompletedReply,
+} from '../../../../renderer/utils/studioStatus';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { createMockSession } from '../../../helpers/mockSession';
 import { mockTheme } from '../../../helpers/mockTheme';
@@ -207,5 +213,67 @@ describe('the group that waits for you', () => {
 		);
 		expect(screen.queryByText('D')).toBeNull();
 		expect(screen.getByRole('button', { name: '1 more needs you, 1 failed' })).toBeTruthy();
+	});
+});
+
+describe('StudioPulse and header status parity', () => {
+	it('deduplicates Pianola-watched waiting threads, shows retries, and delegates jump via onSelectThread', () => {
+		const watchedWaiting = thread('WatchedWait', { state: 'waiting_input' });
+		const unwatchedWaiting = thread('UnwatchedWait', { state: 'waiting_input' });
+		const retrying = thread('RetryingThread');
+		const onSelectThread = vi.fn();
+		const statusWithRetry = (s: Session) => (s.id === 'RetryingThread' ? 'retrying' : statusOf(s));
+
+		render(
+			<StudioPulse
+				sessions={[watchedWaiting, unwatchedWaiting, retrying]}
+				statusOf={statusWithRetry}
+				pianolaWatchedIds={new Set([watchedWaiting.id])}
+				onSelectThread={onSelectThread}
+			/>
+		);
+
+		const waitPill = screen.getByRole('button', { name: /1 waiting/i });
+		expect(waitPill).toBeTruthy();
+		expect(screen.getByRole('button', { name: /1 retrying/i })).toBeTruthy();
+		fireEvent.click(waitPill);
+		expect(onSelectThread).toHaveBeenCalledWith(unwatchedWaiting.id);
+	});
+
+	it('keeps an excluded worktree visible in StudioPulse even when its parent is watched by Pianola', () => {
+		const parent = thread('ParentAgent', { state: 'idle' });
+		const excludedWorktree = thread('ExcludedWorktree', {
+			parentSessionId: parent.id,
+			state: 'waiting_input',
+		});
+		const onSelectThread = vi.fn();
+
+		render(
+			<StudioPulse
+				sessions={[parent, excludedWorktree]}
+				statusOf={statusOf}
+				pianolaWatchedIds={new Set([parent.id])}
+				onSelectThread={onSelectThread}
+			/>
+		);
+
+		const waitPill = screen.getByRole('button', { name: /1 waiting/i });
+		expect(waitPill).toBeTruthy();
+		fireEvent.click(waitPill);
+		expect(onSelectThread).toHaveBeenCalledWith(excludedWorktree.id);
+	});
+
+	it('treats scheduled Auto Run resumes as retrying and does not mark empty deferred tabs as done', () => {
+		const emptyDeferred = thread('Deferred', {
+			deferredContent: { tabIds: ['Deferred-tab'], shell: false },
+			aiTabs: [createMockAITab({ id: 'Deferred-tab', logs: [] })],
+		});
+		expect(tabHasCompletedReply(emptyDeferred, emptyDeferred.aiTabs[0])).toBe(false);
+		expect(studioHeaderTone(emptyDeferred, emptyDeferred.aiTabs[0], false, true, true)).toBe(
+			'retrying'
+		);
+		expect(studioHeaderTone(emptyDeferred, emptyDeferred.aiTabs[0], false, true, false)).toBe(
+			'failed'
+		);
 	});
 });

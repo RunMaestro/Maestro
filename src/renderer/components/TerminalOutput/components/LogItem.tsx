@@ -768,6 +768,16 @@ const LogItemInner = memo(
 			</>
 		);
 
+		const isStudioOrdinaryReply =
+			studio &&
+			!isUserMessage &&
+			isAIMode &&
+			!crossAgent &&
+			log.source !== 'tool' &&
+			log.source !== 'thinking' &&
+			log.source !== 'stderr' &&
+			log.source !== 'error';
+
 		return (
 			<div
 				ref={logItemRef}
@@ -789,6 +799,9 @@ const LogItemInner = memo(
 				// Styling hooks only (studio.css): who spoke, the bubble, and the time gutter.
 				data-log-role={isUserMessage ? 'user' : 'agent'}
 				data-log-source={log.source}
+				data-studio-reply={isStudioOrdinaryReply || undefined}
+				data-studio-attributed={(isStudioOrdinaryReply && Boolean(turnPills)) || undefined}
+				data-stitched-steer={isStitchedSteer || undefined}
 				// PERF: the transcript is not virtualized, so every message stays in the
 				// DOM. content-visibility:auto lets the browser skip style/layout/paint for
 				// off-screen rows (the dominant scroll cost - a huge static layer tree the

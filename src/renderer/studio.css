@@ -31,20 +31,39 @@ html[data-studio] {
 	--studio-label: max(12px, 0.82rem);
 	--studio-name: max(14px, 0.95rem);
 	--studio-prose: max(16px, var(--maestro-size-chat, 16px));
-	--studio-line: color-mix(in srgb, var(--text-main) 13%, transparent);
-	--studio-line-strong: color-mix(in srgb, var(--text-main) 22%, transparent);
+	--studio-canvas: var(--bg-main);
+	--studio-sidebar: color-mix(
+		in srgb,
+		#000 22%,
+		color-mix(in srgb, var(--bg-sidebar) 65%, var(--bg-main))
+	);
+	--studio-chrome: var(--studio-sidebar);
+	--studio-raised: color-mix(in srgb, var(--text-main) 6.5%, var(--studio-canvas));
+	--studio-card: var(--studio-raised);
+	--studio-popover: color-mix(in srgb, var(--text-main) 8.5%, var(--studio-canvas));
+	--studio-well: color-mix(in srgb, #000 18%, var(--studio-canvas));
+	--studio-bubble: color-mix(in srgb, var(--accent-color) 8.5%, var(--studio-raised));
+	--studio-line: color-mix(in srgb, var(--text-main) 10%, transparent);
+	--studio-line-strong: color-mix(in srgb, var(--text-main) 18%, transparent);
+	--studio-hairline: color-mix(in srgb, var(--text-main) 14%, transparent);
+	--studio-panel-edge: var(--studio-hairline);
+	--studio-muted: color-mix(in srgb, var(--text-main) 72%, var(--studio-canvas));
+	--studio-accent-ink: color-mix(in srgb, var(--accent-color) 78%, var(--text-main));
 	--studio-hover: color-mix(in srgb, var(--text-main) 6%, transparent);
-	--studio-active: color-mix(in srgb, var(--text-main) 11%, transparent);
-	--studio-card: color-mix(in srgb, var(--text-main) 4%, var(--bg-main));
-	--studio-bubble: color-mix(in srgb, var(--text-main) 8%, var(--bg-main));
-	--studio-measure: max(48rem, 776px);
-	--studio-column: min(var(--studio-measure), calc(100% - 32px));
-	--studio-bar: max(44px, 2.75rem);
-	--studio-tab-width: 164px;
-	--studio-title-width: 432px;
-	--studio-radius: 8px;
-	--studio-radius-lg: 16px;
-	--studio-shadow: 0 3px 12px rgb(0 0 0 / 12%);
+	--studio-active: color-mix(in srgb, var(--accent-color) 13%, transparent);
+	--studio-control-bg: color-mix(in srgb, var(--text-main) 6%, transparent);
+	--studio-control-border: color-mix(in srgb, var(--text-main) 13%, transparent);
+	--studio-control-hover: color-mix(in srgb, var(--text-main) 10%, transparent);
+	--studio-measure: max(47rem, 756px);
+	--studio-prose-measure: 40rem;
+	--studio-column: min(var(--studio-measure), calc(100% - 40px));
+	--studio-bar: 44px;
+	--studio-tab-width: 184px;
+	--studio-title-width: 360px;
+	--studio-radius: 6px;
+	--studio-radius-lg: 12px;
+	--studio-shadow: 0 2px 10px rgb(0 0 0 / 16%);
+	--studio-popover-shadow: 0 14px 38px rgb(0 0 0 / 32%);
 }
 
 html[data-studio][data-chat-font] {
@@ -58,10 +77,28 @@ html[data-studio][data-chat-font] {
 }
 
 html[data-studio][data-theme-mode='light'] {
-	/* On a light canvas a darker card reads as a recess; lift it toward white. */
-	--studio-card: color-mix(in srgb, #fff 60%, var(--bg-main));
-	--studio-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 6px 24px rgb(0 0 0 / 8%);
-	--studio-active: color-mix(in srgb, var(--text-main) 9%, transparent);
+	/* Light palette: theme-respecting canvas, quietly tinted frame, high-contrast muted ink. */
+	--studio-canvas: color-mix(in srgb, #fff 55%, var(--bg-main));
+	--studio-sidebar: color-mix(in srgb, var(--text-main) 5.5%, var(--bg-sidebar));
+	--studio-chrome: var(--studio-sidebar);
+	--studio-raised: color-mix(in srgb, #fff 88%, var(--bg-main));
+	--studio-card: var(--studio-raised);
+	--studio-popover: var(--studio-raised);
+	--studio-well: color-mix(in srgb, var(--text-main) 4.5%, var(--studio-canvas));
+	--studio-bubble: color-mix(in srgb, var(--accent-color) 8.5%, var(--studio-canvas));
+	--studio-line: color-mix(in srgb, var(--text-main) 10%, transparent);
+	--studio-line-strong: color-mix(in srgb, var(--text-main) 20%, transparent);
+	--studio-hairline: color-mix(in srgb, var(--text-main) 13%, transparent);
+	--studio-panel-edge: var(--studio-hairline);
+	--studio-muted: color-mix(in srgb, var(--text-main) 68%, var(--studio-canvas));
+	--studio-accent-ink: color-mix(in srgb, var(--accent-color) 82%, var(--text-main));
+	--studio-hover: color-mix(in srgb, var(--text-main) 5.5%, transparent);
+	--studio-active: color-mix(in srgb, var(--accent-color) 11%, transparent);
+	--studio-control-bg: color-mix(in srgb, var(--text-main) 4.5%, transparent);
+	--studio-control-border: color-mix(in srgb, var(--text-main) 12%, transparent);
+	--studio-control-hover: color-mix(in srgb, var(--text-main) 8.5%, transparent);
+	--studio-shadow: 0 1px 3px rgb(20 35 50 / 7%), 0 6px 18px rgb(20 35 50 / 6%);
+	--studio-popover-shadow: 0 10px 30px rgb(20 35 50 / 14%);
 }
 
 html[data-studio]
@@ -2130,10 +2167,9 @@ html[data-studio] [data-studio-working]:has([data-studio-waiting-dot]) [data-stu
 	font-weight: 600;
 }
 
-/* Volume: the last answer is read at full contrast. What came before it, and my
-   own words, step down one tone; headings and strong text keep theirs. */
+/* Every turn reads at full contrast; headings and strong text stay crisp. */
 html[data-studio] [data-transcript] {
-	--earlier: color-mix(in srgb, var(--text-main) 20%, var(--text-dim));
+	--earlier: var(--text-main);
 
 	& [data-log-bubble] {
 		color: var(--earlier) !important;
@@ -2639,13 +2675,6 @@ html[data-studio] [data-studio-composer-row] > [data-studio-run] {
 
 	& > svg {
 		flex: none;
-	}
-}
-
-@container (max-width: 520px) {
-	html[data-studio] [data-studio-run-model]:not(:first-child) ~ span,
-	html[data-studio] [data-studio-run-agent]:has(+ [data-studio-run-model]) {
-		display: none;
 	}
 }
 
@@ -3800,19 +3829,14 @@ html[data-studio]:not([data-phone])
 	max-width: none;
 }
 
-/* A pair of tabs has room for longer titles. Keep their slots stable
-   while a new name arrives; center short labels between the controls. */
+/* A pair of tabs has room for longer titles; keep labels consistently left-aligned. */
 html[data-studio]:not([data-phone])
 	:not([data-header-tabs])
 	> [data-tour='tab-bar']:has(> :nth-child(2 of [data-tab-id])):not(
 		:has(> :nth-child(3 of [data-tab-id]))
 	)
 	> [aria-selected='true'][data-tab-id] {
-	width: min(248px, 34%);
-
-	& [data-tab-label] {
-		text-align: center;
-	}
+	width: min(224px, 40%);
 }
 
 html[data-studio]:not([data-phone])
@@ -4147,17 +4171,7 @@ html[data-studio] [data-studio-empty-subtitle] {
    do.
    ---------------------------------------------------------------------------- */
 
-/* The theme's main color is a tinted gray on most light palettes, so the
-   bubble, the composer and code blocks barely stand off it. The conversation
-   surface is lifted toward white; the Left Bar keeps the theme's sidebar
-   tint and the Right Bar the theme's own main color. The card goes fully
-   white: a 60% lift would now match the canvas, and its border and shadow
-   carry the edge. Declared here, on the root, so the Studio tokens mixed
-   against --bg-main keep resolving against the theme's color. */
-html[data-studio][data-theme-mode='light'] {
-	--studio-canvas: color-mix(in srgb, #fff 55%, var(--bg-main));
-	--studio-card: #fff;
-}
+/* Light-theme canvas/card tokens now live in the root [data-theme-mode='light'] block. */
 
 /* The main panel's root (the header's parent, or the input area's
    grandparent while the header is hidden in a phone's landscape view)
@@ -6743,9 +6757,7 @@ html[data-studio][data-phone='true'] [data-studio-failure-cause] button {
 	min-height: 44px;
 }
 
-html[data-studio][data-phone='true'] [data-studio-turn-pills] {
-	display: none;
-}
+/* Attribution stays readable in flow on phone viewports too. */
 
 /* A queued message's effort is a label here, not a warning. */
 html[data-studio] [data-queued-list] [data-testid='turn-effort-pill'] {
@@ -7253,4 +7265,1999 @@ html[data-studio][data-phone='true'][data-runtime='web-desktop']
 	:is([data-studio-working], [data-studio-tool-toggle])
 	> .font-mono:not([data-studio-tool-preview]) {
 	font-family: var(--studio-ui) !important;
+}
+
+/* ============================================================================
+   STUDIO v3: EDITORIAL ENGINEERING WORKBENCH
+   Co-designed with Claude Opus 5.6 + Astra 6.3 under Anthropic Frontend Design
+   principles. Depth encodes authorship:
+     - Frame    (--studio-chrome / --studio-sidebar): rail, header, tabs, right panel
+     - Canvas   (--studio-canvas): open reading surface for assistant answers
+     - Raised   (--studio-raised / --studio-bubble): user prompts, composer, active thread
+     - Recessed (--studio-well): thinking/tool activity and signature run control
+   ============================================================================ */
+
+/* --- 1. Unified Frame: Left Rail, Right Panel, Header & Tabs -------------- */
+
+html[data-studio] :is([data-panel='left'], [data-panel='right'], .header-container) {
+	background-color: var(--studio-chrome) !important;
+}
+
+html[data-studio] [data-panel='left'] {
+	border-right: 1px solid var(--studio-panel-edge) !important;
+}
+
+html[data-studio] [data-panel='right'] {
+	border-left: 1px solid var(--studio-panel-edge) !important;
+}
+
+html[data-studio] [data-panel='left'] [data-panel-header] {
+	background-color: transparent !important;
+	border-bottom: 0 !important;
+}
+
+html[data-studio] [data-panel='right'] [data-panel-header],
+html[data-studio] [data-panel='right'] .sticky {
+	background-color: transparent !important;
+	border-bottom: 1px solid var(--studio-line) !important;
+}
+
+html[data-studio] .header-container {
+	height: var(--studio-bar);
+	padding-inline: 16px 12px;
+	gap: 10px;
+	border-bottom: 0 !important;
+}
+
+html[data-studio] .header-container:has([data-header-tabs]) {
+	box-shadow: inset 0 -1px 0 var(--studio-panel-edge);
+}
+
+html[data-studio] .header-session-name {
+	font: 600 max(15px, 0.98rem)/1.35 var(--studio-ui);
+	letter-spacing: -0.012em;
+}
+
+html[data-studio] [data-studio-where] {
+	flex: none;
+	min-width: 0;
+	padding: 3px 7px;
+	border: 0 !important;
+	border-radius: 5px;
+	background-color: transparent !important;
+	font-size: var(--studio-label);
+	font-weight: 500;
+	color: var(--studio-muted);
+}
+
+html[data-studio] button[data-studio-where]:is(:hover, [aria-expanded='true']) {
+	background-color: var(--studio-hover) !important;
+	color: var(--text-main);
+}
+
+html[data-studio] [data-header-tool] {
+	margin: 0;
+	padding: 5px;
+	border: 0;
+	border-radius: var(--studio-radius);
+	background-color: transparent;
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-header-tool]:is(:hover, [aria-expanded='true'], [aria-pressed='true']) {
+	background-color: var(--studio-hover) !important;
+	color: var(--text-main);
+}
+
+html[data-studio] .header-context-widget,
+html[data-studio] [data-studio-jobs],
+html[data-studio] [data-studio-branch-pr] {
+	background-color: transparent !important;
+	border: 0 !important;
+	border-radius: var(--studio-radius);
+	padding: 3px 7px;
+	color: var(--studio-muted) !important;
+	width: auto;
+	font-variant-numeric: tabular-nums;
+}
+
+html[data-studio] :is(.header-context-widget, [data-studio-jobs], [data-studio-branch-pr]):hover {
+	background-color: var(--studio-hover) !important;
+	color: var(--text-main) !important;
+}
+
+/* Integrated header tabs: continuous chrome with crisp 2px active bottom underline. */
+html[data-studio] [data-header-tabs] {
+	align-items: stretch;
+	min-width: 0;
+}
+
+html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] {
+	align-items: stretch;
+	min-height: var(--studio-bar);
+	padding-block: 0;
+	border-bottom: 0 !important;
+	background-color: var(--studio-chrome) !important;
+}
+
+html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] [role='tab'] {
+	min-height: var(--studio-bar);
+	max-width: 240px;
+	gap: 6px;
+	margin: 0 !important;
+	padding-inline: 12px;
+	border: 0 !important;
+	border-radius: 0 !important;
+	background-color: transparent !important;
+	box-shadow: none !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] [role='tab']:hover {
+	background-color: var(--studio-hover) !important;
+	color: var(--text-main) !important;
+}
+
+html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] [role='tab'][aria-selected='true'] {
+	background-color: transparent !important;
+	color: var(--text-main) !important;
+	box-shadow: inset 0 -2px 0 var(--accent-color) !important;
+}
+
+/* Standalone tab strip: shares frame material; active tab breaks seam into canvas. */
+html[data-studio] :not([data-header-tabs]) > [data-tour='tab-bar'] {
+	align-items: flex-end;
+	padding-block: 4px 0;
+	border-bottom: 0 !important;
+	background-color: var(--studio-chrome) !important;
+	box-shadow: inset 0 -1px 0 var(--studio-panel-edge);
+}
+
+html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] > :is(.sticky, :last-child),
+html[data-studio] [data-tour='tab-bar'] > :is(.sticky, :last-child) {
+	background-color: var(--studio-chrome) !important;
+}
+
+html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] > :is(.sticky, :last-child) button {
+	background-color: transparent !important;
+}
+
+html[data-studio]
+	[data-header-tabs]
+	> [data-tour='tab-bar']
+	> :is(.sticky, :last-child)
+	button:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] :not([data-header-tabs]) > [data-tour='tab-bar'] > :is(.sticky, :last-child) {
+	box-shadow: inset 0 -1px 0 var(--studio-panel-edge);
+}
+
+html[data-studio] :not([data-header-tabs]) > [data-tour='tab-bar'] [role='tab'] {
+	min-height: 34px;
+	margin: 0 !important;
+	padding-inline: 12px;
+	border: 1px solid transparent !important;
+	border-bottom-color: transparent !important;
+	border-radius: 8px 8px 0 0 !important;
+	background-color: transparent !important;
+	box-shadow: none !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] :not([data-header-tabs]) > [data-tour='tab-bar'] [role='tab']:hover {
+	background-color: var(--studio-hover) !important;
+	color: var(--text-main) !important;
+}
+
+html[data-studio]
+	:not([data-header-tabs])
+	> [data-tour='tab-bar']
+	[role='tab'][aria-selected='true'] {
+	background-color: var(--studio-canvas) !important;
+	border-color: var(--studio-panel-edge) !important;
+	border-bottom-color: transparent !important;
+	color: var(--text-main) !important;
+	box-shadow: none !important;
+}
+
+html[data-studio] [data-tour='tab-bar'] [data-tab-label] {
+	text-align: left;
+	font: 500 max(13px, 0.875rem)/1.4 var(--studio-ui);
+}
+
+html[data-studio] [data-tour='tab-bar'] [aria-selected='true'] [data-tab-label] {
+	font-weight: 600;
+	color: var(--text-main) !important;
+}
+
+/* --- 2. Left Rail: Clean Rhythm, Fixed Pinned Priority, Zero Stripes ------ */
+
+html[data-studio] [data-studio-sidebar-actions] {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 6px 8px 12px;
+	border-bottom: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-sidebar-action] {
+	min-height: 34px;
+	padding-inline: 8px;
+	border: 0;
+	border-radius: var(--studio-radius);
+	background-color: transparent;
+	font-weight: 500;
+	color: var(--studio-muted);
+}
+
+/* Only New thread gets a calm raised fill; Search stays quiet until hovered. */
+html[data-studio] [data-studio-sidebar-actions] > button[data-studio-sidebar-action]:first-child {
+	background-color: var(--studio-raised);
+	color: var(--text-main);
+	font-weight: 600;
+}
+
+html[data-studio] [data-studio-sidebar-actions] > div > [data-studio-sidebar-action] {
+	background-color: transparent;
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-unread-filter] {
+	border: 0;
+	border-radius: var(--studio-radius);
+	background-color: transparent;
+	color: var(--studio-muted);
+	margin-left: 2px;
+}
+
+html[data-studio] [data-studio-unread-filter][aria-pressed='true'] {
+	background-color: var(--studio-active);
+	color: var(--studio-accent-ink);
+}
+
+html[data-studio] :is([data-studio-sidebar-action], [data-studio-unread-filter]):hover {
+	background-color: var(--studio-hover);
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-attention] {
+	margin: 8px 8px 4px;
+	padding: 4px;
+	border: 0;
+	border-radius: var(--studio-radius);
+	background-color: color-mix(in srgb, var(--warning) 11%, transparent);
+}
+
+/* Project groups separate through vertical rhythm and sentence-case headings, not rules. */
+html[data-studio] [data-list-section] {
+	padding-block: 10px 6px;
+	border-top: 0;
+}
+
+html[data-studio] [data-list-heading] {
+	margin-bottom: 4px;
+	padding-block: 2px;
+
+	& > button[aria-expanded] > svg {
+		opacity: 0.65;
+	}
+}
+
+html[data-studio] [data-tour='session-list'] :is([data-list-heading], .uppercase.tracking-wider) {
+	font: 600 12.5px/1.4 var(--studio-ui);
+	letter-spacing: 0;
+	text-transform: none;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-panel='left'] [data-section-action] {
+	opacity: 0.6;
+	border: 0;
+}
+
+html[data-studio] [data-panel='left'] [data-section-action]:hover {
+	opacity: 1;
+	background-color: var(--studio-hover);
+}
+
+html[data-studio] [data-studio-row] {
+	border: 0;
+	margin-block: 1px;
+	border-radius: var(--studio-radius);
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-row]:is(:hover, :focus-within) {
+	background-color: var(--studio-hover);
+	color: var(--text-main);
+}
+
+/* Active thread: raised surface + crisp weight, zero left stripe. */
+html[data-studio] [data-studio-row][data-row-active] {
+	background-color: var(--studio-raised);
+	box-shadow: none;
+	color: var(--text-main);
+	font-weight: 600;
+}
+
+html[data-studio][data-theme-mode='light'] [data-studio-row][data-row-active] {
+	box-shadow: 0 1px 2px rgb(20 35 50 / 8%);
+}
+
+/* Fix pinned rows so the tab title wins over the secondary thread/agent name. */
+html[data-studio] [data-studio-row^='starred:'] [data-studio-row-open],
+html[data-studio] [data-pinned-group] [data-studio-row-open] {
+	grid-template-columns: var(--row-margin) minmax(0, 1fr) fit-content(36%);
+
+	& > [data-studio-row-side] {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+}
+
+@media (hover: hover) {
+	html[data-studio]
+		[data-studio-row]:not(:hover, :focus-within, [data-row-active])
+		> [data-studio-row-actions] {
+		opacity: 0;
+	}
+}
+
+html[data-studio] [data-studio-sidebar-dock] {
+	margin-inline: 0;
+	padding: 8px 8px 6px;
+	border-top: 1px solid var(--studio-line);
+	gap: 2px;
+}
+
+html[data-studio] [data-studio-sidebar-dock-item] {
+	border: 0 !important;
+	background-color: transparent !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-studio-sidebar-dock-item]:hover {
+	background-color: var(--studio-hover) !important;
+	color: var(--text-main) !important;
+}
+
+html[data-studio]:not([data-phone]) [data-tour='session-list'] {
+	mask-image: none;
+}
+
+/* --- 3. Editorial Transcript: Open Canvas, Raised Prompt, In-Flow Byline -- */
+
+/* Register transcript edges cleanly with the composer card despite vertical scrollbar. */
+html[data-studio]:not([data-phone])
+	[data-tour='main-terminal']
+	.terminal-output
+	> .overflow-y-auto {
+	scrollbar-gutter: stable both-edges;
+	mask-image: none;
+}
+
+html[data-studio] [data-transcript] {
+	max-width: var(--studio-column);
+	margin-inline: auto;
+	padding-block: 20px 14px;
+}
+
+/* New turn breathing space: balanced ~60px cadence without redundant rules. */
+html[data-studio]:not([data-phone])
+	[data-transcript-rows]
+	> *
+	~ [data-log-role='user']:not([data-stitched-steer], [class*='-mt-2']) {
+	margin-top: 0;
+	padding-top: 12px;
+	border-top: 0;
+}
+
+/* User prompt: raised full-width prompt block (the single filled anchor per turn). */
+html[data-studio] [data-log-role='user'] > [data-log-bubble] {
+	flex: 1 1 auto;
+	width: auto;
+	max-width: 100% !important;
+	margin-left: 0;
+	padding: 12px 16px !important;
+	border: 0 !important;
+	border-radius: 10px !important;
+	background-color: var(--studio-bubble) !important;
+	color: var(--text-main) !important;
+	font-weight: 500;
+	box-shadow: none;
+}
+
+html[data-studio][data-theme-mode='light'] [data-log-role='user'] > [data-log-bubble] {
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-color) 16%, transparent);
+}
+
+html[data-studio]:not([data-phone]) [data-log-role='user'] > [data-log-gutter] {
+	opacity: 0 !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio]:not([data-phone])
+	[data-log-role='user']:is(:hover, :focus-within)
+	> [data-log-gutter] {
+	opacity: 1 !important;
+}
+
+/* Ordinary assistant replies: printed directly on canvas, zero SaaS card wrapper. */
+html[data-studio] [data-studio-reply] {
+	flex-direction: column !important;
+	gap: 4px !important;
+	padding-top: 8px;
+	padding-bottom: 0;
+}
+
+html[data-studio] [data-studio-reply] > [data-log-bubble] {
+	background-color: transparent !important;
+	border: 0 !important;
+	border-radius: 0 !important;
+	padding: 0 !important;
+	margin: 0;
+	box-shadow: none !important;
+	overflow: visible !important;
+}
+
+/* Prose line length capped at ~75-80 characters; code blocks and tables use full column. */
+html[data-studio] [data-studio-reply] > [data-log-bubble] .prose {
+	font-size: var(--studio-prose);
+	line-height: 1.6;
+}
+
+html[data-studio]
+	[data-studio-reply]
+	> [data-log-bubble]
+	.prose
+	> :is(p, ul, ol, blockquote, h1, h2, h3, h4) {
+	max-width: var(--studio-prose-measure);
+}
+
+html[data-studio] .terminal-output .prose :not(pre) > code {
+	padding: 0.08em 0.3em;
+	border: 0;
+	border-radius: 4px;
+	background-color: color-mix(in srgb, var(--text-main) 8%, transparent) !important;
+	font-size: 0.88em;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+/* Editorial byline ABOVE the reply in normal flow: structurally impossible to collide. */
+html[data-studio] [data-studio-reply] > [data-log-gutter] {
+	position: static !important;
+	inset: auto !important;
+	display: flex !important;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: flex-start !important;
+	gap: 2px 10px;
+	width: 100% !important;
+	max-width: 100% !important;
+	height: auto !important;
+	padding: 0 !important;
+	margin: 0 0 2px !important;
+	text-align: left !important;
+	font: 500 12.5px/1.4 var(--studio-ui) !important;
+	font-variant-numeric: tabular-nums;
+	color: var(--studio-muted) !important;
+	opacity: 0 !important;
+	pointer-events: auto;
+}
+
+html[data-studio] [data-studio-reply][data-studio-attributed] > [data-log-gutter],
+html[data-studio] [data-studio-reply]:is(:hover, :focus-within) > [data-log-gutter] {
+	opacity: 1 !important;
+}
+
+/* Drop decorative middle-dot separators; spacing carries the structure. */
+html[data-studio] [data-studio-reply] > [data-log-gutter] > div.tabular-nums::before,
+html[data-studio] [data-studio-reply] [data-studio-turn-pills]::before {
+	content: none !important;
+}
+
+html[data-studio] [data-studio-reply] [data-studio-turn-pills] {
+	display: inline-flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	order: -1;
+	gap: 2px 10px;
+	min-width: 0;
+	margin-right: auto;
+	overflow: visible;
+}
+
+html[data-studio] [data-studio-reply] [data-turn-setting-pill] {
+	display: inline-flex !important;
+	align-items: baseline;
+	max-width: 100% !important;
+	padding: 0 !important;
+	border: 0 !important;
+	background-color: transparent !important;
+	opacity: 1 !important;
+	font: inherit !important;
+	color: var(--studio-muted) !important;
+
+	& > svg {
+		display: none;
+	}
+}
+
+html[data-studio] [data-studio-reply] [data-testid='turn-model-pill'] {
+	color: var(--text-main) !important;
+	font-weight: 600;
+}
+
+html[data-studio] [data-studio-reply] [data-turn-provider] {
+	color: var(--studio-accent-ink) !important;
+	font-weight: 500;
+}
+
+html[data-studio] [data-studio-reply] [data-turn-slash] {
+	margin-inline: 3px;
+	color: var(--studio-muted) !important;
+	font-weight: 400;
+}
+
+html[data-studio] [data-studio-reply] [data-turn-model] {
+	color: var(--text-main) !important;
+	font-weight: 600;
+}
+
+html[data-studio] [data-studio-reply] [data-testid='turn-effort-pill'] {
+	color: var(--studio-muted) !important;
+	font-weight: 500;
+}
+
+/* Hover actions live in normal flow BELOW the reply prose: zero overlap, zero shift. */
+html[data-studio] [data-studio-reply] > [data-log-bubble] > [data-message-footer-control] {
+	position: static !important;
+	inset: auto !important;
+	display: flex !important;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 2px;
+	min-height: 24px;
+	margin-top: 4px;
+}
+
+html[data-studio] [data-studio-reply] [data-message-footer-control] > button {
+	position: static;
+	display: inline-grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border-radius: 5px;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-studio-reply] [data-message-footer-control] > button:hover {
+	background-color: var(--studio-hover);
+	color: var(--text-main) !important;
+}
+
+/* --- 4. Activity & Thinking: One Recessed Well, Zero Nested Boxes --------- */
+
+html[data-studio] [data-studio-turn-activity],
+html[data-studio] [data-thinking-fold]:not([data-studio-turn-activity] [data-thinking-fold]) {
+	margin-block: 10px 8px;
+	padding: 4px 12px;
+	border: 0;
+	border-radius: var(--studio-radius);
+	background-color: var(--studio-well);
+}
+
+html[data-studio] [data-studio-turn-activity][data-running] {
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-color) 40%, transparent);
+}
+
+html[data-studio] [data-studio-turn-activity] details[open] {
+	border-bottom: 0;
+	padding-bottom: 4px;
+}
+
+html[data-studio] [data-studio-turn-activity] [data-thinking-fold] {
+	margin-block: 2px;
+	padding: 0;
+	border: 0;
+	background-color: transparent;
+}
+
+html[data-studio] [data-thinking-toggle] {
+	margin-inline: 0 !important;
+	padding-inline: 0 !important;
+}
+
+html[data-studio]
+	:is([data-studio-turn-activity-toggle], [data-studio-tool-toggle], [data-thinking-toggle]) {
+	color: var(--studio-muted);
+
+	&:is(:hover, :focus-visible, [aria-expanded='true']) {
+		color: var(--text-main);
+	}
+
+	& :is([data-studio-turn-chevron], [data-studio-row-chevron]) {
+		opacity: 0.75;
+	}
+}
+
+html[data-studio] [data-studio-turn-chevron] {
+	margin-left: auto;
+}
+
+html[data-studio] [data-log-tag] {
+	background-color: transparent !important;
+	border: 0 !important;
+	padding: 0 !important;
+	font-weight: 600;
+	color: var(--text-main) !important;
+}
+
+/* --- 5. Composer: One Grounded Raised Surface on Open Canvas -------------- */
+
+html[data-studio] [data-composer] {
+	background-color: var(--studio-canvas) !important;
+	border-top: 0 !important;
+	padding-top: 8px !important;
+	padding-bottom: 16px !important;
+}
+
+html[data-studio]:has([data-studio-empty]) [data-composer] {
+	background-color: transparent !important;
+	padding-top: 0 !important;
+}
+
+html[data-studio] [data-composer-card] {
+	container: studio-composer / inline-size;
+	--text-dim: color-mix(in srgb, var(--text-main) 75%, var(--studio-raised));
+	border-radius: var(--studio-radius-lg) !important;
+	border: 1px solid var(--studio-line-strong) !important;
+	background-color: var(--studio-card) !important;
+	box-shadow: var(--studio-shadow) !important;
+	transition: border-color 120ms ease;
+}
+
+html[data-studio] [data-composer-card]:focus-within {
+	border-color: var(--accent-color) !important;
+	box-shadow: var(--studio-shadow) !important;
+}
+
+html[data-studio] [data-composer-card] textarea::placeholder {
+	color: var(--studio-muted);
+	opacity: 1;
+}
+
+/* Remove redundant inner horizontal line between editor and toolbar. */
+html[data-studio]
+	[data-composer-row]:has([data-composer-actions])
+	[data-composer-card]
+	> :last-child {
+	border-top: 0;
+	background-color: transparent;
+	padding-top: 4px;
+	padding-bottom: 8px;
+}
+
+html[data-studio] [data-studio-composer-row] {
+	gap: 4px;
+	flex-wrap: wrap;
+	row-gap: 6px;
+
+	& > button,
+	& [data-studio-composer-menu] > button {
+		border: 0;
+		background-color: transparent;
+		color: var(--studio-muted);
+		font-weight: 500;
+		padding-inline: 8px;
+		border-radius: var(--studio-radius);
+
+		&:is(:hover, [aria-expanded='true']) {
+			background-color: var(--studio-hover);
+			color: var(--text-main);
+		}
+	}
+
+	/* Keep permission posture high-contrast so it never reads as decorative chrome. */
+	& > [data-studio-access] {
+		color: var(--text-main);
+	}
+
+	& [data-studio-composer-menu] > button {
+		width: 28px;
+		padding-inline: 0;
+		justify-content: center;
+
+		& svg {
+			width: 15px;
+			height: 15px;
+			flex: none;
+		}
+	}
+}
+
+html[data-studio] [data-composer-card] [data-testid='omp-studio-composer-chips'] {
+	gap: 2px;
+
+	& button {
+		border: 0;
+		background-color: transparent;
+		color: var(--studio-muted) !important;
+		padding-inline: 7px;
+		border-radius: var(--studio-radius);
+		font-weight: 500;
+
+		&:hover {
+			background-color: var(--studio-hover);
+			color: var(--text-main) !important;
+		}
+	}
+}
+
+/* --- 6. Signature Execution-Context Control & Two-Column Model Catalog ---- */
+
+html[data-studio] [data-studio-composer-row] > [data-studio-run] {
+	display: inline-flex;
+	align-items: center;
+	flex: 0 1 auto;
+	flex-wrap: nowrap;
+	gap: 0;
+	min-width: 0;
+	max-width: 100%;
+	min-height: 32px;
+	margin-inline-start: auto;
+	padding: 4px 8px 4px 10px;
+	border: 0;
+	border-radius: var(--studio-radius);
+	background-color: var(--studio-well);
+	box-shadow: inset 0 0 0 1px var(--studio-hairline);
+	font: 500 13px/1.4 var(--studio-ui);
+	color: var(--text-main);
+	white-space: nowrap;
+
+	&:is(:hover, [aria-expanded='true']) {
+		background-color: var(--studio-well);
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-main) 30%, transparent);
+	}
+
+	& > svg {
+		margin-left: 6px;
+		color: var(--studio-muted);
+	}
+}
+
+html[data-studio] [data-studio-run-agent] {
+	flex: none;
+	margin-right: 9px;
+	padding-right: 9px;
+	border-right: 1px solid var(--studio-hairline);
+	font-weight: 500;
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-run-identity] {
+	display: inline-flex;
+	align-items: baseline;
+	flex-wrap: nowrap;
+	gap: 0;
+	min-width: 0;
+	overflow: hidden;
+}
+
+html[data-studio] [data-studio-run-provider] {
+	flex: none;
+	padding: 0;
+	border: 0;
+	background-color: transparent;
+	font: 500 12.5px/1.4 var(--studio-ui);
+	color: var(--studio-accent-ink);
+	white-space: nowrap;
+}
+
+html[data-studio] [data-studio-run-slash] {
+	flex: none;
+	margin-inline: 4px;
+	color: var(--studio-muted);
+	font-weight: 400;
+}
+
+html[data-studio] [data-studio-run-model] {
+	min-width: 0;
+	font-weight: 600;
+	color: var(--text-main);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+html[data-studio] [data-studio-run-effort] {
+	flex: none;
+	margin-left: 9px;
+	font-size: 12.5px;
+	font-weight: 500;
+	color: var(--studio-muted);
+}
+
+/* Narrow composer container: give the run control its own full row so model never clips. */
+@container studio-composer (max-width: 520px) {
+	html[data-studio] [data-studio-composer-row] > [data-studio-run] {
+		flex-basis: 100%;
+		justify-content: flex-start;
+		margin-inline-start: 0;
+
+		& > [data-studio-run-agent]:not(:nth-last-child(2)) {
+			display: none;
+		}
+
+		& > svg {
+			margin-inline-start: auto;
+		}
+	}
+}
+
+/* Run Picker Popover: structured 2-column catalog + balanced effort grid. */
+html[data-studio] [data-studio-run-panel] {
+	grid-template-columns: 196px minmax(0, 1fr);
+	width: min(700px, calc(100vw - 24px));
+	border: 1px solid var(--studio-line-strong) !important;
+	border-radius: var(--studio-radius-lg) !important;
+	background-color: var(--studio-popover) !important;
+	box-shadow: var(--studio-popover-shadow) !important;
+
+	& > section {
+		padding: 12px;
+	}
+
+	& > [data-studio-run-providers] {
+		border-right: 1px solid var(--studio-line);
+		background-color: var(--studio-chrome);
+
+		& > p {
+			margin: 10px 6px 2px;
+			font-size: var(--studio-label);
+			line-height: 1.45;
+			color: var(--studio-muted);
+		}
+	}
+
+	& > [data-studio-run-models] {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+		padding: 12px !important;
+
+		& > h3 {
+			padding-inline: 4px !important;
+		}
+	}
+
+	& h3 {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		min-height: 28px;
+		margin: 0 0 6px;
+		padding-inline: 6px;
+		font: 600 13px/1.4 var(--studio-ui);
+		color: var(--text-main);
+
+		& > button {
+			display: grid;
+			place-items: center;
+			width: 28px;
+			height: 28px;
+			border-radius: 5px;
+		}
+	}
+
+	& [data-provider-option] {
+		min-height: 34px;
+		padding-inline: 9px;
+		border-radius: 5px;
+		color: var(--studio-muted);
+
+		&:hover {
+			background-color: var(--studio-hover);
+			color: var(--text-main);
+		}
+
+		&[aria-checked='true'] {
+			background-color: var(--studio-active);
+			color: var(--text-main);
+			font-weight: 600;
+		}
+	}
+
+	& [data-studio-run-row] {
+		display: grid;
+		grid-template-columns: 96px minmax(0, 1fr);
+		align-items: start;
+		gap: 10px;
+		padding: 10px 14px;
+		border-top: 1px solid var(--studio-line);
+
+		& > h3 {
+			min-height: 30px;
+			margin: 0;
+			padding: 0;
+			white-space: nowrap;
+			font-weight: 500;
+			color: var(--studio-muted);
+		}
+
+		& > [role='radiogroup'] {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 4px;
+
+			&:has(> :nth-child(8)) {
+				display: grid;
+				grid-template-columns: repeat(5, minmax(0, 1fr));
+			}
+		}
+
+		& button[role='radio'] {
+			min-height: 30px;
+			padding: 4px 9px;
+			border: 0;
+			border-radius: var(--studio-radius);
+			background-color: transparent;
+			font: 500 13px/1.4 var(--studio-ui);
+			color: var(--studio-muted);
+			white-space: nowrap;
+			justify-content: center;
+
+			&:hover {
+				background-color: var(--studio-hover);
+				color: var(--text-main);
+			}
+
+			&[aria-checked='true'] {
+				background-color: var(--studio-active);
+				color: var(--text-main);
+				font-weight: 600;
+			}
+		}
+	}
+}
+
+/* Framed model filter input inside the picker. */
+html[data-studio] [data-studio-model-filter] {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 36px;
+	margin-bottom: 8px;
+	padding-inline: 10px;
+	border: 1px solid var(--studio-line-strong) !important;
+	border-radius: 7px;
+	background-color: var(--studio-canvas);
+
+	&:focus-within {
+		border-color: var(--accent-color) !important;
+	}
+
+	& input {
+		min-width: 0;
+		font: 400 14px/1.4 var(--studio-ui) !important;
+
+		&::placeholder {
+			color: var(--studio-muted);
+			font-style: normal;
+			opacity: 1;
+		}
+	}
+}
+
+/* Two-column aligned provider + model catalog rows. */
+html[data-studio] [data-studio-model-list] {
+	min-height: 224px;
+	max-height: min(340px, 42dvh);
+	overflow-y: auto;
+	scrollbar-gutter: stable;
+}
+
+html[data-studio] [data-studio-model-list] [data-model-option-idx] {
+	display: grid !important;
+	grid-template-columns: 16px 132px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 8px;
+	flex-shrink: 0;
+	min-height: 34px;
+	padding: 5px 8px;
+	border-radius: 5px;
+	background-color: transparent !important;
+	font: 400 13.5px/1.4 var(--studio-ui) !important;
+}
+
+html[data-studio] [data-studio-model-list] [data-studio-model-check] {
+	grid-column: 1;
+}
+
+html[data-studio] [data-studio-model-provider] {
+	grid-row: 1;
+	grid-column: 2;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	background-color: transparent;
+	font: 500 12px/1.4 var(--studio-ui);
+	color: var(--studio-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+html[data-studio] [data-studio-model-list] [data-provider-start] {
+	margin-top: 4px;
+
+	& [data-studio-model-provider] {
+		font-weight: 600;
+		color: var(--studio-accent-ink);
+	}
+}
+
+html[data-studio] [data-studio-model-name] {
+	grid-row: 1;
+	grid-column: 3;
+	min-width: 0;
+	color: var(--text-main);
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+html[data-studio]
+	[data-studio-model-list]
+	[data-model-option-idx]:not(:has([data-studio-model-provider]))
+	[data-studio-model-name] {
+	grid-column: 2 / 4;
+}
+
+html[data-studio]
+	[data-studio-model-list]
+	[data-model-option-idx]:has([data-studio-default-note])
+	[data-studio-model-name] {
+	grid-column: 2;
+}
+
+html[data-studio] [data-studio-default-note] {
+	grid-row: 1;
+	grid-column: 3 / -1;
+	min-width: 0;
+	font-size: var(--studio-label);
+	color: var(--studio-muted);
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+html[data-studio] [data-studio-model-list] [data-model-option-idx][data-highlighted] {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-studio-model-list] [data-model-option-idx][aria-checked='true'] {
+	background-color: var(--studio-active) !important;
+
+	& [data-studio-model-provider] {
+		color: var(--studio-accent-ink);
+		font-weight: 600;
+	}
+
+	& [data-studio-model-name] {
+		font-weight: 600;
+		color: var(--text-main);
+	}
+}
+
+/* --- 7. Responsive 390px: Narrow Desktop & Phone Touch Ergonomics --------- */
+
+@media (max-width: 640px) {
+	html[data-studio] [data-studio-run-panel] {
+		grid-template-columns: minmax(0, 1fr);
+		width: calc(100vw - 24px);
+
+		& > section {
+			grid-column: 1;
+		}
+
+		& > [data-studio-run-providers] {
+			border-right: 0;
+			border-bottom: 1px solid var(--studio-line);
+
+			& > ul {
+				max-height: 140px;
+				overflow-y: auto;
+			}
+		}
+
+		& [data-studio-run-row] {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 4px;
+
+			& > [role='radiogroup']:has(> :nth-child(8)) {
+				grid-template-columns: repeat(3, minmax(0, 1fr));
+			}
+
+			& button[role='radio'] {
+				min-height: 40px;
+			}
+		}
+	}
+
+	html[data-studio] [data-studio-model-list] [data-model-option-idx] {
+		grid-template-columns: 16px 96px minmax(0, 1fr) auto;
+		min-height: 42px;
+		gap: 6px;
+	}
+}
+
+@media (max-width: 520px) {
+	html[data-studio]:not([data-phone]) {
+		--studio-column: calc(100% - 24px);
+	}
+
+	html[data-studio]:not([data-phone]) [data-studio-where],
+	html[data-studio]:not([data-phone]) .header-context-widget,
+	html[data-studio]:not([data-phone]) [data-studio-jobs] {
+		display: none;
+	}
+
+	html[data-studio] [data-studio-reply] > [data-log-gutter] > [title^='Agent took'] {
+		display: none;
+	}
+
+	html[data-studio]:not([data-phone]) .header-container {
+		gap: 6px;
+		padding-inline: 10px;
+	}
+
+	html[data-studio]:not([data-phone]) [data-composer] {
+		padding-inline: 10px !important;
+	}
+
+	html[data-studio]:not([data-phone]) [data-studio-composer-row] > button,
+	html[data-studio]:not([data-phone])
+		[data-studio-composer-row]
+		[data-studio-composer-menu]
+		> button,
+	html[data-studio]:not([data-phone])
+		[data-composer-card]
+		[data-testid='omp-studio-composer-chips']
+		button,
+	html[data-studio]:not([data-phone]) [data-studio-composer-row] > [data-studio-run] {
+		min-height: 36px;
+	}
+
+	html[data-studio]:not([data-phone]) .terminal-output .prose :is(ul, ol) {
+		padding-inline-start: 1.2em;
+	}
+}
+
+html[data-studio][data-phone='true'] {
+	& [data-studio-mobile-status-row] {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		padding: 4px 8px;
+		border: 0;
+		background-color: transparent;
+
+		& > button {
+			min-height: 44px;
+			padding-inline: 10px;
+			border: 0;
+			border-radius: var(--studio-radius);
+			background-color: var(--studio-well);
+			box-shadow: inset 0 0 0 1px var(--studio-hairline);
+			max-width: 100%;
+			min-width: 0;
+		}
+
+		& > [data-studio-run] {
+			flex: 1 1 100%;
+			justify-content: flex-start;
+
+			& > svg {
+				margin-left: auto;
+				flex: none;
+			}
+		}
+
+		& [data-studio-run-model] {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+	}
+
+	& [data-studio-reply] > [data-log-bubble] {
+		padding: 0 !important;
+		margin: 0;
+	}
+
+	& [data-studio-reply] [data-message-footer-control] > button,
+	& [data-studio-run-panel] :is([role='radio'], [role='menuitemradio'], [aria-pressed]) {
+		min-width: 44px;
+		min-height: 44px;
+	}
+
+	& [data-studio-mobile-composer-pill] [data-studio-dock-model] {
+		max-width: 210px;
+	}
+}
+
+/* ============================================================================
+   STUDIO v4: THE CONDUCTOR'S STAGE
+   Live Working / Waiting / Done / Ready / Failed telemetry across all five
+   synchronized surfaces, Conductor's Arc signature motif, and welcoming
+   Step 1 onboarding for first-time and power users alike.
+   ============================================================================ */
+
+/* --- 8. Semantic Tone Tokens & Conductor's Beat Glyphs -------------------- */
+
+html[data-studio] [data-tone] {
+	--tone: var(--studio-muted);
+}
+
+html[data-studio] [data-tone='working'],
+html[data-studio] [data-tone='unread'] {
+	--tone: var(--accent-color);
+}
+
+html[data-studio] :is([data-tone='waiting'], [data-tone='retrying']) {
+	--tone: var(--warning);
+}
+
+html[data-studio] [data-tone='done'] {
+	--tone: var(--success);
+}
+
+html[data-studio] [data-tone='failed'] {
+	--tone: var(--error);
+}
+
+html[data-studio] [data-tone='ready'] {
+	--tone: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-glyph] {
+	width: 15px;
+	height: 15px;
+	flex: none;
+	fill: none;
+	stroke: currentcolor;
+	stroke-width: 2.3;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+html[data-studio] [data-studio-glyph='unread'] {
+	stroke-width: 7.5;
+}
+
+html[data-studio] [data-studio-glyph='ready'] {
+	stroke-width: 1.9;
+	opacity: 0.55;
+}
+
+html[data-studio] [data-studio-glyph-track] {
+	opacity: 0.28;
+}
+
+html[data-studio] :is([data-studio-glyph='working'], [data-studio-glyph='retrying']) {
+	animation: studio-spin-ring 1.3s linear infinite;
+}
+
+html[data-studio] [data-studio-glyph='done'] [data-studio-glyph-ink] {
+	stroke-dasharray: 100;
+	animation: studio-draw 340ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+html[data-studio] [data-studio-glyph='waiting'] {
+	animation: studio-hold 950ms ease-in-out 3;
+}
+
+@keyframes studio-spin-ring {
+	from {
+		transform: rotate(0deg);
+	}
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@keyframes studio-draw {
+	from {
+		stroke-dashoffset: 100;
+	}
+	to {
+		stroke-dashoffset: 0;
+	}
+}
+
+@keyframes studio-hold {
+	50% {
+		transform: scale(1.2);
+	}
+}
+
+/* Signature Conductor's Stave SVG (hero on Step 1 / compact in sidebar pulse). */
+html[data-studio] [data-conductor-arc] {
+	display: block;
+	overflow: visible;
+	flex: none;
+
+	& [data-arc-staff] path {
+		fill: none;
+		stroke: color-mix(in srgb, var(--text-main) 22%, transparent);
+		stroke-width: 1.05;
+	}
+
+	& [data-arc-grip] {
+		fill: none;
+		stroke: color-mix(in srgb, var(--text-main) 55%, transparent);
+		stroke-width: 4;
+		stroke-linecap: round;
+	}
+
+	& [data-arc-baton] {
+		fill: none;
+		stroke: color-mix(in srgb, var(--accent-color) 82%, var(--text-main));
+		stroke-width: 2.2;
+		stroke-linecap: round;
+	}
+
+	& [data-arc-beam] {
+		fill: none;
+		stroke: color-mix(in srgb, var(--text-main) 46%, transparent);
+		stroke-width: 2.4;
+		stroke-linecap: round;
+	}
+
+	& [data-arc-stem] {
+		stroke: color-mix(in srgb, var(--tone) 75%, var(--text-main));
+		stroke-width: 1.5;
+		stroke-linecap: round;
+	}
+
+	& [data-arc-node] {
+		fill: var(--tone);
+	}
+}
+
+html[data-studio] [data-conductor-arc='hero'] {
+	width: 162px;
+	height: 62px;
+	margin-bottom: 10px;
+
+	& [data-arc-baton] {
+		stroke-dasharray: 100;
+		animation: studio-draw 1.05s cubic-bezier(0.22, 1, 0.36, 1) 1;
+	}
+}
+
+html[data-studio] [data-conductor-arc='compact'] {
+	width: 68px;
+	height: 26px;
+}
+
+/* --- 9. Live Orchestra Pulse, Status Marks & Warm Attention Dock ---------- */
+
+html[data-studio] [data-studio-pulse] {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+	margin: 8px 8px 4px;
+	padding: 9px 10px;
+	border-radius: 9px;
+	background-color: color-mix(in srgb, var(--text-main) 3.5%, var(--studio-sidebar));
+	border: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-pulse-head] {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	font: 600 11.5px/1.3 var(--studio-ui);
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-pulse-quiet] {
+	font: 400 12px/1.4 var(--studio-ui);
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-pulse-pills] {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+
+	& > button {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		min-height: 22px;
+		padding: 2px 7px;
+		border: 0;
+		border-radius: 999px;
+		background-color: color-mix(in srgb, var(--tone) 15%, transparent);
+		color: color-mix(in srgb, var(--tone) 34%, var(--text-main));
+		font: 600 12px/1.3 var(--studio-ui);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+		transition:
+			background-color 120ms ease,
+			transform 120ms ease;
+
+		&:hover {
+			background-color: color-mix(in srgb, var(--tone) 24%, transparent);
+		}
+
+		& [data-studio-glyph] {
+			width: 12.5px;
+			height: 12.5px;
+			color: var(--tone);
+		}
+	}
+}
+
+/* Cancel legacy monochrome CSS dots so Lucide/Conductor glyphs render crisply. */
+html[data-studio] [data-studio-mark][data-tone] {
+	width: 16px;
+	height: 16px;
+	color: var(--tone);
+
+	&::before {
+		content: none !important;
+	}
+}
+
+html[data-studio] [data-studio-row] {
+	min-height: 36px;
+}
+
+/* Semantic right-side status pills on sidebar rows. */
+html[data-studio] [data-studio-status-word] {
+	display: inline-flex;
+	align-items: center;
+	min-height: 22px;
+	padding: 1px 8px;
+	border-radius: 999px;
+	font: 600 12px/1.35 var(--studio-ui);
+	white-space: nowrap;
+	color: color-mix(in srgb, var(--tone) 34%, var(--text-main)) !important;
+	background-color: color-mix(in srgb, var(--tone) 15%, transparent);
+}
+
+html[data-studio] [data-studio-status-word='waiting'] {
+	background-color: color-mix(in srgb, var(--warning) 20%, transparent);
+}
+
+html[data-studio] [data-studio-status-word='done'] {
+	background-color: color-mix(in srgb, var(--success) 16%, transparent);
+}
+
+html[data-studio] [data-studio-status-word='working'] {
+	background-color: color-mix(in srgb, var(--accent-color) 16%, transparent);
+}
+
+html[data-studio] [data-studio-row][data-status='done'] [data-studio-row-name],
+html[data-studio] [data-studio-row][data-status='working'] [data-studio-row-name] {
+	font-weight: 600;
+	color: var(--text-main);
+}
+
+/* Elevated warm-amber Attention Dock: impossible to miss when an agent waits. */
+html[data-studio] [data-studio-attention] {
+	margin: 6px 8px 6px;
+	padding: 6px;
+	border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+	border-radius: 9px;
+	background-color: color-mix(in srgb, var(--warning) 10%, var(--studio-sidebar));
+}
+
+html[data-studio] [data-studio-attention-head] {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 2px 6px 5px;
+	font: 600 11.5px/1.3 var(--studio-ui);
+	color: color-mix(in srgb, var(--warning) 80%, var(--text-main));
+}
+
+html[data-studio] [data-studio-attention-count] {
+	display: inline-grid;
+	place-items: center;
+	min-width: 18px;
+	height: 18px;
+	padding-inline: 5px;
+	border-radius: 999px;
+	background-color: color-mix(in srgb, var(--warning) 22%, transparent);
+	font-variant-numeric: tabular-nums;
+}
+
+/* --- 10. Active Header Live Status Pill & Stage Glow ---------------------- */
+
+html[data-studio] [data-studio-thread-status] {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	flex: none;
+	padding: 2px 9px;
+	border-radius: 999px;
+	background-color: color-mix(in srgb, var(--tone) 14%, transparent);
+	color: color-mix(in srgb, var(--tone) 34%, var(--text-main));
+	font: 600 12px/1.4 var(--studio-ui);
+	white-space: nowrap;
+
+	& [data-studio-glyph] {
+		width: 14px;
+		height: 14px;
+		color: var(--tone);
+	}
+}
+
+html[data-studio] [data-studio-thread-status][data-tone='ready'] {
+	background-color: color-mix(in srgb, var(--text-main) 6%, transparent);
+	color: var(--studio-muted);
+}
+
+/* Subtle stage reflection under the active header tinted by the thread's live state. */
+html[data-studio]
+	.header-container:has(
+		[data-studio-thread-status]:is(
+			[data-tone='working'],
+			[data-tone='waiting'],
+			[data-tone='done'],
+			[data-tone='failed']
+		)
+	) {
+	--header-glow: var(--accent-color);
+	background-image: radial-gradient(
+		380px 52px at 190px 100%,
+		color-mix(in srgb, var(--header-glow) 13%, transparent),
+		transparent
+	);
+}
+
+html[data-studio] .header-container:has([data-studio-thread-status][data-tone='waiting']) {
+	--header-glow: var(--warning);
+}
+
+html[data-studio] .header-container:has([data-studio-thread-status][data-tone='done']) {
+	--header-glow: var(--success);
+}
+
+html[data-studio] .header-container:has([data-studio-thread-status][data-tone='failed']) {
+	--header-glow: var(--error);
+}
+
+/* Live tab status marks: accent for busy, emerald for finished unread with clear gap. */
+html[data-studio] [data-tab-busy] {
+	color: var(--accent-color) !important;
+}
+
+html[data-studio] [data-tab-unread] {
+	background-color: var(--success) !important;
+	margin-right: 6px !important;
+}
+
+/* --- 11. Inline Working Strip & Post-Turn Review Bar ---------------------- */
+
+html[data-studio] [data-studio-working] {
+	margin-top: 8px;
+	padding: 8px 12px !important;
+	border-radius: 9px;
+	background-color: color-mix(in srgb, var(--tone) 9%, var(--studio-well));
+	border: 1px solid color-mix(in srgb, var(--tone) 24%, transparent);
+	width: fit-content;
+	max-width: 100%;
+}
+
+html[data-studio] [data-studio-working-glyph] {
+	display: inline-flex;
+	align-items: center;
+	color: var(--tone);
+}
+
+html[data-studio] [data-studio-changes] {
+	margin-top: 10px;
+	padding: 9px 12px;
+	border-radius: 9px;
+	background-color: color-mix(in srgb, var(--success) 7%, var(--studio-raised));
+	border: 1px solid color-mix(in srgb, var(--success) 24%, transparent);
+	gap: 10px;
+
+	& > svg {
+		color: var(--success);
+	}
+
+	& > button {
+		padding: 4px 11px;
+		border-radius: 6px;
+		background-color: color-mix(in srgb, var(--success) 16%, transparent);
+		color: color-mix(in srgb, var(--success) 82%, var(--text-main));
+		font-weight: 600;
+		font-size: 12.5px;
+
+		&:hover {
+			background-color: color-mix(in srgb, var(--success) 25%, transparent);
+		}
+	}
+}
+
+/* Tactile focus glow on the composer writing card. */
+html[data-studio] [data-composer-card]:focus-within {
+	border-color: var(--accent-color) !important;
+	box-shadow:
+		var(--studio-shadow),
+		0 0 0 3px color-mix(in srgb, var(--accent-color) 15%, transparent) !important;
+}
+
+/* --- 12. Welcoming Step 1: Conductor's Stage Empty State ------------------ */
+
+html[data-studio] :has(> [data-tour='main-terminal'] [data-studio-empty]) {
+	background-image: radial-gradient(
+		ellipse 68% 58% at 50% 42%,
+		color-mix(in srgb, var(--accent-color) 11%, transparent),
+		transparent 74%
+	);
+}
+
+html[data-studio] [data-tour='main-terminal']:has([data-studio-empty]),
+html[data-studio] .terminal-output:has([data-studio-empty]) {
+	background-color: transparent !important;
+}
+
+html[data-studio] [data-studio-empty] {
+	padding: 0 2px 18px;
+	gap: 14px;
+	width: 100%;
+}
+
+html[data-studio] [data-studio-empty-hero] {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+html[data-studio] [data-studio-empty] h2 {
+	font-size: clamp(26px, 2.4vw, 34px);
+	line-height: 1.14;
+	letter-spacing: -0.03em;
+	font-weight: 650;
+}
+
+html[data-studio] [data-studio-empty-lead] {
+	margin: 0;
+	max-width: 46ch;
+	font: 400 15px/1.5 var(--studio-ui);
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-empty-subtitle] {
+	gap: 6px;
+	margin-inline: 0;
+
+	& > button {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 5px 10px;
+		border-radius: 7px;
+		background-color: var(--studio-raised);
+		border: 1px solid var(--studio-line);
+		font-size: 13px;
+		font-weight: 500;
+		color: var(--text-main);
+
+		&:hover {
+			border-color: var(--studio-line-strong);
+			background-color: var(--studio-bubble);
+		}
+
+		& > svg:first-child {
+			color: var(--studio-accent-ink);
+		}
+	}
+}
+
+html[data-studio] [data-studio-starters] {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+	width: 100%;
+	margin-top: 2px;
+
+	& > button {
+		display: flex;
+		align-items: flex-start;
+		gap: 11px;
+		min-height: 68px;
+		padding: 12px 14px;
+		border-radius: 10px;
+		border: 1px solid var(--studio-line);
+		background-color: color-mix(in srgb, var(--studio-raised) 82%, transparent);
+		text-align: left;
+		transition:
+			background-color 140ms ease,
+			border-color 140ms ease,
+			transform 140ms ease;
+
+		&:hover {
+			background-color: var(--studio-bubble);
+			border-color: color-mix(in srgb, var(--accent-color) 36%, var(--studio-line));
+			transform: translateY(-1px);
+		}
+
+		&:focus-visible {
+			outline: 2px solid var(--accent-color);
+			outline-offset: 2px;
+		}
+	}
+}
+
+html[data-studio] [data-studio-starter-icon] {
+	display: inline-grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	flex: none;
+	border-radius: 8px;
+	background-color: color-mix(in srgb, var(--accent-color) 13%, transparent);
+	color: var(--studio-accent-ink);
+}
+
+html[data-studio] [data-studio-starter-copy] {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+
+	& > strong {
+		font: 600 13.5px/1.35 var(--studio-ui);
+		color: var(--text-main);
+	}
+
+	& > span {
+		font: 400 12.5px/1.4 var(--studio-ui);
+		color: var(--studio-muted);
+	}
+}
+
+html[data-studio] [data-studio-status-legend] {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 14px;
+	padding-top: 2px;
+	font: 500 12px/1.4 var(--studio-ui);
+	color: var(--studio-muted);
+
+	& [data-studio-legend-prefix] {
+		font-weight: 600;
+		opacity: 0.72;
+	}
+
+	& > span:not([data-studio-legend-prefix]) {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+
+		& [data-studio-glyph] {
+			width: 13px;
+			height: 13px;
+			color: var(--tone);
+		}
+	}
+}
+
+/* --- 13. Welcoming Step 1: First-Run Tactile Permission Stage ------------- */
+
+html[data-studio] :has(> [data-studio-first-run]) {
+	background-image: radial-gradient(
+		ellipse 72% 60% at 50% 34%,
+		color-mix(in srgb, var(--accent-color) 12%, transparent),
+		transparent 76%
+	);
+}
+
+html[data-studio] [data-studio-first-run] {
+	width: min(100%, 48rem);
+	padding: 24px 20px;
+
+	& h1 {
+		font-size: clamp(28px, 2.8vw, 38px);
+		line-height: 1.12;
+		letter-spacing: -0.03em;
+		font-weight: 650;
+		margin-bottom: 8px;
+	}
+
+	& [data-studio-first-run-lead] {
+		max-width: 54ch;
+		font-size: 15.5px;
+		line-height: 1.55;
+		color: var(--studio-muted) !important;
+	}
+
+	& fieldset {
+		display: block;
+		margin-block: 24px 8px;
+		border: 0;
+		padding: 0;
+
+		& legend {
+			margin-bottom: 12px;
+			font: 600 14.5px/1.4 var(--studio-ui);
+		}
+	}
+}
+
+html[data-studio] [data-studio-first-run-cards] {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 10px;
+}
+
+html[data-studio] [data-studio-access-card] {
+	position: relative;
+	display: flex !important;
+	flex-direction: column !important;
+	align-items: flex-start !important;
+	gap: 6px;
+	padding: 16px !important;
+	border-radius: 12px;
+	border: 1px solid var(--studio-line-strong);
+	background-color: var(--studio-raised);
+	cursor: pointer;
+	transition:
+		background-color 140ms ease,
+		border-color 140ms ease,
+		box-shadow 140ms ease,
+		transform 140ms ease;
+
+	&:hover {
+		background-color: var(--studio-bubble);
+		transform: translateY(-1px);
+	}
+
+	& input[type='radio'] {
+		position: absolute;
+		top: 14px;
+		right: 14px;
+		width: 16px;
+		height: 16px;
+		margin: 0;
+	}
+
+	&[data-selected],
+	&:has(:checked) {
+		border-color: transparent;
+		background-color: color-mix(in srgb, var(--accent-color) 11%, var(--studio-raised));
+		box-shadow: inset 0 0 0 2px var(--accent-color);
+	}
+
+	& strong {
+		font: 600 14.5px/1.35 var(--studio-ui);
+	}
+}
+
+html[data-studio] [data-studio-access-card-top] {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 4px;
+	padding-right: 22px;
+}
+
+html[data-studio] [data-studio-access-card-icon] {
+	display: inline-grid;
+	place-items: center;
+	width: 34px;
+	height: 34px;
+	border-radius: 9px;
+	background-color: color-mix(in srgb, var(--accent-color) 14%, transparent);
+	color: var(--studio-accent-ink);
+}
+
+html[data-studio] [data-studio-access-card-badge] {
+	padding: 2px 7px;
+	border-radius: 999px;
+	background-color: color-mix(in srgb, var(--success) 16%, transparent);
+	color: color-mix(in srgb, var(--success) 82%, var(--text-main));
+	font: 600 11px/1.3 var(--studio-ui);
+}
+
+html[data-studio] [data-studio-access-card-summary] {
+	font: 400 13px/1.45 var(--studio-ui);
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-studio-access-card-mode] {
+	margin-top: auto;
+	padding-top: 6px;
+	font: 500 11.5px/1.3 var(--studio-ui);
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-first-run-actions] {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 10px;
+	margin-top: 20px;
+
+	& button[data-primary] {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		min-height: 42px;
+		padding: 0 18px;
+		border-radius: 9px;
+		font-weight: 600;
+		box-shadow: 0 4px 16px color-mix(in srgb, var(--accent-color) 28%, transparent);
+	}
+
+	& button[data-secondary-link] {
+		min-height: 40px;
+		padding: 0 10px;
+		border: 0;
+		border-radius: 8px;
+		background-color: transparent;
+		font-size: 13.5px;
+		font-weight: 500;
+
+		&:hover {
+			color: var(--text-main) !important;
+			background-color: var(--studio-hover);
+		}
+	}
+}
+
+html[data-studio] [data-studio-first-run-footnote] {
+	margin-top: 12px;
+	font-size: 13px;
+	color: var(--studio-muted) !important;
+}
+
+/* Keep labeled status pills readable on mobile and tone down narrow scrollbars. */
+@media (max-width: 640px) {
+	html[data-studio] [data-studio-starters],
+	html[data-studio] [data-studio-first-run-cards] {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	html[data-studio] [data-studio-thread-status] {
+		padding: 2px 8px;
+		font-size: 11.5px;
+	}
+
+	html[data-studio] .terminal-output > .overflow-y-auto {
+		scrollbar-width: thin;
+		scrollbar-color: color-mix(in srgb, var(--text-main) 20%, transparent) transparent;
+	}
+
+	html[data-studio] .terminal-output > .overflow-y-auto::-webkit-scrollbar {
+		width: 5px;
+	}
+
+	html[data-studio] .terminal-output > .overflow-y-auto::-webkit-scrollbar-thumb {
+		background-color: color-mix(in srgb, var(--text-main) 22%, transparent);
+		border-radius: 999px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	html[data-studio] :is([data-studio-glyph], [data-studio-glyph-ink], [data-arc-baton]) {
+		animation: none !important;
+		stroke-dasharray: none !important;
+	}
 }

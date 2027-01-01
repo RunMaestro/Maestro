@@ -57,6 +57,7 @@ import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsS
 import {
 	studioEffortName,
 	studioModelName,
+	studioModelParts,
 	studioResolvedModelName,
 } from '../../../utils/modelFamily';
 import { requestNextUnreadTab } from '../../../services/unreadNavigation';
@@ -476,26 +477,31 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 								</div>
 							</div>
 						)}
-						{displayedModels.map((model) => (
-							<PhoneSheetOptionRow
-								key={model || '__default__'}
-								label={studio ? studioModelName(model) : model || '(default)'}
-								description={
-									studio && !model
-										? defaultNote(inheritedModel && studioModelName(inheritedModel))
-										: undefined
-								}
-								selected={model === currentModel}
-								accent={theme.colors.accent}
-								onSelect={() => {
-									onModelChange(model);
-									onClose();
-								}}
-								theme={theme}
-								trailing={<DaybreakModelMark theme={theme} control={daybreak} model={model} />}
-								labelOpacity={daybreakNameOpacity(daybreak, model)}
-							/>
-						))}
+						{displayedModels.map((model) => {
+							const parts = studio ? studioModelParts(model) : null;
+							return (
+								<PhoneSheetOptionRow
+									key={model || '__default__'}
+									label={studio ? parts!.model : model || '(default)'}
+									description={
+										studio && !model
+											? defaultNote(inheritedModel && studioModelName(inheritedModel))
+											: studio && parts?.provider
+												? parts.provider
+												: undefined
+									}
+									selected={model === currentModel}
+									accent={theme.colors.accent}
+									onSelect={() => {
+										onModelChange(model);
+										onClose();
+									}}
+									theme={theme}
+									trailing={<DaybreakModelMark theme={theme} control={daybreak} model={model} />}
+									labelOpacity={daybreakNameOpacity(daybreak, model)}
+								/>
+							);
+						})}
 						{filteredModels.length > displayedModels.length && (
 							<div className="px-11 py-2 text-2xs" style={{ color: theme.colors.textDim }}>
 								Showing {displayedModels.length} of {filteredModels.length} models. Type above to
