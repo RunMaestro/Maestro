@@ -1,12 +1,10 @@
 import type { LogEntry } from '../../../types';
-import { DURATION_LADDER_HOURS, humanizeDuration } from '../../../../shared/duration';
+import { runningTurnMessageIndex, userTurnSpan } from '../../../../shared/maestro-lib/agents/rules';
 import {
 	extractAgentTaskList,
 	isEmptyPlanSnapshot,
 	type AgentTaskList,
 } from '../../../utils/agentTaskList';
-import { steerJoinsRunningTurn } from '../../../utils/logEntries';
-import { isHiddenProgressEntry } from './collapseAiResponseLogs';
 import { summarizeToolInput } from './toolSummaries';
 
 export interface ActiveTurnWorkingState {
@@ -14,10 +12,6 @@ export interface ActiveTurnWorkingState {
 	taskList: AgentTaskList | null;
 	/** Primary shimmering status phrase describing what the agent is currently doing. */
 	focusLabel: string;
-	/** Underlying tool-call entries for the expandable activity drawer. */
-	activityLogs: LogEntry[];
-	/** Log IDs folded into the working panel so they are not duplicated in the flat list. */
-	foldedLogIds: Set<string>;
 	/** Timestamp (ms) when the current turn started working. */
 	startTime: number;
 }
@@ -27,7 +21,8 @@ function normalizeToolName(rawName: string | undefined): string {
 	if (!rawName) return '';
 	const trimmed = rawName.trim();
 	const afterColon = trimmed.includes(':') ? (trimmed.split(':').pop() ?? trimmed) : trimmed;
-	return afterColon.toLowerCase();
+	const afterMcp = afterColon.replace(/^mcp__[^_]+(?:_[^_]+)*__/i, '');
+	return afterMcp.toLowerCase();
 }
 
 /** Extract a basename from a path-like string for compact activity phrases. */
@@ -50,7 +45,8 @@ function getStringField(record: Record<string, unknown>, keys: readonly string[]
 }
 
 /**
- * Detect an `update_focus`-style tool log and return its focus phrase, or null.
+ * Detect an `update_focus` tool log with a non-empty `focus` string payload and
+ * return its focus phrase, or null.
  */
 export function extractFocusToolLabel(log: LogEntry): string | null {
 	if (log.source !== 'tool') return null;
@@ -61,10 +57,7 @@ export function extractFocusToolLabel(log: LogEntry): string | null {
 	if (!focus) return null;
 
 	const normalized = normalizeToolName(log.text);
-	if (normalized === 'update_focus' || normalized.endsWith('_focus')) {
-		return focus;
-	}
-	return null;
+	return normalized === 'update_focus' ? focus : null;
 }
 
 /** True when a tool log carries a checklist payload (`update_steps`, `TodoWrite`, `update_plan`). */
@@ -78,12 +71,14 @@ function isToolFailure(log: LogEntry): boolean {
 	return status === 'failed' || status === 'error';
 }
 
-/** True for pure non-failed focus-update meta tool calls that should not clutter completed transcripts. */
+/**
+ * True for pure non-failed `update_focus` meta tool calls that carry a string
+ * `focus` payload and would otherwise clutter completed transcripts.
+ */
 export function isFocusToolLog(log: LogEntry): boolean {
 	if (log.source !== 'tool') return false;
 	if (isToolFailure(log)) return false;
-	const normalized = normalizeToolName(log.text);
-	return normalized === 'update_focus' || normalized.endsWith('_focus');
+	return extractFocusToolLabel(log) !== null;
 }
 
 /**
@@ -190,19 +185,9 @@ export function humanizeToolActivity(log: LogEntry): string | null {
 }
 
 /**
- * Format elapsed working duration using the shared duration engine:
- * `0s`, `12s`, `1m 45s`, `1h 2m`.
- */
-export function formatWorkingElapsed(elapsedMs: number): string {
-	return humanizeDuration(elapsedMs, {
-		units: DURATION_LADDER_HOURS,
-		maxUnits: 2,
-		keepZeroUnits: true,
-	});
-}
-
-/**
  * Extract the live working state for the currently active turn when a tab is busy.
+ * Uses the shared turn-boundary rules (`runningTurnMessageIndex` + `userTurnSpan`)
+ * so both in-flight steers and queued follow-up steers stay scoped to the right turn.
  * Returns null when the tab is idle.
  */
 export function extractActiveTurnWorkingState(
@@ -212,20 +197,10 @@ export function extractActiveTurnWorkingState(
 ): ActiveTurnWorkingState | null {
 	if (!isBusy) return null;
 
-	// Locate the start of the active turn (most recent user prompt that started a
-	// turn, skipping steered messages that joined the already-running turn).
-	let lastUserIdx = -1;
-	for (let i = activeLogs.length - 1; i >= 0; i--) {
-		const entry = activeLogs[i];
-		if (entry.source === 'user' && !(entry.steered && steerJoinsRunningTurn(entry))) {
-			lastUserIdx = i;
-			break;
-		}
-	}
-
-	const turnLogs = lastUserIdx >= 0 ? activeLogs.slice(lastUserIdx + 1) : activeLogs;
-	const foldedLogIds = new Set<string>();
-	const activityLogs: LogEntry[] = [];
+	const turnStartIdx = runningTurnMessageIndex(activeLogs);
+	const span = turnStartIdx >= 0 ? userTurnSpan(activeLogs, turnStartIdx) : null;
+	const turnLogs =
+		turnStartIdx >= 0 ? activeLogs.slice(span?.from ?? turnStartIdx + 1, span?.to) : activeLogs;
 
 	let latestTaskList: AgentTaskList | null = null;
 	let latestFocusPhrase: string | null = null;
@@ -233,40 +208,34 @@ export function extractActiveTurnWorkingState(
 	let latestCompletedToolLabel: string | null = null;
 
 	for (const log of turnLogs) {
-		if (log.source === 'tool') {
-			foldedLogIds.add(log.id);
-			const isFailed = isToolFailure(log);
-			const isSubagentTool = Boolean(log.metadata?.parentToolUseId);
+		if (log.source !== 'tool') continue;
+		const isFailed = isToolFailure(log);
+		const isSubagentTool = Boolean(log.metadata?.parentToolUseId);
+		if (isFailed || isSubagentTool) continue;
 
-			const focusPhrase = !isFailed && !isSubagentTool ? extractFocusToolLabel(log) : null;
-			if (focusPhrase) {
-				latestFocusPhrase = focusPhrase;
-				continue;
-			}
+		const focusPhrase = extractFocusToolLabel(log);
+		if (focusPhrase) {
+			latestFocusPhrase = focusPhrase;
+			continue;
+		}
 
-			const taskList =
-				!isFailed && !isSubagentTool ? extractAgentTaskList(log.metadata?.toolState?.input) : null;
-			if (taskList) {
-				latestTaskList = taskList;
-				continue;
-			}
-			if (!isFailed && !isSubagentTool && isEmptyPlanSnapshot(log.metadata?.toolState)) {
-				latestTaskList = null;
-				continue;
-			}
+		const taskList = extractAgentTaskList(log.metadata?.toolState?.input);
+		if (taskList) {
+			latestTaskList = taskList;
+			continue;
+		}
+		if (isEmptyPlanSnapshot(log.metadata?.toolState)) {
+			latestTaskList = null;
+			continue;
+		}
 
-			activityLogs.push(log);
-
-			const label = !isFailed && !isSubagentTool ? humanizeToolActivity(log) : null;
-			if (label) {
-				if (log.metadata?.toolState?.status === 'running') {
-					runningToolLabel = label;
-				} else {
-					latestCompletedToolLabel = label;
-				}
+		const label = humanizeToolActivity(log);
+		if (label) {
+			if (log.metadata?.toolState?.status === 'running') {
+				runningToolLabel = label;
+			} else {
+				latestCompletedToolLabel = label;
 			}
-		} else if (isHiddenProgressEntry(log)) {
-			foldedLogIds.add(log.id);
 		}
 	}
 
@@ -281,7 +250,7 @@ export function extractActiveTurnWorkingState(
 		'Thinking';
 
 	const fallbackStartTime =
-		(lastUserIdx >= 0 ? activeLogs[lastUserIdx]?.timestamp : undefined) ??
+		(turnStartIdx >= 0 ? activeLogs[turnStartIdx]?.timestamp : undefined) ??
 		turnLogs[0]?.timestamp ??
 		Date.now();
 	const startTime =
@@ -292,8 +261,6 @@ export function extractActiveTurnWorkingState(
 	return {
 		taskList: latestTaskList,
 		focusLabel,
-		activityLogs,
-		foldedLogIds,
 		startTime,
 	};
 }

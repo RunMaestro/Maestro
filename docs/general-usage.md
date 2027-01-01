@@ -811,10 +811,14 @@ the [CLI docs](./cli#message-pins).
 ## Agent Task List
 
 When an agent writes a checklist (Claude Code and OpenCode with `TodoWrite`,
-Codex with `update_plan`), the checklist shows as a card in the conversation.
-The card scrolls away as the conversation grows. To keep the current checklist
-in view, turn on **Settings → Display → Agent Task List → Dock the task list
-above the composer**. It is off by default.
+Codex with `update_plan`, Antigravity with `update_steps`), the checklist shows
+as a card in the conversation and also stays live at the bottom of an active
+turn alongside a quiet status line (`update_focus` or the current tool step).
+The inline card disappears once the turn finishes. To keep the current checklist
+pinned above the input box at all times, turn on **Settings → Display → Agent
+Task List → Dock the task list above the composer**. It is off by default. When
+the docked bar is on, the live inline working-state strip shows only the status
+line so the checklist is not duplicated.
 
 With the setting on, the newest checklist of the active tab sits in a bar above
 the input box:

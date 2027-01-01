@@ -757,6 +757,7 @@ export const TerminalOutput = memo(
 		// can show thinking with a clean, tool-free transcript, or show tools with
 		// no reasoning at all. One switch, one meaning.
 		const toolsVisible = useSettingsStore((s) => s.showToolCalls);
+		const showAgentTaskListBar = useSettingsStore((s) => s.showAgentTaskListBar);
 		const studio = useSettingsStore(selectStudioEnabled);
 		// The agent is asking for permission or an answer. The state is the whole
 		// agent's, so it only speaks for this tab while no other tab is running.
@@ -796,7 +797,7 @@ export const TerminalOutput = memo(
 				),
 			[derivationLruKey, effectiveLogs, toolsVisible]
 		);
-		const isTabBusy = activeTab?.state === 'busy';
+		const isTabBusy = session.inputMode === 'ai' && activeTab?.state === 'busy';
 		const activeTurnWorkingState = useMemo(
 			() =>
 				extractActiveTurnWorkingState(
@@ -808,14 +809,12 @@ export const TerminalOutput = memo(
 		);
 		const isSearchActive = outputSearchOpen && outputSearchQuery.trim().length > 0;
 		const filteredLogs = useMemo(() => {
-			const foldedIds = isSearchActive ? undefined : activeTurnWorkingState?.foldedLogIds;
-			if (!foldedIds?.size && !toolsVisible) return rawFilteredLogs;
+			if (!toolsVisible || isSearchActive) return rawFilteredLogs;
 			return rawFilteredLogs.filter((l) => {
-				if (foldedIds?.has(l.id) && l.id !== heldCallId) return false;
-				if (l.source === 'tool' && isFocusToolLog(l)) return false;
+				if (l.source === 'tool' && l.id !== heldCallId && isFocusToolLog(l)) return false;
 				return true;
 			});
-		}, [rawFilteredLogs, activeTurnWorkingState, toolsVisible, heldCallId, isSearchActive]);
+		}, [rawFilteredLogs, toolsVisible, heldCallId, isSearchActive]);
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
 
 		// ============================================================================
@@ -1953,22 +1952,18 @@ export const TerminalOutput = memo(
 								/>
 							)}
 
-						{/* Live inline working state (steps card + shimmering status + elapsed timer) */}
-						{activeTurnWorkingState && !(studio && (requestId || waitingForAnswer)) && (
-							<WorkingStatePanel
-								key={`${session.id}:${activeTab?.id ?? ''}:${activeTurnWorkingState.startTime}`}
-								workingState={activeTurnWorkingState}
-								theme={theme}
-								showToolCalls={toolsVisible}
-								ansiConverter={ansiConverter}
-								onFileClick={onFileClick}
-								sshRemoteId={
-									session.sessionSshRemoteConfig?.enabled
-										? (session.sessionSshRemoteConfig?.remoteId ?? undefined)
-										: undefined
-								}
-							/>
-						)}
+						{/* Live inline working state (shared checklist card + shimmering focus status) */}
+						{session.inputMode === 'ai' &&
+							activeTurnWorkingState &&
+							!(studio && (requestId || waitingForAnswer)) && (
+								<WorkingStatePanel
+									key={`${session.id}:${activeTab?.id ?? ''}:${activeTurnWorkingState.startTime}`}
+									workingState={activeTurnWorkingState}
+									theme={theme}
+									showChecklist={!showAgentTaskListBar}
+									showElapsed={studio}
+								/>
+							)}
 
 						{/* Queued items section - filtered to active tab */}
 						{session.executionQueue && session.executionQueue.length > 0 && (

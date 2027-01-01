@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { WorkingStatePanel } from '../../../renderer/components/TerminalOutput/components/WorkingStatePanel';
 import type { ActiveTurnWorkingState } from '../../../renderer/components/TerminalOutput/utils/workingState';
 import type { Theme } from '../../../renderer/types';
@@ -26,7 +26,7 @@ const mockTheme = {
 } as Theme;
 
 describe('WorkingStatePanel', () => {
-	it('renders the live steps card, shimmering focus phrase, elapsed time, and expandable activity drawer', () => {
+	it('renders the shared AgentTaskItems checklist card and focus line without a duplicate timer by default', () => {
 		const workingState: ActiveTurnWorkingState = {
 			taskList: {
 				tasks: [
@@ -38,21 +38,6 @@ describe('WorkingStatePanel', () => {
 				inProgress: { content: 'Inspect timeline and replay zones', status: 'in_progress' },
 			},
 			focusLabel: 'Inspecting timeline and replay zone rendering',
-			activityLogs: [
-				{
-					id: 'tool-1',
-					timestamp: Date.now(),
-					source: 'tool',
-					text: 'read_file',
-					metadata: {
-						toolState: {
-							status: 'completed',
-							input: { Path: '/repo/src/Timeline.tsx', toolSummary: 'Read Timeline.tsx' },
-						},
-					},
-				},
-			],
-			foldedLogIds: new Set(['tool-1']),
 			startTime: Date.now() - 105_000,
 		};
 
@@ -66,56 +51,41 @@ describe('WorkingStatePanel', () => {
 		expect(screen.getByTestId('working-state-focus-label')).toHaveTextContent(
 			'Inspecting timeline and replay zone rendering'
 		);
-		expect(screen.getByTestId('working-state-elapsed')).toHaveTextContent(/1m 4[56]s/);
-
-		// Activity drawer starts collapsed
-		expect(screen.queryByTestId('working-state-activity-drawer')).not.toBeInTheDocument();
-
-		// Clicking status toggle expands underlying tool calls
-		fireEvent.click(screen.getByTestId('working-state-status-toggle'));
-		expect(screen.getByTestId('working-state-activity-drawer')).toBeInTheDocument();
-		expect(screen.getByText('read_file')).toBeInTheDocument();
-		expect(screen.getByText(/Read Timeline\.tsx/)).toBeInTheDocument();
+		// Default layout leaves elapsed timing to ThinkingStatusPill above the composer.
+		expect(screen.queryByTestId('working-state-elapsed')).not.toBeInTheDocument();
 	});
 
-	it('renders cleanly without a steps card when no checklist has been emitted yet', () => {
+	it('renders the shared ElapsedTimeDisplay outside aria-live when showElapsed is true (Studio mode)', () => {
 		const workingState: ActiveTurnWorkingState = {
 			taskList: null,
-			focusLabel: 'Thinking',
-			activityLogs: [],
-			foldedLogIds: new Set(),
+			focusLabel: 'Running unit tests',
+			startTime: Date.now() - 105_000,
+		};
+
+		render(<WorkingStatePanel workingState={workingState} theme={mockTheme} showElapsed />);
+
+		const elapsed = screen.getByTestId('working-state-elapsed');
+		expect(elapsed).toBeInTheDocument();
+		expect(elapsed.closest('[aria-live]')).toBeNull();
+		expect(screen.getByTestId('working-state-focus-label')).toHaveAttribute('aria-live', 'polite');
+	});
+
+	it('hides the inline checklist card when showChecklist is false (docked task bar active)', () => {
+		const workingState: ActiveTurnWorkingState = {
+			taskList: {
+				tasks: [{ content: 'Run tests', status: 'in_progress' }],
+				completed: 0,
+				inProgress: { content: 'Run tests', status: 'in_progress' },
+			},
+			focusLabel: 'Running tests',
 			startTime: Date.now() - 4000,
 		};
 
-		render(<WorkingStatePanel workingState={workingState} theme={mockTheme} />);
-
-		expect(screen.queryByTestId('working-state-steps-card')).not.toBeInTheDocument();
-		expect(screen.getByTestId('working-state-focus-label')).toHaveTextContent('Thinking');
-	});
-
-	it('hides the expandable tool drawer when showToolCalls is false', () => {
-		const workingState: ActiveTurnWorkingState = {
-			taskList: null,
-			focusLabel: 'Reading App.tsx',
-			activityLogs: [
-				{
-					id: 'tool-hidden',
-					timestamp: Date.now(),
-					source: 'tool',
-					text: 'read_file',
-					metadata: { toolState: { status: 'completed', input: { Path: '/repo/App.tsx' } } },
-				},
-			],
-			foldedLogIds: new Set(['tool-hidden']),
-			startTime: Date.now() - 5000,
-		};
-
 		render(
-			<WorkingStatePanel workingState={workingState} theme={mockTheme} showToolCalls={false} />
+			<WorkingStatePanel workingState={workingState} theme={mockTheme} showChecklist={false} />
 		);
 
-		expect(screen.getByTestId('working-state-status-line')).toBeInTheDocument();
-		expect(screen.queryByTestId('working-state-status-toggle')).not.toBeInTheDocument();
-		expect(screen.queryByTestId('working-state-activity-drawer')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('working-state-steps-card')).not.toBeInTheDocument();
+		expect(screen.getByTestId('working-state-focus-label')).toHaveTextContent('Running tests');
 	});
 });

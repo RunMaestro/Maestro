@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
 	extractActiveTurnWorkingState,
 	extractFocusToolLabel,
-	formatWorkingElapsed,
 	humanizeToolActivity,
+	isFocusToolLog,
 } from '../../../renderer/components/TerminalOutput/utils/workingState';
 import type { LogEntry } from '../../../renderer/types';
 
@@ -23,7 +23,7 @@ describe('workingState utilities', () => {
 		expect(extractActiveTurnWorkingState(logs, false)).toBeNull();
 	});
 
-	it('extracts steps card, focus phrase, and folded tool logs for the active turn', () => {
+	it('extracts steps card, focus phrase, and startTime for the active turn', () => {
 		const t0 = 1_700_000_000_000;
 		const logs: LogEntry[] = [
 			makeLog({ id: 'old-user', source: 'user', text: 'Old question', timestamp: t0 - 60_000 }),
@@ -79,11 +79,6 @@ describe('workingState utilities', () => {
 			'Inspect timeline and replay zones',
 			'Persist WITS zones in backend',
 		]);
-		expect(state?.activityLogs.map((l) => l.id)).toEqual(['read-1']);
-		expect(state?.foldedLogIds.has('steps-1')).toBe(true);
-		expect(state?.foldedLogIds.has('focus-1')).toBe(true);
-		expect(state?.foldedLogIds.has('read-1')).toBe(true);
-		expect(state?.foldedLogIds.has('old-tool')).toBe(false);
 		expect(state?.startTime).toBe(t0);
 	});
 
@@ -107,12 +102,36 @@ describe('workingState utilities', () => {
 		expect(state?.focusLabel).toBe('Reading App.tsx');
 	});
 
-	it('extracts namespaced update_focus tool calls', () => {
-		const log = makeLog({
+	it('extracts namespaced update_focus tool calls and rejects unrelated *_focus tools', () => {
+		const defaultApiFocus = makeLog({
 			text: 'default_api:update_focus',
-			metadata: { toolState: { input: { focus: 'Checking parser output' } } },
+			metadata: { toolState: { status: 'completed', input: { focus: 'Checking parser output' } } },
 		});
-		expect(extractFocusToolLabel(log)).toBe('Checking parser output');
+		expect(extractFocusToolLabel(defaultApiFocus)).toBe('Checking parser output');
+		expect(isFocusToolLog(defaultApiFocus)).toBe(true);
+
+		const mcpUpdateFocus = makeLog({
+			text: 'mcp__agent_tools__update_focus',
+			metadata: { toolState: { status: 'completed', input: { focus: 'Auditing tests' } } },
+		});
+		expect(extractFocusToolLabel(mcpUpdateFocus)).toBe('Auditing tests');
+		expect(isFocusToolLog(mcpUpdateFocus)).toBe(true);
+
+		// Unrelated tools ending in _focus must never be matched or hidden.
+		const desktopSetFocus = makeLog({
+			text: 'mcp__desktop__set_focus',
+			metadata: { toolState: { status: 'completed', input: { windowId: 42, focus: 'Editor' } } },
+		});
+		expect(extractFocusToolLabel(desktopSetFocus)).toBeNull();
+		expect(isFocusToolLog(desktopSetFocus)).toBe(false);
+
+		// update_focus without a non-empty string focus payload is not hidden.
+		const emptyFocus = makeLog({
+			text: 'update_focus',
+			metadata: { toolState: { status: 'completed', input: {} } },
+		});
+		expect(extractFocusToolLabel(emptyFocus)).toBeNull();
+		expect(isFocusToolLog(emptyFocus)).toBe(false);
 	});
 
 	it('humanizes common tool calls cleanly', () => {
@@ -136,14 +155,7 @@ describe('workingState utilities', () => {
 		).toBe('Editing MainPanel.tsx');
 	});
 
-	it('formats elapsed working duration cleanly', () => {
-		expect(formatWorkingElapsed(0)).toBe('0s');
-		expect(formatWorkingElapsed(12_400)).toBe('12s');
-		expect(formatWorkingElapsed(105_000)).toBe('1m 45s');
-		expect(formatWorkingElapsed(3_720_000)).toBe('1h 2m');
-	});
-
-	it('keeps failed update_focus and checklist tool calls inspectable in activityLogs', () => {
+	it('ignores failed update_focus and checklist tool calls', () => {
 		const logs: LogEntry[] = [
 			makeLog({ id: 'u1', source: 'user', text: 'Run checks' }),
 			makeLog({
@@ -174,7 +186,6 @@ describe('workingState utilities', () => {
 		const state = extractActiveTurnWorkingState(logs, true);
 		expect(state?.focusLabel).toBe('Running lint');
 		expect(state?.taskList).toBeNull();
-		expect(state?.activityLogs.map((l) => l.id)).toEqual(['focus-fail', 'steps-fail']);
 	});
 
 	it('does not let a subagent checklist overwrite the main agent taskList', () => {
@@ -207,10 +218,9 @@ describe('workingState utilities', () => {
 
 		const state = extractActiveTurnWorkingState(logs, true);
 		expect(state?.taskList?.tasks.map((t) => t.content)).toEqual(['Main plan step']);
-		expect(state?.activityLogs.map((l) => l.id)).toEqual(['child-steps']);
 	});
 
-	it('treats tool status "error" the same as "failed" and preserves steered turns', () => {
+	it('treats tool status "error" the same as "failed" and preserves in-flight steers', () => {
 		const logs: LogEntry[] = [
 			makeLog({ id: 'u1', source: 'user', text: 'Ship feature' }),
 			makeLog({
@@ -245,8 +255,84 @@ describe('workingState utilities', () => {
 
 		const state = extractActiveTurnWorkingState(logs, true);
 		expect(state?.taskList?.tasks.map((t) => t.content)).toEqual(['Keep active checklist']);
-		expect(state?.activityLogs.map((l) => l.id)).toEqual(['steps-err']);
-		expect(state?.foldedLogIds.has('steps-ok')).toBe(true);
+	});
+
+	it('keeps parent checklist and focus while a queued steer waits for the parent turn to end', () => {
+		const logs: LogEntry[] = [
+			makeLog({ id: 'u1', source: 'user', text: 'Run migration' }),
+			makeLog({
+				id: 'parent-steps',
+				source: 'tool',
+				text: 'update_steps',
+				metadata: {
+					toolState: {
+						status: 'completed',
+						input: { steps: [{ title: 'Backfill rows', status: 'in_progress' }] },
+					},
+				},
+			}),
+			makeLog({
+				id: 'parent-focus',
+				source: 'tool',
+				text: 'update_focus',
+				metadata: { toolState: { status: 'completed', input: { focus: 'Running backfill' } } },
+			}),
+			makeLog({
+				id: 'queued-steer',
+				source: 'user',
+				text: 'Then verify indexes',
+				steered: true,
+				steerState: 'queued',
+			}),
+		];
+
+		const state = extractActiveTurnWorkingState(logs, true);
+		expect(state?.taskList?.tasks.map((t) => t.content)).toEqual(['Backfill rows']);
+		expect(state?.focusLabel).toBe('Running backfill');
+	});
+
+	it('excludes parent checklist written after a queued steer once the follow-up turn begins', () => {
+		const logs: LogEntry[] = [
+			makeLog({ id: 'u1', source: 'user', text: 'Run migration' }),
+			makeLog({
+				id: 'queued-steer',
+				source: 'user',
+				text: 'Then verify indexes',
+				steered: true,
+				steerState: 'queued',
+			}),
+			// Parent turn kept running after the queued steer and emitted a late checklist before ending.
+			makeLog({
+				id: 'late-parent-steps',
+				source: 'tool',
+				text: 'update_steps',
+				metadata: {
+					toolState: {
+						status: 'completed',
+						input: { steps: [{ title: 'Parent-only step', status: 'completed' }] },
+					},
+				},
+			}),
+			makeLog({
+				id: 'parent-end',
+				source: 'stdout',
+				text: 'Migration done.',
+				turnEnded: true,
+				turnEndedAt: 1_700_000_010_000,
+			} as Partial<LogEntry>),
+			makeLog({
+				id: 'followup-tool',
+				source: 'tool',
+				text: 'run_command',
+				metadata: {
+					toolState: { status: 'running', input: { toolSummary: 'Checking DB indexes' } },
+				},
+			}),
+		];
+
+		const state = extractActiveTurnWorkingState(logs, true);
+		expect(state?.taskList).toBeNull();
+		expect(state?.focusLabel).toBe('Checking DB indexes');
 	});
 
 	it('clears taskList on an empty plan snapshot and ignores subagent tools for fallback focus', () => {
