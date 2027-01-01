@@ -33,6 +33,8 @@ Maestro keeps the current CLI/PTY transport as the default for every agent. **Na
 
 ACP v1 does not define portable mid-turn steering. No provider gains that capability merely by appearing in the ACP catalog.
 
+Antigravity is the one exception, through `agy acp` (used when OMP Workbench is on, the turn is native, local, and not read-only: `antigravityRunsOnAcp()`). A second `session/prompt` steers its running turn. Checked live on agy 1.6.7: the first prompt closes with `end_turn` at once, a running command finishes, a background wait is cancelled, and the second prompt carries the answer. `AcpServerSpawner` reports that early close as `absorbed` and ends the turn on the newest prompt. Add a provider to `steersByAcpPrompt()` only after the same live check. The SDK sidecar and print mode still take no steer.
+
 Hermes, Copilot, and Antigravity native transports currently accept text-only prompts; image-bearing turns fail explicitly or use the current transport before submission. No attachment is silently dropped.
 
 ## Persistent Copilot connections

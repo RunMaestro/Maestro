@@ -17,6 +17,11 @@ import {
 } from '../../../shared/maestro-lib/harness/acp/interactions';
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import type { HarnessControlCapabilities } from '../../../shared/harness-control/types';
+import {
+	STEERING_TURN_FINISHED_DETAIL,
+	type SteeringResultFrame,
+} from '../../../shared/chatSteering';
+import { steersByAcpPrompt } from '../../../shared/maestro-lib/providers/native-control';
 import { warmAcpSessionManager, type WarmAcpLease } from './WarmAcpSessionManager';
 import {
 	ChildNativeTurnBase,
@@ -64,6 +69,10 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	protected readonly translator = new AcpEventTranslator();
 	protected providerSessionId?: string;
 	protected capabilities: HarnessControlCapabilities;
+	/** Sends one `session/prompt` on the open session; unset until the turn's own prompt goes out. */
+	private sendPrompt?: (prompt: acp.ContentBlock[]) => Promise<PromptResponse>;
+	/** The prompt whose answer ends this turn: the turn's own, or the newest steer. */
+	private activePrompt?: Promise<PromptResponse>;
 
 	constructor(
 		ctx: AcpTurnContext,
@@ -74,7 +83,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		this.capabilities = {
 			protocol: 'acp',
 			protocolVersion: '1',
-			steering: 'none',
+			steering: steersByAcpPrompt(config.toolType) ? 'in-turn' : 'none',
 			permissionRequests: true,
 			questions: false,
 			elicitations: false,
@@ -92,13 +101,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 			harnessControl: {
 				closed: this.closed.promise,
 				getCapabilities: () => this.capabilities,
-				steer: async ({ id }) => ({
-					type: 'steering',
-					id,
-					verdict: 'refused',
-					refusal: 'editor-unavailable',
-					detail: 'ACP v1 does not define mid-turn steering.',
-				}),
+				steer: (request) => this.steer(request),
 				interrupt: async () => this.interrupt(),
 				close: async (options) => this.kill(options),
 			},
@@ -149,13 +152,17 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		sessionId: string
 	): Promise<void> {
 		this.promptSent = true;
-		const result: PromptResponse = await connection.agent.request(
-			acpMod.methods.agent.session.prompt,
-			{
-				sessionId,
-				prompt: this.promptContent(),
-			}
-		);
+		this.sendPrompt = (prompt) =>
+			connection.agent.request(acpMod.methods.agent.session.prompt, { sessionId, prompt });
+		this.activePrompt = this.sendPrompt(this.promptContent());
+		// A steer replaces the active prompt, and the agent closes the one it replaced with an
+		// ordinary `end_turn`. Only the newest prompt's answer ends the turn.
+		let awaited: Promise<PromptResponse>;
+		let result: PromptResponse;
+		do {
+			awaited = this.activePrompt;
+			result = await awaited;
+		} while (awaited !== this.activePrompt);
 		this.forwardLine(
 			JSON.stringify({
 				type: 'acp.result',
@@ -165,6 +172,61 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 			})
 		);
 		this.finish(result.stopReason === 'end_turn' || result.stopReason === 'cancelled' ? 0 : 1);
+	}
+
+	/**
+	 * Steer the running turn by sending a second prompt into its session.
+	 *
+	 * ACP v1 defines no steering operation, so this runs only for a provider seen to fold
+	 * the second prompt into the work in flight ({@link steersByAcpPrompt}). agy 1.6.7
+	 * closes the first prompt as soon as the second arrives, lets the running command
+	 * finish (or cancels a background wait), and answers the second. That early close is
+	 * the evidence for `absorbed`.
+	 */
+	private async steer({ id, text }: { id: string; text: string }): Promise<SteeringResultFrame> {
+		if (!steersByAcpPrompt(this.config.toolType)) {
+			return {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: 'editor-unavailable',
+				detail: 'ACP v1 does not define mid-turn steering.',
+			};
+		}
+		const replaced = this.activePrompt;
+		if (!this.sendPrompt || !replaced || this.finished || this.cancelled) {
+			return {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: 'not-running',
+				detail:
+					this.finished || this.cancelled
+						? STEERING_TURN_FINISHED_DETAIL
+						: 'the turn is still starting',
+			};
+		}
+		const steered = this.sendPrompt([{ type: 'text', text }]);
+		// Set before any await, so an answer to the replaced prompt cannot end the turn first.
+		this.activePrompt = steered;
+		const rejection = await Promise.race([
+			replaced.then(() => null),
+			steered.then(
+				() => null,
+				(error: unknown) => ({ error })
+			),
+		]);
+		if (!rejection) return { type: 'steering', id, verdict: 'absorbed' };
+		// The agent turned the steer down and the turn runs on: its own prompt ends it again.
+		if (this.activePrompt === steered) this.activePrompt = replaced;
+		const { error } = rejection;
+		return {
+			type: 'steering',
+			id,
+			verdict: 'refused',
+			refusal: 'editor-unavailable',
+			detail: error instanceof Error ? error.message : String(error),
+		};
 	}
 }
 

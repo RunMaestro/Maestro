@@ -253,6 +253,108 @@ describe('AcpServerSpawner', () => {
 		});
 	});
 
+	describe('steering', () => {
+		/** An agent whose prompts stay open until the test answers them, as agy's do. */
+		class OpenPromptAgent extends FakeAcpAgent {
+			prompts: ClientMessage[] = [];
+			onPrompt?: (index: number) => void;
+			constructor() {
+				super(false);
+				const base = this as unknown as { handle: (msg: ClientMessage) => void };
+				const inherited = base.handle.bind(this);
+				base.handle = (msg) => {
+					if (msg.method !== 'session/prompt') return inherited(msg);
+					this.written.push(msg);
+					this.prompts.push(msg);
+					this.onPrompt?.(this.prompts.length - 1);
+				};
+			}
+			answer(index: number): void {
+				this.send({ id: this.prompts[index].id, result: { stopReason: 'end_turn' } });
+			}
+			say(text: string): void {
+				this.send({
+					method: 'session/update',
+					params: {
+						sessionId: 'acp-session',
+						update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+					},
+				});
+			}
+		}
+
+		async function runningTurn(toolType: ProcessConfig['toolType']) {
+			const agent = new OpenPromptAgent();
+			const h = harness(agent);
+			const exits: number[] = [];
+			h.emitter.on('exit', (_sessionId, code: number) => exits.push(code));
+			h.spawner.spawn(h.config({ toolType, permissionMode: 'full' }));
+			const control = h.processes.get('maestro-acp')!.harnessControl!;
+			await vi.waitFor(() => expect(agent.prompts).toHaveLength(1), { interval: 5 });
+			return { agent, h, exits, control };
+		}
+
+		it('keeps the turn running until the steer is answered', async () => {
+			const { agent, h, exits, control } = await runningTurn('antigravity');
+			// agy closes the running prompt the moment the steer arrives.
+			agent.onPrompt = () => agent.answer(0);
+
+			await expect(control.steer({ id: 'steer-1', text: 'stop there' })).resolves.toEqual({
+				type: 'steering',
+				id: 'steer-1',
+				verdict: 'absorbed',
+			});
+			expect(agent.prompts[1].params).toEqual({
+				sessionId: 'acp-session',
+				prompt: [{ type: 'text', text: 'stop there' }],
+			});
+			expect(exits).toEqual([]);
+
+			agent.say('STEERED');
+			agent.answer(1);
+			await expect(h.exited).resolves.toBe(0);
+			expect(h.data.join('')).toContain('STEERED');
+			expect(exits).toEqual([0]);
+		});
+
+		it('leaves the turn on its own prompt when the agent rejects the steer', async () => {
+			const { agent, h, control } = await runningTurn('antigravity');
+			agent.onPrompt = (index) =>
+				agent.send({ id: agent.prompts[index].id, error: { code: -32600, message: 'busy' } });
+
+			await expect(control.steer({ id: 'steer-1', text: 'stop' })).resolves.toMatchObject({
+				verdict: 'refused',
+			});
+			agent.answer(0);
+			await expect(h.exited).resolves.toBe(0);
+			expect(h.errors).toHaveLength(0);
+		});
+
+		it('sends nothing to a provider not known to steer over ACP', async () => {
+			const { agent, h, control } = await runningTurn('qwen3-coder');
+
+			await expect(control.steer({ id: 'steer-1', text: 'stop' })).resolves.toMatchObject({
+				verdict: 'refused',
+			});
+			expect(control.getCapabilities().steering).toBe('none');
+			expect(agent.prompts).toHaveLength(1);
+			agent.answer(0);
+			await h.exited;
+		});
+
+		it('refuses a steer once the turn has finished', async () => {
+			const { agent, h, control } = await runningTurn('antigravity');
+			agent.answer(0);
+			await h.exited;
+
+			await expect(control.steer({ id: 'steer-1', text: 'late' })).resolves.toMatchObject({
+				verdict: 'refused',
+				refusal: 'not-running',
+			});
+			expect(agent.prompts).toHaveLength(1);
+		});
+	});
+
 	it('uses session/load for an advertised resume capability', async () => {
 		const agent = new FakeAcpAgent(false);
 		const h = harness(agent);
