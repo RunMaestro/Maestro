@@ -2,6 +2,7 @@ import { useEffect, useRef, type Ref } from 'react';
 import type { RemoteAccessDevice, RemoteAccessState } from '../../../shared/remoteDesktopAccess';
 import type { Theme } from '../../types';
 import { MiniBadge } from '../ui/MiniBadge';
+import { ToggleSwitch } from '../ui/ToggleSwitch';
 import {
 	TRANSPORT_ACCESS_LABEL,
 	activeTransport,
@@ -116,6 +117,9 @@ export function ManagePage({
 									onRemovingChange(undefined);
 									void run('revoke-device', { id: device.id });
 								}}
+								onNetworkAccess={(allowed) =>
+									void run('set-network-access', { id: device.id, allowed })
+								}
 							/>
 						))}
 					</ul>
@@ -143,6 +147,7 @@ interface DeviceRowProps {
 	onAskRemove: () => void;
 	onKeep: () => void;
 	onRemove: () => void;
+	onNetworkAccess: (allowed: boolean) => void;
 }
 
 function DeviceRow({
@@ -153,6 +158,7 @@ function DeviceRow({
 	onAskRemove,
 	onKeep,
 	onRemove,
+	onNetworkAccess,
 }: DeviceRowProps) {
 	const keepRef = useRef<HTMLButtonElement>(null);
 	const removeRef = useRef<HTMLButtonElement>(null);
@@ -168,48 +174,72 @@ function DeviceRow({
 
 	return (
 		<li
-			className="flex items-center justify-between gap-3 px-3 py-2 rounded border"
+			className="px-3 py-2 space-y-2 rounded border"
 			style={{ backgroundColor: theme.colors.bgMain, borderColor: theme.colors.border }}
 		>
-			<div className="min-w-0 flex-1">
-				<div className="flex items-center gap-2">
-					<span
-						className="text-sm font-medium truncate"
-						style={{ color: theme.colors.textMain }}
-						title={device.name}
-					>
-						{device.name}
-					</span>
-					{device.purpose === 'federation' && <MiniBadge theme={theme} label="Federation" />}
+			<div className="flex items-center justify-between gap-3">
+				<div className="min-w-0 flex-1">
+					<div className="flex items-center gap-2">
+						<span
+							className="text-sm font-medium truncate"
+							style={{ color: theme.colors.textMain }}
+							title={device.name}
+						>
+							{device.name}
+						</span>
+						{device.purpose === 'federation' && <MiniBadge theme={theme} label="Federation" />}
+					</div>
+					<Text theme={theme} dim>
+						{removing
+							? 'Remove it? It disconnects now and needs a new pairing code to connect again.'
+							: `Paired ${new Date(device.createdAt).toLocaleDateString()}`}
+					</Text>
 				</div>
-				<Text theme={theme} dim>
-					{removing
-						? 'Remove it? It disconnects now and needs a new pairing code to connect again.'
-						: `Paired ${new Date(device.createdAt).toLocaleDateString()}`}
-				</Text>
+				<div className="flex items-center gap-2 shrink-0">
+					{removing ? (
+						<>
+							<ActionButton theme={theme} tone="danger" disabled={pending} onClick={onRemove}>
+								Remove device
+							</ActionButton>
+							<ActionButton theme={theme} ref={keepRef} onClick={onKeep}>
+								Keep
+							</ActionButton>
+						</>
+					) : (
+						<ActionButton
+							theme={theme}
+							ref={removeRef}
+							disabled={pending}
+							aria-label={`Remove ${device.name}`}
+							onClick={onAskRemove}
+						>
+							Remove
+						</ActionButton>
+					)}
+				</div>
 			</div>
-			<div className="flex items-center gap-2 shrink-0">
-				{removing ? (
-					<>
-						<ActionButton theme={theme} tone="danger" disabled={pending} onClick={onRemove}>
-							Remove device
-						</ActionButton>
-						<ActionButton theme={theme} ref={keepRef} onClick={onKeep}>
-							Keep
-						</ActionButton>
-					</>
-				) : (
-					<ActionButton
+			{device.purpose === 'federation' && !removing && (
+				<div
+					className="flex items-center justify-between gap-3 pt-2 border-t"
+					style={{ borderColor: theme.colors.border }}
+				>
+					<div className="min-w-0 flex-1">
+						<Text theme={theme}>Network access</Text>
+						<Text theme={theme} dim>
+							{device.networkAccess
+								? 'Its browser tabs can open what this computer can reach, including servers that only this computer can reach.'
+								: 'Its browser tabs cannot open pages through this computer.'}
+						</Text>
+					</div>
+					<ToggleSwitch
 						theme={theme}
-						ref={removeRef}
+						checked={device.networkAccess === true}
 						disabled={pending}
-						aria-label={`Remove ${device.name}`}
-						onClick={onAskRemove}
-					>
-						Remove
-					</ActionButton>
-				)}
-			</div>
+						ariaLabel={`Network access for ${device.name}`}
+						onChange={onNetworkAccess}
+					/>
+				</div>
+			)}
 		</li>
 	);
 }

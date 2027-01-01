@@ -1114,6 +1114,17 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			});
 		}
 
+		// End the browser tunnels to remote machines, for the same reason.
+		const browserTunnelMod =
+			getLoadedModule<typeof import('../browser-tunnel')>('../browser-tunnel');
+		if (browserTunnelMod) {
+			void browserTunnelMod.disposeBrowserTunnels().catch((error: unknown) => {
+				logger.warn('A browser tunnel may still be running', 'Shutdown', {
+					error: String(error),
+				});
+			});
+		}
+
 		// Flush every open starred tab's transcript to Maestro's own mirror. Done
 		// synchronously (not fire-and-forget) because the process is SIGKILLed
 		// shortly after cleanup - async copies could be cut off. Each copy is

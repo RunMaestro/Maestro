@@ -325,6 +325,8 @@ export interface WebServerCallbacks {
 
 /** Message handler callbacks supplied directly by WebServer rather than CallbackRegistry. */
 type WebServerLocalCallbackKey =
+	| 'getFederationDevices'
+	| 'setFederationDeviceNetworkAccess'
 	| 'getAutoRunState'
 	| 'getLiveSessionInfo'
 	| 'isSessionLive'

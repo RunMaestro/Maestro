@@ -7,7 +7,8 @@ import {
 	type RemoteAccessPayload,
 	type RemoteAccessState,
 } from '../../../shared/remoteDesktopAccess';
-import { PairedDevices } from './paired-devices';
+import { FEDERATION_DEVICE_CONSENT_TIMEOUT_MS } from '../../../shared/federationCommands';
+import { PairedDevices, type PairedDevice } from './paired-devices';
 import { PairingHost } from './host';
 import { DirectTailnetHost, type TailnetListener } from './direct-tailnet';
 import { DirectLanHost } from './direct-lan';
@@ -18,9 +19,13 @@ import { issueInvitation, parseInvitation } from '../discovery/invitation';
 import { httpsOrigin } from '../discovery/types';
 import { tailscaleApplication, tailscaleInstallUrl } from '../discovery/tailscale-command';
 import { GRANT_TTL } from './protocol';
+import { logger } from '../../utils/logger';
 
 const CLOUDFLARED_INSTALL_URL =
 	'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/';
+
+/** How long a question to the owner stays open. Shorter than the CLI waits for its answer. */
+const NETWORK_ACCESS_CONSENT_MS = FEDERATION_DEVICE_CONSENT_TIMEOUT_MS - 10_000;
 
 export interface HostTunnelStatus {
 	installed: boolean;
@@ -88,6 +93,7 @@ export class HostAccess {
 	private focusRequestId?: string;
 	private requestQueue: Array<{ host: PairingHost; id: string }> = [];
 	private prompting = false;
+	private askingNetworkAccess = false;
 	private activePrompt?: { host: PairingHost; id: string; abort: AbortController };
 	private readonly incomingRequest = (host: PairingHost, id: string): void => {
 		if (this.activePrompt?.host === host && this.activePrompt.id === id) return;
@@ -191,6 +197,64 @@ export class HostAccess {
 			options.preferredDirectPort
 		);
 		await this.lan.initialize();
+	}
+	/** The computers paired with this one for Federation, for a caller with no window. */
+	async federationDevices(): Promise<PairedDevice[]> {
+		if (!this.context)
+			throw new Error("Maestro's server is still starting. Try again in a moment.");
+		await this.devices.load();
+		return this.devices
+			.list(this.context.instanceId)
+			.filter((device) => device.purpose === 'federation');
+	}
+	/**
+	 * Change a device's network access for a caller with no window (`maestro-cli`). Turning it off
+	 * just happens. Turning it on waits for a person at this computer: a paired computer runs
+	 * agents here, and an agent can run this command, so the command alone would let the device
+	 * approve itself.
+	 */
+	async setNetworkAccessFromCommand(id: string, allowed: boolean): Promise<PairedDevice> {
+		const device = (await this.federationDevices()).find((entry) => entry.id === id);
+		if (!device) throw new Error('No such paired Federation device.');
+		if (allowed && device.networkAccess !== true) await this.askNetworkAccess(device);
+		return this.applyNetworkAccess(id, allowed);
+	}
+	private async applyNetworkAccess(id: string, allowed: boolean): Promise<PairedDevice> {
+		const device = await this.devices.setNetworkAccess(id, allowed);
+		logger.info(`Network access turned ${allowed ? 'on' : 'off'}`, 'PairedTcp', {
+			device: device.name,
+		});
+		return device;
+	}
+	private async askNetworkAccess(device: PairedDevice): Promise<void> {
+		if (this.askingNetworkAccess)
+			throw new Error('Another request is already open on this computer. Answer that one first.');
+		const parent = this.context?.options.parent?.() ?? this.parent;
+		if (!parent || parent.isDestroyed())
+			throw new Error('Maestro needs an open window on this computer to ask its owner.');
+		this.askingNetworkAccess = true;
+		const abort = new AbortController();
+		const expires = setTimeout(() => abort.abort(), NETWORK_ACCESS_CONSENT_MS);
+		try {
+			const answer = await dialog.showMessageBox(parent, {
+				type: 'question',
+				title: 'Network access request',
+				message: `Allow ${device.name} to open web pages through this computer's network?`,
+				detail:
+					"A command on this computer asked for this. Browser tabs on that computer will reach what this computer can reach, including servers that only this computer can reach. If you didn't start this, choose Keep off.",
+				buttons: ['Keep off', 'Allow'],
+				defaultId: 0,
+				cancelId: 0,
+				noLink: true,
+				signal: abort.signal,
+			});
+			if (abort.signal.aborted) throw new Error('Nobody answered on this computer. It stays off.');
+			if (answer.response !== 1)
+				throw new Error('The owner of this computer chose to keep it off.');
+		} finally {
+			clearTimeout(expires);
+			this.askingNetworkAccess = false;
+		}
 	}
 	/** True when user-consented direct Tailscale/LAN access is enabled and momentarily refreshing (e.g. after sleep). */
 	isTemporarilyUnavailable(): boolean {
@@ -557,7 +621,10 @@ export class HostAccess {
 		else if (action === 'confirm') this.host?.confirm(payload.id ?? '');
 		else if (action === 'revoke') await this.host?.revoke(payload.id ?? '');
 		else if (action === 'revoke-device') await this.devices.revoke(payload.id ?? '');
-		else if (action === 'stop') this.stopTemporary();
+		else if (action === 'set-network-access') {
+			if (typeof payload.allowed !== 'boolean') throw new Error('Say whether to allow it or not.');
+			await this.applyNetworkAccess(payload.id ?? '', payload.allowed);
+		} else if (action === 'stop') this.stopTemporary();
 		else if (['update-check', 'update-download', 'update-install'].includes(action)) {
 			const { connectionUpdateAction } = await import('../../auto-updater');
 			this.updateStatus = await connectionUpdateAction(action.slice(7));

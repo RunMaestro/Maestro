@@ -1576,6 +1576,8 @@ export interface Session {
 	 * and can be promoted to a long-lasting agent at any time.
 	 */
 	sessionKind?: 'agent' | 'conversation';
+	/** Browser tabs load through the machine the agent runs on. Unset means on; only `false` is stored. */
+	remoteBrowserTunnel?: boolean;
 	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
 	archivedAt?: number;
 	/** Browser-only marker. Main restores omitted content on every partial save. */
