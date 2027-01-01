@@ -25,6 +25,7 @@ import {
 	getCueRunTotals,
 	getCueRunTotalsByDay,
 	getCueRunIntervals,
+	getCuePipelineFirstRunDays,
 } from '../../../main/cue/cue-db';
 // After the helpers import: the hoisted mock factory above reads it.
 import Database from 'better-sqlite3';
@@ -67,6 +68,53 @@ describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
 		vi.setSystemTime(BASE_MS);
 		closeCueDb();
 		initCueDb(undefined, ':memory:');
+	});
+
+	it('reports the first day each named pipeline ran, and omits one that never did', () => {
+		const run = (
+			id: string,
+			pipelineId: string | null,
+			createdAt: number,
+			sessionId = 'agent-1'
+		) => {
+			vi.setSystemTime(createdAt);
+			recordCueEvent({
+				id,
+				type: 'time.heartbeat',
+				triggerName: 'trigger',
+				sessionId,
+				subscriptionName: 'sub',
+				status: 'running',
+				pipelineId,
+			});
+		};
+		run('late', 'Digest', BASE_MS + 5 * 86_400_000);
+		run('early', 'Digest', BASE_MS);
+		run('other', 'Not asked', BASE_MS);
+		const on = (subscription: string, ...sessionIds: string[]) => ({ subscription, sessionIds });
+		const dayOf = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+
+		expect(
+			getCuePipelineFirstRunDays(
+				new Map([
+					['Digest', [on('digest-1', 'agent-1')]],
+					['Never ran', [on('never-1', 'agent-1')]],
+				])
+			)
+		).toEqual(new Map([['Digest', dayOf(BASE_MS)]]));
+
+		// Recorded with usage stats off: no pipeline, so the subscription decides,
+		// and only on its own agents, whoever else the query names.
+		run('unnamed', null, BASE_MS - 3 * 86_400_000);
+		run('elsewhere', null, BASE_MS - 9 * 86_400_000, 'agent-2');
+		expect(
+			getCuePipelineFirstRunDays(
+				new Map([
+					['Digest', [on('sub', 'agent-1')]],
+					['Fan out', [on('other-sub', 'agent-2')]],
+				])
+			)
+		).toEqual(new Map([['Digest', dayOf(BASE_MS - 3 * 86_400_000)]]));
 	});
 
 	afterEach(() => {

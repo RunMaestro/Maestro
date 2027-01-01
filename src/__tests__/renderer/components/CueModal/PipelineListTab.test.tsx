@@ -321,9 +321,35 @@ describe('PipelineListTab', () => {
 		expect(screen.queryByText('Daily Digest')).not.toBeInTheDocument();
 	});
 
-	// The default sort exists so the rows a human must act on are not buried
+	// The pipeline someone just built is the one they are debugging, so it must
+	// not sit under 49 older ones. One the engine has not dated yet is newer still.
+	it('sorts the most recently created pipeline first by default', () => {
+		const names = ['Alpha Old', 'Beta New', 'Gamma Undated'];
+		renderList({
+			pipelines: names.map((name) => makePipeline(name)),
+			graphSessions: [
+				{
+					...graphFor(
+						's1',
+						'rc',
+						names.map((name) => ({ name }))
+					),
+					pipelineFirstSeenAt: { 'Alpha Old': 1_000, 'Beta New': 2_000 },
+				},
+			] as CueGraphSession[],
+		});
+		expect(
+			screen.getAllByTestId(/^pipeline-list-row-/).map((row) => row.getAttribute('data-testid'))
+		).toEqual([
+			'pipeline-list-row-Gamma Undated',
+			'pipeline-list-row-Beta New',
+			'pipeline-list-row-Alpha Old',
+		]);
+	});
+
+	// The Health sort exists so the rows a human must act on are not buried
 	// under a couple dozen healthy ones.
-	it('sorts problems above healthy pipelines by default', () => {
+	it('sorts problems above healthy pipelines by health', () => {
 		const broken: CuePipeline = {
 			id: 'broken',
 			name: 'Zebra Broken',
@@ -335,6 +361,9 @@ describe('PipelineListTab', () => {
 			pipelines: [makePipeline('Alpha Healthy'), broken],
 			activityLog: [makeRun({ subscriptionName: 'Alpha Healthy' })],
 		});
+		fireEvent.click(
+			within(screen.getByTestId('pipeline-list-sort')).getByTestId('pipeline-list-sort-health')
+		);
 		const rows = screen.getAllByTestId(/^pipeline-list-row-/);
 		expect(rows[0]).toHaveAttribute('data-testid', 'pipeline-list-row-broken');
 	});

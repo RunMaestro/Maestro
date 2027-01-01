@@ -50,6 +50,7 @@ import {
 	type CuePipelineHealthStatus,
 } from '../../../shared/cue-pipeline-summary';
 import {
+	compareNewestPipelineFirst,
 	summarizePipelineSuspension,
 	type CuePipelineSuspension,
 	type PipelineSuspensionAgent,
@@ -120,10 +121,10 @@ interface AgentSectionInfo {
 }
 
 type StatusFilter = 'all' | 'attention' | 'running' | 'quiet';
-type SortMode = 'health' | 'name' | 'recent';
+type SortMode = 'newest' | 'health' | 'name' | 'recent';
 type GroupMode = 'none' | 'agent' | 'group';
 
-/** Sort weight - lower sorts first, so the rows that need a human come first. */
+/** Health sort weight - lower sorts first, so the rows that need a human come first. */
 const HEALTH_RANK: Record<CuePipelineHealthStatus, number> = {
 	invalid: 0,
 	failing: 1,
@@ -176,7 +177,7 @@ interface PipelineRow {
 	triggerSubs: string[];
 	/** Lowercased haystack for the search box. */
 	haystack: string;
-	/** Owner, owner's group, and on/off state; null when no member is on disk yet. */
+	/** Owner, owner's group, on/off state, and age; null when no member is on disk yet. */
 	suspension: CuePipelineSuspension | null;
 }
 
@@ -256,7 +257,7 @@ export function PipelineListTab({
 }: PipelineListTabProps) {
 	const [query, setQuery] = useState('');
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-	const [sortMode, setSortMode] = useState<SortMode>('health');
+	const [sortMode, setSortMode] = useState<SortMode>('newest');
 	// Opened for one agent: start grouped by agent, so its section is there to land on.
 	const [groupMode, setGroupMode] = useState<GroupMode>(() => (focusAgent ? 'agent' : 'none'));
 
@@ -506,6 +507,13 @@ export function PipelineListTab({
 			compareNamesIgnoringEmojis(a.pipeline.name, b.pipeline.name);
 		return [...filtered].sort((a, b) => {
 			if (sortMode === 'name') return byName(a, b);
+			if (sortMode === 'newest') {
+				const age = ({ pipeline, suspension }: PipelineRow) => ({
+					name: pipeline.name,
+					firstSeenAt: suspension?.firstSeenAt ?? null,
+				});
+				return compareNewestPipelineFirst(age(a), age(b));
+			}
 			if (sortMode === 'recent') {
 				// Never-run pipelines sink to the bottom rather than sorting as
 				// "epoch", which would put them above everything that has run.
@@ -662,7 +670,8 @@ export function PipelineListTab({
 						value={sortMode}
 						onChange={setSortMode}
 						options={[
-							{ value: 'health', label: 'Health' },
+							{ value: 'newest', label: 'Newest', title: 'Most recently created first' },
+							{ value: 'health', label: 'Health', title: 'Worst first' },
 							{ value: 'name', label: 'Name' },
 							{ value: 'recent', label: 'Last run' },
 						]}

@@ -2,13 +2,16 @@ import type { CueFailureStreak } from '../../shared/cue/failure-streak';
 import { withoutPerRootCueSettings } from '../../shared/cue/contracts';
 import { fanOutTargetIds } from '../../shared/cue/fan-out-targets';
 import { isForeignSubscription } from '../../shared/cue/foreign-subscriptions';
+import { pipelineKeyForSubscription } from '../../shared/cue/subscription-id';
 import {
 	DEFAULT_CUE_SETTINGS,
 	type CueConfig,
 	type CueGraphSession,
 	type CueSessionStatus,
 	type CueSettings,
+	type CueSubscription,
 } from './cue-types';
+import type { PipelineFirstSeen } from './cue-pipeline-first-seen';
 import {
 	countActiveSubscriptions,
 	isSubscriptionParticipant,
@@ -28,6 +31,8 @@ export interface CueQueryServiceDeps {
 	/** Current failure streaks for one agent. Optional so older test doubles still build. */
 	getFailureStreaks?: (sessionId: string) => CueFailureStreak[];
 	loadConfigForProjectRoot: (projectRoot: string) => CueConfig | null;
+	/** When each pipeline was first seen. Omit to leave the dates off the graph. */
+	loadPipelineFirstSeen?: () => PipelineFirstSeen;
 }
 
 export interface CueQueryService {
@@ -145,6 +150,17 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 			// the pipeline editor builds editable pipelines from this data, and
 			// a foreign subscription must never be edited or re-owned here.
 			const knownAgentIds = new Set(allSessions.map((s) => s.id));
+			const firstSeen = deps.loadPipelineFirstSeen?.();
+			const withFirstSeen = (subscriptions: CueSubscription[]) => {
+				if (!firstSeen) return { subscriptions };
+				const names = new Set(subscriptions.map(pipelineKeyForSubscription));
+				return {
+					subscriptions,
+					pipelineFirstSeenAt: Object.fromEntries(
+						Array.from(firstSeen).filter(([name]) => names.has(name))
+					),
+				};
+			};
 			const isLocalParticipant = (
 				sub: CueConfig['subscriptions'][number],
 				sessionId: string,
@@ -168,8 +184,10 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 					// targets must appear here so the dashboard can surface each
 					// participating agent with Status=Active and a Run Now button -
 					// otherwise a 1-trigger → N-agents pipeline shows only the owner.
-					subscriptions: state.config.subscriptions.filter((sub) =>
-						isLocalParticipant(sub, sessionId, session.name)
+					...withFirstSeen(
+						state.config.subscriptions.filter((sub) =>
+							isLocalParticipant(sub, sessionId, session.name)
+						)
 					),
 				});
 			}
@@ -183,8 +201,8 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 					sessionId: session.id,
 					sessionName: session.name,
 					toolType: session.toolType,
-					subscriptions: config.subscriptions.filter((sub) =>
-						isLocalParticipant(sub, session.id, session.name)
+					...withFirstSeen(
+						config.subscriptions.filter((sub) => isLocalParticipant(sub, session.id, session.name))
 					),
 				});
 			}
