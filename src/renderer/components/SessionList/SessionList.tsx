@@ -36,6 +36,8 @@ import {
 	MonitorDown,
 	Unlink2,
 	MessageCircle,
+	Copy,
+	Check,
 } from 'lucide-react';
 import { openOrCreateQuickChat } from '../../utils/quickChat';
 import { GhostIconButton } from '../ui/GhostIconButton';
@@ -2441,6 +2443,55 @@ function SessionListInner(props: SessionListProps) {
 
 	const statusIconClass = leftSidebarOpen ? HEADER_ICON_CLASS : STATUS_CELL_CLASS;
 
+	const [liveUrlCopied, setLiveUrlCopied] = useState(false);
+	const liveUrlCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	useEffect(() => {
+		return () => {
+			if (liveUrlCopiedTimerRef.current) {
+				clearTimeout(liveUrlCopiedTimerRef.current);
+			}
+		};
+	}, []);
+
+	const handleQuickCopyLiveUrl = useCallback(async () => {
+		if (!isLiveMode) return;
+		try {
+			const [liveNamedTunnel, liveStableLink, liveTunnelStatus] = await Promise.all([
+				namedTunnel
+					? Promise.resolve(namedTunnel)
+					: (window.maestro?.tunnel?.getNamedTunnel?.().catch(() => null) ?? Promise.resolve(null)),
+				stableLink
+					? Promise.resolve(stableLink)
+					: (window.maestro?.tunnel?.getStableLink?.().catch(() => null) ?? Promise.resolve(null)),
+				tunnelUrl
+					? Promise.resolve({ isRunning: true, url: tunnelUrl })
+					: (window.maestro?.tunnel?.getStatus?.().catch(() => null) ?? Promise.resolve(null)),
+			]);
+
+			const preferredUrl =
+				liveStableLink?.url && !liveNamedTunnel
+					? liveStableLink.url
+					: liveTunnelStatus?.isRunning && liveTunnelStatus.url
+						? liveTunnelStatus.url
+						: webInterfaceUrl;
+
+			if (!preferredUrl) return;
+			const ok = await safeClipboardWrite(preferredUrl);
+			if (ok) {
+				setLiveUrlCopied(true);
+				if (liveUrlCopiedTimerRef.current) {
+					clearTimeout(liveUrlCopiedTimerRef.current);
+				}
+				liveUrlCopiedTimerRef.current = setTimeout(() => {
+					setLiveUrlCopied(false);
+				}, 1800);
+			}
+		} catch {
+			// Best-effort clipboard copy.
+		}
+	}, [isLiveMode, namedTunnel, stableLink, tunnelUrl, webInterfaceUrl]);
+
 	// The LIVE toggle and its overlay, drawn in the header or in the collapsed
 	// rail's status strip. Hidden in the web-desktop bundle, where toggling it would kill the
 	// webserver the user's browser is currently connected to.
@@ -2448,8 +2499,8 @@ function SessionListInner(props: SessionListProps) {
 		<div
 			className={
 				studio
-					? 'ml-2 relative z-10'
-					: `relative flex ${leftSidebarOpen ? 'shrink-0' : 'min-w-0 flex-1'}`
+					? 'ml-2 relative z-10 flex items-center gap-1'
+					: `relative flex items-center gap-1 ${leftSidebarOpen ? 'shrink-0' : 'min-w-0 flex-1'}`
 			}
 			ref={liveOverlayRef}
 			data-tour="remote-control"
@@ -2496,6 +2547,30 @@ function SessionListInner(props: SessionListProps) {
 				)}
 				{studio && headerForm.liveLabel && (isLiveMode ? 'Live' : 'Web')}
 			</button>
+
+			{isLiveMode && leftSidebarOpen && (
+				<button
+					type="button"
+					onClick={(e) => {
+						e.stopPropagation();
+						void handleQuickCopyLiveUrl();
+					}}
+					className={
+						studio
+							? 'flex items-center justify-center self-stretch px-1.5 rounded bg-green-500/20 text-green-500 hover:bg-green-500/30 transition-colors'
+							: 'flex items-center justify-center self-stretch px-1.5 rounded bg-green-500/20 text-green-500 hover:bg-green-500/30 transition-colors'
+					}
+					title={liveUrlCopied ? 'Copied Live URL!' : 'Copy Live URL'}
+					aria-label="Copy Live URL"
+					data-testid="live-copy-url-btn"
+				>
+					{liveUrlCopied ? (
+						<Check className="w-3.5 h-3.5" strokeWidth={2.2} />
+					) : (
+						<Copy className="w-3.5 h-3.5" strokeWidth={2} />
+					)}
+				</button>
+			)}
 
 			{/* LIVE Overlay with URL and QR Code */}
 			{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
