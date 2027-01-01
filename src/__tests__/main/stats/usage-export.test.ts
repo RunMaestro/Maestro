@@ -395,7 +395,7 @@ describe('usageExportToCsvFiles', () => {
 		expect(header).toBe(
 			'date,interactiveCount,interactiveDurationMs,autoRunCount,autoRunDurationMs,autoDriveCount,autoDriveDurationMs,cueCount,cueDurationMs'
 		);
-		expect(row).toBe('"2026-09-10","4","4000","2","6000","1","500"');
+		expect(row).toBe('"2026-09-10","4","4000","2","6000","0","0","1","500"');
 	});
 
 	it('adds Cue, Cue stats and token files when that data was collected', () => {
