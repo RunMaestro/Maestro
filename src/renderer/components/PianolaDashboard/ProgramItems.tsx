@@ -97,7 +97,11 @@ export function AskCard({ ask, theme, onOpen }: { ask: AskRow; theme: Theme; onO
 			);
 	};
 	return (
-		<article className="pnl-card" aria-labelledby={detailId}>
+		<article
+			className="pnl-card"
+			data-severity={urgent ? 'bad' : 'warn'}
+			aria-labelledby={detailId}
+		>
 			<div className="pnl-card-head">
 				<Kind tone={urgent ? 'bad' : 'warn'} icon={Flag}>
 					{urgent ? 'Urgent decision' : 'Decision'}
@@ -107,12 +111,16 @@ export function AskCard({ ask, theme, onOpen }: { ask: AskRow; theme: Theme; onO
 				<span className="pnl-meta">{formatRelativeTime(ask.since)}</span>
 			</div>
 			<div id={detailId}>
-				<div className="font-medium">{ask.title}</div>
-				{ask.detail && <AskText text={ask.detail} theme={theme} />}
-				{ask.requestedAction && (
-					<div className="mt-1">
-						<span className="pnl-soft">Suggested:</span>
-						<AskText text={ask.requestedAction} theme={theme} />
+				<div className="pnl-ask">{ask.title}</div>
+				{(ask.detail || ask.requestedAction) && (
+					<div className="pnl-well">
+						{ask.detail && <AskText text={ask.detail} theme={theme} />}
+						{ask.requestedAction && (
+							<div className="mt-2 pt-2 border-t border-[var(--pnl-line)]">
+								<span className="pnl-meta block">Suggested action</span>
+								<AskText text={ask.requestedAction} theme={theme} />
+							</div>
+						)}
 					</div>
 				)}
 			</div>
@@ -232,7 +240,7 @@ export function StuckTaskCard({ task, onOpen }: { task: StuckTaskRow; onOpen: Op
 		</PnlButton>
 	);
 	return (
-		<article className="pnl-card" aria-labelledby={titleId}>
+		<article className="pnl-card" data-severity={failed ? 'bad' : 'warn'} aria-labelledby={titleId}>
 			<div className="pnl-card-head">
 				{failed ? (
 					<Kind tone="bad" icon={XCircle}>

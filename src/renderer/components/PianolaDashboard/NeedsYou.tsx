@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
 	AlertTriangle,
+	ChevronRight,
 	HelpCircle,
 	KeyRound,
 	MailWarning,
@@ -23,7 +24,7 @@ import { useNotificationStore } from '../../stores/notificationStore';
 import { enqueuePromptForTab } from '../../services/queuedPrompt';
 import { isImeComposing } from '../../utils/ime';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { ConfirmRow, FailureNotice, Kind, Notice, PnlButton, Section } from './controls';
+import { ConfirmRow, Dot, FailureNotice, Kind, Notice, PnlButton, Section } from './controls';
 import type { Theme } from '../../types';
 import type { BriefingEntry } from './briefing';
 import type {
@@ -187,7 +188,13 @@ function QuestionCard({
 	const long = body.length > LONG_TEXT;
 
 	return (
-		<article ref={cardRef} tabIndex={-1} className="pnl-card" aria-labelledby={textId}>
+		<article
+			ref={cardRef}
+			tabIndex={-1}
+			className="pnl-card"
+			data-severity={highRisk || earlierReply?.fate === 'refused' ? 'bad' : 'warn'}
+			aria-labelledby={textId}
+		>
 			<div className="pnl-card-head">
 				{highRisk ? (
 					<Kind tone="bad" icon={ShieldAlert}>
@@ -200,9 +207,9 @@ function QuestionCard({
 				) : (
 					<Kind tone="warn" icon={HelpCircle}>
 						{question.record.drive?.stuck
-							? 'Got stuck'
+							? 'Needs unblock'
 							: question.record.classification.kind === 'none'
-								? 'Left to you'
+								? 'Needs decision'
 								: 'Question'}
 					</Kind>
 				)}
@@ -215,18 +222,24 @@ function QuestionCard({
 					{question.ask}
 				</p>
 			)}
-			<div
-				id={long && question.ask ? undefined : textId}
-				className="pnl-quote"
-				data-clamped={(long && !expanded) || undefined}
-			>
-				{body}
+			<div className="pnl-well">
+				<div
+					id={long && question.ask ? undefined : textId}
+					className="pnl-quote"
+					data-clamped={(long && !expanded) || undefined}
+				>
+					{body}
+				</div>
+				{long && (
+					<PnlButton
+						kind="quiet"
+						className="mt-1 -ml-2"
+						onClick={() => setExpanded((value) => !value)}
+					>
+						{expanded ? 'Show less' : 'Show full message'}
+					</PnlButton>
+				)}
 			</div>
-			{long && (
-				<PnlButton kind="quiet" onClick={() => setExpanded((value) => !value)}>
-					{expanded ? 'Show less' : 'Show all of it'}
-				</PnlButton>
-			)}
 			{earlierReply && (
 				<div className="mt-3">
 					<Notice
@@ -428,7 +441,7 @@ function StoppedCard({
 			'Nothing is judged meanwhile. Your rules still answer, and every other question comes to you.'
 		);
 	return (
-		<article className="pnl-card" aria-labelledby={textId}>
+		<article className="pnl-card" data-severity="bad" aria-labelledby={textId}>
 			<div className="pnl-card-head">
 				<Kind tone="bad" icon={first.signedOut ? KeyRound : AlertTriangle}>
 					{first.signedOut ? 'Signed out' : 'Stopped'}
@@ -436,7 +449,7 @@ function StoppedCard({
 				<strong>{first.signedOut ? first.provider : first.agentName}</strong>
 				<span className="pnl-meta">{formatRelativeTime(first.since)}</span>
 			</div>
-			<div id={textId} className="pnl-quote">
+			<div id={textId} className="pnl-well pnl-quote">
 				{lines.join(' ')}
 			</div>
 			<div className="pnl-actions mt-3">
@@ -487,15 +500,15 @@ function UnaccountedCard({
 	const { busy, error, run } = usePianolaAction();
 	const textId = useId();
 	return (
-		<article className="pnl-card" aria-labelledby={textId}>
+		<article className="pnl-card" data-severity="bad" aria-labelledby={textId}>
 			<div className="pnl-card-head">
 				<Kind tone="bad" icon={ShieldAlert}>
-					Check what happened
+					Verify high-risk turn
 				</Kind>
 				<strong>{agentName}</strong>
 				<span className="pnl-meta">{formatRelativeTime(since)}</span>
 			</div>
-			<div id={textId} className="pnl-quote">
+			<div id={textId} className="pnl-well pnl-quote">
 				{text}
 			</div>
 			<p className="pnl-soft mt-2">
@@ -539,14 +552,14 @@ function PromptCard({
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
 	return (
-		<article className="pnl-card">
+		<article className="pnl-card" data-severity="warn">
 			<div className="pnl-card-head">
 				<Kind tone="warn" icon={HelpCircle}>
-					In its chat
+					Answer in agent chat
 				</Kind>
 				<strong>{prompt.agentName}</strong>
 			</div>
-			<div className="pnl-quote">{prompt.text}</div>
+			<div className="pnl-well pnl-quote">{prompt.text}</div>
 			<div className="pnl-actions mt-3">
 				<PnlButton kind="primary" onClick={() => onOpen(prompt.agentId, prompt.tabId)}>
 					Open chat
@@ -707,9 +720,39 @@ export function NeedsYou({
 				entry.type === 'question' && !!entry.question.unrecorded
 		)
 		.map((entry) => entry.question.id);
+	const entryBadge = (entry: BriefingEntry): { tone: 'bad' | 'warn'; label: string } => {
+		switch (entry.type) {
+			case 'stopped':
+				return {
+					tone: 'bad',
+					label: entry.stoppage.chats[0]?.signedOut ? 'Signed out' : 'Stopped',
+				};
+			case 'unaccounted':
+				return { tone: 'bad', label: 'High risk' };
+			case 'question':
+				return entry.question.highRisk
+					? { tone: 'bad', label: 'High risk' }
+					: entry.question.earlierReply?.fate === 'refused'
+						? { tone: 'bad', label: 'Not delivered' }
+						: { tone: 'warn', label: 'Decision' };
+			case 'ask':
+				return entry.ask.severity === 'critical' || entry.ask.severity === 'high'
+					? { tone: 'bad', label: 'Urgent' }
+					: { tone: 'warn', label: 'Decision' };
+			case 'task':
+				return entry.task.kind === 'failed'
+					? { tone: 'bad', label: 'Failed' }
+					: { tone: 'warn', label: 'Review' };
+			case 'prompt':
+				return { tone: 'warn', label: 'In chat' };
+			case 'approval':
+				return { tone: 'warn', label: 'Approval' };
+		}
+	};
+
 	return (
 		<Section
-			title="Only you"
+			title={`Needs your decision (${entries.length})`}
 			action={
 				<div className="pnl-actions">
 					{entries.length > 1 && (
@@ -729,28 +772,41 @@ export function NeedsYou({
 			}
 		>
 			<ul className="pnl-only" onKeyDown={onInboxKeyDown}>
-				{entries.map((entry) => (
-					<li
-						key={entry.key}
-						tabIndex={-1}
-						ref={(el) => {
-							if (el) itemRefs.current.set(entry.key, el);
-							else itemRefs.current.delete(entry.key);
-						}}
-					>
-						{entry.key === open ? (
-							card(entry)
-						) : (
-							<button type="button" className="pnl-line" onClick={() => selectEntry(entry.key)}>
-								<strong>{entry.name}</strong>
-								<span>{entry.line}</span>
-								{entry.since > 0 && (
-									<span className="pnl-meta">{formatRelativeTime(entry.since)}</span>
-								)}
-							</button>
-						)}
-					</li>
-				))}
+				{entries.map((entry) => {
+					const badge = entryBadge(entry);
+					return (
+						<li
+							key={entry.key}
+							tabIndex={-1}
+							ref={(el) => {
+								if (el) itemRefs.current.set(entry.key, el);
+								else itemRefs.current.delete(entry.key);
+							}}
+						>
+							{entry.key === open ? (
+								card(entry)
+							) : (
+								<button
+									type="button"
+									className="pnl-line"
+									data-tone={badge.tone}
+									onClick={() => selectEntry(entry.key)}
+								>
+									<Dot tone={badge.tone} />
+									<span className="pnl-pill" data-tone={badge.tone}>
+										{badge.label}
+									</span>
+									<strong>{entry.name}</strong>
+									<span>{entry.line}</span>
+									{entry.since > 0 && (
+										<span className="pnl-meta">{formatRelativeTime(entry.since)}</span>
+									)}
+									<ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" aria-hidden="true" />
+								</button>
+							)}
+						</li>
+					);
+				})}
 			</ul>
 		</Section>
 	);

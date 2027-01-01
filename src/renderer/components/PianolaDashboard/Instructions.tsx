@@ -345,7 +345,7 @@ export function Instructions({
 				<SavedField
 					label="Instructions for all of Maestro"
 					saved={everywhere}
-					rows={5}
+					rows={6}
 					placeholder="If you recommend one, take it. Leave texts for customers to me."
 					disabled={!canEdit}
 					showPresets
