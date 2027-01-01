@@ -1,5 +1,6 @@
 import { useRef, useCallback } from 'react';
 import type { Session } from '../../types';
+import { useNavHistoryStore } from '../../stores/navHistoryStore';
 
 // Kind of tab a navigation entry points at. Mirrors UnifiedTabRef['type'].
 export type NavTabKind = 'ai' | 'file' | 'terminal' | 'browser';
@@ -102,6 +103,9 @@ export function useNavigationHistory() {
 
 		// Clear forward stack - new navigation creates a new branch
 		forwardStackRef.current = [];
+		useNavHistoryStore
+			.getState()
+			.syncState(historyRef.current.length > 0, forwardStackRef.current.length > 0);
 	}, []);
 
 	/**
@@ -131,6 +135,9 @@ export function useNavigationHistory() {
 	const navigateBack = useCallback((canUse?: NavEntryUsable): NavHistoryEntry | null => {
 		const entry = popUsable(historyRef.current, canUse);
 		if (!entry) {
+			useNavHistoryStore
+				.getState()
+				.syncState(historyRef.current.length > 0, forwardStackRef.current.length > 0);
 			return null;
 		}
 
@@ -142,6 +149,9 @@ export function useNavigationHistory() {
 		}
 
 		currentRef.current = entry;
+		useNavHistoryStore
+			.getState()
+			.syncState(historyRef.current.length > 0, forwardStackRef.current.length > 0);
 
 		// Reset flag after a tick to allow the navigation to complete
 		setTimeout(() => {
@@ -159,6 +169,9 @@ export function useNavigationHistory() {
 	const navigateForward = useCallback((canUse?: NavEntryUsable): NavHistoryEntry | null => {
 		const entry = popUsable(forwardStackRef.current, canUse);
 		if (!entry) {
+			useNavHistoryStore
+				.getState()
+				.syncState(historyRef.current.length > 0, forwardStackRef.current.length > 0);
 			return null;
 		}
 
@@ -170,6 +183,9 @@ export function useNavigationHistory() {
 		}
 
 		currentRef.current = entry;
+		useNavHistoryStore
+			.getState()
+			.syncState(historyRef.current.length > 0, forwardStackRef.current.length > 0);
 
 		// Reset flag after a tick to allow the navigation to complete
 		setTimeout(() => {
@@ -200,6 +216,7 @@ export function useNavigationHistory() {
 		historyRef.current = [];
 		forwardStackRef.current = [];
 		currentRef.current = null;
+		useNavHistoryStore.getState().syncState(false, false);
 	}, []);
 
 	/**
