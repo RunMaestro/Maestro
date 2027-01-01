@@ -343,7 +343,7 @@ describe('app-lifecycle/quit-handler', () => {
 
 			expect(other.browserWindow.webContents.send).toHaveBeenCalledWith('app:quitQueueHold', true);
 			expect(setter.browserWindow.webContents.send).not.toHaveBeenCalled();
-			expect(ipcHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
 		});
 	});
 
