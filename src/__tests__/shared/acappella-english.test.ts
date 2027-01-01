@@ -8,37 +8,22 @@
 import { describe, expect, it } from 'vitest';
 
 import { isClearlyEnglish, isPlainlyForeign } from '../../shared/acappella/english';
-import { FARSI_LINES } from '../../../scripts/acappella-farsi-lines';
 
 const NAMES = ['Backend', 'Docs', 'Auth', 'Jobs'];
-const LINES = Object.values(FARSI_LINES).flatMap((line) => [
-	line.farsi,
-	line.latin,
-	...(line.answer ? [line.answer.farsi, line.answer.latin] : []),
-]);
 
 describe('isClearlyEnglish', () => {
-	it.each(LINES)('keeps Farsi from the live model: %s', (line) => {
-		expect(isClearlyEnglish(line, NAMES)).toBe(false);
-	});
-
 	it.each([
-		'backend ro bezan',
-		// Nearly all of it is English, and one word is enough.
-		'can you please tell them that this one is kheili better now',
-		'please ino befrest be Docs',
-		'can you tell Backend ke test ha ro run kone',
-		'to backend test run kon',
-		'man in ro mikham',
 		'Que hora es en Madrid',
+		'Dile a Backend que ejecute las pruebas',
 		'Was ist das hier',
-		'سلام',
-		'run the tests روی backend',
-	])('keeps a mixed line or another language from it: %s', (line) => {
+		'Lance les tests sur Backend',
+		'\u30c6\u30b9\u30c8\u3092\u5b9f\u884c\u3057\u3066',
+		'please tell Backend \u30c6\u30b9\u30c8 now',
+	])('keeps another language, or a mixed line, from the live model: %s', (line) => {
 		expect(isClearlyEnglish(line, NAMES)).toBe(false);
 	});
 
-	it.each(['Backend', 'ok', 'in to be do', 'npm eslint vitest', '12 34', ''])(
+	it.each(['Backend', 'npm eslint vitest', '12 34', ''])(
 		'takes a line in doubt for not English: "%s"',
 		(line) => {
 			expect(isClearlyEnglish(line, NAMES)).toBe(false);
@@ -47,6 +32,7 @@ describe('isClearlyEnglish', () => {
 
 	it.each([
 		'Yes',
+		'ok',
 		'Thanks. Good work today.',
 		'The login fix is on the cobalt branch, just so you know.',
 		'Which branch was that again?',
@@ -65,16 +51,14 @@ describe('isClearlyEnglish', () => {
 	});
 
 	it('does not let a name decide, in either direction', () => {
-		expect(isClearlyEnglish('Tell Salam to look at this', ['Salam'])).toBe(true);
-		expect(isClearlyEnglish('The Next One kojast', ['The Next One'])).toBe(false);
+		expect(isClearlyEnglish('Tell Mercurio to look at this', ['Mercurio'])).toBe(true);
+		expect(isClearlyEnglish('The Next One funciona bien', ['The Next One'])).toBe(false);
 	});
 });
 
 describe('isPlainlyForeign', () => {
-	it('knows another script and Farsi in Latin letters, and leaves short answers alone', () => {
-		expect(isPlainlyForeign('فرستادم به Backend.')).toBe(true);
-		expect(isPlainlyForeign('Ferestadam, alan dare ejra mishe.')).toBe(true);
+	it('knows another script, and leaves short answers alone', () => {
+		expect(isPlainlyForeign('Backend \u306b\u9001\u308a\u307e\u3057\u305f')).toBe(true);
 		expect(isPlainlyForeign('Cobalt.')).toBe(false);
-		expect(isPlainlyForeign('Pineapple.')).toBe(false);
 	});
 });

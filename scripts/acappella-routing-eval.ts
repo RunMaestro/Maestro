@@ -25,7 +25,6 @@
  *
  *   npm run acappella:eval                     # the Conductor-agent Brain
  *   npm run acappella:eval -- --brain anthropic
- *   npm run acappella:eval -- --brain openai --lines farsi   # or: latin, the same in Latin letters
  *   npm run acappella:eval -- --brain openai --model gpt-6-luna
  *   npm run acappella:eval -- --agent-type codex
  *   npm run acappella:eval -- --brain local --model-path /path/to/qwen3.gguf
@@ -80,7 +79,6 @@ import {
 	type RouteDecision,
 	type RouteTabAction,
 } from '../src/shared/acappella/route-decision';
-import { FARSI_LINES } from './acappella-farsi-lines';
 
 // ---------------------------------------------------------------------------
 // The fixture roster
@@ -390,12 +388,8 @@ const CASES: EvalCase[] = [
 
 type BrainKey = 'agent' | 'anthropic' | 'openai' | 'local';
 
-type LineSet = 'english' | 'farsi' | 'latin';
-
 interface Options {
 	brain: BrainKey;
-	/** The language of the lines. What is expected of them is the same. */
-	lines: LineSet;
 	agentType: string;
 	cwd: string;
 	modelPath?: string;
@@ -590,24 +584,6 @@ interface CaseResult {
 	note?: string;
 }
 
-/** The cases, said in another language. One with no translation is left out. */
-function casesIn(lines: LineSet): EvalCase[] {
-	if (lines === 'english') return CASES;
-	return CASES.flatMap((testCase) => {
-		const line = FARSI_LINES[testCase.n];
-		if (!line) return [];
-		return [
-			{
-				...testCase,
-				utterance: line[lines],
-				...(testCase.answer && line.answer
-					? { answer: { ...testCase.answer, text: line.answer[lines] } }
-					: {}),
-			},
-		];
-	});
-}
-
 async function run(options: Options): Promise<void> {
 	// Agent detection alone logs a screenful of PATH probes. The result table is
 	// the output of this script; a real problem still comes through as an error.
@@ -643,7 +619,7 @@ async function run(options: Options): Promise<void> {
 	const results: CaseResult[] = [];
 	let lastDispatchTarget: string | null = null;
 
-	for (const testCase of casesIn(options.lines)) {
+	for (const testCase of CASES) {
 		if (testCase.correction) {
 			results.push(evaluateCorrection(testCase, lastDispatchTarget));
 			continue;
@@ -891,7 +867,6 @@ function report(
 				{
 					brain: brain.id,
 					model: options.model,
-					lines: options.lines,
 					results,
 					quality,
 					firstWordMs,
@@ -904,7 +879,7 @@ function report(
 	}
 
 	console.log('');
-	console.log(`Brain: ${brain.label} (${brain.id}), lines: ${options.lines}`);
+	console.log(`Brain: ${brain.label} (${brain.id})`);
 	console.log('');
 	console.log('| #   | Utterance | Expected | Actual | Conf | ms | Hit |');
 	console.log('| --- | --------- | -------- | ------ | ---- | -- | --- |');
@@ -965,7 +940,6 @@ function parseArgs(argv: string[]): Options {
 		agentType: 'claude-code',
 		cwd: process.cwd(),
 		json: false,
-		lines: 'english',
 	};
 
 	for (let i = 0; i < argv.length; i++) {
@@ -975,13 +949,7 @@ function parseArgs(argv: string[]): Options {
 		else if (arg === '--cwd') options.cwd = argv[++i];
 		else if (arg === '--model-path') options.modelPath = argv[++i];
 		else if (arg === '--model') options.model = argv[++i];
-		else if (arg === '--lines') {
-			const lines = argv[++i];
-			if (lines !== 'english' && lines !== 'farsi' && lines !== 'latin') {
-				throw new Error('--lines is english, farsi or latin.');
-			}
-			options.lines = lines;
-		} else if (arg === '--json') options.json = true;
+		else if (arg === '--json') options.json = true;
 		else throw new Error(`Unknown option: ${arg}`);
 	}
 

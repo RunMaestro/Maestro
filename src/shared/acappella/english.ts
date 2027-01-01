@@ -8,9 +8,9 @@
  * English, and a line in doubt is not.
  */
 
-/** Words that only English uses, or that no Farsi sentence in Latin letters would have. */
+/** Common English words. */
 const ENGLISH_WORDS = new Set(
-	`a about after again all already also always and another any anything apart around ask at away back
+	`a about after again age all already also always and another any anything apart around ask at away back
 	because been before being best better between big both bring build but by came can cannot cant change
 	come could couldnt couple cut day did didnt does doesnt doing done dont down each easy either else
 	enough even ever every everything explain few find finish finished first five for four from full get
@@ -25,37 +25,16 @@ const ENGLISH_WORDS = new Set(
 	those three through time today together tomorrow took try turn two under until up us use used very
 	wait want wants was wasnt way we week well went were what whats when where which while who whole whos
 	why will with without wont word words work worked working works would yeah yes yesterday yet you your
-	youre`.split(/\s+/)
+	youre am an are as bad be do hey in is man no ok okay so to too`.split(/\s+/)
 );
 
-/**
- * Words that prove nothing. The first are English and also everyday Farsi in
- * Latin letters ("in", "to", "be", "man"). The rest are what a developer says in
- * any language.
- */
+/** What a developer says in any language: these prove nothing. */
 const EITHER_WORDS = new Set(
-	`in to be do so an as is are am no ok okay man too hey age bad dar had
-	agent agents api app auth backend branch bug build cache cli cluster code commit config css database
+	`agent agents api app auth backend branch bug build cache cli cluster code commit config css database
 	db deploy docs endpoint endpoints error file files fix frontend git gateway infra json key lint log
 	logs login merge mode npm patch pipeline pr project push queue rate release repo retry review run
 	server settings spike sql tab tabs test tests token type ui update url version webhook`.split(/\s+/)
 );
-
-/** Everyday Farsi in Latin letters. One of them is enough: a mixed line is not English. */
-const FARSI_WORDS = new Set(
-	`alan alaan aslan az ba bala baram barat baraye bargard bayad bebin bede bedam befrest begam begoo
-	begu bekon ben besaz beshe bezan bia biar bokon bood bud chand che chera chetor chetori chi chie
-	chikar chiye chiz dadash dakhel daram dari darim daram darbare darbareye dige digeh dobare doroste
-	dorost edame ejra ezafe faghat farsi fekr ghabli ghadimi ha hale hamash hamin hamoon hamun hast hastan
-	hastand hastesh hatman haye hich hichi inja ino injoori ishoon kar kari kard kardam kardan karde kardi
-	kare kari ke khob khoob khube khub kheili kheyli khodet kodom kodoom koja kojast kon kone konam konan
-	koni konim lotfan man mano merci mersi mikham mikhad mikhay mikhaym mikone mikonam mikoni mishe mishod
-	mitoni mitoonam mitooni nadare nadaram nakon nemidonam nemidoonam nemikham nemikone nemishe nist
-	nistan ono oon oonja oono pas ra raft rafte ro salam sar shod shode shodan shoma shodeh tamoom tamum
-	ta tanzim unja uno va vaghti vase vaseye ye yek yeki yeho zood`.split(/\s+/)
-);
-// "man" is English too. Alone it proves neither.
-FARSI_WORDS.delete('man');
 
 const LETTER_OUTSIDE_LATIN = /(?!\p{Script=Latin})\p{L}/u;
 
@@ -70,12 +49,9 @@ function wordsOf(text: string): string[] {
 		.filter(Boolean);
 }
 
-/**
- * Whether a text is plainly in another language: a letter from another script, or
- * a Farsi word in Latin letters. False is no proof of English.
- */
+/** Whether a text holds a letter of another script. False is no proof of English. */
 export function isPlainlyForeign(text: string): boolean {
-	return LETTER_OUTSIDE_LATIN.test(text) || wordsOf(text).some((word) => FARSI_WORDS.has(word));
+	return LETTER_OUTSIDE_LATIN.test(text);
 }
 
 /**
@@ -87,7 +63,6 @@ export function isClearlyEnglish(text: string, names: readonly string[] = []): b
 	const named = new Set(names.flatMap(wordsOf));
 	const words = wordsOf(text).filter((word) => !named.has(word) && !/^\d+$/.test(word));
 	if (LETTER_OUTSIDE_LATIN.test(words.join(' '))) return false;
-	if (words.some((word) => FARSI_WORDS.has(word))) return false;
 	const telling = words.filter((word) => !EITHER_WORDS.has(word));
 	const english = telling.filter((word) => ENGLISH_WORDS.has(word));
 	return english.length > 0 && english.length >= telling.length * ENGLISH_SHARE;

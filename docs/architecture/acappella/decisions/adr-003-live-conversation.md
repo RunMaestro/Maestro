@@ -216,7 +216,7 @@ machine, because Maestro sends only the utterances its own detector heard.
 - **The mode limits hold in live mode too,** checked in code.
 - **Transcription stays on `gpt-4o-mini-transcribe`** (ends 2027-02-26). In English, on ten 20 s clips,
   `gpt-transcribe` is about as accurate and slower (1.83 s against 1.52 s, median). It takes the same
-  prompt field and works with server turn detection. No switch until Farsi is tested.
+  prompt field and works with server turn detection. The switch has to happen before that date.
 - **Tab text:** the model reads a tab only when the user asks about it.
 
 ## Phase 1, as built, 2026-12-31
@@ -344,43 +344,22 @@ goes to the agent as it was said, because the model only helps to pick the tab.
 
 ## Languages other than English
 
-Three checks read English words: `LiveTruth` (claims about work), `asksToOperate()` and `asksAbout()`. In
-Farsi the last two fail safe: nothing matches, so nothing is opened and no tab is read. The claim check
-fails open: a Farsi "I have sent it" matches no pattern.
+**A Cappella is English only,** decided by the maintainer on 2026-12-31. Nothing in it is built or tuned
+for another language.
 
-**Step 1, a gate. Built.** A line goes to the live model only when it is English beyond doubt
-(`isClearlyEnglish()` in `src/shared/acappella/english.ts`). Every other line goes to the router, as it
-does without live mode, and is never put in the live conversation.
+`LiveTruth`, `asksToOperate()` and `asksAbout()` read English words. In another language the last two
+fail safe, because nothing matches. The claim check fails open: "I have sent it" in Spanish matches no
+pattern. So a gate keeps other languages away from the live model.
 
-- A letter from another script, or one everyday Farsi word in Latin letters, is enough to say no.
-- After that a line has to prove itself: at least half of the words that can prove anything must be
-  common English ones. Words a developer says in any language ("test", "branch"), and words that are both
-  English and Farsi in Latin letters ("in", "to", "man"), prove nothing. Agent and tab names are left out.
-- A wrong no costs a conversation and still gets a command. So "ok" alone, or `npm eslint vitest`, goes
-  to the router too.
-- An answer that the model writes in another language is not spoken (`isPlainlyForeign()`). Maestro says
-  "I can only answer in English here."
-
-What the gate cannot see: a language that borrows most of its words from English.
-
-**How the router reads Farsi** is measured with `npm run acappella:eval -- --brain openai --lines farsi`,
-and `--lines latin` for the same lines in Latin letters. The 14 cases and what is expected of them are
-those of the English set, so the numbers compare: 33 of 42 in Farsi and 30 of 42 in Latin letters,
-against 32 of 42 in English. That is provisional, because no native speaker has read the lines. Details
-and the rules that came from it are in [[routing-evaluation]].
-
-**Step 2, a check that reads meaning, to open the conversation to Farsi. A proposal, the maintainer's to
-decide.** Before a sentence in another
-language is spoken, a small model answers one question about it: does it say that work was sent, started
-or finished? Yes, no answer in time, or any doubt holds the sentence back, and Maestro speaks its record.
-The same model answers "did the user ask to go, open or change something" and "did the user ask about
-this tab". This adds a short wait to every sentence, in those languages only.
-
-**What decides it:** 40 Farsi and 40 English sentences, half of them claims, in both scripts and mixed
-the way he really speaks, written or approved by the maintainer. No claim may pass. A harmless sentence
-that is held back is a nuisance and may happen in 1 of 10.
-
-Build it only if he wants to talk with live mode in Farsi.
+- A line goes to the live model only when it is English beyond doubt (`isClearlyEnglish()` in
+  `src/shared/acappella/english.ts`). Every other line goes to the router, as it does without live mode,
+  and is never put in the live conversation.
+- A letter from another script says no. After that at least half of the words that can prove anything
+  must be common English ones. Words a developer says in any language ("test", "branch") prove nothing,
+  and agent and tab names are left out.
+- A wrong no costs a conversation and still gets a command, so a line in doubt goes to the router.
+- The model is told to answer in English. An answer with letters from another script is not spoken
+  (`isPlainlyForeign()`), and Maestro says "I can only answer in English here."
 
 ## Phase 0 results, 2026-12-31
 

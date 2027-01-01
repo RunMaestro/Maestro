@@ -1435,15 +1435,14 @@ describe('a slow start', () => {
 
 describe('a language the checks cannot read', () => {
 	it.each([
-		'\u0628\u0647 Backend \u0628\u06af\u0648 \u062a\u0633\u062a \u0647\u0627 \u0631\u0648 \u0627\u062c\u0631\u0627 \u06a9\u0646\u0647',
-		'be Backend begoo test ha ro ejra kone',
-		'can you tell Backend ke test ha ro run kone',
+		'Dile a Backend que ejecute las pruebas',
+		'\u30c6\u30b9\u30c8\u3092\u5b9f\u884c\u3057\u3066',
+		'please tell Backend \u30c6\u30b9\u30c8 now',
 	])('goes to the router and never to the live model: %s', async (utterance) => {
 		const session = makeSession(LIVE);
 		await session.start();
 		session.service.submitUtterance(utterance);
 		await vi.waitFor(() => expect(session.route).toHaveBeenCalledTimes(1), { interval: 5 });
-		expect(session.server().everything).not.toContain('Backend begoo');
 		expect(session.server().lines).toEqual([]);
 		expect(session.server().count('response.create')).toBe(0);
 	});
@@ -1451,9 +1450,9 @@ describe('a language the checks cannot read', () => {
 	it('is not spoken when the model answers in it', async () => {
 		const session = makeSession(LIVE);
 		await session.start();
-		session.service.submitUtterance('How do you say that I sent it in Persian?');
+		session.service.submitUtterance('How do you say that I sent it in Japanese?');
 		await asked(session.server);
-		session.server().write('\u0641\u0631\u0633\u062a\u0627\u062f\u0645 \u0628\u0647 Backend.');
+		session.server().write('Backend \u306b\u9001\u308a\u307e\u3057\u305f\u3002');
 		session.server().finish();
 		await session.listening();
 		expect(session.spoken).toEqual([ENGLISH_ONLY_LINE]);

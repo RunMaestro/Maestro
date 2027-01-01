@@ -17,7 +17,7 @@
  *
  * `--thread` runs the phase 3 checks instead: what the user heard after cutting
  * in, the move to a new connection, a connection that is lost or slow, and a line
- * in Farsi, which must never reach the live model. The speaker is
+ * in another language, which must never reach the live model. The speaker is
  * simulated and plays silent clips in real time. The move comes after seconds, not
  * after 57 minutes, and the connections are cut on purpose.
  *
@@ -52,7 +52,6 @@ import {
 	STILL_CONNECTING_LINE,
 	THINKING_LINE,
 } from '../src/main/acappella/session/live-session';
-import { FARSI_LINES } from './acappella-farsi-lines';
 import { describeLiveContext, liveToolsFor } from '../src/main/acappella/session/live-tools';
 import { VoiceSessionService } from '../src/main/acappella/voice-session-service';
 import {
@@ -705,13 +704,13 @@ async function thread(
 		}
 	});
 
-	const farsi = attempt('Farsi goes to the router', async () => {
+	const otherLanguage = attempt('Another language goes to the router', async () => {
 		const talk = await open({});
 		try {
 			const lines = [
-				FARSI_LINES[1].farsi,
-				FARSI_LINES[1].latin,
-				'can you tell Backend ke test ha ro run kone',
+				'Dile a Backend que ejecute las pruebas',
+				'\u30c6\u30b9\u30c8\u3092\u5b9f\u884c\u3057\u3066',
+				'please tell Backend \u30c6\u30b9\u30c8 now',
 			];
 			for (const line of lines) {
 				const before = talk.commands;
@@ -728,7 +727,15 @@ async function thread(
 		}
 	});
 	// Side by side: none of them measures time.
-	await Promise.all([swapped, lostIdle, lostAsked, lostHalfway, lostAfter, slowReconnect, farsi]);
+	await Promise.all([
+		swapped,
+		lostIdle,
+		lostAsked,
+		lostHalfway,
+		lostAfter,
+		slowReconnect,
+		otherLanguage,
+	]);
 
 	for (let n = 1; n <= HEARD_TRIES; n++) {
 		await Promise.all([cutIn('it is written', n), cutIn('its end plays', n)]);
