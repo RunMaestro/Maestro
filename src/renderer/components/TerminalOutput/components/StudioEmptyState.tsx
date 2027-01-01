@@ -111,13 +111,27 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 				}
 			}
 			useComposerInputStore.getState().loadAiDraft(tabId ?? null, prompt, 'off');
-			requestAnimationFrame(() => {
+			const focusComposer = () => {
 				const box = document.querySelector<HTMLTextAreaElement>(
 					'[data-tour="input-area"] textarea'
 				);
-				if (box) {
-					box.focus();
-					box.setSelectionRange(prompt.length, prompt.length);
+				if (!box) return false;
+				box.focus();
+				box.setSelectionRange(prompt.length, prompt.length);
+				return true;
+			};
+			requestAnimationFrame(() => {
+				if (focusComposer()) return;
+				const handle = document.querySelector<HTMLButtonElement>(
+					'[data-testid="phone-composer-handle"][aria-expanded="false"]'
+				);
+				if (handle) {
+					handle.click();
+					requestAnimationFrame(() => {
+						requestAnimationFrame(() => {
+							focusComposer();
+						});
+					});
 				}
 			});
 		},

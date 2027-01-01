@@ -171,7 +171,7 @@ import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { requestPrefetchSession } from '../../services/webTranscriptCache';
-import { jumpToOpenRequest } from '../../services/agentNavigation';
+import { jumpToAgent, jumpToOpenRequest } from '../../services/agentNavigation';
 import { isMacOSPlatform } from '../../utils/platformUtils';
 import { TAB_BAR_HEIGHT_CSS_VAR } from '../../hooks/ui/useTabBarHeight';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
@@ -1961,6 +1961,18 @@ function SessionListInner(props: SessionListProps) {
 		},
 		[setActiveSessionId]
 	);
+	// Pulse pills jump to an open permission request when one exists, or otherwise
+	// bring the thread's AI conversation on screen even if it was last on a file/terminal/browser tab.
+	const selectPulseThread = useCallback((id: string) => {
+		const otherWindow = getSessionWindowRef.current?.(id);
+		if (otherWindow) {
+			void window.maestro.windows.focusWindow(otherWindow.windowId);
+			return;
+		}
+		if (!jumpToOpenRequest(id)) {
+			jumpToAgent(id);
+		}
+	}, []);
 	const archiveStudioRow = useCallback((id: string) => void archiveConversation(id), []);
 	const restoreStudioRow = useCallback((id: string) => void unarchiveConversation(id), []);
 	const prefetchTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -2874,7 +2886,7 @@ function SessionListInner(props: SessionListProps) {
 						sessions={pulseCandidates}
 						statusOf={statusOf}
 						pianolaWatchedIds={pianolaWatchedIds}
-						onSelectThread={selectStudioRow}
+						onSelectThread={selectPulseThread}
 					/>
 				)}
 				{studio && leftSidebarOpen && (
