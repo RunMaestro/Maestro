@@ -5,7 +5,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 // IDE infers a bare DOM Window unless this module's global augmentation loads.
 import type {} from '../../../renderer/global';
 import { useRemoteIntegration } from '../../../renderer/hooks/remote/useRemoteIntegration';
-import type { Session, AITab } from '../../../renderer/types';
+import type { Session, AITab, QueuedItem } from '../../../renderer/types';
 import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 import { mockTheme } from '../../helpers/mockTheme';
@@ -3463,13 +3463,27 @@ describe('useRemoteIntegration', () => {
 			it('keeps one queued copy when the sender lost the receipt and sends it again', () => {
 				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
 				enqueue('chan-first-copy');
+				const first = queuedItem() as QueuedItem;
+				// Another message waits behind it, so a copy queued again at the end would show.
+				const queue = [first, { ...first, id: 'behind', entryId: 'kept-2', text: 'next' }];
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((session) => ({ ...session, executionQueue: queue })),
+				}));
+
 				enqueue('chan-second-copy');
-				const copies = getSession()?.executionQueue.filter((item) => item.entryId === 'kept-1');
-				expect(copies).toHaveLength(1);
-				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenLastCalledWith(
-					'chan-second-copy',
-					expect.objectContaining({ success: true, queued: true, itemId: copies?.[0].id })
-				);
+				expect(getSession()?.executionQueue).toEqual(queue);
+				const replyOf = (channel: string) =>
+					mockProcess.sendRemoteEnqueueCommandResponse.mock.calls.find(
+						([to]: unknown[]) => to === channel
+					)?.[1];
+				expect(replyOf('chan-first-copy')).toMatchObject({ itemId: first.id, queuePosition: 1 });
+				expect(replyOf('chan-second-copy')).toMatchObject({
+					success: true,
+					queued: true,
+					itemId: first.id,
+					queuePosition: 1,
+					queueLength: 2,
+				});
 			});
 
 			it('queues no second copy of a message whose first copy just left the queue to run', () => {

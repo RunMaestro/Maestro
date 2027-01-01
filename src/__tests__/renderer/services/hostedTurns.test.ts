@@ -22,6 +22,8 @@ import {
 	startHostedAutoRun,
 	startHostedConversation,
 	starHostedTab,
+	UNCONFIRMED_SEND_MS,
+	unconfirmedEntryId,
 } from '../../../renderer/services/hostedTurns';
 import { useFederationStationStore } from '../../../renderer/services/federationStations';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
@@ -285,6 +287,22 @@ describe('hostedTurns', () => {
 			await sendHostedTurn(session, 't1', 'lost words', []);
 			await sendHostedTurn(session, 't1', 'other words', [image]);
 			expect(new Set(sentIds()).size).toBe(3);
+		});
+
+		it('is forgotten when it expires, with no later send to clear it', async () => {
+			const session = seed();
+			// Only the timer runs: the clock stands still, so no later lookup can call it expired.
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			try {
+				act$.mockResolvedValueOnce(LOST);
+				await sendHostedTurn(session, 't1', 'look at this', [image]);
+				vi.advanceTimersByTime(UNCONFIRMED_SEND_MS - 1);
+				expect(unconfirmedEntryId(session, 't1', 'look at this', [image])).toBe(sentIds()[0]);
+				vi.advanceTimersByTime(1);
+				expect(unconfirmedEntryId(session, 't1', 'look at this', [image])).toBeUndefined();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('is a new message once the tab shows that the first copy arrived', async () => {
