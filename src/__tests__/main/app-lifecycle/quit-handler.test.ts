@@ -324,6 +324,75 @@ describe('app-lifecycle/quit-handler', () => {
 		});
 	});
 
+	describe('queue hold relay', () => {
+		it('tells every window but the one that set it, and answers a window opened later', async () => {
+			const windowOf = (id: number) => ({
+				browserWindow: {
+					isDestroyed: () => false,
+					webContents: { id, isDestroyed: () => false, send: vi.fn() },
+				},
+			});
+			const [setter, other] = [windowOf(1), windowOf(2)];
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			createQuitHandler({
+				...deps,
+				getWindowRegistry: () => ({ getAppWindows: () => [setter, other] }),
+			} as unknown as Parameters<typeof createQuitHandler>[0]).setup();
+
+			ipcHandlers.get('app:setQuitQueueHold')!({ sender: { id: 1 } }, true);
+
+			expect(other.browserWindow.webContents.send).toHaveBeenCalledWith('app:quitQueueHold', true);
+			expect(setter.browserWindow.webContents.send).not.toHaveBeenCalled();
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+
+			// Cancel in the other window goes to the owner alone, and releases nothing yet.
+			const setHold = ipcHandlers.get('app:setQuitQueueHold')!;
+			other.browserWindow.webContents.send.mockClear();
+			setHold({ sender: { id: 2 } }, false);
+			expect(setter.browserWindow.webContents.send).toHaveBeenCalledWith(
+				'app:quitQueueHold',
+				false
+			);
+			expect(other.browserWindow.webContents.send).not.toHaveBeenCalled();
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+
+			setHold({ sender: { id: 1 } }, false);
+			expect(other.browserWindow.webContents.send).toHaveBeenCalledWith('app:quitQueueHold', false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(false);
+		});
+
+		it('releases the hold for the window that asks when its owner is gone', async () => {
+			const send = vi.fn();
+			const left = {
+				browserWindow: {
+					isDestroyed: () => false,
+					webContents: { id: 2, isDestroyed: () => false, send },
+				},
+			};
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			createQuitHandler({
+				...deps,
+				getWindowRegistry: () => ({ getAppWindows: () => [left] }),
+			} as unknown as Parameters<typeof createQuitHandler>[0]).setup();
+			const setHold = ipcHandlers.get('app:setQuitQueueHold')!;
+			setHold({ sender: { id: 1 } }, true);
+
+			setHold({ sender: { id: 2 } }, false);
+			expect(send).toHaveBeenLastCalledWith('app:quitQueueHold', false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(false);
+
+			// Not once its save started: the save deadline still quits.
+			setHold({ sender: { id: 1 } }, true);
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } });
+			setHold({ sender: { id: 2 } }, false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+
+			// Nor for the owner, which asks for it when it reloads during the save.
+			setHold({ sender: { id: 1 } }, false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+		});
+	});
+
 	describe('main window close guard', () => {
 		async function setupWithClosableWindow() {
 			const close = vi.fn();

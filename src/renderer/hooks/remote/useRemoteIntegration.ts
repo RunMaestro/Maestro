@@ -132,6 +132,7 @@ import {
 	updateSessionWith,
 	useSessionStore,
 } from '../../stores/sessionStore';
+import { isQueueHeldForQuit } from '../../stores/quitWhenIdleStore';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 import { useConcertoCreationActivityStore } from '../../stores/concertoCreationActivityStore';
 import { buildThinkingItems } from '../../utils/thinkingItems';
@@ -2240,7 +2241,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// An agent coming home from a host (hosting off) is a line of its own: its
 					// turns wait in the queue until it is home, as the composer's do. Sending now
 					// would only be refused by main, and the prompt lost.
+					// A deferred quit holds every queue, so a queued dispatch waits for the next launch.
 					const lineForTab =
+						isQueueHeldForQuit() ||
 						isAwaitingComeHome(session) ||
 						(session.executionQueue ?? []).some((item) => item.tabId === resolvedTabId);
 					// One of the user's own slash commands (custom AI, speckit, openspec, bmad) is queued

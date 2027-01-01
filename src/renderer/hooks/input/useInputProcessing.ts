@@ -66,6 +66,7 @@ import {
 import { probeSessionAiProcesses } from '../../services/process';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
+import { isQueueHeldForQuit } from '../../stores/quitWhenIdleStore';
 import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
 import { crewDraftForScope, useCrewStore } from '../../stores/crewStore';
 import { prependCrewDraftPreamble } from '../../components/Crew/CrewSquadDraftPicker';
@@ -268,6 +269,16 @@ function expandPicksForSend(
 		images: expanded.images.length > 0 ? [...images, ...expanded.images] : images,
 		pageText: expanded.pageText,
 	};
+}
+
+/** Whether a pending quit queues this send. An explicit Force Send runs anyway. */
+function quitHoldsSend(forceSend: boolean | undefined): boolean {
+	return isQueueHeldForQuit() && !(forceSend && resolveForceParallel(forceSend));
+}
+
+/** Sending to an archived conversation restores it. Its queue never drains while archived. */
+function unarchived(session: Session): Partial<Session> {
+	return isArchivedConversation(session) ? { archivedAt: undefined } : {};
 }
 
 function isAutoRunReadOnlyMode(batchState: BatchRunState, forceParallel: boolean): boolean {
@@ -1176,8 +1187,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					const isAutoRunActive = getBatchState(activeSession.id).isRunning;
 					const forceParallel = resolveForceParallel(options?.forceParallel);
 					const tabIdForHolds = activeTab.id || activeSession.activeTabId;
+					const quitHoldsQueue = quitHoldsSend(options?.forceParallel);
 					const sessionIsIdle =
 						!options?.hold &&
+						!quitHoldsQueue &&
 						!hasPendingRetry(activeSession.id, tabIdForHolds) &&
 						!hostedTabHoldsLine(activeSession.id, tabIdForHolds) &&
 						!isAwaitingComeHome(activeSession) &&
@@ -1236,6 +1249,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					} else {
 						updateSessionWith(resolvedSessionId, (s) => ({
 							...s,
+							...(quitHoldsQueue && unarchived(s)),
 							executionQueue: [...s.executionQueue, queuedItem],
 							aiCommandHistory: appendUniqueHistory(s.aiCommandHistory, commandText),
 						}));
@@ -1387,8 +1401,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const connectionHold = liveMentionSession.executionQueue.some(
 					(item) => item.waitingForConnection
 				);
+				const quitHoldsQueue = quitHoldsSend(options?.forceParallel);
 				if (
 					options?.hold ||
+					quitHoldsQueue ||
 					mentionProbe.probeFailed ||
 					mentionProbe.anyActive ||
 					hasWorkAheadOfNewMessage(liveMentionSession, {
@@ -1415,6 +1431,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 					updateSessionWith(resolvedSessionId, (s) => ({
 						...s,
+						...(quitHoldsQueue && unarchived(s)),
 						aiCommandHistory: withRecallEntry(s.aiCommandHistory, typedText, 50),
 						executionQueue: [...s.executionQueue, mentionQueuedItem],
 					}));
@@ -1520,10 +1537,13 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const retryHoldsTab = hasPendingRetry(liveSession.id, liveTabIdForHolds);
 				const consultHoldsTab = hasConsultHoldForTab(liveSession.executionQueue, liveTabIdForHolds);
 				const hostedTurn = !!hostedTargetOf(liveSession);
+				// Maestro quits once the running turns end: a new turn would hold that up.
+				const quitHoldsQueue = quitHoldsSend(options?.forceParallel);
 
 				const shouldQueue =
 					hostedTurn ||
 					options?.hold ||
+					quitHoldsQueue ||
 					comingHome ||
 					connectionHold ||
 					retryHoldsTab ||
@@ -1551,6 +1571,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					queuedWorkAhead,
 					retryHoldsTab,
 					consultHoldsTab,
+					quitHoldsQueue,
 					shouldQueue,
 					queueLength: liveSession.executionQueue.length,
 				});
@@ -1589,6 +1610,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 									thinkingStartTime: s.thinkingStartTime || activeProcessStartTime || Date.now(),
 									aiTabs: reconciledAiTabs,
 								}),
+							...(quitHoldsQueue && unarchived(s)),
 							executionQueue: [...s.executionQueue, queuedItem],
 						};
 					});
@@ -1706,7 +1728,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				return {
 					...s,
 					...(autoConversationTitle ? { name: autoConversationTitle } : {}),
-					...(isArchivedConversation(s) ? { archivedAt: undefined } : {}),
+					...unarchived(s),
 					state: 'busy',
 					busySource: currentMode,
 					thinkingStartTime: now,

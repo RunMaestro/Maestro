@@ -20,6 +20,8 @@ interface QuitWhenIdleIndicatorProps {
 
 export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JSX.Element | null {
 	const quitArmed = useQuitWhenIdleStore((s) => s.armed);
+	const quitting = useQuitWhenIdleStore((s) => s.quitting);
+	const queueHeld = useQuitWhenIdleStore((s) => s.queueHeld);
 	const cancelQuit = useQuitWhenIdleStore((s) => s.cancel);
 	const resumeAutoRuns = useQuitWhenIdleStore((s) => s.resumeAutoRuns);
 	const restartMode = useRestartPendingStore((s) => s.mode);
@@ -33,7 +35,14 @@ export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JS
 	let onCancel: () => void;
 	let cancelDisabled = false;
 
-	if (quitArmed) {
+	if (queueHeld) {
+		// Shown in every window: each one holds the queues of its own agents.
+		label = 'Quitting After Active Agents Finish';
+		hint = `${label}. Queued messages wait and run on the next launch.`;
+		cancelTitle = 'Cancel quit and run the queue';
+		onCancel = cancelQuit;
+		cancelDisabled = quitting;
+	} else if (quitArmed) {
 		// With "Resume Auto Runs" chosen, the quit waits only for the other work.
 		label = resumeAutoRuns
 			? 'Quitting When Interactive Work Finishes'
