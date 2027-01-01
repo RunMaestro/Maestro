@@ -324,6 +324,29 @@ describe('app-lifecycle/quit-handler', () => {
 		});
 	});
 
+	describe('queue hold relay', () => {
+		it('tells every window but the one that set it, and answers a window opened later', async () => {
+			const windowOf = (id: number) => ({
+				browserWindow: {
+					isDestroyed: () => false,
+					webContents: { id, isDestroyed: () => false, send: vi.fn() },
+				},
+			});
+			const [setter, other] = [windowOf(1), windowOf(2)];
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			createQuitHandler({
+				...deps,
+				getWindowRegistry: () => ({ getAppWindows: () => [setter, other] }),
+			} as unknown as Parameters<typeof createQuitHandler>[0]).setup();
+
+			ipcHandlers.get('app:setQuitQueueHold')!({ sender: { id: 1 } }, true);
+
+			expect(other.browserWindow.webContents.send).toHaveBeenCalledWith('app:quitQueueHold', true);
+			expect(setter.browserWindow.webContents.send).not.toHaveBeenCalled();
+			expect(ipcHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+		});
+	});
+
 	describe('main window close guard', () => {
 		async function setupWithClosableWindow() {
 			const close = vi.fn();

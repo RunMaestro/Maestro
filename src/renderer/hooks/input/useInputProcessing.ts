@@ -66,6 +66,7 @@ import {
 import { probeSessionAiProcesses } from '../../services/process';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
+import { isQueueHeldForQuit } from '../../stores/quitWhenIdleStore';
 import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
 import { crewDraftForScope, useCrewStore } from '../../stores/crewStore';
 import { prependCrewDraftPreamble } from '../../components/Crew/CrewSquadDraftPicker';
@@ -1178,6 +1179,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					const tabIdForHolds = activeTab.id || activeSession.activeTabId;
 					const sessionIsIdle =
 						!options?.hold &&
+						!isQueueHeldForQuit() &&
 						!hasPendingRetry(activeSession.id, tabIdForHolds) &&
 						!hostedTabHoldsLine(activeSession.id, tabIdForHolds) &&
 						!isAwaitingComeHome(activeSession) &&
@@ -1389,6 +1391,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				);
 				if (
 					options?.hold ||
+					isQueueHeldForQuit() ||
 					mentionProbe.probeFailed ||
 					mentionProbe.anyActive ||
 					hasWorkAheadOfNewMessage(liveMentionSession, {
@@ -1520,10 +1523,13 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const retryHoldsTab = hasPendingRetry(liveSession.id, liveTabIdForHolds);
 				const consultHoldsTab = hasConsultHoldForTab(liveSession.executionQueue, liveTabIdForHolds);
 				const hostedTurn = !!hostedTargetOf(liveSession);
+				// Maestro quits once the running turns end: a new turn would hold that up.
+				const quitHoldsQueue = isQueueHeldForQuit();
 
 				const shouldQueue =
 					hostedTurn ||
 					options?.hold ||
+					quitHoldsQueue ||
 					comingHome ||
 					connectionHold ||
 					retryHoldsTab ||
@@ -1551,6 +1557,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					queuedWorkAhead,
 					retryHoldsTab,
 					consultHoldsTab,
+					quitHoldsQueue,
 					shouldQueue,
 					queueLength: liveSession.executionQueue.length,
 				});

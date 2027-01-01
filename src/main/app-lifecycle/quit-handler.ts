@@ -416,6 +416,9 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		getActiveWorkReason,
 	} = deps;
 
+	/** A deferred quit holds the execution queues in every window (`app:setQuitQueueHold`). */
+	let queueHeldForQuit = false;
+
 	/**
 	 * Start the remote-copy writes, bounded: `done` resolves when they settle or
 	 * the bound runs out, and `settled` says which has happened by now. Null when
@@ -634,6 +637,21 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				endPendingConfirmation();
 				state.pendingIntent = 'quit';
 				// Nothing to do - app stays running
+			});
+
+			// "Quit after active agents finish" holds every execution queue until the
+			// app exits. Each window drains the queues of its own agents, so the hold
+			// one window sets reaches the others here, and a window opened later reads it.
+			ipcMain.handle('app:getQuitQueueHold', (): boolean => queueHeldForQuit);
+			ipcMain.on('app:setQuitQueueHold', (event, held: unknown) => {
+				if (queueHeldForQuit === (held === true)) return;
+				queueHeldForQuit = held === true;
+				logger.info(`Execution queues ${queueHeldForQuit ? 'held' : 'released'}`, 'Window');
+				for (const { browserWindow } of getWindowRegistry?.()?.getAppWindows() ?? []) {
+					if (!isWebContentsAvailable(browserWindow)) continue;
+					if (browserWindow.webContents.id === event.sender.id) continue;
+					browserWindow.webContents.send('app:quitQueueHold', queueHeldForQuit);
+				}
 			});
 
 			// Renderer is showing the quit-confirmation modal and is waiting on the

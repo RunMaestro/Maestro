@@ -981,13 +981,14 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   So is the Git Log's collapsed Commit Details panel
   (`maestro:gitLogViewer:detailsCollapsed`, `GitLogViewer`): `git show` gives an
   agent the same details.
-- **Quit When Idle** (the `QuitConfirmModal` checkbox when the user quits while
+- **Quit When Idle and Quit After Active Agents Finish** (the `QuitConfirmModal` checkboxes when the user quits while
   operations are running, and the read-only `QuitWhenIdleIndicator` pill with
   its Cancel button above the AI and Group Chat composers). Armed from the
   native desktop quit-confirmation flow (`useQuitWhenIdle` polls
   `collectActiveOperations`, including busy group chats, and calls
-  `confirmQuit` once everything goes idle); a CLI agent never quits the host
-  desktop app.
+  `confirmQuit` once everything goes idle; the second also holds the execution
+  queues until the next launch, `isQueueHeldForQuit()`); a CLI agent never quits
+  the host desktop app. `maestro-cli queue hold` holds single messages.
 - **Restart Maestro When Idle** (Command Palette, sharing the
   `QuitWhenIdleIndicator` pill with its Cancel button above the composers;
   only one idle quit or restart request stays armed at a time). Reuses

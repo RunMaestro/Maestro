@@ -354,12 +354,12 @@ The same applies when you quit Maestro with an Auto Run going. Confirm the quit,
 
 While an Auto Run is working, the quit dialog has a **Resume Auto Runs on next launch** checkbox, on by default. (When every Auto Run is paused on an error, the checkbox is hidden and the runs are saved.) Clear it to use the quit as an emergency stop: every Auto Run stops and none of them comes back. This is the fastest way to stop a batch of runs you started by mistake. Press `Cmd+Q` / `Ctrl+Q`, clear the box, and choose **Quit Anyway**.
 
-The same checkbox works with **Quit when idle**:
+The same checkbox works with **Quit when idle** and with **Quit after active agents finish** (see [Quit Confirmation](#quit-confirmation)):
 
-| Quit when idle | Resume Auto Runs | What happens                                                                                                                                               |
-| -------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| On             | On               | Maestro waits for the other work (agent replies, terminal tasks, Cue runs, group chats), saves the Auto Runs, and quits. They continue on the next launch. |
-| On             | Off              | Maestro waits for every Auto Run to finish too, then quits.                                                                                                |
+| Deferred quit | Resume Auto Runs | What happens                                                                                                                                               |
+| ------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| On            | On               | Maestro waits for the other work (agent replies, terminal tasks, Cue runs, group chats), saves the Auto Runs, and quits. They continue on the next launch. |
+| On            | Off              | Maestro waits for every Auto Run to finish too, then quits.                                                                                                |
 
 ### Installing Updates Automatically
 
@@ -383,7 +383,14 @@ While armed, a pill above the composer shows **Restarting Maestro When Idle** wi
 
 ### Quit Confirmation
 
-Maestro asks before it quits, or before you close its main window, while work is running: an agent that is thinking, an Auto Run, a terminal task, a Cue run, or a group chat. The dialog lists the busy agents. Choose **Cancel** to keep everything running. Closing the main window asks too, because it stops every running agent (on macOS the app stays in the dock, but its agents stop). If a secondary window is open, closing the main window quits the app instead.
+Maestro asks before it quits, or before you close its main window, while work is running: an agent that is thinking, an Auto Run, a terminal task, a Cue run, or a group chat. The dialog lists the busy agents. Choose **Cancel** to keep everything running. Two options quit later instead of now:
+
+- **Quit after active agents finish** holds the execution queues. The turns, terminal tasks, Cue runs, and group chats already running finish, then Maestro quits. Queued messages do not start, and a message you send meanwhile joins the queue. On the next launch the queues run in the same order. Work that starts by itself in the meantime, such as a Cue run, is also allowed to finish.
+- **Quit when idle** lets the queues run first, and quits when they are empty and nothing else is running.
+
+A pill above the composer shows the pending quit in the meantime. Its **Cancel** button keeps Maestro open and releases the queues.
+
+Closing the main window asks too, because it stops every running agent (on macOS the app stays in the dock, but its agents stop). If a secondary window is open, closing the main window quits the app instead.
 
 To turn the dialog off, clear **Settings > General > Quit Confirmation > Confirm before quitting while agents are working**. It is on by default. With it off, Maestro quits and the window closes at once.
 
