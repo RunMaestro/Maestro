@@ -133,7 +133,7 @@ const METHODS: Record<string, string> = {
 	// (snapshot, saveRecent) stay with the desktop.
 	quickChat: 'command getRecents getSnapshot',
 	selfImprove:
-		'addRule clearHistory deleteRule distillNow getState polishNow rollback setPaused togglePinRule',
+		'addRule aiSearch clearHistory deleteRule distillNow getState polishNow rollback setPaused togglePinRule',
 	sessions:
 		'editEnvVars getActiveSessionId getAll getBootstrap getDeferredContent getEnvVars getFileTabContent setActiveSessionId setAll setMany',
 	settings: 'addTotalActiveTimeMs get getAll set markDidYouKnowTipSeen',

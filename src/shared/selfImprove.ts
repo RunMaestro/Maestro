@@ -33,6 +33,62 @@ export const MAX_RECENT_EVALUATIONS = 25;
  * the engine recognizes its own follow-ups and never treats them as human
  * corrections or resets the per-task refinement cap.
  */
+export interface AiSearchRequest {
+	query: string;
+	cwd?: string;
+	agentType?: string;
+	contextSummary: string;
+}
+
+export interface AiSearchMatchRef {
+	label: string;
+	reason: string;
+	sessionId?: string;
+	tabId?: string;
+	groupChatId?: string;
+	settingId?: string;
+}
+
+export interface AiSearchResult {
+	answer: string;
+	matches: AiSearchMatchRef[];
+	error?: string;
+}
+
+export function parseAiSearchResponse(raw: string): AiSearchResult | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	const parsed = (extractLastJsonObject(trimmed, 'answer') ??
+		extractLastJsonObject(trimmed, 'matches')) as Partial<AiSearchResult> | null;
+	if (parsed) {
+		const answer = typeof parsed.answer === 'string' ? parsed.answer.trim() : '';
+		const matches: AiSearchMatchRef[] = Array.isArray(parsed.matches)
+			? parsed.matches
+					.filter((m): m is AiSearchMatchRef =>
+						Boolean(m && typeof m === 'object' && typeof m.label === 'string')
+					)
+					.slice(0, 6)
+					.map((m) => ({
+						label: m.label.trim().slice(0, 120),
+						reason: typeof m.reason === 'string' ? m.reason.trim().slice(0, 180) : '',
+						...(typeof m.sessionId === 'string' && m.sessionId ? { sessionId: m.sessionId } : {}),
+						...(typeof m.tabId === 'string' && m.tabId ? { tabId: m.tabId } : {}),
+						...(typeof m.groupChatId === 'string' && m.groupChatId
+							? { groupChatId: m.groupChatId }
+							: {}),
+						...(typeof m.settingId === 'string' && m.settingId ? { settingId: m.settingId } : {}),
+					}))
+			: [];
+		if (answer || matches.length > 0) {
+			return {
+				answer: answer || 'Found matching items in your workspace.',
+				matches,
+			};
+		}
+	}
+	return { answer: trimmed.slice(0, 2000), matches: [] };
+}
+
 export const AUTO_REFINE_PROMPT_MARKER = '[Maestro Auto-Optimize]';
 
 export interface PlaybookRule {

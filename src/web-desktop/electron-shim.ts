@@ -55,6 +55,7 @@ const READ_ONLY_CHANNELS = new Set([
 	'devServer:detect',
 	'devServer:getLogs',
 	'devServer:list',
+	'selfImprove:aiSearch',
 	'selfImprove:getState',
 	'agentRun:events',
 	'agentRun:show',

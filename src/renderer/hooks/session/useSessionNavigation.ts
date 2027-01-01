@@ -1,8 +1,9 @@
-import { useCallback, MutableRefObject } from 'react';
+import { useCallback, useEffect, MutableRefObject } from 'react';
 import type { Session } from '../../types';
 import { navigateToUnifiedTabById } from '../../utils/tabHelpers';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
+import { useNavHistoryStore } from '../../stores/navHistoryStore';
 import { resolveActiveNavTab } from './useNavigationHistory';
 import type { NavEntryUsable, NavHistoryEntry } from './useNavigationHistory';
 
@@ -155,6 +156,13 @@ export function useSessionNavigation(deps: UseSessionNavigationDeps): UseSession
 		const entry = navigateForward(canUseEntry);
 		if (entry) navigateToEntry(entry);
 	}, [navigateForward, navigateToEntry, canUseEntry]);
+
+	useEffect(() => {
+		useNavHistoryStore.getState().registerHandlers(handleNavBack, handleNavForward);
+		return () => {
+			useNavHistoryStore.getState().registerHandlers(null, null);
+		};
+	}, [handleNavBack, handleNavForward]);
 
 	return {
 		handleNavBack,

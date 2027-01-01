@@ -17,6 +17,7 @@ import { selfImproveService } from '../../self-improve';
 import { captureLiveBrowserSnapshot } from '../../self-improve/browser-probe';
 import {
 	isHttpOrHttpsUrl,
+	type AiSearchRequest,
 	type PlaybookRuleCategory,
 	type PlaybookRuleScope,
 	type SelfImproveState,
@@ -186,5 +187,9 @@ export function registerSelfImproveHandlers(deps: SelfImproveHandlerDependencies
 
 	ipcMain.handle('selfImprove:clearHistory', async (_event, cwd: string) => {
 		return selfImproveService.clearHistory(cwd);
+	});
+
+	ipcMain.handle('selfImprove:aiSearch', async (_event, params: AiSearchRequest) => {
+		return selfImproveService.aiSearch(params);
 	});
 }

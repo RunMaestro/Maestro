@@ -52,9 +52,12 @@ import {
 	detectUserCorrection,
 	formatPlaybookForSystemPrompt,
 	isAutoRefinePrompt,
+	parseAiSearchResponse,
 	parseDistillerResponse,
 	parseEvaluatorResponse,
 	renderPlaybookMarkdown,
+	type AiSearchRequest,
+	type AiSearchResult,
 	type DistillerAIResult,
 	type EvaluatorAIResult,
 	type LiveBrowserSnapshot,
@@ -1531,6 +1534,48 @@ export class SelfImproveService {
 		}
 
 		return { dispatched, state: this.getState(normalizedCwd) };
+	}
+
+	async aiSearch(params: AiSearchRequest): Promise<AiSearchResult> {
+		const query = params.query.trim().slice(0, 600);
+		if (!query) {
+			return { answer: '', matches: [] };
+		}
+		const contextSummary = params.contextSummary.slice(0, 10_000);
+		const prompt = [
+			'You are Maestro AI Search — a fast, concise assistant searching across the user’s Maestro workspace (agents, tabs, conversations, dev servers, group chats, and settings).',
+			'',
+			`User query: "${query}"`,
+			'',
+			'Workspace context:',
+			contextSummary,
+			'',
+			'Respond with ONLY a single JSON object (no markdown fences) with this exact shape:',
+			'{"answer":"Concise, direct answer in 1-3 sentences referencing specific agents/tabs/details found in the context (or clearly stating if not found).","matches":[{"label":"Short display title","reason":"Why it matches","sessionId":"optional exact sessionId from context","tabId":"optional exact tabId from context","groupChatId":"optional exact groupChatId","settingId":"optional exact settingId"}]}',
+			'Only include IDs that appear verbatim in the workspace context. Include up to 5 highest-relevance matches.',
+		].join('\n');
+
+		const raw = await this.invokeEphemeralAi({
+			agentType: params.agentType || 'antigravity',
+			cwd: params.cwd || os.tmpdir(),
+			prompt,
+			purpose: 'eval',
+		});
+
+		if (!raw) {
+			return {
+				answer: '',
+				matches: [],
+				error: 'No authenticated AI provider responded. Try again or check agent sign-in.',
+			};
+		}
+
+		return (
+			parseAiSearchResponse(raw) ?? {
+				answer: raw.trim().slice(0, 1500),
+				matches: [],
+			}
+		);
 	}
 
 	// =========================================================================

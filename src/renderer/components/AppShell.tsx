@@ -10,6 +10,7 @@ import React, { useEffect, useState, type ComponentProps, type ReactNode } from 
 import { WifiOff, RefreshCw } from 'lucide-react';
 import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
 import { Spinner } from './ui/Spinner';
+import { HeaderNavControls } from './ui/HeaderNavControls';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { WEB_BRIDGE_STATE_EVENT } from '../../shared/bridgeError';
 import { shouldShowAppTitleStrip } from '../utils/appTitleStrip';
@@ -307,7 +308,7 @@ export function AppShell({
 			// (see tailwind.config.mjs), which is not what the shell wants, and it
 			// was already dead here - the inline fontFamily below has always won.
 			className={`flex maestro-app-shell w-full overflow-hidden transition-colors duration-300 ${
-				showTitleBar ? 'pt-10' : 'pt-0'
+				showTitleBar ? 'pt-9' : 'pt-0'
 			}`}
 			data-keyboard-open={keyboardShellOffset > 0 ? 'true' : undefined}
 			style={
@@ -321,8 +322,8 @@ export function AppShell({
 					fontSize: 'var(--maestro-size-interface, 14px)',
 					'--keyboard-offset': `${keyboardShellOffset}px`,
 					// The side drawers are fixed to the window, outside this padding.
-					// In rem like the strip's own `h-10`, so they meet at any font size.
-					'--title-strip-height': showTitleBar ? '2.5rem' : '0px',
+					// In rem like the strip's own `h-9`, so they meet at any font size.
+					'--title-strip-height': showTitleBar ? '2.25rem' : '0px',
 				} as React.CSSProperties
 			}
 			// Panel-opening edge swipes. Empty unless a panel may open.
@@ -369,27 +370,49 @@ export function AppShell({
 
 			{showTitleBar && (
 				<div
-					className="fixed top-0 left-0 right-0 h-10 flex items-center justify-center z-30"
+					className="fixed top-0 left-0 right-0 h-9 border-b flex items-center justify-center px-3 z-30"
 					style={
 						{
 							WebkitAppRegion: 'drag',
+							borderColor: theme.colors.border,
 							backgroundColor: theme.colors.bgSidebar,
 							backgroundImage:
 								theme.mode === 'light'
 									? undefined
-									: 'linear-gradient(180deg, rgba(139, 92, 246, 0.11) 0%, rgba(139, 92, 246, 0.05) 100%)',
+									: 'linear-gradient(180deg, rgba(139, 92, 246, 0.09) 0%, rgba(139, 92, 246, 0.03) 100%)',
 						} as React.CSSProperties
 					}
 				>
+					<div
+						className="absolute left-0 inset-y-0 flex items-center"
+						style={{
+							paddingLeft:
+								typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
+									? '78px'
+									: '8px',
+						}}
+					>
+						<HeaderNavControls
+							theme={theme}
+							showSidebarToggle
+							disableSidebarCollapse={!hasSessions}
+						/>
+					</div>
 					{activeGroupChatId ? (
-						<span className="text-xs select-none" style={{ color: theme.colors.textDim }}>
+						<span
+							className="text-xs font-medium select-none truncate max-w-[45%]"
+							style={{ color: theme.colors.textDim }}
+						>
 							Maestro Group Chat:{' '}
 							{groupChats.find((c) => c.id === activeGroupChatId)?.name || 'Unknown'}
 						</span>
 					) : (
 						hasTitleSession &&
 						titleSessionName && (
-							<span className="text-xs select-none" style={{ color: theme.colors.textDim }}>
+							<span
+								className="text-xs font-medium select-none truncate max-w-[45%]"
+								style={{ color: theme.colors.textDim }}
+							>
 								{(() => {
 									const parts: string[] = [];
 									const group = groups.find((g) => g.id === titleGroupId);

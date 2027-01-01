@@ -230,7 +230,12 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 			// Linux binaries carry no icon; without this the window and taskbar
 			// entry draw the generic Electron icon (always for an AppImage).
 			...(linuxWindowIcon ? { icon: linuxWindowIcon } : {}),
-			...(useNativeTitleBar ? {} : { titleBarStyle: 'hiddenInset' as const }),
+			...(useNativeTitleBar
+				? {}
+				: {
+						titleBarStyle: 'hiddenInset' as const,
+						...(process.platform === 'darwin' ? { trafficLightPosition: { x: 12, y: 11 } } : {}),
+					}),
 			...(autoHideMenuBar ? { autoHideMenuBar: true } : {}),
 			...(showInactive ? { show: false } : {}),
 			webPreferences: {

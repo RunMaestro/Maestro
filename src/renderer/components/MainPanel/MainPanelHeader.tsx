@@ -509,7 +509,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	return (
 		<div
 			ref={headerRef}
-			className={`${studio ? 'chrome-sheen ' : ''}header-container h-16 border-b flex items-center justify-between gap-4 px-6 shrink-0 relative z-30 ${isCurrentSessionAutoMode ? 'header-auto-mode' : ''}`}
+			className={`${studio ? 'chrome-sheen ' : ''}header-container h-11 border-b flex items-center justify-between gap-3 px-4 shrink-0 relative z-30 ${isCurrentSessionAutoMode ? 'header-auto-mode' : ''}`}
 			style={{
 				borderColor: theme.colors.border,
 				backgroundColor: theme.colors.bgSidebar,

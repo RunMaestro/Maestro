@@ -1,12 +1,12 @@
 import { isWebDesktop } from './runtimeContext';
 
 /**
- * Height of the custom title strip `AppShell` draws (its `pt-10`) when the
+ * Height of the custom title strip `AppShell` draws (its `pt-9`) when the
  * native title bar is off. The strip is `-webkit-app-region: drag`, which means
  * the OS eats every mouse event over it, so anything floating at the top of the
  * window (the media player) has to stay below it.
  */
-export const APP_TITLE_STRIP_HEIGHT = 40;
+export const APP_TITLE_STRIP_HEIGHT = 36;
 
 export interface AppTitleStripConditions {
 	isMobileLandscape: boolean;

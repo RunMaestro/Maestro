@@ -6,6 +6,8 @@
 
 import { ipcRenderer } from 'electron';
 import type {
+	AiSearchRequest,
+	AiSearchResult,
 	PlaybookRuleCategory,
 	PlaybookRuleScope,
 	SelfImproveState,
@@ -49,6 +51,9 @@ export function createSelfImproveApi() {
 
 		clearHistory: (cwd: string): Promise<SelfImproveState> =>
 			ipcRenderer.invoke('selfImprove:clearHistory', cwd),
+
+		aiSearch: (params: AiSearchRequest): Promise<AiSearchResult> =>
+			ipcRenderer.invoke('selfImprove:aiSearch', params),
 
 		onChanged: (handler: (state: SelfImproveState) => void): (() => void) => {
 			const wrapped = (_event: Electron.IpcRendererEvent, state: SelfImproveState) =>

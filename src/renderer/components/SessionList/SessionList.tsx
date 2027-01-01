@@ -69,6 +69,8 @@ import { canSetGroupParent, removeGroupAndPromoteChildren } from '../../../share
 import { orderLeftBarGroups } from '../../utils/leftBarOrder';
 import { resolveGroupAppearance } from '../ui/groupAppearanceOptions';
 import { SafeSvgIcon } from '../ui/SafeSvgIcon';
+import { HeaderNavControls } from '../ui/HeaderNavControls';
+import { shouldShowAppTitleStrip } from '../../utils/appTitleStrip';
 import { getBadgeForTime } from '../../constants/conductorBadges';
 import { COLORBLIND_STATUS_COLORS } from '../../constants/colorblindPalettes';
 import { getConnectingColor } from '../../utils/theme';
@@ -2633,7 +2635,7 @@ function SessionListInner(props: SessionListProps) {
 
 			{/* Branding Header */}
 			<div
-				className="p-4 border-b flex items-center justify-between h-16 shrink-0 relative z-20"
+				className="px-3 border-b flex items-center justify-between h-11 shrink-0 relative z-20"
 				// Styling hook only (studio.css).
 				data-panel-header
 				style={{
@@ -2828,6 +2830,10 @@ function SessionListInner(props: SessionListProps) {
 								<ThroughputGaugeDockedPill theme={theme} />
 								{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 							</div>
+							{!shouldShowAppTitleStrip({
+								isMobileLandscape: false,
+								useNativeTitleBar: useSettingsStore.getState().useNativeTitleBar,
+							}) && <HeaderNavControls theme={theme} compact />}
 						</>
 					)
 				) : (

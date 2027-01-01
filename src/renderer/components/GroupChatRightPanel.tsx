@@ -327,7 +327,7 @@ export function GroupChatRightPanel({
 			)}
 
 			{/* Tab Header - matches RightPanel styling */}
-			<div className="flex border-b h-16 shrink-0" style={{ borderColor: theme.colors.border }}>
+			<div className="flex border-b h-11 shrink-0" style={{ borderColor: theme.colors.border }}>
 				{(['participants', 'history'] as const).map((tab) => (
 					<button
 						key={tab}
