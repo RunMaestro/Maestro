@@ -8,7 +8,7 @@
  * into the page, hands real zoom key presses to the host, applies the theme in the isolated world, and exposes nothing on `window`.
  */
 
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import {
 	SANDBOX_TO_GUEST_CHANNEL,
 	SANDBOX_TO_HOST_CHANNEL,
@@ -128,8 +128,11 @@ describe('dataview-guest preload: guest to host', () => {
 });
 
 describe('dataview-guest preload: zoom keys', () => {
-	const press = (key: string, overrides: object = {}, target: object = { tagName: 'BODY' }) =>
-		keyListener({
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => vi.useRealTimers());
+
+	const press = (key: string, overrides: object = {}, target: object = { tagName: 'BODY' }) => {
+		const event = {
 			isTrusted: true,
 			defaultPrevented: false,
 			key,
@@ -138,11 +141,15 @@ describe('dataview-guest preload: zoom keys', () => {
 			altKey: false,
 			composedPath: () => [target],
 			...overrides,
-		});
+		};
+		keyListener(event);
+		return event;
+	};
 
 	it('hands a bare zoom key to the host, also from a task checkbox', () => {
 		press('+');
 		press('0', {}, { tagName: 'INPUT', type: 'checkbox' });
+		vi.runAllTimers();
 		expect(sendToHost.mock.calls).toEqual([
 			[SANDBOX_ZOOM_KEY_CHANNEL, '+'],
 			[SANDBOX_ZOOM_KEY_CHANNEL, '0'],
@@ -159,6 +166,13 @@ describe('dataview-guest preload: zoom keys', () => {
 		press('0', {}, { tagName: 'INPUT', type: 'number' });
 		press('-', {}, { tagName: 'TEXTAREA' });
 		press('-', {}, { tagName: 'DIV', isContentEditable: true });
+		vi.runAllTimers();
+		expect(sendToHost).not.toHaveBeenCalled();
+	});
+
+	it('keeps a key that a later listener of the page takes', () => {
+		press('+').defaultPrevented = true;
+		vi.runAllTimers();
 		expect(sendToHost).not.toHaveBeenCalled();
 	});
 });

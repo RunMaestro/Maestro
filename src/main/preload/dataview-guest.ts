@@ -112,13 +112,16 @@ ipcRenderer.on(SANDBOX_TO_GUEST_CHANNEL, (_event, message: unknown) => {
 	window.postMessage(sandboxEnvelope(SANDBOX_TO_GUEST_CHANNEL, message), '*');
 });
 
-// Bubble phase, so a control of the page's own that handles the key keeps it.
+// A page that handles the key itself keeps it. This listener was registered first, so the page's own on the
+// window run after it: ask whether the key was taken once the dispatch is over.
 window.addEventListener('keydown', (event) => {
-	if (!event.isTrusted || event.defaultPrevented) return;
+	if (!event.isTrusted) return;
 	if (event.metaKey || event.ctrlKey || event.altKey) return;
 	if (fontZoomForKey(event.key) === undefined) return;
 	if (acceptsTypedText(event.composedPath()[0] as TextEntryCandidate)) return;
-	ipcRenderer.sendToHost(SANDBOX_ZOOM_KEY_CHANNEL, event.key);
+	setTimeout(() => {
+		if (!event.defaultPrevented) ipcRenderer.sendToHost(SANDBOX_ZOOM_KEY_CHANNEL, event.key);
+	}, 0);
 });
 
 /** Apply only host-approved CSS slots (colors and the text size); invalid updates clear stale values. */
