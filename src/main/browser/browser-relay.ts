@@ -13,11 +13,19 @@ import type {
 import { HostBrowserPages } from './browser-pages';
 import type { BrowserTabCreationOptions, BrowserTabCreateRequest } from '../../shared/browserPage';
 import { isAllowedBrowserTabUrl } from '../app-lifecycle/guest-webview-security';
+import type { LiveSites } from '../live-site';
+import type { LiveSiteOpenRequest } from '../../shared/liveSite';
 
 const FRAME_INTERVAL_MS = 125;
 const LEASE_IDLE_MS = 15_000;
 
-type RelayEvent = { type?: string; clientId?: string; sender?: WebContents };
+type RelayEvent = {
+	type?: string;
+	clientId?: string;
+	sender?: WebContents;
+	liveSites?: LiveSites;
+	isCallerActive?: () => boolean;
+};
 interface Lease extends BrowserRelayTarget {
 	clientId: string;
 	lastUsed: number;
@@ -291,11 +299,15 @@ export function registerBrowserRelayHandlers(deps: {
 	};
 	relay = new BrowserRelay(request);
 	setInterval(() => relay?.expire(), 5000).unref();
-	const client = (event: RelayEvent): string => {
+	const bridgeClient = (event: RelayEvent): string => {
 		if (event.type !== 'bridge' || typeof event.clientId !== 'string' || !event.clientId)
 			throw new Error('Browser relay requires an authenticated remote bridge client');
-		if (!isBrowserRelayReady()) throw new Error('Host browser renderer is not ready');
 		return event.clientId;
+	};
+	const client = (event: RelayEvent): string => {
+		const clientId = bridgeClient(event);
+		if (!isBrowserRelayReady()) throw new Error('Host browser renderer is not ready');
+		return clientId;
 	};
 	ipcMain.handle('browser:relayReady', (event, ready: boolean) => {
 		const win = deps.getMainWindow();
@@ -358,6 +370,42 @@ export function registerBrowserRelayHandlers(deps: {
 	);
 	ipcMain.handle('browser:relayClose', (event: RelayEvent, id: string) =>
 		relay!.close(client(event), id)
+	);
+	ipcMain.handle(
+		'browser:liveOpen',
+		async (event: RelayEvent, target: BrowserRelayTarget, options: LiveSiteOpenRequest) => {
+			const clientId = client(event);
+			const { liveSites, isCallerActive } = event;
+			if (!liveSites || !isCallerActive)
+				throw new Error('Live sites need a browser client of the web interface');
+			if (
+				typeof target?.sessionId !== 'string' ||
+				typeof target.tabId !== 'string' ||
+				typeof options?.pageOrigin !== 'string' ||
+				(options.path !== undefined && typeof options.path !== 'string')
+			)
+				throw new Error('Invalid live site request');
+			// The host says what the tab shows. The client never names the address.
+			const tab = await hostRequest('browser:relayRequest', {
+				sessionId: target.sessionId,
+				tabId: target.tabId,
+				kind: 'url',
+			});
+			if (!tab.ok || typeof tab.initialUrl !== 'string')
+				throw new Error(tab.error || 'Host browser tab is not registered');
+			if (tab.isOnOtherMachine !== false) return { ok: false, reason: 'other-machine' };
+			return liveSites.open({
+				clientId,
+				isAuthorized: isCallerActive,
+				url: tab.initialUrl,
+				pageOrigin: options.pageOrigin,
+				path: options.path,
+			});
+		}
+	);
+	// Needs no host window: a view must not stay open because that is gone.
+	ipcMain.handle('browser:liveClose', (event: RelayEvent, id: string) =>
+		event.liveSites?.close(bridgeClient(event), id)
 	);
 	ipcMain.handle(
 		'browser:relayInput',
