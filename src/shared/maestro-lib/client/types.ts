@@ -400,6 +400,8 @@ export interface AgentPatch {
 	peerDescription?: string | null;
 	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
 	sessionKind?: 'agent' | 'conversation' | null;
+	/** Browser tabs load through the machine the agent runs on. `true` and `null` are stored as unset (on). */
+	remoteBrowserTunnel?: boolean | null;
 	/**
 	 * Auto Drive on the host's own copy of the agent; null removes it. Only `maestro-cli` beside the
 	 * host sets it: a conductor keeps its own answers and never sends them.

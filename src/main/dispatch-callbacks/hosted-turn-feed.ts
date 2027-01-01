@@ -31,7 +31,7 @@ export function feedHostedTurnToDispatchCallbacks(
 	const local = findLiftedAgent(readAgents(), push.peerId, agentId, remoteId);
 	if (!local) return;
 	const processSessionId = buildProcessSessionId(local.id, tabId);
-	if (event.kind === 'started') registry.noteSpawn(processSessionId);
+	if (event.kind === 'started') registry.noteSpawn(processSessionId, null);
 	else if (event.kind === 'text') registry.noteData(processSessionId, event.text);
 	// The host's classification decides failure as well as the exit code: an in-band provider
 	// error is `crashed` with exit 0. The real exit code stays for the caller's diagnostics.

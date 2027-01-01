@@ -192,7 +192,9 @@ describe('hostedAgentSync', () => {
 			syncHostedAgents();
 			expect(reauthOpen()).toBe(true);
 			const [outage] = Object.values(useAuthOutageStore.getState().outages);
-			expect(outage.blocked).toEqual([{ sessionId: 'row', tabIds: ['t1'] }]);
+			expect(outage.blocked).toEqual([
+				{ sessionId: 'row', tabIds: ['t1'], lastFailureAt: outage.startedAt },
+			]);
 		});
 
 		it('opens it once for one failure, also when the host repeats it after a reconnect', () => {

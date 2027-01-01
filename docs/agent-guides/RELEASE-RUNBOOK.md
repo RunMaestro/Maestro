@@ -90,8 +90,11 @@ changed), `3` still running (run it again later).
 - **`docs/releases.md` reaches the docs site with main's bump.** `bump` and
   `jump` on main regenerate it from the published stable releases and put it in
   the version commit. Notes edited after that show up at the next stable bump.
-- **`main` and `rc` may have a merge queue.** Repository admins push past it, so
-  `release.mjs` runs under an admin's `gh` and git login. A workflow cannot push
+- **`main` and `rc` may have a merge queue.** Repository admins can push past it, so
+  `release.mjs` runs under an admin's `gh` and git login. That login is not
+  permission: the only direct pushes are the ones `release.mjs` makes (`bump`,
+  `jump`, `tag`), the branch cascade (`main` into `rc`), and one the maintainer
+  asks for. Every other change lands through a PR and the queue. A workflow cannot push
   to either branch: never add a job that does. Merge a PR with
   `scripts/merge-pr.mjs`, because `gh pr merge` fails on a queued branch while
   the repository has auto-merge off.

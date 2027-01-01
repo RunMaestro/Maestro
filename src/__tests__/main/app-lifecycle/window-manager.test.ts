@@ -249,6 +249,10 @@ vi.mock('../../../main/utils/logger', () => ({
 
 // Mock auto-updater
 const mockInitAutoUpdater = vi.fn();
+vi.mock('../../../main/browser-tunnel', () => ({
+	browserPartitionAttachProblem: () => null,
+	applyBrowserTunnelGuestPolicy: vi.fn(),
+}));
 vi.mock('../../../main/auto-updater', () => ({
 	initAutoUpdater: (...args: unknown[]) => mockInitAutoUpdater(...args),
 }));

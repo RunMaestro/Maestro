@@ -157,7 +157,9 @@ export interface SessionLifecycleReturn {
 		/** What Auto Drive answers when a turn ends. `undefined` is off. */
 		autoDrive?: AutoDriveSettings,
 		/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
-		codexKeepAlive?: boolean
+		codexKeepAlive?: boolean,
+		/** `false` loads the agent's browser tabs from this machine. `undefined` is on. */
+		remoteBrowserTunnel?: boolean
 	) => void | Promise<void>;
 	/** Rename the currently-selected tab (persists to agent session storage + history) */
 	handleRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
@@ -272,7 +274,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 			/** What Auto Drive answers when a turn ends. `undefined` is off. */
 			autoDrive?: AutoDriveSettings,
 			/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
-			codexKeepAlive?: boolean
+			codexKeepAlive?: boolean,
+			/** `false` loads the agent's browser tabs from this machine. `undefined` is on. */
+			remoteBrowserTunnel?: boolean
 		) => {
 			const before = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 			const switchingProvider = !!toolType && !!before && toolType !== before.toolType;
@@ -387,6 +391,8 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 						(toolType ?? s.toolType) === 'codex' && isCodexCyberAccessProgram(cyberAccessProgram)
 							? cyberAccessProgram
 							: undefined,
+					// On is the default and is stored as unset.
+					remoteBrowserTunnel: remoteBrowserTunnel === false ? false : undefined,
 				};
 
 				const next = { ...s, ...updatedFields };

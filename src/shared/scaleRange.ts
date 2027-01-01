@@ -44,6 +44,23 @@ export const FONT_SCALE_RANGE: Readonly<ScaleRange> = {
 	initial: FONT_SCALE_DEFAULT,
 };
 
+/**
+ * The keys that zoom text, as in a browser: a step up, a step down, or `0` to
+ * reset. `+` and `_` are `=` and `-` with Shift, so either hand works.
+ */
+const FONT_ZOOM_KEYS: ReadonlyMap<string, 1 | -1 | 0> = new Map([
+	['=', 1],
+	['+', 1],
+	['-', -1],
+	['_', -1],
+	['0', 0],
+]);
+
+/** What `key` (a `KeyboardEvent.key`) does to a text zoom, or undefined when it is no zoom key. */
+export function fontZoomForKey(key: string): 1 | -1 | 0 | undefined {
+	return FONT_ZOOM_KEYS.get(key);
+}
+
 /** Clamp a text zoom to the supported range and round to two decimals. */
 export function clampFontScale(value: number): number {
 	return clampScale(value, FONT_SCALE_RANGE);

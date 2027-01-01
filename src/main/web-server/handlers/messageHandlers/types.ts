@@ -1,6 +1,7 @@
 import type { OpenSurfaceResult } from '../../../../shared/uiSurfaces';
 import type { CueBatteryList } from '../../../../shared/cue/battery-list';
 import type { CueTriggerOrigin, CueTriggerOutcome } from '../../../../shared/cue/trigger-origin';
+import type { PairedDevice } from '../../../lite/pairing/paired-devices';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowActionResult,
@@ -186,6 +187,10 @@ export interface MessageHandlerCallbacks {
 	 * does not carry it.
 	 */
 	getAutoRunState?: (sessionId: string) => AutoRunState | undefined;
+	/** The computers paired with this one for Federation (`federation devices`). */
+	getFederationDevices?: () => Promise<PairedDevice[]>;
+	/** Off at once. On only after a person at this computer said yes, and it rejects on a no. */
+	setFederationDeviceNetworkAccess?: (id: string, allowed: boolean) => Promise<PairedDevice>;
 	executeCommand: (
 		sessionId: string,
 		command: string,

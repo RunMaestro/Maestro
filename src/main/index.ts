@@ -1769,6 +1769,11 @@ app
 				const entries = await getHistoryManager().getEntries(agentId);
 				return selectDispatchTargetOutput(entries, since, scope);
 			},
+			isItemQueued: (agentId, queueItemId) =>
+				sessionsStore
+					.get('sessions', [])
+					.find((s) => s.id === agentId)
+					?.executionQueue?.some((item: { id?: string }) => item.id === queueItemId) === true,
 			logger: {
 				info: (msg, context) => logger.info(msg, context ?? 'DispatchCallback'),
 				warn: (msg, context) => logger.warn(msg, context ?? 'DispatchCallback'),

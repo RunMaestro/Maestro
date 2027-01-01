@@ -155,18 +155,19 @@ export interface OpenAgentSettingsOptions {
 
 /**
  * Studio: opening an agent that asks lands on the question, in the chat that asks it, with the
- * keyboard there. Does nothing for one that does not ask.
+ * keyboard there. Returns false when the agent has no open request.
  */
-export function jumpToOpenRequest(sessionId: string): void {
+export function jumpToOpenRequest(sessionId: string): boolean {
 	const request = usePermissionRequestStore
 		.getState()
 		.queue.find((r) => parseSessionId(r.sessionId).baseSessionId === sessionId);
-	if (!request) return;
+	if (!request) return false;
 	usePermissionRequestStore.setState({ focusRequestId: request.requestId });
 	jumpToAgent(sessionId, {
 		tabId: parseSessionId(request.sessionId).tabId ?? undefined,
 		stayInTiledGroup: true,
 	});
+	return true;
 }
 
 /** Open the Edit Agent modal for an agent (the per-agent settings pane). */

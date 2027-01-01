@@ -17,7 +17,11 @@ import {
 } from 'lucide-react';
 import type { Session, Shortcut, Theme, ThinkingMode } from '../../../types';
 import { formatEnterToSend, formatEnterToSendTooltip } from '../../../utils/shortcutFormatter';
-import { studioEffortName, studioResolvedModelName } from '../../../utils/modelFamily';
+import {
+	studioEffortName,
+	studioResolvedModelName,
+	studioResolvedModelParts,
+} from '../../../utils/modelFamily';
 import { selectRunningWorkCount, useOmpWorkbenchStore } from '../../../stores/ompWorkbenchStore';
 import {
 	getAgentDisplayName,
@@ -402,6 +406,10 @@ export const ToolbarControls = memo(function ToolbarControls({
 		const providerLabel = activeToolType ? getAgentDisplayName(activeToolType) : null;
 		const canPickModel = capabilities.modelEffort && !!onModelChange && availableModels.length > 0;
 		const inheritedModel = lastReportedModel || cliDefaultModel;
+		const resolvedParts =
+			currentModel || inheritedModel
+				? studioResolvedModelParts(currentModel, inheritedModel)
+				: null;
 		const modelLabel =
 			runOn ??
 			(currentModel || inheritedModel
@@ -458,8 +466,22 @@ export const ToolbarControls = memo(function ToolbarControls({
 									.filter(Boolean)
 									.join(', ')}. Change`}
 							>
-								<span data-studio-run-model>{modelLabel || providerLabel}</span>
-								{effortLabel && <span>{studioEffortName(effortLabel).toLowerCase()}</span>}
+								<span data-studio-run-identity>
+									{resolvedParts?.provider && (
+										<>
+											<span data-studio-run-provider>{resolvedParts.provider}</span>
+											<span data-studio-run-slash aria-hidden="true">
+												/
+											</span>
+										</>
+									)}
+									<span data-studio-run-model>
+										{resolvedParts ? resolvedParts.model : modelLabel || providerLabel}
+									</span>
+								</span>
+								{effortLabel && (
+									<span data-studio-run-effort>{studioEffortName(effortLabel).toLowerCase()}</span>
+								)}
 								<ChevronDown size={14} aria-hidden="true" />
 							</button>
 						)}

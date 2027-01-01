@@ -5,8 +5,8 @@
 		<!--
 			The DataviewJS sandbox guest page (D4). scripts/build-preload.mjs inlines the guest runtime at the
 			marker below and writes dist/main/dataview-guest.html. Main serves that file inside the isolated
-			<webview> and adds the Content-Security-Policy as a header and a meta tag. Colors come from the
-			host's --maestro-* theme variables, with fallbacks until the host sets them.
+			<webview> and adds the Content-Security-Policy as a header and a meta tag. Colors and the text size
+			come from the host's --maestro-* theme variables, with fallbacks until the host sets them.
 		-->
 		<style>
 			:root {
@@ -20,7 +20,7 @@
 				color: var(--maestro-text-main, CanvasText);
 				font-family:
 					-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-				font-size: 14px;
+				font-size: var(--maestro-font-size, 14px);
 				line-height: 1.5;
 			}
 			/* flow-root keeps child margins inside the block, so its height is the frame's height. */

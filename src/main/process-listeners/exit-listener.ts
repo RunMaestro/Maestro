@@ -77,6 +77,18 @@ export function setupExitListener(
 	} = deps;
 	const { REGEX_MODERATOR_SESSION, REGEX_AI_TAB_ID } = patterns;
 
+	// Track classified provider errors (e.g. session_not_found emitted on stderr or
+	// as structured error events that never reach stdout data buffers) per group chat
+	// process so turnEnded can trigger recovery even when buffered output is empty.
+	const groupChatAgentErrors = new Map<string, { type: string; message: string }>();
+	processManager.on('agent-error', (sessionId: string, agentError) => {
+		if (!sessionId.startsWith(GROUP_CHAT_PREFIX)) return;
+		groupChatAgentErrors.set(sessionId, {
+			type: agentError.type,
+			message: agentError.message,
+		});
+	});
+
 	async function refreshCopilotUsageAfterExit(
 		groupChatId: string,
 		participantName: string
@@ -128,6 +140,8 @@ export function setupExitListener(
 	 */
 	function reportGroupChatTurn(sessionId: string, code: number): void {
 		const bufferedOutput = outputBuffer.getGroupChatBufferedOutput(sessionId) ?? '';
+		const agentError = groupChatAgentErrors.get(sessionId);
+		groupChatAgentErrors.delete(sessionId);
 		debugLog('GroupChat:Debug', ` Buffered output length: ${bufferedOutput.length}`);
 
 		groupChatEngine
@@ -138,6 +152,7 @@ export function setupExitListener(
 					readText: (agentType) =>
 						bufferedOutput ? outputParser.extractTextFromStreamJson(bufferedOutput, agentType) : '',
 					exitCode: code,
+					...(agentError ? { agentError } : {}),
 				},
 				groupChatLauncherFor(getProcessManager(), getAgentDetector())
 			)

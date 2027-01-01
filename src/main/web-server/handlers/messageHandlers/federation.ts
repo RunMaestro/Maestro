@@ -34,11 +34,18 @@ import {
 	FEDERATION_NOT_RUNNING_MESSAGE,
 	type FederationCommandAction,
 	type FederationCommandResult,
+	type FederationDeviceSummary,
 } from '../../../../shared/federationCommands';
 import { LOG_CONTEXT } from './shared';
+import type { PairedDevice } from '../../../lite/pairing/paired-devices';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 const ACTIONS: ReadonlySet<string> = new Set<FederationCommandAction>(FEDERATION_COMMAND_ACTIONS);
+
+function toDeviceSummary(device: PairedDevice): FederationDeviceSummary {
+	const { id, name, createdAt } = device;
+	return { id, name, createdAt, networkAccess: device.networkAccess === true };
+}
 
 function resolveTargetPeer(
 	peers: readonly MirrorPeerSummary[],
@@ -153,6 +160,29 @@ export async function handleFederationCommand(
 			}
 			const removed = await removePairedStation(stationId.trim());
 			reply({ success: true, removed });
+			return;
+		}
+		// The other direction: the computers that paired with this one, owned by the web server.
+		if (action === 'device-list' || action === 'device-network-access') {
+			const { getFederationDevices, setFederationDeviceNetworkAccess } = ctx.callbacks;
+			if (!getFederationDevices || !setFederationDeviceNetworkAccess) {
+				reply({
+					success: false,
+					error: 'Paired devices are not available yet. Try again shortly.',
+				});
+				return;
+			}
+			if (action === 'device-list') {
+				reply({ success: true, devices: (await getFederationDevices()).map(toDeviceSummary) });
+				return;
+			}
+			const { deviceId, allowed } = raw;
+			if (typeof deviceId !== 'string' || !deviceId || typeof allowed !== 'boolean') {
+				reply({ success: false, error: 'Name the device by its ID, and say on or off' });
+				return;
+			}
+			const device = await setFederationDeviceNetworkAccess(deviceId, allowed);
+			reply({ success: true, devices: [toDeviceSummary(device)] });
 			return;
 		}
 		if (action === 'pair-status') {

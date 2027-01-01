@@ -183,23 +183,22 @@ describe('opening the queue on a run', () => {
 		expect(reviewCounterText(queue)).toBe('Auto Run 1 of 3');
 	});
 
-	it('closing keeps every queued completion and drops the run opened only to look at it', () => {
+	it('closing clears the agent on screen and any run opened only to look at, and keeps the rest', () => {
 		let queue = focusReview(
-			queueOf(run('b', 200), run('c', 300)),
-			run('old', 10, { transient: true })
+			queueOf(run('b', 200), run('c', 300, onAgent('agent-2'))),
+			run('old', 10, { ...onAgent('agent-2'), transient: true })
 		);
+		queue = focusReview(queue, run('older', 5, { transient: true }));
 		queue = closeReviewQueue(queue);
-		expect(ids(queue)).toEqual(['b', 'c']);
-		expect(currentReview(queue)?.entryId).toBe('b');
-		const unchanged = queueOf(run('a', 100));
-		expect(closeReviewQueue(unchanged)).toBe(unchanged);
+		expect(ids(queue)).toEqual(['c']);
+		expect(currentReview(queue)?.entryId).toBe('c');
+		expect(closeReviewQueue(EMPTY_REVIEW_QUEUE)).toBe(EMPTY_REVIEW_QUEUE);
 	});
 
 	it('a completion reported for a run opened on request keeps it in the queue', () => {
 		let queue = focusReview(EMPTY_REVIEW_QUEUE, run('a', 100, { transient: true }));
 		queue = enqueueReview(queue, run('a', 100));
 		expect(queue.reviews[0].transient).toBe(false);
-		expect(ids(closeReviewQueue(queue))).toEqual(['a']);
 		// Opening it on request again does not make it transient.
 		expect(focusReview(queue, run('a', 100, { transient: true })).reviews[0].transient).toBe(false);
 	});

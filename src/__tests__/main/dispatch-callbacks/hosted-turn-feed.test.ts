@@ -99,6 +99,24 @@ describe('feedHostedTurnToDispatchCallbacks', () => {
 		).not.toThrow();
 	});
 
+	it.each(['before', 'after'] as const)(
+		'fires for a queued message whose turn starts %s its queue item is known',
+		(order) => {
+			const h = harness();
+			const record = { id: ROW, ...agentModeFields('hosted') };
+			const feed = (event: TurnEvent) =>
+				feedHostedTurnToDispatchCallbacks(turn(event), () => [record], h.registry);
+			// The host's turn events name no message, so the item id cannot be matched.
+			if (order === 'after') h.registry.bindQueuedItem('cb_1', 'item-ours');
+			feed({ kind: 'started', at: 1 });
+			if (order === 'before') h.registry.bindQueuedItem('cb_1', 'item-ours');
+			feed({ kind: 'outcome', at: 3, outcome: 'completed', exitCode: 0 });
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0]).toMatchObject({ status: 'completed' });
+		}
+	);
+
 	it('reports a failed hosted turn as the local exit code reports it', () => {
 		const h = harness();
 		const record = { id: ROW, ...agentModeFields('hosted') };

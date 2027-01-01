@@ -134,6 +134,7 @@ describe('update_session_config', () => {
 		allPeerAccess: { read: true, write: false },
 		peerDescription: 'builds the release',
 		sessionKind: 'conversation',
+		remoteBrowserTunnel: false,
 		additionalDirectories: [{ path: '/srv/extra', access: 'read' }],
 		retryOnAvailabilityErrors: false,
 		retryOnTokenExhaustion: false,

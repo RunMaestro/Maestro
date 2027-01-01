@@ -17,6 +17,10 @@ import { EventEmitter } from 'events';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
+vi.mock('../../../../main/process-manager/utils/codexLastCallUsage', () => ({
+	readCodexLastCallUsage: vi.fn(() => null),
+}));
+
 vi.mock('../../../../main/process-manager/utils/bufferUtils', async (importOriginal) => {
 	const actual =
 		await importOriginal<typeof import('../../../../main/process-manager/utils/bufferUtils')>();
@@ -60,6 +64,7 @@ import {
 } from '../../../../shared/maestro-lib/parsers/error-patterns';
 import { ClaudeOutputParser } from '../../../../shared/maestro-lib/parsers/claude-output-parser';
 import { CodexOutputParser } from '../../../../main/parsers/codex-output-parser';
+import { readCodexLastCallUsage } from '../../../../main/process-manager/utils/codexLastCallUsage';
 import { CopilotOutputParser } from '../../../../shared/maestro-lib/parsers/copilot-output-parser';
 import { OmpOutputParser } from '../../../../shared/maestro-lib/parsers/omp-output-parser';
 import { PiOutputParser } from '../../../../shared/maestro-lib/parsers/pi-output-parser';
@@ -1792,7 +1797,7 @@ describe('StdoutHandler', () => {
 			expect(proc.usageIsCumulative).toBe(true);
 		});
 
-		it('attaches absoluteUsage on the delta event for Codex (combined-context cumulative provider)', () => {
+		it('never presents the running Codex total as context occupancy', () => {
 			const { calls } = runUsageSequence('codex', [
 				{
 					inputTokens: 1000,
@@ -1813,17 +1818,59 @@ describe('StdoutHandler', () => {
 				},
 			]);
 
-			// First event is raw (already absolute), so no snapshot rides along.
 			expect(calls()[0].absoluteUsage).toBeUndefined();
 			const delta = calls()[1];
+			// Top-level fields are the per-turn delta, and the total itself is spend:
+			// each call resends the conversation.
 			expect(delta.inputTokens).toBe(800);
-			expect(delta.absoluteUsage).toEqual({
-				inputTokens: 1800,
-				outputTokens: 900,
-				cacheReadInputTokens: 350,
-				cacheCreationInputTokens: 180,
-				inputCacheWriteTokens: 180,
+			expect(delta.absoluteUsage).toBeUndefined();
+		});
+
+		describe('Codex last-call snapshot', () => {
+			const lastCall = {
+				inputTokens: 16_694,
+				outputTokens: 5,
+				cacheReadInputTokens: 16_520,
+				cacheCreationInputTokens: 0,
 				reasoningTokens: 0,
+			};
+
+			function runTurn(extra: Record<string, unknown>) {
+				const { handler, emitter, sessionId } = createTestContext({
+					isStreamJsonMode: true,
+					toolType: 'codex',
+					outputParser: new CodexOutputParser(),
+					...extra,
+				});
+				const usageSpy = vi.fn();
+				emitter.on('usage', usageSpy);
+				sendJsonLine(handler, sessionId, { type: 'thread.started', thread_id: 'thread-1' });
+				sendJsonLine(handler, sessionId, {
+					type: 'turn.completed',
+					usage: { input_tokens: 66_412, cached_input_tokens: 52_000, output_tokens: 260 },
+				});
+				return usageSpy.mock.calls[0][1];
+			}
+
+			beforeEach(() => {
+				vi.mocked(readCodexLastCallUsage).mockReset().mockReturnValue(lastCall);
+			});
+
+			it('rides along with the turn total, read for this thread and account', () => {
+				const usage = runTurn({ codexHome: '/accounts/work' });
+				expect(readCodexLastCallUsage).toHaveBeenCalledWith('thread-1', '/accounts/work');
+				expect(usage).toMatchObject({ inputTokens: 66_412, absoluteUsage: lastCall });
+			});
+
+			it('is left out for an SSH agent, whose log is on the other host', () => {
+				const usage = runTurn({ sshRemoteId: 'remote-1' });
+				expect(readCodexLastCallUsage).not.toHaveBeenCalled();
+				expect(usage.absoluteUsage).toBeUndefined();
+			});
+
+			it('is left out when the log cannot say', () => {
+				vi.mocked(readCodexLastCallUsage).mockReturnValue(null);
+				expect(runTurn({}).absoluteUsage).toBeUndefined();
 			});
 		});
 

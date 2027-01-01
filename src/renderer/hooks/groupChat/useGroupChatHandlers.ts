@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { GroupChatMessagesHandle } from '../../components/GroupChatMessages';
 import type { GroupChatRightTab } from '../../components/GroupChatRightPanel';
 import type { RecoveryAction } from '../../components/AgentErrorModal';
-import { useGroupChatStore } from '../../stores/groupChatStore';
+import { noteSkippedParticipantLiveOutput, useGroupChatStore } from '../../stores/groupChatStore';
 import {
 	MODERATOR_LIVE_OUTPUT_NAME,
 	type GroupChatQueueState,
@@ -302,8 +302,11 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 
 		const unsubLiveOutput = window.maestro.groupChat.onParticipantLiveOutput?.(
 			(id, participantName, chunk) => {
+				const key = `${id}:${participantName}`;
 				if (id === useGroupChatStore.getState().activeGroupChatId) {
-					appendParticipantLiveOutput(`${id}:${participantName}`, chunk);
+					appendParticipantLiveOutput(key, chunk);
+				} else {
+					noteSkippedParticipantLiveOutput(key, chunk);
 				}
 			}
 		);
@@ -713,7 +716,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			const updated = await window.maestro.groupChat.update(id, {
 				name,
 				moderatorAgentId,
-				moderatorConfig,
+				moderatorConfig: moderatorConfig ?? null,
 				requireIdleParticipants,
 			});
 			setGroupChats((prev) => prev.map((c) => (c.id === id ? updated : c)));

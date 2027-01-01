@@ -3,6 +3,7 @@ import { BrowserWindow, ipcMain } from 'electron';
 import type { WebContents } from 'electron';
 import type {
 	BrowserRelayTarget,
+	BrowserRelayView,
 	BrowserRelayViewport,
 	BrowserRelayInput,
 	BrowserRelayAction,
@@ -21,8 +22,10 @@ interface Lease extends BrowserRelayTarget {
 	clientId: string;
 	lastUsed: number;
 	busy: boolean;
+	/** The page is still being opened, which can take a slow machine longer than the idle limit. */
+	opening: boolean;
 	lastFrame: number;
-	viewport: BrowserRelayViewport;
+	viewport: BrowserRelayView;
 }
 
 type BrowserRelayInternalRequest = Omit<BrowserRelayRequest, 'requestId'> & {
@@ -65,7 +68,7 @@ export class BrowserRelay {
 	async open(
 		clientId: string,
 		target: BrowserRelayTarget,
-		viewport: BrowserRelayViewport
+		viewport: BrowserRelayView
 	): Promise<string> {
 		this.expire();
 		if (
@@ -89,6 +92,7 @@ export class BrowserRelay {
 			clientId,
 			lastUsed: this.now(),
 			busy: true,
+			opening: true,
 			lastFrame: -Infinity,
 		};
 		this.leases.set(id, lease);
@@ -96,12 +100,14 @@ export class BrowserRelay {
 			const result = await this.request({ ...target, kind: 'resolve', viewport });
 			if (!result.ok) throw new Error(result.error || 'Browser tab is unavailable');
 			if (!this.leases.has(id)) throw new Error('Browser client disconnected while opening view');
+			lease.lastUsed = this.now();
 			return id;
 		} catch (error) {
 			if (this.leases.has(id)) this.close(clientId, id);
 			else await this.releaseUnusedPage(target);
 			throw error;
 		} finally {
+			lease.opening = false;
 			lease.busy = false;
 		}
 	}
@@ -110,7 +116,7 @@ export class BrowserRelay {
 		clientId: string,
 		id: string,
 		kind: 'frame' | 'resolve' | 'action',
-		viewport?: BrowserRelayViewport,
+		viewport?: BrowserRelayView,
 		action?: BrowserRelayAction,
 		lastFrameRevision?: number
 	): Promise<BrowserRelayHostResult> {
@@ -169,7 +175,8 @@ export class BrowserRelay {
 	}
 	expire(): void {
 		for (const [id, lease] of this.leases)
-			if (this.now() - lease.lastUsed > LEASE_IDLE_MS) this.close(lease.clientId, id);
+			if (!lease.opening && this.now() - lease.lastUsed > LEASE_IDLE_MS)
+				this.close(lease.clientId, id);
 	}
 }
 
@@ -336,17 +343,12 @@ export function registerBrowserRelayHandlers(deps: {
 	);
 	ipcMain.handle(
 		'browser:relayOpen',
-		(event: RelayEvent, target: BrowserRelayTarget, viewport: BrowserRelayViewport) =>
+		(event: RelayEvent, target: BrowserRelayTarget, viewport: BrowserRelayView) =>
 			relay!.open(client(event), target, viewport)
 	);
 	ipcMain.handle(
 		'browser:relayFrame',
-		async (
-			event: RelayEvent,
-			id: string,
-			viewport: BrowserRelayViewport,
-			lastFrameRevision?: number
-		) =>
+		async (event: RelayEvent, id: string, viewport: BrowserRelayView, lastFrameRevision?: number) =>
 			(await relay!.run(client(event), id, 'frame', viewport, undefined, lastFrameRevision)).frame
 	);
 	ipcMain.handle(

@@ -375,9 +375,15 @@ function publishStatus(): void {
 	useStatusStore.setState(status, true);
 	const { mode, seen, seenOnly, leftOut } = status.coverage;
 	const elsewhere = new Set(seenOnly.map(({ agentId }) => agentId));
+	const activelyWatching =
+		mode !== 'none' &&
+		(status.state.kind === 'watching' ||
+			status.state.kind === 'signed-out' ||
+			status.state.kind === 'partly');
 	notePianolaReach({
 		on: true,
 		driven: new Set(status.driving ? [...seen].filter((id) => !elsewhere.has(id)) : []),
+		watched: activelyWatching ? new Set(seen) : new Set(),
 		covered: mode === 'everything' ? seen : null,
 		leftOut: new Set(
 			leftOut.flatMap(({ subject }) => ('agentId' in subject ? [subject.agentId] : []))

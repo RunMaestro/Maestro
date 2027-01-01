@@ -1033,9 +1033,10 @@ export class ClaudeOutputParser extends BaseOutputParser {
 	/**
 	 * What a failed `result` envelope says went wrong. Its `result` string is the
 	 * provider's own message when there is one ("API Error: ..."); otherwise the
-	 * `subtype` names the cause. The `errors` array is not used: it carries
-	 * internal diagnostics (`[ede_diagnostic] result_type=user ...`), not text
-	 * meant for a person.
+	 * `subtype` names the cause. The `errors` array carries internal diagnostics
+	 * (`[ede_diagnostic] result_type=user ...`), not text meant for a person, so it
+	 * is read for one thing only: a `--resume` of a session that is gone says so
+	 * nowhere else on stdout, and that text is what starts the recovery.
 	 *
 	 * maestro-p (interactive mode) ends every failed run with a result that has
 	 * no `result` string and names its cause in `error` instead: a code
@@ -1052,8 +1053,19 @@ export class ClaudeOutputParser extends BaseOutputParser {
 		if (error && MAESTRO_P_FAILURE_TEXT[error]) {
 			return MAESTRO_P_FAILURE_TEXT[error];
 		}
+		const lostSession = this.lostSessionText(obj.errors);
+		if (lostSession) return lostSession;
 		const subtypeText = this.failedSubtypeText(obj.subtype);
 		return error ? `${subtypeText} (${error})` : subtypeText;
+	}
+
+	private lostSessionText(errors: unknown): string | undefined {
+		if (!Array.isArray(errors)) return undefined;
+		const patterns = getErrorPatterns(this.agentId);
+		return errors.find(
+			(text): text is string =>
+				typeof text === 'string' && matchErrorPattern(patterns, text)?.type === 'session_not_found'
+		);
 	}
 
 	private failedSubtypeText(subtype: unknown): string {

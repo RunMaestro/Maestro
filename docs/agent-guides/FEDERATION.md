@@ -146,6 +146,18 @@ A real terminal there is **not built, and waits for the maintainer's decision**.
 
 The open question is item 2: use the approval that pairing already gives, or ask for terminals separately. Asking separately is the safer choice, and stations that are paired today would have to turn it on.
 
+## Browser tabs through a paired station
+
+`/tcp` on the paired connection (`src/main/web-server/routes/pairedTcpRoute.ts`) opens TCP connections from the host for the conductor's browser tabs. The **host** decides, in its main process:
+
+1. **Host switch, per paired device:** `networkAccess` on the record in `PairedDevices` (`lite-paired-devices.json`). Federation decision: **machine**, and it belongs to the host. It is no agent or tab setting, it never crosses the wire, and a conductor only learns it from a refusal (`TCP_NETWORK_OFF_CLOSE_CODE`). Absent means off, so a pairing made before the switch gains nothing by an update. A new Federation pairing starts with it on, because the approval text names it.
+2. **Who may change it:** the desktop window (`remoteAccess:*` is desktop-only IPC) and the local CLI. The CLI's `on` asks the person at the host in a native dialog, because a paired conductor can make an agent on the host run that command. Do not add a path that skips the question.
+3. **Off cuts open tunnels:** `PairedDevices.onReduced()` makes each open socket check again at once. A poll every 2 seconds catches the rest.
+4. **Link-local and metadata addresses** are refused after the host resolved the name, and the connection goes to the address that was checked (`checkedLookup()` in `src/main/browser-tunnel/address-filter.ts`), so DNS rebinding does not get through. Over SSH, `sshd` resolves names, so only a literal address can be refused there.
+5. **The log** has one line for each open and each refusal: device, target, result. Never a URL, a path, or content.
+
+The switch limits browser tabs only. A peer that may run agents can still reach the network through one.
+
 ## acappella: consult, delegation, peers, and the other branch-only settings
 
 acappella carries settings rc does not have yet. Each is decided, and the badge on its Edit Agent field shows the decision:
@@ -207,6 +219,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Spawning and stopping agents (process, SSH, env, prompts)
 
 - **The environment and account of an agent whose turns a host runs:** `turnHostPointer()` in `src/shared/executionTarget.ts`; `resolveHostedAgentEnvironment()`, `hostEnvironmentNote()` in `src/shared/agentEnvironment.ts`; `hostedAgentAccountEnv()` in `src/shared/providerProfiles.ts`
+- **Which machine an agent's browser tabs load through (the SSH / paired-host tunnel):** `browserRouteOf()`, `runsOnAnotherMachine()` in `src/shared/browserTunnel.ts`; `prepareBrowserPartition()` in `src/main/browser-tunnel/index.ts`; `useBrowserTunnel()` in `src/renderer/hooks/browser/useBrowserTunnel.ts`
+- **Whether a browser tunnel may open an address, and connecting to what was checked:** `checkedLookup()`, `isBlockedTunnelAddress()`, `isBlockedTunnelHost()` in `src/main/browser-tunnel/address-filter.ts`; the host's per-device switch is `PairedDevices.setNetworkAccess()` in `src/main/lite/pairing/paired-devices.ts`
 - **Whether a tab's failed message goes again by itself (here or on its host):** `useTabRetrying()`, `useHostRetriesTab()` in `src/renderer/hooks/agent/useTabRetrying.ts`
 - **Finding the `maestro-cli host` on an SSH remote (Federation):** `discoverRemoteHost()`, `startRemoteHost()`, `buildRemoteMaestroCliScript()`, `buildRemoteScriptArgs()` in `src/shared/maestro-lib/client/remote-discovery.ts`
 - **Forwarding a Federation remote's host to the laptop:** `getSshForwardManager().acquire(remote)`, `SshForwardLease.setBackoffCeiling()`, `buildSshForwardMasterArgs()`, `buildSshMuxArgs()`, `buildSshForwardArgs()` in `src/shared/maestro-lib/client/ssh-forward.ts`

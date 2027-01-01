@@ -20,15 +20,13 @@ import {
 	PROGRAMME_BANNER_INK,
 	PROGRAMME_COLOPHON,
 	PROGRAMME_KICKER,
-	PROGRAMME_MONO,
 	PROGRAMME_NOTES_HEADING,
-	PROGRAMME_SERIF,
 	PROGRAMME_SMALL_CAPS_TRACKING,
 	PROGRAMME_STAGE_ART,
 	PROGRAMME_STAGE_ART_SIZE,
 	PROGRAMME_STRONG_WEIGHT,
 	PROGRAMME_TEXT_WEIGHT,
-	PROGRAMME_WEBFONT,
+	programmeFont,
 	programmeFooter,
 	programmeSubLine,
 	type ProgrammeStock,
@@ -52,13 +50,10 @@ const ROW_HEIGHT = 46;
 const NOTE_LINE_HEIGHT = 29;
 const UNDONE_LINE_HEIGHT = 25;
 
-type Face = 'serif' | 'mono';
-
-/** A canvas font at the weight the modal sets that face in, unless one is given. */
-function font(face: Face, size: number, opts: { italic?: boolean; weight?: number } = {}): string {
-	const weight =
-		opts.weight ?? (face === 'serif' ? PROGRAMME_TEXT_WEIGHT : PROGRAMME_STRONG_WEIGHT);
-	return `${opts.italic ? 'italic ' : ''}${weight} ${size}px ${face === 'serif' ? PROGRAMME_SERIF : PROGRAMME_MONO}`;
+/** A canvas font in the sheet's face, at the weight the modal sets its body text in unless one is given. */
+function font(size: number, opts: { italic?: boolean; weight?: number } = {}): string {
+	const weight = opts.weight ?? PROGRAMME_TEXT_WEIGHT;
+	return `${opts.italic ? 'italic ' : ''}${weight} ${size}px ${programmeFont()}`;
 }
 
 /** The small print's tracking at a size, in px: the modal's em spacing. */
@@ -66,9 +61,9 @@ function tracking(size: number): number {
 	return size * PROGRAMME_SMALL_CAPS_TRACKING;
 }
 
-/** Mono small print at `size`, tracked as the modal tracks it. */
+/** Small print at `size`, tracked as the modal tracks it. */
 function smallCaps(size: number): [string, number] {
-	return [font('mono', size), tracking(size)];
+	return [font(size, { weight: PROGRAMME_STRONG_WEIGHT }), tracking(size)];
 }
 
 function bannerHeight(programme: AutoRunProgramme): number {
@@ -94,8 +89,8 @@ interface Layout {
 }
 
 const NOTE_LABEL_TYPE = (): [string, number] => smallCaps(14);
-const NOTE_TEXT_TYPE = (): [string, number] => [font('serif', 19), 0];
-const UNDONE_TYPE = (): [string, number] => [font('serif', 17), 0];
+const NOTE_TEXT_TYPE = (): [string, number] => [font(19), 0];
+const UNDONE_TYPE = (): [string, number] => [font(17), 0];
 
 /** Measure everything that wraps, so the canvas is sized before anything is drawn. */
 function layout(ctx: CanvasRenderingContext2D, programme: AutoRunProgramme): Layout {
@@ -151,12 +146,14 @@ export async function renderAutoRunProgrammeImage(
 	scale = 2
 ): Promise<string> {
 	const art = await loadImageElement(PROGRAMME_STAGE_ART);
-	// A canvas does not wait for a webfont: one that no element has used yet
-	// (a CLI save with the modal closed) would be measured and drawn as Georgia.
-	// If the load fails, Georgia is still a good sheet, so the save goes on.
-	await document.fonts
-		?.load(`${PROGRAMME_TEXT_WEIGHT} 18px ${PROGRAMME_WEBFONT}`)
-		.catch(() => undefined);
+	// A canvas does not wait for a webfont: a weight no element has used yet (a
+	// CLI save with the modal closed) would be measured and drawn in a fallback.
+	// If a load fails, the fallback is still a good sheet, so the save goes on.
+	await Promise.all(
+		[PROGRAMME_TEXT_WEIGHT, PROGRAMME_STRONG_WEIGHT, 700].map((weight) =>
+			document.fonts?.load(font(18, { weight })).catch(() => undefined)
+		)
+	);
 
 	const canvas = document.createElement('canvas');
 	const ctx = canvas.getContext('2d');
@@ -204,14 +201,14 @@ export async function renderAutoRunProgrammeImage(
 	ctx.textAlign = 'center';
 	ctx.textBaseline = 'alphabetic';
 	ctx.fillStyle = PROGRAMME_BANNER_INK;
-	setType(ctx, font('serif', 28, { weight: 700 }), 28 * 0.08);
+	setType(ctx, font(28, { weight: 700 }), 28 * 0.08);
 	ctx.fillText(
 		fitCanvasText(ctx, programmeHeadline(programme).toUpperCase(), contentWidth - 32),
 		centerX,
 		y + 40
 	);
 	if (agentLine) {
-		setType(ctx, font('serif', 19));
+		setType(ctx, font(19));
 		ctx.fillText(fitCanvasText(ctx, agentLine, contentWidth - 32), centerX, y + 68);
 	}
 	y += banner + 12;
@@ -242,7 +239,7 @@ export async function renderAutoRunProgrammeImage(
 
 	y += 46;
 	ctx.fillStyle = C.ink;
-	setType(ctx, font('serif', 34, { weight: PROGRAMME_STRONG_WEIGHT }), 1.5);
+	setType(ctx, font(34, { weight: PROGRAMME_STRONG_WEIGHT }), 1.5);
 	ctx.fillText(fitCanvasText(ctx, programme.title.toUpperCase(), contentWidth - 16), centerX, y);
 
 	y += 30;
@@ -273,18 +270,18 @@ export async function renderAutoRunProgrammeImage(
 
 		ctx.textAlign = 'right';
 		ctx.fillStyle = act.finished ? C.ink : C.rust;
-		setType(ctx, font('mono', 16));
+		setType(ctx, font(16, { weight: PROGRAMME_STRONG_WEIGHT }));
 		ctx.fillText(act.tally, right, baseline);
 
 		ctx.fillStyle = C.inkSoft;
-		setType(ctx, font('mono', 15));
+		setType(ctx, font(15, { weight: PROGRAMME_STRONG_WEIGHT }));
 		const timeRight = right - tallyWidth;
 		ctx.fillText(act.time, timeRight, baseline);
 		const timeLeft = timeRight - ctx.measureText(act.time).width;
 
 		ctx.textAlign = 'left';
 		ctx.fillStyle = C.ink;
-		setType(ctx, font('serif', 21));
+		setType(ctx, font(21));
 		const name = fitCanvasText(ctx, act.name, timeLeft - 40 - nameLeft);
 		ctx.fillText(name, nameLeft, baseline);
 		const nameRight = nameLeft + ctx.measureText(name).width;
@@ -300,7 +297,7 @@ export async function renderAutoRunProgrammeImage(
 	if (programme.omittedActs > 0) {
 		ctx.textAlign = 'center';
 		ctx.fillStyle = C.inkSoft;
-		setType(ctx, font('serif', 16, { italic: true }));
+		setType(ctx, font(16, { italic: true }));
 		ctx.fillText(
 			`and ${programme.omittedActs} more ${programme.omittedActs === 1 ? 'act' : 'acts'}`,
 			centerX,
@@ -359,7 +356,7 @@ export async function renderAutoRunProgrammeImage(
 		setType(ctx, ...smallCaps(14));
 		ctx.fillText(label.toUpperCase(), x, y + 28);
 		ctx.fillStyle = C.ink;
-		setType(ctx, font('serif', 24));
+		setType(ctx, font(24));
 		ctx.fillText(fitCanvasText(ctx, value, columnWidth - 12), x, y + 60);
 		if (detail) {
 			ctx.fillStyle = C.inkSoft;

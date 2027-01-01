@@ -1061,6 +1061,9 @@ export class WebServer {
 	private setupMessageHandlerCallbacks(): void {
 		this.messageHandler.setCallbacks({
 			...this.callbackRegistry.toMessageHandlerCallbacks(),
+			getFederationDevices: () => this.litePairing.federationDevices(),
+			setFederationDeviceNetworkAccess: (id: string, allowed: boolean) =>
+				this.litePairing.setNetworkAccessFromCommand(id, allowed),
 			// Message handlers only inspect session metadata (state, inputMode, cwd, activeTabId,
 			// agentSessionId), never aiLogs - skip synchronous image-ref base64 reads.
 			getSessionDetail: (sessionId: string) =>

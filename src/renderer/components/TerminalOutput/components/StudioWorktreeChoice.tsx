@@ -58,12 +58,13 @@ export function StudioWorktreeChoice({ theme, sessionId }: { theme: Theme; sessi
 	return (
 		<>
 			<button ref={buttonRef} type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+				<GitBranch size={14} className="shrink-0" aria-hidden="true" />
 				<span className="truncate">
 					{creating
-						? 'Making its worktree...'
+						? 'Creating separate copy...'
 						: onBranch
-							? `Current checkout, on ${onBranch}`
-							: 'Current checkout'}
+							? `Work in this folder (${onBranch})`
+							: 'Work in this folder'}
 				</span>
 				<ChevronDown size={14} className="shrink-0" aria-hidden="true" />
 			</button>
@@ -82,11 +83,11 @@ export function StudioWorktreeChoice({ theme, sessionId }: { theme: Theme; sessi
 					}}
 				>
 					<p>
-						Threads in the current checkout share its files. A worktree gives this one its own copy,
-						on a new branch.
+						Keep your changes separate from the original files by giving this thread its own copy on
+						a new branch.
 					</p>
 					<label htmlFor={inputId} style={{ color: theme.colors.textMain }}>
-						New branch
+						Branch name
 					</label>
 					<div className="flex gap-2">
 						<input
@@ -102,7 +103,7 @@ export function StudioWorktreeChoice({ theme, sessionId }: { theme: Theme; sessi
 							disabled={creating || !branch.trim()}
 							style={{ color: theme.colors.textMain }}
 						>
-							{creating ? 'Creating...' : 'Use a new worktree'}
+							{creating ? 'Creating...' : 'Use a separate copy'}
 						</button>
 					</div>
 				</form>

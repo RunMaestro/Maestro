@@ -90,17 +90,72 @@ export function formatModelDisplayName(modelId: string): string {
 	return `${name} ${match[2]}${match[3] ? `.${match[3]}` : ''}`;
 }
 
+export interface ModelDisplayParts {
+	/** Provider/router prefix before the last `/` (e.g. `openai-codex`, `anthropic`, `openrouter/anthropic`), or `null` when bare. */
+	provider: string | null;
+	/** Readable model name after the last `/` (e.g. `Opus 4.6`, `gpt-5.3-codex`). */
+	model: string;
+}
+
+/**
+ * Split a model ID into its provider prefix (when qualified with `/`) and
+ * formatted model name so multi-provider CLIs (OMP, OpenCode, Copilot,
+ * OpenRouter) never lose which provider backs a model.
+ */
+export function splitModelDisplayParts(modelId: string): ModelDisplayParts {
+	const trimmed = modelId.trim();
+	if (!trimmed) return { provider: null, model: '' };
+	const slash = trimmed.lastIndexOf('/');
+	if (slash === -1) {
+		return { provider: null, model: formatModelDisplayName(trimmed) };
+	}
+	const provider = trimmed.slice(0, slash).trim() || null;
+	const bare = trimmed.slice(slash + 1).trim();
+	return {
+		provider,
+		model: bare ? formatModelDisplayName(bare) : trimmed,
+	};
+}
+
 const MODEL_ALIAS = /^(opus|sonnet|haiku|fable|opusplan)(\[1m\])?$/;
 
-/** A model id as Studio's menus name it: aliases capitalized, no ids or parentheses. */
-export function studioModelName(modelId: string): string {
-	if (!modelId) return 'Default';
-	if (isAutoModel(modelId)) return AUTO_MODEL_LABEL;
+/** Split a Studio model ID (including bare Claude aliases) into provider + display model name. */
+export function studioModelParts(modelId: string): ModelDisplayParts {
+	if (!modelId) return { provider: null, model: 'Default' };
+	if (isAutoModel(modelId)) return { provider: null, model: AUTO_MODEL_LABEL };
 	const alias = MODEL_ALIAS.exec(modelId);
-	if (!alias) return formatModelDisplayName(modelId);
-	const name =
-		alias[1] === 'opusplan' ? 'Opus Plan' : alias[1][0].toUpperCase() + alias[1].slice(1);
-	return alias[2] ? `${name} (1M context)` : name;
+	if (alias) {
+		const name =
+			alias[1] === 'opusplan' ? 'Opus Plan' : alias[1][0].toUpperCase() + alias[1].slice(1);
+		return { provider: null, model: alias[2] ? `${name} (1M context)` : name };
+	}
+	return splitModelDisplayParts(modelId);
+}
+
+/** Resolve the active turn's provider + display model name, expanding aliases via `reported`. */
+export function studioResolvedModelParts(
+	selected: string | undefined,
+	reported?: string
+): ModelDisplayParts {
+	if (!selected) return studioModelParts(reported ?? '');
+	const alias = MODEL_ALIAS.exec(selected);
+	if (!alias || !reported?.includes(alias[1])) return studioModelParts(selected);
+	const parts = splitModelDisplayParts(reported);
+	return {
+		provider: parts.provider,
+		model: `${parts.model}${alias[2] ? ' (1M context)' : ''}`,
+	};
+}
+
+/** Format structured model parts as a single string, preserving provider when present. */
+export function formatModelParts(parts: ModelDisplayParts): string {
+	if (!parts.model) return '';
+	return parts.provider ? `${parts.provider} / ${parts.model}` : parts.model;
+}
+
+/** A model id as Studio's menus name it: aliases capitalized, provider preserved when qualified. */
+export function studioModelName(modelId: string): string {
+	return formatModelParts(studioModelParts(modelId));
 }
 
 /**
@@ -108,10 +163,7 @@ export function studioModelName(modelId: string): string {
  * "opus" names a family; the last turn's report says which version it stands for.
  */
 export function studioResolvedModelName(selected: string | undefined, reported?: string): string {
-	if (!selected) return studioModelName(reported ?? '');
-	const alias = MODEL_ALIAS.exec(selected);
-	if (!alias || !reported?.includes(alias[1])) return studioModelName(selected);
-	return `${formatModelDisplayName(reported)}${alias[2] ? ' (1M context)' : ''}`;
+	return formatModelParts(studioResolvedModelParts(selected, reported));
 }
 
 /** An effort level as Studio's menus name it. */

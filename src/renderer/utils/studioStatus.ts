@@ -13,21 +13,84 @@ import { revealHiddenCharacters } from '../../shared/stringUtils';
 import { hasUnreadVisibleTab } from './unifiedTabOrderUtils';
 import { openRequests, toolAction } from './studioWaiting';
 
-export type StudioStatus = 'waiting' | 'failed' | 'retrying' | 'working' | 'unread';
+export type StudioStatus = 'waiting' | 'failed' | 'retrying' | 'working' | 'done' | 'unread';
 
-/** The states that need a person. They gather above the list and carry the only color in it. */
+/** Visual lifecycle tone used by glyphs, header pills, and the live orchestra pulse. */
+export type StudioTone = StudioStatus | 'ready';
+
+/** The states that need a person. They gather above the list and carry the strongest alert cue. */
 export type StudioAttentionKind = 'waiting' | 'failed';
 
 /** Most urgent first: how a closed project or group lists what it hides. */
-export const STUDIO_STATUS_ORDER = ['waiting', 'failed', 'retrying', 'working', 'unread'] as const;
+export const STUDIO_STATUS_ORDER = [
+	'waiting',
+	'failed',
+	'retrying',
+	'working',
+	'done',
+	'unread',
+] as const;
 
 export const STUDIO_STATUS_WORDS: Record<StudioStatus, string> = {
 	waiting: 'Needs you',
 	failed: 'Failed',
 	retrying: 'Retrying',
 	working: 'Working',
+	done: 'Done',
 	unread: 'Unread',
 };
+
+export const STUDIO_TONE_WORDS: Record<StudioTone, string> = {
+	...STUDIO_STATUS_WORDS,
+	ready: 'Ready',
+};
+
+/** True when a tab's loaded logs have a completed assistant answer as its latest turn. */
+export function tabHasCompletedReply(_session: Session, tab: Session['aiTabs'][number]): boolean {
+	for (let i = tab.logs.length - 1; i >= 0; i -= 1) {
+		const source = tab.logs[i]?.source;
+		if (source === 'stdout' || source === 'ai') return true;
+		if (source === 'user') return false;
+	}
+	return false;
+}
+
+/** True when any visible AI tab in the session has a completed assistant answer. */
+export function sessionHasCompletedReply(session: Session): boolean {
+	return session.aiTabs.some((tab) => !tab.hidden && tabHasCompletedReply(session, tab));
+}
+
+/** Resolve the visual lifecycle tone for a sidebar row (idle completed rows show Done; untouched rows show Ready). */
+export function studioRowTone(session: Session, status: StudioStatus | null): StudioTone {
+	if (status) return status;
+	return sessionHasCompletedReply(session) ? 'done' : 'ready';
+}
+
+/** Resolve the active thread's live header tone so header and sidebar stay synchronized. */
+export function studioHeaderTone(
+	session: Session,
+	activeTab: Session['aiTabs'][number] | null,
+	isAutoMode: boolean,
+	batchErrorPaused: boolean,
+	isAutoRunResuming = false
+): StudioTone {
+	if (session.state === 'waiting_input') return 'waiting';
+	if (batchErrorPaused && isAutoRunResuming) return 'retrying';
+	if (batchErrorPaused) return 'failed';
+	if (isAutoRunResuming) return 'retrying';
+	const failed = session.state === 'error' || Boolean(session.agentError);
+	if (failed && session.aiTabs.some((tab) => tab.agentError && tab.state !== 'busy')) {
+		return 'failed';
+	}
+	if (isAutoMode || session.state === 'busy' || activeTab?.state === 'busy') {
+		return 'working';
+	}
+	if (failed) return 'failed';
+	if (activeTab ? tabHasCompletedReply(session, activeTab) : sessionHasCompletedReply(session)) {
+		return 'done';
+	}
+	return 'ready';
+}
 
 /** What the Left Bar knows about every agent beyond its Session record. */
 export interface StudioStatusContext extends AttentionContext {
@@ -66,7 +129,16 @@ export function studioStatusIn(
 		return 'working';
 	}
 	if (failed) return 'failed';
-	if (!isActive && (context.reviewIds?.has(id) || hasUnreadVisibleTab(session.aiTabs))) {
+	if (
+		!isActive &&
+		(context.reviewIds?.has(id) ||
+			session.aiTabs.some(
+				(tab) => tab.hasUnread && !tab.hidden && tabHasCompletedReply(session, tab)
+			))
+	) {
+		return 'done';
+	}
+	if (!isActive && hasUnreadVisibleTab(session.aiTabs)) {
 		return 'unread';
 	}
 	return null;

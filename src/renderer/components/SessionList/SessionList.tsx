@@ -102,7 +102,9 @@ import { SessionContextMenu } from './SessionContextMenu';
 import { StudioSessionMenu, type StudioSessionMenuProps } from './StudioSessionMenu';
 import { StudioStatusMark, StudioStatusSummary } from './StudioStatus';
 import { StudioAttention, visibleAttention } from './StudioAttention';
+import { StudioPulse } from './StudioPulse';
 import { StudioRow } from './StudioRow';
+import { usePianolaWatchedIds } from '../../services/pianolaDriving';
 import { STUDIO_STATUS_WORDS, studioStatusIn } from '../../utils/studioStatus';
 import {
 	useListHeld,
@@ -176,7 +178,7 @@ import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { requestPrefetchSession } from '../../services/webTranscriptCache';
-import { jumpToOpenRequest } from '../../services/agentNavigation';
+import { jumpToAgent, jumpToOpenRequest } from '../../services/agentNavigation';
 import { isMacOSPlatform } from '../../utils/platformUtils';
 import { TAB_BAR_HEIGHT_CSS_VAR } from '../../hooks/ui/useTabBarHeight';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
@@ -1338,10 +1340,17 @@ function SessionListInner(props: SessionListProps) {
 	);
 	// Studio gathers the threads and agents that wait for a person above the list,
 	// from wherever they live: a project, a group, Pinned or under a parent.
+	// Threads actively watched by Pianola are owned by Pianola's Needs You inbox,
+	// so Studio excludes them from its Needs Your Input dock to avoid double-surfacing.
 	const { held: listHeld, handlers: listHoldHandlers } = useListHeld();
-	const attentionCandidates = useMemo(
+	const pianolaWatchedIds = usePianolaWatchedIds();
+	const pulseCandidates = useMemo(
 		() => (studio ? liveSessions.filter((s) => !isArchivedConversation(s)) : []),
 		[studio, liveSessions]
+	);
+	const attentionCandidates = useMemo(
+		() => pulseCandidates.filter((s) => s.isPianola || !pianolaWatchedIds.has(s.id)),
+		[pulseCandidates, pianolaWatchedIds]
 	);
 	const attentionItems = useStudioAttention(attentionCandidates, statusOf, listHeld);
 	const attentionKey = attentionItems.map(({ session }) => session.id).join();
@@ -1888,6 +1897,18 @@ function SessionListInner(props: SessionListProps) {
 		},
 		[setActiveSessionId]
 	);
+	// Pulse pills jump to an open permission request when one exists, or otherwise
+	// bring the thread's AI conversation on screen even if it was last on a file/terminal/browser tab.
+	const selectPulseThread = useCallback((id: string) => {
+		const otherWindow = getSessionWindowRef.current?.(id);
+		if (otherWindow) {
+			void window.maestro.windows.focusWindow(otherWindow.windowId);
+			return;
+		}
+		if (!jumpToOpenRequest(id)) {
+			jumpToAgent(id);
+		}
+	}, []);
 	const archiveStudioRow = useCallback((id: string) => void archiveConversation(id), []);
 	const restoreStudioRow = useCallback((id: string) => void unarchiveConversation(id), []);
 	const prefetchTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -2818,6 +2839,14 @@ function SessionListInner(props: SessionListProps) {
 					event.stopPropagation();
 				}}
 			>
+				{studio && leftSidebarOpen && (
+					<StudioPulse
+						sessions={pulseCandidates}
+						statusOf={statusOf}
+						pianolaWatchedIds={pianolaWatchedIds}
+						onSelectThread={selectPulseThread}
+					/>
+				)}
 				{studio && leftSidebarOpen && (
 					<StudioAttention
 						items={attentionItems}

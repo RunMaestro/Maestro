@@ -404,8 +404,8 @@ export function useWizardConversationSend({
 				);
 				if (!isCurrentRequest()) return;
 
-				// Each turn replays full history, so refresh even an active manager's
-				// launch configuration without claiming native provider continuation.
+				// Refresh even an active manager's launch configuration. The manager itself
+				// decides whether this message can continue the provider session.
 				// That includes the model picked in the Planner bar, so a pick made
 				// after the conversation started applies from this message on.
 				await conversationManager.startConversation({

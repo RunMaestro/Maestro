@@ -586,6 +586,10 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 		scope: 'personal',
 		why: 'Your standing answers: this Maestro reads the reply when a turn ends on the host, on a model it can reach, and answers for you.',
 	},
+	remoteBrowserTunnel: {
+		scope: 'machine',
+		why: 'Browser tabs open on the computer that shows them, so each one decides how its own load.',
+	},
 	additionalDirectories: {
 		scope: 'shared',
 		why: 'What the provider on the host may reach; the host leaves out a directory it does not have.',

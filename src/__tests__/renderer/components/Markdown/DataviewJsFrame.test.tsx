@@ -20,6 +20,7 @@ import {
 	DATAVIEW_JS_RUN_TIMEOUT_MS,
 	SANDBOX_TO_GUEST_CHANNEL,
 	SANDBOX_TO_HOST_CHANNEL,
+	SANDBOX_ZOOM_KEY_CHANNEL,
 	dataviewGuestPartition,
 	type DataviewChangeEvent,
 } from '../../../../shared/dataview';
@@ -257,6 +258,61 @@ describe('DataviewJsFrame: runs', () => {
 		});
 		expect(run.runId).toMatch(/^[\w.:-]+$/);
 		expect(run.blockId).toMatch(/^[\w.:-]+$/);
+	});
+
+	it('tells the guest the text size around the block, and again when a zoom changes it', async () => {
+		// jsdom lays nothing out: stand in for the probe, and for the observer that reports it resized.
+		let probeWidth = 140;
+		const layout = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (
+			this: Element
+		) {
+			return this.hasAttribute('data-dataview-font-probe') ? probeWidth : 0;
+		});
+		const resized: Array<() => void> = [];
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(callback: () => void) {
+					resized.push(callback);
+				}
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			}
+		);
+		const sizes = (guest: FakeGuest) =>
+			guest.send.mock.calls
+				.filter((call) => call[0] === PANEL_THEME_CHANNEL)
+				.map((call) => (call[1] as { fontSizePx?: number }).fontSizePx);
+		const resizeTo = (width: number) => {
+			probeWidth = width;
+			act(() => resized.forEach((callback) => callback()));
+		};
+		try {
+			const { guest } = await startFrame();
+			expect(sizes(guest)).toEqual([14]);
+			resizeTo(238);
+			expect(sizes(guest)).toEqual([14, 23.8]);
+			// Hidden: nothing to measure, so the last size stands.
+			resizeTo(0);
+			expect(sizes(guest)).toEqual([14, 23.8]);
+			expect(runs(guest)).toHaveLength(1);
+		} finally {
+			layout.mockRestore();
+		}
+	});
+
+	it('raises a zoom key pressed in the guest on its tag, and nothing else', async () => {
+		const { guest, view } = await startFrame();
+		const keys: string[] = [];
+		const onKeyDown = (event: KeyboardEvent) => keys.push(event.key);
+		view.container.addEventListener('keydown', onKeyDown);
+		guestSays(guest, '+', SANDBOX_ZOOM_KEY_CHANNEL);
+		guestSays(guest, '0', SANDBOX_ZOOM_KEY_CHANNEL);
+		guestSays(guest, 'Enter', SANDBOX_ZOOM_KEY_CHANNEL);
+		guestSays(guest, { key: '-' }, SANDBOX_ZOOM_KEY_CHANNEL);
+		guestSays(guest, '-');
+		expect(keys).toEqual(['+', '0']);
 	});
 
 	it('keeps the display the guest needs to fill its frame', async () => {

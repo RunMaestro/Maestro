@@ -1247,6 +1247,13 @@ describe('formatter', () => {
 			);
 		});
 
+		it('should show the browser tunnel for an agent on another machine only', () => {
+			expect(formatAgentDetail({ ...baseAgent, browserTunnel: false })).toMatch(
+				/Browser tunnel:.*off/
+			);
+			expect(formatAgentDetail(baseAgent)).not.toContain('Browser tunnel');
+		});
+
 		it('should show the Codex transport for a Codex agent only', () => {
 			const codex = formatAgentDetail({
 				...baseAgent,

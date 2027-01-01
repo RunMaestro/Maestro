@@ -1150,6 +1150,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli browser-viewport browser:1 phone --agent <agent-id>',
 		'maestro-cli browser-viewport browser:1 --json',
 	],
+	'browser-tunnel': [
+		'maestro-cli browser-tunnel --agent <agent-id> --json',
+		'maestro-cli browser-tunnel --agent <agent-id> --retry',
+	],
 	'file-review list': ['maestro-cli file-review list src/app.ts --agent <agent-id> --json'],
 	'file-review add': [
 		'maestro-cli file-review add src/app.ts 12-14 "Handle the empty case" --agent <agent-id>',
@@ -1308,6 +1312,8 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'leaderboard-standing': ['maestro-cli leaderboard-standing --json'],
 	'achievement-card': ['maestro-cli achievement-card --output ~/Desktop/achievements.png'],
 	'federation paired': ['maestro-cli federation paired --json'],
+	'federation devices': ['maestro-cli federation devices --json'],
+	'federation network-access': ['maestro-cli federation network-access <device-id> off'],
 	'federation unpair': ['maestro-cli federation unpair <station-id>'],
 	'federation providers': ['maestro-cli federation providers <peer>'],
 	'federation models': ['maestro-cli federation models <peer> claude-code'],

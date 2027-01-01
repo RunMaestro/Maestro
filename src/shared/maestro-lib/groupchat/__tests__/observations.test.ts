@@ -210,7 +210,7 @@ describe('group chat engine: observations of a running turn', () => {
 		});
 
 		describe('a turn that reports its last call beside the turn sum', () => {
-			const turnSum = () =>
+			const turnSum = (overrides: Partial<UsageStats> = {}) =>
 				usage({
 					cacheReadInputTokens: 5_800_000,
 					contextWindow: 1_000_000,
@@ -221,6 +221,7 @@ describe('group chat engine: observations of a running turn', () => {
 						cacheCreationInputTokens: 0,
 						reasoningTokens: 0,
 					},
+					...overrides,
 				});
 
 			it("measures a participant's context from the last call and bills the whole turn", async () => {
@@ -247,21 +248,91 @@ describe('group chat engine: observations of a running turn', () => {
 			});
 
 			it.each(['turn', 'chat'] as const)(
-				'gives Codex no reading from its running session total (provider from the %s)',
+				'counts the last call the way Codex reports it (provider from the %s)',
 				async (source) => {
 					await engine.addParticipant(chat.id, 'Coder', 'codex');
 					const processId = `group-chat-${chat.id}-participant-Coder-1700000000000`;
 					if (source === 'turn') metrics.begin(processId, { toolType: 'codex' });
 
-					engine.usageReported(processId, turnSum());
+					// Codex counts cached input inside the input, and its output fills the window too.
+					engine.usageReported(
+						processId,
+						turnSum({
+							absoluteUsage: {
+								inputTokens: 250_000,
+								outputTokens: 500,
+								cacheReadInputTokens: 249_000,
+								cacheCreationInputTokens: 0,
+								reasoningTokens: 0,
+							},
+						})
+					);
 					await engine.drainUsageUpdates();
 
 					const stored = await store.getParticipant(chat.id, 'Coder');
 					expect(stored?.totalCost).toBe(0.05);
-					expect(stored?.contextUsage).toBeUndefined();
+					expect(stored).toMatchObject({ contextUsage: 25, tokenCount: 250_500 });
 				}
 			);
 		});
+
+		describe.each(['participant', 'moderator'] as const)(
+			'a %s whose provider counts cached reads inside the input',
+			(role) => {
+				const observe = async (
+					provider: 'codex' | 'copilot-cli',
+					source: 'turn' | 'chat',
+					reported: UsageStats
+				) => {
+					const stored = (await store.loadGroupChat(chat.id))!;
+					await store.updateGroupChat(chat.id, {
+						moderatorAgentId: role === 'moderator' ? provider : 'claude-code',
+						participants: stored.participants.map((participant) => ({
+							...participant,
+							agentId: role === 'participant' ? provider : 'claude-code',
+						})),
+					});
+					const processId = role === 'participant' ? participantProcess : moderatorProcess;
+					if (source === 'turn') metrics.begin(processId, { toolType: provider });
+					engine.usageReported(processId, reported);
+					await engine.drainUsageUpdates();
+					return role === 'participant'
+						? await store.getParticipant(chat.id, 'TestAgent')
+						: events.moderatorUsage.mock.calls.at(-1)?.[1];
+				};
+				const cached = (inputTokens: number, cacheReadInputTokens: number) =>
+					usage({
+						inputTokens,
+						cacheReadInputTokens,
+						cacheCreationInputTokens: 0,
+						contextWindow: 200000,
+					});
+
+				it.each([
+					['codex', 'turn'],
+					['codex', 'chat'],
+					['copilot-cli', 'turn'],
+					['copilot-cli', 'chat'],
+				] as const)(
+					'does not add the reads again for %s (provider from the %s)',
+					async (provider, source) => {
+						// 60000 input, 50000 of it cached, and 500 output of the 200000 window
+						expect(await observe(provider, source, cached(60000, 50000))).toMatchObject({
+							contextUsage: 30,
+							tokenCount: 60500,
+							totalCost: 0.05,
+						});
+					}
+				);
+
+				it('still measures a turn whose input and reads together exceed the window', async () => {
+					expect(await observe('codex', 'turn', cached(150000, 140000))).toMatchObject({
+						contextUsage: 75,
+						tokenCount: 150500,
+					});
+				});
+			}
+		);
 
 		it.each(['participant', 'moderator'] as const)(
 			'ignores a context window correction for a %s turn that was already counted',
@@ -367,6 +438,7 @@ describe('group chat engine: observations of a running turn', () => {
 		])(
 			'uses the supplied %i window for a %i percent measurement',
 			async (contextWindow, percent) => {
+				metrics.begin(processId, { toolType: 'grok' });
 				engine.usageReported(processId, usage({ contextWindow }));
 				await engine.drainUsageUpdates();
 
@@ -455,28 +527,40 @@ describe('group chat engine: observations of a running turn', () => {
 		});
 
 		it.each([
-			['claude-code', 0],
-			['codex', undefined],
-			['opencode', NaN],
-		] as const)('retains the 200K group-chat fallback for %s', async (agentId, contextWindow) => {
-			const stored = (await store.loadGroupChat(chat.id))!;
-			// The other role remains Grok, so its unknown default must not contaminate this owner.
-			await store.updateGroupChat(chat.id, {
-				moderatorAgentId: role === 'moderator' ? agentId : 'grok',
-				participants: stored.participants.map((participant) => ({
-					...participant,
-					agentId: role === 'participant' ? agentId : 'grok',
-				})),
-			});
-			engine.usageReported(processId, usage({ contextWindow, inputTokens: 100000 }));
-			await engine.drainUsageUpdates();
+			['claude-code', 0, 100300],
+			// Codex counts its cached reads inside the input, and its output fills the window too.
+			['codex', undefined, 100600],
+			['opencode', NaN, 100300],
+		] as const)(
+			'retains the 200K group-chat fallback for %s',
+			async (agentId, contextWindow, tokenCount) => {
+				const stored = (await store.loadGroupChat(chat.id))!;
+				// The other role remains Grok, so its unknown default must not contaminate this owner.
+				await store.updateGroupChat(chat.id, {
+					moderatorAgentId: role === 'moderator' ? agentId : 'grok',
+					participants: stored.participants.map((participant) => ({
+						...participant,
+						agentId: role === 'participant' ? agentId : 'grok',
+					})),
+				});
+				engine.usageReported(
+					processId,
+					usage({
+						contextWindow,
+						inputTokens: 100000,
+						// The Codex parser takes its cache writes out of the input and says how many.
+						...(agentId === 'codex' ? { inputCacheWriteTokens: 100 } : {}),
+					})
+				);
+				await engine.drainUsageUpdates();
 
-			const observed =
-				role === 'participant'
-					? await store.getParticipant(chat.id, 'TestAgent')
-					: events.moderatorUsage.mock.calls.at(-1)?.[1];
-			expect(observed).toMatchObject({ contextUsage: 50, tokenCount: 100300, totalCost: 0.05 });
-		});
+				const observed =
+					role === 'participant'
+						? await store.getParticipant(chat.id, 'TestAgent')
+						: events.moderatorUsage.mock.calls.at(-1)?.[1];
+				expect(observed).toMatchObject({ contextUsage: 50, tokenCount, totalCost: 0.05 });
+			}
+		);
 
 		it('orders a delayed unknown lookup before a recovery or synthesis turn and finishes accounting immediately', async () => {
 			const gate = Promise.withResolvers<void>();

@@ -12,12 +12,17 @@ export interface PeekLine {
 const TOOL_RESULT_PREVIEW_CHARS = 480;
 const TEXT_PREVIEW_CHARS = 1000;
 
+export interface ParsePeekOptions {
+	maxTextChars?: number;
+	truncateFrom?: 'start' | 'end';
+}
+
 /**
  * Parse raw JSONL output from an agent process into structured peek lines.
- * Handles Claude Code format: { type: 'assistant', message: { content: [...] } }
+ * Handles Claude Code, OpenCode, and Codex JSONL formats.
  * Falls back gracefully for non-JSON or unknown formats.
  */
-export function parsePeekOutput(rawOutput: string): PeekLine[] {
+export function parsePeekOutput(rawOutput: string, opts?: ParsePeekOptions): PeekLine[] {
 	const lines: PeekLine[] = [];
 	const rawLines = rawOutput.split('\n');
 
@@ -33,7 +38,7 @@ export function parsePeekOutput(rawOutput: string): PeekLine[] {
 			jsonBuffer += trimmed;
 			try {
 				const msg = JSON.parse(jsonBuffer);
-				const parsed = extractFromMessage(msg);
+				const parsed = extractFromMessage(msg, opts);
 				if (parsed.length > 0) {
 					lines.push(...parsed);
 				}
@@ -48,7 +53,7 @@ export function parsePeekOutput(rawOutput: string): PeekLine[] {
 		if (trimmed.startsWith('{')) {
 			try {
 				const msg = JSON.parse(trimmed);
-				const parsed = extractFromMessage(msg);
+				const parsed = extractFromMessage(msg, opts);
 				if (parsed.length > 0) {
 					lines.push(...parsed);
 				}
@@ -71,13 +76,13 @@ export function parsePeekOutput(rawOutput: string): PeekLine[] {
 /**
  * Extract meaningful content from a parsed JSON message.
  */
-function extractFromMessage(msg: Record<string, unknown>): PeekLine[] {
+function extractFromMessage(msg: Record<string, unknown>, opts?: ParsePeekOptions): PeekLine[] {
 	const lines: PeekLine[] = [];
 
 	// Claude result message: { type: 'result', result: '...' }
 	if (msg.type === 'result' && typeof msg.result === 'string') {
 		const trimmed = msg.result.trim();
-		if (trimmed) lines.push({ type: 'result', content: truncateForDisplay(trimmed) });
+		if (trimmed) lines.push({ type: 'result', content: truncateForDisplay(trimmed, opts) });
 		return lines;
 	}
 
@@ -88,7 +93,7 @@ function extractFromMessage(msg: Record<string, unknown>): PeekLine[] {
 
 		if (typeof content === 'string') {
 			const trimmed = content.trim();
-			if (trimmed) lines.push({ type: 'text', content: truncateForDisplay(trimmed) });
+			if (trimmed) lines.push({ type: 'text', content: truncateForDisplay(trimmed, opts) });
 		} else if (Array.isArray(content)) {
 			for (const block of content) {
 				if (!block || typeof block !== 'object') continue;
@@ -96,10 +101,10 @@ function extractFromMessage(msg: Record<string, unknown>): PeekLine[] {
 
 				if (b.type === 'text' && typeof b.text === 'string') {
 					const t = b.text.trim();
-					if (t) lines.push({ type: 'text', content: truncateForDisplay(t) });
+					if (t) lines.push({ type: 'text', content: truncateForDisplay(t, opts) });
 				} else if (b.type === 'thinking' && typeof b.thinking === 'string') {
 					const t = b.thinking.trim();
-					if (t) lines.push({ type: 'thinking', content: truncateForDisplay(t) });
+					if (t) lines.push({ type: 'thinking', content: truncateForDisplay(t, opts) });
 				} else if (b.type === 'tool_use' && typeof b.name === 'string') {
 					const toolDesc = formatToolUse(b);
 					lines.push({ type: 'tool', content: toolDesc });
@@ -139,7 +144,54 @@ function extractFromMessage(msg: Record<string, unknown>): PeekLine[] {
 		const part = msg.part as Record<string, unknown>;
 		if (typeof part.text === 'string') {
 			const t = part.text.trim();
-			if (t) lines.push({ type: 'text', content: truncateForDisplay(t) });
+			if (t) lines.push({ type: 'text', content: truncateForDisplay(t, opts) });
+		}
+		return lines;
+	}
+
+	// Codex app-server / JSONL formats:
+	// - { type: 'item.completed' | 'item.updated', item: { type: 'agent_message', text: '...' } }
+	if (
+		(msg.type === 'item.completed' || msg.type === 'item.updated') &&
+		msg.item &&
+		typeof msg.item === 'object'
+	) {
+		const item = msg.item as Record<string, unknown>;
+		if (item.type === 'agent_message' && typeof item.text === 'string') {
+			const t = item.text.trim();
+			if (t) lines.push({ type: 'text', content: truncateForDisplay(t, opts) });
+		}
+		return lines;
+	}
+
+	// - { type: 'event_msg', payload: { type: 'agent_message', message: '...' } }
+	if (msg.type === 'event_msg' && msg.payload && typeof msg.payload === 'object') {
+		const payload = msg.payload as Record<string, unknown>;
+		if (payload.type === 'agent_message' && typeof payload.message === 'string') {
+			const t = payload.message.trim();
+			if (t) lines.push({ type: 'text', content: truncateForDisplay(t, opts) });
+		}
+		return lines;
+	}
+
+	// - { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [...] } }
+	if (msg.type === 'response_item' && msg.payload && typeof msg.payload === 'object') {
+		const payload = msg.payload as Record<string, unknown>;
+		if (payload.type === 'message' && payload.role === 'assistant') {
+			if (typeof payload.content === 'string') {
+				const t = payload.content.trim();
+				if (t) lines.push({ type: 'text', content: truncateForDisplay(t, opts) });
+			} else if (Array.isArray(payload.content)) {
+				for (const block of payload.content) {
+					if (!block || typeof block !== 'object') continue;
+					const b = block as Record<string, unknown>;
+					const textVal = typeof b.text === 'string' ? b.text : undefined;
+					if ((b.type === 'output_text' || b.type === 'text') && textVal) {
+						const t = textVal.trim();
+						if (t) lines.push({ type: 'text', content: truncateForDisplay(t, opts) });
+					}
+				}
+			}
 		}
 		return lines;
 	}
@@ -183,9 +235,13 @@ function collapseAndTruncate(s: string, max: number): string {
 	return cleaned.slice(0, max) + '…';
 }
 
-function truncateForDisplay(s: string): string {
-	if (s.length <= TEXT_PREVIEW_CHARS) return s;
-	return s.slice(0, TEXT_PREVIEW_CHARS) + '…';
+function truncateForDisplay(s: string, opts?: ParsePeekOptions): string {
+	const limit = opts?.maxTextChars ?? TEXT_PREVIEW_CHARS;
+	if (s.length <= limit) return s;
+	if (opts?.truncateFrom === 'end') {
+		return '…' + s.slice(-limit);
+	}
+	return s.slice(0, limit) + '…';
 }
 
 /**
@@ -252,5 +308,18 @@ export function formatPeekLines(peekLines: PeekLine[]): string {
 					return line.content;
 			}
 		})
+		.join('\n');
+}
+
+/**
+ * Format only user-facing text/result lines for the inline typing-indicator preview.
+ * Excludes internal thinking blocks, tool commands, tool results, and system banners
+ * so sensitive command args or reasoning stay strictly inside the explicit Peek panel.
+ */
+export function formatInlinePreviewLines(peekLines: PeekLine[]): string {
+	if (peekLines.length === 0) return '';
+	return peekLines
+		.filter((line) => line.type === 'text' || line.type === 'result')
+		.map((line) => line.content)
 		.join('\n');
 }

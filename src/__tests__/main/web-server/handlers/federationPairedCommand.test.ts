@@ -455,4 +455,36 @@ describe('federation_command paired-station, pairing, and remote agent actions',
 			error: FEDERATION_NOT_RUNNING_MESSAGE,
 		});
 	});
+
+	it('lists the computers paired with this one and changes their network access, for the CLI only', async () => {
+		const laptop = { id: 'laptop', name: 'Laptop', instanceId: 'me', origin: 'x', createdAt: 5 };
+		const change = vi.fn(async (_id: string, allowed: boolean) => ({
+			...laptop,
+			networkAccess: allowed,
+		}));
+		handler.setCallbacks({
+			getFederationDevices: async () => [laptop],
+			setFederationDeviceNetworkAccess: change,
+		});
+		const summary = { id: 'laptop', name: 'Laptop', createdAt: 5 };
+		expect(await send(makeClient(true), { action: 'device-list' })).toMatchObject({
+			success: true,
+			devices: [{ ...summary, networkAccess: false }],
+		});
+
+		const on = { action: 'device-network-access', deviceId: 'laptop', allowed: true };
+		expect(await send(makeClient(true), on)).toMatchObject({
+			success: true,
+			devices: [{ ...summary, networkAccess: true }],
+		});
+		expect(change).toHaveBeenCalledExactlyOnceWith('laptop', true);
+
+		// A paired computer is a Federation peer on this socket, and never the CLI.
+		const peer = { ...makeClient(false), federationPeer: true } as WebClient;
+		expect(await send(peer, on)).toMatchObject({ success: false });
+		expect(await send(makeClient(true), { ...on, allowed: 'yes' })).toMatchObject({
+			success: false,
+		});
+		expect(change).toHaveBeenCalledTimes(1);
+	});
 });

@@ -217,7 +217,7 @@ class CueRunStreamCapture {
 	/** This run's own parser instance (see the constructor). */
 	readonly parser: AgentOutputParser | null;
 	private readonly usageAccumulator: UsageAccumulator | undefined;
-	private readonly scopedUsage = new UsageAccumulator({ attachesAbsoluteUsage: false });
+	private readonly scopedUsage = new UsageAccumulator();
 	private readonly usageLastWriteWins: boolean;
 	private readonly resultParts: string[] = [];
 	private readonly assistantTextByMessage = new Map<string, string>();
@@ -274,7 +274,7 @@ class CueRunStreamCapture {
 		// usage arrives on the wire, and copilot-cli sets it while emitting
 		// per-turn deltas. Gating on it under-reported Copilot (#1626).
 		if (this.parser && toolType === 'codex') {
-			this.usageAccumulator = new UsageAccumulator({ attachesAbsoluteUsage: true });
+			this.usageAccumulator = new UsageAccumulator();
 		}
 		this.usageLastWriteWins = toolType === 'claude-code';
 		this.concatenatesDeltas = streamsTokenDeltaText(toolType);

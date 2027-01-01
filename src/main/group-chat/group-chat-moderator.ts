@@ -114,9 +114,10 @@ export async function sendToModerator(
  */
 export async function killModerator(
 	groupChatId: string,
-	processManager?: IProcessManager
+	processManager?: IProcessManager,
+	opts?: { keepRegistration?: boolean }
 ): Promise<void> {
-	return engine.killModerator(groupChatId, processManager);
+	return engine.killModerator(groupChatId, processManager, opts);
 }
 
 /** Gets the moderator session ID prefix for a group chat, or undefined if no moderator is active. */

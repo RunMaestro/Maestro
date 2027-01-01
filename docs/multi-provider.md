@@ -99,10 +99,14 @@ without editing its variables by hand. Select the agent, press `Cmd+K` /
 `Ctrl+K`, and run **Switch Provider Account**. It acts on the active agent and
 has no menu entry: Command K is the way in.
 
-Two other ways reach the same dialog:
+Three other ways reach the same dialog:
 
 - **Switch account** on the quota outage card, shown when a tab stops because
   the account's plan window ran out.
+- **Switch account** on the re-authentication dialog, shown when a login
+  expires. When several agents are blocked, click an agent's name to switch that
+  one. The switched agent re-runs the turn it lost on the new account, and the
+  dialog stays open for the agents that still need the login.
 - A shortcut of your own. **Switch Provider Account** ships unbound; give it a
   chord in **Settings** → **Shortcuts**.
 

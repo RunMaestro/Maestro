@@ -12,6 +12,7 @@
  * like any moderator reply), so it is told apart by its prompt.
  */
 import { parseParticipantSessionId } from '../../../../shared/maestro-lib/groupchat/session-ids';
+import { resumeIdFromArgs } from '../../../../shared/maestro-lib/run/pipe-spawn';
 import type { BackgroundTurnDeps } from '../../../../shared/maestro-lib/runtime/background-turns';
 import { runTurn } from '../../../../shared/maestro-lib/run/run-to-completion';
 import type { TurnProcessSpec } from '../../../../shared/maestro-lib/run/start-turn';
@@ -71,7 +72,7 @@ export function roleOf(
 }
 
 /** A Claude Code stream-json turn that answers `text` and exits as told. */
-export function claudeStream(text: string, sessionId: string): string[] {
+export function claudeStream(text: string, sessionId: string, totalCostUsd = 0.01): string[] {
 	const usage = {
 		input_tokens: 1000,
 		output_tokens: 50,
@@ -81,7 +82,7 @@ export function claudeStream(text: string, sessionId: string): string[] {
 	return [
 		`${JSON.stringify({ type: 'system', subtype: 'init', session_id: sessionId, model: 'claude-opus-5-5', slash_commands: [] })}\n`,
 		`${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }], usage }, session_id: sessionId })}\n`,
-		`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: sessionId, total_cost_usd: 0.01, usage })}\n`,
+		`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: sessionId, total_cost_usd: totalCostUsd, usage })}\n`,
 	];
 }
 
@@ -105,6 +106,7 @@ export function createFakeGroupChatProvider(
 	// `session-1` would be subtracted from this one's as if it were the same session.
 	clearRememberedClaudeSessionCosts();
 	let sequence = 0;
+	const cumulativeCostBySession = new Map<string, number>();
 
 	return {
 		calls,
@@ -118,9 +120,16 @@ export function createFakeGroupChatProvider(
 			calls.push(call);
 
 			const reply = script(call);
-			const sessionId = reply.sessionId ?? `session-${++sequence}`;
+			const resumedId = resumeIdFromArgs(spec.args);
+			const sessionId = reply.sessionId ?? resumedId ?? `session-${++sequence}`;
+			// Real Claude Code reports cumulative session cost across `--resume` turns;
+			// accumulate $0.01 per turn on the same session so ClaudeCostTracker computes $0.01 delta.
+			const cumulativeCost = Number(
+				((cumulativeCostBySession.get(sessionId) ?? 0) + 0.01).toFixed(4)
+			);
+			cumulativeCostBySession.set(sessionId, cumulativeCost);
 			const recording = writeFakeTurn(dir, {
-				chunks: reply.text ? claudeStream(reply.text, sessionId) : [],
+				chunks: reply.text ? claudeStream(reply.text, sessionId, cumulativeCost) : [],
 				stderr: reply.stderr,
 				close: { code: reply.exitCode ?? 0, signal: null },
 			});

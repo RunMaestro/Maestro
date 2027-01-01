@@ -405,6 +405,7 @@ const EDITABLE_SESSION_CONFIG_KEYS: ReadonlySet<string> = new Set([
 	'harnessControlMode',
 	'bookmarked',
 	'sessionKind',
+	'remoteBrowserTunnel',
 	// Values checked in the handler (`runSettingsProblem()`).
 	...AGENT_RUN_SETTINGS,
 ]);
@@ -2199,6 +2200,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					}
 					updated.sessionKind = value === 'conversation' ? 'conversation' : undefined;
 					if (value !== 'conversation') updated.archivedAt = undefined;
+					continue;
+				}
+				if (key === 'remoteBrowserTunnel') {
+					if (value !== null && typeof value !== 'boolean') {
+						reply.fail(`Invalid value for field '${key}'`);
+						return;
+					}
+					updated.remoteBrowserTunnel = value === false ? false : undefined;
 					continue;
 				}
 				(updated as Record<string, unknown>)[key] = value === null ? undefined : value;

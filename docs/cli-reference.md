@@ -2174,6 +2174,21 @@ maestro-cli browser-viewport browser:1 phone --agent <agent-id>
 maestro-cli browser-viewport browser:1 --json
 ```
 
+## `maestro-cli browser-tunnel`
+
+Show the machine a remote or hosted agent's browser tabs load through, and whether it is reachable. Switch it with update-agent --browser-tunnel
+
+| Option             | Description                               | Default |
+| ------------------ | ----------------------------------------- | ------- |
+| `-a, --agent <id>` | Agent to look at (defaults to active)     | -       |
+| `--retry`          | Connect again now and wait for the result | -       |
+| `--json`           | Output as JSON (for scripting)            | -       |
+
+```bash
+maestro-cli browser-tunnel --agent <agent-id> --json
+maestro-cli browser-tunnel --agent <agent-id> --retry
+```
+
 ## `maestro-cli open-terminal`
 
 Open a new terminal tab in the Maestro desktop app
@@ -4303,6 +4318,30 @@ Remove a paired zero-SSH Federation station, unlink it, and forget its saved cre
 maestro-cli federation unpair <station-id>
 ```
 
+## `maestro-cli federation devices`
+
+List the computers paired with this one for Federation, and whether their browser tabs may use its network
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation devices --json
+```
+
+## `maestro-cli federation network-access <device-id> <on|off>`
+
+Let a paired computer's browser tabs open pages through this computer's network, or stop it. On asks the person at this computer first
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation network-access <device-id> off
+```
+
 ## `maestro-cli federation agents`
 
 List every agent the mirrored hosts run, and which ones the Left Bar shows
@@ -4742,6 +4781,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--codex-transport <transport>`         | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                                                                                                                                                                            | -       |
 | `--control-mode <mode>`                 | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                                                                                                                                                                                        | -       |
 | `--bookmark <bool>`                     | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                                                                                                                                                                               | -       |
+| `--browser-tunnel <bool>`               | Load the browser tabs of a remote or hosted agent through its machine, so localhost is that machine (true/false, default true)                                                                                                                                                                                                                                | -       |
 | `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                      | -       |
 | `--retry-on-token-exhaustion <bool>`    | Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                | -       |
 | `--codex-auto-reset <bool>`             | Spend a Codex rate-limit reset credit when the quota is exhausted (true/false; "default" drops the choice; Codex only)                                                                                                                                                                                                                                        | -       |

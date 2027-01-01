@@ -753,6 +753,24 @@ registerSubcommands(program, {
 		},
 		(agentId: string, goal: string, options: Record<string, unknown>) =>
 			goalRunLazy(agentId, goal, options),
+		{
+			configure: (cmd) =>
+				cmd.addHelpText(
+					'after',
+					`
+Exit codes:
+  With --verify:     0 only when the run completed and the check passed. 1 for every
+                     other ending: verification failed, deadlock, stalled, iteration
+                     limit, safety limit, or a --persist window that closed without a
+                     passing last check (persisted).
+  Without --verify:  0 however the run ended. Read exitReason in the --json output.
+  With --visible:    0 when the run started in the app. It does not report how the
+                     run ended, with or without --verify. 3 when Maestro is not
+                     running.
+  Any run:           1 when the run could not start or broke off with an error,
+                     130 when stopped with Ctrl+C.`
+				),
+		},
 	],
 	// Try a goal run's --verify command first
 	'goal-verify <agent-id> <command>': [
@@ -1745,6 +1763,14 @@ registerSubcommands(
 			`Set or read the width a browser tab shows its page at (preset: ${BROWSER_VIEWPORT_PRESETS.join(', ')}; omit to read). tab: id from open-browser, or browser:N`,
 			{ '-a, --agent <id>': 'Agent that owns the tab (defaults to active)' },
 			browserCmd.browserViewport,
+		],
+		'browser-tunnel': [
+			"Show the machine a remote or hosted agent's browser tabs load through, and whether it is reachable. Switch it with update-agent --browser-tunnel",
+			{
+				'-a, --agent <id>': 'Agent to look at (defaults to active)',
+				'--retry': 'Connect again now and wait for the result',
+			},
+			browserCmd.browserTunnel,
 		],
 		'open-terminal': [
 			'Open a new terminal tab in the Maestro desktop app',
@@ -3120,6 +3146,15 @@ registerSubcommands(
 			'Remove a paired zero-SSH Federation station, unlink it, and forget its saved credential',
 			(stationId: string, options) => fedCmd.federationUnpair(stationId, options),
 		],
+		devices: [
+			'List the computers paired with this one for Federation, and whether their browser tabs may use its network',
+			(options) => fedCmd.federationDevices(options),
+		],
+		'network-access <device-id> <on|off>': [
+			"Let a paired computer's browser tabs open pages through this computer's network, or stop it. On asks the person at this computer first",
+			(deviceId: string, value: string, options) =>
+				fedCmd.federationNetworkAccess(deviceId, value, options),
+		],
 		agents: [
 			'List every agent the mirrored hosts run, and which ones the Left Bar shows',
 			{
@@ -3488,6 +3523,8 @@ registerSubcommands(
 				'--control-mode <mode>':
 					"Control Mode: current (default) | native (the provider's native protocol; local only)",
 				'--bookmark <bool>': 'Bookmark the agent in the Left Bar (true/false)',
+				'--browser-tunnel <bool>':
+					'Load the browser tabs of a remote or hosted agent through its machine, so localhost is that machine (true/false, default true)',
 				// Agent Resilience and the rest of the Edit Agent dialog.
 				'--retry-on-availability <bool>':
 					'Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)',

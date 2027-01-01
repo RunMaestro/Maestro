@@ -453,7 +453,7 @@ describe('searchableSettings', () => {
 			['Auto Run Inactivity Timeout', 'general-autorun-inactivity-timeout'],
 			['refactor', 'general-autorun-inactivity-timeout'],
 			['Show the programme when an Auto Run finishes', 'general-autorun-programme'],
-			["don't show this again", 'general-autorun-programme'],
+			["don't show these again", 'general-autorun-programme'],
 			['completion', 'general-autorun-programme'],
 			['resume paused', 'general-auto-resume'],
 			['rate limit', 'general-auto-resume'],

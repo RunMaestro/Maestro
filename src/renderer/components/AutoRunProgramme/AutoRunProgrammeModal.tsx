@@ -9,26 +9,26 @@
  *
  * It is a view over the review queue (`autoRunReviewStore`), one agent at a
  * time: when that agent finished several runs, the strip at the top says
- * "Auto Run 2 of 5" and steps through them (the arrows, or Left / Right),
- * Dismiss takes the run on screen out of the queue and shows the agent's next,
- * and Dismiss all clears the agent's runs. A run of the same agent that
- * finishes while the modal is open joins; the counter grows and the run on
- * screen stays. Escape and the X close the modal and keep the queue.
+ * "Auto Run 2 of 5" and steps through them (the arrows, or Left / Right). A run
+ * of the same agent that finishes while the modal is open joins; the counter
+ * grows and the run on screen stays. The X and Escape are the one way out: they
+ * close the modal and take that agent's runs out of the queue.
  *
- * "Don't show this again" at the foot stops it opening by itself
+ * "Don't show these again" at the foot stops it opening by itself
  * (`autoRunProgrammeAutoOpen`). The sheet stays up and the same spot then says
  * where to turn it back on, with a button that does.
  *
  * Set as the playbill on runmaestro.ai, on cream card stock under a light theme
  * and midnight velvet under a dark one (`programmeStock()`): a status banner
- * (complete, stopped with tasks left, aborted) naming the agent, a mono kicker
- * over the title, a double rule, the running order with leader dots, then the
- * Programme Notes. The sheet is drawn in the DOM here and on a canvas by
- * `programmeImage.ts` ("Save as image"); both read the one `AutoRunProgramme`
- * model, so the saved image and the screen say the same thing.
+ * (complete, stopped with tasks left, aborted) naming the agent, a kicker over
+ * the title, a double rule, the running order with leader dots, then the
+ * Programme Notes. All of it is set in the user's interface font. The sheet is
+ * drawn in the DOM here and on a canvas by `programmeImage.ts` ("Save as
+ * image"); both read the one `AutoRunProgramme` model, so the saved image and
+ * the screen say the same thing.
  */
 
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { X } from 'lucide-react';
 import {
 	programmeAgentLine,
@@ -47,8 +47,6 @@ import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import {
 	closeAutoRunReview,
-	dismissAllAutoRunReviews,
-	dismissAutoRunReview,
 	finishProgrammeTasks,
 	loadQueuedReview,
 	saveAutoRunProgrammeImage,
@@ -68,9 +66,7 @@ import {
 	PROGRAMME_BANNER_INK,
 	PROGRAMME_COLOPHON,
 	PROGRAMME_KICKER,
-	PROGRAMME_MONO,
 	PROGRAMME_NOTES_HEADING,
-	PROGRAMME_SERIF,
 	PROGRAMME_SMALL_CAPS_TRACKING,
 	PROGRAMME_STAGE_ART,
 	PROGRAMME_STRONG_WEIGHT,
@@ -131,10 +127,8 @@ function stockVars(stock: ProgrammeStock): CSSProperties {
 	);
 }
 
-const serif: CSSProperties = { fontFamily: PROGRAMME_SERIF };
-/** The playbill's small print: mono capitals, lightly tracked so they still read. */
+/** The playbill's small print: capitals, lightly tracked so they still read. */
 const smallCaps = (fontSize = 13): CSSProperties => ({
-	fontFamily: PROGRAMME_MONO,
 	fontSize,
 	fontWeight: PROGRAMME_STRONG_WEIGHT,
 	letterSpacing: `${PROGRAMME_SMALL_CAPS_TRACKING}em`,
@@ -147,29 +141,6 @@ const PAPER_BACKGROUND = [
 	`radial-gradient(ellipse 120% 80% at 50% 0%, ${C.sheen}, ${C.sheenEnd} 60%)`,
 	`linear-gradient(90deg, ${C.paper}, ${C.paper} 70%, ${C.paperDeep})`,
 ].join(', ');
-
-/** A small-caps text control on the sheet (Dismiss, Dismiss all, Don't show this again). */
-function TextButton({
-	onClick,
-	children,
-	testId,
-}: {
-	onClick: () => void;
-	children: ReactNode;
-	testId: string;
-}) {
-	return (
-		<button
-			type="button"
-			onClick={onClick}
-			className="hover:underline focus-visible:underline outline-none"
-			style={{ ...smallCaps(), color: C.ink }}
-			data-testid={testId}
-		>
-			{children}
-		</button>
-	);
-}
 
 export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 	const queue = useAutoRunReviewStore((state) => state.queue);
@@ -214,9 +185,6 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 	if (!review) return null;
 	const stock = programmeStock(theme);
 	const position = reviewPosition(queue);
-	// The strip shows when there is a queue to step through, or a queued
-	// completion to dismiss. A lone run opened from History looks as it always did.
-	const showStrip = total > 1 || !review.transient;
 
 	return (
 		<Modal
@@ -240,9 +208,8 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 					background: PAPER_BACKGROUND,
 					color: C.ink,
 					fontWeight: PROGRAMME_TEXT_WEIGHT,
-					// Gelasio's default digits dip below the line; these stand level.
+					// Some fonts' default digits dip below the line; these stand level.
 					fontVariantNumeric: 'lining-nums',
-					...serif,
 				}}
 			>
 				<GhostIconButton
@@ -263,46 +230,26 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 						className="flex-1 flex flex-col min-h-0 px-7 pt-5 pb-3"
 						style={{ border: `1px solid ${C.rule}` }}
 					>
-						{showStrip && (
+						{total > 1 && position && (
 							<div
-								className="shrink-0 flex items-center justify-between gap-3 mb-2"
+								className="shrink-0 flex items-center mb-2"
 								data-testid="auto-run-programme-queue"
 							>
-								{total > 1 && position ? (
-									<Pager
-										theme={theme}
-										page={position.position}
-										totalPages={total}
-										label={reviewCounterText(queue) ?? undefined}
-										itemNoun="Auto Run"
-										ariaLabel="Finished Auto Runs"
-										onPrev={() => stepAutoRunReview('prev')}
-										onNext={() => stepAutoRunReview('next')}
-										canGoPrev={canStepReview(queue, 'prev')}
-										canGoNext={canStepReview(queue, 'next')}
-										colors={{ text: C.ink, dim: C.inkSoft }}
-										labelStyle={{ ...smallCaps(13), color: C.ink }}
-										testId="auto-run-programme-pager"
-									/>
-								) : (
-									<span />
-								)}
-								<div className="flex items-center gap-4">
-									<TextButton
-										onClick={() => dismissAutoRunReview(review.entryId)}
-										testId="auto-run-programme-dismiss"
-									>
-										Dismiss
-									</TextButton>
-									{total > 1 && (
-										<TextButton
-											onClick={() => dismissAllAutoRunReviews({ sessionId: review.sessionId })}
-											testId="auto-run-programme-dismiss-all"
-										>
-											Dismiss all
-										</TextButton>
-									)}
-								</div>
+								<Pager
+									theme={theme}
+									page={position.position}
+									totalPages={total}
+									label={reviewCounterText(queue) ?? undefined}
+									itemNoun="Auto Run"
+									ariaLabel="Finished Auto Runs"
+									onPrev={() => stepAutoRunReview('prev')}
+									onNext={() => stepAutoRunReview('next')}
+									canGoPrev={canStepReview(queue, 'prev')}
+									canGoNext={canStepReview(queue, 'next')}
+									colors={{ text: C.ink, dim: C.inkSoft }}
+									labelStyle={{ ...smallCaps(13), color: C.ink }}
+									testId="auto-run-programme-pager"
+								/>
 							</div>
 						)}
 
@@ -334,32 +281,23 @@ function ProgrammeSheet({
 	programme: AutoRunProgramme;
 	stock: ProgrammeStock;
 }) {
-	const [busy, setBusy] = useState<'save' | 'finish' | null>(null);
+	const [saving, setSaving] = useState(false);
 	const remaining = Math.max(0, programme.tasksTotal - programme.tasksCompleted);
 
 	const handleSave = async () => {
-		if (busy) return;
-		setBusy('save');
+		if (saving) return;
+		setSaving(true);
 		try {
 			await saveAutoRunProgrammeImage(programme, stock);
 		} finally {
-			setBusy(null);
+			setSaving(false);
 		}
 	};
 
-	// A run that is finished off is reviewed: it leaves the queue, and the
-	// modal closes so the user sees the new run start.
-	const handleFinish = async () => {
-		if (busy) return;
-		setBusy('finish');
-		try {
-			if (await finishProgrammeTasks(programme)) {
-				dismissAutoRunReview(programme.entryId);
-				closeAutoRunReview();
-			}
-		} finally {
-			setBusy(null);
-		}
+	// A run that is finished off is reviewed: the modal closes as the new run
+	// launches, never when it ends, or it would close a later review.
+	const handleFinish = () => {
+		if (finishProgrammeTasks(programme)) closeAutoRunReview();
 	};
 
 	return (
@@ -437,15 +375,14 @@ function ProgrammeSheet({
 								}}
 							/>
 							<span
-								className="shrink-0"
+								className="shrink-0 tabular-nums"
 								style={{ ...smallCaps(14), letterSpacing: 0, textTransform: 'none' }}
 							>
 								{act.time}
 							</span>
 							<span
-								className="shrink-0 w-16 text-right"
+								className="shrink-0 w-16 text-right tabular-nums"
 								style={{
-									fontFamily: PROGRAMME_MONO,
 									fontSize: 14,
 									fontWeight: PROGRAMME_STRONG_WEIGHT,
 									color: act.finished ? C.ink : C.rust,
@@ -514,23 +451,11 @@ function ProgrammeSheet({
 			</dl>
 
 			<div className="shrink-0 flex items-center justify-center gap-3 mt-4">
-				<TheatreButton
-					tone="velvet"
-					onClick={handleSave}
-					disabled={busy !== null}
-					className="px-4"
-					style={serif}
-				>
-					{busy === 'save' ? 'Saving...' : 'Save as image'}
+				<TheatreButton tone="velvet" onClick={handleSave} disabled={saving} className="px-4">
+					{saving ? 'Saving...' : 'Save as image'}
 				</TheatreButton>
 				{programme.tasksRemain && (
-					<TheatreButton
-						tone="gold"
-						onClick={handleFinish}
-						disabled={busy !== null}
-						className="px-4"
-						style={serif}
-					>
+					<TheatreButton tone="gold" onClick={handleFinish} disabled={saving} className="px-4">
 						{remaining > 1 ? 'Finish the last tasks' : 'Finish the last task'}
 					</TheatreButton>
 				)}
@@ -560,14 +485,15 @@ function AutoOpenControl() {
 					Opens only when you ask. Change this in Settings &gt; Automation.
 				</span>
 			)}
-			<TextButton
+			<button
+				type="button"
 				onClick={() => setAutoOpen(!autoOpen)}
-				testId="auto-run-programme-auto-open-toggle"
+				className="underline underline-offset-4 whitespace-nowrap"
+				style={{ ...smallCaps(), color: C.ink }}
+				data-testid="auto-run-programme-auto-open-toggle"
 			>
-				<span className="underline underline-offset-4">
-					{autoOpen ? "Don't show this again" : 'Turn back on'}
-				</span>
-			</TextButton>
+				{autoOpen ? "Don't show these again" : 'Turn back on'}
+			</button>
 		</div>
 	);
 }

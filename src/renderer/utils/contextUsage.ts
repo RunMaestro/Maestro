@@ -427,11 +427,7 @@ export function readTabContextUsage(
 ): TabContextReading | null {
 	const window = usageStats?.contextWindow;
 	if (!usageStats || !window) return null;
-	const result = calculateContextDisplay(
-		resolveGaugeTokenStats(usageStats, agentId),
-		window,
-		agentId
-	);
+	const result = calculateContextDisplay(resolveGaugeTokenStats(usageStats), window, agentId);
 	return result.trustworthy
 		? { tokens: result.tokens, window: result.contextWindow, percent: result.percentage }
 		: null;

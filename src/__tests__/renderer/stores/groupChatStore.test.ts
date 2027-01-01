@@ -874,4 +874,41 @@ describe('groupChatStore', () => {
 			expect(state.initiatorWindowId).toBeNull();
 		});
 	});
+
+	describe('participant live output trimming', () => {
+		it('preserves a complete 50,000-char newline-terminated record when preceded by prior output', () => {
+			const store = useGroupChatStore.getState();
+			store.clearParticipantLiveOutput();
+
+			const prefix = '{"type":"text","content":"old"}\n';
+			const recordStart = '{"type":"text","content":"';
+			const recordEnd = '"}\n';
+			const exactRecord =
+				recordStart + 'a'.repeat(50000 - recordStart.length - recordEnd.length) + recordEnd;
+			expect(exactRecord.length).toBe(50000);
+
+			store.appendParticipantLiveOutput('Backend', prefix);
+			store.appendParticipantLiveOutput('Backend', exactRecord);
+
+			expect(useGroupChatStore.getState().participantLiveOutput.get('Backend')).toBe(exactRecord);
+		});
+
+		it('enters oversized JSONL discard mode even when an unterminated >50KB JSON record follows plain text', () => {
+			const store = useGroupChatStore.getState();
+			store.clearParticipantLiveOutput();
+
+			store.appendParticipantLiveOutput('Backend', 'Starting run...\n');
+			store.appendParticipantLiveOutput(
+				'Backend',
+				`{"type":"tool_use","input":"${'x'.repeat(55000)}`
+			);
+			expect(useGroupChatStore.getState().participantLiveOutput.get('Backend')).toBe('');
+
+			// Once the oversized record terminates with a newline, subsequent records render normally
+			store.appendParticipantLiveOutput('Backend', '"}\n{"type":"text","content":"Done"}\n');
+			expect(useGroupChatStore.getState().participantLiveOutput.get('Backend')).toBe(
+				'{"type":"text","content":"Done"}\n'
+			);
+		});
+	});
 });

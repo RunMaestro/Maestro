@@ -430,12 +430,13 @@ export class BridgeConnection {
 	}
 
 	/**
-	 * Disconnect gracefully.
+	 * Disconnect gracefully. `lost`: the peer stopped answering, so what still waits for a reply
+	 * lost its connection (the peer may have it) and was not closed by the caller.
 	 */
-	disconnect(): void {
+	disconnect({ lost = false }: { lost?: boolean } = {}): void {
 		for (const [, pending] of this.pendingRequests) {
 			clearTimeout(pending.timeout);
-			pending.reject(new ConnectionClosedError({ closedByCaller: true }));
+			pending.reject(new ConnectionClosedError({ closedByCaller: !lost }));
 		}
 		this.pendingRequests.clear();
 
