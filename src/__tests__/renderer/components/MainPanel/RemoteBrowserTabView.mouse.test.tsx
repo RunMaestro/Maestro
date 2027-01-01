@@ -30,7 +30,7 @@ const frame: BrowserRelayFrame = {
 const relayFrame = vi.fn<() => Promise<BrowserRelayFrame>>();
 const relayInput = vi.fn<(id: string, input: BrowserRelayInput) => Promise<void>>();
 const sent = () => relayInput.mock.calls.map(([, input]) => input);
-const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 0))));
+const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(0)));
 const surface = () => screen.getByRole('application', { name: 'Host browser page' });
 const mouse = { pointerType: 'mouse', pointerId: 1 };
 
@@ -44,6 +44,7 @@ function click(timeStamp: number, clientX = 40, clientY = 50) {
 }
 
 beforeEach(() => {
+	vi.useFakeTimers();
 	relayFrame.mockReset().mockResolvedValue(frame);
 	relayInput.mockReset().mockResolvedValue(undefined);
 	vi.stubGlobal(
@@ -64,7 +65,7 @@ beforeEach(() => {
 	vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
 	Element.prototype.setPointerCapture = vi.fn();
 	Object.assign(window.maestro.browserSession, {
-		relayOpen: vi.fn().mockResolvedValue('lease-1'),
+		relayOpen: vi.fn(async () => crypto.randomUUID()),
 		relayClose: vi.fn().mockResolvedValue(undefined),
 		relayFrame,
 		relayInput,
@@ -74,13 +75,18 @@ beforeEach(() => {
 	});
 });
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
 
 async function open() {
-	render(<RemoteBrowserTabView tab={tab} theme={mockTheme} onUpdateTab={vi.fn()} />);
+	const view = (isActive: boolean) => (
+		<RemoteBrowserTabView tab={tab} theme={mockTheme} onUpdateTab={vi.fn()} isActive={isActive} />
+	);
+	const { rerender } = render(view(true));
 	await settle();
+	return { setActive: (isActive: boolean) => rerender(view(isActive)) };
 }
 
 describe('mouse input on a streamed browser tab', () => {
@@ -143,6 +149,27 @@ describe('mouse input on a streamed browser tab', () => {
 			{ type: 'mouseDown', x: 40 },
 			{ type: 'mouseUp', x: 40 },
 		]);
+	});
+
+	it('drops a waiting move when the view is given a new lease', async () => {
+		const { setActive } = await open();
+		const slow = Promise.withResolvers<void>();
+		relayInput.mockReturnValueOnce(slow.promise);
+		for (const x of [1, 2])
+			fireEvent.pointerMove(surface(), {
+				...mouse,
+				clientX: x,
+				clientY: 9,
+				button: -1,
+				buttons: 1,
+			});
+		await settle();
+		setActive(false);
+		setActive(true);
+		await settle();
+		slow.resolve();
+		await settle();
+		expect(sent().map((input) => 'x' in input && input.x)).toEqual([1]);
 	});
 
 	it('ignores the side buttons, which the page would get as a left click', async () => {

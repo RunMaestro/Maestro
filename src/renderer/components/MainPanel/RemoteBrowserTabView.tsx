@@ -185,11 +185,14 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			[enqueue]
 		);
 		// A move has no distance to add up: the batcher keeps the newest. The last move must always
-		// arrive, or a pointer that stops on a menu never opens it.
+		// arrive, or a pointer that stops on a menu never opens it. Not under a later lease, though.
 		const moves = useMemo(
 			() =>
-				createScrollBatcher<BrowserRelayInput>((move) =>
-					enqueue((id) => window.maestro.browserSession.relayInput(id, move))
+				createScrollBatcher<{ from: string | null; input: BrowserRelayInput }>(
+					async ({ from, input }) => {
+						if (from !== lease.current) return;
+						await enqueue((id) => window.maestro.browserSession.relayInput(id, input));
+					}
 				),
 			[enqueue]
 		);
@@ -516,7 +519,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			const at = { ...point(event), buttons: event.buttons & 7, modifiers: modifiers(event) };
 			if (type === 'mouseMove') {
 				// No button: the host reads the held one from `buttons`.
-				moves.push({ type, ...at }, 0, 0);
+				moves.push({ from: lease.current, input: { type, ...at } }, 0, 0);
 				return;
 			}
 			send({
