@@ -41,6 +41,7 @@ import {
 	type DesignModeGuestAccess,
 	type DesignModeRect,
 } from '../../utils/designModePicker';
+import { createClickCounter } from '../../utils/clickCounter';
 import { createScrollBatcher } from '../../utils/scrollBatcher';
 import type { TouchPoint } from '../../utils/touch';
 import { createTouchPan } from '../../utils/touchPan';
@@ -183,9 +184,19 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				),
 			[enqueue]
 		);
+		// A move has no distance to add up: the batcher keeps the newest. The last move must always
+		// arrive, or a pointer that stops on a menu never opens it.
+		const moves = useMemo(
+			() =>
+				createScrollBatcher<BrowserRelayInput>((move) =>
+					enqueue((id) => window.maestro.browserSession.relayInput(id, move))
+				),
+			[enqueue]
+		);
 		const send = useCallback(
 			(input: BrowserRelayInput) => {
-				// A click or a key acts on the page as scrolled so far.
+				// A click or a key acts on the page as pointed at and scrolled so far.
+				moves.flush();
 				scroll.flush();
 				void enqueue(async (id) => {
 					const api = window.maestro.browserSession;
@@ -197,7 +208,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					}
 				}).catch(() => {});
 			},
-			[enqueue, scroll]
+			[enqueue, moves, scroll]
 		);
 		const navigate = useCallback(
 			(url: string, onSettled?: () => void) => {
@@ -492,20 +503,27 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				event.altKey ? 'alt' : '',
 				event.metaKey ? 'meta' : '',
 			].filter(Boolean);
+		const clicks = useMemo(() => createClickCounter(), []);
 		const pointer = (event: React.PointerEvent, type: 'mouseDown' | 'mouseUp' | 'mouseMove') => {
 			event.preventDefault();
 			event.stopPropagation();
+			// The side buttons of a mouse are not for the page.
+			if (event.button > 2) return;
 			if (type === 'mouseDown') {
 				keyboardInput.current?.focus();
 				event.currentTarget.setPointerCapture(event.pointerId);
 			}
+			const at = { ...point(event), buttons: event.buttons & 7, modifiers: modifiers(event) };
+			if (type === 'mouseMove') {
+				// No button: the host reads the held one from `buttons`.
+				moves.push({ type, ...at }, 0, 0);
+				return;
+			}
 			send({
 				type,
-				...point(event),
+				...at,
 				button: event.button === 2 ? 'right' : event.button === 1 ? 'middle' : 'left',
-				buttons: event.buttons,
-				clickCount: Math.min(3, Math.max(1, event.detail)),
-				modifiers: modifiers(event),
+				clickCount: type === 'mouseDown' ? clicks.press(event) : clicks.current(),
 			});
 		};
 		const touchPan = useMemo(() => createTouchPan(), []);
@@ -774,7 +792,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 							}}
 							onPointerMove={(event) => {
 								if (event.pointerType === 'touch') touchPan.move(event, { onPan: panPage });
-								else if (queued.current < 2) pointer(event, 'mouseMove');
+								else pointer(event, 'mouseMove');
 							}}
 							onPointerCancel={touchPan.cancel}
 							onContextMenu={(event) => event.preventDefault()}
