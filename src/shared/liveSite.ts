@@ -45,6 +45,8 @@ export type LiveSiteOpenResult =
 			frameOrigin: string;
 			/** The dev site's real origin, for display. */
 			siteOrigin: string;
+			/** Where the page starts on the site. */
+			path: string;
 	  };
 
 export type LiveSiteExtractFormat = 'text' | 'innerText' | 'html';

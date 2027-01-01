@@ -59,12 +59,12 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 	) {
 		const frame = useRef<HTMLIFrameElement>(null);
 		const [page, setPage] = useState({
-			path: '/',
+			path: site.path,
 			title: '',
 			canGoBack: false,
 			canGoForward: false,
 		});
-		const [address, setAddress] = useState(`${site.siteOrigin}/`);
+		const [address, setAddress] = useState(site.siteOrigin + site.path);
 		const addressFocused = useRef(false);
 		const [unreachable, setUnreachable] = useState<string[]>([]);
 		const [silent, setSilent] = useState(false);

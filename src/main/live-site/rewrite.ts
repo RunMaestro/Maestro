@@ -28,7 +28,6 @@ const HOP_BY_HOP = [
 
 /** Response headers about the host, not the page. `Clear-Site-Data` would end Maestro's login. */
 const DROPPED_RESPONSE_HEADERS = [
-	...HOP_BY_HOP,
 	'x-frame-options',
 	'strict-transport-security',
 	'clear-site-data',
@@ -45,6 +44,12 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 
 export function siteHostNames(target: LiveSiteTarget): string[] {
 	return [...new Set([...LOOPBACK_NAMES, new URL(target.origin).hostname])];
+}
+
+/** Hop-by-hop headers are for one connection: the usual ones, and those that `Connection` names. */
+function dropHopByHop(out: OutgoingHttpHeaders, connection: string | undefined): void {
+	for (const name of HOP_BY_HOP) delete out[name];
+	for (const name of (connection ?? '').split(',')) delete out[name.trim().toLowerCase()];
 }
 
 /** Replaces the dev site's origin with the one the page runs on. */
@@ -103,7 +108,7 @@ export function toSiteRequestHeaders(
 	frameOrigin: string
 ): OutgoingHttpHeaders {
 	const out: OutgoingHttpHeaders = { ...headers };
-	for (const name of HOP_BY_HOP) delete out[name];
+	dropHopByHop(out, headers.connection);
 	out.host = target.host;
 	// The body is read on the way back.
 	out['accept-encoding'] = 'identity';
@@ -159,6 +164,7 @@ export function toFrameResponseHeaders(
 	options: { secure: boolean; pageOrigin: string }
 ): OutgoingHttpHeaders {
 	const out: OutgoingHttpHeaders = { ...headers };
+	dropHopByHop(out, headers.connection);
 	for (const name of DROPPED_RESPONSE_HEADERS) delete out[name];
 	for (const name of ['location', 'content-location', 'refresh', 'link'] as const) {
 		const value = headers[name];
@@ -204,11 +210,13 @@ const MAX_HEAD_SEARCH = 64 * 1024;
 
 /** Put `tag` first in the head, so it runs before the page's own scripts. */
 function injectTag(html: string, tag: string, final: boolean): string | null {
-	const head = /<head(?:\s[^>]*)?>/i.exec(html);
+	// Tags in a comment do not count. Blanks keep every position.
+	const markup = html.replace(/<!--[\s\S]*?(?:-->|$)/g, (comment) => ' '.repeat(comment.length));
+	const head = /<head(?:\s[^>]*)?>/i.exec(markup);
 	if (!head && !final && html.length < MAX_HEAD_SEARCH) return null;
 	// Never before the doctype: that would put the page in quirks mode.
 	const anchor =
-		head ?? /<html(?:\s[^>]*)?>/i.exec(html) ?? /^\s*<!doctype[^>]*>/i.exec(html) ?? null;
+		head ?? /<html(?:\s[^>]*)?>/i.exec(markup) ?? /^\s*<!doctype[^>]*>/i.exec(markup) ?? null;
 	const at = anchor ? anchor.index + anchor[0].length : 0;
 	return html.slice(0, at) + tag + html.slice(at);
 }

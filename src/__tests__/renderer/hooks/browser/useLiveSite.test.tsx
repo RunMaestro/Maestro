@@ -13,6 +13,7 @@ const opened = (id = 'view-1'): LiveSiteOpenResult => ({
 	probeUrl: 'http://host:6001/probe',
 	frameOrigin: 'http://host:6001',
 	siteOrigin: DEV,
+	path: '/',
 });
 
 let tabNumber = 0;
@@ -171,6 +172,15 @@ describe('useLiveSite', () => {
 		liveOpen.mockClear();
 		render(tab);
 		expect(liveOpen.mock.calls[0][1]).toMatchObject({ path: '/settings' });
+	});
+
+	it('still opens the address the page left for after a visit to another agent', async () => {
+		const tab = makeTab(`${DEV}/`);
+		const { result, unmount } = render(tab);
+		await waitFor(() => expect(result.current.state.kind).toBe('live'), { interval: 5 });
+		act(() => result.current.leave('https://login.example.com/'));
+		unmount();
+		expect(render(tab).result.current.streamTab.requestedUrl).toBe('https://login.example.com/');
 	});
 
 	it('opens again at the same page after the connection drops', async () => {

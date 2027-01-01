@@ -443,7 +443,7 @@ The certificate is limited to this computer's own names and addresses, so trusti
 
 ## Dev Sites in a Browser Tab
 
-A browser tab in the web interface normally shows a stream: pictures of the page as the computer running Maestro sees it. A tab on a dev server of that computer (`http://localhost:5173`, for example) can show the page itself instead. The text is real text, scrolling and typing are local, and hot reload works.
+A browser tab in the web interface normally shows a stream: pictures of the page as the computer running Maestro sees it. A tab on a dev server of that computer (`http://localhost:5173`, for example) can show the page itself instead. The text is real text, scrolling and typing are local, and hot reload works. Use the `localhost` address in the tab: a dev site opened by the computer's network address is streamed.
 
 Maestro picks the live page for you when it can. The **Live / Stream** switch in the tab's toolbar changes it.
 
@@ -463,8 +463,8 @@ Maestro tells you above the page why it streams a dev site.
 - It is a second copy of the page, in your browser. It has its own login and storage. Agents and Design Mode use the copy on the computer, so Design Mode switches the tab to Stream.
 - It runs on another address than `localhost`. A login that goes through another site, or an API that accepts only `localhost`, can fail. A link or redirect to another site opens in the stream.
 - It reaches one port. If the page calls another port on `localhost`, Maestro names the address it could not reach. Use the stream for that page, or let the dev server forward those calls.
-- Over `http://`, browsers turn off features that `localhost` has, such as service workers and clipboard reading. Use [HTTPS](#https-on-your-network) for those.
-- The page cannot use the camera, microphone or location.
+- Over `http://`, browsers turn off features that `localhost` has, such as service workers. Use [HTTPS](#https-on-your-network) for those.
+- The page cannot use the camera, microphone or location, and cannot read the clipboard by itself. Pasting works.
 
 **How it is kept apart.** Maestro serves the live page from a separate port that opens with the first live tab and closes with the last one. Only the browser that opened the tab gets in, and only while it is connected and [signed in](#requiring-a-login). The page cannot read Maestro's address token, login or data. A firewall on the computer may ask about the new port; if it is blocked, the tab streams.
 

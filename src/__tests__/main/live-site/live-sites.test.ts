@@ -267,6 +267,12 @@ describe('when access ends', () => {
 		expect((await get(`${first.site.frameOrigin}/`, { cookie: first.cookie })).status).toBe(403);
 	});
 
+	it('adds no view for a client that left while its site was opening', async () => {
+		const opening = open();
+		await sites.closeClient('client-1');
+		await expect(opening).rejects.toThrow('disconnected');
+	});
+
 	it('does not close a view for a client that does not own it', async () => {
 		const { site, cookie } = await enter();
 		await sites.close('client-2', site.id);

@@ -50,6 +50,9 @@ const openedSites = new Map<string, string>();
 /** Where each tab's live page is: for the stream, and for a view that opens again. */
 const livePaths = new Map<string, { origin: string; path: string }>();
 
+/** What each tab's stream still has to open. */
+const pendingUrls = new Map<string, string>();
+
 /** Names that no public site has: what a hosts file or a local DNS gives a dev site. */
 const LOCAL_NAME =
 	/^([^.]+|.+\.(localhost|local|test|internal|lan|home\.arpa)|127\.[\d.]+|0\.0\.0\.0|\[::1\])$/;
@@ -104,7 +107,15 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 	const [state, setState] = useState<LiveSiteState>({ kind: 'checking' });
 	// What the stream has to open. Held here and not on the tab, which the host's next
 	// update replaces, often before the stream has its first frame.
-	const [pendingUrl, setPendingUrl] = useState<string>();
+	const [pendingUrl, showPendingUrl] = useState(() => pendingUrls.get(tab.id));
+	const setPendingUrl = useCallback(
+		(url: string | undefined) => {
+			if (url) pendingUrls.set(tab.id, url);
+			else pendingUrls.delete(tab.id);
+			showPendingUrl(url);
+		},
+		[tab.id]
+	);
 	// Design Mode picks from the host's copy of the page, which the stream shows.
 	if (!openedSites.has(tab.id) && /^https?:/.test(origin)) openedSites.set(tab.id, origin);
 	const isOpened = openedSites.get(tab.id) === origin;
@@ -206,7 +217,7 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 			stopped = true;
 			if (openId) void api.liveClose(openId).catch(() => {});
 		};
-	}, [tab.id, origin, streamed, attempt]);
+	}, [tab.id, origin, streamed, attempt, setPendingUrl]);
 
 	const force = useCallback(
 		(reason: ForcedStream['reason']) => {
@@ -224,7 +235,7 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 		setPendingUrl(undefined);
 		if (latest.current.tab.designMode) latest.current.onUpdateTab(tab.id, { designMode: false });
 		setAttempt((value) => value + 1);
-	}, [tab.id]);
+	}, [tab.id, setPendingUrl]);
 	/** The page is on its way to another site, which only the stream can show. */
 	const leave = useCallback(
 		(url: string) => {
@@ -235,7 +246,7 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 				latest.current.onUpdateTab(tab.id, { requestedUrl: undefined });
 			setPendingUrl(url);
 		},
-		[force, tab.id]
+		[force, tab.id, setPendingUrl]
 	);
 	const setPath = useCallback(
 		(siteOrigin: string, value: string) => {
@@ -247,15 +258,18 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 	// An address that someone asks for now is newer than the one still waiting.
 	useEffect(() => {
 		if (tab.requestedUrl) setPendingUrl(undefined);
-	}, [tab.requestedUrl]);
+	}, [tab.requestedUrl, setPendingUrl]);
 	const streamTab = useMemo(
 		() => (pendingUrl ? { ...tab, requestedUrl: tab.requestedUrl ?? pendingUrl } : tab),
 		[tab, pendingUrl]
 	);
-	const updateStreamTab = useCallback((tabId: string, updates: Partial<BrowserTab>) => {
-		if ('requestedUrl' in updates && !updates.requestedUrl) setPendingUrl(undefined);
-		latest.current.onUpdateTab(tabId, updates);
-	}, []);
+	const updateStreamTab = useCallback(
+		(tabId: string, updates: Partial<BrowserTab>) => {
+			if ('requestedUrl' in updates && !updates.requestedUrl) setPendingUrl(undefined);
+			latest.current.onUpdateTab(tabId, updates);
+		},
+		[setPendingUrl]
+	);
 
 	return { state, streamTab, updateStreamTab, showStream, showLive, leave, setPath };
 }

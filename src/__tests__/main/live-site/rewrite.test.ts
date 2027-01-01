@@ -54,6 +54,20 @@ describe('origin rewriting', () => {
 		expect(onDefaultPort.replace('https://localhost/a')).toBe('https://localhost/a');
 	});
 
+	it('puts the page script in the real head, not in one that a comment holds', async () => {
+		expect(await rewriteBody(['<!doctype html><!-- <head> --><html><head></head>'], '<s>')).toBe(
+			'<!doctype html><!-- <head> --><html><head><s></head>'
+		);
+	});
+
+	it('drops the headers that Connection names', () => {
+		const given = { connection: 'keep-alive, X-Hop', 'x-hop': '1', 'x-kept': '1' };
+		expect(toSiteRequestHeaders(given, target, FRAME)).not.toHaveProperty('x-hop');
+		const answer = toFrameResponseHeaders(given, rewriter, { secure: false, pageOrigin: FRAME });
+		expect(answer).not.toHaveProperty('x-hop');
+		expect(answer).toMatchObject({ 'x-kept': '1' });
+	});
+
 	it('holds a host name with an underscore that a chunk ends in', () => {
 		const named = createOriginRewriter(
 			{ ...target, origin: 'http://dev_app.localhost:5173', hostname: 'dev_app.localhost' },

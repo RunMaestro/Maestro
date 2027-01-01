@@ -166,9 +166,25 @@ export class LiveSites {
 	/** The port each site had last. Its storage and cookies belong to that origin. */
 	private lastPorts = new Map<string, number>();
 
+	/** Opens still under way. One that its client did not wait for must not add a view. */
+	private opening = new Set<{ clientId: string; isCancelled: boolean }>();
+
 	constructor(private host: LiveSitesHost) {}
 
 	async open(options: LiveSiteOpenOptions): Promise<LiveSiteOpenResult> {
+		const attempt = { clientId: options.clientId, isCancelled: false };
+		this.opening.add(attempt);
+		try {
+			return await this.openView({
+				...options,
+				isAuthorized: () => !attempt.isCancelled && options.isAuthorized(),
+			});
+		} finally {
+			this.opening.delete(attempt);
+		}
+	}
+
+	private async openView(options: LiveSiteOpenOptions): Promise<LiveSiteOpenResult> {
 		const page = new URL(options.pageOrigin);
 		if (page.protocol !== 'http:' && page.protocol !== 'https:')
 			throw new Error('Invalid page origin');
@@ -194,6 +210,7 @@ export class LiveSites {
 			const id = randomBytes(16).toString('hex');
 			const ticket = randomBytes(32).toString('hex');
 			const ownPath = pathOn(target.origin, new URL(options.url).href) ?? '/';
+			const path = (options.path && pathOn(target.origin, options.path)) || ownPath;
 			site.views.set(id, {
 				id,
 				clientId: options.clientId,
@@ -201,7 +218,7 @@ export class LiveSites {
 				pageOrigin: page.origin,
 				frameOrigin,
 				rewriter: createOriginRewriter(target, frameOrigin),
-				path: (options.path && pathOn(target.origin, options.path)) || ownPath,
+				path,
 				ticket,
 				ticketExpires: Date.now() + TICKET_TTL_MS,
 				cookie: null,
@@ -214,6 +231,7 @@ export class LiveSites {
 				probeUrl: `${frameOrigin}${LIVE_SITE_PREFIX}/probe?ticket=${ticket}`,
 				frameOrigin,
 				siteOrigin: target.origin,
+				path,
 			};
 		} catch (error) {
 			await this.stopIfUnused(site);
@@ -229,6 +247,8 @@ export class LiveSites {
 	}
 
 	async closeClient(clientId: string): Promise<void> {
+		for (const attempt of this.opening)
+			if (attempt.clientId === clientId) attempt.isCancelled = true;
 		for (const site of await this.openSites())
 			await this.release(
 				site,
@@ -238,6 +258,7 @@ export class LiveSites {
 
 	/** Close every site, or only those served over HTTPS. */
 	async stop({ secureOnly = false } = {}): Promise<void> {
+		if (!secureOnly) for (const attempt of this.opening) attempt.isCancelled = true;
 		for (const site of await this.openSites())
 			if (site.secure || !secureOnly) await this.release(site, [...site.views.values()]);
 	}

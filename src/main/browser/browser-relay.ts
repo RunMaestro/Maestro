@@ -299,11 +299,15 @@ export function registerBrowserRelayHandlers(deps: {
 	};
 	relay = new BrowserRelay(request);
 	setInterval(() => relay?.expire(), 5000).unref();
-	const client = (event: RelayEvent): string => {
+	const bridgeClient = (event: RelayEvent): string => {
 		if (event.type !== 'bridge' || typeof event.clientId !== 'string' || !event.clientId)
 			throw new Error('Browser relay requires an authenticated remote bridge client');
-		if (!isBrowserRelayReady()) throw new Error('Host browser renderer is not ready');
 		return event.clientId;
+	};
+	const client = (event: RelayEvent): string => {
+		const clientId = bridgeClient(event);
+		if (!isBrowserRelayReady()) throw new Error('Host browser renderer is not ready');
+		return clientId;
 	};
 	ipcMain.handle('browser:relayReady', (event, ready: boolean) => {
 		const win = deps.getMainWindow();
@@ -399,8 +403,9 @@ export function registerBrowserRelayHandlers(deps: {
 			});
 		}
 	);
+	// Needs no host window: a view must not stay open because that is gone.
 	ipcMain.handle('browser:liveClose', (event: RelayEvent, id: string) =>
-		event.liveSites?.close(client(event), id)
+		event.liveSites?.close(bridgeClient(event), id)
 	);
 	ipcMain.handle(
 		'browser:relayInput',
