@@ -23,6 +23,18 @@ export const PANEL_THEME_COLOR_TOKENS = {
 export interface PanelThemePayload {
 	colorScheme: 'light' | 'dark';
 	colors: Record<string, string>;
+	/** The text size of the surface around the guest, in px. Left out, the guest keeps its own. */
+	fontSizePx?: number;
+}
+
+/** The root variable a guest's base text size reads. */
+export const PANEL_THEME_FONT_SIZE_TOKEN = '--maestro-font-size';
+
+/** A text size outside this range is no size a surface would have. */
+const MAX_PANEL_FONT_SIZE_PX = 200;
+
+function isPanelThemeFontSize(value: unknown): value is number {
+	return typeof value === 'number' && value > 0 && value <= MAX_PANEL_FONT_SIZE_PX;
 }
 
 /** Validate a single color without allowing references to guest-defined CSS. */
@@ -50,8 +62,8 @@ export interface PanelThemeStyleTarget {
 
 /**
  * Apply a theme payload a host sent into an isolated guest (plugin panels, the DataviewJS sandbox). Runs in
- * the guest preload's isolated world, so page scripts never see a bridge. Only the fixed color tokens are
- * written, each checked; a token the payload leaves out or spells badly is cleared, so a stale color never
+ * the guest preload's isolated world, so page scripts never see a bridge. Only the fixed color tokens
+ * and the text size are written, each checked; a token the payload leaves out or spells badly is cleared, so a stale color never
  * lingers. A payload that is not a theme payload changes nothing.
  */
 export function applyPanelThemePayload(style: PanelThemeStyleTarget, data: unknown): void {
@@ -73,6 +85,11 @@ export function applyPanelThemePayload(style: PanelThemeStyleTarget, data: unkno
 		style.setProperty('background-color', background);
 	} else {
 		style.removeProperty('background-color');
+	}
+	if (isPanelThemeFontSize(payload.fontSizePx)) {
+		style.setProperty(PANEL_THEME_FONT_SIZE_TOKEN, `${payload.fontSizePx}px`);
+	} else {
+		style.removeProperty(PANEL_THEME_FONT_SIZE_TOKEN);
 	}
 	style.setProperty('color-scheme', payload.colorScheme);
 }

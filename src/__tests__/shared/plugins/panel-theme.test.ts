@@ -4,6 +4,7 @@ import {
 	applyPanelThemePayload,
 	buildPanelThemePayload,
 	PANEL_THEME_COLOR_TOKENS,
+	PANEL_THEME_FONT_SIZE_TOKEN,
 } from '../../../shared/plugins/panel-theme';
 import type { Theme } from '../../../shared/theme-types';
 
@@ -103,6 +104,18 @@ describe('applyPanelThemePayload', () => {
 		expect(style.values.has('background-color')).toBe(false);
 		expect(style.values.has('--maestro-evil')).toBe(false);
 		expect(style.values.get('color-scheme')).toBe('light');
+	});
+
+	it('writes the text size in px, and clears it when it is left out or no size', () => {
+		const style = styleTarget();
+		const sized = (fontSizePx?: unknown) =>
+			applyPanelThemePayload(style, { colorScheme: 'dark', colors: {}, fontSizePx });
+		for (const bad of [undefined, 0, -3, NaN, Infinity, '20px; color: red']) {
+			sized(23.8);
+			expect(style.values.get(PANEL_THEME_FONT_SIZE_TOKEN)).toBe('23.8px');
+			sized(bad);
+			expect(style.values.has(PANEL_THEME_FONT_SIZE_TOKEN), String(bad)).toBe(false);
+		}
 	});
 
 	it('changes nothing for a payload that is not a theme payload', () => {

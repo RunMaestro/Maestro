@@ -8,6 +8,8 @@
  * with the container top.
  */
 
+import { acceptsTypedText } from '../../shared/textEntry';
+
 // Tolerance band (px) for treating a message as "at the top" of the viewport.
 // Anything within this distance of the container top is considered current.
 const EDGE_TOLERANCE_PX = 4;
@@ -74,23 +76,6 @@ export function isTextInputTarget(target: EventTarget | null): boolean {
 	return false;
 }
 
-/** `<input>` types that swallow typed characters. Everything else (range,
- *  color, checkbox, radio, button) reacts to keys but never accepts text. */
-const TEXT_ENTRY_INPUT_TYPES = new Set([
-	'text',
-	'search',
-	'url',
-	'email',
-	'password',
-	'number',
-	'tel',
-	'date',
-	'datetime-local',
-	'month',
-	'time',
-	'week',
-]);
-
 /**
  * True when the target accepts free-form typed text, so a keystroke belongs to
  * it rather than to a surface-level shortcut.
@@ -101,11 +86,5 @@ const TEXT_ENTRY_INPUT_TYPES = new Set([
  * tool keys): a focused slider must not silently disable them.
  */
 export function isTextEntryTarget(target: EventTarget | null): boolean {
-	if (!(target instanceof HTMLElement)) return false;
-	if (target.isContentEditable) return true;
-	if (target.tagName === 'TEXTAREA') return true;
-	if (target.tagName !== 'INPUT') return false;
-	// A bare <input> with no type attribute is a text field.
-	const type = (target as HTMLInputElement).type?.toLowerCase() || 'text';
-	return TEXT_ENTRY_INPUT_TYPES.has(type);
+	return target instanceof HTMLElement && acceptsTypedText(target);
 }
