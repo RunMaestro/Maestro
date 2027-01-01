@@ -81,10 +81,10 @@ The Dashboard tab answers one question: is anything wrong right now?
 
 The actions for one agent are on the **Pipeline List** tab. Group the list **By agent**, and each agent's header has four:
 
-- **Run Now** - Manually trigger a subscription on demand, bypassing its normal event conditions. Useful for testing new subscriptions or re-running a failed automation without waiting for the next event.
+- **Run Now** - Run every enabled subscription of that agent now, without waiting for its events. To test one, run `maestro-cli cue trigger <name>` instead.
 - **Edit YAML** - Open the inline YAML editor for that agent.
 - **Graph** - Jump to the Pipeline Graph tab, scoped to that agent.
-- **Remove** (trash icon) - Delete the `cue.yaml` in that agent's project. Agents that share the project share this file, so their subscriptions go too. Subscriptions that belong to another Maestro install are kept.
+- **Remove** (trash icon) - Delete the `cue.yaml` in that agent's project. Agents that share the project share this file, so their subscriptions go too. This also deletes the prompt files in `.maestro/prompts/`. Subscriptions that belong to another Maestro install are kept, with the prompt files they use.
 
 An agent "owns" a pipeline in either of two senses, and both count for
 **Graph**:
