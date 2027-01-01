@@ -116,6 +116,8 @@ export interface VoiceSessionView {
 	providerIds: { stt: string; tts: string; brain: string };
 	/** What live mode has used in this session. Null before its first answer. Absent from an older app. */
 	live?: LiveModeUsage | null;
+	/** Live mode answers what is said now. Absent from an older app. */
+	liveMode?: boolean;
 }
 
 export interface VoiceStatusResult {

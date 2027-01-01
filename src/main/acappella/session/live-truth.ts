@@ -107,8 +107,9 @@ export class LiveTruth {
 		roster: readonly RosterAgent[],
 		read: ReadonlySet<string>
 	): Claim | null {
-		const said = plain(piece);
-		if (said.endsWith('?')) return null;
+		const line = plain(piece);
+		if (line.endsWith('?')) return null;
+		const said = withoutOpeningQuestion(line, roster);
 		const agents = roster.filter((agent) => said.includes(plain(agent.name)));
 		const ids = agents.map((agent) => agent.sessionId);
 		if (I_SENT.test(said) || WAS_SENT.test(said) || OPENS_SENT.test(said) || ON_IT.test(said)) {
@@ -139,6 +140,22 @@ export class LiveTruth {
 					: 'I have not seen it finish.';
 		return `The last request delivered went to ${where}. ${state}`;
 	}
+}
+
+/**
+ * The voice starts at the first pause, so "Should I ask Docs first," arrives without
+ * its question mark. That clause claims nothing. What follows it in the piece may.
+ */
+function withoutOpeningQuestion(said: string, roster: readonly RosterAgent[]): string {
+	const names = roster.map((agent) => escapeRegExp(plain(agent.name)));
+	const subject = `(?:${['i', 'we', 'you', 'it', 'they', 'he', 'she', ...names].join('|')})`;
+	const verb = '(?:should|shall|may|can|could|would|will|do|does|did|is|are|am|has|have)';
+	return said.replace(
+		new RegExp(
+			`^(?:(?:ok|okay|sure|alright|right|yes|got it)[,.!:]? )*(?:(?:which|what|who|where|when|how|why)\\b[^,;:.!]* )?${verb} ${subject}\\b[^,;:.!]*[,;:]?`
+		),
+		''
+	);
 }
 
 function saysAgentWorks(said: string, name: string): boolean {

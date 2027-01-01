@@ -84,6 +84,8 @@ export interface VoiceSnapshotLike {
 	wakePhrase?: string;
 	/** Whether dictation mode is armed. Optional for the same reason. */
 	dictating?: boolean;
+	/** Whether live mode answers what is said. Optional for the same reason. */
+	liveMode?: boolean;
 	sendState?: VoiceSendState;
 }
 
@@ -158,6 +160,7 @@ const EMPTY_STATE: VoiceSessionStoreState = {
 	lostEvents: false,
 	providerIds: null,
 	sttHearsAudio: null,
+	liveMode: false,
 	substitutions: [],
 	partialTranscript: '',
 	partialScope: null,
@@ -492,6 +495,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					// produce a transcript.
 					const stt = event.slots.find((slot) => slot.role === 'stt');
 					patch.sttHearsAudio = stt?.hearsAudio ?? null;
+					patch.liveMode = event.liveMode === true;
 					break;
 				}
 				default:
@@ -565,6 +569,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 						? (snapshot.wakePhrase ?? null)
 						: null,
 				dictating: snapshot.dictating === true,
+				liveMode: snapshot.liveMode === true,
 				sendState: snapshot.sendState ?? { forceSend: false, pending: [] },
 				surfaced: prev.surfaced || isVoiceSessionActive(snapshot.state),
 				windowId: snapshot.windowId ?? null,

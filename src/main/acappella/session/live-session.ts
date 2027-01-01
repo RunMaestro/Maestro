@@ -12,11 +12,12 @@ import { matchTerminalRunAnswer } from '../../../shared/acappella/operator';
 import { isPlainlyForeign } from '../../../shared/acappella/english';
 import type { OperatorPlan } from '../../../shared/acappella/operator-intent';
 import type { RosterAgent, VoiceScope } from '../../../shared/acappella/protocol';
-import type { RouteDecision } from '../../../shared/acappella/route-decision';
+import { routeTargetSessionId, type RouteDecision } from '../../../shared/acappella/route-decision';
 import { splitIntoSpokenSentences, streamSpokenPieces } from '../../../shared/acappella/sentences';
 import { serializeTabBriefing, type TabBriefing } from '../../../shared/acappella/tab-briefing';
 import { isAgentModeScope } from '../../../shared/acappella/voice-mode';
 import { logger } from '../../utils/logger';
+import { requestInOwnWords, shareOfWords } from '../router/own-words';
 import { LATE, LiveConnectionLost, within, type LiveConversation } from './live-conversation';
 import {
 	checkLiveCall,
@@ -30,6 +31,9 @@ import {
 import { LiveTruth } from './live-truth';
 
 const LOG_CONTEXT = 'ACappella';
+
+/** Share of the model's words the user's line must hold to be the request itself. */
+const SAYS_IT_ITSELF = 0.6;
 
 /** Answers one line may take: the first, one after a tool result, and the last in words. */
 const MAX_ROUNDS = 3;
@@ -86,6 +90,8 @@ export class LiveSession {
 	private readonly deps: LiveDeps;
 	/** The last answer as it went to the voice, until it is known what was heard of it. */
 	private sounding: { text: string; whole: boolean } | null = null;
+	/** What was heard of it before its own voice cut it off and it went on. */
+	private heardBefore = '';
 
 	/** @param open Builds the conversation, given what a new connection has to be told. */
 	constructor(open: (facts: () => string[]) => LiveConversation, deps: LiveDeps) {
@@ -124,9 +130,23 @@ export class LiveSession {
 		const answer = this.sounding;
 		this.sounding = null;
 		if (!answer) return;
+		words = `${this.heardBefore} ${words}`.trim();
 		// Whole and heard whole, or stopped by nobody: it stands as it was written.
 		if (answer.whole ? words === answer.text : !cutOff) return;
 		this.conversation.rewriteAnswer(words, { cutOff });
+	}
+
+	/**
+	 * Nobody cut in: the answer was stopped by its own voice, and the rest of it is
+	 * said now. The conversation has the whole answer again.
+	 *
+	 * @param whole What was handed to the voice.
+	 * @param heard How far the sound had come.
+	 */
+	goOn(whole: string, heard: string): void {
+		this.heardBefore = heard;
+		this.sounding = { text: whole, whole: true };
+		this.conversation.rewriteAnswer(whole);
 	}
 
 	/** An answer went to the voice whole. Whether it was heard whole shows later. */
@@ -261,7 +281,11 @@ export class LiveSession {
 				switch (request.kind) {
 					case 'send':
 						this.openCall = call.callId;
-						return { kind: 'send', decision: request.decision, roster };
+						return {
+							kind: 'send',
+							decision: withOwnWords(request.decision, utterance, roster),
+							roster,
+						};
 					case 'working':
 						this.openCall = call.callId;
 						return { kind: 'operate', plan: runPlan({ kind: 'report-working' }), roster };
@@ -345,7 +369,15 @@ export class LiveSession {
 			offered: tools,
 		});
 		this.openCall = call.callId;
-		if (request.kind === 'send') return request.decision;
+		if (request.kind === 'send') {
+			// The model picks the tab. The words are the user's, whatever it made of them.
+			const agent = line.roster.find((candidate) => candidate.sessionId === scope.sessionId);
+			const prompt = requestInOwnWords(utterance, {
+				agent: agent ?? null,
+				modelPrompt: request.decision.prompt,
+			});
+			return { ...request.decision, prompt };
+		}
 		logger.info('Live model did not place the request; it goes as it was said', LOG_CONTEXT);
 		return asSaid;
 	}
@@ -384,6 +416,7 @@ export class LiveSession {
 	private hear({ utterance, scope, roster, front }: LiveLine): void {
 		// A call left open was cut off before its result came, and is answered as not done.
 		this.openCall = null;
+		this.heardBefore = '';
 		this.sounding = { text: '', whole: false };
 		this.conversation.setContext(describeLiveContext(scope, roster, front));
 		this.conversation.hear(utterance);
@@ -398,6 +431,25 @@ export class LiveSession {
 			LOG_CONTEXT
 		);
 	}
+}
+
+/**
+ * The user's words in place of the model's, when the line itself holds the request.
+ * "Yes, send him that" does not: what "that" is stands in the conversation, and
+ * there the model's words are all there is.
+ */
+function withOwnWords(
+	decision: RouteDecision,
+	utterance: string,
+	roster: readonly RosterAgent[]
+): RouteDecision {
+	if (shareOfWords(decision.prompt, utterance) < SAYS_IT_ITSELF) return decision;
+	const targetId = routeTargetSessionId(decision.target);
+	const agent = roster.find((candidate) => candidate.sessionId === targetId) ?? null;
+	return {
+		...decision,
+		prompt: requestInOwnWords(utterance, { agent, modelPrompt: decision.prompt }),
+	};
 }
 
 function runPlan(action: Extract<OperatorPlan, { kind: 'run' }>['actions'][number]): OperatorPlan {

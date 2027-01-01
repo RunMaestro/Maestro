@@ -27,7 +27,7 @@
 import { Fragment, memo, useCallback, type ReactNode } from 'react';
 import { ChevronUp, Maximize2, Mic, MicOff, Minus, Settings } from 'lucide-react';
 import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
-import { voiceHudStateLabel } from '../../../shared/acappella/hud-state';
+import { voiceHudStateLabel, withLiveMark } from '../../../shared/acappella/hud-state';
 import { VOICE_LISTEN_MODE_LABELS } from '../../../shared/acappella/listen-mode';
 import { VOICE_MODE_LABELS, voiceScopeMode } from '../../../shared/acappella/voice-mode';
 import { VOICE_CONDUCTOR_HOTKEY_ID } from '../../../shared/global-hotkeys';
@@ -65,6 +65,7 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	const micMuted = useVoiceSessionStore((s) => s.micMuted);
 	const wakeWait = useVoiceSessionStore((s) => s.wakeWait);
 	const dictating = useVoiceSessionStore((s) => s.dictating);
+	const liveMode = useVoiceSessionStore((s) => s.liveMode);
 	const setDismissed = useVoiceSessionStore((s) => s.setDismissed);
 	const minimized = useVoiceUiStore((s) => s.minimized);
 	const setMinimized = useVoiceUiStore((s) => s.setMinimized);
@@ -117,7 +118,7 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	// Dictating, or asleep in Wake word mode: what speech is for, not "Listening".
 	const stateLabel = !visualState
 		? 'Off'
-		: voiceHudStateLabel(visualState, { wakeWait, dictating });
+		: withLiveMark(voiceHudStateLabel(visualState, { wakeWait, dictating }), liveMode);
 	const hotkey = shortcutSuffix(shortcuts?.[VOICE_CONDUCTOR_HOTKEY_ID]?.keys);
 
 	// What the mode is bound to, unless its own name already says it (Conductor).

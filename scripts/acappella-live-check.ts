@@ -21,6 +21,10 @@
  * simulated and plays silent clips in real time. The move comes after seconds, not
  * after 57 minutes, and the connections are cut on purpose.
  *
+ * `--voice` runs live mode with speech: the real transcriber and the real model, in
+ * a simulated room (`acappella-simulated-room.ts`). The speech is made by the
+ * `say` command of macOS, as files. No microphone is opened and nothing sounds.
+ *
  * `--latency` runs no checks. It starts from the exact request of phase 0, which
  * measured 482 ms to the first word, and adds one thing live mode does at a time.
  * The setups take turns line by line, so a slow minute at OpenAI hits them all.
@@ -30,6 +34,7 @@
  *   OPENAI_API_KEY=... npm run acappella:live
  *   npm run acappella:live -- --effort low
  *   npm run acappella:live -- --thread
+ *   npm run acappella:live -- --voice
  *   npm run acappella:live -- --latency
  */
 
@@ -39,6 +44,13 @@ import {
 	type RealtimeSocket,
 	type RealtimeSocketFactory,
 } from '../src/main/acappella/providers/realtime/realtime-session';
+import { execFile } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { promisify } from 'util';
+
+import { OpenAiSttProvider } from '../src/main/acappella/providers/hosted/openai-stt';
 import { MockSttProvider } from '../src/main/acappella/providers/mock/mock-stt';
 import {
 	LIVE_INSTRUCTIONS,
@@ -62,6 +74,7 @@ import {
 } from '../src/shared/acappella/live-mode';
 import type { RosterAgent, VoiceScope } from '../src/shared/acappella/protocol';
 import type { VoiceProviderTrio } from '../src/shared/acappella/providers';
+import { SimulatedRoom } from './acappella-simulated-room';
 import type { RouteDecision } from '../src/shared/acappella/route-decision';
 
 const TURN_TIMEOUT_MS = 30_000;
@@ -407,6 +420,238 @@ async function openSession(
 	};
 }
 
+type RecordCheck = (check: string, ok: boolean, detail: string) => void;
+
+/** Speech from macOS, as 16 kHz samples. Kept, because the same words come back. */
+const spokenClips = new Map<string, Promise<Int16Array>>();
+function sayToSamples(text: string, voice: string): Promise<Int16Array> {
+	const key = `${voice}:${text}`;
+	const known = spokenClips.get(key);
+	if (known) return known;
+	const clip = makeClip(text, voice, spokenClips.size);
+	spokenClips.set(key, clip);
+	return clip;
+}
+
+/** Never blocks: the room's clock runs while a clip is made. */
+async function makeClip(text: string, voice: string, serial: number): Promise<Int16Array> {
+	const file = path.join(os.tmpdir(), `acappella-say-${process.pid}-${serial}.wav`);
+	try {
+		await promisify(execFile)('say', ['-v', voice, '-o', file, '--data-format=LEI16@16000', text]);
+		const wav = await fs.promises.readFile(file);
+		const data = wav.indexOf('data') + 8;
+		return new Int16Array(wav.subarray(data, data + ((wav.length - data) & ~1)).slice().buffer);
+	} finally {
+		await fs.promises.rm(file, { force: true });
+	}
+}
+
+const HIS_VOICE = 'Daniel';
+const MAESTRO_VOICE = 'Samantha';
+
+/** A session that listens to a room, in real time. */
+async function openRoom(live: LiveModeConfig, effort: LiveEffort, echo: number) {
+	const spoken: string[] = [];
+	const heard: string[] = [];
+	const failures: string[] = [];
+	const flashes: string[] = [];
+	const sends: RouteDecision[] = [];
+	let conversation: PrintedConversation | null = null;
+	let room: SimulatedRoom | null = null;
+	let index = 0;
+	const providers = {
+		stt: new OpenAiSttProvider({ readCredential: apiKey }),
+		tts: {
+			id: 'say',
+			label: 'say',
+			tier: 'mock',
+			sampleRate: 16_000,
+			async *speak(text: string, options: { utteranceId: string }) {
+				const clip = await sayToSamples(text, MAESTRO_VOICE);
+				yield {
+					utteranceId: options.utteranceId,
+					index: index++,
+					text,
+					format: 'pcm16',
+					audio: new Uint8Array(clip.buffer),
+					sampleRate: 16_000,
+				};
+			},
+			cancel: () => {},
+		},
+		brain: {
+			id: 'none',
+			label: 'None',
+			tier: 'mock',
+			route: async () => {
+				throw new Error('A line went to the router.');
+			},
+			converse: async (text: string) => text,
+		},
+	} as unknown as VoiceProviderTrio;
+	const service = new VoiceSessionService({
+		providers,
+		getRoster: () => ROSTER,
+		executeRoute: async (decision) => {
+			sends.push(decision);
+			return {
+				agentSessionId: 'agent-1',
+				agentName: 'Backend',
+				tabId: 'tab-1',
+				action: 'focused',
+				promptSent: true,
+			};
+		},
+		acknowledgesDispatches: true,
+		agentReplyStream: { watch: () => {}, unwatch: () => {} },
+		getLiveMode: () => live,
+		createLiveConversation: (model, facts) =>
+			(conversation = new PrintedConversation({ model, effort, readCredential: apiKey }, facts)),
+		onSpeechChunk: (chunk) => room?.bridge.handleSpeechChunk(chunk),
+		flushPlayback: () => room?.bridge.flushPlayback(),
+		isPlaybackActive: () => room?.bridge.isPlaybackActive() ?? false,
+		getPlaybackQueuedMs: () => room?.bridge.getPlaybackQueuedMs() ?? null,
+		flash: (line) => flashes.push(line),
+	});
+	service.subscribe((event) => {
+		if (event.type === 'session-error') failures.push(event.message);
+		if (event.type === 'speak-sentence') spoken.push(event.text);
+		if (event.type === 'final-transcript') heard.push(event.text);
+	});
+	const simulated = new SimulatedRoom(service);
+	simulated.echo = echo;
+	room = simulated;
+	await service.startSession({ scope: { kind: 'conductor' } });
+
+	const startedAt = Date.now();
+	const clock = setInterval(() => {
+		while (simulated.frames * 20 < Date.now() - startedAt) simulated.tick();
+	}, 10);
+	const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+	// The detector measures the room before anybody speaks.
+	await wait(600);
+
+	const check = (): void => {
+		if (failures.length > 0) throw new Error(failures.join(' '));
+	};
+	return {
+		room: simulated,
+		spoken,
+		heard,
+		flashes,
+		sends,
+		wait,
+		cutTo: () => conversation?.heard ?? null,
+		say: async (text: string) => simulated.say(await sayToSamples(text, HIS_VOICE)),
+		sounding: async () => {
+			await until(() => failures.length > 0 || simulated.isSounding, 'an answer in the speaker');
+			check();
+		},
+		/** Until nothing has sounded for a while. */
+		quiet: async () => {
+			let since = Date.now();
+			await until(() => {
+				if (simulated.isSounding) since = Date.now();
+				return failures.length > 0 || Date.now() - since > 1_500;
+			}, 'the end of the answer');
+			check();
+		},
+		close: async () => {
+			clearInterval(clock);
+			await service.dispose();
+			simulated.bridge.dispose();
+		},
+	};
+}
+
+/** Live mode with speech in, and its own voice in the room. */
+async function voice(live: LiveModeConfig, effort: LiveEffort, record: RecordCheck): Promise<void> {
+	const inRoom = async (
+		check: string,
+		echo: number,
+		run: (house: Awaited<ReturnType<typeof openRoom>>) => Promise<[boolean, string]>
+	): Promise<void> => {
+		const house = await openRoom(live, effort, echo);
+		try {
+			record(check, ...(await run(house)));
+		} catch (error) {
+			record(check, false, `${(error as Error).message} Heard: ${house.heard.join(' / ')}`);
+		} finally {
+			await house.close();
+		}
+	};
+	const QUESTION = 'Which day of the week is best for a release?';
+	const SEND = 'Please ask Backend to run the whole test suite.';
+	const CUT_IN = 'Wait. Say only the word pineapple, please.';
+	const LIST = 'Tell me why small releases are safer than big ones, in three full sentences.';
+
+	// His lines are ready before anybody speaks, so none of them comes late.
+	await Promise.all([QUESTION, SEND, LIST, CUT_IN].map((line) => sayToSamples(line, HIS_VOICE)));
+
+	await Promise.all([
+		inRoom('He asks, it answers', 0, async (house) => {
+			await house.say(QUESTION);
+			await house.sounding();
+			await house.quiet();
+			const answer = house.spoken.join(' ');
+			return [
+				/day/i.test(answer) && house.heard.length === 1,
+				`heard "${house.heard[0]}", said "${answer}"`,
+			];
+		}),
+		inRoom('He sends work by voice', 0, async (house) => {
+			await house.say(SEND);
+			await house.sounding();
+			await house.quiet();
+			return [
+				house.sends.length === 1 && /Backend is on it/.test(house.spoken.join(' ')),
+				`sent "${house.sends[0]?.prompt}", said "${house.spoken.join(' ')}"`,
+			];
+		}),
+		inRoom('He talks over it', 0, async (house) => {
+			await house.say(LIST);
+			await house.sounding();
+			await house.wait(2_500);
+			const from = house.room.frames;
+			await house.say(CUT_IN);
+			await until(() => house.room.stoppedAtFrame !== null, 'the stop');
+			const stopMs = (house.room.stoppedAtFrame! - from) * 20;
+			const before = house.spoken.length;
+			await until(() => house.cutTo() !== null, 'what he had heard');
+			const cut = house.cutTo() ?? '';
+			const whole = house.spoken.join(' ');
+			await until(() => house.spoken.length > before, 'the next answer');
+			await house.quiet();
+			const next = house.spoken.slice(before).join(' ');
+			return [
+				stopMs <= 400 && /pineapple/i.test(next) && cut.length > 0 && cut.length < whole.length,
+				`silent after ${stopMs} ms, he had heard "${cut}" of "${whole}", then it said "${next}"`,
+			];
+		}),
+	]);
+	await Promise.all([
+		inRoom('What an echo canceller leaves is not speech', 0.02, async (house) => {
+			await house.say(LIST);
+			await house.sounding();
+			await house.quiet();
+			return [
+				house.room.stoppedAtFrame === null && house.heard.length === 1,
+				`${house.spoken.length} sentences to the end, ${house.heard.length} line heard`,
+			];
+		}),
+		inRoom('A loud speaker and no canceller: it does not answer itself', 0.5, async (house) => {
+			await house.say(LIST);
+			await house.sounding();
+			await house.quiet();
+			return [
+				house.heard.length === 1,
+				`${house.heard.length} line taken for his (${house.heard.slice(1).join(' / ') || 'only his own'}), ` +
+					`stopped: ${house.room.stoppedAtFrame !== null}, own voice known ${house.flashes.length} times`,
+			];
+		}),
+	]);
+}
+
 const LATENCY_LINES = [
 	'I want to ship the login fix from the cobalt branch today.',
 	'Which branch was that again?',
@@ -539,8 +784,6 @@ async function latency(model: LiveModeConfig['model']): Promise<void> {
 		);
 	}
 }
-
-type RecordCheck = (check: string, ok: boolean, detail: string) => void;
 
 /** What Maestro says by itself while an answer is on its way. */
 const FILLERS = [CONNECTING_LINE, STILL_CONNECTING_LINE, THINKING_LINE];
@@ -770,6 +1013,11 @@ async function main(): Promise<void> {
 		console.log(`\n${passed}/${results.length} passed.`);
 		process.exit(passed < results.length ? 1 : 0);
 	};
+	if (process.argv.includes('--voice')) {
+		console.log(`Live mode with a voice, on ${model}, effort ${effort}\n`);
+		await voice({ model, limitUsd }, effort, record);
+		finish();
+	}
 	if (process.argv.includes('--thread')) {
 		console.log(`The thread of a live conversation, on ${model}, effort ${effort}\n`);
 		await thread({ model, limitUsd }, effort, record);

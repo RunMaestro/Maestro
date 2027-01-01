@@ -287,6 +287,12 @@ function sharedWords(a: string, b: string): number {
 	return words(a).filter((word) => other.has(word.text)).length;
 }
 
+/** How much of a text's words another one holds, 0 to 1. */
+export function shareOfWords(text: string, of: string): number {
+	const count = words(text).length;
+	return count === 0 ? 0 : sharedWords(text, of) / count;
+}
+
 /** Where a run of words stands in a text, or null. */
 function findRun(
 	text: readonly Word[],

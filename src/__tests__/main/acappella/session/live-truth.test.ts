@@ -28,6 +28,24 @@ describe('LiveTruth', () => {
 	const claims = (piece: string, read = NONE) => truth.isClaim(piece, ROSTER, read);
 
 	it.each([
+		// The voice starts at the first pause, before the question mark is there.
+		'Should I ask the Docs agent first,',
+		'Okay, should I send it to Backend,',
+		'Has Backend started on that,',
+		'Which agent should I send it to,',
+	])('lets the start of a question through: %s', (piece) => {
+		expect(truth.isClaim(piece, ROSTER, NONE)).toBe(false);
+	});
+
+	it.each([
+		'Should you wonder, I sent it to Backend,',
+		'Can you hear me, I sent it to Backend.',
+		'Will do, sending it to Backend,',
+	])('does not let a claim through behind one: %s', (piece) => {
+		expect(truth.isClaim(piece, ROSTER, NONE)).toBe(true);
+	});
+
+	it.each([
 		'I sent that to Backend.',
 		"I've sent it.",
 		'I’ve just asked Backend to run the tests.',

@@ -610,8 +610,14 @@ export class AudioPipeline {
 	 */
 	private deliver(samples: Int16Array, result: VadFrameResult): boolean {
 		const stt = this.options.getStt();
+		// The end of a reply still sounds after its turn is over. Until somebody talks
+		// over it, all the microphone has is that sound, and it would stand in front of
+		// the user's words in the transcript. It waits in the pre-roll, so the start of
+		// what they say is there when they do.
+		const onlyReply = this.playbackActive && !result.active && !result.event;
 		const canFeed =
 			stt !== null &&
+			!onlyReply &&
 			(this.lastState === 'listening' || this.options.session.keepsListening?.() === true);
 
 		if (!canFeed) {

@@ -139,6 +139,11 @@ export function voiceHudStateLabel(
 	return VOICE_HUD_STATE_LABELS[visual];
 }
 
+/** The label with live mode on it, so it is never a guess who will answer. */
+export function withLiveMark(label: string, liveMode: boolean): string {
+	return liveMode ? `${label} · Live` : label;
+}
+
 /**
  * One sentence saying what is happening, for the live region and the tooltip.
  *
@@ -261,6 +266,8 @@ export interface VoiceSessionProjection {
 	 * broken microphone that was never opened.
 	 */
 	sttHearsAudio: boolean | null;
+	/** Live mode answers what is said now, so the HUD says that it does. */
+	liveMode: boolean;
 	/** Roles running on the mock tier against the user's wishes. Never hidden. */
 	substitutions: VoiceProviderSubstitution[];
 	/** Live STT hypothesis. Cleared when the utterance settles. */

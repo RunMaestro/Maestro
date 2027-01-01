@@ -16,8 +16,8 @@ related:
 
 # ADR-003: Live mode, one ongoing Realtime conversation
 
-**Status:** Accepted. Phases 0 to 3 are built, for typed text, with the language gate below. Speech in is
-closed until the maintainer decides.
+**Status:** Accepted. Phases 0 to 3 are built, with the language gate below. The maintainer opened it to
+speech on 2026-12-31: see "Speech in, as built". Off by default.
 **Date:** 2026-12-31
 
 ## Context
@@ -184,9 +184,10 @@ live mode, aloud, when it is reached.
 
 ## Privacy
 
-The microphone's audio goes to OpenAI for the whole session, and so does any tab text the model
-reads. The setting says both. Muting, the wake gate and the floor stop audio before it leaves the
-machine, because Maestro sends only the utterances its own detector heard.
+No audio goes to the live conversation. The microphone's audio goes where the Speech-to-Text setting
+sends it, as in command mode, and live mode gets the finished line as text. OpenAI also gets the names of
+agents and tabs, and any tab text the model reads. The setting says so. Muting, the wake gate and the floor
+stop audio before the recogniser, because Maestro sends only the utterances its own detector heard.
 
 ## Phases
 
@@ -341,6 +342,36 @@ written everything. It now cuts at the first text event, and a second check cuts
 Maestro says "One moment, I am connecting.", and every 6 s "Still connecting." When the connection is
 there and only the model is slow, it says "One moment." once. In Agent mode the request does not wait: it
 goes to the agent as it was said, because the model only helps to pick the tab.
+
+## Speech in, as built, 2026-12-31
+
+Speech goes through the detector, the Speech-to-Text engine and the turn detection of command mode. Live
+mode gets the finished line as text. Raw audio to the model was not built: the language gate, the user's
+own words, the claim check and the check for room talk all work on that text before the model sees it.
+
+- **Open to the microphone of this computer.** A paired phone stays with commands.
+- **Room talk** is judged before a live turn, as it is before a command.
+- **The cut is real.** The detector stops the speaker, and the clips that sounded say what was heard. In
+  the simulated room, silence comes 200 ms after the first sound over an answer.
+- **Its own voice is not the user.** Echo cancellation and the detector's guard come first. What still gets
+  through is compared with the words that were sounding when it was cut (`isOwnVoice()`, `wordsAroundCut()`). A match is dropped and named
+  on screen, and the rest of the answer is said, once. A line under three words is always the user's: losing
+  "stop" costs more than an echo.
+- **The end of an answer stays out of the transcript.** An answer still sounds after its turn is over. Until
+  somebody talks over it, the recogniser gets none of that, only the usual half second before speech.
+- **Agent mode sends the user's own words.** The model only picks the tab.
+- **The HUD and the dock say "Live"** next to the state, only where live mode answers.
+
+Checked without a microphone or a speaker: `scripts/acappella-simulated-room.ts` runs the real audio bridge
+on samples. The tests use it, and so does `npm run acappella:live -- --voice`, with speech made as files.
+
+**Known limits**
+
+- Speech between the end of a request and the first word of the answer is not taken down, except in Tab
+  mode. That is command mode's rule too.
+- Three words or more that the user repeats over the very words being said are taken for an echo. The
+  screen says so. An echo of one or two words is taken for the user.
+- A real room, a real speaker and a real microphone have not been tried.
 
 ## Languages other than English
 

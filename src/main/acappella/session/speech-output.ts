@@ -118,6 +118,9 @@ export interface SpeechOutputCoordinatorDeps {
 	onParkedReply?: (reply: ParkedReply) => void;
 }
 
+/** How many sentences back an echo is looked for. */
+const RECENT_SENTENCES = 12;
+
 export class SpeechOutputCoordinator {
 	private activeUtteranceId: string | null = null;
 	private scheduler: SpeechScheduler | null = null;
@@ -126,6 +129,10 @@ export class SpeechOutputCoordinator {
 	private translationAbort: AbortController | null = null;
 	/** How much of the last {@link speakStream} answer has sounded. */
 	private readonly heard = new HeardSpeech();
+	/** The pieces of that answer, as they were handed to the voice. */
+	private handed: string[] = [];
+	/** What was said last, whoever's words: an echo of any of it can come back. */
+	private recentSpeech: string[] = [];
 	/** The run that answer is spoken in. */
 	private heardUtteranceId: string | null = null;
 	/** Set while an answer that may end in something to do is on its last words. */
@@ -322,6 +329,7 @@ export class SpeechOutputCoordinator {
 
 		let scheduler: SpeechScheduler | null = null;
 		const said: string[] = [];
+		this.handed = said;
 		let failure: unknown = null;
 		try {
 			for await (const piece of write(abort.signal)) {
@@ -353,6 +361,16 @@ export class SpeechOutputCoordinator {
 	/** The sound of the last live answer stops here: the user talked over it. */
 	stopHearing(): void {
 		this.heard.stop(Date.now(), this.deps.getPlaybackQueuedMs?.() ?? null);
+	}
+
+	/** The last {@link speakStream} answer, as far as it was handed to the voice. */
+	handedWords(): string {
+		return this.handed.join(' ');
+	}
+
+	/** The last sentences that went to the speaker, whoever's words they were. */
+	spokenLately(): string {
+		return this.recentSpeech.join(' ');
 	}
 
 	/** The words of the last live answer that have sounded so far. */
@@ -520,6 +538,7 @@ export class SpeechOutputCoordinator {
 			onSentence: (event) => {
 				const stage = params.aside ? params.stage : 'firstSpokenSentence';
 				if (stage) this.deps.markTimer(stage);
+				this.recentSpeech = [...this.recentSpeech, event.text].slice(-RECENT_SENTENCES);
 				this.deps.emitSpeakSentence(event);
 			},
 			onChunk: (chunk) => {

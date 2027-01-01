@@ -632,7 +632,7 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'Plugins',
 		label: 'Live mode',
 		description:
-			'Typed lines in Conductor and Agent mode go to one ongoing OpenAI conversation, which can hand work to your agents',
+			'What you say in Conductor and Agent mode goes to one ongoing OpenAI conversation, which can hand work to your agents',
 		keywords: ['live mode', 'conversation', 'realtime', 'openai', 'talk', 'a cappella', 'voice'],
 	},
 	{

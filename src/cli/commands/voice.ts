@@ -132,7 +132,8 @@ export function formatVoiceStatus(status: VoiceStatusResult): string {
 	if (isLive(status.session)) {
 		const { stt, brain, tts } = status.session.providerIds;
 		lines.push(`Engines: ${stt} / ${brain} / ${tts}`);
-		const { live } = status.session;
+		const { live, liveMode } = status.session;
+		if (!live && liveMode) lines.push('Live mode: on, nothing said yet');
 		if (live) {
 			lines.push(
 				`Live mode: ${live.model}, ${formatCost(live.spentUsd)} of $${live.limitUsd} this session`
