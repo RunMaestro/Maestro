@@ -592,9 +592,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					// every file a preserved foreign subscription points at.
 					const subs = parsed?.subscriptions;
 					if (Array.isArray(subs)) {
-						for (const ref of collectPromptFileRefs(subs)) {
-							if (!path.isAbsolute(ref)) keepPaths.add(ref);
-						}
+						for (const ref of collectPromptFileRefs(subs)) keepPaths.add(ref);
 					}
 				} catch (parseErr) {
 					parseSucceeded = false;

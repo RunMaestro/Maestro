@@ -171,10 +171,33 @@ describe('orphan prompt file pruning', () => {
 		expect(removed[0]).toContain(path.join('b', 'drop.md'));
 	});
 
-	it('skips absolute paths in the keep-set', () => {
-		// Ensures the keep-set filter matches the writer contract (reject
-		// absolute paths) and doesn't accidentally protect a file via a weird
-		// absolute entry that wouldn't hit the path.resolve check.
+	it('keeps a file that is referenced by its absolute path', () => {
+		// The loader reads an absolute `prompt_file` inside the project, so
+		// pruning it would delete a prompt that is still in use.
+		writeCuePromptFile(projectRoot, '.maestro/prompts/keep.md', 'keep');
+		writeCuePromptFile(projectRoot, '.maestro/prompts/drop.md', 'drop');
+
+		const removed = pruneOrphanedPromptFiles(projectRoot, [
+			path.join(projectRoot, '.maestro', 'prompts', 'keep.md'),
+		]);
+
+		expect(removed.map((file) => path.basename(file))).toEqual(['drop.md']);
+	});
+
+	it('keeps a file that is referenced through another path to the same folder', () => {
+		writeCuePromptFile(projectRoot, '.maestro/prompts/keep.md', 'keep');
+		const alias = `${projectRoot}-alias`;
+		fs.symlinkSync(projectRoot, alias, 'junction');
+		try {
+			expect(
+				pruneOrphanedPromptFiles(projectRoot, [path.join(alias, '.maestro', 'prompts', 'keep.md')])
+			).toEqual([]);
+		} finally {
+			fs.unlinkSync(alias);
+		}
+	});
+
+	it('does not protect anything with an absolute path outside the prompts folder', () => {
 		writeCuePromptFile(projectRoot, '.maestro/prompts/one.md', 'x');
 		const removed = pruneOrphanedPromptFiles(projectRoot, ['/absolute/ignored.md']);
 		expect(removed).toHaveLength(1);
