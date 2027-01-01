@@ -37,7 +37,7 @@ export interface AgentTaskList {
 }
 
 /** Keys whose array value may hold a checklist, in priority order. */
-const TASK_ARRAY_KEYS = ['todos', 'plan', 'tasks', 'items'] as const;
+const TASK_ARRAY_KEYS = ['todos', 'plan', 'steps', 'tasks', 'items'] as const;
 
 /** Keys that may hold an individual task's label, in priority order. */
 const CONTENT_KEYS = ['content', 'step', 'title', 'task', 'description', 'text'] as const;
@@ -176,7 +176,7 @@ export function summarizeAgentTaskList(list: AgentTaskList): string {
  * provider marks cancelled or unsupported stay pending (normalizeStatus), never
  * completed work.
  */
-function isEmptyPlanSnapshot(toolState: unknown): boolean {
+export function isEmptyPlanSnapshot(toolState: unknown): boolean {
 	if (!toolState || typeof toolState !== 'object') return false;
 	const { input, planUpdate } = toolState as { input?: unknown; planUpdate?: unknown };
 	return (

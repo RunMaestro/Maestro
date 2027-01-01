@@ -28,6 +28,12 @@ export function AgentTaskItems({ theme, tasks, className }: AgentTaskItemsProps)
 		<ul className={className ?? 'space-y-0.5'}>
 			{tasks.map((task, index) => {
 				const { glyph, color } = taskGlyph(task, theme);
+				const statusLabel =
+					task.status === 'completed'
+						? 'Completed'
+						: task.status === 'in_progress'
+							? 'In progress'
+							: 'Pending';
 				return (
 					<li
 						key={`${index}-${task.content}`}
@@ -40,6 +46,7 @@ export function AgentTaskItems({ theme, tasks, className }: AgentTaskItemsProps)
 						<span className="shrink-0" style={{ color }} aria-hidden="true">
 							{glyph}
 						</span>
+						<span className="sr-only">{statusLabel}: </span>
 						<span
 							style={{
 								textDecoration: task.status === 'completed' ? 'line-through' : undefined,

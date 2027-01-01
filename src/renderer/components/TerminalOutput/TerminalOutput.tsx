@@ -450,6 +450,8 @@ import { isSharedConversation, steerJoinsRunningTurn } from '../../utils/logEntr
 import { DeferredLogRow, LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from '../ui/ScrollToBottomButton';
+import { WorkingStatePanel } from './components/WorkingStatePanel';
+import { extractActiveTurnWorkingState, isFocusToolLog } from './utils/workingState';
 import { MessagePinsPanel } from './components/MessagePinsPanel';
 import { TranscriptLoadNotice } from './components/TranscriptLoadNotice';
 import { ensureTabTranscript, useTranscriptLoadFailure } from '../../services/parkedTranscripts';
@@ -755,6 +757,7 @@ export const TerminalOutput = memo(
 		// can show thinking with a clean, tool-free transcript, or show tools with
 		// no reasoning at all. One switch, one meaning.
 		const toolsVisible = useSettingsStore((s) => s.showToolCalls);
+		const showAgentTaskListBar = useSettingsStore((s) => s.showAgentTaskListBar);
 		const studio = useSettingsStore(selectStudioEnabled);
 		// The agent is asking for permission or an answer. The state is the whole
 		// agent's, so it only speaks for this tab while no other tab is running.
@@ -779,7 +782,12 @@ export const TerminalOutput = memo(
 		// hit cache instantly without recomputing over the full transcript.
 		const activeDerivationCacheRef = useRef<TranscriptDerivationLruEntry | null>(null);
 		const derivationLruKey = `${session.id}:${activeTabIdForCache}`;
-		const { collapsedAll, responseDurationByLogId, filteredLogs, childrenByParentId } = useMemo(
+		const {
+			collapsedAll,
+			responseDurationByLogId,
+			filteredLogs: rawFilteredLogs,
+			childrenByParentId,
+		} = useMemo(
 			() =>
 				resolveTranscriptDerivation(
 					derivationLruKey,
@@ -789,6 +797,24 @@ export const TerminalOutput = memo(
 				),
 			[derivationLruKey, effectiveLogs, toolsVisible]
 		);
+		const isTabBusy = session.inputMode === 'ai' && activeTab?.state === 'busy';
+		const activeTurnWorkingState = useMemo(
+			() =>
+				extractActiveTurnWorkingState(
+					activeLogs,
+					isTabBusy,
+					activeTab?.thinkingStartTime || session.thinkingStartTime
+				),
+			[activeLogs, isTabBusy, activeTab?.thinkingStartTime, session.thinkingStartTime]
+		);
+		const isSearchActive = outputSearchOpen && outputSearchQuery.trim().length > 0;
+		const filteredLogs = useMemo(() => {
+			if (!toolsVisible || isSearchActive) return rawFilteredLogs;
+			return rawFilteredLogs.filter((l) => {
+				if (l.source === 'tool' && l.id !== heldCallId && isFocusToolLog(l)) return false;
+				return true;
+			});
+		}, [rawFilteredLogs, toolsVisible, heldCallId, isSearchActive]);
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
 
 		// ============================================================================
@@ -1883,12 +1909,14 @@ export const TerminalOutput = memo(
 
 						{/* Studio: the active tab's progress, inline at the end of the
 						    transcript (the busy tab above the composer then only shows
-						    work elsewhere). A request is docked there instead (StudioRequestDock). */}
+						    work elsewhere). A request is docked there instead (StudioRequestDock).
+						    Mutually exclusive with WorkingStatePanel so a turn never shows two timers. */}
 						{studio && session.inputMode === 'ai' && (
 							<>
 								{/* A step that runs is its own progress line, with its own time. */}
 								{activeTab?.state === 'busy' &&
 									!requestId &&
+									(waitingForAnswer || !activeTurnWorkingState) &&
 									!(stepIsRunning && !waitingForAnswer) && (
 										<StudioWorkingLine
 											theme={theme}
@@ -1921,6 +1949,19 @@ export const TerminalOutput = memo(
 									sessionId={session.id}
 									logs={activeLogs}
 									onReview={onReviewChanges}
+								/>
+							)}
+
+						{/* Live inline working state (shared checklist card + shimmering focus status) */}
+						{session.inputMode === 'ai' &&
+							activeTurnWorkingState &&
+							!(studio && (requestId || waitingForAnswer)) && (
+								<WorkingStatePanel
+									key={`${session.id}:${activeTab?.id ?? ''}:${activeTurnWorkingState.startTime}`}
+									workingState={activeTurnWorkingState}
+									theme={theme}
+									showChecklist={!showAgentTaskListBar}
+									showElapsed={studio}
 								/>
 							)}
 
