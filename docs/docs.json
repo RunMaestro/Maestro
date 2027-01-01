@@ -2,7 +2,7 @@
 	"$schema": "https://mintlify.com/docs.json",
 	"theme": "mint",
 	"name": "Maestro",
-	"description": "Maestro hones fractured attention into focused intent.",
+	"description": "Run Claude Code, Codex, OpenCode, and more side by side, from one keyboard-first app.",
 	"logo": {
 		"light": "/assets/icon.png",
 		"dark": "/assets/icon.png",

@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { CodexTokenCounts } from '../../shared/codexTokenUsage';
+import { CodexTokenCounts, splitCodexInput } from '../../shared/codexTokenUsage';
 
 /** One `token_count` event's `info`, in the shape Codex writes it. */
 function info(
@@ -22,6 +22,27 @@ function info(
 		...(last ? { last_token_usage: shape(last) } : {}),
 	};
 }
+
+describe('splitCodexInput', () => {
+	it.each([
+		['takes the writes out and leaves the reads in', [100, 40, 50], [50, 40, 50]],
+		[
+			'leaves a record from a Codex that reports no writes as it is',
+			[100, 40, undefined],
+			[100, 40, 0],
+		],
+		['caps the writes at the input that was not read from the cache', [100, 40, 90], [40, 40, 60]],
+		['never returns negative writes', [100, 140, 50], [100, 140, 0]],
+	])('%s', (_name, [input, cached, writes], [inputTokens, cachedTokens, cacheWriteTokens]) => {
+		expect(
+			splitCodexInput({
+				input_tokens: input,
+				cached_input_tokens: cached,
+				cache_write_input_tokens: writes,
+			})
+		).toEqual({ inputTokens, cachedTokens, cacheWriteTokens });
+	});
+});
 
 describe('CodexTokenCounts', () => {
 	it('starts empty', () => {
@@ -138,5 +159,55 @@ describe('CodexTokenCounts', () => {
 		counts.addTokenCountEvent(info({ input: 250, cached: 120, output: 25 }));
 		expect(counts.inputTokens).toBe(250);
 		expect(counts.cachedTokens).toBe(120);
+	});
+
+	describe('cache writes', () => {
+		const usage = (input: number, cached: number, writes: number) => ({
+			input_tokens: input,
+			cached_input_tokens: cached,
+			cache_write_input_tokens: writes,
+			output_tokens: 10,
+		});
+		const FIRST = usage(100, 0, 90);
+		const SECOND = usage(400, 90, 250);
+
+		it.each([
+			[
+				'turn.completed',
+				(c: CodexTokenCounts) =>
+					[usage(100, 0, 90), usage(300, 90, 160)].forEach((u) => c.addTurn(u)),
+			],
+			[
+				'last_token_usage',
+				(c: CodexTokenCounts) => {
+					c.addTokenCountEvent({ total_token_usage: FIRST, last_token_usage: FIRST });
+					c.addTokenCountEvent({
+						total_token_usage: SECOND,
+						last_token_usage: usage(300, 90, 160),
+					});
+				},
+			],
+			[
+				'the growth of total_token_usage',
+				(c: CodexTokenCounts) => {
+					c.addTokenCountEvent({ total_token_usage: FIRST });
+					c.addTokenCountEvent({ total_token_usage: SECOND });
+				},
+			],
+		])('counts them beside the input, from %s', (_source, add) => {
+			const counts = new CodexTokenCounts();
+			add(counts);
+			expect(counts.cacheWriteTokens).toBe(250);
+			expect(counts.cachedTokens).toBe(90);
+			expect(counts.inputTokens).toBe(150);
+		});
+
+		it('counts an event whose total moved only in its writes', () => {
+			const counts = new CodexTokenCounts();
+			counts.addTokenCountEvent({ total_token_usage: usage(100, 0, 0) });
+			counts.addTokenCountEvent({ total_token_usage: usage(100, 0, 60) });
+			expect(counts.cacheWriteTokens).toBe(60);
+			expect(counts.inputTokens).toBe(40);
+		});
 	});
 });

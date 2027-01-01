@@ -63,6 +63,8 @@ vi.mock('electron', () => ({
 				getURL: () => 'https://example.com',
 				getTitle: () => 'Shared page',
 				isLoading: () => false,
+				isLoadingMainFrame: () => false,
+				getZoomFactor: () => 1,
 				navigationHistory: { canGoBack: () => false, canGoForward: () => false },
 				debugger: { isAttached: () => true, sendCommand: vi.fn().mockResolvedValue(undefined) },
 			});
@@ -163,6 +165,8 @@ describe('shared host browser page', () => {
 				getURL: () => 'https://example.com/form',
 				getTitle: () => 'Unsaved form',
 				isLoading: () => false,
+				isLoadingMainFrame: () => false,
+				getZoomFactor: () => 1,
 				navigationHistory: { canGoBack: () => true, canGoForward: () => false },
 				capturePage,
 				executeJavaScriptInIsolatedWorld: pixelRatioRead,
@@ -175,6 +179,12 @@ describe('shared host browser page', () => {
 				...nativeSize,
 				url: 'https://example.com/form',
 				dataUrl: expect.any(String),
+				// Frame pixels per page CSS pixel: a client crops and scrolls by it.
+				page: {
+					scale: nativeSize.width / Math.round(nativeSize.width / pixelRatio),
+					loading: false,
+					loads: 0,
+				},
 			});
 			await invoke('browser:relayInput', remote, lease, { type: 'text', text: 'continue form' });
 			expect(ipc.native.debugger.sendCommand).toHaveBeenCalledWith('Input.insertText', {
@@ -264,6 +274,17 @@ describe('shared host browser page', () => {
 		expect(await invoke('browser:relayFrame', remote, lease, remoteSize)).toMatchObject(remoteSize);
 	});
 
+	it('counts finished loads in the frame, so a client sees a reload faster than its polling', async () => {
+		const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+		expect(await invoke('browser:relayFrame', remote, lease, remoteSize)).toMatchObject({
+			page: { scale: 1, loading: false, loads: 0 },
+		});
+		ipc.windows[0].webContents.emit('did-finish-load');
+		expect(await invoke('browser:relayFrame', remote, lease, remoteSize)).toMatchObject({
+			page: { loads: 1 },
+		});
+	});
+
 	it('rejects queued remote input after disconnect without cancelling the host input ahead of it', async () => {
 		const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
 		const pending = Promise.withResolvers<void>();
@@ -349,6 +370,8 @@ describe('shared host browser page', () => {
 			getURL: () => 'https://example.com/steady',
 			getTitle: () => 'Steady',
 			isLoading: () => false,
+			isLoadingMainFrame: () => false,
+			getZoomFactor: () => 1,
 			navigationHistory: { canGoBack: () => false, canGoForward: () => false },
 			capturePage,
 			executeJavaScriptInIsolatedWorld: pixelRatioRead,

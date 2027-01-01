@@ -16,6 +16,7 @@ import type {
 } from '../hooks/batch/inlineWizard/types';
 import type { ExistingDocument } from '../utils/existingDocsDetector';
 import { logger } from '../utils/logger';
+import { subscribeToAgentActivity } from './agentLiveness';
 import { substituteTemplateVariables, type TemplateContext } from '../utils/templateVariables';
 import { readGrokWizardOutput, GROK_WIZARD_GENERATION_ARGS } from '../utils/grokWizard';
 
@@ -610,6 +611,7 @@ export async function generateInlineDocuments(
 			(resolve) => {
 				let outputBuffer = '';
 				let dataListenerCleanup: (() => void) | undefined;
+				let activityListenerCleanup: (() => void) | undefined;
 				let exitListenerCleanup: (() => void) | undefined;
 				let errorListenerCleanup: (() => void) | undefined;
 				let providerError: string | undefined;
@@ -666,6 +668,10 @@ export async function generateInlineDocuments(
 					if (dataListenerCleanup) {
 						dataListenerCleanup();
 						dataListenerCleanup = undefined;
+					}
+					if (activityListenerCleanup) {
+						activityListenerCleanup();
+						activityListenerCleanup = undefined;
 					}
 					if (exitListenerCleanup) {
 						exitListenerCleanup();
@@ -790,6 +796,10 @@ export async function generateInlineDocuments(
 					});
 					return;
 				}
+
+				// A stream-json run emits no `data` until it ends, so its thinking and
+				// tool calls are what show it is still working.
+				activityListenerCleanup = subscribeToAgentActivity(sessionId, resetTimeout);
 
 				// Set up data listener
 				dataListenerCleanup = window.maestro.process.onData(

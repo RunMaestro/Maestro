@@ -34,6 +34,15 @@ export interface PianolaTaskValidation {
 	timeoutSeconds?: number;
 }
 
+export interface PianolaTaskValidationBaseline {
+	verdict: 'verified' | 'failed' | 'unknown';
+	failureLines: string[];
+	key?: string;
+	capturedAt?: number;
+	/** Set by revisePlanTask so the next dispatch recaptures and intersects against the prior baseline. */
+	needsRecapture?: boolean;
+}
+
 /** One unit of work in a plan, with its dependency edges and runtime binding. */
 export interface PianolaTask {
 	id: string;
@@ -73,6 +82,8 @@ export interface PianolaTask {
 	 * remain valid when a capped history tail would hide a length offset. */
 	dispatchedMessageId?: string | null;
 	validation?: PianolaTaskValidation;
+	/** Persisted pre-edit validation baseline captured when the task was dispatched with --baseline. */
+	validationBaseline?: PianolaTaskValidationBaseline;
 	/** Consecutive infrastructure-unknown verdicts for the current completed run. */
 	validationUnknownAttempts?: number;
 }
@@ -230,6 +241,21 @@ function validatePianolaTask(raw: unknown, index: number, errors: string[]): Pia
 			ok = false;
 		}
 	}
+	if (raw.validationBaseline !== undefined) {
+		const b = raw.validationBaseline;
+		if (
+			!isRecord(b) ||
+			(b.verdict !== 'verified' && b.verdict !== 'failed' && b.verdict !== 'unknown') ||
+			!isStringArray(b.failureLines) ||
+			(b.key !== undefined && typeof b.key !== 'string') ||
+			(b.capturedAt !== undefined &&
+				(typeof b.capturedAt !== 'number' || !Number.isFinite(b.capturedAt))) ||
+			(b.needsRecapture !== undefined && typeof b.needsRecapture !== 'boolean')
+		) {
+			errors.push('Task ' + label + ' has invalid validationBaseline.');
+			ok = false;
+		}
+	}
 	if (
 		raw.validationUnknownAttempts !== undefined &&
 		(!Number.isInteger(raw.validationUnknownAttempts) ||
@@ -291,6 +317,16 @@ function validatePianolaTask(raw: unknown, index: number, errors: string[]): Pia
 	if (isStringArray(raw.requiredChecks)) task.requiredChecks = [...raw.requiredChecks];
 	if (raw.validation !== undefined)
 		task.validation = raw.validation as unknown as PianolaTaskValidation;
+	if (raw.validationBaseline !== undefined) {
+		const b = raw.validationBaseline as Record<string, unknown>;
+		task.validationBaseline = {
+			verdict: b.verdict as PianolaTaskValidationBaseline['verdict'],
+			failureLines: [...(b.failureLines as string[])],
+			...(typeof b.key === 'string' ? { key: b.key } : {}),
+			...(typeof b.capturedAt === 'number' ? { capturedAt: b.capturedAt } : {}),
+			...(b.needsRecapture === true ? { needsRecapture: true } : {}),
+		};
+	}
 	if (raw.validationUnknownAttempts !== undefined)
 		task.validationUnknownAttempts = raw.validationUnknownAttempts as number;
 	if (typeof raw.runId === 'string') task.runId = raw.runId;
@@ -412,6 +448,7 @@ export function markTaskStatus(
 			| 'agentType'
 			| 'cwd'
 			| 'validation'
+			| 'validationBaseline'
 			| 'error'
 			| 'runId'
 			| 'executionRunId'
@@ -433,6 +470,7 @@ export function markTaskStatus(
 			if (patch.agentType !== undefined) next.agentType = patch.agentType;
 			if (patch.cwd !== undefined) next.cwd = patch.cwd;
 			if (patch.validation !== undefined) next.validation = patch.validation;
+			if ('validationBaseline' in patch) next.validationBaseline = patch.validationBaseline;
 			if ('error' in patch) next.error = patch.error;
 			if ('holdReason' in patch) next.holdReason = patch.holdReason;
 			if ('runId' in patch) next.runId = patch.runId;
@@ -473,6 +511,14 @@ export function revisePlanTask(
 	if (attemptId === undefined) delete revised.runId;
 	delete revised.error;
 	delete revised.fixAttempts;
+	if (task.validationBaseline) {
+		revised.validationBaseline = {
+			...task.validationBaseline,
+			needsRecapture: true,
+		};
+	} else {
+		delete revised.validationBaseline;
+	}
 	delete revised.validationUnknownAttempts;
 	delete revised.dispatchedMessageCount;
 	delete revised.dispatchedMessageId;

@@ -13,6 +13,7 @@ import {
 import type { PianolaSupervisorSnapshot } from '../../main/ipc/handlers/pianola';
 import type { PianolaSweepResult } from '../../main/pianola/pianola-driver-host';
 import type { PianolaPrWatchResult } from '../../main/pianola/pianola-pr-watch';
+import type { MergeReviewedResult } from '../../shared/pianola/pianola-merge-reviewed';
 import { MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
 import {
 	hasInvalidLocalEndpoint,
@@ -41,6 +42,8 @@ import { ensurePianolaEnabled } from './pianola';
 const OWNER_WAIT_MS = 70_000;
 /** Covers the bounded reader probe timeout plus CLI/IPC overhead so the CLI never times out early. */
 const READER_TEST_WAIT_MS = READER_PROBE_TIMEOUT_MS + 15_000;
+/** Owner approval window plus bounded sequential git merge and restore operations. */
+const MERGE_REVIEWED_WAIT_MS = OWNER_WAIT_MS + 180_000;
 
 async function invoke<T>(options: CliJsonOption, channel: string, ...args: unknown[]): Promise<T> {
 	return invokeWithTimeout<T>(options, OWNER_WAIT_MS, channel, ...args);
@@ -384,4 +387,24 @@ export async function pianolaPrStatus(options: CliJsonOption & { fix?: boolean }
 			`Dispatched CI fix prompts for ${result.dispatchedFixes.length} PR(s): ${result.dispatchedFixes.map((f) => `#${f.prNumber}`).join(', ')}`
 		);
 	}
+}
+
+/** Locally merge the exact reviewed commit SHA of an eligible AgentRun (owner approves in the app). */
+export async function pianolaMergeReviewed(runId: string, options: CliJsonOption): Promise<void> {
+	ensurePianolaEnabled(options.json);
+	const result = await invokeWithTimeout<MergeReviewedResult>(
+		options,
+		MERGE_REVIEWED_WAIT_MS,
+		'pianola:merge-reviewed',
+		runId
+	);
+	if (!result.ok) {
+		return fail(result.error ?? 'Reviewed merge did not complete', options.json);
+	}
+	const warningSuffix = result.recordingWarning ? ` Warning: ${result.recordingWarning}` : '';
+	report(
+		options,
+		`Merged reviewed commit ${result.reviewedCommit?.slice(0, 12) ?? ''} (${result.branch}) into ${result.baseBranch} as ${result.mergeCommit?.slice(0, 12) ?? ''}. Nothing was pushed.${warningSuffix}`,
+		{ ...result }
+	);
 }

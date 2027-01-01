@@ -44,6 +44,7 @@ import {
 	focusAiTabInSession,
 	getBusyTabs,
 	getTabDisplayName,
+	markOrphanRunningQueuedItem,
 	markTabRunningQueuedItem,
 	markTabRunningTurn,
 	reopenClosedAiTabById,
@@ -899,7 +900,8 @@ export interface SteerEligibility {
 	blockedReason?: SteerBlockedReason;
 }
 
-function findQueueTargetTab(session: Session, tabId: string): AITab | undefined {
+/** The tab a queued or steered message belongs to: open, or closed with its work still running. */
+export function findQueueTargetTab(session: Session, tabId: string): AITab | undefined {
 	return (
 		session.aiTabs?.find((tab) => tab.id === tabId) ??
 		session.orphanedThinkingTabs?.find((tab) => tab.id === tabId)
@@ -1236,8 +1238,12 @@ export function applyQueuedItemDispatch(
 	);
 	const orphans =
 		target.location === 'orphan' && session.orphanedThinkingTabs
-			? session.orphanedThinkingTabs.map((tab) =>
-					tab.id === target.tabId ? markRunning(tab, item, session) : tab
+			? markOrphanRunningQueuedItem(
+					session.orphanedThinkingTabs,
+					target.tabId,
+					item,
+					session,
+					markRunning
 				)
 			: session.orphanedThinkingTabs;
 

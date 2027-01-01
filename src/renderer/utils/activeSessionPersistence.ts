@@ -54,6 +54,14 @@ export function readClientViewState(key: string): string | null {
 }
 
 /**
+ * Storage key a client sets BEFORE the page loads to open the focused agent on
+ * one AI tab, the way a `maestro://session/<agent>/tab/<tab>` link asks for
+ * (issue #2506). It goes beside {@link WEB_ACTIVE_SESSION_STORAGE_KEY}, which
+ * names the agent. A request, not a memory: one load uses it up.
+ */
+export const WEB_REQUESTED_TAB_STORAGE_KEY = 'maestro:web-desktop:activeTabId';
+
+/**
  * Remember the focused agent.
  *
  * Browser navigation never writes the host's active pointer. Plugins/CLI use
@@ -163,4 +171,26 @@ export function restoreClientSessionView(session: Session): Session {
 			};
 		}),
 	};
+}
+
+/**
+ * The AI tab this page load was asked to open on, or `''`.
+ *
+ * Reading it clears it from both storages. Browsers reload the page on their
+ * own (a refocused phone does), and a request that outlived its load would pull
+ * the user back to the link's tab each time. The caller checks that the tab
+ * belongs to the focused agent.
+ */
+export function takeRequestedActiveTabId(): string {
+	if (!isWebDesktop()) return '';
+	let requested = '';
+	for (const storage of [safeSessionStorage(), safeLocalStorage()]) {
+		try {
+			requested ||= storage?.getItem(WEB_REQUESTED_TAB_STORAGE_KEY) ?? '';
+			storage?.removeItem(WEB_REQUESTED_TAB_STORAGE_KEY);
+		} catch {
+			// A blocked Storage must not stop the agent list from loading.
+		}
+	}
+	return requested;
 }

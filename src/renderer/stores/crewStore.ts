@@ -410,6 +410,8 @@ export interface CrewStoreState {
 
 	// Phase 6 Control Loop & Watchdog state (CP-07-04)
 	activeDraft: CrewSquadDraft | null;
+	activeDraftScopeKey: string | null;
+	inactiveComposerDrafts: ReadonlyMap<string, CrewSquadDraft>;
 	draftLoading: boolean;
 	draftError: string | null;
 	draftIntentSeq: number;
@@ -444,6 +446,7 @@ export interface CrewStoreState {
 	modelProfileSaving: boolean;
 
 	// Phase 6 Control Loop & Watchdog actions
+	switchComposerDraftScope: (scopeKey: string) => void;
 	requestDraftSquad: (req: CrewDraftSquadRequest) => Promise<CrewSquadDraft | null>;
 	setActiveDraft: (draft: CrewSquadDraft | null) => void;
 	setDraftPreamble: (preamble: string) => void;
@@ -496,6 +499,15 @@ function mirrorSanitizedShareModeSetting(
 	if (get().sanitizedShareMode !== settings.sanitizedShareMode) {
 		get().setSanitizedShareMode(settings.sanitizedShareMode);
 	}
+}
+
+export function crewDraftForScope(
+	state: Pick<CrewStoreState, 'activeDraft' | 'activeDraftScopeKey' | 'inactiveComposerDrafts'>,
+	scopeKey: string
+): CrewSquadDraft | null {
+	return state.activeDraftScopeKey === scopeKey
+		? state.activeDraft
+		: (state.inactiveComposerDrafts.get(scopeKey) ?? null);
 }
 
 export const useCrewStore = create<CrewStoreState>((set, get) => ({
@@ -561,6 +573,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	localInferenceError: null,
 
 	activeDraft: null,
+	activeDraftScopeKey: null,
+	inactiveComposerDrafts: new Map(),
 	draftLoading: false,
 	draftError: null,
 	draftIntentSeq: 0,
@@ -1757,6 +1771,27 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		),
 
 	// Phase 6 Control Loop & Watchdog actions
+	switchComposerDraftScope: (scopeKey) => {
+		const state = get();
+		if (scopeKey === state.activeDraftScopeKey) return;
+
+		const inactiveComposerDrafts = new Map(state.inactiveComposerDrafts);
+		if (state.activeDraftScopeKey && state.activeDraft) {
+			inactiveComposerDrafts.set(state.activeDraftScopeKey, state.activeDraft);
+		}
+		const activeDraft = inactiveComposerDrafts.get(scopeKey) ?? null;
+		inactiveComposerDrafts.delete(scopeKey);
+
+		set({
+			activeDraftScopeKey: scopeKey,
+			inactiveComposerDrafts,
+			activeDraft,
+			draftLoading: false,
+			draftError: null,
+			draftIntentSeq: ++draftReqSeq,
+		});
+	},
+
 	requestDraftSquad: async (req) => {
 		const reqSeq = ++draftReqSeq;
 		return withCrewBridge(

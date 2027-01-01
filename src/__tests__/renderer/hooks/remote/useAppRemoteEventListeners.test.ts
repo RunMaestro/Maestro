@@ -9,7 +9,7 @@
  * - Session CWD relocation (maestro:remoteUpdateSessionCwd)
  */
 import { waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach, type Mock } from 'vitest';
 import { createMockSession, pairedStationFields } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import type { Group } from '../../../../shared/types';
@@ -1340,9 +1340,29 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			},
 			sessions: { setMany },
 		};
+		// Stands in for the tracked save App registers: it writes what the store holds.
+		registerSessionPersistenceFlush(
+			async () => (await setMany(activeSessionsRef?.current ?? [], [])) !== false
+		);
 	});
 
+	afterEach(() => registerSessionPersistenceFlush(null));
+
 	describe('maestro:remoteUpdateSessionConfig', () => {
+		it('rolls the change back and says so when the tracked save fails', async () => {
+			setup([createMockSession({ id: 'session-1', bookmarked: false })]);
+			setMany.mockResolvedValueOnce(false);
+
+			dispatchPatch('session-1', { bookmarked: true });
+			await flush();
+
+			expect(activeSessionsRef?.current[0].bookmarked).toBe(false);
+			expect(ack).toHaveBeenCalledWith('ch', {
+				success: false,
+				error: 'Failed to save session config',
+			});
+		});
+
 		it('writes the bookmark flag so the CLI can pin an agent in the Left Bar', async () => {
 			const sessions = [createMockSession({ id: 'session-1', bookmarked: false })];
 			const { setSessions } = setup(sessions);

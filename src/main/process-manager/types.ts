@@ -223,6 +223,8 @@ export interface ManagedProcess {
 	 *  Currently only populated for agents whose post-exit lifecycle we
 	 *  need to inspect on disk (Copilot CLI events.jsonl). */
 	agentSessionId?: string;
+	/** The `CODEX_HOME` a local Codex process was started with, when one was set. */
+	codexHome?: string;
 	/**
 	 * The resumed claude session this turn's session is a copy of (maestro-p's
 	 * `copied_from_session_id`: claude carried the conversation to the signed-in

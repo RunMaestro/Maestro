@@ -3,6 +3,7 @@
  * Handles process output data, including group chat buffering and web broadcasting.
  */
 
+import { isGroomerSessionId } from '../../shared/groomerSession';
 import type { ProcessManager } from '../process-manager';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
 
@@ -117,6 +118,9 @@ export function setupDataListener(
 			});
 			return;
 		}
+
+		// A background turn's output is its asker's alone.
+		if (isGroomerSessionId(sessionId)) return;
 
 		// Don't broadcast background batch/synopsis output to web clients
 		// These are internal Auto Run operations that should only appear in history, not as chat messages

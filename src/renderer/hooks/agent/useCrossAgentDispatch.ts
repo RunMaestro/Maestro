@@ -30,6 +30,7 @@ import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore
 import { createTab } from '../../utils/tabHelpers';
 import { consultTabToReplace } from '../../../shared/maestro-lib/agents/rules';
 import { generateId } from '../../utils/ids';
+import { updateProviderSlot } from '../../utils/providerTabSessions';
 import { logger } from '../../utils/logger';
 import {
 	CONSULT_SUMMARY_MAX_LENGTH,
@@ -40,6 +41,7 @@ import {
 import { parseSynopsis } from '../../../shared/synopsis';
 import { settleConsultHold, settleManagedQueue } from '../../services/crossAgentConsultHold';
 import { hostedTargetOf, type HostedTarget } from '../../services/hostedTurns';
+import { requestConsultTabAutoName } from '../../services/tabAutoNaming';
 import { askMirrorConsult, cancelMirrorConsult } from '../../services/peerMirror';
 import {
 	buildConsultHistoryEntry,
@@ -120,6 +122,8 @@ export interface SendCrossAgentRequestOptions {
 	 * transcript BEFORE that turn, so the answer is not sent twice.
 	 */
 	handoffAnswer?: string;
+	/** Drop the request unasked if it is still waiting its turn at this time (epoch ms). */
+	startBefore?: number;
 	/**
 	 * The context, already windowed, for an asker this machine does not hold (a consult a
 	 * Federation peer asked of this desktop). Wins over windowing `sourceLogs`.
@@ -263,8 +267,13 @@ export function releaseConsultTab(targetSessionId: string, tabId: string | undef
  * open it from the response bubble's attribution header (see `revealAiTab`).
  * Creation therefore steals neither focus nor strip real estate.
  *
+ * The tab is named once, at creation, after the source agent and the subject of
+ * its first question. A repeat consult keeps that name.
+ *
  * Returns the consult tab id plus the provider session id to resume (undefined on
  * the first mention), or null if the target session no longer exists.
+ * `createdName` is the derived name of a tab this call created, and is absent
+ * when an existing tab was reused.
  */
 export function ensureConsultTab(opts: {
 	targetSessionId: string;
@@ -272,7 +281,7 @@ export function ensureConsultTab(opts: {
 	sourceTabId: string;
 	sourceAgentName: string;
 	question: string;
-}): { targetTabId: string; resumeAgentSessionId?: string } | null {
+}): { targetTabId: string; resumeAgentSessionId?: string; createdName?: string } | null {
 	const questionEntry: LogEntry = {
 		id: generateId(),
 		timestamp: Date.now(),
@@ -282,6 +291,7 @@ export function ensureConsultTab(opts: {
 
 	let resolvedTabId: string | null = null;
 	let resumeAgentSessionId: string | undefined;
+	let createdName: string | undefined;
 
 	updateSessionWith(opts.targetSessionId, (session) => {
 		const existing = session.aiTabs.find(
@@ -322,14 +332,16 @@ export function ensureConsultTab(opts: {
 					),
 				}
 			: session;
+		const name = buildConsultTabName(opts.sourceAgentName, deriveConsultSubject(opts.question));
 		const created = createTab(base, {
-			name: buildConsultTabName(opts.sourceAgentName),
+			name,
 			logs: [questionEntry],
 			saveToHistory: false,
 		});
 		if (!created) return session;
 		resolvedTabId = created.tab.id;
 		resumeAgentSessionId = undefined;
+		createdName = name;
 		return {
 			...created.session,
 			activeTabId: session.activeTabId,
@@ -352,7 +364,7 @@ export function ensureConsultTab(opts: {
 	if (!resolvedTabId) return null;
 	// The consult now runs in this tab: the cap must not hand its slot to another pairing.
 	holdConsultTab(opts.targetSessionId, resolvedTabId);
-	return { targetTabId: resolvedTabId, resumeAgentSessionId };
+	return { targetTabId: resolvedTabId, resumeAgentSessionId, createdName };
 }
 
 /** Per-request tracking so streamed chunks land on one stable LogEntry. */
@@ -466,6 +478,7 @@ function recordConsultHistory(
 	void enrichConsultDetail({
 		spawnBackgroundSynopsis,
 		target,
+		consultToolType: chunk.targetToolType,
 		resumeAgentSessionId: chunk.targetAgentSessionId,
 		success: !chunk.error,
 		entryId,
@@ -478,12 +491,15 @@ function recordConsultHistory(
  * response. Resumes the consulted agent's provider session (SSH/token-mode
  * honored by `spawnBackgroundSynopsis` itself) and asks it to summarize its own
  * answer, then patches `fullResponse`. Fully best-effort: on any miss (no
- * summarizer wired, a failed consult, no resumable session, synopsis failure, or
- * NOTHING_TO_REPORT) the entry keeps the raw-response fallback already stored.
+ * summarizer wired, a failed consult, no resumable session, a provider switch
+ * since the consult started, synopsis failure, or NOTHING_TO_REPORT) the entry
+ * keeps the raw-response fallback already stored.
  */
 async function enrichConsultDetail(opts: {
 	spawnBackgroundSynopsis?: SpawnBackgroundSynopsisFn;
 	target: Session;
+	/** The provider that ran the consult, and so the only one that can resume it. */
+	consultToolType: ToolType;
 	resumeAgentSessionId?: string;
 	success: boolean;
 	entryId: string;
@@ -492,6 +508,7 @@ async function enrichConsultDetail(opts: {
 	const {
 		spawnBackgroundSynopsis,
 		target,
+		consultToolType,
 		resumeAgentSessionId,
 		success,
 		entryId,
@@ -500,6 +517,9 @@ async function enrichConsultDetail(opts: {
 	// A failed consult never captures a resumable session id, and without a
 	// summarizer or that id there is nothing to condense - keep the raw fallback.
 	if (!spawnBackgroundSynopsis || !success || !resumeAgentSessionId) return;
+	// The target switched providers mid-consult. Its new provider cannot resume
+	// this session, and its model, args and env no longer fit the old one.
+	if (target.toolType !== consultToolType) return;
 	try {
 		const result = await spawnBackgroundSynopsis(
 			historySessionId,
@@ -585,25 +605,33 @@ export function applyCrossAgentChunk(
 	const targetTabId = tracked.targetTabId;
 	if (targetTabId) {
 		const answerId = tracked.targetLogEntryId;
-		updateAiTab(chunk.targetSessionId, targetTabId, (tab) => {
-			const existingIndex = tab.logs.findIndex((l) => l.id === answerId);
-			const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
-			const answer: LogEntry = {
-				id: answerId,
-				timestamp,
-				source: chunk.error ? 'error' : 'ai',
-				text: displayText,
-			};
-			const nextLogs =
-				existingIndex >= 0
-					? tab.logs.map((l, i) => (i === existingIndex ? answer : l))
-					: [...tab.logs, answer];
-			// On success, store the target's captured provider session id so the
-			// next mention from this source tab resumes it (continuity).
-			const agentSessionId =
-				chunk.done && chunk.targetAgentSessionId ? chunk.targetAgentSessionId : tab.agentSessionId;
-			return { ...tab, logs: nextLogs, agentSessionId };
-		});
+		updateSessionWith(chunk.targetSessionId, (session) => ({
+			...session,
+			aiTabs: mapSessionTab(session.aiTabs, targetTabId, (tab) => {
+				const existingIndex = tab.logs.findIndex((l) => l.id === answerId);
+				const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
+				const answer: LogEntry = {
+					id: answerId,
+					timestamp,
+					source: chunk.error ? 'error' : 'ai',
+					text: displayText,
+				};
+				const nextLogs =
+					existingIndex >= 0
+						? tab.logs.map((l, i) => (i === existingIndex ? answer : l))
+						: [...tab.logs, answer];
+				// On success, store the target's captured provider session id so the
+				// next mention from this source tab resumes it (continuity). It goes on
+				// the slot of the provider that RAN the consult: the target may have
+				// switched providers since, and the new one cannot resume this id.
+				const updated = { ...tab, logs: nextLogs };
+				return chunk.done && chunk.targetAgentSessionId
+					? updateProviderSlot(updated, session, chunk.targetToolType, {
+							agentSessionId: chunk.targetAgentSessionId,
+						})
+					: updated;
+			}),
+		}));
 	}
 
 	if (chunk.done) {
@@ -791,7 +819,7 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): Promi
 			});
 
 	// Fire-and-forget: never await before the caller clears the input.
-	return window.maestro.crossAgent
+	const sent = window.maestro.crossAgent
 		.send({
 			sourceSessionId: opts.sourceSessionId,
 			sourceAgentName: opts.sourceAgentName,
@@ -805,6 +833,7 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): Promi
 			strategy,
 			sourceCwd: opts.sourceCwd,
 			...(opts.handoffAnswer !== undefined && { handoffAnswer: opts.handoffAnswer }),
+			...(opts.startBefore !== undefined && { startBefore: opts.startBefore }),
 		})
 		.then(({ requestId }) => {
 			// The terminal chunk already landed (fast failure/short response that
@@ -876,6 +905,18 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): Promi
 			});
 			opts.onComplete?.({ text: '', error });
 		});
+
+	// Only a tab this call created: a reused one keeps its first description.
+	if (consult?.createdName) {
+		requestConsultTabAutoName({
+			sessionId: opts.targetSessionId,
+			tabId: consult.targetTabId,
+			prefix: `${buildConsultTabName(opts.sourceAgentName)} `,
+			createdName: consult.createdName,
+			question: opts.userPrompt,
+		});
+	}
+	return sent;
 }
 
 export interface UseCrossAgentDispatchResult {

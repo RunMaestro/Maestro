@@ -11,6 +11,7 @@
 import type { GoalExitReason, GoalRunConfig } from '../../goalDriven/types';
 import { isSuccessfulGoalExit } from '../../goalDriven/goalExitEvaluator';
 import { describeGoalPersistence } from '../../goalDriven/goalPersistence';
+import { goalVerifyHistoryLines } from '../../goalDriven/goalVerification';
 import { formatElapsedTime } from '../../formatters';
 import type { FinalSummaryTotals } from '../../autoRunHistoryReconciliation';
 import type { HistoryEntry, UsageStats } from '../../types';
@@ -270,6 +271,8 @@ export function goalExitReasonLabel(reason: GoalExitReason): string {
 			return 'Goal run persisted for its full window';
 		case 'stopped-by-user':
 			return 'Goal run stopped';
+		case 'verification-failed':
+			return 'Goal run failed verification';
 	}
 }
 
@@ -287,6 +290,7 @@ export function formatGoalStartDetails(goal: GoalRunConfig, startedAt: number): 
 		``,
 		`- **Goal:** ${goal.goal}`,
 		`- **Exit Criteria:** ${trimmedExit || '_(none specified)_'}`,
+		...goalVerifyHistoryLines(goal),
 		`- **Iteration Limit:** ${goal.maxIterations ?? 'Infinite'}`,
 		...(persistence ? [`- **Persistence:** ${persistence}`] : []),
 		`- **Started:** ${new Date(startedAt).toLocaleString()}`,
@@ -337,6 +341,24 @@ export function buildGoalIterationEntry(
 	};
 }
 
+/** The row for one run of a goal's verify command. */
+export function buildGoalVerifyEntry(
+	agent: RowAgent,
+	now: number,
+	elapsedMs: number,
+	entry: { summary: string; fullResponse: string; success: boolean }
+): HistoryEntry {
+	return {
+		id: generateUUID(),
+		type: 'AUTO',
+		timestamp: now,
+		...entry,
+		projectPath: agent.cwd,
+		sessionId: agent.id,
+		elapsedTimeMs: elapsedMs,
+	};
+}
+
 /** The closing row of a goal run. */
 export function buildGoalFinalEntry(
 	agent: RowAgent,
@@ -348,6 +370,7 @@ export function buildGoalFinalEntry(
 		iterations: number;
 		totalElapsedMs: number;
 		goal: string;
+		verifyCommand?: string;
 		usageStats?: UsageStats;
 	}
 ): HistoryEntry {
@@ -366,6 +389,7 @@ export function buildGoalFinalEntry(
 			`- **Iterations:** ${fields.iterations}`,
 			`- **Total Duration:** ${formatElapsedTime(fields.totalElapsedMs)}`,
 			`- **Goal:** ${fields.goal}`,
+			...goalVerifyHistoryLines(fields),
 		].join('\n'),
 		projectPath: agent.cwd,
 		sessionId: agent.id,

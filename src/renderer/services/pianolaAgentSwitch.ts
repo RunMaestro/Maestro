@@ -1,7 +1,7 @@
 /**
  * Pianola for one agent: whether it keeps this agent moving, and what the person says about
  * this agent alone. It is the same Pianola as on its page, so switching it on here adds the
- * agent to what Pianola covers, and starts Pianola for this agent alone when it is off.
+ * agent to what Pianola covers. It never switches on Pianola itself: only Settings does.
  */
 
 import { watchLists } from '../../shared/pianola/pianola-everything';
@@ -49,20 +49,12 @@ export async function readAgentPianola(agent: Session): Promise<AgentPianola> {
 	};
 }
 
-/** Switch Pianola itself on, for `agent` alone and on its provider. */
-async function startPianola(agent: Session): Promise<void> {
+/** Pianola needs its own agent; a missing one is made on the provider of `agent`. */
+async function ensureManager(agent: Session): Promise<void> {
 	await ensurePianolaAgent(agent);
 	// The host only takes a manager it knows.
 	if (!(await flushSessionPersistenceNow()))
 		throw new Error("Pianola's own agent could not be saved. Please try again.");
-	if (isPianolaOn()) return;
-	await window.maestro.pianola.holdSavedWork();
-	// As the switch in Settings does: the host grants what Pianola declares, then starts it.
-	const { enabled } = await window.maestro.plugins.setFirstPartyEnabled('pianola', true);
-	if (!enabled)
-		throw new Error('Pianola could not be switched on. Try it in Settings, under Plugins.');
-	const { encoreFeatures, setEncoreFeatures } = useSettingsStore.getState();
-	setEncoreFeatures({ ...encoreFeatures, pianola: true });
 }
 
 /** Save what changed. Throws with a reason a person can act on. */
@@ -73,14 +65,12 @@ export async function saveAgentPianola(
 ): Promise<void> {
 	const { keepAgent, leaveOut, setInstructions } = window.maestro.pianola;
 	const words = next.words.trim();
-	// Off everywhere: the field hides the words, so an edit to them is not kept.
-	const wasRunning = isPianolaOn();
-	if (!next.on && !wasRunning) return;
-	if (next.on) await startPianola(agent);
+	if (!isPianolaOn())
+		throw new Error('Pianola is switched off. Switch it on in Settings, under Plugins.');
+	if (next.on) await ensureManager(agent);
 	// The words come first: nothing may be decided by an older text.
 	if (words !== was.words.trim()) await setInstructions({ agentId: agent.id }, words);
-	// Switched off elsewhere while the form was open, everything is on hold by now.
-	if (next.on === was.on && wasRunning) return;
+	if (next.on === was.on) return;
 	if (!next.on) {
 		await leaveOut({ agentId: agent.id }, true);
 		return;

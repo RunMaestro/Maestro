@@ -13,6 +13,7 @@ import { useCrewStore } from '../stores/crewStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { isSessionRemote } from './sessionHelpers';
+import type { Session } from '../types';
 
 interface InFlightEntry {
 	generation: number;
@@ -52,6 +53,11 @@ function normalizeHostWorkspaceHash(hash: string | null | undefined): string | u
 	const trimmed = (hash ?? '').trim();
 	if (!trimmed || trimmed === 'unknown-workspace') return undefined;
 	return trimmed;
+}
+
+/** The personal Crew selection belongs to one agent in one working directory. */
+export function crewComposerDraftScopeKey(session: Pick<Session, 'id' | 'cwd' | 'projectRoot'>) {
+	return `${session.id}::${session.cwd || session.projectRoot || ''}`;
 }
 
 export function crewWorkspaceHashCacheKey(normalizedPath: string, isRemote: boolean): string {

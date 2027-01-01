@@ -268,6 +268,7 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 					strategy: payload.strategy,
 					sourceCwd: payload.sourceCwd,
 					handoffAnswer: payload.handoffAnswer,
+					startBefore: payload.startBefore,
 					createdAt: Date.now(),
 				};
 

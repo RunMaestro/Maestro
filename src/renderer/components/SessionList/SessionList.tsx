@@ -33,6 +33,7 @@ import {
 	Link2,
 	Network,
 	PanelLeftClose,
+	MonitorDown,
 	Unlink2,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
@@ -89,11 +90,14 @@ import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
 import { modalOpener, useModalStore } from '../../stores/modalStore';
+import { openCommandPalette } from '../../services/commandPalette';
 import { SessionContextMenu } from './SessionContextMenu';
 import { StudioSessionMenu, type StudioSessionMenuProps } from './StudioSessionMenu';
 import { StudioStatusMark, StudioStatusSummary } from './StudioStatus';
 import { StudioAttention, visibleAttention } from './StudioAttention';
+import { StudioPulse } from './StudioPulse';
 import { StudioRow } from './StudioRow';
+import { usePianolaWatchedIds } from '../../services/pianolaDriving';
 import { STUDIO_STATUS_WORDS, studioStatusIn } from '../../utils/studioStatus';
 import {
 	useListHeld,
@@ -116,6 +120,8 @@ import { AgentModalButton } from '../AgentModal/AgentModalButton';
 import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { HamburgerMenuContent } from './HamburgerMenuContent';
 import { requestUnlinkStation } from '../LinkStationModal';
+import { isLocalHostStationId } from '../../../shared/hostAttach';
+import { requestTakeOverFromHost, TAKE_OVER_FROM_HOST_LABEL } from '../../services/attachedHost';
 import {
 	setStationGroupCollapsed,
 	stationRemoteOfGroup,
@@ -165,13 +171,14 @@ import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { requestPrefetchSession } from '../../services/webTranscriptCache';
-import { jumpToOpenRequest } from '../../services/agentNavigation';
+import { jumpToAgent, jumpToOpenRequest } from '../../services/agentNavigation';
 import { isMacOSPlatform } from '../../utils/platformUtils';
 import { TAB_BAR_HEIGHT_CSS_VAR } from '../../hooks/ui/useTabBarHeight';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { StarredItem } from '../../hooks/session/useStarredItems';
+import type { MirroredPeer } from '../../../shared/maestro-lib/client/peer-mirror';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
@@ -453,7 +460,7 @@ function SessionListInner(props: SessionListProps) {
 				{
 					connection: string;
 					transport?: 'ssh' | 'paired';
-					transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+					transportKind?: MirroredPeer['transportKind'];
 					temporary?: boolean;
 				}
 			>();
@@ -999,6 +1006,8 @@ function SessionListInner(props: SessionListProps) {
 		saveNamedTunnel,
 		stableLink,
 		changeStableLink,
+		https,
+		changeHttps,
 		copyFlash,
 		setCopyFlash,
 		handleTunnelToggle,
@@ -1395,10 +1404,17 @@ function SessionListInner(props: SessionListProps) {
 	);
 	// Studio gathers the threads and agents that wait for a person above the list,
 	// from wherever they live: a project, a group, Pinned or under a parent.
+	// Threads actively watched by Pianola are owned by Pianola's Needs You inbox,
+	// so Studio excludes them from its Needs Your Input dock to avoid double-surfacing.
 	const { held: listHeld, handlers: listHoldHandlers } = useListHeld();
-	const attentionCandidates = useMemo(
+	const pianolaWatchedIds = usePianolaWatchedIds();
+	const pulseCandidates = useMemo(
 		() => (studio ? liveSessions.filter((s) => !isArchivedConversation(s)) : []),
 		[studio, liveSessions]
+	);
+	const attentionCandidates = useMemo(
+		() => pulseCandidates.filter((s) => s.isPianola || !pianolaWatchedIds.has(s.id)),
+		[pulseCandidates, pianolaWatchedIds]
 	);
 	const attentionItems = useStudioAttention(attentionCandidates, statusOf, listHeld);
 	const attentionKey = attentionItems.map(({ session }) => session.id).join();
@@ -1945,6 +1961,18 @@ function SessionListInner(props: SessionListProps) {
 		},
 		[setActiveSessionId]
 	);
+	// Pulse pills jump to an open permission request when one exists, or otherwise
+	// bring the thread's AI conversation on screen even if it was last on a file/terminal/browser tab.
+	const selectPulseThread = useCallback((id: string) => {
+		const otherWindow = getSessionWindowRef.current?.(id);
+		if (otherWindow) {
+			void window.maestro.windows.focusWindow(otherWindow.windowId);
+			return;
+		}
+		if (!jumpToOpenRequest(id)) {
+			jumpToAgent(id);
+		}
+	}, []);
 	const archiveStudioRow = useCallback((id: string) => void archiveConversation(id), []);
 	const restoreStudioRow = useCallback((id: string) => void unarchiveConversation(id), []);
 	const prefetchTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -2559,6 +2587,8 @@ function SessionListInner(props: SessionListProps) {
 						saveNamedTunnel={saveNamedTunnel}
 						stableLink={stableLink}
 						changeStableLink={changeStableLink}
+						https={https}
+						changeHttps={changeHttps}
 					/>
 				</Suspense>
 			)}
@@ -2671,7 +2701,7 @@ function SessionListInner(props: SessionListProps) {
 								type="button"
 								onClick={() => {
 									if (sessions.length > 0) {
-										useModalStore.getState().openModal('quickAction', { initialMode: 'agents' });
+										openCommandPalette('agents');
 									}
 								}}
 								className="flex items-center justify-center rounded hover:bg-white/10 transition-colors p-0.5 -m-0.5"
@@ -2851,6 +2881,14 @@ function SessionListInner(props: SessionListProps) {
 					event.stopPropagation();
 				}}
 			>
+				{studio && leftSidebarOpen && (
+					<StudioPulse
+						sessions={pulseCandidates}
+						statusOf={statusOf}
+						pianolaWatchedIds={pianolaWatchedIds}
+						onSelectThread={selectPulseThread}
+					/>
+				)}
 				{studio && leftSidebarOpen && (
 					<StudioAttention
 						items={attentionItems}
@@ -3301,15 +3339,29 @@ function SessionListInner(props: SessionListProps) {
 														<Plus className="w-3.5 h-3.5" />
 													</GhostIconButton>
 												)}
-												<GhostIconButton
-													id={`sidebar-unlink:${group.id}`}
-													title="Unlink Station"
-													ariaLabel={`Unlink Station: ${group.name}`}
-													color={theme.colors.textDim}
-													onClick={() => requestUnlinkStation(station.remoteId, group.name)}
-												>
-													<Unlink2 className="w-3.5 h-3.5" />
-												</GhostIconButton>
+												{!isLocalHostStationId(station.remoteId) ? (
+													<GhostIconButton
+														id={`sidebar-unlink:${group.id}`}
+														title="Unlink Station"
+														ariaLabel={`Unlink Station: ${group.name}`}
+														color={theme.colors.textDim}
+														onClick={() => requestUnlinkStation(station.remoteId, group.name)}
+													>
+														<Unlink2 className="w-3.5 h-3.5" />
+													</GhostIconButton>
+												) : (
+													!isWebDesktop() && (
+														<GhostIconButton
+															id={`sidebar-take-over:${group.id}`}
+															title={TAKE_OVER_FROM_HOST_LABEL}
+															ariaLabel={TAKE_OVER_FROM_HOST_LABEL}
+															color={theme.colors.textDim}
+															onClick={requestTakeOverFromHost}
+														>
+															<MonitorDown className="w-3.5 h-3.5" />
+														</GhostIconButton>
+													)
+												)}
 											</div>
 											{rows}
 										</div>

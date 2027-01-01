@@ -84,7 +84,7 @@ export function useContextWindow(activeSession: Session | null, activeTab: AITab
 		// Measure the occupancy snapshot when the provider attached one, not the
 		// turn's summed token spend (#1782).
 		const result = calculateContextDisplay(
-			resolveGaugeTokenStats(activeTab.usageStats, activeSession?.toolType),
+			resolveGaugeTokenStats(activeTab.usageStats),
 			activeTabContextWindow,
 			activeSession?.toolType,
 			activeSession?.contextUsage

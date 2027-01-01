@@ -586,6 +586,13 @@ export interface UsageStats {
 	outputTokens: number;
 	cacheReadInputTokens: number;
 	cacheCreationInputTokens: number;
+	/**
+	 * The part of `cacheCreationInputTokens` the provider counted inside its input
+	 * and Maestro took out of `inputTokens` (Codex, Copilot). Kept on the record, because a
+	 * total can span providers. Read through `reportedInputTokens()`; add up with
+	 * `sumInputCacheWrites()`.
+	 */
+	inputCacheWriteTokens?: number;
 	/** Legacy numeric projection; consult accounting.cost before treating zero as free. */
 	totalCostUsd: number;
 	accounting?: UsageAccounting;
@@ -636,11 +643,10 @@ export interface UsageStats {
 	 * Absolute context-occupancy snapshot for the turn, set by providers whose
 	 * top-level fields above are NOT occupancy. Two sources today:
 	 *
-	 * - Codex: its CLI reports cumulative session usage which we delta-normalize
-	 *   before emitting (see normalizeUsageToDelta in StdoutHandler), so the
-	 *   top-level fields are per-turn DELTAS - correct for token accumulation,
-	 *   wrong for context fill. The pre-normalization cumulative total is the
-	 *   occupancy.
+	 * - Codex: its CLI reports the thread's running total, which counts the resent
+	 *   conversation once per model call. The snapshot is the LAST call's usage,
+	 *   read from the session log (see `readCodexLastCallUsage`). Undefined for an
+	 *   agent on an SSH host, whose log is not on this machine.
 	 * - Claude Code: its result message sums every internal API call of the turn,
 	 *   so the top-level fields are token SPEND and a tool-heavy turn can exceed
 	 *   the window entirely. Its parser attaches the LAST internal call's usage
@@ -659,6 +665,7 @@ export interface UsageStats {
 		outputTokens: number;
 		cacheReadInputTokens: number;
 		cacheCreationInputTokens: number;
+		inputCacheWriteTokens?: number;
 		reasoningTokens: number;
 	};
 }

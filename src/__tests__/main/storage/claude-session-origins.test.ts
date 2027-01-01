@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import Conf from 'conf';
 import type Store from 'electron-store';
 
 import {
@@ -6,6 +10,7 @@ import {
 	mergeClaudeSessionOrigin,
 	setClaudeSessionOrigin,
 } from '../../../main/storage/claude-session-origins';
+import { cacheStoreReads } from '../../../main/stores/cached-reads';
 import type { ClaudeSessionOriginsData } from '../../../main/stores/types';
 
 /** Minimal in-memory electron-store double backed by a plain record. */
@@ -105,6 +110,33 @@ describe('setClaudeSessionOrigin', () => {
 			'/p': { fresh: { origin: 'user', sessionName: 'Renamed' } },
 		});
 		expect(store.set).toHaveBeenCalledTimes(2);
+	});
+
+	it('reads the cached store without cloning it, and writes without mutating it', () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-origins-'));
+		const store = cacheStoreReads(
+			new Conf<ClaudeSessionOriginsData>({
+				cwd: dir,
+				configName: 'origins',
+				defaults: { origins: {} },
+			}) as unknown as Store<ClaudeSessionOriginsData>
+		);
+		setClaudeSessionOrigin(store, '/p', 'first', { origin: 'user' });
+		const clone = vi.spyOn(globalThis, 'structuredClone');
+
+		try {
+			setClaudeSessionOrigin(store, '/p', 'first', { origin: 'user' });
+			expect(clone).not.toHaveBeenCalled();
+
+			// The cache hands out frozen objects: a mutation would throw here.
+			setClaudeSessionOrigin(store, '/p', 'second', { starred: true });
+			expect(store.get('origins', {})).toEqual({
+				'/p': { first: 'user', second: { origin: 'user', starred: true } },
+			});
+		} finally {
+			clone.mockRestore();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 

@@ -15,9 +15,11 @@
  *
  * The optional Ideal End State (see `shared/directorNotesEndState`) is folded in
  * here too: blank leaves the prompt untouched, set adds a reading-priority and
- * `progress`-section block between the base prompt and the manifest.
+ * `progress`-section block between the base prompt and the manifest. So are the
+ * opt-in Computer History digests (see `shared/directorNotesComputerHistory`).
  */
 
+import { buildComputerHistoryBlock } from '../../shared/directorNotesComputerHistory';
 import {
 	buildIdealEndStateBlock,
 	normalizeIdealEndState,
@@ -97,6 +99,11 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 	 */
 	sharedHistoryFile?: DirectorNotesSharedHistoryFile | null;
 	/**
+	 * Absolute paths of the Computer History digests of the window, when the
+	 * user lets the synopsis read them. Empty or absent leaves the prompt as it was.
+	 */
+	computerHistoryDigests?: readonly string[];
+	/**
 	 * Agents whose history must stay out of the synopsis: dormant ones (a
 	 * Pianola whose Encore flag is off). Their files stay on disk.
 	 */
@@ -171,20 +178,34 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 	// prompt for an unset end state is byte-for-byte the pre-feature prompt.
 	const endStateBlock = endState ? ['---', '', buildIdealEndStateBlock(endState), ''] : [];
 	// The base prompt's output contract is its closing section, and the manifest
-	// (plus any end-state block) now sits after it. Restate it last so the JSON
+	// (plus any end-state or Computer History block) now sits after it. Restate it last so the JSON
 	// rule is still the final thing read - free-form user prose landing between
 	// the contract and the response is exactly how a model talks itself into a
 	// preamble.
-	const endStateContractReminder = endState
-		? [
-				'',
-				'---',
-				'',
-				'Reminder: the Ideal End State above is reference material. Your final',
-				'message is still a single JSON object and nothing else, now carrying four',
-				'sections: accomplishments, challenges, nextSteps, progress.',
-			]
-		: [];
+	const digests = params.computerHistoryDigests ?? [];
+	const computerHistoryBlock =
+		digests.length > 0 ? ['', '---', '', buildComputerHistoryBlock(digests)] : [];
+	const sections = [
+		'accomplishments',
+		'challenges',
+		'nextSteps',
+		...(endState ? ['progress'] : []),
+	];
+	const reference = [
+		...(endState ? ['the Ideal End State'] : []),
+		...(digests.length > 0 ? ['the Computer History digests'] : []),
+	];
+	const contractReminder =
+		reference.length > 0
+			? [
+					'',
+					'---',
+					'',
+					`Reminder: ${reference.join(' and ')} above ${digests.length > 0 ? 'are' : 'is'} reference material. Your final`,
+					`message is still a single JSON object and nothing else, ${endState ? 'now carrying four' : 'carrying three'}`,
+					`sections: ${sections.join(', ')}.`,
+				]
+			: [];
 
 	// Runs performed by another Maestro instance against the same project (an
 	// agent living on the remote box, rather than one this machine drives over
@@ -217,7 +238,8 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 		'',
 		manifestLines,
 		...sharedHistoryBlock,
-		...endStateContractReminder,
+		...computerHistoryBlock,
+		...contractReminder,
 	].join('\n');
 
 	return {

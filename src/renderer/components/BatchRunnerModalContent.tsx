@@ -25,6 +25,7 @@ import { ToggleSwitch } from './ui/ToggleSwitch';
 import { FormInput } from './ui/FormInput';
 import type { AgentDiscoveryRequest } from '../../shared/types';
 import { getStatusForeground } from '../../shared/colorContrast';
+import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
 import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
 import {
 	AUTO_RESUME_DEFAULT_MINUTES,
@@ -45,6 +46,7 @@ import { PlaybookNameModal } from './PlaybookNameModal';
 import { AgentPromptComposerModal } from './AgentPromptComposerModal';
 import { DocumentsPanel } from './DocumentsPanel';
 import { GoalConfigPanel } from './GoalConfigPanel';
+import { goalVerifyCommandField } from '../../shared/goalDriven/goalVerification';
 import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
 import { applyCrewDraftPreamble, CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
@@ -174,6 +176,17 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		worktreeChildren,
 		handleOpenWorktreeConfig,
 	} = useWorktreeRunTarget({ activeSession, sessions, sessionId });
+	// Test runs the verify command where the run will: in the chosen worktree. One
+	// that does not exist yet starts as a copy of this checkout, so test here.
+	const verifyAgent = useMemo(() => {
+		if (worktreeTarget?.mode === 'existing-open') {
+			return sessions.find((s) => s.id === worktreeTarget.sessionId) ?? activeSession;
+		}
+		if (worktreeTarget?.mode === 'existing-closed' && worktreeTarget.worktreePath) {
+			return activeSession && { ...activeSession, cwd: worktreeTarget.worktreePath };
+		}
+		return activeSession;
+	}, [worktreeTarget, sessions, activeSession]);
 
 	// Per-run model / effort override. Empty string means "Use agent default",
 	// which is the state the modal always opens in: the override is scoped to a
@@ -244,7 +257,13 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		loaded: discoveryLoaded,
 		modelStatus,
 		effortStatus,
-	} = useAgentModelEffortOptions(discoveryProvider, discoveryContext);
+	} = useAgentModelEffortOptions(
+		discoveryProvider,
+		discoveryContext,
+		{ sessionSshRemoteConfig: discoverySession?.sessionSshRemoteConfig },
+		// The levels the run's model takes: its own pick, else the agent's model.
+		{ model: runModel || discoverySession?.customModel }
+	);
 	const manualGrokOptions =
 		(discoverySession?.toolType ?? worktreeParentSession?.toolType ?? activeSession?.toolType) ===
 		'grok';
@@ -265,12 +284,20 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		if (
 			!manualGrokOptions &&
 			discoveryLoaded &&
-			effortStatus === 'discovered' &&
+			// A model with no levels of its own takes none, so the pick goes too.
+			(effortStatus === 'discovered' || hasPerModelEffort(discoveryProvider)) &&
 			runEffort &&
 			!availableEfforts.includes(runEffort)
 		)
 			setRunEffort('');
-	}, [manualGrokOptions, discoveryLoaded, effortStatus, availableEfforts, runEffort]);
+	}, [
+		manualGrokOptions,
+		discoveryLoaded,
+		effortStatus,
+		discoveryProvider,
+		availableEfforts,
+		runEffort,
+	]);
 
 	// Spec-Driven Auto Run: documents, task counts, loop mode.
 	const {
@@ -389,6 +416,8 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		setGoal,
 		exitCriteria,
 		setExitCriteria,
+		verifyCommand,
+		setVerifyCommand,
 		maxIterations,
 		setMaxIterations,
 		persistHours,
@@ -778,6 +807,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 						goalConfig: {
 							goal: goal.trim(),
 							exitCriteria: exitCriteria.trim(),
+							...goalVerifyCommandField(verifyCommand),
 							maxIterations,
 							...(persistHours !== null && { persistHours }),
 						},
@@ -1137,12 +1167,15 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 					{goalMode ? (
 						<GoalConfigPanel
 							theme={theme}
+							agent={verifyAgent}
 							goal={goal}
 							exitCriteria={exitCriteria}
+							verifyCommand={verifyCommand}
 							maxIterations={maxIterations}
 							persistHours={persistHours}
 							onGoalChange={setGoal}
 							onExitCriteriaChange={setExitCriteria}
+							onVerifyCommandChange={setVerifyCommand}
 							onMaxIterationsChange={setMaxIterations}
 							onPersistHoursChange={setPersistHours}
 						/>

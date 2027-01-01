@@ -724,6 +724,94 @@ describe('BridgeConnection', () => {
 		});
 	});
 
+	describe('waitWhileReceiving (#2526)', () => {
+		const TIMEOUT_MS = 1000;
+		const PING = Buffer.from([0x89, 0x00]);
+		let socket: EventEmitter & { bytesRead: number };
+
+		function receive(chunk: Buffer): void {
+			socket.bytesRead += chunk.length;
+			socket.emit('data', chunk);
+		}
+
+		/** An unmasked text frame with a 64-bit length, as a host sends a large reply. */
+		function textFrame(payloadBytes: number): Buffer {
+			const header = Buffer.alloc(10);
+			header[0] = 0x81;
+			header[1] = 127;
+			header.writeBigUInt64BE(BigInt(payloadBytes), 2);
+			return Buffer.concat([header, Buffer.alloc(payloadBytes, 'x')]);
+		}
+
+		/** Start a call on a connection whose raw socket the test feeds. */
+		async function startCall(): Promise<{ outcome: () => unknown; requestId: unknown }> {
+			mockRunningServer();
+			const client = new BridgeConnection({ waitWhileReceiving: true });
+			const connecting = client.connect();
+			socket = Object.assign(new EventEmitter(), { bytesRead: 0 });
+			mockWsInstance.emit('upgrade', { socket });
+			mockWsInstance.emit('open');
+			await connecting;
+			let outcome: unknown;
+			client.sendCommand({ type: 'ask' }, 'answer', TIMEOUT_MS).then(
+				(reply) => (outcome = reply),
+				(error) => (outcome = error)
+			);
+			return { outcome: () => outcome, requestId: lastSentPayload().requestId };
+		}
+
+		it('waits when one read holds the end of a message and the start of the next', async () => {
+			const { outcome, requestId } = await startCall();
+			const other = textFrame(20);
+			const reply = textFrame(500);
+			receive(other.subarray(0, 12));
+			receive(Buffer.concat([other.subarray(12), reply.subarray(0, 100)]));
+			mockWsInstance.emit('message', JSON.stringify({ type: 'padding' }));
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS + 1);
+			expect(outcome()).toBeUndefined();
+
+			receive(reply.subarray(100));
+			mockWsInstance.emit('message', JSON.stringify({ type: 'answer', requestId }));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(outcome()).toMatchObject({ type: 'answer' });
+		});
+
+		it.each([
+			['control pings', PING],
+			['complete messages', textFrame(20)],
+		])('does not wait longer because of %s', async (_name, frame) => {
+			const { outcome } = await startCall();
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS / 2);
+			receive(frame);
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS / 2);
+			expect(outcome()).toBeInstanceOf(CommandTimeoutError);
+		});
+
+		it('does not count control pings as progress of a message that stopped part way', async () => {
+			const { outcome } = await startCall();
+			const firstFragment = textFrame(20);
+			firstFragment[0] = 0x01;
+			receive(firstFragment);
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+			expect(outcome()).toBeUndefined();
+			receive(PING);
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+			expect(outcome()).toBeInstanceOf(CommandTimeoutError);
+		});
+
+		it('gives up after 11 more timeouts, even while bytes keep arriving', async () => {
+			const { outcome } = await startCall();
+			receive(textFrame(100_000).subarray(0, 100));
+			for (let window = 1; window <= 11; window++) {
+				await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+				expect(outcome()).toBeUndefined();
+				receive(Buffer.alloc(100, 'x'));
+			}
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+			expect(outcome()).toBeInstanceOf(CommandTimeoutError);
+		});
+	});
+
 	describe('options for a client that owns its connection', () => {
 		it('reads discovery from the data dir it was given, not the CLI derivation', async () => {
 			vi.mocked(readCliServerInfoFrom).mockReturnValue(RUNNING_SERVER);

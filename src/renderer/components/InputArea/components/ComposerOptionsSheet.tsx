@@ -16,7 +16,7 @@
  * be picked is the same information in a form a finger can use. History is a
  * plain boolean, so it stays a switch.
  *
- * Two jumps sit above the settings: the agent switcher and the next unread tab.
+ * Two jumps sit in the header, where a title would be: the agent switcher and the next unread tab.
  * Both are keyboard shortcuts on the desktop, and a phone has no keyboard for them.
  *
  * The rows themselves are the shared `PhoneSheetRows` vocabulary, so this sheet
@@ -57,10 +57,11 @@ import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsS
 import {
 	studioEffortName,
 	studioModelName,
+	studioModelParts,
 	studioResolvedModelName,
 } from '../../../utils/modelFamily';
 import { requestNextUnreadTab } from '../../../services/unreadNavigation';
-import { useModalStore } from '../../../stores/modalStore';
+import { openCommandPalette } from '../../../services/commandPalette';
 import { ACCESS_EXPLANATIONS, ACCESS_ICONS } from './accessExplanations';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
@@ -216,26 +217,38 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 		return head;
 	}, [filteredModels, currentModel]);
 
-	const sheetTitle =
-		expanded === 'cli'
-			? 'Switch CLI'
-			: expanded === 'model'
-				? 'Select Model'
-				: expanded === 'access'
-					? 'Access Mode'
-					: expanded === 'thinking'
-						? 'Thinking'
-						: expanded === 'effort'
-							? 'Effort Level'
-							: 'Composer Options';
-
 	return (
 		<PhoneBottomSheet
 			open={open}
 			onClose={onClose}
 			theme={theme}
 			ariaLabel="Composer options"
-			title={sheetTitle}
+			// No title: every row names itself, so the header line carries the jumps.
+			headerActions={
+				<PhoneSheetButtonRow
+					theme={theme}
+					buttons={[
+						{
+							icon: Wand2,
+							label: 'Switch Agent',
+							onSelect: () => {
+								onClose();
+								openCommandPalette('agents');
+							},
+							testId: 'composer-options-switch-agent',
+						},
+						{
+							icon: Mail,
+							label: 'Next Unread',
+							onSelect: () => {
+								onClose();
+								requestNextUnreadTab();
+							},
+							testId: 'composer-options-next-unread',
+						},
+					]}
+				/>
+			}
 			// Give model search generous vertical space (82dvh) and keep effort/CLI
 			// sheets tall enough (74dvh) so all options stay reachable without clipping.
 			// Collapsed, it fits the jump buttons and every setting without a scroll.
@@ -245,30 +258,6 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 			scrimArmMs={0}
 			testId="composer-options-sheet"
 		>
-			<PhoneSheetButtonRow
-				theme={theme}
-				buttons={[
-					{
-						icon: Wand2,
-						label: 'Switch Agent',
-						onSelect: () => {
-							onClose();
-							useModalStore.getState().openModal('quickAction', { initialMode: 'agents' });
-						},
-						testId: 'composer-options-switch-agent',
-					},
-					{
-						icon: Mail,
-						label: 'Next Unread',
-						onSelect: () => {
-							onClose();
-							requestNextUnreadTab();
-						},
-						testId: 'composer-options-next-unread',
-					},
-				]}
-			/>
-
 			{provider && provider.choices.length > 0 && (
 				<div
 					ref={(el) => {
@@ -488,26 +477,31 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 								</div>
 							</div>
 						)}
-						{displayedModels.map((model) => (
-							<PhoneSheetOptionRow
-								key={model || '__default__'}
-								label={studio ? studioModelName(model) : model || '(default)'}
-								description={
-									studio && !model
-										? defaultNote(inheritedModel && studioModelName(inheritedModel))
-										: undefined
-								}
-								selected={model === currentModel}
-								accent={theme.colors.accent}
-								onSelect={() => {
-									onModelChange(model);
-									onClose();
-								}}
-								theme={theme}
-								trailing={<DaybreakModelMark theme={theme} control={daybreak} model={model} />}
-								labelOpacity={daybreakNameOpacity(daybreak, model)}
-							/>
-						))}
+						{displayedModels.map((model) => {
+							const parts = studio ? studioModelParts(model) : null;
+							return (
+								<PhoneSheetOptionRow
+									key={model || '__default__'}
+									label={studio ? parts!.model : model || '(default)'}
+									description={
+										studio && !model
+											? defaultNote(inheritedModel && studioModelName(inheritedModel))
+											: studio && parts?.provider
+												? parts.provider
+												: undefined
+									}
+									selected={model === currentModel}
+									accent={theme.colors.accent}
+									onSelect={() => {
+										onModelChange(model);
+										onClose();
+									}}
+									theme={theme}
+									trailing={<DaybreakModelMark theme={theme} control={daybreak} model={model} />}
+									labelOpacity={daybreakNameOpacity(daybreak, model)}
+								/>
+							);
+						})}
 						{filteredModels.length > displayedModels.length && (
 							<div className="px-11 py-2 text-2xs" style={{ color: theme.colors.textDim }}>
 								Showing {displayedModels.length} of {filteredModels.length} models. Type above to

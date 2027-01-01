@@ -17,6 +17,7 @@ function usageStatsEqual(a: UsageStats | undefined, b: UsageStats | undefined): 
 		a.outputTokens === b.outputTokens &&
 		a.cacheReadInputTokens === b.cacheReadInputTokens &&
 		a.cacheCreationInputTokens === b.cacheCreationInputTokens &&
+		a.inputCacheWriteTokens === b.inputCacheWriteTokens &&
 		a.totalCostUsd === b.totalCostUsd &&
 		a.reasoningTokens === b.reasoningTokens &&
 		a.contextWindow === b.contextWindow &&

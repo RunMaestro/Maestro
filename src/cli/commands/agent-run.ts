@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 
 import {
 	AGENT_RUN_STATUSES,
+	hasUntrustedReviewedCommit,
+	isPianolaManagedRun,
 	validateAgentRunStrict,
 	type AgentRun,
 	type AgentRunEvent,
@@ -149,10 +151,29 @@ function recordEntityFromFile<T extends { id: string; status: string }>(spec: {
 export function agentRunRecord(options: AgentRunRecordOptions): void {
 	recordEntityFromFile({
 		options,
-		validate: validateAgentRunStrict,
+		validate: (value) => {
+			const parsed = validateAgentRunStrict(value);
+			if (!parsed) return null;
+			const existing = getAgentRun(parsed.id);
+			if (
+				isPianolaManagedRun(parsed) ||
+				isPianolaManagedRun(existing) ||
+				hasUntrustedReviewedCommit(existing)
+			) {
+				throw new Error(
+					'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot record or overwrite acceptance verdicts.'
+				);
+			}
+			if (hasUntrustedReviewedCommit(parsed)) {
+				throw new Error(
+					'Cannot manually set metadata.reviewedCommit; only Pianola validation and independent review may stamp reviewed commits.'
+				);
+			}
+			return parsed;
+		},
 		invalidMessage: 'Agent run file must contain a valid agent run object',
 		errorCode: 'INVALID_AGENT_RUN',
-		upsert: upsertAgentRun,
+		upsert: (run) => upsertAgentRun(run, { rejectPianolaManaged: true }),
 		jsonKey: 'run',
 		label: 'agent run',
 	});
@@ -163,6 +184,16 @@ export function agentRunAppendEvent(runId: string, options: AgentRunAppendEventO
 		if (!options.type || options.type.trim() === '') {
 			throw new Error('Missing required --type option');
 		}
+		const existing = getAgentRun(runId);
+		if (
+			isPianolaManagedRun({ id: runId }) ||
+			isPianolaManagedRun(existing) ||
+			hasUntrustedReviewedCommit(existing)
+		) {
+			throw new Error(
+				'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot append events or change acceptance status.'
+			);
+		}
 		const status = parseAllowedStatus<AgentRunStatus>(options.status, AGENT_RUN_STATUSES);
 		const event: AgentRunEvent = {
 			id: `evt_${randomUUID()}`,
@@ -172,7 +203,7 @@ export function agentRunAppendEvent(runId: string, options: AgentRunAppendEventO
 			...(options.message !== undefined ? { message: options.message } : {}),
 			...(status !== undefined ? { status } : {}),
 		};
-		const saved = appendAgentRunEvent(event);
+		const saved = appendAgentRunEvent(event, { rejectPianolaManaged: true });
 		if (options.json) {
 			emitJson({ success: true, event: saved });
 		} else {

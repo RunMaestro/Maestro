@@ -61,6 +61,8 @@ export interface BridgeGuardContext {
 	userDataDir: string | null;
 	/** Current `encoreFeatures` value from the settings store. */
 	encoreFeatures: unknown;
+	/** Current `directorNotesSettings` value from the settings store. */
+	directorNotesSettings?: unknown;
 	platform: NodeJS.Platform;
 	/** Other folders that hold stores: a custom Storage Location, the shared agent configs folder. */
 	storeDirs?: readonly string[];
@@ -116,6 +118,7 @@ const STORE_COPY_SUFFIX_RE = /^[-.:~ ]/;
 function defaultContext(): BridgeGuardContext {
 	let userDataDir: string | null = null;
 	let encoreFeatures: unknown = undefined;
+	let directorNotesSettings: unknown = undefined;
 	let storeDirs: string[] = [];
 	let sshRemoteIds: string[] = [];
 	try {
@@ -129,6 +132,7 @@ function defaultContext(): BridgeGuardContext {
 		const { getSettingsStore, getSyncPath, getProductionDataPath } =
 			require('../../stores/getters') as typeof import('../../stores/getters');
 		encoreFeatures = getSettingsStore().get('encoreFeatures');
+		directorNotesSettings = getSettingsStore().get('directorNotesSettings');
 		sshRemoteIds = getSettingsStore()
 			.get('sshRemotes', [])
 			.map((remote) => remote.id);
@@ -136,7 +140,14 @@ function defaultContext(): BridgeGuardContext {
 	} catch {
 		// The stores are not open yet (tests, early startup): userData alone is guarded.
 	}
-	return { userDataDir, encoreFeatures, platform: process.platform, storeDirs, sshRemoteIds };
+	return {
+		userDataDir,
+		encoreFeatures,
+		directorNotesSettings,
+		platform: process.platform,
+		storeDirs,
+		sshRemoteIds,
+	};
 }
 
 let contextProvider: () => BridgeGuardContext = defaultContext;
@@ -1029,18 +1040,44 @@ export function settingsWriteChangesComputerHistory(
 	return false;
 }
 
+/** Whether Director's Notes settings let the synopsis provider read Computer History. */
+function sharesComputerHistory(directorNotesSettings: unknown): boolean {
+	return (
+		(directorNotesSettings as { includeComputerHistory?: unknown } | null | undefined)
+			?.includeComputerHistory === true
+	);
+}
+
+/**
+ * Why a settings write must be refused, or null: Computer History, and the
+ * Director's Notes switch that sends its digests to a synopsis provider, are the
+ * desktop's to change.
+ */
+function settingsWriteViolation(args: readonly unknown[], ctx: BridgeGuardContext): string | null {
+	const [key, value] = args;
+	if (settingsWriteChangesComputerHistory(key, value, currentComputerHistoryFlag(ctx))) {
+		return 'Computer History can only be turned on or off from the Maestro desktop app';
+	}
+	const current = sharesComputerHistory(ctx.directorNotesSettings);
+	const next =
+		key === 'directorNotesSettings'
+			? sharesComputerHistory(value)
+			: key === 'directorNotesSettings.includeComputerHistory'
+				? value === true
+				: current;
+	return next === current
+		? null
+		: "Computer History in Director's Notes can only be turned on or off from the Maestro desktop app";
+}
+
 /**
  * Why a web client's bridge call must be refused, or null when it may run.
  * Callers skip this for CLI clients.
  */
 export function bridgeGuardViolation(channel: string, args: readonly unknown[]): string | null {
 	const ctx = contextProvider();
-	if (
-		channel === 'settings:set' &&
-		settingsWriteChangesComputerHistory(args[0], args[1], currentComputerHistoryFlag(ctx))
-	) {
-		return 'Computer History can only be turned on or off from the Maestro desktop app';
-	}
+	const refusedWrite = channel === 'settings:set' ? settingsWriteViolation(args, ctx) : null;
+	if (refusedWrite) return refusedWrite;
 	if (channel === 'plugins:first-party-set-enabled' && args[0] === 'computerHistory') {
 		return 'Computer History can only be turned on or off from the Maestro desktop app';
 	}
@@ -1104,12 +1141,8 @@ export async function bridgeGuardViolationAsync(
 	args: readonly unknown[]
 ): Promise<string | null> {
 	const ctx = contextProvider();
-	if (
-		channel === 'settings:set' &&
-		settingsWriteChangesComputerHistory(args[0], args[1], currentComputerHistoryFlag(ctx))
-	) {
-		return 'Computer History can only be turned on or off from the Maestro desktop app';
-	}
+	const refusedWrite = channel === 'settings:set' ? settingsWriteViolation(args, ctx) : null;
+	if (refusedWrite) return refusedWrite;
 	if (channel === 'plugins:first-party-set-enabled' && args[0] === 'computerHistory') {
 		return 'Computer History can only be turned on or off from the Maestro desktop app';
 	}

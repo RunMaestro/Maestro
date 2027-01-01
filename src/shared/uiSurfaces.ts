@@ -13,6 +13,8 @@
  * time. Adding a modal means adding one entry here, not touching four files.
  */
 
+import { SEASON_REVIEW_CLOSED_MESSAGE, isSeasonReviewOpen } from './seasonReview';
+
 /** A deep-linkable tab inside a surface. */
 export interface UiSurfaceTab {
 	/** Value passed to `--tab`, matching the renderer's tab id. */
@@ -61,6 +63,13 @@ export interface UiSurface {
 	click?: string;
 	/** Encore Feature that gates the surface. */
 	encore?: UiSurfaceEncoreFlag;
+	/** For a surface that is only offered part of the year: when, and what to say otherwise. */
+	season?: { isOpen: (now?: number) => boolean; closedMessage: string };
+}
+
+/** False for a seasonal surface out of its season: it is listed nowhere. */
+export function isSurfaceInSeason(surface: UiSurface, now?: number): boolean {
+	return !surface.season || surface.season.isOpen(now);
 }
 
 /** What the window answers an `open_modal` request with, once the surface has mounted. */
@@ -411,8 +420,8 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'switchAccount',
 		commandPalette: 'Switch Provider Account',
 		// No hamburger menu entry on purpose: a per-agent convenience lives on
-		// Command K and the outage card, not in the menu of places to go.
-		click: '"Switch account" on a quota outage card',
+		// Command K, the outage card, and the login prompt, not in the menu of places to go.
+		click: '"Switch account" on a quota outage card or a login prompt',
 	},
 	{
 		id: 'logs',
@@ -440,8 +449,8 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'quickAction',
 	},
 	{
-		// Not a modal: Quick Chat is its own floating window, opened through the
-		// main process (see openUiSurface). Its hotkey is system-wide and lives in
+		// Its own floating window on the desktop, a modal in a browser (see
+		// services/openQuickChat). Its hotkey is system-wide and lives in
 		// the Quick Chat settings rather than DEFAULT_SHORTCUTS, so no shortcutId.
 		id: 'quick-chat',
 		label: 'Quick Chat',
@@ -554,6 +563,29 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Link Station...',
 		click: 'Link Station in the Left Bar hamburger menu',
 	},
+	{
+		id: 'remote-desktop-access',
+		label: 'Remote Desktop Access',
+		aliases: ['remote-access', 'pairing'],
+		modal: 'remoteDesktopAccess',
+		description:
+			'Let another Maestro control this computer, and manage the devices paired with it.',
+		shortcutId: 'remoteDesktopAccess',
+		commandPalette: 'Remote Desktop Access',
+		click: 'the LIVE button in the Left Bar → Remote Desktop Access → Pair',
+	},
+	{
+		id: 'season-review',
+		label: 'Season in Review',
+		aliases: ['season-in-review', 'year-in-review'],
+		modal: 'seasonReview',
+		description: 'A short film of your year with your agents, made on this computer.',
+		shortcutId: 'seasonReview',
+		commandPalette: 'Season in Review',
+		click: 'Season in Review in the Left Bar hamburger menu',
+		encore: 'usageStats',
+		season: { isOpen: isSeasonReviewOpen, closedMessage: SEASON_REVIEW_CLOSED_MESSAGE },
+	},
 ];
 
 /** Every valid `--tab` value for a surface, or an empty array when it has none. */
@@ -605,6 +637,7 @@ export function uiSurfaceRefusal(
 	tab: UiSurfaceTab | null | undefined,
 	encoreFeatures: Partial<Record<UiSurfaceEncoreFlag, boolean>>
 ): string | null {
+	if (surface.season && !isSurfaceInSeason(surface)) return surface.season.closedMessage;
 	if (surface.encore && encoreFeatures[surface.encore] !== true) {
 		return `${surface.label} is turned off. Turn it on in Settings → Plugins.`;
 	}

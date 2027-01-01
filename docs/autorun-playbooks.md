@@ -208,14 +208,52 @@ Each iteration spawns a fresh agent that makes one increment of real progress to
 
 ### Configuring a Goal Run
 
-Three inputs configure a run, plus an optional persistence window:
+Four inputs configure a run, plus an optional persistence window:
 
 - **Goal** - what you want accomplished, in plain language (e.g., "Migrate the settings store from Redux to Zustand and keep all tests green").
-- **Exit Criteria** - what "done" looks like and when the agent should declare a deadlock instead of spinning. This guides the agent; it is **not** matched automatically.
+- **Exit Criteria** - what "done" looks like and when the agent should declare a deadlock instead of spinning. This **guides the agent**. Maestro does not check it.
+- **Verify Command** (optional) - a shell command that Maestro runs when the agent says it is done. Exit code 0 ends the run. Anything else sends it back to work. This is what Maestro **enforces**. See [Verifying Completion](#verifying-completion).
 - **Iteration Limit** - a cap on how many iterations may run, or **Infinite** to run until the goal is reached or a deadlock is detected.
-- **Persistence** - turn this on to keep the run going for a set time whatever the agent reports. Choose 6, 12 or 18 hours, or 1 to 7 days, with the slider (it starts at 1 day). Inside the window, a completion, a deadlock or a stall does not stop the run: the next iteration hardens the work, or tries a different approach. A persisting run has no iteration limit, and the deadline is fixed when the run starts, so a restart does not extend it. Press **Stop** to end it early. From the CLI, pass `--persist-days <n>` to `maestro-cli goal-run`.
+- **Persistence** - turn this on to keep the run going for a set time whatever the agent reports. Choose 6, 12 or 18 hours, or 1 to 7 days, with the slider (it starts at 1 day). Inside the window, a completion, a deadlock or a stall does not stop the run: the next iteration hardens the work, or tries a different approach. A persisting run has no iteration limit, and the deadline is fixed when the run starts, so a restart does not extend it. Press **Stop** to end it early. From the CLI, pass `--persist <window>` to `maestro-cli goal-run`. See [Verifying a persisting run](#verifying-a-persisting-run) for how it works with a verify command.
 
 Like Spec-Driven runs, a goal run can be [dispatched into an isolated git worktree](#run-in-worktree) so your main working tree stays clean.
+
+### Verifying Completion
+
+Without a verify command, a goal run ends when the agent says the goal is complete. The agent can be wrong. A verify command makes Maestro check the claim:
+
+```bash
+npm run lint && npm test
+```
+
+Chain checks with `&&`, so the first one that fails fails the whole command. The field takes a single line; put anything longer in a script and run that.
+
+|                             | Exit Criteria               | Verify Command  |
+| --------------------------- | --------------------------- | --------------- |
+| What it is                  | Prose in the agent's prompt | A shell command |
+| Who acts on it              | The agent                   | Maestro         |
+| Can it stop a false "done"? | No                          | Yes             |
+
+When the agent claims completion, Maestro runs the command in the agent's working directory, with the agent's environment variables. For an SSH agent it runs on the remote host.
+
+- **Exit code 0** ends the run as completed, and the result says it was verified.
+- **Any other exit code, a timeout (30 minutes), or a command that cannot start** rejects the claim. The next iteration is told the command, how it failed, and the end of its output.
+- **The same failure twice in a row** stops the run. Maestro ignores details that change on every run, such as timings, timestamps, and temp paths, when it compares two failures.
+- **The iteration limit still applies.** If the check fails on the last allowed iteration, the run ends as not completed.
+
+Progress stays below 100% until the command passes. The command is fixed when the run starts. The agent is told what it is, and told not to weaken, skip, or edit the tests or scripts behind it. That instruction is part of the prompt, so Maestro cannot enforce it: look at changes to test files before you trust a pass.
+
+Click **Test** to run the command before you launch. A failure is the result you want, because the work is not done yet. If it already passes, the dialog warns you that it proves nothing about the work. You can launch either way.
+
+Stopping the run also stops a verify command that is running. Each check is recorded in the **History** panel with the command, its result, and its output.
+
+### Verifying a Persisting Run
+
+With **Persistence** on, the verify command changes from a finish line into feedback:
+
+- **Inside the window,** Maestro still runs the command each time the agent says it is done, and tells the next iteration the result. A failure is what to fix. A pass is a base to harden. Neither ends the run, and neither does the same failure twice in a row.
+- **When the window closes,** the last check decides. If it passed, the run ends as **Completed**. If it failed, or no iteration claimed completion, the run ends as **Persisted**, and the reason says that the check failed. From the CLI, a headless `maestro-cli goal-run --verify` then exits `1`; see [exit codes](./cli#goal-driven-auto-run).
+- **A check that is running when the window closes** finishes first, and its result counts. It takes 30 minutes at most. **Stop** still ends it at once.
 
 ### Progress Markers
 
@@ -231,11 +269,12 @@ The `| rationale` note after the number is optional but shows up in the progress
 
 A goal run ends on any of these conditions:
 
-- **Completed** - the agent reports `progress 100`, or emits the explicit marker `<!-- maestro:goal-complete -->`.
+- **Completed** - the agent reports `progress 100`, or emits the explicit marker `<!-- maestro:goal-complete -->`. With a verify command, the command must also exit 0.
+- **Failed verification** - the verify command rejected two completion claims in a row with the same failure.
 - **Deadlock** - the agent hits a true blocker it cannot work around and declares it with `<!-- maestro:deadlock: brief reason you cannot proceed -->`.
 - **Max iterations** - a finite iteration limit is reached before the goal completes.
 - **Stalled** - progress doesn't move upward for three iterations in a row, so the run stops instead of spinning.
-- **Persisted** - a run with **Persistence** on reached the end of its window without a completion on the last iteration. A persisting run ignores the other conditions until its window closes. If the last iteration reports the goal complete, the run ends as **Completed** instead.
+- **Persisted** - a run with **Persistence** on reached the end of its window. A persisting run ignores the other conditions until its window closes. If the last iteration reports the goal complete, the run ends as **Completed** instead. With a verify command, the last check decides, not the report.
 
 The stop reason and final progress are recorded in the **History** panel.
 

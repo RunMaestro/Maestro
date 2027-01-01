@@ -57,6 +57,7 @@ describe('startRuntimeHost', () => {
 		activeRuns: () => 0,
 		drain: async () => undefined,
 		forceStop: () => undefined,
+		hold: () => undefined,
 		stop: async () => undefined,
 		answer: async () => undefined,
 	});

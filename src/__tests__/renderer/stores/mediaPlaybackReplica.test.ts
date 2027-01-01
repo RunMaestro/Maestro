@@ -109,6 +109,34 @@ describe('installMediaPlaybackReplica', () => {
 		]);
 	});
 
+	it.each(['requestToggle', 'restore'] as const)(
+		'forwards %s from a click handler without the click event',
+		(action) => {
+			// IPC clones what it sends, and a React event cannot be cloned.
+			api.sendCommand.mockImplementation((_id, command) => void structuredClone(command));
+			uninstall = installMediaPlaybackReplica();
+			const onClick = useMediaPlaybackStore.getState()[action] as (event: unknown) => void;
+
+			onClick({ type: 'click', preventDefault: () => {} });
+
+			expect(api.sendCommand).toHaveBeenCalledWith('media-player', {
+				type: 'action',
+				action,
+				args: [],
+			});
+		}
+	);
+
+	it('keeps the optional argument of setActiveItem', () => {
+		uninstall = installMediaPlaybackReplica();
+		useMediaPlaybackStore.getState().setActiveItem('x', { autoplay: true });
+		expect(api.sendCommand).toHaveBeenCalledWith('media-player', {
+			type: 'action',
+			action: 'setActiveItem',
+			args: ['x', { autoplay: true }],
+		});
+	});
+
 	it('returns the number of requests sent from enqueueMedia', () => {
 		uninstall = installMediaPlaybackReplica();
 		const count = useMediaPlaybackStore

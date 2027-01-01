@@ -10,6 +10,7 @@ import {
 	type DataDirLockDeps,
 	type RuntimeLockMode,
 } from '../data-dir-lock';
+import { reserveTakeover, TAKEOVER_RESERVATION_MS } from '../takeover-reservation';
 
 const T0 = Date.parse('2026-10-04T12:00:00Z');
 const BOOT = T0 - 3_600_000;
@@ -88,6 +89,34 @@ describe('data-dir lock', () => {
 		expect(JSON.parse(fs.readFileSync(lockFile(), 'utf-8'))).toMatchObject({
 			pid: 100,
 			mode: 'tui',
+		});
+	});
+
+	describe('a takeover reservation', () => {
+		it('keeps a new host out until the desktop that asked is in, and expires by itself', () => {
+			reserveTakeover(dir, T0, 300);
+			const refused = acquireDataDirLock(paths, 'host', deps(100));
+			expect(refused.ok).toBe(false);
+			if (refused.ok) return;
+			expect(refused.refusal).toMatchObject({
+				reason: 'host-running',
+				attachable: false,
+				host: { kind: 'desktop', pid: 300 },
+			});
+			expect(fs.existsSync(lockFile())).toBe(false);
+
+			const later = deps(100, { now: () => T0 + TAKEOVER_RESERVATION_MS });
+			expect(acquireDataDirLock(paths, 'host', later).ok).toBe(true);
+		});
+
+		it('does not stop the desktop it is for', () => {
+			reserveTakeover(dir, T0, 300);
+			expect(acquireDataDirLock(paths, 'desktop', deps(100)).ok).toBe(true);
+		});
+
+		it('reserves nothing once the clock moved back past it', () => {
+			reserveTakeover(dir, T0 + 3_600_000, 300);
+			expect(acquireDataDirLock(paths, 'host', deps(100)).ok).toBe(true);
 		});
 	});
 

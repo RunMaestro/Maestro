@@ -40,6 +40,8 @@ export interface NewAITabRequestOptions {
 	control?: PianolaNewTabControl;
 	/** With `hidden`: the tab's turns end without a completion toast (see `AITab.quietCompletion`). */
 	quietCompletion?: boolean;
+	/** The agent that dispatched the prompt, when one did. The renderer names the tab after it. */
+	fromSessionId?: string;
 }
 
 /**
@@ -122,7 +124,8 @@ export function requestNewAITabWithPrompt(
 				options.hidden,
 				options.mentionRouting,
 				options.control,
-				options.quietCompletion
+				options.quietCompletion,
+				options.fromSessionId
 			);
 		} catch {
 			clearTimeout(timeoutId);

@@ -10,11 +10,13 @@ import {
 	upsertAgentRun,
 	upsertCampaign,
 } from '../../../cli/services/agent-run-store';
-import type {
-	AgentRun,
-	AgentRunEvent,
-	AgentRunStatus,
-	AgentRunReviewStatus,
+import {
+	hasUntrustedReviewedCommit,
+	isPianolaManagedRun,
+	type AgentRun,
+	type AgentRunEvent,
+	type AgentRunStatus,
+	type AgentRunReviewStatus,
 } from '../../../shared/agent-run';
 import { assertTransition } from '../../../shared/agent-run/lifecycle';
 import type { Campaign, CampaignStatus } from '../../../shared/campaign';
@@ -72,7 +74,26 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 
 	ipcMain.handle('agentRun:record', async (_event, run: AgentRun) => {
 		try {
-			const saved = upsertAgentRun(run);
+			const existing = run?.id ? getAgentRun(run.id) : undefined;
+			if (
+				isPianolaManagedRun(run) ||
+				isPianolaManagedRun(existing) ||
+				hasUntrustedReviewedCommit(existing)
+			) {
+				return {
+					success: false,
+					error:
+						'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot record or overwrite acceptance verdicts.',
+				};
+			}
+			if (hasUntrustedReviewedCommit(run)) {
+				return {
+					success: false,
+					error:
+						'Cannot manually set metadata.reviewedCommit; only Pianola validation and independent review may stamp reviewed commits.',
+				};
+			}
+			const saved = upsertAgentRun(run, { rejectPianolaManaged: true });
 			broadcastRunUpdated(saved);
 			return { success: true, run: saved };
 		} catch (error) {
@@ -105,7 +126,19 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 
 	ipcMain.handle('agentRun:event', async (_event, event: AgentRunEvent) => {
 		try {
-			const saved = appendAgentRunEvent(event);
+			const existing = event?.runId ? getAgentRun(event.runId) : undefined;
+			if (
+				isPianolaManagedRun({ id: event?.runId }) ||
+				isPianolaManagedRun(existing) ||
+				hasUntrustedReviewedCommit(existing)
+			) {
+				return {
+					success: false,
+					error:
+						'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot append events or change acceptance status.',
+				};
+			}
+			const saved = appendAgentRunEvent(event, { rejectPianolaManaged: true });
 			broadcastEventAppended(saved);
 			const run = getAgentRun(saved.runId);
 			if (run) broadcastRunUpdated(run);
@@ -253,13 +286,23 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 				}
 				const run = getAgentRun(runId);
 				if (!run) return { success: false, error: `Run not found: ${runId}` };
+				if (isPianolaManagedRun(run) || hasUntrustedReviewedCommit(run)) {
+					return {
+						success: false,
+						error:
+							'Pianola acceptance findings are resolved by re-running verification or independent review.',
+					};
+				}
 				if (findingIndex < 0 || findingIndex >= run.reviews.length) {
 					return { success: false, error: `Finding index out of range: ${findingIndex}` };
 				}
 				const reviews = run.reviews.map((finding, index) =>
 					index === findingIndex ? { ...finding, status } : finding
 				);
-				const saved = upsertAgentRun({ ...run, reviews, updatedAt: Date.now() });
+				const saved = upsertAgentRun(
+					{ ...run, reviews, updatedAt: Date.now() },
+					{ rejectPianolaManaged: true }
+				);
 				broadcastRunUpdated(saved);
 				return { success: true, run: saved };
 			} catch (error) {

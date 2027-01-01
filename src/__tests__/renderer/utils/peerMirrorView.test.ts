@@ -177,6 +177,20 @@ describe('tabs', () => {
 		const bare = mirrorTab({ id: 't1', showThinking: 'loud' });
 		expect('saveToHistory' in bare || 'showThinking' in bare || 'customModel' in bare).toBe(false);
 	});
+
+	it('carries the cache writes the host took out of the input', () => {
+		const usageStats = {
+			inputTokens: 700,
+			outputTokens: 50,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 300,
+		};
+		const mirrored = (extra: object) =>
+			mirrorTab({ id: 't1', usageStats: { ...usageStats, ...extra } }).usageStats;
+
+		expect(mirrored({ inputCacheWriteTokens: 300 })).toMatchObject({ inputCacheWriteTokens: 300 });
+		expect(mirrored({})).not.toHaveProperty('inputCacheWriteTokens');
+	});
 });
 
 const queued = (itemId: string, extra: Partial<QueuedTurn> = {}): QueuedTurn => ({

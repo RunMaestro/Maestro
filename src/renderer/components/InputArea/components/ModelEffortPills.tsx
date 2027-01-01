@@ -15,6 +15,7 @@ import {
 	studioEffortName,
 	studioModelName,
 	studioResolvedModelName,
+	studioResolvedModelParts,
 } from '../../../utils/modelFamily';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
 import { useResizableAnchoredMenu } from '../../../hooks/ui/useResizableAnchoredMenu';
@@ -249,6 +250,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const inheritedModel = lastReportedModel || cliDefaultModel;
 	const displayedModel = currentModel || inheritedModel;
 	const displayedEffort = currentEffort || cliDefaultEffort;
+	const modelParts =
+		studio && displayedModel ? studioResolvedModelParts(currentModel, inheritedModel) : null;
 	const modelLabel = studio
 		? displayedModel
 			? studioResolvedModelName(currentModel, inheritedModel)
@@ -269,7 +272,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		<>
 			{onModelChange &&
 				(availableModels.length > 0 || showModelPillWhenEmpty || (studio && !!displayedModel)) && (
-					<div className="relative" ref={modelMenuRef} data-tour="model-selector">
+					<div className="relative min-w-0" ref={modelMenuRef} data-tour="model-selector">
 						<button
 							ref={modelTriggerRef}
 							type="button"
@@ -279,7 +282,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							}}
 							aria-haspopup="menu"
 							aria-expanded={modelMenuOpen}
-							className="flex items-center gap-1 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
+							className="flex max-w-full items-center gap-1 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
 							style={{
 								backgroundColor: `${theme.colors.accent}10`,
 								color: theme.colors.accent,
@@ -298,13 +301,23 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							}
 						>
 							<Sparkles className="w-3 h-3 shrink-0" />
-							{suffixLength ? (
-								<span className="inline-flex min-w-0 max-w-[140px]" aria-label={modelLabel}>
+							{studio && modelParts?.provider ? (
+								<span
+									className="inline-flex items-center gap-1.5 min-w-0 max-w-[260px]"
+									aria-label={modelLabel}
+								>
+									<span data-studio-run-provider>{modelParts.provider}</span>
+									<span className="truncate">{modelParts.model}</span>
+								</span>
+							) : suffixLength ? (
+								<span className="inline-flex min-w-0 max-w-[220px]" aria-label={modelLabel}>
 									<span className="truncate">{modelLabel.slice(0, -suffixLength)}</span>
 									<span className="shrink-0">{modelLabel.slice(-suffixLength)}</span>
 								</span>
 							) : (
-								<span className="max-w-[140px] truncate">{modelLabel}</span>
+								<span className={studio ? 'max-w-[240px] truncate' : 'max-w-[140px] truncate'}>
+									{modelLabel}
+								</span>
 							)}
 						</button>
 						{modelMenuOpen && (
