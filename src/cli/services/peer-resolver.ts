@@ -37,6 +37,7 @@ import {
 import {
 	hostedAgentsEnabled,
 	hostedPointer,
+	hostedTurnTargetRefusal,
 	peerAgentRef,
 } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { AITabRecord, AgentRecord } from '../../shared/maestro-lib/store/records';
@@ -253,6 +254,29 @@ export function findPeerRemote(
 		);
 	}
 	return remote;
+}
+
+/**
+ * Why a hosted agent's turn cannot take the `peer:agent` route of `ref`, or undefined when it can:
+ * outside a hosted turn, or when this host has that peer. Reads the store only, so a peer the host
+ * does not have is refused before anything is spent or dialed. A peer it has but cannot use now
+ * (ambiguous, opted out, down) is not refused here: connecting names that fault and its fix.
+ */
+export function hostedTurnPeerRefusal(
+	ref: string,
+	target: PeerTarget,
+	env: Readonly<Record<string, string | undefined>>,
+	overrides: Partial<Pick<PeerResolverDeps, 'readRemotes' | 'resolveRemoteId'>> = {}
+): string | undefined {
+	const refusal = hostedTurnTargetRefusal(ref, env);
+	if (!refusal) return undefined;
+	try {
+		findPeerRemote(target.peer, overrides);
+		return undefined;
+	} catch (error) {
+		if (!(error instanceof PeerResolveError)) throw error;
+		return error.code === 'unknown-peer' ? refusal : undefined;
+	}
 }
 
 /** Refuse a remote that opted out of Federation: Maestro never dials one. */

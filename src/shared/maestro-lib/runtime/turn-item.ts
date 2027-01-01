@@ -12,6 +12,7 @@ import {
 	type QueuedTurnSettingsWire,
 	type TurnOverrides,
 } from '../client/types';
+import { parseConsultChain, type ConsultChain } from '../../consultBudget';
 import { isRecord } from '../../typeGuards';
 import type { QueueItem } from '../turns/queue';
 
@@ -54,6 +55,8 @@ export interface TurnItem extends QueueItem {
 	byPianola?: string;
 	/** No person typed it (`TurnInput.automated`): it runs without the agent's Nudge Message. */
 	automated?: true;
+	/** The consult chain it was dispatched in (`TurnInput.consultChain`), for the turn's environment. */
+	consultChain?: ConsultChain;
 	/** Its turn began and failed on a provider error, and an automatic retry put it back to run again. */
 	resend?: true;
 }
@@ -70,6 +73,7 @@ export function parseSavedItem(raw: Record<string, unknown>): TurnItem | undefin
 	const string = (key: 'originHost' | 'agentContext' | 'agentNotes' | 'entryId' | 'byPianola') =>
 		typeof raw[key] === 'string' && raw[key] ? { [key]: raw[key] as string } : {};
 	const overrides = normalizeTurnOverrides(raw.overrides);
+	const consultChain = parseConsultChain(raw.consultChain);
 	// Where it was to run is not a wire field, so the wire parser leaves it out. A row that names a
 	// place nobody can read is held: running it anywhere else would be a guess, at the user's cost.
 	const savedRunOn = isRecord(raw.turnSettings) ? raw.turnSettings.runOn : undefined;
@@ -97,6 +101,7 @@ export function parseSavedItem(raw: Record<string, unknown>): TurnItem | undefin
 		...string('entryId'),
 		...string('byPianola'),
 		...(raw.automated === true ? { automated: true } : {}),
+		...(consultChain ? { consultChain } : {}),
 		...(raw.resend === true ? { resend: true } : {}),
 	};
 }

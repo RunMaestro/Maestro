@@ -34,6 +34,7 @@ import type {
 } from '../../types';
 import type { CodexTransport } from '../../codexTransport';
 import type { QueueSteerResult } from '../../chatSteering';
+import type { ConsultChain } from '../../consultBudget';
 import type { GroupChatSteerResult } from '../../groupChatSteering';
 import type { MessagePin } from '../../messagePins';
 import type { SteeringCommandInput, SteeringCommandResult } from '../../autoRunSteeringCommands';
@@ -599,6 +600,12 @@ export interface TurnInput {
 	 * A host that does not know the field ignores it, and adds the nudge.
 	 */
 	automated?: boolean;
+	/**
+	 * The place in a consult chain `maestro-cli dispatch` admitted this message at. The host puts it
+	 * in the turn's environment, so what the agent asks and delegates spends from the same budget. A
+	 * host that does not know the field ignores it.
+	 */
+	consultChain?: ConsultChain;
 	/** P2 (CH-8): images as data URLs. */
 	images?: string[];
 	/**
@@ -1240,7 +1247,7 @@ export interface GroupChatsApi {
 
 export interface ConsultAskInput {
 	/** Place already admitted by the calling CLI, forwarded across hosts. */
-	consultChain?: import('../../consultBudget').ConsultChain;
+	consultChain?: ConsultChain;
 	/** The agent to ask. */
 	targetAgentId: string;
 	/** A self-contained question: no transcript is forwarded unless `withContext`. */

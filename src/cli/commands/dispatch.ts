@@ -50,6 +50,7 @@ import {
 	peerErrorCode,
 	resolvePeerAgent,
 	liftedPeerTarget,
+	hostedTurnPeerRefusal,
 	routeAgentTarget,
 	type PeerTarget,
 } from '../services/peer-resolver';
@@ -612,8 +613,7 @@ export async function runDispatch(
 
 	const route = routeAgentTarget(agentIdArg);
 	if (route.kind === 'peer') {
-		// A hosted agent's turn cannot reach back to a conductor's machine.
-		const offHost = hostedTurnTargetRefusal(agentIdArg, process.env);
+		const offHost = hostedTurnPeerRefusal(agentIdArg, route.target, process.env);
 		if (offHost) return { success: false, error: offHost, code: TARGET_OFF_HOST_CODE };
 		if (options.unlessAutoDrive) {
 			return {
@@ -1151,13 +1151,16 @@ async function runPeerDispatch(
 		};
 	}
 
-	// A peer dispatch spends from this machine's chain like a local one. The chain id is not
-	// forwarded: the host keeps its own budget ledger.
+	// A peer dispatch spends from this machine's chain like a local one, and the chain travels with
+	// the prompt. The host counts it in its own ledger, so work handed back and forth between two
+	// hosts stays in one chain and stops at the budget of each.
+	let chain: { consultChain?: ConsultChain } = {};
 	if (!options.skipConsultBudget) {
 		const admission = admitCliConsult();
 		if (!admission.allowed) {
 			return { success: false, error: admission.message, code: admission.code, peer: target.peer };
 		}
+		chain = { consultChain: admission.chain };
 	}
 
 	let resolved;
@@ -1171,7 +1174,7 @@ async function runPeerDispatch(
 	const background = resolveBackgroundFlag(options, 'dispatch-new-tab');
 	// The host stamps the turn's History entry with this machine, so the shared History names
 	// whose work it was. A desktop ignores the field.
-	const origin = { originHost: os.hostname() };
+	const origin = { originHost: os.hostname(), ...chain };
 	try {
 		const response = queue
 			? await runQueueDispatch(withBridge, agent.id, message, options, background, {}, {}, origin)

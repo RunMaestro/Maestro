@@ -35,6 +35,7 @@ import { exitIfMaestroNotRunning } from '../services/session-command';
 import {
 	PeerResolveError,
 	peerErrorCode,
+	hostedTurnPeerRefusal,
 	liftedPeerTarget,
 	routeAgentTarget,
 	withPeerAgent,
@@ -165,7 +166,8 @@ export async function ask(agentId: string, question: string, options: AskOptions
 				}
 			: {};
 		// A peer consult spends from this machine's chain like a local one, once the
-		// asker resolved. The chain id is not forwarded: the host keeps its own ledger.
+		// asker resolved, and the chain travels with the question. The host counts it in its own
+		// ledger, so two hosts that keep asking each other stay in one chain and stop at its budget.
 		const peerAdmission = admitCliConsult();
 		if (!peerAdmission.allowed) {
 			fail(peerAdmission.message, { code: peerAdmission.code });
@@ -173,9 +175,16 @@ export async function ask(agentId: string, question: string, options: AskOptions
 		}
 		try {
 			await withPeerAgent(target, ({ agent, peer, withBridge }) =>
-				consult(withBridge, agent.id, question, askerFields, peerTimeoutMs, options, fail, {
-					peer,
-				})
+				consult(
+					withBridge,
+					agent.id,
+					question,
+					{ ...askerFields, consultChain: peerAdmission.chain },
+					peerTimeoutMs,
+					options,
+					fail,
+					{ peer }
+				)
 			);
 		} catch (error) {
 			if (!(error instanceof PeerResolveError)) throw error;
@@ -189,8 +198,7 @@ export async function ask(agentId: string, question: string, options: AskOptions
 
 	const route = routeAgentTarget(agentId);
 	if (route.kind === 'peer') {
-		// A hosted agent's turn cannot reach back to a conductor's machine.
-		const offHost = hostedTurnTargetRefusal(agentId, process.env);
+		const offHost = hostedTurnPeerRefusal(agentId, route.target, process.env);
 		if (offHost) {
 			fail(offHost, { code: TARGET_OFF_HOST_CODE });
 			return;

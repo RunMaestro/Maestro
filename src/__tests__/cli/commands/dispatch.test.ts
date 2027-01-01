@@ -45,6 +45,10 @@ vi.mock('../../../cli/services/storage', () => ({
 	readLiveSessions: vi.fn(() => []),
 	readGroups: vi.fn(() => []),
 	readSettings: vi.fn(() => ({})),
+	readSshRemotes: vi.fn(() => []),
+	resolveSshRemoteId: vi.fn((ref: string) => {
+		throw new Error(`SSH remote not found: ${ref}`);
+	}),
 }));
 
 // The consult budget is a file under the Maestro data directory. The real rule
@@ -65,6 +69,7 @@ import {
 	readLiveSessions,
 	readGroups,
 	readSettings,
+	readSshRemotes,
 } from '../../../cli/services/storage';
 import { admitCliConsult } from '../../../cli/services/consult-budget-guard';
 import { CONSULT_BUDGET_EXHAUSTED_CODE } from '../../../shared/consultBudget';
@@ -107,6 +112,75 @@ describe('dispatch command', () => {
 		const peer = await runDispatch('laptop-box:agent-1', 'Hello', {});
 		expect(peer).toMatchObject({ success: false, code: 'TARGET_OFF_HOST' });
 		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(resolvePeerAgent).not.toHaveBeenCalled();
+		expect(admitCliConsult).not.toHaveBeenCalled();
+	});
+
+	describe("a hosted agent's turn and a peer its host has", () => {
+		beforeEach(() => {
+			process.env[HOSTED_TURN_ENV_VAR] = '1';
+			vi.mocked(resolveAgentId).mockImplementation(() => {
+				throw new Error('Agent not found');
+			});
+			vi.mocked(readSshRemotes).mockReturnValue([{ id: 'r1', name: 'laptop-box' } as never]);
+		});
+		afterEach(() => {
+			vi.mocked(readSshRemotes).mockReturnValue([]);
+		});
+
+		/** The peer's host, answering on a bridge this test reads. */
+		function peerHost() {
+			const sendCommand = vi.fn().mockResolvedValue({ success: true, tabId: 'tab-9' });
+			vi.mocked(resolvePeerAgent).mockResolvedValue({
+				agent: { id: 'agent-1' },
+				peer: 'laptop-box',
+				withBridge: (action: (client: unknown) => Promise<unknown>) => action({ sendCommand }),
+				release: vi.fn(async () => undefined),
+			} as never);
+			return sendCommand;
+		}
+
+		it.each([
+			['the active tab', {}, 'send_command'],
+			['a new tab', { newTab: true }, 'new_ai_tab_with_prompt'],
+			['the queue', { queue: true }, 'enqueue_command'],
+		])('dispatches to %s there, in the chain it spent from', async (_label, options, type) => {
+			const sendCommand = peerHost();
+			const result = await runDispatch('laptop-box:agent-1', 'Hello', options);
+			expect(result).toMatchObject({ success: true, tabId: 'tab-9', peer: 'laptop-box' });
+			expect(admitCliConsult).toHaveBeenCalledTimes(1);
+			// Without the chain the other host would start a fresh budget, and two hosts could hand
+			// work back and forth without end.
+			expect(sendCommand.mock.calls[0][0]).toMatchObject({ type, consultChain: TARGET_CHAIN });
+		});
+
+		it('sends nothing once the budget is spent', async () => {
+			vi.mocked(admitCliConsult).mockReturnValue({
+				allowed: false,
+				message: 'spent',
+				code: CONSULT_BUDGET_EXHAUSTED_CODE,
+			} as never);
+			const result = await runDispatch('laptop-box:agent-1', 'Hello', { newTab: true });
+			expect(result).toMatchObject({ success: false, code: CONSULT_BUDGET_EXHAUSTED_CODE });
+			expect(resolvePeerAgent).not.toHaveBeenCalled();
+		});
+
+		it('still refuses a completion callback, which the peer cannot deliver', async () => {
+			const result = await runDispatch('laptop-box:agent-1', 'Hello', {
+				newTab: true,
+				notifyOnComplete: 'me',
+			});
+			expect(result).toMatchObject({ success: false, code: 'INVALID_OPTIONS' });
+			expect(resolvePeerAgent).not.toHaveBeenCalled();
+		});
+
+		it('reports a peer that is down as that, not as off the host', async () => {
+			vi.mocked(resolvePeerAgent).mockRejectedValue(
+				new PeerResolveError('host-down', 'No host is running.', ExitCode.NotRunning, 'laptop-box')
+			);
+			const result = await runDispatch('laptop-box:agent-1', 'Hello', {});
+			expect(result).toMatchObject({ success: false, code: 'PEER_HOST_DOWN', peer: 'laptop-box' });
+		});
 	});
 
 	describe('--unless-auto-drive', () => {

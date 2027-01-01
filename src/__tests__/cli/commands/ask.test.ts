@@ -26,6 +26,10 @@ vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn(),
 	getSessionById: vi.fn(() => undefined),
 	readSettings: vi.fn(() => ({})),
+	readSshRemotes: vi.fn(() => []),
+	resolveSshRemoteId: vi.fn((ref: string) => {
+		throw new Error(`SSH remote not found: ${ref}`);
+	}),
 }));
 
 // The consult budget is a file under the Maestro data directory. The real rule
@@ -63,7 +67,12 @@ vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => {
 
 import { ask } from '../../../cli/commands/ask';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
-import { getSessionById, readSettings, resolveAgentId } from '../../../cli/services/storage';
+import {
+	getSessionById,
+	readSettings,
+	readSshRemotes,
+	resolveAgentId,
+} from '../../../cli/services/storage';
 import { admitCliConsult } from '../../../cli/services/consult-budget-guard';
 import { CONSULT_BUDGET_EXHAUSTED_CODE } from '../../../shared/consultBudget';
 import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
@@ -220,7 +229,33 @@ describe('ask command', () => {
 		expect(sendCommand).not.toHaveBeenCalled();
 	});
 
-	it("refuses a peer:agent route from a hosted agent's turn before dialing anything", async () => {
+	it("asks an agent on a peer the host has from a hosted agent's turn, in the chain it spent from", async () => {
+		process.env[HOSTED_TURN_ENV_VAR] = '1';
+		vi.mocked(resolveAgentId).mockImplementation(() => {
+			throw new Error('Agent not found');
+		});
+		vi.mocked(readSshRemotes).mockReturnValueOnce([{ id: 'r1', name: 'laptop-box' } as never]);
+		const peerSend = vi
+			.fn()
+			.mockResolvedValue({ type: 'cross_agent_ask_result', success: true, answer: 'in main' });
+		peerBridge.sendCommand = peerSend;
+		try {
+			await ask('laptop-box:agent-1', 'Where is the gate?', { json: true });
+		} finally {
+			peerBridge.sendCommand = null;
+		}
+		expect(spies.getJsonOutput()).toMatchObject({
+			success: true,
+			answer: 'in main',
+			peer: 'laptop-box',
+		});
+		expect(admitCliConsult).toHaveBeenCalledTimes(1);
+		// Without the chain the other host would start a fresh budget, and two hosts could ask each
+		// other without end.
+		expect(peerSend.mock.calls[0][0]).toMatchObject({ consultChain: TARGET_CHAIN });
+	});
+
+	it("refuses a peer the host does not have from a hosted agent's turn, before dialing anything", async () => {
 		process.env[HOSTED_TURN_ENV_VAR] = '1';
 		// No local agent by that name, so the target routes to a peer.
 		vi.mocked(resolveAgentId).mockImplementation(() => {
@@ -229,6 +264,7 @@ describe('ask command', () => {
 		await ask('laptop-box:agent-1', 'q', { json: true });
 		const output = JSON.parse(spies.consoleSpy.mock.calls[0][0]);
 		expect(output.code).toBe('TARGET_OFF_HOST');
+		expect(admitCliConsult).not.toHaveBeenCalled();
 	});
 
 	// The Maestro system prompt tells every agent to pass `--from`: it names the asker on the host

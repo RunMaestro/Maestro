@@ -2093,6 +2093,32 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 				expect(sentPrompt(0)).toContain('BACKEND IS CONSULTING');
 			});
 
+			it('runs a dispatched message in its consult chain, also after it waited and merged', async () => {
+				const consultChain = { chainId: '11111111-1111-4111-8111-111111111111', depth: 1 };
+				const chainEnv = {
+					MAESTRO_CONSULT_CHAIN: consultChain.chainId,
+					MAESTRO_CONSULT_DEPTH: '1',
+				};
+				const runtime = await start();
+				const sent = watch(runtime);
+				value(await runtime.turns.send('a1', 't1', { text: 'now', consultChain }));
+				await sent.outcome();
+				expect(launched[0].launch.maestroEnvVars).toMatchObject(chainEnv);
+
+				const waited = watch(runtime);
+				const typed = value(await runtime.turns.send('a1', 't1', { text: 'mine', held: true }));
+				const held = value(
+					await runtime.turns.send('a1', 't1', { text: 'later', held: true, consultChain })
+				);
+				if (typed.status !== 'queued' || held.status !== 'queued') {
+					throw new Error('expected queued');
+				}
+				expect(value(await runtime.turns.queue.merge('a1', held.itemId)).merged).toBe(true);
+				value(await runtime.turns.queue.setPaused('a1', typed.itemId, false));
+				await waited.outcome();
+				expect(launched[1].launch.maestroEnvVars).toMatchObject(chainEnv);
+			});
+
 			it('keeps the nudge off a dispatched message, sent at once or after it waited', async () => {
 				const runtime = await start();
 				value(await runtime.agents.update('a1', { nudgeMessage: 'BE BRIEF' }));
@@ -2722,7 +2748,8 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			const turn = watch(first);
 			value(await first.turns.send('a1', 't1', { text: 'running' }));
 			await turn.started();
-			value(await first.turns.send('a1', 't1', { text: 'waiting' }));
+			const consultChain = { chainId: '11111111-1111-4111-8111-111111111111', depth: 1 };
+			value(await first.turns.send('a1', 't1', { text: 'waiting', consultChain }));
 			value(await first.turns.send('a1', 't2', { text: 'held', held: true }));
 
 			hold = false;
@@ -2731,6 +2758,10 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 				async () => expect(await sentTexts(second)).toEqual(['running', 'waiting']),
 				POLL
 			);
+			// Still counted in the chain it was dispatched in.
+			expect(launched.at(-1)?.launch.maestroEnvVars).toMatchObject({
+				MAESTRO_CONSULT_CHAIN: consultChain.chainId,
+			});
 
 			expect(launched).toHaveLength(2);
 			expect(await queued(second)).toEqual([{ tabId: 't2', text: 'held', paused: true }]);

@@ -2503,6 +2503,7 @@ class WsMaestroClient implements MaestroClient {
 		message.hostedTurn = true;
 		if (input.held === true) message.held = true;
 		if (input.automated === true) message.automated = true;
+		if (input.consultChain) message.consultChain = input.consultChain;
 		if (input.agentContext || input.agentNotes) {
 			// A host too old to take the two fields would drop them, and the turn would answer
 			// without a consult's replies. It gets them in the message instead, as an SSH turn's
