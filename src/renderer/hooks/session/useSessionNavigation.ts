@@ -15,6 +15,8 @@ export interface UseSessionNavigationDeps {
 	navigateBack: (canUse?: NavEntryUsable) => NavHistoryEntry | null;
 	/** Function from useNavigationHistory to navigate forward */
 	navigateForward: (canUse?: NavEntryUsable) => NavHistoryEntry | null;
+	/** Recomputes Back/Forward availability against live sessions/tabs/group chats */
+	syncNavAvailability?: (canUse?: NavEntryUsable) => void;
 	/** Session state setter (setActiveSessionIdInternal in App.tsx) */
 	setActiveSessionId: (id: string) => void;
 	/** Session list state setter */
@@ -57,6 +59,7 @@ export function useSessionNavigation(deps: UseSessionNavigationDeps): UseSession
 	const {
 		navigateBack,
 		navigateForward,
+		syncNavAvailability,
 		setActiveSessionId,
 		setSessions,
 		cyclePositionRef,
@@ -163,6 +166,20 @@ export function useSessionNavigation(deps: UseSessionNavigationDeps): UseSession
 			useNavHistoryStore.getState().registerHandlers(null, null);
 		};
 	}, [handleNavBack, handleNavForward]);
+
+	// Keep Back/Forward availability in sync with live sessions, tabs, and group
+	// chats so closing the only remaining destination disables the button right away.
+	useEffect(() => {
+		if (!syncNavAvailability) return;
+		const refresh = () => syncNavAvailability(canUseEntry);
+		refresh();
+		const unsubSessions = useSessionStore.subscribe(refresh);
+		const unsubGroupChats = useGroupChatStore.subscribe(refresh);
+		return () => {
+			unsubSessions();
+			unsubGroupChats();
+		};
+	}, [syncNavAvailability, canUseEntry]);
 
 	return {
 		handleNavBack,
