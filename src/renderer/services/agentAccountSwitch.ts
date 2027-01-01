@@ -165,31 +165,37 @@ function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): S
 
 /**
  * A save that failed after the live account moved to `accountKey` while the
- * agent was blocked by the outage that started at `outageStartedAt`. The live
- * session keeps the new account, so the retry finds it already live and takes
- * the `unchanged` path; that retry releases the agent only for that same outage.
+ * agent was blocked by the rejection at `blockedAt`. The live session keeps the
+ * new account, so the retry finds it already live and takes the `unchanged`
+ * path; that retry releases the agent only while that is its latest rejection.
  */
 interface UnsavedAccountMove {
 	accountKey: string;
-	outageStartedAt: number;
+	blockedAt: number;
 }
 const unsavedAccountMoves = new Map<string, UnsavedAccountMove>();
 
-/** When the auth outage that currently holds this agent started, or null when none does. */
-function heldSince(sessionId: string): number | null {
+/**
+ * When the login was rejected that blocks this agent now, or null when nothing
+ * blocks it. Per agent, not per outage: a rejection by the new account can join
+ * an outage that is still open. A login the user started has no rejection, so
+ * its own start stands in.
+ */
+function blockedSince(sessionId: string): number | null {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) return null;
 	const outage = useAuthOutageStore.getState().outages[providerKeyForSession(session)];
-	return outage?.blocked.some((b) => b.sessionId === sessionId) ? outage.startedAt : null;
+	const agent = outage?.blocked.find((b) => b.sessionId === sessionId);
+	return agent ? (agent.lastFailureAt ?? outage.startedAt) : null;
 }
 
 /**
- * `repairedOutage` is the start of the outage that held the agent on the account it left.
- * Null when none did, or when the effective account did not change.
+ * `repairedBlock` is when the account being left was rejected (see `blockedSince`).
+ * Null when nothing blocked the agent, or when the effective account did not change.
  * `accountKey` is the account the agent ends on, set only for a successful move.
  */
 type MoveResult = SwitchAgentAccountResult & {
-	repairedOutage?: number | null;
+	repairedBlock?: number | null;
 	accountKey?: string;
 };
 
@@ -218,18 +224,18 @@ export async function switchAgentAccount(
 	} finally {
 		endSwitch();
 	}
-	const { repairedOutage, accountKey, ...result } = moved;
+	const { repairedBlock, accountKey, ...result } = moved;
 	if (!result.ok) return result;
 	unsavedAccountMoves.delete(sessionId);
 	// A pending recovery counts only for the account it was saved for. A same-account
 	// write (including the default account) still presents the login that was rejected,
 	// so it repairs nothing and the agent stays blocked.
 	const repaired =
-		repairedOutage ?? (pending?.accountKey === accountKey ? pending?.outageStartedAt : null);
-	// Only while that same outage still holds the agent: the new account can reject a
-	// turn while the save is pending, and that failure is not one the switch repaired.
+		repairedBlock ?? (pending?.accountKey === accountKey ? pending?.blockedAt : null);
+	// Only while that is still the agent's latest rejection: the new account can reject
+	// a turn while the save is pending, and that failure is not one the switch repaired.
 	// After the hold ends, so the replayed turn is not one the switch keeps back.
-	if (repaired != null && heldSince(sessionId) === repaired) releaseSwitchedAgent(sessionId);
+	if (repaired != null && blockedSince(sessionId) === repaired) releaseSwitchedAgent(sessionId);
 	return result;
 }
 
@@ -326,10 +332,10 @@ async function moveAgentToAccount(
 		}
 	}
 
-	// Read before the account changes: an outage that starts during the save below was
-	// raised by the new account. A default-account write that moves nothing keeps the
-	// rejected login, so it repairs no outage.
-	const repairedOutage = fromAccountKey !== target ? heldSince(sessionId) : null;
+	// Read before the account changes: a rejection during the save below comes from the
+	// new account. A default-account write that moves nothing keeps the rejected login,
+	// so it repairs nothing.
+	const repairedBlock = fromAccountKey !== target ? blockedSince(sessionId) : null;
 
 	updateSessionWith(sessionId, (s) => {
 		// The new account decides its key outright, including the default account.
@@ -365,15 +371,15 @@ async function moveAgentToAccount(
 
 	const saveError = await saveAgentRecord(sessionId);
 	if (saveError) {
-		if (repairedOutage !== null && heldSince(sessionId) === repairedOutage) {
-			unsavedAccountMoves.set(sessionId, { accountKey: target, outageStartedAt: repairedOutage });
+		if (repairedBlock !== null && blockedSince(sessionId) === repairedBlock) {
+			unsavedAccountMoves.set(sessionId, { accountKey: target, blockedAt: repairedBlock });
 		}
 		return { ok: false, error: saveError };
 	}
 	return {
 		ok: true,
 		missingConversations: missing.size,
-		repairedOutage,
+		repairedBlock,
 		accountKey: target,
 	};
 }

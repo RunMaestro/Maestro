@@ -45,6 +45,13 @@ export interface BlockedAgent {
 	 * replayed. Empty for a Cue pipeline failure, which owns no AI tab.
 	 */
 	tabIds: string[];
+	/**
+	 * Epoch ms of this agent's latest rejection. Absent while only a login the
+	 * user started holds it. An outage outlives its first failure, so its
+	 * `startedAt` cannot tell an agent's old rejection from a newer one that
+	 * joined; an account switch has to know which one it repaired.
+	 */
+	lastFailureAt?: number;
 }
 
 export interface AuthOutage {
@@ -160,6 +167,18 @@ function withBlockedTab(
 	);
 }
 
+/** Add a rejection to the roster: the tab it cost, and when the agent was last rejected. */
+function withFailure(
+	blocked: BlockedAgent[],
+	sessionId: string,
+	tabId: string | undefined,
+	failedAt: number
+): BlockedAgent[] {
+	return withBlockedTab(blocked, sessionId, tabId).map((b) =>
+		b.sessionId === sessionId ? { ...b, lastFailureAt: failedAt } : b
+	);
+}
+
 /**
  * Record that an agent is blocked on expired credentials.
  *
@@ -182,28 +201,27 @@ export function reportAuthFailure({
 
 	const key = providerKeyForSession(session);
 	const existing = useAuthOutageStore.getState().outages[key];
+	const failedAt = Date.now();
 
 	if (existing) {
 		// Already prompting for this provider. Joining is not a no-op: this agent
 		// has to be on the roster or its queued work is never resumed.
-		const blocked = withBlockedTab(existing.blocked, sessionId, tabId);
-		if (blocked !== existing.blocked || existing.initiatedBy === 'user') {
-			useAuthOutageStore.getState().setOutage(key, {
-				...existing,
-				blocked,
-				// A failure landing on a login the user started by hand turns it into
-				// a recovery flow, and the message is the first real evidence of what
-				// went wrong (a manual start has none).
-				message: existing.message || message,
-				fromPipeline: existing.fromPipeline || !!fromPipeline,
-				initiatedBy: 'failure',
-			});
-			logger.info('[auth-outage] Agent joined an existing provider outage', undefined, {
-				providerKey: key,
-				sessionId,
-				blockedAgents: blocked.length,
-			});
-		}
+		const blocked = withFailure(existing.blocked, sessionId, tabId, failedAt);
+		useAuthOutageStore.getState().setOutage(key, {
+			...existing,
+			blocked,
+			// A failure landing on a login the user started by hand turns it into
+			// a recovery flow, and the message is the first real evidence of what
+			// went wrong (a manual start has none).
+			message: existing.message || message,
+			fromPipeline: existing.fromPipeline || !!fromPipeline,
+			initiatedBy: 'failure',
+		});
+		logger.info('[auth-outage] Agent joined an existing provider outage', undefined, {
+			providerKey: key,
+			sessionId,
+			blockedAgents: blocked.length,
+		});
 		return { opened: false, providerKey: key };
 	}
 
@@ -216,8 +234,8 @@ export function reportAuthFailure({
 		toolType: session.toolType,
 		sshRemoteId: sshRemoteId ?? undefined,
 		message,
-		startedAt: Date.now(),
-		blocked: withBlockedTab([], sessionId, tabId),
+		startedAt: failedAt,
+		blocked: withFailure([], sessionId, tabId, failedAt),
 		fromPipeline: !!fromPipeline,
 		initiatedBy: 'failure',
 	});

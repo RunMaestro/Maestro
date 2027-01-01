@@ -17,6 +17,7 @@ import { updateSessionWith, useSessionStore } from '../../../renderer/stores/ses
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useRetryStore, type RetryEntry } from '../../../renderer/stores/retryStore';
 import {
+	noteBlockedTabDispatched,
 	reportAuthFailure,
 	resolveAuthOutage,
 	useAuthOutageStore,
@@ -329,6 +330,51 @@ describe('switchAgentAccount', () => {
 				expect(outage()).toMatchObject({ startedAt: 2_000, message: 'B rejected' });
 			}
 		);
+
+		// The old outage never closed, so the new rejection joins it and the outage
+		// keeps its first start time.
+		describe('and the old outage is still open', () => {
+			/** Another client sends the failed message again, now on B. */
+			function resend(rejected: boolean): void {
+				noteBlockedTabDispatched('s1', 't1');
+				now.mockReturnValue(2_000);
+				if (rejected) reportAuthFailure({ sessionId: 's1', message: 'B rejected', tabId: 't1' });
+			}
+
+			beforeEach(() => {
+				seed();
+				reportAuthFailure({ sessionId: 's1', message: 'A expired', tabId: 't1' });
+			});
+
+			it.each([true, false])('keeps the agent blocked when the save returns %s', async (saved) => {
+				vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(async () => {
+					resend(true);
+					return saved;
+				});
+				await switchAgentAccount('s1', `${HOME}/.claude-b`);
+				if (!saved) await switchAgentAccount('s1', `${HOME}/.claude-b`);
+				expect(outage()?.blocked).toEqual([
+					{ sessionId: 's1', tabIds: ['t1'], lastFailureAt: 2_000 },
+				]);
+			});
+
+			it('keeps the agent blocked when B rejects it between a failed save and the retry', async () => {
+				vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+				await switchAgentAccount('s1', `${HOME}/.claude-b`);
+				resend(true);
+				await switchAgentAccount('s1', `${HOME}/.claude-b`);
+				expect(outage()?.blocked).toHaveLength(1);
+			});
+
+			it('still releases the agent when the new turn is not rejected', async () => {
+				vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(async () => {
+					resend(false);
+					return true;
+				});
+				await switchAgentAccount('s1', `${HOME}/.claude-b`);
+				expect(outage()).toBeUndefined();
+			});
+		});
 	});
 
 	it('refuses an agent that bills an API key', async () => {
