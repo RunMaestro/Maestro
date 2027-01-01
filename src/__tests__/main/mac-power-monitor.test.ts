@@ -103,6 +103,22 @@ describe('createMacPowerMonitor', () => {
 		expect(monitor.isOnBatteryPower()).toBe(true);
 	});
 
+	it('keeps the reading made after a wake when one from before the sleep comes in late', async () => {
+		const monitor = createMacPowerMonitor(electron);
+		monitor.isOnBatteryPower();
+		vi.advanceTimersByTime(40_000);
+		let finish = (_: { stdout: string; stderr: string; exitCode: number }) => {};
+		exec.async.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+		monitor.isOnBatteryPower();
+
+		exec.output = ON_BATTERY;
+		vi.setSystemTime(Date.now() + 60 * 60_000);
+		expect(monitor.isOnBatteryPower()).toBe(true);
+		finish({ stdout: ON_AC, stderr: '', exitCode: 0 });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(monitor.isOnBatteryPower()).toBe(true);
+	});
+
 	it('lets Cue count an unplug that lasts, and the plug-in after it', async () => {
 		installPowerSource(createMacPowerMonitor(electron));
 		const changes: string[] = [];

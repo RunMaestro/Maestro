@@ -59,10 +59,13 @@ export function createMacPowerMonitor(electron: PowerSourceMonitorLike): PowerSo
 	async function renew(): Promise<void> {
 		if (renewing) return;
 		renewing = true;
+		const replaces = readAt;
 		const { stdout } = await execFileNoThrow(PMSET, PMSET_ARGS, undefined, {
 			timeout: PMSET_TIMEOUT_MS,
 		});
 		renewing = false;
+		// A newer reading was taken while this one ran, as after a sleep: that one counts.
+		if (readAt !== replaces) return;
 		const before = onBattery;
 		store(stdout);
 		if (onBattery === before) return;
