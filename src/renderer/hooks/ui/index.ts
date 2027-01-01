@@ -85,6 +85,7 @@ export type { UseThemeStylesDeps, UseThemeStylesReturn, ThemeColors } from './us
 
 // Context menu viewport positioning
 export { useContextMenuPosition } from './useContextMenuPosition';
+export { useTranscriptSelectionMenu } from './useTranscriptSelectionMenu';
 
 // Portaled dropdown positioning beneath an anchor element
 export { useAnchoredMenuPosition } from './useAnchoredMenuPosition';

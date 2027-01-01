@@ -5,7 +5,6 @@ import React, {
 	useLayoutEffect,
 	forwardRef,
 	useCallback,
-	useState,
 	memo,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -20,13 +19,9 @@ import { jumpToMessageEdge, isTextInputTarget } from '../../utils/messageScrollN
 import { QueuedItemsList } from '../QueuedItemsList';
 import { SaveMarkdownModal } from '../SaveMarkdownModal';
 import { Spinner } from '../ui/Spinner';
-import {
-	TerminalSelectionContextMenu,
-	type TerminalSelectionContextMenuState,
-} from '../TerminalSelectionContextMenu';
-import { resolveImageFromEvent } from '../ImageContextMenuHost';
-import { isEditingTextTarget } from '../../utils/editableTarget';
-import { appendQuoteToDraft } from '../../utils/quoteSelection';
+import { TerminalSelectionContextMenu } from '../TerminalSelectionContextMenu';
+import { useTranscriptSelectionMenu } from '../../hooks/ui/useTranscriptSelectionMenu';
+import { appendQuoteToDraft, focusComposerAfterQuote } from '../../utils/quoteSelection';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { generateTerminalProseStyles } from '../../utils/markdownConfig';
 import { safeClipboardWrite } from '../../utils/clipboard';
@@ -141,40 +136,11 @@ export const TerminalOutput = memo(
 		}, []);
 
 		// Right-click on selected transcript text: Quote in Message / Copy (issue #1663).
-		const [selectionMenu, setSelectionMenu] = useState<TerminalSelectionContextMenuState | null>(
-			null
-		);
-		const closeSelectionMenu = useCallback(() => setSelectionMenu(null), []);
-
-		const handleTranscriptContextMenu = useCallback((e: React.MouseEvent) => {
-			// A link or image menu already claimed this right-click, or it landed in a
-			// text field (the native cut/copy/paste + spellcheck menu owns those).
-			if (e.defaultPrevented || isEditingTextTarget(e.target)) return;
-			if (resolveImageFromEvent(e.nativeEvent)) return;
-			const selection = window.getSelection();
-			const text = selection?.toString() ?? '';
-			if (!selection || selection.isCollapsed || !text.trim()) return;
-			const container = scrollContainerRef.current;
-			if (
-				!container ||
-				!selection.anchorNode ||
-				!selection.focusNode ||
-				!container.contains(selection.anchorNode) ||
-				!container.contains(selection.focusNode)
-			) {
-				return;
-			}
-			// Only when the click lands on the highlighted text itself, so a stale
-			// selection elsewhere in the transcript is not what gets quoted.
-			const target = e.target as Node;
-			let onSelection = false;
-			for (let i = 0; i < selection.rangeCount && !onSelection; i++) {
-				onSelection = selection.getRangeAt(i).intersectsNode(target);
-			}
-			if (!onSelection) return;
-			e.preventDefault();
-			setSelectionMenu({ x: e.clientX, y: e.clientY, selection: text });
-		}, []);
+		const {
+			selectionMenu,
+			closeSelectionMenu,
+			handleContextMenu: handleTranscriptContextMenu,
+		} = useTranscriptSelectionMenu(scrollContainerRef);
 
 		// Append the passage to the composer as a Markdown quote and park the caret
 		// on the blank line below it, ready for the comment about that passage.
@@ -185,16 +151,7 @@ export const TerminalOutput = memo(
 				// A quote is prose for the agent, never a shell command line.
 				if (composer.aiCommandMode !== 'off') composer.setAiCommandMode('off');
 				composer.setAiValue((prev) => appendQuoteToDraft(prev, text));
-				window.getSelection()?.removeAllRanges();
-				// Wait a frame so the controlled textarea has rendered the new value.
-				requestAnimationFrame(() => {
-					const input = inputRef.current;
-					if (!input) return;
-					input.focus();
-					const end = input.value.length;
-					input.setSelectionRange(end, end);
-					input.scrollTop = input.scrollHeight;
-				});
+				focusComposerAfterQuote(() => inputRef.current);
 			},
 			[inputRef]
 		);
