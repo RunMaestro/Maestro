@@ -107,6 +107,15 @@ describe('useQuitWhenIdle', () => {
 		expect(setQuitQueueHold).toHaveBeenLastCalledWith(false);
 	});
 
+	it('holds its queues again when it reloads while the held quit saves', async () => {
+		window.maestro.app.getQuitQueueHold = vi.fn().mockResolvedValue(true);
+		renderHook(() => useQuitWhenIdle());
+
+		// A hold left over from a lost quit goes; main keeps one whose quit already saves.
+		expect(setQuitQueueHold).toHaveBeenCalledWith(false);
+		await vi.waitFor(() => expect(isQueueHeldForQuit()).toBe(true), { interval: 5 });
+	});
+
 	it('only asks the window that armed the quit when another window cancels', () => {
 		const { applyQueueHold, cancel } = useQuitWhenIdleStore.getState();
 		applyQueueHold(true);

@@ -386,6 +386,10 @@ describe('app-lifecycle/quit-handler', () => {
 			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } });
 			setHold({ sender: { id: 2 } }, false);
 			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+
+			// Nor for the owner, which asks for it when it reloads during the save.
+			setHold({ sender: { id: 1 } }, false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
 		});
 	});
 

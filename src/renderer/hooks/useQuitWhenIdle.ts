@@ -41,13 +41,13 @@ export function useQuitWhenIdle(): void {
 	const isLifecycleOwner = useIsLifecycleOwner();
 
 	// Follow the hold another window sets. The main window arms the quit, so a hold
-	// still set when it loads is left over from a reload that lost the quit.
+	// still set when it loads is left over from a reload that lost the quit. Main
+	// refuses that release while the quit saves, so every window then reads the hold.
 	useEffect(() => {
 		const { applyQueueHold } = useQuitWhenIdleStore.getState();
 		const unsubscribe = window.maestro?.app?.onQuitQueueHold?.(applyQueueHold);
-		if (isLifecycleOwner) {
-			if (!isQueueHeldForQuit()) window.maestro?.app?.setQuitQueueHold?.(false);
-		} else {
+		if (!isQueueHeldForQuit()) {
+			if (isLifecycleOwner) window.maestro?.app?.setQuitQueueHold?.(false);
 			void window.maestro?.app?.getQuitQueueHold?.().then((held) => {
 				if (held) applyQueueHold(true);
 			});

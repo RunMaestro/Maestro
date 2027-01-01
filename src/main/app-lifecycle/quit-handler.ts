@@ -649,14 +649,15 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			ipcMain.handle('app:getQuitQueueHold', (): boolean => queueHeldForQuit);
 			ipcMain.on('app:setQuitQueueHold', (event, held: unknown) => {
 				if (queueHeldForQuit === (held === true)) return;
+				// No release once the quit saves, not even for an owner that reloaded: the
+				// save deadline still quits.
+				if (queueHeldForQuit && (state.isSavingForQuit || state.quitConfirmed)) return;
 				const windows = (getWindowRegistry?.()?.getAppWindows() ?? []).filter(({ browserWindow }) =>
 					isWebContentsAvailable(browserWindow)
 				);
 				// With the owner gone, the window that asked for the release gets it back, too.
 				const fromOwner = !queueHeldForQuit || event.sender.id === queueHoldOwnerId;
 				if (!fromOwner) {
-					// Also with the owner gone: the save deadline still quits.
-					if (state.isSavingForQuit || state.quitConfirmed) return;
 					const owner = windows.find((w) => w.browserWindow.webContents.id === queueHoldOwnerId);
 					if (owner) {
 						owner.browserWindow.webContents.send('app:quitQueueHold', false);
