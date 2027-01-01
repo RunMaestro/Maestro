@@ -164,7 +164,7 @@ describe('findHostSignIns', () => {
 	const answer = (stdout: string) => ({ exitCode: 0, stderr: '', stdout });
 	const scriptOf = (call: unknown[]) => (call[1] as { args: string[] }).args.join(' ');
 
-	it('turns on what is signed in, and leaves out what is not', async () => {
+	it('turns on every account set up on a host, signed in or not', async () => {
 		mocks.exec.mockImplementation(async (host: { id: string }, spawn: { args: string[] }) => {
 			if (host.id === 'two') return { exitCode: 255, stderr: 'Connection refused', stdout: '' };
 			return spawn.args.join(' ').includes('@@maestro-account')
@@ -174,8 +174,8 @@ describe('findHostSignIns', () => {
 					);
 		});
 		const search = await findHostSignIns();
-		expect(search.targets).toEqual([target('one')]);
-		expect(search.statuses.map((status) => status.state)).toEqual(['signed-in']);
+		expect(search.targets).toEqual([target('one'), target('one', '.claude-work')]);
+		expect(search.statuses.map((status) => status.state)).toEqual(['signed-in', 'signed-out']);
 		expect(search.unanswered).toEqual([
 			{ remoteId: 'two', problem: expect.stringContaining('Connection refused') },
 		]);
