@@ -240,9 +240,13 @@ const BACKGROUND_CHANNELS = new Set([
 	'federation:reconnect',
 	// Asks for the answer of a turn already started, again and again.
 	'federation:turnWait',
-	// Remote browser viewport lease open/close lifecycle (re-established automatically on reconnect).
+	// Remote browser viewport, live-site, and tunnel lifecycle (re-established automatically on reconnect).
 	'browser:relayOpen',
 	'browser:relayClose',
+	'browser:liveOpen',
+	'browser:liveClose',
+	'browser:tunnelPrepare',
+	'browser:tunnelRetry',
 ]);
 
 /**

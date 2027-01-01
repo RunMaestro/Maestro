@@ -1353,7 +1353,11 @@ const NativeBrowserTabView = React.memo(
 		// exists only while the Coworking Encore Feature is on.
 		const coworkingEnabled = useSettingsStore((s) => s.encoreFeatures.coworking === true);
 		const shareBrowserSession = useSettingsStore((s) => s.shareBrowserSession);
-		const effectivePartition = resolveEffectiveBrowserTabPartition(tab, shareBrowserSession);
+		// Tunneled tabs route through their owning agent's partition, so only local tabs share the profile.
+		const effectivePartition = resolveEffectiveBrowserTabPartition(
+			tab,
+			shareBrowserSession && tunnel === null
+		);
 
 		const handleToggleHiddenFromAgent = useCallback(() => {
 			onUpdateTab(tab.id, { hiddenFromAgent: !tab.hiddenFromAgent });
