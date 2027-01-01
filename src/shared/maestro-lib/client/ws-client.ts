@@ -808,9 +808,15 @@ class WsMaestroClient implements MaestroClient {
 			return this.fail(method, 'pairing-revoked', error.message);
 		}
 		if (error instanceof ConnectionClosedError) {
-			return error.closedByCaller
-				? this.fail(method, 'host-unavailable', 'The client was closed.')
-				: this.fail(method, 'host-lost', 'The connection to the Maestro desktop dropped.');
+			// The request was on its way in both cases, so the host may have acted on it: never
+			// `host-unavailable`, which tells the person that nothing was sent.
+			return this.fail(
+				method,
+				'host-lost',
+				error.closedByCaller
+					? 'It was closed before the host answered.'
+					: 'The connection to the Maestro desktop dropped.'
+			);
 		}
 		return this.fail(method, 'failed', error instanceof Error ? error.message : String(error));
 	}

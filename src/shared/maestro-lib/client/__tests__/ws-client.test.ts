@@ -3414,6 +3414,19 @@ describe('createWsMaestroClient', () => {
 			bridge.dropAll();
 			expect(await pending).toMatchObject({ ok: false, error: { code: 'host-lost' } });
 		});
+
+		it('never says nothing was sent for a call in flight when the client is closed', async () => {
+			await connect();
+			bridge.typed.set('rename_session', () => 'silent');
+			const pending = client.agents.rename(A1, 'New');
+			await vi.waitFor(() => expect(bridge.sent('rename_session')).toHaveLength(1));
+			await client.connection.close();
+			expect(await pending).toMatchObject({ ok: false, error: { code: 'host-lost' } });
+			expect(await client.agents.rename(A1, 'New')).toMatchObject({
+				ok: false,
+				error: { code: 'host-unavailable' },
+			});
+		});
 	});
 
 	// -----------------------------------------------------------------------
