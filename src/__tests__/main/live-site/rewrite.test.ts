@@ -3,6 +3,7 @@ import {
 	createBodyRewriter,
 	createOriginRewriter,
 	LIVE_SITE_HEADER,
+	toFrameCookie,
 	toFrameResponseHeaders,
 	toSiteRequestHeaders,
 } from '../../../main/live-site/rewrite';
@@ -27,6 +28,8 @@ async function rewriteBody(chunks: string[], tag?: string): Promise<string> {
 	for await (const chunk of stream) out.push(chunk as Buffer);
 	return Buffer.concat(out).toString();
 }
+
+const pageScript = { url: `${FRAME}/__maestro_live__/page.js`, nonce: 'n0' };
 
 describe('origin rewriting', () => {
 	it.each([
@@ -63,7 +66,12 @@ describe('origin rewriting', () => {
 	it('drops the headers that Connection names', () => {
 		const given = { connection: 'keep-alive, X-Hop', 'x-hop': '1', 'x-kept': '1' };
 		expect(toSiteRequestHeaders(given, target, FRAME)).not.toHaveProperty('x-hop');
-		const answer = toFrameResponseHeaders(given, rewriter, { secure: false, pageOrigin: FRAME });
+		const answer = toFrameResponseHeaders(given, rewriter, {
+			secure: false,
+			pageOrigin: FRAME,
+			isCrossSite: false,
+			pageScript,
+		});
 		expect(answer).not.toHaveProperty('x-hop');
 		expect(answer).toMatchObject({ 'x-kept': '1' });
 	});
@@ -133,7 +141,12 @@ describe('request headers', () => {
 
 describe('response headers', () => {
 	const rewrite = (headers: Record<string, string | string[]>, secure = false) =>
-		toFrameResponseHeaders(headers, rewriter, { secure, pageOrigin: 'http://192.0.2.10:6000' });
+		toFrameResponseHeaders(headers, rewriter, {
+			secure,
+			pageOrigin: 'http://192.0.2.10:6000',
+			isCrossSite: false,
+			pageScript,
+		});
 
 	it('lets only the Maestro page frame the site', () => {
 		const headers = rewrite({
@@ -169,5 +182,57 @@ describe('response headers', () => {
 
 	it('keeps a redirect on the site', () => {
 		expect(rewrite({ location: 'http://localhost:5173/next' }).location).toBe(`${FRAME}/next`);
+	});
+});
+
+it('gives a cookie of a page on another site what a browser needs to keep it', () => {
+	const options = { secure: true, isCrossSite: true };
+	expect(toFrameCookie('sid=1; Path=/; Domain=localhost; SameSite=Lax; HttpOnly', options)).toBe(
+		'sid=1; Path=/; HttpOnly; SameSite=None; Secure; Partitioned'
+	);
+	expect(toFrameCookie('maestro_live_1=x', options)).toBeNull();
+});
+
+it.each([
+	// Only the page's own nonce: the script gets its address, and nothing else changes.
+	["script-src 'nonce-page'", `script-src 'nonce-page' ${pageScript.url}`],
+	["script-src 'unsafe-inline'", `script-src 'unsafe-inline' ${pageScript.url}`],
+	// A browser ignores addresses here.
+	[
+		"script-src 'nonce-page' 'strict-dynamic'",
+		"script-src 'nonce-page' 'strict-dynamic' 'nonce-n0'",
+	],
+	[
+		"script-src 'self'; script-src-elem 'none'",
+		`script-src 'self'; script-src-elem ${pageScript.url}`,
+	],
+	["default-src 'none'", `default-src 'none'; script-src ${pageScript.url}`],
+	["img-src 'self'", "img-src 'self'"],
+])('lets its script run under the policy %s', (policy, expected) => {
+	const headers = toFrameResponseHeaders({ 'content-security-policy': policy }, rewriter, {
+		secure: true,
+		pageOrigin: 'https://[::1]',
+		isCrossSite: false,
+		pageScript,
+	});
+	expect(headers['content-security-policy']).toBe(expected);
+});
+
+it.each([
+	['<html><head data-a=">">x</head>', '<html><head data-a=">"><s>x</head>'],
+	["<html><script>a = '<head>'</script>", "<html><s><script>a = '<head>'</script>"],
+])('finds where the head starts in %s', async (html, expected) => {
+	expect(await rewriteBody([html], '<s>')).toBe(expected);
+});
+
+it('does not bring back a header that Connection names', () => {
+	const headers = { connection: 'cookie, origin', cookie: 'sid=1', origin: FRAME };
+	const request = toSiteRequestHeaders(headers, target, FRAME);
+	expect(request).not.toHaveProperty('cookie');
+	expect(request).not.toHaveProperty('origin');
+	const answer = { connection: 'cache-control', 'cache-control': 'no-store' };
+	const options = { secure: true, pageOrigin: FRAME, isCrossSite: true, pageScript };
+	expect(toFrameResponseHeaders(answer, rewriter, options)).toMatchObject({
+		'cache-control': 'private, no-cache',
 	});
 });

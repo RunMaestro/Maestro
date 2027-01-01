@@ -8,6 +8,7 @@
  */
 
 import { LIVE_SITE_MESSAGE } from '../../shared/liveSite';
+import { CROSS_SITE_COOKIE } from './rewrite';
 
 export interface PageScriptConfig {
 	/** The Maestro page that frames the site: the only one the script talks to. */
@@ -15,6 +16,8 @@ export interface PageScriptConfig {
 	/** The names the dev server has on this computer. */
 	siteHosts: string[];
 	sitePort: string;
+	/** The page is on another site than Maestro's, where a browser keeps partitioned cookies only. */
+	isCrossSite: boolean;
 }
 
 const PAGE_SCRIPT = String.raw`(function (config) {
@@ -86,6 +89,18 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 		);
 	};
 	const moved = (given, url) => !!url && url.href !== new URL(given, document.baseURI).href;
+
+	const cookie = config.isCrossSite && Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+	if (cookie)
+		Object.defineProperty(Document.prototype, 'cookie', {
+			...cookie,
+			set(value) {
+				const kept = String(value)
+					.split(';')
+					.filter((part, i) => i === 0 || !/^\s*(samesite|secure|partitioned|domain)\b/i.test(part));
+				cookie.set.call(this, [...kept, ' ' + config.crossSiteCookie].join(';'));
+			},
+		});
 
 	const originalFetch = window.fetch;
 	window.fetch = (input, init) => {
@@ -168,7 +183,7 @@ const PAGE_SCRIPT = String.raw`(function (config) {
 })`;
 
 export function buildPageScript(config: PageScriptConfig): string {
-	return `${PAGE_SCRIPT}(${JSON.stringify({ ...config, source: LIVE_SITE_MESSAGE })});`;
+	return `${PAGE_SCRIPT}(${JSON.stringify({ ...config, source: LIVE_SITE_MESSAGE, crossSiteCookie: CROSS_SITE_COOKIE })});`;
 }
 
 /** Shown for a moment when the dev site redirects to another site, which the stream then opens. */
@@ -177,4 +192,13 @@ export function buildLeavePage(url: string, pageOrigin: string): string {
 	const literal = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
 	const message = literal({ source: LIVE_SITE_MESSAGE, type: 'leave', url });
 	return `<!doctype html><meta charset="utf-8"><title>Leaving the dev site</title><script>parent.postMessage(${message},${literal(pageOrigin)})</script><p>This link leaves the dev site.</p>`;
+}
+
+/**
+ * Shown where the browser did not keep the access cookie. Anyone can load it, so it
+ * says nothing about the site, and it cannot know which page frames it.
+ */
+export function buildBlockedPage(): string {
+	const message = JSON.stringify({ source: LIVE_SITE_MESSAGE, type: 'blocked' });
+	return `<!doctype html><meta charset="utf-8"><title>Live view</title><script>parent.postMessage(${message},'*')</script><p>This live view needs a cookie that the browser did not keep.</p>`;
 }

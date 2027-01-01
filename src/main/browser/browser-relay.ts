@@ -24,6 +24,7 @@ type RelayEvent = {
 	clientId?: string;
 	sender?: WebContents;
 	liveSites?: LiveSites;
+	overHttps?: boolean;
 	isCallerActive?: () => boolean;
 };
 interface Lease extends BrowserRelayTarget {
@@ -382,7 +383,8 @@ export function registerBrowserRelayHandlers(deps: {
 				typeof target?.sessionId !== 'string' ||
 				typeof target.tabId !== 'string' ||
 				typeof options?.pageOrigin !== 'string' ||
-				(options.path !== undefined && typeof options.path !== 'string')
+				(options.path !== undefined && typeof options.path !== 'string') ||
+				(options.publicAddressFor !== undefined && typeof options.publicAddressFor !== 'string')
 			)
 				throw new Error('Invalid live site request');
 			// The host says what the tab shows. The client never names the address.
@@ -396,16 +398,19 @@ export function registerBrowserRelayHandlers(deps: {
 			if (tab.isOnOtherMachine !== false) return { ok: false, reason: 'other-machine' };
 			return liveSites.open({
 				clientId,
+				tabId: target.tabId,
 				isAuthorized: isCallerActive,
 				url: tab.initialUrl,
 				pageOrigin: options.pageOrigin,
 				path: options.path,
+				publicAddressFor: options.publicAddressFor,
+				overHttps: event.overHttps === true,
 			});
 		}
 	);
 	// Needs no host window: a view must not stay open because that is gone.
-	ipcMain.handle('browser:liveClose', (event: RelayEvent, id: string) =>
-		event.liveSites?.close(bridgeClient(event), id)
+	ipcMain.handle('browser:liveClose', (event: RelayEvent, id: string, endAddress?: boolean) =>
+		event.liveSites?.close(bridgeClient(event), id, { endAddress: endAddress === true })
 	);
 	ipcMain.handle(
 		'browser:relayInput',

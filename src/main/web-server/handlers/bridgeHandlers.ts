@@ -468,7 +468,12 @@ export async function handleBridgeInvoke<
 		Partial<
 			Pick<
 				WebClient,
-				'socket' | 'isAuthorized' | 'cliAuthenticated' | 'federationPeer' | 'liveSites'
+				| 'socket'
+				| 'isAuthorized'
+				| 'cliAuthenticated'
+				| 'federationPeer'
+				| 'liveSites'
+				| 'overHttps'
 			>
 		>,
 >(
@@ -493,6 +498,7 @@ export async function handleBridgeInvoke<
 		federationPeer: client.federationPeer === true,
 		// Host object, never a bridge argument.
 		liveSites: client.liveSites,
+		overHttps: client.overHttps === true,
 		// Host closure, never a bridge argument. Rechecked after native consent.
 		/**
 		 * Check that the bridge caller is still connected and authorized. Known run clients must

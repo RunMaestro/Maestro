@@ -147,6 +147,15 @@ proxy in `src/main/live-site/`, which listens on a port of its own. Keep these r
 - **A page can move its own tab.** Only the first site of a tab goes live by itself; for any
   other local address the user chooses Live.
 - **The web server refuses `x-maestro-live-site`**, so the proxy cannot show Maestro itself.
+- **A public address needs the user's click.** Behind a tunnel or a proxy, the client asks
+  for one only after the user chose Live (`publicAddressFor` names that site, and the host
+  opens it for no other). `public-address.ts` starts a quick tunnel to a loopback-only
+  listener. It is never restarted: a new tunnel is a new address.
+- **Another tunnel is another site, not only another origin.** `trycloudflare.com` is on the
+  Public Suffix List, so every cookie in that frame must be
+  `SameSite=None; Secure; Partitioned` (`CROSS_SITE_COOKIE`), the dev site's own included.
+  `/ready` checks that the browser kept the access cookie. Keep `cdn-cache-control: no-store`
+  there, or Cloudflare could serve a script to someone without the cookie.
 - **Trust nothing the page posts.** Read it with `parseLiveSiteMessage()`, and do not give
   the iframe more sandbox flags or permissions: a microphone grant to Maestro would be the
   page's too.

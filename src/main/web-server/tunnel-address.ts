@@ -48,22 +48,22 @@ export interface WaitForTunnelAddressOptions {
 /**
  * Resolve when `origin` has a DNS record. Also resolves when that cannot be
  * told (lookups blocked) or takes too long, so a broken check never keeps a
- * working tunnel from being used.
+ * working tunnel from being used. The result is false in those two cases.
  */
 export async function waitForTunnelAddress(
 	origin: string,
 	{ onPending, isCancelled }: WaitForTunnelAddressOptions
-): Promise<void> {
+): Promise<boolean> {
 	const deadline = Date.now() + MAX_WAIT_MS;
 	let failedLookups = 0;
 	let pending = false;
 	while (!isCancelled()) {
 		const found = await hasDnsRecord(origin);
-		if (found || isCancelled()) return;
+		if (found || isCancelled()) return true;
 		failedLookups = found === null ? failedLookups + 1 : 0;
 		if (failedLookups >= MAX_FAILED_LOOKUPS || Date.now() >= deadline) {
 			logger.warn('Could not confirm the new tunnel address; using it anyway', 'Live');
-			return;
+			return false;
 		}
 		if (!pending) {
 			pending = true;
@@ -71,4 +71,5 @@ export async function waitForTunnelAddress(
 		}
 		await new Promise((resolve) => setTimeout(resolve, POLL_MS));
 	}
+	return true;
 }

@@ -13,7 +13,13 @@
  *   this computer. The port is fixed then. No request can name another one.
  * - Every request needs the HttpOnly cookie that client was given. It stops
  *   working when the client disconnects, signs out or is revoked.
- * - Nothing listens while no view is open.
+ * - Nothing listens while no view is open. Only a public address outlives its last
+ *   view, for a few minutes, and answers nobody then.
+ *
+ * A browser that came through a tunnel or a proxy has no way to a second port. If
+ * the user chose Live there, the site gets a tunnel of its own (`public-address.ts`).
+ * Its address is on another site than Maestro's, so a browser keeps the access
+ * cookie only as a partitioned one. `/ready` checks that it did.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -29,10 +35,17 @@ import {
 } from '../utils/forwarding-listener';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
-import { buildLeavePage, buildPageScript } from './page-script';
+import { buildBlockedPage, buildLeavePage, buildPageScript } from './page-script';
 import {
+	PublicAddressError,
+	type PublicAddress,
+	type PublicAddressFailure,
+} from './public-address';
+import {
+	CROSS_SITE_COOKIE,
 	createBodyRewriter,
 	createOriginRewriter,
+	dropForwardingHeaders,
 	framePolicy,
 	isRewritableBody,
 	siteHostNames,
@@ -52,6 +65,11 @@ const LOG_CONTEXT = 'LiveSite';
 const MAX_VIEWS = 20;
 /** The iframe loads at once. A ticket that waited longer was not used by it. */
 const TICKET_TTL_MS = 30_000;
+/**
+ * How long a public address is kept without a view. A phone that sleeps and a tab
+ * that is not shown close their views, and a new address can take minutes.
+ */
+export const PUBLIC_IDLE_MS = 5 * 60_000;
 
 export interface LiveSitesHost {
 	/** The interface the web server listens on: a live site is never more exposed than Maestro. */
@@ -60,15 +78,24 @@ export interface LiveSitesHost {
 	https: () => { port: number; tls: TlsCredentials } | null;
 	/** Ports that serve Maestro itself. */
 	ownPorts: () => number[];
+	/** False from the moment the web server starts to stop. */
+	isRunning: () => boolean;
+	/** Give a port on loopback a public address. */
+	openPublicAddress: (port: number, onLost: () => void) => PublicAddress;
 }
 
 export interface LiveSiteOpenOptions {
 	clientId: string;
+	tabId: string;
 	/** Asked on every request, so a revoked login ends the view too. */
 	isAuthorized: () => boolean;
 	url: string;
 	pageOrigin: string;
 	path?: string;
+	/** The site the user chose Live for, which may get a public address if it needs one. */
+	publicAddressFor?: string;
+	/** The browser is connected to Maestro's own HTTPS listener, not through something in front of it. */
+	overHttps?: boolean;
 }
 
 interface View {
@@ -87,11 +114,21 @@ interface View {
 	open: Set<{ destroy: () => unknown }>;
 }
 
+/** How browsers reach a site: a port beside Maestro's own, HTTP or HTTPS, or a public address. */
+type Route = 'http' | 'https' | 'public';
+
 interface Site {
 	key: string;
 	target: LiveSiteTarget;
-	secure: boolean;
+	route: Route;
 	listener: ForwardingListener;
+	address: PublicAddress | null;
+	/** What became of the public address: nothing yet, its origin, or why there is none. */
+	publicOrigin: string | null;
+	failure: PublicAddressFailure | null;
+	idleTimer: NodeJS.Timeout | null;
+	/** Tabs that wait for the public address, by what each of them closes to stop waiting. */
+	waiting: Map<string, Pick<LiveSiteOpenOptions, 'clientId' | 'tabId'>>;
 	views: Map<string, View>;
 	stopped: boolean;
 }
@@ -103,6 +140,12 @@ interface Admission {
 	view: View;
 }
 
+/** A cookie in a frame on another site needs all of these. `Partitioned` also keeps it to Maestro's own page. */
+const accessCookieAttributes = (route: Route) =>
+	`; Path=/; HttpOnly; ${
+		route === 'public' ? CROSS_SITE_COOKIE : `SameSite=Strict${route === 'https' ? '; Secure' : ''}`
+	}`;
+
 const cookiePrefix = (site: Site) => `maestro_live_${site.listener.port}_`;
 
 /** The site's access cookies in a request, as `[name, value]`. */
@@ -112,6 +155,11 @@ function readAccessCookies(site: Site, request: IncomingMessage): [string, strin
 		.map((pair) => pair.trim())
 		.filter((pair) => pair.startsWith(cookiePrefix(site)) && pair.includes('='))
 		.map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]);
+}
+
+/** What a tab that asks again already waits with. */
+function waitOf(site: Site, { clientId, tabId }: LiveSiteOpenOptions): string | undefined {
+	return [...site.waiting].find(([, tab]) => tab.clientId === clientId && tab.tabId === tabId)?.[0];
 }
 
 /** A page load, as opposed to a request the page makes. Browsers send `Sec-Fetch-Dest` only to secure origins. */
@@ -193,20 +241,42 @@ export class LiveSites {
 		const https = this.host.https();
 		// An HTTPS page cannot frame an HTTP one, and only Maestro's own HTTPS listener
 		// has a certificate to share. Anything else in front of it forwards one port.
-		const secure = page.protocol === 'https:';
-		if (secure && (!https || (page.port || '443') !== String(https.port)))
+		// A tunnel has port 443 too, so the port alone does not tell.
+		const isOwnHttps =
+			options.overHttps === true && https !== null && (page.port || '443') === String(https.port);
+		const route: Route = page.protocol === 'http:' ? 'http' : isOwnHttps ? 'https' : 'public';
+		if (route === 'public' && options.publicAddressFor !== target.origin)
 			return { ok: false, reason: 'separate-address' };
 		if (await this.isOwnPort(target.port)) return { ok: false, reason: 'maestro' };
 		if (!(await isLiveSiteRunning(target))) return { ok: false, reason: 'not-running' };
 
+		if (!this.host.isRunning()) throw new Error('The web interface is stopping');
+		// A public address outlives the request, so nobody who is gone may open one.
+		if (route === 'public' && !options.isAuthorized())
+			throw new Error('Browser client disconnected');
+
 		let site: Site;
 		// The last view may close the site while this one waits for it.
-		do site = await this.site(target, secure ? https!.tls : undefined);
+		do site = await this.site(target, route, route === 'https' ? https!.tls : undefined);
 		while (site.stopped);
+		if (route === 'public') {
+			this.keepAddress(site);
+			if (site.failure) {
+				await this.stopSite(site);
+				return { ok: false, reason: site.failure };
+			}
+			if (!site.publicOrigin) {
+				const waitId = waitOf(site, options) ?? randomBytes(16).toString('hex');
+				site.waiting.set(waitId, { clientId: options.clientId, tabId: options.tabId });
+				return { ok: false, reason: 'starting', id: waitId };
+			}
+			site.waiting.delete(waitOf(site, options) ?? '');
+		}
 		try {
 			if (site.views.size >= MAX_VIEWS) throw new Error('Too many live views of this site');
 			if (!options.isAuthorized()) throw new Error('Browser client disconnected');
-			const frameOrigin = `${page.protocol}//${page.hostname}:${site.listener.port}`;
+			const frameOrigin =
+				site.publicOrigin ?? `${page.protocol}//${page.hostname}:${site.listener.port}`;
 			const id = randomBytes(16).toString('hex');
 			const ticket = randomBytes(32).toString('hex');
 			const ownPath = pathOn(target.origin, new URL(options.url).href) ?? '/';
@@ -232,6 +302,7 @@ export class LiveSites {
 				frameOrigin,
 				siteOrigin: target.origin,
 				path,
+				isPublic: route === 'public',
 			};
 		} catch (error) {
 			await this.stopIfUnused(site);
@@ -239,33 +310,40 @@ export class LiveSites {
 		}
 	}
 
-	async close(clientId: string, id: string): Promise<void> {
+	/** `endAddress`: the user is done with the site, so its public address goes with the last view. */
+	async close(clientId: string, id: string, { endAddress = false } = {}): Promise<void> {
 		for (const site of await this.openSites()) {
 			const view = site.views.get(id);
 			if (view?.clientId === clientId) await this.release(site, [view]);
+			else if (site.waiting.get(id)?.clientId === clientId) site.waiting.delete(id);
+			else continue;
+			if (endAddress && site.views.size === 0 && site.waiting.size === 0) await this.stopSite(site);
 		}
 	}
 
 	async closeClient(clientId: string): Promise<void> {
 		for (const attempt of this.opening)
 			if (attempt.clientId === clientId) attempt.isCancelled = true;
-		for (const site of await this.openSites())
+		for (const site of await this.openSites()) {
+			for (const [id, tab] of site.waiting) if (tab.clientId === clientId) site.waiting.delete(id);
 			await this.release(
 				site,
 				[...site.views.values()].filter((view) => view.clientId === clientId)
 			);
+		}
 	}
 
 	/** Close every site, or only those served over HTTPS. */
 	async stop({ secureOnly = false } = {}): Promise<void> {
 		if (!secureOnly) for (const attempt of this.opening) attempt.isCancelled = true;
 		for (const site of await this.openSites())
-			if (site.secure || !secureOnly) await this.release(site, [...site.views.values()]);
+			if (site.route === 'https' || !secureOnly) await this.stopSite(site);
 	}
 
 	/** Use the web server's new certificate. */
 	async setCredentials(tls: TlsCredentials): Promise<void> {
-		for (const site of await this.openSites()) if (site.secure) site.listener.setCredentials(tls);
+		for (const site of await this.openSites())
+			if (site.route === 'https') site.listener.setCredentials(tls);
 	}
 
 	private async openSites(): Promise<Site[]> {
@@ -288,16 +366,38 @@ export class LiveSites {
 
 	private async stopIfUnused(site: Site): Promise<void> {
 		if (site.views.size > 0 || site.stopped) return;
+		if (site.address) this.keepAddress(site);
+		else await this.stopSite(site);
+	}
+
+	/** End a site with every view of it. */
+	private async stopSite(site: Site): Promise<void> {
+		if (site.stopped) return;
 		site.stopped = true;
 		this.sites.delete(site.key);
+		if (site.idleTimer) clearTimeout(site.idleTimer);
+		site.address?.stop();
+		await this.release(site, [...site.views.values()]);
 		await site.listener.stop();
 	}
 
-	private site(target: LiveSiteTarget, tls: TlsCredentials | undefined): Promise<Site> {
-		const key = `${tls ? 'https' : 'http'} ${target.origin}`;
+	/** Start the time that a public address has without a view. */
+	private keepAddress(site: Site): void {
+		if (site.idleTimer) clearTimeout(site.idleTimer);
+		site.idleTimer = setTimeout(() => {
+			if (site.views.size === 0) void this.stopSite(site);
+		}, PUBLIC_IDLE_MS);
+	}
+
+	private site(
+		target: LiveSiteTarget,
+		route: Route,
+		tls: TlsCredentials | undefined
+	): Promise<Site> {
+		const key = `${route} ${target.origin}`;
 		const existing = this.sites.get(key);
 		if (existing) return existing;
-		const opening = this.listen(key, target, tls);
+		const opening = this.listen(key, target, route, tls);
 		this.sites.set(key, opening);
 		opening.catch(() => this.sites.delete(key));
 		return opening;
@@ -306,12 +406,18 @@ export class LiveSites {
 	private async listen(
 		key: string,
 		target: LiveSiteTarget,
+		route: Route,
 		tls: TlsCredentials | undefined
 	): Promise<Site> {
 		const site: Omit<Site, 'listener'> & { listener?: ForwardingListener } = {
 			key,
 			target,
-			secure: !!tls,
+			route,
+			address: null,
+			publicOrigin: null,
+			failure: null,
+			idleTimer: null,
+			waiting: new Map(),
 			views: new Map(),
 			stopped: false,
 		};
@@ -324,7 +430,8 @@ export class LiveSites {
 						this.guard(socket, () => this.handleUpgrade(site as Site, request, socket, head)),
 				},
 				{
-					address: this.host.bindAddress(),
+					// Only cloudflared, on this computer, connects to a public site's port.
+					address: route === 'public' ? '127.0.0.1' : this.host.bindAddress(),
 					port,
 					tls,
 					label: 'Live site',
@@ -336,7 +443,25 @@ export class LiveSites {
 		// Something else may have taken the old port since.
 		site.listener = lastPort ? await bind(lastPort).catch(() => bind(0)) : await bind(0);
 		this.lastPorts.set(key, site.listener.port);
+		if (route === 'public') this.openAddress(site as Site);
 		return site as Site;
+	}
+
+	private openAddress(site: Site): void {
+		site.address = this.host.openPublicAddress(site.listener.port, () => void this.stopSite(site));
+		site.address.ready.then(
+			(origin) => {
+				site.publicOrigin = origin;
+			},
+			(error) => {
+				if (site.stopped) return;
+				logger.warn(`No public address for a live site: ${String(error)}`, LOG_CONTEXT);
+				if (!(error instanceof PublicAddressError))
+					void captureException(error, { operation: 'live-site:public-address' });
+				// The next time the browser asks, it gets this answer.
+				site.failure = error instanceof PublicAddressError ? error.reason : 'no-address';
+			}
+		);
 	}
 
 	/** The views a request belongs to, or null when its cookies give no access. */
@@ -403,8 +528,29 @@ export class LiveSites {
 					pageOrigin: admission.view.pageOrigin,
 					siteHosts: siteHostNames(site.target),
 					sitePort: String(site.target.port),
+					isCrossSite: site.route === 'public',
 				})
 			);
+			return;
+		}
+		if (name === '/ready' && site.route === 'public') {
+			const id = searchParams.get('view');
+			const view = this.admit(site, request)?.views.find((candidate) => candidate.id === id);
+			if (view) {
+				response.writeHead(302, {
+					location: view.frameOrigin + view.path,
+					'cache-control': 'no-store',
+					'referrer-policy': 'no-referrer',
+				});
+				response.end();
+				return;
+			}
+			response.writeHead(403, {
+				'content-type': 'text/html; charset=utf-8',
+				'cache-control': 'no-store',
+				'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'",
+			});
+			response.end(buildBlockedPage());
 			return;
 		}
 		const ticket = searchParams.get('ticket');
@@ -424,7 +570,7 @@ export class LiveSites {
 		if (name !== '/start') return refuse(response, 404, 'Not found');
 		view.ticket = null;
 		view.cookie = randomBytes(32).toString('hex');
-		const attributes = `; Path=/; HttpOnly; SameSite=Strict${site.secure ? '; Secure' : ''}`;
+		const attributes = accessCookieAttributes(site.route);
 		const current = new Set([...site.views.values()].map((other) => other.cookie));
 		const ended = readAccessCookies(site, request).filter(([, value]) => !current.has(value));
 		response.setHeader('set-cookie', [
@@ -433,7 +579,9 @@ export class LiveSites {
 		]);
 		const headers = {
 			// Absolute: a path that starts with two slashes would name another host.
-			location: view.frameOrigin + view.path,
+			location:
+				view.frameOrigin +
+				(site.route === 'public' ? `${LIVE_SITE_PREFIX}/ready?view=${view.id}` : view.path),
 			'cache-control': 'no-store',
 			'referrer-policy': 'no-referrer',
 		};
@@ -444,6 +592,7 @@ export class LiveSites {
 	private send(site: Site, view: View, request: IncomingMessage, upgrade?: string) {
 		const { target } = site;
 		const headers = toSiteRequestHeaders(request.headers, target, view.frameOrigin);
+		if (site.route === 'public') dropForwardingHeaders(headers);
 		if (upgrade) Object.assign(headers, { connection: 'Upgrade', upgrade });
 		const options = {
 			...connectOptions(target),
@@ -493,9 +642,12 @@ export class LiveSites {
 			answer.resume();
 			return refuse(response, 502, 'The dev server sent an invalid answer.');
 		}
+		const nonce = randomBytes(16).toString('hex');
 		const headers = toFrameResponseHeaders(answer.headers, view.rewriter, {
-			secure: site.secure,
+			secure: site.route !== 'http',
 			pageOrigin: view.pageOrigin,
+			isCrossSite: site.route === 'public',
+			pageScript: { url: `${view.frameOrigin}${LIVE_SITE_PREFIX}/page.js`, nonce },
 		});
 		const pageLoad = isPageLoad(request);
 		const away = pageLoad && this.redirectAway(view, status, headers.location);
@@ -520,7 +672,9 @@ export class LiveSites {
 		response.writeHead(status, headers);
 		const isHtml = /html/i.test(answer.headers['content-type'] ?? '');
 		const tag =
-			pageLoad && isHtml ? `<script src="${LIVE_SITE_PREFIX}/page.js"></script>` : undefined;
+			pageLoad && isHtml
+				? `<script src="${LIVE_SITE_PREFIX}/page.js" nonce="${nonce}"></script>`
+				: undefined;
 		answer.pipe(createBodyRewriter(view.rewriter, tag)).pipe(response);
 	}
 
@@ -557,7 +711,10 @@ export class LiveSites {
 				const name = answer.rawHeaders[i];
 				const value =
 					name.toLowerCase() === 'set-cookie'
-						? toFrameCookie(answer.rawHeaders[i + 1], site.secure)
+						? toFrameCookie(answer.rawHeaders[i + 1], {
+								secure: site.route !== 'http',
+								isCrossSite: site.route === 'public',
+							})
 						: answer.rawHeaders[i + 1];
 				if (value !== null) lines.push(`${name}: ${value}`);
 			}
