@@ -408,6 +408,39 @@ export function selectActiveGroupChatStagedImages(state: GroupChatStoreState): s
 // Store
 // ============================================================================
 
+// Tracks streams currently discarding an oversized (>50KB) or skipped mid-line JSONL record
+// so its remaining chunks up through the next newline are never reinterpreted as plain text.
+const oversizedJsonlDiscardKeys = new Set<string>();
+
+/**
+ * Record when a live-output chunk arrived for an inactive chat. Strips any
+ * incomplete trailing line already buffered in `participantLiveOutput` (so a
+ * partial JSONL prefix left behind when leaving the room cannot corrupt later
+ * records on return), and if the skipped chunk ended mid-line, marks the stream
+ * to discard up through the next newline once the user returns.
+ */
+export function noteSkippedParticipantLiveOutput(key: string, chunk: string): void {
+	if (!chunk) return;
+	const state = useGroupChatStore.getState();
+	const existing = state.participantLiveOutput.get(key);
+	if (existing && !existing.endsWith('\n')) {
+		const lastNl = existing.lastIndexOf('\n');
+		const cleaned = lastNl === -1 ? '' : existing.slice(0, lastNl + 1);
+		const next = new Map(state.participantLiveOutput);
+		if (cleaned) {
+			next.set(key, cleaned);
+		} else {
+			next.delete(key);
+		}
+		useGroupChatStore.setState({ participantLiveOutput: next });
+	}
+	if (chunk.endsWith('\n')) {
+		oversizedJsonlDiscardKeys.delete(key);
+	} else {
+		oversizedJsonlDiscardKeys.add(key);
+	}
+}
+
 export const useGroupChatStore = create<GroupChatStore>()((set) => ({
 	// --- State ---
 	groupChats: [],
@@ -534,21 +567,56 @@ export const useGroupChatStore = create<GroupChatStore>()((set) => ({
 
 	appendParticipantLiveOutput: (participantName, chunk) =>
 		set((s) => {
+			let incoming = chunk;
+			if (oversizedJsonlDiscardKeys.has(participantName)) {
+				const nl = incoming.indexOf('\n');
+				if (nl === -1) return s;
+				oversizedJsonlDiscardKeys.delete(participantName);
+				incoming = incoming.slice(nl + 1);
+				if (!incoming) return s;
+			}
 			const next = new Map(s.participantLiveOutput);
 			const existing = next.get(participantName) || '';
-			// Cap at ~50KB per participant to prevent unbounded growth
-			const combined = existing + chunk;
-			next.set(participantName, combined.length > 50000 ? combined.slice(-50000) : combined);
+			// Cap at ~50KB per participant on a newline boundary so structured JSONL
+			// records are never sliced in half into fake plain-text fragments.
+			const combined = existing + incoming;
+			let bounded = combined;
+			if (combined.length > 50000) {
+				const startIdx = combined.length - 50000;
+				const tail = combined.slice(startIdx);
+				if (combined[startIdx - 1] === '\n') {
+					// Exact newline boundary immediately before `tail`: preserve the full record.
+					bounded = tail;
+				} else {
+					const newlineIdx = tail.indexOf('\n');
+					if (newlineIdx !== -1) {
+						bounded = tail.slice(newlineIdx + 1);
+					} else {
+						const recordStart = combined.lastIndexOf('\n', startIdx - 1) + 1;
+						if (combined.slice(recordStart).trimStart().startsWith('{')) {
+							// Single oversized JSONL record with no newline yet: discard until the
+							// record terminates instead of exposing raw mid-JSON payload fragments.
+							oversizedJsonlDiscardKeys.add(participantName);
+							bounded = '';
+						} else {
+							bounded = tail;
+						}
+					}
+				}
+			}
+			next.set(participantName, bounded);
 			return { participantLiveOutput: next };
 		}),
 
 	clearParticipantLiveOutput: (participantName) =>
 		set((s) => {
 			if (participantName) {
+				oversizedJsonlDiscardKeys.delete(participantName);
 				const next = new Map(s.participantLiveOutput);
 				next.delete(participantName);
 				return { participantLiveOutput: next };
 			}
+			oversizedJsonlDiscardKeys.clear();
 			return { participantLiveOutput: new Map() };
 		}),
 

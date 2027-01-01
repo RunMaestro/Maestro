@@ -339,4 +339,12 @@ export interface GroupChatTurnEnd {
 	 */
 	rawOutput?: string;
 	exitCode?: number | null;
+	/**
+	 * Classified provider error emitted by the process manager (e.g. `session_not_found`
+	 * reported via stderr or structured error event that never reached ordinary stdout data).
+	 */
+	agentError?: {
+		type: string;
+		message: string;
+	};
 }
