@@ -1,6 +1,10 @@
 import { EventEmitter } from 'events';
 import type * as acp from '@agentclientprotocol/sdk';
-import type { ClientConnection, SessionNotification } from '@agentclientprotocol/sdk';
+import type {
+	ClientConnection,
+	PromptResponse,
+	SessionNotification,
+} from '@agentclientprotocol/sdk';
 import type { ProcessConfig, ManagedProcess, SpawnResult } from '../types';
 import type { DataBufferManager } from '../handlers/DataBufferManager';
 import type { TurnExit } from '../../../shared/maestro-lib/run/start-turn';
@@ -29,6 +33,7 @@ import {
 	isAcpTurnRefusal,
 	openAcpSession,
 	submitAcpPrompt,
+	type SendAcpPrompt,
 	type AcpSdk,
 } from '../../../shared/maestro-lib/harness/acp/client';
 import {
@@ -64,6 +69,11 @@ import type {
 	HarnessInteractionCancelReason,
 } from '../../../shared/harness-control/types';
 import { DEFAULT_QUERY_SOURCE } from '../../../shared/querySource';
+import {
+	STEERING_TURN_FINISHED_DETAIL,
+	type SteeringResultFrame,
+} from '../../../shared/chatSteering';
+import { steersByAcpPrompt } from '../../../shared/maestro-lib/providers/native-control';
 import { warmAcpSessionManager, type WarmAcpLease } from './WarmAcpSessionManager';
 import {
 	ChildNativeTurnBase,
@@ -140,6 +150,12 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	protected readonly nativeOnly: boolean;
 	/** What the agent's process showed. Explains a failure. */
 	protected launch = new AcpLaunchRecord(this.config.acpSsh);
+	/** Sends one `session/prompt` on the open session; unset until the turn's own prompt goes out. */
+	private sendPrompt?: SendAcpPrompt;
+	/** The prompt whose answer ends this turn: the turn's own, or the newest steer. */
+	private activePrompt?: Promise<PromptResponse>;
+	/** Settles when the newest steer has its verdict. */
+	private lastSteer: Promise<unknown> = Promise.resolve();
 
 	constructor(
 		ctx: AcpTurnContext,
@@ -151,7 +167,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		this.capabilities = {
 			protocol: 'acp',
 			protocolVersion: '1',
-			steering: 'none',
+			steering: steersByAcpPrompt(config.toolType) ? 'in-turn' : 'none',
 			permissionRequests: true,
 			questions: false,
 			elicitations: false,
@@ -169,13 +185,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 			harnessControl: {
 				closed: this.closed.promise,
 				getCapabilities: () => this.capabilities,
-				steer: async ({ id }) => ({
-					type: 'steering',
-					id,
-					verdict: 'refused',
-					refusal: 'editor-unavailable',
-					detail: 'ACP v1 does not define mid-turn steering.',
-				}),
+				steer: (request) => this.steer(request),
 				interrupt: async () => this.interrupt(),
 				close: async (options) => this.kill(options),
 			},
@@ -407,6 +417,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 			translator: this.translator,
 			stopRequested: () => this.cancelled,
 			guard,
+			awaitAnswer: (send) => this.awaitNewestPrompt(send),
 		});
 		this.forwardLines(events.map((event) => JSON.stringify(event)));
 		this.reportSession();
@@ -423,6 +434,96 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 			return;
 		}
 		this.finish(exitCode);
+	}
+
+	/**
+	 * Send the turn's prompt and wait for its answer. A steer replaces the active prompt, and
+	 * the agent closes the one it replaced with an ordinary `end_turn`. Only the newest
+	 * prompt's answer ends the turn.
+	 */
+	private async awaitNewestPrompt(send: SendAcpPrompt): Promise<PromptResponse> {
+		this.sendPrompt = send;
+		this.activePrompt = send(this.promptContent());
+		let awaited: Promise<PromptResponse>;
+		let result: PromptResponse;
+		do {
+			awaited = this.activePrompt;
+			result = await awaited;
+			// A rejection that arrives with this answer puts the prompt back once it is handled.
+			await this.lastSteer;
+		} while (awaited !== this.activePrompt);
+		return result;
+	}
+
+	/**
+	 * One steer at a time: a rejected one puts back the prompt it replaced, which is only
+	 * right if no later steer has replaced it in turn.
+	 */
+	private steer(request: { id: string; text: string }): Promise<SteeringResultFrame> {
+		const verdict = this.lastSteer.then(() => this.sendSteer(request));
+		this.lastSteer = verdict.catch(() => undefined);
+		return verdict;
+	}
+
+	/**
+	 * Steer the running turn by sending a second prompt into its session.
+	 *
+	 * ACP v1 defines no steering operation, so this runs only for a provider seen to fold
+	 * the second prompt into the work in flight ({@link steersByAcpPrompt}). agy 1.6.7
+	 * closes the first prompt as soon as the second arrives, lets the running command
+	 * finish (or cancels a background wait), and answers the second. That early close is
+	 * the evidence for `absorbed`.
+	 */
+	private async sendSteer({
+		id,
+		text,
+	}: {
+		id: string;
+		text: string;
+	}): Promise<SteeringResultFrame> {
+		if (!steersByAcpPrompt(this.config.toolType)) {
+			return {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: 'editor-unavailable',
+				detail: 'ACP v1 does not define mid-turn steering.',
+			};
+		}
+		const replaced = this.activePrompt;
+		if (!this.sendPrompt || !replaced || this.finished || this.cancelled) {
+			return {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: 'not-running',
+				detail:
+					this.finished || this.cancelled
+						? STEERING_TURN_FINISHED_DETAIL
+						: 'the turn is still starting',
+			};
+		}
+		const steered = this.sendPrompt([{ type: 'text', text }]);
+		// Set before any await, so an answer to the replaced prompt cannot end the turn first.
+		this.activePrompt = steered;
+		const rejection = await Promise.race([
+			replaced.then(() => null),
+			steered.then(
+				() => null,
+				(error: unknown) => ({ error })
+			),
+		]);
+		if (!rejection) return { type: 'steering', id, verdict: 'absorbed' };
+		// The agent turned the steer down and the turn runs on: its own prompt ends it again.
+		this.activePrompt = replaced;
+		const { error } = rejection;
+		return {
+			type: 'steering',
+			id,
+			verdict: 'refused',
+			refusal: 'editor-unavailable',
+			detail: error instanceof Error ? error.message : String(error),
+		};
 	}
 }
 

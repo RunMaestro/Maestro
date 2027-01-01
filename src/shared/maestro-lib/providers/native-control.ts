@@ -36,6 +36,31 @@ const NATIVE_STEERING_PROVIDERS: Record<string, true> = {
 	omp: true,
 };
 
+/**
+ * True when a second `session/prompt` steers the provider's running ACP turn. ACP v1 defines
+ * no steering operation, so a provider is listed only once a live run showed it: agy 1.6.7
+ * redirects the turn, during a command and during a background wait.
+ */
+export function steersByAcpPrompt(toolType: string): boolean {
+	return toolType === 'antigravity';
+}
+
+/**
+ * Whether an Antigravity turn runs on `agy acp`, its one transport that takes a steer. Print
+ * mode holds a second message until the turn ends, and the SDK sidecar takes none. The spawn
+ * and the Steer control share this rule, so the control is offered only where the turn steers.
+ */
+export function antigravityRunsOnAcp(turn: {
+	/** The OMP Workbench Encore Feature is on. */
+	workbench: boolean;
+	/** The turn's resolved control mode is native. */
+	native: boolean;
+	readOnly: boolean;
+	remote: boolean;
+}): boolean {
+	return turn.workbench && turn.native && !turn.readOnly && !turn.remote;
+}
+
 /** Narrow persisted/IPC input to the two supported harness-control modes. */
 export function isHarnessControlMode(value: unknown): value is HarnessControlMode {
 	return value === 'current' || value === 'native';

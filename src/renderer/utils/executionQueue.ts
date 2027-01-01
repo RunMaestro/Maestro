@@ -30,7 +30,11 @@ import {
 } from '../../shared/chatSteering';
 import { resolveCodexTransport } from '../../shared/codexTransport';
 import { queuedItemRunsReadOnly } from '../../shared/queuedTurnSettings';
-import { supportsNativeSteering } from '../../shared/maestro-lib/providers/native-control';
+import {
+	antigravityRunsOnAcp,
+	supportsNativeSteering,
+} from '../../shared/maestro-lib/providers/native-control';
+import { useSettingsStore } from '../stores/settingsStore';
 import {
 	findQueueMergeTarget,
 	joinMergedQueueImages,
@@ -886,6 +890,7 @@ export type SteerBlockedReason =
 	| 'grok-no-input-op'
 	| 'acp-no-input-op'
 	| 'codex-exec'
+	| 'antigravity-transport'
 	| 'api-token-source'
 	| 'nothing-to-type'
 	| 'has-images'
@@ -940,6 +945,41 @@ function runningTurnIsReadOnly(session: Session, tabId: string): boolean {
 		if (logs[i].source === 'user') return logs[i].readOnly === true;
 	}
 	return false;
+}
+
+/**
+ * Whether the agent's turns run on a native adapter that takes a steer. Shared by the
+ * queue's gate and the Send menu's help, so the two cannot name different causes.
+ *
+ * Antigravity is the one provider whose answer also depends on app settings: only its ACP
+ * transport steers, and OMP Workbench decides whether a turn runs there.
+ */
+export function nativeControlSteers(
+	session: Pick<
+		Session,
+		'toolType' | 'harnessControlMode' | 'liftedTo' | 'sshRemoteId' | 'sessionSshRemoteConfig'
+	>,
+	readOnlyTurn = false
+): boolean {
+	if (session.toolType !== 'antigravity') {
+		return session.harnessControlMode === 'native' && supportsNativeSteering(session.toolType);
+	}
+	// A host runs the turn under its own settings, which are not known here.
+	if (session.liftedTo) return false;
+	const { encoreFeatures, ompWorkbenchSettings } = useSettingsStore.getState();
+	return antigravityRunsOnAcp({
+		workbench: encoreFeatures.ompWorkbench === true,
+		native: session.harnessControlMode === 'native' || ompWorkbenchSettings.autoNativeOmp,
+		readOnly: readOnlyTurn,
+		remote: isSessionRemote(session),
+	});
+}
+
+/** An Antigravity agent on this machine: a settings change can put its turns on ACP. */
+export function antigravityCouldSteer(
+	session: Pick<Session, 'toolType' | 'liftedTo' | 'sshRemoteId' | 'sessionSshRemoteConfig'>
+): boolean {
+	return session.toolType === 'antigravity' && !session.liftedTo && !isSessionRemote(session);
 }
 
 /**
@@ -1059,8 +1099,10 @@ export function getSteerEligibility(
 		session.toolType === 'claude-code' && session.claudeInteractive?.mode === 'interactive';
 	const nativeSteering =
 		!claudeTuiActive &&
-		session.harnessControlMode === 'native' &&
-		supportsNativeSteering(session.toolType);
+		nativeControlSteers(
+			session,
+			session.toolType === 'antigravity' && runningTurnIsReadOnly(session, target.tabId)
+		);
 	if (nativeSteering) {
 		// LOCKED (parity F2): native control never starts a turn over SSH (handle-spawn
 		// refuses the spawn: "Native ACP control is currently local-only"), so there is
@@ -1077,6 +1119,8 @@ export function getSteerEligibility(
 		if (resolveCodexTransport(session) !== 'app-server') {
 			return { canSteer: false, blockedReason: 'codex-exec' };
 		}
+	} else if (antigravityCouldSteer(session)) {
+		return { canSteer: false, blockedReason: 'antigravity-transport' };
 	} else if (session.toolType !== 'claude-code') {
 		return { canSteer: false, blockedReason: 'not-claude' };
 	} else if (session.claudeInteractive?.mode !== 'interactive') {
@@ -1192,6 +1236,8 @@ const STEER_BLOCKED_DETAILS: Record<SteerBlockedReason, string> = {
 	'acp-no-input-op': 'The Agent Client Protocol has no way to add a message to a running turn.',
 	'codex-exec':
 		'This Codex agent runs on the exec transport. Set Codex Transport to app server to steer it.',
+	'antigravity-transport':
+		'This Antigravity turn reads a message only after it ends. Steering needs OMP Workbench, native control, and a turn that is not read-only.',
 	'api-token-source':
 		'This turn is running on the API token source, which takes no input until it ends.',
 	'nothing-to-type': 'The message has no text to steer with.',

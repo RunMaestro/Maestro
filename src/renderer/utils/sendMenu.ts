@@ -16,10 +16,11 @@ import type { Session } from '../types';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveCodexTransport } from '../../shared/codexTransport';
-import { supportsNativeSteering } from '../../shared/maestro-lib/providers/native-control';
 import {
+	antigravityCouldSteer,
 	describeSteerBlocked,
 	getSteerEligibility,
+	nativeControlSteers,
 	remoteMaestroPCannotSteer,
 } from './executionQueue';
 import { isSessionRemote } from './sessionHelpers';
@@ -44,7 +45,7 @@ export type SteerSupport =
 	| { kind: 'supported' }
 	| {
 			kind: 'fixable';
-			reason: 'api-token-source' | 'codex-exec' | 'native-local-only';
+			reason: 'api-token-source' | 'codex-exec' | 'native-local-only' | 'antigravity-transport';
 			detail: string;
 	  }
 	| {
@@ -72,6 +73,7 @@ export function getSteerSupport(
 		| 'enableMaestroP'
 		| 'maestroPMode'
 		| 'harnessControlMode'
+		| 'liftedTo'
 		| 'sshRemoteId'
 		| 'sessionSshRemoteConfig'
 	>
@@ -102,11 +104,7 @@ export function getSteerSupport(
 	// input mid-turn lands here.
 	const claudeTuiActive =
 		session.toolType === 'claude-code' && session.claudeInteractive?.mode === 'interactive';
-	if (
-		!claudeTuiActive &&
-		session.harnessControlMode === 'native' &&
-		supportsNativeSteering(session.toolType)
-	) {
+	if (!claudeTuiActive && nativeControlSteers(session)) {
 		if (!isSessionRemote(session)) return { kind: 'supported' };
 		// LOCKED (parity F2): handle-spawn refuses a native-control spawn over SSH, so
 		// no turn runs there for the adapter's channel to reach.
@@ -126,6 +124,14 @@ export function getSteerSupport(
 			reason: 'codex-exec',
 			detail:
 				'This Codex agent runs on the exec transport, which takes no input while a turn runs. Set Codex Transport to app server in the agent settings to steer it.',
+		};
+	}
+	if (antigravityCouldSteer(session)) {
+		return {
+			kind: 'fixable',
+			reason: 'antigravity-transport',
+			detail:
+				'Antigravity takes a message while a turn runs only on its ACP transport. Turn on OMP Workbench in Settings > Encore Features, with native control on for this agent, to steer it. Read-only turns cannot be steered.',
 		};
 	}
 	if (session.toolType === 'claude-code') {

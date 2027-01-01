@@ -23,6 +23,7 @@ import type {
 	InitializeResponse,
 	ListSessionsResponse,
 	McpServer,
+	PromptResponse,
 	RequestPermissionRequest,
 	RequestPermissionResponse,
 	SessionNotification,
@@ -384,10 +385,14 @@ export function acpStopReasonExitCode(stopReason: StopReason): number {
 	return stopReason === 'end_turn' || stopReason === 'cancelled' ? 0 : 1;
 }
 
+/** Sends one `session/prompt` into the turn's session. */
+export type SendAcpPrompt = (prompt: ContentBlock[]) => Promise<PromptResponse>;
+
 /**
  * Send one prompt and wait for the turn to end. `translator` holds the text it streamed,
  * and says what the answer means. `stopRequested` is asked once the answer is there.
  * `guard` comes from `applyAcpTurnMode()`: a Read-Only turn must not run without it.
+ * `awaitAnswer` sends the prompt itself, for a turn that can take another one while it runs.
  */
 export async function submitAcpPrompt(
 	sdk: AcpSdk,
@@ -398,11 +403,13 @@ export async function submitAcpPrompt(
 		translator: AcpEventTranslator;
 		stopRequested?: () => boolean;
 		guard?: AcpTurnGuard;
+		awaitAnswer?: (send: SendAcpPrompt) => Promise<PromptResponse>;
 	}
 ): Promise<AcpTurnEnd> {
-	const { sessionId, prompt, translator, guard } = turn;
-	const submit = () =>
+	const { sessionId, translator, guard } = turn;
+	const send: SendAcpPrompt = (prompt) =>
 		connection.agent.request(sdk.methods.agent.session.prompt, { sessionId, prompt });
+	const submit = () => (turn.awaitAnswer ? turn.awaitAnswer(send) : send(turn.prompt));
 	const response = await (guard ? guard(submit) : submit());
 	return translator.finish(sessionId, response, turn.stopRequested?.() ?? false);
 }

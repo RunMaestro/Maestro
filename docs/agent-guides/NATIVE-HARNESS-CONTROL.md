@@ -56,6 +56,8 @@ ACP turns share one client: `src/shared/maestro-lib/harness/acp/client.ts` holds
 
 The `acp` provider runs any ACP agent from a command or a preset. For when an agent should get its own provider instead, see [Protocol Providers](../../PROVIDER-SUPPORT.md#protocol-providers). The user page is [acp-agents.md](../acp-agents.md).
 
+Antigravity is the one exception, through `agy acp` (used when OMP Workbench is on, the turn is native, local, and not read-only: `antigravityRunsOnAcp()`). A second `session/prompt` steers its running turn. Checked live on agy 1.6.7: the first prompt closes with `end_turn` at once, a running command finishes, a background wait is cancelled, and the second prompt carries the answer. `AcpServerSpawner` reports that early close as `absorbed` and ends the turn on the newest prompt. Add a provider to `steersByAcpPrompt()` only after the same live check. The SDK sidecar and print mode still take no steer.
+
 Hermes, Copilot, and Antigravity native transports currently accept text-only prompts; image-bearing turns fail explicitly or use the current transport before submission. No attachment is silently dropped.
 
 ## What an `acp` agent sends
