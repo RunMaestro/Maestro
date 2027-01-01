@@ -4492,8 +4492,8 @@ ${taskBlock}`;
 				let effectiveWindow = usage.contextWindow;
 				const windowReported = Number.isFinite(effectiveWindow) && effectiveWindow > 0;
 				let providerId = turnProviderId;
-				// The provider decides the fallback window and how the snapshot's tokens add up.
-				if (!providerId && (!windowReported || usage.absoluteUsage)) {
+				// The provider decides the fallback window and how the tokens add up, so it is always needed.
+				if (!providerId) {
 					const chat = await loadGroupChat(groupChatId);
 					providerId = participant
 						? chat?.participants.find((p) => p.name === participant.participantName)?.agentId
