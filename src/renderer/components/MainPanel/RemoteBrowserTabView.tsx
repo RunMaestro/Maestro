@@ -43,6 +43,10 @@ import { createScrollBatcher } from '../../utils/scrollBatcher';
 import type { TouchPoint } from '../../utils/touch';
 import { createTouchPan } from '../../utils/touchPan';
 
+const FRAME_DELAY_MS = 125;
+/** A sharp picture costs about three light ones, so a page that never rests sends fewer of them. */
+const SHARP_FRAME_DELAY_MS = 250;
+
 /** The furthest one scroll step may go: the host refuses more. */
 const MAX_SCROLL_STEP = 10_000;
 const scrollStep = (delta: number) => Math.max(-MAX_SCROLL_STEP, Math.min(MAX_SCROLL_STEP, delta));
@@ -222,7 +226,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			}
 		}, [tab.id, tab.requestedUrl, frame, navigate]);
 
-		// The host's frame, or a rect of it (frame px) cut out here.
+		// The host's frame, or a rect of it (frame px) cut out here. No pixel ratio
+		// is sent, so the picture is one pixel per frame px and the rect fits it.
 		const captureFrame = useCallback(
 			async (rect?: DesignModeRect): Promise<string> => {
 				const { dataUrl } = await enqueue((id) =>
@@ -338,6 +343,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			let stopped = false;
 			let timer: number | undefined;
 			let id: string | undefined;
+			// The picture on screen, for this lease only.
+			let shown: BrowserRelayFrame | undefined;
 			const measure = () => {
 				const rect = room.getBoundingClientRect();
 				viewport.current = {
@@ -353,14 +360,28 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			const api = window.maestro.browserSession;
 			const pump = async () => {
 				if (stopped || !id) return;
-				let delay = 125;
+				let delay = FRAME_DELAY_MS;
 				try {
-					const next = await enqueue((current) => api.relayFrame(current, viewport.current));
+					// The ratio is read each time: it changes when the window moves to another screen.
+					const received = await enqueue((current) =>
+						api.relayFrame(
+							current,
+							{ ...viewport.current, devicePixelRatio: window.devicePixelRatio },
+							shown?.frameRevision
+						)
+					);
 					if (stopped) return;
-					const image = new Image();
-					image.src = next.dataUrl;
-					await image.decode();
-					if (stopped) return;
+					let next = received;
+					if (received.unchanged && shown) {
+						next = { ...received, dataUrl: shown.dataUrl };
+					} else {
+						const image = new Image();
+						image.src = received.dataUrl;
+						await image.decode();
+						if (stopped) return;
+						if (image.naturalWidth > next.width) delay = SHARP_FRAME_DELAY_MS;
+					}
+					shown = next;
 					frameRef.current = next;
 					setFrame(next);
 					setError(null);

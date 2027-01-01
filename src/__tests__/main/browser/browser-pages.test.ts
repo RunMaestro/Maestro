@@ -7,7 +7,21 @@ type Handler = (...args: unknown[]) => unknown;
 type Guest = EventEmitter & {
 	debugger: { isAttached: () => boolean; sendCommand: ReturnType<typeof vi.fn> };
 };
-type WindowFixture = { width: number; height: number; webContents: Guest };
+type WindowFixture = {
+	width: number;
+	height: number;
+	paintRatio: number;
+	webContents: Guest;
+	/** Paint a frame whose dirty rect covers this share of the page. */
+	paint: (dirtyShare?: number) => void;
+};
+type RelayedFrame = {
+	dataUrl: string;
+	frameRevision: number;
+	unchanged?: boolean;
+	width: number;
+	height: number;
+};
 type OwnerFixture = EventEmitter & {
 	isDestroyed: () => boolean;
 	webContents: {
@@ -25,6 +39,17 @@ const ipc = vi.hoisted(() => ({
 	native: null as (Guest & { id: number }) | null,
 	nativeSession: {},
 }));
+// The picture says its own pixel size and JPEG quality, which is what a view is sent.
+const paintedImage = vi.hoisted(() => {
+	const image = (width: number, height: number): Record<string, unknown> => ({
+		isEmpty: () => false,
+		getSize: () => ({ width, height }),
+		resize: (size: { width: number; height: number }) => image(size.width, size.height),
+		toJPEG: (quality: number) => Buffer.from(`${width}x${height}@${quality}`),
+		toDataURL: () => `${width}x${height}`,
+	});
+	return image;
+});
 vi.mock('electron', () => ({
 	webContents: { fromId: (id: number) => (ipc.native?.id === id ? ipc.native : null) },
 	session: { fromPartition: () => ipc.nativeSession },
@@ -35,29 +60,24 @@ vi.mock('electron', () => ({
 	BrowserWindow: class extends EventEmitter {
 		width: number;
 		height: number;
+		paintRatio: number;
 		webContents: Guest;
-		constructor(options: { width: number; height: number }) {
+		constructor(options: {
+			width: number;
+			height: number;
+			webPreferences: { offscreen: { deviceScaleFactor: number } };
+		}) {
 			super();
 			this.width = options.width;
 			this.height = options.height;
+			this.paintRatio = options.webPreferences.offscreen.deviceScaleFactor;
 			this.webContents = Object.assign(new EventEmitter(), {
 				id: ipc.windows.length + 2,
 				isDestroyed: () => false,
 				setFrameRate: vi.fn(),
 				startPainting: vi.fn(),
 				stopPainting: vi.fn(),
-				invalidate: () =>
-					queueMicrotask(() =>
-						this.webContents.emit(
-							'paint',
-							{},
-							{},
-							{
-								isEmpty: () => false,
-								toJPEG: () => Buffer.from(`${this.width}x${this.height}`),
-							}
-						)
-					),
+				invalidate: () => queueMicrotask(() => this.paint()),
 				session: { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() },
 				loadURL: vi.fn().mockResolvedValue(undefined),
 				getURL: () => 'https://example.com',
@@ -69,6 +89,16 @@ vi.mock('electron', () => ({
 				debugger: { isAttached: () => true, sendCommand: vi.fn().mockResolvedValue(undefined) },
 			});
 			ipc.windows.push(this);
+		}
+		paint(dirtyShare = 1) {
+			const width = this.width * this.paintRatio;
+			const height = this.height * this.paintRatio;
+			this.webContents.emit(
+				'paint',
+				{},
+				{ x: 0, y: 0, width, height: height * dirtyShare },
+				paintedImage(width, height)
+			);
 		}
 		isDestroyed() {
 			return false;
@@ -98,6 +128,8 @@ const nativeSize = { width: 1200, height: 800 };
 const remoteSize = { width: 640, height: 480 };
 let owner: OwnerFixture;
 let interval: ReturnType<typeof setInterval>;
+const picture = (frame: RelayedFrame) =>
+	Buffer.from(frame.dataUrl.replace('data:image/jpeg;base64,', ''), 'base64').toString();
 const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> =>
 	ipc.handlers.get(channel)!(...args);
 
@@ -143,6 +175,7 @@ afterEach(() => {
 	closeBrowserRelayClient(remote.clientId);
 	clearInterval(interval);
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 describe('shared host browser page', () => {
@@ -433,5 +466,116 @@ describe('shared host browser page', () => {
 		expect(third.unchanged).toBeUndefined();
 		expect(third.dataUrl).toContain('data:image/jpeg;base64,');
 		expect(pixelRatioRead).toHaveBeenCalledTimes(3);
+	});
+
+	describe('frame sharpness', () => {
+		const relayFrame = (lease: unknown, view: object, revision?: number) =>
+			invoke('browser:relayFrame', remote, lease, view, revision) as Promise<RelayedFrame>;
+		const screen = (devicePixelRatio: number) => ({ ...remoteSize, devicePixelRatio });
+
+		it.each([
+			[1, '640x480@85'],
+			[1.5, '960x720@85'],
+			[2, '1280x960@85'],
+			// A phone reports 3, and a zoomed-out browser less than 1.
+			[3, '1280x960@85'],
+			[0.5, '640x480@85'],
+		])('sends a still page at the pixel ratio of a %sx screen', async (ratio, sent) => {
+			const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+			const frame = await relayFrame(lease, screen(ratio));
+			expect(picture(frame)).toBe(sent);
+			// Input, crops and Design Mode count in these, whatever the picture holds.
+			expect(frame).toMatchObject({ ...remoteSize, page: { scale: 1 } });
+			await invoke('browser:relayInput', remote, lease, { type: 'mouseMove', x: 639, y: 479 });
+			expect(ipc.windows[0].webContents.debugger.sendCommand).toHaveBeenLastCalledWith(
+				'Input.dispatchMouseEvent',
+				expect.objectContaining({ x: 639, y: 479 })
+			);
+		});
+
+		it('sends a client that names no ratio one light pixel per CSS pixel', async () => {
+			const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+			expect(picture(await relayFrame(lease, remoteSize))).toBe('640x480@75');
+		});
+
+		it.each([0, -1, NaN, Infinity, '2', null])('refuses the pixel ratio %s', async (ratio) => {
+			const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+			await expect(relayFrame(lease, { ...remoteSize, devicePixelRatio: ratio })).rejects.toThrow(
+				'Invalid browser pixel ratio'
+			);
+		});
+
+		it('sends a still page once, and again when the page or the screen changes', async () => {
+			const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+			const first = await relayFrame(lease, screen(2));
+			expect(await relayFrame(lease, screen(2), first.frameRevision)).toMatchObject({
+				dataUrl: '',
+				unchanged: true,
+				frameRevision: first.frameRevision,
+			});
+			// The client moved to another screen.
+			const moved = await relayFrame(lease, screen(1), first.frameRevision);
+			expect(moved.unchanged).toBeUndefined();
+			expect(picture(moved)).toBe('640x480@85');
+			ipc.windows[0].paint(0.01);
+			const repainted = await relayFrame(lease, screen(1), moved.frameRevision);
+			expect(repainted.unchanged).toBeUndefined();
+			expect(repainted.dataUrl).not.toBe('');
+		});
+
+		it('sends light frames while the page moves and a sharp one when it stops', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+			await relayFrame(lease, screen(2));
+			const [window] = ipc.windows;
+			vi.advanceTimersByTime(5000);
+			// One whole-page change is a click, not motion.
+			window.paint();
+			expect(picture(await relayFrame(lease, screen(2)))).toBe('1280x960@85');
+			vi.advanceTimersByTime(125);
+			window.paint();
+			const moving = await relayFrame(lease, screen(2));
+			expect(picture(moving)).toBe('640x480@75');
+			vi.advanceTimersByTime(1000);
+			// Nothing has painted since: the sharp picture replaces the light one.
+			const still = await relayFrame(lease, screen(2), moving.frameRevision);
+			expect(still.unchanged).toBeUndefined();
+			expect(picture(still)).toBe('1280x960@85');
+		});
+
+		it('keeps a page sharp while only a small part of it animates', async () => {
+			const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+			await relayFrame(lease, screen(2));
+			for (let i = 0; i < 5; i++) ipc.windows[0].paint(0.02);
+			expect(picture(await relayFrame(lease, screen(2)))).toBe('1280x960@85');
+		});
+
+		it('never reuses a revision for a page that reopens under the same lease', async () => {
+			const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+			const first = await relayFrame(lease, screen(2));
+			ipc.windows[0].webContents.emit('destroyed');
+			const reopened = await relayFrame(lease, screen(2), first.frameRevision);
+			expect(ipc.windows).toHaveLength(2);
+			expect(reopened.unchanged).toBeUndefined();
+			expect(picture(reopened)).toBe('1280x960@85');
+		});
+
+		it('keeps only a few pictures when a client asks for many ratios of a still page', async () => {
+			const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+			const first = await relayFrame(lease, screen(1));
+			for (const ratio of [1.1, 1.2, 1.3, 1.4]) await relayFrame(lease, screen(ratio));
+			const again = await relayFrame(lease, screen(1), first.frameRevision);
+			// The first picture was dropped, so it is made and sent again.
+			expect(again.unchanged).toBeUndefined();
+			expect(picture(again)).toBe('640x480@85');
+		});
+
+		it('takes a snapshot in viewport pixels, which its callers crop in', async () => {
+			const native = { sender: owner.webContents };
+			await invoke('browser:pageOpen', native, target, 'host-view', nativeSize);
+			expect(await invoke('browser:pageAction', native, target, { kind: 'snapshot' })).toBe(
+				'1200x800'
+			);
+		});
 	});
 });
