@@ -91,3 +91,26 @@ export function isDoubtfulLine(heard: string, sounding: string): boolean {
 	if (line === opening) return true;
 	return matchTerminalRunAnswer(heard) === null && !CUT_IN_LINES.has(line);
 }
+
+/** What a user says to an assistant that should only be quiet. */
+const BARE_STOPS: ReadonlySet<string> = new Set([
+	'be quiet',
+	'enough',
+	'quiet',
+	'stop',
+	'stop it',
+	'stop now',
+	'stop talking',
+	'thats enough',
+]);
+
+/**
+ * Whether a line said over an answer asks for silence and nothing else. "Wait" and
+ * "no" are not here: more follows those, or they answer something.
+ */
+export function isBareStop(heard: string): boolean {
+	const line = normalizeSpokenPhrase(heard)
+		.replace(/^(?:ok|okay) /, '')
+		.replace(/ (?:please|stop)$/, '');
+	return BARE_STOPS.has(line);
+}

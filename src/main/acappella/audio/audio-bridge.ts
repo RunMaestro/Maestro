@@ -71,6 +71,8 @@ export interface AudioBridgeSession {
 	noteUtteranceSettled(): void;
 	/** Whether the recogniser is fed during a turn too. Absent reads as no. */
 	keepsListening?(): boolean;
+	/** Whether live mode answers. Absent reads as no. */
+	isLiveNow?(): boolean;
 	/** The early look at a pause: true ends the utterance now. See `AudioPipelineOptions.onSpeechPause`. */
 	endsAtPause(peek: () => Promise<string | null>): Promise<boolean>;
 }

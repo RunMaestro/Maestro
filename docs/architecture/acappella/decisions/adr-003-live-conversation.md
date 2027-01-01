@@ -362,10 +362,17 @@ own words, the claim check and the check for room talk all work on that text bef
   - A transcript of no words at all is nobody's.
 - **Then the rest is said, once.** The screen says why. An answer that was still being written, or was about
   to use a tool, is answered again instead, because its end never existed.
-- **A room that echoed once is measured.** The first second of what is said next cannot be cut off by voice,
-  and tells how loud the speaker is in the microphone. From then on, until capture starts again, only a voice
-  1.5 times as loud as that cuts an answer off. Speech of six macOS voices never rose that far above its own
-  first second, from any starting point.
+- **Every answer is measured.** Its first second tells how loud the speaker is in the microphone. After that,
+  only a voice 1.5 times as loud cuts the answer off. Speech of six macOS voices never rose that far above its
+  own first second, from any starting point. With headphones the measured level is near zero, and the normal
+  threshold stays. Command mode is not measured.
+- **A room that echoed once is guarded from the start.** An echo taken for a cut means the first second needs a
+  guard too, so from then on voice does not cut that second off, until capture starts again.
+- **A bare "stop" over an answer is done when it is quiet.** The model is not asked (`isBareStop()`), unless a
+  request waits for a yes or a no.
+- **The log holds what a room does, and no words:** the speaker's level in the first second and at its loudest,
+  the level at each cut with what was needed, and who the line was taken for. Look for "Speaker in the
+  microphone", "Barge-in" and "Line after a cut".
 - **The recogniser's own hints are never the user.** OpenAI's transcriber gets agent and tab names as a prompt
   and hands them back for a sound without words. Three or more in their order are dropped, in every mode and
   for a paired phone (`isVocabularyReadBack()`).
@@ -384,7 +391,7 @@ on samples. The tests use it, and so does `npm run acappella:live -- --voice`, w
 - Three words or more that the user repeats over the very words being said are taken for an echo. The
   screen says so. After the first second of an answer, an echo of one or
   two words is taken for the user.
-- In a room that echoed, a voice that is not clearly louder than the speaker does not stop it. The button and
+- Where the speaker comes back into the microphone, a voice that is not clearly louder does not stop it. The button and
   the hotkey do.
 - A real room, a real speaker and a real microphone have not been tried.
 

@@ -420,7 +420,7 @@ async function openSession(
 	};
 }
 
-type RecordCheck = (check: string, ok: boolean, detail: string) => void;
+type RecordCheck = (check: string, ok: boolean | null, detail: string) => void;
 
 /** Speech from macOS, as 16 kHz samples. Kept, because the same words come back. */
 const spokenClips = new Map<string, Promise<Int16Array>>();
@@ -458,6 +458,8 @@ async function openRoom(live: LiveModeConfig, effort: LiveEffort, echo: number) 
 	const sends: RouteDecision[] = [];
 	let conversation: PrintedConversation | null = null;
 	let room: SimulatedRoom | null = null;
+	/** When the voice began each clip it is still making. */
+	const making = new Set<number>();
 	let index = 0;
 	const providers = {
 		stt: new OpenAiSttProvider({ readCredential: apiKey }),
@@ -467,7 +469,9 @@ async function openRoom(live: LiveModeConfig, effort: LiveEffort, echo: number) 
 			tier: 'mock',
 			sampleRate: 16_000,
 			async *speak(text: string, options: { utteranceId: string }) {
-				const clip = await sayToSamples(text, MAESTRO_VOICE);
+				const since = Date.now();
+				making.add(since);
+				const clip = await sayToSamples(text, MAESTRO_VOICE).finally(() => making.delete(since));
 				yield {
 					utteranceId: options.utteranceId,
 					index: index++,
@@ -535,6 +539,11 @@ async function openRoom(live: LiveModeConfig, effort: LiveEffort, echo: number) 
 	const check = (): void => {
 		if (failures.length > 0) throw new Error(failures.join(' '));
 	};
+	/** A slow `say` says nothing about Maestro, so its room has no result. */
+	const checkVoice = (): void => {
+		const longest = Math.max(0, ...[...making].map((since) => Date.now() - since));
+		if (longest > STALLED_VOICE_MS) throw new NoResult(`The voice took over ${longest} ms.`);
+	};
 	return {
 		room: simulated,
 		spoken,
@@ -545,14 +554,19 @@ async function openRoom(live: LiveModeConfig, effort: LiveEffort, echo: number) 
 		cutTo: () => conversation?.heard ?? null,
 		say: async (text: string) => simulated.say(await sayToSamples(text, HIS_VOICE)),
 		sounding: async () => {
-			await until(() => failures.length > 0 || simulated.isSounding, 'an answer in the speaker');
+			await until(() => {
+				checkVoice();
+				return failures.length > 0 || simulated.isSounding;
+			}, 'an answer in the speaker');
 			check();
 		},
-		/** Until nothing has sounded for this long. */
+		/** Until everything was said, and nothing has sounded for this long. */
 		quiet: async (ms = 1_500) => {
 			let since = Date.now();
 			await until(() => {
-				if (simulated.isSounding) since = Date.now();
+				checkVoice();
+				const busy = simulated.isSounding || making.size > 0 || service.getState() !== 'listening';
+				if (busy) since = Date.now();
 				return failures.length > 0 || Date.now() - since > ms;
 			}, 'the end of the answer');
 			check();
@@ -565,36 +579,51 @@ async function openRoom(live: LiveModeConfig, effort: LiveEffort, echo: number) 
 	};
 }
 
+/** `say` takes one second for a clip, and much longer when many ask at once. */
+const STALLED_VOICE_MS = 4_000;
+/** A check that could not be made. Neither a pass nor a fail. */
+class NoResult extends Error {}
+/** Rooms open at once. More of them starve the voice. */
+const ROOMS = 3;
+
 /** How much of its voice comes back: a weak canceller, a poor one, and none. */
 const ECHOES = [0.08, 0.15, 0.5];
 /** Longer than the transcript of an echo takes. */
 const ECHO_TRANSCRIPT_MS = 7_000;
+/** Of three sentences, cut in the first, much more than this is left. */
+const REST_MS = 2_000;
 
 /** Live mode with speech in, and its own voice in the room. */
 async function voice(live: LiveModeConfig, effort: LiveEffort, record: RecordCheck): Promise<void> {
-	const inRoom = async (
-		check: string,
-		echo: number,
-		run: (house: Awaited<ReturnType<typeof openRoom>>) => Promise<[boolean, string]>
-	): Promise<void> => {
-		const house = await openRoom(live, effort, echo);
-		try {
-			record(check, ...(await run(house)));
-		} catch (error) {
-			record(check, false, `${(error as Error).message} Heard: ${house.heard.join(' / ')}`);
-		} finally {
-			await house.close();
-		}
-	};
+	const inRoom =
+		(
+			check: string,
+			echo: number,
+			run: (house: Awaited<ReturnType<typeof openRoom>>) => Promise<[boolean, string]>
+		) =>
+		async (): Promise<void> => {
+			const house = await openRoom(live, effort, echo);
+			try {
+				record(check, ...(await run(house)));
+			} catch (error) {
+				const ok = error instanceof NoResult ? null : false;
+				record(check, ok, `${(error as Error).message} Heard: ${house.heard.join(' / ')}`);
+			} finally {
+				await house.close();
+			}
+		};
 	const QUESTION = 'Which day of the week is best for a release?';
 	const SEND = 'Please ask Backend to run the whole test suite.';
 	const CUT_IN = 'Wait. Say only the word pineapple, please.';
+	const STOP = 'Stop.';
 	const LIST = 'Tell me why small releases are safer than big ones, in three full sentences.';
 
 	// His lines are ready before anybody speaks, so none of them comes late.
-	await Promise.all([QUESTION, SEND, LIST, CUT_IN].map((line) => sayToSamples(line, HIS_VOICE)));
+	await Promise.all(
+		[QUESTION, SEND, LIST, CUT_IN, STOP].map((line) => sayToSamples(line, HIS_VOICE))
+	);
 
-	await Promise.all([
+	const checks = [
 		inRoom('He asks, it answers', 0, async (house) => {
 			await house.say(QUESTION);
 			await house.sounding();
@@ -634,8 +663,6 @@ async function voice(live: LiveModeConfig, effort: LiveEffort, record: RecordChe
 				`silent after ${stopMs} ms, he had heard "${cut}" of "${whole}", then it said "${next}"`,
 			];
 		}),
-	]);
-	await Promise.all([
 		inRoom('What an echo canceller leaves is not speech', 0.02, async (house) => {
 			await house.say(LIST);
 			await house.sounding();
@@ -662,6 +689,20 @@ async function voice(live: LiveModeConfig, effort: LiveEffort, record: RecordChe
 				`stopped ${house.room.stops} times, lines of his: ${house.heard.length}, then it said "${house.spoken.slice(before).join(' ')}"`,
 			];
 		}),
+		inRoom('He stops it, and it says nothing', 0.02, async (house) => {
+			await house.say(LIST);
+			await house.sounding();
+			await house.wait(1_500);
+			const before = house.spoken.length;
+			await house.say(STOP);
+			await until(() => house.room.stops > 0, 'the answer to stop');
+			const atStop = house.spoken.length;
+			await house.quiet(ECHO_TRANSCRIPT_MS);
+			return [
+				house.heard.length === 1 && house.spoken.length === atStop,
+				`stopped ${house.room.stops} times after ${before} sentences, then it said "${house.spoken.slice(atStop).join(' ')}"`,
+			];
+		}),
 		// A cut by its own voice is known only when the transcript of it is back, and the
 		// rest of the answer comes after that.
 		...ECHOES.map((echo) =>
@@ -669,16 +710,27 @@ async function voice(live: LiveModeConfig, effort: LiveEffort, record: RecordChe
 				await house.say(LIST);
 				await house.sounding();
 				await house.quiet(ECHO_TRANSCRIPT_MS);
-				const { stops, soundedMs } = house.room;
+				const { stops, soundedMs, soundedAtStopMs } = house.room;
 				const known = house.flashes.length;
+				// Nothing waits to be said, so what sounded after a stop was the rest of it.
+				const toItsEnd =
+					stops === 0 ||
+					(soundedMs - soundedAtStopMs >= REST_MS && /[.!?]$/.test(house.spoken.at(-1) ?? ''));
 				return [
-					house.heard.length === 1 && (stops === 0 || (stops === 1 && known === 1)),
-					`stopped ${stops} times, own voice known ${known} times, ${soundedMs} ms sounded, ` +
+					house.heard.length === 1 && toItsEnd && (stops === 0 || (stops === 1 && known === 1)),
+					`stopped ${stops} times, own voice known ${known} times, ${soundedMs} ms sounded` +
+						`${stops ? `, ${soundedMs - soundedAtStopMs} of them after the stop` : ''}, ` +
 						`taken for his: ${house.heard.slice(1).join(' / ') || 'nothing'}`,
 				];
 			})
 		),
-	]);
+	];
+	const next = checks.values();
+	await Promise.all(
+		Array.from({ length: ROOMS }, async () => {
+			for (const check of next) await check();
+		})
+	);
 }
 
 const LATENCY_LINES = [
@@ -1032,14 +1084,15 @@ async function main(): Promise<void> {
 		process.exit(0);
 	}
 
-	const results: boolean[] = [];
-	const record = (check: string, ok: boolean, detail: string): void => {
+	const results: Array<boolean | null> = [];
+	const record: RecordCheck = (check, ok, detail) => {
 		results.push(ok);
-		console.log(`${ok ? 'PASS' : 'FAIL'}  ${check}: ${detail}`);
+		console.log(`${ok === null ? 'NO RESULT' : ok ? 'PASS' : 'FAIL'}  ${check}: ${detail}`);
 	};
 	const finish = (): never => {
 		const passed = results.filter(Boolean).length;
-		console.log(`\n${passed}/${results.length} passed.`);
+		const none = results.filter((ok) => ok === null).length;
+		console.log(`\n${passed}/${results.length} passed.${none ? ` ${none} without a result.` : ''}`);
 		process.exit(passed < results.length ? 1 : 0);
 	};
 	if (process.argv.includes('--voice')) {

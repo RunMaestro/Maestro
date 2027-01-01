@@ -26,6 +26,7 @@ import type {
 	VoiceScope,
 } from '../../../../shared/acappella/protocol';
 import type { SttCallbacks, VoiceProviderTrio } from '../../../../shared/acappella/providers';
+import { logger } from '../../../../main/utils/logger';
 import { SimulatedRoom } from '../../../../../scripts/acappella-simulated-room';
 import { makeConversation } from '../helpers/fake-realtime-server';
 
@@ -40,6 +41,8 @@ const ROSTER: RosterAgent[] = [
 ];
 const QUESTION = 'Which steps does a release have again?';
 const ANSWER = 'First you build the app and run every test. Then you sign it and upload it.';
+/** How loud he talks when the detector should not wait for a louder voice than an echo. */
+const CALM = 0.1;
 /** Milliseconds a letter takes to say. */
 const LETTER_MS = 50;
 
@@ -59,7 +62,15 @@ function syllables(ms: number): Int16Array {
 	);
 }
 
-function makeRoom(options: Partial<VoiceSessionServiceOptions> = {}) {
+/** Slow speech that gets louder after its first second, like a voice that stresses a word. */
+function rising(ms: number): Int16Array {
+	return speech(ms, 0.45).map((sample, at) => {
+		const seconds = at / ACAPPELLA_AUDIO_SAMPLE_RATE;
+		return sample * Math.sin(Math.PI * 2 * seconds) ** 2 * (seconds > 1.1 ? 1.4 : 1);
+	});
+}
+
+function makeRoom(options: Partial<VoiceSessionServiceOptions> = {}, voice = syllables) {
 	let callbacks: SttCallbacks | null = null;
 	/** What the recogniser makes of the next utterances. */
 	const transcripts: string[] = [];
@@ -94,7 +105,7 @@ function makeRoom(options: Partial<VoiceSessionServiceOptions> = {}) {
 			tier: 'mock',
 			sampleRate: ACAPPELLA_AUDIO_SAMPLE_RATE,
 			async *speak(text: string, { utteranceId }: { utteranceId: string }) {
-				const audio = new Uint8Array(syllables(text.length * LETTER_MS).buffer);
+				const audio = new Uint8Array(voice(text.length * LETTER_MS).buffer);
 				yield {
 					utteranceId,
 					index: index++,
@@ -188,9 +199,9 @@ function makeRoom(options: Partial<VoiceSessionServiceOptions> = {}) {
 			await pass(400);
 		},
 		/** The user says something that the recogniser writes down as `text`. */
-		say: async (text: string, ms = 800) => {
+		say: async (text: string, ms = 800, loudness = 0.3) => {
 			transcripts.push(text);
-			simulated.say(speech(ms));
+			simulated.say(speech(ms, loudness));
 			await pass(ms);
 		},
 		/** What the recogniser will make of the next sound, whoever makes it. */
@@ -209,8 +220,8 @@ describe('live mode with a voice', () => {
 	});
 
 	/** He asks, and the answer starts to sound. */
-	async function askAndListen(house: ReturnType<typeof makeRoom>): Promise<void> {
-		await house.say(QUESTION);
+	async function askAndListen(house: ReturnType<typeof makeRoom>, loudness = 0.3): Promise<void> {
+		await house.say(QUESTION, 800, loudness);
 		await house.passUntil(() => house.answers() === 1, 'the question at the model');
 		house.server().write(ANSWER);
 		house.server().finish();
@@ -329,7 +340,7 @@ describe('live mode with a voice', () => {
 		expect(house.flash).toHaveBeenCalledTimes(1);
 	});
 
-	it.each(['Stop.', 'Wait', 'No', 'Hold on', 'Thanks'])(
+	it.each(['Wait', 'No', 'Hold on', 'Thanks'])(
 		'takes "%s" over the first words for his',
 		async (line) => {
 			const house = makeRoom();
@@ -341,6 +352,137 @@ describe('live mode with a voice', () => {
 			expect(house.flash).not.toHaveBeenCalled();
 		}
 	);
+
+	it.each(['Stop.', 'Okay, stop talking please'])('is only silent after "%s"', async (line) => {
+		const house = makeRoom();
+		await house.start();
+		await askAndListen(house);
+		await house.pass(1_400);
+		await house.say(line, 500);
+		await house.pass(4_000);
+		expect(house.room.stops).toBe(1);
+		expect(house.room.isSounding).toBe(false);
+		expect(house.answers()).toBe(1);
+		expect(house.flash).not.toHaveBeenCalled();
+		// The model knows where it was stopped, and the next line is a line again.
+		await house.say('What comes after the tests?');
+		await house.passUntil(() => house.answers() === 2, 'his next line');
+		expect(house.server().lines).toEqual([QUESTION, 'What comes after the tests?']);
+		expect(house.server().conversation[1]).not.toContain('upload it');
+	});
+
+	it('passes a "stop" on while a request waits to be sent', async () => {
+		const house = makeRoom();
+		await house.start();
+		await askAndListen(house);
+		await house.pass(1_400);
+		vi.spyOn(house.service, 'getSendState').mockReturnValue({
+			forceSend: false,
+			pending: [{}],
+		} as never);
+		await house.say('Stop.', 500);
+		await house.passUntil(() => house.answers() === 2, 'his line');
+	});
+
+	it('is not stopped by a weak echo that gets louder after the first second', async () => {
+		const house = makeRoom({}, rising);
+		house.room.echo = 0.06;
+		await house.start();
+		await askAndListen(house, CALM);
+		house.willHear('So few');
+		await house.passUntil(() => !house.room.isSounding, 'the end of the answer');
+		await house.pass(2_000);
+		expect(house.room.stops).toBe(0);
+		expect(house.server().lines).toEqual([QUESTION]);
+		expect(house.flash).not.toHaveBeenCalled();
+	});
+
+	it('is stopped by his voice over a weak echo', async () => {
+		const house = makeRoom({}, rising);
+		house.room.echo = 0.06;
+		await house.start();
+		await askAndListen(house, CALM);
+		await house.pass(1_500);
+		await house.say('Wait, what comes after the tests?');
+		expect(house.room.stops).toBe(1);
+		await house.passUntil(() => house.answers() === 2, 'his line');
+	});
+
+	/** He asks for more, and the next answer starts to sound. */
+	async function askMore(house: ReturnType<typeof makeRoom>): Promise<void> {
+		await house.passUntil(() => house.answers() === 2, 'his next line');
+		house.server().write(ANSWER);
+		house.server().finish();
+		await house.passUntil(() => house.room.isSounding, 'the next answer');
+		await house.pass(1_500);
+	}
+
+	it('measures each answer anew, so a quiet voice is enough with headphones', async () => {
+		const house = makeRoom({}, rising);
+		house.room.echo = 0.06;
+		await house.start();
+		await askAndListen(house, CALM);
+		await house.passUntil(() => !house.room.isSounding, 'the end of the answer');
+		house.room.echo = 0;
+		await house.pass(2_500);
+		await house.say('What comes after that?', 800, CALM);
+		await askMore(house);
+		await house.say('And after that one?', 800, 0.035);
+		expect(house.room.stops).toBe(1);
+	});
+
+	it('does not measure his own voice, when it stopped an answer in the first second', async () => {
+		const house = makeRoom();
+		await house.start();
+		await askAndListen(house);
+		await house.pass(300);
+		await house.say('What comes after the tests?', 300);
+		await askMore(house);
+		await house.say('And after that one?');
+		expect(house.room.stops).toBe(2);
+	});
+
+	it('measures nothing while live mode is off', async () => {
+		const info = vi.spyOn(logger, 'info').mockClear();
+		const house = makeRoom({ getLiveMode: () => null });
+		house.room.echo = 0.02;
+		await house.start();
+		house.room.bridge.handleSpeechChunk({
+			utteranceId: 'reply',
+			index: 0,
+			text: ANSWER,
+			format: 'pcm16',
+			audio: new Uint8Array(syllables(2_000).buffer),
+			sampleRate: ACAPPELLA_AUDIO_SAMPLE_RATE,
+		});
+		await house.passUntil(() => house.room.soundedMs > 1_500, 'the reply');
+		const lines = info.mock.calls.map(([line]) => String(line));
+		info.mockRestore();
+		expect(lines.filter((line) => line.startsWith('Speaker in the microphone'))).toEqual([]);
+	});
+
+	it('logs the levels at a cut and who it was, and never a word', async () => {
+		const info = vi.spyOn(logger, 'info').mockClear();
+		const house = makeRoom({}, rising);
+		house.room.echo = 0.06;
+		await house.start();
+		await askAndListen(house);
+		await house.pass(1_500);
+		await house.say('Wait, what comes after the tests?');
+		await house.passUntil(() => house.answers() === 2, 'his line');
+		const lines = info.mock.calls.map(([line]) => String(line));
+		info.mockRestore();
+		expect(lines).toContainEqual(
+			expect.stringMatching(/^Speaker in the microphone: 0\.0\d+ in the first second/)
+		);
+		expect(lines).toContainEqual(
+			expect.stringMatching(/over playback \(level 0\.\d+, .*speaker 0\.\d+, needed 0\.\d+\)/)
+		);
+		expect(lines).toContainEqual(
+			expect.stringMatching(/^Line after a cut \d+ ms .*: 6 words, taken for the user$/)
+		);
+		expect(lines.join('\n')).not.toMatch(/after the tests|release have|build the app/i);
+	});
 
 	it('can still be talked over when the speaker is known to come back', async () => {
 		const house = makeRoom();

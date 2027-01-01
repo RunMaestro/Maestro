@@ -119,7 +119,12 @@ import {
 	THOUGHT_JUDGE_TIMEOUT_MS,
 } from '../../shared/acappella/voice-controls';
 import { isClearlyEnglish } from '../../shared/acappella/english';
-import { isDoubtfulLine, isOwnVoice, wordsAroundCut } from '../../shared/acappella/own-voice';
+import {
+	isBareStop,
+	isDoubtfulLine,
+	isOwnVoice,
+	wordsAroundCut,
+} from '../../shared/acappella/own-voice';
 import { splitIntoSpokenSentences } from '../../shared/acappella/sentences';
 import {
 	DEFAULT_LIVE_LIMIT_USD,
@@ -912,6 +917,7 @@ export class VoiceSessionService {
 		heard: string;
 		/** It had sounded for less than {@link EARLY_CUT_MS}. */
 		early: boolean;
+		soundedMs: number;
 		/** The live model's words, and not a line of Maestro's own. */
 		isAnswer: boolean;
 		/** The line it answers, when the model had not come to the end of the answer. */
@@ -1712,6 +1718,7 @@ export class VoiceSessionService {
 			whole,
 			heard,
 			early: soundedMs < EARLY_CUT_MS,
+			soundedMs,
 			isAnswer,
 			unfinished: isAnswer ? this.liveLine : null,
 			at: Date.now(),
@@ -1719,25 +1726,51 @@ export class VoiceSessionService {
 	}
 
 	/**
-	 * Drop a transcript that is Maestro's own voice, or the recogniser's own hints, and
-	 * say the rest of the answer it stopped.
+	 * Settle a line that needs no answer. Maestro's own voice, or the recogniser's own
+	 * hints, are dropped and the rest of the answer they stopped is said. A bare "stop"
+	 * over an answer has done its work already.
 	 *
-	 * @returns true when it was, and nobody said anything.
+	 * @returns true when the line goes no further.
 	 */
-	private dropOwnVoice(text: string): boolean {
+	private settleWithoutAnswer(text: string): boolean {
 		const over = this.talkedOver;
 		this.talkedOver = null;
 		const recent = over !== null && Date.now() - over.at <= OWN_VOICE_MS;
 		const readBack = isVocabularyReadBack(text, this.vocabulary);
-		const own =
-			recent &&
-			(isOwnVoice(text, over.sounding) || (over.early && isDoubtfulLine(text, over.sounding)));
-		if (!own && !readBack) return false;
 		if (readBack) {
 			logger.info('The recogniser handed its own hints back; not taken for speech', LOG_CONTEXT);
 		}
-		if (recent) this.goOnAfterOwnVoice(over);
+		if (!recent) return readBack;
+		const own = isOwnVoice(text, over.sounding);
+		const doubtful = over.early && isDoubtfulLine(text, over.sounding);
+		const stop = !own && !doubtful && over.isAnswer && isBareStop(text) && !this.awaitsYesOrNo();
+		const kind = readBack
+			? 'the hints of the recogniser'
+			: own
+				? 'its own voice'
+				: doubtful
+					? 'too short to believe'
+					: stop
+						? 'the user, who wants silence'
+						: 'the user';
+		this.logCutLine(over, `${text.split(/\s+/).filter(Boolean).length} words, taken for ${kind}`);
+		if (stop) return true;
+		if (!own && !doubtful && !readBack) return false;
+		this.goOnAfterOwnVoice(over);
 		return true;
+	}
+
+	/** Counts and times only. This log is read to tune a room, and holds no words. */
+	private logCutLine(over: { soundedMs: number }, outcome: string): void {
+		logger.info(
+			`Line after a cut ${Math.round(over.soundedMs)} ms into what was said: ${outcome}`,
+			LOG_CONTEXT
+		);
+	}
+
+	/** Something waits for a yes or a no, so a "stop" is an answer to it. */
+	private awaitsYesOrNo(): boolean {
+		return this.pendingTerminalRun !== null || this.getSendState().pending.length > 0;
 	}
 
 	/** Nobody cut the answer off. Say so, and say the rest of it. */
@@ -2069,6 +2102,7 @@ export class VoiceSessionService {
 		const over = this.talkedOver;
 		if (over && this.state === 'listening') {
 			this.talkedOver = null;
+			this.logCutLine(over, 'no words in it');
 			this.goOnAfterOwnVoice(over);
 		}
 		// The busy hold waited for this line to end.
@@ -2361,7 +2395,7 @@ export class VoiceSessionService {
 					return false;
 				}
 				const text = admitted.text;
-				if (!admitted.woke && this.dropOwnVoice(text)) {
+				if (!admitted.woke && this.settleWithoutAnswer(text)) {
 					this.partialInFlight = false;
 					return false;
 				}
@@ -3721,7 +3755,7 @@ export class VoiceSessionService {
 	}
 
 	/** Live mode answers what is said now: it is on, reaches this mode, and has money left. */
-	private isLiveNow(): boolean {
+	isLiveNow(): boolean {
 		const config = this.getLiveMode();
 		if (!config || !liveModelReaches(this.scope) || this.origin.kind !== 'local') return false;
 		return !this.live || this.live.spentUsd < config.limitUsd;

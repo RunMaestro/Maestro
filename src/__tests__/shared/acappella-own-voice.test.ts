@@ -7,7 +7,12 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { isDoubtfulLine, isOwnVoice, wordsAroundCut } from '../../shared/acappella/own-voice';
+import {
+	isBareStop,
+	isDoubtfulLine,
+	isOwnVoice,
+	wordsAroundCut,
+} from '../../shared/acappella/own-voice';
 import { isVocabularyReadBack } from '../../shared/acappella/speech-vocabulary';
 
 const SAID =
@@ -64,6 +69,18 @@ describe('isDoubtfulLine', () => {
 	it('doubts a word that the answer opens with', () => {
 		expect(isDoubtfulLine('Yes', 'Yes, Backend has it')).toBe(true);
 	});
+});
+
+describe('isBareStop', () => {
+	it.each(['Stop.', 'stop, please', 'Okay, stop', 'Stop, stop!', "That's enough.", 'Be quiet'])(
+		'knows "%s"',
+		(line) => expect(isBareStop(line)).toBe(true)
+	);
+
+	it.each(['Wait', 'No', 'Stop the build', 'Stop Backend', 'Thanks', ''])(
+		'leaves "%s" to the model',
+		(line) => expect(isBareStop(line)).toBe(false)
+	);
 });
 
 describe('isVocabularyReadBack', () => {
