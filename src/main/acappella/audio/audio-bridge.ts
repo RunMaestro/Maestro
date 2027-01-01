@@ -260,6 +260,10 @@ export class VoiceAudioBridge {
 	}
 
 	/** Discard audio already queued in the host. Audio the user talked over. */
+	expectEcho(): void {
+		this.pipeline.expectEcho();
+	}
+
 	flushPlayback(): void {
 		this.send({ kind: 'flush' });
 	}

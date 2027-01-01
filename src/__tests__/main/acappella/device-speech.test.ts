@@ -248,6 +248,19 @@ describe('hearing', () => {
 		expect(phone.reply('partial')?.text).toBe('fix the build then push');
 	});
 
+	it('leaves out the hints when the recogniser hands them back', async () => {
+		deps.readRoster = async () =>
+			['Backend', 'Docs', 'Jobs'].map((name) => ({ sessionId: name, name, tabs: [] })) as never;
+		const phone = connect();
+		service.handle(phone, { op: 'listen', id: 'a', sampleRate: RATE });
+		await settle();
+		stt.callbacks?.onFinal('Maestro, Backend, Docs, Jobs', 1);
+		stt.callbacks?.onFinal('fix the build', 1);
+		service.handle(phone, { op: 'finish', id: 'a' });
+		await settle();
+		expect(phone.reply('heard')?.text).toBe('fix the build');
+	});
+
 	it("answers with the engine's own refusal", async () => {
 		stt.open = async () => {
 			throw new VoiceProviderError('Parakeet is not downloaded.', {

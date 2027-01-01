@@ -6,10 +6,15 @@
  * second: what is left can still be transcribed, and then the assistant would
  * answer itself. It compares words, so it needs enough of them to be sure. "Stop"
  * and "yes" are also words the assistant says, and losing one of those costs the
- * user more than an echo does, so a short line is always taken for the user.
+ * user more than an echo does, so {@link isOwnVoice} leaves a short line to the user.
+ *
+ * In the first second of an answer there are not enough words to compare. There,
+ * {@link isDoubtfulLine} asks the other way round: is this something a user says to
+ * stop or answer an assistant?
  */
 
 import { normalizedEditSimilarity } from '../stringUtils';
+import { matchTerminalRunAnswer } from './operator';
 import { normalizeSpokenPhrase } from './speech-text';
 
 const FEWEST_WORDS = 3;
@@ -51,4 +56,38 @@ export function isOwnVoice(heard: string, spoken: string): boolean {
 		}
 	}
 	return false;
+}
+
+/** What a user says over the start of an answer, next to the yes, no and stop words. */
+const CUT_IN_LINES: ReadonlySet<string> = new Set([
+	'again',
+	'enough',
+	'go on',
+	'next',
+	'pause',
+	'quiet',
+	'skip',
+	'sorry',
+	'stop it',
+	'stop talking',
+	'thank you',
+	'thanks',
+	'what',
+]);
+
+/**
+ * Whether a line that came from a cut in the first second of an answer is too short
+ * to be believed. An echo cut that early is one or two words, often misheard, so it
+ * matches nothing.
+ *
+ * @param sounding What was sounding at the cut. An answer that opens with "Yes" makes
+ *   a "yes" an echo.
+ */
+export function isDoubtfulLine(heard: string, sounding: string): boolean {
+	const line = normalizeSpokenPhrase(heard);
+	const words = line.split(' ').filter(Boolean);
+	if (words.length >= FEWEST_WORDS) return false;
+	const opening = normalizeSpokenPhrase(sounding).split(' ').slice(0, words.length).join(' ');
+	if (line === opening) return true;
+	return matchTerminalRunAnswer(heard) === null && !CUT_IN_LINES.has(line);
 }

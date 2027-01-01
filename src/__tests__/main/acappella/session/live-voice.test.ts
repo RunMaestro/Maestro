@@ -52,6 +52,13 @@ function speech(ms: number, loudness = 0.3): Int16Array {
 	);
 }
 
+/** Speech that rises and falls. A steady tone is soon a part of the room to a detector. */
+function syllables(ms: number): Int16Array {
+	return speech(ms, 0.45).map(
+		(sample, at) => sample * Math.sin((Math.PI * 4 * at) / ACAPPELLA_AUDIO_SAMPLE_RATE) ** 2
+	);
+}
+
 function makeRoom(options: Partial<VoiceSessionServiceOptions> = {}) {
 	let callbacks: SttCallbacks | null = null;
 	/** What the recogniser makes of the next utterances. */
@@ -87,7 +94,7 @@ function makeRoom(options: Partial<VoiceSessionServiceOptions> = {}) {
 			tier: 'mock',
 			sampleRate: ACAPPELLA_AUDIO_SAMPLE_RATE,
 			async *speak(text: string, { utteranceId }: { utteranceId: string }) {
-				const audio = new Uint8Array(speech(text.length * LETTER_MS).buffer);
+				const audio = new Uint8Array(syllables(text.length * LETTER_MS).buffer);
 				yield {
 					utteranceId,
 					index: index++,
@@ -134,6 +141,7 @@ function makeRoom(options: Partial<VoiceSessionServiceOptions> = {}) {
 		}),
 		onSpeechChunk: (chunk) => room.current?.bridge.handleSpeechChunk(chunk),
 		flushPlayback: () => room.current?.bridge.flushPlayback(),
+		onOwnVoice: () => room.current?.bridge.expectEcho(),
 		isPlaybackActive: () => room.current?.bridge.isPlaybackActive() ?? false,
 		getPlaybackQueuedMs: () => room.current?.bridge.getPlaybackQueuedMs() ?? null,
 		flash,
@@ -282,6 +290,130 @@ describe('live mode with a voice', () => {
 		expect(house.server().conversation[1]).toBe(`assistant: ${ANSWER}`);
 	});
 
+	/** He asks, and the loud speaker cuts the answer off in its first words. */
+	async function askAndEcho(
+		house: ReturnType<typeof makeRoom>,
+		heard: string | null,
+		whole = true
+	): Promise<void> {
+		house.room.echo = 0.5;
+		await house.start();
+		await house.say(QUESTION);
+		await house.passUntil(() => house.answers() === 1, 'the question at the model');
+		if (heard !== null) house.willHear(heard);
+		house.server().write(ANSWER);
+		if (whole) house.server().finish();
+		await house.passUntil(() => house.room.stops === 1, 'the cut');
+		await house.passUntil(() => house.flash.mock.calls.length > 0, 'the echo to be known');
+	}
+
+	it.each([
+		['a misheard word', 'Smart'],
+		['two', 'So you'],
+		['another script', '\u30b7\u30e7'],
+		['the hints it was given', 'Maestro, Backend, Auth'],
+		['no words at all', null],
+	])('knows a cut in the first words for its own, heard as %s', async (_what, heard) => {
+		const house = makeRoom();
+		await askAndEcho(house, heard);
+		await house.passUntil(() => house.room.isSounding, 'the rest of the answer');
+		// What the recogniser would make of the end of it, if it were given that.
+		house.willHear('it and upload it');
+		await house.passUntil(() => !house.room.isSounding, 'the end of it');
+		await house.pass(2_000);
+		// As loud as before, and it did not stop itself again.
+		expect(house.room.stops).toBe(1);
+		expect(house.room.soundedMs).toBeGreaterThan(ANSWER.length * LETTER_MS * 0.9);
+		expect(house.server().lines).toEqual([QUESTION]);
+		expect(house.route).not.toHaveBeenCalled();
+		expect(house.flash).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(['Stop.', 'Wait', 'No', 'Hold on', 'Thanks'])(
+		'takes "%s" over the first words for his',
+		async (line) => {
+			const house = makeRoom();
+			await house.start();
+			await askAndListen(house);
+			await house.say(line, 400);
+			await house.passUntil(() => house.answers() === 2, 'his line');
+			expect(house.server().lines).toEqual([QUESTION, line]);
+			expect(house.flash).not.toHaveBeenCalled();
+		}
+	);
+
+	it('can still be talked over when the speaker is known to come back', async () => {
+		const house = makeRoom();
+		await askAndEcho(house, 'Smart');
+		await house.passUntil(() => house.room.isSounding, 'the rest of the answer');
+		await house.pass(1_500);
+		await house.say('Wait, what comes after the tests?');
+		expect(house.room.stops).toBe(2);
+		await house.passUntil(() => house.answers() === 2, 'his line');
+		expect(house.server().lines).toEqual([QUESTION, 'Wait, what comes after the tests?']);
+	});
+
+	it('answers again when a noise stopped an answer that was not finished', async () => {
+		const house = makeRoom();
+		await house.start();
+		await house.say(QUESTION);
+		await house.passUntil(() => house.answers() === 1, 'the question at the model');
+		house.server().write(ANSWER);
+		await house.passUntil(() => house.room.isSounding, 'the first sentence in the speaker');
+		await house.pass(300);
+		await house.say('Smart', 200);
+		// The server ends what was cancelled, and the same question is asked once more.
+		house.server().finish();
+		await house.passUntil(() => house.answers() === 2, 'the second answer');
+		house.server().write(ANSWER);
+		house.server().finish();
+		await house.passUntil(() => house.room.isSounding, 'its sound');
+		await house.passUntil(() => !house.room.isSounding, 'the end of it');
+		await house.pass(1_000);
+		expect(house.room.stops).toBe(1);
+		expect(house.server().conversation).toEqual([`user: ${QUESTION}`, `assistant: ${ANSWER}`]);
+		expect(house.events.filter((event) => event.type === 'final-transcript')).toHaveLength(1);
+		expect(house.flash).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		['is said to its end while the send may not be cut off', false, 0],
+		['is repeated when the echo cuts it off', true, 1],
+	])('sends once, and "Backend is on it" %s', async (_what, forceSend, stops) => {
+		const executeRoute = vi.fn(async () => ({
+			agentSessionId: 'agent-1',
+			agentName: 'Backend',
+			tabId: 'tab-1',
+			action: 'focused' as const,
+			promptSent: true,
+		}));
+		const house = makeRoom({
+			executeRoute,
+			acknowledgesDispatches: true,
+			agentReplyStream: { watch: () => {}, unwatch: () => {} },
+			getForceSendAllowed: () => true,
+		} as unknown as Partial<VoiceSessionServiceOptions>);
+		house.room.echo = 0.5;
+		await house.start();
+		if (forceSend) expect(house.service.setForceSend(true)).toBe(true);
+		await house.say('Ask Backend to run the whole test suite');
+		await house.passUntil(() => house.answers() === 1, 'the line at the model');
+		house.willHear('Back');
+		house.server().call('send_to_agent', {
+			agent_id: 'agent-1',
+			tab: 'current',
+			request: 'run the whole test suite',
+		});
+		house.server().finish();
+		await house.passUntil(() => house.room.isSounding, 'the line');
+		await house.pass(6_000);
+		expect(executeRoute).toHaveBeenCalledTimes(1);
+		expect(house.room.stops).toBe(stops);
+		expect(house.spoken).toEqual(Array(stops + 1).fill('Backend is on it, in Auth.'));
+		expect(house.answers()).toBe(1);
+		expect(house.route).not.toHaveBeenCalled();
+	});
+
 	it('does not go on for ever when it keeps hearing itself', async () => {
 		const house = makeRoom();
 		house.room.echo = 0.5;
@@ -321,7 +453,7 @@ describe('live mode with a voice', () => {
 		const house = makeRoom();
 		await house.start();
 		await askAndListen(house);
-		await house.pass(600);
+		await house.pass(1_400);
 		await house.say('Run every', 400);
 		await house.passUntil(() => house.answers() === 2, 'his line');
 		expect(house.server().lines).toEqual([QUESTION, 'Run every']);
@@ -335,6 +467,17 @@ describe('live mode with a voice', () => {
 		expect(house.answers()).toBe(0);
 		expect(house.server().lines).toEqual([]);
 		expect(house.route).not.toHaveBeenCalled();
+	});
+
+	it('does not take the hints of the recogniser for a command, live mode or not', async () => {
+		const house = makeRoom({ getLiveMode: () => null });
+		await house.start();
+		await house.say('Maestro, Backend, Auth');
+		await house.pass(2_000);
+		expect(house.route).not.toHaveBeenCalled();
+		expect(house.service.getState()).toBe('listening');
+		await house.say('Ask Backend to run the tests');
+		await house.passUntil(() => house.route.mock.calls.length === 1, 'the router');
 	});
 
 	it('sends what is not English to the router', async () => {

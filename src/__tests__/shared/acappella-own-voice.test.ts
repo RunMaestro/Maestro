@@ -7,7 +7,8 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { isOwnVoice, wordsAroundCut } from '../../shared/acappella/own-voice';
+import { isDoubtfulLine, isOwnVoice, wordsAroundCut } from '../../shared/acappella/own-voice';
+import { isVocabularyReadBack } from '../../shared/acappella/speech-vocabulary';
 
 const SAID =
 	'The cobalt branch has the login fix. Should I send the tests to Backend, or stop here?';
@@ -46,4 +47,40 @@ describe('isOwnVoice', () => {
 	it('knows nothing when nothing was said', () => {
 		expect(isOwnVoice('the cobalt branch has it', '')).toBe(false);
 	});
+});
+
+describe('isDoubtfulLine', () => {
+	it.each(['Smart', 'So you', 'Sm', '\u30b7\u30e7', ''])('doubts %s', (heard) => {
+		expect(isDoubtfulLine(heard, 'Smaller changes are easier')).toBe(true);
+	});
+
+	it.each(['Stop!', 'Wait.', 'yes', 'No', 'never mind', 'Hold on', 'What?', 'what about Docs'])(
+		'believes %s',
+		(heard) => {
+			expect(isDoubtfulLine(heard, 'Smaller changes are easier')).toBe(false);
+		}
+	);
+
+	it('doubts a word that the answer opens with', () => {
+		expect(isDoubtfulLine('Yes', 'Yes, Backend has it')).toBe(true);
+	});
+});
+
+describe('isVocabularyReadBack', () => {
+	const TERMS = ['Maestro', 'Backend', 'Docs (v2)', 'Auth', 'Jobs'];
+
+	it.each([
+		'Maestro, Backend, Docs (v2), Auth, Jobs',
+		'maestro backend docs v2',
+		'Backend, Docs (v2), Auth.',
+	])('knows the hints in their order: %s', (text) => {
+		expect(isVocabularyReadBack(text, TERMS)).toBe(true);
+	});
+
+	it.each(['Backend', 'Maestro, Backend', 'Auth, Backend, Jobs', 'Ask Backend, Docs v2, Auth', ''])(
+		'leaves the user alone: %s',
+		(text) => {
+			expect(isVocabularyReadBack(text, TERMS)).toBe(false);
+		}
+	);
 });

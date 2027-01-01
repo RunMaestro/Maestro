@@ -1,5 +1,6 @@
 import { stripEmojis } from '../emojiUtils';
 import type { RosterAgent } from './protocol';
+import { normalizeSpokenPhrase } from './speech-text';
 
 export const MAX_SPEECH_VOCABULARY_TERMS = 128;
 export const MAX_SPEECH_VOCABULARY_CHARS = 1600;
@@ -37,4 +38,25 @@ export function buildSpeechVocabulary(
 		...roster.map((agent) => agent.name),
 		...roster.flatMap((agent) => agent.tabs.map((tab) => tab.name)),
 	]);
+}
+
+/** Names in a row that nobody says by chance. Two can be the answer to a question. */
+const FEWEST_READ_BACK_TERMS = 3;
+
+/**
+ * Whether a transcript is only the hints it was given, in their order. A recogniser
+ * that hears no words in a sound can hand its own prompt back as the transcript, and
+ * that line names agents.
+ */
+export function isVocabularyReadBack(text: string, terms: readonly string[]): boolean {
+	const heard = normalizeSpokenPhrase(text);
+	const spoken = terms.map(normalizeSpokenPhrase).filter(Boolean);
+	return spoken.some((_, from) => {
+		let line = '';
+		for (let at = from; at < spoken.length && line.length < heard.length; at++) {
+			line = line ? `${line} ${spoken[at]}` : spoken[at];
+			if (line === heard) return at - from + 1 >= FEWEST_READ_BACK_TERMS;
+		}
+		return false;
+	});
 }

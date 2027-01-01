@@ -509,6 +509,7 @@ async function openRoom(live: LiveModeConfig, effort: LiveEffort, echo: number) 
 			(conversation = new PrintedConversation({ model, effort, readCredential: apiKey }, facts)),
 		onSpeechChunk: (chunk) => room?.bridge.handleSpeechChunk(chunk),
 		flushPlayback: () => room?.bridge.flushPlayback(),
+		onOwnVoice: () => room?.bridge.expectEcho(),
 		isPlaybackActive: () => room?.bridge.isPlaybackActive() ?? false,
 		getPlaybackQueuedMs: () => room?.bridge.getPlaybackQueuedMs() ?? null,
 		flash: (line) => flashes.push(line),
@@ -547,12 +548,12 @@ async function openRoom(live: LiveModeConfig, effort: LiveEffort, echo: number) 
 			await until(() => failures.length > 0 || simulated.isSounding, 'an answer in the speaker');
 			check();
 		},
-		/** Until nothing has sounded for a while. */
-		quiet: async () => {
+		/** Until nothing has sounded for this long. */
+		quiet: async (ms = 1_500) => {
 			let since = Date.now();
 			await until(() => {
 				if (simulated.isSounding) since = Date.now();
-				return failures.length > 0 || Date.now() - since > 1_500;
+				return failures.length > 0 || Date.now() - since > ms;
 			}, 'the end of the answer');
 			check();
 		},
@@ -563,6 +564,11 @@ async function openRoom(live: LiveModeConfig, effort: LiveEffort, echo: number) 
 		},
 	};
 }
+
+/** How much of its voice comes back: a weak canceller, a poor one, and none. */
+const ECHOES = [0.08, 0.15, 0.5];
+/** Longer than the transcript of an echo takes. */
+const ECHO_TRANSCRIPT_MS = 7_000;
 
 /** Live mode with speech in, and its own voice in the room. */
 async function voice(live: LiveModeConfig, effort: LiveEffort, record: RecordCheck): Promise<void> {
@@ -639,16 +645,39 @@ async function voice(live: LiveModeConfig, effort: LiveEffort, record: RecordChe
 				`${house.spoken.length} sentences to the end, ${house.heard.length} line heard`,
 			];
 		}),
-		inRoom('A loud speaker and no canceller: it does not answer itself', 0.5, async (house) => {
+		inRoom('He talks over it in a room that echoes', 0.15, async (house) => {
 			await house.say(LIST);
+			await until(() => house.flashes.length > 0, 'the echo to be known');
 			await house.sounding();
+			await house.wait(2_500);
+			const before = house.spoken.length;
+			await house.say(CUT_IN);
+			await until(
+				() => house.spoken.length > before && /pineapple/i.test(house.spoken.at(-1) ?? ''),
+				'the next answer'
+			);
 			await house.quiet();
 			return [
-				house.heard.length === 1,
-				`${house.heard.length} line taken for his (${house.heard.slice(1).join(' / ') || 'only his own'}), ` +
-					`stopped: ${house.room.stoppedAtFrame !== null}, own voice known ${house.flashes.length} times`,
+				house.room.stops === 2 && house.heard.length === 2,
+				`stopped ${house.room.stops} times, lines of his: ${house.heard.length}, then it said "${house.spoken.slice(before).join(' ')}"`,
 			];
 		}),
+		// A cut by its own voice is known only when the transcript of it is back, and the
+		// rest of the answer comes after that.
+		...ECHOES.map((echo) =>
+			inRoom(`Its own voice from the speaker, at ${echo}: not his line`, echo, async (house) => {
+				await house.say(LIST);
+				await house.sounding();
+				await house.quiet(ECHO_TRANSCRIPT_MS);
+				const { stops, soundedMs } = house.room;
+				const known = house.flashes.length;
+				return [
+					house.heard.length === 1 && (stops === 0 || (stops === 1 && known === 1)),
+					`stopped ${stops} times, own voice known ${known} times, ${soundedMs} ms sounded, ` +
+						`taken for his: ${house.heard.slice(1).join(' / ') || 'nothing'}`,
+				];
+			})
+		),
 	]);
 }
 

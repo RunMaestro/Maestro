@@ -102,6 +102,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Whether a voice command may run at a pause (the early look):** `isInstantPlan()`, `commandCouldGrow()`, `instantCommandPlan()` in `src/shared/acappella/operator-intent.ts`; `instantOperatorLine()` in `src/main/acappella/operator-line.ts`
 - **Speaking text while it is still being written:** `streamSpokenPieces()` in `src/shared/acappella/sentences.ts`; `SpeechOutputCoordinator.speakStream()` in `src/main/acappella/session/speech-output.ts`
 - **Telling Maestro's own voice from the user's:** `isOwnVoice(heard, spoken)` in `src/shared/acappella/own-voice.ts`
+- **Dropping a recogniser's own hints from a transcript:** `isVocabularyReadBack(text, terms)` in `src/shared/acappella/speech-vocabulary.ts`
 - **What a live (Realtime) voice conversation costs, and where it may answer:** `liveTextCostUsd()`, `LIVE_MODELS`, `clampLiveLimitUsd()` in `src/shared/acappella/live-mode.ts`; `liveModelReaches()` in `src/shared/acappella/voice-mode.ts`; `LiveConversation` in `src/main/acappella/session/live-conversation.ts`
 - **What the user's own words ask of the router:** `requestInOwnWords()`, `tellsAnAgent()`, `onlyGoesThere()`, `asksForOldTab()`, `vagueMatches()`, `withoutFillers()` in `src/main/acappella/router/own-words.ts`
 - **Whether a line is English, for checks that read English words:** `isClearlyEnglish()`, `isPlainlyForeign()` in `src/shared/acappella/english.ts`

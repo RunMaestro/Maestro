@@ -61,6 +61,8 @@ export interface LiveLine {
 	roster: RosterAgent[];
 	front: LiveTabRef | null;
 	signal: AbortSignal;
+	/** The model has heard it. Its first answer was stopped by its own sound, unfinished. */
+	again?: boolean;
 }
 
 /** The roster is read again at every call: the user can close a tab while the model thinks. */
@@ -413,13 +415,14 @@ export class LiveSession {
 		return this.spentUsd >= limitUsd ? liveLimitNotice(limitUsd) : null;
 	}
 
-	private hear({ utterance, scope, roster, front }: LiveLine): void {
+	private hear({ utterance, scope, roster, front, again }: LiveLine): void {
 		// A call left open was cut off before its result came, and is answered as not done.
 		this.openCall = null;
 		this.heardBefore = '';
 		this.sounding = { text: '', whole: false };
 		this.conversation.setContext(describeLiveContext(scope, roster, front));
-		this.conversation.hear(utterance);
+		if (again) this.conversation.rewriteAnswer('');
+		else this.conversation.hear(utterance);
 	}
 
 	private logTiming(round: number): void {

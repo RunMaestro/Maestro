@@ -65,14 +65,19 @@ export class HeardSpeech {
 		return this.stopped ?? this.heardAt(now, queuedMs);
 	}
 
-	private heardAt(now: number, queuedMs: number | null): string {
+	/** How long the answer has sounded, up to now. */
+	soundedMs(now: number, queuedMs: number | null): number {
 		const total = this.pieces.reduce((sum, piece) => sum + piece.ms, 0);
 		const byClock = this.pieces.reduce(
 			(sum, piece) => sum + Math.min(piece.ms, Math.max(0, now - piece.startsAt)),
 			0
 		);
 		const byQueue = queuedMs === null || this.followed ? total : Math.max(0, total - queuedMs);
-		let left = Math.min(byClock, byQueue);
+		return Math.min(byClock, byQueue);
+	}
+
+	private heardAt(now: number, queuedMs: number | null): string {
+		let left = this.soundedMs(now, queuedMs);
 
 		const heard: string[] = [];
 		for (const piece of this.pieces) {

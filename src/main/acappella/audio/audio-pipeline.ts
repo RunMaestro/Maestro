@@ -65,7 +65,7 @@ import type { SpeechEnding } from '../../../shared/acappella/voice-controls';
 import { errorText } from '../../../shared/serializeError';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
-import { VoiceActivityDetector } from './vad';
+import { DEFAULT_VAD_CONFIG, VoiceActivityDetector } from './vad';
 import type { VadConfig, VadFrameResult } from './vad';
 
 const LOG_CONTEXT = 'ACappella';
@@ -100,6 +100,19 @@ const DEFAULT_DUCK_RAMP_MS = 60;
  * starts again, on the canceller's settled output.
  */
 const MIC_SETTLE_MS = 1_000;
+
+/**
+ * Once a room is known to send Maestro's voice back into the microphone, how long
+ * its next speech is measured, and how far above the loudest moment of that a voice
+ * has to be to cut it off. Speech measured over six voices never rose this far above
+ * its own first second for {@link ECHO_CUT_FRAMES} frames.
+ */
+const ECHO_MEASURE_MS = 1_000;
+const ECHO_CUT_FACTOR = 1.5;
+const ECHO_CUT_FRAMES = 4;
+
+/** States in which a reply is cut off through the session, which decides if it may be. */
+const CUTTABLE_STATES: ReadonlySet<VoiceSessionState> = new Set(['speaking', 'dispatching']);
 
 /** Dropped frames between warnings: 500 frames is 10 s of audio going nowhere. */
 const DROP_LOG_INTERVAL = 500;
@@ -324,6 +337,10 @@ export class AudioPipeline {
 	private framesSinceOpen = 0;
 	/** The host is playing something, whatever the session is doing. */
 	private playbackActive = false;
+	/** Set once the speaker is known to cut Maestro off. See {@link expectEcho}. */
+	private echo: { framesToMeasure: number; peak: number; loudFrames: number } | null = null;
+	/** The user has cut off what is playing; the host has not said it is quiet yet. */
+	private playbackCut = false;
 	/** The audio the host had queued at its last report, and when that was. */
 	private playbackQueue: { ms: number; at: number } | null = null;
 	private stats = emptyStats();
@@ -453,7 +470,7 @@ export class AudioPipeline {
 				this.resetRun();
 				break;
 			case 'playback-state':
-				this.playbackActive = status.playing;
+				this.notePlayback(status.playing);
 				this.playbackQueue = { ms: status.queuedMs, at: Date.now() };
 				break;
 			case 'capture-stop':
@@ -464,6 +481,20 @@ export class AudioPipeline {
 			default:
 				break;
 		}
+	}
+
+	/**
+	 * The speaker was just taken for the user. From here on, until capture starts
+	 * again, only a voice clearly louder than the speaker cuts a reply off. How loud
+	 * the speaker is gets measured over the first second of the next reply, and
+	 * nothing cuts that second off.
+	 */
+	expectEcho(): void {
+		this.echo = {
+			framesToMeasure: Math.round(ECHO_MEASURE_MS / this.frameMs),
+			peak: 0,
+			loudFrames: 0,
+		};
 	}
 
 	/** Stop and drop everything held. Safe to call more than once. */
@@ -520,6 +551,10 @@ export class AudioPipeline {
 			return;
 		}
 		if (this.isMicSettling()) return;
+		if (this.echo && this.playbackActive) {
+			this.cutOverEcho(this.echo, result.rms);
+			return;
+		}
 		// The session accepts this only when Force Send is on and delivery was
 		// acknowledged. The same pre-roll replay preserves the first word.
 		if (this.lastState === 'dispatching' && result.event?.type === 'speech-start') {
@@ -531,9 +566,7 @@ export class AudioPipeline {
 		// over that end silences it; the floor is already the user's.
 		if (this.lastState === 'listening' && this.playbackActive) {
 			if (result.event?.type === 'speech-start') {
-				this.options.session.noteTalkOver?.();
-				this.options.sendCommand({ kind: 'flush' });
-				this.ducked = false;
+				this.cutTail();
 			} else if (this.ducked) this.setDuck(false);
 			return;
 		}
@@ -556,6 +589,43 @@ export class AudioPipeline {
 		if (result.candidate !== this.ducked) this.setDuck(result.candidate);
 	}
 
+	/** The detector hears the speaker as speech here, so loudness decides. */
+	private cutOverEcho(echo: NonNullable<AudioPipeline['echo']>, rms: number): void {
+		const tail = this.lastState === 'listening';
+		if (this.playbackCut || (!tail && !CUTTABLE_STATES.has(this.lastState))) return;
+		if (echo.framesToMeasure > 0) {
+			echo.framesToMeasure -= 1;
+			echo.peak = Math.max(echo.peak, rms);
+			return;
+		}
+		const bar = Math.max(echo.peak * ECHO_CUT_FACTOR, DEFAULT_VAD_CONFIG.enterRms);
+		echo.loudFrames = rms > bar ? echo.loudFrames + 1 : 0;
+		if (echo.loudFrames < ECHO_CUT_FRAMES) return;
+		echo.loudFrames = 0;
+		this.playbackCut = true;
+		if (tail) this.cutTail();
+		else this.bargeIn();
+	}
+
+	/** Silence the end of a reply whose turn is over. The floor is already the user's. */
+	private cutTail(): void {
+		this.options.session.noteTalkOver?.();
+		this.options.sendCommand({ kind: 'flush' });
+		this.ducked = false;
+	}
+
+	private notePlayback(playing: boolean): void {
+		if (playing === this.playbackActive) return;
+		this.playbackActive = playing;
+		// The detector has been open on the speaker. Left open, it would hand the
+		// recogniser the last of the reply as something the user said.
+		if (!playing && this.echo && !this.playbackCut) {
+			this.vad.reset();
+			this.preRoll.clear();
+		}
+		this.playbackCut = false;
+	}
+
 	/** True while a reply is playing into a microphone that has only just opened. */
 	private isMicSettling(): boolean {
 		const needed = Math.round(MIC_SETTLE_MS / this.frameMs);
@@ -571,15 +641,22 @@ export class AudioPipeline {
 	 *
 	 * Flush first: it is the only step the user can hear, and it costs one IPC
 	 * message. Cancelling the provider and moving the state machine is bookkeeping
-	 * that can happen while the room is already quiet.
+	 * that can happen while the room is already quiet. Except while a request is on
+	 * its way out: that may not be cut off, and then neither is the line that says so,
+	 * because nobody would be listening to what comes instead.
 	 */
 	private bargeIn(): void {
+		const asksFirst = this.lastState === 'dispatching';
+		if (asksFirst && !this.options.session.interrupt('voice')) {
+			this.playbackCut = false;
+			return;
+		}
 		this.options.sendCommand({ kind: 'flush' });
 		// The host restores gain to 1 as part of a flush, so the local flag has to
 		// follow or the next duck would be a no-op.
 		this.ducked = false;
 
-		const interrupted = this.options.session.interrupt('voice');
+		const interrupted = asksFirst || this.options.session.interrupt('voice');
 		if (!interrupted) {
 			// The session moved on between the frame and here (the speech run ended by
 			// itself). The flush was still correct, and there is nothing to report.
@@ -614,7 +691,8 @@ export class AudioPipeline {
 		// over it, all the microphone has is that sound, and it would stand in front of
 		// the user's words in the transcript. It waits in the pre-roll, so the start of
 		// what they say is there when they do.
-		const onlyReply = this.playbackActive && !result.active && !result.event;
+		const talkedOver = this.echo ? this.playbackCut : result.active || result.event !== null;
+		const onlyReply = this.playbackActive && !talkedOver;
 		const canFeed =
 			stt !== null &&
 			!onlyReply &&
@@ -866,6 +944,8 @@ export class AudioPipeline {
 		this.lookGeneration += 1;
 		this.wordCheck = null;
 		this.framesSinceOpen = 0;
+		this.echo = null;
+		this.playbackCut = false;
 		this.stats = emptyStats();
 	}
 }

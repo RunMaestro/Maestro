@@ -34,7 +34,10 @@ import { isVoiceProviderError, VoiceProviderError } from '../../shared/acappella
 import type { SttProvider, TtsProvider, TtsVoice } from '../../shared/acappella/providers';
 import type { VoiceReadiness } from '../../shared/acappella/readiness';
 import { prepareSpeechText } from '../../shared/acappella/speech-text';
-import { buildSpeechVocabulary } from '../../shared/acappella/speech-vocabulary';
+import {
+	buildSpeechVocabulary,
+	isVocabularyReadBack,
+} from '../../shared/acappella/speech-vocabulary';
 import { resampleLinear } from '../../shared/audio/pcm';
 import { correctSpeechVocabulary } from '../local-models/speech-vocabulary';
 import { captureException } from '../utils/sentry';
@@ -441,7 +444,9 @@ export class DeviceSpeechService {
 					client.send({ op: 'partial', id, text: joinHeard([...hearing.finals, text]) });
 				},
 				onFinal: (text) => {
-					if (isOpen(hearing)) hearing.finals.push(text);
+					if (isOpen(hearing) && !isVocabularyReadBack(text, hearing.vocabulary)) {
+						hearing.finals.push(text);
+					}
 				},
 				onError: (error) => this.fail(hearing, error),
 			}),

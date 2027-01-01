@@ -153,7 +153,7 @@ Your voice goes only to the Speech-to-Text engine you chose, as it does without 
 - A paired phone does not use live mode yet. What it hears runs as a command.
 - Maestro itself tells you who has your work, after it is delivered. The model is not allowed to say so: a sentence that claims it is replaced with what Maestro knows. It converses in English only: a line in another language, or in doubt, is handled as a command instead.
 - **Model:** `gpt-realtime-2.1`, or `gpt-realtime-2.1-mini`, which costs less but does not know what you heard after an interruption.
-- **Talk over it** and it stops, knows which words you heard, and goes on from there. If Maestro hears its own voice from the speaker, it does not take it for you: it says the rest of its answer, and tells you on screen. Headphones or a lower volume help. If the connection to OpenAI drops, it opens another and keeps the thread.
+- **Talk over it** and it stops, knows which words you heard, and goes on from there. If Maestro hears its own voice from the speaker, it does not take it for you: it says the rest of its answer, and tells you on screen. After that you have to speak clearly louder than the speaker to stop it. Headphones or a lower volume help. If the connection to OpenAI drops, it opens another and keeps the thread.
 - **Limit per session:** $20 unless you change it. At the limit Maestro says so and goes back to commands. `maestro-cli voice status` shows what the session has spent.
 
 The setting keys are `acappella.controls.liveMode`, `liveModel` and `liveLimitUsd`.

@@ -34,6 +34,8 @@ export class SimulatedRoom {
 	soundedMs = 0;
 	/** When the sound was last stopped, in frames since the start. */
 	stoppedAtFrame: number | null = null;
+	/** How often the sound was stopped before its end. */
+	stops = 0;
 	/** Frames since the start. One is 20 ms. */
 	frames = 0;
 
@@ -123,7 +125,10 @@ export class SimulatedRoom {
 				this.report();
 				return;
 			case 'flush':
-				if (this.isSounding) this.stoppedAtFrame = this.frames;
+				if (this.isSounding) {
+					this.stoppedAtFrame = this.frames;
+					this.stops += 1;
+				}
 				this.speaker = [];
 				this.speakerAt = 0;
 				this.utteranceId = null;

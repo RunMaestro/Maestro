@@ -353,10 +353,22 @@ own words, the claim check and the check for room talk all work on that text bef
 - **Room talk** is judged before a live turn, as it is before a command.
 - **The cut is real.** The detector stops the speaker, and the clips that sounded say what was heard. In
   the simulated room, silence comes 200 ms after the first sound over an answer.
-- **Its own voice is not the user.** Echo cancellation and the detector's guard come first. What still gets
-  through is compared with the words that were sounding when it was cut (`isOwnVoice()`, `wordsAroundCut()`). A match is dropped and named
-  on screen, and the rest of the answer is said, once. A line under three words is always the user's: losing
-  "stop" costs more than an echo.
+- **Its own voice is not the user.** Echo cancellation and the detector's guard come first. An echo that
+  still cuts an answer off does it in the first words, and is transcribed as one or two words that match
+  nothing. So there are three checks on what a cut brought:
+  - Three words or more are compared with what was sounding at the cut (`isOwnVoice()`, `wordsAroundCut()`).
+  - One or two words from a cut in the first second of an answer are doubted, unless they are something a
+    user says to stop or answer an assistant (`isDoubtfulLine()`).
+  - A transcript of no words at all is nobody's.
+- **Then the rest is said, once.** The screen says why. An answer that was still being written, or was about
+  to use a tool, is answered again instead, because its end never existed.
+- **A room that echoed once is measured.** The first second of what is said next cannot be cut off by voice,
+  and tells how loud the speaker is in the microphone. From then on, until capture starts again, only a voice
+  1.5 times as loud as that cuts an answer off. Speech of six macOS voices never rose that far above its own
+  first second, from any starting point.
+- **The recogniser's own hints are never the user.** OpenAI's transcriber gets agent and tab names as a prompt
+  and hands them back for a sound without words. Three or more in their order are dropped, in every mode and
+  for a paired phone (`isVocabularyReadBack()`).
 - **The end of an answer stays out of the transcript.** An answer still sounds after its turn is over. Until
   somebody talks over it, the recogniser gets none of that, only the usual half second before speech.
 - **Agent mode sends the user's own words.** The model only picks the tab.
@@ -370,7 +382,10 @@ on samples. The tests use it, and so does `npm run acappella:live -- --voice`, w
 - Speech between the end of a request and the first word of the answer is not taken down, except in Tab
   mode. That is command mode's rule too.
 - Three words or more that the user repeats over the very words being said are taken for an echo. The
-  screen says so. An echo of one or two words is taken for the user.
+  screen says so. After the first second of an answer, an echo of one or
+  two words is taken for the user.
+- In a room that echoed, a voice that is not clearly louder than the speaker does not stop it. The button and
+  the hotkey do.
 - A real room, a real speaker and a real microphone have not been tried.
 
 ## Languages other than English
