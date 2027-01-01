@@ -139,6 +139,15 @@ function isAntigravityStreamMessage(data: unknown): data is AntigravityStreamMes
 export class AntigravityOutputParser implements AgentOutputParser {
 	readonly agentId: ToolType = 'antigravity';
 
+	/**
+	 * The text of the newest model step that wrote any, per conversation. agy ends
+	 * a step with a status note each time it waits on a background task, and
+	 * `result.response` is every one of those notes joined ahead of the answer
+	 * (verified agy 1.6.7). Only the last step is the reply. One entry per
+	 * conversation, overwritten by every step that writes text.
+	 */
+	private readonly lastAnswer = new Map<string, { step: number | undefined; text: string }>();
+
 	parseJsonLine(line: string): ParsedEvent | null {
 		if (!line.trim()) {
 			return null;
@@ -255,6 +264,7 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		// Assistant prose arrives as deltas; emit each one as partial text so the
 		// renderer appends rather than replaces.
 		if (step.text_delta) {
+			if (step.step_type === 'agent_response') this.trackAnswer(step, step.text_delta);
 			return {
 				type: 'text',
 				sessionId,
@@ -304,9 +314,35 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		return {
 			type: 'result',
 			sessionId: result?.conversation_id,
-			text: result?.response ?? '',
+			text: this.finalAnswer(result),
 			raw,
 		};
+	}
+
+	/** Collect the newest model step's text; a later step replaces an earlier one. */
+	private trackAnswer(step: AntigravityStepUpdate, delta: string): void {
+		const conversationId = step.conversation_id;
+		if (!conversationId) return;
+		const current = this.lastAnswer.get(conversationId);
+		if (current && current.step === step.step_index) {
+			current.text += delta;
+		} else if (delta.trim()) {
+			this.lastAnswer.set(conversationId, { step: step.step_index, text: delta });
+		}
+	}
+
+	/**
+	 * The turn's reply: the last model step's text, without the status notes agy
+	 * joined ahead of it. The whole `response` stands when it does not end with the
+	 * tracked text (no deltas this turn, or a reshaped envelope), so nothing is lost.
+	 * Read, never consumed: the same result line can be parsed more than once.
+	 */
+	private finalAnswer(result: AntigravityResult | undefined): string {
+		const response = result?.response ?? '';
+		const answer = result?.conversation_id
+			? this.lastAnswer.get(result.conversation_id)?.text.trim()
+			: undefined;
+		return answer && response.trimEnd().endsWith(answer) ? answer : response;
 	}
 
 	/** Map Antigravity's snake_case token metrics onto Maestro's usage shape. */
