@@ -111,6 +111,7 @@ import type { createCadenzaDelivery } from './cadenza-bridge';
 import { setMaestroLibCrewMirrorProvider } from '../shared/maestro-lib/host';
 import { logger } from './utils/logger';
 import { powerManager } from './power-manager';
+import { createMacPowerMonitor } from './mac-power-monitor';
 import { installPowerSource } from './power-source';
 import {
 	isEncoreFeatureEnabled,
@@ -2158,7 +2159,7 @@ app
 				});
 
 				// Battery or mains, for the hold on background model work and the Maestro Pool.
-				installPowerSource(powerMonitor);
+				installPowerSource(isMacOS() ? createMacPowerMonitor(powerMonitor) : powerMonitor);
 
 				// Presence signals (lock/unlock, suspend/resume, idle time) for the
 				// presence.return / presence.leave triggers. Stays inert until a
